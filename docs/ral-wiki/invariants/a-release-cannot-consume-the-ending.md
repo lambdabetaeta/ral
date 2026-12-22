@@ -11,7 +11,7 @@
 ## Where
 
 - `Stack::guard_release` saves the body's outcome in `Frame::Cleanup`, which returns it on a returning release and is unwound by a halting one (`core/src/shell/evaluator/machine.rs`).
-- Pinned by `a_cleanups_fail_pre_empts_an_exit` (`core/tests/integration/api/escapes.rs`).
+- Pinned by `tests/run/lang/guard-release-preempts-exit.ral` and `guard-release-observes-exit.ral`.
 
 ## See also
 

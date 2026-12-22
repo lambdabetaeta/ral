@@ -1848,45 +1848,47 @@ mod tests {
     use crate::ty::{CompTy, Grade, Row};
     use crate::typecheck::table::Holds;
 
+    /// A decoder's call is labelled when it stands in the reported source,
+    /// apart from what the report already points at.
     #[test]
     fn boundary_labels_require_a_distinct_call_in_the_primary_source() {
         use crate::source::FileId;
-
         let primary = Span::new(FileId(1), 10, 20);
         let call = Span::new(FileId(1), 1, 5);
         let foreign = Span::new(FileId(2), 1, 5);
-        for exported in [false, true] {
-            for pos in [None, Some(primary)] {
-                for span in [None, Some(primary), Some(call), Some(foreign)] {
-                    let source = WeakSource::Boundary {
-                        name: "from-json".into(),
-                        span,
-                    };
-                    let kind = if exported {
-                        TypeErrorKind::UndecidedExport {
-                            name: "config".into(),
-                            scheme: crate::ty::Binders::close(|_| Ty::int()),
-                            source: source.clone(),
-                        }
-                    } else {
-                        TypeErrorKind::of_tys(&Ty::int(), &Ty::string())
-                    };
-                    let error = TypeError {
-                        pos,
-                        kind,
-                        reason: None,
-                        weak: (!exported).then_some(source),
-                        unit: None,
-                        committed: None,
-                    };
-                    let report = error.report();
-                    assert_eq!(
-                        report.also.as_ref().and_then(|label| label.span),
-                        (pos.is_some() && span == Some(call)).then_some(call)
-                    );
-                    if let Some(label) = report.also {
-                        assert!(label.text.contains("from-json"));
-                    }
+        for (pos, span, labelled) in [
+            (Some(primary), Some(call), true),
+            (Some(primary), Some(primary), false),
+            (Some(primary), Some(foreign), false),
+            (Some(primary), None, false),
+            (None, Some(call), false),
+        ] {
+            let source = WeakSource::Boundary {
+                name: "from-json".into(),
+                span,
+            };
+            let export = TypeErrorKind::UndecidedExport {
+                name: "config".into(),
+                scheme: crate::ty::Binders::close(|_| Ty::int()),
+                source: source.clone(),
+            };
+            for (kind, weak) in [
+                (export, None),
+                (mismatch(&Ty::int(), &Ty::string()), Some(source)),
+            ] {
+                let error = TypeError {
+                    pos,
+                    kind,
+                    reason: None,
+                    weak,
+                    unit: None,
+                    committed: None,
+                };
+                let also = error.report().also;
+                assert_eq!(also.is_some(), labelled, "{pos:?} {span:?}");
+                if let Some(label) = also {
+                    assert_eq!(label.span, Some(call));
+                    assert!(label.text.contains("from-json"));
                 }
             }
         }
@@ -2159,19 +2161,21 @@ mod tests {
 
     #[test]
     fn type_too_deep_guidance_takes_priority_over_shape_reasons() {
-        for reason in [
-            Reason::Head {
-                name: Some("d10".into()),
-            },
-            Reason::Argument,
-            Reason::LetRecSelf,
-            Reason::Call,
-        ] {
+        let head = Reason::Head {
+            name: Some("d10".into()),
+        };
+        for reason in [head, Reason::Argument, Reason::LetRecSelf] {
             let hint = guidance(&TypeErrorKind::TypeTooDeep, Some(&reason)).unwrap();
             assert!(hint.contains("reduce the type's nesting"), "{hint}");
-            assert!(!hint.contains("head must be a block"), "{hint}");
         }
     }
+
+    const JOINS_AND_ARGUMENTS: [Reason; 4] = [
+        Reason::Argument,
+        Reason::IfBranches,
+        Reason::CaseArms,
+        Reason::TryArms,
+    ];
 
     #[test]
     fn same_grade_producer_mismatches_keep_value_shape_hints() {
@@ -2198,16 +2202,13 @@ mod tests {
             for (expected, actual) in [(&left, &right), (&right, &left)] {
                 let plain = mismatch(expected, actual);
                 let wanted = guidance(&plain, Some(&Reason::Argument));
-                assert!(wanted.as_deref().is_some_and(|h| h.contains(fragment)));
+                let hint = wanted.as_deref().unwrap_or_default();
+                assert!(hint.contains(fragment), "{hint}");
+                assert!(!hint.contains("`fail`"), "{hint}");
                 for grade in [Grade::Value, Grade::Var(crate::ty::GradeVar(0))] {
                     let producer =
                         producer_mismatch(expected.clone(), actual.clone(), (grade, grade));
-                    for reason in [
-                        Reason::Argument,
-                        Reason::IfBranches,
-                        Reason::CaseArms,
-                        Reason::TryArms,
-                    ] {
+                    for reason in JOINS_AND_ARGUMENTS {
                         assert_eq!(
                             guidance(&producer, Some(&reason)),
                             wanted,
@@ -2215,23 +2216,6 @@ mod tests {
                         );
                     }
                 }
-            }
-        }
-    }
-
-    #[test]
-    fn an_error_record_hint_names_no_builtin() {
-        let (error, int) = (ErrorRecord::ty(), Ty::int());
-        for (expected, actual) in [(&error, &int), (&int, &error)] {
-            for reason in [
-                Reason::Argument,
-                Reason::IfBranches,
-                Reason::CaseArms,
-                Reason::TryArms,
-            ] {
-                let hint = guidance(&mismatch(expected, actual), Some(&reason)).unwrap();
-                assert!(hint.contains("error record"), "{reason:?}: {hint}");
-                assert!(!hint.contains("`fail`"), "{reason:?}: {hint}");
             }
         }
     }
@@ -2249,12 +2233,7 @@ mod tests {
                 (Ty::unit(), value, (Grade::Output, Grade::Value)),
             ] {
                 let producer = producer_mismatch(expected, actual, grades);
-                for reason in [
-                    Reason::Argument,
-                    Reason::IfBranches,
-                    Reason::CaseArms,
-                    Reason::TryArms,
-                ] {
+                for reason in JOINS_AND_ARGUMENTS {
                     let wanted = grade_hint(&producer, Some(&reason));
                     assert!(wanted.is_some());
                     assert_eq!(guidance(&producer, Some(&reason)), wanted);
@@ -2285,116 +2264,59 @@ mod tests {
         }
     }
 
+    /// A handler's clash is worded by its slot and by what clashed there.
     #[test]
-    fn handler_parameter_hints_distinguish_named_and_catch_all_slots() {
-        let kind = mismatch(&Ty::argv(), &Ty::int());
-        for (standing, expected) in [
-            (
-                Standing::Command("echo".into()),
-                "a handler is invoked as a command, so its one parameter is the argv: \
-                 a list of strings. Write it `{ |args| … }` and read `$args[0]`, or call \
-                 the function directly, as in `!{$f 1}`",
-            ),
-            (
-                Standing::EveryCommand,
-                "the catch-all stands in for every command, so its two parameters are the \
-                 name and the argv: write `{ |name args| … }`",
-            ),
-        ] {
-            assert_eq!(
-                guidance(&kind, Some(&Reason::HandlerParams(standing))),
-                Some(expected.into())
-            );
-        }
-    }
-
-    #[test]
-    fn named_handlers_stand_in_for_commands() {
-        let kind = producer_mismatch(Ty::unit(), Ty::int(), (Grade::Output, Grade::Value));
-        assert_eq!(
-            guidance(
-                &kind,
-                Some(&Reason::StandsIn(Standing::Command("deploy".into())))
-            ),
-            Some(
-                "an arm for `deploy` stands in for a command, so its value is its output; \
-                 this one returns an Int: write it, `echo …`"
-                    .into()
-            )
-        );
-        assert_eq!(
-            guidance(&kind, Some(&Reason::StandsIn(Standing::EveryCommand))),
-            Some(
-                "the catch-all `handler:` stands in for every command in this block, so its \
-                 value is its output; this one returns an Int: write it, `echo …`, or \
-                 handle specific names with `handlers: [:, deploy: { |args| … }]`"
-                    .into()
-            )
-        );
-    }
-
-    #[test]
-    fn handler_maps_explain_records_lists_and_returners() {
+    fn a_handlers_hint_names_its_slot_and_what_it_returned() {
         let handlers = Ty::map(Ty::thunk(CompTy::arrows([Ty::argv()], CompTy::command())));
-        for (actual, name) in [
+        let deploy = || Standing::Command("deploy".into());
+        let params = mismatch(&Ty::argv(), &Ty::int());
+        let value = producer_mismatch(Ty::unit(), Ty::int(), (Grade::Output, Grade::Value));
+        let record = Ty::record(Row::empty()).extend("deploy", Ty::int());
+        let map = Reason::Collection(Collection::Handlers);
+        for (kind, reason, says) in [
             (
-                Ty::record(Row::empty()).extend("deploy", Ty::int()),
-                "deploy",
+                &params,
+                Reason::HandlerParams(deploy()),
+                "its one parameter is the argv: a list of strings. Write it `{ |args| … }`",
             ),
-            (Ty::record(Row::empty()), "name"),
-        ] {
-            assert_eq!(
-                guidance(
-                    &mismatch(&handlers, &actual),
-                    Some(&Reason::Collection(Collection::Handlers))
-                ),
-                Some(format!(
-                    "`handlers:` is a map from command name to handler, and `[{name}: …]` \
-                     is a record: write `[:, {name}: {{ |args| … }}]`"
-                ))
-            );
-        }
-        assert_eq!(
-            guidance(
+            (
+                &params,
+                Reason::HandlerParams(Standing::EveryCommand),
+                "its two parameters are the name and the argv: write `{ |name args| … }`",
+            ),
+            (
+                &value,
+                Reason::StandsIn(deploy()),
+                "an arm for `deploy` stands in for a command, so its value is its output; \
+                 this one returns an Int: write it, `echo …`",
+            ),
+            (
+                &value,
+                Reason::StandsIn(Standing::EveryCommand),
+                "write it, `echo …`, or handle specific names with \
+                 `handlers: [:, deploy: { |args| … }]`",
+            ),
+            (
+                &mismatch(&handlers, &record),
+                map.clone(),
+                "`[deploy: …]` is a record: write `[:, deploy: { |args| … }]`",
+            ),
+            (
                 &mismatch(&handlers, &Ty::list(Ty::int())),
-                Some(&Reason::Collection(Collection::Handlers))
+                map.clone(),
+                "the empty one is `[:]`, and one handler is `[:, ll: { |args| … }]`",
             ),
-            Some(
-                "`handlers:` is a map from command name to handler; the empty one is \
-                 `[:]`, and one handler is `[:, ll: { |args| … }]`"
-                    .into()
-            )
-        );
-        assert_eq!(
-            guidance(
-                &producer_mismatch(Ty::unit(), Ty::int(), (Grade::Output, Grade::Value)),
-                Some(&Reason::Collection(Collection::Handlers))
-            ),
-            Some(
+            (
+                &value,
+                map.clone(),
                 "a handler stands in for a command, so its value is its output; this one \
-                 returns an Int: write it, `echo …`"
-                    .into()
-            )
-        );
-    }
-
-    #[test]
-    fn other_handler_map_clashes_use_the_parameter_hint() {
-        for kind in [
-            mismatch(&Ty::argv(), &Ty::int()),
-            mismatch(&Ty::record(Row::empty()), &Ty::map(Ty::int())),
-            TypeErrorKind::of_comps(
-                &CompTy::arrows([Ty::argv()], CompTy::command()),
-                &CompTy::pure(Ty::int()),
+                 returns an Int",
             ),
+            // Any other clash in a map is a named handler's.
+            (&params, map, "its one parameter is the argv"),
         ] {
-            assert_eq!(
-                guidance(&kind, Some(&Reason::Collection(Collection::Handlers))),
-                guidance(
-                    &kind,
-                    Some(&Reason::HandlerParams(Standing::Command("deploy".into())))
-                )
-            );
+            let hint = guidance(kind, Some(&reason)).expect("a handler's hint");
+            assert!(hint.contains(says), "{reason:?}: {hint}");
         }
     }
 
@@ -2413,10 +2335,6 @@ mod tests {
                 .is_some_and(|h| h.contains("(available: name, size)") && h.contains("`$x[name]`"))
         );
         assert_eq!(forward, backward);
-    }
-
-    #[test]
-    fn record_without_text_has_no_argument_hint() {
         let point = Ty::record(Row::empty()).extend("x", Ty::int());
         assert_eq!(argument_hint(&mismatch(&point, &Ty::string())), None);
     }

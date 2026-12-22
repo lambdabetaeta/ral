@@ -1940,6 +1940,26 @@ mod tests {
         u.unify_row(tail, ok_tail).unwrap();
     }
 
+    /// A row that holds data keeps holding it once united with one that need not.
+    #[test]
+    fn a_deep_row_stays_deep_in_either_order() {
+        for deep_first in [false, true] {
+            let mut u = Unifier::new();
+            let (a, b) = (u.fresh_deep_row(deep_first), u.fresh_deep_row(!deep_first));
+            u.unify_row(a, b).unwrap();
+            let command = u.command();
+            let (thunk, empty) = (u.thunk(command), u.empty_row());
+            let block = u.extend_row(field("f"), thunk, empty);
+            assert!(matches!(
+                u.unify_row(a, block).map_err(|e| e.kind),
+                Err(TypeErrorKind::KindMismatch {
+                    kind: Kind::Data,
+                    ..
+                })
+            ));
+        }
+    }
+
     #[test]
     fn generalize_instantiate_and_import_preserve_quantified_weak_and_cyclic_nodes() {
         let mut u = Unifier::new();

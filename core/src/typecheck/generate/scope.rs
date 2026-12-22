@@ -386,915 +386,255 @@ impl Generator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{CommandName, CommandWord};
     use crate::source::FileId;
-    use crate::syntax::{Name, Redirects};
+    use crate::test_helper::{core_schemes, rc_source};
     use crate::ty::Ty;
-    use crate::typecheck::generate::tests::{generator, refused, shown, solved};
-    use crate::typecheck::generate::{exec_node, lambda_comp};
+    use crate::typecheck::Unit;
+    use crate::typecheck::tests::{accepts, check, refuses};
 
-    static OPTIONAL: Table = Table {
-        form: "custom",
-        keys: &[Key {
-            label: "flag",
-            holds: Holds::At(|_| Ty::bool()),
-            blank: None,
-            reason: None,
-        }],
-        total: false,
-    };
-
-    static TOTAL: Table = Table {
-        form: "custom",
-        keys: OPTIONAL.keys,
-        total: true,
-    };
-
-    static EMPTY: Table = Table {
-        form: "custom",
-        keys: &[],
-        total: false,
-    };
-
-    fn file_errors(source: &str, table: &'static Table) -> Vec<crate::TypeError> {
-        match crate::compile::compile_and_typecheck(
-            source,
-            crate::test_helper::core_schemes(),
-            FileId::DUMMY,
-            None,
-            crate::typecheck::Unit::Host(table),
-            &mut crate::compile::no_modules,
-        ) {
-            Ok(_) => Vec::new(),
-            Err(crate::compile::CompileError::Types(errors)) => errors,
-            Err(error) => panic!("{source}: {error:?}"),
+    const fn flag(form: &'static str, total: bool) -> Table {
+        Table {
+            form,
+            keys: &[Key {
+                label: "flag",
+                holds: Holds::At(|_| Ty::bool()),
+                blank: None,
+                reason: None,
+            }],
+            total,
         }
     }
+    static OPTIONAL: Table = flag("custom", false);
+    static TOTAL: Table = flag("custom", true);
 
-    fn fields(entries: Vec<(&str, Spanned<Val>)>) -> Arc<FieldsNode> {
-        FieldsNode::from_entries(
-            entries
-                .into_iter()
-                .map(|(key, value)| (Name::from(key), value)),
-        )
-    }
-
-    fn at(start: u32) -> Span {
-        Span::new(FileId::DUMMY, start, start + 1)
-    }
-
-    fn node(start: u32, item: CompKind) -> Comp {
-        Spanned::new(at(start), item)
-    }
-
-    fn command(start: u32, name: &str) -> Comp {
-        node(
-            start,
-            exec_node(
-                &CommandWord::Name(CommandName::Bare(name.into())),
-                Box::default(),
-                Redirects::default(),
-                None,
-            ),
-        )
-    }
-
-    fn block(comp: Comp) -> Val {
-        Val::thunk(Arc::new(comp))
-    }
-
-    fn arm(params: &[&str], body: Comp) -> Val {
-        block(lambda_comp(
-            body.span,
-            params.iter().map(|name| (*name).into()).collect(),
-            body.item,
-        ))
+    fn rc_file() -> Unit {
+        Unit::Host(declared(Form::Rc))
     }
 
     #[test]
-    fn within_grant_guard_and_gather_preserve_the_body_producer() {
-        for output in [false, true] {
-            for form in 0..4 {
-                let mut generator = generator();
-                let comp = if output {
-                    command(1, "emit")
-                } else {
-                    node(1, CompKind::Return(Val::Int(1)))
-                };
-                let guard_body = arm(&["resource"], comp.clone());
-                let body = block(comp);
-                let opts = FieldsNode::new(Fields::new());
-                let (cty, _) = match form {
-                    0 => generator.within(&opts, &body, None),
-                    1 => generator.grant(&opts, &body, None),
-                    2 => generator.guard(
-                        Some(at(0)),
-                        &block(node(0, CompKind::Return(Val::Unit))),
-                        &guard_body,
-                        &arm(&["resource", "end"], command(2, "release")),
-                        None,
-                    ),
-                    _ => generator.gather(&body, None),
-                };
-                let u = solved(generator);
-                assert_eq!(
-                    u.shown_comp(cty),
-                    if output { "Command" } else { "Returns Integer" }
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn scope_bodies_require_ready_thunks_and_guard_release_is_checked_independently() {
-        let mut generator = generator();
-        generator.gather(&Val::Int(1), None);
-        generator.guard(
-            None,
-            &block(node(1, CompKind::Return(Val::Int(1)))),
-            &arm(&["resource"], node(2, CompKind::Return(Val::Int(1)))),
-            &arm(&["resource"], node(3, CompKind::Return(Val::Unit))),
-            None,
-        );
-        let errors = refused(generator).1;
-        assert_eq!(errors.len(), 2, "{errors:?}");
-        assert!(matches!(errors[0].reason, Some(Reason::ScopeBody)));
-        assert!(matches!(errors[1].reason, Some(Reason::GuardRelease)));
-    }
-
-    #[test]
-    fn audit_keeps_the_raw_output_unit_instead_of_capturing_text() {
-        let mut generator = generator();
-        let (cty, item) = generator.audit(&block(command(1, "emit")));
-        assert!(matches!(item, CompKind::Audit { .. }));
-        let mut u = solved(generator);
-        let unit = u.unit();
-        let expected = audit_record(&mut u, unit);
-        assert_eq!(
-            u.shown_comp(cty),
-            format!("Returns {}", u.shown_ty(expected))
-        );
-    }
-
-    #[test]
-    fn spawn_preserves_the_child_grade_in_its_handle_and_title_span() {
-        let mut generator = generator();
-        let (cty, item) = generator.spawn(
-            Some(&Spanned::new(at(1), Val::String("child".into()))),
-            &block(command(2, "emit")),
-        );
-        let CompKind::Spawn {
-            title: Some(title), ..
-        } = item
-        else {
-            panic!("spawn title preserved")
-        };
-        assert_eq!(title.span, Some(at(1)));
-        let u = solved(generator);
-        assert_eq!(u.shown_comp(cty), "Returns Handle Command");
-
-        let mut generator = self::generator();
-        generator.spawn(
-            Some(&Spanned::new(at(4), Val::Int(1))),
-            &block(command(5, "emit")),
-        );
-        let errors = refused(generator).1;
-        assert_eq!(errors.len(), 1, "{errors:?}");
-        assert_eq!(errors[0].pos, Some(at(4)));
-        assert!(matches!(errors[0].reason, Some(Reason::SpawnTitle)));
-    }
-
-    #[test]
-    fn options_check_in_source_order_but_keep_their_original_field_order() {
-        static TABLE: Table = Table {
-            form: "test scope",
-            keys: &[
-                Key {
-                    label: "later",
-                    holds: Holds::At(|_| Ty::string()),
-                    blank: None,
-                    reason: None,
-                },
-                Key {
-                    label: "early",
-                    holds: Holds::At(|_| Ty::bool()),
-                    blank: None,
-                    reason: None,
-                },
-                Key {
-                    label: "absent",
-                    holds: Holds::At(|_| Ty::string()),
-                    blank: None,
-                    reason: None,
-                },
+    fn a_partial_table_accepts_written_records_unit_and_empty_files() {
+        accepts(
+            Unit::Host(&OPTIONAL),
+            &[
+                "[flag: true]",
+                "let value = 7; echo preparing; let value = true; return [flag: $value]",
+                "return [flag: !{ return true }]",
+                "()",
+                "return",
+                "",
             ],
-            total: true,
-        };
-        let mut generator = generator();
-        let opts = fields(vec![
-            ("later", Spanned::new(at(5), Val::Int(1))),
-            ("early", Spanned::new(at(2), Val::Int(2))),
-        ]);
-        let nodes = generator.check_options(&opts, &TABLE, None);
-        assert_eq!(nodes.shape()["later"].span, Some(at(5)));
-        assert_eq!(nodes.shape()["early"].span, Some(at(2)));
-        let errors = refused(generator).1;
-        assert_eq!(errors.len(), 3, "{errors:?}");
-        assert!(errors.iter().any(|error| matches!(
-            &error.kind, TypeErrorKind::OptionsMissing { missing, .. } if missing == &["absent"]
-        )));
-        let positions: Vec<_> = errors.iter().filter_map(|error| error.pos).collect();
-        assert_eq!(positions, [at(2), at(5)]);
-    }
-
-    #[test]
-    fn grant_options_keep_unknown_and_vocabulary_refusals_distinct() {
-        let mut generator = generator();
-        let caps = fields(vec![
-            ("missing", Spanned::new(at(1), Val::Unit)),
-            ("detach", Spanned::new(at(2), Val::Bool(true))),
-            ("net", Spanned::new(at(3), Val::Int(1))),
-        ]);
-        generator.grant(&caps, &block(command(4, "emit")), None);
-        let errors = refused(generator).1;
-        assert_eq!(errors.len(), 3, "{errors:?}");
-        assert!(matches!(errors[0].kind, TypeErrorKind::UnknownKey { .. }));
-        assert!(matches!(
-            &errors[1].kind,
-            TypeErrorKind::UnknownKey { key, .. } if key == "detach"
-        ));
-        assert!(matches!(errors[2].reason, Some(Reason::Vocabulary(_))));
-        assert_eq!(errors[2].pos, Some(at(3)));
-    }
-
-    #[test]
-    fn written_nested_tables_constrain_their_values_at_the_form() {
-        let mut generator = generator();
-        let unknown = generator.u.fresh_ty();
-        generator.bind_mono("targets".into(), unknown);
-        let caps = fields(vec![(
-            "exec",
-            Spanned::new(
-                at(1),
-                Val::record(vec![(
-                    "allow".into(),
-                    Spanned::new(at(2), Val::Variable("targets".into())),
-                )]),
-            ),
-        )]);
-        generator.grant(&caps, &block(command(3, "emit")), None);
-        let string = generator.u.string();
-        assert!(!generator.equate(unknown, string, &Reason::Argument));
-        let (store, errors) = refused(generator);
-        let [error] = &errors[..] else {
-            panic!("{errors:?}")
-        };
-        assert!(matches!(error.kind, TypeErrorKind::TyMismatch { .. }));
-        assert_eq!(
-            store.shown_ty(unknown),
-            shown(&Ty::list(
-                crate::typecheck::table::EXEC_TARGET.ty(&mut Binders::default())
-            ))
         );
     }
 
+    /// A partial table's file writes its clauses at its tail; any other tail
+    /// is refused there, by what it is, and a hoisted one by its own text.
     #[test]
-    fn bound_nested_tables_are_refused_without_guessing_their_contents() {
-        let mut generator = generator();
-        let unknown = generator.u.fresh_ty();
-        generator.bind_mono("caps".into(), unknown);
-        let caps = fields(vec![(
-            "exec",
-            Spanned::new(at(2), Val::Variable("caps".into())),
-        )]);
-        generator.grant(&caps, &block(command(3, "emit")), None);
-        let string = generator.u.string();
-        assert!(generator.equate(unknown, string, &Reason::Argument));
-        let (store, errors) = refused(generator);
-        let [error] = &errors[..] else {
-            panic!("{errors:?}")
-        };
-        assert!(matches!(&error.kind, TypeErrorKind::TableNotWritten {
-            key: "exec", found: Unwritten::Variable(name), ..
-        } if name == "caps"));
-        assert_eq!(error.pos, Some(at(2)));
-        assert_eq!(store.shown_ty(unknown), "String");
-    }
-
-    #[test]
-    fn within_installs_named_arms_only_for_its_body_and_keeps_arm_spans() {
-        let mut generator = generator();
-        generator.env.bind_handler("outer".into());
-        let entries = fields(vec![(
-            "tool",
-            Spanned::new(
-                at(1),
-                block(node(
-                    2,
-                    CompKind::Lam {
-                        param: "args".into(),
-                        body: Arc::new(command(3, "tool")),
-                    },
-                )),
-            ),
-        )]);
-        let opts = fields(vec![("handlers", Spanned::new(at(0), Val::Map(entries)))]);
-        let (cty, item) = generator.within(&opts, &block(command(4, "tool")), None);
-        let CompKind::Within { opts, .. } = item else {
-            panic!("within preserved")
-        };
-        let Val::Map(entries) = &opts.shape()["handlers"].item else {
-            panic!("handler map preserved")
-        };
-        assert_eq!(entries.shape()["tool"].span, Some(at(1)));
-        assert!(generator.env.is_handled("outer"));
-        assert!(!generator.env.is_handled("tool"));
-        assert!(generator.env.lookup_scheme("args").is_none());
-        let u = solved(generator);
-        assert_eq!(u.shown_comp(cty), "Command");
-    }
-
-    #[test]
-    fn written_handler_maps_bind_labels_for_body_diagnostics_but_bound_maps_do_not() {
-        for (source, handled) in [
-            (
-                "within [handlers: [:, tool: { |args| echo ...$args }]] { tool () }",
-                true,
-            ),
-            (
-                "let h = [:, tool: { |args| echo ...$args }]; within [handlers: $h] { tool () }",
-                false,
-            ),
-        ] {
-            let errors = crate::compile::compile_and_typecheck(
-                source,
-                crate::test_helper::core_schemes(),
-                FileId::DUMMY,
-                None,
-                crate::typecheck::Unit::Script,
-                &mut crate::compile::no_modules,
-            )
-            .expect_err("unit is not a command argument");
-            let crate::compile::CompileError::Types(errors) = errors else {
-                panic!("{source}: {errors:?}")
-            };
-            let [error] = &errors[..] else {
-                panic!("one argv refusal: {errors:?}")
-            };
-            assert!(matches!(
-                error.kind,
-                TypeErrorKind::ExecArgNotText { handled: found, .. } if found == handled
-            ));
-        }
+    fn a_partial_table_refuses_an_unwritten_tail_by_its_shape() {
+        const LET: &str = "end the file in `return [flag: …]`, or `return ()`";
+        const COMPUTED: &str = "compute only the values: `return [flag: $value, …]`";
+        refuses(
+            Unit::Host(&OPTIONAL),
+            &[
+                (
+                    "let cfg = [flag: true]; return $cfg",
+                    "T0077",
+                    "`$cfg` cannot stand",
+                    "$cfg",
+                ),
+                (
+                    "echo hi; let cfg = 1; return $cfg",
+                    "T0077",
+                    "`$cfg` cannot stand",
+                    "$cfg",
+                ),
+                (
+                    "echo hi; !{ return [flag: true] }",
+                    "T0077",
+                    COMPUTED,
+                    "!{ return [flag: true] }",
+                ),
+                (
+                    "return !{ return [flag: true] }",
+                    "T0077",
+                    COMPUTED,
+                    "!{ return [flag: true] }",
+                ),
+                (
+                    "let c = [flag: true]; [...$c, flag: false]",
+                    "T0077",
+                    "write each key",
+                    "[...$c, flag: false]",
+                ),
+                (
+                    "let c = [flag: true]; return [...$c, flag: false]",
+                    "T0077",
+                    "write each key",
+                    "[...$c, flag: false]",
+                ),
+                ("return [:]", "T0077", "not a map", "[:]"),
+                (
+                    "let k = 'flag'; return [$k: true]",
+                    "T0077",
+                    "not a map",
+                    "[$k: true]",
+                ),
+                ("return []", "T0077", "`[]` is the empty list", "[]"),
+                (
+                    "return { [flag: true] }",
+                    "T0077",
+                    "not a block",
+                    "{ [flag: true] }",
+                ),
+                ("let value = 1", "T0077", LET, "let value = 1"),
+                ("return 7", "T0077", LET, "7"),
+                (
+                    "return [flag: true, flag: false]",
+                    "T0022",
+                    "'flag' twice",
+                    "false",
+                ),
+            ],
+        );
+        // A refused tail is still checked.
+        let errors = check(Unit::Host(&OPTIONAL), core_schemes(), "!1").unwrap_err();
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(matches!(errors[1].reason, Some(Reason::ForceOperand)));
     }
 
     #[test]
     fn unwritten_classification_is_syntactic_and_never_prints_synthetic_names() {
-        use crate::ir::synthetic;
+        let at = Span::new(FileId::DUMMY, 0, 1);
+        let block = Val::thunk(Arc::new(Spanned::new(at, CompKind::Return(Val::Unit))));
         for (value, found) in [
-            (Val::Variable(synthetic("tail", 0)), Unwritten::Computed),
             (
-                block(node(
-                    1,
-                    CompKind::Return(arm(&["inner"], node(2, CompKind::Return(Val::Unit)))),
-                )),
-                Unwritten::Block { params: 0 },
+                Val::Variable(crate::ir::synthetic("tail", 0)),
+                Unwritten::Computed,
             ),
+            (block, Unwritten::Block { params: 0 }),
             (Val::Unit, Unwritten::Unit),
         ] {
             assert_eq!(Unwritten::of(&value), found);
-            assert_eq!(unwritten(&node(0, CompKind::Return(value))), found);
+            assert_eq!(unwritten(&Spanned::new(at, CompKind::Return(value))), found);
         }
+        let grant = Unit::Host(declared(Form::Grant));
+        let src = "let c = [allow: []]; return [exec: [...$c, allow: []]]";
+        let at = "[...$c, allow: []]";
+        refuses(grant, &[(src, "T0079", "`exec` is a table", at)]);
+        let error = &check(grant, core_schemes(), src).unwrap_err()[0];
+        assert_eq!(error.kind.render_label(), "a computed value hides its keys");
+        assert!(!error.to_string().contains('%'), "{error}");
     }
 
+    /// A total table's file ends in any value of its type, checked in every
+    /// arm of a join against the table.
     #[test]
-    fn hoisted_tails_require_a_synthetic_name_returned_unchanged() {
-        let name = crate::ir::synthetic("tail", 0);
-        for (pattern, value, expected) in [
-            (
-                Pattern::Name(name.clone()),
-                Val::Variable(name.clone()),
-                true,
-            ),
-            (
-                Pattern::Name("tail".into()),
-                Val::Variable("tail".into()),
-                false,
-            ),
-            (
-                Pattern::Name(name.clone()),
-                Val::Variable("other".into()),
-                false,
-            ),
-            (Pattern::Name(name), Val::Unit, false),
-            (Pattern::Wildcard, Val::Unit, false),
-        ] {
-            let comp = node(
-                0,
-                CompKind::bind(
-                    pattern,
-                    node(1, CompKind::Return(Val::Unit)),
-                    node(2, CompKind::Return(value)),
-                ),
-            );
-            let rhs = hoisted_tail(&comp);
-            assert_eq!(rhs.is_some(), expected);
-            if let Some(rhs) = rhs {
-                let CompKind::Bind { comp, .. } = &comp.item else {
-                    panic!("constructed bind")
-                };
-                assert!(std::ptr::eq(rhs, comp.as_ref()));
-            }
-        }
-        assert!(hoisted_tail(&node(0, CompKind::Return(Val::Unit))).is_none());
-    }
-
-    #[test]
-    fn rejected_tails_still_check_their_computations() {
-        let mut generator = generator();
-        generator.file_options(&node(1, CompKind::Force(Val::Int(1))), &OPTIONAL);
-        let errors = refused(generator).1;
-        assert_eq!(errors.len(), 2, "{errors:?}");
-        assert!(matches!(
-            errors[0].kind,
-            TypeErrorKind::OptionsNotWritten { .. }
-        ));
-        assert!(matches!(errors[1].reason, Some(Reason::ForceOperand)));
-        assert_eq!(errors[1].pos, Some(at(1)));
-    }
-
-    #[test]
-    fn file_options_accept_written_records_unit_and_empty_files() {
-        for source in [
-            "[flag: true]",
-            "return [flag: true]",
-            "let value = 7; echo preparing; let value = true; return [flag: $value]",
-            "return [flag: !{ return true }]",
-            "()",
-            "return ()",
-            "return",
-            "",
-        ] {
-            assert!(file_errors(source, &OPTIONAL).is_empty(), "{source}");
-        }
-    }
-
-    #[test]
-    fn a_total_table_written_as_unit_or_an_empty_file_misses_every_key() {
-        for source in ["return ()", ""] {
-            let errors = file_errors(source, &TOTAL);
-            let [error] = &errors[..] else {
-                panic!("{source}: {errors:?}")
-            };
-            assert!(
-                matches!(&error.kind, TypeErrorKind::OptionsMissing { missing, .. } if missing == &["flag"])
-            );
-        }
-    }
-
-    #[test]
-    fn file_options_rebuild_the_written_value_and_keep_its_spans() {
-        for value in [
-            Val::Unit,
-            Val::record(vec![("flag".into(), Spanned::new(at(2), Val::Bool(true)))]),
-        ] {
-            let mut generator = generator();
-            let comp = generator.file_options(&node(1, CompKind::Return(value.clone())), &OPTIONAL);
-            assert_eq!(comp.span, Some(at(1)));
-            if let CompKind::Return(Val::Record(fields)) = &comp.item {
-                assert_eq!(fields.shape()["flag"].span, Some(at(2)));
-                assert!(matches!(fields.shape()["flag"].item, Val::Bool(true)));
-            }
-            solved(generator);
-            assert_eq!(comp.item, CompKind::Return(value));
-        }
-    }
-
-    #[test]
-    fn file_options_refuse_each_unwritten_tail_shape() {
-        for (source, found) in [
-            (
+    fn a_total_table_checks_its_tail_through_joins() {
+        accepts(
+            Unit::Host(&TOTAL),
+            &[
+                "echo preparing; return [flag: !{ return true }]",
+                "if true { let v = true; return [flag: $v] } else { return [flag: false] }",
+                "let s = `on; case $s [`on: { |_| [flag: true] }, `off: { |_| [flag: false] }]",
                 "let cfg = [flag: true]; return $cfg",
-                Unwritten::Variable("cfg".into()),
-            ),
-            ("return !{ return [flag: true] }", Unwritten::Computed),
-            ("return [:]", Unwritten::Map),
-            ("let key = 'flag'; return [$key: true]", Unwritten::Map),
-            ("return []", Unwritten::List),
-            ("let xs = []; return [...$xs]", Unwritten::List),
-            ("return { [flag: true] }", Unwritten::Block { params: 0 }),
-            (
-                "return { |a b| [flag: true] }",
-                Unwritten::Block { params: 2 },
-            ),
-            ("let value = 1", Unwritten::Let),
-            ("return 7", Unwritten::Value),
-        ] {
-            let errors = file_errors(source, &OPTIONAL);
-            let [error] = &errors[..] else {
-                panic!("{source}: {errors:?}")
-            };
-            assert!(
-                matches!(&error.kind, TypeErrorKind::OptionsNotWritten {
-                found: actual, unit_ok: true, ..
-            } if actual == &found),
-                "{source}: {error:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn both_bare_and_returned_spreads_are_classified_at_the_spread() {
-        for tail in ["[...$cfg, flag: false]", "return [...$cfg, flag: false]"] {
-            let source = format!("let cfg = [flag: true]; {tail}");
-            let errors = file_errors(&source, &OPTIONAL);
-            let [error] = &errors[..] else {
-                panic!("{source}: {errors:?}")
-            };
-            assert!(matches!(
-                error.kind,
-                TypeErrorKind::OptionsNotWritten {
-                    found: Unwritten::Spread,
-                    ..
-                }
-            ));
-            let pos = error.pos.expect("spread tail");
-            assert_eq!(
-                &source[pos.start as usize..pos.end as usize],
-                "[...$cfg, flag: false]"
-            );
-            assert_eq!(
-                error.kind.render_label(),
-                "a spread hides which keys it brings"
-            );
-        }
-    }
-
-    #[test]
-    fn computed_tail_diagnostics_exclude_return() {
-        for tail in [
-            "!{ return [flag: true] }",
-            "return !{ return [flag: true] }",
-        ] {
-            let source = format!("echo preparing; {tail}");
-            let errors = file_errors(&source, &OPTIONAL);
-            let [error] = &errors[..] else {
-                panic!("{source}: {errors:?}")
-            };
-            assert!(matches!(
-                error.kind,
-                TypeErrorKind::OptionsNotWritten {
-                    found: Unwritten::Computed,
-                    ..
-                }
-            ));
-            let pos = error.pos.expect("computed tail");
-            assert_eq!(
-                &source[pos.start as usize..pos.end as usize],
-                "!{ return [flag: true] }"
-            );
-        }
-    }
-
-    #[test]
-    fn rejected_hoisted_tails_keep_full_node_spans_but_diagnose_the_rhs() {
-        let mut generator = generator();
-        let name = crate::ir::synthetic("tail", 0);
-        let source = node(
-            0,
-            CompKind::bind(
-                Pattern::Name(name.clone()),
-                node(
-                    3,
-                    CompKind::Force(block(node(4, CompKind::Return(Val::Unit)))),
-                ),
-                node(9, CompKind::Return(Val::Variable(name))),
-            ),
-        );
-        let comp = generator.file_options(&source, &OPTIONAL);
-        assert_eq!(comp.span, Some(at(0)));
-        let CompKind::Bind {
-            comp: rhs, rest, ..
-        } = &comp.item
-        else {
-            panic!("hoisted bind preserved")
-        };
-        assert_eq!(rhs.span, Some(at(3)));
-        assert_eq!(rest.span, Some(at(9)));
-        let errors = refused(generator).1;
-        let [error] = &errors[..] else {
-            panic!("{errors:?}")
-        };
-        assert!(matches!(
-            error.kind,
-            TypeErrorKind::OptionsNotWritten {
-                found: Unwritten::Computed,
-                ..
-            }
-        ));
-        assert_eq!(error.pos, Some(at(3)));
-    }
-
-    #[test]
-    fn nested_spreads_are_computed_and_never_name_the_hoisted_binder() {
-        for source in [
-            "let cfg = [allow: [], deny: []]; grant [exec: [...$cfg, deny: []]] { echo ok }; return ()",
-            "let cfg = [allow: [], deny: []]; return [exec: [...$cfg, deny: []]]",
-        ] {
-            let errors = file_errors(source, declared(Form::Grant));
-            let [error] = &errors[..] else {
-                panic!("{source}: {errors:?}")
-            };
-            assert!(matches!(
-                error.kind,
-                TypeErrorKind::TableNotWritten {
-                    key: "exec",
-                    found: Unwritten::Computed,
-                    ..
-                }
-            ));
-            assert_eq!(error.kind.render_label(), "a computed value hides its keys");
-            for text in [
-                error.message(),
-                error.kind.render_label(),
-                error.hint().expect("rewrite"),
-            ] {
-                assert!(!text.contains('%'), "{text}");
-            }
-            let pos = error.pos.expect("nested value");
-            assert_eq!(
-                &source[pos.start as usize..pos.end as usize],
-                "[...$cfg, deny: []]"
-            );
-        }
-    }
-
-    #[test]
-    fn file_options_preserve_exact_tail_spans_through_bind_and_seq() {
-        for prefix in 0..2 {
-            let mut generator = generator();
-            let unit = generator.u.unit();
-            generator.bind_mono("cfg".into(), unit);
-            let tail = node(9, CompKind::Return(Val::Variable("cfg".into())));
-            let comp = match prefix {
-                0 => node(
-                    0,
-                    CompKind::bind(
-                        Pattern::Name("value".into()),
-                        node(1, CompKind::Return(Val::Int(1))),
-                        tail,
-                    ),
-                ),
-                _ => node(
-                    0,
-                    CompKind::Seq {
-                        first: Arc::new(command(1, "echo")),
-                        rest: Arc::new(tail),
-                    },
-                ),
-            };
-            generator.file_options(&comp, &OPTIONAL);
-            let errors = refused(generator).1;
-            let [error] = &errors[..] else {
-                panic!("{errors:?}")
-            };
-            assert!(
-                matches!(&error.kind, TypeErrorKind::OptionsNotWritten { found: Unwritten::Variable(name), .. } if name == "cfg")
-            );
-            assert_eq!(error.pos, Some(at(9)));
-        }
-    }
-
-    #[test]
-    fn missing_keys_are_located_at_the_terminal_record() {
-        static TABLE: Table = Table {
-            form: "custom",
-            keys: &[
-                Key {
-                    label: "flag",
-                    holds: Holds::At(|_| Ty::bool()),
-                    blank: None,
-                    reason: None,
-                },
-                Key {
-                    label: "other",
-                    holds: Holds::At(|_| Ty::bool()),
-                    blank: None,
-                    reason: None,
-                },
             ],
-            total: true,
-        };
-        for source in [
-            "echo preparing; return [other: true]",
-            "if true { echo preparing; [other: true] } else { [flag: true, other: true] }",
-        ] {
-            let errors = file_errors(source, &TABLE);
-            let [error] = &errors[..] else {
-                panic!("{source}: {errors:?}")
-            };
-            assert!(
-                matches!(&error.kind, TypeErrorKind::OptionsMissing { missing, .. } if missing == &["flag"])
-            );
-            let pos = error.pos.expect("terminal record");
-            assert_eq!(
-                &source[pos.start as usize..pos.end as usize],
-                "[other: true]"
-            );
-        }
-    }
-
-    #[test]
-    fn written_options_refuse_duplicate_keys_at_the_second_value() {
-        for (source, table, value) in [
-            ("return [flag: true, flag: false]", &OPTIONAL, "false"),
-            (
-                "return [exec: [allow: [], allow: []]]",
-                declared(Form::Grant),
-                "[]",
-            ),
-        ] {
-            let errors = file_errors(source, table);
-            let [error] = &errors[..] else {
-                panic!("{source}: {errors:?}")
-            };
-            assert!(matches!(error.kind, TypeErrorKind::DuplicateField { .. }));
-            let pos = error.pos.expect("second value");
-            assert_eq!(pos.start as usize, source.rfind(value).unwrap());
-            assert_eq!(&source[pos.start as usize..pos.end as usize], value);
-        }
-    }
-
-    #[test]
-    fn unwritten_tails_carry_totality_and_the_offering() {
-        for (table, source, offering, unit_ok) in [
-            (&TOTAL, "let value = true", &["flag"][..], false),
-            (&OPTIONAL, "return 7", &["flag"][..], true),
-            (&EMPTY, "return 7", &[][..], true),
-        ] {
-            let errors = file_errors(source, table);
-            let [error] = &errors[..] else {
-                panic!("{source}: {errors:?}")
-            };
-            assert!(
-                matches!(&error.kind, TypeErrorKind::OptionsNotWritten {
-                    offered, unit_ok: actual, ..
-                } if offered == offering && *actual == unit_ok),
-                "{source}: {error:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_total_tail_checks_through_let_if_and_case_arms() {
-        for source in [
-            "echo preparing; return [flag: !{ return true }]",
-            "if true { let v = true; return [flag: $v] } else { return [flag: false] }",
-            "let s = `on; case $s [`on: { |_| let v = true; [flag: $v] }, `off: { |_| [flag: false] }]",
-            "let cfg = [flag: true]; return $cfg",
-        ] {
-            assert!(file_errors(source, &TOTAL).is_empty(), "{source}");
-        }
-        for source in [
-            "if true { let v = 1; return [flag: $v] } else { return [flag: false] }",
-            "let s = `on; case $s [`on: { |_| let v = 1; [flag: $v] }]",
-        ] {
-            let errors = file_errors(source, &TOTAL);
-            let [error] = &errors[..] else {
-                panic!("{source}: {errors:?}")
-            };
-            assert!(
-                matches!(
-                    &error.reason,
-                    Some(Reason::OptionField {
-                        form: "custom",
-                        key: "flag"
-                    })
+        );
+        const MISSING: &str = "`custom` is missing required keys: flag";
+        refuses(
+            Unit::Host(&TOTAL),
+            &[
+                ("", "T0081", MISSING, ""),
+                ("return ()", "T0081", MISSING, "()"),
+                (
+                    "if true { let v = 1; return [flag: $v] } else { return [flag: false] }",
+                    "T0010",
+                    "",
+                    "$v",
                 ),
-                "{source}: {error:?}"
-            );
-            let pos = error.pos.expect("the key's value");
-            assert_eq!(&source[pos.range()], "$v");
-        }
+                (
+                    "case `on () [`on: { |_| let v = 1; [flag: $v] }]",
+                    "T0010",
+                    "",
+                    "$v",
+                ),
+            ],
+        );
+        // `()` cannot stand for a total table.
+        let error = &check(Unit::Host(&TOTAL), core_schemes(), "let v = 1").unwrap_err()[0];
+        assert_eq!(
+            error.hint().as_deref(),
+            Some("end the file in `return [flag: …]`")
+        );
     }
 
-    /// The rc's record literal, its blanks written, without the keys `omitted`.
-    fn rc_record(omitted: &[&str]) -> String {
-        let rc = crate::test_helper::rc_source(&[]);
+    /// The rc's record literal with `fields` over its blanks, and the same
+    /// without `bell`.
+    fn rc_record(fields: &[(&str, &str)]) -> String {
+        let rc = rc_source(fields);
         rc.strip_prefix("return ")
             .expect("rc_source returns its record")
-            .lines()
-            .filter(|line| {
-                !omitted
-                    .iter()
-                    .any(|label| line.trim_start().starts_with(&format!("{label}:")))
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    fn rc_errors(source: &str) -> Vec<crate::TypeError> {
-        file_errors(source, declared(Form::Rc))
-    }
-
-    #[test]
-    fn computed_rc_values_check_against_the_rcs_type() {
-        for source in [
-            format!("let cfg = {}\nreturn $cfg", rc_record(&[])),
-            format!(
-                "let base = {}\nreturn [...$base, bell: true]",
-                rc_record(&[])
-            ),
-            format!(
-                "let l = [open-files: `inherit, core-bytes: `inherit, stack-bytes: `inherit]\n{}",
-                crate::test_helper::rc_source(&[("limits", "$l")])
-            ),
-        ] {
-            let errors = rc_errors(&source);
-            assert!(errors.is_empty(), "{source}: {errors:?}");
-        }
-    }
-
-    #[test]
-    fn a_missing_rc_key_is_one_error_written_or_bound() {
-        let record = rc_record(&["bell"]);
-        let errors = rc_errors(&format!("return {record}"));
-        let [error] = &errors[..] else {
-            panic!("{errors:?}")
-        };
-        assert!(
-            matches!(&error.kind, TypeErrorKind::OptionsMissing { missing, .. } if missing == &["bell"]),
-            "{error:?}"
-        );
-        let errors = rc_errors(&format!("let cfg = {record}\nreturn $cfg"));
-        let [error] = &errors[..] else {
-            panic!("{errors:?}")
-        };
-        assert!(
-            matches!(error.reason, Some(Reason::Declared(table)) if std::ptr::eq(table, declared(Form::Rc))),
-            "{error:?}"
-        );
-        assert!(error.message().contains("bell"), "{error:?}");
-    }
-
-    #[test]
-    fn a_computed_limits_missing_a_key_is_worded_by_rc_limits() {
-        let source = format!(
-            "let l = [open-files: `inherit, stack-bytes: `inherit]\n{}",
-            crate::test_helper::rc_source(&[("limits", "$l")])
-        );
-        let errors = rc_errors(&source);
-        let [error] = &errors[..] else {
-            panic!("{errors:?}")
-        };
-        assert!(
-            matches!(error.reason, Some(Reason::Declared(table)) if table.form == "rc limits"),
-            "{error:?}"
-        );
-        assert!(error.message().contains("core-bytes"), "{error:?}");
-        let pos = error.pos.expect("the key's value");
-        assert_eq!(&source[pos.range()], "$l");
-    }
-
-    #[test]
-    fn an_rc_ending_in_a_let_does_not_offer_unit() {
-        let errors = rc_errors(&format!(
-            "{}\nlet done = true",
-            crate::test_helper::rc_source(&[])
-        ));
-        let [error] = &errors[..] else {
-            panic!("{errors:?}")
-        };
-        assert!(
-            matches!(
-                error.kind,
-                TypeErrorKind::OptionsNotWritten {
-                    found: Unwritten::Let,
-                    unit_ok: false,
-                    ..
-                }
-            ),
-            "{error:?}"
-        );
-        assert_eq!(error.kind.code(), "T0077");
-        assert!(
-            !error.hint().is_some_and(|hint| hint.contains("return ()")),
-            "{error:?}"
-        );
-    }
-
-    /// The rc's record literal with `fields` written over its blanks.
-    fn rc_with(fields: &[(&str, &str)]) -> String {
-        crate::test_helper::rc_source(fields)
-            .strip_prefix("return ")
-            .expect("rc_source returns its record")
             .to_owned()
+    }
+
+    fn without_bell() -> String {
+        let full = rc_record(&[]);
+        let kept = full
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("bell:"));
+        kept.collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn a_computed_rc_is_checked_against_the_rcs_type() {
+        let full = rc_record(&[]);
+        let limits = |fields: &str| {
+            let rc = rc_source(&[("limits", "$l")]);
+            format!("let l = [{fields}open-files: `inherit, stack-bytes: `inherit]\n{rc}")
+        };
+        accepts(
+            rc_file(),
+            &[
+                &format!("let cfg = {full}\nreturn $cfg"),
+                &format!("let base = {full}\nreturn [...$base, bell: true]"),
+                &limits("core-bytes: `inherit, "),
+            ],
+        );
+        refuses(rc_file(), &[(&limits(""), "T0021", "core-bytes", "$l")]);
+
+        // Written, bound or produced, the missing key is one error, with its blank.
+        let short = without_bell();
+        let bound = format!("let full = {full}\nlet cfg = {short}\nlet run = {{ return $cfg }}\n");
+        for (tail, code) in [
+            (format!("return {short}"), "T0081"),
+            (
+                format!("if true {{ return $full }} else {{ return {short} }}"),
+                "T0081",
+            ),
+            (
+                format!("case `on () [`on: {{ |_| return {short} }}]"),
+                "T0081",
+            ),
+            (
+                format!("try {{ return $full }} {{ |_| return {short} }}"),
+                "T0081",
+            ),
+            ("return $cfg".to_owned(), "T0021"),
+            ("!$run".to_owned(), "T0021"),
+            ("if true { return $full } else $run".to_owned(), "T0021"),
+        ] {
+            let errors = check(rc_file(), core_schemes(), &format!("{bound}{tail}")).unwrap_err();
+            let [error] = &errors[..] else {
+                panic!("{tail}: {errors:?}")
+            };
+            assert_eq!(error.kind.code(), code, "{tail}: {error:?}");
+            let hint = error.hint().expect("the missing key's blank");
+            assert!(hint.contains("bell: false"), "{tail}: {hint}");
+        }
     }
 
     #[test]
     fn a_literal_rc_is_accepted_exactly_when_the_same_rc_bound_is() {
         let startup =
-            |result: &str| rc_with(&[("startup", &format!("`set {{ return {result} }}"))]);
+            |result: &str| rc_record(&[("startup", &format!("`set {{ return {result} }}"))]);
         for (second, accepted) in [("2", true), ("'x'", false)] {
             let (a, b) = (startup("1"), startup(second));
             for source in [
@@ -1303,185 +643,34 @@ mod tests {
                 format!("let a = {a}\nif true {{ return $a }} else {{ return {b} }}"),
                 format!("let a = {a}\nlet b = {b}\nif true {{ return $a }} else {{ return $b }}"),
             ] {
-                let errors = rc_errors(&source);
-                assert_eq!(errors.is_empty(), accepted, "{source}: {errors:?}");
+                let checked = check(rc_file(), core_schemes(), &source);
+                assert_eq!(checked.is_ok(), accepted, "{source}: {checked:?}");
             }
         }
     }
 
+    /// A written list is checked element by element; one with a spread is
+    /// computed, so its key meets it whole.
     #[test]
-    fn every_arm_of_a_join_is_checked_against_the_declared_table() {
-        let (full, short) = (rc_record(&[]), rc_record(&["bell"]));
-        for source in [
-            format!("if true {{ return {full} }} else {{ return {short} }}"),
-            format!(
-                "let s = `on; case $s [`on: {{ |_| return {full} }}, `off: {{ |_| return {short} }}]"
-            ),
-            format!("try {{ return {full} }} {{ |_| return {short} }}"),
-        ] {
-            let errors = rc_errors(&source);
-            let [error] = &errors[..] else {
-                panic!("{source}: {errors:?}")
-            };
-            assert!(
-                matches!(&error.kind, TypeErrorKind::OptionsMissing { missing, .. } if missing == &["bell"]),
-                "{source}: {error:?}"
-            );
-            assert_eq!(error.kind.code(), "T0081");
-            let hint = error.hint().expect("the missing key's blank");
-            assert!(hint.contains("bell: false"), "{hint}");
-        }
-    }
-
-    const MANIFEST_A: &str = "[name: 'a', handlers: [:], hooks: [], keybindings: []]";
-
-    #[test]
-    fn a_written_plugin_list_is_checked_element_by_element() {
-        let second = "[name: 'b', handlers: [:], hooks: []]";
-        let source =
-            crate::test_helper::rc_source(&[("plugins", &format!("[{MANIFEST_A}, {second}]"))]);
-        let errors = rc_errors(&source);
-        let [error] = &errors[..] else {
-            panic!("{errors:?}")
-        };
-        assert!(
-            matches!(&error.kind, TypeErrorKind::OptionsMissing { form: "plugin manifest", missing, .. } if missing == &["keybindings"]),
-            "{error:?}"
+    fn a_plugin_list_is_blamed_at_the_element_it_writes() {
+        let good = "[name: 'a', handlers: [:], hooks: [], keybindings: []]";
+        let short = "[name: 'b', handlers: [:], hooks: []]";
+        let rc = |list: &str| rc_source(&[("plugins", list)]);
+        let spread = format!("let bads = [{short}]\n{}", rc("[...$bads]"));
+        let blank = "keybindings: []";
+        refuses(
+            rc_file(),
+            &[
+                (&rc(&format!("[{good}, {short}]")), "T0081", blank, short),
+                (&spread, "T0021", blank, "[...$bads]"),
+            ],
         );
-        let pos = error.pos.expect("the second manifest");
-        assert_eq!(&source[pos.range()], second);
-        let hint = error.hint().expect("the missing key's blank");
-        assert!(hint.contains("keybindings: []"), "{hint}");
-    }
-
-    /// A list with a spread is computed, so its key meets it whole, at the
-    /// list.
-    #[test]
-    fn a_written_plugin_list_with_a_spread_is_met_whole() {
-        let list = "[...$bads, $bad]";
-        let source = format!(
-            "let bad = [name: 'b', handlers: [:], hooks: []]\nlet bads = [$bad]\n{}",
-            crate::test_helper::rc_source(&[("plugins", list)])
+        accepts(
+            rc_file(),
+            &[&format!(
+                "let good = [{good}]\n{}",
+                rc(&format!("[...$good, {good}]"))
+            )],
         );
-        let errors = rc_errors(&source);
-        let [error] = &errors[..] else {
-            panic!("{source}: {errors:?}")
-        };
-        assert!(
-            matches!(error.reason, Some(Reason::Declared(table)) if table.form == "plugin manifest"),
-            "{error:?}"
-        );
-        let pos = error.pos.expect("the list");
-        assert_eq!(&source[pos.range()], list);
-        let hint = error.hint().expect("the missing key's blank");
-        assert!(hint.contains("keybindings: []"), "{hint}");
-        let source = format!(
-            "let good = [{MANIFEST_A}]\n{}",
-            crate::test_helper::rc_source(&[("plugins", &format!("[...$good, {MANIFEST_A}]"))])
-        );
-        let errors = rc_errors(&source);
-        assert!(errors.is_empty(), "{source}: {errors:?}");
-    }
-
-    #[test]
-    fn an_inline_manifest_is_checked_key_by_key() {
-        let arms = "[:, first: { |args| return 1 }, second: { |args| return true }]";
-        let manifest = format!("[name: 'p', handlers: {arms}, hooks: [], keybindings: []]");
-        let source = crate::test_helper::rc_source(&[("plugins", &format!("[{manifest}]"))]);
-        let errors = rc_errors(&source);
-        assert_eq!(errors.len(), 2, "{source}: {errors:?}");
-        for (error, name, arm) in [
-            (&errors[0], "first", "{ |args| return 1 }"),
-            (&errors[1], "second", "{ |args| return true }"),
-        ] {
-            assert!(
-                matches!(&error.reason, Some(Reason::StandsIn(crate::typecheck::error::Standing::Command(found))) if found.as_ref() == name),
-                "{source}: {error:?}"
-            );
-            let pos = error.pos.expect("arm");
-            assert_eq!(&source[pos.range()], arm);
-        }
-        let manifest = "[name: 'p', handlers: [:], hooks: [], keybindings: [], capabilities: [:]]";
-        let source = crate::test_helper::rc_source(&[("plugins", &format!("[{manifest}]"))]);
-        let errors = rc_errors(&source);
-        let [error] = &errors[..] else {
-            panic!("{source}: {errors:?}")
-        };
-        assert!(
-            matches!(&error.kind, TypeErrorKind::UnknownKey { key, .. } if key == "capabilities"),
-            "{error:?}"
-        );
-    }
-
-    /// Assert a single error worded by `vocabulary` at `written`.
-    fn worded_by_at(
-        source: &str,
-        errors: &[crate::TypeError],
-        vocabulary: crate::fact::Vocabulary,
-        written: &str,
-    ) {
-        let [error] = errors else {
-            panic!("{source}: {errors:?}")
-        };
-        assert!(
-            matches!(error.reason, Some(Reason::Vocabulary(v)) if v.id == vocabulary),
-            "{source}: {error:?}"
-        );
-        let pos = error.pos.expect("the element");
-        assert_eq!(&source[pos.range()], written, "{source}");
-    }
-
-    /// A command's handler and one whose `()` a `let` fixed to a value.
-    #[test]
-    fn a_keybinding_clashing_with_an_earlier_one_is_worded_by_keybindings() {
-        let second = "[key: b, guard: `always, handler: { |e| twice { return () } }]";
-        let bindings = format!("[[key: a, guard: `always, handler: {{ |e| echo hi }}], {second}]");
-        let manifest = format!("[name: 'p', handlers: [:], hooks: [], keybindings: {bindings}]");
-        let source = format!(
-            "let twice = {{ |f| let _ = !$f; !$f }}\n{}",
-            crate::test_helper::rc_source(&[("plugins", &format!("[{manifest}]"))])
-        );
-        let errors = rc_errors(&source);
-        let [error] = &errors[..] else {
-            panic!("{source}: {errors:?}")
-        };
-        assert!(
-            matches!(error.reason, Some(Reason::Keybindings)),
-            "{error:?}"
-        );
-        let pos = error.pos.expect("the second binding");
-        assert_eq!(&source[pos.range()], second);
-    }
-
-    #[test]
-    fn a_misspelled_hook_event_is_worded_by_the_hooks_at_its_element() {
-        let second = "`post-exce { |ev| echo }";
-        let hooks = format!("[`post-exec {{ |ev| echo }}, {second}]");
-        let manifest = format!("[name: 'p', handlers: [:], hooks: {hooks}, keybindings: []]");
-        let source = crate::test_helper::rc_source(&[("plugins", &format!("[{manifest}]"))]);
-        let errors = rc_errors(&source);
-        worded_by_at(&source, &errors, crate::fact::Vocabulary::HookEvent, second);
-    }
-
-    #[test]
-    fn a_grant_list_is_refused_at_its_element() {
-        let source = "grant [exec: [allow: [`name git, 'x']]] { echo ok }; return ()";
-        let errors = file_errors(source, &EMPTY);
-        worded_by_at(source, &errors, crate::fact::Vocabulary::ExecTarget, "'x'");
-    }
-
-    #[test]
-    fn unit_at_a_nested_total_key_misses_every_key() {
-        let source = crate::test_helper::rc_source(&[("limits", "()")]);
-        let errors = rc_errors(&source);
-        let [error] = &errors[..] else {
-            panic!("{source}: {errors:?}")
-        };
-        assert!(
-            matches!(&error.kind, TypeErrorKind::OptionsMissing { form: "rc limits", missing, .. }
-                if missing == &["open-files", "core-bytes", "stack-bytes"]),
-            "{error:?}"
-        );
-        assert_eq!(error.kind.code(), "T0081");
     }
 }

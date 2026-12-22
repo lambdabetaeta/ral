@@ -463,15 +463,14 @@ impl Generator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ir::{CompKind, Phrase};
     use crate::source::FileId;
     use crate::syntax::Name;
-    use crate::ty::{CompTy, Row, Ty};
-    use crate::typecheck::builtins::{Convention, scheme};
-    use crate::typecheck::generate::ArgvBoundary;
-    use crate::typecheck::generate::tests::{assert_solved_type, generator, refused, solved};
-    use crate::typecheck::unify::{Unifier, WeakSource};
-    use crate::typecheck::{Manifest, SessionSchemes};
-    use std::borrow::Cow;
+    use crate::test_helper::core_schemes;
+    use crate::ty::ValShape;
+    use crate::typecheck::Unit;
+    use crate::typecheck::generate::tests::{generator, refused, solved};
+    use crate::typecheck::tests::{check, refuses};
 
     fn fields(entries: Vec<(&str, Spanned<Val>)>) -> Arc<FieldsNode> {
         FieldsNode::from_entries(
@@ -489,126 +488,29 @@ mod tests {
         Spanned::new(at(start), value)
     }
 
+    /// A decoder held or under-applied is a function of what it awaits, whose
+    /// body is its saturated call, sealed at the type the unit's uses decide.
     #[test]
-    fn variable_reads_preserve_imported_token_identity_and_share_residuals() {
-        let mut scratch = Unifier::new();
-        let residual = scratch.fresh_ty();
-        scratch.mark_weak(residual, &WeakSource::Residual);
-        let residual_scheme = scratch.monomorphic(residual);
-        let stored = scratch.snapshot_scheme(residual_scheme);
-
-        let mut generator = Generator::seeded(SessionSchemes {
-            bindings: vec![("imported".into(), stored)],
-            ..SessionSchemes::new(Manifest::default())
-        });
-        let seeded = generator.env.lookup_scheme("imported").unwrap();
-        let (first, node) = generator.val(&Val::Variable("imported".into()), None);
-        assert_eq!(node, Val::Variable("imported".into()));
-        let (second, _) = generator.val(&Val::Variable("imported".into()), None);
-        assert_eq!(generator.residual_use_count(), 1);
-        let string = generator.u.string();
-        generator.equate(first, string, &Reason::Argument);
-        let bool_ = generator.u.bool();
-        generator.bind_mono("imported".into(), bool_);
-        let (shadow, node) = generator.val(&Val::Variable("imported".into()), None);
-        assert!(matches!(node, Val::Variable(_)));
-        let mut u = solved(generator);
-        assert_eq!(u.shown_ty(second), "String");
-        let seeded_ty = u.instantiate(seeded);
-        assert_eq!(u.shown_ty(seeded_ty), "String");
-        assert_eq!(u.shown_ty(shadow), "Bool");
-    }
-
-    #[test]
-    fn boundary_values_eta_expand_at_the_requested_span_and_keep_one_result_type() {
-        let mut generator = generator();
-        let entry = Decl::new(
-            Cow::Borrowed("decode-at"),
-            Convention::Value(scheme::from_json_at),
-            "",
-            true,
-        );
-        generator.builtins.push(vec![entry].into());
-        let (node, schemes) = generator.generalizing(|this| {
-            let (ty, node) = this.val(&Val::Variable("decode-at".into()), Some(at(7)));
-            (node, vec![ty])
-        });
-        let Val::Thunk(block) = node else {
-            panic!("boundary value is a thunk")
-        };
-        assert_eq!(block.shape().span, Some(at(7)));
-        let crate::ir::CompKind::Lam { body, .. } = &block.shape().item else {
-            panic!("declared argument is eta expanded")
-        };
-        let crate::ir::CompKind::Exec(exec) = &body.item else {
-            panic!("boundary body is a saturated builtin call")
-        };
-        assert_eq!(exec.argv.len(), 1);
-        let Some(site) = exec.site.as_ref() else {
-            panic!("boundary result site")
-        };
-        let result = generator
-            .pending_site_ty(site)
-            .expect("pending boundary site");
-        let stored = schemes[0];
-        let first = generator.u.instantiate(stored);
-        let second = generator.u.instantiate(stored);
-        let expected_int = generator.u.embed_ty(&Ty::thunk(CompTy::arrows(
-            [Ty::argv()],
-            CompTy::pure(Ty::int()),
-        )));
-        let expected_bool = generator.u.embed_ty(&Ty::thunk(CompTy::arrows(
-            [Ty::argv()],
-            CompTy::pure(Ty::bool()),
-        )));
-        assert!(generator.equate(first, expected_int, &Reason::Argument));
-        assert!(!generator.equate(second, expected_bool, &Reason::Argument));
-        let (store, errors) = refused(generator);
-        assert_eq!(errors.len(), 1);
-        assert_eq!(store.shown_ty(result), "Integer");
-    }
-
-    #[test]
-    fn builtin_values_leave_declared_unknown_computations_unknown() {
-        fn unknown(binders: &mut crate::ty::Binders) -> Ty {
-            Ty::thunk(CompTy::var(binders.comp()))
+    fn a_held_boundary_is_a_function_ending_in_its_sealed_call() {
+        for held in ["from-json-at", "$from-json-at"] {
+            let src = format!("let f = {held}; let n = $[!{{f []}} + 1]");
+            let top = check(Unit::Script, core_schemes(), &src).unwrap();
+            let Phrase::Define { comp, .. } = &top.phrases[0].item else {
+                panic!("a definition")
+            };
+            let CompKind::Return(Val::Thunk(block)) = &comp.item else {
+                panic!("{held} is a block: {comp:?}")
+            };
+            let CompKind::Lam { body, .. } = &block.shape().item else {
+                panic!("{held} awaits a path: {block:?}")
+            };
+            let CompKind::Exec(exec) = &body.item else {
+                panic!("{held} ends in its call: {body:?}")
+            };
+            assert_eq!(exec.argv.len(), 1);
+            let site = exec.site.as_ref().expect("a boundary's site");
+            assert_eq!(site[site.root()].shape, ValShape::Int);
         }
-        for boundary in [false, true] {
-            let mut generator = generator();
-            let entry = Decl::new(
-                Cow::Borrowed("unknown"),
-                Convention::Value(unknown),
-                "",
-                boundary,
-            );
-            let (ty, node) = generator.builtin_value(&entry, Some(at(1)));
-            assert!(matches!(node, Val::Variable(_)));
-            let wanted = Ty::thunk(CompTy::arrows([Ty::int()], CompTy::pure(Ty::bool())));
-            let wanted_id = generator.u.embed_ty(&wanted);
-            assert!(generator.equate(ty, wanted_id, &Reason::Argument));
-            let u = solved(generator);
-            assert_solved_type(&u, ty, &wanted);
-        }
-    }
-
-    #[test]
-    fn unit_read_notes_wait_for_the_final_type() {
-        let mut generator = generator();
-        let ty = generator.u.fresh_ty();
-        generator.bind_mono("result".into(), ty);
-        generator.env.note_called("result", "f".into());
-        generator.with_span(Some(at(3)), |this| {
-            let (read, _) = this.val(&Val::Variable("result".into()), None);
-            this.gate(read, ArgvBoundary::InShell("echo".into()));
-        });
-        let unit = generator.u.unit();
-        generator.equate(ty, unit, &Reason::Argument);
-        let errors = refused(generator).1;
-        assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].pos, Some(at(3)));
-        let call = errors[0].unit.as_ref().expect("unit read note");
-        assert_eq!(call.name, "result");
-        assert_eq!(call.callee, "f");
     }
 
     #[test]
@@ -631,141 +533,6 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_static_keys_are_diagnosed_in_updates_and_written_maps() {
-        for form in 0..2 {
-            let mut generator = generator();
-            match form {
-                0 => {
-                    let base = Val::Record(fields(vec![("same", value(0, Val::Int(0)))]));
-                    generator.prim(&Prim::Update {
-                        base: value(0, base),
-                        fields: vec![
-                            ("same".into(), value(1, Val::Int(1))),
-                            ("same".into(), value(2, Val::Int(2))),
-                        ]
-                        .into(),
-                    });
-                }
-                _ => {
-                    generator.prim(&Prim::Map(
-                        vec![
-                            MapEntryV::Entry(
-                                value(0, Val::String("same".into())),
-                                value(1, Val::Int(1)),
-                            ),
-                            MapEntryV::Entry(
-                                value(3, Val::String("same".into())),
-                                value(2, Val::Int(2)),
-                            ),
-                        ]
-                        .into(),
-                    ));
-                }
-            }
-            let errors = refused(generator).1;
-            assert_eq!(errors.len(), 1, "{errors:?}");
-            assert!(
-                matches!(&errors[0].kind, TypeErrorKind::DuplicateField { label } if label == "same")
-            );
-            assert_eq!(errors[0].pos, Some(if form == 0 { at(2) } else { at(3) }));
-        }
-    }
-
-    #[test]
-    fn list_and_map_spreads_share_the_element_equations() {
-        let mut generator = generator();
-        let (list, _) = generator.prim(&Prim::List(
-            vec![
-                ValListElem::Single(value(1, Val::Int(1))),
-                ValListElem::Spread(value(2, Val::list(vec![value(3, Val::Int(2))]))),
-            ]
-            .into(),
-        ));
-        let spread = Val::Map(fields(vec![("b", value(4, Val::Bool(false)))]));
-        let (map, _) = generator.prim(&Prim::Map(
-            vec![
-                MapEntryV::Entry(value(5, Val::String("a".into())), value(6, Val::Bool(true))),
-                MapEntryV::Spread(value(7, spread)),
-            ]
-            .into(),
-        ));
-        let u = solved(generator);
-        assert_solved_type(&u, list, &Ty::list(Ty::int()));
-        assert_solved_type(&u, map, &Ty::map(Ty::bool()));
-    }
-
-    #[test]
-    fn index_shapes_are_equations_on_unknown_targets() {
-        for (key, target) in [
-            (
-                Key::Label("field".into()),
-                Ty::record(Row::extend(
-                    Label::Field("field".into()),
-                    Ty::int(),
-                    Row::empty(),
-                )),
-            ),
-            (Key::Position(0), Ty::list(Ty::int())),
-            (Key::Data(Val::String("key".into())), Ty::map(Ty::int())),
-        ] {
-            let mut generator = generator();
-            let unknown = generator.u.fresh_ty();
-            generator.bind_mono("target".into(), unknown);
-            let (result, node) = generator.prim(&Prim::Index {
-                target: Val::Variable("target".into()),
-                key: Spanned::new(at(2), key),
-            });
-            assert!(matches!(
-                node,
-                Prim::Index {
-                    key: Spanned { span: Some(_), .. },
-                    ..
-                }
-            ));
-            let target_id = generator.u.embed_ty(&target);
-            assert!(generator.equate(unknown, target_id, &Reason::Argument));
-            let u = solved(generator);
-            assert_eq!(u.shown_ty(result), "Integer");
-        }
-    }
-
-    #[test]
-    fn indexing_a_literal_still_checks_a_computed_key() {
-        let mut generator = generator();
-        generator.prim(&Prim::Index {
-            target: Val::Int(2),
-            key: Spanned::new(at(1), Key::Data(Val::Variable("missing".into()))),
-        });
-        let errors = refused(generator).1;
-        assert_eq!(errors.len(), 2);
-        assert!(matches!(
-            errors[0].kind,
-            TypeErrorKind::UnboundVariable { .. }
-        ));
-        assert!(matches!(
-            errors[1].kind,
-            TypeErrorKind::IndexOnLiteral { .. }
-        ));
-    }
-
-    #[test]
-    fn modulo_requires_integers() {
-        let mut generator = generator();
-        generator.prim(&Prim::Binary(
-            BinaryOp::Arith(ArithOp::Mod),
-            Val::Float(1.into()),
-            Val::Float(2.into()),
-        ));
-        let errors = refused(generator).1;
-        assert_eq!(errors.len(), 1, "{errors:?}");
-        assert_eq!(errors[0].kind.code(), "T0010");
-        assert!(matches!(
-            errors[0].reason,
-            Some(Reason::BinaryOperands(BinaryOp::Arith(ArithOp::Mod)))
-        ));
-    }
-
-    #[test]
     fn unbound_reads_suggest_values_not_handlers() {
         let mut generator = generator();
         let int = generator.u.int();
@@ -780,20 +547,27 @@ mod tests {
         assert!(!suggestions.iter().any(|s| s == "resalt"));
     }
 
+    /// A refused index still checks its key.
     #[test]
-    fn an_unbound_variable_is_refused_where_it_is_read() {
-        assert_eq!(super::super::tests::error_codes("echo $nope"), ["T0071"]);
-        assert_eq!(
-            super::super::tests::error_codes("let f = { |x| $y }"),
-            ["T0071"]
-        );
-        assert_eq!(
-            super::super::tests::error_codes("let a = 1\necho $a"),
-            Vec::<&str>::new()
-        );
-        assert_eq!(
-            super::super::tests::error_codes("let t = $true; if $t { echo y } else { echo n }"),
-            Vec::<&str>::new()
+    fn indexing_a_literal_still_checks_a_computed_key() {
+        let errors = check(Unit::Script, core_schemes(), "'x'[$missing]").unwrap_err();
+        let codes: Vec<_> = errors.iter().map(|e| e.kind.code()).collect();
+        assert_eq!(codes, ["T0071", "T0063"]);
+    }
+
+    /// A literal that is computed is checked for repeated keys as a plain one
+    /// is, and each of its entries against the others.
+    #[test]
+    fn a_computed_literal_is_checked_entry_by_entry() {
+        const TWICE: &str = "'a' twice";
+        refuses(
+            Unit::Script,
+            &[
+                ("let r = [a: 0]; [...$r, a: 1, a: 2]", "T0022", TWICE, "2"),
+                ("let k = 'b'; [$k: 0, a: 1, a: 2]", "T0022", TWICE, "a"),
+                ("let xs = [1]; [...$xs, 'a']", "T0010", "one type", "'a'"),
+                ("let m = [:, b: true]; [:, a: 1, ...$m]", "T0010", "", "$m"),
+            ],
         );
     }
 }

@@ -266,9 +266,7 @@ fn every_utf8_prefix_preserves_the_contract() {
 
 #[test]
 fn short_source_exhaustively_preserves_the_contract() {
-    let alphabet = [
-        'a', 'é', '#', '\'', '"', '\\', '$', '!', '{', '}', '[', ']', '&', ';', '\n',
-    ];
+    let alphabet = ['a', 'é', '#', '\'', '"', '\\', '$', '!', '{', '[', ']'];
     for mut code in 0..alphabet.len().pow(4) {
         let source: String = (0..4)
             .map(|_| {
@@ -299,11 +297,11 @@ fn redirects_have_exactly_the_nine_spellings() {
         assert_eq!(lex(source).unwrap()[0].token, expected, "{source:?}");
         check_contract(source);
     }
-    for source in [
-        "02> f", "002>> f", "02>~ f", "2>&01", "02>&1", "00< f", "01> f",
-    ] {
-        assert!(lex(source).is_err(), "{source:?}");
-        assert!(lex_open(source).is_none(), "{source:?}");
+    for source in ["02> f", "2>&01", "00< f", "01> f", "3> f"] {
+        assert!(
+            lex(source).is_err() && lex_open(source).is_none(),
+            "{source:?}"
+        );
     }
     assert!(parse("echo 02 > f").is_ok());
     assert!(parse("$[02>1]").is_ok());

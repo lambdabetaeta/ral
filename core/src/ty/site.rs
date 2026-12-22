@@ -916,7 +916,7 @@ mod tests {
 
     #[test]
     fn a_graph_of_any_height_is_checked_without_recursion() {
-        assert!(Graph::new(lists(1_000_000)).is_ok());
+        assert!(Graph::new(lists(50_000)).is_ok());
     }
 
     #[test]

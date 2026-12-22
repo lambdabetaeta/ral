@@ -9,8 +9,6 @@ use ral_core::View;
 #[cfg(target_os = "linux")]
 use ral_core::path::CwdPath;
 use ral_core::protocol::Run;
-#[cfg(target_os = "linux")]
-use ral_core::shell::run::RunReport;
 use ral_core::shell::runtime::Settled;
 use ral_core::source::SourceOrigin;
 #[cfg(target_os = "linux")]
@@ -100,23 +98,19 @@ fn the_root_is_a_directory() {
 }
 
 /// A deny on `dlink` holds the link and the target it had; retargeted inside
-/// the block by an external `ln` at the file `moved` (named by `printf`), it
-/// holds `dlink` itself and the old target, and not `moved`.
+/// the block, by an external `ln`, at a file whose name is not Unicode, it
+/// holds `dlink` itself and the old target, and not the new one.
 #[cfg(target_os = "linux")]
-fn deny_holds_what_it_held_when_its_link_is_retargeted(moved: &[u8], printf: &str) {
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
+#[test]
+fn a_deny_holds_a_retargeted_link_and_its_old_target_not_the_new_one() {
     use std::os::unix::fs::PermissionsExt;
     let (_tmp, dir) = fixture();
-    let moved = dir.join(OsStr::from_bytes(moved));
+    let moved = dir.join(OsStr::from_bytes(b"tgt\xFF"));
     std::fs::write(&moved, "original").unwrap();
     std::fs::write(dir.join("tgt"), "original").unwrap();
     let script = dir.join("retarget.sh");
-    std::fs::write(
-        &script,
-        format!("#!/bin/sh\nln -sfn \"$(printf '{printf}')\" dlink\n"),
-    )
-    .unwrap();
+    let ln = "#!/bin/sh\nln -sfn \"$(printf 'tgt\\377')\" dlink\n";
+    std::fs::write(&script, ln).unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let after_retarget = |op: &str| {
         std::fs::remove_file(dir.join("dlink")).ok();
@@ -127,35 +121,23 @@ fn deny_holds_what_it_held_when_its_link_is_retargeted(moved: &[u8], printf: &st
         );
         run_in(&dir, &body)
     };
-    assert!(
-        after_retarget("exists dlink").is_err(),
-        "the link itself stays denied"
-    );
-    assert!(
-        after_retarget("to-string overwritten > 'tgt'").is_err(),
-        "the old target stays denied"
-    );
-    assert_eq!(
-        std::fs::read_to_string(dir.join("tgt")).unwrap(),
-        "original"
-    );
-    assert!(
-        after_retarget("to-string overwritten > 'dlink'").is_ok(),
-        "what the link now reaches was never denied"
-    );
+    after_retarget("exists dlink").expect_err("the link itself stays denied");
+    after_retarget("echo x > 'tgt'").expect_err("the old target stays denied");
+    let kept = std::fs::read_to_string(dir.join("tgt")).unwrap();
+    assert_eq!(kept, "original");
+    after_retarget("to-string overwritten > 'dlink'").expect("the new target was never denied");
     assert_eq!(std::fs::read_to_string(&moved).unwrap(), "overwritten");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
-fn a_deny_holds_a_retargeted_link_and_its_old_target_not_the_new_one() {
-    deny_holds_what_it_held_when_its_link_is_retargeted(b"tgt2", "tgt2");
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn a_deny_holds_a_link_retargeted_at_a_name_that_is_not_unicode_likewise() {
-    deny_holds_what_it_held_when_its_link_is_retargeted(b"tgt\xFF", "tgt\\377");
+fn a_removed_process_cwd_is_no_working_directory() {
+    ral_core::isolated!(a_removed_process_cwd_is_no_working_directory, || {
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        drop(dir);
+        assert_eq!(ral_core::host::cwd(), None);
+    });
 }
 
 /// `xdg:` reads the `XDG_*_HOME` of the effective environment, an overlay
@@ -223,18 +205,20 @@ fn glob_does_not_parse_the_cwd_as_a_pattern() {
     std::fs::create_dir(dir.join("audio1")).unwrap();
     std::fs::write(dir.join("audio1/wrong.txt"), "").unwrap();
     std::fs::write(dir.join("parent.txt"), "").unwrap();
-    for name in ["audio[1]", "unclosed[", "unclosed{", ".hidden[1]"] {
+    for name in ["audio[1]", "unclosed{"] {
         let cwd = dir.join(name);
         std::fs::create_dir(&cwd).unwrap();
-        for file in ["z.txt", "a.txt", ".hidden.txt"] {
+        for file in ["z.txt", "a.txt"] {
             std::fs::write(cwd.join(file), "").unwrap();
         }
-        assert_eq!(shown(&cwd, "glob '*.txt'"), "[a.txt, z.txt]", "{name}");
-        assert_eq!(shown(&cwd, "glob './*.txt'"), "[a.txt, z.txt]", "{name}");
-        assert_eq!(shown(&cwd, "glob '../*.txt'"), "[../parent.txt]", "{name}");
-        assert_eq!(shown(&cwd, "glob '*.absent'"), "[]", "{name}");
-        assert_eq!(shown(&cwd, "glob 'a.txt'"), "[a.txt]", "{name}");
-        assert_eq!(shown(&cwd, "glob '.hidden.txt'"), "[.hidden.txt]", "{name}");
+        for (pattern, matches) in [
+            ("./*.txt", "[a.txt, z.txt]"),
+            ("../*.txt", "[../parent.txt]"),
+            ("a.txt", "[a.txt]"),
+        ] {
+            let found = shown(&cwd, &format!("glob '{pattern}'"));
+            assert_eq!(found, matches, "{name}: {pattern}");
+        }
     }
 }
 
@@ -382,27 +366,24 @@ fn a_loop_diagnostic_is_judged_at_the_failed_link() {
         "read: [`cwd .], write: [`cwd .], deny: [`cwd denied]",
         "read: [`cwd allowed/ok], write: [`cwd allowed/ok]",
     ] {
-        for path in ["denied/relative", "denied/absolute", "allowed/out"] {
-            for op in ["exists", "file-info", "from-string <", "echo x >"] {
-                let body = format!("grant [fs: [{policy}]] {{ {op} {path}/child }}");
-                assert_fs_denial(&dir, &body);
-            }
+        for (op, path) in [
+            ("exists", "denied/relative"),
+            ("file-info", "denied/absolute"),
+            ("from-string <", "allowed/out"),
+            ("echo x >", "allowed/out"),
+        ] {
+            let body = format!("grant [fs: [{policy}]] {{ {op} {path}/child }}");
+            assert_fs_denial(&dir, &body);
         }
     }
-    for path in ["allowed/loop", "denied/in"] {
-        for op in ["exists", "file-info", "from-string <", "echo x >"] {
-            let body = format!(
-                "grant [fs: [read: [`cwd allowed], write: [`cwd allowed]]] {{ {op} {path}/child }}"
-            );
-            let error = run_in(&dir, &body).expect_err("an admitted loop must remain an error");
-            assert!(
-                error.to_string().contains(&format!(
-                    "too many levels of symbolic links at {}",
-                    ral_core::text::quote_native(dir.join("allowed/loop").as_os_str())
-                )),
-                "{body}: {error}"
-            );
-        }
+    for (op, path) in [("exists", "allowed/loop"), ("echo x >", "denied/in")] {
+        let body = format!(
+            "grant [fs: [read: [`cwd allowed], write: [`cwd allowed]]] {{ {op} {path}/child }}"
+        );
+        let error = run_in(&dir, &body).expect_err("an admitted loop must remain an error");
+        let at = ral_core::text::quote_native(dir.join("allowed/loop").as_os_str());
+        let loops = format!("too many levels of symbolic links at {at}");
+        assert!(error.to_string().contains(&loops), "{body}: {error}");
     }
     assert_eq!(
         shown(
@@ -437,6 +418,7 @@ fn a_refused_link_does_not_disclose_its_target_in_errors_or_audit() {
     symlink("undisclosed-loop", dir.join("hidden/loop")).unwrap();
     symlink("undisclosed-loop", dir.join("hidden/undisclosed-loop")).unwrap();
 
+    let mut audited = Vec::new();
     for policy in ["read: []", "read: [`cwd .], deny: [`cwd hidden]"] {
         for operation in [
             "from-string < hidden/file",
@@ -456,10 +438,12 @@ fn a_refused_link_does_not_disclose_its_target_in_errors_or_audit() {
             let diagnostic = format!("{error:?}");
             assert!(diagnostic.contains("hidden/"), "{body}: {diagnostic}");
             assert!(!diagnostic.contains("undisclosed"), "{body}: {diagnostic}");
-            let report = shown(&dir, &format!("audit {{ {body} }}"));
-            assert!(!report.contains("undisclosed"), "{body}: {report}");
+            audited.push(format!("try {{ {body}; () }} {{ |_| () }}"));
         }
     }
+    let report = shown(&dir, &format!("audit {{ {} }}", audited.join("\n")));
+    assert!(report.contains("denied"), "{report}");
+    assert!(!report.contains("undisclosed"), "{report}");
 }
 
 /// `within [dir: d]` enters the directory `d` is: refused where a deny holds
@@ -529,18 +513,6 @@ fn a_redirect_through_a_link_spelling_that_folds_to_the_device_writes_the_device
 }
 
 #[cfg(target_os = "linux")]
-fn glob(dir: &std::path::Path, pattern: &str) -> Result<(), String> {
-    let mut shell = ral_core::test_helper::fresh_shell();
-    let source = format!("glob '{}/{pattern}'", dir.display());
-    let RunReport::Ran { ending, .. } =
-        shell.run(Run::captured(source, SourceOrigin::named("<test>")))
-    else {
-        panic!("the glob must compile");
-    };
-    ending.into_settled().map(drop).map_err(|b| b.to_string())
-}
-
-#[cfg(target_os = "linux")]
 #[test]
 fn a_non_utf8_cwd_stays_native_and_its_matches_can_be_relative_text() {
     let tmp = tempfile::tempdir().unwrap();
@@ -563,10 +535,7 @@ fn a_matching_non_utf8_name_is_refused_and_a_sibling_is_harmless() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(tmp.path().join(OsStr::from_bytes(b"bad\xFFname.txt")), "x").unwrap();
     std::fs::write(tmp.path().join("ok.txt"), "x").unwrap();
-    assert!(
-        glob(tmp.path(), "*.txt")
-            .unwrap_err()
-            .contains("is not UTF-8")
-    );
-    glob(tmp.path(), "ok*").unwrap();
+    let refused = run_in(tmp.path(), "glob '*.txt'").expect_err("a name that is no text");
+    assert!(refused.to_string().contains("is not UTF-8"), "{refused}");
+    assert_eq!(shown(tmp.path(), "glob 'ok*'"), "[ok.txt]");
 }

@@ -432,14 +432,14 @@ fn stage_root_stdin_feed(stage: &Comp) -> Option<StdinFeed> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{CommandName, CommandWord, Key, Prim};
+    use crate::ir::{CommandName, CommandWord, Prim};
     use crate::source::FileId;
-    use crate::syntax::{Pattern, WriteMode};
-    use crate::typecheck::builtins::{Convention, Decl, scheme};
+    use crate::syntax::Pattern;
+    use crate::test_helper::core_schemes;
+    use crate::typecheck::Unit;
     use crate::typecheck::generate::exec_node;
     use crate::typecheck::generate::tests::{generator, refused, solved};
-    use crate::typecheck::unify::Unifier;
-    use std::borrow::Cow;
+    use crate::typecheck::tests::{accepts, check, refuses};
 
     fn at(start: u32) -> Span {
         Span::new(FileId::DUMMY, start, start + 1)
@@ -447,10 +447,6 @@ mod tests {
 
     fn node(start: u32, item: CompKind) -> Comp {
         Spanned::new(at(start), item)
-    }
-
-    fn block(body: Comp) -> Spanned<Val> {
-        Spanned::with_span(body.span, Val::thunk(Arc::new(body)))
     }
 
     fn returning(start: u32, value: Val) -> Comp {
@@ -469,10 +465,6 @@ mod tests {
         )
     }
 
-    fn producer(u: &Unifier, cty: CompId) -> String {
-        u.shown_comp(cty)
-    }
-
     fn case_arm(tag: &str, body: Comp) -> CaseArm {
         CaseArm {
             tag: Spanned::synthetic(tag.into()),
@@ -484,165 +476,6 @@ mod tests {
                 },
             )),
         }
-    }
-
-    /// Assert a single error and return its span and reason.
-    fn blame(generator: Generator) -> (Option<Span>, Option<Reason>) {
-        let mut errors = refused(generator).1;
-        assert_eq!(errors.len(), 1, "{errors:?}");
-        let error = errors.remove(0);
-        (error.pos, error.reason)
-    }
-
-    #[test]
-    fn a_statement_join_blames_its_later_arm_against_its_peers() {
-        let mut generator = generator();
-        generator.statement(&node(
-            1,
-            CompKind::If {
-                cond: Spanned::new(at(1), Val::Bool(true)),
-                then: Arc::new(returning(2, Val::Int(1))),
-                else_: Arc::new(returning(3, Val::String("s".into()))),
-            },
-        ));
-        let (pos, why) = blame(generator);
-        assert_eq!(pos, Some(at(3)));
-        assert!(matches!(why, Some(Reason::IfBranches)), "{why:?}");
-    }
-
-    #[test]
-    fn a_join_whose_context_fixed_the_head_answers_to_the_context() {
-        let mut generator = generator();
-        let scrutinee = Spanned::new(
-            at(4),
-            Val::Variant {
-                label: "a".into(),
-                payload: Box::new(Val::Unit),
-            },
-        );
-        let case = node(
-            3,
-            CompKind::Case {
-                scrutinee,
-                arms: vec![
-                    case_arm("a", returning(5, Val::Int(2))),
-                    case_arm("b", returning(6, Val::String("s".into()))),
-                ],
-            },
-        );
-        let cond = Spanned::new(at(1), Val::Bool(true));
-        generator.if_(&cond, &returning(2, Val::Int(1)), &case, None);
-        let (pos, why) = blame(generator);
-        assert_eq!(pos, Some(at(6)));
-        assert!(matches!(why, Some(Reason::IfBranches)), "{why:?}");
-    }
-
-    #[test]
-    fn if_join_propagates_output_grade_to_bind_rhs() {
-        let mut generator = generator();
-        let unknown = generator.u.fresh_comp();
-        let thunk = generator.u.thunk(unknown);
-        generator.bind_mono("f".into(), thunk);
-        let cond = Spanned::new(at(1), Val::Bool(true));
-        let then = node(2, CompKind::Force(Val::Variable("f".into())));
-        let else_ = command(3);
-        let (cty, item) = generator.if_(&cond, &then, &else_, None);
-        let (bound, mode) = generator.bind_rhs(cty, None);
-        assert!(matches!(item, CompKind::If { .. }));
-        let u = solved(generator);
-        assert_eq!(producer(&u, cty), "Command");
-        assert_eq!(u.shown_ty(bound), "String");
-        assert_eq!(mode, BindMode::Capture);
-    }
-
-    #[test]
-    fn if_force_arms_distinguish_literals_names_and_short_circuits() {
-        let mut generator = generator();
-        let cond = Spanned::new(at(1), Val::Bool(true));
-        generator.if_(
-            &cond,
-            &node(2, CompKind::Force(Val::Int(3))),
-            &returning(3, Val::Int(4)),
-            None,
-        );
-        let errors = refused(generator).1;
-        assert_eq!(errors.len(), 1, "{errors:?}");
-        assert_eq!(errors[0].kind.code(), "T0010");
-        assert!(matches!(errors[0].reason, Some(Reason::IfBranches)));
-
-        let mut generator = self::generator();
-        let int = generator.u.int();
-        generator.bind_mono("n".into(), int);
-        generator.if_(
-            &cond,
-            &node(2, CompKind::Force(Val::Variable("n".into()))),
-            &returning(3, Val::Int(4)),
-            None,
-        );
-        let errors = refused(generator).1;
-        assert_eq!(errors.len(), 1, "{errors:?}");
-        assert_eq!(errors[0].kind.code(), "T0072");
-
-        let mut generator = self::generator();
-        generator.if_(
-            &Spanned::synthetic(Val::Bool(true)),
-            &node(2, CompKind::Force(Val::Int(3))),
-            &returning(3, Val::Bool(false)),
-            None,
-        );
-        let errors = refused(generator).1;
-        assert_eq!(errors.len(), 1, "{errors:?}");
-        assert!(matches!(errors[0].reason, Some(Reason::ForceOperand)));
-    }
-
-    #[test]
-    fn case_forced_non_function_arms_blame_case_arm_handler() {
-        for held in [Val::Int(7), Val::Variable("n".into())] {
-            let mut generator = generator();
-            let int = generator.u.int();
-            generator.bind_mono("n".into(), int);
-            let scrutinee = Spanned::new(
-                at(1),
-                Val::Variant {
-                    label: "a".into(),
-                    payload: Box::new(Val::Unit),
-                },
-            );
-            let arm = CaseArm {
-                tag: Spanned::synthetic("a".into()),
-                body: Arc::new(node(2, CompKind::Force(held))),
-            };
-            generator.case(&scrutinee, &[arm], None);
-            let errors = refused(generator).1;
-            assert_eq!(errors.len(), 1, "{errors:?}");
-            assert_eq!(errors[0].kind.code(), "T0010");
-            assert!(matches!(errors[0].reason, Some(Reason::CaseArmHandler)));
-        }
-    }
-
-    #[test]
-    fn case_coverage_pushes_payload_knowledge_before_checking_arms() {
-        let mut generator = generator();
-        let scrutinee = Spanned::new(
-            at(1),
-            Val::Variant {
-                label: "text".into(),
-                payload: Box::new(Val::String("not a block".into())),
-            },
-        );
-        generator.case(
-            &scrutinee,
-            &[case_arm(
-                "text",
-                node(3, CompKind::Force(Val::Variable("payload".into()))),
-            )],
-            None,
-        );
-        assert!(generator.env.lookup_scheme("payload").is_none());
-        let errors = refused(generator).1;
-        assert_eq!(errors.len(), 1, "{errors:?}");
-        assert_eq!(errors[0].kind.code(), "T0072");
-        assert_eq!(errors[0].pos, Some(at(3)));
     }
 
     #[test]
@@ -700,257 +533,6 @@ mod tests {
     }
 
     #[test]
-    fn case_non_variant_failure_is_translated_by_its_reason() {
-        let mut generator = generator();
-        generator.case(
-            &Spanned::new(at(1), Val::Int(1)),
-            &[case_arm("a", returning(3, Val::Unit))],
-            None,
-        );
-        let errors = refused(generator).1;
-        assert_eq!(errors.len(), 1, "{errors:?}");
-        assert_eq!(errors[0].kind.code(), "T0032");
-        assert_eq!(errors[0].pos, Some(at(1)));
-        assert!(matches!(errors[0].reason, Some(Reason::CaseScrutinee)));
-    }
-
-    #[test]
-    fn try_joins_results_and_pushes_the_error_record_into_its_handler() {
-        let mut generator = generator();
-        let body = block(returning(1, Val::String("ok".into()))).item;
-        let handler = block(node(
-            2,
-            CompKind::Lam {
-                param: "error".into(),
-                body: Arc::new(node(
-                    3,
-                    CompKind::Prim(Prim::Index {
-                        target: Val::Variable("error".into()),
-                        key: Spanned::new(at(4), Key::Label("frame".into())),
-                    }),
-                )),
-            },
-        ))
-        .item;
-        let (cty, item) = generator.try_(&body, &handler, None);
-        assert!(matches!(item, CompKind::Try { .. }));
-        assert!(generator.env.lookup_scheme("error").is_none());
-        assert_eq!(producer(&solved(generator), cty), "Returns String");
-    }
-
-    #[test]
-    fn held_arm_distinguishes_explicit_empty_params_from_an_unconstrained_spine() {
-        for explicit in [false, true] {
-            let mut generator = generator();
-            let ty = generator.u.int();
-            let target = generator.u.pure(ty);
-            let function = generator.u.fun(ty, target);
-            let thunk = generator.u.thunk(function);
-            generator.bind_mono("f".into(), thunk);
-            let arm = Val::Variable("f".into());
-            generator.check_arm(
-                &Spanned::new(at(1), &arm),
-                &[],
-                target,
-                &Reason::ScopeBody,
-                explicit.then_some(&Reason::ReturnShape),
-                &Reason::TryArms,
-            );
-            let errors = refused(generator).1;
-            let [error] = errors.as_slice() else {
-                panic!("expected one arm refusal: {errors:?}")
-            };
-            assert!(matches!(
-                (explicit, &error.reason),
-                (true, Some(Reason::ReturnShape)) | (false, Some(Reason::TryArms))
-            ));
-            assert_eq!(error.pos, Some(at(1)));
-        }
-    }
-
-    #[test]
-    fn pipeline_preserves_its_final_producer_and_refuses_an_earlier_value() {
-        let mut generator = generator();
-        let stages = [Arc::new(command(1)), Arc::new(returning(2, Val::Int(2)))];
-        let (cty, item) = generator.pipeline(&stages);
-        let CompKind::Pipeline { stages: nodes } = item else {
-            panic!("pipeline preserved")
-        };
-        assert_eq!(
-            nodes.iter().map(|node| node.span).collect::<Vec<_>>(),
-            [Some(at(1)), Some(at(2))]
-        );
-        assert_eq!(producer(&solved(generator), cty), "Returns Integer");
-
-        let mut generator = self::generator();
-        generator.pipeline(&[Arc::new(returning(1, Val::Int(1))), Arc::new(command(2))]);
-        let errors = refused(generator).1;
-        assert_eq!(errors.len(), 1, "{errors:?}");
-        assert!(matches!(
-            errors[0].reason,
-            Some(Reason::PipelineStageWrites { .. })
-        ));
-        assert_eq!(errors[0].pos, Some(at(1)));
-    }
-
-    #[test]
-    fn a_refused_stage_shape_is_reported_once_with_its_builtin_context() {
-        for final_stage in [false, true] {
-            let mut generator = generator();
-            generator.builtins.push(
-                vec![Decl::new(
-                    Cow::Borrowed("decode-at"),
-                    Convention::Value(scheme::from_json_at),
-                    "",
-                    true,
-                )]
-                .into(),
-            );
-            let partial = Arc::new(node(
-                2,
-                exec_node(
-                    &CommandWord::Name(CommandName::Bare("decode-at".into())),
-                    Box::default(),
-                    Redirects::default(),
-                    None,
-                ),
-            ));
-            let stages = if final_stage {
-                [Arc::new(command(1)), partial]
-            } else {
-                [partial, Arc::new(command(3))]
-            };
-            let (cty, _) = generator.pipeline(&stages);
-            // A refused non-final shape adds no refusal of what the stage writes.
-            let (store, errors) = refused(generator);
-            assert_eq!(errors.len(), 1, "{errors:?}");
-            assert!(
-                matches!(&errors[0].kind, TypeErrorKind::BuiltinArity { name, expected: 1, got: 0, .. } if name == "decode-at")
-            );
-            assert_eq!(errors[0].pos, Some(at(2)));
-            if final_stage {
-                // The refused tail leaves the pipeline's producer unknown.
-                assert_eq!(producer(&store, cty), "Command[ν] α");
-            }
-        }
-    }
-
-    #[test]
-    fn pipeline_refuses_decoders_by_declaration_but_respects_shadowing() {
-        for shadow in [false, true] {
-            let mut generator = generator();
-            let mut decl = Decl::new(
-                Cow::Borrowed("decode"),
-                Convention::Value(scheme::from_json),
-                "",
-                true,
-            );
-            decl.diagnostic = BuiltinDiagnostic::Decoder;
-            generator.builtins.push(vec![decl].into());
-            if shadow {
-                let cmd = generator.u.command();
-                let thunk = generator.u.thunk(cmd);
-                generator.bind_mono("decode".into(), thunk);
-            }
-            let decode = node(
-                1,
-                exec_node(
-                    &CommandWord::Name(CommandName::Bare("decode".into())),
-                    Box::default(),
-                    Redirects::default(),
-                    None,
-                ),
-            );
-            generator.pipeline(&[Arc::new(decode), Arc::new(command(2))]);
-            if shadow {
-                solved(generator);
-            } else {
-                let errors = refused(generator).1;
-                assert_eq!(errors.len(), 1, "{errors:?}");
-                assert!(
-                    matches!(&errors[0].kind, TypeErrorKind::DecoderMidPipeline { name, next: Some(next) } if name == "decode" && next == "emit")
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn pipeline_checks_only_root_stdin_feeds_after_hoisted_binds() {
-        for feed in [
-            StdinSource::File(Val::String("in".into())),
-            StdinSource::Here(Val::String("in".into())),
-        ] {
-            let mut generator = generator();
-            let fed = node(
-                3,
-                CompKind::Redirect {
-                    body: Arc::new(command(4)),
-                    redirects: Redirects {
-                        stdin: Some(feed),
-                        ..Redirects::default()
-                    },
-                },
-            );
-            let hoisted = node(
-                2,
-                CompKind::bind(Pattern::Wildcard, returning(2, Val::Unit), fed),
-            );
-            generator.pipeline(&[Arc::new(command(1)), Arc::new(hoisted)]);
-            let errors = refused(generator).1;
-            assert_eq!(errors.len(), 1, "{errors:?}");
-            assert!(matches!(errors[0].kind, TypeErrorKind::DeadPipeEdge { .. }));
-            assert_eq!(errors[0].pos, Some(at(2)));
-        }
-        let nested = node(
-            1,
-            CompKind::Redirect {
-                body: Arc::new(command(2)),
-                redirects: Redirects {
-                    stdin: Some(StdinSource::File(Val::String("in".into()))),
-                    ..Redirects::default()
-                },
-            },
-        );
-        let stage = node(
-            0,
-            CompKind::Seq {
-                first: Arc::new(nested),
-                rest: Arc::new(command(3)),
-            },
-        );
-        assert!(stage_root_stdin_feed(&stage).is_none());
-    }
-
-    #[test]
-    fn redirects_preserve_values_and_only_stdout_frees_the_output_grade() {
-        for stdout in [false, true] {
-            let mut generator = generator();
-            let redirects = if stdout {
-                Redirects {
-                    stdout: Some((WriteMode::Write, Val::String("out".into()))),
-                    ..Redirects::default()
-                }
-            } else {
-                Redirects {
-                    stdin: Some(StdinSource::Here(Val::String("in".into()))),
-                    ..Redirects::default()
-                }
-            };
-            let (cty, item) = generator.redirect(&command(1), &redirects);
-            assert!(matches!(item, CompKind::Redirect { .. }));
-            let shown = producer(&solved(generator), cty);
-            assert_eq!(
-                shown,
-                if stdout {
-                    "Command[ν] Unit"
-                } else {
-                    "Command"
-                }
-            );
-        }
-    }
-
-    #[test]
     fn capture_checks_output_and_elaborates_command_bindings_inline() {
         let mut generator = generator();
         let function = node(
@@ -986,108 +568,103 @@ mod tests {
         assert!(matches!(captured.item, CompKind::Capture(_)));
         assert!(matches!(decoded.item, CompKind::Prim(Prim::Decode(_))));
         let u = solved(generator);
-        assert_eq!(producer(&u, cty), "Returns Bytes");
+        assert_eq!(u.shown_comp(cty), "Returns Bytes");
+    }
+
+    /// A join blames its later part against its peers, or against the context
+    /// that settled it first; an arm that is a forced literal is refused as a
+    /// force, and one that is a name, as a head.
+    #[test]
+    fn a_joins_part_is_blamed_where_it_disagrees() {
+        const BRANCH: &str = "exactly one branch happens";
+        const FORCE: &str = "the `!` operator runs a block";
+        refuses(
+            Unit::Script,
+            &[
+                ("if true { 1 } else { 's' }", "T0011", BRANCH, "'s'"),
+                (
+                    "if true { 1 } else { case `a () [`a: { |_| 2 }, `b: { |_| 's' }] }",
+                    "T0011",
+                    BRANCH,
+                    "'s'",
+                ),
+                (
+                    "case `a () [`a: { |_| 1 }, `b: { |_| 's' }]",
+                    "T0011",
+                    "exactly one arm happens",
+                    "'s'",
+                ),
+                ("if true { !'ls' } else { () }", "T0010", FORCE, "!'ls'"),
+                ("case `a () [`a: $[{ !'ls' }]]", "T0010", FORCE, "!'ls'"),
+                (
+                    "let s = 'ls'; if true { !$s } else { () }",
+                    "T0072",
+                    "`s` is bound",
+                    "!$s",
+                ),
+                // The payload is known when the arm is checked.
+                (
+                    "case `a hello [`a: { |p| !$p }]",
+                    "T0072",
+                    "`p` is bound",
+                    "!$p",
+                ),
+            ],
+        );
+    }
+
+    /// `{ !$f }` in an arm is `$f` in an arm: checking leaves no thunk between.
+    #[test]
+    fn an_arm_forcing_a_name_is_that_force() {
+        let src = "let f = { 1 }; if true { !$f } else { 2 }; case `a () [`a: { |_| () }]";
+        let top = check(Unit::Script, core_schemes(), src).unwrap();
+        let crate::ir::Phrase::Run(comp) = &top.phrases[1].item else {
+            panic!("expected the `if`")
+        };
+        let CompKind::If { then, .. } = &comp.item else {
+            panic!("expected the `if`: {comp:?}")
+        };
+        assert_eq!(then.item, CompKind::Force(Val::Variable("f".into())));
     }
 
     #[test]
-    fn literal_force_arms_report_the_force_error_and_unwrap_in_checked_ir() {
-        let type_error = |source: &str| {
-            let err = crate::compile::compile_and_typecheck(
-                source,
-                crate::test_helper::core_schemes(),
-                FileId::DUMMY,
-                None,
-                crate::typecheck::Unit::Script,
-                &mut crate::compile::no_modules,
-            )
-            .expect_err(source);
-            let crate::compile::CompileError::Types(mut errors) = err else {
-                panic!("{source}: expected type error, got {err:?}")
-            };
-            assert_eq!(errors.len(), 1, "{source}: {errors:?}");
-            errors.remove(0)
-        };
-
-        let error = type_error("if true { !'ls' } else { return () }");
-        assert!(
-            matches!(error.reason, Some(Reason::ForceOperand)),
-            "{error:?}"
+    fn a_stage_is_ready_and_its_input_is_the_pipes() {
+        refuses(
+            Unit::Script,
+            &[
+                (
+                    "upper | cat",
+                    "T0050",
+                    "`upper` expected 1 argument",
+                    "upper",
+                ),
+                (
+                    "echo hi | from-json-at",
+                    "T0050",
+                    "`from-json-at`",
+                    "from-json-at",
+                ),
+                (
+                    "echo hi | from-json | cat",
+                    "T0078",
+                    "nothing reaches `cat`",
+                    "from-json",
+                ),
+                ("echo hi | cat << 'x'", "T0070", "replaces", "cat << 'x'"),
+                (
+                    "let r = [p: 'f']; echo hi | cat < $r[p]",
+                    "T0070",
+                    "replaces",
+                    "cat < $r[p]",
+                ),
+            ],
         );
-        let hint = error.hint().unwrap_or_default();
-        assert!(!hint.contains("an `if` arm is a block"), "{hint}");
-        assert!(hint.contains("the `!` operator runs a block"), "{hint}");
-
-        let error = type_error("let s = 'ls'; if true { !$s } else { return () }");
-        assert_eq!(error.kind.code(), "T0072");
-        assert!(
-            !error
-                .hint()
-                .unwrap_or_default()
-                .contains("an `if` arm is a block")
+        accepts(
+            Unit::Script,
+            &[
+                "let from-json = { echo x }; from-json | cat",
+                "echo hi | !{ cat < f; cat }",
+            ],
         );
-
-        let error = type_error("let x = `a (); case $x [`a: $[{ !'ls' }]]");
-        assert!(
-            matches!(error.reason, Some(Reason::ForceOperand)),
-            "{error:?}"
-        );
-        let hint = error.hint().unwrap_or_default();
-        assert!(!hint.contains("write the arm out"), "{hint}");
-        assert!(hint.contains("the `!` operator runs a block"), "{hint}");
-
-        // Valid `{ !$f }` arms unwrap their sentinel `Force(Thunk)` in checked IR.
-        let mut generator = generator();
-        let int = generator.u.int();
-        let ret_int = generator.produces(int);
-        let thunk_ret = generator.u.thunk(ret_int);
-        generator.bind_mono("f".into(), thunk_ret);
-        let wrapped = node(
-            2,
-            CompKind::Force(block(node(3, CompKind::Force(Val::Variable("f".into())))).item),
-        );
-        let (_, CompKind::If { then, .. }) = generator.if_(
-            &Spanned::new(at(1), Val::Bool(true)),
-            &wrapped,
-            &returning(4, Val::Int(1)),
-            None,
-        ) else {
-            panic!("expected CompKind::If");
-        };
-        assert!(
-            matches!(&then.item, CompKind::Force(Val::Variable(name)) if name.as_ref() == "f"),
-            "checked if arm must unwrap sentinel Force(Thunk): {:?}",
-            then.item
-        );
-        solved(generator);
-
-        let mut generator = self::generator();
-        let unit = generator.u.unit();
-        let ret_unit = generator.produces(unit);
-        let handler = generator.u.fun(unit, ret_unit);
-        let thunk_handler = generator.u.thunk(handler);
-        generator.bind_mono("h".into(), thunk_handler);
-        let arm = CaseArm {
-            tag: Spanned::synthetic("a".into()),
-            body: Arc::new(node(
-                2,
-                CompKind::Force(block(node(3, CompKind::Force(Val::Variable("h".into())))).item),
-            )),
-        };
-        let scrutinee = Spanned::new(
-            at(1),
-            Val::Variant {
-                label: "a".into(),
-                payload: Box::new(Val::Unit),
-            },
-        );
-        let (_, CompKind::Case { arms, .. }) = generator.case(&scrutinee, &[arm], None) else {
-            panic!("expected CompKind::Case");
-        };
-        assert!(
-            matches!(&arms[0].body.item, CompKind::Force(Val::Variable(name)) if name.as_ref() == "h"),
-            "checked case arm must unwrap sentinel Force(Thunk): {:?}",
-            arms[0].body.item
-        );
-        solved(generator);
     }
 }

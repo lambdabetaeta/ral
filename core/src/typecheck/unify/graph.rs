@@ -53,11 +53,6 @@ impl Unifier {
         self.embed_ty_in(ty, &mut env)
     }
 
-    #[cfg(test)]
-    pub(crate) fn embed_comp(&mut self, cty: &CompTy) -> CompId {
-        self.embed_comp_in(cty, &mut EmbedEnv::default())
-    }
-
     /// `tys` under one environment, so a variable they share is one slot.
     #[cfg(test)]
     pub(crate) fn embed_tys<const N: usize>(&mut self, tys: [&Ty; N]) -> [TyId; N] {

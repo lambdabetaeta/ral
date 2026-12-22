@@ -150,60 +150,6 @@ impl Tarjan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::syntax::parser::parse;
-
-    /// One descriptor per part: `stmt`, or `stretch [a, b]` naming its members.
-    fn parts_of(src: &str) -> Vec<String> {
-        let stmts = parse(src).expect("parse");
-        parts(&stmts)
-            .iter()
-            .map(|part| match part {
-                Part::Stmt(_) => "stmt".to_string(),
-                Part::Stretch(defs) => {
-                    let names: Vec<&str> = defs.iter().map(|def| def.name.item.as_ref()).collect();
-                    format!("stretch [{}]", names.join(", "))
-                }
-            })
-            .collect()
-    }
-
-    #[test]
-    fn consecutive_block_definitions_form_one_stretch() {
-        assert_eq!(
-            parts_of("let f = { |x| g $x }\nlet g = { |y| f $y }\nreturn ()"),
-            ["stretch [f, g]", "stmt"]
-        );
-    }
-
-    /// `let x` ends the stretch, so `b` is not lifted past it.
-    #[test]
-    fn any_other_statement_ends_a_stretch() {
-        assert_eq!(
-            parts_of("let a = { b }\nlet x = 1\nlet b = { return $x }\necho !{a}"),
-            ["stretch [a]", "stmt", "stretch [b]", "stmt"]
-        );
-    }
-
-    /// Rebinding `f` begins a new stretch, so `g` keeps the `f` above it.
-    #[test]
-    fn a_rebound_name_begins_the_next_stretch() {
-        assert_eq!(
-            parts_of("let f = 10\nlet g = { return $f }\nlet f = { return 20 }"),
-            ["stmt", "stretch [g]", "stretch [f]"]
-        );
-        assert_eq!(
-            parts_of("let f = { 1 }\nlet g = { f }\nlet f = { 2 }\nlet h = { f }"),
-            ["stretch [f, g]", "stretch [f, h]"]
-        );
-    }
-
-    #[test]
-    fn only_a_name_bound_to_a_block_or_lambda_joins_a_stretch() {
-        assert_eq!(
-            parts_of("let n = 5\nlet [a, b] = [1, 2]\nlet _ = { 1 }\nlet m = !{ 1 }"),
-            ["stmt", "stmt", "stmt", "stmt"]
-        );
-    }
 
     /// 0 → 1 → 2 ⇄ 3, and 4 alone.
     #[test]

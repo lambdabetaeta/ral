@@ -51,67 +51,40 @@ fn recording() -> (Arc<Mutex<Vec<FOValue>>>, SurfaceSink) {
     (log, sink)
 }
 
-/// Keep the test's `surface` events by filtering out core observations.
-fn kit_events(events: &[FOValue]) -> Vec<FOValue> {
-    events
-        .iter()
-        .filter(|ev| !matches!(untag(ev), Some((Observation::SURFACE_TAG, _))))
-        .cloned()
-        .collect()
-}
-
-/// Run one run of `source` with an optional surface sink, returning the
-/// settled value.  These sources are well-formed, so a static diagnostic is
-/// a test bug.
-fn run_with_sink(shell: &mut Shell, source: &str, surface: Option<SurfaceSink>) -> Settled<Value> {
-    shell
-        .run(RunRequest {
-            surface,
-            ..RunRequest::from(Run::foreground(source, SourceOrigin::named("<test>")))
-        })
-        .expect_ran()
-        .into_settled()
-}
-
-/// With no sink installed `surface` returns Unit and is otherwise inert.
-#[test]
-fn surface_without_sink_is_identity() {
-    let mut shell = host_shell();
-    let out = run_with_sink(
-        &mut shell,
-        r#"surface `task [status: "open", desc: "x"]"#,
-        None,
-    );
-    assert_eq!(out.expect("surface should succeed"), Value::UNIT);
-}
-
-/// The exact variant the body constructs reaches the installed sink.
+/// The variant the body constructs reaches the installed sink as it is, and
+/// `surface` returns unit with a sink or without.
 #[test]
 fn surface_forwards_the_event_to_the_sink() {
     let mut shell = host_shell();
     let (log, sink) = recording();
-    let out = run_with_sink(
-        &mut shell,
-        r#"surface `meter [done: 1, total: 3, label: "tasks"]"#,
-        Some(sink),
-    );
-    assert_eq!(out.expect("surface should succeed"), Value::UNIT);
-
-    let events = kit_events(&log.lock().unwrap());
-    assert_eq!(events.len(), 1, "exactly one event surfaced");
-    let FOValue::Variant { label, payload } = &events[0] else {
-        panic!("expected a variant, got {:?}", events[0]);
+    for surface in [None, Some(sink)] {
+        let out = shell
+            .run(RunRequest {
+                surface,
+                ..RunRequest::from(Run::foreground(
+                    "surface `meter [done: 1, label: \"tasks\"]",
+                    SourceOrigin::named("<test>"),
+                ))
+            })
+            .expect_ran()
+            .into_settled();
+        assert_eq!(out.expect("surface should succeed"), Value::UNIT);
+    }
+    let events = log.lock().unwrap().clone();
+    // Core's own observations share the sink.
+    let surfaced: Vec<_> = events
+        .iter()
+        .filter(|ev| !matches!(untag(ev), Some((Observation::SURFACE_TAG, _))))
+        .collect();
+    let [event] = surfaced[..] else {
+        panic!("exactly one event surfaced: {surfaced:?}");
     };
-    assert_eq!(label, "meter");
-    let Some(payload) = payload.as_deref() else {
-        panic!("expected a payload record");
+    let Some(("meter", Some(payload))) = untag(event) else {
+        panic!("expected the meter: {event:?}");
     };
     assert_eq!(payload.field("done").and_then(FOValue::as_int), Some(1));
-    assert_eq!(payload.field("total").and_then(FOValue::as_int), Some(3));
-    assert_eq!(
-        payload.field("label").and_then(FOValue::as_str),
-        Some("tasks")
-    );
+    let label = payload.field("label").and_then(FOValue::as_str);
+    assert_eq!(label, Some("tasks"));
 }
 
 /// Extract the fact from the sole observation tagged `kind` in `events`.
@@ -136,24 +109,6 @@ fn run_observed(shell: &mut Shell, source: &str) -> (Settled<Value>, Vec<Value>)
 #[cfg(unix)]
 fn s(v: &str) -> Value {
     Value::string(v)
-}
-
-/// A bare external command (`/usr/bin/true`) emits one command observation
-/// with argv [program], origin "external", status 0.
-#[cfg(unix)]
-#[test]
-fn external_success_emits_command_observation() {
-    let mut shell = fresh_shell();
-    let (result, events) = run_observed(&mut shell, "/usr/bin/true");
-    result.expect("/usr/bin/true should succeed");
-
-    let m = single_observation(&events, "command");
-    assert_eq!(
-        field(&m, "argv"),
-        Some(Value::list(vec![s("/usr/bin/true")]))
-    );
-    assert_eq!(field(&m, "origin"), Some(Value::variant("external", None)));
-    assert_eq!(field(&m, "status"), Some(Value::int(0)));
 }
 
 // ── WRITE ────────────────────────────────────────────────────────────────
@@ -305,58 +260,36 @@ fn shape(fact: &Value) -> (Option<Value>, Option<Value>, Option<Value>) {
     )
 }
 
-/// Standalone and pipeline-head dispatch report the same fact, including full argv.
+/// A pipeline's head reports what the same command reports alone, its full
+/// argv included, to the trail always and to a sink when there is one.
 #[cfg(unix)]
 #[test]
-fn a_pipeline_stage_reports_the_same_command_fact_as_a_standalone_run() {
-    let (alone_result, alone_events) = run_fresh("/bin/echo hi", true);
-    alone_result.expect("/bin/echo should succeed");
-    let alone = command_facts(&alone_events);
-    assert_eq!(alone.len(), 1, "one dispatch, one fact: {alone_events:?}");
-
-    let (staged_result, staged_events) = run_fresh("/bin/echo hi | /bin/cat", true);
-    staged_result.expect("the pipeline should succeed");
-    let staged = command_facts(&staged_events);
-    assert_eq!(staged.len(), 2, "each stage surfaces exactly once");
-    let head = staged
-        .first()
-        .expect("a stage that ran must report its own fact, as a standalone run does");
-
-    assert_eq!(
-        shape(head),
-        shape(&alone[0]),
-        "the head stage must spell what the standalone dispatch spelled"
-    );
-}
-
-/// The gate too: with a trail open and no sink, and with a sink and no trail,
-/// the staged run must be as loud as the standalone one.
-#[cfg(unix)]
-#[test]
-fn a_pipeline_stage_and_a_standalone_run_agree_on_when_to_report() {
+fn a_pipeline_stage_and_a_standalone_run_report_the_same_command() {
     for sink in [false, true] {
-        let (alone_report, alone_events) = run_fresh("audit { /bin/echo hi }", sink);
-        let alone_report = alone_report.expect("the audited standalone run should succeed");
-        let (staged_report, staged_events) = run_fresh("audit { /bin/echo hi | /bin/cat }", sink);
-        let staged_report = staged_report.expect("the audited pipeline should succeed");
-
-        let alone_trail = command_facts(&trail_of(&alone_report));
-        let staged_trail = command_facts(&trail_of(&staged_report));
-        assert_eq!(staged_trail.len(), 2, "each stage enters the trail once");
-        if sink {
-            assert_eq!(command_facts(&staged_events).len(), 2);
-        }
-        assert_eq!(
-            shape(staged_trail.first().expect("the head stage's own fact")),
-            shape(alone_trail.first().expect("the standalone dispatch's fact")),
-            "trail parity fails with sink={sink}"
+        let facts_of = |body: &str, count: usize| {
+            let (report, events) = run_fresh(&format!("audit {{ {body} }}"), sink);
+            let trail = command_facts(&trail_of(&report.expect("the audited run succeeds")));
+            assert_eq!(
+                trail.len(),
+                count,
+                "each command enters the trail once: {body}"
+            );
+            let surfaced = command_facts(&events).len();
+            assert_eq!(
+                surfaced,
+                if sink { count } else { 0 },
+                "sink={sink}: {body}"
+            );
+            shape(&trail[0])
+        };
+        let alone = facts_of("/bin/echo hi", 1);
+        assert_eq!(facts_of("/bin/echo hi | /bin/cat", 2), alone);
+        let want = (
+            Some(Value::list(vec![s("/bin/echo"), s("hi")])),
+            Some(Value::variant("external", None)),
+            Some(Value::int(0)),
         );
-
-        assert_eq!(
-            command_facts(&staged_events).is_empty(),
-            command_facts(&alone_events).is_empty(),
-            "with sink={sink} the two paths must agree on whether anything surfaces"
-        );
+        assert_eq!(alone, want);
     }
 }
 
@@ -374,10 +307,6 @@ fn nested_pipelines_publish_each_fact_once_and_keep_the_whole_trail() {
 #[cfg(unix)]
 #[test]
 fn audit_retention_preserves_pipeline_traffic_and_reports_the_cut() {
-    use ral_core::data::FOValue;
-    use ral_core::data::datum::Datum as _;
-    use ral_core::fact::Observed;
-
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("large.bin");
     let bytes: Vec<u8> = (0..=255).cycle().take(1024 * 1024 + 4096).collect();
@@ -385,14 +314,7 @@ fn audit_retention_preserves_pipeline_traffic_and_reports_the_cut() {
     let source = format!("audit {{ /bin/cat '{}' | /usr/bin/wc -c }}", path.display());
     let (report, events) = run_fresh(&source, true);
     let trail = trail_of(&report.expect("the pipeline succeeds past the retention limit"));
-    let commands: Vec<_> = trail
-        .iter()
-        .map(|v| Observation::decode(&FOValue::try_from(v).unwrap()).unwrap())
-        .filter_map(|obs| match obs.what {
-            Observed::Command(command) => Some(command),
-            _ => None,
-        })
-        .collect();
+    let commands = commands(&trail);
     assert_eq!(commands.len(), 2);
     assert_eq!(command_facts(&events).len(), 2);
     assert!(trail.iter().all(|fact| events.contains(fact)));
@@ -434,15 +356,8 @@ fn a_direct_stage_refused_by_vetting_leaves_one_command_record() {
     );
     assert!(result.is_err());
     let commands = commands(&events);
-    let refused: Vec<_> = commands
-        .iter()
-        .filter(|command| {
-            command
-                .argv
-                .first()
-                .is_some_and(|name| name == "/usr/bin/printf")
-        })
-        .collect();
+    let printf = |command: &&ral_core::fact::Command| command.argv[0] == "/usr/bin/printf";
+    let refused: Vec<_> = commands.iter().filter(printf).collect();
     let [command] = refused.as_slice() else {
         panic!("one record for the refused stage, got {commands:?}");
     };

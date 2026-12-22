@@ -1,192 +1,87 @@
-//! Exercise successive runs on the same [`Shell`], with and without an active
-//! sandbox projection. Tests cover persistent state, scope restoration, and
-//! reuse of inferred schemes across runs.
+//! Successive runs on one [`Shell`]: what a run leaves to the next, and how
+//! the next is checked against it.
 
-use crate::common::{must_succeed, prelude_shell, run_on, top_level};
+use crate::common::top_level;
 
 #[cfg(unix)]
-use ral_core::authority::grant::value::FsTable;
-use ral_core::authority::grant::value::Grant;
+use ral_core::authority::grant::value::{FsTable, Grant};
+use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::compile::{CompileError, compile_and_typecheck};
+use ral_core::io::terminal::TerminalState;
 use ral_core::path::shown;
 use ral_core::protocol::Run;
+use ral_core::shell::boot::{HostSurface, boot_shell};
+use ral_core::shell::load::{LoadError, extend_session};
 use ral_core::shell::run::{RunReport, StaticDiagnostics};
 use ral_core::shell::runtime::{Mooring, Settled};
 use ral_core::source::{FileId, SourceOrigin};
 use ral_core::syntax::quote_word;
 use ral_core::test_access::binding_scheme as scheme_of;
+use ral_core::test_helper::fresh_shell;
 #[cfg(unix)]
-use ral_core::test_helper::absolute;
-use ral_core::test_helper::{fresh_shell, layer};
+use ral_core::test_helper::{absolute, layer};
 use ral_core::typecheck::{TypeErrorKind, Unit};
 use ral_core::{Break, Shell, TypeError, Value};
-use std::path::{Path, PathBuf};
 
-// ── Harness ─────────────────────────────────────────────────────────────
-
-fn shell_under(caps: Grant) -> Shell {
-    let mut shell = fresh_shell();
-    shell.push_session_capabilities(layer(caps));
-    shell
-}
-
-/// An `fs` policy activates sandbox projection; granting reads at `/` keeps
-/// the in-process read guard permissive.
-#[cfg(unix)]
-fn projecting_caps() -> Grant {
-    Grant {
-        fs: Some(FsTable {
-            read: vec![absolute("/")],
-            write: vec![absolute("/")],
-            ..FsTable::default()
-        }),
-        ..Grant::default()
-    }
-}
-
-/// Test the same session updates with and without sandbox projection.
-fn parity_caps() -> Vec<Grant> {
-    #[cfg(unix)]
-    return vec![Grant::default(), projecting_caps()];
-    #[cfg(not(unix))]
-    return vec![Grant::default()];
-}
-
-/// Render `path` with ral's `/` separators. Re-collect components to strip
-/// the trailing separator from temp paths while preserving the root.
-fn shown_dir(path: &Path) -> String {
-    shown(path.components().collect::<PathBuf>())
-}
-
-// ── (1) Top-level persistence ───────────────────────────────────────────
-
-/// A top-level `let` is visible to the next run.
-#[test]
-fn top_level_let_persists_across_calls() {
-    for caps in parity_caps() {
-        let mut shell = shell_under(caps);
-        top_level(&mut shell, "let persist_n = 41").expect("first run");
-        let result = top_level(&mut shell, "return $[$persist_n + 1]").expect("second run");
-        assert_eq!(result, Value::int(42));
-    }
-}
-
-// ── (2) Top-level partial effects ───────────────────────────────────────
-
-/// Bindings made before a fatal command survive into the next run.
+/// A top-level run keeps each binding and `cd` it completed before failing,
+/// with a sandbox projected or without.
 #[test]
 fn top_level_partial_effects_persist_on_error() {
-    for caps in parity_caps() {
-        let mut shell = shell_under(caps);
-        let _ = top_level(
-            &mut shell,
-            "let pre_fail_x = 1\nfail x\nlet post_fail_y = 2",
+    let mut shells = vec![fresh_shell()];
+    #[cfg(unix)]
+    {
+        let mut sandboxed = fresh_shell();
+        sandboxed.push_session_capabilities(layer(Grant {
+            fs: Some(FsTable {
+                read: vec![absolute("/")],
+                write: vec![absolute("/")],
+                ..FsTable::default()
+            }),
+            ..Grant::default()
+        }));
+        shells.push(sandboxed);
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = shown(ral_core::test_helper::real(tmp.path()).as_path());
+    for mut shell in shells {
+        let source = format!(
+            "let before = 41\ncd {}\nfail x\nlet after = 2",
+            quote_word(&dir)
         );
-        assert!(
-            shell.scope_lookup("pre_fail_x").is_some(),
-            "pre-failure `let` must survive into the next run"
+        top_level(&mut shell, &source).expect_err("the run fails");
+        let kept = top_level(&mut shell, "return [n: $[$before + 1], dir: !{cwd}]").unwrap();
+        assert_eq!(
+            kept,
+            Value::map([
+                ("n".into(), Value::int(42)),
+                ("dir".into(), Value::string(dir.as_str()))
+            ])
         );
-        assert!(
-            shell.scope_lookup("post_fail_y").is_none(),
-            "post-failure `let` never ran, must not be present"
-        );
+        assert!(shell.scope_lookup("after").is_none());
+
+        // A pattern that fails to match binds none of its names.
+        let pattern = "let [[matched], [a, b]] = [[1], [2]]";
+        top_level(&mut shell, pattern).expect_err("the inner pattern must fail to match");
+        assert!(shell.scope_lookup("matched").is_none());
     }
 }
-
-/// A failed destructuring bind leaves no partial bindings in the session,
-/// even though a top-level failure preserves earlier complete bindings.
-#[test]
-fn top_level_partial_destructure_binds_nothing() {
-    let mut shell = fresh_shell();
-    let result = top_level(
-        &mut shell,
-        "let [[matched_x], [unmatched_a, unmatched_b]] = [[1], [2]]",
-    );
-    assert!(result.is_err(), "the inner pattern must fail to match");
-    for name in ["matched_x", "unmatched_a", "unmatched_b"] {
-        assert!(
-            shell.scope_lookup(name).is_none(),
-            "`{name}` must not survive a partially matched destructure"
-        );
-    }
-}
-
-// ── (3) Top-level cwd ───────────────────────────────────────────────────
-
-/// A top-level `cd` persists to later runs.
-#[test]
-fn top_level_cd_persists_across_calls() {
-    for caps in parity_caps() {
-        let mut shell = shell_under(caps);
-        let tmp = shown_dir(ral_core::test_helper::real(std::env::temp_dir()).as_path());
-        top_level(&mut shell, &format!("cd '{tmp}'")).expect("cd should succeed");
-        let result = top_level(&mut shell, "cwd").expect("cwd should succeed");
-        assert_eq!(result, Value::string(tmp), "cwd after cd");
-    }
-}
-
-// ── (4) `within [dir:]` and `exit` ──────────────────────────────────────
 
 /// Exiting from `within [dir:]` still restores the session cwd.
 #[test]
 fn within_dir_restores_the_cell_on_exit() {
-    let root = tempfile::tempdir().unwrap();
-    let outer = root.path().join("outer");
-    let inner = root.path().join("inner");
-    std::fs::create_dir(&outer).unwrap();
-    std::fs::create_dir_all(inner.join("sub")).unwrap();
+    let inner = tempfile::tempdir().unwrap();
+    std::fs::create_dir(inner.path().join("sub")).unwrap();
     let mut shell = fresh_shell();
-    top_level(&mut shell, &format!("cd '{}'", outer.display())).expect("cd");
-    // `cd` resolves host aliases; restoration must preserve that exact cell.
     let before = shell.cwd().to_path_buf();
     let exited = top_level(
         &mut shell,
-        &format!("within [dir: '{}'] {{ cd sub; exit 0 }}", inner.display()),
+        &format!(
+            "within [dir: '{}'] {{ cd sub; exit 0 }}",
+            inner.path().display()
+        ),
     );
     assert!(matches!(exited, Err(Break::Escape(_))), "got {exited:?}");
-    assert_eq!(shell.cwd(), before, "an exit must restore the cell");
-}
-
-// ── (5) Environment and names ───────────────────────────────────────────
-
-#[test]
-fn try_error_record_carries_the_script() {
-    assert_eq!(
-        must_succeed(
-            "try { fail 'x' } { |err| \
-             return \"$err[site][script]:$err[site][line]\" }"
-        ),
-        Value::string("<test>:1")
-    );
-}
-
-#[test]
-fn env_overrides_shadow_process_env_in_dollar_env() {
-    let mut shell = prelude_shell();
-    shell.set_env_var("RAL_TEST_ENV", "override").unwrap();
-    let result = run_on(&mut shell, "return !{env}[RAL_TEST_ENV]").expect("evaluate env");
-    assert_eq!(result, Value::string("override"));
-}
-
-/// `$STATUS` is not a name: `try` binds a record carrying the failure reason.
-#[test]
-fn status_is_an_unbound_variable_that_names_its_replacement() {
-    let mut shell = prelude_shell();
-    let RunReport::Static { diagnostics, .. } = shell.run(Run::foreground(
-        "return $STATUS",
-        SourceOrigin::named("<test>"),
-    )) else {
-        panic!("$STATUS must be rejected statically");
-    };
-    let rendered = diagnostics.render(shell.exit_hints()).0;
-    assert!(
-        rendered.contains("undefined variable: $STATUS"),
-        "unexpected diagnostic: {rendered}"
-    );
-    assert!(
-        rendered.contains("`try`"),
-        "the diagnostic must point at `try`: {rendered}"
-    );
+    assert_eq!(shell.cwd(), before);
 }
 
 /// A session `let` shadows the command of the same name, in every binder:
@@ -194,27 +89,51 @@ fn status_is_an_unbound_variable_that_names_its_replacement() {
 #[cfg(unix)]
 #[test]
 fn session_scope_let_shadows_a_path_command() {
-    assert_eq!(must_succeed("let cat = 1\nreturn $cat"), Value::int(1));
-    assert_eq!(
-        must_succeed(
-            "let cat = { |x| if $[$x <= 0] { return 0 } else { cat $[$x - 1] } }\nreturn !{cat 3}"
+    for (src, want) in [
+        ("let cat = 1\nreturn $cat", 1),
+        (
+            "let cat = { |x| if $[$x <= 0] { return 0 } else { cat $[$x - 1] } }\ncat 3",
+            0,
         ),
-        Value::int(0)
-    );
-    assert_eq!(
-        must_succeed("let [cat, other] = [1, 2]\nreturn $[$cat + $other]"),
-        Value::int(3)
-    );
+        ("let [cat, other] = [1, 2]\nreturn $[$cat + $other]", 3),
+    ] {
+        let mut shell = fresh_shell();
+        shell.set_env_var("PATH", "/bin:/usr/bin").unwrap();
+        let value = top_level(&mut shell, src).unwrap();
+        assert_eq!(value, Value::int(want), "{src}");
+    }
+}
+
+/// A handler masks itself while its body runs, and is unmasked though the
+/// body panics: exarch resumes with the same `Shell` after catching one.
+#[test]
+fn handler_self_mask_survives_panic_mid_body() {
+    static PANICS: [BuiltinEntry; 1] = [BuiltinEntry::new(
+        std::borrow::Cow::Borrowed("test-panic"),
+        ral_core::typecheck::builtins::scheme::diverges,
+        "test-panic  — raise a Rust panic.",
+        BuiltinBody::Static(|_, _, _| panic!("test-panic")),
+    )];
+    let mut shell = boot_shell(
+        TerminalState::default(),
+        crate::common::prelude(),
+        &HostSurface {
+            statics: vec![&PANICS],
+            ..HostSurface::default()
+        },
+        ral_core::test_helper::process_cwd(),
+    )
+    .expect("a test host resolves its baseline");
+    let arm = top_level(&mut shell, "return { |args| test-panic }").unwrap();
+    shell.install_handler("boom".into(), arm).unwrap();
+    let run = std::panic::AssertUnwindSafe(|| top_level(&mut shell, "boom"));
+    std::panic::catch_unwind(run).expect_err("the body panics");
+    assert!(shell.has_handler("boom"));
 }
 
 // ── Schemes across runs ─────────────────────────────────────────────────
 
-fn shell() -> Shell {
-    prelude_shell()
-}
-
-/// Check `src` against the live session without evaluating it — the
-/// errors a run would surface before running.
+/// Check `src` against the live session without evaluating it.
 fn check_errors(shell: &Shell, src: &str) -> Vec<TypeError> {
     match compile_and_typecheck(
         src,
@@ -225,371 +144,144 @@ fn check_errors(shell: &Shell, src: &str) -> Vec<TypeError> {
         &mut crate::common::no_modules,
     ) {
         Ok(_) => Vec::new(),
-        Err(error @ (CompileError::Parse(_) | CompileError::Use { .. })) => {
-            panic!("front end: {src:?}: {error}")
-        }
         Err(CompileError::Types(errs)) => errs,
+        Err(error) => panic!("front end: {src:?}: {error}"),
     }
 }
 
-// ─── (1) a value producer feeds nothing down a pipe ─────────────────────────
-
-/// `let f = { return 3 }` then `f | from-json`: a stage feeds the next by
-/// writing, and `f` returns an Int.  The next run's check refuses it, with the
-/// binding's session scheme as the seed.
-#[test]
-fn value_producer_into_decoder_is_refused_cross_run() {
-    let mut sh = shell();
-    top_level(&mut sh, "let f = { return 3 }").unwrap();
-    let errs = check_errors(&sh, "f | from-json");
-    assert_eq!(
-        errs.iter().map(|e| e.kind.code()).collect::<Vec<_>>(),
-        ["T0011"]
-    );
+fn check_codes(shell: &Shell, src: &str) -> Vec<&'static str> {
+    check_errors(shell, src)
+        .iter()
+        .map(|e| e.kind.code())
+        .collect()
 }
 
-// ─── (2) byte producer into byte consumer typechecks via harvested scheme ────
-
-/// `let f = { echo hi }` then `f | wc -l`: the harvested scheme for `f`
-/// is `Command`, so it may feed `wc`'s input.
+/// Each row's runs leave a session that the later source is checked against.
 #[test]
-fn byte_producer_into_byte_consumer_typechecks() {
-    let mut sh = shell();
-    top_level(&mut sh, "let f = { echo hi }").unwrap();
-    assert!(
-        check_errors(&sh, "f | wc -l").is_empty(),
-        "expected a clean byte→byte pipeline across runs, got: {:?}",
-        check_errors(&sh, "f | wc -l")
-            .iter()
-            .map(|e| e.kind.render_message())
-            .collect::<Vec<_>>()
-    );
+fn a_later_run_is_checked_against_the_schemes_it_inherits() {
+    for (runs, later, codes) in [
+        (
+            &["let f = { return 3 }"][..],
+            "f | from-json",
+            &["T0011"][..],
+        ),
+        (&["let f = { echo hi }"], "f | wc -l", &[]),
+        (&["let x = 'hello'"], "return $[$x + 1]", &["T0074"]),
+        (&["let x = 3", "let x = 'hello'"], "upper $x", &[]),
+        // A run that fails before a rebinding leaves the old scheme in place.
+        (
+            &["let x = 1", "fail stop\nlet x = hello"],
+            "return $[$x + 1]",
+            &[],
+        ),
+        (
+            &["let [x: a, y: b] = [x: 1, y: hello]"],
+            "return $[$a + 1]",
+            &[],
+        ),
+        (
+            &["let [x: a, y: b] = [x: 1, y: hello]"],
+            "return $[$b + 1]",
+            &["T0074"],
+        ),
+        (
+            &["let id = { |x| return $x }"],
+            "let n = id 1; let s = id hello; return $[$n + 1]",
+            &[],
+        ),
+        (
+            &["let id = { |x| return $x }"],
+            "let s = id hello; return $[$s + 1]",
+            &["T0074"],
+        ),
+        (
+            &["let down = { |n| if $[$n == 0] { return 0 } else { down $[$n - 1] } }"],
+            "return $[!{down 3} + 1]",
+            &[],
+        ),
+        (
+            &["let xs = []"],
+            "let [a] = $xs; let n = $[$a + 1]; let [b] = $xs; $[not $b]",
+            &[],
+        ),
+        // A kind survives the run boundary.
+        (
+            &["let log = { |n| echo \"n: $n\" }"],
+            "log 5\nlog text",
+            &[],
+        ),
+        (
+            &["let log = { |n| echo \"n: $n\" }"],
+            "log [1, 2]",
+            &["T0074"],
+        ),
+    ] {
+        let mut shell = fresh_shell();
+        for run in runs {
+            let _ = top_level(&mut shell, run);
+        }
+        assert_eq!(check_codes(&shell, later), codes, "{runs:?}, then {later}");
+    }
 }
-
-// ─── (3) cross-run value-type error ─────────────────────────────────────────
-
-/// A run-*N* binding used at a clashing value type in run *N+1* is
-/// reported statically: `xv` is `String` (the literal `'hello'`), so
-/// `$xv + 1` requires a number where the stored scheme supplies a String.
-#[test]
-fn cross_run_value_type_error_is_static() {
-    let mut sh = shell();
-    top_level(&mut sh, "let xv = 'hello'").unwrap();
-    let errs = check_errors(&sh, "return $[$xv + 1]");
-    assert!(
-        errs.iter().any(|e| e.kind.code() == "T0074"),
-        "expected a cross-run value-type mismatch, got: {:?}",
-        errs.iter()
-            .map(|e| e.kind.render_message())
-            .collect::<Vec<_>>()
-    );
-}
-
-// ─── (4) rebind retypes the name ─────────────────────────────────────────────
-
-/// Rebinding an `Int` to a `String` replaces the scheme seen by later runs.
-#[test]
-fn rebind_retypes_the_name() {
-    let mut sh = shell();
-    top_level(&mut sh, "let xv = 3").unwrap();
-    top_level(&mut sh, "let xv = 'hello'").unwrap();
-    let errs = check_errors(&sh, "return $[$xv + 1]");
-    assert!(
-        errs.iter().any(|e| e.kind.code() == "T0074"),
-        "expected $xv (now String) + 1 to mismatch, got: {:?}",
-        errs.iter()
-            .map(|e| e.kind.render_message())
-            .collect::<Vec<_>>()
-    );
-    assert!(
-        check_errors(&sh, "!{upper $xv}").is_empty(),
-        "expected String use of $xv to be clean, got: {:?}",
-        check_errors(&sh, "!{upper $xv}")
-            .iter()
-            .map(|e| e.kind.render_message())
-            .collect::<Vec<_>>()
-    );
-}
-
-// ─── (5) a failed statement installs nothing ─────────────────────────────────
-
-/// A run that fails before rebinding leaves the old value and scheme in place.
-#[test]
-fn failed_statement_installs_no_scheme() {
-    let mut sh = shell();
-    top_level(&mut sh, "let xv = 1").unwrap();
-    // The bad command aborts the run before the rebind runs.
-    let outcome = top_level(&mut sh, "nonexistent-command-zz\nlet xv = hello");
-    assert!(outcome.is_err(), "the bad command must abort the run");
-    // `xv` is still Int, so Int arithmetic is clean.
-    assert!(
-        check_errors(&sh, "return $[$xv + 1]").is_empty(),
-        "expected $xv to keep its Int scheme after the failed rebind, got: {:?}",
-        check_errors(&sh, "return $[$xv + 1]")
-            .iter()
-            .map(|e| e.kind.render_message())
-            .collect::<Vec<_>>()
-    );
-}
-
-// ─── (6) pattern binds generalise their own scheme ───────────────────────────
-
-/// Each destructured name carries the scheme of its component into later runs.
-#[test]
-fn pattern_binds_generalise_their_own_scheme() {
-    let mut sh = shell();
-    top_level(&mut sh, "let [a, bb] = [1, 2]").unwrap();
-    assert!(
-        check_errors(&sh, "return $[$a + 1]").is_empty(),
-        "expected pattern-bound $a to check cleanly, got: {:?}",
-        check_errors(&sh, "return $[$a + 1]")
-            .iter()
-            .map(|e| e.kind.render_message())
-            .collect::<Vec<_>>()
-    );
-    assert!(
-        scheme_of(&sh, "a").is_some(),
-        "a pattern-bound name must generalise its own scheme"
-    );
-    // A plain `let` binding does carry a scheme.
-    top_level(&mut sh, "let cnt = 3").unwrap();
-    assert!(
-        scheme_of(&sh, "cnt").is_some(),
-        "a plain let binding must carry a scheme"
-    );
-}
-
-// ─── (7) handler visibility ────────────────────────────────────────────────────
 
 /// A host-installed handler gets the normal text-only command type and a
 /// handler-specific diagnostic. Removing its frame makes `$three` unbound.
 #[test]
 fn handler_visible_to_next_run() {
-    let mut sh = shell();
+    let mut sh = fresh_shell();
     let arm = top_level(&mut sh, "return { |args| echo 3 }").unwrap();
     let frame = sh.install_handler("three".into(), arm).unwrap();
-    assert!(
-        check_errors(&sh, "three").is_empty(),
-        "expected the handler used alone to be clean, got: {:?}",
-        check_errors(&sh, "three")
-            .iter()
-            .map(|e| e.kind.render_message())
-            .collect::<Vec<_>>()
-    );
-    let errs = check_errors(&sh, "return $three");
-    assert!(
-        errs.iter()
-            .any(|e| e.kind.render_message().contains("handler entry")),
-        "expected the installed handler name to reject `$three` as a handler entry, got: {:?}",
-        errs.iter()
-            .map(|e| e.kind.render_message())
-            .collect::<Vec<_>>()
-    );
+    assert_eq!(check_codes(&sh, "three"), Vec::<&str>::new());
+    assert_eq!(check_codes(&sh, "return $three"), ["T0041"]);
     let errs = check_errors(&sh, "three [1, 2]");
-    assert!(
-        errs.iter().filter_map(TypeError::hint).any(|hint| {
-            hint.contains("`three` has a handler here") && hint.contains("takes only text")
-        }),
-        "a handled external command must retain the text-only gate: {errs:?}"
-    );
+    let hint = errs[0].hint().expect("the text-only gate");
+    assert!(hint.contains("`three` has a handler here"), "{hint}");
     assert!(sh.remove_handler_frame(frame));
-    let codes: Vec<_> = check_errors(&sh, "return $three")
-        .iter()
-        .map(|e| e.kind.code())
-        .collect();
-    assert_eq!(
-        codes,
-        ["T0071"],
-        "after removing the frame `$three` is merely unbound, not a handler entry"
-    );
+    assert_eq!(check_codes(&sh, "return $three"), ["T0071"]);
 }
-
-// ─── (9) a session scheme instantiates polymorphically ──────────────────────
-
-/// A scheme generalised against the empty environment supports independent
-/// `Int` and `String` instantiations in the same later run.
-#[test]
-fn session_scheme_instantiates_at_two_types() {
-    let mut sh = shell();
-    top_level(&mut sh, "let idf = { |x| return $x }").unwrap();
-    let stored = scheme_of(&sh, "idf")
-        .expect("idf must carry a scheme")
-        .to_string();
-    assert!(
-        stored.starts_with('∀'),
-        "the stored scheme must be quantified, got: {stored}"
-    );
-    for (src, why) in [
-        (
-            "let nn = !{idf 1}\nlet ss = !{idf hello}\nreturn ()",
-            "two instantiations in one run must not clash",
-        ),
-        (
-            "let nn = !{idf 1}\nreturn $[$nn + 1]",
-            "the Int must flow through the instantiation",
-        ),
-    ] {
-        let errs = check_errors(&sh, src);
-        assert!(
-            errs.is_empty(),
-            "{why}, got: {:?}",
-            errs.iter()
-                .map(|e| e.kind.render_message())
-                .collect::<Vec<_>>()
-        );
-    }
-    assert!(
-        check_errors(&sh, "let ss = !{idf hello}\nreturn $[$ss + 1]")
-            .iter()
-            .any(|e| e.kind.code() == "T0074"),
-        "the String instantiation must not admit Int arithmetic"
-    );
-}
-
-/// A later run uses a fresh type for a recursive binding that lacks a scheme.
-#[test]
-fn recursive_binding_is_usable_next_run() {
-    let mut sh = shell();
-    top_level(
-        &mut sh,
-        "let recur = { |n| if $[$n == 0] { return 0 } else { return !{recur $[$n - 1]} } }",
-    )
-    .unwrap();
-    let errs = check_errors(&sh, "return !{recur 3}");
-    assert!(
-        errs.is_empty(),
-        "a recursive binding must stay usable across the run boundary, got: {:?}",
-        errs.iter()
-            .map(|e| e.kind.render_message())
-            .collect::<Vec<_>>()
-    );
-}
-
-// ─── (10) `set_var` preserves a command head's closed scheme ────────────────
 
 /// A host-bound block keeps its supplied scheme and resolves as a value
 /// application: it takes a lambda argument no external command could.
 #[test]
 fn set_var_block_is_bound_and_usable_as_a_command_head() {
-    let mut sh = shell();
-    top_level(&mut sh, "let sv_source = { |x| return $x }").unwrap();
-    let block = sh
-        .scope_lookup("sv_source")
-        .cloned()
-        .expect("sv_source must be bound");
-    let scheme = scheme_of(&sh, "sv_source").expect("sv_source must carry a closed scheme");
-    sh.set_var("sv_head".into(), block, scheme.clone());
-    assert_eq!(scheme_of(&sh, "sv_head"), Some(scheme));
-    let errs = check_errors(&sh, "sv_head $sv_source");
-    assert!(
-        errs.is_empty(),
-        "expected a typed binding to resolve at a command head, taking \
-         a lambda argument no external command could, got: {:?}",
-        errs.iter()
-            .map(|e| e.kind.render_message())
-            .collect::<Vec<_>>()
-    );
+    let mut sh = fresh_shell();
+    top_level(&mut sh, "let source = { |x| return $x }").unwrap();
+    let block = sh.scope_lookup("source").cloned().unwrap();
+    let scheme = scheme_of(&sh, "source").unwrap();
+    sh.set_var("head".into(), block, scheme.clone());
+    assert_eq!(scheme_of(&sh, "head"), Some(scheme));
+    assert_eq!(check_codes(&sh, "head $source"), Vec::<&str>::new());
 }
 
-#[test]
-fn decoder_output_is_rejected_as_a_function_at_its_use_in_the_same_unit() {
-    let src = "let f = from-json; each $f [1]";
-    let errors = check_errors(&shell(), src);
-    let [error] = &errors[..] else {
-        panic!("{errors:?}")
-    };
-    assert_eq!(error.kind.code(), "T0074");
-    let pos = error.pos.expect("the decoded value's function use");
-    assert_eq!(pos.start as usize, src.find("$f").unwrap());
-    assert_eq!(&src[pos.start as usize..pos.end as usize], "$f");
-}
-
-// ─── a generalised binding stays polymorphic across runs ───────────────────
-
-const ELEMENT_AS_INT_THEN_BOOL: &str = "
-let [a] = $xs
-let n = $[$a + 1]
-let [b] = $ys
-let m = $[not $b]";
-
-/// A name the defining unit generalised is used at both types.
-#[test]
-fn a_generalised_binding_is_used_at_two_types() {
-    let mut sh = shell();
-    top_level(&mut sh, "let xs = []").unwrap();
-    let errs = check_errors(&sh, &ELEMENT_AS_INT_THEN_BOOL.replace("$ys", "$xs"));
-    assert!(
-        errs.is_empty(),
-        "a generalised binding is polymorphic across runs, got: {:?}",
-        errs.iter()
-            .map(|e| e.kind.render_message())
-            .collect::<Vec<_>>()
-    );
-}
-
-// ─── kinds ──────────────────────────────────────────────────────────────────
-
-/// A kind survives the run boundary: the stored scheme prints it, and the
-/// next run's instantiation refuses what it excludes.
-#[test]
-fn a_stored_scheme_keeps_its_kinds() {
-    let mut sh = shell();
-    top_level(&mut sh, "let log = { |n| echo \"n: $n\" }").unwrap();
-    let stored = scheme_of(&sh, "log")
-        .expect("log must carry a scheme")
-        .to_string();
-    assert!(stored.starts_with("∀α:scalar."), "got: {stored}");
-    assert!(check_errors(&sh, "log 5\nlog text").is_empty());
-    let errs = check_errors(&sh, "log [1, 2]");
-    assert_eq!(
-        errs.iter().map(|e| e.kind.code()).collect::<Vec<_>>(),
-        ["T0074"]
-    );
-}
-
-#[test]
-fn two_named_kinds_meet_at_the_smaller_kind() {
-    let mut sh = shell();
-    top_level(
-        &mut sh,
-        "let ordered-sum = { |a b| let _ = $[$a < $b]; return $[$a + $b] }",
-    )
-    .unwrap();
-    assert_eq!(
-        scheme_of(&sh, "ordered-sum")
-            .expect("ordered-sum must carry a scheme")
-            .to_string(),
-        "∀α:number. α → α → Returns α"
-    );
-}
-
-// ─── checked boundaries ─────────────────────────────────────────────────────
+// ─── Decoded data across units ──────────────────────────────────────────────
 
 /// The refusal a run ended in, as text.
 fn refusal(result: Settled<Value>) -> String {
     match result {
-        Err(ral_core::shell::runtime::Break::Error(e)) => e.describe().into_owned(),
+        Err(Break::Error(e)) => e.describe().into_owned(),
         other => panic!("the run must be refused, got {other:?}"),
     }
 }
 
 const WEAK_DECODER: &str = "let decode = { |s| to-string $s | from-json }";
 
+/// Assert that `source` is refused before it runs, once for each stored name
+/// whose undecided shape lies beneath a function or a handle.
 #[track_caller]
 fn assert_delayed_refusal(sh: &mut Shell, source: &str, expected_names: &[&str]) {
     let errors = check_errors(sh, source);
-    let mut names: Vec<_> = errors
-        .iter()
-        .map(|error| {
-            let TypeErrorKind::DelayedResidual { name, .. } = &error.kind else {
-                panic!("expected a delayed-residual refusal: {source}: {errors:?}");
-            };
-            let pos = error.pos.expect("the stored name's use must be located");
-            let used = &source[pos.start as usize..pos.end as usize];
-            assert!(used.contains(name), "{source}: {used:?} must locate {name}");
-            name.as_str()
-        })
-        .collect();
+    let mut names = Vec::new();
+    for error in &errors {
+        let TypeErrorKind::DelayedResidual { name, .. } = &error.kind else {
+            panic!("expected a delayed-residual refusal: {source}: {errors:?}");
+        };
+        let used = &source[error.pos.expect("a located use").range()];
+        assert!(
+            used.contains(name.as_str()),
+            "{source}: {used:?} must locate {name}"
+        );
+        names.push(name.as_str());
+    }
     names.sort_unstable();
     assert_eq!(
         names, expected_names,
@@ -608,11 +300,13 @@ fn assert_delayed_refusal(sh: &mut Shell, source: &str, expected_names: &[&str])
     assert!(sh.scope_lookup("refusal_marker").is_none());
 }
 
+/// Whatever route uses a stored function or handle whose result a decoder
+/// left undecided, a later unit is refused and the defining unit is not.
 #[test]
-fn delayed_functions_are_refused_at_every_use_route_but_work_in_their_unit() {
-    let cases = [
+fn an_undecided_result_beneath_a_thunk_stays_in_its_unit() {
+    let spawned = "let h = spawn { to-string '1' | from-json }; let _ = first-settled [$h]";
+    for (setup, name, later) in [
         ("", "decode", "let n = decode '1'; return $[$n + 1]"),
-        ("", "decode", "let n = $decode '1'; return $[$n + 1]"),
         (
             "let apply = { |f x| f $x }",
             "decode",
@@ -629,269 +323,162 @@ fn delayed_functions_are_refused_at_every_use_route_but_work_in_their_unit() {
             "let n = !{$box[f] '1'}; return $[$n + 1]",
         ),
         (
-            "let decode2 = { |ignored s| decode $s }",
-            "decode2",
-            "let partial = decode2 (); let n = partial '1'; return $[$n + 1]",
+            "let invoke = { |f| let x = decode '1'; f $x }",
+            "invoke",
+            "invoke { |x| return $[$x + 1] }",
         ),
-    ];
-    for (setup, name, later) in cases {
-        let mut sh = shell();
-        top_level(&mut sh, &format!("{WEAK_DECODER}\n{setup}")).unwrap();
+        (spawned, "h", "let n = await $h; return $[$n + 1]"),
+        (spawned, "h", "let n = race [$h]; return $[$n + 1]"),
+        (
+            spawned,
+            "h",
+            "case !{poll $h} [\
+                `running: { |_| return 0 }, `stopping: { |_| return 0 },\
+                `consumed: { |_| return 0 },\
+                `ready: { |d| case $d[outcome] [\
+                    `ok: { |n| return $[$n + 1] }, `err: { |_| return 0 }\
+                ] }\
+            ]",
+        ),
+        (
+            "let h = spawn { return [f: $decode] }; let _ = first-settled [$h]",
+            "h",
+            "let box = await $h; let n = $box[f] '1'; return $[$n + 1]",
+        ),
+    ] {
+        let setup = format!("{WEAK_DECODER}\n{setup}");
+        let mut sh = fresh_shell();
+        top_level(&mut sh, &setup).unwrap();
         assert_delayed_refusal(&mut sh, later, &[name]);
-
-        let mut same_unit = shell();
-        assert_eq!(
-            top_level(&mut same_unit, &format!("{WEAK_DECODER}\n{setup}\n{later}")).unwrap(),
-            Value::int(2),
-            "{later}"
-        );
+        let one_unit = top_level(&mut fresh_shell(), &format!("{setup}\n{later}"));
+        assert_eq!(one_unit.unwrap(), Value::int(2), "{later}");
     }
 }
 
 #[test]
 fn delayed_residual_diagnostics_are_per_name_per_unit() {
-    let mut sh = shell();
+    let mut sh = fresh_shell();
     top_level(&mut sh, &format!("{WEAK_DECODER}\nlet other = $decode")).unwrap();
-    for later in [
-        "let a = $decode; let b = $decode; let c = $other; let d = $other",
+    assert_delayed_refusal(
+        &mut sh,
         "let a = $other; let b = $decode; let c = $other; let d = $decode",
-    ] {
-        assert_delayed_refusal(&mut sh, later, &["decode", "other"]);
-    }
+        &["decode", "other"],
+    );
     let [error] = &check_errors(&sh, "return $decode")[..] else {
         panic!("a value-only use must also be refused");
     };
     let message = error.kind.render_message();
-    assert!(message.contains("decode :"), "{message}");
-    assert!(message.contains("earlier unit"), "{message}");
     assert!(
         message.contains("beneath a function or handle"),
         "{message}"
     );
     let hint = error.hint().expect("explain how to decide the shape");
     assert!(hint.contains("define `decode` in this unit"), "{hint}");
-    assert!(hint.contains("return text and decode"), "{hint}");
 }
 
+/// What its unit decided crosses to later units, still polymorphic.
 #[test]
-fn decided_decoder_functions_keep_their_quantified_instances_across_units() {
-    let mut sh = shell();
-    top_level(
-        &mut sh,
-        "let f = { |x| let d = !{to-string '1' | from-json}; return [item: $x, data: $[$d + 1]] }",
-    )
-    .unwrap();
-    assert_eq!(
-        top_level(
-            &mut sh,
-            "let a = f true; let b = f 1; let flag = $[not $a[item]]; return $[$b[item] + $b[data]]",
-        )
-        .unwrap(),
-        Value::int(3)
-    );
-    assert_eq!(sh.scope_lookup("flag"), Some(&Value::bool(false)));
-}
-
-#[test]
-fn decided_comparable_parameters_stay_polymorphic_inside_imported_closures() {
-    let mut sh = shell();
-    top_level(
-        &mut sh,
-        "let f = { |x| let d = !{to-string '0' | from-json}; return [less: $[$x < $x], data: $[$d + 1]] }",
-    )
-    .unwrap();
-    assert_eq!(
-        top_level(
-            &mut sh,
+fn a_decided_binding_crosses_units_with_its_polymorphism() {
+    for (setup, later, value) in [
+        (
+            "let f = { |x| let d = !{to-string '1' | from-json}; return [item: $x, data: $[$d + 1]] }",
+            "let a = f true; let b = f 1; let _ = $[not $a[item]]; return $[$b[item] + $b[data]]",
+            3,
+        ),
+        (
+            "let f = { |x| let d = !{to-string '1' | from-json}; return [less: $[$x < $x], data: $[$d + 1]] }",
             "let g = { |x| f $x }; let a = g 1; let b = g hello; return $[$a[data] + $b[data]]",
-        )
-        .unwrap(),
-        Value::int(2)
-    );
-    assert!(
-        check_errors(&sh, "g [1]")
-            .iter()
-            .any(|error| error.kind.code() == "T0074"),
-        "the comparable kind must survive the wrapper and the unit boundary"
-    );
-}
-
-#[test]
-fn delayed_callback_arguments_are_refused_across_units_but_checked_in_their_unit() {
-    let setup = "let invoke = { |f| let x = !{to-string '1' | from-json}; f $x }";
-    let later = "invoke { |x| return $[$x + 1] }";
-    let mut sh = shell();
-    top_level(&mut sh, setup).unwrap();
-    assert_delayed_refusal(&mut sh, later, &["invoke"]);
-
-    let mut same_unit = shell();
-    assert_eq!(
-        top_level(&mut same_unit, &format!("{setup}\n{later}")).unwrap(),
-        Value::int(2)
-    );
-    let mut bad_data = shell();
-    let setup = setup.replace("'1'", "'\"bad\"'");
-    let message = refusal(top_level(&mut bad_data, &format!("{setup}\n{later}")));
-    assert!(message.contains("the string \"bad\""), "{message}");
-}
-
-#[test]
-fn delayed_handles_are_refused_at_every_payload_observation() {
-    let cases = [
-        "let n = await $h; return $[$n + 1]",
-        "let n = race [$h]; return $[$n + 1]",
-        "case !{poll $h} [\
-            `running: { |_| return 0 }, `stopping: { |_| return 0 },\
-            `consumed: { |_| return 0 },\
-            `ready: { |d| case $d[outcome] [\
-                `ok: { |n| return $[$n + 1] }, `err: { |_| return 0 }\
-            ] }\
-        ]",
-    ];
-    let setup = "let h = spawn { to-string '1' | from-json }; let _ = first-settled [$h]";
-    for later in cases {
-        let mut sh = shell();
+            4,
+        ),
+        (
+            "let h = spawn { return [f: { |x| return $x }] }; let _ = first-settled [$h]",
+            "let box = await $h; let _ = $[not !{$box[f] true}]; return $[!{$box[f] 1} + 1]",
+            2,
+        ),
+        (
+            "let doc = !{to-string '{\"a\": {\"b\": {}}}' | from-json}\n\
+             let first = fold { |node key| return $node[$key] } $doc ['a']",
+            "let b = fold { |node key| return $node[$key] } $doc ['a', 'b']; length !{keys $b}",
+            0,
+        ),
+    ] {
+        let mut sh = fresh_shell();
         top_level(&mut sh, setup).unwrap();
-        assert_delayed_refusal(&mut sh, later, &["h"]);
-
-        let mut same_unit = shell();
         assert_eq!(
-            top_level(&mut same_unit, &format!("{setup}\n{later}")).unwrap(),
-            Value::int(2),
+            top_level(&mut sh, later).unwrap(),
+            Value::int(value),
             "{later}"
         );
+        for (misuse, name) in [("g [1]", "g"), ("return $[$doc + 1]", "doc")] {
+            if sh.scope_lookup(name).is_some() {
+                assert_eq!(check_codes(&sh, misuse), ["T0074"], "{misuse}");
+            }
+        }
     }
 }
 
 #[test]
-fn decided_handle_aliases_share_claims_and_poll_does_not_claim() {
-    let mut sh = shell();
+fn handle_aliases_share_claims_and_poll_does_not_claim() {
+    let mut sh = fresh_shell();
     top_level(
         &mut sh,
-        "let h = spawn { let n = !{to-string '1' | from-json}; return $[$n + 1] }; let _ = first-settled [$h]",
+        "let h = spawn { return 2 }; let _ = first-settled [$h]",
     )
     .unwrap();
-    top_level(&mut sh, "let alias = $h").unwrap();
-    assert_eq!(
-        top_level(
-            &mut sh,
-            "case !{poll $alias} [\
-                `running: { |_| return -1 }, `stopping: { |_| return -1 },\
-                `consumed: { |_| return -1 },\
-                `ready: { |d| case $d[outcome] [\
-                    `ok: { |n| return $n }, `err: { |_| return -1 }\
-                ] }\
-            ]",
-        )
-        .unwrap(),
-        Value::int(2)
-    );
+    top_level(&mut sh, "let alias = $h; let _ = poll $alias").unwrap();
     assert_eq!(top_level(&mut sh, "await $alias").unwrap(), Value::int(2));
     let message = refusal(top_level(&mut sh, "await $h"));
     assert!(message.contains("already claimed"), "{message}");
 }
 
+/// Data a decoder left undecided is admitted by each unit that uses it, ahead
+/// of that unit's first statement, whatever stands beside it.
 #[test]
-fn a_decided_handle_payload_preserves_function_polymorphism_across_units() {
-    let mut sh = shell();
+fn weak_data_beside_a_decided_function_is_legal_and_readmitted_before_use() {
+    let mut sh = fresh_shell();
     top_level(
         &mut sh,
-        "let h = spawn { return [f: { |x| return $x }] }; let _ = first-settled [$h]",
+        "let d = !{to-string '{\"a\": \"x\"}' | from-json}; \
+         let bundle = [data: $d, inc: { |x| return $[$x + 1] }]",
     )
     .unwrap();
-    assert_eq!(
-        top_level(
-            &mut sh,
-            "let box = await $h; let flag = $box[f] true; let n = $box[f] 1; return $[$n + 1]",
-        )
-        .unwrap(),
-        Value::int(2)
-    );
-    assert_eq!(sh.scope_lookup("flag"), Some(&Value::bool(true)));
-}
-
-#[test]
-fn a_handle_with_a_delayed_function_in_its_payload_is_not_importable() {
-    let mut sh = shell();
-    top_level(&mut sh, "let h = spawn { return [f: { |s| to-string $s | from-json }] }; let _ = first-settled [$h]").unwrap();
-    assert_delayed_refusal(
-        &mut sh,
-        "let box = await $h; let n = $box[f] '1'; return $[$n + 1]",
-        &["h"],
-    );
-}
-
-#[test]
-fn a_delayed_function_cannot_be_carried_into_a_third_unit_by_an_alias() {
-    let mut sh = shell();
-    top_level(&mut sh, WEAK_DECODER).unwrap();
-    assert_delayed_refusal(&mut sh, "let next = [f: $decode]", &["decode"]);
-    assert!(sh.scope_lookup("next").is_none());
-    assert_delayed_refusal(&mut sh, "decode '1'", &["decode"]);
-}
-
-const DECODE_A: &str = r#"let m = !{to-string '{"a": "x"}' | from-json}"#;
-
-/// A later line's use of data decoded on an earlier one is admitted before the
-/// line runs: the refusal comes ahead of its first statement.
-#[test]
-fn a_later_line_that_misuses_decoded_data_is_refused_before_it_runs() {
-    let mut sh = shell();
-    top_level(&mut sh, DECODE_A).unwrap();
-    assert!(check_errors(&sh, "let marker = 1\nlet n = $[$m[a] + 1]").is_empty());
-    let message = refusal(top_level(&mut sh, "let marker = 1\nlet n = $[$m[a] + 1]"));
+    let used = top_level(&mut sh, "let _ = $bundle[inc] 1; upper $bundle[data][a]").unwrap();
+    assert_eq!(used, Value::string("X"));
+    let later = "let marker = 1; return $[$d[a] + 1]";
+    assert_eq!(check_codes(&sh, later), Vec::<&str>::new());
+    let message = refusal(top_level(&mut sh, later));
     assert!(
-        message.starts_with("$m: the value at `/a` is the string \"x\""),
+        message.starts_with("$d: the value at `/a` is the string \"x\""),
         "{message}"
     );
-    assert!(
-        scheme_of(&sh, "marker").is_none(),
-        "the line's first statement must not have run"
-    );
+    assert!(sh.scope_lookup("marker").is_none());
 }
 
+/// What the defining unit's own uses fixed stays fixed.
 #[test]
-fn a_module_refuses_session_data_statically_before_either_unit_runs() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = ral_core::test_helper::real(tmp.path());
-    let module = root.as_path().join("lib.ral");
-    let marker = root.as_path().join("ran");
-    let source = format!(
-        "to-string ran > {}\nlet y = $[$d + 1]",
-        quote_word(&shown(&marker))
-    );
-    std::fs::write(&module, &source).unwrap();
-    let mut sh = shell();
-    let load = format!(
-        "let importer_marker = 1; use {}",
-        quote_word(&shown(&module))
-    );
-    for (seed, expected) in [
-        (
-            "let d = !{to-string '\"s\"' | from-json}",
-            Value::string("s"),
-        ),
-        ("let d = 1", Value::int(1)),
-    ] {
-        top_level(&mut sh, seed).unwrap();
-        assert!(check_errors(&sh, &source).is_empty());
+fn a_later_line_cannot_use_decoded_data_at_a_type_its_unit_did_not() {
+    let mut sh = fresh_shell();
+    let decoded = "let m = !{to-string '{\"a\": 1}' | from-json}\nlet n = $[$m[a] + 1]";
+    top_level(&mut sh, decoded).unwrap();
+    assert_eq!(check_codes(&sh, "let k = $[$m[a] * 2]"), Vec::<&str>::new());
+    assert_eq!(check_codes(&sh, "let s = upper $m[a]"), ["T0010"]);
+}
 
-        let RunReport::Static {
-            diagnostics: StaticDiagnostics::Compile(rejection),
-            ..
-        } = sh.run(Run::captured(load.clone(), SourceOrigin::named("<test>")))
-        else {
-            panic!("a closed module must not read session data");
-        };
-        let nested = rejection.nested.as_deref().expect("the module is refused");
-        assert_eq!(nested.source.origin().file(), Some(module.as_path()));
-        let rendered = nested.render();
-        assert!(rendered.contains("undefined variable: $d"), "{rendered}");
-        assert!(!marker.exists(), "the module's first phrase must not run");
-        assert!(sh.scope_lookup("importer_marker").is_none());
-        assert!(sh.scope_lookup("y").is_none());
-        assert_eq!(sh.scope_lookup("d"), Some(&expected));
-    }
+/// A decoder's comparable residual has one shape throughout its defining unit.
+#[test]
+fn a_decoder_function_checks_comparison_consistency_within_its_unit() {
+    let mut sh = fresh_shell();
+    let source = r#"
+        let f = { |s| let d = !{to-string $s | from-json}; let _ = $[$d[a] < $d[c]]; return $d }
+        let x = f '{"a": 1, "c": 2}'
+        let y = f '{"a": "p", "c": "q"}'
+    "#;
+    let message = refusal(top_level(&mut sh, source));
+    assert!(
+        message.contains("is text, and this script compares them"),
+        "{message}"
+    );
+    assert!(sh.scope_lookup("x").is_some() && sh.scope_lookup("y").is_none());
 }
 
 #[test]
@@ -903,132 +490,24 @@ fn extend_session_readmits_session_data_before_its_first_phrase() {
         quote_word(&shown(&marker))
     );
     let origin = SourceOrigin::named("lib.ral");
-    let mut sh = shell();
+    let mut sh = fresh_shell();
+    let extend = |sh: &mut Shell| extend_session(&Mooring::adrift(), sh, &source, &origin, None);
     top_level(&mut sh, "let d = !{to-string '\"s\"' | from-json}").unwrap();
-    assert!(check_errors(&sh, &source).is_empty());
 
-    let ral_core::shell::load::LoadError::Run(Break::Error(error)) =
-        ral_core::shell::load::extend_session(&Mooring::adrift(), &mut sh, &source, &origin, None)
-            .expect_err("$d is not an integer")
-    else {
-        panic!("expected a source admission error");
+    let Err(LoadError::Run(Break::Error(error))) = extend(&mut sh) else {
+        panic!("$d is not an integer");
     };
     let message = error.describe();
     assert!(
         message.contains("$d: the value is the string \"s\""),
         "{message}"
     );
-    assert!(message.contains("uses it as an integer"), "{message}");
-    let record = error.fact(&sh);
-    assert_eq!(record.site().script.as_ref(), "lib.ral");
-    assert_eq!(record.site().line, 2);
+    let site = error.fact(&sh).site().clone();
+    assert_eq!((site.script.as_ref(), site.line), ("lib.ral", 2));
     assert!(!marker.exists(), "the source's first phrase must not run");
-    assert!(sh.scope_lookup("y").is_none());
-    assert_eq!(sh.scope_lookup("d"), Some(&Value::string("s")));
 
     top_level(&mut sh, "let d = 1").unwrap();
-    ral_core::shell::load::extend_session(&Mooring::adrift(), &mut sh, &source, &origin, None)
-        .expect("the source runs with integer session data");
-    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "ran");
+    extend(&mut sh).expect("the source runs with integer session data");
+    assert!(marker.exists());
     assert_eq!(sh.scope_lookup("y"), Some(&Value::int(2)));
-}
-
-/// What the defining unit's own uses fixed stays fixed: a residual stays weak
-/// across units, so a later line cannot use the name at another type.
-#[test]
-fn a_later_line_cannot_use_decoded_data_at_a_type_its_unit_did_not() {
-    let mut sh = shell();
-    top_level(
-        &mut sh,
-        "let m = !{to-string '{\"a\": 1}' | from-json}\nlet n = $[$m[a] + 1]",
-    )
-    .unwrap();
-    assert!(check_errors(&sh, "let k = $[$m[a] * 2]").is_empty());
-    assert!(!check_errors(&sh, "let s = upper $m[a]").is_empty());
-}
-
-/// A decoder's comparable residual has one shape throughout its defining unit.
-#[test]
-fn a_decoder_function_checks_comparison_consistency_within_its_unit() {
-    let mut sh = shell();
-    let source = r#"
-        let f = { |s| let d = !{to-string $s | from-json}; let _ = $[$d[a] < $d[c]]; return $d }
-        let x = f '{"a": 1, "c": 2}'
-        let y = f '{"a": "p", "c": "q"}'
-    "#;
-    assert!(check_errors(&sh, source).is_empty());
-    let message = refusal(top_level(&mut sh, source));
-    assert!(message.contains("is a number and"), "{message}");
-    assert!(
-        message.contains("is text, and this script compares them"),
-        "{message}"
-    );
-    assert!(
-        sh.scope_lookup("x").is_some(),
-        "the first call must succeed"
-    );
-    assert!(sh.scope_lookup("y").is_none(), "the second call must fail");
-}
-
-/// A recursively shaped document keeps its decided type across units.
-#[test]
-fn a_recursive_document_its_unit_fixed_is_used_later_as_fixed() {
-    let mut sh = shell();
-    top_level(
-        &mut sh,
-        "let doc = !{to-string '{\"a\": {\"b\": {}}}' | from-json}\n\
-         let first = fold { |node key| return $node[$key] } $doc ['a']",
-    )
-    .unwrap();
-    assert_eq!(
-        top_level(
-            &mut sh,
-            "let second = fold { |node key| return $node[$key] } $doc ['a', 'b']; length !{keys $second}",
-        )
-        .unwrap(),
-        Value::int(0)
-    );
-    assert!(
-        check_errors(&sh, "return $[$doc + 1]")
-            .iter()
-            .any(|error| error.kind.code() == "T0074"),
-        "the recursive map must not become a scalar in a later unit"
-    );
-}
-
-/// Repeated uses agree within a unit; a later unit must still readmit the data.
-#[test]
-fn a_residual_datum_is_admitted_again_by_each_unit_that_uses_it() {
-    let mut sh = shell();
-    top_level(&mut sh, DECODE_A).unwrap();
-    assert_eq!(
-        top_level(&mut sh, "let text = upper $m[a]; return !{upper $m[a]}").unwrap(),
-        Value::string("X")
-    );
-    let later = "let readmission_marker = 1; return $[$m[a] + 1]";
-    assert!(check_errors(&sh, later).is_empty());
-    let message = refusal(top_level(&mut sh, later));
-    assert!(message.contains("the string \"x\""), "{message}");
-    assert!(sh.scope_lookup("readmission_marker").is_none());
-}
-
-#[test]
-fn weak_data_beside_a_decided_function_is_legal_and_readmitted_before_use() {
-    let mut sh = shell();
-    top_level(
-        &mut sh,
-        "let d = !{to-string '\"x\"' | from-json}; let bundle = [data: $d, inc: { |x| return $[$x + 1] }]",
-    )
-    .unwrap();
-    assert_eq!(
-        top_level(&mut sh, "let text = upper $bundle[data]; $bundle[inc] 1").unwrap(),
-        Value::int(2)
-    );
-    assert_eq!(sh.scope_lookup("text"), Some(&Value::string("X")));
-
-    let later = "let adjacent_marker = 1; return $[$bundle[data] + 1]";
-    assert!(check_errors(&sh, later).is_empty());
-    let message = refusal(top_level(&mut sh, later));
-    assert!(message.contains("the string \"x\""), "{message}");
-    assert!(sh.scope_lookup("adjacent_marker").is_none());
 }

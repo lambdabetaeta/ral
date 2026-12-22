@@ -74,38 +74,22 @@ fn keybindings(b: &mut Binders) -> Ty {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{checked, table_errors};
     use super::{HOOKS, MANIFEST};
     use crate::test_helper::rc_source;
-    use crate::typecheck::error::{Reason, TypeErrorKind};
-    use crate::typecheck::table::Form;
+    use crate::typecheck::Unit;
+    use crate::typecheck::table::{Form, declared};
+    use crate::typecheck::tests::{accepts, refuses};
 
-    /// An rc whose one plugin's manifest writes `fields`, its other
+    /// An rc whose one plugin's manifest writes `value` at `key`, its other
     /// collections blank.
-    fn rc(fields: &[(&str, &str)]) -> String {
+    fn rc(key: &str, value: &str) -> String {
         let field = |label: &str, blank: &str| {
-            (fields.iter().find(|(l, _)| *l == label))
-                .map_or_else(|| blank.to_owned(), |(_, v)| (*v).to_owned())
+            format!("{label}: {}", if label == key { value } else { blank })
         };
-        let manifest = format!(
-            "[name: 'p', handlers: {}, hooks: {}, keybindings: {}]",
-            field("handlers", "[:]"),
-            field("hooks", "[]"),
-            field("keybindings", "[]"),
-        );
+        let (handlers, hooks) = (field("handlers", "[:]"), field("hooks", "[]"));
+        let keybindings = field("keybindings", "[]");
+        let manifest = format!("[name: 'p', {handlers}, {hooks}, {keybindings}]");
         rc_source(&[("plugins", &format!("[{manifest}]"))])
-    }
-
-    fn refused(fields: &[(&str, &str)]) -> crate::TypeError {
-        let src = rc(fields);
-        let errors = table_errors(Form::Rc, &src);
-        let [error] = <[_; 1]>::try_from(errors).unwrap_or_else(|e| panic!("{src}: {e:?}"));
-        error
-    }
-
-    fn by_hooks(error: &crate::TypeError) -> bool {
-        let hooks = &HOOKS;
-        matches!(error.reason, Some(Reason::Vocabulary(v)) if std::ptr::eq(v, hooks))
     }
 
     #[test]
@@ -151,60 +135,92 @@ mod tests {
     }
 
     #[test]
-    fn hook_handlers_are_held_to_their_events_payload_and_result() {
-        let error = refused(&[("hooks", "[`post-exec { |ev| echo $ev[stauts] }]")]);
-        assert!(by_hooks(&error), "{error:?}");
-        assert!(error.to_string().contains("stauts"), "{error}");
-        let error = refused(&[("hooks", "[`post-exec { |a b| echo }]")]);
-        assert!(by_hooks(&error), "{error:?}");
-        assert!(
-            matches!(error.kind, TypeErrorKind::CompTyMismatch { .. }),
-            "{error:?}"
+    fn a_hook_is_held_to_its_events_payload_and_result() {
+        let file = Unit::Host(declared(Form::Rc));
+        let hooks = |list: &str| rc("hooks", list);
+        let payload = HOOKS.payload;
+        refuses(
+            file,
+            &[
+                (
+                    &hooks("[`post-exec { |ev| echo $ev[stauts] }]"),
+                    "T0020",
+                    "stauts",
+                    "`post-exec { |ev| echo $ev[stauts] }",
+                ),
+                (
+                    &hooks("[`post-exec { |a b| echo }]"),
+                    "T0011",
+                    payload,
+                    "`post-exec { |a b| echo }",
+                ),
+                (
+                    &hooks("[`pre-exec { |ev| echo $ev[src] }]"),
+                    "T0011",
+                    payload,
+                    "`pre-exec { |ev| echo $ev[src] }",
+                ),
+                (
+                    &hooks("[`post-exce { |ev| echo }]"),
+                    "T0020",
+                    "did you mean `` `post-exec ``?",
+                    "`post-exce { |ev| echo }",
+                ),
+                (&hooks("[:]"), "T0010", "", "[:]"),
+            ],
         );
-        let error = refused(&[("hooks", "[`pre-exec { |ev| echo $ev[src] }]")]);
-        assert!(by_hooks(&error), "{error:?}");
-        checked(
-            Form::Rc,
-            &rc(&[(
-                "hooks",
+        accepts(
+            file,
+            &[&hooks(
                 "[`post-exec { |ev| echo $ev[src] $[$ev[status] + 1] }, `pre-exec { |ev| return $ev[src] }]",
-            )]),
+            )],
         );
     }
 
     #[test]
-    fn hooks_is_a_list_of_events() {
-        for hooks in ["[`post-exce { |ev| echo }]", "[:]"] {
-            let error = refused(&[("hooks", hooks)]);
-            assert!(by_hooks(&error), "{hooks}: {error:?}");
-        }
-    }
-
-    #[test]
-    fn every_binding_states_its_guard() {
-        for (bindings, hint) in [
-            (
-                "[[key: alt-q, handler: { |e| echo }]]",
-                "every binding states its guard",
-            ),
-            (
-                "[key: alt-q, guard: `always, handler: { |e| echo }]",
-                "`keybindings:` is a list of bindings",
-            ),
-        ] {
-            let error = refused(&[("keybindings", bindings)]);
-            let got = error.hint().unwrap_or_default();
-            assert!(got.contains(hint), "{bindings}: {got}");
-        }
-        checked(
-            Form::Rc,
-            &format!(
-                "let h = {{ |e| echo $e[key] $e[mode] }}\n{}",
-                rc(&[(
-                    "keybindings",
-                    r"[[key: a, guard: `always, handler: $h], [key: b, guard: `when '\S$', handler: $h]]",
-                )])
-            ),
+    fn a_manifest_is_checked_key_by_key() {
+        let file = Unit::Host(declared(Form::Rc));
+        let unguarded = "[key: alt-q, handler: { |e| echo }]";
+        let bare = "[key: alt-q, guard: `always, handler: { |e| echo }]";
+        let undeclared = rc("hooks", "[], capabilities: [:]");
+        let nameless = rc("hooks", "[]").replace("name: 'p', ", "");
+        let blank = "[handlers: [:], hooks: [], keybindings: []]";
+        refuses(
+            file,
+            &[
+                (
+                    &rc("keybindings", &format!("[{unguarded}]")),
+                    "T0021",
+                    "every binding states its guard",
+                    unguarded,
+                ),
+                (
+                    &rc("keybindings", bare),
+                    "T0010",
+                    "`keybindings:` is a list of bindings",
+                    bare,
+                ),
+                (
+                    &rc("handlers", "[:, x: { |a| return 1 }]"),
+                    "T0011",
+                    "an arm for `x`",
+                    "{ |a| return 1 }",
+                ),
+                (
+                    &undeclared,
+                    "T0076",
+                    "takes name, handlers, hooks, keybindings",
+                    "[:]",
+                ),
+                (&nameless, "T0081", "missing required keys: name", blank),
+            ],
+        );
+        let bindings =
+            r"[[key: a, guard: `always, handler: $h], [key: b, guard: `when '\S$', handler: $h]]";
+        let rc = rc("keybindings", bindings);
+        accepts(
+            file,
+            &[&format!("let h = {{ |e| echo $e[key] $e[mode] }}\n{rc}")],
         );
     }
 }

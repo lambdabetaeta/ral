@@ -161,62 +161,31 @@ mod tests {
         assert_eq!(body, expected, "round-trip failed for source {src:?}");
     }
 
-    // ── is_bare_word ─────────────────────────────────────────────────
-
+    /// A word is bare when it lexes to itself, as text and as one word.
     #[test]
-    fn bare_word_rejects_tilde_leading() {
-        assert!(!is_bare_word("~/foo"));
-        assert!(!is_bare_word("~"));
-    }
-
-    /// Any other `~` is an ordinary character.
-    #[test]
-    fn bare_word_accepts_other_tildes() {
-        assert!(is_bare_word("a~b"));
-        assert!(is_bare_word("~bob"));
-    }
-
-    #[test]
-    fn bare_word_rejects_metacharacters() {
+    fn a_word_is_bare_when_it_reads_back_as_text() {
         for s in [
-            "a b", // space
-            "a|b", "a$b", "a!b", "a<b", "a>b", "a\"b", "a'b", "a`b", "a(b", "a)b", "a;b", "a^b",
-            "a[b", "a]b", "a{b", "a}b", "a,b", // comma (context-sensitive)
+            "a~b",
+            "~bob",
+            "unit",
+            "1e6",
+            "v1.50",
+            "host:5432",
+            "https://h/p?a=1&b=2",
+            r"C:\Users\me",
+            r"\\server\share",
         ] {
-            assert!(!is_bare_word(s), "{s:?} should not be bare");
+            assert!(is_bare_word(s), "{s:?}");
         }
-    }
-
-    // ── the dual of the numeral grammar ──────────────────────────────
-
-    /// `is_bare_word` consults the numeral grammar: what it claims must be
-    /// quoted, what it declines stays bare.
-    #[test]
-    fn bare_word_consults_the_numeral_grammar() {
-        for s in ["007", "3.10", "1.0e300"] {
-            assert!(!is_bare_word(s), "{s:?} re-reads as a number");
+        for s in [
+            // Home, numerals and the other word literals.
+            "~", "~/foo", "007", "3.10", "1.0e300", "true", "false",
+            // Metacharacters, anywhere or at one end.
+            "a b", "a|b", "a$b", "a!b", "a<b", "a>b", "a\"b", "a'b", "a`b", "a(b", "a)b", "a;b",
+            "a^b", "a[b", "a]b", "a{b", "a}b", "a,b", "#foo", "foo:", "...", ":", "?x", "&x",
+        ] {
+            assert!(!is_bare_word(s), "{s:?}");
         }
-        for s in ["1e6", "v1.50"] {
-            assert!(is_bare_word(s), "{s:?} is not a numeral");
-        }
-    }
-
-    /// The remaining word literals are the same case.
-    #[test]
-    fn bare_word_rejects_the_other_word_literals() {
-        for s in ["true", "false"] {
-            assert!(
-                !is_bare_word(s),
-                "{s:?} re-reads as a literal, so it must be quoted"
-            );
-        }
-    }
-
-    /// `unit` is not a word literal: `()` is the unit literal, so these
-    /// bytes are text like any other word's.
-    #[test]
-    fn bare_word_keeps_unit() {
-        assert!(is_bare_word("unit"));
     }
 
     // ── one_word ─────────────────────────────────────────────────────
@@ -229,31 +198,12 @@ mod tests {
             ("foo", "foo"),
             ("a'b c'd", "ab cd"),
             ("'$x !y \\ \"'", "$x !y \\ \""),
-            ("'~x'", "~x"),
+            ("'~/x'", "~/x"),
             ("'a\nb'", "a\nb"),
         ] {
             let word = one_word(run).unwrap_or_else(|| panic!("{run:?} is one word"));
-            let tokens = lex(&word).expect("lex");
-            let [
-                Lexeme {
-                    token: Token::DoubleQuoted(parts),
-                    ..
-                },
-                Lexeme {
-                    token: Token::Eof, ..
-                },
-            ] = tokens.as_slice()
-            else {
-                panic!("{run:?} -> {word:?} is not one string: {tokens:?}");
-            };
-            let spelled: String = parts
-                .iter()
-                .map(|p| match &p.item {
-                    StringPart::Literal(s) => s.as_ref(),
-                    StringPart::Splice(_) => panic!("{word:?} splices"),
-                })
-                .collect();
-            assert_eq!(spelled, text, "{run:?} -> {word:?}");
+            assert!(word.starts_with('"'), "{word:?}");
+            lex_round_trip(&word, text);
         }
     }
 
@@ -328,50 +278,5 @@ mod tests {
             }
         }
         assert_eq!(quoted("a#'b", 0), "##'a#'b'##");
-    }
-
-    /// A word left bare must also survive literal classification as text.
-    #[test]
-    fn a_bare_emission_is_never_a_literal() {
-        for input in [
-            "hello",
-            "hello.txt",
-            "007",
-            "3.10",
-            "1.0e300",
-            "-0",
-            "1e6",
-            "0x10",
-            "true",
-            "unit",
-            "v1.50",
-            "9223372036854775808",
-        ] {
-            if quote_word(input) == input {
-                assert!(
-                    WordLiteral::classify(input).is_none(),
-                    "{input:?} was emitted bare but reads back as a literal"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn bare_word_rejects_positional_metacharacters() {
-        for s in ["#foo", "#f.txt#", "foo:", "...", ":", "?x", "&x"] {
-            assert!(!is_bare_word(s), "{s:?} must not be treated as bare");
-        }
-    }
-
-    #[test]
-    fn bare_word_keeps_embedded_colon() {
-        assert!(is_bare_word("host:5432"));
-    }
-
-    #[test]
-    fn bare_word_keeps_query_urls_and_windows_paths() {
-        assert!(is_bare_word("https://h/p?a=1&b=2"));
-        assert!(is_bare_word(r"C:\Users\me"));
-        assert!(is_bare_word(r"\\server\share"));
     }
 }

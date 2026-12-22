@@ -250,59 +250,26 @@ mod tests {
         }
     }
 
-    fn lex_report_of(text: &str) -> (LexErrorKind, Report) {
-        let err = crate::syntax::parser::parse(text).unwrap_err();
-        let report = err.report(&Source::from_text(file_origin("t.ral"), text));
-        let ParseErrorKind::Lex(kind) = err.kind else {
-            panic!("{text:?} must fail in the lexer, got {err:?}");
-        };
-        (kind, report)
-    }
-
+    /// Each lexical error's code, and the spans it labels.
     #[test]
-    fn an_unclosed_deref_is_l0003_anchored_at_its_opener() {
-        let (kind, report) = lex_report_of("echo $(x");
-        let LexErrorKind::UnclosedDeref { opened } = kind else {
-            panic!("expected UnclosedDeref, got {kind:?}");
-        };
-        assert_eq!(opened.range(), 5..7);
-        assert_eq!(report.code, Some("L0003"));
-        assert_eq!(report.at.and_then(|l| l.span), Some(opened));
-    }
-
-    #[test]
-    fn a_mismatched_closer_is_l0006_between_its_closer_and_its_opener() {
-        let (kind, report) = lex_report_of("{ ]");
-        let LexErrorKind::Mismatched {
-            open,
-            opened,
-            close,
-        } = kind
-        else {
-            panic!("expected Mismatched, got {kind:?}");
-        };
-        assert_eq!((open, close), ('{', ']'));
-        assert_eq!(report.code, Some("L0006"));
-        assert_eq!(report.at.and_then(|l| l.span).map(Span::range), Some(2..3));
-        assert_eq!(report.also.and_then(|l| l.span), Some(opened));
-    }
-
-    #[test]
-    fn an_inner_raw_opener_is_l0007_labelled_with_its_enclosing_opener() {
-        for (text, level, inner) in [("#'a #'b'#", 1, 4..6), ("##'a ##'b'##", 2, 5..8)] {
-            let (kind, report) = lex_report_of(text);
-            let LexErrorKind::OpenerInRaw {
-                level: actual,
-                opened,
-            } = kind
-            else {
-                panic!("expected OpenerInRaw, got {kind:?}");
-            };
-            assert_eq!(actual, level);
-            assert_eq!(opened.range(), 0..level + 1);
-            assert_eq!(report.code, Some("L0007"));
-            assert_eq!(report.at.and_then(|l| l.span).map(Span::range), Some(inner));
-            assert_eq!(report.also.and_then(|l| l.span), Some(opened));
+    fn a_lexical_report_points_at_the_fault_and_its_opener() {
+        for (text, code, at, also) in [
+            ("echo 'x", "L0001", 5..6, None),
+            ("[a, b", "L0002", 0..1, None),
+            ("echo $(x", "L0003", 5..7, None),
+            ("{ ]", "L0006", 2..3, Some(0..1)),
+            ("#'a #'b'#", "L0007", 4..6, Some(0..2)),
+            ("##'a ##'b'##", "L0007", 5..8, Some(0..3)),
+        ] {
+            let err = crate::syntax::parser::parse(text).unwrap_err();
+            let report = err.report(&Source::from_text(file_origin("t.ral"), text));
+            let span = |label: Option<Label>| label.and_then(|l| l.span).map(Span::range);
+            assert_eq!(report.code, Some(code), "{text:?}");
+            assert_eq!(
+                (span(report.at), span(report.also)),
+                (Some(at), also),
+                "{text:?}"
+            );
         }
     }
 }

@@ -1,22 +1,14 @@
-// Unix-only: the fixtures are Unix path shapes, and the no-repository
-// fallback anchors at `/`.
+// The fixtures are Unix path shapes, and a cwd outside a repository is `/`.
 #![cfg(unix)]
 
 //! A `gitdir` grant path accepts a `.git` pointer only if the git directory
-//! claims the working tree back.
+//! claims the working tree back, by the place it names.
 
 use ral_core::authority::grant::freeze::{GrantResolver, PathBase};
 use ral_core::environ::EnvVars;
 use ral_core::error::Error;
 use ral_core::path::CwdPath;
 use std::path::{Path, PathBuf};
-
-/// A fresh tree, removed on drop, and its canonical path.
-fn root() -> (tempfile::TempDir, PathBuf) {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
-    (tmp, root)
-}
 
 fn resolve_gitdir(cwd: &Path) -> Result<String, Error> {
     let cwd = CwdPath::new(cwd.to_path_buf()).expect("a tempdir is absolute");
@@ -25,106 +17,107 @@ fn resolve_gitdir(cwd: &Path) -> Result<String, Error> {
         .map(|path| path.expect("gitdir must resolve to a path").into_string())
 }
 
-fn resolved_gitdir(cwd: &Path) -> String {
-    resolve_gitdir(cwd).expect("the git directory resolves")
+/// A fresh tree, removed on drop, and its canonical path.
+fn root() -> (tempfile::TempDir, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    (tmp, root)
 }
 
-fn refused(cwd: &Path) {
-    resolve_gitdir(cwd).expect_err("an unclaimed pointer must refuse");
+/// [`root`] holding `files`, `{r}` in a text naming it.
+fn tree(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
+    let (tmp, root) = root();
+    for (path, text) in files {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text.replace("{r}", root.to_str().unwrap())).unwrap();
+    }
+    (tmp, root)
 }
 
-/// A `.git` file that names no git directory at all is refused.
+const LINKED: &str = "main/.git/worktrees/w";
+const TO_LINKED: (&str, &str) = ("wt/.git", "gitdir: {r}/main/.git/worktrees/w\n");
+const TO_LINKED_RELATIVE: (&str, &str) = ("wt/.git", "gitdir: ../main/.git/worktrees/w\n");
+const BACK: &str = "main/.git/worktrees/w/gitdir";
+
+/// Assert that the directory `cwd` of a tree of `files` resolves to `want`.
+#[track_caller]
+fn takes(files: &[(&str, &str)], cwd: &str, want: &str) {
+    let (_tmp, root) = tree(files);
+    let found = resolve_gitdir(&root.join(cwd)).expect(cwd);
+    assert_eq!(found, root.join(want).display().to_string(), "from {cwd}");
+}
+
 #[test]
-fn gitdir_refuses_a_git_file_with_no_pointer_line() {
-    let (_tmp, root) = root();
-    std::fs::create_dir_all(root.join("tree")).unwrap();
-    std::fs::write(root.join("tree/.git"), "this is not a pointer\n").unwrap();
-
-    refused(&root.join("tree"));
-}
-
-/// A plain clone's `.git` is a directory, and is the answer as it stands: there
-/// is no pointer to distrust.
-#[test]
-fn gitdir_takes_a_plain_clone_directory_as_it_stands() {
-    let (_tmp, root) = root();
-    std::fs::create_dir_all(root.join(".git/objects")).unwrap();
-    std::fs::create_dir_all(root.join("src")).unwrap();
-
-    let out = resolved_gitdir(&root.join("src"));
-    assert_eq!(out, root.join(".git").display().to_string());
-}
-
-#[test]
-fn gitdir_outside_a_repository_falls_back_to_the_cwd() {
-    assert_eq!(resolved_gitdir(Path::new("/")), "/");
-}
-
-/// A linked worktree's git directory names the working tree's `.git` file back
-/// in its `gitdir` file.
-#[test]
-fn gitdir_takes_a_linked_worktrees_git_directory_that_claims_it_back() {
-    let (_tmp, root) = root();
-    let main = root.join("main/.git/worktrees/w");
-    std::fs::create_dir_all(&main).unwrap();
-    std::fs::create_dir_all(root.join("wt")).unwrap();
-    std::fs::write(main.join("gitdir"), format!("{}/wt/.git\n", root.display())).unwrap();
-    std::fs::write(
-        root.join("wt/.git"),
-        format!("gitdir: {}\n", main.display()),
-    )
-    .unwrap();
-
+fn a_repository_that_claims_the_tree_is_taken() {
+    takes(&[(".git/HEAD", ""), ("src/x", "")], "src", ".git");
+    // A linked worktree is claimed by its `gitdir` file, absolute or relative.
+    takes(&[TO_LINKED, (BACK, "{r}/wt/.git\n")], "wt", LINKED);
+    takes(
+        &[TO_LINKED_RELATIVE, (BACK, "../../../../wt/.git\n")],
+        "wt",
+        LINKED,
+    );
+    // A split repository and a submodule are claimed by `core.worktree`.
+    takes(
+        &[
+            ("wt/.git", "gitdir: {r}/gd\n"),
+            ("gd/config", "[core]\n\tworktree = {r}/wt\n"),
+        ],
+        "wt",
+        "gd",
+    );
+    for cwd in ["sub", "sub/a/b"] {
+        takes(
+            &[
+                ("sub/a/b/x", ""),
+                ("sub/.git", "gitdir: ../.git/modules/sub\n"),
+                (
+                    ".git/modules/sub/config",
+                    "[core]\n\tworktree = ../../../sub\n",
+                ),
+            ],
+            cwd,
+            ".git/modules/sub",
+        );
+    }
     assert_eq!(
-        resolved_gitdir(&root.join("wt")),
-        main.display().to_string()
+        resolve_gitdir(Path::new("/")).unwrap(),
+        "/",
+        "outside a repository"
     );
 }
 
-/// A split repository names its tree in `core.worktree`.
 #[test]
-fn gitdir_takes_a_split_repository_whose_config_claims_the_tree() {
-    let (_tmp, root) = root();
-    std::fs::create_dir_all(root.join("gd")).unwrap();
-    std::fs::create_dir_all(root.join("wt")).unwrap();
-    std::fs::write(
-        root.join("gd/config"),
-        format!("[core]\n\tworktree = {}/wt\n", root.display()),
-    )
-    .unwrap();
-    std::fs::write(
-        root.join("wt/.git"),
-        format!("gitdir: {}/gd\n", root.display()),
-    )
-    .unwrap();
-
-    assert_eq!(
-        resolved_gitdir(&root.join("wt")),
-        root.join("gd").display().to_string()
-    );
+fn a_pointer_that_nothing_claims_back_is_refused() {
+    for files in [
+        &[("wt/.git", "this is not a pointer\n")][..],
+        &[TO_LINKED, ("other/.git", ""), (BACK, "{r}/other/.git\n")],
+        &[
+            TO_LINKED_RELATIVE,
+            ("other/.git", ""),
+            (BACK, "../../../../other/.git\n"),
+        ],
+    ] {
+        let (_tmp, root) = tree(files);
+        resolve_gitdir(&root.join("wt")).expect_err(files[0].1);
+    }
 }
 
-/// A back-pointer that exists and names another tree claims nothing here.
+/// The claim is by position: a link to the tree names it, and a hard link of
+/// its `.git` file names another place.
 #[test]
-fn gitdir_refuses_a_pointer_whose_target_claims_another_tree() {
-    let (_tmp, root) = root();
-    let main = root.join("main/.git/worktrees/w");
-    std::fs::create_dir_all(&main).unwrap();
-    std::fs::create_dir_all(root.join("wt")).unwrap();
-    std::fs::create_dir_all(root.join("other")).unwrap();
-    std::fs::write(root.join("other/.git"), "").unwrap();
-    std::fs::write(
-        main.join("gitdir"),
-        format!("{}/other/.git\n", root.display()),
-    )
-    .unwrap();
-    std::fs::write(
-        root.join("wt/.git"),
-        format!("gitdir: {}\n", main.display()),
-    )
-    .unwrap();
+fn a_claim_is_by_position_not_by_object() {
+    let (_tmp, root) = tree(&[TO_LINKED, (BACK, "{r}/alias/.git\n")]);
+    std::os::unix::fs::symlink(root.join("wt"), root.join("alias")).unwrap();
+    assert_eq!(
+        resolve_gitdir(&root.join("wt")).unwrap(),
+        root.join(LINKED).display().to_string()
+    );
 
-    refused(&root.join("wt"));
+    let (_tmp, root) = tree(&[TO_LINKED, (BACK, "{r}/other/.git\n"), ("other/x", "")]);
+    std::fs::hard_link(root.join("wt/.git"), root.join("other/.git")).unwrap();
+    resolve_gitdir(&root.join("wt")).expect_err("another place claims it");
 }
 
 /// A tree the walk states and cannot hold still has a position, and the
@@ -156,108 +149,4 @@ fn gitdir_takes_a_claim_whose_tree_the_walk_only_states() {
     let found = resolve_gitdir(&wt);
     std::fs::set_permissions(&wt, PermissionsExt::from_mode(0o700)).unwrap();
     assert_eq!(found.unwrap(), root.join("gd").display().to_string());
-}
-
-/// A back-pointer reached through a link names the place the link resolves
-/// to: the walks' positions agree.
-#[test]
-fn gitdir_takes_a_back_pointer_spelled_through_a_link() {
-    let (_tmp, root) = root();
-    let main = root.join("main/.git/worktrees/w");
-    std::fs::create_dir_all(&main).unwrap();
-    std::fs::create_dir_all(root.join("wt")).unwrap();
-    std::os::unix::fs::symlink(root.join("wt"), root.join("alias")).unwrap();
-    std::fs::write(
-        main.join("gitdir"),
-        format!("{}/alias/.git\n", root.display()),
-    )
-    .unwrap();
-    std::fs::write(
-        root.join("wt/.git"),
-        format!("gitdir: {}\n", main.display()),
-    )
-    .unwrap();
-
-    assert_eq!(
-        resolved_gitdir(&root.join("wt")),
-        main.display().to_string()
-    );
-}
-
-/// A back-pointer naming a hard link of this tree's `.git` file names another
-/// place: the claim is by position, never by the object's identity.
-#[test]
-fn gitdir_refuses_a_back_pointer_to_a_hard_link_of_the_pointer() {
-    let (_tmp, root) = root();
-    let main = root.join("main/.git/worktrees/w");
-    std::fs::create_dir_all(&main).unwrap();
-    std::fs::create_dir_all(root.join("wt")).unwrap();
-    std::fs::create_dir_all(root.join("other")).unwrap();
-    std::fs::write(
-        root.join("wt/.git"),
-        format!("gitdir: {}\n", main.display()),
-    )
-    .unwrap();
-    std::fs::hard_link(root.join("wt/.git"), root.join("other/.git")).unwrap();
-    std::fs::write(
-        main.join("gitdir"),
-        format!("{}/other/.git\n", root.display()),
-    )
-    .unwrap();
-
-    refused(&root.join("wt"));
-}
-
-/// Git writes a submodule's pointer and its `core.worktree` relative, the first
-/// to the `.git` file's directory and the second to the git directory; the
-/// answer is the same from the tree's root and from below it.
-#[test]
-fn gitdir_takes_a_submodule_whose_pointers_are_relative() {
-    let (_tmp, root) = root();
-    std::fs::create_dir_all(root.join(".git/modules/sub")).unwrap();
-    std::fs::create_dir_all(root.join("sub/a/b")).unwrap();
-    std::fs::write(
-        root.join(".git/modules/sub/config"),
-        "[core]\n\tworktree = ../../../sub\n",
-    )
-    .unwrap();
-    std::fs::write(root.join("sub/.git"), "gitdir: ../.git/modules/sub\n").unwrap();
-
-    let git_dir = root.join(".git/modules/sub").display().to_string();
-    for cwd in ["sub", "sub/a/b"] {
-        assert_eq!(resolved_gitdir(&root.join(cwd)), git_dir, "from {cwd}");
-    }
-}
-
-/// A linked worktree's relative pointer, claimed back by a relative `gitdir`
-/// file read against the git directory.
-#[test]
-fn gitdir_takes_a_relative_pointer_claimed_back_by_a_relative_gitdir_file() {
-    let (_tmp, root) = root();
-    let linked = root.join("main/.git/worktrees/w");
-    std::fs::create_dir_all(&linked).unwrap();
-    std::fs::create_dir_all(root.join("wt")).unwrap();
-    std::fs::write(linked.join("gitdir"), "../../../../wt/.git\n").unwrap();
-    std::fs::write(root.join("wt/.git"), "gitdir: ../main/.git/worktrees/w\n").unwrap();
-
-    assert_eq!(
-        resolved_gitdir(&root.join("wt")),
-        linked.display().to_string()
-    );
-}
-
-/// A relative back-pointer is read against the git directory, so one that
-/// resolves to another tree claims nothing here.
-#[test]
-fn gitdir_refuses_a_relative_back_pointer_to_another_tree() {
-    let (_tmp, root) = root();
-    let linked = root.join("main/.git/worktrees/w");
-    std::fs::create_dir_all(&linked).unwrap();
-    std::fs::create_dir_all(root.join("wt")).unwrap();
-    std::fs::create_dir_all(root.join("other")).unwrap();
-    std::fs::write(root.join("other/.git"), "").unwrap();
-    std::fs::write(linked.join("gitdir"), "../../../../other/.git\n").unwrap();
-    std::fs::write(root.join("wt/.git"), "gitdir: ../main/.git/worktrees/w\n").unwrap();
-
-    refused(&root.join("wt"));
 }

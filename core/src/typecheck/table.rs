@@ -10,7 +10,7 @@ mod manifest;
 use std::fmt;
 
 #[cfg(test)]
-pub(crate) use grant::{DIR_TARGET, EXEC_TARGET};
+use grant::DIR_TARGET;
 
 use super::builtins::{TypeRule, handlers_ty};
 use super::error::{Clash, Collection, Reason, Standing, UnifyError};
@@ -519,12 +519,17 @@ fn vocab_clash(
 
 #[cfg(test)]
 mod tests {
-    use super::super::error::TypeErrorKind;
-    use super::{Collection, Form, Holds, Key, Reason, Standing, Table, declared};
-    use crate::syntax::parser::parse;
-    use crate::test_helper::rc_source;
+    use super::{Form, Holds, Key, Reason, Table, declared};
+    use crate::test_helper::{core_schemes, rc_source};
     use crate::ty::{Binders, Ty};
-    use crate::{TypeError, elaborator::elaborate, typecheck};
+    use crate::typecheck::tests::{accepts, check, refuses};
+    use crate::typecheck::{TypeErrorKind, Unit};
+
+    const SCRIPT: Unit = Unit::Script;
+
+    fn rc_file() -> Unit {
+        Unit::Host(declared(Form::Rc))
+    }
 
     /// Every table, nested ones included, each once.
     fn all_tables() -> Vec<&'static Table> {
@@ -561,46 +566,40 @@ mod tests {
         }
     }
 
+    /// Only a total table is written out in full, so only it declares blanks.
     #[test]
-    fn every_rc_key_has_a_blank() {
-        for key in declared(Form::Rc).keys {
-            assert!(key.blank.is_some(), "{}", key.label);
-        }
-    }
-
-    #[test]
-    fn a_partial_table_declares_no_blank() {
-        for table in all_tables().into_iter().filter(|t| !t.total) {
-            for key in table.keys {
+    fn the_blanks_are_the_total_tables() {
+        for table in all_tables() {
+            for key in table.keys.iter().filter(|_| !table.total) {
                 assert_eq!(key.blank, None, "{} {}", table.form, key.label);
             }
         }
-    }
-
-    /// A record type's labels, and whether its row is closed.
-    fn record_labels(ty: &Ty) -> (Vec<String>, bool) {
-        use crate::ty::{RowNode, TyNode};
-        let TyNode::Record(row) = ty.node() else {
-            panic!("a record: {ty:?}")
-        };
-        let mut row = row.clone();
-        let mut labels = Vec::new();
-        while let RowNode::Extend(label, _, rest) = row.node() {
-            labels.push(label.name().to_owned());
-            let rest = rest.clone();
-            row = rest;
+        for key in declared(Form::Rc).keys {
+            assert!(key.blank.is_some(), "{}", key.label);
+            let Holds::Table(table) = &key.holds else {
+                continue;
+            };
+            let nested = |key: &Key| format!("{}: {}", key.label, key.blank.unwrap());
+            let fields: Vec<_> = table.keys.iter().map(nested).collect();
+            assert_eq!(key.blank, Some(format!("[{}]", fields.join(", ")).as_str()));
         }
-        (labels, matches!(row.node(), RowNode::Empty))
     }
 
     #[test]
-    fn the_rc_type_is_a_closed_record_of_twelve_fields() {
-        let (mut labels, closed) = record_labels(&super::RC.ty(&mut Binders::default()));
-        assert!(closed);
-        labels.sort();
+    fn the_rc_type_is_a_closed_record_of_its_keys() {
+        use crate::ty::{RowNode, TyNode};
+        let TyNode::Record(mut row) = super::RC.ty(&mut Binders::default()).node().clone() else {
+            panic!("a record")
+        };
+        let mut labels = Vec::new();
+        while let RowNode::Extend(label, _, rest) = row.node() {
+            labels.push(label.name().to_owned());
+            row = rest.clone();
+        }
+        assert!(matches!(row.node(), RowNode::Empty));
         let mut keys: Vec<_> = super::RC.keys.iter().map(|key| key.label).collect();
         keys.sort_unstable();
-        assert_eq!(labels.len(), 12);
+        labels.sort_unstable();
         assert_eq!(labels, keys);
     }
 
@@ -683,143 +682,64 @@ mod tests {
         );
     }
 
+    /// A handler map is checked arm by arm, each blamed where it is written;
+    /// one that is computed or no map is blamed whole, and no head invented.
     #[test]
-    fn rc_nested_setting_blanks_match_their_keys() {
-        for key in declared(Form::Rc).keys {
-            let Holds::Table(table) = &key.holds else {
-                continue;
-            };
-            assert!(table.keys.iter().all(|key| key.blank == Some("`inherit")));
-            let fields = table
-                .keys
-                .iter()
-                .map(|key| format!("{}: `inherit", key.label))
-                .collect::<Vec<_>>()
-                .join(", ");
-            assert_eq!(key.blank, Some(format!("[{fields}]").as_str()));
-        }
-    }
-
-    pub(super) fn table_errors(form: Form, src: &str) -> Vec<TypeError> {
-        let ast = parse(src).unwrap_or_else(|e| panic!("parse error in {src:?}: {e:?}"));
-        let top = match elaborate(&ast, [], None, &mut crate::compile::no_modules) {
-            Ok(top) => top,
-            Err(crate::elaborator::Refusal::DuplicateFields(fields)) => {
-                return fields
-                    .into_iter()
-                    .map(|(label, at)| TypeError::duplicate_field(&label, at))
-                    .collect();
-            }
-            Err(e) => panic!("elaborate error in {src:?}: {e:?}"),
+    fn a_handler_map_is_blamed_where_it_is_written() {
+        let rc = |arms: &str| format!("let key = 'foo'\n{}", rc_source(&[("handlers", arms)]));
+        let dup = "[:, tool: { |a| echo first }, tool: { |a| echo second }]";
+        const MAP: &str = "write `[:, foo: { |args| … }]`";
+        const COMMAND: &str = "a handler stands in for a command";
+        refuses(
+            rc_file(),
+            &[
+                (
+                    &rc("[foo: { |a| echo hi }]"),
+                    "T0010",
+                    MAP,
+                    "[foo: { |a| echo hi }]",
+                ),
+                (
+                    &rc("[:, foo: { |a| return 1 }]"),
+                    "T0011",
+                    "an arm for `foo`",
+                    "{ |a| return 1 }",
+                ),
+                (&rc("[:, foo: 1]"), "T0010", "", "1"),
+                (&rc(dup), "T0022", "", "{ |a| echo second }"),
+                (
+                    &rc("[$key: { |a| return 5 }]"),
+                    "T0011",
+                    COMMAND,
+                    "[$key: { |a| return 5 }]",
+                ),
+                (&rc("[]"), "T0010", "the empty one is `[:]`", "[]"),
+            ],
+        );
+        let two = rc("[:, a: { |a| return 1 }, b: { |a| return true }]");
+        assert_eq!(check(rc_file(), core_schemes(), &two).unwrap_err().len(), 2);
+        accepts(
+            rc_file(),
+            &[
+                &rc("[:]"),
+                &rc("[$key: { |a| echo ...$a }]"),
+                &rc("[:, echo: { |a| echo ...$a }]"),
+            ],
+        );
+        // Decoded data is no map of handlers, whatever a later field makes it.
+        let src = format!(
+            "let d = echo '\"x\"' | from-json; {}",
+            rc_source(&[("handlers", "$d"), ("surface", "$d")])
+        );
+        refuses(rc_file(), &[(&src, "T0074", "", "$d")]);
+        let error = &check(rc_file(), core_schemes(), &src).unwrap_err()[0];
+        assert_eq!(error.pos.unwrap().start as usize, src.find("$d").unwrap());
+        let TypeErrorKind::KindMismatch { witness, .. } = &error.kind else {
+            panic!("{error:?}")
         };
-        typecheck(
-            &top,
-            crate::test_helper::core_schemes(),
-            crate::typecheck::Unit::Host(declared(form)),
-        )
-        .err()
-        .unwrap_or_default()
-    }
-
-    /// A key's diagnosis sits at its written value.
-    #[test]
-    fn contract_diagnostics_sit_at_what_was_written() {
-        let cases = [
-            (
-                Form::Rc,
-                format!("let a = 1\n{}", rc_source(&[("bell", "7")])),
-                "7",
-            ),
-            (
-                Form::Grant,
-                "let a = 1\nreturn [detach: true]".into(),
-                "true",
-            ),
-            (Form::Grant, "let a = 1\nreturn [fs: [nope: 7]]".into(), "7"),
-        ];
-        for (form, src, at) in cases {
-            let [err] = &table_errors(form, &src)[..] else {
-                panic!("{form:?} {src:?}: one diagnosis expected");
-            };
-            let pos = err.pos.expect("a located diagnosis");
-            let want = src.rfind(at).unwrap();
-            assert_eq!(pos.start as usize, want, "{form:?} {src:?}");
-        }
-    }
-    pub(super) fn checked(form: Form, src: &str) -> crate::ir::Toplevel {
-        let ast = parse(src).expect("parse");
-        let top = elaborate(&ast, [], None, &mut crate::compile::no_modules).expect("elaborate");
-        typecheck(
-            &top,
-            crate::test_helper::core_schemes(),
-            crate::typecheck::Unit::Host(declared(form)),
-        )
-        .unwrap_or_else(|errors| panic!("{src}: {errors:?}"))
-    }
-
-    #[test]
-    fn handler_records_are_refused_with_the_map_spelling() {
-        for (form, src) in [
-            (
-                Form::Rc,
-                rc_source(&[("handlers", "[foo: { |a| echo hi }]")]),
-            ),
-            (
-                Form::Rc,
-                rc_source(&[(
-                    "plugins",
-                    "[[name: 'p', handlers: [foo: { |a| echo hi }], hooks: [], keybindings: []]]",
-                )]),
-            ),
-        ] {
-            let errors = table_errors(form, &src);
-            let [error] = &errors[..] else {
-                panic!("{errors:?}")
-            };
-            assert!(matches!(
-                error.reason,
-                Some(Reason::Collection(Collection::Handlers))
-            ));
-            assert!(matches!(error.kind, TypeErrorKind::TyMismatch { .. }));
-            let hint = error.hint().expect("handler map spelling");
-            assert!(hint.contains("write `[:, foo: { |args| … }]`"), "{hint}");
-            let pos = error
-                .pos
-                .expect("the refused handler map has a source location");
-            assert!(src[pos.start as usize..pos.end as usize].contains("[foo:"));
-        }
-    }
-
-    #[test]
-    fn written_host_handler_maps_keep_each_arms_obligation_and_duplicate_span() {
-        let arms = "[:, first: { |args| return 1 }, second: { |args| return true }]";
-        let source = rc_source(&[("handlers", arms)]);
-        let errors = table_errors(Form::Rc, &source);
-        assert_eq!(errors.len(), 2, "{source}: {errors:?}");
-        for (error, name, arm) in [
-            (&errors[0], "first", "{ |args| return 1 }"),
-            (&errors[1], "second", "{ |args| return true }"),
-        ] {
-            assert!(
-                matches!(&error.reason, Some(Reason::StandsIn(Standing::Command(found))) if found.as_ref() == name),
-                "{source}: {error:?}"
-            );
-            let pos = error.pos.expect("arm");
-            assert_eq!(&source[pos.start as usize..pos.end as usize], arm);
-        }
-        let source = rc_source(&[(
-            "handlers",
-            "[:, tool: { |args| echo first }, tool: { |args| echo second }]",
-        )]);
-        let errors = table_errors(Form::Rc, &source);
-        let [error] = &errors[..] else {
-            panic!("{errors:?}")
-        };
-        assert!(matches!(&error.kind, TypeErrorKind::DuplicateField { label } if label == "tool"));
-        let pos = error.pos.expect("second arm");
         assert_eq!(
-            &source[pos.start as usize..pos.end as usize],
-            "{ |args| echo second }"
+            &src[witness.expect("the decoder's call").range()],
+            "from-json"
         );
     }
 
@@ -828,23 +748,20 @@ mod tests {
         use crate::ir::{CompKind, Phrase};
         use crate::shell::runtime::Value;
         use crate::ty::Fixings;
-        for (form, returned, accepted, (refused, pointer), use_text) in [
+        for (returned, accepted, (refused, pointer), use_text) in [
             (
-                Form::Rc,
                 rc_source(&[("umask", "$d")]),
                 Value::variant("set", Some(Value::string("022"))),
                 (Value::int(5), ""),
                 "$d",
             ),
             (
-                Form::Rc,
                 rc_source(&[("handlers", "[:, foo: { |a| return $d }]")]),
                 Value::UNIT,
                 (Value::int(5), ""),
                 "return $d",
             ),
             (
-                Form::Rc,
                 rc_source(&[("env", "$d")]),
                 Value::map([("A".into(), Value::string("1"))]),
                 // An outer-map check alone would let this entry through.
@@ -852,7 +769,6 @@ mod tests {
                 "$d",
             ),
             (
-                Form::Rc,
                 rc_source(&[(
                     "plugins",
                     "[[name: $d, handlers: [:], hooks: [], keybindings: []]]",
@@ -863,7 +779,7 @@ mod tests {
             ),
         ] {
             let src = format!("let d = echo 5 | from-json; {returned}");
-            let top = checked(form, &src);
+            let top = check(rc_file(), core_schemes(), &src).unwrap();
             let Phrase::Define { comp, .. } = &top.phrases[0].item else {
                 panic!("definition")
             };
@@ -891,110 +807,58 @@ mod tests {
     }
 
     #[test]
-    fn prompt_and_startup_are_settings_of_a_block() {
+    fn a_setting_is_worded_by_its_vocabulary() {
         let (prompt, block) = (&super::SETTING_PROMPT, &super::SETTING_BLOCK);
-        for (label, value, vocab, hint) in [
-            (
-                "prompt",
-                "`set { |x| return \"> \" }",
-                prompt,
-                prompt.payload,
-            ),
-            ("prompt", "`set { echo hi }", prompt, prompt.payload),
-            ("startup", "`set 5", block, block.payload),
-            ("prompt", "{ return 'x' }", prompt, prompt.untagged),
-        ] {
-            let src = rc_source(&[(label, value)]);
-            let errors = table_errors(Form::Rc, &src);
-            let [error] = &errors[..] else {
-                panic!("{src}: {errors:?}")
-            };
-            assert!(
-                matches!(error.reason, Some(Reason::Vocabulary(v)) if std::ptr::eq(v, vocab)),
-                "{src}: {:?}",
-                error.reason
-            );
-            assert_eq!(error.hint().as_deref(), Some(hint), "{src}");
-        }
-        checked(
-            Form::Rc,
-            &rc_source(&[
-                ("prompt", "`set { return '> ' }"),
-                ("startup", "`set { echo hi }"),
-            ]),
+        let int = &super::SETTING_INT;
+        let umask = super::SETTING_STRING.payload;
+        let rc = |label: &str, value: &str| rc_source(&[(label, value)]);
+        refuses(
+            rc_file(),
+            &[
+                (
+                    &rc("prompt", "`set { |x| return \"> \" }"),
+                    "T0011",
+                    prompt.payload,
+                    "`set { |x| return \"> \" }",
+                ),
+                (
+                    &rc("prompt", "`set { echo hi }"),
+                    "T0011",
+                    prompt.payload,
+                    "`set { echo hi }",
+                ),
+                (
+                    &rc("prompt", "{ return 'x' }"),
+                    "T0010",
+                    prompt.untagged,
+                    "{ return 'x' }",
+                ),
+                (&rc("startup", "`set 5"), "T0010", block.payload, "`set 5"),
+                (&rc("umask", "`set 22"), "T0010", umask, "`set 22"),
+            ],
         );
-    }
-
-    #[test]
-    fn handler_maps_check_shapes_and_computed_members() {
-        for returned in ["[]", "[:, foo: 1]"] {
-            let src = rc_source(&[("handlers", returned)]);
-            assert!(!table_errors(Form::Rc, &src).is_empty(), "{src}");
-        }
-        for returned in [
-            "[:]",
-            "[$key: { |a| echo ...$a }]",
-            "[:, echo: { |a| echo ...$a }]",
-        ] {
-            checked(
-                Form::Rc,
-                &format!("let key = 'foo'; {}", rc_source(&[("handlers", returned)])),
-            );
-        }
-    }
-
-    #[test]
-    fn computed_handler_refusal_names_the_obligation_not_a_fabricated_head() {
-        let errors = table_errors(
-            Form::Rc,
-            &format!(
-                "let key = 'foo'; {}",
-                rc_source(&[("handlers", "[$key: { |a| return 5 }]")])
-            ),
-        );
+        let settings = [
+            ("prompt", "`set { return '> ' }"),
+            ("startup", "`set { echo hi }"),
+            ("umask", "`set '022'"),
+        ];
+        accepts(rc_file(), &[&rc_source(&settings)]);
+        // The clash at the nested field is worded while the earlier one holds.
+        let limits = "[open-files: $x, core-bytes: `inherit, stack-bytes: `inherit]";
+        let rc = rc_source(&[("umask", "$x"), ("limits", limits)]);
+        let src = format!("let mk = {{ |x| {rc} }}\nmk `inherit");
+        let errors = check(rc_file(), core_schemes(), &src).unwrap_err();
         let [error] = &errors[..] else {
             panic!("{errors:?}")
         };
-        assert!(matches!(
-            error.reason,
-            Some(Reason::Collection(Collection::Handlers))
-        ));
-        let hint = error.hint().expect("handler command obligation");
-        assert!(hint.contains("a handler stands in for a command"), "{hint}");
-        assert!(!hint.contains("<computed>"), "{hint}");
-        assert!(!error.to_string().contains("<computed>"));
+        assert!(
+            matches!(error.reason, Some(Reason::Vocabulary(v)) if std::ptr::eq(v, int)),
+            "{error:?}"
+        );
     }
 
     #[test]
-    fn decoded_data_is_rejected_as_handlers_before_a_later_field() {
-        let src = format!(
-            "let d = echo '\"x\"' | from-json; {}",
-            rc_source(&[("handlers", "$d"), ("surface", "$d")])
-        );
-        let errors = table_errors(Form::Rc, &src);
-        let [error] = &errors[..] else {
-            panic!("{errors:?}")
-        };
-        let TypeErrorKind::KindMismatch { kind, witness, .. } = &error.kind else {
-            panic!("{error:?}")
-        };
-        assert_eq!(*kind, crate::ty::Kind::Data);
-        let witness = witness.expect("the decoder call imposes DATA");
-        assert_eq!(
-            &src[witness.start as usize..witness.end as usize],
-            "from-json"
-        );
-        assert!(matches!(
-            error.reason,
-            Some(Reason::Collection(Collection::Handlers))
-        ));
-        let pos = error.pos.expect("the handlers use");
-        assert_eq!(pos.start as usize, src.find("$d").unwrap());
-        assert_eq!(&src[pos.start as usize..pos.end as usize], "$d");
-    }
-
-    #[test]
-    fn written_options_refuse_a_shared_payload_at_its_second_use() {
+    fn a_shared_payload_is_refused_at_its_second_use() {
         static TABLE: Table = Table {
             form: "test",
             total: false,
@@ -1014,190 +878,67 @@ mod tests {
             ],
         };
         let src = "let x = echo true | from-json; return [a: $x, b: $x]";
-        let ast = parse(src).expect("parse");
-        let top = elaborate(&ast, [], None, &mut crate::compile::no_modules).expect("elaborate");
-        let errors = typecheck(
-            &top,
-            crate::test_helper::core_schemes(),
-            crate::typecheck::Unit::Host(&TABLE),
-        )
-        .expect_err("the shared payload cannot be both Bool and String");
-        let [error] = &errors[..] else {
-            panic!("{errors:?}")
+        let says = "couldn't match type String with type Bool";
+        refuses(Unit::Host(&TABLE), &[(src, "T0010", says, "$x")]);
+        let error = &check(Unit::Host(&TABLE), core_schemes(), src).unwrap_err()[0];
+        assert_eq!(error.pos.unwrap().start as usize, src.rfind("$x").unwrap());
+    }
+
+    /// A list's vocabulary words a clash at its own depth alone, terminates
+    /// on a list of itself, and leaves no binding behind an option it tried.
+    #[test]
+    fn a_vocabulary_refines_a_clash_at_its_declared_depth() {
+        use crate::fact::Vocabulary::{DirTarget, ExecTarget};
+        let grant = |allow: &str| format!("grant [exec: [allow: {allow}]] {{ return 1 }}");
+        let within = |x: &str, body: String| format!("let f = {{ |{x}| {body} }}");
+        let cyclic = |rhs: &str| {
+            let y = format!("let y = if true {{ return $x }} else {{ return {rhs} }}");
+            within("x", format!("{y}; {}", grant("$y")))
         };
-        assert!(matches!(&error.kind, TypeErrorKind::TyMismatch { .. }));
-        assert_eq!(
-            error.kind.render_message(),
-            "couldn't match type String with type Bool"
-        );
-        let pos = error.pos.expect("second use");
-        assert_eq!(pos.start as usize, src.rfind("$x").unwrap());
-        assert_eq!(&src[pos.start as usize..pos.end as usize], "$x");
-    }
-
-    fn script_errors(src: &str) -> Vec<TypeError> {
-        let ast = parse(src).unwrap_or_else(|e| panic!("parse error in {src:?}: {e:?}"));
-        let top = elaborate(&ast, [], None, &mut crate::compile::no_modules).expect("elaborate");
-        typecheck(
-            &top,
-            crate::test_helper::core_schemes(),
-            crate::typecheck::Unit::Script,
-        )
-        .expect_err("expected type errors")
-    }
-
-    #[test]
-    fn vocabulary_refinement_terminates_on_cyclic_lists() {
-        use crate::fact::Vocabulary;
-        for (rhs, expected_vocab) in [
-            ("[$x]", Vocabulary::ExecTarget),
-            ("[`dir $x]", Vocabulary::DirTarget),
+        let leaky = |allow: &str| within("z", format!("{}; return $[1 + $z]", grant(allow)));
+        for (src, vocabulary, at) in [
+            (grant("`dir 42"), ExecTarget, "`dir 42"),
+            (grant("[[`dir 42]]"), ExecTarget, "[`dir 42]"),
+            (grant("[`name git, 'x']"), ExecTarget, "'x'"),
+            (grant("[`dir 42]"), DirTarget, "`dir 42"),
+            (cyclic("[$x]"), ExecTarget, "$y"),
+            (cyclic("[`dir $x]"), DirTarget, "$y"),
+            (leaky("[[`dir $z]]"), ExecTarget, "[`dir $z]"),
+            (leaky("[`dir $z, `bogus]"), ExecTarget, "`bogus"),
         ] {
-            let src = format!(
-                "let f = {{ |x| let y = if true {{ return $x }} else {{ return {rhs} }}; \
-                 grant [exec: [allow: $y]] {{ echo hi }} }}"
-            );
-            let errors = script_errors(&src);
+            let errors = check(SCRIPT, core_schemes(), &src).unwrap_err();
             let [error] = &errors[..] else {
                 panic!("{src}: {errors:?}");
             };
             assert!(
-                matches!(error.reason, Some(Reason::Vocabulary(v)) if v.id == expected_vocab),
+                matches!(error.reason, Some(Reason::Vocabulary(v)) if v.id == vocabulary),
                 "{src}: {:?}",
                 error.reason
             );
+            assert_eq!(&src[error.pos.unwrap().range()], at, "{src}");
         }
-    }
-
-    #[test]
-    fn nested_vocabulary_matches_only_at_declared_list_depth() {
-        use crate::fact::Vocabulary;
-        for wrong_depth in ["`dir 42", "[[`dir 42]]"] {
-            let src = format!("grant [exec: [allow: {wrong_depth}]] {{ return 1 }}");
-            let errors = script_errors(&src);
-            let [error] = &errors[..] else {
-                panic!("{src}: {errors:?}");
-            };
-            assert!(
-                matches!(error.reason, Some(Reason::Vocabulary(v)) if v.id == Vocabulary::ExecTarget),
-                "{src}: {:?}",
-                error.reason
-            );
-        }
-        for (at_depth, want_hint) in [
-            ("[`dir 42]", super::DIR_TARGET.untagged),
-            ("[`dir `cwd 42]", super::DIR_TARGET.payload),
-        ] {
-            let src = format!("grant [exec: [allow: {at_depth}]] {{ return 1 }}");
-            let errors = script_errors(&src);
-            let [error] = &errors[..] else {
-                panic!("{src}: {errors:?}");
-            };
-            assert!(
-                matches!(error.reason, Some(Reason::Vocabulary(v)) if v.id == Vocabulary::DirTarget),
-                "{src}: {:?}",
-                error.reason
-            );
-            assert_eq!(error.hint().as_deref(), Some(want_hint), "{src}");
-        }
-    }
-
-    #[test]
-    fn failed_vocabulary_options_do_not_leak_nested_payload_bindings() {
-        for (allow, refused) in [
-            ("[[`dir $z]]", "[`dir $z]"),
-            ("[`dir $z, `bogus]", "`bogus"),
-        ] {
-            let src = format!(
-                "let f = {{ |z| grant [exec: [allow: {allow}]] {{ return 1 }}; return $[1 + $z] }}"
-            );
-            let errors = script_errors(&src);
-            let [error] = &errors[..] else {
-                panic!("{src} leaked a binding into `$z`: {errors:?}");
-            };
-            let pos = error.pos.expect("located at the refused element");
-            assert_eq!(&src[pos.range()], refused);
-        }
-    }
-
-    #[test]
-    fn a_bound_rc_missing_a_key_is_worded_by_the_key_with_its_blank() {
-        let rc = &super::RC;
-        let without_bell = (rc_source(&[]).lines())
-            .filter(|line| !line.trim_start().starts_with("bell:"))
-            .collect::<Vec<_>>()
-            .join("\n")
-            .replacen("return", "let cfg =", 1);
-        for (bound, needs) in [
-            (without_bell.as_str(), "`bell: false`"),
-            ("let cfg = [edit-mode: vi]", "at its default"),
-        ] {
-            let src = format!("{bound}\nreturn $cfg");
-            let errors = table_errors(Form::Rc, &src);
-            let [error] = &errors[..] else {
-                panic!("{src}: {errors:?}")
-            };
-            assert!(
-                matches!(error.reason, Some(Reason::Declared(t)) if std::ptr::eq(t, rc)),
-                "{src}: {error:?}"
-            );
-            assert!(
-                matches!(error.kind, TypeErrorKind::RowMissingField { .. }),
-                "{src}: {error:?}"
-            );
-            let hint = error.hint().expect("the missing key");
-            assert!(hint.starts_with("`rc` needs"), "{src}: {hint}");
-            assert!(hint.contains(needs), "{src}: {hint}");
-        }
-    }
-
-    #[test]
-    fn a_nested_clash_is_worded_while_earlier_fields_hold() {
-        let rc = rc_source(&[
-            ("umask", "$x"),
-            (
-                "limits",
-                "[open-files: $x, core-bytes: `inherit, stack-bytes: `inherit]",
-            ),
-        ]);
-        let src = format!("let mk = {{ |x| {rc} }}\nmk `inherit");
-        let int = &super::SETTING_INT;
-        let errors = table_errors(Form::Rc, &src);
-        let [error] = &errors[..] else {
-            panic!("{src}: {errors:?}")
-        };
-        assert!(
-            matches!(error.reason, Some(Reason::Vocabulary(v)) if std::ptr::eq(v, int)),
-            "{src}: {error:?}"
+        let (untagged, payload) = (super::DIR_TARGET.untagged, super::DIR_TARGET.payload);
+        refuses(
+            SCRIPT,
+            &[
+                (&grant("[`dir 42]"), "T0010", untagged, "`dir 42"),
+                (&grant("[`dir `cwd 42]"), "T0010", payload, "`dir `cwd 42"),
+            ],
         );
     }
 
     #[test]
     fn a_plugins_value_that_is_no_list_is_worded_as_a_list() {
-        let manifest = &super::manifest::MANIFEST;
-        for plugins in ["[:]", "$p"] {
-            let src = format!("let p = [:]\n{}", rc_source(&[("plugins", plugins)]));
-            let errors = table_errors(Form::Rc, &src);
-            let [error] = &errors[..] else {
-                panic!("{src}: {errors:?}")
-            };
-            assert!(
-                matches!(error.reason, Some(Reason::Each { key: "plugins", .. })),
-                "{src}: {error:?}"
-            );
-            let hint = error.hint().expect("the list's spelling");
-            assert!(hint.contains("`[]`"), "{src}: {hint}");
-            assert!(hint.contains("[[name: …, handlers: [:]"), "{src}: {hint}");
-        }
-        // Both lists: the element is worded by the manifest.
-        let src = rc_source(&[("plugins", "[[:]]")]);
-        let errors = table_errors(Form::Rc, &src);
-        let [error] = &errors[..] else {
-            panic!("{src}: {errors:?}")
-        };
-        assert!(
-            matches!(error.reason, Some(Reason::Declared(t)) if std::ptr::eq(t, manifest)),
-            "{src}: {error:?}"
+        let rc = |list: &str| format!("let p = [:]\n{}", rc_source(&[("plugins", list)]));
+        const LIST: &str = "[[name: …, handlers: [:]";
+        const RECORD: &str = "`plugin manifest` is a record";
+        refuses(
+            rc_file(),
+            &[
+                (&rc("[:]"), "T0010", LIST, "[:]"),
+                (&rc("$p"), "T0010", LIST, "$p"),
+                (&rc("[[:]]"), "T0010", RECORD, "[:]"),
+            ],
         );
     }
 
@@ -1207,44 +948,39 @@ mod tests {
     /// `return ()` frees the grade.
     #[test]
     fn unit_handlers_of_opposite_fixed_grades_clash_unless_one_returns_afresh() {
-        let twice = "let twice = { |f| let _ = !$f; !$f }";
-        let hooked: fn(&str) -> String = |handler| {
-            format!("[name: 'p', handlers: [:], hooks: [`chpwd {handler}], keybindings: []]")
-        };
-        let bound: fn(&str) -> String = |handler| {
-            format!(
-                "[name: 'p', handlers: [:], hooks: [], \
-                 keybindings: [[key: alt-z, guard: `always, handler: {handler}]]]"
-            )
-        };
+        const REMEDY: &str = "End the latter with `return ()`";
         let (writes, fixed, fresh) = (
             "{ |e| echo changed }",
             "{ |e| twice { return () } }",
             "{ |e| twice { return () }; return () }",
         );
-        let rc = |manifests: &[String]| {
-            let plugins = format!("[{}]", manifests.join(", "));
-            format!("{twice}\n{}", rc_source(&[("plugins", &plugins)]))
-        };
-        for (manifest, sharers) in [
-            (hooked, "an event's handlers"),
-            (bound, "every listed binding"),
+        for (blank, entry, sharers) in [
+            ("hooks: []", "`chpwd H", "an event's handlers"),
+            (
+                "keybindings: []",
+                "[key: alt-z, guard: `always, handler: H]",
+                "every listed binding",
+            ),
         ] {
-            for alone in [writes, fixed] {
-                checked(Form::Rc, &rc(&[manifest(alone)]));
-            }
-            let src = rc(&[manifest(writes), manifest(fixed)]);
-            let errors = table_errors(Form::Rc, &src);
-            let [error] = &errors[..] else {
-                panic!("{src}: {errors:?}")
+            let rc = |handlers: &[&str]| {
+                let manifest = |handler: &&str| {
+                    let written = format!("[{}]", entry.replace('H', handler));
+                    "[name: 'p', handlers: [:], hooks: [], keybindings: []]"
+                        .replace(blank, &blank.replace("[]", &written))
+                };
+                let manifests: Vec<_> = handlers.iter().map(manifest).collect();
+                let plugins = format!("[{}]", manifests.join(", "));
+                let rc = rc_source(&[("plugins", &plugins)]);
+                format!("let twice = {{ |f| let _ = !$f; !$f }}\n{rc}")
             };
-            let hint = error.hint().expect("the grade clash's remedy");
-            assert!(hint.contains(sharers), "{src}: {hint}");
-            assert!(
-                hint.contains("End the latter with `return ()`"),
-                "{src}: {hint}"
+            let (clash, at) = (rc(&[writes, fixed]), entry.replace('H', fixed));
+            accepts(
+                rc_file(),
+                &[&rc(&[writes]), &rc(&[fixed]), &rc(&[writes, fresh])],
             );
-            checked(Form::Rc, &rc(&[manifest(writes), manifest(fresh)]));
+            for says in [sharers, REMEDY] {
+                refuses(rc_file(), &[(&clash, "T0011", says, &at)]);
+            }
         }
     }
 }

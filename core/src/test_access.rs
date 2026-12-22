@@ -12,7 +12,6 @@ use crate::builtin::BuiltinEntry;
 use crate::carrier::IdentityTransport;
 use crate::data::FOValue;
 use crate::fact::Probe;
-use crate::ir::{CaseArm, Comp, CompKind, Exec, Val};
 #[cfg(unix)]
 use crate::path::Walked;
 use crate::process::CancelCause;
@@ -23,26 +22,6 @@ use crate::shell::runtime::{Mooring, Settled, Shell};
 use crate::ty::{Scheme, Ty, Var};
 use crate::typecheck::Unifier;
 use std::sync::Arc;
-
-/// The computation a case arm runs: its unwrapped literal lambda, or a forced value.
-pub fn case_arm_comp(arm: &CaseArm) -> &Comp {
-    &arm.body
-}
-
-/// The arguments of a call — an `Exec`'s argv or an `App`'s — in order,
-/// spread and single alike; empty for any other node.
-pub fn call_args(comp: &Comp) -> Box<dyn Iterator<Item = &Val> + '_> {
-    match &comp.item {
-        CompKind::Exec(exec) => Box::new(exec.argv.iter().map(|arg| &arg.slot().item)),
-        CompKind::App { args, .. } => Box::new(args.iter().map(|arg| &arg.item)),
-        _ => Box::new(std::iter::empty()),
-    }
-}
-
-/// Whether an `Exec` carries redirects.
-pub fn exec_has_redirects(exec: &Exec) -> bool {
-    !exec.redirects.is_empty()
-}
 
 /// The builtin's cached closed scheme.
 pub fn builtin_scheme(entry: &BuiltinEntry) -> &Arc<Scheme> {
@@ -190,11 +169,6 @@ pub fn binding_scheme(shell: &Shell, name: &str) -> Option<Arc<Scheme>> {
         .find_map(|(n, scheme)| (n.as_ref() == name).then_some(scheme))
 }
 
-/// The literal value a bare word denotes during elaboration.
-pub fn val_from_word(word: &str) -> Val {
-    crate::elaborator::word_val(word)
-}
-
 /// The peer end of a wire, driven directly: `core/tests/integration/api/transport.rs`
 /// plays the far side of a transport the host would own.
 pub fn wire_from_stream(stream: impl Into<WireStream>) -> WireChannel {
@@ -275,9 +249,4 @@ pub fn quantified(scheme: &Scheme) -> Vec<Var> {
 /// The weak residuals a scheme records, in order.
 pub fn weak_residuals(scheme: &Scheme) -> Vec<Var> {
     scheme.weak()
-}
-
-/// The constraint provenance of a diagnostic, for elaboration evidence tests.
-pub fn type_error_reason(error: &crate::typecheck::TypeError) -> Option<&crate::typecheck::Reason> {
-    error.reason.as_ref()
 }

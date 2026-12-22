@@ -47,4 +47,4 @@ covers_paths: [core/src/authority/sandbox/, core/src/authority/sandbox.rs]
 
 ## Tests and limits
 
-In-crate tests sit beside each module; live-sandbox assurance is `core/tests/integration/assurance/{fs,ipc,landlock,loader_env,probe,survivors,warrants}.rs`, run through `test_helper::confinement`. Process budgets are `process/limits` ([[map/core/process|process]]). Declared limits: [[design/sandbox-limits|sandbox-limits]].
+In-crate tests sit beside each module; live-sandbox assurance is `core/tests/integration/assurance/{fs,ipc,landlock,loader_env,survivors,warrants}.rs`, run through `test_helper::confinement`. Process budgets are `process/limits` ([[map/core/process|process]]). Declared limits: [[design/sandbox-limits|sandbox-limits]].

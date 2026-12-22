@@ -764,38 +764,4 @@ mod tests {
         }
         assert!(!mismatch(&Ty::int(), &Ty::string()).is_shape_clash());
     }
-
-    type Verdict<'a> = Option<(&'a [&'a str], &'a [&'a str])>;
-    #[test]
-    fn coverage_names_missing_arms_and_extra_arms_of_a_closed_row_only() {
-        let arms = |tags: &[&str]| -> Vec<Label> {
-            tags.iter().map(|t| Label::Case((*t).into())).collect()
-        };
-        let strings =
-            |tags: &[&str]| -> Vec<String> { arms(tags).iter().map(Label::to_string).collect() };
-        let cases: [(&[&str], bool, &[&str], Verdict); 6] = [
-            (&["a", "b"], false, &["a", "b"], None),
-            (&["a", "b"], false, &["a"], Some((&["b"], &[]))),
-            (&["a"], false, &["a", "b"], Some((&[], &["b"]))),
-            (&["a"], false, &["b", "c"], Some((&["a"], &["b", "c"]))),
-            (&["a"], true, &["a", "b"], None),
-            (&["a", "b"], true, &["a", "c"], Some((&["b"], &[]))),
-        ];
-        for (produced, open, arm_tags, expected) in cases {
-            let got = match (TypeErrorKind::RowMissingField {
-                label: "witness".into(),
-            })
-            .reported(&Reason::CaseCoverage {
-                produced: arms(produced),
-                open,
-                arms: arms(arm_tags),
-            }) {
-                TypeErrorKind::CaseNotExhaustive { missing, extra } => Some((missing, extra)),
-                TypeErrorKind::RowMissingField { .. } => None,
-                other => panic!("not a coverage verdict: {other:?}"),
-            };
-            let want = expected.map(|(missing, extra)| (strings(missing), strings(extra)));
-            assert_eq!(got, want, "{produced:?} ({open}) against {arm_tags:?}");
-        }
-    }
 }

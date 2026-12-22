@@ -463,12 +463,11 @@ mod tests {
     use super::*;
     use crate::path::TildePath;
     use crate::source::FileId;
-    use crate::ty::{Binders, CompTy, Ty};
-    use crate::typecheck::SessionSchemes;
-    use crate::typecheck::builtins::{Convention, scheme};
-    use crate::typecheck::generate::tests::{generator, refused, solved};
-    use crate::typecheck::unify::Unifier;
-    use std::borrow::Cow;
+    use crate::test_helper::core_schemes;
+    use crate::ty::{Binders, Ty};
+    use crate::typecheck::Unit;
+    use crate::typecheck::generate::tests::{generator, refused};
+    use crate::typecheck::tests::{accepts, check, refuses};
 
     fn at(start: u32) -> Span {
         Span::new(FileId::DUMMY, start, start + 1)
@@ -506,230 +505,6 @@ mod tests {
     }
 
     #[test]
-    fn apply_args_chains_cbpv_arrows_left_to_right_and_keeps_source_spans() {
-        let mut generator = generator();
-        let head = generator.u.fresh_comp();
-        let args = [block(1), block(2)];
-        let (result, nodes) = generator.apply_args(head, None, &args);
-        let param = Ty::thunk(CompTy::pure(Ty::string()));
-        let context = generator.u.embed_comp(&CompTy::arrows(
-            [param.clone(), param],
-            CompTy::pure(Ty::int()),
-        ));
-        assert!(generator.equate_comp(head, context, &Reason::Argument));
-        assert_eq!(
-            nodes.iter().map(|node| node.span).collect::<Vec<_>>(),
-            [Some(at(1)), Some(at(2))]
-        );
-        let u = solved(generator);
-        assert_eq!(u.shown_comp(result), "Returns Integer");
-    }
-
-    #[test]
-    fn app_preserves_lambda_head_and_infers_return_type() {
-        let mut generator = generator();
-        let head = Spanned::new(
-            at(1),
-            CompKind::Lam {
-                param: "arg".into(),
-                body: Arc::new(home(2)),
-            },
-        );
-        let (cty, item) = generator.app(&head, &[block(3)]);
-        let CompKind::App { head, args } = item else {
-            panic!("application preserved")
-        };
-        assert_eq!(args.len(), 1);
-        assert!(matches!(head.item, CompKind::Lam { .. }));
-        let u = solved(generator);
-        assert_eq!(u.shown_comp(cty), "Returns String");
-    }
-
-    #[test]
-    fn imported_binding_app_emits_exec_and_diagnoses_delayed_residuals() {
-        let decided = Binders::close(|_| {
-            Ty::thunk(CompTy::arrows(
-                [Ty::thunk(CompTy::pure(Ty::string()))],
-                CompTy::pure(Ty::int()),
-            ))
-        });
-        let mut generator = Generator::seeded(SessionSchemes {
-            bindings: vec![("f".into(), decided)],
-            ..SessionSchemes::new(Manifest::default())
-        });
-        let source = bare("f", vec![ValListElem::Single(block(1))].into());
-        let (_, node) = generator.comp(&source);
-        let CompKind::Exec(exec) = node.item else {
-            panic!("imported binding emits a direct exec")
-        };
-        assert_eq!(exec.head, CommandWord::Name(CommandName::Bare("f".into())));
-        assert_eq!(crate::ir::argv_arity(&exec.argv), Some(1));
-        assert_eq!(generator.residual_use_count(), 0);
-        solved(generator);
-
-        let mut scratch = Unifier::new();
-        let res = scratch.fresh_ty();
-        scratch.mark_weak(res, &WeakSource::Residual);
-        let param = scratch.embed_ty(&Ty::thunk(CompTy::pure(Ty::string())));
-        let body = scratch.pure(res);
-        let fun = scratch.fun(param, body);
-        let thunk = scratch.thunk(fun);
-        let thunk_scheme = scratch.monomorphic(thunk);
-        let delayed = scratch.snapshot_scheme(thunk_scheme);
-
-        let mut generator = Generator::seeded(SessionSchemes {
-            bindings: vec![("f".into(), delayed)],
-            ..SessionSchemes::new(Manifest::default())
-        });
-        generator.comp(&source);
-        assert_eq!(generator.residual_use_count(), 1);
-        let errors = refused(generator).1;
-        assert!(matches!(
-            errors[0].kind,
-            TypeErrorKind::DelayedResidual { .. }
-        ));
-    }
-
-    #[test]
-    fn overapplied_builtins_refuse_parameter_checks_and_keep_declared_list_help() {
-        for (source, list_last) in [("intercalate ', ' a b c", true), ("upper 1 2", false)] {
-            let errors = crate::compile::compile_and_typecheck(
-                source,
-                crate::test_helper::core_schemes(),
-                FileId::DUMMY,
-                None,
-                crate::typecheck::Unit::Script,
-                &mut crate::compile::no_modules,
-            )
-            .expect_err("overapplied builtin");
-            let crate::compile::CompileError::Types(errors) = errors else {
-                panic!("{source}: {errors:?}")
-            };
-            assert_eq!(
-                errors
-                    .iter()
-                    .map(|error| error.kind.code())
-                    .collect::<Vec<_>>(),
-                ["T0050"],
-                "{source}: {errors:?}"
-            );
-            assert_eq!(
-                errors[0]
-                    .hint()
-                    .unwrap()
-                    .contains("write the arguments from the 2nd on as one list"),
-                list_last,
-                "{source}: {errors:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn boundary_provenance_preserves_owned_names_and_call_spans() {
-        let mut generator = generator();
-        let name = String::from("host-decoder");
-        let entry = Decl::new(
-            Cow::Owned(name.clone()),
-            Convention::Value(scheme::from_json),
-            "",
-            true,
-        );
-        generator.builtins.push(vec![entry].into());
-        let ((), schemes) = generator.generalizing(|this| {
-            let (cty, _) = this.comp(&bare(&name, Box::default()));
-            ((), vec![this.u.thunk(cty)])
-        });
-        let generalized = schemes[0];
-        let u = solved(generator);
-        let source = u
-            .undecided_source_in_scheme(generalized)
-            .expect("an undecided boundary result");
-        assert_eq!(
-            source,
-            WeakSource::Boundary {
-                name: name.into(),
-                span: Some(at(0))
-            }
-        );
-    }
-
-    #[test]
-    fn partial_boundary_exec_eta_expands_from_its_declared_spine_and_keeps_a_weak_result() {
-        let mut generator = generator();
-        let entry = Decl::new(
-            Cow::Borrowed("decode-at"),
-            Convention::Value(scheme::from_json_at),
-            "",
-            true,
-        );
-        generator.builtins.push(vec![entry].into());
-        let (node, schemes) = generator.generalizing(|this| {
-            let (cty, node) = this.comp(&bare("decode-at", Box::default()));
-            (node, vec![this.u.thunk(cty)])
-        });
-        let CompKind::Lam { body, .. } = node.item else {
-            panic!("partial boundary is eta expanded")
-        };
-        let CompKind::Exec(exec) = &body.item else {
-            panic!("boundary remains a direct builtin exec")
-        };
-        assert_eq!(exec.argv.len(), 1);
-        let Some(site) = exec.site.as_ref() else {
-            panic!("boundary result site")
-        };
-        let result = generator
-            .pending_site_ty(site)
-            .expect("pending boundary site");
-        let stored = schemes[0];
-        let first = generator.instantiate_comp("first", stored);
-        let second = generator.instantiate_comp("second", stored);
-        let int_arrow = generator
-            .u
-            .embed_comp(&CompTy::arrows([Ty::argv()], CompTy::pure(Ty::int())));
-        let bool_arrow = generator
-            .u
-            .embed_comp(&CompTy::arrows([Ty::argv()], CompTy::pure(Ty::bool())));
-        generator.equate_comp(first, int_arrow, &Reason::Argument);
-        assert!(!generator.equate_comp(second, bool_arrow, &Reason::Argument));
-        let (store, errors) = refused(generator);
-        assert_eq!(errors.len(), 1);
-        assert_eq!(store.shown_ty(result), "Integer");
-    }
-
-    #[test]
-    fn arm_checks_its_slot_before_standing_in() {
-        let mut generator = generator();
-        // This nullary block is refused at the slot, not also for its return value.
-        generator.arm(
-            &Val::thunk(Arc::new(home(1))),
-            Arm::Named(&"tool".into()),
-            Some(at(0)),
-        );
-        let (_, errors) = refused(generator);
-        assert_eq!(errors.len(), 1);
-        assert!(matches!(
-            errors[0].reason,
-            Some(Reason::HandlerParams(crate::typecheck::Standing::Command(
-                _
-            )))
-        ));
-    }
-
-    #[test]
-    fn an_argv_builtin_has_the_named_handler_type() {
-        let manifest = crate::HostSurface::default().manifest();
-        let expected = Binders::close(|_| Ty::thunk(Arm::Named(&"tool".into()).ty()));
-        for entry in manifest.argv_builtins() {
-            assert_eq!(*entry.scheme(), expected);
-            let mut generator = generator();
-            generator.builtins = manifest.clone();
-            let source = bare(&entry.name, Box::default());
-            let (result, _) = generator.comp(&source);
-            assert_eq!(solved(generator).shown_comp(result), "Command");
-        }
-    }
-
-    #[test]
     fn handled_external_keeps_its_gate_and_hint_after_scope_exit() {
         let mut generator = generator();
         generator.scope(|this| {
@@ -751,91 +526,81 @@ mod tests {
         );
     }
 
+    /// A handler stands in for its bare name alone, so no other head's refusal
+    /// speaks of it.
     #[test]
-    fn forced_and_path_heads_never_report_a_handler() {
-        let heads = [
-            CommandWord::External(CommandName::Bare("tool".into())),
-            CommandWord::Name(CommandName::Path("./tool".into())),
-            CommandWord::Name(CommandName::TildePath(TildePath {
-                suffix: Some("/tool".into()),
-            })),
-        ];
-        for head in heads {
-            let mut generator = generator();
-            for name in ["tool", "./tool", "~/tool"] {
-                generator.env.bind_handler(name.into());
-            }
-            let source = Spanned::new(
-                at(0),
-                exec_node(
-                    &head,
-                    vec![ValListElem::Single(block(1))].into(),
-                    Redirects::default(),
-                    None,
-                ),
+    fn a_path_or_forced_head_never_reports_a_handler() {
+        for (head, told) in [
+            ("tool", true),
+            ("^tool", false),
+            ("./tool", false),
+            ("~/tool", false),
+        ] {
+            let src = format!("within [handlers: [:, tool: {{ |a| echo x }}]] {{ {head} [1] }}");
+            let errors = check(Unit::Script, core_schemes(), &src).unwrap_err();
+            let [error] = &errors[..] else {
+                panic!("{src}: {errors:?}")
+            };
+            let hint = error.hint().unwrap();
+            assert_eq!(
+                hint.contains("`tool` has a handler here"),
+                told,
+                "{src}: {hint}"
             );
-            generator.statement(&source);
-            let (_, errors) = refused(generator);
-            assert_eq!(errors.len(), 1);
-            assert!(matches!(
-                errors[0].kind,
-                TypeErrorKind::ExecArgNotText { handled: false, .. }
-            ));
-            assert!(!errors[0].hint().unwrap().contains("has a handler here"));
         }
     }
 
-    #[test]
-    fn lexical_functions_shadow_value_and_argv_builtins() {
-        for name in ["upper", "echo"] {
-            let source =
-                format!("let {name} = {{ |x| return 41 }}; let n = {name} 'x'; return $[$n + 1]");
-            crate::compile::compile_and_typecheck(
-                &source,
-                crate::test_helper::core_schemes(),
-                FileId::DUMMY,
-                None,
-                crate::typecheck::Unit::Script,
-                &mut crate::compile::no_modules,
-            )
-            .unwrap_or_else(|errors| panic!("{source}: {errors:?}"));
-        }
-    }
-
-    #[test]
-    fn installing_handlers_does_not_change_command_result_types() {
-        for name in ["echo", "tool"] {
-            for prefix in [
-                String::new(),
-                format!("within [handlers: [:, {name}: {{ |args| echo ...$args }}]] "),
-            ] {
-                let source = format!("{prefix}{{ let n = {name} 'x'; return $[$n + 1] }}");
-                let errors = crate::compile::compile_and_typecheck(
-                    &source,
-                    crate::test_helper::core_schemes(),
-                    FileId::DUMMY,
-                    None,
-                    crate::typecheck::Unit::Script,
-                    &mut crate::compile::no_modules,
-                )
-                .expect_err("command output remains text, not an integer");
-                let crate::compile::CompileError::Types(errors) = errors else {
-                    panic!("{source}: {errors:?}")
-                };
-                assert!(
-                    errors.iter().any(|error| error.kind.code() == "T0074"),
-                    "{source}: {errors:?}"
-                );
-            }
-        }
-    }
-
+    /// The elaborator is told of no session binding, so its head arrives as a
+    /// command's.
     #[test]
     fn a_session_head_must_be_a_thunk() {
-        let bound = vec![("date".into(), Binders::close(|_| Ty::int()))];
-        assert_eq!(
-            super::super::tests::error_codes_seeded("date +%s", bound),
-            ["T0072"]
+        let mut schemes = core_schemes();
+        schemes
+            .bindings
+            .push(("date".into(), Binders::close(|_| Ty::int())));
+        let errors = check(Unit::Script, schemes, "date +%s").unwrap_err();
+        assert_eq!(errors[0].kind.code(), "T0072");
+    }
+
+    #[test]
+    fn a_call_is_typed_by_what_its_head_names() {
+        const LIST: &str = "write the arguments from the 2nd on as one list";
+        refuses(
+            Unit::Script,
+            &[
+                (
+                    "intercalate ', ' a b c",
+                    "T0050",
+                    LIST,
+                    "intercalate ', ' a b c",
+                ),
+                (
+                    "upper 1 2",
+                    "T0050",
+                    "`upper` expected 1 argument",
+                    "upper 1 2",
+                ),
+                // A handler leaves a command's output text.
+                (
+                    "let n = tool x; $[$n + 1]",
+                    "T0074",
+                    "a number",
+                    "$[$n + 1]",
+                ),
+                (
+                    "within [handlers: [:, tool: { |a| echo 1 }]] { let n = tool x; $[$n + 1] }",
+                    "T0074",
+                    "a number",
+                    "$[$n + 1]",
+                ),
+            ],
+        );
+        accepts(
+            Unit::Script,
+            &[
+                "let upper = { |x| return 41 }; let n = upper 'x'; $[$n + 1]",
+                "let echo = { |x| return 41 }; let n = echo 'x'; $[$n + 1]",
+            ],
         );
     }
 }

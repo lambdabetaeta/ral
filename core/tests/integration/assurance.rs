@@ -4,7 +4,6 @@ mod fs;
 mod ipc;
 mod landlock;
 mod loader_env;
-mod probe;
 mod survivors;
 mod warrants;
 

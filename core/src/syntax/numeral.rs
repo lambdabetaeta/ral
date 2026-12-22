@@ -46,6 +46,7 @@ pub(crate) fn shape(s: &str) -> Option<Shape> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data::Finite;
     use crate::syntax::ast::WordLiteral;
 
     #[test]
@@ -77,33 +78,43 @@ mod tests {
     }
 
     #[test]
-    fn classify_accepts_what_the_grammar_covers() {
-        for s in [
-            "5", "007", "+5", "-0", ".5", "2.", "1.50", "3.10", "1.0e300",
+    fn a_word_is_a_number_when_the_whole_of_it_is_one_in_range() {
+        for (s, number) in [
+            ("007", true),
+            ("+5", true),
+            ("2.", true),
+            ("1.0e300", true),
+            ("1e6", false),
+            ("1_000", false),
+            ("0x10", false),
+            ("3.10.1", false),
+            ("007a", false),
+            ("9223372036854775808", false),
+            ("1.0e999", false),
         ] {
-            assert!(
-                matches!(
-                    WordLiteral::classify(s),
-                    Some(WordLiteral::Int(_) | WordLiteral::Float(_))
-                ),
-                "{s:?} is a numeral"
-            );
+            assert_eq!(WordLiteral::classify(s).is_some(), number, "{s:?}");
         }
     }
 
+    /// Bits and sign included, at every magnitude a float prints at.
     #[test]
-    fn classify_declines_the_rest() {
-        for s in [
-            "1e6",
-            "1_000",
-            "0x10",
-            "v1.50",
-            "3.10.1",
-            "007a",
-            "9223372036854775808",
-            "1.0e999",
+    fn a_printed_float_reads_back_as_itself() {
+        for f in [
+            -0.0,
+            3.0,
+            0.1,
+            1e-7,
+            1e16,
+            -1e300,
+            f64::MIN_POSITIVE,
+            f64::MAX,
+            1.0 / 3.0,
         ] {
-            assert!(WordLiteral::classify(s).is_none(), "{s:?} stays a word");
+            let spelling = Finite::new(f).expect("finite").to_string();
+            let Some(WordLiteral::Float(back)) = WordLiteral::classify(&spelling) else {
+                panic!("{spelling:?} must read back as a float");
+            };
+            assert_eq!(back.get().to_bits(), f.to_bits(), "{spelling:?}");
         }
     }
 }

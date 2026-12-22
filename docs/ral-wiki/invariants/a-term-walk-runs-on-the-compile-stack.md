@@ -11,7 +11,7 @@
 ## Where
 
 - `on_compile_stack` and `COMPILE_STACK` (`core/src/compile.rs`); `NESTING_DEPTH_LIMIT` (`core/src/syntax.rs`); `MAX_UNIFY_DEPTH` and `on_graph_stack` (`core/src/ty/site.rs`).
-- Tests: `deep_sum`, `deep_lambda`, `deep_failure_chain`, `deep_elsif_chain`, `deep_block`, `deep_block_reports_an_arithmetic_type_error` (`core/tests/integration/api/deep_terms.rs`).
+- Test: `a_term_deeper_than_the_callers_stack_compiles` (`core/tests/integration/api/deep_terms.rs`).
 
 ## See also
 

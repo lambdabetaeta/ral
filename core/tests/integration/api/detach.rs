@@ -7,7 +7,7 @@ use ral_core::fact::CommandOrigin;
 use ral_core::fact::Probe;
 use ral_core::protocol::Run;
 use ral_core::shell::run::RunReport;
-use ral_core::shell::runtime::{Break, Shell};
+use ral_core::shell::runtime::Shell;
 use ral_core::source::SourceOrigin;
 use ral_core::test_helper::eventually;
 use ral_core::{RunIo, Value, View, shell::builtins};
@@ -54,23 +54,6 @@ fn detach_receipt(shell: &mut Shell, call: &str) -> serde_json::Value {
         }
         RunReport::Checked { .. } => panic!("source fixture must run, not only check: {call}"),
         RunReport::Static { .. } => panic!("{call} must compile"),
-    }
-}
-
-/// Return the refusal raised during evaluation.
-fn refusal(shell: &mut Shell, source: &str) -> String {
-    let report = shell.run(Run {
-        io: RunIo::Capture,
-        ..Run::foreground(source, SourceOrigin::named("<test>"))
-    });
-    match report {
-        RunReport::Ran {
-            ending: ral_core::shell::runtime::End::Err(error),
-            ..
-        } => error.to_string(),
-        RunReport::Ran { ending, .. } => panic!("{source} must be refused, got {ending:?}"),
-        RunReport::Checked { .. } => panic!("source fixture must run, not only check: {source}"),
-        RunReport::Static { .. } => panic!("{source} must compile"),
     }
 }
 
@@ -143,24 +126,22 @@ impl Drop for Survivor {
     }
 }
 
+/// The receipt names the process and nothing else, and no session owns it.
 #[test]
-fn a_detach_receipt_contains_only_the_pid_and_description() {
+fn a_detached_process_has_a_receipt_and_no_worker() {
     let mut shell = with_detach();
     let receipt = detach_receipt(&mut shell, "detach #'a long sleep'# /bin/sleep ['300']");
     let survivor = Survivor::of(&receipt);
-
-    let mut fields: Vec<&str> = receipt
-        .as_object()
-        .expect("the receipt is a record")
-        .keys()
-        .map(String::as_str)
-        .collect();
-    fields.sort_unstable();
-    assert_eq!(fields, ["desc", "pid"], "the receipt names nothing else");
+    assert_eq!(receipt.as_object().map(serde_json::Map::len), Some(2));
     assert_eq!(receipt["desc"], "a long sleep");
+    assert!(survivor.alive());
+
+    assert_eq!(shell.worker_count(), 0);
+    assert!(shell.workers().is_empty());
+    let answer = ral_core::test_access::answer_probe(&shell, &Probe::Workers);
     assert!(
-        survivor.alive(),
-        "the pid the receipt names must be a live process"
+        matches!(&answer, FOValue::List { items } if items.is_empty()),
+        "{answer:?}"
     );
 }
 
@@ -207,49 +188,34 @@ fn a_detached_process_is_not_registered_as_a_worker() {
     }
 }
 
-/// A frame that withholds `detach` refuses the call.
-#[test]
-fn a_frame_that_withholds_detach_refuses_the_call() {
-    let mut shell = with_detach();
-    let message = refusal(
-        &mut shell,
-        "grant [shell: [`chdir]] { detach #'a long sleep'# /bin/sleep ['300'] }",
-    );
-    assert!(
-        message.contains("withholds"),
-        "the refusal must say the grant withheld the verb, got {message:?}"
-    );
-}
-
 /// A script whose `#!` interpreter does not exist passes vet and fails at
-/// `execve`; the error names the missing interpreter.
+/// `execve`; a frame may withhold the verb altogether.
 #[test]
-fn a_launch_whose_interpreter_is_missing_says_so() {
-    let mut shell = with_detach();
+fn a_detach_that_starts_nothing_says_why() {
     let dir = tempfile::tempdir().unwrap();
-    let no_interpreter = dir.path().join("no-interpreter");
-    std::fs::write(&no_interpreter, "#!/nonexistent/ral-test-interpreter\n").unwrap();
-    std::fs::set_permissions(&no_interpreter, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let message = refusal(
-        &mut shell,
-        &format!("detach #'never born'# {} []", no_interpreter.display()),
-    );
-    assert!(
-        message.contains(
-            "its interpreter /nonexistent/ral-test-interpreter or its loader was not found"
+    let script = dir.path().join("no-interpreter");
+    std::fs::write(&script, "#!/nonexistent/ral-test-interpreter\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for (source, says) in [
+        (
+            "grant [shell: [`chdir]] { detach #'a long sleep'# /bin/sleep ['300'] }".to_owned(),
+            "withholds",
         ),
-        "the refusal must name the missing interpreter, got {message:?}"
-    );
+        (
+            format!("detach #'never born'# {} []", script.display()),
+            "its interpreter /nonexistent/ral-test-interpreter or its loader was not found",
+        ),
+    ] {
+        let (result, _) = crate::common::run_recorded(&mut with_detach(), &source, false);
+        let message = result.expect_err(&source).to_string();
+        assert!(message.contains(says), "{source}: {message}");
+    }
 }
 
 #[test]
 fn a_detach_of_a_missing_program_leaves_one_record_carrying_its_failure() {
-    let mut shell = with_detach();
-    let (result, events) = crate::common::run_recorded(
-        &mut shell,
-        "detach #'never born'# /nonexistent/ral-test-program []",
-        true,
-    );
+    let source = "detach #'never born'# /nonexistent/ral-test-program []";
+    let (result, events) = crate::common::run_recorded(&mut with_detach(), source, true);
     assert!(result.is_err(), "a missing program cannot start");
     let commands = crate::common::commands(&events);
     let [command] = commands.as_slice() else {
@@ -260,114 +226,56 @@ fn a_detach_of_a_missing_program_leaves_one_record_carrying_its_failure() {
     assert!(command.error.is_some(), "{command:?}");
 }
 
+/// A denied program leaves one check, without the arguments, and no command.
 #[test]
-fn a_detach_the_grant_refuses_leaves_its_check_and_no_command_record() {
-    let mut shell = with_detach();
-    let (result, events) = crate::common::run_recorded(
-        &mut shell,
-        &crate::common::under_grant("detach #'never born'# /bin/sleep ['300']"),
-        true,
-    );
-    assert!(result.is_err(), "the grant runs only /bin/cat");
-    let commands = crate::common::commands(&events);
-    assert!(commands.is_empty(), "no launch, no record: {commands:?}");
+fn a_denied_detach_leaves_one_check_without_args() {
+    let source = "let go = { |v| detach #'a sleep'# /bin/sleep $v }; \
+                  grant [exec: [allow: []]] { go ['300'] }";
+    let (result, events) = crate::common::run_recorded(&mut with_detach(), source, true);
+    let message = result.expect_err("the grant runs nothing").to_string();
+    assert!(message.contains("denied by active grant"), "{message}");
+    assert_eq!(crate::common::commands(&events), []);
     let checks = crate::common::facts(&events, "check");
-    assert_eq!(checks.len(), 1, "the refusal is one check: {events:?}");
+    assert_eq!(checks.len(), 1, "one refusal, one check: {events:?}");
+    let fields = crate::common::check_fields(&checks[0].0);
+    assert!(
+        crate::common::field(&fields, "name").is_some(),
+        "{fields:?}"
+    );
+    assert!(
+        crate::common::field(&fields, "args").is_none(),
+        "{fields:?}"
+    );
 }
 
-/// Standard streams are set before the `pre_exec` hook forks the survivor.
+/// The survivor's streams are set before it is forked, so it writes nothing
+/// to its host's, and it goes on working once the host is reaped.
 #[test]
-fn detached_output_does_not_reach_the_hosts_streams() {
+fn a_detached_process_outlives_its_host_and_leaves_its_streams_alone() {
     let dir = tempfile::tempdir().unwrap();
-    let (trace, host_out, host_err) = (
-        dir.path().join("trace"),
-        dir.path().join("host.out"),
-        dir.path().join("host.err"),
-    );
-    let _survivor = detach_in_subprocess(&trace, &host_out, &host_err);
+    let at = |name: &str| dir.path().join(name);
+    let (trace, out, err) = (at("trace"), at("host.out"), at("host.err"));
+    let survivor = detach_in_subprocess(&trace, &out, &err);
+    let written = || std::fs::metadata(&trace).map_or(0, |m| m.len());
+    let so_far = written();
     assert!(
-        settles(|| std::fs::read_to_string(&trace).is_ok_and(|t| t.contains(MARKER))),
-        "the survivor never ran: it wrote nothing to the file it keeps for itself"
+        settles(|| written() > so_far),
+        "the survivor stopped with its host"
     );
-
-    for (stream, path) in [("stdout", &host_out), ("stderr", &host_err)] {
-        let spilled = std::fs::read_to_string(path).unwrap();
-        assert!(
-            !spilled.contains(MARKER),
-            "the survivor's bytes landed on the host's {stream}: {spilled}"
-        );
+    assert!(survivor.alive());
+    for stream in [out, err] {
+        let spilled = std::fs::read_to_string(&stream).unwrap();
+        assert!(!spilled.contains(MARKER), "{stream:?}: {spilled}");
     }
 }
 
 /// A binding replaces `detach` without crossing the launch boundary.
 #[test]
 fn a_bound_stub_stands_in_for_detach() {
-    let mut shell = with_detach();
-    let (result, events) = crate::common::run_recorded(
-        &mut shell,
-        "let detach = { |d p a| return [pid: 0, desc: $d] }; \
-         detach 'x' /bin/sleep ['300']",
-        true,
-    );
-    let receipt = result.expect("a bound stub returns its receipt");
-    assert_eq!(
-        receipt,
-        Value::map(vec![
-            ("pid".into(), Value::int(0)),
-            ("desc".into(), Value::string("x")),
-        ])
-    );
-    let commands = crate::common::commands(&events);
-    assert!(
-        commands
-            .iter()
-            .all(|command| command.origin != CommandOrigin::Detached),
-        "the binding must not launch a detached process: {commands:?}"
-    );
-}
-
-#[test]
-fn a_detached_process_keeps_running_after_its_host_is_reaped() {
-    let dir = tempfile::tempdir().unwrap();
-    let (trace, host_out, host_err) = (
-        dir.path().join("trace"),
-        dir.path().join("host.out"),
-        dir.path().join("host.err"),
-    );
-    let survivor = detach_in_subprocess(&trace, &host_out, &host_err);
-    assert!(
-        survivor.alive(),
-        "the detached process must outlive the host"
-    );
-
-    let so_far = std::fs::metadata(&trace).map_or_default(|m| m.len());
-    assert!(
-        settles(|| std::fs::metadata(&trace).is_ok_and(|m| m.len() > so_far)),
-        "the survivor is alive but stopped working once its host was gone"
-    );
-    assert!(survivor.alive(), "and it is still there afterwards");
-}
-
-/// A denied program leaves one check with no recorded arguments.
-#[test]
-fn a_denied_detach_leaves_one_check_without_args() {
-    let source = "let go = { |v| detach #'a sleep'# /bin/sleep $v }; \
-                  grant [exec: [allow: []]] { go ['300'] }";
+    let source = "let detach = { |d p a| return [pid: 0, desc: $d] }; \
+                  detach 'x' /bin/sleep ['300']";
     let (result, events) = crate::common::run_recorded(&mut with_detach(), source, true);
-    match result {
-        Err(Break::Error(e)) => assert!(
-            e.describe().contains("denied by active grant"),
-            "{}",
-            e.describe()
-        ),
-        other => panic!("expected a grant refusal, got {other:?}"),
-    }
-    let checks = crate::common::facts(&events, "check");
-    assert_eq!(checks.len(), 1, "one refusal, one check: {events:?}");
-    let fields = crate::common::check_fields(&checks[0].0);
-    assert!(
-        crate::common::field(&fields, "name").is_some()
-            && crate::common::field(&fields, "args").is_none(),
-        "{fields:?}"
-    );
+    let receipt = result.expect("a bound stub returns its receipt");
+    assert_eq!(crate::common::field(&receipt, "pid"), Some(Value::int(0)));
+    assert_eq!(crate::common::commands(&events), []);
 }

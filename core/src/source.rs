@@ -107,12 +107,6 @@ impl<T> Spanned<Box<T>> {
     pub(crate) fn boxed(span: Span, inner: T) -> Self {
         Self::new(span, Box::new(inner))
     }
-
-    /// Span-less counterpart of [`Self::boxed`].
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn synthetic_boxed(inner: T) -> Self {
-        Self::synthetic(Box::new(inner))
-    }
 }
 
 /// Drop one leading BOM and normalize CRLF and CR to LF.

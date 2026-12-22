@@ -10,164 +10,68 @@ use ral_core::fact::ExitCode as _;
 use ral_core::io::terminal::TerminalState;
 use ral_core::path::EnginePath;
 use ral_core::protocol::channel::Liveness;
-use ral_core::protocol::{Attach, DispatchId, Ran, Report, Run};
-use ral_core::shell::runtime::{CapturePolicy, Observed};
+use ral_core::protocol::{Attach, DispatchId, Frame, Ran, Report, Run};
+use ral_core::shell::runtime::{CapturePolicy, Observation, Observed};
 use ral_core::source::SourceOrigin;
+use ral_core::test_access::{wire_from_stream, wire_read_frame, wire_write_frame};
 use ral_core::test_helper::eventually;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// These tests use the deadline to bound stalled writes.
-fn brisk_liveness() -> Liveness {
-    Liveness {
-        interval: Duration::from_millis(30),
-        deadline: Duration::from_millis(300),
-    }
-}
-
-/// Use a dispatch larger than the socket buffer so writes block if the peer
-/// stops reading.
-fn big_run() -> Run {
-    Run::captured("x".repeat(16 * 1024 * 1024), SourceOrigin::named("<test>"))
-}
-
-/// Check for bytes without consuming them. An undrained oversized frame keeps
-/// the writer holding the lock after the first bytes arrive.
-fn has_inbound_bytes(peer: &UnixStream) -> bool {
-    use rustix::event::{PollFd, PollFlags, Timespec, poll};
-    let now = Timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    let mut fds = [PollFd::new(peer, PollFlags::IN)];
-    poll(&mut fds, Some(&now)).expect("poll") > 0
-}
-
-/// Allow scheduling slack beyond the configured write deadline while
-/// keeping the tests below the production default.
+/// Far beyond the write deadline, and below what a hang would take.
 const BOUND: Duration = Duration::from_secs(5);
 
+/// Whether `peer` has bytes to read, which stay unread.
+fn has_inbound_bytes(peer: &UnixStream) -> bool {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    let mut fds = [PollFd::new(peer, PollFlags::IN)];
+    poll(&mut fds, Some(&Timespec::default())).expect("poll") > 0
+}
+
+/// A peer that never reads stalls a dispatch larger than the socket's buffer.
+/// The write deadline disconnects the transport though the peer keeps sending,
+/// which releases a cancel queued behind the write and the event stream, and
+/// the partial frame is the last the peer sees.
 #[test]
 fn a_stalled_write_disconnects_the_transport() {
-    let (host_end, peer_end) = UnixStream::pair().expect("socketpair");
-    let transport = Arc::new(WireTransport::adopt(host_end, brisk_liveness()).expect("adopt"));
-    // Held open and never read: the peer that goes quiet mid-connection.
-    let _peer = peer_end;
+    let (host, peer) = UnixStream::pair().expect("socketpair");
+    let liveness = Liveness {
+        interval: Duration::from_millis(10),
+        deadline: Duration::from_millis(100),
+    };
+    let transport = Arc::new(WireTransport::adopt(host, liveness).expect("adopt"));
 
-    let dispatcher = transport.clone();
+    let mut talker = wire_from_stream(peer.try_clone().expect("clone"));
     std::thread::spawn(move || {
-        let _ = dispatcher.dispatch(DispatchId(1), big_run(), &mut (), None);
-    });
-
-    let started = Instant::now();
-    let got = transport.events().recv();
-    let elapsed = started.elapsed();
-
-    assert!(
-        got.is_none(),
-        "a peer that never reads must close the event stream, not deliver an event"
-    );
-    assert!(
-        elapsed < BOUND,
-        "recv() must unblock after a stalled write disconnects, took {elapsed:?}"
-    );
-    assert!(
-        transport.disconnect_cause().is_some(),
-        "the stalled write must record a disconnect"
-    );
-}
-
-#[test]
-fn cancel_returns_after_a_stalled_write_disconnects() {
-    let (host_end, peer_end) = UnixStream::pair().expect("socketpair");
-    let transport = Arc::new(WireTransport::adopt(host_end, brisk_liveness()).expect("adopt"));
-    // Held open and never read: the peer that goes quiet mid-connection.
-    let peer = peer_end;
-
-    let dispatcher = transport.clone();
-    std::thread::spawn(move || {
-        let _ = dispatcher.dispatch(DispatchId(1), big_run(), &mut (), None);
-    });
-    // Wait for the dispatch to hold the write lock before sending the cancel.
-    assert!(
-        eventually(BOUND, || has_inbound_bytes(&peer).then_some(())).is_some(),
-        "setup: the dispatch must be mid-write, holding the write lock"
-    );
-
-    let started = Instant::now();
-    transport.control().cancel(DispatchId(1));
-    let elapsed = started.elapsed();
-
-    assert!(
-        elapsed < BOUND,
-        "a cancel behind a stalled write must return once that write times out, took {elapsed:?}"
-    );
-    assert!(
-        transport.disconnect_cause().is_some(),
-        "the stalled write must have recorded a disconnect before the cancel returns"
-    );
-}
-
-/// Incoming frames keep the heartbeat alive while the peer ignores its read
-/// half. The write deadline must still disconnect the transport.
-#[test]
-fn liveness_refresh_cannot_mask_a_write_stall() {
-    let (host_end, peer_end) = UnixStream::pair().expect("socketpair");
-    let transport = Arc::new(WireTransport::adopt(host_end, brisk_liveness()).expect("adopt"));
-
-    let mut peer_ch = ral_core::test_access::wire_from_stream(peer_end);
-    std::thread::spawn(move || {
-        let mut seq: u64 = 0;
-        loop {
-            seq += 1;
-            if ral_core::test_access::wire_write_frame(
-                &mut peer_ch,
-                ral_core::protocol::Frame::Pong(seq),
-            )
-            .is_err()
-            {
+        for seq in 1.. {
+            if wire_write_frame(&mut talker, Frame::Pong(seq)).is_err() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
     });
-
     let dispatcher = transport.clone();
     std::thread::spawn(move || {
-        let _ = dispatcher.dispatch(DispatchId(1), big_run(), &mut (), None);
+        let run = Run::captured("x".repeat(1024 * 1024), SourceOrigin::named("<test>"));
+        let _ = dispatcher.dispatch(DispatchId(1), run, &mut (), None);
     });
+    // The first bytes arrive once the dispatch holds the write lock.
+    assert!(eventually(BOUND, || has_inbound_bytes(&peer).then_some(())).is_some());
 
+    let started = Instant::now();
+    transport.control().cancel(DispatchId(1));
     assert!(
-        eventually(BOUND, || transport.disconnect_cause()).is_some(),
-        "a stalled write must still disconnect despite continuous read-side traffic"
+        transport.disconnect_cause().is_some(),
+        "the cancel waited for the deadline"
     );
-}
+    assert!(transport.events().recv().is_none());
+    assert!(started.elapsed() < BOUND, "took {:?}", started.elapsed());
 
-#[test]
-fn no_well_formed_frame_follows_a_failed_partial_write() {
-    let (host_end, peer_end) = UnixStream::pair().expect("socketpair");
-    let transport = Arc::new(WireTransport::adopt(host_end, brisk_liveness()).expect("adopt"));
-
-    let dispatcher = transport.clone();
-    std::thread::spawn(move || {
-        let _ = dispatcher.dispatch(DispatchId(1), big_run(), &mut (), None);
-    });
-
+    let mut peer = wire_from_stream(peer);
     assert!(
-        eventually(BOUND, || transport.disconnect_cause()).is_some(),
-        "setup: the stalled write must disconnect the transport"
-    );
-
-    // Resume reading after the disconnect to observe any bytes already sent.
-    let mut peer_ch = ral_core::test_access::wire_from_stream(peer_end);
-    let mut well_formed = 0;
-    while let Ok(Some(_)) = ral_core::test_access::wire_read_frame(&mut peer_ch) {
-        well_formed += 1;
-    }
-    assert_eq!(
-        well_formed, 0,
-        "a failed partial write must leave the peer with EOF or a decode error"
+        !matches!(wire_read_frame(&mut peer), Ok(Some(_))),
+        "a whole frame followed"
     );
 }
 
@@ -184,73 +88,43 @@ static BARE: [EngineDefinition; 1] = [EngineDefinition {
 
 #[test]
 fn an_interrupt_through_the_control_sender_stops_an_in_flight_run() {
-    let temp = std::env::temp_dir();
-    let transport = IdentityTransport::boot(
-        &BARE,
-        Attach::new(
-            "bare",
-            EnginePath::Host(temp.clone()),
-            EnginePath::Host(temp),
-        ),
-    )
-    .expect("a bare engine boots");
+    let dir = tempfile::tempdir().expect("a scratch directory");
+    let root = EnginePath::Host(dir.path().into());
+    let transport = IdentityTransport::boot(&BARE, Attach::new("bare", root.clone(), root))
+        .expect("a bare engine boots");
 
     // The child marks itself started: an interrupt before dispatch is dropped.
-    let dir = tempfile::tempdir().expect("a scratch directory");
     let marker = dir.path().join("started");
+    let source = format!(
+        "/bin/sh -c ': >\"$0\"; exec /bin/sleep 30' '{}'",
+        marker.display()
+    );
     let sender = transport.control().clone();
-    let started_marker = marker.clone();
     std::thread::spawn(move || {
-        while !started_marker.exists() {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        eventually(BOUND, || marker.exists().then_some(())).expect("the child starts");
         sender.interrupt();
     });
 
     let started = Instant::now();
-    let report = dispatch_to_report(
-        &transport,
-        Run {
-            trail: Some(CapturePolicy::Off),
-            ..Run::captured(
-                format!(
-                    "/bin/sh -c ': >\"$0\"; exec /bin/sleep 30' '{}'",
-                    marker.display()
-                ),
-                SourceOrigin::named("<test>"),
-            )
-        },
-        &mut (),
-        None,
-    )
-    .expect("the identity transport sends the Report synchronously");
-    let elapsed = started.elapsed();
-
+    let run = Run {
+        trail: Some(CapturePolicy::Off),
+        ..Run::captured(source, SourceOrigin::named("<test>"))
+    };
+    let report = dispatch_to_report(&transport, run, &mut (), None).expect("a report");
     assert!(
-        elapsed < Duration::from_secs(10),
-        "the cancel never reached the run: it slept {elapsed:?} of its 30 s"
+        started.elapsed() < 2 * BOUND,
+        "slept {:?} of its 30 s",
+        started.elapsed()
     );
     let Report::Ran(Ran { ending, trail, .. }) = report else {
         panic!("the run must reach evaluation, got {report:?}");
     };
-    // SIGINT ends the child within the grace period and the run reports the interrupt.
-    assert_eq!(
-        ending.code(),
-        130,
-        "an interrupted child is torn down with SIGINT"
-    );
-
-    // The struck `/bin/sleep` settles into an observation as the stop
-    // unwinds, and `Audit::close` reads the trail however the run ended.
-    let struck = trail.into_iter().find_map(|fo| {
-        let obs = ral_core::shell::runtime::Observation::decode(&fo).ok()?;
-        match obs.what {
-            Observed::Command(c) if c.argv.iter().any(|a| a.contains("sleep")) => Some(c.argv),
-            _ => None,
-        }
+    assert_eq!(ending.code(), 130, "the child is torn down with SIGINT");
+    let struck = trail.iter().any(|fact| {
+        matches!(
+            Observation::decode(fact).expect("an observation").what,
+            Observed::Command(c) if c.argv.iter().any(|a| a.contains("sleep"))
+        )
     });
-    assert!(
-        struck.is_some(),
-        "the Report must carry the struck command in its trail"
-    );
+    assert!(struck, "the report carries the struck command: {trail:?}");
 }

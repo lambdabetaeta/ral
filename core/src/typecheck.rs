@@ -8,8 +8,6 @@ mod env;
 mod error;
 mod explain;
 mod generate;
-#[cfg(test)]
-mod session_tests;
 pub mod table;
 mod unify;
 
@@ -124,151 +122,323 @@ pub fn bake_prelude(phrases: &[Spanned<Phrase<()>>], manifest: &Manifest) -> Top
 }
 
 #[cfg(test)]
-mod unit_tests {
+mod tests {
     use super::*;
-    use crate::compile::{CompileError, compile_and_typecheck};
+    use crate::compile::{CompileError, compile_and_typecheck, no_modules};
     use crate::ir::SiteMap;
-    use crate::source::FileId;
+    use crate::source::{FileId, Span};
+    use crate::test_helper::core_schemes;
     use crate::ty::Site;
 
-    fn check(source: &str) -> Result<Toplevel, CompileError> {
-        compile_and_typecheck(
-            source,
-            crate::test_helper::core_schemes(),
-            FileId::DUMMY,
-            None,
-            Unit::Module,
-            &mut crate::compile::no_modules,
-        )
+    pub(super) fn check(
+        unit: Unit,
+        schemes: SessionSchemes,
+        src: &str,
+    ) -> Result<Toplevel, Vec<TypeError>> {
+        match compile_and_typecheck(src, schemes, FileId::DUMMY, None, unit, &mut no_modules) {
+            Ok(top) => Ok(top),
+            Err(CompileError::Types(errors)) => Err(errors),
+            Err(other) => panic!("{src}: {other:?}"),
+        }
     }
 
+    /// Assert that each source checks as `unit`.
+    #[track_caller]
+    pub(super) fn accepts(unit: Unit, sources: &[&str]) {
+        for src in sources {
+            if let Err(errors) = check(unit, core_schemes(), src) {
+                panic!("{src}: {errors:?}");
+            }
+        }
+    }
+
+    /// A source; and its one error's code, words of its message or hint, and
+    /// the text it blames.
+    pub(super) type Refused<'a> = (&'a str, &'a str, &'a str, &'a str);
+
+    #[track_caller]
+    pub(super) fn refuses(unit: Unit, cases: &[Refused<'_>]) {
+        for (src, code, says, at) in cases {
+            let errors = check(unit, core_schemes(), src).expect_err(src);
+            let [error] = &errors[..] else {
+                panic!("{src}: one error expected: {errors:?}");
+            };
+            assert_eq!(error.kind.code(), *code, "{src}: {error:?}");
+            let blamed = &src[error.pos.expect("a located error").range()];
+            assert_eq!(blamed, *at, "{src}: {error:?}");
+            let said = format!("{}\n{}", error.message(), error.hint().unwrap_or_default());
+            assert!(said.contains(says), "{src}: {said}");
+        }
+    }
+
+    /// Each rule of the type system, by a program it admits and the nearest one
+    /// it refuses, with the refusal's code and place.
+    #[test]
+    fn each_rule_admits_one_program_and_refuses_its_neighbour() {
+        for (rule, admitted, refused, code, at) in [
+            (
+                "a let generalises, a parameter does not",
+                "let id = { |x| $x }; let n = $[!{id 1} + 1]; upper !{id a}",
+                "{ |id| let n = $[!{id 1} + 1]; upper !{id a} }",
+                "T0010",
+                "!{id a}",
+            ),
+            (
+                "a let of a parameter does not generalise",
+                "{ |x| let y = $x; let n = $[$y + 1]; $[$y + 2] }",
+                "{ |x| let y = $x; let n = $[$y + 1]; upper $y }",
+                "T0010",
+                "$y",
+            ),
+            (
+                "nor a pattern on one",
+                "{ |xs| let [x] = $xs; let n = $[$x + 1]; $[$x + 2] }",
+                "{ |xs| let [x] = $xs; let n = $[$x + 1]; upper $x }",
+                "T0010",
+                "$x",
+            ),
+            (
+                "a decoder's result has one type per unit, under its own name",
+                "let d = from-json < f; let n = $[$d + 1]; $[$d + 2]",
+                "let d = from-json < f; let n = $[$d + 1]; upper $d",
+                "T0010",
+                "$d",
+            ),
+            (
+                "or a function's",
+                "let f = { |p| from-json < $p }; let a = $[!{f a} + 1]; $[!{f b} + 1]",
+                "let f = { |p| from-json < $p }; let a = $[!{f a} + 1]; upper !{f b}",
+                "T0010",
+                "!{f b}",
+            ),
+            (
+                "or a held builtin's",
+                "let f = $from-json; let a = $[!{echo 1 | f} + 1]; $[!{echo 1 | f} + 1]",
+                "let f = $from-json; let a = $[!{echo 1 | f} + 1]; upper !{echo 1 | f}",
+                "T0010",
+                "!{echo 1 | f}",
+            ),
+            (
+                "or an under-applied one's",
+                "let f = from-json-at; let a = $[!{f []} + 1]; $[!{f []} + 1]",
+                "let f = from-json-at; let a = $[!{f []} + 1]; upper !{f []}",
+                "T0010",
+                "!{f []}",
+            ),
+            (
+                "recursion is monomorphic",
+                "let f = { |x| let _ = !{f 1}; $[$x + 1] }",
+                "let f = { |x| let _ = !{f 1}; let _ = !{f a}; $x }",
+                "T0010",
+                "a",
+            ),
+            (
+                "a cycle passes through data",
+                "{ |x| let l = [$x, [$x]]; $l }",
+                "{ |x| $x $x }",
+                "T0073",
+                "$x",
+            ),
+            (
+                "a number is added",
+                "let sum = { |a b| $[$a + $b] }; let i = sum 1 2; sum 1.5 2.5",
+                "let sum = { |a b| $[$a + $b] }; sum a b",
+                "T0074",
+                "a",
+            ),
+            (
+                "a remainder is of integers",
+                "let odd = { |n| $[$n % 2 == 1] }; odd 3",
+                "$[5.0 % 2.0]",
+                "T0010",
+                "$[5.0 % 2.0]",
+            ),
+            (
+                "a list is spread",
+                "echo ...[a] ...[1]",
+                "let n = 1; echo ...$n",
+                "T0010",
+                "...$n",
+            ),
+            (
+                "a number or text is ordered",
+                "let less = { |a b| $[$a < $b] }; let i = less 1 2; less a b",
+                "let less = { |a b| $[$a < $b] }; less true false",
+                "T0074",
+                "true",
+            ),
+            (
+                "a scalar is interpolated",
+                "let show = { |x| \"$x\" }; let b = show true; show 1.5",
+                "let show = { |x| \"$x\" }; show [1]",
+                "T0074",
+                "[1]",
+            ),
+            (
+                "data is compared, however deep",
+                "let same = { |a| $[$a == $a] }; let l = same [1]; same [a: `t 1]",
+                "let same = { |a| $[$a == $a] }; same [a: [{ 1 }]]",
+                "T0074",
+                "[a: [{ 1 }]]",
+            ),
+            (
+                "a read leaves a record open, a literal closes it",
+                "let get = { |r| $r[a] }; let n = get [a: 1]; get [a: 1, b: 2]",
+                "let get = { |r| $r[a] }; get [b: 2]",
+                "T0021",
+                "[b: 2]",
+            ),
+            (
+                "a tag leaves a variant open, its arms close it",
+                "let f = { |v| case $v [`a: { |_| 1 }, `b: { |_| 2 }] }; let x = f `a; f `b",
+                "let f = { |v| case $v [`a: { |_| 1 }, `b: { |_| 2 }] }; f `c",
+                "T0020",
+                "`c",
+            ),
+            (
+                "a scoped label is read outermost first",
+                "let r = [...[a: 1], a: 'x']; upper $r[a]",
+                "let r = [...[a: 1], a: 'x']; $[$r[a] + 1]",
+                "T0074",
+                "$[$r[a] + 1]",
+            ),
+            (
+                "the output grade carries unit alone",
+                "{ |f| if true { !$f } else { echo a }; if true { !$f } else { () } }",
+                "{ |f| if true { !$f } else { echo a }; if true { !$f } else { 1 } }",
+                "T0011",
+                "1",
+            ),
+            (
+                "a function is not a computation that is ready",
+                "let f = { |x| $x }; let g = $f; g 1",
+                "if true { upper } else { 1 }",
+                "T0050",
+                "upper",
+            ),
+        ] {
+            let checked = check(Unit::Script, core_schemes(), admitted);
+            assert!(checked.is_ok(), "{rule}: {admitted}: {checked:?}");
+            let first = &check(Unit::Script, core_schemes(), refused).expect_err(rule)[0];
+            let blamed = &refused[first.pos.expect("a location").range()];
+            assert_eq!(
+                (first.kind.code(), blamed),
+                (code, at),
+                "{rule}: {refused}: {first:?}"
+            );
+        }
+    }
+
+    fn undecided(errors: &[TypeError]) -> Vec<(&str, Span)> {
+        errors
+            .iter()
+            .map(|error| match &error.kind {
+                TypeErrorKind::UndecidedExport {
+                    name,
+                    source:
+                        WeakSource::Boundary {
+                            name: boundary,
+                            span: Some(span),
+                        },
+                    ..
+                } if &**boundary == "from-json" => (name.as_str(), *span),
+                other => panic!("expected an undecided export: {other:?}"),
+            })
+            .collect()
+    }
+
+    /// Each public export left undecided is refused at the definition that
+    /// wins its name, showing the weak type and the decoder's call.
     #[test]
     fn modules_refuse_each_public_undecided_export_at_its_definition() {
-        let source =
-            "let config = echo 3 | from-json; let decode = { |s| to-string $s | from-json }";
-        let Err(CompileError::Types(errors)) = check(source) else {
-            panic!("undecided exports must be refused");
-        };
-        assert_eq!(errors.len(), 2, "{errors:?}");
-        for (error, name) in errors.iter().zip(["config", "decode"]) {
-            assert!(
-                matches!(&error.kind, TypeErrorKind::UndecidedExport { name: found, .. } if found == name)
-            );
-            let pos = error.pos.expect("the definition's span");
-            assert!(source[pos.start as usize..pos.end as usize].contains(name));
-            let TypeErrorKind::UndecidedExport {
-                scheme,
-                source:
-                    WeakSource::Boundary {
-                        name: boundary,
-                        span: Some(span),
-                    },
-                ..
-            } = &error.kind
-            else {
-                panic!("the export must retain its boundary call: {error:?}");
-            };
-            assert!(scheme.has_weak(), "{scheme}");
-            let shown = scheme.to_string();
-            assert!(
-                shown.contains('_'),
-                "weak variables retain their marker: {shown}"
-            );
-            assert!(error.kind.render_message().contains(&shown), "{error}");
-            assert_eq!(&**boundary, "from-json");
-            assert!(source[span.start as usize..span.end as usize].contains("from-json"));
+        let src = "let config = echo 1 | from-json; let config = echo 3 | from-json; \
+                   let decode = { |s| to-string $s | from-json }";
+        let errors = check(Unit::Module, core_schemes(), src).unwrap_err();
+        let undecided = undecided(&errors);
+        assert_eq!(undecided.len(), 2);
+        for ((error, (name, call)), (want, at)) in errors
+            .iter()
+            .zip(undecided)
+            .zip([("config", "echo 3"), ("decode", "decode")])
+        {
+            assert_eq!(name, want);
             let report = error.report();
+            let pos = error.pos.expect("the definition's span");
+            assert!(src[pos.range()].contains(at), "{error:?}");
             assert_eq!(report.at.unwrap().span, Some(pos));
-            assert_eq!(report.also.unwrap().span, Some(*span));
+            assert_eq!(report.also.unwrap().span, Some(call));
+            assert!(pos.start <= call.start && call.end <= pos.end);
+            assert!(report.message.contains('_'), "{}", report.message);
             assert!(error.hint().unwrap().contains("export the text"));
         }
     }
 
     #[test]
     fn module_exports_are_judged_after_local_uses_and_private_names_are_ignored() {
-        for source in [
-            "let config = echo 3 | from-json; let _n = return $[$config + 1]",
-            "let _config = echo 3 | from-json",
-            "let id = { |x| return $x }",
-            "let config = echo 3 | from-json; let config = 42",
-            "let decode = { |s| to-string $s | from-json }; let decode = { |x| return $x }",
-        ] {
-            check(source).unwrap_or_else(|error| panic!("{source}: {error}"));
+        accepts(
+            Unit::Module,
+            &[
+                "let config = echo 3 | from-json; let _n = return $[$config + 1]",
+                "let _config = echo 3 | from-json",
+                "let id = { |x| return $x }",
+                "let config = echo 3 | from-json; let config = 42",
+                "let decode = { |s| to-string $s | from-json }; let decode = { |x| return $x }",
+            ],
+        );
+        // A unit refused for another reason is not told of its exports too.
+        let src = "let config = echo 3 | from-json; return $[1 + 'bad']";
+        refuses(Unit::Module, &[(src, "T0010", "", "$[1 + 'bad']")]);
+    }
+
+    /// The scheme a session stores for a value of `ty`, left undecided.
+    fn stored(ty: impl FnOnce(&mut Unifier, TyId) -> TyId) -> Arc<Scheme> {
+        let mut u = Unifier::new();
+        let weak = u.fresh_ty();
+        u.mark_weak(weak, &WeakSource::Residual);
+        let ty = ty(&mut u, weak);
+        let scheme = u.monomorphic(ty);
+        u.snapshot_scheme(scheme)
+    }
+
+    fn seeded(names: &[&str], scheme: &Arc<Scheme>) -> SessionSchemes {
+        SessionSchemes {
+            bindings: names
+                .iter()
+                .map(|name| ((*name).into(), scheme.clone()))
+                .collect(),
+            ..core_schemes()
         }
     }
 
+    /// Two names stored by different units carry the same residual number, and
+    /// are re-seeded as weak variables of their own; one name has one type.
     #[test]
-    fn only_the_final_undecided_binding_is_judged_at_its_own_span() {
-        let source = "let config = echo 1 | from-json; let config = echo 2 | from-json";
-        let Err(CompileError::Types(errors)) = check(source) else {
-            panic!("the final undecided export must be refused");
-        };
-        let [error] = errors.as_slice() else {
-            panic!("only the final definition is exported: {errors:?}");
-        };
-        let pos = error.pos.expect("the winning definition's span");
-        assert!(source[pos.range()].contains("echo 2"));
-        let TypeErrorKind::UndecidedExport {
-            name,
-            source: WeakSource::Boundary {
-                span: Some(span), ..
-            },
-            ..
-        } = &error.kind
-        else {
-            panic!("the final export retains its boundary: {error:?}");
-        };
-        assert_eq!(name, "config");
-        assert!(span.start > u32::try_from(source.find(';').unwrap()).unwrap());
-    }
-
-    #[test]
-    fn failed_closure_does_not_add_export_errors() {
-        let Err(CompileError::Types(errors)) =
-            check("let config = echo 3 | from-json; return $[1 + 'bad']")
-        else {
-            panic!("the arithmetic must be refused");
-        };
-        assert!(
-            !errors
-                .iter()
-                .any(|error| matches!(error.kind, TypeErrorKind::UndecidedExport { .. }))
-        );
+    fn stored_residuals_do_not_alias_across_names() {
+        let lists = seeded(&["xs", "ys"], &stored(Unifier::list));
+        let used = "let [a] = $xs; let n = $[$a + 1]; let [b] = $ys; let m = $[not $b]";
+        assert!(check(Unit::Script, lists.clone(), used).is_ok());
+        let errors = check(Unit::Script, lists, &used.replace("$ys", "$xs")).unwrap_err();
+        let hint = errors[0].hint().unwrap();
+        assert!(hint.contains("another use fixed it"), "{hint}");
     }
 
     #[test]
     fn admits_and_boundary_sites_share_the_units_id() {
-        let mut scratch = Unifier::new();
-        let weak = scratch.fresh_ty();
-        scratch.mark_weak(weak, &WeakSource::Residual);
-        let scheme = scratch.monomorphic(weak);
-        let schemes = SessionSchemes {
-            bindings: vec![("config".into(), scratch.snapshot_scheme(scheme))],
-            ..crate::test_helper::core_schemes()
-        };
-        let checked = compile_and_typecheck(
-            "let a = echo 1 | from-json; return $config",
-            schemes,
-            FileId::DUMMY,
-            None,
-            Unit::Script,
-            &mut crate::compile::no_modules,
-        )
-        .unwrap_or_else(|error| panic!("{error}"));
+        let schemes = seeded(&["config"], &stored(|_, weak| weak));
+        let src = "let a = echo 1 | from-json; return $config";
+        let checked = check(Unit::Script, schemes, src).unwrap();
         let [(name, admit)] = checked.admits.as_slice() else {
             panic!("one readmission: {:?}", checked.admits)
         };
         assert_eq!(name.as_ref(), "config");
         let mut sites = Vec::new();
-        {
-            let mut collect = SiteMap::new(|site: &Arc<Site>| {
-                sites.push(Arc::clone(site));
-                Arc::clone(site)
-            });
-            for phrase in &checked.phrases {
-                let (Phrase::Define { comp, .. } | Phrase::Run(comp)) = &phrase.item;
-                collect.comp(comp);
-            }
+        let mut collect = SiteMap::new(|site: &Arc<Site>| {
+            sites.push(Arc::clone(site));
+            Arc::clone(site)
+        });
+        for phrase in &checked.phrases {
+            let (Phrase::Define { comp, .. } | Phrase::Run(comp)) = &phrase.item;
+            collect.comp(comp);
         }
         assert!(!sites.is_empty(), "`from-json` is a boundary");
         assert!(sites.iter().all(|site| site.same_unit(admit)));

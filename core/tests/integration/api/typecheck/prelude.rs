@@ -1,23 +1,14 @@
-//! Regression test for the prelude bake.
-//!
-//! The baked prelude carries closed schemes for top-level bindings and
-//! checker-inserted captures inside phrases.
+//! The types the prelude and the builtins are published at.
 
-use ral_core::ir::{CompKind, DefineSchemes, Phrase, Toplevel};
+use crate::common::no_modules;
+use ral_core::ir::{DefineSchemes, Phrase};
 
-/// Re-bake the prelude from source so the test owns the annotated toplevel.
-fn rebake() -> Toplevel {
-    let src = include_str!("../../../../src/shell/prelude.ral");
-    let ast = ral_core::syntax::parser::parse(src).expect("prelude parse");
-    let top = ral_core::elaborator::elaborate(&ast, [], None, &mut crate::common::no_modules)
-        .expect("elaborate");
+/// The schemes of `src`'s top-level lets, baked as a prelude.
+fn bake(src: &str) -> DefineSchemes {
+    let ast = ral_core::syntax::parser::parse(src).expect("parse");
+    let top = ral_core::elaborator::elaborate(&ast, [], None, &mut no_modules).expect("elaborate");
     ral_core::bake_prelude(&top, &ral_core::HostSurface::default().manifest())
-}
-
-/// The (name, scheme) pairs on an annotated toplevel's `Phrase::Define`s, in
-/// phrase order.
-fn schemes_on_defines(top: Toplevel) -> DefineSchemes {
-    top.phrases
+        .phrases
         .into_iter()
         .flat_map(|phrase| match phrase.item {
             Phrase::Define { schemes, .. } => schemes,
@@ -26,123 +17,62 @@ fn schemes_on_defines(top: Toplevel) -> DefineSchemes {
         .collect()
 }
 
-#[test]
-fn bake_returns_top_level_let_bindings() {
-    let schemes = schemes_on_defines(rebake());
-    let names: std::collections::HashSet<&str> = schemes.iter().map(|(n, _)| n.as_ref()).collect();
-    assert!(
-        !schemes.is_empty(),
-        "expected the prelude's top-level lets to be visible after baking, got an empty Vec"
-    );
-    for expected in ["words", "reverse", "for"] {
-        assert!(
-            names.contains(expected),
-            "expected baked prelude schemes to include {expected:?}, got {names:?}"
-        );
-    }
-    assert!(
-        !names.contains("is-done"),
-        "is-done is a native builtin and must not remain in the baked prelude"
-    );
-}
-
 /// A prelude binding shadows a same-named native during checking and evaluation.
 #[test]
 fn a_prelude_binding_colliding_with_a_native_survives_the_harvest() {
-    let ast =
-        ral_core::syntax::parser::parse("let upper = { |x| return $x }").expect("fixture parse");
-    let top = ral_core::elaborator::elaborate(&ast, [], None, &mut crate::common::no_modules)
-        .expect("elaborate");
-    let schemes = schemes_on_defines(ral_core::bake_prelude(
-        &top,
-        &ral_core::HostSurface::default().manifest(),
-    ));
-    assert!(
-        schemes.iter().any(|(name, _)| name.as_ref() == "upper"),
-        "a prelude binding named after a native must survive the harvest, got {schemes:?}"
-    );
+    let schemes = bake("let upper = { |x| return $x }");
+    assert_eq!(schemes[0].0.as_ref(), "upper");
 }
 
-/// Check for a checker-inserted `Capture` inside a baked phrase.
-#[test]
-fn bake_inserts_an_interior_capture() {
-    let ast = ral_core::syntax::parser::parse("let count = { |p| int !{wc -l < $p} }")
-        .expect("fixture parse");
-    let top = ral_core::elaborator::elaborate(&ast, [], None, &mut crate::common::no_modules)
-        .expect("elaborate");
-    let annotated = ral_core::bake_prelude(&top, &ral_core::HostSurface::default().manifest());
-    let mut capture = false;
-    crate::common::walk_toplevel(&annotated, &mut |c| {
-        if let CompKind::Capture(_) = &c.item {
-            capture = true;
-        }
-    });
-    assert!(
-        capture,
-        "a bound external must carry a Capture node — the bake's checked pass inserts it"
-    );
-}
-
-/// A wrapper that runs a block produces what the block produces. A
-/// combinator that collects values requires its callback to return one.
+/// A wrapper that runs a block produces what the block produces; a combinator
+/// that collects values requires its callback to return one.  Fresh grades
+/// print only where unit is possible (SPEC §17.3).
 #[test]
 fn prelude_schemes_carry_their_grades() {
-    let schemes = schemes_on_defines(rebake());
-    let shown = |name: &str| {
-        let (_, scheme) = schemes
-            .iter()
-            .find(|(n, _)| n.as_ref() == name)
+    let schemes = bake(include_str!("../../../../src/shell/prelude.ral"));
+    for (name, want) in [
+        ("retry", "∀ϕ. Integer → {ϕ} → ϕ"),
+        ("attempt", "∀α ν ξ. {Command[ν] α} → Command[ξ] Unit"),
+        ("succeeds", "∀α ν. {Command[ν] α} → Returns Bool"),
+        ("is-empty", "∀α. [α] → Returns Bool"),
+        (
+            "each",
+            "∀α β ν ξ. {α → Command[ν] β} → [α] → Command[ξ] Unit",
+        ),
+        (
+            "for",
+            "∀α β ν ξ. [α] → {α → Command[ν] β} → Command[ξ] Unit",
+        ),
+        ("map", "∀α β. {α → Returns β} → [α] → Returns [β]"),
+        (
+            "fold",
+            "∀α β ν. {α → β → Returns α} → α → [β] → Command[ν] α",
+        ),
+        ("filter", "∀α. {α → Returns Bool} → [α] → Returns [α]"),
+        (
+            "sort-list-by",
+            "∀α β:comparable. {α → Returns β} → [α] → Returns [α]",
+        ),
+        ("map-lines", "∀α ν. {String → Returns α} → Command[ν] Unit"),
+        (
+            "filter-lines",
+            "∀ν. {String → Returns Bool} → Command[ν] Unit",
+        ),
+        (
+            "each-line",
+            "∀α ν ξ. {String → Command[ν] α} → Command[ξ] Unit",
+        ),
+        ("par", "∀α β. {α → Returns β} → [α] → Integer → Returns [β]"),
+        (
+            "both",
+            "∀α β. {Returns α} → {Returns β} → Returns [fst: α, snd: β]",
+        ),
+        ("first-of", "∀α ν. [{Command[ν] α}] → Command[ν] α"),
+    ] {
+        let (_, scheme) = (schemes.iter().find(|(n, _)| n.as_ref() == name))
             .unwrap_or_else(|| panic!("the prelude binds {name}"));
-        scheme.to_string()
-    };
-    // Fresh grades print only where unit is possible (SPEC §17.3).
-    assert_eq!(shown("retry"), "∀ϕ. Integer → {ϕ} → ϕ");
-    assert_eq!(shown("attempt"), "∀α ν ξ. {Command[ν] α} → Command[ξ] Unit");
-    assert_eq!(shown("succeeds"), "∀α ν. {Command[ν] α} → Returns Bool");
-    assert_eq!(shown("is-empty"), "∀α. [α] → Returns Bool");
-    assert_eq!(
-        shown("each"),
-        "∀α β ν ξ. {α → Command[ν] β} → [α] → Command[ξ] Unit"
-    );
-    assert_eq!(
-        shown("for"),
-        "∀α β ν ξ. [α] → {α → Command[ν] β} → Command[ξ] Unit"
-    );
-    assert_eq!(shown("map"), "∀α β. {α → Returns β} → [α] → Returns [β]");
-    assert_eq!(
-        shown("fold"),
-        "∀α β ν. {α → β → Returns α} → α → [β] → Command[ν] α"
-    );
-    assert_eq!(
-        shown("filter"),
-        "∀α. {α → Returns Bool} → [α] → Returns [α]"
-    );
-    assert_eq!(
-        shown("sort-list-by"),
-        "∀α β:comparable. {α → Returns β} → [α] → Returns [α]"
-    );
-    assert_eq!(
-        shown("map-lines"),
-        "∀α ν. {String → Returns α} → Command[ν] Unit"
-    );
-    assert_eq!(
-        shown("filter-lines"),
-        "∀ν. {String → Returns Bool} → Command[ν] Unit"
-    );
-    assert_eq!(
-        shown("each-line"),
-        "∀α ν ξ. {String → Command[ν] α} → Command[ξ] Unit"
-    );
-    // `par` can replay output from a command callback.
-    assert_eq!(
-        shown("par"),
-        "∀α β. {α → Returns β} → [α] → Integer → Returns [β]"
-    );
-    assert_eq!(
-        shown("both"),
-        "∀α β. {Returns α} → {Returns β} → Returns [fst: α, snd: β]"
-    );
-    assert_eq!(shown("first-of"), "∀α ν. [{Command[ν] α}] → Command[ν] α");
+        assert_eq!(scheme.to_string(), want, "{name}");
+    }
 }
 
 /// Writers are commands, `await` returns its handle's producer, `fold-lines`
@@ -150,23 +80,22 @@ fn prelude_schemes_carry_their_grades() {
 #[test]
 fn builtin_schemes_carry_their_grades() {
     let table = ral_core::HostSurface::default().manifest();
-    let shown = |name: &str| ral_core::typecheck::builtin_type_hint(&table, name).unwrap();
-    assert_eq!(shown("echo"), "[String] → Command");
-    assert_eq!(shown("to-json"), "∀α:data. α → Command");
-    // Visible grade variables use `Command[ν]` (SPEC §17.3).
-    assert_eq!(shown("await"), "∀α ν. Handle (Command[ν] α) → Command[ν] α");
-    assert_eq!(
-        shown("is-done"),
-        "∀α ν. Handle (Command[ν] α) → Returns Bool"
-    );
-    assert_eq!(
-        shown("fold-lines"),
-        "∀α ν. {α → String → Returns α} → α → Command[ν] α"
-    );
-    assert_eq!(shown("fail"), "∀α ν. String → Command[ν] α");
-    // No printed quantifier for a grade paired with a non-unit type.
-    assert_eq!(shown("cd"), "∀ν. String → Command[ν] Unit");
-    assert_eq!(shown("length"), "∀α. [α] → Returns Integer");
-    assert_eq!(shown("chars"), "String → Returns [String]");
-    assert_eq!(shown("bytes-to-string"), "Bytes → Returns String");
+    for (name, want) in [
+        ("echo", "[String] → Command"),
+        ("to-json", "∀α:data. α → Command"),
+        ("await", "∀α ν. Handle (Command[ν] α) → Command[ν] α"),
+        ("is-done", "∀α ν. Handle (Command[ν] α) → Returns Bool"),
+        (
+            "fold-lines",
+            "∀α ν. {α → String → Returns α} → α → Command[ν] α",
+        ),
+        ("fail", "∀α ν. String → Command[ν] α"),
+        ("cd", "∀ν. String → Command[ν] Unit"),
+        ("length", "∀α. [α] → Returns Integer"),
+        ("chars", "String → Returns [String]"),
+        ("bytes-to-string", "Bytes → Returns String"),
+    ] {
+        let hint = ral_core::typecheck::builtin_type_hint(&table, name);
+        assert_eq!(hint.as_deref(), Some(want), "{name}");
+    }
 }

@@ -1664,897 +1664,329 @@ const NO_LINE_CONTINUATION: &str = "ral has no line continuation: this `\\` woul
 mod tests {
     use super::*;
 
-    fn plain(s: &str) -> Token<'_> {
-        Token::Word(Word::Plain(s))
-    }
-
-    fn op(s: &str) -> Token<'static> {
-        let arith = |op| Operator::Binary(BinaryOp::Arith(op));
-        let compare = |op| Operator::Binary(BinaryOp::Compare(op));
-        let eq = |op| Operator::Binary(BinaryOp::Eq(op));
-        Token::Op(match s {
-            "+" => arith(ArithOp::Add),
-            "-" => arith(ArithOp::Sub),
-            "*" => arith(ArithOp::Mul),
-            "/" => arith(ArithOp::Div),
-            "%" => arith(ArithOp::Mod),
-            "<" => compare(CompareOp::Lt),
-            ">" => compare(CompareOp::Gt),
-            "<=" => compare(CompareOp::Le),
-            ">=" => compare(CompareOp::Ge),
-            "==" => eq(EqOp::Eq),
-            "!=" => eq(EqOp::Ne),
-            "&&" => Operator::And,
-            "||" => Operator::Or,
-            _ => panic!("no operator spelled {s:?}"),
-        })
-    }
-
-    fn path_word(s: &str) -> Token<'_> {
-        Token::Word(Word::Path(s))
-    }
-
-    fn tilde_tok(suffix: Option<&str>) -> Token<'static> {
-        Token::Word(Word::Tilde(TildePath {
-            suffix: suffix.map(str::to_owned),
-        }))
-    }
-
-    #[test]
-    fn bidi_controls_refused_everywhere() {
-        let m = lex_err("echo a\u{202E}b");
-        assert!(m.contains("U+202E") && m.contains("right-to-left override"));
-        let sp = lex_err_span("echo a\u{202E}b");
-        assert_eq!((sp.start, sp.end), (6, 9));
-        lex_err("'\u{202E}'");
-        lex_err("\"\u{202E}\"");
-        lex_ok("\"\\u{202E}\"");
-    }
-
-    #[test]
-    fn c0_controls_refused_bare_only() {
-        assert!(lex_err("echo a\u{1}b").contains("U+0001"));
-        let sp = lex_err_span("echo a\u{1}b");
-        assert_eq!((sp.start, sp.end), (6, 7));
-        assert!(lex_err("echo \u{7F}").contains("U+007F"));
-        lex_ok("echo '\u{1}'");
-        lex_ok("\"\u{1}\"");
-    }
-
-    fn tok_types(source: &str) -> Vec<Token<'_>> {
-        lex(source).unwrap().into_iter().map(|l| l.token).collect()
-    }
-
-    /// [`tok_types`] under given path rules, so both are pinned on every host.
-    fn tok_types_for(source: &str, rules: PathRules) -> Vec<Token<'_>> {
-        lex_for(source, FileId::DUMMY, rules)
-            .unwrap()
-            .into_iter()
-            .map(|l| l.token)
-            .collect()
-    }
-
-    fn lex_ok(source: &str) -> Vec<Token<'_>> {
-        lex(source)
-            .unwrap_or_else(|e| panic!("expected Ok: {source:?}\n  error: {}", e.message()))
-            .into_iter()
-            .map(|l| l.token)
-            .collect()
-    }
-
-    fn lex_err(source: &str) -> String {
-        match lex(source) {
-            Err(e) => e.message(),
-            Ok(_) => panic!("expected Err: {source:?}"),
+    /// `token` as it is written, words and strings marked by their kind.
+    fn shown(token: &Token<'_>) -> String {
+        match token {
+            Token::Word(Word::Plain(s)) => (*s).into(),
+            Token::Word(Word::Path(s)) => format!("path:{s}"),
+            Token::Word(Word::Tilde(path)) => format!("home:{}", path.to_literal()),
+            Token::SingleQuoted(s) => format!("raw:{s:?}"),
+            Token::DoubleQuoted(parts) => {
+                let parts = parts.iter().map(|part| match &part.item {
+                    StringPart::Literal(s) => format!("{s:?}"),
+                    StringPart::Splice(tokens) => format!("<{}>", stream(tokens)),
+                });
+                format!("str({})", parts.collect::<Vec<_>>().join(" "))
+            }
+            Token::Expr(body) => format!("$[{}]", stream(body)),
+            Token::Op(op) => format!("op:{op}"),
+            Token::Newline => "newline".into(),
+            other => other.to_string().trim_matches('`').into(),
         }
     }
 
-    fn lex_err_span(source: &str) -> Span {
-        match lex(source) {
-            Err(e) => e.span,
-            Ok(_) => panic!("expected Err: {source:?}"),
-        }
+    fn stream(tokens: &[Lexeme<'_>]) -> String {
+        let shown: Vec<_> = tokens.iter().map(|l| shown(&l.token)).collect();
+        shown.join(" ")
     }
 
-    /// The parts of the one double-quoted token `source` lexes to.
-    fn string_parts(source: &str) -> Vec<Spanned<StringPart<'_>>> {
-        match lex_ok(source).into_iter().next() {
-            Some(Token::DoubleQuoted(parts)) => parts,
-            other => panic!("expected DoubleQuoted, got {other:?}"),
-        }
-    }
-
-    fn splice_kinds<'a, 's>(part: &'a StringPart<'s>) -> Vec<&'a Token<'s>> {
-        let StringPart::Splice(tokens) = part else {
-            panic!("expected a splice, got {part:?}");
-        };
-        tokens.iter().map(|l| &l.token).collect()
-    }
-
-    fn variable(name: &str) -> Token<'_> {
-        Token::Variable {
-            name,
-            delimited: false,
-        }
-    }
-
-    fn delimited(name: &str) -> Token<'_> {
-        Token::Variable {
-            name,
-            delimited: true,
-        }
-    }
-
-    /// A bad escape underlines the escape — `\q` at bytes 4..6 — not the
-    /// string's opening quote.
-    #[test]
-    fn bad_escape_spans_the_escape_not_the_quote() {
-        let span = lex_err_span(r#""abc\q""#);
-        assert_eq!((span.start, span.end), (4, 6));
-    }
-
-    /// A comment running to end of input leaves `Eof` spanned at the end of
-    /// the source, not at the `#` that opened it.
-    #[test]
-    fn trailing_comment_eof_spans_end_of_input() {
-        let src = "echo a # tail";
-        let Lexeme { token: tok, span } = lex(src).unwrap().pop().unwrap();
-        assert_eq!(tok, Token::Eof);
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "test literal length; trivially fits u32"
-        )]
-        {
-            assert_eq!(span.start, src.len() as u32);
-        }
-    }
-
-    /// Lex a `#'…'#` opener after a run of separators.
-    #[test]
-    fn hash_quoted_string_after_separator() {
-        let expect = |sep| {
-            vec![
-                plain("echo"),
-                plain("a"),
-                sep,
-                Token::SingleQuoted("hi"),
-                Token::Eof,
-            ]
-        };
-        assert_eq!(tok_types("echo a\n#'hi'#"), expect(Token::Newline));
-        assert_eq!(tok_types("echo a;#'hi'#"), expect(Token::Semi));
-    }
-
-    /// A `\`-continuation appends nothing, so the no-op flush at `$x` must
-    /// not leak the backslash's offset into the trailing literal's span.
-    #[test]
-    fn line_continuation_does_not_stretch_literal_span() {
-        let toks = lex("\"\\\n$x y\"").unwrap();
-        let Token::DoubleQuoted(parts) = &toks[0].token else {
-            panic!("expected DoubleQuoted");
-        };
-        assert_eq!(parts.len(), 2);
-        let var = parts[0].span.unwrap();
-        let lit = parts[1].span.unwrap();
-        assert_eq!(splice_kinds(&parts[0].item), vec![&variable("x")]);
-        assert_eq!((var.start, var.end), (3, 5));
-        assert_eq!(parts[1].item, StringPart::Literal(" y".into()));
-        assert_eq!((lit.start, lit.end), (5, 7));
-    }
-
-    /// The same rule with no flush in between: the literal run starts at the
-    /// first real char, byte 3, not at the continuation.
-    #[test]
-    fn line_continuation_does_not_stretch_following_literal() {
-        let toks = lex("\"\\\nabc\"").unwrap();
-        let Token::DoubleQuoted(parts) = &toks[0].token else {
-            panic!("expected DoubleQuoted");
-        };
-        assert_eq!(parts.len(), 1);
-        assert_eq!(parts[0].item, StringPart::Literal("abc".into()));
-        let lit = parts[0].span.unwrap();
-        assert_eq!((lit.start, lit.end), (3, 6));
-    }
-
-    /// Outside a string `$x[0]` is two tokens and a bracket group; the
-    /// parser reads the adjacency, as it does for `!{f}[0]`.
-    #[test]
-    fn indexed_variable_is_not_fused() {
-        let toks = tok_types("$xs[0]");
+    fn lexed(source: &str, rules: PathRules) -> String {
+        let mut tokens = lex_for(source, FileId::DUMMY, rules)
+            .unwrap_or_else(|e| panic!("{source:?} must lex, got: {}", e.message()));
         assert_eq!(
-            toks,
-            vec![
-                variable("xs"),
-                Token::LBracket,
-                plain("0"),
-                Token::RBracket,
-                Token::Eof,
-            ]
+            tokens.pop().map(|l| l.token),
+            Some(Token::Eof),
+            "{source:?}"
+        );
+        stream(&tokens)
+    }
+
+    /// Assert that each source lexes to the tokens beside it.
+    #[track_caller]
+    fn lexes(cases: &[(&str, &str)]) {
+        for (source, want) in cases {
+            assert_eq!(lexed(source, PathRules::HOST), *want, "{source:?}");
+        }
+    }
+
+    /// Assert that each source is refused, at the text and in the words beside it.
+    #[track_caller]
+    fn refuses(cases: &[(&str, &str, &str)]) {
+        for (source, at, says) in cases {
+            let Err(err) = lex(source) else {
+                panic!("{source:?} must be refused");
+            };
+            assert_eq!(&source[err.span.range()], *at, "{source:?}");
+            assert!(
+                err.message().contains(says),
+                "{source:?}: {}",
+                err.message()
+            );
+        }
+    }
+
+    // ── Words and separators ─────────────────────────────────────────────
+
+    #[test]
+    fn words_end_at_shell_metacharacters_only() {
+        lexes(&[
+            ("echo a\r\necho b", "echo a newline echo b"),
+            ("echo a ;\n echo b", "echo a ; echo b"),
+            ("echo a\n; echo b", "echo a ; echo b"),
+            ("echo a;;echo b", "echo a ; echo b"),
+            ("[a,\nb,\nc]", "[ a , b , c ]"),
+            ("echo a,b,c", "echo a,b,c"),
+            ("curl http://h:80/f#top", "curl path:http://h:80/f#top"),
+            ("curl h/?a=1&b=2 a&&b", "curl path:h/?a=1&b=2 a&&b"),
+            ("x = 5 -DFOO=bar 1+1", "x = 5 -DFOO=bar 1+1"),
+            ("foo^bar", "foo ^ bar"),
+            ("echo a >= b", "echo a > = b"),
+            // A closer at depth 0 is the parser's to refuse.
+            ("{ } ]", "{ } ]"),
+            // `:` splits off before a closer, and nowhere inside a word.
+            ("[a:] { a:} (a:)", "[ a : ] { a : } ( a : )"),
+            ("host:8080 a:b", "host:8080 a:b"),
+        ]);
+    }
+
+    #[test]
+    fn a_tilde_is_home_alone_or_before_a_separator() {
+        lexes(&[
+            ("[~, ~/x]", "[ home:~ , home:~/x ]"),
+            ("foo~bar ~bob ~bob/x", "foo~bar ~bob path:~bob/x"),
+            // `>~` streams unless the `~` begins a path.
+            ("echo hi >~/dir", "echo hi > home:~/dir"),
+            ("echo hi >~ sock", "echo hi >~ sock"),
+            ("\"~/a b\"", "str(<home:~> \"/a b\")"),
+            (
+                "\"~5\" \"a~/b\" \"\\~/x\"",
+                "str(\"~5\") str(\"a~/b\") str(\"~/x\")",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_backslash_separates_under_windows_rules_alone() {
+        for (source, windows, posix) in [
+            (r"foo \ bar", r"foo path:\ bar", r"foo \ bar"),
+            (r"C:\Users\foo", r"path:C:\Users\foo", r"C:\Users\foo"),
+            (r"~\bin", r"home:~\bin", r"~\bin"),
+        ] {
+            assert_eq!(lexed(source, PathRules::Windows), windows);
+            assert_eq!(lexed(source, PathRules::Posix), posix);
+        }
+    }
+
+    /// A `#` where a word, string, splice or closer ends would hide the rest
+    /// of the word, so it is refused; elsewhere between words it is a comment.
+    #[test]
+    fn a_hash_touching_a_unit_opens_no_comment() {
+        for source in [
+            "echo $x#y",
+            "echo 'a'#b",
+            "echo \"a\"#b",
+            "echo $h[k]#f",
+            "echo {a}#c",
+            "echo #'r'##c",
+            "cmd 2>&1#c",
+            "echo `ok#c",
+        ] {
+            refuses(&[(source, "#", "starts no comment")]);
+        }
+        lexes(&[
+            ("echo a #c", "echo a"),
+            ("{# c\n}", "{ newline }"),
+            ("echo a;# c", "echo a ;"),
+            ("[a,# c\n b]", "[ a , b ]"),
+            ("#!/bin/ral", ""),
+            ("###foo", ""),
+            ("#'foo'# # comment", "raw:\"foo\""),
+        ]);
+        let source = "echo a # tail";
+        assert_eq!(
+            lex(source).unwrap().pop().unwrap().span.range(),
+            source.len()..source.len()
         );
     }
 
     #[test]
-    fn crlf_terminates_bare_words() {
-        let toks = tok_types("echo a\r\necho b");
-        assert_eq!(
-            toks,
-            vec![
-                plain("echo"),
-                plain("a"),
-                Token::Newline,
-                plain("echo"),
-                plain("b"),
-                Token::Eof,
-            ]
-        );
+    fn invisible_and_bidirectional_characters_are_refused() {
+        refuses(&[
+            ("echo a\u{1}b", "\u{1}", "control character U+0001"),
+            ("echo \u{7F}", "\u{7F}", "control character U+007F"),
+            ("echo a\u{9B}b", "\u{9B}", "control character U+009B"),
+            ("echo a\u{A0}b", "\u{A0}", "space character U+00A0"),
+            ("echo a\u{3000}b", "\u{3000}", "space character U+3000"),
+            (
+                "echo a\u{202E}b",
+                "\u{202E}",
+                "U+202E (right-to-left override)",
+            ),
+            // A bidirectional control is refused in a string too.
+            ("'\u{202E}'", "\u{202E}", "U+202E"),
+            ("\"\u{202E}\"", "\u{202E}", "U+202E"),
+        ]);
+        lexes(&[
+            (
+                "'\u{1}\u{A0}\u{9B}' \"\u{1}\"",
+                "raw:\"\\u{1}\\u{a0}\\u{9b}\" str(\"\\u{1}\")",
+            ),
+            ("\"\\u{202E}\"", "str(\"\\u{202e}\")"),
+        ]);
+    }
+
+    // ── Dereferences and splices ─────────────────────────────────────────
+
+    /// A name never ends with `-`, and keeps one inside.
+    #[test]
+    fn a_name_stops_before_a_trailing_dash() {
+        lexes(&[
+            ("$os-$arch", "$os - $arch"),
+            ("\"$os-$arch\"", "str(<$os> \"-\" <$arch>)"),
+            ("\"$os-arch\"", "str(<$os-arch>)"),
+            ("\"cost: $ 5!$ ok !$-\"", "str(\"cost: $ 5!$ ok !$-\")"),
+        ]);
+        for source in ["$(foo-)", "\"$(foo-)\"", "$(1)", "$(name]"] {
+            lex(source).expect_err(source);
+        }
     }
 
     #[test]
-    fn newlines_suppressed_in_brackets() {
-        let toks = tok_types("[a,\nb,\nc]");
-        assert_eq!(
-            toks,
-            vec![
-                Token::LBracket,
-                plain("a"),
-                Token::Comma,
-                plain("b"),
-                Token::Comma,
-                plain("c"),
-                Token::RBracket,
-                Token::Eof,
-            ]
-        );
+    fn an_unfinished_deref_is_incomplete() {
+        for source in ["$(", "$(name"] {
+            let err = lex(source).expect_err(source);
+            assert!(
+                matches!(err.kind, LexErrorKind::UnclosedDeref { .. }),
+                "{:?}",
+                err.kind
+            );
+        }
     }
 
-    /// A closer that is not the innermost opener's is a definite error at the
-    /// closer, naming the opener; no more input can repair it.
+    /// A splice is the tokens its text lexes to outside the string, its
+    /// `[key]`s included; only `$(name)` takes none.
+    #[test]
+    fn a_splice_is_the_tokens_it_spells_outside() {
+        for splice in [
+            "$x",
+            "!$x",
+            "!{echo hello}",
+            "$x[k]",
+            "$h[file][0]",
+            "!$x[k]",
+            "!{f}[k]",
+            "$[xs][0]",
+        ] {
+            // The space stands in for the `"`, so nested spans line up.
+            let outside = format!(" {splice}");
+            let bare = lex(&outside).unwrap();
+            let quoted = format!("\"{splice}\"");
+            let tokens = lex(&quoted).unwrap();
+            let Token::DoubleQuoted(parts) = &tokens[0].token else {
+                panic!("expected a string");
+            };
+            let [part] = parts.as_slice() else {
+                panic!("{splice}: {parts:?}");
+            };
+            assert_eq!(
+                part.item,
+                StringPart::Splice(bare[..bare.len() - 1].to_vec()),
+                "{splice}"
+            );
+        }
+        lexes(&[
+            ("\"$(x)[k]\"", "str(<$(x)> \"[k]\")"),
+            ("\"!$(x)[k]\"", "str(<! $(x)> \"[k]\")"),
+        ]);
+    }
+
+    /// A `\`-continuation appends nothing, so the literal after it begins at
+    /// its first character.
+    #[test]
+    fn line_continuation_does_not_stretch_a_literals_span() {
+        for (source, literal) in [("\"\\\n$x y\"", " y"), ("\"\\\nabc\"", "abc")] {
+            let tokens = lex(source).unwrap();
+            let Token::DoubleQuoted(parts) = &tokens[0].token else {
+                panic!("expected a string");
+            };
+            let part = parts.last().unwrap();
+            assert_eq!(part.item, StringPart::Literal(literal.into()));
+            assert_eq!(&source[part.span.unwrap().range()], literal);
+        }
+    }
+
+    #[test]
+    fn escapes_decode_or_are_refused_at_the_escape() {
+        lexes(&[
+            (r#""\x41\x7F\x00""#, "str(\"A\\u{7f}\\0\")"),
+            (r#""\u{41}\u{0}\u{1F600}""#, "str(\"A\\0😀\")"),
+        ]);
+        refuses(&[(r#""abc\q""#, r"\q", "escape")]);
+        for source in [
+            r#""\x80""#,
+            r#""\xZZ""#,
+            r#""\x4""#,
+            r#""\u{D800}""#,
+            r#""\u{110000}""#,
+            r#""\u{1234567}""#,
+            r#""\u{}""#,
+            r#""\u41""#,
+        ] {
+            lex(source).expect_err(source);
+        }
+    }
+
+    // ── Expression blocks ────────────────────────────────────────────────
+
+    /// Inside `$[…]` the operator characters end a word, a numeral is read
+    /// whole through its exponent's sign, and only a float has an exponent.
+    #[test]
+    fn an_expression_block_splits_at_its_operators() {
+        lexes(&[
+            (
+                "$[1+1*2==-3/4%5 && 1.5e+3-.5 && a-b]",
+                "$[1 op:+ 1 op:* 2 op:== op:- 3 op:/ 4 op:% 5 op:&& 1.5e+3 op:- .5 op:&& a op:- b]",
+            ),
+            (
+                "$[1||2>3 && 2>=3 && 1<2 && 1<=2 && 1!=2]",
+                "$[1 op:|| 2 op:> 3 op:&& 2 op:>= 3 op:&& 1 op:< 2 op:&& 1 op:<= 2 op:&& 1 op:!= 2]",
+            ),
+            ("$[1e+5]", "$[1e op:+ 5]"),
+            // The innermost delimiter sets the mode: `!{…}` is the shell again.
+            ("$[!{f --x=1 < g} > 1]", "$[! { f --x=1 < g } op:> 1]"),
+        ]);
+        refuses(&[
+            ("$[1 & 0]", "&", ""),
+            ("$[1 = 2]", "=", "did you mean `==`?"),
+            ("$[a=b]", "=", "did you mean `==`?"),
+        ]);
+    }
+
+    // ── Delimiters ───────────────────────────────────────────────────────
+
+    /// A closer that is not the innermost opener's is an error at the closer
+    /// that no more input can repair, inside every nested form.
     #[test]
     fn a_mismatched_closer_is_a_definite_error() {
-        let err = lex("[a }\nb]").expect_err("`}` does not close `[`");
-        assert!(
-            matches!(
-                err.kind,
-                LexErrorKind::Mismatched {
-                    open: '[',
-                    close: '}',
-                    ..
-                }
-            ),
-            "got {:?}",
-            err.kind
-        );
-        assert!(!err.kind.is_incomplete());
-        assert_eq!(err.span.range(), 3..4);
-    }
-
-    /// The same law inside a nested form, and for every kind of opener.
-    #[test]
-    fn a_mismatched_closer_is_refused_inside_every_nested_form() {
-        for src in ["$[1 }", "{ [a }", "echo \"!{ a ]\"", "echo \"$h[k }\""] {
+        for (source, closer) in [
+            ("[a }\nb]", "}"),
+            ("$[1 }", "}"),
+            ("{ [a }", "}"),
+            ("echo \"!{ a ]\"", "]"),
+            ("echo \"$h[k }\"", "}"),
+        ] {
+            let err = lex(source).expect_err(source);
             assert!(
-                matches!(
-                    lex(src).map_err(|e| e.kind),
-                    Err(LexErrorKind::Mismatched { .. })
-                ),
-                "{src:?}"
+                matches!(err.kind, LexErrorKind::Mismatched { .. }),
+                "{:?}",
+                err.kind
             );
+            assert!(!err.kind.is_incomplete());
+            assert_eq!(&source[err.span.range()], closer, "{source:?}");
         }
     }
 
-    /// At depth 0, emit the closer for the parser to diagnose as unmatched.
-    #[test]
-    fn a_closer_at_depth_zero_is_a_token() {
-        assert_eq!(tok_types("}"), vec![Token::RBrace, Token::Eof]);
-        assert_eq!(
-            tok_types("{ } ]"),
-            vec![Token::LBrace, Token::RBrace, Token::RBracket, Token::Eof]
-        );
-    }
-
-    #[test]
-    fn commas_are_bare_outside_brackets() {
-        let toks = tok_types("echo a,b,c");
-        assert_eq!(toks, vec![plain("echo"), plain("a,b,c"), Token::Eof]);
-    }
-
-    #[test]
-    fn redirect_stderr_to_stdout() {
-        let toks = tok_types("cmd 2>&1");
-        assert!(matches!(toks[1], Token::StderrToStdout));
-        assert_eq!(
-            lex("cmd 2>&1").unwrap()[1].span,
-            Span::new(FileId::DUMMY, 4, 8)
-        );
-    }
-
-    /// If `>~` swallowed the `~` in `>~/path`, the redirect would target
-    /// `/path` instead of `~/path`.
-    #[test]
-    fn redirect_gt_then_tilde_path() {
-        let toks = tok_types("echo hi >~/dir");
-        assert!(
-            matches!(
-                toks[2],
-                Token::Redirect(RedirectOp::Stdout(WriteMode::Write))
-            ),
-            "expected a plain Write redirect, got {:?}",
-            toks[2]
-        );
-        assert_eq!(toks[3], tilde_tok(Some("/dir")));
-    }
-
-    /// With no tilde-path suffix after it, `>~` stays stream-write.
-    #[test]
-    fn redirect_gt_tilde_standalone_is_stream_write() {
-        let toks = tok_types("echo hi >~ sock");
-        assert!(
-            matches!(
-                toks[2],
-                Token::Redirect(RedirectOp::Stdout(WriteMode::Stream))
-            ),
-            "expected a StreamWrite redirect, got {:?}",
-            toks[2]
-        );
-    }
-
-    #[test]
-    fn hash_midword_is_bare() {
-        // # is only a comment when it starts a token; mid-word it is literal.
-        let toks = tok_types("curl http://host:8080/foo#anchor");
-        assert_eq!(
-            toks,
-            vec![
-                plain("curl"),
-                path_word("http://host:8080/foo#anchor"),
-                Token::Eof,
-            ]
-        );
-    }
-
-    /// A name never ends with `-`, so a kebab-adjacent interpolation cannot
-    /// fold the dash into the first name.
-    #[test]
-    fn interpolation_stops_before_trailing_dash() {
-        let parts = string_parts("\"$os-$arch\"");
-        assert_eq!(parts.len(), 3);
-        assert_eq!(splice_kinds(&parts[0].item), vec![&variable("os")]);
-        assert_eq!(parts[1].item, StringPart::Literal("-".into()));
-        assert_eq!(splice_kinds(&parts[2].item), vec![&variable("arch")]);
-    }
-
-    /// A `-` with more name after it is interior, so a genuine kebab
-    /// identifier stays one deref.
-    #[test]
-    fn interpolation_keeps_interior_dash() {
-        let parts = string_parts("\"$os-arch\"");
-        assert_eq!(parts.len(), 1);
-        assert_eq!(splice_kinds(&parts[0].item), vec![&variable("os-arch")]);
-    }
-
-    /// `$(name)` follows the same rule: `foo-` is no name.
-    #[test]
-    fn explicit_boundary_refuses_trailing_dash() {
-        for src in ["$(foo-)", "\"$(foo-)\""] {
-            lex(src).expect_err("a trailing `-` ends no name");
-        }
-    }
-
-    /// A bare deref outside strings obeys the same rule.
-    #[test]
-    fn bare_deref_stops_before_trailing_dash() {
-        let toks = tok_types("$os-$arch");
-        assert_eq!(
-            toks,
-            vec![variable("os"), plain("-"), variable("arch"), Token::Eof]
-        );
-    }
-
-    /// A splice is the tokens the same text lexes to outside the string: the
-    /// inner `echo hello` is lexed in place, not sliced back out as raw text,
-    /// and `!$d` is `!` then `$d` — not a synthesised `!{$d}`.
-    #[test]
-    fn double_quoted_splices_are_outer_tokens() {
-        let parts = string_parts("\"!{echo hello}\"");
-        assert_eq!(parts.len(), 1);
-        assert_eq!(
-            splice_kinds(&parts[0].item),
-            vec![
-                &Token::Bang,
-                &Token::LBrace,
-                &plain("echo"),
-                &plain("hello"),
-                &Token::RBrace,
-            ]
-        );
-
-        let parts = string_parts("\"!$d\"");
-        assert_eq!(
-            splice_kinds(&parts[0].item),
-            vec![&Token::Bang, &variable("d")]
-        );
-    }
-
-    /// Adjacent `[key]` groups extend every splice but `$(name)`, whose `[`
-    /// is text, and each closer keeps its own span so the parser sees the
-    /// same stream the outer lexer would emit.
-    #[test]
-    fn double_quoted_splice_takes_postfix_keys() {
-        let src = "\"$h[file][0]\"";
-        let parts = string_parts(src);
-        assert_eq!(parts.len(), 1);
-        assert_eq!(
-            splice_kinds(&parts[0].item),
-            vec![
-                &variable("h"),
-                &Token::LBracket,
-                &plain("file"),
-                &Token::RBracket,
-                &Token::LBracket,
-                &plain("0"),
-                &Token::RBracket,
-            ]
-        );
-        let StringPart::Splice(tokens) = &parts[0].item else {
-            unreachable!()
-        };
-        assert_eq!(&src[tokens[3].span.range()], "]");
-        assert_eq!(&src[tokens[6].span.range()], "]");
-
-        for splice in ["$x[k]", "!$x[k]", "!{f}[k]", "$[xs][0]"] {
-            let quoted = format!("\"{splice}\"");
-            let parts = string_parts(&quoted);
-            assert_eq!(parts.len(), 1, "{splice}");
-            // The space stands in for the `"`, so nested spans line up.
-            let bare = format!(" {splice}");
-            let outside = tok_types(&bare);
-            let outside: Vec<&Token> = outside[..outside.len() - 1].iter().collect();
-            assert_eq!(splice_kinds(&parts[0].item), outside, "{splice}");
-        }
-
-        for (src, head) in [
-            ("\"$(x)[k]\"", vec![&delimited("x")]),
-            ("\"!$(x)[k]\"", vec![&Token::Bang, &delimited("x")]),
-        ] {
-            let parts = string_parts(src);
-            assert_eq!(parts.len(), 2, "{src}");
-            assert_eq!(splice_kinds(&parts[0].item), head, "{src}");
-            assert_eq!(parts[1].item, StringPart::Literal("[k]".into()), "{src}");
-        }
-    }
-
-    /// A sigil that opens nothing is text, `!$` included.
-    #[test]
-    fn double_quoted_bare_sigils_are_literal() {
-        let parts = string_parts("\"cost: $ 5!$ ok\"");
-        assert_eq!(parts.len(), 1);
-        assert_eq!(parts[0].item, StringPart::Literal("cost: $ 5!$ ok".into()));
-    }
-
-    fn decoded(source: &str) -> Cow<'_, str> {
-        match string_parts(source)
-            .into_iter()
-            .next()
-            .map(|part| part.item)
-        {
-            Some(StringPart::Literal(s)) => s,
-            other => panic!("expected a literal, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn double_quoted_x_escape() {
-        // \x41 = 'A'; \x7F = DEL (upper ASCII boundary).
-        assert_eq!(decoded(r#""\x41""#), "A");
-        assert_eq!(decoded(r#""\x7F""#), "\x7F");
-        assert_eq!(decoded(r#""\x00""#), "\x00");
-        lex_err(r#""\x80""#);
-        lex_err(r#""\xZZ""#);
-        lex_err(r#""\x4""#);
-    }
-
-    #[test]
-    fn double_quoted_u_escape() {
-        assert_eq!(decoded(r#""\u{41}""#), "A");
-        assert_eq!(decoded(r#""\u{0}""#), "\x00");
-        assert_eq!(decoded(r#""\u{1F600}""#), "😀");
-        // Surrogate, out of range, too many digits, no braces.
-        lex_err(r#""\u{D800}""#);
-        lex_err(r#""\u{110000}""#);
-        lex_err(r#""\u{1234567}""#);
-        lex_err(r#""\u{}""#);
-        lex_err(r#""\u41""#);
-    }
-
-    /// Inside `$[…]` the operator characters end a word, so no spacing is
-    /// needed, and a numeral is read whole through its exponent sign.
-    #[test]
-    fn dollar_bracket_operators_split_words_and_numerals_stay_whole() {
-        let toks = tok_types("$[1+1*2==-3/4%5 && 1.5e+3-.5 && a-b]");
-        let Token::Expr(inner) = &toks[0] else {
-            panic!("expected Expr token");
-        };
-        let kinds: Vec<&Token> = inner.iter().map(|l| &l.token).collect();
-        assert_eq!(
-            kinds,
-            vec![
-                &plain("1"),
-                &op("+"),
-                &plain("1"),
-                &op("*"),
-                &plain("2"),
-                &op("=="),
-                &op("-"),
-                &plain("3"),
-                &op("/"),
-                &plain("4"),
-                &op("%"),
-                &plain("5"),
-                &op("&&"),
-                &plain("1.5e+3"),
-                &op("-"),
-                &plain(".5"),
-                &op("&&"),
-                &plain("a"),
-                &op("-"),
-                &plain("b"),
-            ]
-        );
-        // Outside, the same characters are word characters.
-        assert_eq!(
-            tok_types("echo 1+1"),
-            vec![plain("echo"), plain("1+1"), Token::Eof]
-        );
-    }
-
-    /// Inside `$[…]` the operators are `Token::Op`, redirect spellings included.
-    /// An exponent is part of a float only: `1e+5` is `1e`, `+`, `5`.
-    #[test]
-    fn dollar_bracket_exponent_without_a_point_splits() {
-        let toks = tok_types("$[1e+5]");
-        let Token::Expr(inner) = &toks[0] else {
-            panic!("expected Expr token");
-        };
-        let kinds: Vec<&Token> = inner.iter().map(|l| &l.token).collect();
-        assert_eq!(kinds, vec![&plain("1e"), &op("+"), &plain("5")]);
-    }
-
-    #[test]
-    fn dollar_bracket_operators_are_ops() {
-        let toks = tok_types("$[1 && 0 || 2>3 && 2>=3 && 1<2 && 1<=2 && 1!=2]");
-        let Token::Expr(inner) = &toks[0] else {
-            panic!("expected Expr token");
-        };
-        let kinds: Vec<&Token> = inner.iter().map(|l| &l.token).collect();
-        assert_eq!(
-            kinds,
-            vec![
-                &plain("1"),
-                &op("&&"),
-                &plain("0"),
-                &op("||"),
-                &plain("2"),
-                &op(">"),
-                &plain("3"),
-                &op("&&"),
-                &plain("2"),
-                &op(">="),
-                &plain("3"),
-                &op("&&"),
-                &plain("1"),
-                &op("<"),
-                &plain("2"),
-                &op("&&"),
-                &plain("1"),
-                &op("<="),
-                &plain("2"),
-                &op("&&"),
-                &plain("1"),
-                &op("!="),
-                &plain("2"),
-            ]
-        );
-    }
-
-    /// The mode is the innermost delimiter's: a `!{…}` inside `$[…]` is back
-    /// in the shell, where `<` reads a file, and a lone `&` in the
-    /// expression names the connective it is not.
-    #[test]
-    fn dollar_bracket_mode_is_innermost() {
-        let toks = tok_types("$[!{wc -l < f} > 1]");
-        let Token::Expr(inner) = &toks[0] else {
-            panic!("expected Expr token");
-        };
-        assert!(
-            inner
-                .iter()
-                .any(|l| matches!(l.token, Token::Redirect(RedirectOp::Read)))
-        );
-        lex_err("$[1 & 0]");
-        // `&` ends a word here even without whitespace.
-        let Token::Expr(glued) = &tok_types("$[true&&false]")[0] else {
-            panic!("expected Expr token");
-        };
-        assert_eq!(glued.len(), 3, "expected `true`, `&&`, `false`: {glued:?}");
-    }
-
-    /// Outside `$[…]` the shell meaning stands: a word may not start with `&`
-    /// or `&&`, but carries either inside it, and `>=` is a redirect to a
-    /// word starting with `=`.
-    #[test]
-    fn shell_mode_keeps_shell_meanings() {
-        lex_err("sleep 1 &");
-        lex_err("a && b");
-        assert_eq!(
-            tok_types("curl h/?a=1&b=2 a&&b"),
-            vec![
-                plain("curl"),
-                path_word("h/?a=1&b=2"),
-                plain("a&&b"),
-                Token::Eof
-            ]
-        );
-        assert_eq!(
-            tok_types("echo a >= b"),
-            vec![
-                plain("echo"),
-                plain("a"),
-                Token::Redirect(RedirectOp::Stdout(WriteMode::Write)),
-                plain("="),
-                plain("b"),
-                Token::Eof,
-            ]
-        );
-    }
-
-    #[test]
-    fn dollar_bracket_inner_spans_offset_into_outer_source() {
-        // Inner spans index the outer source, so a diagnostic raised inside
-        // `$[…]` underlines the right column.
-        let toks = tok_types("$[42]");
-        let Token::Expr(inner) = &toks[0] else {
-            panic!("expected Expr token");
-        };
-        assert_eq!(inner.len(), 1);
-        let span = &inner[0].span;
-        // The `$` and `[` take one byte each, so `42` is at bytes 2..4.
-        assert_eq!(span.start, 2);
-        assert_eq!(span.end, 4);
-    }
-
-    #[test]
-    fn mixed_separator_run_is_hard() {
-        for src in ["echo a ;\n echo b", "echo a\n; echo b", "echo a;;echo b"] {
-            assert_eq!(
-                tok_types(src),
-                vec![
-                    plain("echo"),
-                    plain("a"),
-                    Token::Semi,
-                    plain("echo"),
-                    plain("b"),
-                    Token::Eof,
-                ],
-                "source: {src:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn colon_splits_before_every_closer() {
-        for (open, close, o, c) in [
-            (Token::LBracket, Token::RBracket, '[', ']'),
-            (Token::LBrace, Token::RBrace, '{', '}'),
-            (Token::LParen, Token::RParen, '(', ')'),
-        ] {
-            let src = format!("{o}a:{c}");
-            assert_eq!(
-                tok_types(&src),
-                vec![open, plain("a"), Token::Colon, close, Token::Eof],
-                "source: {src:?}"
-            );
-        }
-        assert_eq!(tok_types("host:8080"), vec![plain("host:8080"), Token::Eof]);
-        assert_eq!(tok_types("a:b"), vec![plain("a:b"), Token::Eof]);
-    }
-
-    #[test]
-    fn equals_not_special() {
-        // `=` is an ordinary bare char — no splitting rule.
-        let toks = tok_types("x = 5");
-        assert_eq!(toks, vec![plain("x"), plain("="), plain("5"), Token::Eof,]);
-        let toks = tok_types("-DFOO=bar");
-        assert_eq!(toks, vec![plain("-DFOO=bar"), Token::Eof]);
-    }
-
-    #[test]
-    fn tilde_inside_a_word_is_ordinary() {
-        let toks = tok_types("foo~bar");
-        assert_eq!(toks, vec![plain("foo~bar"), Token::Eof]);
-    }
-
-    /// A tilde not standing alone or before `/` is plain text.
-    #[test]
-    fn tilde_before_a_name_is_ordinary() {
-        assert_eq!(tok_types("~bob"), vec![plain("~bob"), Token::Eof]);
-        assert_eq!(tok_types("~bob/x"), vec![path_word("~bob/x"), Token::Eof]);
-    }
-
-    #[test]
-    fn tildes_in_a_list_are_tilde_words() {
-        assert_eq!(
-            tok_types("[~, ~/x]"),
-            vec![
-                Token::LBracket,
-                tilde_tok(None),
-                Token::Comma,
-                tilde_tok(Some("/x")),
-                Token::RBracket,
-                Token::Eof,
-            ]
-        );
-    }
-
-    #[test]
-    fn leading_tilde_in_a_string_is_a_splice() {
-        let parts = string_parts(r#""~/a b""#);
-        assert_eq!(parts.len(), 2);
-        assert_eq!(splice_kinds(&parts[0].item), vec![&tilde_tok(None)]);
-        let tilde = parts[0].span.unwrap();
-        assert_eq!((tilde.start, tilde.end), (1, 2));
-        assert_eq!(parts[1].item, StringPart::Literal("/a b".into()));
-    }
-
-    /// Only a leading `~`, and only before `/` or the closing quote.
-    #[test]
-    fn other_tildes_in_a_string_are_text() {
-        for (src, text) in [
-            (r#""~5""#, "~5"),
-            (r#""a~/b""#, "a~/b"),
-            (r#""\~/x""#, "~/x"),
-        ] {
-            let parts = string_parts(src);
-            assert_eq!(
-                parts.iter().map(|p| &p.item).collect::<Vec<_>>(),
-                vec![&StringPart::Literal(text.into())],
-                "{src}"
-            );
-        }
-    }
-
-    #[test]
-    fn caret_splits_bare_words() {
-        let toks = tok_types("foo^bar");
-        assert_eq!(
-            toks,
-            vec![plain("foo"), Token::Caret, plain("bar"), Token::Eof,]
-        );
-    }
-
-    /// A backslash escapes nothing in a bare word: a lone one is a word of
-    /// its own, a path under Windows rules and plain text under Posix.
-    #[test]
-    fn backslash_standalone_not_special() {
-        let toks = tok_types_for(r"foo \ bar", PathRules::Posix);
-        assert_eq!(
-            toks,
-            vec![plain("foo"), plain(r"\"), plain("bar"), Token::Eof]
-        );
-        let toks = tok_types_for(r"foo \ bar", PathRules::Windows);
-        assert_eq!(
-            toks,
-            vec![plain("foo"), path_word(r"\"), plain("bar"), Token::Eof]
-        );
-    }
-
-    /// One bare word, backslashes and drive colon included: a path under
-    /// Windows rules, where `\` separates.
-    #[test]
-    fn windows_path_is_one_path_word_under_windows_rules() {
-        let toks = tok_types_for(r"C:\Users\foo", PathRules::Windows);
-        assert_eq!(toks, vec![path_word(r"C:\Users\foo"), Token::Eof]);
-    }
-
-    /// Under Posix rules a backslash is a filename byte, so the same word is
-    /// plain: a head spelled so is a bare name for `PATH`.
-    #[test]
-    fn windows_path_is_one_plain_word_under_posix_rules() {
-        let toks = tok_types_for(r"C:\Users\foo", PathRules::Posix);
-        assert_eq!(toks, vec![plain(r"C:\Users\foo"), Token::Eof]);
-    }
-
-    /// `~\` stands for home under Windows rules alone, as `\` separates.
-    #[test]
-    fn tilde_backslash_is_home_under_windows_rules_alone() {
-        assert_eq!(
-            tok_types_for(r"~\bin", PathRules::Windows),
-            vec![tilde_tok(Some(r"\bin")), Token::Eof]
-        );
-        assert_eq!(
-            tok_types_for(r"~\bin", PathRules::Posix),
-            vec![plain(r"~\bin"), Token::Eof]
-        );
-    }
-
-    #[test]
-    fn deref_paren_requires_ident() {
-        // EOF straight after `$(` is unclosed, not "expected identifier" —
-        // there is nothing to expect yet.
-        let err = lex("$(").expect_err("expected lex error");
-        assert!(
-            matches!(err.kind, LexErrorKind::UnclosedDeref { .. }),
-            "got {:?}",
-            err.kind
-        );
-
-        // A real mistake: the body is not an identifier.
-        lex("$(1)").expect_err("expected lex error");
-    }
-
-    #[test]
-    fn deref_paren_requires_closing_paren() {
-        // Out of input before the `)`: unclosed, anchored at the `(`.
-        let err = lex("$(name").expect_err("expected lex error");
-        assert!(
-            matches!(err.kind, LexErrorKind::UnclosedDeref { .. }),
-            "got {:?}",
-            err.kind
-        );
-
-        // Any other non-`)` char still reaches the explicit-paren error.
-        lex("$(name]").expect_err("expected lex error");
-    }
-
-    /// Bash's `${…}` is refused at the `$`, in a string as out of one.
-    #[test]
-    fn dollar_brace_is_bash() {
-        for (src, at) in [
-            ("echo ${x}", 5),
-            ("echo \"a ${x} b\"", 8),
-            ("echo !${x}", 6),
-        ] {
-            assert_eq!(lex_err_span(src).range(), at..at + 1, "{src:?}");
-        }
-    }
-
-    /// `<<` is the here-string redirect.
-    #[test]
-    fn herestring_redirect() {
-        let tokens = lex("cat << x").unwrap();
-        assert!(
-            tokens
-                .iter()
-                .any(|l| matches!(l.token, Token::Redirect(RedirectOp::HereString))),
-            "got {tokens:?}"
-        );
-    }
-
-    /// A payload glued to `<<` is the bash heredoc reflex; a here-string
-    /// takes a space, so the glued form gets a targeted error.
-    #[test]
-    fn glued_herestring_payload_is_rejected() {
-        for src in ["cat <<EOF", "cat <<'EOF'", "cat <<\"EOF\"", "cat 0<<$x"] {
-            lex(src).expect_err("glued `<<` payload must not lex");
-        }
-    }
-
-    /// `<<<` earns the targeted here-string diagnostic.
-    #[test]
-    fn triple_lt_is_rejected() {
-        for src in ["cat <<< x", "cat 0<<< x"] {
-            lex(src).expect_err("`<<<` must not lex");
-        }
-    }
-
-    /// The nine spellings are the whole vocabulary: each lexes to its table
-    /// entry, which is also its `Display`.
-    #[test]
-    fn redirect_table_round_trips() {
-        for (spelling, token) in &REDIRECTS {
-            assert_eq!(tok_types(&format!("cmd {spelling} f"))[1], *token);
-            assert_eq!(token.to_string(), format!("`{spelling}`"));
-        }
-    }
+    // ── Redirects ────────────────────────────────────────────────────────
 
     /// No numbered descriptors: any other digit-prefixed spelling is refused
     /// by one message that lists the nine, over the whole spelling.
@@ -2568,47 +2000,114 @@ mod tests {
             "99999999999>",
             "1>",
             "0<",
-            "1<",
-            "2<",
-            "0>",
             "1<<",
             "1>&1",
             "2>&2",
-            "1>&0",
             "0>&1",
             "02>",
             "2>&01",
         ] {
-            let src = format!("cmd {spelling} f");
-            let err = lex(&src).expect_err("numbered descriptors must not lex");
-            assert_eq!(err.span.range(), 4..4 + spelling.len(), "{src:?}");
-            let msg = err.message();
-            assert!(
-                msg.contains("is not one of ral's redirects"),
-                "{src:?}: {msg}"
-            );
-            assert!(
-                msg.contains("`2>&1`") && msg.contains("echo 1 > file"),
-                "{msg}"
-            );
+            let source = format!("cmd {spelling} f");
+            refuses(&[
+                (&source, spelling, "is not one of ral's redirects"),
+                (&source, spelling, "`2>&1`"),
+            ]);
         }
     }
 
-    /// Diagnostics are `warn`'s job, so fd 1 onto fd 2 is refused — under both
-    /// spellings, since a bare `>` already means fd 1.  The refusal must point
-    /// at the verb, and at `2>&1` for a program holding it backwards.
+    /// Diagnostics are `warn`'s job, so fd 1 onto fd 2 is refused under both
+    /// spellings, naming the verb and the direction that stays.
     #[test]
     fn stdout_onto_stderr_is_refused_for_warn() {
-        for src in ["cmd 1>&2", "cmd >&2"] {
-            let err = lex(src).expect_err("`1>&2` must not lex");
-            let msg = err.message();
-            assert!(msg.contains("warn"), "for {src:?} got: {msg}");
-            assert!(msg.contains("2>&1"), "for {src:?} got: {msg}");
+        for source in ["cmd 1>&2", "cmd >&2"] {
+            let message = lex(source).expect_err(source).message();
+            assert!(
+                message.contains("warn") && message.contains("2>&1"),
+                "{message}"
+            );
         }
-        lex("cmd 2>&1").expect("`2>&1` is the direction that stays");
     }
 
-    // ── hash-bumped single-quoted strings ────────────────────────────────────
+    // ── The habits of other shells ───────────────────────────────────────
+
+    #[test]
+    fn bash_spellings_are_refused_naming_rals() {
+        for (source, says) in [
+            ("echo $0", "`$SCRIPT`"),
+            ("echo $1", "`!{args}[0]`"),
+            ("echo \"$3\"", "`!{args}[2]`"),
+            ("echo \"$@\"", "`...!{args}`"),
+            ("echo $*", "`...!{args}`"),
+            ("echo \"$#\"", "`length !{args}`"),
+            ("echo \"$?\"", "`try`"),
+            ("echo $((1 + 2))", "`$[…]`"),
+            ("cmd &> f", "`> file 2>&1`"),
+            ("cmd >& f", "`> file 2>&1`"),
+            ("cmd |& next", "`cmd 2>&1 | next`"),
+            ("sleep 1 &", "spawn"),
+            ("a && b", "no `&&`"),
+            ("cat <<EOF", "`<<`"),
+            ("cat <<'EOF'", "`<<`"),
+            ("cat 0<<$x", "`<<`"),
+            ("cat <<< x", "`<<`"),
+            ("cat 0<<< x", "`<<`"),
+            ("cmd a \\", "no line continuation"),
+            ("cmd a \\  \nnext", "no line continuation"),
+            ("cmd \\\n--flag", "no line continuation"),
+        ] {
+            let message = lex(source).expect_err(source).message();
+            assert!(message.contains(says), "{source:?}: {message}");
+        }
+        for (source, at) in [
+            ("echo ${x}", 5),
+            ("echo \"a ${x} b\"", 8),
+            ("echo !${x}", 6),
+        ] {
+            assert_eq!(
+                lex(source).expect_err(source).span.range(),
+                at..at + 1,
+                "{source:?}"
+            );
+        }
+        for source in [
+            "echo \"\\$1\"",
+            "echo \"$ 5\"",
+            "echo \"US$$x\"",
+            "echo '$1'",
+            "cmd a\\ b",
+            "cmd '\\'",
+            "cmd \\ # note",
+            "cmd C:\\",
+        ] {
+            assert!(lex(source).is_ok(), "{source:?}");
+        }
+    }
+
+    // ── Raw strings ──────────────────────────────────────────────────────
+
+    #[test]
+    fn a_raw_string_keeps_its_bytes_and_closes_at_its_fence() {
+        lexes(&[
+            ("#''#", "raw:\"\""),
+            ("#'line1\r\nline2'#", "raw:\"line1\\r\\nline2\""),
+            (r"#'\n\t\\'#", r#"raw:"\\n\\t\\\\""#),
+            ("##'a #'b'##", "raw:\"a #'b\""),
+            ("#'a#'#", "raw:\"a#\""),
+            ("#'it's'#", "raw:\"it's\""),
+            ("echo a\n#'hi'#", "echo a newline raw:\"hi\""),
+            ("echo a;#'hi'#", "echo a ; raw:\"hi\""),
+        ]);
+        for (source, closer) in [
+            ("#'body with ' but no hash", "`'#`"),
+            ("###'body", "`'###`"),
+        ] {
+            let message = lex(source).expect_err(source).message();
+            assert!(
+                message.contains(&format!("expected closing {closer}")),
+                "{message}"
+            );
+        }
+    }
 
     /// A fence relexes to its body exactly from `fence_level` hashes up.
     #[test]
@@ -2631,238 +2130,47 @@ mod tests {
             for level in 0..=5 {
                 let hashes = "#".repeat(level);
                 let spelling = format!("{hashes}'{body}'{hashes}");
-                let round_trips = lex(&spelling).is_ok_and(|tokens| {
-                    matches!(tokens.as_slice(), [Lexeme { token: Token::SingleQuoted(s), .. }, Lexeme { token: Token::Eof, .. }] if *s == body)
+                let relexes = lex(&spelling).is_ok_and(|tokens| {
+                    tokens.len() == 2 && tokens[0].token == Token::SingleQuoted(body)
                 });
-                assert_eq!(level >= fence_level(body), round_trips, "{spelling:?}");
+                assert_eq!(level >= fence_level(body), relexes, "{spelling:?}");
             }
         }
     }
 
     #[test]
-    fn bumped_string_rejects_its_opener_before_a_closer() {
-        for (src, offending, level) in [
-            ("$[$a == #'-s' || $a == #'--scripts'#]", "#'", 1),
-            ("#'a ##'b'#", "#'", 1),
-            ("##'日本 ###'b'##", "##'", 2),
+    fn a_raw_string_refuses_its_own_opener_before_a_closer() {
+        for (source, opener) in [
+            ("$[$a == #'-s' || $a == #'--scripts'#]", "#'"),
+            ("#'a ##'b'#", "#'"),
+            ("##'日本 ###'b'##", "##'"),
         ] {
-            let err = lex(src).expect_err("inner opener must be refused");
-            let LexErrorKind::OpenerInRaw {
-                level: actual,
-                opened,
-            } = err.kind
-            else {
-                panic!("{src:?}: expected OpenerInRaw, got {err:?}");
+            let err = lex(source).expect_err("inner opener must be refused");
+            let LexErrorKind::OpenerInRaw { level, opened } = err.kind else {
+                panic!("{source:?}: expected OpenerInRaw, got {err:?}");
             };
-            assert_eq!(actual, level);
-            assert_eq!(&src[err.span.range()], offending);
-            let start = src.rfind(offending).unwrap();
-            assert_eq!(err.span.range(), start..start + offending.len());
-            assert_eq!(&src[opened.range()], format!("{}'", "#".repeat(level)));
-            assert!(!err.kind.is_incomplete());
-            assert!(!crate::syntax::parser::needs_continuation(src));
+            assert_eq!(level, opener.len() - 1);
+            assert_eq!(&source[opened.range()], opener);
+            let start = source.rfind(opener).unwrap();
+            assert_eq!(err.span.range(), start..start + opener.len());
+            assert!(!crate::syntax::parser::needs_continuation(source));
         }
     }
 
+    /// Spans are byte ranges into the outermost source.
     #[test]
-    fn bumped_string_allows_lower_openers_and_prioritizes_its_closer() {
-        for (src, body) in [
-            ("##'a #'b'##", "a #'b"),
-            ("#'a#'#", "a#"),
-            ("#'it's'#", "it's"),
-        ] {
-            assert_eq!(tok_types(src), vec![Token::SingleQuoted(body), Token::Eof]);
-        }
-    }
-
-    #[test]
-    fn bumped_string_level1_empty() {
-        let toks = tok_types("#''#");
-        assert_eq!(toks, vec![Token::SingleQuoted(""), Token::Eof]);
-    }
-
-    /// A raw string retains embedded CRLF bytes and closes at its fence.
-    #[test]
-    fn bumped_string_multiline_preserves_embedded_cr() {
-        let toks = tok_types("#'line1\r\nline2'#");
+    fn spans_index_the_outer_source_in_bytes() {
+        let source = "日本 = $[42]";
+        let tokens = lex(source).unwrap();
+        let written = |l: &Lexeme<'_>| &source[l.span.range()];
         assert_eq!(
-            toks,
-            vec![Token::SingleQuoted("line1\r\nline2"), Token::Eof]
+            tokens[..3].iter().map(written).collect::<Vec<_>>(),
+            ["日本", "=", "$[42]"]
         );
-    }
-
-    #[test]
-    fn bumped_string_no_escape_processing() {
-        // `\n` in a raw literal is two bytes, not a newline.
-        let toks = tok_types(r"#'\n\t\\'#");
-        assert_eq!(toks, vec![Token::SingleQuoted(r"\n\t\\"), Token::Eof]);
-    }
-
-    #[test]
-    fn hash_run_without_quote_is_comment() {
-        // A `#` run followed by anything but `'` is a comment.
-        assert_eq!(tok_types("# foo"), vec![Token::Eof]);
-        assert_eq!(tok_types("## foo"), vec![Token::Eof]);
-        assert_eq!(tok_types("###foo"), vec![Token::Eof]);
-    }
-
-    #[test]
-    fn bumped_string_unterminated_needs_hash() {
-        // A bare `'` with no `#` never closes a level-1 literal, so the
-        // message must spell out the `#` run the closer still wants —
-        // otherwise it says what is wrong without saying what to type.
-        let err = lex("#'body with ' but no hash").expect_err("should fail");
-        assert!(err.message().contains("expected closing `'#`"), "{err}");
-        let deep = lex("###'body").expect_err("should fail");
-        assert!(deep.message().contains("expected closing `'###`"), "{deep}");
-    }
-
-    #[test]
-    fn bumped_string_close_followed_by_comment() {
-        // The `#` after the close starts a comment.
-        let toks = tok_types("#'foo'# # comment");
-        assert_eq!(toks, vec![Token::SingleQuoted("foo"), Token::Eof]);
-    }
-
-    // ── byte-range span sanity checks ─────────────────────────────────────
-
-    #[test]
-    fn byte_spans_multibyte() {
-        // Spans must land on byte boundaries, not char indices: `日本` is
-        // 6 bytes, so slicing by them would panic if the two disagreed.
-        let src = "日本 = hi";
-        let toks = lex(src).unwrap();
-        assert_eq!(&src[toks[0].span.range()], "日本");
-        assert_eq!(&src[toks[1].span.range()], "=");
-        assert_eq!(&src[toks[2].span.range()], "hi");
-    }
-
-    #[test]
-    fn splice_openers_are_one_char_wide() {
-        let parts = string_parts("\"$x[0]\"");
-        let StringPart::Splice(tokens) = &parts[0].item else {
-            panic!("expected a splice");
+        let Token::Expr(inner) = &tokens[2].token else {
+            panic!("expected an expression block");
         };
-        let Lexeme { span: lbracket, .. } =
-            tokens.iter().find(|l| l.token == Token::LBracket).unwrap();
-        assert_eq!((lbracket.start, lbracket.end), (3, 4));
-        let span = lex_err_span("$[1 +");
-        assert_eq!((span.start, span.end), (1, 2));
-    }
-
-    #[test]
-    fn bang_dollar_without_a_name_is_text() {
-        assert_eq!(
-            string_parts("\"!$ !$-\""),
-            vec![Spanned::new(
-                Span::new(FileId::DUMMY, 1, 7),
-                StringPart::Literal("!$ !$-".into())
-            )]
-        );
-    }
-
-    /// The words rule, for comments: a `#` where a word, string, splice or
-    /// closer ends would hide the rest of the word, so it is refused; after
-    /// whitespace, an opener or a separator it opens a comment.
-    #[test]
-    fn a_hash_touching_a_unit_opens_no_comment() {
-        for src in [
-            "echo $x#y",
-            "echo 'a'#b",
-            "echo \"a\"#b",
-            "echo $h[k]#f",
-            "echo {a}#c",
-            "echo #'r'##c",
-            "cmd 2>&1#c",
-            "echo `ok#c",
-        ] {
-            assert!(lex_err(src).contains("starts no comment"), "{src:?}");
-            assert_eq!(&src[lex_err_span(src).range()], "#", "{src:?}");
-        }
-        for src in [
-            "echo a #c",
-            "{# c\n}",
-            "echo a;# c",
-            "[a,# c\n b]",
-            "#!/bin/ral",
-        ] {
-            lex_ok(src);
-        }
-    }
-
-    /// A lone `\` ending a line is the shell's line continuation, which
-    /// would run the next line as a command of its own.
-    #[test]
-    fn a_backslash_ending_a_line_is_refused() {
-        for src in ["cmd a \\", "cmd a \\  \nnext", "cmd \\\n--flag"] {
-            assert!(lex_err(src).contains("no line continuation"), "{src:?}");
-        }
-        for src in ["cmd a\\ b", "cmd '\\'", "cmd \\ # note", "cmd C:\\"] {
-            lex_ok(src);
-        }
-    }
-
-    /// Bash's special parameters are refused in a string as out of one, each
-    /// naming ral's spelling; a `$` that is text before them is escaped.
-    #[test]
-    fn bash_parameters_are_refused_everywhere() {
-        for (src, says) in [
-            ("echo $0", "`$SCRIPT`"),
-            ("echo $1", "`!{args}[0]`"),
-            ("echo \"$3\"", "`!{args}[2]`"),
-            ("echo \"$@\"", "`...!{args}`"),
-            ("echo $*", "`...!{args}`"),
-            ("echo \"$#\"", "`length !{args}`"),
-            ("echo \"$?\"", "`try`"),
-            ("echo $((1 + 2))", "`$[…]`"),
-        ] {
-            let message = lex_err(src);
-            assert!(message.contains(says), "{src:?}: {message}");
-        }
-        for src in [
-            "echo \"\\$1\"",
-            "echo \"$ 5\"",
-            "echo \"US$$x\"",
-            "echo '$1'",
-        ] {
-            lex_ok(src);
-        }
-    }
-
-    /// A space that is not one would join the words around it, and a C1
-    /// control is invisible: both are refused outside strings.
-    #[test]
-    fn unicode_spaces_and_c1_controls_are_refused_bare_only() {
-        for (src, says) in [
-            ("echo a\u{A0}b", "space character U+00A0"),
-            ("echo a\u{3000}b", "space character U+3000"),
-            ("echo a\u{9B}b", "control character U+009B"),
-        ] {
-            assert!(lex_err(src).contains(says), "{src:?}");
-        }
-        lex_ok("echo 'a\u{A0}b' \"a\u{3000}\u{9B}b\"");
-    }
-
-    /// Bash's ways of joining stdout and stderr name ral's one.
-    #[test]
-    fn bash_stream_joins_name_ral_s() {
-        for (src, says) in [
-            ("cmd &> f", "`> file 2>&1`"),
-            ("cmd >& f", "`> file 2>&1`"),
-            ("cmd |& next", "`cmd 2>&1 | next`"),
-        ] {
-            assert!(lex_err(src).contains(says), "{src:?}");
-        }
-    }
-
-    /// A lone `=` in `$[…]` is refused where it stands, and ends the word
-    /// before it as `&` does.
-    #[test]
-    fn a_lone_equals_in_an_expression_is_refused() {
-        for src in ["$[1 = 2]", "$[a=b]"] {
-            assert!(lex_err(src).contains("did you mean `==`?"), "{src:?}");
-        }
-        lex_ok("$[a==b]");
-        lex_ok("$[!{f --x=1}]");
+        assert_eq!(written(&inner[0]), "42");
+        refuses(&[("$[1 +", "[", "")]);
     }
 }

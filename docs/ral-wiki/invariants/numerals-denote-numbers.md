@@ -13,7 +13,7 @@ A word that means bytes is quoted: `'007'` for padded digits, `'3.10'` for a ver
 ## Where
 
 - The grammar is `core/src/syntax/numeral.rs`, read by the lexer and by `WordLiteral::classify`; `is_bare_word` (`core/src/syntax/quote.rs`) quotes any string it would claim.
-- Pinned by `a_canonical_spelling_is_a_fixed_point` (`core/tests/integration/api/numerals.rs`) and `display_keeps_the_numeral_grammar` (`core/src/data/finite.rs`).
+- Pinned by `a_printed_float_reads_back_as_itself` (`core/src/syntax/numeral.rs`), `tests/run/lang/numerals.ral` and `display_keeps_the_numeral_grammar` (`core/src/data/finite.rs`).
 
 ## See also
 
