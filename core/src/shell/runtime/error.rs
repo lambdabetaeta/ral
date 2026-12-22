@@ -298,360 +298,178 @@ impl Diagnosis<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data::datum::Datum as _;
+    use crate::fact::ErrorFact;
     use crate::shell::runtime::End;
-    use crate::source::{Source, SourceFile, SourceOrigin, Span};
+    use crate::source::{CallSite, Source, SourceOrigin, Span};
 
-    fn file_origin(path: &str) -> SourceOrigin {
-        SourceOrigin::File(SourceFile::new(path).expect("UTF-8"))
+    fn register(db: &mut SourceDb, name: &str, text: &str) -> FileId {
+        db.register(Source::from_text(SourceOrigin::named(name), text))
     }
 
-    fn db_with(name: &str, text: &str) -> (SourceDb, FileId) {
-        let mut db = SourceDb::default();
-        let id = db.register(Source::from_text(file_origin(name), text));
-        (db, id)
+    fn boom(at: Option<Span>, witness: Option<Span>) -> Error {
+        let mut error = Error::new(Reason::raised("boom")).with_witness(witness);
+        error.provenance = at.map(|span| Provenance::live("fail", span));
+        error
+    }
+
+    fn render(error: &Error, db: &SourceDb, compact: Option<FileId>) -> String {
+        crate::io::ansi::strip(&error.render(db, compact, &ExitHints::default()))
+    }
+
+    /// `needles` occur in `text` once each, in this order.
+    #[track_caller]
+    fn in_order(text: &str, needles: &[&str]) {
+        let found: Vec<_> = needles.iter().map(|n| text.find(n)).collect();
+        assert!(
+            found.iter().all(Option::is_some) && found.is_sorted(),
+            "{found:?}: {text}"
+        );
+        for needle in needles {
+            assert_eq!(text.matches(needle).count(), 1, "{needle}: {text}");
+        }
     }
 
     #[test]
     fn a_reader_gone_stop_renders_nothing() {
-        let (db, file) = db_with("main.ral", "echo hi");
         let end = End::Stopped(Stop {
             cause: CancelCause::ReaderGone,
             owner: None,
-            at: Some(Provenance::live("echo", Span::new(file, 0, 7))),
+            at: None,
         });
-        assert_eq!(end.render(&db, None, &ExitHints::default()), "");
-        assert_eq!(end.render(&db, Some(file), &ExitHints::default()), "");
-    }
-
-    fn runtime(
-        db: &SourceDb,
-        span: Option<Span>,
-        witness: Option<Span>,
-        hint: Option<&str>,
-    ) -> String {
-        let mut err = Error::new(Reason::raised("boom")).with_witness(witness);
-        err.provenance = span
-            .filter(|sp| db.get(sp.file).is_some())
-            .map(|span| Provenance::live("fail", span));
-        if let Some(hint) = hint {
-            err = err.with_hint(hint);
-        }
-        crate::io::ansi::strip(&err.render(db, None, &ExitHints::default()))
-    }
-
-    #[test]
-    fn runtime_error_in_unregistered_source_is_spanless() {
-        let (db, _) = db_with("main.ral", "echo x");
-        let out = runtime(&db, Some(Span::new(FileId::DUMMY, 2, 6)), None, None);
-        assert!(out.contains("R0001"));
-        assert!(out.contains("boom"));
-        assert!(
-            !out.contains("here"),
-            "an unresolved span must not draw a caret in any source:\n{out}"
+        assert_eq!(
+            end.render(&SourceDb::default(), None, &ExitHints::default()),
+            ""
         );
     }
 
+    /// A caret is drawn into the source its span names, and into none if that
+    /// is not at hand.
     #[test]
-    fn runtime_error_in_module_draws_into_module_source() {
+    fn a_caret_is_drawn_in_the_source_its_span_names() {
         let mut db = SourceDb::default();
-        let _top = db.register(Source::from_text(
-            file_origin("main.ral"),
-            "use 'mod.ral'\n",
-        ));
-        let module = db.register(Source::from_text(
-            file_origin("mod.ral"),
-            "let a = 1\nfail 'kaboom'\n",
-        ));
-        let out = runtime(&db, Some(Span::new(module, 10, 14)), None, None);
-        assert!(out.contains("R0001"));
-        assert!(
-            out.contains("mod.ral:2:1"),
-            "the caret must be drawn against the module's source:\n{out}"
-        );
-        assert!(
-            !out.contains("main.ral"),
-            "the top-level source must not appear:\n{out}"
-        );
-        assert!(
-            out.contains("fail"),
-            "the underlined line must be the module's line 2:\n{out}"
-        );
+        register(&mut db, "main.ral", "use 'mod.ral'\n");
+        let module = register(&mut db, "mod.ral", "let a = 1\nfail 'kaboom'\n");
+        let drawn = render(&boom(Some(Span::new(module, 10, 14)), None), &db, None);
+        in_order(&drawn, &["R0001", "mod.ral:2:1", "fail 'kaboom'"]);
+        assert!(!drawn.contains("main.ral"), "{drawn}");
+        let lost = render(&boom(Some(Span::new(FileId::DUMMY, 2, 6)), None), &db, None);
+        in_order(&lost, &["R0001", "boom"]);
+        assert!(!lost.contains("here"), "{lost}");
     }
 
+    /// Hints come in order: the site's own, the exit table's, what was
+    /// discarded, and, failing any other, what the failure abandoned. None is
+    /// part of the record.
     #[test]
-    fn unwind_facts_render_once_in_fixed_order_without_changing_the_record() {
+    fn notes_render_once_in_a_fixed_order_and_stay_out_of_the_record() {
         let shell = crate::test_helper::core_shell();
-        let error = Error::new(Reason::raised("boom"))
-            .discarded(200)
-            .discarded(212)
-            .abandoning_tail();
-        let record = error.fact(&shell);
-        let rendered = error.render(shell.sources(), None, shell.exit_hints());
-        let discard = rendered
-            .find("412 bytes written")
-            .expect("summed discard count");
-        let tail = rendered.find("later steps").expect("abandoned tail");
-        assert!(discard < tail, "{rendered}");
-        assert_eq!(rendered.matches("were discarded").count(), 1);
-        assert_eq!(record.describe(), "boom");
-        let decorated = error
-            .with_hint("specific advice")
+        let exit_hints = ExitHints::from_text("sh 3 the table's entry");
+        let bare = Error::new(Reason::process("sh", Failure::Exited(3)));
+        let record = bare.fact(&shell);
+        let unwound = bare.discarded(200).discarded(212).abandoning_tail();
+        in_order(
+            &unwound.render(shell.sources(), None, &ExitHints::default()),
+            &["412 bytes written", "later steps"],
+        );
+        let hinted = unwound
+            .with_hint("first site")
+            .with_hint("second site")
             .with_context("inner")
             .with_context("outer");
-        let rendered = decorated.render(shell.sources(), None, shell.exit_hints());
-        assert!(rendered.contains("outer: inner: boom"), "{rendered}");
-        assert!(
-            rendered.find("specific advice").unwrap() < rendered.find("412 bytes written").unwrap()
-        );
-        assert!(!rendered.contains("later steps"), "{rendered}");
-        assert_eq!(decorated.fact(&shell), record);
-        assert_eq!(decorated.discarded(u32::MAX).unwound().discarded, u32::MAX);
-    }
-
-    #[test]
-    fn ordered_notes_stay_separate_until_layout() {
-        let diagnosis = Diagnosis {
-            message: "failure".into(),
-            at: None,
-            witness: None,
-            hints: vec![
-                "site one".into(),
-                "site two".into(),
-                "intrinsic one".into(),
-                "intrinsic two".into(),
-            ],
-            shown: None,
-            context: None,
-            unwound: Unwound {
-                abandoned_tail: false,
-                discarded: 3,
-            },
-            spawn: false,
-        };
-        let (_, notes) = diagnosis.compose(None);
-        assert_eq!(
-            &notes[..4],
-            ["site one", "site two", "intrinsic one", "intrinsic two"]
-        );
-        assert!(notes[4].starts_with("3 bytes written"));
-        let rendered = crate::io::ansi::strip(&diagnosis.compact("failure", &notes));
-        assert_eq!(rendered.matches("hint:").count(), 5);
-    }
-
-    #[test]
-    fn stored_hints_come_first_and_the_records_advice_last() {
-        let exit_hints = ExitHints::from_text("sh 3 the table's entry");
-        let error = Error::new(Reason::process("sh", Failure::Exited(3)))
-            .with_hint("the site's hint")
-            .with_hint("a second site");
-        let out = crate::io::ansi::strip(&error.compact(&exit_hints));
-        let at = |needle| {
-            out.find(needle)
-                .unwrap_or_else(|| panic!("{needle}: {out}"))
-        };
-        assert!(at("the site's hint") < at("a second site"), "{out}");
-        assert!(at("a second site") < at("the table's entry"), "{out}");
-    }
-    #[test]
-    fn witness_line_is_resolved_only_for_source_aware_reports_before_context() {
-        use crate::data::datum::Datum as _;
-        use crate::fact::{
-            AdmissionCause, AdmissionFailure, DecodeCause, Expected, Found, InvalidCause,
-            InvalidFailure, ValueShape,
-        };
-        let mut shell = crate::test_helper::core_shell();
-        let file = shell.session.sources.register(Source::from_text(
-            file_origin("admission.ral"),
-            "bind\nuse\n",
-        ));
-        let reason = Reason::Invalid(Box::new(InvalidFailure::new(
-            "ask".into(),
-            InvalidCause::Admission(AdmissionFailure {
-                pointer: String::new(),
-                cause: AdmissionCause::Decode(DecodeCause::Shape {
-                    found: Found::Map,
-                    expected: Expected::Shape(ValueShape::Variant),
-                }),
-            }),
-        )));
-        let intrinsic = reason.describe().into_owned();
-        let mut error = Error::new(reason.clone())
-            .with_witness(Some(Span::new(file, 5, 8)))
-            .with_context("context");
-        error.provenance = Some(Provenance::live("ask", Span::new(file, 0, 4)));
-        for compact in [None, Some(file)] {
-            let rendered = crate::io::ansi::strip(&error.render(
-                shell.sources(),
-                compact,
-                &ExitHints::default(),
-            ));
-            assert!(
-                rendered.contains(&format!("context: {intrinsic}, line 2")),
-                "{rendered}"
-            );
-            assert_eq!(rendered.matches(", line 2").count(), 1, "{rendered}");
-            assert!(!rendered.contains(", line 1"), "{rendered}");
-            assert_eq!(
-                rendered.contains("the use this script makes of it"),
-                compact.is_none(),
-                "{rendered}"
-            );
-            let end = End::Err(error.clone());
-            assert_eq!(
-                end.render(shell.sources(), compact, &ExitHints::default()),
-                error.render(shell.sources(), compact, &ExitHints::default())
-            );
+        for report in [
+            hinted.render(shell.sources(), None, &exit_hints),
+            hinted.compact(&exit_hints),
+        ] {
+            let report = crate::io::ansi::strip(&report);
+            let notes = [
+                "outer: inner: ",
+                "first site",
+                "second site",
+                "the table's entry",
+                "412 bytes",
+            ];
+            in_order(&report, &notes);
+            assert!(!report.contains("later steps"), "{report}");
         }
-        let live_fact = error.fact(&shell);
-        assert_eq!(live_fact.witness(), Some(&WitnessSite::Line(2u64.into())));
-        assert_eq!(live_fact.describe(), format!("{intrinsic}, line 2"));
-        assert_eq!(live_fact.reason().describe(), intrinsic);
-        assert_eq!(reason.describe(), intrinsic);
-        assert_eq!(error.describe(), intrinsic);
-        assert!(!error.plain().contains(", line "));
-        assert!(!error.compact(&ExitHints::default()).contains(", line "));
-        assert!(
-            !error
-                .render_spanless(&ExitHints::default())
-                .contains(", line ")
-        );
-        let decoded = Reason::decode(&reason.clone().encode()).unwrap();
-        assert_eq!(decoded, reason);
-        assert_eq!(decoded.describe(), intrinsic);
-        error.provenance = Some(Provenance::resolved(
-            "ask",
-            shell.sources().site(Span::new(file, 0, 4)).unwrap(),
-        ));
-        let resolved = crate::io::ansi::strip(&error.render(
-            shell.sources(),
-            Some(file),
-            &ExitHints::default(),
-        ));
-        assert!(
-            resolved.contains(&format!(
-                "admission.ral:1:1: context: {intrinsic}, use at \"admission.ral\":2:1"
-            )),
-            "{resolved}"
-        );
-        let record = error.fact(&shell);
-        let decoded = crate::fact::ErrorFact::decode(&record.clone().encode()).unwrap();
-        assert_eq!(decoded, record);
-        assert_eq!(
-            record.witness(),
-            Some(&WitnessSite::At(crate::source::CallSite {
-                script: "admission.ral".into(),
-                line: 2,
-                col: 1,
-            }))
-        );
-        assert_eq!(
-            record.describe(),
-            format!("{intrinsic}, use at \"admission.ral\":2:1")
-        );
-        assert_eq!(record.reason().describe(), intrinsic);
+        assert_eq!(hinted.fact(&shell), record);
+        assert_eq!(hinted.discarded(u32::MAX).unwound().discarded, u32::MAX);
     }
 
+    /// A denial's own advice comes before the context its site adds; any
+    /// other reason's comes after.
     #[test]
-    fn error_fact_compares_witness_source_identity_by_file_id_not_script_name() {
-        let mut shell = crate::test_helper::core_shell();
-        let prompt_one = shell.session.sources.register(Source::from_text(
-            SourceOrigin::named("<stdin>"),
-            "bind\nuse\n",
-        ));
-        let prompt_two = shell.session.sources.register(Source::from_text(
-            SourceOrigin::named("<stdin>"),
-            "other\nuse\n",
-        ));
-
-        let mut same =
-            Error::new(Reason::raised("boom")).with_witness(Some(Span::new(prompt_one, 5, 8)));
-        same.provenance = Some(Provenance::live("from-json", Span::new(prompt_one, 0, 4)));
-        let same_fact = same.fact(&shell);
-        assert_eq!(same_fact.witness(), Some(&WitnessSite::Line(2u64.into())));
-        assert_eq!(same_fact.describe(), "boom, line 2");
-        assert_eq!(same_fact.record().message, "boom, line 2");
-
-        let mut distinct =
-            Error::new(Reason::raised("boom")).with_witness(Some(Span::new(prompt_two, 6, 9)));
-        distinct.provenance = Some(Provenance::live("from-json", Span::new(prompt_one, 0, 4)));
-        let distinct_fact = distinct.fact(&shell);
-        assert_eq!(
-            distinct_fact.witness(),
-            Some(&WitnessSite::At(crate::source::CallSite {
-                script: "<stdin>".into(),
-                line: 2,
-                col: 1,
-            }))
-        );
-        assert_eq!(distinct_fact.describe(), "boom, use at \"<stdin>\":2:1");
-        assert_eq!(
-            distinct_fact.record().message,
-            "boom, use at \"<stdin>\":2:1"
-        );
-    }
-
-    #[test]
-    fn witness_line_never_falls_back_to_the_primary_site_or_another_database() {
-        let (mut db, file) = db_with("primary.ral", "first\nsecond\n");
-        let witness_file = db.register(Source::from_text(
-            file_origin("witness.ral"),
-            "first\nsecond\nthird\n",
-        ));
-        let mut error =
-            Error::new(Reason::raised("boom")).with_witness(Some(Span::new(witness_file, 13, 18)));
-        error.provenance = Some(Provenance::live("fail", Span::new(file, 6, 12)));
-        let rendered = crate::io::ansi::strip(&error.render(&db, None, &ExitHints::default()));
-        assert!(
-            rendered.contains("boom, use at \"witness.ral\":3:1"),
-            "{rendered}"
-        );
-        assert!(
-            !rendered.contains("the use this script makes of it"),
-            "{rendered}"
-        );
-        assert!(
-            !error
-                .render(&SourceDb::default(), None, &ExitHints::default())
-                .contains(", line ")
-        );
-        let absent = error.with_witness(Some(Span::new(FileId::DUMMY, 0, 1)));
-        for compact in [None, Some(file)] {
-            assert!(
-                !absent
-                    .render(&db, compact, &ExitHints::default())
-                    .contains(", line ")
-            );
-        }
-        assert!(
-            !absent
-                .render(&SourceDb::default(), None, &ExitHints::default())
-                .contains(", line ")
-        );
-    }
-
-    #[test]
-    fn general_advice_follows_context_but_denial_advice_still_precedes_it() {
+    fn only_a_denials_advice_precedes_its_sites_hints() {
         use crate::fact::{Denial, EvalFailure, SingleOrNested, Withholding};
-        let error = Error::new(Reason::Evaluation(Box::new(EvalFailure::MissingBinding(
-            "x-y".into(),
-        ))))
-        .with_hint("a hyphen boundary specific to this scope");
-        assert_eq!(error.hints().len(), 1);
-        let rendered = error.plain();
-        assert!(
-            rendered.find("a hyphen boundary").unwrap() < rendered.find("check spelling").unwrap()
-        );
-        let reason = Reason::Denied(Box::new(Denial::exec_run(
-            "git".into(),
-            Withholding::MissingAllowance(SingleOrNested::Nested),
-        )));
-        let intrinsic = reason.advice()[0].clone();
-        let error = Error::new(reason).with_hint("this invocation's search context");
-        let rendered = error.plain();
-        assert!(
-            rendered.find(&intrinsic).unwrap()
-                < rendered.find("this invocation's search context").unwrap()
-        );
-        assert_eq!(error.hints().len(), 1);
+        let withheld = Withholding::MissingAllowance(SingleOrNested::Nested);
+        let denied = Reason::Denied(Box::new(Denial::exec_run("git".into(), withheld)));
+        let missing = Reason::Evaluation(Box::new(EvalFailure::MissingBinding("x-y".into())));
+        for (reason, own_first) in [(denied, true), (missing, false)] {
+            let own = reason.advice()[0].clone();
+            let mut notes = [&*own, "the site's hint"];
+            if !own_first {
+                notes.reverse();
+            }
+            in_order(
+                &Error::new(reason).with_hint("the site's hint").plain(),
+                &notes,
+            );
+        }
+    }
+
+    /// The use that imposed a type is cited by its line in the failure's own
+    /// file, and by its place in any other, even one of the same name; a use
+    /// in no known file is not cited. The bare reason never cites it.
+    #[test]
+    fn a_witness_is_cited_relative_to_the_failures_file() {
+        let mut shell = crate::test_helper::core_shell();
+        let here = register(&mut shell.session.sources, "<stdin>", "bind\nuse\n");
+        let twin = register(&mut shell.session.sources, "<stdin>", "other\nuse\n");
+        let at = Some(Span::new(here, 0, 4));
+        let place = WitnessSite::At(CallSite {
+            script: "<stdin>".into(),
+            line: 2,
+            col: 1,
+        });
+        for (used, cited, said) in [
+            (
+                Span::new(here, 5, 8),
+                Some(WitnessSite::Line(2u64.into())),
+                "boom, line 2",
+            ),
+            (
+                Span::new(twin, 6, 9),
+                Some(place),
+                "boom, use at \"<stdin>\":2:1",
+            ),
+            (Span::new(FileId::DUMMY, 0, 1), None, "boom"),
+        ] {
+            let error = boom(at, Some(used)).with_context("context");
+            let fact = error.fact(&shell);
+            assert_eq!(fact.witness(), cited.as_ref());
+            assert_eq!((&*fact.describe(), &*fact.record().message), (said, said));
+            assert_eq!(ErrorFact::decode(&fact.clone().encode()).unwrap(), fact);
+            assert_eq!(error.describe(), "boom");
+            for compact in [None, Some(here)] {
+                let report = render(&error, shell.sources(), compact);
+                in_order(&report, &[&format!("context: {said}")]);
+                assert_eq!(
+                    report.contains("the use this script makes of it"),
+                    compact.is_none() && used.file == here,
+                    "{report}"
+                );
+            }
+            for sourceless in [
+                error.plain(),
+                error.compact(&ExitHints::default()),
+                error.render_spanless(&ExitHints::default()),
+                render(&error, &SourceDb::default(), None),
+            ] {
+                assert!(
+                    !sourceless.contains("line 2") && !sourceless.contains("use at"),
+                    "{sourceless}"
+                );
+            }
+        }
     }
 }

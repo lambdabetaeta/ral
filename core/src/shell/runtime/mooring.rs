@@ -176,62 +176,29 @@ impl Mooring<'_> {
 }
 
 #[cfg(test)]
-#[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::data::{FOValue, OPAQUE_TAG};
-    use crate::shell::concurrency::idle_handle;
-    use std::sync::Mutex;
+    use crate::data::{FOValue, Opaque};
 
-    #[derive(Default)]
-    struct RecordingSink(Mutex<Vec<FOValue>>);
-
-    impl EventSink for RecordingSink {
-        fn emit(&self, ev: FOValue) {
-            self.0.lock().unwrap().push(ev);
-        }
-    }
-
-    fn mooring_with(recorder: Arc<RecordingSink>) -> Mooring<'static> {
-        let mut mooring = Mooring::adrift();
-        mooring.surface = Some(recorder);
-        mooring
-    }
-
-    /// A handle reaches the sink as a tagged placeholder.
+    /// A handle reaches the sink as a placeholder, and does not sink its event.
     #[test]
     fn surface_scrubs_a_handle_instead_of_dropping() {
-        let recorder = Arc::new(RecordingSink::default());
-        let mooring = mooring_with(recorder.clone());
-
-        mooring.surface(&Value::map(vec![("value".to_string(), idle_handle())]));
-
-        let emitted = recorder.0.lock().unwrap().clone();
-        assert_eq!(emitted.len(), 1, "the emission must not be dropped");
-        let FOValue::Map { entries } = &emitted[0] else {
-            panic!("a map surfaces as a map")
-        };
-        let (_, value) = entries
-            .iter()
-            .find(|(k, _)| k == "value")
-            .expect("the value key survives");
-        assert_eq!(
-            *value,
-            FOValue::Variant {
-                label: OPAQUE_TAG.to_string(),
-                payload: Some(
-                    FOValue::Map {
-                        entries: vec![(
-                            "type".to_string(),
-                            FOValue::String {
-                                value: "handle".to_string()
-                            }
-                        )]
-                        .into()
-                    }
-                    .into()
-                )
+        struct Recorder(std::sync::mpsc::Sender<FOValue>);
+        impl EventSink for Recorder {
+            fn emit(&self, event: FOValue) {
+                self.0.send(event).unwrap();
             }
+        }
+        let (tx, emitted) = std::sync::mpsc::channel();
+        let mooring = Mooring {
+            surface: Some(Arc::new(Recorder(tx))),
+            ..Mooring::adrift()
+        };
+        mooring.surface(&Value::list(vec![crate::shell::concurrency::idle_handle()]));
+        let items = vec![Opaque::Handle.placeholder()].into();
+        assert_eq!(
+            emitted.try_iter().collect::<Vec<_>>(),
+            [FOValue::List { items }]
         );
     }
 }

@@ -149,59 +149,37 @@ mod tests {
     #[test]
     fn deep_data_converts_both_ways_in_constant_stack() {
         on_a_small_stack(|| {
-            let nested = (1..DEPTH).fold(Value::EMPTY_LIST, |acc, _| Value::list(vec![acc]));
-            let data = FOValue::try_from(&nested).unwrap();
-            assert!(data == deep_list(DEPTH), "a deep value is deep data");
             for value in [deep_list, deep_map, deep_spine].map(|build| build(DEPTH)) {
                 let back = FOValue::try_from(&Value::from(value.clone())).unwrap();
                 assert!(back == value, "deep data survives a runtime value");
             }
             // A map keeps the last of a repeated key.
             let mixed = FOValue::try_from(&Value::from(deep_mixed(DEPTH))).unwrap();
-            let FOValue::Map { entries } = &mixed else {
-                panic!("mixed data this deep is a map at its top")
-            };
             assert!(matches!(
-                entries.as_slice(),
-                [(key, FOValue::List { .. })] if key == "duplicate"
+                &mixed,
+                FOValue::Map { entries }
+                    if matches!(&entries[..], [(key, FOValue::List { .. })] if key == "duplicate")
             ));
         });
     }
 
+    /// A block is no data, on its own or within, and scrubs to a placeholder.
     #[test]
     fn a_deep_spine_over_a_block_scrubs_at_its_foot() {
         on_a_small_stack(|| {
-            let spine = (0..DEPTH).fold(block_over(&Env::EMPTY), |inner, _| {
-                Value::variant("t", Some(inner))
-            });
-            let scrubbed =
-                (0..DEPTH).fold(Opaque::Block.placeholder(), |inner, _| FOValue::Variant {
-                    label: "t".into(),
-                    payload: Some(inner.into()),
+            for tags in [0, DEPTH] {
+                let spine = (0..tags).fold(block_over(&Env::EMPTY), |inner, _| {
+                    Value::variant("t", Some(inner))
                 });
-            let back = FOValue::scrubbed(&spine);
-            assert!(back == scrubbed, "a deep spine scrubs only its foot");
-            let refusal = FOValue::try_from(&spine).unwrap_err();
-            assert_eq!((refusal.leaf, refusal.nested), (Opaque::Block, true));
+                let scrubbed =
+                    (0..tags).fold(Opaque::Block.placeholder(), |inner, _| FOValue::Variant {
+                        label: "t".into(),
+                        payload: Some(inner.into()),
+                    });
+                assert!(FOValue::scrubbed(&spine) == scrubbed, "{tags} tags");
+                let refusal = FOValue::try_from(&spine).unwrap_err();
+                assert_eq!((refusal.leaf, refusal.nested), (Opaque::Block, tags > 0));
+            }
         });
-    }
-
-    #[test]
-    fn a_leaf_reports_whether_it_is_the_value_or_inside_it() {
-        let block = block_over(&Env::EMPTY);
-        let top = FOValue::try_from(&block).unwrap_err();
-        assert_eq!((top.leaf, top.nested), (Opaque::Block, false));
-        let inside = FOValue::try_from(&Value::list(vec![Value::int(1), block])).unwrap_err();
-        assert_eq!((inside.leaf, inside.nested), (Opaque::Block, true));
-    }
-
-    #[test]
-    fn scrubbing_replaces_each_leaf_by_its_placeholder_and_data_round_trips() {
-        let data = Value::map(vec![("a".into(), Value::variant("x", Some(Value::int(1))))]);
-        assert_eq!(Value::from(FOValue::scrubbed(&data)), data);
-        assert_eq!(
-            FOValue::scrubbed(&block_over(&Env::EMPTY)),
-            Opaque::Block.placeholder()
-        );
     }
 }

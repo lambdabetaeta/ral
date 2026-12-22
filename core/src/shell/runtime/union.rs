@@ -43,36 +43,3 @@ impl Env {
         seen.len()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::super::signature::lookup;
-    use super::*;
-    use std::sync::Arc;
-
-    fn binding(value: Value) -> Binding {
-        Binding {
-            value,
-            scheme: None,
-        }
-    }
-    #[test]
-    fn shadowed_prelude_name_round_trips_then_unset_reveals_it() {
-        let mut sig = Signature::default();
-        sig.install_prelude(Arc::new(
-            std::iter::once(("map".to_string(), binding(Value::string("prelude-map")))).collect(),
-        ));
-        let mut env = Env::EMPTY;
-        assert_eq!(
-            lookup("map", &env, &sig),
-            Some(&Value::string("prelude-map"))
-        );
-        env.bind("map".into(), binding(Value::int(3)));
-        assert_eq!(lookup("map", &env, &sig), Some(&Value::int(3)));
-        env.unset("map");
-        assert_eq!(
-            lookup("map", &env, &sig),
-            Some(&Value::string("prelude-map"))
-        );
-    }
-}

@@ -206,654 +206,205 @@ impl BindingLedger {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn lease(idle_calls: u64) -> BindingLease {
-        BindingLease {
-            idle_calls,
-            large_binding_bytes: u64::MAX,
-        }
-    }
-
-    #[test]
-    fn baseline_names_are_never_candidates() {
-        let mut ledger = BindingLedger::default();
-        ledger.arm(lease(2), ["prelude_fn".to_string()]);
-        // A rebind of a baseline name must never start a lease; ten ticks
-        // would have long expired it, had it ever been tracked.
-        ledger.note_install("prelude_fn");
-        for _ in 0..10 {
-            ledger.tick();
-        }
-        ledger.note_install("scratch");
-        assert!(
-            ledger.0.as_ref().unwrap().last_used.contains_key("scratch"),
-            "a non-baseline install must be tracked"
-        );
-        assert!(
-            !ledger
-                .0
-                .as_ref()
-                .unwrap()
-                .last_used
-                .contains_key("prelude_fn"),
-            "a baseline name must never gain a ledger entry"
-        );
-    }
-
-    #[test]
-    fn install_starts_lease_and_rebind_restamps() {
-        let mut ledger = BindingLedger::default();
-        ledger.arm(lease(4), []);
-        ledger.note_install("x");
-        assert_eq!(ledger.0.as_ref().unwrap().last_used["x"], 0);
-        for _ in 0..3 {
-            ledger.tick();
-        }
-        ledger.note_install("x");
-        assert_eq!(ledger.0.as_ref().unwrap().last_used["x"], 3);
-    }
-
-    #[test]
-    fn renew_bumps_only_existing() {
-        let mut ledger = BindingLedger::default();
-        ledger.arm(lease(4), []);
-        ledger.note_install("tracked");
-        for _ in 0..5 {
-            ledger.tick();
-        }
-        ledger.renew(["tracked", "never_installed"]);
-        assert_eq!(
-            ledger.0.as_ref().unwrap().last_used["tracked"],
-            5,
-            "renew must bump a tracked name to the current epoch"
-        );
-        assert!(
-            !ledger
-                .0
-                .as_ref()
-                .unwrap()
-                .last_used
-                .contains_key("never_installed"),
-            "renew must never create a lease for an untracked name"
-        );
-    }
-}
-
-/// Run-level lease tests through the public `run` entry.
-#[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
-mod chokepoint_tests {
+mod tests {
+    use super::BindingLease;
     use crate::RunIo;
     use crate::protocol::{Program, Run};
-    use crate::shell::boot::BakedPrelude;
-    use crate::shell::concurrency::{Handle, Sample};
+    use crate::shell::concurrency::HandleInner;
     use crate::shell::run::RunReport;
-    use crate::shell::runtime::{Settled, Shell, Value, View};
+    use crate::shell::runtime::{
+        DefaultPolicy, End, HookName, HookSig, Settled, Shell, Value, WorkerId,
+    };
     use crate::source::SourceOrigin;
-    use crate::test_helper::eventually;
     use crate::ty::{Binders, Grade, Ty};
-    use std::time::Duration;
 
-    use super::BindingLease;
-
-    /// A booted, armed shell whose large-binding threshold never fires.
-    fn armed_shell(idle_calls: u64) -> Shell {
-        armed_shell_with(idle_calls, u64::MAX)
-    }
-
-    /// [`armed_shell`] with an explicit threshold — the same seed-then-arm
-    /// order exarch's `Agent::assemble` follows.
-    fn armed_shell_with(idle_calls: u64, large_binding_bytes: u64) -> Shell {
-        let mut shell = crate::shell::boot::boot_shell(
-            crate::io::terminal::TerminalState::default(),
-            BakedPrelude::runtime(),
-            &crate::shell::boot::HostSurface::default(),
-            crate::test_helper::process_cwd(),
-        )
-        .expect("a test host resolves its baseline");
+    /// A shell leasing for two calls every binding made after its birth but
+    /// `seeded`, a host's.
+    fn armed_shell() -> Shell {
+        let mut shell = crate::test_helper::fresh_shell();
+        seed(&mut shell, "seeded");
         shell.arm_binding_lease(BindingLease {
-            idle_calls,
-            large_binding_bytes,
+            idle_calls: 2,
+            large_binding_bytes: 64,
         });
         shell
     }
 
-    /// One top-level run through the public entry. Every source below must
-    /// compile; a `Static` report is a test bug.
-    fn top_level(shell: &mut Shell, source: &str) -> Settled<Value> {
-        shell
-            .run(Run::foreground(source, SourceOrigin::named("<test>")))
-            .expect_ran()
-            .into_settled()
+    /// Bind `name` as a host does, outside a run.
+    fn seed(shell: &mut Shell, name: &str) {
+        shell.set_var(name.into(), Value::int(1), Binders::close(|_| Ty::int()));
     }
 
-    /// One captured run's stderr — where the ready boundary writes the
-    /// large-binding warning.
-    fn top_level_stderr(shell: &mut Shell, source: &str) -> String {
-        match shell.run(Run {
+    fn run(shell: &mut Shell, program: impl Into<Program>) -> RunReport {
+        let origin = SourceOrigin::named("<test>");
+        shell.run(Run {
             io: RunIo::Capture,
-            ..Run::foreground(source, SourceOrigin::named("<test>"))
-        }) {
-            RunReport::Ran { captured, .. } => {
-                let captured = captured.expect("Capture must return buffers");
-                String::from_utf8_lossy(&captured.stderr.bytes).into_owned()
-            }
-            RunReport::Checked { .. } => {
-                panic!("source fixture must run, not only check: {source:?}")
-            }
-            RunReport::Static { .. } => panic!("well-formed source must run: {source:?}"),
-        }
+            ..Run::foreground(program, origin)
+        })
     }
 
-    fn is_leased(shell: &Shell, name: &str) -> bool {
+    fn top_level(shell: &mut Shell, source: &str) -> Settled<Value> {
+        run(shell, source).expect_ran().into_settled()
+    }
+
+    /// The epoch `name` was last used at, if it is leased.
+    fn last_used(shell: &Shell, name: &str) -> Option<u64> {
         shell
             .session
             .bindings
             .0
             .as_ref()
-            .is_some_and(|armed| armed.last_used.contains_key(name))
+            .expect("armed")
+            .last_used
+            .get(name)
+            .copied()
     }
 
-    fn is_baseline(shell: &Shell, name: &str) -> bool {
-        shell
-            .session
-            .bindings
-            .0
-            .as_ref()
-            .is_some_and(|armed| armed.baseline.contains(name))
-    }
-
-    fn last_used_of(shell: &Shell, name: &str) -> u64 {
-        shell.session.bindings.0.as_ref().expect("armed").last_used[name]
-    }
-
-    /// Age leases by `n` unrelated runs.
-    fn idle_spin(shell: &mut Shell, n: u32) {
-        for i in 0..n {
-            top_level(shell, &format!("let _idle_spin_{i} = 0")).expect("idle spin");
-        }
-    }
-
-    fn handle_state(shell: &Shell, name: &str) -> Sample<()> {
-        match shell.scope_lookup(name).map(Value::view) {
-            Some(View::Handle(Handle::Live(h))) => h.sample(),
-            other => panic!("{name} is not a handle: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn destructured_components_are_leased() {
-        let mut shell = armed_shell(64);
-        top_level(
-            &mut shell,
-            "let [dpat_a, dpat_b, ...dpat_rest] = [1, 2, 3, 4]",
-        )
-        .expect("destructure");
-        assert!(is_leased(&shell, "dpat_a"));
-        assert!(is_leased(&shell, "dpat_b"));
-        assert!(is_leased(&shell, "dpat_rest"));
-    }
-
-    #[test]
-    fn block_local_let_is_not_leased() {
-        let mut shell = armed_shell(64);
-        top_level(
-            &mut shell,
-            "grant [exec: [allow: []]] { let block_local = 1 }",
-        )
-        .expect("grant body");
-        assert!(shell.scope_lookup("block_local").is_none());
-        assert!(!is_leased(&shell, "block_local"));
-        assert!(!is_baseline(&shell, "block_local"));
-    }
-
-    /// Two mutually recursive top-level `let`s form one `Rec` group, and both
-    /// names must still be leased.
-    #[test]
-    fn letrec_group_is_leased() {
-        let mut shell = armed_shell(64);
-        top_level(
-            &mut shell,
-            concat!(
-                "let even-lr = { |n acc| if $[$n > 10] { return $acc } else { odd-lr $[$n + 1] $[$acc + $n] } }\n",
-                "let odd-lr  = { |n acc| if $[$n > 10] { return $acc } else { even-lr $[$n + 1] $acc } }\n",
-            ),
-        )
-        .expect("mutually recursive definitions");
-        assert!(is_leased(&shell, "even-lr"));
-        assert!(is_leased(&shell, "odd-lr"));
-    }
-
-    /// Lease the importing `let`; leave the module-local binding untracked.
-    #[test]
-    fn use_module_internals_are_not_leased() {
-        let mut shell = armed_shell(64);
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("module.ral");
-        std::fs::write(&path, "let use_internal = 99\n").expect("write temp module");
-        let p = path.to_string_lossy().into_owned();
-        top_level(&mut shell, &format!("let use_proj = use '{p}'")).expect("use");
-        assert!(is_leased(&shell, "use_proj"));
-        assert!(!is_leased(&shell, "use_internal"));
-        assert!(!is_baseline(&shell, "use_internal"));
-    }
-
-    /// A prelude name and a host-seeded one are both baseline when visible
-    /// at arm time.
-    #[test]
-    fn prelude_and_host_seeds_are_baseline() {
-        let mut shell = crate::shell::boot::boot_shell(
-            crate::io::terminal::TerminalState::default(),
-            BakedPrelude::runtime(),
-            &crate::shell::boot::HostSurface::default(),
-            crate::test_helper::process_cwd(),
-        )
-        .expect("a test host resolves its baseline");
-        let (prelude_name, _) = shell
-            .bindings()
-            .into_iter()
-            .next()
-            .expect("the prelude seeds at least one binding");
-        shell.set_var(
-            "host_seed".into(),
-            Value::int(1),
-            Binders::close(|_| Ty::int()),
-        );
-        shell.arm_binding_lease(BindingLease {
-            idle_calls: 64,
-            large_binding_bytes: u64::MAX,
-        });
-        assert!(is_baseline(&shell, &prelude_name));
-        assert!(is_baseline(&shell, "host_seed"));
-        assert!(!is_leased(&shell, &prelude_name));
-        assert!(!is_leased(&shell, "host_seed"));
-    }
-
-    // ── use observation ───────────────────────────────────────────────────
-
-    /// An expression renews a referenced binding to the current epoch.
-    #[test]
-    fn run_reference_renews_lease() {
-        let mut shell = armed_shell(64);
-        top_level(&mut shell, "let run_ref_x = 1").expect("define");
-        idle_spin(&mut shell, 3);
-        let stale = last_used_of(&shell, "run_ref_x");
-        assert!(
-            stale < shell.session.bindings.epoch(),
-            "must be stale before the reference"
-        );
-        top_level(&mut shell, "return $[$run_ref_x + 1]").expect("reference");
-        assert_eq!(
-            last_used_of(&shell, "run_ref_x"),
-            shell.session.bindings.epoch(),
-            "a referencing run must renew to its own epoch"
-        );
-    }
-
-    /// A run that fails to typecheck still ages every lease but harvests
-    /// nothing: `compile_run` returns no `Comp` to walk.
-    #[test]
-    fn static_failure_ticks_but_renews_nothing() {
-        let mut shell = armed_shell(64);
-        top_level(&mut shell, "let static_x = 1").expect("define");
-        idle_spin(&mut shell, 3);
-        let epoch_before = shell.session.bindings.epoch();
-        let stale = last_used_of(&shell, "static_x");
-
-        match shell.run(Run::foreground(
-            "$[1 + true]",
-            SourceOrigin::named("<test>"),
-        )) {
-            RunReport::Static { .. } => {}
-            RunReport::Checked { .. } => panic!("source fixture must run, not only check"),
-            RunReport::Ran { .. } => {
-                panic!("ill-typed source must be refused statically")
-            }
-        }
-
-        assert_eq!(
-            shell.session.bindings.epoch(),
-            epoch_before + 1,
-            "a failed run still ticks the clock"
-        );
-        assert_eq!(
-            last_used_of(&shell, "static_x"),
-            stale,
-            "a failed run must renew nothing"
-        );
-    }
-
-    /// `run`'s `Program::Hook` arm is not a tool call: it ticks no epoch and
-    /// renews nothing, even a name its body reads.
-    #[test]
-    fn hook_run_neither_ticks_nor_renews() {
-        let mut shell = armed_shell(64);
-        top_level(&mut shell, "let hook_x = 1").expect("define");
-        top_level(&mut shell, "let hook_thunk = { $hook_x }").expect("define the hook body");
-        idle_spin(&mut shell, 3);
-        let epoch_before = shell.session.bindings.epoch();
-        let stale = last_used_of(&shell, "hook_x");
-
-        let thunk = shell
-            .scope_lookup("hook_thunk")
-            .cloned()
-            .expect("hook_thunk must be bound");
-        shell
-            .register_hook(
-                crate::shell::runtime::HookName::session("test_prompt"),
-                thunk,
-                crate::shell::runtime::HookSig::Block,
-                crate::shell::runtime::DefaultPolicy::denied(),
-            )
-            .expect("register the hook");
-
-        let report = shell.run(Run::foreground(
-            Program::Hook {
-                name: crate::shell::runtime::HookName::session("test_prompt"),
-                args: vec![],
-            },
-            SourceOrigin::named("<test>"),
-        ));
-        report
-            .expect_ran()
-            .into_settled()
-            .expect("the hook body must run");
-
-        assert_eq!(
-            shell.session.bindings.epoch(),
-            epoch_before,
-            "a hook must not tick the clock"
-        );
-        assert_eq!(
-            last_used_of(&shell, "hook_x"),
-            stale,
-            "a hook must renew nothing, even a name its body reads"
-        );
-    }
-
-    /// `unregister_hook` removes exactly the hook it names, leaving the same
-    /// plugin's others, other plugins' and the session's alone.
-    #[test]
-    fn unregister_hook_removes_one_name() {
-        use crate::shell::runtime::{DefaultPolicy, HookName, HookSig};
-        let mut shell = armed_shell(64);
-        top_level(&mut shell, "let body = { 1 }").expect("define a hook body");
-        let thunk = shell
-            .scope_lookup("body")
-            .cloned()
-            .expect("body must be bound");
-
-        let reg = |shell: &mut Shell, name: HookName| {
-            shell
-                .register_hook(name, thunk.clone(), HookSig::Block, DefaultPolicy::denied())
-                .expect("register");
-        };
-        let spent = HookName::plugin("p", "key#0");
-        reg(&mut shell, HookName::plugin("p", "prompt"));
-        reg(&mut shell, spent.clone());
-        reg(&mut shell, HookName::plugin("q", "prompt"));
-        reg(&mut shell, HookName::session("startup"));
-
-        assert!(shell.unregister_hook(&spent));
-        assert!(!shell.has_hook(&spent));
-        assert!(!shell.unregister_hook(&spent));
-
-        assert!(shell.has_hook(&HookName::plugin("p", "prompt")));
-        assert!(shell.has_hook(&HookName::plugin("q", "prompt")));
-        assert!(shell.has_hook(&HookName::session("startup")));
-    }
-
-    /// A closed module's local reference never renews a same-named session lease.
-    #[test]
-    fn used_module_reference_does_not_renew_session_lease() {
-        let mut shell = armed_shell(64);
-        top_level(&mut shell, "let used_ref_x = 1").expect("define");
-        idle_spin(&mut shell, 3);
-        let stale = last_used_of(&shell, "used_ref_x");
-        assert!(
-            stale < shell.session.bindings.epoch(),
-            "must be stale before the use"
-        );
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("module.ral");
-        std::fs::write(&path, "let used_ref_x = 7\nlet used_helper = $used_ref_x\n")
-            .expect("write temp module");
-        let p = path.to_string_lossy().into_owned();
-        let epoch_before = shell.session.bindings.epoch();
-        let module = top_level(&mut shell, &format!("use '{p}'")).expect("use");
-        let View::Map(exports) = module.view() else {
-            panic!("use must return the module's exports");
-        };
-        assert_eq!(exports.get("used_helper").and_then(Value::as_int), Some(7));
-        assert_eq!(shell.scope_lookup("used_ref_x"), Some(&Value::int(1)));
-        assert_eq!(
-            shell.session.bindings.epoch(),
-            epoch_before + 1,
-            "use still ages leases"
-        );
-        assert_eq!(
-            last_used_of(&shell, "used_ref_x"),
-            stale,
-            "a module-local reference must not renew a session lease"
-        );
-    }
-
-    /// A reference inside interpolation renews through the prim's operands.
-    #[test]
-    fn interpolated_reference_renews() {
-        let mut shell = armed_shell(64);
-        top_level(&mut shell, "let interp_x = 1").expect("define");
-        idle_spin(&mut shell, 3);
-        let stale = last_used_of(&shell, "interp_x");
-        assert!(
-            stale < shell.session.bindings.epoch(),
-            "must be stale before the reference"
-        );
-        top_level(&mut shell, "return \"value is $interp_x\"").expect("interpolate");
-        assert_eq!(
-            last_used_of(&shell, "interp_x"),
-            shell.session.bindings.epoch(),
-            "an interpolated reference must renew"
-        );
-    }
-
-    // ── the prune verb ─────────────────────────────────────────────────────
-
-    /// Pruning removes both the value and its type scheme. A later reference
-    /// fails typechecking as unbound.
-    #[test]
-    fn prune_removes_name_and_type_seed() {
-        let mut shell = armed_shell(2);
-        top_level(&mut shell, "let prune_x = 1").expect("define");
-        idle_spin(&mut shell, 2);
-
-        let notices = shell.session.bindings.prune(&mut shell.env);
-        assert_eq!(notices.len(), 1, "prune_x must be idle enough to prune");
-        assert_eq!(notices[0].name, "prune_x");
-        assert_eq!(notices[0].kind, "Int");
-        assert!(shell.scope_lookup("prune_x").is_none());
-
-        match shell.run(Run::foreground(
-            "return $prune_x",
-            SourceOrigin::named("<test>"),
-        )) {
-            RunReport::Checked { .. } => panic!("source fixture must run, not only check"),
-            RunReport::Static { diagnostics, .. } => {
-                let msg = diagnostics.render(shell.exit_hints()).0;
-                assert!(
-                    msg.contains("undefined variable: $prune_x"),
-                    "expected an undefined-variable diagnostic, got: {msg}"
-                );
-            }
-            RunReport::Ran { .. } => {
-                panic!("a pruned name must be refused before it runs")
-            }
-        }
-    }
-
-    /// A running handle pins its binding until cancellation completes.
-    #[test]
-    fn running_handle_pins_name_then_settles_then_prunes() {
-        let mut shell = armed_shell(2);
-        top_level(&mut shell, "let h_pin = !{spawn { sleep 10 }}").expect("spawn");
-        idle_spin(&mut shell, 2);
-        assert_eq!(handle_state(&shell, "h_pin"), Sample::Running(()));
-
-        assert!(
-            shell.session.bindings.prune(&mut shell.env).is_empty(),
-            "a running handle must not be pruned"
-        );
-        assert!(shell.scope_lookup("h_pin").is_some());
-
-        top_level(&mut shell, "cancel $h_pin").expect("cancel");
-        eventually(Duration::from_secs(5), || {
-            handle_state(&shell, "h_pin").has_ended().then_some(())
-        })
-        .expect("the cancelled worker must finish within the budget");
-        // The `cancel $h_pin` run referenced, and so renewed, h_pin.
-        idle_spin(&mut shell, 2);
-
-        let notices = shell.session.bindings.prune(&mut shell.env);
-        assert_eq!(notices[0].name, "h_pin", "a finished handle must now prune");
-    }
-
-    /// A `stopping` handle also pins its binding until its execution ends
-    /// (`consumed`), at which point pruning drops it.
-    #[test]
-    fn stopping_handle_pins_name_until_consumed() {
-        use crate::io::Streams;
-        use crate::process::SessionScope;
-        use crate::shell::concurrency::HandleInner;
-        use crate::shell::runtime::{End, WorkerId};
-
-        let mut shell = armed_shell(2);
-        let (handle, permit) = HandleInner::new(
-            WorkerId(99),
-            "stopping-pin".into(),
-            SessionScope::default().child(),
-            Streams::default(),
-        );
-        handle.claim_and_stop();
-        assert_eq!(handle.sample(), Sample::Stopping);
-
-        shell.set_var(
-            "h_stopping".into(),
-            Value::handle(handle.clone()),
-            Binders::close(|b| Ty::handle(Grade::Var(b.grade()), Ty::unit())),
-        );
-        shell.session.bindings.note_install("h_stopping");
-        idle_spin(&mut shell, 2);
-
-        assert!(
-            shell.session.bindings.prune(&mut shell.env).is_empty(),
-            "a stopping handle is still live and must pin its binding"
-        );
-        assert!(shell.scope_lookup("h_stopping").is_some());
-
-        let _ = permit.finish(End::Ok(Value::UNIT));
-        assert_eq!(handle.sample(), Sample::Consumed);
-
-        let notices = shell.session.bindings.prune(&mut shell.env);
-        assert_eq!(notices.len(), 1);
-        assert_eq!(notices[0].name, "h_stopping");
-        assert!(shell.scope_lookup("h_stopping").is_none());
-    }
-
-    /// A settled handle does not pin its binding.
-    #[test]
-    fn settled_handle_is_ordinary_scratch() {
-        let mut shell = armed_shell(2);
-        top_level(&mut shell, "let h_settled = !{spawn { return 1 }}").expect("spawn");
-        eventually(Duration::from_secs(5), || {
-            handle_state(&shell, "h_settled").has_ended().then_some(())
-        })
-        .expect("the instant worker must settle within the budget");
-        idle_spin(&mut shell, 2);
-
-        let notices = shell.session.bindings.prune(&mut shell.env);
-        assert!(
-            !notices.is_empty(),
-            "a settled handle prunes like any scratch"
-        );
-        assert_eq!(notices[0].name, "h_settled");
-        assert_eq!(notices[0].kind, "Handle");
-    }
-
-    /// A leased name the host's environment replacement dropped has nothing
-    /// left to prune: its entry goes at the next pass, with no notice.
-    #[test]
-    fn a_leased_name_absent_from_env_is_dropped_without_notice() {
-        let mut shell = armed_shell(2);
-        let pre_env = shell.env.clone();
-        top_level(&mut shell, "let gone_x = 1").expect("define");
-        assert!(is_leased(&shell, "gone_x"));
-
-        shell.env = pre_env;
-        assert!(shell.scope_lookup("gone_x").is_none());
-        assert!(is_leased(&shell, "gone_x"));
-
-        idle_spin(&mut shell, 2);
-        let result = shell.session.bindings.prune(&mut shell.env);
-        assert!(
-            result.is_empty(),
-            "an absent name yields no notice: there was nothing to prune"
-        );
-        assert!(!is_leased(&shell, "gone_x"), "the entry must be gone");
-    }
-
-    /// A direct host binding receives no lease and survives pruning.
-    #[test]
-    fn a_host_binding_is_never_leased() {
-        let mut shell = armed_shell(2);
-        shell.set_var(
-            "host_y".into(),
-            Value::int(1),
-            Binders::close(|_| Ty::int()),
-        );
-        assert!(!is_leased(&shell, "host_y"));
-        assert!(!is_baseline(&shell, "host_y"));
-
-        idle_spin(&mut shell, 4);
+    fn pruned(shell: &mut Shell) -> Vec<(String, String)> {
         let pruned = shell.session.bindings.prune(&mut shell.env);
-        let names: Vec<_> = pruned.iter().map(|p| p.name.as_str()).collect();
-
-        assert!(
-            names.contains(&"_idle_spin_0"),
-            "the spin's own scratch passed the bound: {names:?}"
-        );
-        assert!(!names.contains(&"host_y"), "{names:?}");
-        assert!(shell.scope_lookup("host_y").is_some());
-        assert!(!is_leased(&shell, "host_y"));
+        pruned.into_iter().map(|p| (p.name, p.kind)).collect()
     }
 
-    // ── the large-binding warning ───────────────────────────────────────────
-
-    /// A qualifying install warns once on stderr, including each rebind.
+    /// Whatever pattern or group a session `let` binds is leased; a name
+    /// bound in a block or a module is not, nor one the prelude or the host
+    /// bound.
     #[test]
-    fn large_binding_threshold_warns_on_run_stderr() {
-        let mut shell = armed_shell_with(64, 8);
-        let text = "this string is definitely over eight bytes long";
-        let stderr = top_level_stderr(&mut shell, &format!("let large_x = '{text}'"));
+    fn only_session_lets_are_leased() {
+        let mut shell = armed_shell();
+        let dir = tempfile::tempdir().unwrap();
+        let module = dir.path().join("module.ral");
+        std::fs::write(&module, "let internal = 99\n").unwrap();
+        let source = format!(
+            "let [first, ...rest] = [1, 2, 3]\n\
+             let even = {{ |n| if $[$n == 0] {{ return true }} else {{ odd $[$n - 1] }} }}\n\
+             let odd = {{ |n| if $[$n == 0] {{ return false }} else {{ even $[$n - 1] }} }}\n\
+             let imported = use '{}'\n\
+             grant [exec: [allow: []]] {{ let local = 1 }}",
+            module.display()
+        );
+        top_level(&mut shell, &source).unwrap();
+        // Rebinding a seeded name starts no lease.
+        top_level(&mut shell, "let seeded = 2\nlet map = 1").unwrap();
+        seed(&mut shell, "host");
+        for name in ["first", "rest", "even", "odd", "imported"] {
+            assert!(last_used(&shell, name).is_some(), "{name}");
+        }
+        for name in ["internal", "local", "seeded", "map", "host"] {
+            assert!(last_used(&shell, name).is_none(), "{name}");
+        }
+        assert_eq!(shell.leased_binding_count(), 5);
+    }
 
-        assert_eq!(
-            stderr.matches("large binding `large_x`").count(),
-            1,
-            "exactly one warning per offending install"
-        );
-        assert!(
-            stderr.contains(&format!("~{} bytes", text.len())),
-            "the warning names the byte estimate"
-        );
+    /// Each checked run ages every lease by one call, and a run that evaluates
+    /// restores those of the session names its source mentions, wherever.
+    #[test]
+    fn a_lease_is_renewed_by_mention_alone() {
+        let mut shell = armed_shell();
+        let dir = tempfile::tempdir().unwrap();
+        let module = dir.path().join("module.ral");
+        std::fs::write(&module, "let x = 7\nlet y = $x\n").unwrap();
+        top_level(&mut shell, "let x = 1\nlet body = { $x }").unwrap();
+        let hook = shell.scope_lookup("body").cloned().unwrap();
+        let name = HookName::session("prompt");
+        shell
+            .register_hook(name.clone(), hook, HookSig::Block, DefaultPolicy::denied())
+            .unwrap();
+        let hooked = Program::Hook { name, args: vec![] };
+        for (program, ticks, renews) in [
+            ("return $[$x + 1]".into(), 1, true),
+            ("return 1".into(), 1, false),
+            ("return \"interpolated $x\"".into(), 1, true),
+            ("return $[$x + true]".into(), 1, false),
+            (hooked, 0, false),
+            (format!("use '{}'", module.display()).into(), 1, false),
+        ] {
+            let program: Program = program;
+            let shown = format!("{program:?}");
+            let (epoch, used) = (shell.session.bindings.epoch(), last_used(&shell, "x"));
+            run(&mut shell, program);
+            let now = shell.session.bindings.epoch();
+            assert_eq!(now, epoch + ticks, "{shown}");
+            assert_eq!(
+                last_used(&shell, "x"),
+                if renews { Some(now) } else { used },
+                "{shown}"
+            );
+        }
+    }
 
-        let text2 = "a different string that also clears eight bytes";
-        let stderr2 = top_level_stderr(&mut shell, &format!("let large_x = '{text2}'"));
-        assert_eq!(
-            stderr2.matches("large binding `large_x`").count(),
-            1,
-            "a rebind that still exceeds the threshold must warn again"
-        );
+    /// A pruned name goes with its type; one the host's environment dropped
+    /// already goes without notice, and a host's own binding never.
+    #[test]
+    fn an_idle_binding_is_pruned() {
+        let mut shell = armed_shell();
+        seed(&mut shell, "host");
+        let before = shell.env.clone();
+        top_level(&mut shell, "let gone = 1").unwrap();
+        shell.env = before;
+        top_level(&mut shell, "let idle = 1").unwrap();
+        for _ in 0..2 {
+            assert_eq!(pruned(&mut shell), []);
+            top_level(&mut shell, "return ()").unwrap();
+        }
+        assert_eq!(pruned(&mut shell), [("idle".to_owned(), "Int".to_owned())]);
+        assert_eq!(shell.leased_binding_count(), 0);
+        assert!(shell.scope_lookup("host").is_some());
+        let RunReport::Static { diagnostics, .. } = run(&mut shell, "return $idle") else {
+            panic!("a pruned name is unbound")
+        };
+        let report = diagnostics.render(shell.exit_hints()).0;
+        assert!(report.contains("undefined variable: $idle"), "{report}");
+    }
+
+    /// A worker's handle pins its binding while the worker runs, though it was
+    /// cancelled, and no longer.
+    #[test]
+    fn a_live_worker_pins_its_handles_name() {
+        for cancelled in [false, true] {
+            let mut shell = armed_shell();
+            let home = crate::process::SessionScope::default().child();
+            let (handle, permit) = HandleInner::new(
+                WorkerId(9),
+                "pin".into(),
+                home,
+                crate::io::Streams::default(),
+            );
+            if cancelled {
+                handle.claim_and_stop();
+            }
+            let scheme = Binders::close(|b| Ty::handle(Grade::Var(b.grade()), Ty::unit()));
+            shell.set_var("h".into(), Value::handle(handle), scheme);
+            shell.session.bindings.note_install("h");
+            for _ in 0..3 {
+                top_level(&mut shell, "return ()").unwrap();
+            }
+            assert_eq!(pruned(&mut shell), []);
+            let _ = permit.finish(End::Ok(Value::UNIT));
+            assert_eq!(pruned(&mut shell), [("h".to_owned(), "Handle".to_owned())]);
+        }
+    }
+
+    #[test]
+    fn a_large_binding_is_warned_of_at_each_install() {
+        let mut shell = armed_shell();
+        for length in [80, 90, 10] {
+            let source = format!("let x = '{}'", "a".repeat(length));
+            let RunReport::Ran { captured, .. } = run(&mut shell, &*source) else {
+                panic!("a `let` runs")
+            };
+            let stderr = String::from_utf8(captured.unwrap().stderr.bytes).unwrap();
+            let warned = usize::from(length > 64);
+            assert_eq!(
+                stderr.matches("large binding `x`").count(),
+                warned,
+                "{stderr}"
+            );
+            assert_eq!(
+                stderr.matches(&format!("~{length} bytes")).count(),
+                warned,
+                "{stderr}"
+            );
+        }
     }
 }

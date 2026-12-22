@@ -115,100 +115,32 @@ mod tests {
     use super::*;
     use crate::shell::runtime::Break;
 
-    fn list_pat(elems: &[&str], rest: Option<&str>) -> Pattern {
-        Pattern::List {
-            elems: elems.iter().map(|n| Pattern::Name((*n).into())).collect(),
-            rest: rest.map(Into::into),
-        }
-    }
-
-    fn failure(result: Settled<Vec<(Name, Value)>>) -> EvalFailure {
-        match result {
-            Err(Break::Error(Error {
-                reason: Reason::Evaluation(e),
-                ..
-            })) => *e,
-            other => panic!("expected pattern failure, got {other:?}"),
-        }
-    }
-
-    /// The typechecker cannot catch this: `Ty::List` carries no length.
+    /// `Ty::List` carries no length, so the checker cannot catch these.
     #[test]
-    fn rest_pattern_errors_when_list_shorter_than_elems() {
-        let pat = list_pat(&["a", "b"], Some("rest"));
-        let value = Value::list(vec![Value::string("x")]);
-        assert_eq!(
-            failure(destructure(&pat, &value)),
-            EvalFailure::PatternLength {
-                expected: CountRule::AtLeast(2usize.into()),
-                got: 1usize.into()
-            }
-        );
-    }
-
-    #[test]
-    fn list_pattern_errors_when_list_longer_than_elems() {
-        let pat = list_pat(&["a", "b"], None);
-        let value = Value::list(vec![
-            Value::string("x"),
-            Value::string("y"),
-            Value::string("z"),
-        ]);
-        assert_eq!(
-            failure(destructure(&pat, &value)),
-            EvalFailure::PatternLength {
-                expected: CountRule::Exactly(2usize.into()),
-                got: 3usize.into()
-            }
-        );
-    }
-
-    #[test]
-    fn rest_pattern_binds_tail_when_list_long_enough() {
-        let pat = list_pat(&["a", "b"], Some("rest"));
-        let value = Value::list(vec![
-            Value::string("x"),
-            Value::string("y"),
-            Value::string("z"),
-        ]);
-        let env = bind(&pat, &value, Env::new()).expect("binds");
-        assert_eq!(env.get("a"), Some(&Value::string("x")));
-        assert_eq!(env.get("b"), Some(&Value::string("y")));
-        assert_eq!(
-            env.get("rest"),
-            Some(&Value::list(vec![Value::string("z")])),
-        );
-    }
-    #[test]
-    fn pattern_shape_and_missing_field_failures_preserve_their_distinctions() {
-        for (pattern, shape) in [
-            (list_pat(&["x"], None), ValueShape::List),
-            (Pattern::Record(vec![]), ValueShape::Map),
-        ] {
-            let Err(Break::Error(error)) = destructure(&pattern, &Value::UNIT) else {
-                panic!("invalid pattern input")
+    fn a_list_pattern_wants_its_length_or_at_least_it_with_a_rest() {
+        let bound = |rest: Option<&str>, length: i64| {
+            let pattern = Pattern::List {
+                elems: ["a", "b"].map(|n| Pattern::Name(n.into())).into(),
+                rest: rest.map(Into::into),
             };
-            assert_eq!(
-                error.reason,
-                Value::UNIT
-                    .expected("pattern", Expected::Shape(shape))
-                    .reason
-            );
-        }
-        let pattern = Pattern::Record(vec![crate::syntax::FieldPattern {
-            key: "wanted".into(),
-            pattern: Pattern::Wildcard,
-        }]);
+            let value = Value::list((0..length).map(Value::int).collect());
+            destructure(&pattern, &value).map(|bound| bound.len())
+        };
         assert_eq!(
-            failure(destructure(
-                &pattern,
-                &Value::map(vec![("available".into(), Value::UNIT)])
-            )),
-            EvalFailure::MissingEntry {
-                kind: KeyOrField::Field,
-                key: "wanted".into(),
-                available: vec!["available".into()]
-            }
+            (bound(None, 2).unwrap(), bound(Some("r"), 3).unwrap()),
+            (2, 3)
         );
+        for (rest, length, expected) in [
+            (None, 1, CountRule::Exactly(2usize.into())),
+            (None, 3, CountRule::Exactly(2usize.into())),
+            (Some("r"), 1, CountRule::AtLeast(2usize.into())),
+        ] {
+            let Err(Break::Error(refused)) = bound(rest, length) else {
+                panic!("{length} for 2, rest {rest:?}")
+            };
+            let got = usize::try_from(length).unwrap().into();
+            let why = EvalFailure::PatternLength { expected, got };
+            assert_eq!(refused.reason, Reason::Evaluation(Box::new(why)));
+        }
     }
 }

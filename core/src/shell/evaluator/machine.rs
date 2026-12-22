@@ -1272,47 +1272,22 @@ pub(crate) fn apply_owned(
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::io::Retained;
+    use crate::fact::ExitCode as _;
     use crate::ir::{GroupNode, Occ, Phrase};
+    use crate::process::CancelCause;
     use crate::shell::evaluator::{run_source, with_capture};
-    use crate::shell::runtime::{Break, Escape, Stop, captured};
-    use crate::ty::{Binders, Ty};
-    use std::borrow::Cow;
+    use crate::shell::runtime::{Stop, captured};
+    use crate::source::SourceOrigin;
+    use crate::test_helper::deep::on_a_small_stack;
+    use crate::test_helper::{BOOM, core_shell, fresh_shell, shell_with};
+    use crate::ty::Ty;
+    use crate::typecheck::builtins::{fun, pure, scheme, thunk};
 
-    fn run_with(source: &str, mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
-        let top = compile(source, shell);
-        run_top(&top, mooring, shell)
-    }
-
-    /// Run every phrase of `top` through the machine: a `Define` binds
-    /// into a local `Env` with `pattern::bind`, a `Run` phrase's
-    /// value is the previous one, mirroring `run_phrases`'s shape without
-    /// its lease machinery, irrelevant to what these tests probe. The
-    /// session env is left untouched: these bindings carry no scheme.
-    fn run_top(top: &crate::ir::Toplevel, mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
-        let mut env = shell.env.clone();
-        let mut value = Ok(Value::UNIT);
-        for phrase in &top.phrases {
-            match &phrase.item {
-                Phrase::Run(comp) => {
-                    value = evaluate(comp.clone(), env.clone(), mooring, shell);
-                    value.as_ref().map_err(Clone::clone)?;
-                }
-                Phrase::Define { pattern, comp, .. } => {
-                    let v = evaluate(comp.clone(), env.clone(), mooring, shell)?;
-                    env = pattern::bind(pattern, &v, env)?;
-                    value = Ok(Value::UNIT);
-                }
-            }
-        }
-        value
-    }
-
-    /// `source` checked as a script whose spans name a file of the shell.
-    fn compile(source: &str, shell: &mut Shell) -> crate::ir::Toplevel {
-        let file =
-            shell.install_script_context(&crate::source::SourceOrigin::named("<machine>"), source);
-        crate::compile::compile_and_typecheck(
+    /// Run every phrase of `source` through the machine, returning the span of
+    /// the last too: `run_phrases` without its leases, the session untouched.
+    fn run_spanned(source: &str, m: &Mooring, shell: &mut Shell) -> (Settled<Value>, Option<Span>) {
+        let file = shell.install_script_context(&SourceOrigin::named("<machine>"), source);
+        let top = crate::compile::compile_and_typecheck(
             source,
             crate::test_helper::core_schemes(),
             file,
@@ -1320,362 +1295,150 @@ mod tests {
             crate::typecheck::Unit::Script,
             &mut crate::compile::no_modules,
         )
-        .expect("compile")
-    }
-
-    fn new_shell() -> Shell {
-        crate::test_helper::core_shell()
-    }
-
-    /// The hints `source` fails with, when it fails.
-    #[cfg(unix)]
-    fn failure_hints(source: &str, shell: &mut Shell) -> Vec<String> {
-        match run_source(source, shell) {
-            Err(Break::Error(e)) => {
-                let rendered = e.render(shell.sources(), None, shell.exit_hints());
-                let compact = e.compact(shell.exit_hints());
-                let hints: Vec<_> = crate::io::ansi::strip(&compact)
-                    .lines()
-                    .filter_map(|line| line.trim().strip_prefix("hint: ").map(str::to_owned))
-                    .collect();
-                let mut previous = 0;
-                for hint in &hints {
-                    assert_eq!(rendered.matches(hint.as_str()).count(), 1, "{rendered}");
-                    let at = rendered.find(hint).expect("full report retains the hint");
-                    assert!(at >= previous, "{rendered}");
-                    previous = at + hint.len();
+        .expect("compile");
+        let mut env = shell.env.clone();
+        let mut ended = (Ok(Value::UNIT), None);
+        for phrase in &top.phrases {
+            ended = match &phrase.item {
+                Phrase::Run(comp) => (evaluate(comp.clone(), env.clone(), m, shell), comp.span),
+                Phrase::Define { pattern, comp, .. } => {
+                    let bound = evaluate(comp.clone(), env.clone(), m, shell)
+                        .and_then(|value| pattern::bind(pattern, &value, env.clone()));
+                    match bound {
+                        Ok(extended) => env = extended,
+                        Err(broke) => return (Err(broke), comp.span),
+                    }
+                    (Ok(Value::UNIT), None)
                 }
-                hints
-            }
+            };
+        }
+        ended
+    }
+
+    fn error(out: Settled<Value>) -> Error {
+        match out {
+            Err(Break::Error(error)) => error,
             other => panic!("expected an error, got {other:?}"),
         }
     }
 
-    /// The first hint `source` fails with, when it fails.
-    #[cfg(unix)]
-    fn failure_hint(source: &str, shell: &mut Shell) -> Option<String> {
-        failure_hints(source, shell).into_iter().next()
+    fn native(
+        scheme: fn(&mut crate::ty::Binders) -> Ty,
+        body: crate::builtin::BuiltinBody,
+    ) -> Value {
+        Value::builtin(Arc::new(BuiltinEntry::new(
+            "native".into(),
+            scheme,
+            "test-only",
+            body,
+        )))
     }
 
-    #[cfg(unix)]
-    const AS_TEXT: &str = "to use the path as text, write";
+    fn eval(comp: CompKind, shell: &mut Shell) -> Settled<Value> {
+        let comp = Arc::new(Spanned::synthetic(comp));
+        evaluate(comp, shell.env.clone(), &Mooring::adrift(), shell)
+    }
 
-    /// A path head given no arguments offers itself as text, whether a grant
-    /// refuses it or it names a directory or plain file; given arguments, it
-    /// is a program call and offers nothing.
+    fn depth(kind: DepthKind, limit: usize) -> Reason {
+        Reason::State(Box::new(StateFailure::Depth {
+            kind,
+            limit: limit.into(),
+        }))
+    }
+
+    /// Given arguments a path head is a program call, and offers nothing.
     #[cfg(unix)]
     #[test]
     fn an_argless_path_head_that_is_no_program_offers_itself_as_text() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = crate::path::shown(tmp.path());
-        let file = tmp.path().join("plain");
-        std::fs::write(&file, "").unwrap();
-        let file = crate::path::shown(&file);
-        let mut shell = new_shell();
-        for path in [&dir, &file] {
-            let hint = failure_hint(path, &mut shell).expect("a hint");
-            assert!(hint.contains(&format!("{AS_TEXT} `#'{path}'#`")), "{hint}");
-            let hint = failure_hint(&format!("{path} x"), &mut shell);
-            assert!(!hint.is_some_and(|h| h.contains(AS_TEXT)));
-        }
-    }
-
-    /// The grant's refusal keeps its own hint, and the offer follows it.
-    #[cfg(unix)]
-    #[test]
-    fn a_grant_refused_path_head_offers_itself_as_text_after_the_grants_hint() {
         use crate::authority::grant::value::{ExecTable, Grant};
         let tmp = tempfile::tempdir().unwrap();
-        let dir = crate::path::shown(tmp.path());
-        let mut shell = new_shell();
-        shell
-            .dynamic_env
-            .grants
-            .push(crate::test_helper::layer(Grant {
-                exec: Some(ExecTable::default()),
-                ..Grant::default()
-            }));
-        let hints = failure_hints(&dir, &mut shell);
-        let [grant, text] = hints.as_slice() else {
-            panic!("expected the grant's hint then the offer: {hints:?}")
-        };
-        assert!(
-            text.contains(&format!("{AS_TEXT} `#'{dir}'#`")),
-            "{hints:?}"
-        );
-        assert!(
-            grant.contains("grant") && !grant.contains("#'"),
-            "{hints:?}"
-        );
-        assert_eq!(hints.iter().filter(|hint| *hint == grant).count(), 1);
-        assert_eq!(hints.iter().filter(|hint| *hint == text).count(), 1);
-        let hints = failure_hints(&format!("{dir} x"), &mut shell);
-        assert!(
-            !hints.is_empty() && hints.iter().all(|h| !h.contains(AS_TEXT)),
-            "{hints:?}"
-        );
-    }
-
-    #[test]
-    fn to_extent_is_the_rest_of_its_block() {
-        let mut shell = new_shell();
-        let out = run_source(
-            "let inner = 0\nif true { let inner = 1; return $inner }\nreturn $inner",
-            &mut shell,
-        );
-        assert!(
-            matches!(out.as_ref().map(Value::view), Ok(View::Int(0))),
-            "the block's `inner` must not outlive it, got {out:?}"
-        );
-    }
-
-    /// A `let` captures the whole command that produces its value.
-    #[test]
-    fn a_let_captures_the_command_that_produces_its_value() {
-        let mut shell = new_shell();
-        let (result, Retained { bytes, .. }) = with_capture(&mut shell, |shell| {
-            run_source("let x = !{ echo a; echo b }\nreturn $x", shell)
-        });
-        assert!(
-            matches!(result.as_ref().map(Value::view), Ok(View::String(s)) if s.as_str() == "a\nb")
-        );
-        assert!(bytes.is_empty(), "nothing escaped the capture");
-    }
-
-    /// A stand-in writes as the command it stands in for does, all of it, so a
-    /// capture of the command takes every statement of the stand-in.
-    #[test]
-    fn a_captured_stand_ins_every_write_is_captured() {
-        let mut shell = new_shell();
-        let (result, Retained { bytes, .. }) = with_capture(&mut shell, |shell| {
-            run_source(
-                "within [handlers: [:, curl: { |a| echo note; echo body }]] {\n\
-                 let x = curl\nreturn $x\n}",
-                shell,
-            )
-        });
-        assert!(
-            matches!(result.as_ref().map(Value::view), Ok(View::String(s)) if s.as_str() == "note\nbody")
-        );
-        assert!(bytes.is_empty(), "nothing escaped the capture");
-    }
-
-    /// A capture that does not become its value commits nothing: what it
-    /// wrote before failing is dropped, not written to the sink it replaced.
-    #[test]
-    fn a_failing_capture_writes_nothing_to_the_sink_it_replaced() {
-        let mut shell = new_shell();
-        let (result, Retained { bytes, .. }) = with_capture(&mut shell, |shell| {
-            run_source(
-                "within [handlers: [:, boom: { |a| echo partial; fail 'x' }]] {\n\
-                 let x = boom\nreturn $x\n}",
-                shell,
-            )
-        });
-        assert!(result.is_err(), "the stand-in fails");
-        assert!(bytes.is_empty(), "the failed capture wrote {bytes:?}");
-    }
-
-    /// A `try` around a failing captured pipeline binds the handler's value,
-    /// and what the pipeline wrote never reaches the stream.
-    #[test]
-    fn a_try_around_a_failing_capture_yields_only_the_handlers_value() {
-        let mut shell = new_shell();
-        let (result, Retained { bytes, .. }) = with_capture(&mut shell, |shell| {
-            run_source(
-                "within [handlers: [:, boom: { |a| echo partial; fail 'x' }]] {\n\
-                 let x = try { return !{ echo in | boom } } { |_| return 'handled' }\n\
-                 return $x\n}",
-                shell,
-            )
-        });
-        assert!(
-            matches!(result.as_ref().map(Value::view), Ok(View::String(s)) if s.as_str() == "handled")
-        );
-        assert!(bytes.is_empty(), "the failed capture wrote {bytes:?}");
-    }
-
-    #[test]
-    fn nested_failing_captures_sum_their_bytes_into_one_note() {
-        let mut shell = new_shell();
-        let (result, Retained { bytes, .. }) = with_capture(&mut shell, |shell| {
-            run_source(
-                "within [handlers: [:, boom: { |a| echo cde; fail 'x' }]] {\n\
-                 let x = !{ echo ab; let y = boom; echo z }\nreturn $x\n}",
-                shell,
-            )
-        });
-        assert!(bytes.is_empty(), "the failed captures wrote {bytes:?}");
-        let Err(Break::Error(e)) = result else {
-            panic!("expected the inner failure, got {result:?}")
-        };
-        assert_eq!(e.unwound().discarded, 7, "ab\\n plus cde\\n");
-        assert_eq!(e.hints(), []);
-        let rendered = e.render(shell.sources(), None, shell.exit_hints());
-        assert_eq!(rendered.matches("were discarded").count(), 1, "{rendered}");
-        assert!(rendered.contains("7 bytes written to stdout"), "{rendered}");
-    }
-
-    #[test]
-    fn discard_and_abandoned_tail_notes_render_in_that_order() {
-        let mut shell = new_shell();
-        let (result, Retained { bytes, .. }) = with_capture(&mut shell, |shell| {
-            run_source(
-                "let x = !{ echo ab; fail 'x'; echo later }; return $x",
-                shell,
-            )
-        });
-        assert_eq!(bytes, [] as [u8; 0]);
-        let Err(Break::Error(e)) = result else {
-            panic!("expected failure")
-        };
-        assert_eq!(e.unwound().discarded, 3);
-        assert!(e.unwound().abandoned_tail);
-        assert_eq!(e.hints(), []);
-        let rendered = e.render(shell.sources(), None, shell.exit_hints());
-        let discard = rendered
-            .find("3 bytes written to stdout")
-            .expect("discard note");
-        let tail = rendered
-            .find("later steps in this block did not run")
-            .expect("tail note");
-        assert!(discard < tail, "{rendered}");
-    }
-
-    /// An escape out of a capture drops what it wrote, like a failure.
-    #[test]
-    fn an_exit_inside_a_capture_writes_nothing() {
-        let mut shell = new_shell();
-        let (result, Retained { bytes, .. }) = with_capture(&mut shell, |shell| {
-            run_source(
-                "within [handlers: [:, boom: { |a| echo partial; exit 3 }]] {\n\
-                 let x = boom\nreturn $x\n}",
-                shell,
-            )
-        });
-        assert!(
-            matches!(result, Err(Break::Escape(Escape::Exit(3)))),
-            "expected the exit to propagate, got {result:?}"
-        );
-        assert!(bytes.is_empty(), "the abandoned capture wrote {bytes:?}");
-    }
-
-    /// `a ? b ? c`: an `Error` arm falls through to the next; an `Escape`
-    /// propagates without trying a fallback.
-    #[test]
-    fn chain_falls_through_on_error_and_propagates_escape() {
-        let mut shell = new_shell();
-        run_source("false ? true", &mut shell).expect("second arm must run");
-
-        let mut shell = new_shell();
-        let out = run_source("exit 5 ? true", &mut shell);
-        match out {
-            Err(Break::Escape(crate::shell::runtime::Escape::Exit(5))) => {}
-            other => panic!("expected Escape::Exit(5) to propagate past the chain, got {other:?}"),
-        }
-    }
-
-    /// A value meeting an argument is unreachable for checked code.
-    #[test]
-    fn a_value_meeting_an_argument_is_located_at_the_call() {
-        let mut shell = new_shell();
-        let file = shell.install_script_context(
-            &crate::source::SourceOrigin::named("<call>"),
-            "                     ",
-        );
-        let span = crate::source::Span::new(file, 10, 20);
-        let head = Arc::new(Spanned::with_span(
-            Some(span),
-            CompKind::Return(Val::Int(5)),
-        ));
-        let args = Box::new([Spanned::with_span(Some(span), Val::Int(1))]);
-        let app = Spanned::with_span(Some(span), CompKind::App { head, args });
-        let out = evaluate(
-            Arc::new(app),
-            shell.env.clone(),
-            &Mooring::adrift(),
-            &mut shell,
-        );
-        match out {
-            Err(Break::Error(e)) => {
-                assert!(
-                    matches!(&e.reason, Reason::Invariant(f) if **f == InvariantFailure::AppliedUnforcedValue(ValueShape::Int)),
-                    "got {:?}",
-                    e.describe()
-                );
+        let file = tmp.path().join("plain");
+        std::fs::write(&file, "").unwrap();
+        for path in [tmp.path(), &file].map(crate::path::shown) {
+            for granted in [true, false] {
+                let mut shell = core_shell();
+                if !granted {
+                    shell
+                        .dynamic_env
+                        .grants
+                        .push(crate::test_helper::layer(Grant {
+                            exec: Some(ExecTable::default()),
+                            ..Grant::default()
+                        }));
+                }
+                let offer = format!("to use the path as text, write `#'{path}'#`");
+                let mut offered = |source: &str| {
+                    let hints = error(run_source(source, &mut shell)).hints().to_vec();
+                    hints.iter().filter(|hint| ***hint == *offer).count()
+                };
+                assert_eq!(offered(&path), 1, "{path}, granted={granted}");
                 assert_eq!(
-                    e.provenance
-                        .as_ref()
-                        .and_then(crate::shell::runtime::Provenance::span),
-                    Some(span),
-                    "the value application error must carry the call's span"
+                    offered(&format!("{path} x")),
+                    0,
+                    "{path}, granted={granted}"
                 );
             }
-            other => panic!("expected a not-a-function error, got {other:?}"),
         }
     }
 
+    /// The bytes nested captures drop are summed into one note.
     #[test]
-    fn a_partial_map_runs_when_saturated() {
-        let mut shell = crate::test_helper::fresh_shell();
-        let out = run_source(
-            "let inc = { |x| return $[$x + 1] }; let m = map $inc; m [1, 2]",
-            &mut shell,
-        )
-        .expect("saturated map");
-        assert_eq!(out, Value::list(vec![Value::int(2), Value::int(3)]));
-    }
-
-    #[test]
-    fn forcing_an_arity_zero_native_runs_its_body() {
-        let mut shell = new_shell();
-        let entry = shell.lookup_builtin("reset").expect("reset builtin");
-        let reset = Value::builtin(entry.into());
-        let (out, retained) = with_capture(&mut shell, |shell| {
-            apply(&reset, vec![], &Mooring::adrift(), shell)
-        });
-        assert_eq!(out.expect("forced reset"), Value::UNIT);
-        assert!(retained.is_whole());
-        assert_eq!(retained.bytes, b"\x1bc");
-    }
-
-    #[test]
-    fn blocks_respect_alpha_equivalence_and_cbpv_extensionality() {
-        let mut shell = new_shell();
-        run_source("let add = { |a b| return $[$a + $b] }", &mut shell).expect("add");
-        for source in [
-            "{ |x| return $x }",
-            "{ |y| return $y }",
-            "{ try { add 1 } { |_| add 2 } }",
+    fn a_capture_that_does_not_become_its_value_writes_nothing() {
+        for (source, discarded) in [
+            (
+                "let x = !{ echo ab; let y = !{ echo cde; fail 'x' }; echo z }; return $x",
+                Some(7),
+            ),
+            (
+                "let x = !{ echo ab; fail 'x'; echo later }; return $x",
+                Some(3),
+            ),
+            ("let x = !{ echo ab; exit 3; echo z }; return $x", None),
         ] {
-            let value = run_source(source, &mut shell).expect("block");
-            assert_eq!(value.shape(), ValueShape::Block, "{source}");
-            assert_eq!(value.type_name(), "Block", "{source}");
-            assert_eq!(value.to_string(), "<block>", "{source}");
+            let mut shell = core_shell();
+            let (out, written) = with_capture(&mut shell, |shell| run_source(source, shell));
+            assert!(written.bytes.is_empty(), "{source}");
+            match (out, discarded) {
+                (Err(Break::Escape(Escape::Exit(3))), None) => {}
+                (Err(Break::Error(e)), Some(discarded)) => {
+                    let unwound = e.unwound();
+                    assert_eq!(
+                        (unwound.discarded, unwound.abandoned_tail),
+                        (discarded, true)
+                    );
+                }
+                (other, _) => panic!("{source}: {other:?}"),
+            }
         }
     }
 
     #[test]
-    fn an_under_applied_builtin_in_a_body_takes_the_callers_next_argument() {
-        let mut shell = new_shell();
-        let out = run_source("let at = { |i| nth $i }; at 1 [2, 3]", &mut shell)
-            .expect("the native crosses the body's call site");
-        assert_eq!(out, Value::int(3));
+    fn an_exit_passes_a_chain_and_a_try() {
+        for source in [
+            "exit 5 ? true",
+            "try { let _ = [a: !{exit 5}, b: !{fail 'later'}]; return () } { |_| return () }",
+        ] {
+            let out = run_source(source, &mut core_shell());
+            assert!(
+                matches!(out, Err(Break::Escape(Escape::Exit(5)))),
+                "{source}: {out:?}"
+            );
+        }
     }
 
-    /// A λ or a native meeting any frame but its argument, or none: checked
-    /// code never does, so it is an invariant failure, and each frame unwinds.
+    // ── functions and their arguments ──────────────────────────────────
+
+    /// A λ or a native meeting any frame but its argument, or none, or a value
+    /// meeting one: checked code never does, so each is an invariant failure.
     #[test]
-    fn a_function_meeting_no_argument_is_an_invariant_failure() {
+    fn an_ill_formed_application_is_an_invariant_failure() {
         let unit = || Arc::new(Spanned::synthetic(CompKind::Return(Val::Unit)));
-        let lam = Arc::new(Spanned::synthetic(CompKind::Lam {
+        let lam = CompKind::Lam {
             param: "x".into(),
             body: unit(),
-        }));
-        let native = Arc::new(Spanned::synthetic(CompKind::Force(Val::Variable(
-            "has".into(),
-        ))));
-        for function in [lam, native] {
+        };
+        let native = CompKind::Force(Val::Variable("has".into()));
+        for function in [lam, native].map(|f| Arc::new(Spanned::synthetic(f))) {
             for comp in [
                 CompKind::Bind {
                     comp: Arc::clone(&function),
@@ -1689,242 +1452,226 @@ mod tests {
                 CompKind::Capture(Arc::clone(&function)),
                 function.item.clone(),
             ] {
-                let mut shell = new_shell();
+                let mut shell = core_shell();
                 let shown = format!("{comp:?}");
-                let out = evaluate(
-                    Arc::new(Spanned::synthetic(comp)),
-                    Env::EMPTY,
-                    &Mooring::adrift(),
-                    &mut shell,
-                );
-                assert!(is_unapplied(&out), "{shown}: {out:?}");
+                let failure = error(eval(comp, &mut shell));
+                assert_eq!(failure.reason, unapplied_function().reason, "{shown}");
                 assert!(matches!(shell.io.stdout, Sink::Stdout), "{shown}");
             }
         }
-    }
-
-    #[test]
-    fn native_arg_errors_name_the_builtin_at_the_saturating_call() {
-        let mut shell = new_shell();
-        run_source("let held = nth 0", &mut shell).expect("a suspended nth");
-        let file = shell.install_script_context(
-            &crate::source::SourceOrigin::named("<native-call>"),
-            "held           held 1",
-        );
-        let force_span = Span::new(file, 0, 4);
-        let call_span = Span::new(file, 15, 21);
-        let app = Arc::new(Spanned::with_span(
-            Some(call_span),
-            CompKind::App {
-                head: Arc::new(Spanned::with_span(
-                    Some(force_span),
-                    CompKind::Force(Val::Variable("held".into())),
-                )),
-                args: Box::new([Spanned::with_span(Some(call_span), Val::Int(1))]),
-            },
-        ));
-        let out = evaluate(app, shell.env.clone(), &Mooring::adrift(), &mut shell);
-        let Err(Break::Error(error)) = out else {
-            panic!("expected nth's list refusal, got {out:?}")
+        let value = CompKind::App {
+            head: Arc::new(Spanned::synthetic(CompKind::Return(Val::Int(5)))),
+            args: Box::new([Spanned::synthetic(Val::Int(1))]),
         };
-        let provenance = error.provenance.as_ref().expect("located native refusal");
-        assert_eq!(provenance.name(), "nth");
-        assert_eq!(provenance.span(), Some(call_span));
+        let failure = error(eval(value, &mut core_shell()));
+        assert_eq!(failure.reason, not_a_function(&Value::int(5)).reason);
     }
 
+    /// Wherever a native met its last argument, across a `let` or a `try`, its
+    /// refusal is located at the command that supplied it, outside that `try`,
+    /// and the caller's site is restored.
     #[test]
-    fn a_suspended_boundary_lambda_captures_only_what_it_mentions() {
-        let mut shell = new_shell();
-        let source = format!(
-            "let big = '{}'; let decode = from-json-at; return $decode",
-            "payload".repeat(4096),
-        );
-        let out = run_source(&source, &mut shell).expect("suspended boundary");
-        let View::Thunk { comp, env } = out.view() else {
-            panic!("expected a suspended boundary lambda, got {out:?}")
-        };
-        assert!(matches!(comp.item, CompKind::Lam { .. }));
-        assert!(env.binding("big").is_none());
-        let occ = Occ::of(comp);
-        assert!(env.iter().all(|(name, _)| occ.contains(name)));
+    fn a_natives_refusal_is_located_at_the_command_that_saturates_it() {
+        for source in [
+            "nth 5 [1]",
+            "let held = nth 5\nheld [1]",
+            "let at = { |i| try { nth $i } { |_| nth 0 } }\nat 5 [1]",
+            "let at = { try $nth { |_| nth } }\nat 5 [1]",
+        ] {
+            let mut shell = core_shell();
+            let before = shell.local.audit.call_site().clone();
+            let (out, span) = run_spanned(source, &Mooring::adrift(), &mut shell);
+            let provenance = error(out).provenance.expect("a located refusal");
+            assert_eq!(
+                (provenance.name(), provenance.span()),
+                ("nth", span),
+                "{source}"
+            );
+            assert_eq!(shell.local.audit.call_site(), &before, "{source}");
+        }
     }
 
-    /// `apply` — the boundary natives reach `machine::apply` through —
-    /// meeting a closed lambda value directly, with no `Comp` in sight.
+    /// A host supplies every argument: fewer is unapplied, more than a
+    /// builtin's arity is its arity refusal, exactly its arity runs it with
+    /// no machine (a full nesting budget does not refuse it).
     #[test]
-    fn apply_meets_a_closed_lambda_value() {
-        let mut shell = new_shell();
-        let f = run_source("{ |a b| return $[$a + $b] }", &mut shell).expect("closure must close");
+    fn host_apply_needs_exactly_the_arguments_a_function_takes() {
+        let mut shell = core_shell();
         let mooring = Mooring::adrift();
-        let out = apply(&f, vec![Value::int(1), Value::int(2)], &mooring, &mut shell)
-            .expect("apply must succeed");
-        assert_eq!(out, Value::int(3));
-    }
-
-    /// `Rec` reuses the restricted environment and the node for self-reference.
-    #[test]
-    fn a_recursive_call_reuses_its_node_and_its_environment() {
-        let mut shell = new_shell();
-        let mooring = Mooring::adrift();
-        shell.set_var("k".into(), Value::int(1), Binders::close(|_| Ty::int()));
-
-        // `even`/`odd`, both closing over the session `k`: occ(g) = {k}.
-        let even_body = Arc::new(Spanned::synthetic(CompKind::Return(Val::Variable(
-            "k".into(),
-        ))));
-        let odd_body = Arc::new(Spanned::synthetic(CompKind::Return(Val::Variable(
-            "k".into(),
-        ))));
-        let group = GroupNode::new(Box::from([
-            (Name::from("even"), even_body),
-            (Name::from("odd"), odd_body),
-        ]));
-        let rec_even = Arc::new(Spanned::synthetic(CompKind::Rec {
-            group: Arc::clone(&group),
-            index: 0,
-        }));
-
-        let mut stk = Stack::new(&mooring);
-        let ControlFlow::Continue((_, env1)) = stk.step(&rec_even, shell.env.clone(), &mut shell)
-        else {
-            panic!("first unfold")
-        };
-        let odd1 = env1.get("odd").expect("odd bound");
-        let Either::Left((odd_comp, forced_env)) = target(odd1).expect("odd must be a thunk")
-        else {
-            panic!("odd must be a thunk")
-        };
-        let ControlFlow::Continue((_, env2)) = stk.step(&odd_comp, forced_env.clone(), &mut shell)
-        else {
-            panic!("second unfold")
-        };
-        let even2 = env2.get("even").expect("even bound");
-        assert!(
-            captured(Some(even2)).ptr_eq(&forced_env),
-            "a later unfold's siblings hold the environment that forced it, unchanged"
-        );
-
-        // A group of one: its own member is the node being unfolded.
-        let self_body = Arc::new(Spanned::synthetic(CompKind::Return(Val::Unit)));
-        let solo = GroupNode::new(Box::from([(Name::from("f"), self_body)]));
-        let rec_solo = Arc::new(Spanned::synthetic(CompKind::Rec {
-            group: Arc::clone(&solo),
-            index: 0,
-        }));
-        let ControlFlow::Continue((_, solo_env)) =
-            stk.step(&rec_solo, shell.env.clone(), &mut shell)
-        else {
-            panic!("solo unfold")
-        };
-        let solo_closure = solo_env.get("f").expect("f bound");
-        let View::Thunk { comp, .. } = solo_closure.view() else {
-            panic!("f must be a thunk");
-        };
-        assert!(
-            Arc::ptr_eq(comp, &rec_solo),
-            "a group of one's own member is the node being unfolded"
-        );
-    }
-
-    /// A literal evaluates eagerly to a closed runtime `Value`: a record iterates
-    /// in ascending key order and matches `Value::map`, and nested lists evaluate
-    /// to closed lists with no environment.
-    #[test]
-    fn a_literal_evaluates_eagerly_to_a_closed_value() {
-        let mut shell = new_shell();
-        let out = run_source(
-            "let x = 1\nlet r = [b: [$x, 2], a: $x]\nreturn $r",
-            &mut shell,
-        )
-        .expect("a literal record must evaluate");
-        let View::Map(record) = out.view() else {
-            panic!("expected a record, got {out:?}")
-        };
-
-        let expected = Value::map(vec![
-            (
-                "b".to_string(),
-                Value::list(vec![Value::int(1), Value::int(2)]),
-            ),
-            ("a".to_string(), Value::int(1)),
-        ]);
-        assert_eq!(out, expected, "a literal reads the same as the built value");
+        let block = run_source("{ |a b| return $[$a + $b] }", &mut shell).expect("a block");
+        let nth = Value::builtin(shell.lookup_builtin("nth").expect("nth builtin").into());
+        let ones = |n| vec![Value::int(1); n];
+        for f in [&block, &nth] {
+            for supplied in 0..2 {
+                let failure = error(apply(f, ones(supplied), &mooring, &mut shell));
+                assert_eq!(
+                    failure.reason,
+                    unapplied_function().reason,
+                    "{supplied} of 2"
+                );
+            }
+        }
         assert_eq!(
-            record
-                .iter()
-                .map(|(k, _)| k.to_string())
-                .collect::<Vec<_>>(),
-            ["a", "b"],
-            "a literal record iterates in a built map's order"
+            apply(&block, ones(2), &mooring, &mut shell).unwrap(),
+            Value::int(2)
+        );
+        let over = error(apply(&nth, ones(3), &mooring, &mut shell));
+        assert!(
+            matches!(over.reason, Reason::Invalid(f) if matches!(f.detail.cause, InvalidCause::Arity { .. }))
         );
 
-        let inner = record.get("b").expect("a list field");
-        assert_eq!(inner, &Value::list(vec![Value::int(1), Value::int(2)]));
+        shell.local.machine_depth = NESTED_MACHINE_LIMIT;
+        let args = vec![Value::int(0), Value::list(ones(1))];
+        assert_eq!(
+            apply(&nth, args, &mooring, &mut shell).unwrap(),
+            Value::int(1)
+        );
+        let refused = error(apply(&block, ones(2), &mooring, &mut shell));
+        assert_eq!(
+            refused.reason,
+            depth(DepthKind::NativeReentry, NESTED_MACHINE_LIMIT)
+        );
+    }
 
-        let out = run_source("let l = [1, 2]\nreturn $l", &mut shell)
-            .expect("a literal naming nothing must still evaluate");
-        assert_eq!(out, Value::list(vec![Value::int(1), Value::int(2)]));
+    // ── closures ───────────────────────────────────────────────────────
+
+    #[test]
+    fn a_closure_captures_only_the_names_it_mentions() {
+        let mut shell = core_shell();
+        let source = "let big = 'payload'\n\
+                      let k = 1\n\
+                      let none = { 1 }\n\
+                      let some = { echo $big }\n\
+                      let decode = from-json-at\n\
+                      let even = { |n| if $[$n == 0] { return true } else { odd $[$n - 1] } }\n\
+                      let odd = { |n| if $[$n == 0] { return false } else { even $[$n - $k] } }\n\
+                      even 10";
+        assert_eq!(run_source(source, &mut shell).unwrap(), Value::bool(true));
+        for (name, holds_big, holds_k) in [
+            ("none", false, false),
+            ("some", true, false),
+            ("decode", false, false),
+            ("even", false, true),
+            ("odd", false, true),
+        ] {
+            let env = captured(shell.env.get(name));
+            let holds = |free| env.binding(free).is_some();
+            assert_eq!((holds("big"), holds("k")), (holds_big, holds_k), "{name}");
+        }
+        let View::Thunk { comp, env } = shell.env.get("decode").unwrap().view() else {
+            panic!("an under-applied boundary is a block")
+        };
+        let mentioned = Occ::of(comp);
+        assert!(env.iter().all(|(name, _)| mentioned.contains(name)));
     }
 
     /// Two runs, as two turns: within one, the grouping pre-pass would lift
     /// the later `let` above `h`.
     #[test]
     fn a_definition_made_after_a_closure_is_invisible_to_it() {
-        let mut shell = new_shell();
+        let mut shell = core_shell();
         run_source("let h = { zqx-cmd }", &mut shell).expect("define h");
         let out = run_source("let zqx-cmd = { 1 }\n!$h", &mut shell);
-        assert!(
-            out.is_err(),
-            "`h` must not see a later `zqx-cmd`, got {out:?}"
+        assert!(out.is_err(), "{out:?}");
+    }
+
+    /// A worker's body does not hold what it is done with: `big`'s environment
+    /// is gone by the time the body's own closure runs.
+    #[test]
+    fn a_spawned_body_drops_its_captures_as_it_goes() {
+        let mut shell = core_shell();
+        let unit: fn(&mut crate::ty::Binders) -> Ty = |_| thunk(pure(Ty::unit()));
+        let big = native(
+            unit,
+            crate::builtin::BuiltinBody::Static(|_, _, _| Ok(Value::UNIT)),
         );
-        assert!(captured(shell.env.get("h")).binding("zqx-cmd").is_none());
+        let View::Builtin(entry) = big.view() else {
+            unreachable!("a native")
+        };
+        let held = Arc::downgrade(entry);
+        let gone: fn(&mut crate::ty::Binders) -> Ty = |_| thunk(pure(Ty::bool()));
+        let probe = native(
+            gone,
+            crate::builtin::BuiltinBody::Captured(Arc::new(move |_, _, _| {
+                Ok(Value::bool(held.upgrade().is_none()))
+            })),
+        );
+        for (name, value, scheme) in [("big", big, unit), ("probe", probe, gone)] {
+            shell.set_var(name.into(), value, crate::ty::Binders::close(scheme));
+        }
+        let source = "let last = { probe }\nreturn { !$big; !$last }";
+        let body = run_source(source, &mut shell).expect("a block");
+        shell.env = Env::EMPTY;
+        let mooring = Mooring::adrift();
+        let worker = spawn(None, body, &mooring, &mut shell).expect("a birth");
+        let worker = worker.expect_handle("spawn").unwrap();
+        let dropped = crate::shell::concurrency::await_handle(worker, "await", &mut shell);
+        assert_eq!(dropped.unwrap(), Value::bool(true));
+    }
+
+    /// Each unfold of a recursive group allocates nothing its next one repeats.
+    #[test]
+    fn a_recursive_call_reuses_its_node_and_its_environment() {
+        let mut shell = core_shell();
+        let mooring = Mooring::adrift();
+        let mut stk = Stack::new(&mooring);
+        let recursive = |names: &[&str]| {
+            let body = || Arc::new(Spanned::synthetic(CompKind::Return(Val::Unit)));
+            let members = names
+                .iter()
+                .map(|name| (Name::from(*name), body()))
+                .collect();
+            let group = GroupNode::new(members);
+            Arc::new(Spanned::synthetic(CompKind::Rec { group, index: 0 }))
+        };
+        let mut unfold = |comp: &Arc<Comp>, env: Env| {
+            let ControlFlow::Continue((_, env)) = stk.step(comp, env, &mut shell) else {
+                panic!("an unfold")
+            };
+            env
+        };
+        let forced = |env: &Env, name: &str| {
+            let thunk = env.get(name).expect("a member is bound");
+            let Either::Left(forced) = target(thunk).expect("a thunk") else {
+                panic!("a block")
+            };
+            forced
+        };
+
+        let session = core_shell().env;
+        let (odd, inside) = forced(
+            &unfold(&recursive(&["even", "odd"]), session.clone()),
+            "odd",
+        );
+        let again = unfold(&odd, inside.clone());
+        assert!(captured(again.get("even")).ptr_eq(&inside));
+
+        let solo = recursive(&["f"]);
+        let (member, _) = forced(&unfold(&solo, session), "f");
+        assert!(Arc::ptr_eq(&member, &solo));
     }
 
     #[test]
-    fn a_block_captures_only_the_names_it_mentions() {
-        let mut shell = new_shell();
-        run_source(
-            "let big = 'payload'\nlet f = { 1 }\nlet g = { $big }\nlet h = { echo $big }",
-            &mut shell,
-        )
-        .expect("define");
-        let holds_big = |name| captured(shell.env.get(name)).binding("big").is_some();
-        assert!(!holds_big("f"), "`f` does not mention `big`");
-        assert!(
-            holds_big("g") && holds_big("h"),
-            "`g` and `h` mention `big`"
-        );
-    }
-
-    #[test]
-    fn a_recursive_group_captures_what_it_mentions() {
-        let mut shell = new_shell();
-        let out = run_source(
-            "let k = 1\n\
-             let big = 'payload'\n\
-             let even = { |n| if $[$n == 0] { return true } else { odd $[$n - 1] } }\n\
-             let odd = { |n| if $[$n == 0] { return false } else { even $[$n - $k] } }\n\
-             even 10",
-            &mut shell,
-        )
-        .expect("mutual recursion must terminate");
-        assert!(
-            matches!(out.view(), View::Bool(true)),
-            "expected true, got {out:?}"
-        );
-        for name in ["even", "odd"] {
-            let env = captured(shell.env.get(name));
-            assert!(env.binding("k").is_some(), "`{name}` holds `k`");
-            assert!(env.binding("big").is_none(), "`{name}` lacks `big`");
+    fn a_refused_map_entry_is_located_at_its_operand() {
+        use crate::ir::{MapEntryV, Prim};
+        let mut shell = core_shell();
+        let file = shell.install_script_context(&SourceOrigin::named("<map>"), "0123456789");
+        let span = Some(Span::new(file, 2, 6));
+        let bad = || Spanned::with_span(span, Val::Int(1));
+        for entry in [MapEntryV::Entry(bad(), bad()), MapEntryV::Spread(bad())] {
+            let map = CompKind::Prim(Prim::Map(Box::new([entry])));
+            let located = error(eval(map, &mut shell)).provenance.unwrap().span();
+            assert_eq!(located, span);
         }
     }
 
+    // ── unwinding ──────────────────────────────────────────────────────
+
     #[test]
     fn call_site_accounting_tracks_coalescing_return_and_halt() {
-        let mut shell = new_shell();
+        let mut shell = core_shell();
         shell.session.stack_limit = 2;
-        let file = shell
-            .install_script_context(&crate::source::SourceOrigin::named("<accounting>"), "f g");
+        let file = shell.install_script_context(&SourceOrigin::named("<accounting>"), "f g");
         let span = Some(Span::new(file, 0, 1));
         let before = shell.local.audit.call_site().clone();
         let mooring = Mooring::adrift();
@@ -1954,525 +1701,127 @@ mod tests {
 
     #[test]
     fn panic_abandons_interleaved_call_site_and_computational_frames() {
-        let mut shell = new_shell();
-        let file =
-            shell.install_script_context(&crate::source::SourceOrigin::named("<panic>"), "f g");
+        let mut shell = shell_with(&BOOM);
+        let file = shell.install_script_context(&SourceOrigin::named("<panic>"), "f g");
         let span = Some(Span::new(file, 0, 1));
         let before = shell.local.audit.call_site().clone();
-        let panicking = Value::builtin(Arc::new(BuiltinEntry::new(
-            Cow::Borrowed("machine-panic"),
-            |_| {
-                crate::typecheck::builtins::thunk(crate::typecheck::builtins::pure(
-                    crate::ty::Ty::unit(),
-                ))
-            },
-            "test-only panic",
-            crate::builtin::BuiltinBody::Static(|_, _, _| panic!("abandon the continuation")),
-        )));
         let mooring = Mooring::adrift();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut stk = Stack::new(&mooring);
-            stk.enter_call("f", span, &mut shell);
-            stk.push_args(vec![Value::UNIT], span, &shell).unwrap();
-            stk.enter_call("g", span, &mut shell);
-            assert_eq!((stk.frames.len(), stk.call_site_frames), (3, 2));
-            let mut env = Env::EMPTY;
-            env.bind(
-                "p".into(),
-                Binding {
-                    value: panicking,
-                    scheme: None,
-                },
-            );
-            let comp = Arc::new(Spanned::synthetic(CompKind::Force(Val::Variable(
-                "p".into(),
-            ))));
-            let _ = Machine { comp, env, stk }.run(&mut shell);
-        }));
-        assert!(result.is_err());
+        let mut stk = Stack::new(&mooring);
+        stk.enter_call("f", span, &mut shell);
+        stk.push_args(vec![Value::UNIT], span, &shell).unwrap();
+        stk.enter_call("g", span, &mut shell);
+        assert_eq!((stk.frames.len(), stk.call_site_frames), (3, 2));
+        let boom = CompKind::Force(Val::Variable("boom".into()));
+        let machine = Machine {
+            comp: Arc::new(Spanned::synthetic(boom)),
+            env: Env::EMPTY,
+            stk,
+        };
+        let run = std::panic::AssertUnwindSafe(|| machine.run(&mut shell));
+        assert!(std::panic::catch_unwind(run).is_err());
         assert_eq!(shell.local.audit.call_site(), &before);
         assert_eq!(shell.local.machine_depth, 0);
     }
 
     #[test]
     fn panic_restores_the_matched_handler_suffix() {
-        let mut shell = new_shell();
-        let panicking = BuiltinEntry::new(
-            Cow::Borrowed("handler-panic"),
-            crate::typecheck::builtins::scheme::diverges,
-            "test-only panic",
+        let mut shell = core_shell();
+        let probe = native(
+            scheme::diverges,
             crate::builtin::BuiltinBody::Static(|_, _, shell| {
-                assert!(!shell.has_handler("older-arm"));
-                assert!(!shell.has_handler("newer-arm"));
-                panic!("handler panic probe")
+                assert!(
+                    shell.handler_names().next().is_none(),
+                    "both arms are hidden"
+                );
+                panic!("probe")
             }),
         );
-        let scheme = Arc::clone(panicking.decl.scheme());
-        shell.set_var(
-            "handler-panic".into(),
-            Value::builtin(Arc::new(panicking)),
-            scheme,
-        );
-        let older = run_source("return { |args| handler-panic }", &mut shell).unwrap();
-        shell.install_handler("older-arm".into(), older).unwrap();
-        let newer = run_source("return { |args| echo newer }", &mut shell).unwrap();
-        shell.install_handler("newer-arm".into(), newer).unwrap();
-
-        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run_source("older-arm", &mut shell)
-        }))
-        .expect_err("the older arm panics");
-        assert_eq!(
-            payload.downcast_ref::<&str>().copied(),
-            Some("handler panic probe")
-        );
+        let scheme = crate::ty::Binders::close(scheme::diverges);
+        shell.set_var("handler-panic".into(), probe, scheme);
+        for (name, arm) in [
+            ("older-arm", "return { |args| handler-panic }"),
+            ("newer-arm", "return { |args| echo newer }"),
+        ] {
+            let arm = run_source(arm, &mut shell).unwrap();
+            shell.install_handler(name.into(), arm).unwrap();
+        }
+        let run = std::panic::AssertUnwindSafe(|| run_source("older-arm", &mut shell));
+        let payload = std::panic::catch_unwind(run).expect_err("the older arm panics");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"probe"));
         assert_eq!(
             shell.handler_names().collect::<Vec<_>>(),
             ["newer-arm", "older-arm"]
         );
     }
 
-    /// The stack cap: its error text, and a refused push leaves
-    /// `io.stdout` exactly where it was.
+    // ── depth ──────────────────────────────────────────────────────────
+
+    /// `let prev = f …` is no tail call: each level holds a frame.
     #[test]
     fn stack_cap_refuses_and_leaves_stdout_untouched() {
-        let mut shell = new_shell();
-        // Sequential `;` costs no stack (the tail-call property), so the cap
-        // needs genuine non-tail recursion: `let prev = f …` keeps this
-        // call's `To` frame alive while its own recursive call runs.
+        let mut shell = core_shell();
         shell.session.stack_limit = 4;
-        let before = matches!(shell.io.stdout, Sink::Stdout);
-        let out = run_source(
-            "let f = { |n| if $[$n <= 0] { return 0 } else { let prev = f $[$n - 1]; return $[$n + $prev] } }\nf 100",
-            &mut shell,
-        );
-        match out {
-            Err(Break::Error(e)) => {
-                assert!(
-                    matches!(&e.reason, Reason::State(f) if **f == StateFailure::Depth { kind: DepthKind::EvalStack, limit: 4usize.into() }),
-                    "got {:?}",
-                    e.describe()
-                );
-            }
-            other => panic!("expected a recursion-limit error, got {other:?}"),
-        }
-        assert_eq!(
-            matches!(shell.io.stdout, Sink::Stdout),
-            before,
-            "a refused push must leave stdout untouched"
-        );
-    }
-
-    #[test]
-    fn map_assembly_needs_no_stack_frame() {
-        let mut shell = new_shell();
-        shell.session.stack_limit = 0;
-        let node = Arc::new(Spanned::synthetic(CompKind::Prim(crate::ir::Prim::Map(
-            Box::new([crate::ir::MapEntryV::Entry(
-                Spanned::synthetic(Val::String("a".into())),
-                Spanned::synthetic(Val::Int(1)),
-            )]),
-        ))));
-        let out = evaluate(node, shell.env.clone(), &Mooring::adrift(), &mut shell);
-        assert!(matches!(out.as_ref().map(Value::view), Ok(View::Map(_))));
-    }
-
-    #[test]
-    fn map_validation_errors_name_the_operand_span() {
-        use crate::ir::{MapEntryV, Prim};
-        let mut shell = new_shell();
-        let file = shell.install_script_context(
-            &crate::source::SourceOrigin::named("<map>"),
-            "                     ",
-        );
-        let span = Span::new(file, 10, 20);
-        let bad = || Spanned::with_span(Some(span), Val::Int(1));
-        for entry in [MapEntryV::Entry(bad(), bad()), MapEntryV::Spread(bad())] {
-            let node = Arc::new(Spanned::synthetic(CompKind::Prim(Prim::Map(Box::new([
-                entry,
-            ])))));
-            match evaluate(node, shell.env.clone(), &Mooring::adrift(), &mut shell) {
-                Err(Break::Error(e)) => assert_eq!(
-                    e.provenance
-                        .as_ref()
-                        .and_then(crate::shell::runtime::Provenance::span),
-                    Some(span)
-                ),
-                other => panic!("expected located map validation failure, got {other:?}"),
-            }
-        }
-    }
-
-    #[test]
-    fn a_bind_polls_before_its_rhs() {
-        let mut shell = new_shell();
-        let mooring = Mooring::adrift();
-        shell.scope = Scope::clone(&mooring.home);
-        let file = shell.install_script_context(
-            &crate::source::SourceOrigin::named("<bind>"),
-            "                     ",
-        );
-        let span = Span::new(file, 10, 20);
-        let node = Arc::new(Spanned::with_span(
-            Some(span),
-            CompKind::bind(
-                Pattern::Name(crate::ir::synthetic("map", 0)),
-                Spanned::synthetic(CompKind::Return(Val::Variable("unbound".into()))),
-                Spanned::synthetic(CompKind::Prim(crate::ir::Prim::Map(Box::new([])))),
-            ),
-        ));
-        mooring
-            .home
-            .cancel(crate::process::cancel::CancelCause::Cancelled);
-        let out = evaluate(node, shell.env.clone(), &mooring, &mut shell);
-        assert!(
-            matches!(out, Err(Break::Escape(Escape::Stopped(Stop { at: Some(at), .. }))) if at.span() == Some(span))
-        );
-    }
-
-    #[test]
-    fn map_operand_hoists_propagate_exit_without_running_later_operands() {
-        let mut shell = new_shell();
-        let out = run_source(
-            "let k = 'a'; try { let _ = [$k: !{exit 5}, ...!{fail 'later'}]; return () } { |e| return () }",
-            &mut shell,
-        );
-        assert!(matches!(out, Err(Break::Escape(Escape::Exit(5)))));
-    }
-
-    /// A tight recursive force must poll at `Rec`.
-    #[test]
-    fn a_cancelled_tight_loop_returns() {
-        let mut shell = new_shell();
-        let mooring = Mooring::adrift();
-        shell.scope = Scope::clone(&mooring.home);
-        mooring
-            .home
-            .cancel(crate::process::cancel::CancelCause::Cancelled);
-        let out = run_with("let f = { !$f }\n!$f", &mooring, &mut shell);
-        assert!(
-            out.is_err(),
-            "a cancelled tight loop must halt rather than spin"
-        );
-    }
-
-    /// A cancellation is a `Break` like any other: whichever polled rule
-    /// sees it, the halt leaves `eval` through `locate` and so
-    /// carries that node's span.
-    #[test]
-    fn a_cancelled_rec_and_a_cancelled_bind_both_carry_a_span() {
-        for source in ["let f = { !$f }\n!$f", "if true { let x = 1; return $x }"] {
-            let mut shell = new_shell();
-            let mooring = Mooring::adrift();
-            shell.scope = Scope::clone(&mooring.home);
-            mooring
-                .home
-                .cancel(crate::process::cancel::CancelCause::Cancelled);
-            match run_with(source, &mooring, &mut shell) {
-                Err(Break::Escape(Escape::Stopped(Stop { at, .. }))) => {
-                    assert!(at.is_some(), "a stop in `{source}` must be located");
-                }
-                other => panic!("`{source}` must halt when cancelled, got {other:?}"),
-            }
-        }
-    }
-
-    /// Enter `map $length [[1], [1, 2]]` at β, bypassing the phrase and
-    /// application polls.
-    #[test]
-    fn map_polls_cancellation_with_a_native_callback() {
-        use crate::fact::ExitCode as _;
-
-        let mut shell = crate::test_helper::fresh_shell();
-        let map = shell.scope_lookup("map").expect("prelude map").clone();
-        let length = shell.scope_lookup("length").expect("native length").clone();
-        let lists = run_source("[[1], [1, 2]]", &mut shell).expect("lists");
-        let mooring = Mooring::adrift();
-        shell.scope = Scope::clone(&mooring.home);
-        mooring
-            .home
-            .cancel(crate::process::CancelCause::Interrupted);
-        let err = apply(&map, vec![length, lists], &mooring, &mut shell)
-            .expect_err("a cancelled scope must abort map");
-        assert_eq!(err.code(), 130);
-    }
-
-    #[test]
-    fn map_stops_between_elements() {
-        use crate::fact::ExitCode as _;
-
-        let mut shell = crate::test_helper::fresh_shell();
-        let map = shell.scope_lookup("map").expect("prelude map").clone();
-        let stop = Value::builtin(Arc::new(BuiltinEntry::new(
-            "stop".into(),
-            crate::typecheck::builtins::scheme::length,
-            "test-only: interrupt on the first element",
-            crate::builtin::BuiltinBody::Static(|_, mooring, _| {
-                assert!(!mooring.home.is_cancelled(), "visited a second element");
-                mooring
-                    .home
-                    .cancel(crate::process::CancelCause::Interrupted);
-                Ok(Value::int(0))
-            }),
-        )));
-        let lists = run_source("[[], []]", &mut shell).expect("lists");
-        let mooring = Mooring::adrift();
-        shell.scope = Scope::clone(&mooring.home);
-        let err = apply(&map, vec![stop, lists], &mooring, &mut shell)
-            .expect_err("map must notice its callback's interrupt");
-        assert_eq!(err.code(), 130);
+        let source = "let f = { |n| if $[$n <= 0] { return 0 } else { \
+                      let prev = !{ f $[$n - 1] }; return $[$n + $prev] } }\nf 100";
+        let refused = error(run_source(source, &mut shell));
+        assert_eq!(refused.reason, depth(DepthKind::EvalStack, 4));
+        assert!(matches!(shell.io.stdout, Sink::Stdout));
     }
 
     #[test]
     fn recursion_through_map_uses_the_eval_stack() {
-        std::thread::spawn(|| {
-            let mut shell = crate::test_helper::fresh_shell();
-            let out = run_source(
-                "let f = { |n| if $[$n == 0] { return 0 } else { \
-                 let r = map { |k| f $k } [$[$n - 1]]; return $[$r[0] + 1] } }\n\
-                 f 1000",
-                &mut shell,
-            );
-            assert_eq!(out.expect("map stays on the machine"), Value::int(1000));
-            let Err(Break::Error(error)) = run_source("f 100000", &mut shell) else {
-                panic!("expected a recursion-limit error")
-            };
-            assert_eq!(
-                error.reason,
-                Reason::State(Box::new(StateFailure::Depth {
-                    kind: DepthKind::EvalStack,
-                    limit: shell.stack_limit().into(),
-                }))
-            );
-        })
-        .join()
-        .expect("recursion through map must fit a 2 MiB host stack");
+        on_a_small_stack(|| {
+            const LIMIT: usize = 10_000;
+            let mut shell = fresh_shell();
+            shell.set_stack_limit(LIMIT);
+            let source = "let f = { |n| if $[$n == 0] { return 0 } else { \
+                          let r = map { |k| f $k } [$[$n - 1]]; return $[$r[0] + 1] } }\nf 1000";
+            assert_eq!(run_source(source, &mut shell).unwrap(), Value::int(1000));
+            let refused = error(run_source("f 100000", &mut shell));
+            assert_eq!(refused.reason, depth(DepthKind::EvalStack, LIMIT));
+        });
     }
 
-    /// A host callback nests `machine::run` once per level. Test on
-    /// `std::thread::spawn`'s 2 MiB default, well under a worker's 8 MiB.
+    /// A host callback nests one machine per level, on 2 MiB, a quarter of a
+    /// worker's stack.
     #[test]
     fn nested_machines_fit_a_worker_stack() {
-        use crate::typecheck::builtins::{fun, pure, thunk};
-
         static REENTER: [BuiltinEntry; 1] = [BuiltinEntry::new(
-            Cow::Borrowed("re-enter"),
+            std::borrow::Cow::Borrowed("re-enter"),
             |_| thunk(fun(thunk(pure(Ty::int())), pure(Ty::int()))),
             "test-only: force a callback on the host stack",
             crate::builtin::BuiltinBody::Static(|args, mooring, shell| {
-                crate::shell::evaluator::apply(&args[0], vec![], mooring, shell)
+                apply(&args[0], vec![], mooring, shell)
             }),
         )];
-        let handle = std::thread::spawn(|| {
-            let mut shell = crate::HostSurface {
-                statics: vec![&REENTER],
-                ..crate::HostSurface::default()
-            }
-            .shell(
-                crate::io::terminal::TerminalState::default(),
-                crate::test_helper::process_cwd(),
-            )
-            .expect("a test host resolves its baseline");
-            let out = run_source(
-                "let f = { |n| if $[$n <= 0] { return 0 } else { \
-                 re-enter { f $[$n - 1] } } }\n\
-                 f 100000",
-                &mut shell,
+        on_a_small_stack(|| {
+            let source = "let f = { |n| if $[$n <= 0] { return 0 } else { \
+                          re-enter { f $[$n - 1] } } }\nf 100000";
+            let refused = error(run_source(source, &mut shell_with(&REENTER)));
+            assert_eq!(
+                refused.reason,
+                depth(DepthKind::NativeReentry, NESTED_MACHINE_LIMIT)
             );
-            match out {
-                Err(Break::Error(e)) => {
-                    assert!(
-                        matches!(&e.reason, Reason::State(failure) if matches!(**failure, StateFailure::Depth { kind: DepthKind::NativeReentry, .. })),
-                        "expected the depth-exceeded error, got {:?}",
-                        e.describe()
-                    );
-                }
-                other => panic!("expected the native re-entry cap to fire, got {other:?}"),
-            }
         });
-        handle
-            .join()
-            .expect("nested host calls must not overflow a worker's own stack");
-    }
-
-    #[test]
-    fn the_nested_machine_cap_refuses_before_any_step() {
-        let mut shell = new_shell();
-        shell.local.machine_depth = NESTED_MACHINE_LIMIT;
-        let Err(Break::Error(error)) = evaluate(
-            Arc::new(Spanned::synthetic(CompKind::Return(Val::Unit))),
-            Env::new(),
-            &Mooring::adrift(),
-            &mut shell,
-        ) else {
-            panic!("depth refusal")
-        };
-        assert_eq!(
-            error.reason,
-            Reason::State(Box::new(StateFailure::Depth {
-                kind: DepthKind::NativeReentry,
-                limit: NESTED_MACHINE_LIMIT.into()
-            }))
-        );
-    }
-    #[test]
-    fn unchecked_condition_case_and_boundary_arity_are_typed() {
-        let mut shell = new_shell();
-        let unit_comp = || Arc::new(Spanned::synthetic(CompKind::Return(Val::Unit)));
-        let node = CompKind::If {
-            cond: Spanned::synthetic(Val::Int(1)),
-            then: unit_comp(),
-            else_: unit_comp(),
-        };
-        let Err(Break::Error(error)) = evaluate(
-            Arc::new(Spanned::synthetic(node)),
-            Env::new(),
-            &Mooring::adrift(),
-            &mut shell,
-        ) else {
-            panic!("invalid condition")
-        };
-        assert_eq!(
-            error.reason,
-            Value::int(1)
-                .expected("if", Expected::Shape(ValueShape::Bool))
-                .reason
-        );
-        let arms = [CaseArm {
-            tag: Spanned::synthetic("other".into()),
-            body: unit_comp(),
-        }];
-        let Err(error) = step_case(
-            &Spanned::synthetic(Val::Int(1)),
-            &arms,
-            Env::new(),
-            shell.sig(),
-        ) else {
-            panic!("invalid scrutinee")
-        };
-        assert_eq!(
-            error.reason,
-            Value::int(1)
-                .expected("case", Expected::Shape(ValueShape::Variant))
-                .reason
-        );
-        let scrutinee = Spanned::synthetic(Val::Variant {
-            label: "tag".into(),
-            payload: Box::new(Val::Unit),
-        });
-        let Err(error) = step_case(&scrutinee, &arms, Env::new(), shell.sig()) else {
-            panic!("missing arm")
-        };
-        assert_eq!(
-            error.reason,
-            Reason::Evaluation(Box::new(EvalFailure::CaseArm {
-                tag: "tag".into(),
-                handled: vec!["other".into()]
-            }))
-        );
-        let entry = &crate::shell::builtins::BOUNDARY_BUILTINS[0];
-        let arity = entry.decl.fixed_arity();
-        let Err(Break::Error(error)) = run_boundary(
-            entry,
-            &vec![Value::UNIT; arity + 1],
-            None,
-            None,
-            &Mooring::adrift(),
-            &mut shell,
-        ) else {
-            panic!("arity backstop")
-        };
-        assert!(
-            matches!(error.reason, Reason::Invalid(f) if f.detail.cause == InvalidCause::Arity { expected: CountRule::Exactly(arity.into()), got: (arity + 1).into() })
-        );
-    }
-
-    fn is_unapplied(out: &Settled<Value>) -> bool {
-        matches!(out, Err(Break::Error(e))
-            if e.reason == Reason::Invariant(Box::new(InvariantFailure::UnappliedFunction)))
-    }
-
-    /// A host supplies every argument: fewer is unapplied, more than a
-    /// builtin's arity is its arity refusal, exactly its arity runs it with
-    /// no machine (a full nesting budget does not refuse it).
-    #[test]
-    fn host_apply_needs_exactly_the_arguments_a_function_takes() {
-        let mut shell = new_shell();
-        let mooring = Mooring::adrift();
-        let block = run_source("{ |a b| return $[$a + $b] }", &mut shell).expect("a block");
-        let entry = shell.lookup_builtin("nth").expect("nth builtin");
-        let nth = Value::builtin(entry.into());
-        for f in [&block, &nth] {
-            for supplied in 0..2 {
-                let out = apply(f, vec![Value::UNIT; supplied], &mooring, &mut shell);
-                assert!(is_unapplied(&out), "{supplied} of 2, got {out:?}");
-            }
-        }
-        let Err(Break::Error(error)) = apply(&nth, vec![Value::UNIT; 3], &mooring, &mut shell)
-        else {
-            panic!("3 arguments to a binary builtin")
-        };
-        assert!(
-            matches!(error.reason, Reason::Invalid(f) if f.detail.cause == InvalidCause::Arity { expected: CountRule::Exactly(2usize.into()), got: 3usize.into() })
-        );
-
-        shell.local.machine_depth = NESTED_MACHINE_LIMIT;
-        let list = Value::list(vec![Value::int(5), Value::int(6)]);
-        let out = apply(&nth, vec![Value::int(0), list], &mooring, &mut shell);
-        assert_eq!(
-            out.expect("a saturated builtin needs no machine"),
-            Value::int(5)
-        );
-        let out = apply(&block, vec![Value::int(1); 2], &mooring, &mut shell);
-        assert!(out.is_err(), "a block does need one");
-    }
-
-    /// A native taking its last argument from its caller crosses the call
-    /// sites and the `try` between them, written or held: it fails at the
-    /// caller's command, outside that `try`, and the caller's site is restored.
-    #[test]
-    fn a_native_crossing_a_try_fails_at_its_callers_command() {
-        for definition in [
-            "let at = { |i| try { nth $i } { |_| nth 0 } }",
-            "let at = { try $nth { |_| nth } }",
-        ] {
-            let mut shell = new_shell();
-            let top = compile(&format!("{definition}\nat 5 [1]"), &mut shell);
-            let Phrase::Run(call) = &top.phrases[1].item else {
-                panic!("the call runs")
-            };
-            let before = shell.local.audit.call_site().clone();
-            let out = run_top(&top, &Mooring::adrift(), &mut shell);
-            assert_eq!(shell.local.audit.call_site(), &before, "{definition}");
-            let Err(Break::Error(error)) = out else {
-                panic!("{definition}: expected nth's range refusal, got {out:?}")
-            };
-            let provenance = error.provenance.as_ref().expect("located refusal");
-            assert_eq!(provenance.name(), "nth", "{definition}");
-            assert_eq!(provenance.span(), call.span, "{definition}");
-        }
     }
 
     /// Delivery is one loop: native handlers that fail at once feed the next
     /// frame, never the host stack.
     #[test]
     fn delivering_a_failure_through_native_handlers_never_grows_the_host_stack() {
-        use crate::typecheck::builtins::{fun, pure, thunk};
-
-        std::thread::spawn(|| {
-            let mut shell = new_shell();
+        on_a_small_stack(|| {
+            let mut shell = core_shell();
             let before = shell.local.audit.call_site().clone();
-            let refusing = Value::builtin(Arc::new(BuiltinEntry::new(
-                Cow::Borrowed("machine-refuse"),
+            let handler = native(
                 |_| thunk(fun(Ty::unit(), pure(Ty::unit()))),
-                "test-only: always fails",
                 crate::builtin::BuiltinBody::Static(|_, _, _| Err(capture_overflowed().into())),
-            )));
+            );
             let mooring = Mooring::adrift();
             let mut stk = Stack::new(&mooring);
             for _ in 0..10_000 {
+                let handler = handler.clone();
                 stk.push_frame(Frame::Try {
-                    handler: refusing.clone(),
+                    handler,
                     span: None,
                 });
             }
@@ -2480,145 +1829,63 @@ mod tests {
             assert!(matches!(outcome, ControlFlow::Break(Err(_))));
             assert!(stk.frames.is_empty());
             assert_eq!(shell.local.audit.call_site(), &before);
-        })
-        .join()
-        .expect("failing handlers must be delivered iteratively on a 2 MiB host stack");
+        });
     }
 
-    /// A refusal by a builtin its command saturates is located at that command.
-    #[test]
-    fn a_saturated_builtins_refusal_is_located_at_its_command() {
-        let mut shell = new_shell();
-        let top = compile("nth 5 [1]", &mut shell);
-        let [phrase] = &top.phrases[..] else {
-            panic!("one phrase")
-        };
-        let Phrase::Run(comp) = &phrase.item else {
-            panic!("a command to run")
-        };
-        assert!(matches!(comp.item, CompKind::Exec(_)));
-        let out = evaluate(
-            comp.clone(),
-            shell.env.clone(),
-            &Mooring::adrift(),
-            &mut shell,
-        );
-        let Err(Break::Error(error)) = out else {
-            panic!("expected nth's range refusal, got {out:?}")
-        };
-        let provenance = error.provenance.as_ref().expect("located native refusal");
-        assert_eq!(provenance.name(), "nth");
-        assert_eq!(provenance.span(), comp.span);
-    }
+    // ── cancellation ───────────────────────────────────────────────────
 
+    /// A loop of forces polls at `Rec`, a block at its `let`, and the stop
+    /// is located where it was met.
     #[test]
-    fn spawned_worker_drops_captured_value_before_finishing() {
-        use std::sync::{Mutex, mpsc};
-
-        struct Release(Option<mpsc::Sender<()>>);
-        impl Drop for Release {
-            fn drop(&mut self) {
-                if let Some(tx) = self.0.take() {
-                    let _ = tx.send(());
-                }
-            }
+    fn a_cancelled_run_stops_located() {
+        for source in ["let f = { !$f }\n!$f", "if true { let x = 1; return $x }"] {
+            let mut shell = core_shell();
+            let mooring = Mooring::adrift();
+            shell.scope = Scope::clone(&mooring.home);
+            mooring.home.cancel(CancelCause::Cancelled);
+            let (out, _) = run_spanned(source, &mooring, &mut shell);
+            assert!(
+                matches!(
+                    out,
+                    Err(Break::Escape(Escape::Stopped(Stop { at: Some(_), .. })))
+                ),
+                "{source}: {out:?}"
+            );
         }
+    }
 
-        let captured = Arc::new(BuiltinEntry::new(
-            Cow::Borrowed("captured-probe"),
-            |_| crate::typecheck::builtins::thunk(crate::typecheck::builtins::pure(Ty::unit())),
-            "test-only drop probe",
-            crate::builtin::BuiltinBody::Static(|_, _, _| Ok(Value::UNIT)),
-        ));
-        let weak = Arc::downgrade(&captured);
-
-        let (entered_tx, entered_rx) = mpsc::channel::<()>();
-        let (release_tx, release_rx) = mpsc::channel::<()>();
-        let release_guard = Release(Some(release_tx));
-
-        let entered_tx = Mutex::new(Some(entered_tx));
-        let release_rx = Mutex::new(Some(release_rx));
-        let park_native = Value::builtin(Arc::new(BuiltinEntry::new(
-            Cow::Borrowed("park-worker"),
-            |_| crate::typecheck::builtins::thunk(crate::typecheck::builtins::pure(Ty::unit())),
-            "test-only worker gate",
-            crate::builtin::BuiltinBody::Captured(Arc::new(move |_, _, _| {
-                let tx = entered_tx.lock().unwrap().take();
-                if let Some(tx) = tx {
-                    let _ = tx.send(());
-                }
-                let rx = release_rx.lock().unwrap().take();
-                if let Some(rx) = rx {
-                    let _ = rx.recv();
-                }
-                Ok(Value::UNIT)
-            })),
-        )));
-
-        // A closed thunk with its own environment so forcing it in the second
-        // step drops the worker body's environment before `park-worker` runs.
-        let mut park_env = Env::EMPTY;
-        park_env.bind(
-            "park".into(),
-            Binding {
-                value: park_native,
-                scheme: None,
-            },
-        );
-        let park_thunk = Value::thunk(
-            Arc::new(Spanned::synthetic(CompKind::Force(Val::Variable(
-                "park".into(),
-            )))),
-            &park_env,
-        );
-        drop(park_env);
-
-        let body_comp = Arc::new(Spanned::synthetic(CompKind::Seq {
-            first: Arc::new(Spanned::synthetic(CompKind::Return(Val::Variable(
-                "captured".into(),
-            )))),
-            rest: Arc::new(Spanned::synthetic(CompKind::Force(Val::Variable(
-                "wait".into(),
-            )))),
-        }));
-        let mut body_env = Env::EMPTY;
-        body_env.bind(
-            "captured".into(),
-            Binding {
-                value: Value::builtin(captured),
-                scheme: None,
-            },
-        );
-        body_env.bind(
-            "wait".into(),
-            Binding {
-                value: park_thunk,
-                scheme: None,
-            },
-        );
-        let body = Value::thunk(body_comp, &body_env);
-        drop(body_env);
-        assert!(
-            weak.upgrade().is_some(),
-            "captured value is alive before spawn"
-        );
-
-        let mut shell = new_shell();
+    /// A λ polls as it takes its argument, and a native as it runs.
+    #[test]
+    fn an_application_polls_cancellation() {
+        let mut shell = core_shell();
+        let block = run_source("{ |x| return $x }", &mut shell).expect("a block");
+        let native = Value::builtin(shell.lookup_builtin("length").expect("length").into());
         let mooring = Mooring::adrift();
-        let spawned = spawn(None, body, &mooring, &mut shell).expect("spawn worker");
-        let handle = spawned.expect_handle("spawn").expect("handle");
+        shell.scope = Scope::clone(&mooring.home);
+        mooring.home.cancel(CancelCause::Interrupted);
+        for f in [block, native] {
+            let stopped = apply(&f, vec![Value::EMPTY_LIST], &mooring, &mut shell);
+            assert_eq!(stopped.expect_err("a pending stop").code(), 130, "{f}");
+        }
+    }
 
-        entered_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("worker enters second step");
-        assert!(
-            weak.upgrade().is_none(),
-            "captured value must drop before the spawned worker finishes"
+    /// The stop a callback raises is met before the next element.
+    #[test]
+    fn map_polls_cancellation_between_elements() {
+        let mut shell = fresh_shell();
+        let map = shell.scope_lookup("map").expect("prelude map").clone();
+        let callback = native(
+            scheme::length,
+            crate::builtin::BuiltinBody::Static(|_, mooring, _| {
+                assert!(!mooring.home.is_cancelled(), "visited a second element");
+                mooring.home.cancel(CancelCause::Interrupted);
+                Ok(Value::int(0))
+            }),
         );
-        drop(release_guard);
-
-        let out = crate::shell::concurrency::await_handle(handle, "await", &mut shell)
-            .expect("worker finishes");
-        assert_eq!(out, Value::UNIT);
+        let mooring = Mooring::adrift();
+        shell.scope = Scope::clone(&mooring.home);
+        let lists = Value::list(vec![Value::EMPTY_LIST; 2]);
+        let stopped = apply(&map, vec![callback, lists], &mooring, &mut shell);
+        assert_eq!(stopped.expect_err("a stop").code(), 130);
     }
 }

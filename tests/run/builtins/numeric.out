@@ -11,6 +11,7 @@ round: element 1: places must be between 0 and 308, got -1
 round: element 1: places must be between 0 and 308, got 400
 int: 1.0e300 is outside the integer range
 int: 3.7 is not integral
+nth: element 0: list index must be a non-negative Int, got -1
 range: range -2..9223372036854775807 cannot be addressed
 true
 exit: 4294967296 is outside 0..=255

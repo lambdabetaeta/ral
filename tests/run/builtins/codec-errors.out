@@ -6,5 +6,5 @@ c
 from-jsonl true
 from-json true
 from-jsonl true
-ints-to-bytes 1
+ints-to-bytes true
 codec error tests done

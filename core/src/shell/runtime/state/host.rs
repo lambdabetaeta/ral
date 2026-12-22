@@ -245,175 +245,101 @@ impl Shell {
 mod tests {
     use super::*;
     use crate::process::{TerminalAccess, TerminalLease};
+    use crate::shell::runtime::{End, Owner, Value, WorkerId};
 
-    #[test]
-    fn a_stage_moorings_owner_reaches_no_lease() {
-        let mut parent = crate::test_helper::core_shell();
-        parent.session.terminal_lease = TerminalLease::mint_at_startup(true);
-        parent.io.stdout = Sink::Stdout;
-        let outer = Mooring {
-            terminal_access: TerminalAccess::Leased,
-            home: SessionScope::default().child(),
-            ..Mooring::adrift()
-        };
-        assert!(
-            matches!(
-                parent.group_owner(&outer),
-                GroupOwner::Session {
-                    permit: Some(_),
-                    ..
-                }
-            ),
-            "precondition: the outer mooring holds a lease"
-        );
-
-        let stage_mooring = outer
-            .for_thread(SessionScope::default().child(), outer.surface.clone())
-            .into_mooring();
-        assert!(
-            matches!(
-                parent.group_owner(&stage_mooring),
-                GroupOwner::Session { permit: None, .. }
-            ),
-            "a stage thread's mooring denies terminal access outright"
-        );
-    }
-
+    /// A session launch borrows the terminal if the session holds the lease
+    /// and the run was lent it, for output going there unless lent outright;
+    /// a stage's mooring never does, and a stage launches in its own group.
     #[test]
     fn group_owner_gates_the_session_lease_and_preserves_stages() {
-        crate::test_helper::subprocess::isolated(
-            "shell::runtime::state::host::tests::group_owner_gates_the_session_lease_and_preserves_stages",
+        use TerminalAccess::{Denied, ExplicitLoan, Leased};
+        crate::isolated!(
+            group_owner_gates_the_session_lease_and_preserves_stages,
             || {
                 let mut shell = crate::test_helper::core_shell();
-                // A Windows membership holds a live Job; the label stands in here.
-                #[cfg(unix)]
-                let group = crate::process::Pgid::from_raw(1).expect("positive group");
-                for has_lease in [false, true] {
-                    shell.session.terminal_lease = TerminalLease::mint_at_startup(has_lease);
+                for (leased, access, to_terminal, permitted) in [
+                    (true, Leased, true, true),
+                    (true, Leased, false, false),
+                    (true, ExplicitLoan, true, true),
+                    (true, ExplicitLoan, false, true),
+                    (true, Denied, true, false),
+                    (false, Leased, true, false),
+                    (false, ExplicitLoan, true, false),
+                ] {
+                    shell.session.terminal_lease = TerminalLease::mint_at_startup(leased);
+                    shell.io.stdout = if to_terminal {
+                        Sink::Stdout
+                    } else {
+                        crate::io::new_buffer().0
+                    };
+                    let mooring = Mooring {
+                        terminal_access: access,
+                        ..Mooring::adrift()
+                    };
+                    let node = SessionScope::default().child();
+                    let staged = mooring.for_thread(node, None).into_mooring();
                     for interactive in [false, true] {
                         shell.local.interactive = interactive;
-                        for access in [
-                            TerminalAccess::Denied,
-                            TerminalAccess::Leased,
-                            TerminalAccess::ExplicitLoan,
-                        ] {
-                            let mooring = Mooring {
-                                terminal_access: access,
-                                ..Mooring::adrift()
+                        for (mooring, permitted) in [(&mooring, permitted), (&staged, false)] {
+                            let GroupOwner::Session {
+                                permit,
+                                interactive: seen,
+                            } = shell.group_owner(mooring)
+                            else {
+                                panic!("the session owns a launch outside a stage")
                             };
-                            for to_terminal in [false, true] {
-                                shell.io.stdout = if to_terminal {
-                                    Sink::Stdout
-                                } else {
-                                    crate::io::new_buffer().0
-                                };
-                                shell.local.stage = None;
-                                let GroupOwner::Session {
-                                    permit,
-                                    interactive: seen,
-                                } = shell.group_owner(&mooring)
-                                else {
-                                    panic!("session owns non-stage launches");
-                                };
-                                assert_eq!(seen, interactive);
-                                assert_eq!(
-                                    permit.is_some(),
-                                    has_lease
-                                        && (access == TerminalAccess::ExplicitLoan
-                                            || (access == TerminalAccess::Leased && to_terminal)),
-                                    "lease={has_lease}, interactive={interactive}, access={access:?}, stdout={to_terminal}"
-                                );
-                                // A stage wins even when every session-side fact would
-                                // otherwise permit capture; it returns no session permit.
-                                #[cfg(unix)]
-                                {
-                                    shell.local.stage = Some(crate::process::Membership::new(
-                                        group,
-                                        shell.scope.clone(),
-                                    ));
-                                    assert!(matches!(
-                                        shell.group_owner(&mooring),
-                                        GroupOwner::Stage(m) if *m.group() == group
-                                    ));
-                                }
-                            }
+                            let case = (leased, access, to_terminal, interactive);
+                            assert_eq!(
+                                (permit.is_some(), seen),
+                                (permitted, interactive),
+                                "{case:?}"
+                            );
                         }
                     }
                 }
-            },
+                // A Windows membership holds a live Job; the label stands in here.
+                #[cfg(unix)]
+                {
+                    let group = crate::process::Pgid::from_raw(1).expect("positive group");
+                    shell.session.terminal_lease = TerminalLease::mint_at_startup(true);
+                    let membership = crate::process::Membership::new(group, shell.scope.clone());
+                    shell.local.stage = Some(membership);
+                    let mooring = Mooring {
+                        terminal_access: ExplicitLoan,
+                        ..Mooring::adrift()
+                    };
+                    let owner = shell.group_owner(&mooring);
+                    assert!(matches!(owner, GroupOwner::Stage(m) if *m.group() == group));
+                }
+            }
         );
     }
 
-    /// `worker_row` derives `state`, `elapsed`, `settled`, and `retention_left`
-    /// from a single handle snapshot so mid-read state transitions cannot
-    /// produce mixed rows.
+    /// Only a ready worker's row counts down its retention, though a stamp
+    /// stands on another; a consumed one has no row.
     #[test]
-    fn worker_row_is_coherent_across_running_stopping_ready_and_consumed() {
-        use crate::io::Streams;
-        use crate::shell::concurrency::HandleInner;
-        use crate::shell::runtime::{Done, End, Owner, Value, WorkerId};
-
+    fn a_worker_row_counts_down_only_once_ready() {
         let mut shell = crate::test_helper::core_shell();
         shell.arm_worker_retention(4);
-
-        let make = |id: u64, title: &str| {
-            HandleInner::new(
-                WorkerId(id),
-                title.to_owned(),
-                SessionScope::default().child(),
-                Streams::default(),
-            )
-        };
-
-        // 1. Running: settled is None, retention_left is None.
-        let (running_h, running_permit) = make(1, "running");
-        let running_entry = WorkerEntry {
-            handle: running_h,
+        let (handle, permit) = crate::shell::concurrency::HandleInner::new(
+            WorkerId(1),
+            "w".into(),
+            SessionScope::default().child(),
+            crate::io::Streams::default(),
+        );
+        let entry = WorkerEntry {
+            handle: handle.clone(),
             owner: Owner::Session,
             settled_epoch: Some(0),
         };
-        let row = shell
-            .worker_row(&running_entry)
-            .expect("running produces row");
-        assert_eq!(row.state, WorkerState::Running);
-        assert_eq!(row.settled, None);
-        assert_eq!(row.retention_left, None);
-        let _ = running_permit.finish(End::Ok(Value::UNIT));
-
-        // 2. Stopping: settled is None, retention_left is None even if settled_epoch is Some.
-        let (stopping_h, stopping_permit) = make(2, "stopping");
-        stopping_h.claim_and_stop();
-        let stopping_entry = WorkerEntry {
-            handle: stopping_h,
-            owner: Owner::Session,
-            settled_epoch: Some(0),
+        let row = |shell: &Shell| {
+            let row = shell.worker_row(&entry)?;
+            Some((row.settled.is_some(), row.retention_left))
         };
-        let row = shell
-            .worker_row(&stopping_entry)
-            .expect("stopping produces row");
-        assert_eq!(row.state, WorkerState::Stopping);
-        assert_eq!(row.settled, None);
-        assert_eq!(row.retention_left, None);
-
-        // Once stopping finishes, it becomes Consumed and worker_row returns None.
-        let _ = stopping_permit.finish(End::Ok(Value::UNIT));
-        assert!(shell.worker_row(&stopping_entry).is_none());
-
-        // 3. Ready: settled is Some, retention_left reflects settled_epoch countdown.
-        let (ready_h, ready_permit) = make(3, "ready");
-        let _ = ready_permit.finish(End::Ok(Value::int(7)));
-        let ready_entry = WorkerEntry {
-            handle: ready_h.clone(),
-            owner: Owner::Session,
-            settled_epoch: Some(0),
-        };
-        let row = shell.worker_row(&ready_entry).expect("ready produces row");
-        assert_eq!(row.state, WorkerState::Ready(Done::Ok(())));
-        assert!(row.settled.is_some());
-        assert_eq!(row.retention_left, Some(4));
-
-        // 4. Claiming a ready handle transitions it to Consumed; worker_row returns None.
-        assert!(matches!(ready_h.claim_ready(), Sample::Ready(_)));
-        assert!(shell.worker_row(&ready_entry).is_none());
+        assert_eq!(row(&shell), Some((false, None)));
+        let _ = permit.finish(End::Ok(Value::UNIT));
+        assert_eq!(row(&shell), Some((true, Some(4))));
+        let _ = handle.claim_ready();
+        assert_eq!(row(&shell), None);
     }
 }

@@ -12,7 +12,7 @@
 - `FailureCode::failure_code` returns `NonZeroU8` for `CancelCause`, `Reason`, `Failure`, `ErrorFact` and `ErrorRecord` (`core/src/fact/ending.rs`).
 - `failure_byte` clamps a raw `i32` into `1..=255` (`core/src/process/outcome.rs`).
 - `raise` refuses a record with status 0 and one above 255 (`core/src/shell/builtins/misc.rs`); the data decoder for `NonZeroU8` refuses 0 (`core/src/data/datum.rs`).
-- Tests: `raise_refuses_status_zero_with_advice_to_return`, `raise_of_a_negative_external_exit_keeps_the_status_its_record_reports` (`core/src/shell/builtins/misc.rs`).
+- Tests: `raise_refuses_what_is_no_failure`, `a_raised_record_is_its_claim` (`core/src/shell/builtins/misc.rs`).
 
 ## See also
 

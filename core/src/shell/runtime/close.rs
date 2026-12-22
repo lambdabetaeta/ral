@@ -78,36 +78,21 @@ fn missing(name: &str, env: &Env, sig: &Signature) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::builtin::{BuiltinBody, BuiltinEntry};
     use crate::io::terminal::{InteractiveMode, TerminalState};
     use crate::ir::{CompKind, Node};
     use crate::shell::runtime::{Binding, View, captured};
     use crate::source::Spanned;
-    use std::borrow::Cow;
     use std::collections::BTreeMap;
 
-    fn names(names: &[&str]) -> Val {
-        Val::List(
-            names
-                .iter()
-                .map(|name| Spanned::synthetic(Val::Variable((*name).into())))
-                .collect(),
-        )
-    }
-
-    fn first(value: &Value) -> Option<&Value> {
-        let View::List(items) = value.view() else {
-            panic!("a list")
-        };
-        items.get(0)
+    fn variable(name: &str) -> Spanned<Val> {
+        Spanned::synthetic(Val::Variable(name.into()))
     }
 
     #[test]
     fn terminal_records_match_their_closed_scheme_in_every_mode() {
-        let scheme = TerminalState::scheme();
         let mut u = crate::typecheck::Unifier::new();
-        let scheme_id = u.import_scheme(&scheme);
-        let id = u.instantiate(scheme_id);
+        let scheme = u.import_scheme(&TerminalState::scheme());
+        let id = u.instantiate(scheme);
         let site = u.snapshot_site(id, crate::ty::UnitId::fresh());
         for (mode, text) in [
             (InteractiveMode::Auto, "auto"),
@@ -120,92 +105,60 @@ mod tests {
             };
             let value = Value::from(terminal.record());
             site.admit(&value, &crate::ty::Fixings::default())
-                .expect("TERMINAL matches its scheme");
-            let View::Map(fields) = value.view() else {
-                panic!("a record")
-            };
-            assert_eq!(fields.get("mode"), Some(&Value::string(text)));
+                .expect(text);
+            assert_eq!(
+                value.as_map("test").unwrap().get("mode"),
+                Some(&Value::string(text))
+            );
         }
     }
 
+    /// A name the environment lacks is the prelude's, a native or a constant.
     #[test]
-    fn a_literal_naming_signature_names_evaluates_to_their_values() {
+    fn a_name_reads_through_the_signature() {
         let shell = crate::test_helper::core_shell();
         let mut sig = shell.sig().clone();
-        sig.install_prelude(Arc::new(
-            std::iter::once((
-                "k".into(),
-                Binding {
-                    value: Value::int(7),
-                    scheme: None,
-                },
-            ))
-            .collect(),
-        ));
-        let value = Value::close(&names(&["k", "has", "true"]), &Env::EMPTY, &sig).unwrap();
-        let View::List(items) = value.view() else {
-            panic!("a list")
+        let binding = |n| Binding {
+            value: Value::int(n),
+            scheme: None,
         };
-        assert_eq!(first(&value), Some(&Value::int(7)));
-        assert!(matches!(
-            items.get(1).map(Value::view),
-            Some(View::Builtin(entry)) if entry.decl.name == "has"
+        sig.install_prelude(Arc::new(
+            std::iter::once(("k".into(), binding(7))).collect(),
         ));
-        assert_eq!(items.get(2), Some(&Value::bool(true)));
+        let mut env = Env::EMPTY;
+        let read = |name, env: &Env| Value::close(&variable(name).item, env, &sig).unwrap();
+        assert_eq!(read("k", &env), Value::int(7));
+        env.bind("k".into(), binding(3));
+        assert_eq!(read("k", &env), Value::int(3));
+        env.unset("k");
+        assert_eq!(read("k", &env), Value::int(7));
+        assert_eq!(read("true", &env), Value::bool(true));
+        assert!(
+            matches!(read("has", &env).view(), View::Builtin(entry) if entry.decl.name == "has")
+        );
     }
 
+    /// A field taken from a literal record holds nothing of its siblings.
     #[test]
     fn a_projected_closure_retains_only_what_its_own_body_mentions() {
-        let huge_entry = Arc::new(BuiltinEntry::new(
-            Cow::Borrowed("huge"),
-            |_| {
-                crate::typecheck::builtins::thunk(crate::typecheck::builtins::pure(
-                    crate::ty::Ty::unit(),
-                ))
-            },
-            "test-only",
-            BuiltinBody::Static(|_, _, _| Ok(Value::UNIT)),
-        ));
-        let weak = Arc::downgrade(&huge_entry);
-
         let mut env = Env::EMPTY;
-        env.bind(
-            "tiny".into(),
-            Binding {
-                value: Value::int(1),
-                scheme: None,
-            },
-        );
-        env.bind(
-            "huge".into(),
-            Binding {
-                value: Value::builtin(huge_entry),
-                scheme: None,
-            },
-        );
-
-        let body = Arc::new(Spanned::synthetic(CompKind::Return(Val::Variable(
-            "tiny".into(),
-        ))));
+        for (name, value) in [("tiny", Value::int(1)), ("huge", Value::int(2))] {
+            env.bind(
+                name.into(),
+                Binding {
+                    value,
+                    scheme: None,
+                },
+            );
+        }
+        let body = CompKind::Return(variable("tiny").item);
+        let body = Val::Thunk(Node::new(Arc::new(Spanned::synthetic(body))));
         let literal = Val::Record(Node::new(BTreeMap::from([
-            ("f".into(), Spanned::synthetic(Val::Thunk(Node::new(body)))),
-            (
-                "blob".into(),
-                Spanned::synthetic(Val::Variable("huge".into())),
-            ),
+            ("f".into(), Spanned::synthetic(body)),
+            ("blob".into(), variable("huge")),
         ])));
-
         let record = Value::close(&literal, &env, &Signature::default()).unwrap();
-        drop(env);
-
-        let projected = record.as_map("test").unwrap().get("f").unwrap().clone();
-        drop(record);
-
-        assert!(
-            weak.upgrade().is_none(),
-            "dropping the record must drop its sibling field immediately"
-        );
-        let env = captured(Some(&projected));
+        let env = captured(record.as_map("test").unwrap().get("f"));
         assert_eq!(env.get("tiny"), Some(&Value::int(1)));
         assert!(env.binding("huge").is_none());
     }

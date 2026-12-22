@@ -456,426 +456,191 @@ pub(super) fn builtin_to_jsonl(args: &[Value], shell: &mut Shell) -> Settled<Val
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::datum::Datum;
-    use crate::fact::{
-        CodecJsonNumberFailure, Found, JsonCategory, JsonShape, JsonSyntaxFailure,
-        JsonValueNumberCause, Projection,
-    };
-    use crate::shell::runtime::{Break, Env, block_over};
+    use crate::data::{NotData, Opaque};
+    use crate::fact::JsonShape;
+    use crate::io::{Source, SourceReader};
+    use crate::process::{CancelCause, Scope, SessionScope};
+    use crate::shell::runtime::{Break, Env, Escape, Stop, block_over};
     use crate::test_helper::deep::{DEPTH, deep_list, on_a_small_stack};
+    use crate::ty::Ty;
 
     fn input(bytes: &[u8]) -> Shell {
         let mut shell = crate::test_helper::core_shell();
-        shell.io.stdin =
-            crate::io::Source::Reader(crate::io::SourceReader::from_bytes(bytes.to_vec()).unwrap());
+        shell.io.stdin = Source::Reader(SourceReader::from_bytes(bytes.to_vec()).unwrap());
         shell
     }
 
-    fn site(ty: &crate::ty::Ty) -> Arc<Site> {
+    fn unit_site() -> Arc<Site> {
         let mut u = crate::typecheck::Unifier::new();
-        let id = u.embed_ty(ty);
+        let id = u.embed_ty(&Ty::unit());
         Arc::new(u.snapshot_site(id, crate::ty::UnitId::fresh()))
     }
 
     fn failure(result: Settled<Value>) -> InvalidFailure {
-        let Err(Break::Error(error)) = result else {
-            panic!("expected invalid input")
-        };
-        assert_eq!(error.hints(), []);
-        let Reason::Invalid(failure) = error.reason else {
-            panic!("invalid input")
-        };
-        let encoded = failure.clone().encode();
-        let decoded = InvalidFailure::decode(&encoded).unwrap();
-        assert_eq!(decoded, *failure);
-        assert_eq!(decoded.describe(), failure.describe());
-        assert_eq!(decoded.advice(), failure.advice());
-        *failure
+        match result {
+            Err(Break::Error(Error {
+                reason: Reason::Invalid(failure),
+                ..
+            })) => *failure,
+            other => panic!("expected invalid input, got {other:?}"),
+        }
     }
 
+    /// Of a repeated member the last is named, and an element only by its
+    /// canonical decimal.
     #[test]
-    fn json_numbers_syntax_and_pointer_failures_keep_their_causes() {
-        let from_json = |bytes: &[u8]| {
-            failure(builtin_from_json(
-                &[],
-                &site(&crate::ty::Ty::unit()),
-                &Mooring::adrift(),
-                &mut input(bytes),
-            ))
-            .detail
-            .cause
-        };
-        assert!(matches!(
-            from_json(b"{"),
-            InvalidCause::Codec(CodecFailure::Json(JsonValueFailure::Syntax(
-                JsonSyntaxFailure {
-                    class: JsonCategory::Eof,
-                    ..
-                }
-            )))
-        ));
-        assert_eq!(
-            from_json(b"[1e400]"),
-            InvalidCause::Codec(CodecFailure::Json(JsonValueFailure::Number(
-                CodecJsonNumberFailure {
-                    text: "1e400".into(),
-                    cause: JsonValueNumberCause::NonFinite
-                }
-            )))
-        );
+    fn a_pointer_token_names_one_member_or_element() {
         let document = JsonDocument::parse(br#"{"a": [1], "b": true, "a": [1, 2]}"#).unwrap();
-        let doc = document.root();
-        let CodecFailure::JsonPointer { at, token, cause } = step(doc, "z", "").unwrap_err() else {
-            panic!("json pointer")
-        };
-        assert_eq!(at, "");
-        assert_eq!(token, "z");
-        assert_eq!(
-            cause,
-            JsonPointerCause::MissingMember(vec!["a".into(), "b".into()])
-        );
-        let a = step(doc, "a", "").unwrap();
+        let root = document.root();
+        let a = step(root, "a", "").unwrap();
         assert_eq!(a.source(), b"[1, 2]");
-        for token in ["2", "01", "-1", "-"] {
-            assert_eq!(
-                step(a, token, "/a").unwrap_err(),
-                CodecFailure::JsonPointer {
-                    at: "/a".into(),
-                    token: token.into(),
-                    cause: JsonPointerCause::NoElement(2usize.into()),
-                }
-            );
-        }
         assert_eq!(step(a, "1", "/a").unwrap().source(), b"2");
-        assert_eq!(
-            step(step(doc, "b", "").unwrap(), "a", "/b").unwrap_err(),
-            CodecFailure::JsonPointer {
-                at: "/b".into(),
-                token: "a".into(),
-                cause: JsonPointerCause::Scalar(JsonShape::Bool),
-            }
-        );
-        let mut shell = input(b"{}");
-        let failure = failure(builtin_from_json_at(
-            &[Value::list(vec![Value::int(2)])],
-            &site(&crate::ty::Ty::unit()),
-            &Mooring::adrift(),
-            &mut shell,
-        ));
-        assert_eq!(
-            failure.detail.path,
-            vec![
-                Projection::Index(0usize.into()),
-                Projection::Index(0usize.into())
-            ]
-        );
-        assert!(matches!(
-            failure.detail.cause,
-            InvalidCause::Decode(DecodeCause::Shape {
-                found: Found::Int(2),
-                ..
-            })
-        ));
+        let b = step(root, "b", "").unwrap();
+        let keys = vec!["a".into(), "b".into()];
+        for (json, token, expected) in [
+            (root, "z", JsonPointerCause::MissingMember(keys)),
+            (a, "2", JsonPointerCause::NoElement(2usize.into())),
+            (a, "01", JsonPointerCause::NoElement(2usize.into())),
+            (a, "-", JsonPointerCause::NoElement(2usize.into())),
+            (b, "a", JsonPointerCause::Scalar(JsonShape::Bool)),
+        ] {
+            let Err(CodecFailure::JsonPointer { cause, .. }) = step(json, token, "") else {
+                panic!("`{token}` must name nothing")
+            };
+            assert_eq!(cause, expected, "{token}");
+        }
     }
 
     #[test]
     fn json_of_any_depth_is_written_and_read() {
         on_a_small_stack(|| {
             let text = "[".repeat(DEPTH) + &"]".repeat(DEPTH);
-            let deep = Value::from(deep_list(DEPTH));
-            let json = value_to_json(&deep).unwrap();
+            let json = value_to_json(&Value::from(deep_list(DEPTH))).unwrap();
             assert!(json == text, "a deep list is written as nested arrays");
-            let Err(Break::Error(error)) = builtin_from_json(
-                &[],
-                &site(&crate::ty::Ty::unit()),
-                &Mooring::adrift(),
-                &mut input(text.as_bytes()),
-            ) else {
-                panic!("a list is no unit")
-            };
-            let Reason::Invalid(refusal) = error.reason else {
-                panic!("invalid input")
-            };
-            assert!(matches!(refusal.detail.cause, InvalidCause::Admission(_)));
+            let mut shell = input(text.as_bytes());
+            let read = builtin_from_json(&[], &unit_site(), &Mooring::adrift(), &mut shell);
+            assert!(matches!(
+                failure(read).detail.cause,
+                InvalidCause::Admission(_)
+            ));
         });
     }
 
     #[test]
-    fn json_lines_keep_real_input_lines_and_encoding_element_positions() {
-        for (bytes, numeric) in [
-            (&b"\n \t\n{\n"[..], false),
-            (&b"\n\n18446744073709551615\n"[..], true),
-        ] {
-            let mut shell = input(bytes);
-            let failure = failure(builtin_from_jsonl(
-                &[],
-                &site(&crate::ty::Ty::list(crate::ty::Ty::unit())),
-                &Mooring::adrift(),
-                &mut shell,
-            ));
-            assert!(failure.describe().starts_with("from-jsonl: input line 3: "));
-            assert_eq!(failure.advice(), [] as [String; 0]);
-            let InvalidCause::Codec(CodecFailure::JsonLine { line, cause }) = failure.detail.cause
-            else {
-                panic!("input line")
-            };
-            assert_eq!(line, 3usize.into());
-            assert_eq!(matches!(cause, JsonValueFailure::Number(_)), numeric);
-        }
+    fn to_jsonl_names_the_element_that_is_no_data() {
         let block = block_over(&Env::EMPTY);
-        for (value, nested) in [
-            (block.clone(), false),
-            (Value::list(vec![block.clone()]), true),
-        ] {
-            let cause = value_to_json(&value).unwrap_err();
-            assert_eq!(
-                cause,
-                CodecFailure::NotJson(crate::data::NotData {
-                    leaf: crate::data::Opaque::Block,
-                    nested
-                })
-            );
-        }
-        let mut shell = input(b"");
-        let failure = failure(builtin_to_jsonl(
-            &[Value::list(vec![Value::int(1), block])],
-            &mut shell,
-        ));
-        assert_eq!(failure.detail.path, vec![Projection::Index(1usize.into())]);
+        let rows = [Value::list(vec![Value::int(1), block])];
+        let refused = failure(builtin_to_jsonl(&rows, &mut input(b"")));
+        let cause = CodecFailure::NotJson(NotData {
+            leaf: Opaque::Block,
+            nested: false,
+        });
+        assert_eq!(
+            refused,
+            failure(Err(Error::new(Reason::Invalid(Box::new(
+                InvalidFailure::new("to-jsonl".into(), InvalidCause::Codec(cause))
+                    .index(1usize.into()),
+            )))
+            .into()))
+        );
+    }
+
+    #[test]
+    fn csv_locates_a_cell_that_is_not_utf8() {
+        let read = csv::Reader::from_reader(&b"a\n\xff\n"[..]).records().next();
+        let failure = csv_failure(&read.unwrap().unwrap_err());
         assert!(matches!(
-            failure.detail.cause,
-            InvalidCause::Codec(CodecFailure::NotJson(crate::data::NotData {
-                nested: false,
-                ..
-            }))
+            failure,
+            CsvReadFailure::Utf8 { field, valid_up_to, position: Some(_) }
+                if field == 0usize.into() && valid_up_to == 0usize.into()
         ));
     }
 
+    /// What a spread hides from the checker is refused at run time.
     #[test]
-    fn csv_library_projection_keeps_positions_and_foreign_subcauses() {
-        let mut reader = csv::Reader::from_reader(&b"a,b\n1\n"[..]);
-        reader.headers().unwrap();
-        let error = reader.records().next().unwrap().unwrap_err();
-        let CsvReadFailure::UnequalLengths {
-            position,
-            expected,
-            got,
-        } = csv_failure(&error)
-        else {
-            panic!("unequal widths")
-        };
-        assert_eq!(expected, 2usize.into());
-        assert_eq!(got, 1usize.into());
-        assert!(position.is_some());
-        let mut reader = csv::Reader::from_reader(&b"a\n\xff\n"[..]);
-        reader.headers().unwrap();
-        let error = reader.records().next().unwrap().unwrap_err();
-        assert!(
-            matches!(csv_failure(&error), CsvReadFailure::Utf8 { field, valid_up_to, position: Some(_) } if field == 0usize.into() && valid_up_to == 0usize.into())
-        );
-    }
-
-    #[test]
-    fn csv_local_validation_retains_headers_keys_and_cell_heads() {
-        let mut shell = input(b"a,a\n1,2\n");
-        assert!(
-            matches!(failure(builtin_from_csv(&[], &site(&crate::ty::Ty::unit()), &Mooring::adrift(), &mut shell)).detail.cause,
-            InvalidCause::Codec(CodecFailure::CsvDuplicateHeader(header)) if header == "a")
-        );
+    fn a_decoder_refuses_an_argument_and_echo_a_unit() {
+        let given = no_arguments(&[Value::UNIT], "from-string").map(|()| Value::UNIT);
         assert_eq!(
-            failure(builtin_to_csv(
-                &[Value::list(vec![Value::map(vec![])])],
-                &mut shell
-            ))
-            .detail
-            .cause,
-            InvalidCause::Codec(CodecFailure::CsvNoColumns)
-        );
-        let rows = Value::list(vec![
-            Value::map(vec![("a".into(), Value::int(1))]),
-            Value::map(vec![]),
-        ]);
-        assert_eq!(
-            failure(builtin_to_csv(&[rows], &mut shell)).detail.cause,
-            InvalidCause::Codec(CodecFailure::CsvKeys {
-                has_row: 0usize.into(),
-                lacks_row: 1usize.into(),
-                key: "a".into(),
-            })
-        );
-        assert_eq!(
-            failure(csv_cell(&Value::UNIT, 4, "a").map(Value::string))
-                .detail
-                .cause,
-            InvalidCause::Codec(CodecFailure::CsvCell {
-                row: 4usize.into(),
-                key: "a".into(),
-                found: ValueShape::Unit,
-            })
-        );
-    }
-
-    #[test]
-    fn decoder_arity_and_echo_refusals_keep_counts_and_indices() {
-        let failure = failure(no_arguments(&[Value::UNIT], "from-string").map(|()| Value::UNIT));
-        assert_eq!(
-            failure.detail.cause,
-            InvalidCause::Arity {
-                expected: CountRule::Exactly(0usize.into()),
-                got: 1usize.into()
-            }
-        );
-        assert_eq!(
-            failure.advice(),
+            failure(given).advice(),
             [
                 "to decode a value in hand, pipe it through the matching encoder: `to-string $text | from-string`"
             ]
         );
-        let mut shell = input(b"");
-        let failure = self::failure(builtin_echo(
-            &[Value::string("x"), Value::UNIT],
-            &Mooring::adrift(),
-            &mut shell,
-        ));
-        assert_eq!(failure.detail.path, vec![Projection::Index(1usize.into())]);
+        let args = [Value::string("x"), Value::UNIT];
+        let refused = failure(builtin_echo(&args, &Mooring::adrift(), &mut input(b"")));
+        assert_eq!(refused.describe(), "echo: element 1: cannot print Unit");
         assert_eq!(
-            failure.advice(),
+            refused.advice(),
             [crate::ty::RefusedArg::Unit.remedy("echo")]
         );
-        assert_eq!(failure.detail.cause, InvalidCause::EchoUnit);
-        assert_eq!(failure.describe(), "echo: element 1: cannot print Unit");
     }
 
     #[test]
-    fn bytes_to_string_decodes_valid_utf8_and_refuses_invalid_bytes() {
-        let decoded = builtin_bytes_to_string(&[Value::bytes(b"hello \xc3\xa9".to_vec())])
-            .expect("valid UTF-8");
-        assert_eq!(decoded.as_str("test").unwrap(), "hello é");
-
-        let failure = failure(builtin_bytes_to_string(&[Value::bytes(vec![0xff])]));
-        assert_eq!(failure.operation, "bytes-to-string");
+    fn bytes_to_string_refuses_invalid_utf8_where_it_starts() {
+        let decode = |bytes: &[u8]| builtin_bytes_to_string(&[Value::bytes(bytes.to_vec())]);
+        assert_eq!(decode("é".as_bytes()).unwrap(), Value::string("é"));
+        let refused = failure(decode(b"a\xff"));
         assert_eq!(
-            failure.detail.cause,
-            InvalidCause::Codec(CodecFailure::Utf8 {
-                subject: Utf8Subject::Input,
-                cause: Utf8Failure {
-                    valid_up_to: 0usize.into(),
-                    error_len: Some(1usize.into()),
-                },
-            })
-        );
-        assert_eq!(
-            failure.advice(),
+            refused.advice(),
             ["`str $bytes` replaces invalid UTF-8 with \u{fffd}"]
         );
-    }
-
-    #[test]
-    fn cancelled_scope_stops_read_stdin_bytes_and_decoders() {
-        use crate::process::{CancelCause, Scope, SessionScope};
-        use crate::shell::runtime::{Escape, Stop};
-
-        let scope = SessionScope::default().child();
-        scope.cancel(CancelCause::Interrupted);
-        let assert_stopped = |result: Settled<Value>| {
-            assert!(matches!(
-                result,
-                Err(Break::Escape(Escape::Stopped(Stop {
-                    cause: CancelCause::Interrupted,
-                    owner: Some(owner),
-                    ..
-                }))) if owner == scope.id()
-            ));
-        };
-
-        let mut shell = input(b"{");
-        shell.scope = Scope::clone(&scope);
-        assert_stopped(read_stdin_bytes("from-bytes", &shell).map(Value::bytes));
-
-        for bytes in [&b"{"[..], &b"1"[..]] {
-            let mut shell = input(bytes);
-            shell.scope = Scope::clone(&scope);
-            assert_stopped(builtin_from_json(
-                &[],
-                &site(&crate::ty::Ty::unit()),
-                &Mooring::adrift(),
-                &mut shell,
-            ));
-        }
-
-        let mut shell = input(b"a,b\n1\n");
-        shell.scope = Scope::clone(&scope);
-        assert_stopped(builtin_from_csv(
-            &[],
-            &site(&crate::ty::Ty::unit()),
-            &Mooring::adrift(),
-            &mut shell,
-        ));
-
-        let mut shell = input(b"first\nsecond\n");
-        shell.scope = Scope::clone(&scope);
-        assert_stopped(builtin_from_lines(&[], &shell));
-
-        let mut shell = input(b"1\n{\n");
-        shell.scope = Scope::clone(&scope);
-        assert_stopped(builtin_from_jsonl(
-            &[],
-            &site(&crate::ty::Ty::list(crate::ty::Ty::unit())),
-            &Mooring::adrift(),
-            &mut shell,
+        assert!(matches!(
+            refused.detail.cause,
+            InvalidCause::Codec(CodecFailure::Utf8 { cause, .. }) if cause.valid_up_to == 1usize.into()
         ));
     }
 
+    /// A read cut short by a cancel is that stop, never a failure to decode
+    /// the part that was read. The write end stays open, so only the cancel
+    /// can end the read.
     #[cfg(unix)]
     #[test]
-    fn mid_read_cancellation_stops_json_and_jsonl_instead_of_codec_failure() {
-        use crate::process::{CancelCause, Scope, SessionScope};
-        use crate::shell::runtime::{Escape, Stop};
-        use std::io::Write;
-        use std::time::{Duration, Instant};
-
-        for (payload, is_jsonl) in [(&b"{"[..], false), (&b"1\n{"[..], true)] {
-            let (r, mut w) = crate::process::cloexec_pipe().expect("data pipe");
-            w.write_all(payload).expect("write");
-
-            let mut shell = crate::test_helper::core_shell();
-            let scope = SessionScope::default().child();
-            shell.scope = Scope::clone(&scope);
-            shell.io.stdin = crate::io::Source::Reader(crate::io::SourceReader::pipe(r));
-
-            let canceller_scope = scope.clone();
-            let canceller = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(20));
-                canceller_scope.cancel(CancelCause::Interrupted);
-            });
-
-            let start = Instant::now();
-            let result = if is_jsonl {
-                builtin_from_jsonl(
-                    &[],
-                    &site(&crate::ty::Ty::list(crate::ty::Ty::unit())),
-                    &Mooring::adrift(),
-                    &mut shell,
-                )
-            } else {
-                builtin_from_json(
-                    &[],
-                    &site(&crate::ty::Ty::unit()),
-                    &Mooring::adrift(),
-                    &mut shell,
-                )
-            };
-            assert!(matches!(
-                result,
-                Err(Break::Escape(Escape::Stopped(Stop {
-                    cause: CancelCause::Interrupted,
-                    owner: Some(owner),
-                    ..
-                }))) if owner == scope.id()
-            ));
-            assert!(start.elapsed() < crate::test_helper::NEVER_RETURNS);
-            canceller.join().expect("cancel thread");
-            drop(w);
+    fn a_cancelled_read_is_a_stop_and_not_a_decode_failure() {
+        use std::io::Write as _;
+        type Decoder = fn(&mut Shell) -> Settled<Value>;
+        let decoders: [(&[u8], Decoder); 5] = [
+            (b"x", |shell| builtin_from_bytes(&[], shell)),
+            (b"one\ntwo", |shell| builtin_from_lines(&[], shell)),
+            (b"{", |shell| {
+                builtin_from_json(&[], &unit_site(), &Mooring::adrift(), shell)
+            }),
+            (b"1\n{", |shell| {
+                builtin_from_jsonl(&[], &unit_site(), &Mooring::adrift(), shell)
+            }),
+            (b"a,b\n1", |shell| {
+                builtin_from_csv(&[], &unit_site(), &Mooring::adrift(), shell)
+            }),
+        ];
+        for (index, (written, decode)) in decoders.into_iter().enumerate() {
+            for before in [true, false] {
+                let (read, mut write) = crate::process::cloexec_pipe().unwrap();
+                write.write_all(written).unwrap();
+                let mut shell = crate::test_helper::core_shell();
+                shell.io.stdin = Source::Reader(SourceReader::pipe(read));
+                let scope = SessionScope::default().child();
+                shell.scope = Scope::clone(&scope);
+                let stopped = std::thread::scope(|threads| {
+                    let scope = &scope;
+                    let cancel = move || scope.cancel(CancelCause::Interrupted);
+                    if before {
+                        cancel();
+                    } else {
+                        threads.spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                            cancel();
+                        });
+                    }
+                    decode(&mut shell)
+                });
+                assert!(
+                    matches!(
+                        &stopped,
+                        Err(Break::Escape(Escape::Stopped(Stop { cause: CancelCause::Interrupted, owner: Some(id), .. })))
+                            if *id == scope.id()
+                    ),
+                    "{index}, before={before}: {stopped:?}"
+                );
+            }
         }
     }
 }

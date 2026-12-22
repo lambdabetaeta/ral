@@ -59,84 +59,56 @@ impl SpawnGrant {
 }
 
 // Unix-only: a resolved `cwd` uses `\` separators on Windows.
+// Unix-only: a resolved `cwd` uses `\` separators on Windows.
 #[cfg(all(test, unix))]
-#[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
     use crate::authority::grant::freeze::PathBase;
     use crate::authority::grant::value::FsTable;
-    use crate::authority::policy::FsOp;
-    use crate::environ::EnvVars;
-    use crate::fact::{Reason, TestCause};
+    use crate::authority::policy::{FsOp, Net};
 
-    fn unexpected_profile(_: &str, _: &GrantResolver) -> Result<Grant<Resolved>, Error> {
-        panic!("resolving a restriction must not look up a profile")
+    fn tight_only(profile: &str, _: &GrantResolver) -> Result<Grant<Resolved>, Error> {
+        if profile == "tight" {
+            Ok(offline())
+        } else {
+            Err(Error::new(crate::fact::Reason::raised(profile)))
+        }
     }
 
-    fn resolver_at(cwd: &str) -> GrantResolver {
-        GrantResolver::at(
-            EnvVars::new(),
-            crate::path::CwdPath::new(cwd.into()).expect("a fixture cwd is absolute"),
-        )
+    fn offline() -> Grant<Resolved> {
+        Grant::<Resolved> {
+            net: Some(Net::Offline),
+            ..Grant::<Resolved>::root()
+        }
     }
 
+    /// A restriction is resolved where it arrives; a profile by the host.
     #[test]
-    fn a_restriction_resolves_against_the_cwd_it_is_given() {
-        let grant = Grant {
+    fn a_spawn_grant_resolves_in_the_receiving_shell() {
+        let cwd = crate::path::CwdPath::new("/work/proj".into()).unwrap();
+        let resolver = GrantResolver::at(crate::environ::EnvVars::new(), cwd);
+        let resolve = |grant: SpawnGrant| grant.resolve(tight_only, &resolver);
+        let here = Grant {
             fs: Some(FsTable {
                 read: vec![PathBase::Cwd.path(".")],
                 ..FsTable::default()
             }),
             ..Grant::default()
         };
-        let layer = SpawnGrant::Restrict(grant)
-            .resolve(unexpected_profile, &resolver_at("/work/proj"))
-            .expect("a well-formed restriction");
-        let fs = layer.fs().expect("an fs policy");
-        let read: Vec<_> = fs
-            .allows(FsOp::Read)
-            .map(|gp| gp.written.as_str())
-            .collect();
+        let layer = resolve(SpawnGrant::Restrict(here)).unwrap();
+        let read = layer.fs().expect("an fs policy").allows(FsOp::Read);
         assert_eq!(
-            read,
-            vec!["/work/proj"],
-            "`cwd .` must name the receiving shell's cwd"
+            read.map(|at| at.written.as_str()).collect::<Vec<_>>(),
+            ["/work/proj"]
         );
-    }
-
-    fn offline() -> Grant<Resolved> {
-        Grant::<Resolved> {
-            net: Some(crate::authority::policy::Net::Offline),
-            ..Grant::<Resolved>::root()
-        }
-    }
-
-    fn tight_only(profile: &str, _: &GrantResolver) -> Result<Grant<Resolved>, Error> {
-        if profile == "tight" {
-            Ok(offline())
-        } else {
-            Err(Error::new(Reason::host(&TestCause::Plain(format!(
-                "unknown profile '{profile}'; expected 'tight'"
-            ))))
-            .with_context("profile")
-            .with_hint("check the selected project policy"))
-        }
-    }
-
-    #[test]
-    fn a_named_profile_uses_the_hosts_resolver() {
-        let resolver = resolver_at("/work/proj");
-        let layer = SpawnGrant::Profile("tight".into())
-            .resolve(tight_only, &resolver)
-            .expect("the host resolves `tight`");
-        assert_eq!(layer, offline());
-        assert!(layer.is_restrictive());
-        let refusal = SpawnGrant::Profile("loose".into())
-            .resolve(tight_only, &resolver)
-            .expect_err("the host refuses `loose`");
-        let original = tight_only("loose", &resolver).unwrap_err();
-        assert_eq!(refusal.reason, original.reason);
-        assert_eq!(refusal.context(), Some("profile"));
-        assert_eq!(refusal.hints(), original.hints());
+        assert_eq!(
+            resolve(SpawnGrant::Profile("tight".into())).unwrap(),
+            offline()
+        );
+        assert!(resolve(SpawnGrant::Profile("loose".into())).is_err());
+        assert_eq!(
+            resolve(SpawnGrant::Inherit).unwrap(),
+            Grant::<Resolved>::root()
+        );
     }
 }

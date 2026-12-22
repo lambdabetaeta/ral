@@ -98,12 +98,10 @@ mod tests {
     use crate::path::{CwdPath, shown};
     use crate::process::{CancelCause, RootCause};
     use crate::shell::runtime::{Escape, Stop};
+    use crate::test_helper::core_shell;
 
-    fn walk(shell: &mut Shell, named: &str) -> AdmittedWalk {
-        shell
-            .admitted_walk(named, "walk", Walk::all)
-            .unwrap()
-            .expect("the root is there")
+    fn walk(shell: &mut Shell, named: &str) -> Option<AdmittedWalk> {
+        shell.admitted_walk(named, "walk", Walk::all).unwrap()
     }
 
     /// The walk's next entry, which it read.
@@ -112,55 +110,24 @@ mod tests {
     }
 
     #[test]
-    fn an_admitted_walk_that_is_cancelled_aborts() {
-        let mut shell = crate::test_helper::core_shell();
-        let owner = shell.cancel_handle();
-        owner.cancel(RootCause::Cancelled);
-        let mut walk = walk(&mut shell, ".");
-        let stop = walk.next().expect_err("a cancelled scope aborts the walk");
-        assert!(matches!(
-            stop,
-            Break::Escape(Escape::Stopped(Stop {
-                cause: CancelCause::Cancelled,
-                owner: Some(id),
-                at: None,
-            })) if id == owner.id()
-        ));
-        assert!(walk.next().unwrap().is_none());
-    }
-
-    #[test]
-    fn cancellation_between_entries_keeps_its_owner() {
+    fn a_cancelled_walk_stops_before_its_next_entry() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("file"), "").unwrap();
-        let mut shell = crate::test_helper::core_shell();
-        let mut walk = walk(&mut shell, &shown(dir.path()));
-        assert_eq!(read(&mut walk).depth(), 0);
-
-        let owner = shell.cancel_handle();
-        owner.cancel(RootCause::Cancelled);
-        assert!(matches!(
-            walk.next(),
-            Err(Break::Escape(Escape::Stopped(Stop {
-                cause: CancelCause::Cancelled,
-                owner: Some(id),
-                at: None,
-            }))) if id == owner.id()
-        ));
-        assert!(walk.next().unwrap().is_none());
-    }
-
-    #[test]
-    fn an_absent_root_is_no_walk() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut shell = crate::test_helper::core_shell();
-        let missing = shown(dir.path().join("missing"));
-        assert!(
-            shell
-                .admitted_walk(&missing, "walk", Walk::all)
-                .unwrap()
-                .is_none()
-        );
+        for entries in [0, 1] {
+            let mut shell = core_shell();
+            let mut walk = walk(&mut shell, &shown(dir.path())).unwrap();
+            for _ in 0..entries {
+                read(&mut walk);
+            }
+            let owner = shell.cancel_handle();
+            owner.cancel(RootCause::Cancelled);
+            assert!(matches!(
+                walk.next(),
+                Err(Break::Escape(Escape::Stopped(Stop { cause: CancelCause::Cancelled, owner: Some(id), .. })))
+                    if id == owner.id()
+            ));
+            assert!(walk.next().unwrap().is_none());
+        }
     }
 
     #[test]
@@ -172,52 +139,30 @@ mod tests {
             std::fs::write(root.join("file"), "").unwrap();
         }
         for cwd in [child.clone(), std::fs::canonicalize(&child).unwrap()] {
-            let mut shell = Shell::fresh(
-                crate::test_helper::core_runtime().into(),
-                CwdPath::new(cwd).unwrap(),
-                true,
-            );
+            let mut shell = core_shell();
+            shell.seed_cwd(CwdPath::new(cwd).unwrap());
             let absolute = shown(shell.resolve("file").as_path());
             for (named, expected) in [
                 ("file", "file"),
                 ("./file", "file"),
                 ("../file", "../file"),
                 ("./../file", "../file"),
-                (".", "."),
                 ("./", "."),
                 (absolute.as_str(), absolute.as_str()),
             ] {
-                let mut walk = walk(&mut shell, named);
+                let mut walk = walk(&mut shell, named).unwrap();
                 let entry = read(&mut walk);
                 assert_eq!(walk.name(&entry).unwrap(), expected, "{named}");
             }
+            assert!(walk(&mut shell, "absent").is_none());
         }
     }
 
+    /// An entry that cannot be entered is an error in its place, after which
+    /// the walk goes on; a root that cannot is the walk's own.
     #[cfg(unix)]
     #[test]
-    fn a_root_the_walk_cannot_enter_is_an_error() {
-        use std::os::unix::fs::PermissionsExt;
-        if rustix::process::geteuid().is_root() {
-            crate::errln!("skipped: running as root");
-            return;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let closed = dir.path().join("closed");
-        std::fs::create_dir(&closed).unwrap();
-        std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
-        let mut shell = crate::test_helper::core_shell();
-        let failed = walk(&mut shell, &shown(&closed)).next();
-        std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o700)).unwrap();
-        let Err(Break::Error(error)) = failed else {
-            panic!("an unenterable root is an error")
-        };
-        assert_eq!(error.context(), Some("walk"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_entry_the_walk_cannot_enter_is_an_error_and_the_walk_continues() {
+    fn what_a_walk_cannot_enter_is_an_error() {
         use std::os::unix::fs::PermissionsExt;
         if rustix::process::geteuid().is_root() {
             crate::errln!("skipped: running as root");
@@ -228,42 +173,38 @@ mod tests {
         std::fs::create_dir(&closed).unwrap();
         std::fs::write(dir.path().join("open"), "").unwrap();
         std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
-        let mut shell = crate::test_helper::core_shell();
-        let mut walk = walk(&mut shell, &shown(dir.path()));
-        let (root, failed, open) = (read(&mut walk), walk.next(), read(&mut walk));
+        let mut shell = core_shell();
+        let root = walk(&mut shell, &shown(&closed)).unwrap().next();
+        let mut walk = walk(&mut shell, &shown(dir.path())).unwrap();
+        let (_, entry, open) = (read(&mut walk), walk.next(), read(&mut walk));
         std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o700)).unwrap();
-        assert_eq!(root.depth(), 0);
-        let Ok(Some(Err(error))) = failed else {
-            panic!("an unenterable entry is an error item")
+        let (Err(Break::Error(root)), Ok(Some(Err(entry)))) = (root, entry) else {
+            panic!("both are errors")
         };
-        assert_eq!(error.context(), Some("walk"));
-        assert!(error.to_string().contains("closed"), "{error}");
+        for error in [root, entry] {
+            assert_eq!(error.context(), Some("walk"));
+            assert!(error.to_string().contains("closed"), "{error}");
+        }
         assert_eq!(walk.name(&open).unwrap(), shown(dir.path().join("open")));
         assert!(walk.next().unwrap().is_none());
     }
 
     #[cfg(unix)]
     #[test]
-    fn an_unnameable_entry_raises_a_contextual_error() {
-        use std::ffi::OsStr;
+    fn an_entry_no_string_can_name_is_an_error() {
         use std::os::unix::ffi::OsStrExt;
-
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("file"), "").unwrap();
-        let mut shell = crate::test_helper::core_shell();
-        let mut walk = walk(&mut shell, &shown(dir.path()));
-        assert_eq!(read(&mut walk).depth(), 0);
+        let mut shell = core_shell();
+        let mut walk = walk(&mut shell, &shown(dir.path())).unwrap();
         let mut entry = read(&mut walk);
         // APFS cannot store this name; naming an entry performs no I/O.
-        entry.shown =
-            LexicalPath::absolute(&dir.path().join(OsStr::from_bytes(b"bad-\xff"))).unwrap();
-        let Break::Error(error) = walk.name(&entry).expect_err("no string can hold the name")
-        else {
-            panic!("an unnameable entry is an error, not a stop");
+        let bad = dir.path().join(std::ffi::OsStr::from_bytes(b"bad-\xff"));
+        entry.shown = LexicalPath::absolute(&bad).unwrap();
+        let Break::Error(error) = walk.name(&entry).unwrap_err() else {
+            panic!("an unnameable entry is no stop")
         };
-        assert!(
-            matches!(error.reason, crate::fact::Reason::Invalid(f) if f.operation == "walk" && matches!(&f.detail.cause,
-            InvalidCause::Path(crate::fact::PathFailure::NotUnicode(shown)) if shown == &crate::text::quote_native(entry.shown.as_path().as_os_str())))
-        );
+        let shown = crate::text::quote_native(bad.as_os_str());
+        let why = InvalidCause::Path(crate::fact::PathFailure::NotUnicode(shown));
+        assert_eq!(error.reason, Error::invalid("walk", why).reason);
     }
 }

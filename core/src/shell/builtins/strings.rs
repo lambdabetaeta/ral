@@ -364,168 +364,68 @@ pub(super) fn builtin_to_string(args: &[Value]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fact::Projection;
     use crate::shell::runtime::Break;
 
-    fn refusal(result: Settled<Value>) -> InvalidFailure {
-        let Err(Break::Error(error)) = result else {
-            panic!("expected refusal")
-        };
-        let Reason::Invalid(failure) = error.reason else {
-            panic!("invalid input")
-        };
-        *failure
-    }
-
-    #[test]
-    fn slice_keeps_argument_position_separate_from_operation() {
-        let failure = refusal(builtin_slice(&[
-            Value::string("hello"),
-            Value::string("1"),
-            Value::int(3),
-        ]));
-        assert_eq!(failure.operation, "slice");
-        assert_eq!(failure.detail.path, vec![Projection::Index(1usize.into())]);
-        assert!(matches!(
-            failure.detail.cause,
-            InvalidCause::Decode(DecodeCause::Shape {
-                expected: Expected::Shape(ValueShape::Int),
+    fn cause(result: Settled<Value>) -> InvalidCause {
+        match result {
+            Err(Break::Error(Error {
+                reason: Reason::Invalid(failure),
                 ..
-            })
-        ));
-        let negative = refusal(builtin_slice(&[
-            Value::string("hello"),
-            Value::int(0),
-            Value::int(-1),
-        ]));
-        assert_eq!(negative.detail.path, vec![Projection::Index(2usize.into())]);
-        assert!(matches!(negative.detail.cause, InvalidCause::Range { .. }));
+            })) => failure.detail.cause,
+            other => panic!("expected a refusal, got {other:?}"),
+        }
     }
 
     #[test]
-    fn numeric_conversions_distinguish_syntax_range_fraction_and_nonfinite() {
-        for (text, target, fault) in [
-            ("garbage", IntOrFloat::Int, NumberFault::Syntax),
-            (
-                "9223372036854775808",
-                IntOrFloat::Int,
-                NumberFault::OutOfRange,
-            ),
-            (
-                "-9223372036854775809",
-                IntOrFloat::Int,
-                NumberFault::OutOfRange,
-            ),
-            ("garbage", IntOrFloat::Float, NumberFault::Syntax),
-            ("NaN", IntOrFloat::Float, NumberFault::NonFinite),
-            ("1e999", IntOrFloat::Float, NumberFault::NonFinite),
+    fn a_number_is_parsed_trimmed_and_refused_with_its_fault() {
+        use IntOrFloat::{Float, Int};
+        let parse = |target, text: &str| match target {
+            Int => builtin_to_int(&[Value::string(text)]),
+            Float => builtin_to_float(&[Value::string(text)]),
+        };
+        assert_eq!(parse(Int, " 42\n").unwrap(), Value::int(42));
+        let float = Value::float(Finite::new(-2.25).unwrap());
+        assert_eq!(parse(Float, "\t-2.25 ").unwrap(), float);
+        for (target, text, why) in [
+            (Int, "garbage", NumberFault::Syntax),
+            (Int, "9223372036854775808", NumberFault::OutOfRange),
+            (Int, "-9223372036854775809", NumberFault::OutOfRange),
+            (Float, "  bad\n", NumberFault::Syntax),
+            (Float, "NaN", NumberFault::NonFinite),
+            (Float, "1e999", NumberFault::NonFinite),
         ] {
-            let result = match target {
-                IntOrFloat::Int => builtin_to_int(&[Value::string(text)]),
-                IntOrFloat::Float => builtin_to_float(&[Value::string(text)]),
-            };
-            assert_eq!(
-                refusal(result).detail.cause,
-                InvalidCause::Number {
-                    text: text.into(),
-                    target,
-                    why: fault,
-                }
-            );
+            let text: String = text.into();
+            let refused = cause(parse(target, &text));
+            assert_eq!(refused, InvalidCause::Number { text, target, why });
         }
-        let f = Finite::new(3.7).unwrap();
-        assert_eq!(
-            refusal(builtin_to_int(&[Value::float(f)])).detail.cause,
-            InvalidCause::NonIntegral(f)
-        );
-        let large = Finite::new(f64::MAX).unwrap();
-        assert_eq!(
-            refusal(builtin_to_int(&[Value::float(large)])).detail.cause,
-            InvalidCause::IntegerRange(large)
-        );
-        for builtin in [builtin_to_int, builtin_to_float] {
-            assert!(matches!(
-                refusal(builtin(&[Value::bool(true)])).detail.cause,
-                InvalidCause::Decode(DecodeCause::Shape { .. })
-            ));
-        }
-        assert_eq!(
-            builtin_to_int(&[Value::string(" 42\n")]).unwrap(),
-            Value::int(42)
-        );
-        assert_eq!(
-            builtin_to_float(&[Value::string(" 3.5\n")]).unwrap(),
-            Value::float(Finite::new(3.5).unwrap())
-        );
-        assert_eq!(
-            builtin_to_float(&[Value::string("\t-2.25 ")]).unwrap(),
-            Value::float(Finite::new(-2.25).unwrap())
-        );
-        assert_eq!(
-            refusal(builtin_to_float(&[Value::string("  bad\n")]))
-                .detail
-                .cause,
-            InvalidCause::Number {
-                text: "  bad\n".into(),
-                target: IntOrFloat::Float,
-                why: NumberFault::Syntax,
-            }
-        );
     }
 
     #[test]
-    fn codec_refusals_distinguish_quotes_regex_and_literal_matches() {
-        assert_eq!(
-            refusal(builtin_posix_split(&[Value::string("'")]))
-                .detail
-                .cause,
-            InvalidCause::Codec(CodecFailure::PosixSplit)
-        );
-        assert_eq!(
-            refusal(builtin_posix_quote(&[Value::string("\0")]))
-                .detail
-                .cause,
-            InvalidCause::Codec(CodecFailure::PosixQuoteNul)
-        );
-        let invalid = builtin_match(&[Value::string("["), Value::string("x")]);
-        assert!(
-            matches!(refusal(invalid).detail.cause, InvalidCause::Codec(CodecFailure::Regex(crate::fact::RegexFailure { pattern, cause: crate::fact::RegexCause::Syntax(_) })) if pattern == "[")
-        );
-        for (from, input, matches) in [("z", "abc", 0usize), ("aa", "aaa", 2usize)] {
-            assert_eq!(
-                refusal(builtin_string_replace(&[
-                    Value::string(from),
-                    Value::string("x"),
-                    Value::string(input)
-                ]))
-                .detail
-                .cause,
-                InvalidCause::Codec(CodecFailure::MatchCount {
-                    kind: LiteralOrRegex::Literal,
-                    pattern: from.into(),
-                    matches: matches.into(),
-                })
-            );
+    fn a_literal_replacement_counts_overlaps_and_refuses_an_empty_needle() {
+        let replace = |from, input| {
+            let args = [from, "x", input].map(Value::string);
+            cause(builtin_string_replace(&args))
+        };
+        for (from, input, matches) in [("z", "abc", 0usize), ("aa", "aaa", 2)] {
+            let kind = LiteralOrRegex::Literal;
+            let count = CodecFailure::MatchCount {
+                kind,
+                pattern: from.into(),
+                matches: matches.into(),
+            };
+            assert_eq!(replace(from, input), InvalidCause::Codec(count));
         }
-        assert_eq!(
-            refusal(builtin_string_replace(&[
-                Value::string(""),
-                Value::string("x"),
-                Value::string("abc")
-            ]))
-            .detail
-            .cause,
-            InvalidCause::Codec(CodecFailure::EmptyReplacementPattern)
-        );
-        for (input, matches) in [("x", 0usize), ("aa", 2usize)] {
-            assert!(
-                matches!(refusal(builtin_replace(&[Value::string("a"), Value::string("x"), Value::string(input)])).detail.cause,
-                InvalidCause::Codec(CodecFailure::MatchCount { kind: LiteralOrRegex::Regex, matches: got, .. }) if got == matches.into())
-            );
-        }
+        let empty = CodecFailure::EmptyReplacementPattern;
+        assert_eq!(replace("", "abc"), InvalidCause::Codec(empty));
+    }
+
+    #[test]
+    fn quoting_a_nul_and_a_malformed_pattern_are_refused() {
+        let nul = cause(builtin_posix_quote(&[Value::string("\0")]));
+        assert_eq!(nul, InvalidCause::Codec(CodecFailure::PosixQuoteNul));
+        let regex = cause(builtin_match(&["[", "x"].map(Value::string)));
         assert!(
-            matches!(refusal(builtin_find_match(&[Value::string("a"), Value::string("x")])).detail.cause,
-            InvalidCause::Codec(CodecFailure::MatchCount { matches, .. }) if matches == 0usize.into())
+            matches!(regex, InvalidCause::Codec(CodecFailure::Regex(why)) if why.pattern == "[")
         );
     }
 }

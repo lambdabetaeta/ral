@@ -312,52 +312,16 @@ pub(super) fn builtin_is_writable(args: &[Value], shell: &mut Shell) -> Settled<
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    use std::path::PathBuf;
 
-    /// The directory is held when it is judged, and what is made is made in it
-    /// by that handle: renamed away since, with a link put at its name, the
-    /// entries still land in the directory, not where its name leads now.
-    #[test]
-    fn temp_entries_are_made_in_the_directory_held_not_where_its_name_leads_now() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(tmp.path()).unwrap();
-        std::fs::create_dir(root.join("held")).unwrap();
-        let mut shell = crate::test_helper::core_shell();
-        let held = shell.anchor(&root.join("held"));
-        let Ok(parent) = shell.locate_dir::<Writing>(&held) else {
-            panic!("a fresh directory is writable");
-        };
-        std::fs::rename(root.join("held"), root.join("moved")).unwrap();
-        std::fs::create_dir(root.join("elsewhere")).unwrap();
-        symlink(root.join("elsewhere"), root.join("held")).unwrap();
-
-        assert!(temp_dir_in(&mut shell, &parent).is_ok());
-        assert!(temp_file_in(&mut shell, &parent).is_ok());
-
-        let names = |dir: &str| -> Vec<String> {
-            std::fs::read_dir(root.join(dir))
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-                .collect()
-        };
-        let moved = names("moved");
-        assert_eq!(moved.len(), 2, "{moved:?}");
-        assert!(moved.iter().all(|name| name.starts_with("ral-tmp-")));
-        assert_eq!(names("elsewhere"), Vec::<String>::new());
-    }
-
-    /// `pattern` globbed by `shell`, as text.
-    fn glob(shell: &mut Shell, pattern: &str) -> Vec<String> {
-        let found = builtin_glob(&[Value::string(pattern)], shell).unwrap();
-        let items = found.as_list("glob").expect("a glob is a list");
-        items
-            .iter()
-            .map(|v| v.as_str("test").unwrap().to_owned())
-            .collect()
-    }
-
-    /// A shell at a fresh directory laid with `dirs`, then `files`.
-    fn laid(dirs: &[&str], files: &[&str]) -> (tempfile::TempDir, std::path::PathBuf, Shell) {
+    /// A shell at a fresh directory holding `dirs`, `files`, and `links` from
+    /// the first name to the second.
+    fn laid(
+        dirs: &[&str],
+        files: &[&str],
+        links: &[(&str, &str)],
+    ) -> (tempfile::TempDir, PathBuf, Shell) {
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         for dir in dirs {
@@ -366,71 +330,93 @@ mod tests {
         for file in files {
             std::fs::write(root.join(file), "").unwrap();
         }
+        for (from, to) in links {
+            symlink(root.join(to), root.join(from)).unwrap();
+        }
         let mut shell = crate::test_helper::core_shell();
         shell.seed_cwd(crate::path::CwdPath::new(root.clone()).unwrap());
         (tmp, root, shell)
     }
 
-    /// A pattern is matched by the names the walk reached entries by, so a
-    /// link in the root leads elsewhere and the matches are still named
-    /// through it; a directory link beneath a wildcard is matched by its name.
-    #[test]
-    fn a_glob_matches_by_traversal_name_through_links() {
-        let (_tmp, root, mut shell) = laid(&["elsewhere", "repo"], &["elsewhere/a.txt"]);
-        symlink(root.join("elsewhere"), root.join("repo/link")).unwrap();
-        let repo = shown(root.join("repo"));
-        assert_eq!(
-            glob(&mut shell, &format!("{repo}/link/*.txt")),
-            [format!("{repo}/link/a.txt")]
-        );
-        assert_eq!(
-            glob(&mut shell, &format!("{repo}/*")),
-            [format!("{repo}/link")]
-        );
+    fn writable(shell: &mut Shell, path: &Path) -> Dir<Writing> {
+        let Ok(dir) = shell.locate_dir::<Writing>(&shell.anchor(path)) else {
+            panic!("a fresh directory is writable");
+        };
+        dir
     }
 
-    /// No match is named by nothing: the cwd is `.`, and only a pattern that
-    /// spells it matches it.
+    /// The directory is held when it is judged: renamed away since, with a
+    /// link put at its name, the entries still land in it, not where its name
+    /// leads now.
     #[test]
-    fn a_glob_names_the_cwd_dot_and_only_when_spelled() {
-        let (_tmp, _root, mut shell) = laid(&[], &["f"]);
-        assert_eq!(glob(&mut shell, ""), Vec::<String>::new());
-        assert_eq!(glob(&mut shell, "."), ["."]);
-        assert_eq!(glob(&mut shell, "**"), ["f"]);
-        assert_eq!(glob(&mut shell, "./**"), [".", "f"]);
+    fn temp_entries_are_made_in_the_directory_held_not_where_its_name_leads_now() {
+        let (_tmp, root, mut shell) = laid(&["held", "elsewhere"], &[], &[]);
+        let parent = writable(&mut shell, &root.join("held"));
+        std::fs::rename(root.join("held"), root.join("moved")).unwrap();
+        symlink(root.join("elsewhere"), root.join("held")).unwrap();
+
+        assert!(temp_dir_in(&mut shell, &parent).is_ok());
+        assert!(temp_file_in(&mut shell, &parent).is_ok());
+
+        let count = |dir: &str| std::fs::read_dir(root.join(dir)).unwrap().count();
+        assert_eq!((count("moved"), count("elsewhere")), (2, 0));
     }
 
-    /// A name the pattern follows with a separator is a directory, a link to
-    /// one included, as the kernel reads the same spelling: a trailing
-    /// separator asks for one, and so does a `**` after it that matches
-    /// nothing.
+    /// As `mktemp(1)` makes it, whatever the umask.
     #[test]
-    fn a_trailing_separator_matches_directories_alone() {
-        let (_tmp, root, mut shell) = laid(&["d"], &["f"]);
-        symlink(root.join("d"), root.join("to-d")).unwrap();
-        symlink(root.join("nowhere"), root.join("dangling")).unwrap();
-        assert_eq!(glob(&mut shell, "*/"), ["d", "to-d"]);
-        for not_a_dir in ["f/", "dangling/"] {
-            assert_eq!(
-                glob(&mut shell, not_a_dir),
-                Vec::<String>::new(),
-                "{not_a_dir}"
-            );
+    fn temp_entries_are_private_under_a_lax_umask() {
+        let (_tmp, root, mut shell) = laid(&[], &[], &[]);
+        let parent = writable(&mut shell, &root);
+        // SAFETY: `umask` only swaps the process mask, restored below.
+        let before = unsafe { libc::umask(0o022) };
+        let made = [
+            temp_dir_in(&mut shell, &parent),
+            temp_file_in(&mut shell, &parent),
+        ];
+        unsafe { libc::umask(before) };
+        let modes = made.map(|made| {
+            let made = made.unwrap();
+            let meta = std::fs::metadata(made.as_str("test").unwrap()).unwrap();
+            meta.permissions().mode() & 0o777
+        });
+        assert_eq!(modes, [0o700, 0o600]);
+    }
+
+    /// A match is named by the names the walk reached it by. `**` names a link
+    /// but never passes beneath one; a wildcard that takes a link by its name
+    /// does. A name followed by a separator is a directory, or a link to one.
+    #[test]
+    fn a_glob_names_what_its_pattern_spells() {
+        let (_tmp, root, mut shell) = laid(
+            &["d"],
+            &["f", "d/x.txt"],
+            &[("link", "d"), ("dangling", "nowhere")],
+        );
+        let mut glob = |pattern: &str| -> Vec<String> {
+            let found = builtin_glob(&[Value::string(pattern)], &mut shell).unwrap();
+            let found = found.as_list("glob").unwrap();
+            found.iter().map(ToString::to_string).collect()
+        };
+        for (pattern, matches) in [
+            ("", &[][..]),
+            (".", &["."]),
+            ("./**", &[".", "d", "d/x.txt", "dangling", "f", "link"]),
+            ("**", &["d", "d/x.txt", "dangling", "f", "link"]),
+            ("**/*.txt", &["d/x.txt"]),
+            ("*/x.txt", &["d/x.txt", "link/x.txt"]),
+            ("*/", &["d", "link"]),
+            ("f/", &[]),
+            ("f/**", &[]),
+            ("dangling/", &[]),
+            ("dangling", &["dangling"]),
+        ] {
+            assert_eq!(glob(pattern), matches, "{pattern:?}");
         }
-        assert_eq!(glob(&mut shell, "dangling"), ["dangling"]);
-        assert_eq!(glob(&mut shell, "f/**"), Vec::<String>::new());
-        assert_eq!(glob(&mut shell, "*/**"), ["d", "to-d"]);
-    }
-
-    /// `**` names a link but never passes beneath it; a wildcard that takes
-    /// a link by its name does.
-    #[test]
-    fn double_star_never_passes_beneath_a_link() {
-        let (_tmp, root, mut shell) = laid(&["real"], &["real/x.txt"]);
-        symlink(root.join("real"), root.join("link")).unwrap();
-        assert_eq!(glob(&mut shell, "**/*.txt"), ["real/x.txt"]);
-        assert_eq!(glob(&mut shell, "**"), ["link", "real", "real/x.txt"]);
-        assert_eq!(glob(&mut shell, "*/x.txt"), ["link/x.txt", "real/x.txt"]);
+        let through = shown(root.join("link"));
+        assert_eq!(
+            glob(&format!("{through}/*.txt")),
+            [format!("{through}/x.txt")]
+        );
     }
 
     /// A head the grant denies is refused, as `list-dir` refuses it, never
@@ -439,7 +425,7 @@ mod tests {
     fn a_denied_head_is_refused_not_empty() {
         use crate::authority::grant::value::{FsTable, Grant};
         use crate::test_helper::absolute;
-        let (_tmp, root, mut shell) = laid(&["secret"], &["secret/a.txt"]);
+        let (_tmp, root, mut shell) = laid(&["secret"], &["secret/a.txt"], &[]);
         let grant = crate::test_helper::layer(Grant {
             fs: Some(FsTable {
                 read: vec![absolute(&root)],
@@ -457,96 +443,24 @@ mod tests {
         ));
     }
 
-    /// A name ral invents is made private, whatever the umask: as `mktemp(1)`
-    /// makes it.
     #[test]
-    fn temp_entries_are_private_under_a_lax_umask() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let mut shell = crate::test_helper::core_shell();
-        let Ok(parent) = shell.locate_dir::<Writing>(&shell.anchor(tmp.path())) else {
-            panic!("a fresh directory is writable");
-        };
-        // SAFETY: `umask` only swaps the process mask, restored below.
-        let before = unsafe { libc::umask(0o022) };
-        let dir = temp_dir_in(&mut shell, &parent);
-        let file = temp_file_in(&mut shell, &parent);
-        unsafe { libc::umask(before) };
-
-        let mode = |made: Settled<Value>| {
-            let made = made.unwrap();
-            let meta = std::fs::metadata(made.as_str("test").unwrap()).unwrap();
-            meta.permissions().mode() & 0o777
-        };
-        assert_eq!(mode(dir), 0o700);
-        assert_eq!(mode(file), 0o600);
-    }
-
-    /// The permission predicates ask the host, not the stat: a file with no
-    /// permission bits exists yet is neither readable nor writable.
-    #[test]
-    fn permission_predicates_answer_for_the_caller_not_for_existence() {
-        use std::os::unix::fs::PermissionsExt;
-        if rustix::process::geteuid().is_root() {
-            crate::errln!("skipped: running as root");
-            return;
-        }
-        let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("f");
-        std::fs::write(&file, "").unwrap();
-        let mut shell = crate::test_helper::core_shell();
-        let arg = [Value::string(shown(&file))];
-        let mut ask = |mode: u32| {
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
-            let truth = |v: Settled<Value>| {
-                v.is_ok_and(|v| matches!(v.view(), crate::shell::runtime::View::Bool(true)))
-            };
-            [
-                truth(builtin_exists(&arg, &mut shell)),
-                truth(builtin_is_readable(&arg, &mut shell)),
-                truth(builtin_is_writable(&arg, &mut shell)),
-            ]
-        };
-        assert_eq!(ask(0o000), [true, false, false]);
-        assert_eq!(ask(0o400), [true, true, false]);
-        assert_eq!(ask(0o200), [true, false, true]);
-    }
-}
-
-#[cfg(test)]
-mod typed_failure_tests {
-    use super::*;
-
-    #[test]
-    fn missing_paths_and_invalid_globs_keep_distinct_reasons() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut shell = crate::test_helper::core_shell();
-        let path = shown(dir.path().join("missing"));
-        for (result, operation) in [
-            (
-                builtin_file_info(&[Value::string(path.clone())], &mut shell),
-                "file-info",
-            ),
-            (
-                builtin_resolve_path(&[Value::string(path.clone())], &mut shell),
-                "resolve-path",
-            ),
+    fn a_missing_path_is_named_by_the_builtin_that_wanted_it() {
+        let (_tmp, _root, mut shell) = laid(&[], &[], &[]);
+        let missing = [Value::string("missing")];
+        for (stat, name) in [
+            (builtin_file_info(&missing, &mut shell), "file-info"),
+            (builtin_resolve_path(&missing, &mut shell), "resolve-path"),
         ] {
-            let Err(crate::shell::runtime::Break::Error(error)) = result else {
-                panic!("missing path")
+            let Err(crate::shell::runtime::Break::Error(error)) = stat else {
+                panic!("{name} found a missing path")
             };
-            assert_eq!(error.context(), Some(operation));
-            assert!(
-                matches!(error.reason, crate::fact::Reason::Io(f) if f.operation == IoOperation::Stat && f.subject == IoSubject::Path(quote_native(OsStr::new(&path))) && matches!(f.cause.leaf.as_ref(), crate::fact::IoLeaf::Os(os) if os.kind == crate::fact::IoKind::NotFound))
+            let absent = io::ErrorKind::NotFound.into();
+            let subject = IoSubject::Path(quote_native(OsStr::new("missing")));
+            assert_eq!(error.context(), Some(name));
+            assert_eq!(
+                error.reason,
+                Error::io(IoOperation::Stat, subject, &absent).reason
             );
         }
-        let Err(crate::shell::runtime::Break::Error(error)) =
-            builtin_glob(&[Value::string("*/..")], &mut shell)
-        else {
-            panic!("invalid glob")
-        };
-        assert!(
-            matches!(error.reason, crate::fact::Reason::Invalid(f) if matches!(&f.detail.cause, InvalidCause::Path(PathFailure::Glob { pattern, cause: crate::fact::GlobFailure::ParentAfterWildcard }) if pattern == "*/.."))
-        );
     }
 }

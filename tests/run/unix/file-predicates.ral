@@ -10,6 +10,8 @@ ln -s "$d/ro" "$d/link"
 echo !{is-writable "$d/rw"} !{is-writable "$d/ro"} !{is-writable "$d/link"}
 echo !{is-link "$d/link"} !{is-readable "$d/link"} !{is-link "$d/rw"}
 
+chmod 000 "$d/ro"
+echo !{exists "$d/ro"} !{is-readable "$d/ro"} !{is-writable "$d/ro"}
 chmod 644 "$d/ro"
 rm -rf $d
 echo 'file predicate tests done'

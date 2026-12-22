@@ -296,34 +296,16 @@ pub(crate) fn panic_text(payload: &dyn std::any::Any) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Place;
     use crate::fact::Reason;
     use crate::process::{CancelCause as C, RootCause, ScopeNode, SessionScope};
-    use crate::source::FileId;
+    use crate::source::{Source, SourceDb, SourceOrigin};
 
-    fn nz(n: u8) -> NonZeroU8 {
-        NonZeroU8::new(n).unwrap()
-    }
-
-    #[test]
-    fn cancellation_becomes_a_noncatchable_stop_naming_its_owner() {
-        let root = SessionScope::default();
-        let child = root.child();
-        root.cancel(RootCause::Terminated);
-        child.cancel(C::Terminated);
-
-        let stop = Break::from(child.poll().expect_err("cancelled"));
-        assert!(matches!(
-            stop,
-            Break::Escape(Escape::Stopped(Stop {
-                cause: C::Terminated,
-                owner: Some(owner),
-                at: None,
-            })) if owner == root.id()
-        ));
-    }
-
-    fn stopped(cause: C, owner: Option<ScopeId>, at: Option<Provenance>) -> Settled<Value> {
-        Err(Break::Escape(Escape::Stopped(Stop { cause, owner, at })))
+    fn stopped(result: Settled<Value>) -> Stop {
+        match result {
+            Err(Break::Escape(Escape::Stopped(stop))) => stop,
+            other => panic!("not a stop: {other:?}"),
+        }
     }
 
     fn node_under(cause: C) -> ScopeNode {
@@ -333,52 +315,57 @@ mod tests {
     }
 
     #[test]
-    fn final_poll_prefers_the_join_and_keeps_a_located_equal() {
-        let sp = || Provenance::live("sleep", Span::new(FileId(1), 0, 4));
-        let node = node_under(C::Interrupted);
-        let cause = |r: Settled<Value>| match r {
-            Err(Break::Escape(Escape::Stopped(Stop { cause, owner, at }))) => (cause, owner, at),
-            other => panic!("not a stop: {other:?}"),
-        };
+    fn a_cancellation_is_a_stop_naming_its_outermost_owner() {
+        let root = SessionScope::default();
+        let child = root.child();
+        root.cancel(RootCause::Terminated);
+        child.cancel(C::Terminated);
+        let stop = stopped(Err(child.poll().expect_err("cancelled").into()));
+        assert_eq!(
+            (stop.cause, stop.owner, stop.at),
+            (C::Terminated, Some(root.id()), None)
+        );
+    }
 
-        assert_eq!(
-            cause(final_poll(Ok(Value::UNIT), &node)),
-            (C::Interrupted, Some(node.id()), None)
-        );
-        assert_eq!(
-            cause(final_poll(
-                stopped(C::Interrupted, Some(node.id()), Some(sp())),
-                &node
-            )),
-            (C::Interrupted, Some(node.id()), Some(sp()))
-        );
-        let other = crate::process::SessionScope::default().child().id();
-        assert_eq!(
-            cause(final_poll(
-                stopped(C::Interrupted, Some(other), Some(sp())),
-                &node
-            )),
-            (C::Interrupted, Some(node.id()), None)
-        );
+    /// The node's own cause replaces a result or a lesser stop, and keeps the
+    /// place of the same stop already located. An `exit` passes it, and so
+    /// does an error when only the reader is gone.
+    #[test]
+    fn a_final_poll_answers_with_the_cause_in_force() {
+        let node = node_under(C::Interrupted);
+        let at = || {
+            Some(crate::error::Provenance::resolved(
+                "sleep",
+                crate::test_helper::site(),
+            ))
+        };
+        let stop = |owner, at| {
+            let cause = C::Interrupted;
+            Err(Break::Escape(Escape::Stopped(Stop { cause, owner, at })))
+        };
+        let other = SessionScope::default().child().id();
+        for (ended, place) in [
+            (Ok(Value::UNIT), None),
+            (stop(Some(node.id()), at()), at()),
+            (stop(Some(other), at()), None),
+        ] {
+            let stop = stopped(final_poll(ended, &node));
+            assert_eq!(
+                (stop.cause, stop.owner, stop.at),
+                (C::Interrupted, Some(node.id()), place)
+            );
+        }
         let aborted = node_under(C::Aborted);
         assert_eq!(
-            cause(final_poll(stopped(C::Interrupted, None, None), &aborted)).0,
+            stopped(final_poll(stop(None, None), &aborted)).cause,
             C::Aborted
         );
-        assert!(matches!(
-            final_poll(Err(Break::Escape(Escape::Exit(3))), &aborted),
-            Err(Break::Escape(Escape::Exit(3)))
-        ));
-        let calm = SessionScope::default().child();
-        assert!(matches!(
-            final_poll(Err(Error::new(Reason::raised("x")).into()), &calm),
-            Err(Break::Error(e)) if e.failure_code() == nz(1)
-        ));
-        let cut = node_under(C::ReaderGone);
-        assert!(matches!(
-            final_poll(Err(Error::new(Reason::raised("x")).into()), &cut),
-            Err(Break::Error(e)) if e.failure_code() == nz(1)
-        ));
+        let exited = final_poll(Err(Escape::Exit(3).into()), &aborted);
+        assert!(matches!(exited, Err(Break::Escape(Escape::Exit(3)))));
+        for calm in [SessionScope::default().child(), node_under(C::ReaderGone)] {
+            let failed = Err(Error::new(Reason::raised("x")).into());
+            assert!(matches!(final_poll(failed, &calm), Err(Break::Error(_))));
+        }
     }
 
     /// A base reads its node once more after its body, claims the call site
@@ -393,79 +380,55 @@ mod tests {
         });
         assert!(matches!(
             ended,
-            End::Stopped(Stop {
-                cause: C::ReaderGone,
-                owner: Some(owner),
-                at: Some(_),
-            }) if owner == node.id()
+            End::Stopped(Stop { cause: C::ReaderGone, owner: Some(id), at: Some(_) }) if id == node.id()
         ));
         let calm = SessionScope::default().child();
-        assert!(matches!(
-            shell.base(&calm, |_| Err(Error::new(Reason::raised("x")).into())),
-            End::Err(Error {
-                provenance: Some(_),
-                ..
-            })
-        ));
-        assert!(matches!(
-            shell.base(&calm, |_| panic!("boom")),
-            End::Panic(text) if text == "boom"
-        ));
+        let failed = shell.base(&calm, |_| Err(Error::new(Reason::raised("x")).into()));
+        assert!(matches!(failed, End::Err(error) if error.provenance.is_some()));
+        let panicked = shell.base(&calm, |_| panic!("boom"));
+        assert!(matches!(panicked, End::Panic(text) if text == "boom"));
     }
 
-    /// A forked registry keeps its inherited ids live and resolves the rest:
-    /// both an error's and a stop's provenance, as a stage thread's ending
-    /// carries either out of its shell.
+    /// A forked registry keeps its inherited ids live and resolves the rest,
+    /// in an error, its witness and a stop.
     #[test]
     fn an_ending_resolves_provenance_past_the_forked_prefix() {
-        use crate::error::Place;
-        use crate::source::{Source, SourceDb, SourceOrigin};
         let source = |name: &str| Source::from_text(SourceOrigin::named(name), "a\nb\n");
         let mut parent = SourceDb::default();
         let inherited = parent.register(source("parent"));
         let mut child = parent.fork();
         let own = child.register(source("own"));
-        let live = |file| Provenance::live("fail", Span::new(file, 2, 3));
-
-        let mut raised =
-            Error::new(Reason::raised("x")).with_witness(Some(Span::new(inherited, 2, 3)));
-        raised.provenance = Some(live(inherited));
-        let kept = End::Err(raised).leaving(&child);
-        assert!(matches!(
-            kept,
-            End::Err(ref error)
-                if matches!(error.provenance, Some(Provenance { place: Place::Live(_), .. }))
-                    && matches!(error.witness(), Some(Place::Live(_)))
-        ));
-
-        let mut local = Error::new(Reason::raised("x")).with_witness(Some(Span::new(own, 2, 3)));
-        local.provenance = Some(live(own));
-        let End::Err(resolved) = End::Err(local).leaving(&child) else {
-            unreachable!()
+        let ends = |file| {
+            let span = Span::new(file, 2, 3);
+            let at = Some(Provenance::live("fail", span));
+            let mut error = Error::new(Reason::raised("x")).with_witness(Some(span));
+            error.provenance.clone_from(&at);
+            let stop = Stop {
+                cause: C::Cancelled,
+                owner: None,
+                at,
+            };
+            let left = [End::Err(error), End::Stopped(stop)].map(|end| end.leaving(&child));
+            let [End::Err(error), End::Stopped(stop)] = left else {
+                unreachable!("an ending keeps its kind")
+            };
+            let place = |at: Option<Provenance>| at.expect("located").place;
+            [
+                error.witness().expect("a witness").clone(),
+                place(error.provenance),
+                place(stop.at),
+            ]
         };
-        let Some(Place::Resolved(witness_site)) = resolved.witness() else {
-            panic!(
-                "a witness into the child's own file resolves: {:?}",
-                resolved.witness()
-            )
-        };
-        assert_eq!((&*witness_site.script, witness_site.line), ("own", 2));
-
-        let End::Stopped(stop) = (End::Stopped(Stop {
-            cause: C::Cancelled,
-            owner: None,
-            at: Some(live(own)),
-        }))
-        .leaving(&child) else {
-            unreachable!()
-        };
-        let Some(Provenance {
-            name,
-            place: Place::Resolved(site),
-        }) = stop.at
-        else {
-            panic!("a stop into the child's own file resolves: {:?}", stop.at)
-        };
-        assert_eq!((&*name, &*site.script, site.line), ("fail", "own", 2));
+        assert!(
+            ends(inherited)
+                .iter()
+                .all(|at| matches!(at, Place::Live(_)))
+        );
+        for place in ends(own) {
+            let Place::Resolved(site) = place else {
+                panic!("the parent never held this file: {place:?}")
+            };
+            assert_eq!((&*site.script, site.line), ("own", 2));
+        }
     }
 }

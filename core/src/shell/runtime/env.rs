@@ -221,144 +221,76 @@ impl Default for Env {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn binding(value: Value) -> Binding {
+    use crate::ir::test_occ;
+
+    fn binding(n: usize) -> Binding {
         Binding {
-            value,
+            value: Value::int(n.try_into().unwrap()),
             scheme: None,
         }
     }
-    fn env_of<const N: usize>(pairs: [(&str, i64); N]) -> Env {
-        let mut env = Env::EMPTY;
-        for (name, n) in pairs {
-            env.bind(name.into(), binding(Value::int(n)));
-        }
-        env
+
+    fn pairs(count: usize) -> Vec<(Name, Binding)> {
+        (0..count)
+            .rev()
+            .map(|n| (format!("k{n:02}").into(), binding(n)))
+            .collect()
     }
+
+    /// Small or large, an environment holds what was bound, last bound first,
+    /// and shares what it can with what it came from.
     #[test]
-    fn removing_every_binding_leaves_no_allocation_identity() {
-        let mut env = Env::from_bindings(
-            (0..=SMALL)
-                .map(|index| (format!("key{index}").into(), binding(Value::UNIT)))
-                .collect(),
-        )
-        .unwrap();
-        for index in 0..=SMALL {
-            assert!(env.unset(&format!("key{index}")).is_some());
-        }
-        assert!(env.is_empty());
-        assert_eq!(env.addr(), None);
-    }
-    #[test]
-    fn from_bindings_agrees_with_extend_and_refuses_the_first_duplicate() {
-        for count in [0, 1, SMALL, SMALL + 1] {
-            let pairs: Vec<(Name, Binding)> = (0..count)
-                .rev()
-                .map(|index| {
-                    (
-                        format!("key{index:02}").into(),
-                        binding(Value::int(i64::try_from(index).unwrap())),
-                    )
-                })
-                .collect();
-            let mut ordinary = Env::EMPTY;
-            ordinary.extend(pairs.clone().into_iter());
-            let env = Env::from_bindings(pairs.clone()).unwrap();
-            assert_eq!(env.len(), ordinary.len());
-            for (name, binding) in ordinary.iter() {
-                assert_eq!(env.get(name), Some(&binding.value));
-            }
+    fn an_env_of_any_size_holds_what_it_is_given() {
+        for count in [0, 1, SMALL, SMALL + 1, SMALL * 4] {
+            let given = pairs(count);
+            let env = Env::from_bindings(given.clone()).unwrap();
+            let mut extended = Env::EMPTY;
+            extended.extend(given.clone().into_iter());
+            assert_eq!((env.len(), extended.len()), (count, count));
             assert_eq!(env.addr().is_none(), count == 0);
-            let clone = env.clone();
-            assert_eq!(env.addr(), clone.addr());
-            assert_eq!(
-                env.addr(),
-                env.restrict(&crate::ir::test_occ(
-                    &env.names().map(AsRef::as_ref).collect::<Vec<_>>(),
-                ))
-                .addr()
-            );
-            if let Some((name, binding)) = pairs.first() {
-                let mut duplicate = pairs.clone();
-                duplicate.extend([
-                    (name.clone(), binding.clone()),
-                    ("later".into(), binding.clone()),
-                    ("later".into(), binding.clone()),
-                ]);
-                assert_eq!(Env::from_bindings(duplicate).unwrap_err(), *name);
+            for (name, binding) in &given {
+                assert_eq!(env.get(name), Some(&binding.value));
+                assert_eq!(extended.get(name), Some(&binding.value));
             }
+            assert_eq!(env.get("absent"), None);
+
+            let mut grown = env.clone();
+            assert_eq!(grown.addr(), env.addr());
+            grown.bind("k00".into(), binding(99));
+            assert_eq!(grown.get("k00"), Some(&Value::int(99)));
+            assert_eq!(env.get("k00").is_some(), count > 0);
+            assert_ne!(env.get("k00"), grown.get("k00"));
+
+            for (name, _) in &given {
+                assert!(extended.unset(name).is_some());
+            }
+            assert!(extended.is_empty() && extended.addr().is_none());
         }
     }
+
     #[test]
-    fn deep_closure_chain_drops_on_a_small_stack() {
-        std::thread::Builder::new()
-            .stack_size(256 * 1024)
-            .spawn(|| {
-                drop(crate::shell::runtime::deep_block_chain(
-                    100_000,
-                    Value::UNIT,
-                ));
-            })
-            .expect("spawn")
-            .join()
-            .expect("a deep chain drops without exhausting the stack");
-    }
-    #[test]
-    fn small_and_large_agree() {
-        let mut small = env_of([("a", 0), ("b", 1), ("c", 2)]);
-        let mut large = small.clone();
-        for i in 0..(SMALL + 4) {
-            let n = i64::try_from(i).expect("small test index");
-            large.bind(format!("pad{i}").into(), binding(Value::int(100 + n)));
+    fn from_bindings_refuses_the_first_duplicate() {
+        for count in [1, SMALL + 1] {
+            let mut given = pairs(count);
+            let first = given[0].0.clone();
+            given.push((first.clone(), binding(0)));
+            given.extend([("later".into(), binding(0)), ("later".into(), binding(0))]);
+            assert_eq!(Env::from_bindings(given).unwrap_err(), first);
         }
-        small.bind("a".into(), binding(Value::int(9)));
-        large.bind("a".into(), binding(Value::int(9)));
-        assert!(matches!(small.0, Entries::Small(_)));
-        assert!(matches!(large.0, Entries::Large(_)));
-        assert_eq!(small.get("a"), Some(&Value::int(9)));
-        assert_eq!(large.get("a"), Some(&Value::int(9)));
-        assert_eq!(small.get("b"), large.get("b"));
-        assert_eq!(small.get("zzz"), None);
-        assert_eq!(large.get("zzz"), None);
-        let occ = crate::ir::test_occ(&["a", "b"]);
-        let names = |env: &Env| {
-            let mut names: Vec<_> = env
-                .restrict(&occ)
-                .names()
-                .map(ToString::to_string)
-                .collect();
-            names.sort();
-            names
-        };
-        assert_eq!(names(&small), names(&large));
     }
+
     #[test]
     fn restrict_is_the_identity_when_it_drops_nothing() {
-        let env = env_of([("a", 0), ("b", 1)]);
-        assert!(
-            env.restrict(&crate::ir::test_occ(&["a", "b", "zzz"]))
-                .ptr_eq(&env)
-        );
-        let narrowed = env.restrict(&crate::ir::test_occ(&["a"]));
-        assert!(!narrowed.ptr_eq(&env));
-        assert!(narrowed.binding("a").is_some());
-        assert!(narrowed.binding("b").is_none());
-        let empty = env.restrict(&crate::ir::test_occ(&[]));
-        assert!(empty.ptr_eq(&Env::EMPTY));
-        assert!(matches!(empty.0, Entries::Empty));
-        assert!(!narrowed.names().any(|n| n.as_ref() == "map"));
-    }
-    #[test]
-    fn binding_into_a_large_env_leaves_the_original_untouched() {
-        let large = Env::from_bindings(
-            (0..=SMALL * 4)
-                .map(|index| (format!("key{index:02}").into(), binding(Value::UNIT)))
-                .collect(),
-        )
-        .unwrap();
-        let mut grown = large.clone();
-        grown.bind("extra".into(), binding(Value::int(1)));
-        assert_eq!(grown.len(), large.len() + 1);
-        assert!(large.binding("extra").is_none());
-        assert!(grown.binding("key00").is_some());
+        for count in [2, SMALL + 1] {
+            let env = Env::from_bindings(pairs(count)).unwrap();
+            let all: Vec<_> = env.names().map(AsRef::as_ref).chain(["absent"]).collect();
+            assert!(env.restrict(&test_occ(&all)).ptr_eq(&env));
+            let narrowed = env.restrict(&test_occ(&["k01", "absent"]));
+            assert_eq!(
+                narrowed.names().map(AsRef::as_ref).collect::<Vec<&str>>(),
+                ["k01"]
+            );
+            assert!(env.restrict(&test_occ(&[])).ptr_eq(&Env::EMPTY));
+        }
     }
 }

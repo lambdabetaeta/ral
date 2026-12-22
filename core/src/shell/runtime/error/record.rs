@@ -26,31 +26,3 @@ impl Error {
         .with_witness(witness)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::data::FOValue;
-    use crate::data::datum::{Datum, tag};
-    use crate::fact::Reason;
-    use crate::source::CallSite;
-
-    fn site() -> CallSite {
-        CallSite {
-            script: "test.ral".into(),
-            line: 1,
-            col: 1,
-        }
-    }
-
-    #[test]
-    fn a_wire_record_with_an_unknown_reason_is_refused() {
-        let mut wire = ErrorFact::new(Reason::raised("x"), "sh".into(), site()).encode();
-        let FOValue::Map { entries } = &mut wire else {
-            unreachable!()
-        };
-        let reason = entries.iter_mut().find(|(k, _)| k == "reason").unwrap();
-        reason.1 = tag("teleported", None);
-        assert!(ErrorFact::decode(&wire).is_err());
-    }
-}

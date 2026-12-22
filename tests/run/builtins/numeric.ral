@@ -27,6 +27,9 @@ refusal { int 1.0e300; return () }
 # int does not round: a fractional Float is refused
 refusal { int 3.7; return () }
 
+# A position counts from 0
+refusal { nth -1 [1]; return () }
+
 # range checks its arithmetic
 refusal { range -2 9223372036854775807; return () }
 

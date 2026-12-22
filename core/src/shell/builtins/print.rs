@@ -51,32 +51,49 @@ mod tests {
         Value::map(fields.iter().map(|(k, v)| ((*k).to_string(), v.clone())))
     }
 
-    fn print(v: &Value) -> String {
-        pretty_print(v, 0, &PARAMS)
+    fn print(items: Vec<Value>) -> String {
+        pretty_print(&Value::list(items), 0, &PARAMS)
     }
 
+    /// Records of one shape print as rows; keys that differ, a lone record
+    /// and a cell that breaks a line keep the ordinary layout.
     #[test]
-    fn uniform_records_print_as_rows() {
+    fn only_uniform_records_print_as_rows() {
         let row =
             |id, title: &str| record(&[("id", Value::int(id)), ("title", Value::string(title))]);
         assert_eq!(
-            print(&Value::list(vec![
-                row(7, "build"),
-                row(12, "lint the tree")
-            ])),
+            print(vec![row(7, "build"), row(12, "lint the tree")]),
             "[\n  [id: 7,  title: 'build'],\n  [id: 12, title: 'lint the tree']\n]"
+        );
+        let one = |key, value| record(&[(key, value)]);
+        let a = one("a", Value::int(1));
+        assert_eq!(
+            print(vec![a.clone(), one("b", Value::int(2))]),
+            "[[a: 1], [b: 2]]"
+        );
+        assert_eq!(print(vec![a]), "[[a: 1]]");
+        let s = |text: &str| one("s", Value::string(text));
+        assert_eq!(
+            print(vec![s("a\nb"), s("c")]),
+            "[\n  [\n    s: 'a\nb'\n  ],\n  [s: 'c']\n]"
+        );
+        let tagged = || Value::variant("row", Some(row(7, "x")));
+        let narrow = PrintParams {
+            max_width: 21,
+            ..PARAMS
+        };
+        assert_eq!(
+            pretty_print(&Value::list(vec![tagged(), tagged()]), 0, &narrow),
+            "[\n  `row [id: 7, title: 'x'],\n  `row [id: 7, title: 'x']\n]"
         );
     }
 
+    /// Tags cost no depth: a payload under many prints as it does under one.
     #[test]
-    fn variant_payloads_print_whether_syntactic_or_built() {
-        let mut shell = crate::test_helper::core_shell();
-        let literal =
-            crate::shell::evaluator::run_source("let u = (); return [`none $u]", &mut shell)
-                .expect("a variant over a captured unit");
-        assert_eq!(print(&literal), "[`none]");
-        assert_eq!(print(&Value::variant("none", None)), "`none");
+    fn a_tag_prints_its_payload_and_a_unit_payload_not_at_all() {
+        let seven = || Value::list(vec![Value::int(7)]);
         for (payload, full, shallow) in [
+            (None, "`some", "`some"),
             (Some(Value::UNIT), "`some", "`some"),
             (Some(Value::int(7)), "`some 7", "`some 7"),
             (
@@ -84,61 +101,21 @@ mod tests {
                 "`some ##'a#'b'##",
                 "`some ##'a#'b'##",
             ),
-            (
-                Some(Value::list(vec![Value::int(7)])),
-                "`some [7]",
-                "`some [...1 item]",
-            ),
+            (Some(seven()), "`some [7]", "`some [...1 item]"),
         ] {
-            let value = Value::variant("some", payload);
-            assert_eq!(print(&value), full);
-            let value =
-                (0..10_000).fold(value, |payload, _| Value::variant("outer", Some(payload)));
-            let prefix = "`outer ".repeat(10_000);
-            assert_eq!(print(&value), format!("{prefix}{full}"));
+            const TAGS: usize = 1_000;
+            let some = Value::variant("some", payload);
+            let deep = (0..TAGS).fold(some, |inner, _| Value::variant("outer", Some(inner)));
+            let prefix = "`outer ".repeat(TAGS);
+            assert_eq!(pretty_print(&deep, 0, &PARAMS), format!("{prefix}{full}"));
+            let shallowest = PrintParams {
+                max_depth: 0,
+                ..PARAMS
+            };
             assert_eq!(
-                pretty_print(
-                    &Value::list(vec![value]),
-                    0,
-                    &PrintParams {
-                        max_depth: 0,
-                        ..PARAMS
-                    }
-                ),
+                pretty_print(&Value::list(vec![deep]), 0, &shallowest),
                 format!("[\n  {prefix}{shallow}\n]")
             );
         }
-        let tagged = || {
-            Value::variant(
-                "row",
-                Some(record(&[("id", Value::int(7)), ("n", Value::int(12))])),
-            )
-        };
-        assert_eq!(
-            pretty_print(
-                &Value::list(vec![tagged(), tagged()]),
-                0,
-                &PrintParams {
-                    max_width: 17,
-                    ..PARAMS
-                }
-            ),
-            "[\n  `row [id: 7, n: 12],\n  `row [id: 7, n: 12]\n]"
-        );
-    }
-
-    /// Keys that differ, a lone record, and a cell that breaks a line all
-    /// keep the ordinary layout.
-    #[test]
-    fn mixed_records_print_as_before() {
-        let a = record(&[("a", Value::int(1))]);
-        let b = record(&[("b", Value::int(2))]);
-        assert_eq!(print(&Value::list(vec![a.clone(), b])), "[[a: 1], [b: 2]]");
-        assert_eq!(print(&Value::list(vec![a])), "[[a: 1]]");
-        let s = |text: &str| record(&[("s", Value::string(text))]);
-        assert_eq!(
-            print(&Value::list(vec![s("a\nb"), s("c")])),
-            "[\n  [\n    s: 'a\nb'\n  ],\n  [s: 'c']\n]"
-        );
     }
 }

@@ -268,45 +268,35 @@ mod tests {
     use super::*;
     use crate::shell::runtime::block_over;
 
-    fn prompt() -> HookName {
-        HookName::session("prompt")
-    }
-
-    fn register(shell: &mut Shell, name: HookName) -> Result<(), RegisterError> {
-        let body = block_over(&shell.env);
-        shell.register_hook(name, body, HookSig::Block, DefaultPolicy::denied())
-    }
-
+    /// A name is registered once, and removed alone.
     #[test]
-    fn a_name_registers_once() {
+    fn a_hook_is_registered_and_removed_by_its_name() {
         let mut shell = crate::test_helper::core_shell();
-        register(&mut shell, prompt()).expect("first registration");
+        let register = |shell: &mut Shell, name: &HookName| {
+            let body = block_over(&shell.env);
+            shell.register_hook(name.clone(), body, HookSig::Block, DefaultPolicy::denied())
+        };
+        let gone = HookName::plugin("p", "key#0");
+        let kept = [
+            HookName::plugin("p", "prompt"),
+            HookName::plugin("q", "prompt"),
+            HookName::session("prompt"),
+        ];
+        for name in kept.iter().chain([&gone]) {
+            register(&mut shell, name).expect("a new name");
+            assert!(matches!(
+                register(&mut shell, name),
+                Err(RegisterError::AlreadyRegistered { name: taken }) if taken == *name
+            ));
+        }
+        assert!(shell.unregister_hook(&gone) && !shell.unregister_hook(&gone));
+        assert!(!shell.has_hook(&gone) && kept.iter().all(|name| shell.has_hook(name)));
+        // An aside shares the session's cancellation but has no hook table.
+        let mut aside = shell.join_session();
         assert!(matches!(
-            register(&mut shell, prompt()),
-            Err(RegisterError::AlreadyRegistered { name }) if name == prompt()
-        ));
-        assert!(shell.has_hook(&prompt()));
-    }
-
-    /// An aside shares session cancellation but has no hook table.
-    #[test]
-    fn a_child_shell_has_no_session_to_keep_hooks() {
-        let parent = crate::test_helper::core_shell();
-        let hook = Hook::vet(
-            &prompt(),
-            block_over(&parent.env),
-            HookSig::Block,
-            DefaultPolicy::denied(),
-        )
-        .expect("vet");
-        let mut aside = parent.join_session();
-        assert!(matches!(
-            register(&mut aside, prompt()),
+            register(&mut aside, &gone),
             Err(RegisterError::NoSession)
         ));
-        assert!(matches!(
-            aside.set_hooks([(prompt(), hook)]),
-            Err(RegisterError::NoSession)
-        ));
+        assert!(matches!(aside.set_hooks([]), Err(RegisterError::NoSession)));
     }
 }

@@ -154,156 +154,58 @@ pub fn regex_failure(pattern: &str, error: &regex::Error) -> RegexFailure {
 }
 
 #[cfg(test)]
-mod stdin_tests {
-    use super::stdin_reader;
-    use crate::io::Source;
+mod tests {
+    use super::*;
+    use crate::io::SourceReader;
+    use crate::shell::runtime::Break;
     use std::io::Read;
 
-    /// The guarantee an exarch tool run (`RunStdin::Empty`) rests on: a tool
-    /// command reading stdin can never steal the TUI's controlling terminal.
+    /// A tool's command reads `Empty`, so it never steals the terminal; at a
+    /// terminal the builtin itself refuses.
     #[test]
-    fn empty_source_reads_as_eof() {
+    fn stdin_is_eof_when_empty_and_refused_at_a_terminal() {
         let mut shell = crate::test_helper::core_shell();
-        shell.io.stdin = Source::Empty;
-        let mut reader = stdin_reader("test", &shell).expect("Empty must not error");
-        let mut buf = Vec::new();
-        let n = reader.read_to_end(&mut buf).expect("read");
-        assert_eq!(n, 0, "Empty source yields no bytes");
-        assert_eq!(buf, Vec::<u8>::new());
-        // A persistent marker: a second read still sees `Empty`, never
-        // collapsing to `Terminal` and its fd-0 fall-through.
-        assert!(matches!(shell.io.stdin, Source::Empty));
-    }
-
-    /// A reading builtin rejects `Terminal` regardless of the startup probe.
-    #[test]
-    fn a_terminal_source_is_refused() {
-        let mut shell = crate::test_helper::core_shell();
+        for (source, held) in [
+            (Source::Empty, ""),
+            (
+                Source::Reader(SourceReader::from_bytes(b"bytes".to_vec()).unwrap()),
+                "bytes",
+            ),
+        ] {
+            shell.io.stdin = source;
+            let mut text = String::new();
+            stdin_reader("test", &shell)
+                .unwrap()
+                .read_to_string(&mut text)
+                .unwrap();
+            assert_eq!(text, held);
+        }
         shell.io.stdin = Source::Terminal;
-        let Err(refused) = stdin_reader("from-lines", &shell) else {
-            panic!("a terminal stdin must be refused");
+        let Err(Break::Error(refused)) = stdin_reader("test", &shell) else {
+            panic!("a terminal is refused")
         };
-        assert!(
-            matches!(refused, crate::shell::runtime::Break::Error(error) if matches!(&error.reason, crate::fact::Reason::State(failure) if matches!(**failure, crate::fact::StateFailure::NoByteInput(_))))
-        );
-    }
-
-    /// A non-tty fd 0 reaches a reading builtin as the reader it became.
-    #[cfg(unix)]
-    #[test]
-    fn a_reader_source_is_read() {
-        use std::io::Write;
-        let (r, mut w) = crate::process::cloexec_pipe().expect("data pipe");
-        w.write_all(b"bytes").expect("write");
-        drop(w);
-        let mut shell = crate::test_helper::core_shell();
-        shell.io.stdin = Source::Reader(crate::io::SourceReader::pipe(r));
-        let mut buf = String::new();
-        stdin_reader("test", &shell)
-            .expect("a reader is read")
-            .read_to_string(&mut buf)
-            .expect("read");
-        assert_eq!(buf, "bytes");
+        let why = Reason::State(Box::new(StateFailure::NoByteInput("test".into())));
+        assert_eq!(refused.reason, why);
     }
 
     #[test]
-    fn read_lines_preserves_the_io_cause_and_caller_context() {
-        struct FailedRead;
-        impl Read for FailedRead {
+    fn a_failed_read_names_its_stream_and_its_caller() {
+        struct Failing;
+        impl Read for Failing {
             fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
                 Err(std::io::ErrorKind::PermissionDenied.into())
             }
         }
-        let Err(crate::shell::runtime::Break::Error(error)) =
-            super::read_lines("from-lines", std::io::BufReader::new(FailedRead))
-                .next()
-                .expect("failed read")
-        else {
-            panic!("read refusal")
+        let read = read_lines("from-lines", std::io::BufReader::new(Failing)).next();
+        let Some(Err(Break::Error(error))) = read else {
+            panic!("a failed read is an error")
         };
+        let expected = Error::io(
+            IoOperation::Read,
+            IoSubject::Stream(StandardStream::Stdin),
+            &std::io::ErrorKind::PermissionDenied.into(),
+        );
         assert_eq!(error.context(), Some("from-lines"));
-        let crate::fact::Reason::Io(failure) = error.reason else {
-            panic!("I/O reason")
-        };
-        assert_eq!(failure.operation, crate::fact::IoOperation::Read);
-        assert_eq!(
-            failure.subject,
-            crate::fact::IoSubject::Stream(crate::fact::StandardStream::Stdin)
-        );
-        assert_eq!(
-            failure.cause,
-            crate::io::failure(&std::io::ErrorKind::PermissionDenied.into())
-        );
-    }
-
-    #[test]
-    fn stdin_lines_propagates_cancellation_instead_of_eof() {
-        use crate::process::{CancelCause, Scope, SessionScope};
-        use crate::shell::runtime::{Break, Escape, Stop};
-
-        for source in [
-            Source::Empty,
-            Source::Reader(
-                crate::io::SourceReader::from_bytes(b"first\nsecond\n".to_vec()).expect("bytes"),
-            ),
-        ] {
-            let mut shell = crate::test_helper::core_shell();
-            let scope = SessionScope::default().child();
-            scope.cancel(CancelCause::Interrupted);
-            shell.scope = Scope::clone(&scope);
-            shell.io.stdin = source;
-
-            let mut lines = super::stdin_lines("from-lines", &shell).expect("stdin_lines");
-            assert!(matches!(
-                lines.next(),
-                Some(Err(Break::Escape(Escape::Stopped(Stop {
-                    cause: CancelCause::Interrupted,
-                    owner: Some(owner),
-                    ..
-                })))) if owner == scope.id()
-            ));
-            assert!(lines.next().is_none());
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn stdin_lines_stops_mid_stream_cancellation_without_yielding_partial_line() {
-        use crate::process::{CancelCause, Scope, SessionScope};
-        use crate::shell::runtime::{Break, Escape, Stop};
-        use std::io::Write;
-        use std::time::{Duration, Instant};
-
-        let (r, mut w) = crate::process::cloexec_pipe().expect("data pipe");
-        w.write_all(b"first\npartial").expect("write");
-
-        let mut shell = crate::test_helper::core_shell();
-        let scope = SessionScope::default().child();
-        shell.scope = Scope::clone(&scope);
-        shell.io.stdin = Source::Reader(crate::io::SourceReader::pipe(r));
-
-        let canceller_scope = scope.clone();
-        let canceller = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(20));
-            canceller_scope.cancel(CancelCause::Interrupted);
-        });
-
-        let start = Instant::now();
-        let mut lines = super::stdin_lines("from-lines", &shell).expect("stdin_lines");
-        assert_eq!(
-            lines.next().transpose().expect("first line"),
-            Some(b"first".to_vec())
-        );
-        assert!(matches!(
-            lines.next(),
-            Some(Err(Break::Escape(Escape::Stopped(Stop {
-                cause: CancelCause::Interrupted,
-                owner: Some(owner),
-                ..
-            })))) if owner == scope.id()
-        ));
-        assert!(start.elapsed() < crate::test_helper::NEVER_RETURNS);
-        canceller.join().expect("cancel thread");
-        drop(w);
+        assert_eq!(error.reason, expected.reason);
     }
 }

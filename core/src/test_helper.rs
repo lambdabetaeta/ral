@@ -290,6 +290,29 @@ pub fn fresh_shell() -> crate::Shell {
     .expect("a test host resolves its baseline")
 }
 
+/// A [`core_shell`] whose host also declares `builtins`.
+///
+/// # Panics
+/// If the host's baseline does not resolve, which no test can run without.
+#[cfg(test)]
+pub(crate) fn shell_with(builtins: &'static [crate::builtin::BuiltinEntry]) -> crate::Shell {
+    crate::HostSurface {
+        statics: vec![builtins],
+        ..crate::HostSurface::default()
+    }
+    .shell(crate::io::terminal::TerminalState::default(), process_cwd())
+    .expect("a test host resolves its baseline")
+}
+
+/// `boom`, a builtin that panics `boom`.
+#[cfg(test)]
+pub(crate) static BOOM: [crate::builtin::BuiltinEntry; 1] = [crate::builtin::BuiltinEntry::new(
+    std::borrow::Cow::Borrowed("boom"),
+    |_| crate::typecheck::builtins::thunk(crate::typecheck::builtins::pure(crate::ty::Ty::unit())),
+    "test-only: panic",
+    crate::builtin::BuiltinBody::Static(|_, _, _| panic!("boom")),
+)];
+
 /// A runtime without host additions.
 ///
 /// # Panics

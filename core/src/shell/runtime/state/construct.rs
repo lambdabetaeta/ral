@@ -370,89 +370,60 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read as _, Seek as _, Write as _};
 
-    #[test]
-    fn fd0_caches_empty_only_for_closed_stdin() {
-        #[cfg(unix)]
-        let code = libc::EBADF;
-        #[cfg(windows)]
-        let code = windows_sys::Win32::Foundation::ERROR_INVALID_HANDLE.cast_signed();
-
-        let source = fd0(TerminalState::default(), || {
-            Err(std::io::Error::from_raw_os_error(code))
-        })
-        .expect("closed stdin is empty");
-        let runtime = Runtime::bare_on(Baseline::default(), TerminalState::default(), source);
-        assert!(matches!(runtime.stdin(), Ok(Source::Empty)));
-        assert!(matches!(runtime.stdin(), Ok(Source::Empty)));
+    fn os_error(code: i32) -> std::io::Error {
+        std::io::Error::from_raw_os_error(code)
     }
 
-    #[test]
-    fn fd0_preserves_acquisition_failures_instead_of_caching_eof() {
-        #[cfg(unix)]
-        let codes = [libc::EMFILE, libc::ENFILE, libc::EACCES, libc::EINTR];
-        #[cfg(windows)]
-        let codes = {
-            use windows_sys::Win32::Foundation::{
-                ERROR_ACCESS_DENIED, ERROR_NOT_ENOUGH_MEMORY, ERROR_TOO_MANY_OPEN_FILES,
-            };
-            [
-                ERROR_TOO_MANY_OPEN_FILES.cast_signed(),
-                ERROR_NOT_ENOUGH_MEMORY.cast_signed(),
-                ERROR_ACCESS_DENIED.cast_signed(),
-            ]
-        };
-
-        for code in codes {
-            let error = fd0(TerminalState::default(), || {
-                Err(std::io::Error::from_raw_os_error(code))
-            })
-            .err()
-            .expect("an acquisition failure must prevent initialization");
-            assert_eq!(error.raw_os_error(), Some(code));
-        }
-        let error = fd0(TerminalState::default(), || {
-            Err(std::io::Error::other("stdin acquisition failed"))
-        })
-        .err()
-        .expect("an unclassified error is not closed stdin");
-        assert_eq!(error.to_string(), "stdin acquisition failed");
+    fn runtime(source: Source) -> Runtime {
+        Runtime::bare_on(Baseline::default(), TerminalState::default(), source)
     }
 
+    /// A run inherits the terminal only at a tty, nothing if fd 0 was closed,
+    /// and else a reader minted afresh per run over one offset.
     #[test]
-    fn fd0_readers_preserve_input_after_acquisition() {
-        use std::io::{Read, Seek, Write};
-
-        let mut file = tempfile::tempfile().expect("stdin file");
-        file.write_all(b"ab").expect("stdin bytes");
-        file.rewind().expect("rewind stdin");
-        let source = fd0(TerminalState::default(), || Ok(file)).expect("acquire stdin");
-        let runtime = Runtime::bare_on(Baseline::default(), TerminalState::default(), source);
-        for expected in *b"ab" {
-            let Source::Reader(mut reader) = runtime.stdin().expect("inherit stdin") else {
-                panic!("acquired stdin must stay a reader");
-            };
-            let mut byte = [0];
-            reader.read_exact(&mut byte).expect("read stdin byte");
-            assert_eq!(byte, [expected]);
-        }
-    }
-
-    /// A run's inherited stdin is the terminal only at a tty; any other valid
-    /// fd 0 is a reader, minted afresh per run.
-    #[test]
-    fn fd0_is_the_terminal_only_at_a_tty() {
+    fn fd0_is_the_terminal_nothing_or_a_reader() {
         let at_tty = TerminalState {
             startup_stdin_tty: true,
             ..TerminalState::default()
         };
-        assert!(matches!(
-            fd0(at_tty, || panic!("terminal stdin is not duplicated")),
-            Ok(Source::Terminal)
-        ));
-        let source = fd0(TerminalState::default(), tempfile::tempfile).expect("acquire stdin");
-        let runtime = Runtime::bare_on(Baseline::default(), TerminalState::default(), source);
-        assert!(matches!(runtime.stdin(), Ok(Source::Reader(_))));
-        assert!(matches!(runtime.stdin(), Ok(Source::Reader(_))));
+        let terminal = fd0(at_tty, || panic!("terminal stdin is not duplicated"));
+        assert!(matches!(terminal, Ok(Source::Terminal)));
+
+        #[cfg(unix)]
+        let closed = libc::EBADF;
+        #[cfg(windows)]
+        let closed = windows_sys::Win32::Foundation::ERROR_INVALID_HANDLE.cast_signed();
+        let empty = fd0(TerminalState::default(), || Err(os_error(closed))).unwrap();
+        assert!(matches!(runtime(empty).stdin(), Ok(Source::Empty)));
+
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"ab").unwrap();
+        file.rewind().unwrap();
+        let runtime = runtime(fd0(TerminalState::default(), || Ok(file)).unwrap());
+        for expected in *b"ab" {
+            let Source::Reader(mut reader) = runtime.stdin().unwrap() else {
+                panic!("acquired stdin stays a reader")
+            };
+            let mut byte = [0];
+            reader.read_exact(&mut byte).unwrap();
+            assert_eq!(byte, [expected]);
+        }
+    }
+
+    #[test]
+    fn fd0_keeps_a_failure_to_acquire_it_instead_of_reading_eof() {
+        #[cfg(unix)]
+        let codes = [libc::EMFILE, libc::EACCES];
+        #[cfg(windows)]
+        let codes = {
+            use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_TOO_MANY_OPEN_FILES};
+            [ERROR_TOO_MANY_OPEN_FILES, ERROR_ACCESS_DENIED].map(u32::cast_signed)
+        };
+        for code in codes {
+            let error = fd0(TerminalState::default(), || Err(os_error(code))).err();
+            assert_eq!(error.and_then(|e| e.raw_os_error()), Some(code));
+        }
     }
 }

@@ -32,75 +32,37 @@ impl Observation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::datum::{Datum, field, tag, untag};
-    use crate::data::{Bytes, FOValue};
-    use crate::fact::{Act, Check, Decision, Grep, Read, Resource, Worker, Write, WriteOutcome};
+    use crate::data::FOValue;
+    use crate::data::datum::{Datum, tag, untag};
     use crate::fact::{
-        AuditIo, Command, CommandOrigin, DecodeCause, DecodeFailure, Expected, Found, ValueShape,
+        Act, AuditIo, Check, Command, CommandOrigin, Decision, DecodeCause, DecodeFailure,
+        ErrorFact, Grep, Read, Reason, Resource, Worker, Write, WriteOutcome,
     };
     use crate::io::Retained;
-    use crate::shell::runtime::{Value, View, WorkerId};
+    use crate::shell::runtime::WorkerId;
     use crate::syntax::WriteMode;
     use std::collections::BTreeMap;
 
-    fn site() -> CallSite {
-        CallSite {
-            script: "run.ral".into(),
-            line: 12,
-            col: 3,
-        }
-    }
-
-    fn round_trips(what: Observed) {
-        let obs = Observation::spanning(site(), 100, 250, Some("alex".into()), what);
-        assert_eq!(Observation::decode(&obs.clone().encode()), Ok(obs));
-    }
-
-    fn whole(bytes: &[u8]) -> Retained {
-        Retained {
+    fn every_kind() -> [Observed; 6] {
+        let whole = |bytes: &[u8]| Retained {
             bytes: bytes.to_vec(),
             total: bytes.len() as u64,
-        }
-    }
-
-    fn command(origin: CommandOrigin, io: AuditIo, error: Option<&str>) -> Observed {
-        let argv = ["git", "status"].map(String::from);
-        let [shown, arg] = argv;
-        Observed::Command(Command::new(
-            &shown,
-            [arg],
-            128,
-            origin,
-            io,
-            error.map(Into::into),
-        ))
-    }
-
-    fn every_kind() -> Vec<Observed> {
-        vec![
-            command(
+        };
+        let io = AuditIo {
+            stdout: whole(&[0, 128, 255]),
+            stderr: whole(b"err"),
+        };
+        let error = Some("spawn failed".into());
+        let argv = ["status".to_owned()];
+        [
+            Observed::Command(Command::new(
+                "git",
+                argv,
+                128,
                 CommandOrigin::External,
-                AuditIo {
-                    stdout: whole(b"out"),
-                    stderr: whole(b"err"),
-                },
-                Some("spawn failed"),
-            ),
-            command(CommandOrigin::Detached, AuditIo::default(), None),
-            Observed::Write(Write {
-                path: "out.txt".into(),
-                mode: WriteMode::Append,
-                outcome: WriteOutcome::Committed,
-                new_bytes: Some(b"new".as_slice().into()),
-                old_bytes: Some(b"old".as_slice().into()),
-            }),
-            Observed::Write(Write {
-                path: "out.txt".into(),
-                mode: WriteMode::Stream,
-                outcome: WriteOutcome::Aborted,
-                new_bytes: None,
-                old_bytes: None,
-            }),
+                io,
+                error,
+            )),
             Observed::Read(Read {
                 path: "in.txt".into(),
             }),
@@ -110,24 +72,11 @@ mod tests {
             }),
             Observed::Check(Check::new(
                 Resource::Fs,
-                BTreeMap::from([
-                    ("op".to_string(), "write".to_string()),
-                    ("path".to_string(), "/etc/passwd".to_string()),
-                ]),
-            )),
-            Observed::Check(Check::new(
-                Resource::Deputy,
-                BTreeMap::from([("prefix".to_string(), "/tmp".to_string())]),
+                BTreeMap::from([("op".to_owned(), "write".to_owned())]),
             )),
             Observed::Worker(Worker {
                 id: WorkerId(7),
                 title: "watch build".into(),
-            }),
-            Observed::Act(Act {
-                verb: "spawn".into(),
-                subject: Some("reviewer".into()),
-                payload: "check the diff".into(),
-                refused: false,
             }),
             Observed::Act(Act {
                 verb: "reply".into(),
@@ -138,161 +87,83 @@ mod tests {
         ]
     }
 
+    /// An observation survives the surface and its JSON; an absent side of a
+    /// write stays distinct from an empty one.
     #[test]
-    fn command_capture_fields_are_required_and_typed() {
-        let Observed::Command(command) = command(
-            CommandOrigin::External,
-            AuditIo {
-                stdout: whole(&[0, 128, 255]),
-                ..AuditIo::default()
-            },
-            None,
-        ) else {
-            unreachable!()
-        };
-        let record = command.encode();
-        assert_eq!(field::<i64>(&record, "stdout-total"), Ok(3));
-        assert_eq!(field::<i64>(&record, "stderr-total"), Ok(0));
-        let FOValue::Map { mut entries } = record else {
-            unreachable!()
-        };
-        for key in ["stdout-total", "stderr-total"] {
-            let missing = FOValue::Map {
-                entries: entries.iter().filter(|(k, _)| k != key).cloned().collect(),
-            };
-            assert_eq!(
-                Command::decode(&missing).unwrap_err(),
-                DecodeFailure::new(DecodeCause::MissingField(key.into()))
-            );
-        }
-        entries
-            .iter_mut()
-            .find(|(k, _)| k == "stdout-total")
-            .unwrap()
-            .1 = FOValue::Unit;
-        assert_eq!(
-            Command::decode(&FOValue::Map { entries }).unwrap_err(),
-            DecodeFailure::new(DecodeCause::Shape {
-                expected: Expected::Shape(ValueShape::Int),
-                found: Found::Unit,
+    fn an_observation_survives_the_surface_as_json() {
+        let write = |new_bytes, old_bytes| {
+            Observed::Write(Write {
+                path: "out.txt".into(),
+                mode: WriteMode::Append,
+                outcome: WriteOutcome::Committed,
+                new_bytes,
+                old_bytes,
             })
-            .field("stdout-total")
-        );
-    }
-
-    #[test]
-    fn audit_worker_uses_a_written_int_id() {
-        let worker = Worker {
-            id: WorkerId(7),
-            title: "watch build".into(),
         };
-        let record = worker.clone().encode();
-        assert_eq!(field::<i64>(&record, "id"), Ok(7));
-        assert_eq!(Worker::decode(&record), Ok(worker));
-    }
-
-    fn fact_of(v: &Value) -> (String, Value) {
-        let View::Map(m) = v.view() else {
-            panic!("an observation encodes as a record")
-        };
-        let what = m.get("what").expect("an observation has a `what` field");
-        let View::Variant { label, payload } = what.view() else {
-            panic!("`what` is a tagged fact")
-        };
-        assert!(
-            matches!(payload.view(), View::Map(_)),
-            "a fact encodes as a record"
-        );
-        (label.to_string(), payload.clone())
-    }
-
-    #[test]
-    fn the_surface_form_is_the_record_under_its_tag() {
-        let obs = Observation::instant(site(), None, Observed::Read(Read { path: "a".into() }));
-        let surfaced = obs.clone().to_surface();
-        assert_eq!(
-            untag(&surfaced),
-            Some((Observation::SURFACE_TAG, Some(&obs.clone().encode())))
-        );
-        assert_eq!(Observation::from_surface(&surfaced), Some(obs.clone()));
-        assert!(Observation::from_surface(&obs.encode()).is_none());
+        let writes = [
+            write(Some(b"new".as_slice().into()), None),
+            write(None, Some(crate::data::Bytes::default())),
+        ];
+        for what in every_kind().into_iter().chain(writes) {
+            let site = crate::test_helper::site();
+            let seen = Observation::spanning(site, 10, 20, Some("alex".into()), what);
+            let surfaced = seen.clone().to_surface();
+            let record = seen.clone().encode();
+            assert_eq!(
+                untag(&surfaced),
+                Some((Observation::SURFACE_TAG, Some(&record)))
+            );
+            assert!(Observation::from_surface(&record).is_none());
+            let json = serde_json::to_vec(&surfaced).unwrap();
+            let back: FOValue = serde_json::from_slice(&json).unwrap();
+            assert_eq!(Observation::from_surface(&back), Some(seen));
+        }
     }
 
     #[test]
     fn decode_refuses_what_it_did_not_build() {
-        let what = |v| FOValue::Map {
-            entries: vec![("what".into(), v)].into(),
+        let seen = || {
+            let [.., act] = every_kind();
+            Observation::instant(crate::test_helper::site(), None, act).encode()
         };
-        let plain = FOValue::String {
-            value: "plain".into(),
+        assert!(Observation::decode(&seen()).is_ok());
+        let empty = || FOValue::Map {
+            entries: vec![].into(),
         };
-        assert!(Observation::decode(&plain).is_err());
-        assert!(
-            Observation::decode(&FOValue::Map {
-                entries: vec![].into()
-            })
-            .is_err()
-        );
-        assert!(
-            Observation::decode(&what(tag(
-                "teleport",
-                Some(FOValue::Map {
-                    entries: vec![].into()
-                })
-            )))
-            .is_err()
-        );
-        assert!(
-            Observation::decode(&what(FOValue::String {
-                value: "command".into()
-            }))
-            .is_err(),
-            "an untagged `what` is not a fact"
-        );
-    }
-
-    /// An absent before-image is `` `none ``, not a missing key: a reader must
-    /// tell "unknown" from "empty", and both round-trip.
-    #[test]
-    fn an_absent_byte_field_encodes_as_none() {
-        let what = Observed::Write(Write {
-            path: "out.txt".into(),
-            mode: WriteMode::Write,
-            outcome: WriteOutcome::Committed,
-            new_bytes: Some(Bytes::default()),
-            old_bytes: None,
-        });
-        let obs = Observation::instant(site(), None, what.clone());
-        let (_, fact) = fact_of(&Value::from(obs.encode()));
-        let fact = fact.as_map("test").expect("a record");
-        let known_empty = Value::variant("some", Some(Value::bytes(Vec::new())));
-        let unknown = Value::variant("none", None);
-        assert_eq!(
-            fact.get("new-bytes"),
-            Some(&known_empty),
-            "an empty new side is known, and known-empty"
-        );
-        assert_eq!(fact.get("old-bytes"), Some(&unknown));
-        round_trips(what);
-    }
-
-    #[test]
-    fn survives_encode_fovalue_json_and_back() {
-        for what in every_kind() {
-            let obs = Observation::spanning(site(), 10, 20, Some("alex".into()), what);
-            let json = serde_json::to_vec(&obs.clone().encode()).expect("serialise FOValue");
-            let back: FOValue = serde_json::from_slice(&json).expect("deserialise FOValue");
-            assert_eq!(Observation::decode(&back), Ok(obs));
+        for what in [
+            tag("teleport", Some(empty())),
+            "command".to_owned().encode(),
+        ] {
+            let what = crate::test_helper::with_field(seen(), "what", what);
+            assert!(Observation::decode(&what).is_err());
         }
-    }
+        assert!(Observation::decode(&empty()).is_err());
+        // A deputy is consulted only when admitted.
+        let deputy = Check::new(Resource::Deputy, BTreeMap::new()).encode();
+        assert!(Check::decode(&deputy).is_ok());
+        let denied = crate::test_helper::with_field(deputy, "decision", Decision::Denied.encode());
+        assert!(Check::decode(&denied).is_err());
 
-    #[test]
-    fn a_denied_deputy_is_not_representable() {
-        let mut v = Check::new(Resource::Deputy, BTreeMap::new()).encode();
-        let FOValue::Map { entries } = &mut v else {
+        let [Observed::Command(command), ..] = every_kind() else {
             unreachable!()
         };
-        entries[0].1 = Decision::Denied.encode();
-        assert!(Check::decode(&v).is_err());
+        let command = command.encode();
+        for key in ["stdout-total", "stderr-total"] {
+            let untyped = crate::test_helper::with_field(command.clone(), key, FOValue::Unit);
+            assert!(Command::decode(&untyped).is_err(), "{key}");
+            let FOValue::Map { entries } = &command else {
+                unreachable!()
+            };
+            let without = entries.iter().filter(|(k, _)| k != key).cloned().collect();
+            let missing = Command::decode(&FOValue::Map { entries: without });
+            assert_eq!(
+                missing.unwrap_err(),
+                DecodeFailure::new(DecodeCause::MissingField(key.into()))
+            );
+        }
+        let error = ErrorFact::new(Reason::raised("x"), "sh".into(), crate::test_helper::site());
+        let unknown =
+            crate::test_helper::with_field(error.encode(), "reason", tag("teleported", None));
+        assert!(ErrorFact::decode(&unknown).is_err());
     }
 }

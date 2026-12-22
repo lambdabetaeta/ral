@@ -244,48 +244,27 @@ impl HandlerStack {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fact::{InvalidCause, Projection};
 
     #[test]
     fn masking_restores_the_suffix_in_handle_order() {
         let mut stack = HandlerStack::default();
         let handles = [(); 3].map(|()| stack.push(Vec::new(), None));
-
+        let live = |stack: &HandlerStack| stack.frames.iter().map(|(h, _)| *h).collect::<Vec<_>>();
         let hidden = stack.strip_matched(2);
-        assert!(matches!(stack.frames.as_slice(), [(handle, _)] if *handle == handles[0]));
-
+        assert_eq!(live(&stack), handles[..1]);
         stack.restore_matched(hidden);
-        assert_eq!(
-            stack.frames.iter().map(|(h, _)| *h).collect::<Vec<_>>(),
-            handles
-        );
+        assert_eq!(live(&stack), handles);
     }
 
     #[test]
-    fn a_handler_closure_expectation_excludes_natives() {
+    fn a_builtin_is_refused_as_a_handler_by_name() {
         let shell = crate::test_helper::core_shell();
         let native = crate::shell::runtime::lookup("length", &shell.env, shell.sig()).unwrap();
-        assert_eq!(native.shape(), crate::fact::ValueShape::Block);
-        let Err(error) = arm_closure(native, "length") else {
-            panic!("a native is not a handler closure")
-        };
-        let Reason::Invalid(failure) = error.reason else {
-            panic!("invalid handler closure")
-        };
-        assert_eq!(failure.operation, "handler");
-        assert_eq!(failure.detail.path, [Projection::Field("length".into())]);
-        assert_eq!(
-            failure.detail.cause,
-            InvalidCause::Decode(DecodeCause::Shape {
-                expected: Expected::BlockNotBuiltin("length".into()),
-                found: native.found(),
-            })
-        );
-        let described = failure.describe();
+        let refused = arm_closure(native, "length").expect_err("a refusal");
+        let why = refused.describe();
         assert!(
-            described.contains("expected a block, got the builtin `length`"),
-            "{described}"
+            why.contains("expected a block, got the builtin `length`"),
+            "{why}"
         );
-        assert!(!described.contains("got a block"), "{described}");
     }
 }

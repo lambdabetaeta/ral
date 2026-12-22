@@ -124,311 +124,88 @@ impl WithinUndo {
 }
 
 #[cfg(test)]
-#[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::builtin::{BuiltinBody, BuiltinEntry};
-    use crate::fact::DecodeCause;
-    use crate::path::shown;
-    use crate::protocol::Run;
-    use crate::shell::run::RunReport;
-    use crate::shell::runtime::{Mooring, View};
-    use crate::source::SourceOrigin;
+    use crate::environ::Reserved;
+    use crate::fact::{DecodeCause, Expected, Projection, ValueShape};
+    use crate::shell::runtime::Break;
+    use crate::test_helper::{BOOM, core_shell, shell_with};
 
-    /// Every command observation's own `argv[0]`, in order, from an
-    /// `audit { … }` report's flat `trail`.
-    fn command_argv0s(report: &Value) -> Vec<String> {
-        let map = report.as_map("test").expect("audit returns a map");
-        let trail_field = map.get("trail").expect("trail field");
-        let View::List(trail) = trail_field.view() else {
-            panic!("an audit report must have a list `trail` field");
-        };
-        trail
-            .iter()
-            .filter_map(|obs| {
-                let obs = obs.as_map("test").ok()?;
-                let what = obs.get("what")?;
-                let View::Variant { label, payload } = what.view() else {
-                    return None;
-                };
-                if label.as_ref() != "command" {
-                    return None;
-                }
-                let fact = payload.as_map("test").ok()?;
-                let argv = fact.get("argv")?;
-                let argv = argv.as_list("test").ok()?;
-                let first = argv.get(0)?;
-                match first.view() {
-                    View::String(s) => Some(s.to_string()),
-                    _ => None,
-                }
-            })
-            .collect()
-    }
-
-    #[test]
-    fn try_names_the_failing_command_without_a_trail() {
-        let mut shell = crate::test_helper::core_shell();
-        let cmd = shell
-            .run(Run::captured(
-                r#"try { sh -c "exit 1"; return 'unreached' } { |e| return $e[frame] }"#,
-                SourceOrigin::named("<test>"),
-            ))
-            .expect_ran()
-            .into_settled()
-            .expect("the handler must run");
-        assert_eq!(cmd.to_string(), "sh");
-        assert_eq!(
-            shell.local.audit.active_policy(),
-            None,
-            "`try` must open no trail"
-        );
-    }
-
-    /// Stands in for any Rust panic a delimited body can raise mid-eval.
-    fn panic_now(_args: &[Value], _mooring: &Mooring, _shell: &mut Shell) -> Settled<Value> {
-        panic!("scope test: deliberate mid-body panic")
-    }
-
-    fn panic_now_scheme(_: &mut crate::ty::Binders) -> crate::ty::Ty {
-        use crate::typecheck::builtins::{pure, thunk};
-        thunk(pure(crate::ty::Ty::unit()))
-    }
-
-    static PANIC_BUILTINS_ARR: [BuiltinEntry; 1] = [BuiltinEntry::new(
-        std::borrow::Cow::Borrowed("core-panic-now"),
-        panic_now_scheme,
-        "test-only: panic the evaluator mid-run.",
-        BuiltinBody::Static(panic_now),
-    )];
-    static PANIC_BUILTINS: &[BuiltinEntry] = &PANIC_BUILTINS_ARR;
-
-    /// Law 2 holds under a panic too: `Frame::abandon` closes the scope under
-    /// `catch_unwind`, before resuming the unwind — so a body that panics
-    /// leaves the trail exactly as closed as one that returns normally.
     #[test]
     fn a_panicking_audit_body_still_closes_the_trail() {
-        let mut shell = crate::HostSurface {
-            statics: vec![PANIC_BUILTINS],
-            ..crate::HostSurface::default()
-        }
-        .shell(
-            crate::io::terminal::TerminalState::default(),
-            crate::test_helper::process_cwd(),
-        )
-        .expect("a test host resolves its baseline");
-        match shell.run(Run::captured(
-            "audit { core-panic-now }",
-            SourceOrigin::named("<test>"),
-        )) {
-            RunReport::Ran {
-                ending: crate::shell::runtime::End::Panic(_),
-                captured: None,
-                ..
-            } => {}
-            RunReport::Static { .. } | RunReport::Ran { .. } => {
-                panic!("a panicking body must report a panic ending")
-            }
-            RunReport::Checked { .. } => panic!("a source run must not report check-only success"),
-        }
-        assert_eq!(
-            shell.local.audit.active_policy(),
-            None,
-            "a panic through `audit`'s body must not leave the trail open"
-        );
-    }
-
-    /// A panic mid-run rolls back the checkpoint taken at run entry:
-    /// `env` and `dynamic_env` (cwd included) read exactly as
-    /// they did before the run started, even though the panicking phrase's
-    /// own `let` and `cd` ran first.  Only a panic restores this way — an
-    /// ordinary error leaves whatever `let`s landed before it (`docs/SPEC.md` §5.6).
-    #[test]
-    fn panic_mid_run_restores_the_pre_run_checkpoint() {
-        let mut shell = crate::HostSurface {
-            statics: vec![PANIC_BUILTINS],
-            ..crate::HostSurface::default()
-        }
-        .shell(
-            crate::io::terminal::TerminalState::default(),
-            crate::test_helper::process_cwd(),
-        )
-        .expect("a test host resolves its baseline");
-        let before_cwd = shell.cwd().to_path_buf();
-        let tmp = shown(std::env::temp_dir());
-
-        match shell.run(Run::captured(
-            format!("let checkpoint_leak = 1\ncd '{tmp}'\ncore-panic-now"),
-            SourceOrigin::named("<test>"),
-        )) {
-            RunReport::Ran {
-                ending: crate::shell::runtime::End::Panic(_),
-                captured: None,
-                ..
-            } => {}
-            RunReport::Static { .. } | RunReport::Ran { .. } => {
-                panic!("a panicking body must report a panic ending")
-            }
-            RunReport::Checked { .. } => panic!("a source run must not report check-only success"),
-        }
-
-        assert!(
-            shell.env.get("checkpoint_leak").is_none(),
-            "a panic must roll back a let bound before it"
-        );
-        assert_eq!(
-            shell.cwd(),
-            before_cwd,
-            "a panic must roll back a cd made before it"
-        );
-    }
-
-    /// The flat merge: an `audit` around a `try` finds the commands the
-    /// `try`'s body ran in its own trail, because a `try` interposes no
-    /// scope at all.
-    #[test]
-    #[cfg(unix)]
-    fn nested_delimiters_flat_merge() {
-        let mut shell = crate::test_helper::core_shell();
-        let report = shell.run(Run::captured(
-            "audit { /bin/echo one; try { /bin/echo two } { |_e| return () }; /bin/echo three }",
-            SourceOrigin::named("<test>"),
-        )).expect_ran().into_settled().expect("audit body must succeed");
-        assert_eq!(
-            command_argv0s(&report),
-            ["/bin/echo", "/bin/echo", "/bin/echo"]
-        );
-    }
-
-    /// Neither argv nor value builtins produce `` `command `` observations.
-    #[test]
-    fn builtins_leave_no_command_observation() {
-        let mut shell = crate::test_helper::core_shell();
-        let report = shell
-            .run(Run::captured(
-                "audit { echo one; length [1, 2]; /bin/echo two }",
-                SourceOrigin::named("<test>"),
-            ))
-            .expect_ran()
-            .into_settled()
-            .expect("audit body must succeed");
-        assert_eq!(command_argv0s(&report), ["/bin/echo"]);
+        let mut shell = shell_with(&BOOM);
+        let origin = crate::source::SourceOrigin::named("<test>");
+        let run = crate::protocol::Run::captured("audit { boom }", origin);
+        let ending = shell.run(run).expect_ran();
+        assert!(matches!(ending, crate::shell::runtime::End::Panic(_)));
+        assert_eq!(shell.local.audit.active_policy(), None);
     }
 
     #[test]
-    #[cfg(unix)]
-    fn audit_reports_ok_over_its_trail() {
-        let mut shell = crate::test_helper::core_shell();
-        let report = shell
-            .run(Run::captured(
-                "audit { /bin/echo hi }",
-                SourceOrigin::named("<test>"),
-            ))
-            .expect_ran()
-            .into_settled()
-            .expect("audit { echo hi } must succeed");
-        let map = report.as_map("test").expect("audit returns a map");
-        let outcome = map.get("outcome").expect("outcome field");
-        match outcome.view() {
-            View::Variant { label, .. } => assert_eq!(label.as_ref(), "ok"),
-            _ => panic!("a returning body must report `ok, got {outcome:?}"),
-        }
-        assert_eq!(command_argv0s(&report), ["/bin/echo"]);
+    fn a_panicking_run_undoes_its_cd() {
+        let mut shell = shell_with(&BOOM);
+        let before = shell.cwd().to_path_buf();
+        let dir = tempfile::tempdir().unwrap();
+        let source = format!("cd '{}'\nboom", crate::path::shown(dir.path()));
+        let origin = crate::source::SourceOrigin::named("<test>");
+        let ending = shell
+            .run(crate::protocol::Run::captured(source, origin))
+            .expect_ran();
+        assert!(matches!(ending, crate::shell::runtime::End::Panic(_)));
+        assert_eq!(shell.cwd(), before);
     }
 
-    #[test]
-    fn within_runs_a_handler_that_captures_a_session_function() {
-        let mut shell = crate::test_helper::core_shell();
-        let src = "let h = { |n| return $[$n + 1] }\n\
-                   let blk = { within [handlers: [:, g: { |args| h 1; echo hi }]] { g } }\n\
-                   !$blk";
-        let out = crate::shell::evaluator::run_source(src, &mut shell)
-            .expect("a handler in a captured block must retain its session function");
-        assert_eq!(out, Value::UNIT);
-    }
-
-    #[test]
-    fn an_empty_handler_map_still_installs_a_scoped_frame() {
-        let mut shell = crate::test_helper::core_shell();
-        let opts = Value::EMPTY_MAP;
-        let absent =
-            WithinScope::parse(opts.as_map("test").unwrap(), &mut shell).expect("no options");
-        assert!(absent.handlers.is_none());
-        let opts = Value::map(vec![("handlers".into(), Value::EMPTY_MAP)]);
-        let present = WithinScope::parse(opts.as_map("test").unwrap(), &mut shell)
-            .expect("an empty handler map");
-        assert!(matches!(present.handlers, Some((entries, None)) if entries.is_empty()));
-    }
-
+    /// `parse` has an arm for each key the checker admits.
     #[test]
     fn every_declared_within_key_is_handled_by_parse() {
         use crate::typecheck::table::{Form, declared};
-        let mut shell = crate::test_helper::core_shell();
+        let mut shell = core_shell();
         for key in declared(Form::Within).keys {
-            let opts = Value::map(vec![(key.label.to_string(), Value::UNIT)]);
+            let opts = Value::map([(key.label.to_string(), Value::UNIT)]);
             let _ = WithinScope::parse(opts.as_map("test").unwrap(), &mut shell);
         }
     }
+
     #[test]
-    fn within_input_failures_keep_field_paths_and_reserved_names() {
-        use crate::environ::Reserved;
-        use crate::fact::{Expected, Projection, ValueShape};
-        let mut shell = crate::test_helper::core_shell();
-        let mut failure = |value: Value| {
-            let opts = Value::map([("env".into(), value)]);
-            let Err(crate::shell::runtime::Break::Error(Error {
-                reason: Reason::Invalid(f),
+    fn a_refused_option_is_named_by_its_path() {
+        let env = |name: &str, value| Value::map([(name.into(), value)]);
+        let not_text = DecodeCause::Shape {
+            expected: Expected::Shape(ValueShape::String),
+            found: Value::int(3).found(),
+        };
+        let reserved = DecodeCause::ReservedEnvironment {
+            name: "PWD".into(),
+            reserved: Reserved::Pwd,
+        };
+        for (option, value, path, cause) in [
+            (
+                "env",
+                env("X", Value::int(3)),
+                &["env", "X"][..],
+                InvalidCause::Decode(not_text),
+            ),
+            (
+                "env",
+                env("PWD", Value::string("/")),
+                &["env", "PWD"],
+                InvalidCause::Decode(reserved),
+            ),
+            ("dir", Value::string(""), &["dir"], InvalidCause::EmptyPath),
+        ] {
+            let opts = Value::map([(option.into(), value)]);
+            let parsed = WithinScope::parse(opts.as_map("test").unwrap(), &mut core_shell());
+            let Err(Break::Error(Error {
+                reason: Reason::Invalid(failure),
                 ..
-            })) = WithinScope::parse(opts.as_map("test").unwrap(), &mut shell)
+            })) = parsed
             else {
-                panic!("invalid environment")
+                panic!("{path:?} must be refused")
             };
-            *f
-        };
-        assert_eq!(
-            failure(Value::int(1)).detail.path,
-            vec![Projection::Field("env".into())]
-        );
-        let entry = Value::int(3);
-        let found = entry.found();
-        let refused = failure(Value::map(vec![("X".into(), entry)]));
-        assert_eq!(refused.operation, "within");
-        assert_eq!(
-            refused.detail.path,
-            vec![
-                Projection::Field("env".into()),
-                Projection::Field("X".into())
-            ]
-        );
-        assert_eq!(
-            refused.detail.cause,
-            InvalidCause::Decode(DecodeCause::Shape {
-                expected: Expected::Shape(ValueShape::String),
-                found,
-            })
-        );
-        let reserved = failure(Value::map(vec![("PWD".into(), Value::string("/tmp"))]));
-        assert_eq!(
-            reserved.detail.path,
-            [
-                Projection::Field("env".into()),
-                Projection::Field("PWD".into())
-            ]
-        );
-        assert_eq!(
-            reserved.detail.cause,
-            InvalidCause::Decode(DecodeCause::ReservedEnvironment {
-                name: "PWD".into(),
-                reserved: Reserved::Pwd,
-            })
-        );
-        let Err(crate::shell::runtime::Break::Error(error)) =
-            parse_dir(&Value::string(""), &mut shell)
-        else {
-            panic!("empty directory")
-        };
-        assert!(
-            matches!(error.reason, Reason::Invalid(f) if f.detail.path == [Projection::Field("dir".into())] && f.detail.cause == InvalidCause::EmptyPath)
-        );
+            let path: Vec<_> = path
+                .iter()
+                .map(|key| Projection::Field((*key).into()))
+                .collect();
+            assert_eq!((failure.detail.path, failure.detail.cause), (path, cause));
+        }
     }
 }

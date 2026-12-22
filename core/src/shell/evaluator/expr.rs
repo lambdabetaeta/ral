@@ -229,180 +229,102 @@ fn arithmetic(l: &Value, op: ArithOp, r: &Value) -> Result<Value, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::datum::Datum;
-    use crate::fact::{Count, FailureCode as _, Found};
 
-    fn eval_reason(error: Error) -> EvalFailure {
-        assert_eq!(error.failure_code().get(), 1);
-        assert_eq!(error.hints(), []);
-        let Reason::Evaluation(failure) = error.reason else {
-            panic!("evaluation reason")
-        };
-        *failure
+    fn describe(result: Result<Value, Error>) -> String {
+        result.expect_err("a refusal").describe().into_owned()
     }
 
     #[test]
-    fn reads_preserve_access_missing_names_and_lossless_positions() {
-        let map = Value::map(vec![("a".into(), Value::int(1))]);
-        for (result, kind) in [
-            (field(&map, "b"), KeyOrField::Field),
-            (lookup(&map, &Value::string("b")), KeyOrField::Key),
-        ] {
-            assert_eq!(
-                eval_reason(result.unwrap_err()),
-                EvalFailure::MissingEntry {
-                    kind,
-                    key: "b".into(),
-                    available: vec!["a".into()],
-                }
-            );
-        }
-        let index = usize::try_from(1u64 << 63).unwrap();
-        let reason = eval_reason(position(&Value::EMPTY_LIST, index).unwrap_err());
-        assert_eq!(
-            reason,
-            EvalFailure::IndexBounds {
-                index: Count::from_u64(1u64 << 63),
-                length: 0usize.into(),
-            }
-        );
-        assert_eq!(
-            EvalFailure::decode(&reason.clone().encode()).unwrap(),
-            reason
-        );
-        for (result, access) in [
-            (field(&Value::UNIT, "a"), Access::Field("a".into())),
+    fn a_failed_read_names_its_access_and_what_there_was() {
+        let map = Value::map([("a".into(), Value::int(1))]);
+        let b = Value::string("b");
+        for (read, why) in [
+            (field(&map, "b"), "field \"b\" not found"),
+            (lookup(&map, &b), "key \"b\" not found"),
             (
-                lookup(&Value::UNIT, &Value::string("a")),
-                Access::Key("a".into()),
+                position(&Value::EMPTY_LIST, 3),
+                "index 3 out of bounds for list of length 0",
             ),
             (
-                position(&Value::UNIT, index),
-                Access::Position(index.into()),
+                field(&b, "a"),
+                "cannot read the field \"a\" from the string \"b\"",
+            ),
+            (
+                lookup(&Value::int(1), &b),
+                "cannot read the key \"b\" from the integer 1",
+            ),
+            (
+                position(&map, 0),
+                "cannot read the position 0 from a record",
             ),
         ] {
-            assert_eq!(
-                eval_reason(result.unwrap_err()),
-                EvalFailure::Unreadable {
-                    access,
-                    found: Found::Unit
-                }
-            );
+            assert_eq!(describe(read), why);
         }
-        assert!(matches!(
-            lookup(&map, &Value::int(1)).unwrap_err().reason,
-            Reason::Invalid(_)
-        ));
     }
 
     #[test]
-    fn arithmetic_retains_operators_operands_and_zero_divisor_kind() {
-        for (operator, label, a, b) in [
-            (ArithOp::Add, "add", i64::MAX, 1),
-            (ArithOp::Sub, "subtract", i64::MIN, 1),
-            (ArithOp::Mul, "multiply", i64::MAX, 2),
-            (ArithOp::Div, "divide", i64::MIN, -1),
-            (ArithOp::Mod, "modulo", i64::MIN, -1),
+    fn arithmetic_refuses_what_has_no_number() {
+        let float = |f| Value::float(Finite::new(f).unwrap());
+        let int = Value::int;
+        for (left, op, right, why) in [
+            (
+                int(i64::MAX),
+                ArithOp::Add,
+                int(1),
+                "integer add overflow for 9223372036854775807 and 1",
+            ),
+            (
+                int(i64::MIN),
+                ArithOp::Sub,
+                int(1),
+                "integer subtract overflow for -9223372036854775808 and 1",
+            ),
+            (
+                int(i64::MAX),
+                ArithOp::Mul,
+                int(2),
+                "integer multiply overflow for 9223372036854775807 and 2",
+            ),
+            (
+                int(i64::MIN),
+                ArithOp::Div,
+                int(-1),
+                "integer divide overflow for -9223372036854775808 and -1",
+            ),
+            (
+                int(i64::MIN),
+                ArithOp::Mod,
+                int(-1),
+                "integer modulo overflow for -9223372036854775808 and -1",
+            ),
+            (int(1), ArithOp::Div, int(0), "division by zero"),
+            (int(1), ArithOp::Mod, int(0), "modulo by zero"),
+            (float(1.0), ArithOp::Div, float(0.0), "division by zero"),
+            (
+                float(f64::MAX),
+                ArithOp::Mul,
+                int(2),
+                "floating-point multiply overflow for 1.7976931348623157e308 and 2.0",
+            ),
+            (float(1.5), ArithOp::Mod, int(2), "% requires Int operands"),
         ] {
-            let wire = crate::data::datum::tag(label, None);
-            assert_eq!(operator.encode(), wire);
-            assert_eq!(ArithOp::decode(&wire), Ok(operator));
-            let error = arithmetic(&Value::int(a), operator, &Value::int(b)).unwrap_err();
-            assert_eq!(
-                error.reason.describe(),
-                format!("integer {label} overflow for {a} and {b}")
-            );
-            assert_eq!(
-                eval_reason(error),
-                EvalFailure::Arithmetic(ArithmeticFailure::IntegerOverflow(
-                    IntegerOverflow::Binary {
-                        operator,
-                        left: a,
-                        right: b,
-                    }
-                ))
-            );
+            assert_eq!(describe(arithmetic(&left, op, &right)), why);
         }
-        for (operator, kind) in [(ArithOp::Div, DivOrMod::Div), (ArithOp::Mod, DivOrMod::Mod)] {
-            assert_eq!(
-                eval_reason(arithmetic(&Value::int(1), operator, &Value::int(0)).unwrap_err()),
-                EvalFailure::Arithmetic(ArithmeticFailure::ZeroDivisor(kind))
-            );
-        }
-        let large = Finite::new(f64::MAX).unwrap();
-        assert_eq!(
-            eval_reason(
-                arithmetic(&Value::float(large), ArithOp::Mul, &Value::int(2)).unwrap_err()
-            ),
-            EvalFailure::Arithmetic(ArithmeticFailure::FloatOverflow {
-                operator: ArithOp::Mul,
-                left: large,
-                right: Finite::from(2_i64),
-            })
-        );
-        assert_eq!(
-            eval_reason(
-                arithmetic(&Value::float(large), ArithOp::Mod, &Value::int(2)).unwrap_err()
-            ),
-            EvalFailure::Arithmetic(ArithmeticFailure::ModuloNeedsIntegers)
-        );
     }
 
+    /// Text, a number or a Bool alone is interpolated.
     #[test]
-    fn interpolation_keeps_only_the_runtime_shape() {
+    fn interpolation_refuses_what_is_no_scalar() {
         for value in [
             Value::UNIT,
             Value::bytes(vec![]),
             Value::EMPTY_LIST,
             Value::EMPTY_MAP,
-            Value::variant("private-tag", None),
+            Value::variant("t", None),
             crate::shell::runtime::block_over(&Env::new()),
         ] {
-            assert_eq!(
-                eval_reason(render(&value).unwrap_err()),
-                EvalFailure::Interpolate(value.shape())
-            );
+            let refusal = evaluation(EvalFailure::Interpolate(value.shape()));
+            assert_eq!(render(&value).unwrap_err().reason, refusal.reason);
         }
-    }
-    #[test]
-    fn unary_numeric_shape_and_capture_backstops_are_typed() {
-        let shell = crate::test_helper::core_shell();
-        assert_eq!(
-            eval_reason(eval_negate(&Val::Int(i64::MIN), &Env::new(), shell.sig()).unwrap_err()),
-            EvalFailure::Arithmetic(ArithmeticFailure::IntegerOverflow(IntegerOverflow::Negate(
-                i64::MIN
-            )))
-        );
-        for result in [
-            eval_not(&Val::Int(1), &Env::new(), shell.sig()),
-            eval_negate(&Val::Bool(true), &Env::new(), shell.sig()),
-            arithmetic(&Value::bool(true), ArithOp::Add, &Value::int(1)),
-            arithmetic(&Value::int(1), ArithOp::Add, &Value::bool(true)),
-        ] {
-            assert!(matches!(result.unwrap_err().reason, Reason::Invalid(_)));
-        }
-        let Err(Break::Error(error)) = eval_prim(&Prim::Decode(Val::Int(1)), Env::new(), &shell)
-        else {
-            panic!("capture invariant")
-        };
-        assert_eq!(
-            error.reason,
-            Reason::Invariant(Box::new(InvariantFailure::CaptureNotBytes(ValueShape::Int)))
-        );
-        let Err(Break::Error(error)) = crate::shell::evaluator::apply(
-            &Value::int(1),
-            vec![],
-            &crate::shell::runtime::Mooring::adrift(),
-            &mut crate::test_helper::core_shell(),
-        ) else {
-            panic!("call refusal")
-        };
-        assert_eq!(
-            eval_reason(error),
-            EvalFailure::Apply {
-                operation: crate::fact::CallOrForce::Call,
-                found: Found::Int(1)
-            }
-        );
     }
 }

@@ -134,40 +134,47 @@ impl Value {
 mod tests {
     use super::*;
     use crate::shell::runtime::{Env, block_over};
-    fn float(f: f64) -> Value {
-        Value::float(Finite::new(f).expect("finite"))
-    }
-    const TWO_53: i64 = 9_007_199_254_740_992;
-    fn cmp(a: &Value, b: &Value) -> Ordering {
-        a.compare(b, "test").expect("numbers order")
-    }
+    use Ordering::{Equal, Less};
+
+    /// Past 2^53 a float holds no odd integer, yet the order is exact.
     #[test]
-    fn mixed_int_float_order_is_exact_past_2_53() {
-        let (lo, hi, f) = (
-            Value::int(TWO_53),
-            Value::int(TWO_53 + 1),
-            float(9_007_199_254_740_992.0),
-        );
-        assert_eq!(cmp(&lo, &f), Ordering::Equal);
-        assert_eq!(cmp(&lo, &hi), Ordering::Less);
-        assert_eq!(cmp(&f, &hi), Ordering::Less);
-        assert_eq!(cmp(&hi, &f), Ordering::Greater);
-        assert!(!hi.equals(&f).unwrap());
+    fn mixed_int_float_order_is_exact() {
+        const TWO_53: i64 = 1 << 53;
+        let float = |f| Value::float(Finite::new(f).unwrap());
+        for (left, right, order) in [
+            (Value::int(TWO_53), float(9_007_199_254_740_992.0), Equal),
+            (float(9_007_199_254_740_992.0), Value::int(TWO_53 + 1), Less),
+            (
+                Value::int(i64::MAX),
+                float(9_223_372_036_854_775_808.0),
+                Less,
+            ),
+            (
+                Value::int(i64::MIN),
+                float(-9_223_372_036_854_775_808.0),
+                Equal,
+            ),
+            (Value::int(0), float(0.5), Less),
+            (Value::int(-1), float(-0.5), Less),
+        ] {
+            assert_eq!(
+                left.compare(&right, "test").unwrap(),
+                order,
+                "{left} {right}"
+            );
+            assert_eq!(
+                right.compare(&left, "test").unwrap(),
+                order.reverse(),
+                "{right} {left}"
+            );
+            assert_eq!(
+                left.equals(&right).unwrap(),
+                order == Equal,
+                "{left} {right}"
+            );
+        }
     }
-    #[test]
-    fn the_ends_of_the_integer_range_meet_their_floats() {
-        assert_eq!(
-            cmp(&Value::int(i64::MAX), &float(9_223_372_036_854_775_808.0)),
-            Ordering::Less
-        );
-        assert_eq!(
-            cmp(&Value::int(i64::MIN), &float(-9_223_372_036_854_775_808.0)),
-            Ordering::Equal
-        );
-        assert_eq!(cmp(&Value::int(0), &float(0.5)), Ordering::Less);
-        assert_eq!(cmp(&Value::int(-1), &float(-0.5)), Ordering::Less);
-        assert!(Value::int(3).equals(&float(3.0)).unwrap());
-    }
+
     #[test]
     fn a_suspension_refuses_even_nested_but_a_first_false_stops_the_walk() {
         let block = block_over(&Env::EMPTY);

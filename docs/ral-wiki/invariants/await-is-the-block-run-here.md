@@ -12,7 +12,7 @@
 ## Where
 
 - `await_handle`, `join`, `exact`, `replay` and `first_ready` (`core/src/shell/concurrency/join.rs`); `End::into_settled` (`core/src/shell/runtime/flow.rs`).
-- Tests: `await_replays_the_workers_bytes_then_returns_its_value`, `await_raises_a_failed_block_after_replaying`, `await_unwinds_on_foreground_cancel_sparing_the_worker` (`core/src/shell/builtins/concurrency/tests.rs`).
+- Tests: `tests/run/builtins/await-exact.ral`; `a_workers_failure_is_one_record_to_every_observer`, `a_stopped_waiter_takes_no_result` (`core/src/shell/builtins/concurrency/tests.rs`).
 
 ## See also
 

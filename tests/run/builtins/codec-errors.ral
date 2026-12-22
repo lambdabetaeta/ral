@@ -23,6 +23,6 @@ refusal-at '18446744073709551615' { to-string '18446744073709551615' | from-json
 refusal-at 'input line 2' { to-string "1\n18446744073709551615\n" | from-jsonl; return () }
 
 # Bytes are integers in 0..255
-refusal { ints-to-bytes [256]; return () }
+refusal-at 'element 1' { ints-to-bytes [0, 256]; return () }
 
 echo 'codec error tests done'

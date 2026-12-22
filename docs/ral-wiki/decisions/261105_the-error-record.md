@@ -56,6 +56,6 @@ raise : ∀ε α. ErrorRecord → F^ε α   raises the record's own Claim
 - `core/src/error.rs`: `Error`, `Place`, `Provenance`, `Unwound`; `core/src/shell/load.rs`: `LoadError`; `core/src/shell/runtime/flow.rs`: `Break::locate`.
 - `core/src/shell/runtime/audit.rs`: `DisplacedSite`, `enter_site`, `restore_site`.
 - `core/src/shell/builtins/misc.rs`: `builtin_raise`, `claimed_fact`; `core/src/protocol.rs`: `WireError` (`From<Error>` and `into_error`), `Ending`.
-- Pinned by `raise_of_a_hand_built_record_is_its_claim`, `a_caught_record_is_raised_as_a_claim_of_its_message`, `raise_refuses_status_zero_with_advice_to_return` (misc.rs).
+- Pinned by `a_raised_record_is_its_claim`, `raise_refuses_what_is_no_failure` (misc.rs).
 
 See [[design/failure|failure]], [[design/endings|endings]], [[map/core/diagnostics|diagnostics]] and `docs/SPEC.md` §8.5–§8.6, §13.

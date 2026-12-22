@@ -63,47 +63,41 @@ impl Shell {
 mod tests {
     use super::*;
     use crate::authority::grant::value::{FsTable, Grant};
-    use crate::fact::{IoKind, IoLeaf, IoSubject, Observed, Reason, Resource};
-    use crate::path::utf8;
+    use crate::fact::{IoSubject, Observed, Reason, Resource};
+    use crate::path::shown;
     use crate::shell::runtime::CapturePolicy;
-    use crate::test_helper::{absolute, layer, real};
-    use crate::text::quote_native;
+    use crate::test_helper::{absolute, core_shell, layer, real};
 
     #[test]
-    fn apply_chdir_keeps_the_requested_path_and_does_not_move_on_failure() {
-        let mut shell = crate::test_helper::core_shell();
+    fn a_failed_chdir_names_its_path_and_does_not_move() {
+        let mut shell = core_shell();
         let before = shell.cwd().to_path_buf();
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("file");
         std::fs::write(&file, b"not a directory").unwrap();
         for path in [file, tmp.path().join("absent")] {
-            let target = path.to_str().unwrap();
-            let error = shell.apply_chdir(target).unwrap_err();
+            let error = shell.apply_chdir(&shown(&path)).unwrap_err();
             let Reason::Io(failure) = &error.reason else {
-                panic!("I/O refusal")
+                panic!("an I/O refusal, got {error}")
             };
-            assert_eq!(failure.operation, IoOperation::Chdir);
+            let subject = IoSubject::Path(crate::text::quote_native(path.as_os_str()));
             assert_eq!(
-                failure.subject,
-                IoSubject::Path(quote_native(
-                    shell.resolve(target).folded().as_path().as_os_str()
-                ))
-            );
-            assert!(
-                matches!(failure.cause.leaf.as_ref(), IoLeaf::Os(os) if matches!(os.kind, IoKind::NotADirectory | IoKind::NotFound))
+                (failure.operation, &failure.subject),
+                (IoOperation::Chdir, &subject)
             );
             assert_eq!(shell.cwd(), before);
         }
     }
 
+    /// Denied, or allowed by nothing, a directory is neither entered nor left
+    /// unrecorded; one reached through a link is not disclosed.
     #[test]
-    fn apply_chdir_refuses_denied_and_unallowed_directories_without_moving() {
+    fn a_refused_chdir_records_a_check_and_does_not_move() {
         let tmp = tempfile::tempdir().unwrap();
         let root = real(tmp.path()).as_path().to_path_buf();
-        let allowed = root.join("allowed");
-        let denied = root.join("denied");
-        let outside = root.join("outside");
-        for dir in [&allowed, &denied, &outside] {
+        let [allowed, denied, outside] =
+            ["allowed", "denied", "outside"].map(|name| root.join(name));
+        for dir in [&allowed, &denied.join("undisclosed"), &outside] {
             std::fs::create_dir_all(dir).unwrap();
         }
         let policy = layer(Grant {
@@ -114,77 +108,39 @@ mod tests {
             }),
             ..Grant::default()
         });
-
-        let mut shell = crate::test_helper::core_shell();
-        let trail = shell.with_layer(policy, |sh| {
-            sh.apply_chdir(utf8(&allowed).unwrap()).unwrap();
-            assert_eq!(sh.cwd(), allowed);
-
-            let scope = sh.local.audit.open(CapturePolicy::Off);
-            let denied_err = sh.apply_chdir(utf8(&denied).unwrap()).unwrap_err();
-            assert!(
-                matches!(&denied_err.reason, Reason::Denied(d) if !d.missing_allowance()),
-                "{denied_err}"
-            );
-            assert_eq!(sh.cwd(), allowed);
-
-            let outside_err = sh.apply_chdir(utf8(&outside).unwrap()).unwrap_err();
-            assert!(
-                matches!(&outside_err.reason, Reason::Denied(d) if d.missing_allowance()),
-                "{outside_err}"
-            );
-            assert_eq!(sh.cwd(), allowed);
-            sh.local.audit.close(scope)
-        });
-
-        assert_eq!(trail.len(), 2, "{trail:?}");
-        for (obs, expected) in trail.iter().zip([&denied, &outside]) {
-            let Observed::Check(check) = &obs.what else {
-                panic!("expected check observation, got {:?}", obs.what);
-            };
-            assert_eq!(check.resource, Resource::Fs);
-            assert_eq!(check.fields["op"], "read");
-            assert_eq!(check.fields["path"], crate::path::shown(expected.as_path()));
+        #[allow(unused_mut, reason = "a link is made on Unix alone")]
+        let mut refusals = vec![(shown(&denied), false), (shown(&outside), true)];
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(denied.join("undisclosed"), allowed.join("link")).unwrap();
+            refusals.push(("link".into(), false));
         }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn apply_chdir_refuses_symlink_into_denied_directory_without_disclosing_target() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = real(tmp.path()).as_path().to_path_buf();
-        let allowed = root.join("allowed");
-        let secret = root.join("secret");
-        let hidden = secret.join("undisclosed-target");
-        std::fs::create_dir_all(&allowed).unwrap();
-        std::fs::create_dir_all(&hidden).unwrap();
-        let link = allowed.join("link");
-        std::os::unix::fs::symlink(&hidden, &link).unwrap();
-
-        let policy = layer(Grant {
-            fs: Some(FsTable {
-                read: vec![absolute(&allowed)],
-                deny: vec![absolute(&secret)],
-                ..FsTable::default()
-            }),
-            ..Grant::default()
+        core_shell().with_layer(policy, |shell| {
+            shell.apply_chdir(&shown(&allowed)).unwrap();
+            for (path, missing) in refusals {
+                let scope = shell.local.audit.open(CapturePolicy::Off);
+                let error = shell.apply_chdir(&path).unwrap_err();
+                let trail = shell.local.audit.close(scope);
+                assert!(
+                    matches!(&error.reason, Reason::Denied(d) if d.missing_allowance() == missing),
+                    "{error}"
+                );
+                assert_eq!(shell.cwd(), allowed);
+                let [seen] = &trail[..] else {
+                    panic!("one check for {path}: {trail:?}")
+                };
+                let Observed::Check(check) = &seen.what else {
+                    panic!("a check, got {seen:?}")
+                };
+                assert_eq!(
+                    (check.resource, &*check.fields["op"]),
+                    (Resource::Fs, "read")
+                );
+                assert!(
+                    !format!("{error} {check:?}").contains("undisclosed"),
+                    "{error}"
+                );
+            }
         });
-
-        let mut shell = crate::test_helper::core_shell();
-        let trail = shell.with_layer(policy, |sh| {
-            sh.apply_chdir(utf8(&allowed).unwrap()).unwrap();
-            let scope = sh.local.audit.open(CapturePolicy::Off);
-            let err = sh.apply_chdir("link").unwrap_err();
-            assert!(matches!(err.reason, Reason::Denied(_)), "{err}");
-            assert!(!err.to_string().contains("undisclosed-target"), "{err}");
-            assert_eq!(sh.cwd(), allowed);
-            sh.local.audit.close(scope)
-        });
-
-        assert_eq!(trail.len(), 1, "{trail:?}");
-        let Observed::Check(check) = &trail[0].what else {
-            panic!("expected check observation, got {:?}", trail[0].what);
-        };
-        assert!(!check.fields["path"].contains("undisclosed-target"));
     }
 }

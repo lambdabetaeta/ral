@@ -195,72 +195,35 @@ pub fn report_envelope(outcome: Value, trail: Vec<Observation>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fact::{Grep, Observed};
+    use crate::fact::{Observed, Read};
 
-    fn dummy(pattern: &str) -> Observation {
-        Observation::instant(
-            crate::test_helper::site(),
-            None,
-            Observed::Grep(Grep {
-                scope: String::new(),
-                pattern: pattern.into(),
-            }),
-        )
+    fn see(audit: &mut Audit, path: &str) {
+        let what = Observed::Read(Read { path: path.into() });
+        audit.push(Observation::instant(crate::test_helper::site(), None, what));
     }
 
-    fn pattern_of(obs: &Observation) -> &str {
-        match &obs.what {
-            Observed::Grep(g) => &g.pattern,
-            _ => unreachable!(),
-        }
+    fn close(audit: &mut Audit, scope: TrailScope) -> Vec<String> {
+        let trail = audit.close(scope);
+        let paths = trail.into_iter().map(|seen| match seen.what {
+            Observed::Read(read) => read.path,
+            other => panic!("only reads were pushed, got {other:?}"),
+        });
+        paths.collect()
     }
 
-    /// Closing the outermost scope clears the trail.
-    #[test]
-    fn opener_close_drains_and_closes() {
-        let mut audit = Audit::default();
-        let scope = audit.open(CapturePolicy::Off);
-        audit.push(dummy("a"));
-        audit.push(dummy("b"));
-        let drained = audit.close(scope);
-        assert_eq!(
-            drained.iter().map(pattern_of).collect::<Vec<_>>(),
-            ["a", "b"]
-        );
-        assert!(
-            !audit.active(),
-            "the opener's close must leave no trail open"
-        );
-    }
-
-    /// A scope opened onto an already-open trail reads only its own suffix
-    /// and leaves the trail open — the flat merge law: an outer scope still
-    /// sees everything a nested one pushed.
+    /// An inner scope reads its own suffix, which its opener sees too, and
+    /// only the opener's close ends the trail.
     #[test]
     fn nested_close_reads_suffix_and_leaves_trail_open() {
         let mut audit = Audit::default();
         let outer = audit.open(CapturePolicy::Off);
-        audit.push(dummy("outer-1"));
-
+        see(&mut audit, "outer-1");
         let inner = audit.open(CapturePolicy::Off);
-        audit.push(dummy("inner-1"));
-        let inner_trail = audit.close(inner);
-        assert_eq!(
-            inner_trail.iter().map(pattern_of).collect::<Vec<_>>(),
-            ["inner-1"]
-        );
-        assert!(
-            audit.active(),
-            "a nested close must not close the trail its opener still owns"
-        );
-
-        audit.push(dummy("outer-2"));
-        let outer_trail = audit.close(outer);
-        assert_eq!(
-            outer_trail.iter().map(pattern_of).collect::<Vec<_>>(),
-            ["outer-1", "inner-1", "outer-2"],
-            "the outer scope sees the inner scope's entries too: the flat merge"
-        );
+        see(&mut audit, "inner");
+        assert_eq!(close(&mut audit, inner), ["inner"]);
+        assert!(audit.active());
+        see(&mut audit, "outer-2");
+        assert_eq!(close(&mut audit, outer), ["outer-1", "inner", "outer-2"]);
         assert!(!audit.active());
     }
 

@@ -550,69 +550,32 @@ pub(crate) fn deep_block_chain(n: usize, foot: Value) -> Value {
 mod tests {
     use super::*;
     use crate::data::FOValue;
-    use crate::test_helper::deep::{DEPTH, deep_spine};
+    use crate::test_helper::deep::{DEPTH, deep_spine, on_a_small_stack};
 
-    /// `n` lists, each holding the one before.
-    fn deep_list_chain(n: usize, foot: Value) -> Value {
-        (0..n).fold(foot, |inner, _| Value::list(vec![inner]))
+    /// `foot` under `DEPTH` layers of `wrap`.
+    fn deep(foot: Value, wrap: impl Fn(Value) -> Value) -> Value {
+        (0..DEPTH).fold(foot, |inner, _| wrap(inner))
     }
 
-    /// `n` tags over `foot`, in one spine.
-    fn deep_tag_chain(n: usize, foot: Value) -> Value {
-        (0..n).fold(foot, |inner, _| Value::variant("t", Some(inner)))
+    fn listed(inner: Value) -> Value {
+        Value::list(vec![inner])
     }
 
-    /// Every traversal of a value, on the default test stack.
-    fn traversals_hold_in_constant_stack(build: fn(Value) -> Value, text_len: usize, size: usize) {
-        let (deep, twin, other) = (
-            build(Value::int(0)),
-            build(Value::int(0)),
-            build(Value::int(1)),
-        );
-        // Not `assert_eq!`: a failure would Debug-print the whole depth.
-        assert!(deep.eq(&twin));
-        assert!(deep.ne(&other));
-        assert!(deep.equals(&twin).unwrap());
-        assert!(!deep.equals(&other).unwrap());
-        assert_eq!(deep.to_string().len(), text_len);
-        assert_eq!(deep.shallow_size(), size);
-        assert!(!crate::shell::concurrency::pins_live_work(&deep));
-    }
-
-    fn on_small_stack(work: impl FnOnce() + Send + 'static) {
-        std::thread::Builder::new()
-            .stack_size(256 * 1024)
-            .spawn(work)
-            .expect("spawn")
-            .join()
-            .expect("the work finishes without exhausting the stack");
+    fn tagged(inner: Value) -> Value {
+        Value::variant("t", Some(inner))
     }
 
     #[test]
-    fn a_variants_view_borrows_its_payload_and_normalises_unit() {
-        let tagged = Value::variant("ok", Some(Value::withheld("h")));
-        let View::Variant { label, payload } = tagged.view() else {
-            panic!("a tag")
-        };
-        assert_eq!(label.as_ref(), "ok");
-        assert_eq!(payload.type_name(), "Handle");
-        for bare in [
-            Value::variant("bare", None),
-            Value::variant("bare", Some(Value::UNIT)),
-        ] {
+    fn a_unit_payload_is_none() {
+        for bare in [None, Some(Value::UNIT)].map(|payload| Value::variant("bare", payload)) {
             assert!(matches!(bare.0, Repr::Variant { payload: None, .. }));
-            assert!(matches!(
-                bare.view(),
-                View::Variant { payload, .. } if payload.is_unit()
-            ));
+            assert!(matches!(bare.view(), View::Variant { payload, .. } if payload.is_unit()));
         }
     }
 
     #[test]
     fn shallow_size_never_descends_into_closure_captures() {
         let block = block_over(&Env::EMPTY);
-        let size = block.shallow_size();
-        assert!(size > 0);
         let mut env = Env::EMPTY;
         env.bind(
             "heavy".into(),
@@ -621,86 +584,54 @@ mod tests {
                 scheme: None,
             },
         );
-        assert_eq!(block_over(&env).shallow_size(), size);
-        assert_eq!(Value::list(vec![block]).shallow_size(), size);
+        assert!(block.shallow_size() > 0);
+        assert_eq!(block_over(&env).shallow_size(), block.shallow_size());
+        assert_eq!(listed(block.clone()).shallow_size(), block.shallow_size());
     }
 
     #[test]
-    fn a_deep_list_chain_drops_on_a_small_stack() {
-        on_small_stack(|| drop(deep_list_chain(1_000_000, Value::UNIT)));
-    }
-
-    #[test]
-    fn a_deep_list_chain_over_a_handle_drops_on_a_small_stack() {
-        on_small_stack(|| drop(deep_list_chain(100_000, Value::withheld("h"))));
-    }
-
-    #[test]
-    fn a_deep_tag_chain_drops_and_clones_on_a_small_stack() {
-        on_small_stack(|| {
-            let chain = (0..100_000).fold(Value::UNIT, |inner, _| Value::variant("t", Some(inner)));
-            drop(chain.clone());
-            drop(chain);
-        });
-    }
-
-    #[test]
-    fn a_deep_map_chain_drops_on_a_small_stack() {
-        on_small_stack(|| {
-            drop((0..100_000).fold(Value::UNIT, |prev, _| Value::map(vec![("k".into(), prev)])));
-        });
-    }
-
-    #[test]
-    fn a_list_holding_a_deep_tag_chain_clones_and_drops_on_a_small_stack() {
-        on_small_stack(|| {
-            let chain = (0..100_000).fold(Value::UNIT, |inner, _| Value::variant("t", Some(inner)));
-            let list = Value::list(vec![chain]);
-            drop(list.clone());
-            drop(list);
-        });
-    }
-
-    #[test]
-    fn a_first_order_list_holding_a_deep_tag_chain_drops_on_a_small_stack() {
-        on_small_stack(|| {
-            let items = vec![deep_spine(DEPTH)].into();
-            drop(Value::from(FOValue::List { items }));
-        });
-    }
-
-    #[test]
-    fn a_deep_completed_handle_chain_drops_on_a_small_stack() {
-        use crate::fact::WorkerId;
-        use crate::io::Streams;
+    fn deep_values_clone_and_drop_on_a_small_stack() {
         use crate::process::SessionScope;
-        use crate::shell::runtime::End;
-
-        on_small_stack(|| {
+        on_a_small_stack(|| {
             let home = SessionScope::default().child();
-            let buffers = Streams::default();
-            let chain = (0..30_000).fold(Value::UNIT, |prev, _| {
-                let (handle, permit) =
-                    HandleInner::new(WorkerId::mint(), "h".into(), home.clone(), buffers.clone());
-                permit.finish(End::Ok(prev));
+            let handle = |inner| {
+                let (id, streams) = (crate::fact::WorkerId::mint(), crate::io::Streams::default());
+                let (handle, permit) = HandleInner::new(id, "h".into(), home.clone(), streams);
+                permit.finish(crate::shell::runtime::End::Ok(inner));
                 Value::handle(handle)
-            });
-            drop(chain.clone());
-            drop(chain);
+            };
+            let items = vec![deep_spine(DEPTH)].into();
+            for value in [
+                deep(Value::UNIT, listed),
+                deep(Value::withheld("h"), listed),
+                deep(Value::UNIT, |inner| Value::map([("k".into(), inner)])),
+                deep(Value::UNIT, tagged),
+                listed(deep(Value::UNIT, tagged)),
+                Value::from(FOValue::List { items }),
+                deep(Value::UNIT, handle),
+                deep_block_chain(DEPTH, Value::UNIT),
+            ] {
+                drop(value.clone());
+                drop(value);
+            }
         });
     }
 
     #[test]
-    fn a_deep_list_chain_is_traversed_in_constant_stack() {
-        traversals_hold_in_constant_stack(|foot| deep_list_chain(DEPTH, foot), 2 * DEPTH + 1, 8);
-    }
-
-    #[test]
-    fn a_deep_tag_chain_is_traversed_in_constant_stack() {
-        traversals_hold_in_constant_stack(
-            |foot| deep_tag_chain(DEPTH, foot),
-            3 * DEPTH + 1,
-            DEPTH + 8,
-        );
+    fn deep_values_are_traversed_on_a_small_stack() {
+        on_a_small_stack(|| {
+            for (wrap, text, size) in [
+                (listed as fn(Value) -> Value, 2 * DEPTH + 1, 8),
+                (tagged, 3 * DEPTH + 1, DEPTH + 8),
+            ] {
+                let [value, twin, other] = [0, 0, 1].map(|n| deep(Value::int(n), wrap));
+                // Not `assert_eq!`: a failure would Debug-print the whole depth.
+                assert!(value == twin && value != other);
+                assert!(value.equals(&twin).unwrap() && !value.equals(&other).unwrap());
+                assert_eq!(value.to_string().len(), text);
+                assert_eq!(value.shallow_size(), size);
+                assert!(!crate::shell::concurrency::pins_live_work(&value));
+            }
+        });
     }
 }

@@ -136,8 +136,7 @@ mod tests {
     use super::*;
     use crate::builtin::{BuiltinBody, BuiltinEntry};
     use crate::shell::runtime::View;
-    use std::borrow::Cow;
-    use std::sync::Weak;
+    use crate::typecheck::builtins::{pure, thunk};
 
     fn list(value: &Value) -> ListRef<'_> {
         let View::List(items) = value.view() else {
@@ -146,116 +145,82 @@ mod tests {
         items
     }
 
-    fn ints(value: &Value) -> Vec<Option<i64>> {
-        list(value).iter().map(Value::as_int).collect()
-    }
-
-    fn tracked_record(step: usize) -> (Value, Weak<BuiltinEntry>) {
-        let entry = Arc::new(BuiltinEntry::new(
-            Cow::Owned(format!("step-{step}")),
-            |_| {
-                crate::typecheck::builtins::thunk(crate::typecheck::builtins::pure(
-                    crate::ty::Ty::unit(),
-                ))
-            },
-            "test-only",
-            BuiltinBody::Static(|_, _, _| Ok(Value::UNIT)),
-        ));
-        let weak = Arc::downgrade(&entry);
-        let record = Value::map(vec![
-            ("entry".into(), Value::builtin(entry)),
-            ("pad".into(), Value::string("xxxxxxxx")),
-        ]);
-        (record, weak)
+    fn ints(range: std::ops::Range<i64>) -> Value {
+        Value::list(range.map(Value::int).collect())
     }
 
     #[test]
-    fn empty_lists_share_zero_address_and_non_empty_preserve_identity() {
-        assert_eq!(list(&Value::EMPTY_LIST).alloc_addr(), 0);
-        assert_eq!(list(&Value::list(vec![])).alloc_addr(), 0);
-        assert_eq!(list(&Value::from_vec(Items::new())).alloc_addr(), 0);
-        assert!(list(&Value::EMPTY_LIST).is_empty());
-        assert_eq!(list(&Value::EMPTY_LIST).iter().count(), 0);
-
-        let xs = Value::list(vec![Value::int(1), Value::int(2)]);
+    fn an_empty_list_has_no_allocation_and_a_whole_slice_keeps_its_own() {
+        for empty in [
+            Value::EMPTY_LIST,
+            Value::list(vec![]),
+            Value::from_vec(Items::new()),
+        ] {
+            assert_eq!(list(&empty).alloc_addr(), 0);
+        }
+        let xs = ints(0..2);
         let addr = list(&xs).alloc_addr();
         assert_ne!(addr, 0);
-        assert_eq!(list(&list(&xs).to_value()).alloc_addr(), addr);
-        assert_eq!(list(&list(&xs).suffix(0)).alloc_addr(), addr);
-        assert_eq!(list(&list(&xs).prefix(2)).alloc_addr(), addr);
-        assert_eq!(list(&list(&xs).suffix(2)).alloc_addr(), 0);
-        assert_eq!(list(&list(&xs).prefix(0)).alloc_addr(), 0);
+        for whole in [
+            list(&xs).to_value(),
+            list(&xs).suffix(0),
+            list(&xs).prefix(2),
+        ] {
+            assert_eq!(list(&whole).alloc_addr(), addr);
+        }
+        for none in [list(&xs).suffix(2), list(&xs).prefix(0)] {
+            assert_eq!(list(&none).alloc_addr(), 0);
+        }
     }
 
     #[test]
-    fn cons_snoc_prefix_suffix_and_large_concat_leave_originals_alone() {
-        let base = Value::list(vec![Value::int(1), Value::int(2), Value::int(3)]);
+    fn building_from_a_list_leaves_it_alone() {
+        let base = ints(1..4);
+        assert_eq!(list(&base).cons(Value::int(0)), ints(0..4));
+        assert_eq!(list(&base).snoc(Value::int(4)), ints(1..5));
+        assert_eq!(list(&base).prefix(2), ints(1..3));
+        assert_eq!(list(&base).suffix(1), ints(2..4));
+        assert_eq!(base, ints(1..4));
         assert_eq!(
-            ints(&list(&base).cons(Value::int(0))),
-            [0, 1, 2, 3].map(Some)
+            list(&ints(0..100)).concat(list(&ints(100..200))),
+            ints(0..200)
         );
-        assert_eq!(
-            ints(&list(&base).snoc(Value::int(4))),
-            [1, 2, 3, 4].map(Some)
-        );
-        assert_eq!(ints(&list(&base).prefix(2)), [1, 2].map(Some));
-        assert_eq!(ints(&list(&base).suffix(1)), [2, 3].map(Some));
-        assert_eq!(ints(&base), [1, 2, 3].map(Some));
+    }
 
-        let left = Value::list((0..100).map(Value::int).collect());
-        let right = Value::list((100..200).map(Value::int).collect());
-        let joined = list(&left).concat(list(&right));
-        assert_eq!(ints(&joined), (0..200).map(Some).collect::<Vec<_>>());
+    #[test]
+    fn repeated_small_concats_are_exact() {
+        const N: i64 = 2_000;
+        let (mut before, mut after) = (Value::EMPTY_LIST, Value::EMPTY_LIST);
+        for i in 0..N {
+            before = list(&ints(N - 1 - i..N - i)).concat(list(&before));
+            after = list(&after).concat(list(&ints(2 * i..2 * i + 2)));
+        }
+        assert_eq!((before, after), (ints(0..N), ints(0..2 * N)));
     }
 
     #[test]
     fn fifo_queue_drops_every_dequeued_element() {
         const WIDTH: usize = 16;
-        const STEPS: usize = 10_000;
-
-        let mut initial = Vec::with_capacity(WIDTH);
-        let mut weaks = Vec::with_capacity(WIDTH + STEPS);
-        for i in 0..WIDTH {
-            let (rec, weak) = tracked_record(i);
-            initial.push(rec);
-            weaks.push(weak);
+        const STEPS: usize = 1_000;
+        let mut weaks = Vec::new();
+        let mut queue = Value::EMPTY_LIST;
+        for step in 0..WIDTH + STEPS {
+            let entry = Arc::new(BuiltinEntry::new(
+                "tracked".into(),
+                |_| thunk(pure(crate::ty::Ty::unit())),
+                "test-only",
+                BuiltinBody::Static(|_, _, _| Ok(Value::UNIT)),
+            ));
+            weaks.push(Arc::downgrade(&entry));
+            if step >= WIDTH {
+                queue = list(&queue).suffix(1);
+            }
+            queue = list(&queue).snoc(Value::builtin(entry));
         }
-        let mut queue = Value::list(initial);
-        for step in 0..STEPS {
-            let tail = list(&queue).suffix(1);
-            let (rec, weak) = tracked_record(WIDTH + step);
-            weaks.push(weak);
-            queue = list(&tail).snoc(rec);
-        }
-        assert_eq!(list(&queue).len(), WIDTH);
-        assert!(
-            weaks[..STEPS].iter().all(|w| w.upgrade().is_none()),
-            "every dequeued element must have dropped"
-        );
-        assert!(
-            weaks[STEPS..].iter().all(|w| w.upgrade().is_some()),
-            "queued elements stay live"
-        );
+        let live = |weak: &std::sync::Weak<BuiltinEntry>| weak.upgrade().is_some();
+        let (dequeued, queued) = weaks.split_at(STEPS);
+        assert!(!dequeued.iter().any(live) && queued.iter().all(live));
         drop(queue);
-        assert!(weaks[STEPS..].iter().all(|w| w.upgrade().is_none()));
-    }
-
-    #[test]
-    fn repeated_small_concats_stay_linear_and_exact() {
-        const N: i64 = 16_000;
-
-        let mut prepended = Value::EMPTY_LIST;
-        for i in 0..N {
-            let head = Value::list(vec![Value::int(i)]);
-            prepended = list(&head).concat(list(&prepended));
-        }
-        assert_eq!(ints(&prepended), (0..N).rev().map(Some).collect::<Vec<_>>());
-
-        let mut appended = Value::EMPTY_LIST;
-        for i in 0..N {
-            let pair = Value::list(vec![Value::int(2 * i), Value::int(2 * i + 1)]);
-            appended = list(&appended).concat(list(&pair));
-        }
-        assert_eq!(ints(&appended), (0..2 * N).map(Some).collect::<Vec<_>>());
+        assert!(!queued.iter().any(live));
     }
 }

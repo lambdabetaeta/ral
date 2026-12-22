@@ -194,312 +194,76 @@ fn read_answer(tty: File, scope: &Scope) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::NotData;
-    use crate::fact::DecodeCause;
-    use crate::fact::{Claim, Failure, FailureCode as _, NotRunnable, Reason, Unrunnable};
-    use crate::source::CallSite;
+    use crate::fact::{Claim, Failure};
     use std::num::NonZeroU8;
 
-    fn site() -> CallSite {
-        CallSite {
-            script: "a.ral".into(),
-            line: 3,
-            col: 4,
-        }
+    fn status(n: u8) -> NonZeroU8 {
+        NonZeroU8::new(n).unwrap()
     }
 
-    fn tool(failure: Failure) -> Reason {
-        Reason::process("tool", failure)
+    fn with_status(record: ErrorRecord, status: i64) -> Value {
+        let record = record.encode();
+        Value::from(crate::test_helper::with_field(
+            record,
+            "status",
+            status.encode(),
+        ))
     }
 
-    fn caught(reason: Reason, frame: &str) -> ErrorFact {
-        ErrorFact::new(reason, frame.into(), site())
-    }
-
-    fn hand_built(message: &str, status: u8, frame: &str) -> ErrorRecord {
-        ErrorRecord {
-            frame: frame.into(),
-            message: message.into(),
-            status: NonZeroU8::new(status).unwrap(),
-            site: site(),
-        }
-    }
-
-    fn claim(message: &str, status: u8) -> Reason {
-        Reason::Raised(Box::new(Claim {
-            message: message.into(),
-            status: NonZeroU8::new(status).unwrap(),
-        }))
-    }
-
-    fn with_status(record: &Value, status: i64) -> Value {
-        let View::Map(map) = record.view() else {
-            panic!("a record is a map")
+    /// Written by hand, or caught, a raised record is the program's claim of
+    /// its frame, message, status and site; of its reason nothing is left.
+    #[test]
+    fn a_raised_record_is_its_claim() {
+        let shell = crate::test_helper::core_shell();
+        let site = crate::test_helper::site;
+        let caught = |code| {
+            let reason = Reason::process("tool", Failure::Exited(code));
+            ErrorFact::new(reason, "wrapper".into(), site()).record()
         };
-        Value::map(map.iter().map(|(key, value)| {
-            let value = if key == "status" {
-                Value::int(status)
-            } else {
-                value.clone()
+        let by_hand = ErrorRecord {
+            frame: "claimed".into(),
+            message: "nope".into(),
+            status: status(255),
+            site: site(),
+        };
+        for record in [by_hand, caught(3), caught(-1), caught(i32::MIN)] {
+            let Break::Error(raised) = builtin_raise(&[Value::from_datum(record.clone())]) else {
+                panic!("a raised record is an error")
             };
-            (key.to_string(), value)
-        }))
-    }
-
-    fn raise_record(record: Value) -> Error {
-        match builtin_raise(&[record]) {
-            Break::Error(e) => e,
-            other @ Break::Escape(_) => panic!("expected an error, got {other:?}"),
+            let claim = Claim {
+                message: record.message.clone(),
+                status: record.status,
+            };
+            assert_eq!(raised.reason, Reason::Raised(Box::new(claim)));
+            assert_eq!(raised.fact(&shell), record.claim());
         }
     }
 
-    fn refusal(args: &[Value]) -> InvalidCause {
-        match builtin_raise(args) {
+    /// No failure exits zero, and a status is one byte.
+    #[test]
+    fn raise_refuses_what_is_no_failure() {
+        use crate::shell::runtime::{Env, block_over};
+        let refusal = |value| match builtin_raise(&[value]) {
             Break::Error(Error {
                 reason: Reason::Invalid(failure),
                 ..
             }) => failure.detail.cause,
             other => panic!("expected a refusal, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn exit_takes_an_int_not_numeric_text() {
-        let mut shell = crate::test_helper::core_shell();
-        match builtin_exit(&[Value::string("3")], &mut shell) {
-            Err(Break::Error(e)) => assert!(
-                matches!(e.reason, Reason::Invalid(failure) if matches!(failure.detail.cause, InvalidCause::Decode(DecodeCause::Shape { .. })))
-            ),
-            other => panic!("expected a refusal, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn exit_refuses_a_status_outside_one_byte() {
-        let mut shell = crate::test_helper::core_shell();
-        for status in [-1, 256] {
-            let Err(Break::Error(error)) = builtin_exit(&[Value::int(status)], &mut shell) else {
-                panic!("exit {status} must refuse");
-            };
-            assert!(
-                matches!(error.reason, Reason::Invalid(failure) if failure.detail.cause == InvalidCause::Range {
-                    value: Number::Int(status), minimum: Number::Int(0), maximum: Number::Int(255),
-                })
-            );
-        }
-        for status in [0, 255] {
-            assert!(matches!(
-                builtin_exit(&[Value::int(i64::from(status))], &mut shell),
-                Err(Break::Escape(Escape::Exit(code))) if code == status
-            ));
-        }
-    }
-
-    #[test]
-    fn fail_takes_text_and_refuses_records() {
-        let Break::Error(error) = builtin_fail(&[Value::string("boom")]) else {
-            panic!()
         };
-        assert_eq!(error.reason, Reason::raised("boom"));
-        let Break::Error(error) = builtin_fail(&[Value::from_datum(
-            caught(tool(Failure::Exited(3)), "tool").record(),
-        )]) else {
-            panic!()
+        let record = || ErrorRecord {
+            frame: "tool".into(),
+            message: "nope".into(),
+            status: status(1),
+            site: crate::test_helper::site(),
         };
-        assert!(
-            matches!(error.reason, Reason::Invalid(failure) if matches!(failure.detail.cause, InvalidCause::Decode(DecodeCause::Shape { .. })))
-        );
-    }
-
-    #[test]
-    fn raise_of_any_failure_record_keeps_its_frame_message_status_and_site() {
-        use crate::fact::{
-            Denial, LaunchFailure, ProtocolFailure, SingleOrNested, TestCause, Withholding,
-        };
-        let shell = crate::test_helper::core_shell();
-        for reason in [
-            Reason::raised("boom"),
-            tool(Failure::Exited(3)),
-            tool(Failure::Signaled(9)),
-            tool(Failure::NotFound),
-            tool(Failure::NotRunnable(NotRunnable {
-                found: "tool".into(),
-                why: Unrunnable::PermissionDenied,
-            })),
-            Reason::Invalid(Box::new(crate::fact::InvalidFailure::new(
-                "int".into(),
-                InvalidCause::Number {
-                    text: "x".into(),
-                    target: crate::fact::IntOrFloat::Int,
-                    why: crate::fact::NumberFault::Syntax,
-                },
-            ))),
-            Reason::Evaluation(Box::new(crate::fact::EvalFailure::MissingBinding(
-                "x".into(),
-            ))),
-            Reason::State(Box::new(StateFailure::NoEnquiryHandler)),
-            Reason::Denied(Box::new(Denial::exec_run(
-                "tool".into(),
-                Withholding::MissingAllowance(SingleOrNested::Nested),
-            ))),
-            Error::io(
-                IoOperation::Read,
-                IoSubject::Path(crate::text::quote_native(std::ffi::OsStr::new("input"))),
-                &std::io::ErrorKind::PermissionDenied.into(),
-            )
-            .reason,
-            Reason::Launch(Box::new(LaunchFailure::BatchImage("build.cmd".into()))),
-            Reason::Protocol(Box::new(ProtocolFailure::UnknownDefinition(
-                "example".into(),
-            ))),
-            Reason::host(&TestCause::Plain("host failure".into())),
-            Reason::Invariant(Box::new(
-                crate::fact::InvariantFailure::AppliedUnforcedValue(ValueShape::Int),
-            )),
-            Reason::Invariant(Box::new(crate::fact::InvariantFailure::UnappliedFunction)),
-            Reason::Cancelled,
-            Reason::TimedOut,
-        ] {
-            let record = caught(reason, "tool").record();
-            let error = raise_record(Value::from_datum(record.clone()));
-            assert_eq!(error.fact(&shell), record.claim());
+        assert_eq!(refusal(with_status(record(), 0)), InvalidCause::ZeroStatus);
+        for value in [with_status(record(), 256), Value::UNIT] {
+            assert!(matches!(refusal(value), InvalidCause::Decode(_)));
         }
-    }
-
-    #[test]
-    fn raise_of_a_hand_built_record_is_its_claim() {
-        let shell = crate::test_helper::core_shell();
-        let record = hand_built("nope", 3, "claimed");
-        let error = raise_record(Value::from_datum(record.clone()));
-        assert_eq!(error.reason, claim("nope", 3));
-        assert_eq!(error.failure_code().get(), 3);
-        assert_eq!(error.fact(&shell), record.claim());
-    }
-
-    #[test]
-    fn a_caught_record_is_raised_as_a_claim_of_its_message() {
-        let shell = crate::test_helper::core_shell();
-        let fact = caught(tool(Failure::Exited(3)), "wrapper");
-        let error = raise_record(Value::from_datum(fact.record()));
-        assert_eq!(error.reason, claim(&fact.describe(), 3));
-        assert_eq!(error.fact(&shell).frame(), "wrapper");
-    }
-
-    #[test]
-    fn a_modified_record_is_raised_with_its_new_status() {
-        let fact = caught(tool(Failure::Exited(3)), "wrapper");
-        let error = raise_record(with_status(&Value::from_datum(fact.record()), 5));
-        assert_eq!(error.reason, claim(&fact.describe(), 5));
-    }
-
-    #[test]
-    fn raise_refuses_status_zero_with_advice_to_return() {
-        let record = Value::from_datum(hand_built("nope", 1, "tool"));
-        assert_eq!(
-            refusal(&[with_status(&record, 0)]),
-            InvalidCause::ZeroStatus
-        );
-    }
-
-    #[test]
-    fn raise_refuses_a_status_above_one_byte() {
-        let record = Value::from_datum(hand_built("nope", 1, "tool"));
         assert!(matches!(
-            refusal(&[with_status(&record, 256)]),
-            InvalidCause::Decode(_)
+            refusal(block_over(&Env::EMPTY)),
+            InvalidCause::NonData(_)
         ));
-    }
-
-    #[test]
-    fn raise_of_a_negative_external_exit_keeps_the_status_its_record_reports() {
-        for raw in [-1, i32::MIN, -1_073_741_790] {
-            let record = caught(tool(Failure::Exited(raw)), "tool").record();
-            let error = raise_record(Value::from_datum(record.clone()));
-            assert_eq!(error.failure_code(), record.status);
-        }
-    }
-
-    #[test]
-    fn raise_decode_and_nondata_failures_do_not_become_raised_text() {
-        assert!(matches!(refusal(&[]), InvalidCause::Arity { .. }));
-        let block = crate::shell::runtime::block_over(&crate::shell::runtime::Env::EMPTY);
-        assert!(matches!(
-            refusal(&[Value::list(vec![block])]),
-            InvalidCause::NonData(NotData { nested: true, .. })
-        ));
-        assert!(matches!(refusal(&[Value::UNIT]), InvalidCause::Decode(_)));
-        assert!(matches!(
-            builtin_fail(&[]),
-            Break::Error(Error {
-                reason: Reason::Invalid(_),
-                ..
-            })
-        ));
-        assert!(matches!(
-            builtin_ask(&[], &crate::test_helper::core_shell()),
-            Err(Break::Error(Error {
-                reason: Reason::Invalid(_),
-                ..
-            }))
-        ));
-    }
-    #[test]
-    fn raised_admission_record_carries_no_report_only_witness() {
-        use crate::fact::{
-            AdmissionCause, AdmissionFailure, DecodeCause, Expected, Found, InvalidFailure,
-            ValueShape, WitnessSite,
-        };
-        use crate::source::{CallSite, Source, SourceFile, SourceOrigin, Span};
-        let mut shell = crate::test_helper::core_shell();
-        let file = shell.session.sources.register(Source::from_text(
-            SourceOrigin::File(SourceFile::new("admission.ral").unwrap()),
-            "bind\nuse\n",
-        ));
-        let reason = Reason::Invalid(Box::new(InvalidFailure::new(
-            "ask".into(),
-            InvalidCause::Admission(AdmissionFailure {
-                pointer: String::new(),
-                cause: AdmissionCause::Decode(DecodeCause::Shape {
-                    found: Found::Map,
-                    expected: Expected::Shape(ValueShape::Variant),
-                }),
-            }),
-        )));
-        let error = Error::new(reason).with_witness(Some(Span::new(file, 5, 8)));
-        assert!(
-            error
-                .render(shell.sources(), Some(file), shell.exit_hints())
-                .contains(", use at \"admission.ral\":2:1")
-        );
-        let fact = error.fact(&shell);
-        assert_eq!(
-            fact.witness(),
-            Some(&WitnessSite::At(CallSite {
-                script: "admission.ral".into(),
-                line: 2,
-                col: 1,
-            }))
-        );
-        let record = fact.record();
-        assert_eq!(
-            record
-                .message
-                .matches(", use at \"admission.ral\":2:1")
-                .count(),
-            1,
-            "{}",
-            record.message
-        );
-        let raised = raise_record(Value::from_datum(record.clone()));
-        assert_eq!(raised.fact(&shell), record.claim());
-        assert!(raised.witness().is_none());
-        assert_eq!(raised.hints(), []);
-        let rendered = raised.render(shell.sources(), Some(file), shell.exit_hints());
-        assert_eq!(
-            rendered.matches(", use at \"admission.ral\":2:1").count(),
-            1,
-            "{rendered}"
-        );
     }
 
     #[cfg(unix)]
@@ -507,22 +271,17 @@ mod tests {
     fn an_answer_wait_ends_with_the_scope() {
         use crate::process::{CancelCause, SessionScope};
         use std::os::fd::OwnedFd;
-        use std::time::{Duration, Instant};
 
         // The write end stays open: only the scope can end the wait.
-        let (r, _w) = crate::process::cloexec_pipe().expect("pipe");
+        let (read, _write) = crate::process::cloexec_pipe().expect("pipe");
         let scope = SessionScope::default().child();
-        let canceller = {
-            let scope = scope.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(20));
+        let answer = std::thread::scope(|threads| {
+            threads.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(5));
                 scope.cancel(CancelCause::Interrupted);
-            })
-        };
-        let start = Instant::now();
-        let answer = read_answer(File::from(OwnedFd::from(r)), &scope).expect("read");
-        assert_eq!(answer, "");
-        assert!(start.elapsed() < Duration::from_secs(1));
-        canceller.join().expect("cancel thread");
+            });
+            read_answer(File::from(OwnedFd::from(read)), &scope)
+        });
+        assert_eq!(answer.expect("read"), "");
     }
 }

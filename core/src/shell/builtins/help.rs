@@ -525,28 +525,33 @@ fn locate_all(name: &str, shell: &Shell) -> Vec<Where> {
 mod tests {
     use super::*;
 
+    /// A candidate the grant withholds is named whether or not it exists, by
+    /// its name on `PATH` and by its path.
     #[test]
     fn explain_names_a_refused_candidate_whether_or_not_it_exists() {
         use crate::authority::grant::value::{FsTable, Grant};
-
         let tmp = tempfile::tempdir().unwrap();
         let root = crate::test_helper::real(tmp.path());
         let dir = root.as_path().join("withheld");
         let name = "ral-explain-probe.exe";
-        let candidate = dir.join(name);
-        let at = shown(&candidate);
+        let at = shown(dir.join(name));
         let mut shell = crate::test_helper::core_shell();
         shell.dynamic_env.set_env_var("PATH", shown(&dir)).unwrap();
+        for name in [name, &at] {
+            assert!(
+                locate_all(name, &shell).is_empty(),
+                "{name}: ungranted and absent"
+            );
+        }
         let layer = crate::test_helper::layer(Grant {
             fs: Some(FsTable::default()),
             ..Grant::default()
         });
-
         shell.with_layer(layer, |shell| {
             for present in [false, true] {
                 if present {
                     std::fs::create_dir(&dir).unwrap();
-                    std::fs::write(&candidate, "").unwrap();
+                    std::fs::write(&at, "").unwrap();
                 }
                 for name in [name, &at] {
                     let sites = locate_all(name, shell);
@@ -559,130 +564,64 @@ mod tests {
         });
     }
 
-    #[test]
-    fn a_missing_head_adds_no_explain_row() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = crate::test_helper::real(tmp.path());
-        let name = "ral-explain-missing.exe";
-        let at = shown(root.as_path().join(name));
-        let mut shell = crate::test_helper::core_shell();
-        shell
-            .dynamic_env
-            .set_env_var("PATH", shown(root.as_path()))
-            .unwrap();
-        for name in [name, &at] {
-            assert!(locate_all(name, &shell).is_empty(), "{name}");
-        }
-    }
-
     #[cfg(feature = "coreutils")]
     #[test]
-    fn a_bundled_tool_reads_as_bundled_in_explain() {
-        let sites = locate_all("wc", &crate::test_helper::core_shell());
-        assert!(matches!(sites.as_slice(), [Where::Bundled]));
-    }
-
-    #[cfg(feature = "coreutils")]
-    #[test]
-    fn a_native_shadows_its_bundled_twin_in_explain() {
+    fn a_bundled_tool_is_explained_after_the_native_that_shadows_it() {
         let shell = crate::test_helper::core_shell();
-        for name in ["nproc", "env"] {
-            let sites = locate_all(name, &shell);
-            assert!(
-                matches!(sites.as_slice(), [Where::Builtin, Where::Bundled]),
-                "{name}"
-            );
-        }
+        assert!(matches!(locate_all("wc", &shell)[..], [Where::Bundled]));
+        assert!(matches!(
+            locate_all("env", &shell)[..],
+            [Where::Builtin, Where::Bundled]
+        ));
     }
 
     #[test]
     fn language_docs_cover_every_keyword_and_constant() {
+        let constants = crate::typecheck::builtins::LANGUAGE_CONSTANTS;
         let mut expected: Vec<&str> = crate::syntax::CONTROL_OPERATORS.into_iter().collect();
         expected.extend(crate::syntax::FLOW_KEYWORDS);
-        expected.extend(
-            crate::typecheck::builtins::LANGUAGE_CONSTANTS
-                .iter()
-                .map(|&(name, _)| name),
-        );
+        expected.extend(constants.iter().map(|&(name, _)| name));
         expected.sort_unstable();
-
         let documented: Vec<&str> = LANGUAGE_DOCS.iter().map(|&(name, _)| name).collect();
         assert_eq!(documented, expected);
     }
 
-    /// `build.rs` scrapes these summaries out of `prelude.ral`; the rule worth
-    /// pinning is how a wrapped doc joins.
+    /// `build.rs` joins a doc's wrapped lines.
     #[test]
-    fn multiline_doc_summary_joins_first_paragraph() {
+    fn a_wrapped_prelude_doc_is_joined() {
         let doc = prelude_doc("extension").expect("extension has a doc comment");
         assert!(
             doc.starts_with("The extension of a path's last component"),
-            "summary starts at the first line, got {doc:?}"
+            "{doc:?}"
         );
         assert!(
             doc.contains("`a.tar.gz` has `` `some 'gz'``, while"),
-            "the wrapped sentence is joined in full, got {doc:?}"
+            "{doc:?}"
         );
     }
 
-    /// A shell without library docs omits the `Library:` section.
+    /// `help` lists the lead paragraph of what a host installed, under a
+    /// heading a bare shell lacks; `explain` prints the whole doc.
     #[test]
-    fn bare_shell_help_has_no_library_section() {
-        let mut shell = crate::test_helper::core_shell();
-        let (sink, buf) = crate::io::new_buffer();
-        shell.io.stdout = sink;
-        builtin_help(&[], &mut shell).expect("a buffer sink cannot fail");
-        let out = String::from_utf8(buf.take().bytes).expect("help output is UTF-8");
-        assert!(
-            !out.contains("Library:"),
-            "a bare shell must list no Library section, got:\n{out}"
-        );
-    }
+    fn a_hosts_library_docs_are_summarised_by_help_and_printed_by_explain() {
+        let help = |shell: &mut Shell| {
+            let (sink, written) = crate::io::new_buffer();
+            shell.io.stdout = sink;
+            builtin_help(&[], shell).expect("a buffer sink cannot fail");
+            String::from_utf8(written.take().bytes).unwrap()
+        };
+        assert!(!help(&mut crate::test_helper::core_shell()).contains("Library:"));
 
-    #[test]
-    fn installed_library_docs_surface_in_help_and_explain() {
+        let full = "frob the widget.\n\nHandle with care.";
         let mut runtime = crate::test_helper::core_runtime();
-        runtime.install_library_docs(vec![("frob".to_string(), "frob the widget".to_string())]);
-        let mut shell =
-            crate::Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true);
-
-        let (sink, buf) = crate::io::new_buffer();
-        shell.io.stdout = sink;
-        builtin_help(&[], &mut shell).expect("a buffer sink cannot fail");
-        let help_out = String::from_utf8(buf.take().bytes).expect("help output is UTF-8");
+        runtime.install_library_docs(vec![("frob".into(), full.into())]);
+        let mut shell = Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true);
+        let index = help(&mut shell);
+        let (_, library) = index.split_once("Library:").expect("a Library section");
         assert!(
-            help_out.contains("Library:") && help_out.contains("frob"),
-            "help must list the installed library entry, got:\n{help_out}"
+            library.contains("frob the widget.") && !library.contains("care"),
+            "{library}"
         );
-
-        let (doc, _) = documented("frob", None, &shell);
-        assert_eq!(doc.as_deref(), Some("frob the widget"));
-    }
-
-    /// The index prints a doc's lead paragraph; `explain` prints the whole thing.
-    #[test]
-    fn index_shows_summary_explain_shows_full_doc() {
-        let mut runtime = crate::test_helper::core_runtime();
-        runtime.install_library_docs(vec![(
-            "frob".to_string(),
-            "frob the widget.\n\nHandle with care: it is load-bearing.".to_string(),
-        )]);
-        let mut shell =
-            crate::Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true);
-
-        let (sink, buf) = crate::io::new_buffer();
-        shell.io.stdout = sink;
-        builtin_help(&[], &mut shell).expect("a buffer sink cannot fail");
-        let help_out = String::from_utf8(buf.take().bytes).expect("help output is UTF-8");
-        assert!(
-            help_out.contains("frob the widget.") && !help_out.contains("load-bearing"),
-            "help's index row must carry only the lead paragraph, got:\n{help_out}"
-        );
-
-        let (doc, _) = documented("frob", None, &shell);
-        assert_eq!(
-            doc.as_deref(),
-            Some("frob the widget.\n\nHandle with care: it is load-bearing.")
-        );
+        assert_eq!(documented("frob", None, &shell).0.as_deref(), Some(full));
     }
 }

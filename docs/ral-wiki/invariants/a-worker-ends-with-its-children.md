@@ -12,7 +12,7 @@
 ## Where
 
 - `exit_worker_group` (`core/src/shell/concurrency/birth.rs`) settles `Frame::Gather` and a worker's base share; `WorkerGroupGuard` and its `Drop` (`core/src/shell/concurrency/group.rs`).
-- Tests: `gather_exit_join_panic_cancels_remaining_siblings_top_level_and_nested`, `a_walled_gather_drains_its_children_within_the_grace`, `a_halting_gather_drains_its_children_within_the_grace`, `a_gather_childs_failure_is_the_gathers` (`core/src/shell/builtins/concurrency/tests.rs`).
+- Tests: `an_owner_ends_with_its_children`, `a_walled_gather_drains_its_children_within_the_grace`, `a_child_already_stopping_is_waited_for` (`core/src/shell/builtins/concurrency/tests.rs`).
 
 ## See also
 

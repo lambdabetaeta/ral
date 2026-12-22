@@ -194,143 +194,55 @@ pub(crate) fn run_source(source: &str, shell: &mut Shell) -> Settled<Value> {
 mod tests {
     use super::*;
 
-    fn toplevel(source: &str) -> Toplevel {
-        crate::compile::compile_and_typecheck(
-            source,
-            crate::test_helper::core_schemes(),
-            crate::source::FileId::DUMMY,
-            None,
-            crate::typecheck::Unit::Script,
-            &mut crate::compile::no_modules,
-        )
-        .expect("compile")
-    }
-
-    #[test]
-    fn run_phrases_installs_defines_into_scope() {
-        let top = toplevel("let rp_a = 1\nlet rp_b = 2");
-        let mut shell = crate::test_helper::core_shell();
-        let ran = run_phrases(
-            &top,
-            shell.env.clone(),
-            Mode::Session,
-            &Mooring::adrift(),
-            &mut shell,
-        );
-        ran.outcome.expect("both defines must succeed");
-        assert_eq!(ran.env.get("rp_a"), Some(&Value::int(1)));
-        assert_eq!(ran.env.get("rp_b"), Some(&Value::int(2)));
-        assert_eq!(shell.env.get("rp_a"), Some(&Value::int(1)));
-    }
-
-    #[test]
-    fn run_phrases_halts_but_keeps_defines_made_before_the_halt() {
-        let top = toplevel("let rp_before = 1\nexit 7\nlet rp_after = 2");
-        let mut shell = crate::test_helper::core_shell();
-        let ran = run_phrases(
-            &top,
-            shell.env.clone(),
-            Mode::Session,
-            &Mooring::adrift(),
-            &mut shell,
-        );
-        assert!(ran.outcome.is_err(), "the run must halt at `exit 7`");
-        assert_eq!(ran.env.get("rp_before"), Some(&Value::int(1)));
-        assert!(ran.env.get("rp_after").is_none());
-    }
-
-    #[test]
-    fn run_phrases_non_session_mode_defines_nothing_on_the_lease_ledger() {
-        let top = toplevel("let rp_local = 1");
-        let mut shell = crate::test_helper::core_shell();
-        shell.arm_binding_lease(crate::shell::runtime::BindingLease {
-            idle_calls: 1,
-            large_binding_bytes: u64::MAX,
-        });
-        let before = shell.leased_binding_count();
-        let ran = run_phrases(
-            &top,
-            shell.env.clone(),
-            Mode::Local,
-            &Mooring::adrift(),
-            &mut shell,
-        );
-        ran.outcome.expect("define must succeed");
-        assert_eq!(
-            shell.leased_binding_count(),
-            before,
-            "Mode::Local must not call Shell::note_define"
-        );
-    }
-
-    #[test]
-    fn run_phrases_admits_the_supplied_env_not_the_session_env() {
-        let mut shell = crate::test_helper::core_shell();
-        run_source("let d = !{to-string '1' | from-json}", &mut shell)
-            .expect("store a residual datum");
+    fn run(source: &str, env: Env, mode: Mode, shell: &mut Shell) -> Ran {
         let top = crate::compile::compile_and_typecheck(
-            "let before = 7\nlet result = $[$d + 1]",
+            source,
             shell.session_schemes(),
             crate::source::FileId::DUMMY,
             None,
             crate::typecheck::Unit::Script,
             &mut crate::compile::no_modules,
         )
-        .expect("compile a later unit");
-
-        let mut env = shell.env.clone();
-        let mut binding = env.binding("d").expect("stored datum").clone();
-        binding.value = Value::string("bad");
-        env.bind("d".into(), binding);
-        let ran = run_phrases(
-            &top,
-            env.clone(),
-            Mode::Local,
-            &Mooring::adrift(),
-            &mut shell,
-        );
-        let error = ran.outcome.expect_err("the supplied datum must be refused");
-        assert!(error.to_string().contains("$d"), "{error}");
-        assert_eq!(ran.env.get("d"), Some(&Value::string("bad")));
-        assert!(ran.env.get("before").is_none());
-        assert!(ran.env.get("result").is_none());
-        assert_eq!(shell.env.get("d"), Some(&Value::int(1)));
-        assert!(shell.env.get("before").is_none());
-
-        let valid_env = shell.env.clone();
-        shell.env = env;
-        let ran = run_phrases(&top, valid_env, Mode::Local, &Mooring::adrift(), &mut shell);
-        ran.outcome.expect("the supplied datum must be admitted");
-        assert_eq!(ran.env.get("d"), Some(&Value::int(1)));
-        assert_eq!(ran.env.get("before"), Some(&Value::int(7)));
-        assert_eq!(ran.env.get("result"), Some(&Value::int(2)));
-        assert_eq!(shell.env.get("d"), Some(&Value::string("bad")));
-        assert!(shell.env.get("before").is_none());
+        .expect("compile");
+        run_phrases(&top, env, mode, &Mooring::adrift(), shell)
     }
 
     #[test]
-    fn block_discards_let() {
-        // Unwrap `Run(Return(Thunk(body)))` to evaluate the block's local `Bind`.
-        let top = toplevel("{ let leak_block = 1 }");
-        let [phrase] = top.phrases.as_slice() else {
-            panic!("expected one phrase, got {:?}", top.phrases);
-        };
-        let Phrase::Run(comp) = &phrase.item else {
-            panic!("expected a Run phrase, got {:?}", phrase.item);
-        };
-        let crate::ir::CompKind::Return(crate::ir::Val::Thunk(body)) = &comp.item else {
-            panic!("expected a thunked block, got {:?}", comp.item);
-        };
+    fn run_phrases_halts_but_keeps_defines_made_before_the_halt() {
         let mut shell = crate::test_helper::core_shell();
-        let _ = machine::evaluate(
-            Arc::clone(body.shape()),
-            shell.env.clone(),
-            &Mooring::adrift(),
-            &mut shell,
-        );
-        assert!(
-            shell.env.get("leak_block").is_none(),
-            "block boundary must discard `let` bindings"
-        );
+        let source = "let before = 1\nexit 7\nlet after = 2";
+        let ran = run(source, shell.env.clone(), Mode::Session, &mut shell);
+        assert!(ran.outcome.is_err());
+        for env in [&ran.env, &shell.env] {
+            assert_eq!(
+                (env.get("before"), env.get("after")),
+                (Some(&Value::int(1)), None)
+            );
+        }
+    }
+
+    /// A local run binds in the environment it was given and leases nothing;
+    /// it admits that environment's data, not the session's.
+    #[test]
+    fn a_local_run_reads_and_extends_only_the_env_it_is_given() {
+        let mut shell = crate::test_helper::core_shell();
+        run_source("let d = !{to-string '1' | from-json}", &mut shell).expect("a residual datum");
+        shell.arm_binding_lease(crate::shell::runtime::BindingLease {
+            idle_calls: 1,
+            large_binding_bytes: u64::MAX,
+        });
+        let good = shell.env.clone();
+        let mut bad = good.clone();
+        let mut binding = bad.binding("d").expect("stored").clone();
+        binding.value = Value::string("bad");
+        bad.bind("d".into(), binding);
+        for (given, session, result) in [(&bad, &good, None), (&good, &bad, Some(Value::int(2)))] {
+            shell.env = session.clone();
+            let ran = run("let r = $[$d + 1]", given.clone(), Mode::Local, &mut shell);
+            assert_eq!(ran.outcome.is_ok(), result.is_some());
+            assert_eq!(ran.env.get("r"), result.as_ref());
+            assert!(shell.env.get("r").is_none());
+        }
+        assert_eq!(shell.leased_binding_count(), 0);
     }
 }

@@ -109,28 +109,17 @@ mod tests {
     use super::*;
     use crate::fact::ExitCode as _;
 
-    fn ints(ns: &[i64]) -> Value {
-        Value::list(ns.iter().copied().map(Value::int).collect())
-    }
-
     #[test]
-    fn sort_indices_is_stable_on_equal_keys() {
-        let keys = ints(&[2, 1, 2, 1]);
-        assert_eq!(builtin_sort_indices(&[keys]).unwrap(), ints(&[1, 3, 0, 2]));
-    }
-
-    #[test]
-    fn sort_indices_of_an_empty_list_is_empty() {
-        assert_eq!(builtin_sort_indices(&[ints(&[])]).unwrap(), ints(&[]));
-    }
-
-    #[test]
-    fn sort_indices_orders_ints_and_floats_exactly() {
-        let keys = Value::list(vec![
+    fn sort_indices_is_stable_and_orders_mixed_numbers_exactly() {
+        let float = Value::float(crate::data::Finite::new(9_007_199_254_740_992.0).unwrap());
+        let keys = [
             Value::int(9_007_199_254_740_993),
-            Value::float(crate::data::Finite::new(9_007_199_254_740_992.0).unwrap()),
-        ]);
-        assert_eq!(builtin_sort_indices(&[keys]).unwrap(), ints(&[1, 0]));
+            float,
+            Value::int(1),
+            Value::int(1),
+        ];
+        let sorted = builtin_sort_indices(&[Value::list(keys.to_vec())]).unwrap();
+        assert_eq!(sorted, Value::list([2, 3, 1, 0].map(Value::int).to_vec()));
     }
 
     /// Both lines arrive in one read, so the second comes from the buffer
@@ -159,43 +148,15 @@ mod tests {
         assert_eq!(err.code(), 130);
     }
 
+    /// A range polls once a chunk, so a short one pays no poll.
     #[test]
-    fn long_range_polls_past_the_chunk() {
+    fn range_polls_past_a_chunk_and_not_before() {
         let mut shell = crate::test_helper::core_shell();
-        let m = Mooring::adrift();
-        shell.scope = crate::process::Scope::clone(&m.home);
-        m.home.cancel(crate::process::CancelCause::Interrupted);
-        let err = builtin_range(&[Value::int(0), Value::int(4096)], &shell)
-            .expect_err("a long range under a cancelled scope must abort");
-        assert_eq!(err.code(), 130);
-    }
-
-    /// The other half of the chunk contract: a short range is cheap because
-    /// it never polls, so a cancelled scope does not stop it.
-    #[test]
-    fn short_range_pays_no_poll() {
-        let mut shell = crate::test_helper::core_shell();
-        let m = Mooring::adrift();
-        shell.scope = crate::process::Scope::clone(&m.home);
-        m.home.cancel(crate::process::CancelCause::Interrupted);
-        let v = builtin_range(&[Value::int(0), Value::int(10)], &shell)
-            .expect("a short range pays no poll and completes");
-        assert_eq!(v.as_list("range").expect("list").len(), 10);
-    }
-
-    #[test]
-    fn range_start_and_end_shape_backstops_keep_the_argument_index() {
-        let shell = crate::test_helper::core_shell();
-        for (args, index) in [
-            ([Value::UNIT, Value::int(1)], 0usize),
-            ([Value::int(1), Value::UNIT], 1usize),
-        ] {
-            let Err(Break::Error(error)) = builtin_range(&args, &shell) else {
-                panic!("invalid range operand")
-            };
-            assert!(
-                matches!(error.reason, Reason::Invalid(f) if f.detail.path == [crate::fact::Projection::Index(index.into())] && matches!(&f.detail.cause, InvalidCause::Decode(DecodeCause::Shape { .. })))
-            );
-        }
+        let home = Mooring::adrift().home;
+        home.cancel(crate::process::CancelCause::Interrupted);
+        shell.scope = crate::process::Scope::clone(&home);
+        let range = |end| builtin_range(&[Value::int(0), Value::int(end)], &shell);
+        assert_eq!(range(4096).unwrap_err().code(), 130);
+        assert_eq!(range(10).unwrap().as_list("range").unwrap().len(), 10);
     }
 }

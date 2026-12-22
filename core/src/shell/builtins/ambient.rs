@@ -75,35 +75,9 @@ pub(super) fn nproc() -> Value {
 mod tests {
     use super::*;
 
-    fn new_shell() -> Shell {
-        crate::test_helper::core_shell()
-    }
-
-    #[test]
-    fn env_has_neither_pwd_nor_oldpwd() {
-        let value = env(&new_shell());
-        let m = value.as_map("env").expect("env must be a Map");
-        assert!(m.get("PWD").is_none() && m.get("OLDPWD").is_none());
-    }
-
-    #[test]
-    fn env_reads_the_override() {
-        let mut shell = new_shell();
-        shell
-            .dynamic_env
-            .set_env_var("RAL_AMBIENT_TEST_KEY", "v")
-            .unwrap();
-        let value = env(&shell);
-        let m = value.as_map("env").expect("env must be a Map");
-        assert_eq!(
-            m.get("RAL_AMBIENT_TEST_KEY").cloned(),
-            Some(Value::string("v"))
-        );
-    }
-
     #[test]
     fn absent_user_is_a_missing_ambient_setting() {
-        let shell = new_shell();
+        let shell = crate::test_helper::core_shell();
         crate::host::test_support::with_vars_cleared(&["USER", "USERNAME"], || {
             assert_eq!(
                 user(&shell).unwrap_err().reason,

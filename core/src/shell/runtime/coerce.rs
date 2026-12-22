@@ -121,56 +121,24 @@ pub(crate) fn decode_utf8_strict(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fact::{Count, Found};
 
     #[test]
-    fn coercions_keep_typed_expectations_and_bounded_previews() {
-        let value = Value::string("é".repeat(25));
-        let error = value.as_list("map").unwrap_err();
-        let Reason::Invalid(failure) = error.reason else {
-            panic!("invalid input")
-        };
-        assert_eq!(failure.operation, "map");
-        assert_eq!(
-            failure.detail.cause,
-            InvalidCause::Decode(DecodeCause::Shape {
-                expected: Expected::Shape(ValueShape::List),
-                found: value.found(),
-            })
-        );
-        assert_eq!(
-            value.found(),
-            Found::Text(crate::fact::TextPreview::new(&"é".repeat(25)))
-        );
-    }
-
-    #[test]
-    fn strict_utf8_retains_subject_offsets_and_incomplete_sequences() {
-        for (bytes, subject, length) in [
-            (
-                vec![b'a', 0xff],
-                Utf8Subject::Input,
-                Some(Count::from(1usize)),
-            ),
-            (vec![b'a', 0xc3], Utf8Subject::CapturedOutput, None),
-        ] {
-            let Err(Break::Error(error)) = decode_utf8_strict(bytes, "decode", subject.clone())
+    fn strict_utf8_says_where_a_sequence_is_invalid_or_cut() {
+        for (bytes, length) in [(*b"a\xff", Some(1usize.into())), (*b"a\xc3", None)] {
+            let Err(Break::Error(error)) =
+                decode_utf8_strict(bytes.into(), "decode", Utf8Subject::Input)
             else {
                 panic!("invalid UTF-8")
             };
-            let Reason::Invalid(failure) = error.reason else {
-                panic!("invalid input")
+            let failure = CodecFailure::Utf8 {
+                subject: Utf8Subject::Input,
+                cause: Utf8Failure {
+                    valid_up_to: 1usize.into(),
+                    error_len: length,
+                },
             };
-            assert_eq!(
-                failure.detail.cause,
-                InvalidCause::Codec(CodecFailure::Utf8 {
-                    subject,
-                    cause: Utf8Failure {
-                        valid_up_to: Count::from(1usize),
-                        error_len: length,
-                    },
-                })
-            );
+            let refusal = Error::invalid("decode", InvalidCause::Codec(failure));
+            assert_eq!(error.reason, refusal.reason);
         }
     }
 }

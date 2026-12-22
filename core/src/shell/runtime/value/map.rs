@@ -100,13 +100,6 @@ mod tests {
     use super::*;
     use crate::shell::runtime::View;
 
-    const CASES: &[&[(&str, i64)]] = &[
-        &[],
-        &[("a", 1)],
-        &[("b", 2), ("a", 1), ("c", 3)],
-        &[("zz", 9), ("z", 8), ("", 0)],
-    ];
-
     fn built(entries: &[(&str, i64)]) -> Value {
         Value::map(
             entries
@@ -122,60 +115,42 @@ mod tests {
         entries
     }
 
-    fn pairs(map: MapRef<'_>) -> Vec<(String, Value)> {
-        map.iter().map(|(k, v)| (k.into(), v.clone())).collect()
-    }
-
     #[test]
-    fn maps_iterate_in_key_order_and_preserve_identity() {
-        assert_eq!(map(&Value::EMPTY_MAP).alloc_addr(), 0);
+    fn a_map_iterates_in_key_order_and_keeps_its_allocation() {
         assert_eq!(map(&Value::map([])).alloc_addr(), 0);
-
-        for case in CASES {
-            let value = built(case);
-            let m = map(&value);
-            assert_eq!(m.len(), case.len());
-            assert_eq!(m.is_empty(), case.is_empty());
-            assert!(pairs(m).windows(2).all(|w| w[0].0 < w[1].0));
-            assert_eq!(map(&m.to_value()).alloc_addr(), m.alloc_addr());
-            assert_eq!(map(&m.insert_many([])).alloc_addr(), m.alloc_addr());
-            for probe in ["", "a", "b", "c", "z", "zz", "absent"] {
-                let expected = case.iter().find(|(k, _)| *k == probe).map(|(_, n)| *n);
-                assert_eq!(m.get(probe).and_then(Value::as_int), expected);
-                assert_eq!(m.contains_key(probe), expected.is_some());
-            }
+        let value = built(&[("zz", 9), ("b", 2), ("", 0)]);
+        let m = map(&value);
+        assert_eq!((m.len(), m.is_empty()), (3, false));
+        assert_eq!(m.keys().collect::<Vec<_>>(), ["", "b", "zz"]);
+        assert_eq!(map(&m.to_value()).alloc_addr(), m.alloc_addr());
+        assert_eq!(map(&m.insert_many([])).alloc_addr(), m.alloc_addr());
+        for (key, expected) in [("", Some(0)), ("b", Some(2)), ("z", None)] {
+            assert_eq!(m.get(key).and_then(Value::as_int), expected);
+            assert_eq!(m.contains_key(key), expected.is_some());
         }
     }
 
     #[test]
     fn equality_distinguishes_values_and_keys() {
+        let base = built(&[("a", 1), ("b", 2)]);
         for other in [
             &[("a", 1), ("b", 3)][..],
             &[("a", 1), ("c", 2)],
             &[("a", 1)],
         ] {
-            assert_ne!(built(&[("a", 1), ("b", 2)]), built(other));
-            assert_ne!(built(other), built(&[("a", 1), ("b", 2)]));
+            assert!(base != built(other) && built(other) != base);
         }
     }
 
+    /// The last of a repeated key wins, and an update leaves its base alone.
     #[test]
-    fn the_last_pair_wins_on_a_duplicate_key() {
-        let value = Value::map(vec![
-            ("k".into(), Value::withheld("first")),
-            ("k".into(), Value::int(2)),
-        ]);
-        assert_eq!(value, built(&[("k", 2)]));
-    }
-
-    #[test]
-    fn insert_many_updates_persistently_without_mutating_the_base() {
-        let base = built(&[("a", 1), ("b", 2)]);
-        let updated = map(&base).insert_many([
-            (Name::from("b"), Value::int(20)),
-            (Name::from("c"), Value::int(30)),
-        ]);
+    fn a_later_entry_replaces_an_earlier_one() {
+        let base = built(&[("b", 1), ("b", 2), ("a", 1)]);
+        let update = [("b", 20), ("c", 30)].map(|(k, n)| (Name::from(k), Value::int(n)));
+        assert_eq!(
+            map(&base).insert_many(update),
+            built(&[("a", 1), ("b", 20), ("c", 30)])
+        );
         assert_eq!(base, built(&[("a", 1), ("b", 2)]));
-        assert_eq!(updated, built(&[("a", 1), ("b", 20), ("c", 30)]));
     }
 }

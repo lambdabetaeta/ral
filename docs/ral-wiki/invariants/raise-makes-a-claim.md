@@ -11,7 +11,7 @@
 ## Where
 
 - `claimed_fact` decodes the record to an `ErrorRecord` and `ErrorRecord::claim` makes a `Reason::Raised` (`core/src/shell/builtins/misc.rs`, `core/src/fact/error.rs`).
-- Pinned by `a_caught_record_is_raised_as_a_claim_of_its_message` and `raise_of_a_hand_built_record_is_its_claim` (`core/src/shell/builtins/misc.rs`).
+- Pinned by `a_raised_record_is_its_claim` (`core/src/shell/builtins/misc.rs`).
 
 ## See also
 

@@ -10,7 +10,7 @@ mod manifest;
 use std::fmt;
 
 #[cfg(test)]
-pub(crate) use grant::{DIR_TARGET, EXEC_TARGET, NET, SHELL, WRITTEN_PATH};
+pub(crate) use grant::{DIR_TARGET, EXEC_TARGET};
 
 use super::builtins::{TypeRule, handlers_ty};
 use super::error::{Clash, Collection, Reason, Standing, UnifyError};

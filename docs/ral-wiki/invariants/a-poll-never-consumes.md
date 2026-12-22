@@ -14,7 +14,7 @@
 - `HandleInner::snapshot_io` peeks the buffers only while the state is `running`, and clones a `ready` result; `HandleInner::claim_ready` is the one move out; the completion permit takes the buffers once (`core/src/shell/concurrency/handle.rs`).
 - `CapturedBytes::peek` clones, `CapturedBytes::take` empties (`core/src/io/sink.rs`).
 - `builtin_poll` has the arms `running`, `stopping`, `ready` and `consumed` (`core/src/shell/builtins/concurrency.rs`).
-- Tests: `running_to_ready_to_consumed_moves_buffers_without_cloning_and_freezes_stamp` (`core/src/shell/concurrency/handle.rs`), `a_settled_poll_leaves_the_handle_to_await` and `claimers_remove_the_entry_and_poll_never_does` (`core/src/shell/builtins/concurrency/tests.rs`).
+- Tests: `running_to_ready_to_consumed_moves_buffers_without_cloning_and_freezes_stamp` (`core/src/shell/concurrency/handle.rs`), `observers_report_each_state_and_claim_nothing` (`core/src/shell/builtins/concurrency/tests.rs`) and `tests/run/builtins/await-exact.ral`.
 
 ## See also
 
