@@ -1,14 +1,13 @@
 //! Complete serialization mirrors; domain checks precede semantic hydration.
 use super::{
     BlockId, Cause, Count, CountRule, DecodeCause, DecodeFailure, Disconnect, Display, Done,
-    EnquiryAction, Fields, Forensic, JsonEncodeFailure, JsonRef, Lineage, Mirror, RawCard,
-    RawChange, RawDatum, RawFOValue, RawProviderError, RawSelected, RawSpanRow, RawVia,
-    RecordedGrants, Serialize, Spent, Started, Status, Tuning, Usage, Verdict, duplicate, external,
-    length, missing, on_json_stack, required_payload, unit,
+    EnquiryAction, Fields, Forensic, JsonEncodeFailure, JsonRef, Mirror, RawCard, RawChange,
+    RawDatum, RawFOValue, RawProviderError, RawSelected, RawSpanRow, RawVia, RecordedGrants,
+    Serialize, Spent, Started, Status, Tuning, Usage, Verdict, duplicate, external, length,
+    missing, on_json_stack, required_payload, unit,
 };
 #[derive(Debug, Serialize)]
 pub(crate) struct RawStarted {
-    lineage: Lineage,
     name: String,
     selected: RawSelected,
     grants: RawDatum<RecordedGrants>,
@@ -17,7 +16,7 @@ impl Mirror for RawStarted {
     type Value = Started;
     fn read(value: JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
         let fields = Fields::product(value)?;
-        read_fields!(fields, true, Self, { lineage: Lineage => required, name: String => required, selected: RawSelected => required, grants: RawDatum<RecordedGrants> => required })
+        read_fields!(fields, true, Self, { name: String => required, selected: RawSelected => required, grants: RawDatum<RecordedGrants> => required })
     }
     fn check(&self) -> Result<(), DecodeFailure> {
         self.selected.check().map_err(|e| e.field("selected"))?;
@@ -26,7 +25,6 @@ impl Mirror for RawStarted {
     }
     fn hydrate(&self) -> Self::Value {
         Started {
-            lineage: self.lineage,
             name: self.name.clone(),
             selected: self.selected.hydrate(),
             grants: self.grants.hydrate(),
@@ -34,7 +32,6 @@ impl Mirror for RawStarted {
     }
     fn from_value(value: &Self::Value) -> Result<Self, JsonEncodeFailure> {
         Ok(Self {
-            lineage: value.lineage,
             name: value.name.clone(),
             selected: <RawSelected as Mirror>::from_value(&value.selected)
                 .map_err(|e| e.field("selected"))?,

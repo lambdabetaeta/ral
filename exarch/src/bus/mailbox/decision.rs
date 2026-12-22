@@ -11,8 +11,8 @@ use crate::bus::AgentLog;
 use crate::failure::notice;
 use crate::record::context::Context;
 use crate::record::{
-    AgentId, Cause, Commit, Decision, Forensic, Inherited, Line, LocalControl, LocalRow, NonEmpty,
-    PostId, Presentation, Started, Status, Unavailable,
+    AgentId, Birth, BirthKind, Cause, Commit, Decision, Forensic, Line, LocalControl, LocalRow,
+    NonEmpty, PostId, Pre, Presentation, Refusal, Status, Unavailable,
 };
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, ScopeNode};
@@ -91,8 +91,7 @@ impl Guard<'_> {
     fn write_epoch(
         &mut self,
         owner: &AgentAddress,
-        take: Option<PostId>,
-        system: Option<String>,
+        build: impl FnOnce(&Pre<'_>) -> Result<Decision, Refusal>,
         context: &mut Context,
     ) -> Result<(u64, u64, Vec<ScopeNode>), Unavailable> {
         let id = owner.id();
@@ -100,10 +99,7 @@ impl Guard<'_> {
         let mut closed = self.log.subtree(id);
         closed.retain(|&agent| agent != id);
         let line = self
-            .decide(id, Some(context), None, now_unix_ms(), |pre| match take {
-                Some(command) => pre.clear(id, command),
-                None => pre.rebind(id, system.expect("a rebind has a system prompt")),
-            })?
+            .decide(id, Some(context), None, now_unix_ms(), build)?
             .number;
         let homes = self.homes(&closed);
         let desk = self.desks.get_mut(&id).expect("a live owner");
@@ -136,63 +132,42 @@ impl AgentAddress {
     }
 
     /// Write the newborn's birth and give it its desk, in one critical section:
-    /// the owner's end of the newborn and its slice of the line.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "a birth takes prepared resources and both participants' rows"
-    )]
+    /// the owner's end of the newborn and its slice of the line. `context` is
+    /// this agent's, which a birth that inherits needs.
     pub(crate) fn birth(
         &self,
         child: AgentIdentity,
-        started: Started,
-        task: Option<AgentMessage>,
-        take: Option<PostId>,
-        inheritance: Option<(&Inherited, &mut Context)>,
-        rows: Vec<Presentation>,
-        system: String,
+        birth: Birth,
+        context: Option<&mut Context>,
     ) -> Result<(AgentMailbox, Commit), Unavailable> {
-        let (inherited, context) = inheritance.map_or((None, None), |(snapshot, source)| {
-            (Some(snapshot.clone()), Some(source))
-        });
-        let newborn = child.id;
-        let birth = {
+        let task = match &birth.kind {
+            BirthKind::Helper { task, .. } => Some(AgentMessage {
+                from: self.id(),
+                from_name: self.name().into(),
+                text: task.clone(),
+            }),
+            BirthKind::New { .. } | BirthKind::Branch { .. } => None,
+        };
+        let newborn = birth.child;
+        let born = {
             let mut guard = self.run().lock()?;
             guard.live(self.id(), self.scope_node())?;
-            let decision = if let Some(task) = &task {
-                assert!(take.is_none(), "a spawn does not take a command");
-                Decision::Spawn {
-                    child: newborn,
-                    started,
-                    task: task.text.clone(),
-                    inherited,
-                    system,
-                    rows,
-                }
-            } else {
-                let command = take.expect("a hatch takes a command");
+            if let Some(command) = birth.command() {
                 guard.lent_command(self.id(), command)?;
-                Decision::Hatch {
-                    child: newborn,
-                    started,
-                    command,
-                    inherited,
-                    system,
-                    rows,
-                }
-            };
-            let birth = guard
-                .append(Line::Decision(decision), context, None)?
+            }
+            let born = guard
+                .append(Line::Decision(Decision::Birth(birth)), context, None)?
                 .commits
                 .into_iter()
                 .find(|commit| commit.agent() == newborn)
                 .expect("the birth includes the newborn slice");
             #[cfg(any(test, feature = "test-util"))]
             crate::crash::hit(crate::crash::Point::BirthCommitted);
-            let initial = task.map(|task| (PostId::of(&birth), Input::Task(task)));
+            let initial = task.map(|task| (PostId::of(&born), Input::Task(task)));
             guard.seat(&child, initial);
-            birth
+            born
         };
-        Ok((AgentMailbox(Self::new(child)), birth))
+        Ok((AgentMailbox(Self::new(child)), born))
     }
 
     /// Post one seed and certify it.
@@ -388,7 +363,7 @@ impl AgentAddress {
                 let _ = guard.local(self.id(), rows, None, None)?;
                 return Ok(None);
             }
-            guard.write_epoch(self, Some(take), None, log.context_mut())?
+            guard.write_epoch(self, |pre| pre.clear(self.id(), take), log.context_mut())?
         };
         #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::ClearCommitted);
@@ -400,10 +375,11 @@ impl AgentAddress {
     /// Start afresh under a new system prompt: the new generation.
     pub(crate) fn rebound(&self, system: String, log: &mut AgentLog) -> Result<u64, Unavailable> {
         assert_eq!(log.id(), self.id(), "a rebind requires its owner's context");
-        let (line, generation, homes) =
-            self.run()
-                .lock()?
-                .write_epoch(self, None, Some(system), log.context_mut())?;
+        let (line, generation, homes) = self.run().lock()?.write_epoch(
+            self,
+            |pre| pre.rebind(self.id(), system),
+            log.context_mut(),
+        )?;
         #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::RebindCommitted);
         self.run().certify(line)?;

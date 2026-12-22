@@ -1,5 +1,5 @@
 use super::{MERGE_TEXT_CAP, Signal, channel};
-use crate::record::{AgentId, Transient};
+use crate::record::{AgentId, Decision, Transient};
 use ral_core::protocol::RecordedGrants;
 use std::sync::mpsc::TryRecvError;
 
@@ -244,7 +244,7 @@ fn dropping_the_receiver_releases_pending_signals_and_rejects_both_senders() {
 fn closing_the_receiver_drops_pending_births_outside_the_queue_lock() {
     use crate::bus::{Born, FleetBus, Run};
     use crate::provider::Selected;
-    use crate::record::{Lineage, Started};
+    use crate::record::Started;
     use ral_core::{own::OwnDir, process::SessionScope};
     use std::sync::{Arc, Weak};
 
@@ -271,13 +271,15 @@ fn closing_the_receiver_drops_pending_births_outside_the_queue_lock() {
         &dir,
         &scope,
         publisher,
-        Started {
-            lineage: Lineage::Found { resumable: false },
-            name: "main".into(),
-            selected: Selected::for_test("test"),
-            grants: RecordedGrants::default(),
+        Decision::Found {
+            started: Started {
+                name: "main".into(),
+                selected: Selected::for_test("test"),
+                grants: RecordedGrants::default(),
+            },
+            resumable: false,
+            system: String::new(),
         },
-        String::new(),
     )
     .unwrap();
     // The run drops its sync hook, and the probe with it, when the birth does.

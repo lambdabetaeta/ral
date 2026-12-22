@@ -12,7 +12,7 @@ use super::*;
 use crate::bus::{Emitter, FleetBus, Input, Run, Then, Unit};
 use crate::card::Change;
 use crate::card::Row;
-use crate::record::{AgentId, Lineage, Started};
+use crate::record::{AgentId, Decision, Started};
 use ral_core::authority::grant::value::{FsTable, Grant};
 use ral_core::carrier::IdentityTransport;
 use ral_core::data::datum::Datum as _;
@@ -1619,12 +1619,16 @@ fn with_surface_feed<T>(observe: impl FnOnce(Emitter, &FleetBus) -> T) -> T {
     let root = SessionScope::default();
     let (publisher, feed) = FleetBus::session();
     let started = Started {
-        lineage: Lineage::Found { resumable: false },
         name: "surface".into(),
         selected: crate::record::Selected::for_test("surface"),
         grants: ral_core::protocol::RecordedGrants::default(),
     };
-    let (run, _) = Run::found(&dir, &root, publisher, started, String::new()).unwrap();
+    let founding = Decision::Found {
+        started,
+        resumable: false,
+        system: String::new(),
+    };
+    let (run, _) = Run::found(&dir, &root, publisher, founding).unwrap();
     let recorder = run.emitter(AgentId::new(0));
     recorder
         .attach("surface".into(), None, None, &root.child())

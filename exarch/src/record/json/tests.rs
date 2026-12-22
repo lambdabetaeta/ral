@@ -6,7 +6,7 @@ use crate::failure::{
     CredentialCause, CredentialService, InvertedTurnSpan, ProviderStop, ServiceCause,
     ServiceOperation, StreamTimeoutKind, ViaFailure,
 };
-use crate::record::{ScheduleOrigin, SeedKind, Verb};
+use crate::record::{Birth, BirthKind, ScheduleOrigin, SeedKind, Verb};
 use ral_core::data::datum::tag;
 use ral_core::data::json::{self, JsonDocument};
 use ral_core::fact::{
@@ -704,7 +704,6 @@ fn record_json_done_carries_the_small_error_record() {
 #[test]
 fn record_json_started_refuses_per_session_fields() {
     let started = Started {
-        lineage: Lineage::Found { resumable: true },
         name: "agent".into(),
         selected: selected(),
         grants: RecordedGrants::default(),
@@ -996,7 +995,6 @@ fn record_json_every_local_row_arm_keeps_its_spelling() {
 fn record_json_every_decision_arm_keeps_its_spelling() {
     let id = AgentId::new;
     let started = Started {
-        lineage: Lineage::Branch { actor: id(0) },
         name: "agent".into(),
         selected: selected(),
         grants: RecordedGrants::seal(ral_core::authority::policy::GrantStack::root()),
@@ -1022,34 +1020,54 @@ fn record_json_every_decision_arm_keeps_its_spelling() {
         (
             Decision::Found {
                 started: started.clone(),
+                resumable: true,
                 system: "s".into(),
             },
-            format!(r#"{{"act":"found","started":{start},"system":"s"}}"#),
+            format!(r#"{{"act":"found","started":{start},"resumable":true,"system":"s"}}"#),
         ),
         (
-            Decision::Spawn {
+            Decision::Birth(Birth {
                 child: id(1),
+                actor: id(0),
                 started: started.clone(),
-                task: "task".into(),
-                inherited: None,
+                kind: BirthKind::Helper {
+                    task: "task".into(),
+                    inherited: None,
+                },
                 system: "s".into(),
                 rows: row(),
-            },
+            }),
             format!(
-                r#"{{"act":"spawn","child":1,"started":{start},"task":"task","system":"s","rows":{rows}}}"#
+                r#"{{"act":"birth","child":1,"actor":0,"started":{start},"kind":{{"kind":"helper","task":"task"}},"system":"s","rows":{rows}}}"#
             ),
         ),
         (
-            Decision::Hatch {
+            Decision::Birth(Birth {
                 child: id(1),
-                started,
-                command: PostId(2),
-                inherited: Some(inherited),
+                actor: id(0),
+                started: started.clone(),
+                kind: BirthKind::New { command: PostId(2) },
                 system: "s".into(),
                 rows: vec![],
-            },
+            }),
             format!(
-                r#"{{"act":"hatch","child":1,"started":{start},"command":2,"inherited":{carried},"system":"s","rows":[]}}"#
+                r#"{{"act":"birth","child":1,"actor":0,"started":{start},"kind":{{"kind":"new","command":2}},"system":"s","rows":[]}}"#
+            ),
+        ),
+        (
+            Decision::Birth(Birth {
+                child: id(1),
+                actor: id(0),
+                started,
+                kind: BirthKind::Branch {
+                    command: PostId(2),
+                    inherited,
+                },
+                system: "s".into(),
+                rows: vec![],
+            }),
+            format!(
+                r#"{{"act":"birth","child":1,"actor":0,"started":{start},"kind":{{"kind":"branch","command":2,"inherited":{carried}}},"system":"s","rows":[]}}"#
             ),
         ),
         (

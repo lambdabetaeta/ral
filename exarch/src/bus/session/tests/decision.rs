@@ -2,8 +2,8 @@ use super::*;
 use crate::record::tests::sealed;
 use crate::record::tests::{assert_sealed_acceptance, assert_sealed_refusal, pending_post};
 use crate::record::{
-    Authored, Display, EnquiryAction, Forest, Line, LocalControl, LocalPost, LocalRow, LocalSender,
-    Pre, Presentation, Refusal, Schedule, ScheduleOrigin, parse_line,
+    Authored, Birth, BirthKind, Display, EnquiryAction, Forest, Line, LocalControl, LocalPost,
+    LocalRow, LocalSender, Pre, Presentation, Refusal, Schedule, ScheduleOrigin, parse_line,
 };
 use ral_core::path::Visibility;
 use std::collections::HashSet;
@@ -46,9 +46,8 @@ fn display_as(verb: EnquiryAction) -> Presentation {
     .into()
 }
 
-fn started_as(lineage: Lineage, name: &str) -> Started {
+fn started_as(name: &str) -> Started {
     Started {
-        lineage,
         name: name.into(),
         selected: Selected::for_test("model"),
         grants: RecordedGrants::default(),
@@ -255,31 +254,29 @@ fn sealed_decisions_cannot_omit_pairings_or_smuggle_other_authority() {
     );
 
     let unborn = AgentId::new(3);
-    let spawned = |lineage, child| Decision::Spawn {
-        child,
-        started: started_as(lineage, "helper"),
-        task: "task".into(),
-        inherited: None,
-        system: "system".into(),
-        rows: vec![display_as(EnquiryAction::Spawn)],
+    let spawned = |child| {
+        Decision::Birth(Birth {
+            child,
+            actor: ROOT,
+            started: started_as("helper"),
+            kind: BirthKind::Helper {
+                task: "task".into(),
+                inherited: None,
+            },
+            system: "system".into(),
+            rows: vec![display_as(EnquiryAction::Spawn)],
+        })
     };
-    refuse(
-        &dir,
-        &Line::Decision(spawned(Lineage::New { actor: ROOT }, unborn)),
-        "a spawn births a helper",
-    );
-    refuse(
-        &dir,
-        &Line::Decision(spawned(Lineage::Helper { parent: ROOT }, GRAND)),
-        "already used",
-    );
-    let hatch = |name: &str| Decision::Hatch {
-        child: unborn,
-        started: started_as(Lineage::New { actor: ROOT }, name),
-        command,
-        inherited: None,
-        system: "system".into(),
-        rows: Vec::new(),
+    refuse(&dir, &Line::Decision(spawned(GRAND)), "already used");
+    let hatch = |name: &str| {
+        Decision::Birth(Birth {
+            child: unborn,
+            actor: ROOT,
+            started: started_as(name),
+            kind: BirthKind::New { command },
+            system: "system".into(),
+            rows: Vec::new(),
+        })
     };
     accepts(&dir, &Line::Decision(hatch("requested")));
     refuse(
@@ -444,25 +441,28 @@ fn a_decision_line_has_one_physical_order() {
     let command = pending_post(&controls(&tree)[&ROOT], |sender| {
         matches!(sender, Sender::Command(Verb::New { .. }))
     });
-    let hatch = Decision::Hatch {
+    let hatch = Decision::Birth(Birth {
         child: unborn,
-        started: started_as(Lineage::New { actor: ROOT }, "requested"),
-        command,
-        inherited: None,
+        actor: ROOT,
+        started: started_as("requested"),
+        kind: BirthKind::New { command },
         system: "system".into(),
         rows: vec![display_as(EnquiryAction::New)],
-    };
+    });
     accepts(&dir, &Line::Decision(hatch.clone()));
     assert_eq!(owners(&hatch), [ROOT, ROOT, unborn, unborn]);
 
-    let spawn = Decision::Spawn {
+    let spawn = Decision::Birth(Birth {
         child: unborn,
-        started: started_as(Lineage::Helper { parent: ROOT }, "helper"),
-        task: "task".into(),
-        inherited: None,
+        actor: ROOT,
+        started: started_as("helper"),
+        kind: BirthKind::Helper {
+            task: "task".into(),
+            inherited: None,
+        },
         system: "system".into(),
         rows: vec![display_as(EnquiryAction::Spawn)],
-    };
+    });
     accepts(&dir, &Line::Decision(spawn.clone()));
     assert_eq!(owners(&spawn), [ROOT, unborn, unborn, unborn]);
 }
@@ -509,14 +509,16 @@ fn family() -> (TestDir, ValidatedTree) {
         }))
     };
     let made = local(run, ROOT, new(Some("second")));
-    let second_root = Decision::Hatch {
+    let second_root = Decision::Birth(Birth {
         child: AgentId::new(4),
-        started: started_as(Lineage::New { actor: ROOT }, "second"),
-        command: PostId::of(&made),
-        inherited: None,
+        actor: ROOT,
+        started: started_as("second"),
+        kind: BirthKind::New {
+            command: PostId::of(&made),
+        },
         system: "system".into(),
         rows: Vec::new(),
-    };
+    });
     decide_by(run, ROOT, |_| Ok(second_root), AT);
     let seeds = Decision::Stage(NonEmpty {
         first: (ROOT, SeedKind::Prompt, "go".into()),
@@ -609,26 +611,28 @@ fn candidates(tree: &ValidatedTree) -> Vec<Decision> {
     for &actor in &agents {
         for inherited in inheritances(actor) {
             for rows in presentations() {
-                let started = started_as(Lineage::Helper { parent: actor }, "helper");
-                out.push(Decision::Spawn {
-                    child,
-                    started,
-                    task: "task".into(),
-                    inherited: inherited.clone(),
-                    system: "system".into(),
-                    rows: rows.clone(),
-                });
-                for lineage in [Lineage::New { actor }, Lineage::Branch { actor }] {
-                    for name in ["fresh", "second", "fork"] {
-                        for command in pending(actor) {
-                            out.push(Decision::Hatch {
-                                child,
-                                started: started_as(lineage, name),
-                                command,
-                                inherited: inherited.clone(),
-                                system: "system".into(),
-                                rows: rows.clone(),
-                            });
+                let birth = |name: &str, kind| {
+                    Decision::Birth(Birth {
+                        child,
+                        actor,
+                        started: started_as(name),
+                        kind,
+                        system: "system".into(),
+                        rows: rows.clone(),
+                    })
+                };
+                out.push(birth(
+                    "helper",
+                    BirthKind::Helper {
+                        task: "task".into(),
+                        inherited: inherited.clone(),
+                    },
+                ));
+                for name in ["fresh", "second", "fork"] {
+                    for command in pending(actor) {
+                        out.push(birth(name, BirthKind::New { command }));
+                        if let Some(inherited) = inherited.clone() {
+                            out.push(birth(name, BirthKind::Branch { command, inherited }));
                         }
                     }
                 }
@@ -716,7 +720,11 @@ fn every_decision_that_apply_accepts_reads_back_from_the_line_it_writes() {
                 let Line::Decision(decision) = &line else {
                     unreachable!("a decision")
                 };
-                let _ = reached.insert(mem::discriminant(decision));
+                let kind = match decision {
+                    Decision::Birth(birth) => Some(mem::discriminant(&birth.kind)),
+                    _ => None,
+                };
+                let _ = reached.insert((mem::discriminant(decision), kind));
             }
         }
     }
@@ -730,15 +738,20 @@ fn every_decision_that_apply_accepts_reads_back_from_the_line_it_writes() {
     };
     for resumable in [false, true] {
         let found = Decision::Found {
-            started: started_as(Lineage::Found { resumable }, "main"),
+            started: started_as("main"),
+            resumable,
             system: "system".into(),
         };
         let line = Line::Decision(found.clone());
         assert!(line.apply(&empty).is_ok(), "{found:?}");
         assert_reads_back(&line);
-        let _ = reached.insert(mem::discriminant(&found));
+        let _ = reached.insert((mem::discriminant(&found), None));
     }
-    assert_eq!(reached.len(), 12, "a variant of Decision is never written");
+    assert_eq!(
+        reached.len(),
+        13,
+        "a variant of Decision or of BirthKind is never written"
+    );
 }
 
 /// Which presentation rows a decision carries changes no control state.
@@ -757,21 +770,26 @@ fn authority_is_unchanged_when_presentation_rows_vary() {
         )
     };
     let at = pre(&tree, &states, STAMP, Some(root));
-    let spawn = |rows| Decision::Spawn {
-        child: AgentId::new(10),
-        started: started_as(Lineage::Helper { parent: root }, "helper"),
-        task: "task".into(),
-        inherited: None,
-        system: "system".into(),
-        rows,
+    let birth = |name: &str, kind, rows| {
+        Decision::Birth(Birth {
+            child: AgentId::new(10),
+            actor: root,
+            started: started_as(name),
+            kind,
+            system: "system".into(),
+            rows,
+        })
     };
-    let hatch = |rows| Decision::Hatch {
-        child: AgentId::new(10),
-        started: started_as(Lineage::New { actor: root }, "fresh"),
-        command: command(|verb| matches!(verb, Verb::New { name: None })),
-        inherited: None,
-        system: "system".into(),
-        rows,
+    let spawn = |rows| {
+        let kind = BirthKind::Helper {
+            task: "task".into(),
+            inherited: None,
+        };
+        birth("helper", kind, rows)
+    };
+    let hatch = |rows| {
+        let command = command(|verb| matches!(verb, Verb::New { name: None }));
+        birth("fresh", BirthKind::New { command }, rows)
     };
     let message = |rows| Decision::Message {
         actor: first,

@@ -1,12 +1,12 @@
 //! Typed record representations, separate from the log's byte envelope.
 
 use super::{
-    AgentId, Authored, BlockId, Card, Cause, Change, ChatMessage, Decision, Display, EditAuthority,
-    EnquiryAction, Eviction, FOValue, Forensic, Inherited, ItemKind, JobId, Line, Lineage, Linked,
-    LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Location, Locus, NonEmpty,
-    Pointer, PostId, Presentation, ProviderError, Range, Role, Schedule, ScheduleOrigin, SeedKind,
-    Selected, Seq, Span, SpanRow, Spent, Started, Status, Sum, ToolResult, Tuning, TurnKind,
-    TurnRow, Verb, Verdict, Via, Voice,
+    AgentId, Authored, Birth, BirthKind, BlockId, Card, Cause, Change, ChatMessage, Decision,
+    Display, EditAuthority, EnquiryAction, Eviction, FOValue, Forensic, Inherited, ItemKind, JobId,
+    Line, Linked, LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Location, Locus,
+    NonEmpty, Pointer, PostId, Presentation, ProviderError, Range, Role, Schedule, ScheduleOrigin,
+    SeedKind, Selected, Seq, Span, SpanRow, Spent, Started, Status, Sum, ToolResult, Tuning,
+    TurnKind, TurnRow, Verb, Verdict, Via, Voice,
 };
 use crate::card::{Diff, Hunk, Row};
 use crate::failure::{
@@ -203,7 +203,6 @@ structural!(
     u64,
     usize,
     AgentId,
-    Lineage,
     EnquiryAction,
     JobId,
     PostId,

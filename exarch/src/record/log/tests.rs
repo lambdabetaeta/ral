@@ -1,9 +1,9 @@
 use super::*;
 use crate::record::recover::{Outcome, Recovery, ResumeOptions, Unwritten, admit, plan, scan};
 use crate::record::{
-    Control, Decision, Display, End, Forensic, Lineage, LocalControl, LocalPost, LocalRow,
-    LocalSender, LocalTranscript, Presentation, Schedule, ScheduleOrigin, SeedKind, Selected,
-    SpanRow, Started, Status, Verb,
+    Birth, BirthKind, Control, Decision, Display, End, Forensic, Lineage, LocalControl, LocalPost,
+    LocalRow, LocalSender, LocalTranscript, Presentation, Schedule, ScheduleOrigin, SeedKind,
+    Selected, SpanRow, Started, Status, Verb,
 };
 use genai::chat::ChatMessage;
 use ral_core::protocol::RecordedGrants;
@@ -253,19 +253,21 @@ fn locus_reading_checks_the_global_slot_agent_kind_and_both_seals() {
     let helper = AgentId::new(1);
     let bytes = encoded(
         0,
-        &Line::Decision(Decision::Spawn {
+        &Line::Decision(Decision::Birth(Birth {
             child: helper,
+            actor: root,
             started: Started {
-                lineage: Lineage::Helper { parent: root },
                 name: "helper".into(),
                 selected: Selected::for_test("model"),
                 grants: RecordedGrants::default(),
             },
-            task: "task".into(),
-            inherited: None,
+            kind: BirthKind::Helper {
+                task: "task".into(),
+                inherited: None,
+            },
             system: "helper".into(),
             rows: vec![Presentation::Forensic(Forensic::Cancelled)],
-        }),
+        })),
     );
     let line =
         PhysicalLine::parse(1, 0..bytes.len() as u64, bytes.strip_suffix(b"\n").unwrap()).unwrap();
@@ -343,12 +345,12 @@ fn found_in(dir: &OwnDir) {
     let _ = draft
         .push(Line::Decision(Decision::Found {
             started: Started {
-                lineage: Lineage::Found { resumable: true },
                 name: "main".into(),
                 selected: Selected::for_test("model"),
                 grants: RecordedGrants::default(),
             },
             system: String::new(),
+            resumable: true,
         }))
         .unwrap();
     drop(draft.publish(dir).unwrap());
@@ -420,9 +422,8 @@ const ROOT: AgentId = AgentId::new(0);
 const CHILD: AgentId = AgentId::new(1);
 const GRAND: AgentId = AgentId::new(2);
 
-fn born(lineage: Lineage) -> Started {
+fn born() -> Started {
     Started {
-        lineage,
         name: "agent".into(),
         selected: Selected::for_test("model"),
         grants: RecordedGrants::default(),
@@ -459,18 +460,22 @@ impl Seeded {
         let mut draft = Draft::founding(&dir, AT);
         let mut push = |line| draft.push(line).unwrap();
         let _ = push(Line::Decision(Decision::Found {
-            started: born(Lineage::Found { resumable: true }),
+            started: born(),
+            resumable: true,
             system: "system".into(),
         }));
         for (child, parent) in [(CHILD, ROOT), (GRAND, CHILD)] {
-            let _ = push(Line::Decision(Decision::Spawn {
+            let _ = push(Line::Decision(Decision::Birth(Birth {
                 child,
-                started: born(Lineage::Helper { parent }),
-                task: "task".into(),
-                inherited: None,
+                actor: parent,
+                started: born(),
+                kind: BirthKind::Helper {
+                    task: "task".into(),
+                    inherited: None,
+                },
                 system: "system".into(),
                 rows: Vec::new(),
-            }));
+            })));
         }
         let mut post = |agent, sender| {
             let row = LocalControl::Posted(LocalPost {

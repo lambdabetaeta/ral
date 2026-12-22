@@ -41,7 +41,7 @@ pub use context::{
 pub(crate) use context::{Seeds, completion, fold_transcripts, quiesce_rows};
 pub(crate) use control::ControlState;
 pub use decision::Refusal;
-pub(crate) use decision::{Decision, Line, Pre};
+pub(crate) use decision::{Birth, BirthKind, Decision, Line, Pre};
 pub(crate) use forest::{End, Forest, Node};
 pub(crate) use inflight::{act_line, evidence};
 pub(crate) use log::{AppendError, Appended, Draft, Log, ReadStep, Snapshot};
@@ -225,7 +225,10 @@ impl Control {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Control {
     /// The head of every log and nowhere else.
-    SessionStarted(Started),
+    SessionStarted {
+        lineage: Lineage,
+        started: Started,
+    },
     SessionResumed {
         interrupted: bool,
         imported: Vec<PostId>,
@@ -272,7 +275,6 @@ pub enum Control {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Started {
-    pub lineage: Lineage,
     pub name: String,
     pub selected: Selected,
     #[serde(with = "ral_core::data::datum::as_datum")]

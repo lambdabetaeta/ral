@@ -6,13 +6,7 @@ use crate::record::{LocalTranscript, Transcript, Voice};
 fn opening_and_taking_the_prompt_name_one_job_before_the_transcript() {
     let (dir, journal, mut mailbox) = journaled(Admission::Free, "mailbox-job-records");
     let first = commits(&journal).remove(0);
-    let mut log = AgentLog::born(
-        journal.clone(),
-        &dir,
-        &started("root", Lineage::Found { resumable: false }),
-        &first,
-        None,
-    );
+    let mut log = AgentLog::born(journal.clone(), &dir, &started("root"), &first, None);
     let address = mailbox.address().clone();
     let posted = address.steer("human".into(), None).unwrap();
     let Next::Take { mut hand, exchange } = next(&mut mailbox, false) else {

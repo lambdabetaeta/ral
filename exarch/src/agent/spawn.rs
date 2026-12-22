@@ -1,19 +1,19 @@
 //! A birth prepares the engine and thread before it changes the run.
 
 use super::build::{FIRST_ID, FIRST_NAME, Parent, PreparedAgent};
-use super::fleet::{Fleet, PreparedFleet};
+use super::fleet::{Fleet, Name, PreparedFleet};
 use super::nursery::{Joined, Teardown};
 use super::{Agent, Body, EngineState, engine::Engine};
 use crate::bus::{
-    AgentAddress, AgentLog, AgentMessage, DismissError, Hand, InheritanceSeeds, Then,
-    WORKER_PANIC_PREFIX, panic_msg,
+    AgentAddress, AgentLog, DismissError, Hand, InheritanceSeeds, Then, WORKER_PANIC_PREFIX,
+    panic_msg,
 };
 use crate::enquiry::{Selection, Start};
 use crate::failure::{AgentFailure, ExarchFailure};
 use crate::provider::Provider;
 use crate::record::{
-    AgentId, Cause, Display, EnquiryAction, Forensic, Inherited, Lineage, Memory, NonEmpty, PostId,
-    Presentation, Resumed, Transient, Unavailable, act_line,
+    AgentId, Birth, BirthKind, Cause, Display, Forensic, Memory, NonEmpty, PostId, Presentation,
+    Resumed, Transient, Unavailable, act_line,
 };
 use ral_core::error::Error;
 use ral_core::fact::Reason;
@@ -175,10 +175,6 @@ impl PreparedFleet {
             .name(FIRST_NAME)
             .map_err(|why| io::Error::other(why.to_string()))?;
         let terms = Parent::Human.terms(&self.launch.policy, &self.registry.root);
-        let resumable = matches!(
-            self.launch.location,
-            super::location::Location::Identity { .. }
-        ) && !self.launch.policy.tools.is_empty();
         let grants = first.read(|t| t.recorded_grants()).map_err(|why| {
             io::Error::other(super::EngineLost::starting(&why, self.launch.run_dir()))
         })?;
@@ -187,7 +183,7 @@ impl PreparedFleet {
             &self.launch.recipe(),
             name,
             FIRST_ID,
-            Lineage::Found { resumable },
+            false,
             terms,
             first,
             provider,
@@ -249,8 +245,9 @@ fn finish(mut agent: Agent, mut reason: Cause) -> Teardown {
     teardown
 }
 
-pub(crate) enum BirthError {
-    Refused(Error),
+/// `E` is why a birth wrote nothing.
+pub(crate) enum BirthError<E = Error> {
+    Refused(E),
     Committed { id: AgentId, cause: Unavailable },
 }
 
@@ -262,6 +259,36 @@ fn unavailable(why: &Unavailable) -> Error {
     Error::new(Reason::host(&ExarchFailure::Recording(why.failure())))
 }
 
+/// Boot a child of `parent`, or of the human.
+fn prepare(
+    fleet: &Fleet,
+    parent: Option<&AgentAddress>,
+    id: AgentId,
+    name: Name,
+    provider: Arc<Provider>,
+    origin: Origin,
+) -> Result<PreparedAgent, Error> {
+    let recipe = fleet.launch.recipe();
+    let engine = fleet.launch.location.make(origin).map_err(Error::from)?;
+    let grants = engine
+        .read(|t| t.recorded_grants())
+        .map_err(|why| super::engine::failure(crate::failure::EngineStep::Starting, &why))?;
+    let terms = parent
+        .map_or(Parent::Human, Parent::of)
+        .terms(&fleet.launch.policy, &fleet.registry.root);
+    PreparedAgent::new(
+        &fleet.launch,
+        &recipe,
+        name,
+        id,
+        parent.is_some(),
+        terms,
+        engine,
+        provider,
+        grants,
+    )
+}
+
 /// Child construction runs on the actor's thread without borrowing its engine.
 pub(crate) fn helper(
     fleet: &Arc<Fleet>,
@@ -270,7 +297,7 @@ pub(crate) fn helper(
     Start { spec, parent }: Start,
     rows: impl FnOnce(AgentId) -> Vec<Presentation>,
 ) -> Result<AgentAddress, BirthError> {
-    let prep = (|| {
+    let (child, inheritance) = (|| {
         if actor.fuel() == 0 {
             return Err(agent_failure(AgentFailure::NoFuel));
         }
@@ -284,48 +311,21 @@ pub(crate) fn helper(
             Selection::Role(role) => fleet.launch.policy.roles.get(role).map_err(agent_failure)?,
         };
         let inheritance = (spec.memory == Memory::Mnemon).then(|| body.log.prepare_inheritance());
-        let recipe = fleet.launch.recipe();
-        let engine = fleet
-            .launch
-            .location
-            .make(Origin::Child(parent))
-            .map_err(Error::from)?;
-        let grants = engine
-            .read(|t| t.recorded_grants())
-            .map_err(|why| super::engine::failure(crate::failure::EngineStep::Starting, &why))?;
-        let terms = Parent::of(actor).terms(&fleet.launch.policy, &fleet.registry.root);
-        let child = PreparedAgent::new(
-            &fleet.launch,
-            &recipe,
-            name,
-            id,
-            Lineage::Helper { parent: actor.id() },
-            terms,
-            engine,
-            provider,
-            grants,
-        )?;
+        let origin = Origin::Child(parent);
+        let child = prepare(fleet, Some(actor), id, name, provider, origin)?;
         Ok((child, inheritance))
     })()
     .map_err(BirthError::Refused)?;
-    let (child, inheritance) = prep;
-    let task = AgentMessage {
-        from: actor.id(),
-        from_name: actor.name().to_owned(),
-        text: spec.prompt,
+    let (inherited, seeds) = inheritance.unzip();
+    let kind = BirthKind::Helper {
+        task: spec.prompt,
+        inherited,
     };
     let rows = rows(child.id);
-    birth(
-        fleet,
-        actor,
-        body,
-        child,
-        inheritance,
-        Some(task),
-        None,
-        rows,
-    )
-    .map(|address| address.expect("a helper takes no command"))
+    birth(fleet, actor, body, child, kind, seeds, rows).map_err(|why| match why {
+        BirthError::Refused(why) => BirthError::Refused(unavailable(&why)),
+        BirthError::Committed { id, cause } => BirthError::Committed { id, cause },
+    })
 }
 
 pub(super) fn human_child(
@@ -338,49 +338,34 @@ pub(super) fn human_child(
 ) -> Result<(), Unavailable> {
     let actor = hand.address().clone();
     let id = fleet.log.allocate()?;
-    let prep = (|| {
-        let name = match requested {
-            Some(name) => fleet
-                .registry
-                .name(&name)
-                .map_err(|why| agent_failure(why.failure()))?,
-            None => fleet.registry.unnamed(),
-        };
-        let inheritance = (memory == Memory::Mnemon).then(|| body.log.prepare_inheritance());
-        let recipe = fleet.launch.recipe();
-        let engine = fleet
-            .launch
-            .location
-            .make(recipe.fresh(RecordedGrants::default(), true))
-            .map_err(Error::from)?;
-        let grants = engine
-            .read(|t| t.recorded_grants())
-            .map_err(|why| super::engine::failure(crate::failure::EngineStep::Starting, &why))?;
-        let lineage = match memory {
-            Memory::Amnemon => Lineage::New { actor: actor.id() },
-            Memory::Mnemon => Lineage::Branch { actor: actor.id() },
-        };
-        let terms = Parent::Human.terms(&fleet.launch.policy, &fleet.registry.root);
-        let child = PreparedAgent::new(
-            &fleet.launch,
-            &recipe,
-            name,
-            id,
-            lineage,
-            terms,
-            engine,
-            body.client.clone(),
-            grants,
-        )?;
-        Ok((child, inheritance))
-    })();
-    let refused = match prep {
-        Ok((child, inheritance)) => {
-            let verb = match memory {
-                Memory::Amnemon => EnquiryAction::New,
-                Memory::Mnemon => EnquiryAction::Branch,
+    let prepared = requested
+        .map_or_else(
+            || Ok(fleet.registry.unnamed()),
+            |name| {
+                fleet
+                    .registry
+                    .name(&name)
+                    .map_err(|why| agent_failure(why.failure()))
+            },
+        )
+        .and_then(|name| {
+            let origin = fleet.launch.recipe().fresh(RecordedGrants::default(), true);
+            prepare(fleet, None, id, name, body.client.clone(), origin)
+        });
+    let refused = match prepared {
+        Ok(child) => {
+            let (kind, seeds) = match memory {
+                Memory::Amnemon => (BirthKind::New { command: post }, None),
+                Memory::Mnemon => {
+                    let (inherited, seeds) = body.log.prepare_inheritance();
+                    let kind = BirthKind::Branch {
+                        command: post,
+                        inherited,
+                    };
+                    (kind, Some(seeds))
+                }
             };
-            let name = &child.started.name;
+            let (verb, name) = (kind.act(), &child.started.name);
             let rows = vec![
                 Display::HarnessCall {
                     verb,
@@ -394,19 +379,11 @@ pub(super) fn human_child(
                 }
                 .into(),
             ];
-            match birth(
-                fleet,
-                &actor,
-                body,
-                child,
-                inheritance,
-                None,
-                Some(post),
-                rows,
-            ) {
-                Ok(_) => return Ok(()),
+            match birth(fleet, &actor, body, child, kind, seeds, rows) {
+                // A cut actor has nobody to tell.
+                Ok(_) | Err(BirthError::Refused(Unavailable::Ended)) => return Ok(()),
                 Err(BirthError::Committed { cause, .. }) => return Err(cause),
-                Err(BirthError::Refused(why)) => why,
+                Err(BirthError::Refused(why)) => unavailable(&why),
             }
         }
         Err(why) => why,
@@ -418,37 +395,31 @@ pub(super) fn human_child(
     Ok(())
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the birth takes prepared resources and authored evidence"
-)]
 fn birth(
     fleet: &Arc<Fleet>,
     actor: &AgentAddress,
     body: &mut Body,
     child: PreparedAgent,
-    inherited: Option<(Inherited, InheritanceSeeds)>,
-    task: Option<AgentMessage>,
-    take: Option<PostId>,
+    kind: BirthKind,
+    seeds: Option<InheritanceSeeds>,
     rows: Vec<Presentation>,
-) -> Result<Option<AgentAddress>, BirthError> {
+) -> Result<AgentAddress, BirthError<Unavailable>> {
     let id = child.id;
-    let helper = task.is_some();
-    child.attempt();
-    let (snapshot, seeds) = inherited.unzip();
-    let (mailbox, commit) = match actor.birth(
-        child.identity(fleet, helper.then(|| actor.clone())),
-        child.started.clone(),
-        task,
-        take,
-        snapshot.as_ref().map(|rows| (rows, body.log.context_mut())),
+    let decided = Birth {
+        child: id,
+        actor: actor.id(),
+        started: child.started.clone(),
+        kind,
+        system: child.system.clone(),
         rows,
-        child.system.clone(),
-    ) {
-        Ok(born) => born,
-        Err(Unavailable::Ended) if take.is_some() => return Ok(None),
-        Err(why) => return Err(BirthError::Refused(unavailable(&why))),
     };
+    let helper = decided.lineage().parent().is_some();
+    child.attempt();
+    let identity = child.identity(fleet, helper.then(|| actor.clone()));
+    let context = decided.inherited().map(|_| body.log.context_mut());
+    let (mailbox, commit) = actor
+        .birth(identity, decided, context)
+        .map_err(BirthError::Refused)?;
     let log = AgentLog::born(
         fleet.log.emitter(id),
         fleet.launch.run_dir(),
@@ -477,7 +448,7 @@ fn birth(
         body.failures.extend(owner.abort(Cause::Ended));
         return Err(BirthError::Committed { id, cause });
     }
-    Ok(Some(address))
+    Ok(address)
 }
 
 /// `true` once the helper's close is written and certified, `false` if it had

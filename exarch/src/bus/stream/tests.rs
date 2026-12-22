@@ -1,7 +1,7 @@
 use super::*;
 use crate::bus::{FleetBus, Run};
 use crate::provider::{ProviderError, Selected};
-use crate::record::{AgentId, Lineage, Record, Started};
+use crate::record::{AgentId, Decision, Record, Started};
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::process::SessionScope;
 use ral_core::protocol::RecordedGrants;
@@ -16,13 +16,15 @@ fn emitter() -> (TestDir, Emitter, FleetBus) {
         &dir,
         &scope,
         publisher,
-        Started {
-            lineage: Lineage::Found { resumable: false },
-            name: "root".into(),
-            selected: Selected::for_test("model"),
-            grants: RecordedGrants::default(),
+        Decision::Found {
+            started: Started {
+                name: "root".into(),
+                selected: Selected::for_test("model"),
+                grants: RecordedGrants::default(),
+            },
+            resumable: false,
+            system: String::new(),
         },
-        String::new(),
     )
     .expect("temp record log");
     let emit = run.emitter(AgentId::new(0));

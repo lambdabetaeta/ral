@@ -492,7 +492,8 @@ fn steering_typed_during_a_tool_batch_is_committed_between_results_and_reply() {
 
 fn survey_before(session: &Agent, commits: &[Commit], line: u64) -> Vec<crate::record::SpanRow> {
     let (birth, tail) = commits.split_first().expect("the owner has a head");
-    let Record::Control(Control::SessionStarted(started)) = birth.records().first.value() else {
+    let Record::Control(Control::SessionStarted { started, .. }) = birth.records().first.value()
+    else {
         panic!("the first slice starts the owner");
     };
     let mut log = AgentLog::born(

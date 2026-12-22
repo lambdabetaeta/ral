@@ -3,8 +3,8 @@ use super::table::holder;
 use super::*;
 use crate::failure::{ContextFailure, WithdrawalEvidence};
 use crate::record::{
-    AgentId, AppendError, Appended, Authored, Commit, Decision, Draft, Forensic, GrepHit, Line,
-    Lineage, LocalRow, LocalTranscript, Log, NonEmpty, Presentation, RECORD, Record, Refusal,
+    AgentId, AppendError, Appended, Authored, Birth, BirthKind, Commit, Decision, Draft, Forensic,
+    GrepHit, Line, LocalRow, LocalTranscript, Log, NonEmpty, Presentation, RECORD, Record, Refusal,
     Selected, Seq, Started, ToolResult, Voice, commit_line, completion, fixture_dir,
     fold_transcripts, recover::scan, tests::assert_sealed_refusal,
 };
@@ -208,18 +208,18 @@ impl Run {
     fn fork(&mut self, actor: &Context, child: u64) -> Context {
         let id = AgentId::new(child);
         let started = Started {
-            lineage: Lineage::Helper {
-                parent: actor.agent(),
-            },
             name: format!("child-{child}"),
             selected: Selected::for_test("model"),
             grants: RecordedGrants::default(),
         };
-        let spawn = Decision::Spawn {
+        let spawn = Decision::Birth(Birth {
             child: id,
+            actor: actor.agent(),
             started,
-            task: "task".into(),
-            inherited: Some(inherited(actor)),
+            kind: BirthKind::Helper {
+                task: "task".into(),
+                inherited: Some(inherited(actor)),
+            },
             system: String::new(),
             rows: vec![
                 Forensic::HarnessResult {
@@ -227,7 +227,7 @@ impl Run {
                 }
                 .into(),
             ],
-        };
+        });
         let birth = self
             .append(Line::Decision(spawn), Some(&mut actor.clone()))
             .unwrap()
@@ -321,11 +321,11 @@ fn log() -> Session {
     let dir = OwnDir::for_test("context-log").expect("a test directory");
     let found = Decision::Found {
         started: Started {
-            lineage: Lineage::Found { resumable: true },
             name: "test".into(),
             selected: Selected::for_test("model"),
             grants: RecordedGrants::default(),
         },
+        resumable: true,
         system: String::new(),
     };
     let mut draft = Draft::founding(&dir, 0);
@@ -652,24 +652,24 @@ fn a_fork_drops_partial_batches_and_keeps_complete_results_in_order_with_their_t
 /// The run of `source`, extended by a spawn that inherits `turns` in place of
 /// the actor's own linked rows, is refused.
 fn refuses_link(source: &Session, turns: Vec<Linked>) {
-    let line = Line::Decision(Decision::Spawn {
+    let line = Line::Decision(Decision::Birth(Birth {
         child: AgentId::new(9),
+        actor: source.context.agent(),
         started: Started {
-            lineage: Lineage::Helper {
-                parent: source.context.agent(),
-            },
             name: "forger".into(),
             selected: Selected::for_test("model"),
             grants: RecordedGrants::default(),
         },
-        task: "task".into(),
-        inherited: Some(crate::record::Inherited {
-            turns,
-            evictions: source.context.evictions(),
-        }),
+        kind: BirthKind::Helper {
+            task: "task".into(),
+            inherited: Some(crate::record::Inherited {
+                turns,
+                evictions: source.context.evictions(),
+            }),
+        },
         system: String::new(),
         rows: Vec::new(),
-    });
+    }));
     let image = OwnDir::for_test("refused-link").unwrap();
     drop(
         image
@@ -1102,18 +1102,18 @@ fn live_and_scan_refuse_forged_inheritance_of_departed_turns() {
         assert_ne!(actor, forged);
         let id = AgentId::new(1);
         let started = Started {
-            lineage: Lineage::Helper {
-                parent: parent.context.agent(),
-            },
             name: "invalid".into(),
             selected: Selected::for_test("model"),
             grants: RecordedGrants::default(),
         };
-        let spawn = Decision::Spawn {
+        let spawn = Decision::Birth(Birth {
             child: id,
+            actor: parent.context.agent(),
             started,
-            task: "task".into(),
-            inherited: Some(forged),
+            kind: BirthKind::Helper {
+                task: "task".into(),
+                inherited: Some(forged),
+            },
             system: String::new(),
             rows: vec![
                 Forensic::HarnessResult {
@@ -1121,7 +1121,7 @@ fn live_and_scan_refuse_forged_inheritance_of_departed_turns() {
                 }
                 .into(),
             ],
-        };
+        });
         let before = parent.run.dir.read(RECORD).unwrap();
         let mut actor_context = parent.context.clone();
         let result = parent

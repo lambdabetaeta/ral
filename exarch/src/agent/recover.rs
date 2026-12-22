@@ -2,6 +2,7 @@
 
 use super::build::{FIRST_ID, Parent, PreparedAgent, unstarted};
 use super::fleet::{Fleet, PreparedFleet, Registry};
+use super::location::Location;
 use super::nursery::{Joined, Teardown};
 use super::spawn::PendingOwner;
 use super::{LaunchConfig, LaunchEngine};
@@ -10,7 +11,7 @@ use crate::provider::Provider;
 use crate::record::context::Context;
 use crate::record::recover::{Due, Outcome, ResumeOptions, SavedAgent, ValidatedTree};
 use crate::record::{
-    AgentId, Cause, PostId, Resumed, ScheduleOrigin, Sender, Started, Unavailable,
+    AgentId, Cause, Decision, PostId, Resumed, ScheduleOrigin, Sender, Started, Unavailable,
 };
 use crate::schedule::{CronSchedule, Trigger};
 use ral_core::process::{RootCause, SessionScope};
@@ -24,8 +25,8 @@ pub(crate) struct PreparedRun {
     fleet: PreparedFleet,
     owners: BTreeMap<AgentId, PreparedAgent>,
     resumed: BTreeMap<AgentId, Resumed>,
-    /// Every recorded helper's birth line and head, to address the retained ones.
-    helpers: BTreeMap<AgentId, (u64, Started)>,
+    /// Every recorded helper's birth line, parent and head, to address the retained ones.
+    helpers: BTreeMap<AgentId, (u64, AgentId, Started)>,
 }
 
 /// Whether `agent` can be reopened, and which of its bookings are due.
@@ -182,7 +183,7 @@ pub(crate) fn preflight(
                     &recipe,
                     name,
                     id,
-                    node.lineage,
+                    parent.is_some(),
                     terms,
                     engine,
                     chosen,
@@ -215,8 +216,10 @@ pub(crate) fn preflight(
     let helpers = tree
         .forest
         .iter()
-        .filter(|(_, node)| node.lineage.parent().is_some())
-        .map(|(id, node)| (id, (node.birth, tree.agents[&id].started.clone())))
+        .filter_map(|(id, node)| {
+            let parent = node.lineage.parent()?;
+            Some((id, (node.birth, parent, tree.agents[&id].started.clone())))
+        })
         .collect();
     Ok((
         PreparedRun {
@@ -251,9 +254,15 @@ impl PreparedRun {
         &self.fleet.registry.root
     }
 
-    pub(crate) fn founding(&self) -> (&Started, &str) {
+    pub(crate) fn founding(&self) -> Decision {
         let root = &self.owners[&FIRST_ID];
-        (&root.started, &root.system)
+        let launch = &self.fleet.launch;
+        Decision::Found {
+            started: root.started.clone(),
+            resumable: matches!(launch.location, Location::Identity { .. })
+                && !launch.policy.tools.is_empty(),
+            system: root.system.clone(),
+        }
     }
 
     #[cfg(test)]
@@ -267,18 +276,13 @@ impl PreparedRun {
     /// The founded root, attached and on its engine, but driven by no thread.
     #[cfg(test)]
     pub(super) fn drive_found(mut self) -> io::Result<super::Agent> {
+        let founding = self.founding();
         let owner = self
             .owners
             .remove(&FIRST_ID)
             .expect("founding has its root");
         let dir = self.fleet.launch.run_dir();
-        let (run, commit) = Run::found(
-            dir,
-            self.root_scope(),
-            self.publisher().clone(),
-            owner.started.clone(),
-            owner.system.clone(),
-        )?;
+        let (run, commit) = Run::found(dir, self.root_scope(), self.publisher().clone(), founding)?;
         let log = AgentLog::born(run.emitter(FIRST_ID), dir, &owner.started, &commit, None);
         let fleet = self.fleet.install(run);
         owner.attempt();
@@ -313,11 +317,12 @@ impl PreparedRun {
             owners: BTreeMap::new(),
         };
         for (id, prepared) in owners {
-            let parent = prepared
-                .started
-                .lineage
-                .parent()
-                .map(|id| fleet.registry.get(id).expect("parents are assembled first"));
+            let parent = helpers.get(&id).map(|&(_, parent, _)| {
+                fleet
+                    .registry
+                    .get(parent)
+                    .expect("parents are assembled first")
+            });
             let initial = seeds
                 .iter()
                 .find(|(agent, _)| *agent == id)
@@ -345,13 +350,12 @@ impl PreparedRun {
             .filter_map(|id| {
                 helpers
                     .get(&id)
-                    .map(|(birth, started)| (*birth, id, started))
+                    .map(|(birth, parent, started)| (*birth, id, *parent, started))
             })
             .collect();
         // A nursery lists in birth order, so that a name finds the newest.
         children.sort_unstable_by_key(|&(birth, ..)| birth);
-        for (_, id, started) in children {
-            let parent_id = started.lineage.parent().expect("a helper has a parent");
+        for (_, id, parent_id, started) in children {
             let parent = assembled
                 .owners
                 .get_mut(&parent_id)

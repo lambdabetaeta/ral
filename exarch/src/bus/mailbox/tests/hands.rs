@@ -4,13 +4,7 @@ use crate::record::{LocalTranscript, Transcript, Voice};
 
 fn owner_log(dir: &OwnDir, journal: &Recorder) -> AgentLog {
     let slices = commits(journal);
-    AgentLog::born(
-        journal.clone(),
-        dir,
-        &started("root", Lineage::Found { resumable: false }),
-        &slices[0],
-        None,
-    )
+    AgentLog::born(journal.clone(), dir, &started("root"), &slices[0], None)
 }
 use std::panic::{AssertUnwindSafe, catch_unwind};
 

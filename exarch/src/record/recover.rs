@@ -9,9 +9,9 @@ use super::decision;
 use super::inflight::evidence;
 use super::log::{Ledger, read_lines, write_through};
 use super::{
-    AgentId, Cause, Commit, Control, ControlState, Cursor, Decision, Draft, Failure, Forensic,
-    Forest, Life, Line, Lineage, LocalControl, LocalRow, LocalTranscript, Log, NonEmpty, Post,
-    PostId, Presentation, QuiesceReason, RECORD, Record, Resumed, ScheduleOrigin, SeedKind,
+    AgentId, Birth, Cause, Commit, Control, ControlState, Cursor, Decision, Draft, Failure,
+    Forensic, Forest, Life, Line, Lineage, LocalControl, LocalRow, LocalTranscript, Log, NonEmpty,
+    Post, PostId, Presentation, QuiesceReason, RECORD, Record, Resumed, ScheduleOrigin, SeedKind,
     Selected, Sender, Snapshot, Started, Status, Transcript, Unavailable, fold_transcripts, notice,
     quiesce_rows,
 };
@@ -196,9 +196,7 @@ pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree
 /// The agent `line` births, as it was started.
 fn birth(line: &Line) -> Option<(AgentId, &Started)> {
     if let Line::Decision(
-        Decision::Found { started, .. }
-        | Decision::Spawn { started, .. }
-        | Decision::Hatch { started, .. },
+        Decision::Found { started, .. } | Decision::Birth(Birth { started, .. }),
     ) = line
     {
         line.newborn().map(|id| (id, started))
@@ -247,10 +245,8 @@ pub(crate) fn admit(
     options: &ResumeOptions,
     root: impl Fn(AgentId, &SavedAgent) -> io::Result<()>,
 ) -> io::Result<Admitted> {
-    if !matches!(
-        tree.agents[&AgentId::new(0)].started.lineage,
-        Lineage::Found { resumable: true }
-    ) {
+    let founded = tree.forest.get(AgentId::new(0)).map(|node| node.lineage);
+    if founded != Some(Lineage::Found { resumable: true }) {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "the founding engine was not a resumable local engine with tools",
@@ -260,12 +256,12 @@ pub(crate) fn admit(
         .forest
         .iter()
         .filter(|(_, node)| node.is_open())
-        .map(|(id, _)| (id, &tree.agents[&id]))
+        .map(|(id, node)| (id, node.lineage.parent(), &tree.agents[&id]))
         .collect();
     let roots: Vec<_> = open
         .iter()
         .copied()
-        .filter(|(_, agent)| agent.started.lineage.parent().is_none())
+        .filter_map(|(id, parent, agent)| parent.is_none().then_some((id, agent)))
         .collect();
     if roots.is_empty() {
         return Err(io::Error::new(
@@ -291,14 +287,14 @@ pub(crate) fn admit(
     }
     let mut names = BTreeMap::new();
     let mut dispatches = BTreeMap::new();
-    for &(id, agent) in &open {
+    for &(id, parent, agent) in &open {
         let name = &agent.started.name;
         if let Some(previous) = names.insert(name, id) {
             return Err(invalid(format!(
                 "agents {previous} and {id} both hold the open name {name:?}"
             )));
         }
-        if agent.started.lineage.parent().is_none() {
+        if parent.is_none() {
             root(id, agent)?;
         }
         if let Some(dispatch) = agent.context().in_flight() {

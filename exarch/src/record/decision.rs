@@ -6,9 +6,9 @@
 use super::context::Context;
 use super::forest::{End, ForestDelta, Node};
 use super::{
-    AgentId, Cause, Control, ControlState, Forest, Inherited, Life, Lineage, LocalRow, Mail,
-    NonEmpty, Post, PostId, Presentation, Record, Schedule, ScheduleOrigin, SeedKind, Sender, Seq,
-    Started, Status, Transcript, Verb,
+    AgentId, Cause, Control, ControlState, EnquiryAction, Forest, Inherited, Life, Lineage,
+    LocalRow, Mail, NonEmpty, Post, PostId, Presentation, Record, Schedule, ScheduleOrigin,
+    SeedKind, Sender, Seq, Started, Status, Transcript, Verb,
 };
 use genai::chat::{ChatMessage, ChatRole};
 use ral_core::data::FOValue;
@@ -55,30 +55,79 @@ pub(crate) enum Line {
     },
 }
 
+/// A child of `actor`; `rows` are the actor's record of the birth.
+#[derive(Clone, Debug)]
+pub(crate) struct Birth {
+    pub(crate) child: AgentId,
+    pub(crate) actor: AgentId,
+    pub(crate) started: Started,
+    pub(crate) kind: BirthKind,
+    pub(crate) system: String,
+    pub(crate) rows: Vec<Presentation>,
+}
+
+/// A helper is owed its task; a `/new` or `/branch` takes its command.
+#[derive(Clone, Debug)]
+pub(crate) enum BirthKind {
+    Helper {
+        task: String,
+        inherited: Option<Inherited>,
+    },
+    New {
+        command: PostId,
+    },
+    Branch {
+        command: PostId,
+        inherited: Inherited,
+    },
+}
+
+impl BirthKind {
+    pub(crate) fn act(&self) -> EnquiryAction {
+        match self {
+            Self::Helper { .. } => EnquiryAction::Spawn,
+            Self::New { .. } => EnquiryAction::New,
+            Self::Branch { .. } => EnquiryAction::Branch,
+        }
+    }
+}
+
+impl Birth {
+    pub(crate) fn lineage(&self) -> Lineage {
+        let actor = self.actor;
+        match self.kind {
+            BirthKind::Helper { .. } => Lineage::Helper { parent: actor },
+            BirthKind::New { .. } => Lineage::New { actor },
+            BirthKind::Branch { .. } => Lineage::Branch { actor },
+        }
+    }
+
+    pub(crate) fn inherited(&self) -> Option<&Inherited> {
+        match &self.kind {
+            BirthKind::Helper { inherited, .. } => inherited.as_ref(),
+            BirthKind::Branch { inherited, .. } => Some(inherited),
+            BirthKind::New { .. } => None,
+        }
+    }
+
+    pub(crate) fn command(&self) -> Option<PostId> {
+        match self.kind {
+            BirthKind::New { command } | BirthKind::Branch { command, .. } => Some(command),
+            BirthKind::Helper { .. } => None,
+        }
+    }
+}
+
 /// One act of the run. `closed` holds the proper open descendants of the
 /// closing agent, deepest first.
 #[derive(Clone, Debug)]
 pub(crate) enum Decision {
     Found {
         started: Started,
+        resumable: bool,
         system: String,
     },
-    Spawn {
-        child: AgentId,
-        started: Started,
-        task: String,
-        inherited: Option<Inherited>,
-        system: String,
-        rows: Vec<Presentation>,
-    },
-    Hatch {
-        child: AgentId,
-        started: Started,
-        command: PostId,
-        inherited: Option<Inherited>,
-        system: String,
-        rows: Vec<Presentation>,
-    },
+    Birth(Birth),
     Message {
         actor: AgentId,
         target: AgentId,
@@ -155,7 +204,7 @@ impl Line {
         };
         match decision {
             Decision::Found { .. } => Some(AgentId::new(0)),
-            Decision::Spawn { child, .. } | Decision::Hatch { child, .. } => Some(*child),
+            Decision::Birth(birth) => Some(birth.child),
             Decision::Message { .. }
             | Decision::Pay { .. }
             | Decision::Close { .. }
@@ -212,12 +261,7 @@ impl Decision {
     fn agents(&self) -> Vec<AgentId> {
         match self {
             Self::Found { .. } => vec![AgentId::new(0)],
-            Self::Spawn { child, started, .. } | Self::Hatch { child, started, .. } => {
-                [Some(*child), started.lineage.actor()]
-                    .into_iter()
-                    .flatten()
-                    .collect()
-            }
+            Self::Birth(birth) => vec![birth.child, birth.actor],
             Self::Message { actor, target, .. } => vec![*actor, *target],
             Self::Pay { agent, .. } | Self::Fire { agent, .. } | Self::Open { agent, .. } => {
                 vec![*agent]
@@ -233,22 +277,11 @@ impl Decision {
     /// opening. Every other transcript row of a decision opens a fresh agent's.
     fn context_agent(&self) -> Option<AgentId> {
         match self {
-            Self::Spawn {
-                started,
-                inherited: Some(_),
-                ..
-            }
-            | Self::Hatch {
-                started,
-                inherited: Some(_),
-                ..
-            } => started.lineage.actor(),
+            Self::Birth(birth) => birth.inherited().map(|_| birth.actor),
             Self::Clear { owner: agent, .. }
             | Self::Rebind { owner: agent, .. }
             | Self::Open { agent, .. } => Some(*agent),
             Self::Found { .. }
-            | Self::Spawn { .. }
-            | Self::Hatch { .. }
             | Self::Message { .. }
             | Self::Pay { .. }
             | Self::Close { .. }
@@ -260,50 +293,45 @@ impl Decision {
 
     fn project(&self) -> Vec<(AgentId, Record)> {
         match self {
-            Self::Found { started, system } => vec![
-                (
-                    AgentId::new(0),
-                    Control::SessionStarted(started.clone()).into(),
-                ),
-                (AgentId::new(0), system_row(system)),
-            ],
-            Self::Spawn {
-                child,
+            Self::Found {
                 started,
-                task,
-                inherited,
+                resumable,
                 system,
-                rows,
             } => {
-                let parent = started.lineage.parent();
-                let task = parent
-                    .map(|parent| (*child, posted(Sender::Agent { from: parent }, task.clone())));
-                parent
+                let lineage = Lineage::Found {
+                    resumable: *resumable,
+                };
+                vec![
+                    (AgentId::new(0), started_row(lineage, started)),
+                    (AgentId::new(0), system_row(system)),
+                ]
+            }
+            Self::Birth(birth) => {
+                let Birth {
+                    child,
+                    actor,
+                    started,
+                    kind,
+                    system,
+                    rows,
+                } = birth;
+                let (child, actor) = (*child, *actor);
+                let task = match kind {
+                    BirthKind::Helper { task, .. } => {
+                        Some((child, posted(Sender::Agent { from: actor }, task.clone())))
+                    }
+                    BirthKind::New { .. } | BirthKind::Branch { .. } => None,
+                };
+                birth
+                    .command()
+                    .map(|command| (actor, taken(command)))
                     .into_iter()
-                    .flat_map(|parent| part(parent, rows.iter().cloned()))
-                    .chain([(*child, Control::SessionStarted(started.clone()).into())])
+                    .chain(part(actor, rows.iter().cloned()))
+                    .chain([(child, started_row(birth.lineage(), started))])
                     .chain(task)
-                    .chain(born_rows(*child, inherited.as_ref(), system))
+                    .chain(born_rows(child, birth.inherited(), system))
                     .collect()
             }
-            Self::Hatch {
-                child,
-                started,
-                command,
-                inherited,
-                system,
-                rows,
-            } => started
-                .lineage
-                .actor()
-                .into_iter()
-                .flat_map(|actor| {
-                    std::iter::once((actor, taken(*command)))
-                        .chain(part(actor, rows.iter().cloned()))
-                })
-                .chain([(*child, Control::SessionStarted(started.clone()).into())])
-                .chain(born_rows(*child, inherited.as_ref(), system))
-                .collect(),
             Self::Message {
                 actor,
                 target,
@@ -436,6 +464,14 @@ fn part(
     rows: impl IntoIterator<Item = Presentation>,
 ) -> impl Iterator<Item = (AgentId, Record)> {
     rows.into_iter().map(move |row| (agent, row.into()))
+}
+
+fn started_row(lineage: Lineage, started: &Started) -> Record {
+    Control::SessionStarted {
+        lineage,
+        started: started.clone(),
+    }
+    .into()
 }
 
 fn system_row(text: &str) -> Record {
@@ -918,6 +954,7 @@ impl Stepped {
         &mut self,
         pre: &Pre<'_>,
         child: AgentId,
+        lineage: Lineage,
         started: &Started,
         root: AgentId,
     ) -> Result<(), Refusal> {
@@ -929,7 +966,7 @@ impl Stepped {
         let _ = self.delta.insert(
             child,
             Node {
-                lineage: started.lineage,
+                lineage,
                 root,
                 birth: pre.number,
                 last: pre.number,
@@ -945,21 +982,23 @@ impl Stepped {
     }
 
     /// A birth: a fresh child of an older, open actor, whose inheritance it witnesses.
-    fn birth(
-        &mut self,
-        pre: &Pre<'_>,
-        child: AgentId,
-        actor: AgentId,
-        started: &Started,
-        inherited: Option<&Inherited>,
-    ) -> Result<(), Refusal> {
+    fn birth(&mut self, pre: &Pre<'_>, birth: &Birth) -> Result<(), Refusal> {
+        let Birth {
+            child,
+            actor,
+            started,
+            kind,
+            rows,
+            ..
+        } = birth;
+        let (child, actor) = (*child, *actor);
         let root = pre.node(actor)?.root;
         if actor >= child {
             return Err(pre.refuse(format!(
                 "a birth needs an actor older than its child, not agent {actor} for agent {child}"
             )));
         }
-        if let Some(inherited) = inherited {
+        if let Some(inherited) = birth.inherited() {
             let context = pre.context_of(actor)?;
             if context.linked() != inherited.turns || context.evictions() != inherited.evictions {
                 return Err(pre.refuse(format!(
@@ -967,8 +1006,42 @@ impl Stepped {
                 )));
             }
         }
-        let root = started.lineage.parent().map_or(child, |_| root);
-        self.newborn(pre, child, started, root)
+        // A helper stays in its actor's tree; a human's child starts its own.
+        let root = birth.lineage().parent().map_or(child, |_| root);
+        self.newborn(pre, child, birth.lineage(), started, root)?;
+        match kind {
+            BirthKind::Helper { task, .. } => {
+                if !rows.is_empty() {
+                    let _ = self.slice(pre, actor)?;
+                }
+                self.post(pre, child, Sender::Agent { from: actor }, task.clone())
+            }
+            BirthKind::New { command } | BirthKind::Branch { command, .. } => {
+                let pending = pre
+                    .state(actor)?
+                    .mail()
+                    .post(*command)
+                    .map(|post| &post.sender);
+                let ((BirthKind::Branch { .. }, Some(Sender::Command(Verb::Branch { name })))
+                | (BirthKind::New { .. }, Some(Sender::Command(Verb::New { name })))) =
+                    (kind, pending)
+                else {
+                    return Err(pre.refuse(format!(
+                        "birth: field `command` is {}, which is not the pending command that births this agent",
+                        command.get()
+                    )));
+                };
+                if name.as_ref().is_some_and(|name| *name != started.name) {
+                    return Err(pre.refuse("the birth name differs from the requested name"));
+                }
+                let parent = pre.node(actor)?.lineage.parent();
+                let (_, state) = self.slice(pre, actor)?;
+                state
+                    .mail
+                    .take_one(*command, parent)
+                    .map_err(|why| pre.refuse(format!("agent {actor}: {why}")))
+            }
+        }
     }
 
     /// Rows with no control among them leave the agent's state untouched, so
@@ -1005,73 +1078,16 @@ impl Stepped {
 
     fn decide(&mut self, pre: &Pre<'_>, decision: &Decision) -> Result<(), Refusal> {
         match decision {
-            Decision::Found { started, .. } => {
-                if !matches!(started.lineage, Lineage::Found { .. }) {
-                    return Err(pre.refuse("the founding agent has Found lineage"));
-                }
-                self.newborn(pre, AgentId::new(0), started, AgentId::new(0))
-            }
-            Decision::Spawn {
-                child,
-                started,
-                task,
-                inherited,
-                system: _,
-                rows,
+            Decision::Found {
+                started, resumable, ..
             } => {
-                let Lineage::Helper { parent } = started.lineage else {
-                    return Err(pre.refuse("a spawn births a helper: its lineage names the parent"));
+                let lineage = Lineage::Found {
+                    resumable: *resumable,
                 };
-                self.birth(pre, *child, parent, started, inherited.as_ref())?;
-                if !rows.is_empty() {
-                    let _ = self.slice(pre, parent)?;
-                }
-                self.post(pre, *child, Sender::Agent { from: parent }, task.clone())
+                let root = AgentId::new(0);
+                self.newborn(pre, root, lineage, started, root)
             }
-            Decision::Hatch {
-                child,
-                started,
-                command,
-                inherited,
-                system: _,
-                rows: _,
-            } => {
-                let (actor, branch) = match started.lineage {
-                    Lineage::New { actor } => (actor, false),
-                    Lineage::Branch { actor } => (actor, true),
-                    Lineage::Found { .. } | Lineage::Helper { .. } => {
-                        return Err(pre.refuse("a hatch is a /new or a /branch of its actor"));
-                    }
-                };
-                if branch != inherited.is_some() {
-                    return Err(pre.refuse(
-                        "a branch must inherit from its older actor, and /new must not inherit",
-                    ));
-                }
-                self.birth(pre, *child, actor, started, inherited.as_ref())?;
-                let pending = pre
-                    .state(actor)?
-                    .mail()
-                    .post(*command)
-                    .map(|post| &post.sender);
-                let ((true, Some(Sender::Command(Verb::Branch { name })))
-                | (false, Some(Sender::Command(Verb::New { name })))) = (branch, pending)
-                else {
-                    return Err(pre.refuse(format!(
-                        "hatch: field `command` is {}, which is not the pending command that hatches this agent",
-                        command.get()
-                    )));
-                };
-                if name.as_ref().is_some_and(|name| *name != started.name) {
-                    return Err(pre.refuse("the hatch name differs from the requested name"));
-                }
-                let parent = pre.node(actor)?.lineage.parent();
-                let (_, state) = self.slice(pre, actor)?;
-                state
-                    .mail
-                    .take_one(*command, parent)
-                    .map_err(|why| pre.refuse(format!("agent {actor}: {why}")))
-            }
+            Decision::Birth(birth) => self.birth(pre, birth),
             Decision::Message {
                 actor,
                 target,

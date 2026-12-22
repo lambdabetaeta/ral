@@ -6,10 +6,10 @@ use crate::provider::Tuning;
 use crate::record::context::{ItemKind, Location};
 use crate::record::inflight::UNRUN_TOOL_CALL;
 use crate::record::{
-    BlockId, Cause, Control, ControlState, Decision, Display, EditAuthority, Forensic, Life,
-    Lineage, LocalControl, LocalPost, LocalSender, Post, PostId, QuiesceReason, Record, Recorded,
-    Role, ScheduleOrigin, SeedKind, Selected, Sender, Spent, Status, ToolResult, Transcript,
-    TranscriptPart, TranscriptTurn, TurnKind, Verb, Verdict, Voice, commit_line,
+    Birth, BirthKind, BlockId, Cause, Control, ControlState, Decision, Display, EditAuthority,
+    Forensic, Life, Lineage, LocalControl, LocalPost, LocalSender, Post, PostId, QuiesceReason,
+    Record, Recorded, Role, ScheduleOrigin, SeedKind, Selected, Sender, Spent, Status, ToolResult,
+    Transcript, TranscriptPart, TranscriptTurn, TurnKind, Verb, Verdict, Voice, commit_line,
     recover::{Outcome, ResumeOptions, ValidatedTree, admit, plan, scan},
 };
 use genai::chat::{ContentPart, ToolCall};
@@ -41,7 +41,6 @@ fn read_context(log: &AgentLog) -> Context {
 fn founding(dir: &OwnDir, system: &str, grants: RecordedGrants) -> AgentLog {
     let scope = SessionScope::default();
     let started = Started {
-        lineage: Lineage::Found { resumable: true },
         name: "main".into(),
         selected: Selected::for_test("model"),
         grants,
@@ -50,8 +49,11 @@ fn founding(dir: &OwnDir, system: &str, grants: RecordedGrants) -> AgentLog {
         dir,
         &scope,
         FleetBus::session().0,
-        started.clone(),
-        system.into(),
+        Decision::Found {
+            started: started.clone(),
+            resumable: true,
+            system: system.into(),
+        },
     )
     .unwrap();
     AgentLog::born(run.emitter(birth.agent()), dir, &started, &birth, None)
@@ -1309,19 +1311,19 @@ fn mnemon(parent: &AgentLog, child_id: AgentId) -> AgentLog {
 
 fn fork_selected(parent: &AgentLog, child: AgentId, selected: Selected) -> AgentLog {
     let started = Started {
-        lineage: Lineage::Helper {
-            parent: parent.id(),
-        },
         name: format!("child-{child}"),
         selected,
         grants: RecordedGrants::default(),
     };
     let (link, seeds) = parent.prepare_inheritance();
-    let spawn = Decision::Spawn {
+    let spawn = Decision::Birth(Birth {
         child,
+        actor: parent.id(),
         started: started.clone(),
-        task: "task".into(),
-        inherited: Some(link),
+        kind: BirthKind::Helper {
+            task: "task".into(),
+            inherited: Some(link),
+        },
         system: String::new(),
         rows: vec![
             Forensic::HarnessResult {
@@ -1329,7 +1331,7 @@ fn fork_selected(parent: &AgentLog, child: AgentId, selected: Selected) -> Agent
             }
             .into(),
         ],
-    };
+    });
     let run = parent.seam().run();
     let mut actor = parent.context().clone();
     let birth = run
@@ -1503,8 +1505,8 @@ fn a_mnemon_child_reads_an_ancestors_evicted_turns_and_mints_ids_above_it() {
     };
     assert!(matches!(
         head.records().first.value(),
-        Record::Control(Control::SessionStarted(started))
-            if started.lineage == (Lineage::Helper { parent: parent.id() })
+        Record::Control(Control::SessionStarted { lineage, .. })
+            if *lineage == (Lineage::Helper { parent: parent.id() })
     ));
     assert!(
         matches!(task.value(), Record::Control(Control::Posted(Post { sender: Sender::Agent { from }, .. })) if *from == parent.id())
@@ -2027,8 +2029,8 @@ fn recorded_grants_persist_across_founding_and_scan() {
     };
     assert_eq!(head.agent(), log.id());
     assert!(
-        matches!(head.values().as_slice(), [Record::Control(Control::SessionStarted(started)), Record::Transcript(Transcript::System { text })]
-        if matches!(started.lineage, Lineage::Found { resumable: true }) && started.grants == grants && text == "sys")
+        matches!(head.values().as_slice(), [Record::Control(Control::SessionStarted { lineage: Lineage::Found { resumable: true }, started }), Record::Transcript(Transcript::System { text })]
+        if started.grants == grants && text == "sys")
     );
     let back = scanned(&run);
     let agent = &back.agents[&log.id()];
@@ -2070,18 +2072,18 @@ fn a_live_forged_inheritance_of_departed_turns_is_refused_and_cuts_the_root() {
         forge(&mut forged);
         assert_ne!(actor, forged);
         let id = AgentId::new(1);
-        let spawn = Decision::Spawn {
+        let spawn = Decision::Birth(Birth {
             child: id,
+            actor: parent.id(),
             started: Started {
-                lineage: Lineage::Helper {
-                    parent: parent.id(),
-                },
                 name: "invalid".into(),
                 selected: Selected::for_test("model"),
                 grants: parent.grants().clone(),
             },
-            task: "task".into(),
-            inherited: Some(forged),
+            kind: BirthKind::Helper {
+                task: "task".into(),
+                inherited: Some(forged),
+            },
             system: String::new(),
             rows: vec![
                 Forensic::HarnessResult {
@@ -2089,7 +2091,7 @@ fn a_live_forged_inheritance_of_departed_turns_is_refused_and_cuts_the_root() {
                 }
                 .into(),
             ],
-        };
+        });
         let dir = parent.context().run_dir();
         let before = dir.read(RECORD).unwrap();
         let run = parent.seam().run();

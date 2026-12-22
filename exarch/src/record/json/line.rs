@@ -3,13 +3,13 @@
 //! through serde's buffered `Content`.
 
 use super::{
-    AgentId, Authored, Cause, Count, CountRule, Decision, DecodeCause, DecodeFailure,
-    EditAuthority, Eviction, Fields, Inherited, JobId, JsonEncodeFailure, JsonRef, JsonShape, Line,
-    LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Mirror, PostId, Presentation,
-    RawChatMessage, RawDatum, RawDisplay, RawEviction, RawFOValue, RawForensic, RawLinked,
-    RawNonEmpty, RawSelected, RawSpan, RawStarted, RawStatus, Schedule, ScheduleOrigin, SeedKind,
-    Serialize, ToolResult, Verb, Voice, duplicate, external, length, missing, on_json_stack,
-    required_payload, shape, unknown_tag,
+    AgentId, Authored, Birth, BirthKind, Cause, Count, CountRule, Decision, DecodeCause,
+    DecodeFailure, EditAuthority, Eviction, Fields, Inherited, JobId, JsonEncodeFailure, JsonRef,
+    JsonShape, Line, LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Mirror,
+    PostId, Presentation, RawChatMessage, RawDatum, RawDisplay, RawEviction, RawFOValue,
+    RawForensic, RawLinked, RawNonEmpty, RawSelected, RawSpan, RawStarted, RawStatus, Schedule,
+    ScheduleOrigin, SeedKind, Serialize, ToolResult, Verb, Voice, duplicate, external, length,
+    missing, on_json_stack, required_payload, shape, unknown_tag,
 };
 
 type Members<'d, 'a> = Vec<(&'d str, JsonRef<'d, 'a>)>;
@@ -278,29 +278,35 @@ internal! {
 }
 
 internal! {
-    RawDecision<Decision> tagged "act" {
-        "found" Found {
-            started: RawStarted => required,
-            system: String => required,
-        } = [Decision::Found { started, system }],
-        "spawn" Spawn {
-            child: AgentId => required,
-            started: RawStarted => required,
+    RawBirthKind<BirthKind> tagged "kind" {
+        "helper" Helper {
             task: String => required,
             #[serde(skip_serializing_if = "Option::is_none")]
             inherited: Option<RawInherited> => optional,
-            system: String => required,
-            rows: Vec<RawPresentation> => required,
-        } = [Decision::Spawn { child, started, task, inherited, system, rows }],
-        "hatch" Hatch {
-            child: AgentId => required,
-            started: RawStarted => required,
+        } = [BirthKind::Helper { task, inherited }],
+        "new" New { command: PostId => required } = [BirthKind::New { command }],
+        "branch" Branch {
             command: PostId => required,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            inherited: Option<RawInherited> => optional,
+            inherited: RawInherited => required,
+        } = [BirthKind::Branch { command, inherited }],
+    }
+}
+
+internal! {
+    RawDecision<Decision> tagged "act" {
+        "found" Found {
+            started: RawStarted => required,
+            resumable: bool => required,
+            system: String => required,
+        } = [Decision::Found { started, resumable, system }],
+        "birth" Birth {
+            child: AgentId => required,
+            actor: AgentId => required,
+            started: RawStarted => required,
+            kind: RawBirthKind => required,
             system: String => required,
             rows: Vec<RawPresentation> => required,
-        } = [Decision::Hatch { child, started, command, inherited, system, rows }],
+        } = [Decision::Birth(Birth { child, actor, started, kind, system, rows })],
         "message" Message {
             actor: AgentId => required,
             target: AgentId => required,

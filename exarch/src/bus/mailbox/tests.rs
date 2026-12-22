@@ -3,7 +3,7 @@ use crate::bus::post::Source;
 use crate::bus::{FleetBus, Lease, Run, ScheduleId, commits};
 use crate::failure::{RecordingFailure, RecordingStage};
 use crate::provider::Selected;
-use crate::record::{Cause, Control, Forensic, JobId, Lineage, Record, Started};
+use crate::record::{Birth, BirthKind, Cause, Control, Decision, Forensic, JobId, Record, Started};
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::process::CancelCause;
 use ral_core::process::SessionScope;
@@ -26,9 +26,8 @@ mod wakeups;
 
 const WAIT: Duration = Duration::from_secs(5);
 
-fn started(name: &str, lineage: Lineage) -> Started {
+fn started(name: &str) -> Started {
     Started {
-        lineage,
         name: name.into(),
         selected: Selected::for_test("test-model"),
         grants: RecordedGrants::default(),
@@ -47,8 +46,11 @@ fn journaled(admission: Admission, label: &str) -> (TestDir, Recorder, AgentMail
         &dir,
         &scope,
         publisher,
-        started("root", Lineage::Found { resumable: false }),
-        "system".into(),
+        Decision::Found {
+            started: started("root"),
+            resumable: false,
+            system: "system".into(),
+        },
     )
     .unwrap();
     let journal = run.emitter(AgentId::new(0));
@@ -93,27 +95,18 @@ fn helper_of(parent: &AgentAddress, text: &str, idle: Duration) -> AgentMailbox 
         returns: true,
         journal: journal.clone(),
     };
-    let task = AgentMessage {
-        from: parent.id(),
-        from_name: parent.name().into(),
-        text: text.into(),
+    let birth = Birth {
+        child: terms.id,
+        actor: parent.id(),
+        started: started("helper"),
+        kind: BirthKind::Helper {
+            task: text.into(),
+            inherited: None,
+        },
+        system: "system".into(),
+        rows: rows("spawn").into_iter().collect(),
     };
-    let (helper, commit) = parent
-        .birth(
-            terms,
-            started(
-                "helper",
-                Lineage::Helper {
-                    parent: parent.id(),
-                },
-            ),
-            Some(task),
-            None,
-            None,
-            rows("spawn").into_iter().collect(),
-            "system".into(),
-        )
-        .unwrap();
+    let (helper, commit) = parent.birth(terms, birth, None).unwrap();
     run.certify(commit.number()).unwrap();
     journal
         .attach(

@@ -14,7 +14,7 @@ use crate::record::{
     Snapshot, Transient, Unavailable,
 };
 #[cfg(test)]
-use crate::record::{Draft, Started, recover::Unwritten};
+use crate::record::{Draft, recover::Unwritten};
 use ral_core::fact::Reason;
 use ral_core::own::OwnDir;
 use ral_core::process::{CancelCause, FirstFailure, ScopeNode, SessionScope};
@@ -409,12 +409,11 @@ impl Run {
         dir: &OwnDir,
         scope: &SessionScope,
         publisher: Arc<Publisher>,
-        started: Started,
-        system: String,
+        founding: Decision,
     ) -> Result<(Arc<Self>, Commit), Unavailable> {
         let mut draft = Draft::founding(dir, now_unix_ms());
         let mut commits = draft
-            .push(Line::Decision(Decision::Found { started, system }))
+            .push(Line::Decision(founding))
             .expect("a founding line applies to the empty run");
         let recovered = draft.publish(dir).map_err(|unwritten| {
             let (Unwritten::Untouched(error) | Unwritten::Uncertain(error)) = unwritten;
@@ -431,17 +430,9 @@ impl Run {
     }
 
     #[cfg(test)]
-    pub(super) fn found_head(
-        &self,
-        started: Started,
-        system: String,
-    ) -> Result<Commit, Unavailable> {
+    pub(super) fn found_head(&self, founding: Decision) -> Result<Commit, Unavailable> {
         let mut guard = self.lock()?;
-        let mut appended = guard.append(
-            Line::Decision(Decision::Found { started, system }),
-            None,
-            None,
-        )?;
+        let mut appended = guard.append(Line::Decision(founding), None, None)?;
         guard.certified = guard.log.written();
         drop(guard);
         Ok(appended.commits.pop().expect("a founding has one slice"))

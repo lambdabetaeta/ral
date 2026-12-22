@@ -229,13 +229,9 @@ impl Launch {
             let prepared = fleet.found(engine, provider)?;
             let signals = crate::signals::face(prepared.registry());
             let founder = AgentId::new(0);
-            let (started, system) = prepared.founding();
             let mut draft = Draft::founding(&dir, crate::app::now_unix_ms());
             let _ = draft
-                .push(Line::Decision(Decision::Found {
-                    started: started.clone(),
-                    system: system.to_owned(),
-                }))
+                .push(Line::Decision(prepared.founding()))
                 .map_err(io::Error::other)?;
             let mut seeds = Vec::new();
             if let Some(text) = prompt {

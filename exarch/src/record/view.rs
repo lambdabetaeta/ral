@@ -733,7 +733,7 @@ impl<S: Default> Blocks<S> {
                 None => Delta::Quiet,
             });
         }
-        if let Control::SessionStarted(started) = record.value() {
+        if let Control::SessionStarted { started, .. } = record.value() {
             self.model = Some(Model::new(started.selected.clone()));
         } else if let Some(model) = &mut self.model {
             model.step(record.value())?;

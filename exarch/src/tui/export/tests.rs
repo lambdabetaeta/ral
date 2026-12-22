@@ -2,7 +2,7 @@ use super::*;
 use crate::app::RunLock;
 use crate::record::{
     Authored, Decision, Display, Line, LocalControl, LocalPost, LocalRow, LocalSender,
-    LocalTranscript, NonEmpty, PostId, Presentation, Selected, Verb, Voice, commit_line,
+    LocalTranscript, NonEmpty, PostId, Presentation, Selected, Started, Verb, Voice, commit_line,
 };
 use ral_core::own::{OwnDir, TestDir};
 
@@ -26,10 +26,9 @@ fn export_held(held: &ManagedRun, agent: Option<&str>, dest: Option<&Path>) -> R
     export_run(held, tree, agent, dest)
 }
 
-fn started(name: &str, lineage: Lineage) -> Started {
+fn started(name: &str) -> Started {
     Started {
         name: name.into(),
-        lineage,
         selected: Selected::for_test("test"),
         grants: ral_core::protocol::RecordedGrants::default(),
     }
@@ -37,7 +36,8 @@ fn started(name: &str, lineage: Lineage) -> Started {
 
 fn head() -> Line {
     Line::Decision(Decision::Found {
-        started: started("main", Lineage::Found { resumable: false }),
+        started: started("main"),
+        resumable: false,
         system: "system".into(),
     })
 }

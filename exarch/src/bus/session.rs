@@ -82,14 +82,13 @@ impl AgentLog {
     pub(crate) fn for_test(id: AgentId, model: &str) -> io::Result<Self> {
         use super::{FleetBus, Run};
         use crate::record::{
-            Decision, Lineage, LocalControl, LocalPost, LocalRow, LocalSender, PostId, Selected,
-            Verb,
+            Birth, BirthKind, Decision, LocalControl, LocalPost, LocalRow, LocalSender, PostId,
+            Selected, Verb,
         };
         let dir = OwnDir::for_test("agent-log")?;
         let root = ral_core::process::SessionScope::default();
         let home = root.child();
         let mut started = Started {
-            lineage: Lineage::Found { resumable: true },
             name: "test".into(),
             selected: Selected::for_test(model),
             grants: RecordedGrants::default(),
@@ -98,12 +97,14 @@ impl AgentLog {
             &dir,
             &root,
             FleetBus::session().0,
-            started.clone(),
-            String::new(),
+            Decision::Found {
+                started: started.clone(),
+                resumable: true,
+                system: String::new(),
+            },
         )?;
         let owner = AgentId::new(0);
         if id != owner {
-            started.lineage = Lineage::New { actor: owner };
             started.name = format!("test-{id}");
             let command = run.lock()?.local(
                 owner,
@@ -114,14 +115,16 @@ impl AgentLog {
                 None,
                 None,
             )?;
-            let hatch = Decision::Hatch {
+            let hatch = Decision::Birth(Birth {
                 child: id,
+                actor: owner,
                 started: started.clone(),
-                command: PostId::of(&command),
-                inherited: None,
+                kind: BirthKind::New {
+                    command: PostId::of(&command),
+                },
                 system: String::new(),
                 rows: Vec::new(),
-            };
+            });
             let mut born = run.write(hatch, None)?;
             commit = born.commits.pop().expect("newborn slice");
             run.certify(commit.number())?;

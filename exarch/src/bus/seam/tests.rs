@@ -2,7 +2,9 @@ use super::*;
 use crate::bus::{Publisher, Run, Signal};
 use crate::provider::{Selected, Usage};
 use crate::record::context::Context;
-use crate::record::{Cause, Decision, Draft, Forensic, LocalControl, LocalTranscript};
+use crate::record::{
+    Birth, BirthKind, Cause, Decision, Draft, Forensic, LocalControl, LocalTranscript,
+};
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::protocol::RecordedGrants;
 use std::collections::BTreeMap;
@@ -44,10 +46,9 @@ impl Capture {
     }
 }
 
-fn head(name: &str, lineage: Lineage) -> Started {
+fn head(name: &str) -> Started {
     Started {
         name: name.into(),
-        lineage,
         selected: Selected::for_test("model"),
         grants: RecordedGrants::default(),
     }
@@ -61,8 +62,11 @@ fn found(name: &str) -> (TestDir, SessionScope, Capture, Arc<Run>, Commit) {
         &dir,
         &scope,
         capture.publisher.clone(),
-        head("root", Lineage::Found { resumable: true }),
-        "system".into(),
+        Decision::Found {
+            started: head("root"),
+            resumable: true,
+            system: "system".into(),
+        },
     )
     .unwrap();
     (dir, scope, capture, run, commit)
@@ -70,11 +74,14 @@ fn found(name: &str) -> (TestDir, SessionScope, Capture, Arc<Run>, Commit) {
 
 fn helper(run: &Run) -> (AgentId, Commit) {
     let id = run.allocate().unwrap();
-    let spawn = Decision::Spawn {
+    let spawn = Decision::Birth(Birth {
         child: id,
-        started: head("helper", Lineage::Helper { parent: ROOT }),
-        task: "task".into(),
-        inherited: None,
+        actor: ROOT,
+        started: head("helper"),
+        kind: BirthKind::Helper {
+            task: "task".into(),
+            inherited: None,
+        },
         system: "system".into(),
         rows: vec![
             Forensic::SystemNote {
@@ -82,7 +89,7 @@ fn helper(run: &Run) -> (AgentId, Commit) {
             }
             .into(),
         ],
-    };
+    });
     let commit = run.write(spawn, None).unwrap().commits.pop().unwrap();
     (id, commit)
 }

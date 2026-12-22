@@ -41,7 +41,7 @@ impl Forest {
         self.nodes.get(&agent)
     }
 
-    pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = (AgentId, &Node)> {
+    pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = (AgentId, &Node)> + Clone {
         self.nodes.iter().map(|(&id, node)| (id, node))
     }
 

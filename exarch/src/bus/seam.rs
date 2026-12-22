@@ -14,7 +14,7 @@ use std::{io, sync::Arc};
 #[cfg(test)]
 use {
     super::emitter::FleetBus,
-    crate::record::{Lineage, Log, Selected, Started},
+    crate::record::{Log, Selected, Started},
 };
 
 /// `line`, then `tail`, as one line's rows.
@@ -247,15 +247,15 @@ impl Emitter {
             FleetBus::session().0,
         );
         let _founding = run
-            .found_head(
-                Started {
-                    lineage: Lineage::Found { resumable: false },
+            .found_head(crate::record::Decision::Found {
+                started: Started {
                     name: "test".into(),
                     selected: Selected::for_test("test"),
                     grants: ral_core::protocol::RecordedGrants::default(),
                 },
-                String::new(),
-            )
+                resumable: false,
+                system: String::new(),
+            })
             .expect("fileless founding");
         run.emitter(AgentId::new(0))
     }

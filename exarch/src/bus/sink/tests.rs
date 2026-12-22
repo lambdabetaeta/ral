@@ -34,13 +34,15 @@ fn accept_routes_birth_commit_records_and_transient_in_feed_order() {
         &dir,
         &scope,
         publisher,
-        crate::record::Started {
-            lineage: crate::record::Lineage::Found { resumable: false },
-            name: "root".into(),
-            selected: crate::provider::Selected::for_test("test"),
-            grants: RecordedGrants::default(),
+        crate::record::Decision::Found {
+            started: crate::record::Started {
+                name: "root".into(),
+                selected: crate::provider::Selected::for_test("test"),
+                grants: RecordedGrants::default(),
+            },
+            resumable: false,
+            system: String::new(),
         },
-        String::new(),
     )
     .unwrap();
     let recorder = run.emitter(id);

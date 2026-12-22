@@ -231,7 +231,7 @@ impl Fleet {
     #[cfg(test)]
     pub(crate) fn for_test() -> Arc<Self> {
         use crate::bus::{AgentIdentity, AgentMailbox};
-        use crate::record::{Lineage, Selected, Started};
+        use crate::record::{Decision, Selected, Started};
         let scratch = OwnDir::for_test("fixture-fleet").expect("fixture run directory");
         let cwd = ral_core::host::cwd().expect("fixture cwd");
         let prepared = PreparedFleet::new(Launch {
@@ -251,13 +251,15 @@ impl Fleet {
             prepared.launch.run_dir(),
             &prepared.registry.root,
             prepared.bus.clone(),
-            Started {
-                lineage: Lineage::Found { resumable: false },
-                name: name.clone(),
-                selected: Selected::for_test("test-model"),
-                grants: RecordedGrants::default(),
+            Decision::Found {
+                started: Started {
+                    name: name.clone(),
+                    selected: Selected::for_test("test-model"),
+                    grants: RecordedGrants::default(),
+                },
+                resumable: false,
+                system: String::new(),
             },
-            String::new(),
         )
         .expect("fixture founding line");
         let fleet = prepared.install(log);

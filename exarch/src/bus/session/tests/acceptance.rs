@@ -3,8 +3,9 @@ use crate::bus::{InheritanceSeeds, Publisher};
 use crate::provider::Usage;
 use crate::record::tests::{pending_post, sealed};
 use crate::record::{
-    Authored, BlockKind, Blocks, Burst, Delta, End, Forest, Line, LocalControl, LocalPost,
-    LocalRow, LocalSender, LocalTranscript, Pre, Presentation, Refusal, Schedule, ScheduleOrigin,
+    Authored, Birth, BirthKind, BlockKind, Blocks, Burst, Delta, End, Forest, Line, LocalControl,
+    LocalPost, LocalRow, LocalSender, LocalTranscript, Pre, Presentation, Refusal, Schedule,
+    ScheduleOrigin,
 };
 use genai::chat::Binary;
 use std::sync::Arc;
@@ -586,9 +587,8 @@ fn usage_row() -> Presentation {
     .into()
 }
 
-fn started_as(lineage: Lineage, name: &str) -> Started {
+fn started_as(name: &str) -> Started {
     Started {
-        lineage,
         name: name.into(),
         selected: Selected::for_test("model"),
         grants: RecordedGrants::default(),
@@ -626,13 +626,16 @@ impl Live {
     fn found() -> Self {
         let dir = fixture_dir("scan-parity-every-variant");
         let publisher = FleetBus::session().0;
-        let started = started_as(Lineage::Found { resumable: true }, "main");
+        let started = started_as("main");
         let (run, birth) = Run::found(
             &dir,
             &SessionScope::default(),
             Arc::clone(&publisher),
-            started.clone(),
-            "sys".into(),
+            Decision::Found {
+                started: started.clone(),
+                resumable: true,
+                system: "sys".into(),
+            },
         )
         .unwrap();
         let root = AgentLog::born(run.emitter(birth.agent()), &dir, &started, &birth, None);
@@ -738,7 +741,7 @@ impl Live {
             self.assert_prev(&commit);
             let agent = commit.agent();
             if !self.logs.contains_key(&agent) {
-                let Record::Control(Control::SessionStarted(started)) =
+                let Record::Control(Control::SessionStarted { started, .. }) =
                     commit.records().first.value()
                 else {
                     panic!("a birth opens with its head")
@@ -781,14 +784,17 @@ impl Live {
 
     fn spawn(&mut self, parent: AgentId, child: AgentId) {
         let (link, seeds) = self.logs[&parent].prepare_inheritance();
-        let spawn = Decision::Spawn {
+        let spawn = Decision::Birth(Birth {
             child,
-            started: started_as(Lineage::Helper { parent }, "helper"),
-            task: "task".into(),
-            inherited: Some(link),
+            actor: parent,
+            started: started_as("helper"),
+            kind: BirthKind::Helper {
+                task: "task".into(),
+                inherited: Some(link),
+            },
             system: String::new(),
             rows: vec![usage_row()],
-        };
+        });
         self.decide(spawn, Some(parent), Some(seeds));
     }
 }
@@ -875,28 +881,31 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
     live.decide(stage, None, None);
 
     let new = live.local(root, posted(LocalSender::Command(Verb::New { name: None })));
-    let hatch = Decision::Hatch {
+    let hatch = Decision::Birth(Birth {
         child: r1,
-        started: started_as(Lineage::New { actor: root }, "new"),
-        command: new,
-        inherited: None,
+        actor: root,
+        started: started_as("new"),
+        kind: BirthKind::New { command: new },
         system: "sys".into(),
         rows: Vec::new(),
-    };
+    });
     live.decide(hatch, None, None);
     let branch = live.local(
         root,
         posted(LocalSender::Command(Verb::Branch { name: None })),
     );
     let (link, seeds) = live.logs[&root].prepare_inheritance();
-    let hatch = Decision::Hatch {
+    let hatch = Decision::Birth(Birth {
         child: r2,
-        started: started_as(Lineage::Branch { actor: root }, "branch"),
-        command: branch,
-        inherited: Some(link),
+        actor: root,
+        started: started_as("branch"),
+        kind: BirthKind::Branch {
+            command: branch,
+            inherited: link,
+        },
         system: "sys".into(),
         rows: vec![usage_row()],
-    };
+    });
     live.decide(hatch, Some(root), Some(seeds));
     let stage = Decision::Stage(NonEmpty {
         first: (r1, SeedKind::Continue, "carry on".into()),

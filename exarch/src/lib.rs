@@ -849,7 +849,7 @@ mod tests {
     use crate::provider::scripted::Script;
     use crate::provider::{Bureau, Provider};
     use crate::record::{
-        AgentId, Decision, Line, Lineage, LocalControl, LocalPost, LocalSender, NonEmpty, SeedKind,
+        AgentId, Decision, Line, LocalControl, LocalPost, LocalSender, NonEmpty, SeedKind,
         Selected, Started, commit_line,
     };
     use clap::Parser;
@@ -911,11 +911,11 @@ mod tests {
             run,
             &Line::Decision(Decision::Found {
                 started: Started {
-                    lineage: Lineage::Found { resumable },
                     name: "main".into(),
                     selected,
                     grants: ral_core::protocol::RecordedGrants::default(),
                 },
+                resumable,
                 system: "system".into(),
             }),
         );

@@ -11,7 +11,7 @@ fn actor_body(fleet: &Fleet, actor: &AgentAddress) -> crate::agent::Body {
     let seam = fleet.log.emitter(actor.id());
     let commits = commits(&seam);
     let birth = &commits[0];
-    let Record::Control(crate::record::Control::SessionStarted(started)) =
+    let Record::Control(crate::record::Control::SessionStarted { started, .. }) =
         birth.records().first.value()
     else {
         panic!("fixture has a head");
@@ -82,9 +82,9 @@ fn agent_start_records_the_parent_task_and_reports_its_reply() {
             })
             .collect();
         assert!(matches!(&controls[..2], [
-            crate::record::Control::SessionStarted(started),
+            crate::record::Control::SessionStarted { lineage, .. },
             crate::record::Control::Posted(post),
-        ] if started.lineage == (crate::record::Lineage::Helper { parent: agent.address().id() })
+        ] if *lineage == (crate::record::Lineage::Helper { parent: agent.address().id() })
             && post.sender == (crate::record::Sender::Agent { from: agent.address().id() })
             && post.text == TASK));
         let prompts: Vec<_> = records

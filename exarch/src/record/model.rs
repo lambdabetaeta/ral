@@ -57,7 +57,7 @@ impl Model {
                 model,
                 context_window,
             } => self.narrow(model, *context_window)?,
-            Control::SessionStarted(_)
+            Control::SessionStarted { .. }
             | Control::SessionResumed { .. }
             | Control::SessionClosed
             | Control::Cleared

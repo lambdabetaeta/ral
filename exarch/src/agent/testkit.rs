@@ -12,7 +12,7 @@ use crate::host::Host;
 use crate::provider::Toolset;
 use crate::provider::scripted::Script;
 use crate::provider::{Provider, ToolCall};
-use crate::record::{Cause, Forensic, Lineage, Memory, NonEmpty, PostId, Started, Voice};
+use crate::record::{Birth, BirthKind, Cause, Forensic, Memory, NonEmpty, Started, Voice};
 use ral_core::Runtime;
 use ral_core::Shell;
 use ral_core::Value;
@@ -223,24 +223,19 @@ pub(crate) fn test_agent(fleet: &Arc<Fleet>, spec: TestAgentSpec) -> Result<Test
         .clone()
         .or_else(|| fixture.as_ref().map(|mailbox| mailbox.address().clone()))
         .expect("a fixture has a birth actor");
-    let (take, task, lineage) = if parent.is_some() {
-        (
-            None,
-            Some(crate::bus::AgentMessage {
-                from: actor.id(),
-                from_name: actor.name().to_owned(),
-                text: "task".into(),
-            }),
-            Lineage::Helper { parent: actor.id() },
-        )
+    let kind = if parent.is_some() {
+        BirthKind::Helper {
+            task: "task".into(),
+            inherited: None,
+        }
     } else {
-        let post = actor
+        let command = actor
             .command(crate::bus::Command::Read(crate::bus::Read::Hatch {
                 memory: Memory::Amnemon,
                 name: Some(name.clone()),
             }))
             .expect("fixture hatch posts");
-        (Some(post), None, Lineage::New { actor: actor.id() })
+        BirthKind::New { command }
     };
     reserved.attempt(id);
     let identity = AgentIdentity {
@@ -254,28 +249,32 @@ pub(crate) fn test_agent(fleet: &Arc<Fleet>, spec: TestAgentSpec) -> Result<Test
         returns,
         journal: fleet.log.emitter(id),
     };
-    let head = Started {
-        lineage,
-        name,
-        selected: crate::provider::Selected::for_test("test-model"),
-        grants: RecordedGrants::default(),
+    let birth = Birth {
+        child: id,
+        actor: actor.id(),
+        started: Started {
+            name,
+            selected: crate::provider::Selected::for_test("test-model"),
+            grants: RecordedGrants::default(),
+        },
+        kind,
+        system: String::new(),
+        rows: vec![
+            Forensic::SystemNote {
+                text: "synthetic fixture".into(),
+            }
+            .into(),
+        ],
     };
-    let rows = vec![
-        Forensic::SystemNote {
-            text: "synthetic fixture".into(),
-        }
-        .into(),
-    ];
-    let (mailbox, commit) = if let Some(post) = take {
+    let (mailbox, commit) = if let Some(command) = birth.command() {
         let hand = fixture
             .as_mut()
             .expect("a synthetic root has a fixture actor")
             .drain();
-        assert!(matches!(hand.front(), Some(Unit::Command(id, _)) if *id == post));
-        hand.address()
-            .birth(identity, head, task, Some(post), None, rows, String::new())
+        assert!(matches!(hand.front(), Some(Unit::Command(id, _)) if *id == command));
+        hand.address().birth(identity, birth, None)
     } else {
-        actor.birth(identity, head, task, None, None, rows, String::new())
+        actor.birth(identity, birth, None)
     }
     .expect("a synthetic agent's head records");
     fleet.registry.bind(&reserved, mailbox.address());
@@ -560,10 +559,6 @@ pub(crate) fn human_child(
         .make(recipe.fresh(RecordedGrants::default(), true))
         .map_err(|why| ral_core::error::Error::from(why).plain())?;
     let actor = session.address().clone();
-    let lineage = match memory {
-        Memory::Amnemon => Lineage::New { actor: actor.id() },
-        Memory::Mnemon => Lineage::Branch { actor: actor.id() },
-    };
     let inheritance = (memory == Memory::Mnemon).then(|| session.body.log.prepare_inheritance());
     let post = actor
         .command(crate::bus::Command::Read(crate::bus::Read::Hatch {
@@ -577,17 +572,25 @@ pub(crate) fn human_child(
         &fleet,
         name,
         engine,
-        lineage,
         Parent::Human,
         session.body.client.clone(),
     )?;
+    let (kind, seeds) = match inheritance {
+        None => (BirthKind::New { command: post }, None),
+        Some((inherited, seeds)) => {
+            let kind = BirthKind::Branch {
+                command: post,
+                inherited,
+            };
+            (kind, Some(seeds))
+        }
+    };
     bind_fixture(
         &fleet,
         (hand.address(), session.body.log.context_mut()),
         owner,
-        inheritance,
-        None,
-        Some(post),
+        kind,
+        seeds,
     )
     .map_err(|why| why.to_string())
 }
@@ -596,7 +599,6 @@ fn prepare_fixture(
     fleet: &Arc<Fleet>,
     name: Name,
     engine: super::engine::Engine,
-    lineage: Lineage,
     parent: Parent<'_>,
     provider: Arc<Provider>,
 ) -> Result<PreparedAgent, String> {
@@ -604,13 +606,14 @@ fn prepare_fixture(
     let grants = engine
         .read(|transport| transport.recorded_grants())
         .map_err(|why| why.to_string())?;
+    let helper = matches!(parent, Parent::Helper { .. });
     let terms = parent.terms(&fleet.launch.policy, &fleet.registry.root);
     PreparedAgent::new(
         &fleet.launch,
         &fleet.launch.recipe(),
         name,
         id,
-        lineage,
+        helper,
         terms,
         engine,
         provider,
@@ -630,55 +633,48 @@ fn drive_birth(
         &parent.fleet,
         name,
         engine,
-        Lineage::Helper { parent: actor.id() },
         Parent::of(actor),
         parent.body.client.clone(),
     )?;
-    let inheritance = (memory == Memory::Mnemon).then(|| parent.body.log.prepare_inheritance());
-    let task = crate::bus::AgentMessage {
-        from: actor.id(),
-        from_name: actor.name().to_owned(),
-        text: "task".into(),
+    let (inherited, seeds) = (memory == Memory::Mnemon)
+        .then(|| parent.body.log.prepare_inheritance())
+        .unzip();
+    let kind = BirthKind::Helper {
+        task: "task".into(),
+        inherited,
     };
     // A birth only reads its actor's context, so a copy serves.
     let mut context = parent.body.log.context().clone();
-    bind_fixture(
-        &parent.fleet,
-        (actor, &mut context),
-        child,
-        inheritance,
-        Some(task),
-        None,
-    )
-    .map_err(|why| why.to_string())
+    bind_fixture(&parent.fleet, (actor, &mut context), child, kind, seeds)
+        .map_err(|why| why.to_string())
 }
 
 fn bind_fixture(
     fleet: &Arc<Fleet>,
     (actor, context): (&AgentAddress, &mut crate::record::context::Context),
     prepared: PreparedAgent,
-    inheritance: Option<(crate::record::Inherited, crate::bus::InheritanceSeeds)>,
-    task: Option<crate::bus::AgentMessage>,
-    take: Option<PostId>,
+    kind: BirthKind,
+    seeds: Option<crate::bus::InheritanceSeeds>,
 ) -> Result<Agent, crate::record::Unavailable> {
     let id = prepared.id;
-    let parent = task.as_ref().map(|_| actor.clone());
-    let (witness, seeds) = inheritance.unzip();
-    prepared.attempt();
-    let (mailbox, commit) = actor.birth(
-        prepared.identity(fleet, parent),
-        prepared.started.clone(),
-        task,
-        take,
-        witness.as_ref().map(|rows| (rows, context)),
-        vec![
+    let parent = matches!(kind, BirthKind::Helper { .. }).then(|| actor.clone());
+    let birth = Birth {
+        child: id,
+        actor: actor.id(),
+        started: prepared.started.clone(),
+        kind,
+        system: prepared.system.clone(),
+        rows: vec![
             Forensic::SystemNote {
                 text: "test fixture birth".into(),
             }
             .into(),
         ],
-        prepared.system.clone(),
-    )?;
+    };
+    prepared.attempt();
+    let identity = prepared.identity(fleet, parent);
+    let context = birth.inherited().map(|_| context);
+    let (mailbox, commit) = actor.birth(identity, birth, context)?;
     let log = AgentLog::born(
         fleet.log.emitter(id),
         fleet.launch.run_dir(),

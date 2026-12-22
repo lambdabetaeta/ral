@@ -14,7 +14,7 @@ use crate::app::{SCRATCH_VAR, Scratch, guest_scratch_env};
 use crate::bus::{AgentAddress, AgentIdentity, AgentLog, AgentMailbox};
 use crate::failure::EngineStep;
 use crate::provider::{Provider, Toolset};
-use crate::record::{AgentId, Lineage, Resumed, Started};
+use crate::record::{AgentId, Resumed, Started};
 use crate::shell_eval::builtins;
 use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::GrantStack;
@@ -284,7 +284,7 @@ impl PreparedAgent {
         recipe: &Recipe,
         name: Name,
         id: AgentId,
-        lineage: Lineage,
+        helper: bool,
         terms: Terms,
         engine: Engine,
         provider: Arc<Provider>,
@@ -295,7 +295,7 @@ impl PreparedAgent {
                 &recipe.template,
                 &engine,
                 name.name(),
-                lineage.parent().is_some(),
+                helper,
                 terms.returns,
                 terms.fuel,
             )
@@ -324,7 +324,6 @@ impl PreparedAgent {
         Ok(Self {
             id,
             started: Started {
-                lineage,
                 name: name.name().to_owned(),
                 selected: provider.selected().clone(),
                 grants,

@@ -1,5 +1,6 @@
 use super::*;
 use crate::bus::AgentLog;
+use crate::record::{Birth, BirthKind};
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -81,8 +82,11 @@ fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
         &dir,
         &scope,
         publisher,
-        started("root", Lineage::Found { resumable: false }),
-        "system".into(),
+        Decision::Found {
+            started: started("root"),
+            resumable: false,
+            system: "system".into(),
+        },
     )
     .unwrap();
     let mut first = attach(run.emitter(AgentId::new(0)), Admission::Free, scope.child());
@@ -108,17 +112,15 @@ fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
         returns: false,
         journal: run.emitter(id),
     };
-    let (second, _) = actor
-        .birth(
-            identity,
-            started("second", Lineage::New { actor: actor.id() }),
-            None,
-            Some(command),
-            None,
-            Vec::new(),
-            "system".into(),
-        )
-        .unwrap();
+    let birth = Birth {
+        child: identity.id,
+        actor: actor.id(),
+        started: started("second"),
+        kind: BirthKind::New { command },
+        system: "system".into(),
+        rows: Vec::new(),
+    };
+    let (second, _) = actor.birth(identity, birth, None).unwrap();
     drop(hand);
     let second = second.address();
     let written = || dir.read(crate::record::RECORD).unwrap();
@@ -213,25 +215,18 @@ fn newborn(parent: &AgentAddress) -> AgentMailbox {
         returns: true,
         journal: run.emitter(id),
     };
-    let task = AgentMessage {
-        from: parent.id(),
-        from_name: parent.name().into(),
-        text: "task".into(),
+    let birth = Birth {
+        child: identity.id,
+        actor: parent.id(),
+        started: started("newborn"),
+        kind: BirthKind::Helper {
+            task: "task".into(),
+            inherited: None,
+        },
+        system: "system".into(),
+        rows: Vec::new(),
     };
-    let lineage = Lineage::Helper {
-        parent: parent.id(),
-    };
-    let (child, _) = parent
-        .birth(
-            identity,
-            started("newborn", lineage),
-            Some(task),
-            None,
-            None,
-            Vec::new(),
-            "system".into(),
-        )
-        .unwrap();
+    let (child, _) = parent.birth(identity, birth, None).unwrap();
     child
 }
 
@@ -263,7 +258,7 @@ fn a_newborn_is_closed_by_its_parents_close_clear_or_rebind() {
         let mut log = AgentLog::born(
             journal.clone(),
             &dir,
-            &started("root", Lineage::Found { resumable: false }),
+            &started("root"),
             &commits(&journal)[0],
             None,
         );

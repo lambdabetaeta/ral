@@ -1,7 +1,5 @@
 use super::log::read_lines;
-use super::{
-    AgentId, Cursor, Decision, Display, EnquiryAction, Line, Lineage, Locus, Record, Transcript,
-};
+use super::{AgentId, Cursor, Decision, Display, EnquiryAction, Line, Locus, Record, Transcript};
 use crate::card::{self, Change};
 use ral_core::fact::WriteOutcome;
 use std::collections::BTreeMap;
@@ -33,13 +31,9 @@ pub(crate) fn evidence(
     for line in read_lines(file, path, reached, end.end)? {
         let line = line?;
         reached = line.cursor();
-        let birth = if let Line::Decision(
-            Decision::Spawn { child, started, .. } | Decision::Hatch { child, started, .. },
-        ) = line.line()
-        {
-            Some((*child, started.lineage))
-        } else {
-            None
+        let birth = match line.line() {
+            Line::Decision(Decision::Birth(birth)) => Some(birth),
+            Line::Decision(_) | Line::Local { .. } => None,
         };
         for row in line.records() {
             let id = row.agent();
@@ -78,16 +72,8 @@ pub(crate) fn evidence(
                     ..
                 } => {
                     let born = birth
-                        .filter(|(_, lineage)| {
-                            lineage.actor() == Some(id)
-                                && match lineage {
-                                    Lineage::Helper { .. } => *verb == EnquiryAction::Spawn,
-                                    Lineage::New { .. } => *verb == EnquiryAction::New,
-                                    Lineage::Branch { .. } => *verb == EnquiryAction::Branch,
-                                    Lineage::Found { .. } => false,
-                                }
-                        })
-                        .map(|(id, _)| id);
+                        .filter(|birth| birth.actor == id && birth.kind.act() == *verb)
+                        .map(|birth| birth.child);
                     let text = if *failed {
                         format!("refused `{}`{}", verb.verb(), named(subject.as_deref()))
                     } else {

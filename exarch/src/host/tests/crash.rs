@@ -533,12 +533,9 @@ fn cross_agent_decisions_survive_uncertified_cuts_as_whole_lines() {
             report.as_ref().is_some_and(|(parent, _)| *parent == ROOT)
         };
         let holds = match (point, &line) {
-            (
-                Point::BirthCommitted | Point::BirthBound,
-                Line::Decision(Decision::Spawn { child, started, .. }),
-            ) => {
+            (Point::BirthCommitted | Point::BirthBound, Line::Decision(Decision::Birth(birth))) => {
                 assert_eq!(tree.agents[&first].control.mail().pending().count(), 1);
-                *child == first && started.lineage.parent() == Some(ROOT)
+                birth.child == first && birth.lineage().parent() == Some(ROOT)
             }
             (
                 Point::ReportCommitted,

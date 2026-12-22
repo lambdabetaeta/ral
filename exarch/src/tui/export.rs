@@ -6,7 +6,7 @@ use super::mirror::Mirror;
 use super::palette::AgentSlot;
 use super::text::is_blank;
 use crate::app::ManagedRun;
-use crate::record::{AgentId, Block, Lineage, RECORD, Snapshot, Started, recover::ValidatedTree};
+use crate::record::{AgentId, Block, Lineage, RECORD, Snapshot, recover::ValidatedTree};
 use crate::site::{Silent, site};
 use ral_core::own::create_named;
 use std::io::{self, Write};
@@ -78,10 +78,11 @@ fn export_validated(
     agent: Option<&str>,
     dest: Option<&Path>,
 ) -> io::Result<()> {
-    let id = select_agent(
-        agent,
-        tree.agents.iter().map(|(&id, node)| (id, &node.started)),
-    )?;
+    let heads = tree.forest.iter().map(|(id, node)| {
+        let name = tree.agents[&id].started.name.as_str();
+        (id, node.lineage, name)
+    });
+    let id = select_agent(agent, heads)?;
     // A refused view must not leave a destination behind.
     let mut rendered = Vec::new();
     export(&tree.snapshot(id)?, &mut rendered)?;
@@ -105,7 +106,7 @@ fn export_validated(
 
 fn select_agent<'a>(
     selector: Option<&str>,
-    heads: impl Iterator<Item = (AgentId, &'a Started)> + Clone,
+    heads: impl Iterator<Item = (AgentId, Lineage, &'a str)> + Clone,
 ) -> io::Result<AgentId> {
     let explicit_id = selector.and_then(|s| s.strip_prefix("id:"));
     let number = explicit_id.or(selector).and_then(|s| s.parse::<u64>().ok());
@@ -114,18 +115,18 @@ fn select_agent<'a>(
             "--agent id: requires a nonnegative integer, e.g. id:3",
         ));
     }
-    let mut matching = heads.clone().filter(|(id, head)| match selector {
-        None => !matches!(head.lineage, Lineage::Helper { .. }),
-        Some(name) => number == Some(id.get()) || explicit_id.is_none() && name == head.name,
+    let mut matching = heads.clone().filter(|&(id, lineage, name)| match selector {
+        None => lineage.parent().is_none(),
+        Some(query) => number == Some(id.get()) || explicit_id.is_none() && query == name,
     });
     let first = matching.next();
-    if let Some((id, _)) = first
+    if let Some((id, ..)) = first
         && matching.next().is_none()
     {
         return Ok(id);
     }
     let choices = heads
-        .map(|(id, head)| format!("id:{id} ({})", head.name))
+        .map(|(id, _, name)| format!("id:{id} ({name})"))
         .collect::<Vec<_>>()
         .join(", ");
     let why = match (selector, first.is_some()) {

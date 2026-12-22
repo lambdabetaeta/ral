@@ -74,7 +74,7 @@ fn a_clear_closes_descendants_and_preserves_human_input_and_later_commands() {
     let mut log = AgentLog::born(
         journal.clone(),
         &dir,
-        &started("root", Lineage::Found { resumable: false }),
+        &started("root"),
         &commits(&journal)[0],
         None,
     );

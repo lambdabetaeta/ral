@@ -1,8 +1,8 @@
 use super::*;
 use crate::card::Diff;
 use crate::record::{
-    Authored, Forensic, LocalRow, LocalTranscript, NonEmpty, Presentation, RECORD, Selected, Seq,
-    Started, commit_line, parse_line,
+    Authored, Birth, BirthKind, Forensic, LocalRow, LocalTranscript, NonEmpty, Presentation,
+    RECORD, Selected, Seq, Started, commit_line, parse_line,
 };
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
@@ -200,19 +200,21 @@ fn interrupted_evidence_without_witnesses_says_no_effect_was_recorded() {
 fn evidence_uses_the_birth_on_its_line_and_ignores_sibling_rows() {
     let child = AgentId::new(23);
     let sibling = AgentId::new(9);
-    let birth = Line::Decision(Decision::Spawn {
+    let birth = Line::Decision(Decision::Birth(Birth {
         child,
+        actor: ACTOR,
         started: Started {
-            lineage: Lineage::Helper { parent: ACTOR },
             name: "newborn".into(),
             selected: Selected::for_test("test"),
             grants: RecordedGrants::default(),
         },
-        task: "task".into(),
-        inherited: None,
+        kind: BirthKind::Helper {
+            task: "task".into(),
+            inherited: None,
+        },
         system: "system".into(),
         rows: vec![desk(EnquiryAction::Spawn, "newborn", false)],
-    });
+    }));
     let evidence = answer(
         [
             local(sibling, [read("not the actor's observation")]),
