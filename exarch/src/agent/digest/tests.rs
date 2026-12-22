@@ -1,6 +1,6 @@
 use super::*;
 
-fn tr(stdout: &str, stderr: &str, value: Option<&str>, exit: i32) -> shell_eval::ToolResult {
+fn tr(stdout: &str, stderr: &str, value: Option<&str>, exit: u8) -> shell_eval::ToolResult {
     shell_eval::ToolResult {
         stdout: stdout.as_bytes().to_vec(),
         stderr: stderr.as_bytes().to_vec(),

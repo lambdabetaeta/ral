@@ -1,10 +1,29 @@
-//! Presentation views; retained response evidence is never rewritten.
+//! A service's failure, and what its response body says.
 
-use super::ServiceFailure;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+/// What a service did wrong, and the response it did it with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceFailure {
+    /// The whole sentence; a request payload or token never reaches it.
+    pub message: String,
+    pub status: Option<u16>,
+    pub body: Option<String>,
+}
 
 impl ServiceFailure {
     pub(crate) const BODY_DETAIL_CAP: usize = 200;
+
+    /// A sentence with no response behind it.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            status: None,
+            body: None,
+        }
+    }
 
     pub(crate) fn response_error_object(body: &Value) -> Option<&Map<String, Value>> {
         body.get("error")

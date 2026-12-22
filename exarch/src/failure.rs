@@ -6,7 +6,6 @@ mod credential;
 mod edit;
 mod engine;
 mod policy;
-mod provider;
 mod record;
 mod recording;
 mod response;
@@ -17,8 +16,8 @@ pub use agent::{Cause, Status};
 pub use context::{ContextFailure, InvertedTurnSpan, TurnSpan};
 pub use credential::{CredentialCause, CredentialFailure, CredentialService};
 pub use engine::{EngineFactoryFailure, FactoryBackend, LocationError, ReapRefusal};
-pub use provider::ServiceFailure;
 pub use recording::RecordingFailure;
+pub use response::ServiceFailure;
 
 pub(crate) use agent::{AgentFailure, describe_invalid_agent_name, notice};
 pub(crate) use context::{ContextOperation, ContextState, WithdrawalEvidence};

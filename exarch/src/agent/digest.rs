@@ -47,3 +47,6 @@ pub fn render(r: &shell_eval::ToolResult) -> String {
     let _ = write!(out, "\nEXIT: {}", r.exit);
     out
 }
+
+#[cfg(test)]
+mod tests;
