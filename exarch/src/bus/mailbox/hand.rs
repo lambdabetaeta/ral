@@ -176,6 +176,20 @@ impl Hand<'_> {
         })
     }
 
+    /// Commit a decision which itself takes the front command's post, given to
+    /// `act`: the command leaves the hand with it.
+    pub(crate) fn take_by<T, E>(
+        &mut self,
+        act: impl FnOnce(&AgentAddress, PostId) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let Some(&Unit::Command(post, _)) = self.units.front() else {
+            unreachable!("only a command is taken by a decision of its own");
+        };
+        let taken = act(self.mailbox.address(), post)?;
+        drop(self.units.pop_front());
+        Ok(taken)
+    }
+
     /// Take every lent input as steering, in one line; `prepare` runs unlocked.
     pub(crate) fn take_steering(
         &mut self,

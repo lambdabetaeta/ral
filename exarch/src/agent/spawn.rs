@@ -12,7 +12,7 @@ use crate::enquiry::{Selection, Start};
 use crate::failure::{AgentFailure, ExarchFailure};
 use crate::provider::Provider;
 use crate::record::{
-    AgentId, BirthKind, Cause, Display, Forensic, Memory, NonEmpty, PostId, Presentation, Resumed,
+    AgentId, BirthKind, Cause, Display, Forensic, Memory, NonEmpty, Presentation, Resumed,
     Transient, Unavailable, act_line,
 };
 use ral_core::error::Error;
@@ -331,12 +331,10 @@ pub(crate) fn helper(
 pub(super) fn human_child(
     fleet: &Arc<Fleet>,
     hand: &mut Hand<'_>,
-    post: PostId,
     body: &mut Body,
     memory: Memory,
     requested: Option<String>,
 ) -> Result<(), Unavailable> {
-    let actor = hand.address().clone();
     let id = fleet.log.allocate()?;
     let prepared = requested
         .map_or_else(
@@ -354,34 +352,32 @@ pub(super) fn human_child(
         });
     let refused = match prepared {
         Ok(child) => {
-            let (kind, seeds) = match memory {
-                Memory::Amnemon => (BirthKind::New { command: post }, None),
-                Memory::Mnemon => {
-                    let (inherited, seeds) = body.log.prepare_inheritance();
-                    let kind = BirthKind::Branch {
-                        command: post,
-                        inherited,
-                    };
-                    (kind, Some(seeds))
-                }
-            };
-            let (verb, name) = (kind.act(), &child.started.name);
-            let rows = vec![
-                Display::HarnessCall {
-                    verb,
-                    subject: Some(name.clone()),
-                    payload: String::new(),
-                    failed: false,
-                }
-                .into(),
-                Forensic::HarnessResult {
-                    text: act_line(verb, Some(name), Some(id), false),
-                }
-                .into(),
-            ];
-            match birth(fleet, &actor, body, child, kind, seeds, rows) {
-                // A cut actor has nobody to tell.
-                Ok(_) | Err(BirthError::Refused(Unavailable::Ended)) => return Ok(()),
+            let born = hand.take_by(|actor, command| {
+                let (kind, seeds) = match memory {
+                    Memory::Amnemon => (BirthKind::New { command }, None),
+                    Memory::Mnemon => {
+                        let (inherited, seeds) = body.log.prepare_inheritance();
+                        (BirthKind::Branch { command, inherited }, Some(seeds))
+                    }
+                };
+                let (verb, name) = (kind.act(), &child.started.name);
+                let rows = vec![
+                    Display::HarnessCall {
+                        verb,
+                        subject: Some(name.clone()),
+                        payload: String::new(),
+                        failed: false,
+                    }
+                    .into(),
+                    Forensic::HarnessResult {
+                        text: act_line(verb, Some(name), Some(id), false),
+                    }
+                    .into(),
+                ];
+                birth(fleet, actor, body, child, kind, seeds, rows)
+            });
+            match born {
+                Ok(_) => return Ok(()),
                 Err(BirthError::Committed { cause, .. }) => return Err(cause),
                 Err(BirthError::Refused(why)) => unavailable(&why),
             }

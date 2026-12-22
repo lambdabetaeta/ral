@@ -44,10 +44,9 @@ pub(super) fn take_command(
     state: &EngineState,
     fleet: &Arc<Fleet>,
 ) -> Result<Option<Decision>, Unavailable> {
-    let Some(Unit::Command(post, command)) = hand.front() else {
+    let Some(Unit::Command(_, command)) = hand.front() else {
         unreachable!("take_command requires a command at the front of the hand");
     };
-    let post = *post;
     match command {
         Command::Model(pick) => {
             let Pick { choice, tuning } = pick.clone();
@@ -148,7 +147,7 @@ pub(super) fn take_command(
         }
         Command::Read(Read::Hatch { memory, name }) => {
             let (memory, name) = (*memory, name.clone());
-            spawn::human_child(fleet, hand, post, body, memory, name)?;
+            spawn::human_child(fleet, hand, body, memory, name)?;
         }
         Command::Rewrite(Rewrite::Clear) => {
             let launch = &fleet.launch;
@@ -170,14 +169,15 @@ pub(super) fn take_command(
                 });
             match prepared {
                 Ok(fresh) => {
-                    let generation = hand.address().clear(post, &mut body.log)?;
+                    let generation =
+                        hand.take_by(|address, post| address.clear(post, &mut body.log))?;
                     return Ok(generation.map(|generation| Decision::Clear { fresh, generation }));
                 }
                 Err(text) => refuse(hand, &mut body.log, format!("cannot clear: {text}"))?,
             }
         }
         Command::Rewrite(Rewrite::Close) => {
-            hand.address().close(Cause::Ended, Some(post))?;
+            hand.take_by(|address, post| address.close(Cause::Ended, Some(post)))?;
             return Ok(Some(Decision::Close));
         }
     }

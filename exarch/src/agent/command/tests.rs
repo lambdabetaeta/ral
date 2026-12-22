@@ -624,3 +624,43 @@ fn switching_from_a_shared_plan_records_the_launch_cap_not_the_old_clients_cap()
     assert!(until_record(&host, id, settled).iter().any(|record| matches!(record, Record::Display(crate::record::Display::Answer { text }) if text == "metered answer")));
     assert_eq!(host.end(), [] as [String; 0]);
 }
+
+/// As `steer` drains it: a hatch left in the hand would be born for ever.
+#[test]
+fn a_drained_hatch_leaves_the_hand_with_its_post() {
+    use crate::record::Memory::{Amnemon, Mnemon};
+    for (memory, name) in [
+        (Amnemon, None),
+        (Mnemon, None),
+        (Amnemon, Some("named")),
+        (Mnemon, Some("named")),
+    ] {
+        let mut session = Agent::for_test("system").unwrap();
+        let recorder = session.seam().clone();
+        let before = recorder.run().written().unwrap();
+        let run = recorder.run();
+        let newborn = run.allocate().unwrap().get() + 1;
+        let name = name.map(str::to_owned);
+        let hatch = Command::Read(Read::Hatch { memory, name });
+        let _post = session.address().command(hatch).unwrap();
+
+        let mut hand = session.mailbox.drain();
+        let mut passes = 0;
+        while hand.front().is_some() && passes < 2 {
+            super::take_front(&mut hand, &mut session.body, &session.state, &session.fleet)
+                .unwrap();
+            passes += 1;
+        }
+        assert_eq!(passes, 1, "{memory:?}: the hand is drained");
+        drop(hand);
+        assert_eq!(run.allocate().unwrap().get(), newborn + 1);
+        let children = session.fleet.registry.human_children();
+        assert!(children.iter().any(|child| child.id().get() == newborn));
+        assert!(commits_after(&recorder, Some(before)).iter().all(|commit| {
+            commit
+                .values()
+                .iter()
+                .all(|row| !matches!(row, Record::Forensic(Forensic::Error { .. })))
+        }));
+    }
+}
