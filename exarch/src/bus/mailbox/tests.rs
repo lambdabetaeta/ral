@@ -1,9 +1,12 @@
 use super::*;
+use crate::agent::testkit::input;
 use crate::bus::post::Source;
 use crate::bus::{FleetBus, Lease, Run, ScheduleId, commits};
 use crate::failure::{RecordingFailure, RecordingStage};
 use crate::provider::Selected;
-use crate::record::{Birth, BirthKind, Cause, Control, Decision, Forensic, JobId, Record, Started};
+use crate::record::{
+    BirthKind, Cause, Control, Decision, Forensic, JobId, Post, PostId, Record, Started,
+};
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::process::CancelCause;
 use ral_core::process::SessionScope;
@@ -60,20 +63,17 @@ fn journaled(admission: Admission, label: &str) -> (TestDir, Recorder, AgentMail
 
 fn attach(journal: Recorder, admission: Admission, home: ScopeNode) -> AgentMailbox {
     journal.attach("root".into(), None, None, &home).unwrap();
-    AgentMailbox::new(
-        AgentIdentity {
-            id: AgentId::new(0),
-            name: "root".into(),
-            started: Instant::now(),
-            parent: None,
-            fuel: 0,
-            home,
-            admission,
-            returns: false,
-            journal,
-        },
-        None,
-    )
+    AgentMailbox::new(AgentIdentity {
+        id: AgentId::new(0),
+        name: "root".into(),
+        started: Instant::now(),
+        parent: None,
+        fuel: 0,
+        home,
+        admission,
+        returns: false,
+        journal,
+    })
 }
 
 fn rows(text: &str) -> NonEmpty<Presentation> {
@@ -95,18 +95,14 @@ fn helper_of(parent: &AgentAddress, text: &str, idle: Duration) -> AgentMailbox 
         returns: true,
         journal: journal.clone(),
     };
-    let birth = Birth {
-        child: terms.id,
-        actor: parent.id(),
-        started: started("helper"),
-        kind: BirthKind::Helper {
-            task: text.into(),
-            inherited: None,
-        },
-        system: "system".into(),
-        rows: rows("spawn").into_iter().collect(),
+    let kind = BirthKind::Helper {
+        task: text.into(),
+        inherited: None,
     };
-    let (helper, commit) = parent.birth(terms, birth, None).unwrap();
+    let rows = rows("spawn").into_iter().collect();
+    let (helper, commit) = parent
+        .birth(terms, started("helper"), kind, "system".into(), rows, None)
+        .unwrap();
     run.certify(commit.number()).unwrap();
     journal
         .attach(
@@ -124,7 +120,7 @@ fn helper_of(parent: &AgentAddress, text: &str, idle: Duration) -> AgentMailbox 
 fn peer_message(target: &AgentAddress, text: &str) -> AgentMailbox {
     let peer = helper_of(target, "fixture task", WAIT);
     peer.address()
-        .message(target, text.into(), |accepted| {
+        .message(target, text, |accepted| {
             rows(if accepted { "posted" } else { "refused" })
         })
         .unwrap();
@@ -155,43 +151,18 @@ fn booking_of(address: &AgentAddress, post: PostId) -> Option<u64> {
         .unwrap()
 }
 
-fn combined(inputs: NonEmpty<(PostId, Input)>) -> Input {
-    let (_, input) = inputs.first;
-    if inputs.rest.is_empty() {
-        return input;
-    }
-    let Input::Human { mut text, preface } = input else {
-        panic!("only humans are grouped")
-    };
-    for (_, fragment) in inputs.rest {
-        let Input::Human {
-            text: fragment,
-            preface: None,
-        } = fragment
-        else {
-            panic!("only the head carries a preface")
-        };
-        text.push('\n');
-        text.push_str(&fragment);
-    }
-    Input::Human { text, preface }
+fn take_input(mut hand: Hand<'_>, then: Then) -> (Post, Option<Extra>) {
+    input(hand.take(then, Vec::new(), None).unwrap().unwrap().1)
 }
 
-fn take_input(mut hand: Hand<'_>, then: Then) -> Input {
-    let (_, Unit::Input(inputs)) = hand.take(then, Vec::new()).unwrap().unwrap() else {
-        panic!("expected input")
-    };
-    combined(inputs)
-}
-
-fn take_with(mailbox: &mut AgentMailbox, then: Then) -> (Input, Lease) {
+fn take_with(mailbox: &mut AgentMailbox, then: Then) -> ((Post, Option<Extra>), Lease) {
     match next(mailbox, false) {
         Next::Take { hand, exchange } => (take_input(hand, then), exchange),
         _ => panic!("expected input and its exchange"),
     }
 }
 
-fn take(mailbox: &mut AgentMailbox) -> (Input, Lease) {
+fn take(mailbox: &mut AgentMailbox) -> ((Post, Option<Extra>), Lease) {
     take_with(mailbox, Then::Nothing)
 }
 
@@ -199,7 +170,8 @@ fn next_command(mailbox: &mut AgentMailbox) -> Command {
     let Next::Hand(mut hand) = next(mailbox, false) else {
         panic!("expected a command")
     };
-    let (_, Unit::Command(_, command)) = hand.take(Then::Nothing, Vec::new()).unwrap().unwrap()
+    let (_, Unit::Command(_, command)) =
+        hand.take(Then::Nothing, Vec::new(), None).unwrap().unwrap()
     else {
         panic!("expected a command")
     };
@@ -208,13 +180,13 @@ fn next_command(mailbox: &mut AgentMailbox) -> Command {
 
 fn start(mailbox: &mut AgentMailbox) -> Lease {
     mailbox.address().steer("start".into(), None).unwrap();
-    let (input, exchange) = take_with(mailbox, Then::Job);
-    assert!(matches!(input, Input::Human { text, .. } if text == "start"));
+    let ((post, _), exchange) = take_with(mailbox, Then::Job);
+    assert!(matches!(post.sender, Sender::Human { .. }) && post.text == "start");
     exchange
 }
 
 enum Taken {
-    Input(Input),
+    Input(Post),
     Command(Command),
 }
 
@@ -224,11 +196,10 @@ fn drain(mailbox: &mut AgentMailbox) -> Vec<Taken> {
     while let Some(unit) = hand.front() {
         if matches!(unit, Unit::Join(_)) {
             let _ = hand.join().unwrap().expect("a queued join");
-        } else if let Some((_, unit)) = hand.take(Then::Nothing, Vec::new()).unwrap() {
+        } else if let Some((_, unit)) = hand.take(Then::Nothing, Vec::new(), None).unwrap() {
             taken.push(match unit {
-                Unit::Input(inputs) => Taken::Input(combined(inputs)),
                 Unit::Command(_, command) => Taken::Command(command),
-                Unit::Join(_) => unreachable!(),
+                unit => Taken::Input(input(unit).0),
             });
         }
     }

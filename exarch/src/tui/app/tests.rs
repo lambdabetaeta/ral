@@ -1,9 +1,11 @@
 use super::*;
 use crate::agent::fleet::Fleet;
 use crate::agent::testkit::{TestAgent, TestAgentSpec, single_input, take_job, test_agent};
+use crate::bus::Extra;
 use crate::bus::{FleetBus, Next, Signal, Then, Unit, UsageMeter};
 use crate::record::AgentState;
 use crate::record::{Control, Record};
+use crate::record::{Post, Sender};
 use crate::tui::palette::READ_W;
 use crate::tui::row::Row;
 use crate::tui::status::StateSpan;
@@ -477,7 +479,6 @@ fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
 #[test]
 fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
     use crate::bus::AgentAddress;
-    use crate::bus::Input;
     use ral_core::process::CancelCause;
 
     for helper_focused in [false, true] {
@@ -551,7 +552,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
                 panic!("the unrecalled command is lent");
             };
             assert!(matches!(
-                hand.take(Then::Nothing, vec![]).unwrap(),
+                hand.take(Then::Nothing, vec![], None).unwrap(),
                 Some((_, Unit::Command(_, Command::Read(Read::Resources))))
             ));
             drop(hand);
@@ -577,9 +578,11 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             else {
                 panic!("a new exchange takes the next prompt");
             };
-            let prompt = single_input(hand.take(Then::Nothing, vec![]).unwrap().unwrap().1);
+            let prompt = single_input(hand.take(Then::Nothing, vec![], None).unwrap().unwrap().1);
             drop(hand);
-            assert!(matches!(prompt, Input::Human { text, .. } if text == "next"));
+            assert!(
+                matches!(prompt, (Post { sender: Sender::Human { .. }, text }, _) if text == "next")
+            );
             assert!(!next.is_cancelled());
             assert!(child_handle.is_live());
         }
@@ -588,7 +591,6 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
 
 #[test]
 fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_continues_the_job() {
-    use crate::bus::Input;
     use crate::record::Status as ReplyStatus;
     use ral_core::process::CancelCause;
 
@@ -614,7 +616,17 @@ fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_contin
     helper
         .deliver_report(ReplyStatus::Stopped)
         .expect("the helper reports");
-    let Some((Input::Child { id, .. }, exchange)) = take_job(&mut root.mailbox, REST) else {
+    let Some((
+        (
+            Post {
+                sender: Sender::Report { child: id },
+                ..
+            },
+            Some(Extra::Ended { .. }),
+        ),
+        exchange,
+    )) = take_job(&mut root.mailbox, REST)
+    else {
         panic!("the helper's report wakes the stopped root");
     };
     assert_eq!(id, helper.id());
@@ -1269,7 +1281,7 @@ fn rewind_acts_on_the_tab_it_was_opened_on() {
         panic!("the rewind went to the tab it was opened on");
     };
     assert!(matches!(
-        hand.take(Then::Nothing, vec![]).unwrap(),
+        hand.take(Then::Nothing, vec![], None).unwrap(),
         Some((_, Unit::Command(_, Command::Rewrite(Rewrite::Rewind(1)))))
     ));
 }

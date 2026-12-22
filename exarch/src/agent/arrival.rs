@@ -2,9 +2,9 @@
 
 use crate::agent::nursery::Nursery;
 use crate::agent::{Body, EngineState};
-use crate::bus::{Input, surface_notice};
+use crate::bus::{Extra, joined};
 use crate::record::{
-    AgentId, Authored, Display, LocalTranscript, NonEmpty, PostId, SeedKind, Voice, notice,
+    AgentId, Authored, Display, LocalTranscript, NonEmpty, Post, PostId, SeedKind, Sender, Voice,
 };
 use crate::shell_eval::surface::completion_display;
 
@@ -29,8 +29,8 @@ pub(super) fn join(body: &mut Body, id: AgentId) {
     body.failures.extend(body.nursery.join(id));
 }
 
-fn vet(state: &EngineState, input: &Input) -> bool {
-    let Input::Surface { done: Some(done) } = input else {
+fn vet(state: &EngineState, extra: Option<&Extra>) -> bool {
+    let Some(Extra::Done(done)) = extra else {
         return true;
     };
     matches!(state, EngineState::Live { engine } if engine
@@ -42,12 +42,14 @@ fn vet(state: &EngineState, input: &Input) -> bool {
 pub(super) fn prepare(
     state: &EngineState,
     nursery: &Nursery,
-    inputs: &NonEmpty<(PostId, Input)>,
+    posts: &NonEmpty<(PostId, Post)>,
+    extra: Option<&Extra>,
     into: impl FnOnce(String, Voice, Option<String>) -> LocalTranscript,
 ) -> Vec<Authored> {
-    if !vet(state, &inputs.first.1) {
+    if !vet(state, extra) {
         return Vec::new();
     }
+    let text = joined(posts.iter().map(|(_, post)| post));
     let Some((
         display,
         Prompt {
@@ -55,7 +57,7 @@ pub(super) fn prepare(
             voice,
             preface,
         },
-    )) = admit(nursery, &inputs.first.1, &inputs.rest)
+    )) = admit(nursery, &posts.first.1.sender, text, extra)
     else {
         return Vec::new();
     };
@@ -66,56 +68,39 @@ pub(super) fn prepare(
         .collect()
 }
 
-pub(super) fn admit(
+/// The prompt `text` makes, and what to show with it; `None` declines it.
+fn admit(
     nursery: &Nursery,
-    head: &Input,
-    rest: &[(PostId, Input)],
+    sender: &Sender,
+    text: String,
+    extra: Option<&Extra>,
 ) -> Option<(Option<Display>, Prompt)> {
-    let (display, text, voice, preface) = match head {
-        Input::Human { text, preface } => {
-            let mut text = text.clone();
-            for (_, input) in rest {
-                let Input::Human { text: fragment, .. } = input else {
-                    unreachable!("only human input forms a run");
-                };
-                text.push('\n');
-                text.push_str(fragment);
-            }
-            (None, text, Voice::Human, preface.clone())
+    let voice = match sender {
+        Sender::Human { .. } | Sender::Seed(SeedKind::Prompt) => Voice::Human,
+        Sender::Report { child } if !nursery.contains(*child) => return None,
+        Sender::Seed(SeedKind::Continue) | Sender::Report { .. } | Sender::Surface => {
+            Voice::Harness
         }
-        Input::Seed { kind, text } => (
-            None,
-            text.clone(),
-            match kind {
-                SeedKind::Prompt => Voice::Human,
-                SeedKind::Continue => Voice::Harness,
-            },
-            None,
-        ),
-        Input::Task(message) => (None, message.text.clone(), Voice::Peer, None),
-        Input::Message(message) => (None, message.render(), Voice::Peer, None),
-        Input::Child {
-            id,
+        Sender::Agent { .. } => Voice::Peer,
+        Sender::Wakeup { .. } => Voice::Wakeup,
+        Sender::Command(_) => return None,
+    };
+    let preface = match sender {
+        Sender::Human { preface } => preface.clone(),
+        _ => None,
+    };
+    let display = match extra {
+        Some(Extra::Ended {
             name,
-            status,
+            outcome,
             elapsed,
-        } => {
-            if !nursery.contains(*id) {
-                return None;
-            }
-            let text = notice(name, status, *elapsed);
-            let display = Display::SubagentDone {
-                name: name.to_string(),
-                outcome: status.as_ref().map(|_| ()),
-                elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
-            };
-            (Some(display), text, Voice::Harness, None)
-        }
-        Input::Wakeup { text, .. } => (None, text.clone(), Voice::Wakeup, None),
-        Input::Surface { done } => {
-            let display = done.clone().map(completion_display);
-            (display, surface_notice(done.as_ref()), Voice::Harness, None)
-        }
+        }) => Some(Display::SubagentDone {
+            name: name.to_string(),
+            outcome: outcome.as_ref().map(|_| ()),
+            elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        }),
+        Some(Extra::Done(done)) => Some(completion_display(done.clone())),
+        Some(Extra::Command(_)) | None => None,
     };
     Some((
         display,
@@ -129,11 +114,16 @@ pub(super) fn admit(
 
 #[cfg(test)]
 impl crate::agent::Agent {
-    pub(crate) fn prompt_for_input(&self, input: &Input) -> Option<Prompt> {
-        if !vet(&self.state, input) {
+    pub(crate) fn prompt_for_input(
+        &self,
+        sender: &Sender,
+        text: &str,
+        extra: Option<&Extra>,
+    ) -> Option<Prompt> {
+        if !vet(&self.state, extra) {
             return None;
         }
-        admit(&self.body.nursery, input, &[]).map(|(_, prompt)| prompt)
+        admit(&self.body.nursery, sender, text.into(), extra).map(|(_, prompt)| prompt)
     }
 }
 

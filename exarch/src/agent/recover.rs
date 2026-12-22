@@ -6,12 +6,12 @@ use super::location::Location;
 use super::nursery::{Joined, Teardown};
 use super::spawn::PendingOwner;
 use super::{LaunchConfig, LaunchEngine};
-use crate::bus::{AgentAddress, AgentIdentity, AgentLog, AgentMailbox, Input, Publisher, Run};
+use crate::bus::{AgentAddress, AgentIdentity, AgentLog, AgentMailbox, Publisher, Run};
 use crate::provider::Provider;
 use crate::record::context::Context;
 use crate::record::recover::{Due, Outcome, ResumeOptions, ValidatedTree, instant};
 use crate::record::{
-    AgentId, Cause, Decision, PostId, Replay, Resumed, ScheduleOrigin, Sender, Started, Unavailable,
+    AgentId, Cause, Decision, Replay, Resumed, ScheduleOrigin, Started, Unavailable,
 };
 use crate::schedule::{CronSchedule, Trigger};
 use ral_core::process::{RootCause, SessionScope};
@@ -286,7 +286,7 @@ impl PreparedRun {
         let log = AgentLog::born(run.emitter(FIRST_ID), dir, &owner.started, &commit, None);
         let fleet = self.fleet.install(run);
         owner.attempt();
-        let mailbox = AgentMailbox::new(owner.identity(&fleet, None), None);
+        let mailbox = AgentMailbox::new(owner.identity(&fleet, None));
         let (pending, thread) = owner.into_owner(fleet, mailbox, log, None);
         let (mut agent, engine) = pending.unlaunched();
         drop(thread);
@@ -296,12 +296,11 @@ impl PreparedRun {
         Ok(agent)
     }
 
-    /// `contexts` holds every open agent's, `seeds` the post each seeded one awaits.
+    /// `contexts` holds every open agent's.
     pub(crate) fn assemble(
         self,
         run: Arc<Run>,
         mut contexts: BTreeMap<AgentId, Context>,
-        seeds: &[(AgentId, PostId)],
     ) -> Assembled {
         let Self {
             fleet,
@@ -323,17 +322,13 @@ impl PreparedRun {
                     .get(parent)
                     .expect("parents are assembled first")
             });
-            let initial = seeds
-                .iter()
-                .find(|(agent, _)| *agent == id)
-                .map(|&(_, post)| (post, seed_input(&fleet.log, id, post)));
             let log = AgentLog::recovered(
                 fleet.log.emitter(id),
                 &prepared.started,
                 contexts.remove(&id).expect("an open life has a context"),
             );
             prepared.attempt();
-            let mailbox = AgentMailbox::new(prepared.identity(&fleet, parent), initial);
+            let mailbox = AgentMailbox::new(prepared.identity(&fleet, parent));
             let (owner, thread) =
                 prepared.into_owner(fleet.clone(), mailbox, log, resumed.get(&id).copied());
             threads.insert(id, (owner.agent().address().clone(), thread));
@@ -372,17 +367,6 @@ impl PreparedRun {
             fleet.adopt(address, thread);
         }
         assembled
-    }
-}
-
-fn seed_input(run: &Run, agent: AgentId, id: PostId) -> Input {
-    let post = run.post(agent, id).expect("a seed is pending");
-    let Sender::Seed(kind) = post.sender else {
-        unreachable!("only a seed is reserved or staged at launch")
-    };
-    Input::Seed {
-        kind,
-        text: post.text,
     }
 }
 

@@ -1,11 +1,10 @@
 //! The owner's loop: a poll of the state, then one act on it.
 
 use super::super::Lease;
-use super::super::desk::Queued;
 use super::super::run::{Guard, State};
 use super::queue::{grouped, waiting};
-use super::{Admission, AgentIdentity, AgentMailbox, Hand, Input, RebindRequest, Unit};
-use crate::record::{AgentId, Cause, JobId, LocalControl, LocalRow, Mail, NonEmpty, PostId};
+use super::{Admission, AgentIdentity, AgentMailbox, Hand, RebindRequest, Unit};
+use crate::record::{AgentId, Cause, JobId, LocalControl, LocalRow, Mail, NonEmpty, Post, Sender};
 use ral_core::process::CancelCause;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -27,17 +26,10 @@ pub(crate) enum Next<'a> {
     Rebind(RebindRequest),
 }
 
-/// The item next to be lent.
-#[derive(Clone, Copy)]
-enum Front {
-    Join(AgentId),
-    Post(PostId),
-}
-
 enum Step {
     Ended,
     Rebind,
-    Lend(Front),
+    Lend(Box<Unit>),
     Rung,
     Settle {
         job: JobId,
@@ -53,24 +45,23 @@ enum Step {
     },
 }
 
-/// Whether an open job, a command, or `me`'s admission lets `item` be taken up.
-fn admits(me: &AgentIdentity, mail: &Mail, released: bool, post: PostId, item: &Queued) -> bool {
+/// Whether an open job, a command, or `me`'s admission lets `post` be taken up.
+fn admits(me: &AgentIdentity, mail: &Mail, released: bool, post: &Post) -> bool {
     if mail.job().is_some() {
         return true;
     }
-    match item {
-        Queued::Command(_) | Queued::Input(Input::Child { .. } | Input::Seed { .. }) => true,
-        Queued::Input(input) => match me.admission {
-            Admission::Free => true,
-            Admission::Gated => released,
-            Admission::Parent { .. } => {
-                matches!(input, Input::Human { .. } | Input::Wakeup { .. })
-                    || Mail::by_parent(
-                        me.parent.as_ref().map(super::AgentAddress::id),
-                        mail.post(post).expect("a queued post is pending"),
-                    )
+    match post.sender {
+        Sender::Command(_) | Sender::Report { .. } | Sender::Seed(_) => true,
+        Sender::Human { .. } | Sender::Agent { .. } | Sender::Wakeup { .. } | Sender::Surface => {
+            match me.admission {
+                Admission::Free => true,
+                Admission::Gated => released,
+                Admission::Parent { .. } => {
+                    matches!(post.sender, Sender::Human { .. } | Sender::Wakeup { .. })
+                        || Mail::by_parent(me.parent.as_ref().map(super::AgentAddress::id), post)
+                }
             }
-        },
+        }
     }
 }
 
@@ -88,25 +79,27 @@ fn poll(state: &State, me: &AgentIdentity, live: bool, owing: bool) -> Step {
         return Step::Rebind;
     }
     let mail = control.mail();
-    let post = waiting(mail, desk)
-        .find(|&(id, _)| admits(me, mail, desk.released, id, &desk.payloads[&id]))
-        .map(|(id, _)| id);
+    let run =
+        grouped(waiting(mail, desk).skip_while(|(_, post)| !admits(me, mail, desk.released, post)))
+            .next();
     // A seed precedes a ring, and so does a join served ahead of it.
-    let seed =
-        post.is_some_and(|id| matches!(desk.payloads[&id], Queued::Input(Input::Seed { .. })));
+    let seed = run
+        .as_ref()
+        .is_some_and(|run| matches!(run.first.1.sender, Sender::Seed(_)));
     let front = desk
         .joins
         .front()
         .copied()
-        .map(Front::Join)
-        .or_else(|| post.map(Front::Post));
+        .map(Unit::Join)
+        .or_else(|| run.map(|run| desk.unit(run)));
+    let queued = front.is_some();
     let rung = !desk.rung.is_empty();
     if let Some(front) = front
         && (seed || !rung)
         && !state.held
     {
         return if state.attached(me.id) {
-            Step::Lend(front)
+            Step::Lend(Box::new(front))
         } else {
             Step::Ended
         };
@@ -115,7 +108,7 @@ fn poll(state: &State, me: &AgentIdentity, live: bool, owing: bool) -> Step {
         return Step::Rung;
     }
     // Nothing is queued behind a hold, and no helper is owed.
-    let idle = front.is_none() && !owing;
+    let idle = !queued && !owing;
     // Schedules hold a returning agent's job open.
     let scheduled =
         me.returns && (me.parent.is_some() || mail.answering()) && !control.schedules().is_empty();
@@ -162,29 +155,18 @@ impl Guard<'_> {
         }
     }
 
-    fn lend(&mut self, me: &AgentIdentity, front: Front) -> (Unit, Option<Lease>) {
-        let group = match front {
-            Front::Join(_) => None,
-            Front::Post(first) => {
-                let mail = self.log.control(me.id).expect("a live owner").mail();
-                let desk = &self.desks[&me.id];
-                let posts = waiting(mail, desk).skip_while(move |&(id, _)| id != first);
-                grouped(posts).next().map(super::queue::Group::ids)
-            }
-        };
+    /// Mark `unit` in hand; an input opens an exchange.
+    fn lend(&mut self, me: &AgentIdentity, unit: &Unit) -> Option<Lease> {
         let desk = self
             .desks
             .get_mut(&me.id)
             .expect("a live owner has its desk");
-        let unit = match (front, group) {
-            (Front::Join(helper), _) => Unit::Join(helper),
-            (Front::Post(_), group) => desk.lend(group.expect("the front post is waiting")),
-        };
-        let exchange = matches!(unit, Unit::Input(_)).then(|| Lease::under(&me.home));
+        desk.lent.extend(unit.posts());
+        let exchange = matches!(unit, Unit::Input { .. }).then(|| Lease::under(&me.home));
         desk.exchange = exchange.as_ref().map(Lease::node);
         desk.active = true;
         desk.waiting_for_input = false;
-        (unit, exchange)
+        exchange
     }
 }
 
@@ -212,12 +194,12 @@ impl AgentMailbox {
                     let desk = guard.desks.get_mut(&me.id).expect("polled");
                     return Next::Rebind(desk.rebind.take().expect("polled"));
                 }
-                Step::Lend(front) => {
-                    let (unit, exchange) = guard.lend(me, front);
+                Step::Lend(unit) => {
+                    let exchange = guard.lend(me, &unit);
                     drop(guard);
                     let hand = Hand {
                         mailbox: self,
-                        units: VecDeque::from([unit]),
+                        units: VecDeque::from([*unit]),
                     };
                     return match exchange {
                         Some(exchange) => Next::Take { hand, exchange },

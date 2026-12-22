@@ -13,11 +13,11 @@ fn a_preface_heads_a_run_of_its_own_and_no_human_projection_shows_it() {
     assert_eq!(depth(&mailbox, Source::User), 2);
     assert!(matches!(
         take(&mut mailbox).0,
-        Input::Human { text, preface: None } if text == "first"
+        (Post { sender: Sender::Human { preface: None }, text }, _) if text == "first"
     ));
     assert!(matches!(
         take(&mut mailbox).0,
-        Input::Human { text, preface: Some(preface) }
+        (Post { sender: Sender::Human { preface: Some(preface) }, text }, _)
             if text == "second\nthird" && preface == "the folders changed"
     ));
 }
@@ -33,8 +33,8 @@ fn drain_never_coalesces_across_a_preface() {
     assert!(matches!(
         drain(&mut mailbox).as_slice(),
         [
-            Taken::Input(Input::Human { text: a, preface: None }),
-            Taken::Input(Input::Human { text: bc, preface: Some(p) }),
+            Taken::Input(Post { sender: Sender::Human { preface: None }, text: a }),
+            Taken::Input(Post { sender: Sender::Human { preface: Some(p) }, text: bc }),
         ] if a == "a" && bc == "b\nc" && p == "p"
     ));
 }

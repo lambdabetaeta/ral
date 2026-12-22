@@ -486,7 +486,7 @@ fn tree(run: &OwnDir) -> Host {
         text: "test decision".into(),
     }));
     root.address()
-        .message(first.address(), "a second task".into(), |_| rows.clone())
+        .message(first.address(), "a second task", |_| rows.clone())
         .unwrap();
     first.address().close(Cause::Ended, None).unwrap();
     drop(first);

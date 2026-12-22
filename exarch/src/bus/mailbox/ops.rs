@@ -1,17 +1,16 @@
 //! One agent's operations on itself and on what it spawned: each locks once.
 
-use super::super::desk::Queued;
 use super::super::run::Guard;
 use super::super::seam::rows_of;
 use super::super::{ScheduleId, surface_notice};
-use super::queue::{Group, joined, pending};
+use super::queue::{grouped, joined};
 use super::{
-    Admission, AgentAddress, Command, Ended, Gate, Input, RebindMode, RebindOutcome, RebindRequest,
+    Admission, AgentAddress, Command, Ended, Extra, Gate, RebindMode, RebindOutcome, RebindRequest,
     Refused,
 };
 use crate::record::{
     Authored, JobId, LocalControl, LocalPost, LocalRow, LocalSender, NonEmpty, PostId,
-    Presentation, Schedule, ScheduleOrigin, Unavailable,
+    Presentation, Schedule, ScheduleOrigin, Sender, Unavailable,
 };
 use ral_core::authority::policy::GrantStack;
 use ral_core::path::CwdPath;
@@ -48,13 +47,13 @@ impl Guard<'_> {
     /// Withdraw the pending human runs, lent ones too: their texts and the line.
     fn recall(&mut self, owner: &AgentAddress) -> Result<(Vec<String>, Option<u64>), Unavailable> {
         let mail = self.view(&owner.0)?.control.mail();
-        let runs: Vec<_> = pending(mail)
-            .filter_map(|group| match group {
-                Group::Run(run) => Some(run),
-                Group::One(_) => None,
-            })
+        let runs: Vec<_> = grouped(mail.pending())
+            .filter(|run| matches!(run.first.1.sender, Sender::Human { .. }))
             .collect();
-        let texts = runs.iter().map(joined).collect();
+        let texts = runs
+            .iter()
+            .map(|run| joined(run.iter().map(|&(_, post)| post)))
+            .collect();
         let posts = NonEmpty::collect(runs.iter().flatten().map(|(id, _)| *id));
         let written = posts
             .map(|posts| {
@@ -84,13 +83,13 @@ impl Guard<'_> {
 }
 
 impl AgentAddress {
-    /// Post `post`, carrying `item`, and return once it is durable.
-    fn queue_external(&self, post: LocalPost, item: Queued) -> Result<PostId, Refused> {
+    /// Post `post`, with its `extra`, and return once it is durable.
+    fn queue_external(&self, post: LocalPost, extra: Option<Extra>) -> Result<PostId, Refused> {
         let commit = {
             let mut guard = self.run().lock()?;
             let _ = guard.owner(self.id(), self.scope_node())?;
             let posted = line(LocalControl::Posted(post), Vec::new());
-            guard.local(self.id(), posted, None, Some(item))?
+            guard.local(self.id(), posted, None, extra)?
         };
         #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::PostCommitted);
@@ -105,17 +104,12 @@ impl AgentAddress {
             sender: LocalSender::Command(command.verb()),
             text: command.to_string(),
         };
-        self.queue_external(post, Queued::Command(command))
+        self.queue_external(post, Some(Extra::Command(command)))
     }
 
     pub(crate) fn steer(&self, text: String, preface: Option<String>) -> Result<PostId, Refused> {
-        let post = LocalPost {
-            sender: LocalSender::Human {
-                preface: preface.clone(),
-            },
-            text: text.clone(),
-        };
-        self.queue_external(post, Queued::Input(Input::Human { text, preface }))
+        let sender = LocalSender::Human { preface };
+        self.queue_external(LocalPost { sender, text }, None)
     }
 
     /// Commits `[Posted] + tail` iff the agent is live and `generation` current.
@@ -141,7 +135,7 @@ impl AgentAddress {
                 self.id(),
                 line(LocalControl::Posted(post), tail),
                 None,
-                Some(Queued::Input(Input::Surface { done })),
+                done.map(Extra::Done),
             );
         }
     }
@@ -415,8 +409,7 @@ impl AgentAddress {
             return Ok(false);
         }
         let agent = self.id();
-        let wakeup = Queued::Input(Input::Wakeup { text: text.clone() });
-        let _ = guard.decide(agent, None, Some((agent, wakeup)), now, |pre| {
+        let _ = guard.decide(agent, None, None, now, |pre| {
             pre.fire(agent, label, next, text)
         })?;
         drop(guard);

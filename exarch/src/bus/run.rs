@@ -1,8 +1,8 @@
 //! The run and its one lock: the log, the desks of the living, and the volatile marks beside them.
 
-use super::desk::{Desk, Queued, View};
+use super::desk::{Desk, View};
 use super::emitter::Publisher;
-use super::mailbox::AgentIdentity;
+use super::mailbox::{AgentIdentity, Extra};
 use super::seam::{Born, Emitter, Reader};
 use crate::app::now_unix_ms;
 use crate::failure::{ExarchFailure, RecordingFailure, RecordingStage};
@@ -10,8 +10,8 @@ use crate::provider::Usage;
 use crate::record::context::Context;
 use crate::record::{
     AgentId, AppendError, Appended, Cause, Commit, ControlState, Cursor, Decision, End, Failure,
-    Line, LocalRow, Log, NonEmpty, Post, PostId, Pre, ReadStep, Refusal, Resumed, Snapshot,
-    Transient, Unavailable,
+    Line, LocalRow, Log, NonEmpty, PostId, Pre, ReadStep, Refusal, Resumed, Snapshot, Transient,
+    Unavailable,
 };
 #[cfg(test)]
 use crate::record::{Draft, recover::Unwritten};
@@ -97,13 +97,14 @@ impl State {
         Ok(())
     }
 
-    /// Posts that left the mail take their payloads with them.
-    fn prune_payloads(&mut self) {
+    /// Posts that left the mail take their marks and extras with them.
+    fn prune_desks(&mut self) {
         let log = &self.log;
         for (&agent, desk) in &mut self.desks {
             let mail = log.control(agent).map(ControlState::mail);
-            desk.payloads
-                .retain(|&post, _| mail.is_some_and(|mail| mail.post(post).is_some()));
+            let pending = |post| mail.is_some_and(|mail| mail.post(post).is_some());
+            desk.lent.retain(|&post| pending(post));
+            desk.extras.retain(|&post, _| pending(post));
         }
     }
 
@@ -210,13 +211,13 @@ impl Guard<'_> {
         })
     }
 
-    /// Append, drop the payloads of posts that left the mail, install `arrival`
-    /// under the post it became, and publish the slices.
+    /// Append, forget the posts that left the mail, keep `arrival` under the
+    /// post it became, and publish the slices.
     pub(super) fn append(
         &mut self,
         line: Line,
         context: Option<&mut Context>,
-        arrival: Option<(AgentId, Queued)>,
+        arrival: Option<(AgentId, Extra)>,
     ) -> Result<Appended, Unavailable> {
         self.append_at(line, context, arrival, now_unix_ms())
     }
@@ -227,12 +228,12 @@ impl Guard<'_> {
         agent: AgentId,
         rows: NonEmpty<LocalRow>,
         context: Option<&mut Context>,
-        arrival: Option<Queued>,
+        arrival: Option<Extra>,
     ) -> Result<Commit, Unavailable> {
         let mut appended = self.append(
             Line::Local { agent, rows },
             context,
-            arrival.map(|queued| (agent, queued)),
+            arrival.map(|extra| (agent, extra)),
         )?;
         Ok(appended
             .commits
@@ -244,7 +245,7 @@ impl Guard<'_> {
         &mut self,
         line: Line,
         context: Option<&mut Context>,
-        arrival: Option<(AgentId, Queued)>,
+        arrival: Option<(AgentId, Extra)>,
         at: u64,
     ) -> Result<Appended, Unavailable> {
         self.run.health()?;
@@ -254,12 +255,20 @@ impl Guard<'_> {
             Ok(appended) => {
                 let run = self.run;
                 let state = &mut **self;
-                state.prune_payloads();
-                if let Some((agent, queued)) = arrival
+                state.prune_desks();
+                for commit in &appended.commits {
+                    let (agent, post) = (commit.agent(), PostId::of(commit));
+                    if state.log.post(agent, post).is_some()
+                        && let Some(desk) = state.desks.get_mut(&agent)
+                    {
+                        desk.waiting_for_input = false;
+                    }
+                }
+                if let Some((agent, extra)) = arrival
                     && let Some(commit) = appended.commits.iter().find(|c| c.agent() == agent)
                     && let Some(desk) = state.desks.get_mut(&agent)
                 {
-                    desk.enqueue(PostId::of(commit), queued);
+                    let _ = desk.extras.insert(PostId::of(commit), extra);
                 }
                 state.publish(&run.publisher, &appended.commits);
                 Ok(appended)
@@ -277,7 +286,7 @@ impl Guard<'_> {
         &mut self,
         agent: AgentId,
         context: Option<&mut Context>,
-        arrival: Option<(AgentId, Queued)>,
+        arrival: Option<(AgentId, Extra)>,
         at: u64,
         build: impl FnOnce(&Pre<'_>) -> Result<Decision, Refusal>,
     ) -> Result<Appended, Unavailable> {
@@ -571,11 +580,6 @@ impl Run {
         let guard = self.lock()?;
         self.health()?;
         Ok(guard.log.retained_helpers())
-    }
-
-    /// The pending post `id` of `agent`.
-    pub(crate) fn post(&self, agent: AgentId, id: PostId) -> Option<Post> {
-        self.lock().ok()?.log.post(agent, id).cloned()
     }
 
     pub(crate) fn has_head(&self, agent: AgentId) -> bool {

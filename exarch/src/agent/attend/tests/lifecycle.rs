@@ -3,6 +3,8 @@
 use super::*;
 use crate::agent::arrival::join;
 use crate::agent::nursery::{Joined, Teardown};
+use crate::bus::Extra;
+use crate::record::Post;
 use crate::record::{PostId, RECORD, Sender};
 use ral_core::process::CancelCause;
 use std::sync::Arc;
@@ -32,8 +34,17 @@ fn next_child(parent: &mut Agent) -> (crate::record::AgentId, Status<FOValue>) {
     else {
         panic!("a parent takes the report")
     };
-    let (_, unit) = hand.take(Then::Nothing, Vec::new()).unwrap().unwrap();
-    let Input::Child { id, status, .. } = single_input(unit) else {
+    let (_, unit) = hand.take(Then::Nothing, Vec::new(), None).unwrap().unwrap();
+    let (
+        Post {
+            sender: Sender::Report { child: id },
+            ..
+        },
+        Some(Extra::Ended {
+            outcome: status, ..
+        }),
+    ) = single_input(unit)
+    else {
         panic!("a child report")
     };
     (id, status)
@@ -81,11 +92,11 @@ fn an_unread_parent_follow_up_remains_owed_after_the_current_reply() {
     handle.inspect(|view| assert!(view.owes())).unwrap();
     assert_eq!(handle.queued_posts(), pending);
     assert!(
-        matches!(drain_one(&mut parent.mailbox), Input::Child { id, status: Status::Replied(FOValue::Unit), .. } if id == helper.id())
+        matches!(drain_one(&mut parent.mailbox), (Post { sender: Sender::Report { child }, .. }, Some(Extra::Ended { outcome: Status::Replied(FOValue::Unit), .. })) if child == helper.id())
     );
     close(&helper);
     assert!(
-        matches!(drain_one(&mut parent.mailbox), Input::Child { id, status: Status::Failed(Cause::Ended), .. } if id == helper.id())
+        matches!(drain_one(&mut parent.mailbox), (Post { sender: Sender::Report { child }, .. }, Some(Extra::Ended { outcome: Status::Failed(Cause::Ended), .. })) if child == helper.id())
     );
 }
 
@@ -341,9 +352,9 @@ fn human_posts_coalesce_across_an_unconsumed_join() {
     else {
         panic!("human run")
     };
-    let Some(Unit::Input(inputs)) = hand.front() else {
+    let Some(Unit::Input { posts: inputs, .. }) = hand.front() else {
         panic!("an input run")
     };
     assert_eq!(inputs.iter().count(), 2);
-    drop(hand.take(Then::Nothing, Vec::new()).unwrap());
+    drop(hand.take(Then::Nothing, Vec::new(), None).unwrap());
 }

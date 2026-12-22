@@ -9,9 +9,11 @@
 
 use super::surface::{Decoded, Surface, decode_surface};
 use super::*;
-use crate::bus::{Emitter, FleetBus, Input, Run, Then, Unit};
+use crate::bus::Extra;
+use crate::bus::{Emitter, FleetBus, Run, Then, Unit};
 use crate::card::Change;
 use crate::card::Row;
+use crate::record::Sender;
 use crate::record::{AgentId, Decision, Started};
 use ral_core::authority::grant::value::{FsTable, Grant};
 use ral_core::carrier::IdentityTransport;
@@ -636,14 +638,14 @@ fn a_failed_spawn_wakes_the_model_with_its_failure() {
         {
             let mut hand = session.mailbox.drain();
             if hand.front().is_some() {
-                let Some((_, Unit::Input(posts))) = hand.take(Then::Nothing, vec![]).unwrap()
+                let Some((_, Unit::Input { posts, extra })) =
+                    hand.take(Then::Nothing, vec![], None).unwrap()
                 else {
                     panic!("expected an input from the failed worker");
                 };
-                let Input::Surface { done } = posts.first.1 else {
-                    panic!("expected a surface from the failed worker");
-                };
-                break crate::bus::surface_notice(done.as_ref());
+                assert_eq!(posts.first.1.sender, Sender::Surface);
+                assert!(matches!(extra, Some(Extra::Done(_))));
+                break posts.first.1.text;
             }
         }
         assert!(

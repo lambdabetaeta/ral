@@ -1,9 +1,11 @@
 use super::*;
 use crate::agent::TestLaunch;
 use crate::agent::testkit::*;
-use crate::bus::{Input, Signal};
+use crate::bus::Extra;
+use crate::bus::Signal;
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{Control, Display, NonEmpty, Record, Transcript, Voice};
+use crate::record::{Post, Sender};
 use ral_core::carrier::{Disconnect, Transport};
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, SessionScope};
@@ -24,7 +26,7 @@ fn human_exchange(agent: &mut Agent, text: &str) -> AgentOutcome {
 }
 
 fn fixture_message(from: &crate::bus::AgentAddress, to: &crate::bus::AgentAddress, text: &str) {
-    from.message(to, text.into(), |posted| {
+    from.message(to, text, |posted| {
         assert!(posted, "fixture message should be admitted");
         NonEmpty::one(
             Forensic::SystemNote {
@@ -337,21 +339,19 @@ fn a_reading_worker_probe_never_replaces_or_ends_the_owner() {
         .disconnect(Disconnect::Lost(ConnectionFailure::Closed(
             ConnectionClosed::TransportDropped,
         )));
+    assert!(agent.prompt_for_input(&Sender::Surface, "", None).is_some());
     assert!(
         agent
-            .prompt_for_input(&Input::Surface { done: None })
-            .is_some()
-    );
-    assert!(
-        agent
-            .prompt_for_input(&Input::Surface {
-                done: Some(DoneEvent {
+            .prompt_for_input(
+                &Sender::Surface,
+                "",
+                Some(&Extra::Done(DoneEvent {
                     id: WorkerId(1),
                     title: "unreadable".into(),
-                    elapsed_ms: 0,
+                    elapsed_ms: 1,
                     outcome: Done::Ok(()),
-                })
-            })
+                })),
+            )
             .is_none()
     );
     assert!(agent.address().is_live());
@@ -377,7 +377,7 @@ fn a_helper_payment_retires_its_timers_and_keeps_the_parent_notice() {
     helper.report(Status::Replied(FOValue::Unit));
     assert!(schedules(&helper).is_empty());
     assert!(
-        matches!(drain_one(&mut root.mailbox), Input::Child { id, status: Status::Replied(FOValue::Unit), .. } if id == helper.id())
+        matches!(drain_one(&mut root.mailbox), (Post { sender: Sender::Report { child }, .. }, Some(Extra::Ended { outcome: Status::Replied(FOValue::Unit), .. })) if child == helper.id())
     );
     close(&helper);
 }
@@ -392,7 +392,13 @@ fn failed_payment_never_changes_a_fold_and_never_posts_to_the_parent() {
             child.report(Status::Replied(FOValue::Unit));
             assert!(matches!(
                 drain_one(&mut parent.mailbox),
-                Input::Child { .. }
+                (
+                    Post {
+                        sender: Sender::Report { .. },
+                        ..
+                    },
+                    Some(Extra::Ended { .. })
+                )
             ));
         }
         let handle = child.address();

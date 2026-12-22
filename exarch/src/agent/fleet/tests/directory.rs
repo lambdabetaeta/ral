@@ -2,9 +2,10 @@ use super::*;
 use crate::agent::fleet::Name;
 use crate::agent::roster;
 use crate::agent::testkit::{take_job, take_task};
-use crate::bus::{AgentAddress, Input, Next, Then, Unit};
+use crate::bus::{AgentAddress, Next, Then, Unit};
 use crate::enquiry::RosterState;
 use crate::record::{AgentId, Cause, Status};
+use crate::record::{Post, Sender};
 use ral_core::data::FOValue;
 use ral_core::process::CancelCause;
 use std::sync::Barrier;
@@ -223,7 +224,16 @@ fn stopping_an_exchange_spares_the_helper_subtree_and_the_next_exchange() {
     let grandchild = agent(&fleet, "grandchild", Some(&child));
     let (input, exchange) =
         take_job(&mut child.mailbox, false).expect("the birth task starts an exchange");
-    assert!(matches!(input, Input::Task(_)));
+    assert!(matches!(
+        input,
+        (
+            Post {
+                sender: Sender::Agent { .. },
+                ..
+            },
+            _
+        )
+    ));
     child.steer("queued".into(), None).unwrap();
     assert!(child.stop_current());
     assert_eq!(child.queued(), ["queued"]);
@@ -239,7 +249,7 @@ fn stopping_an_exchange_spares_the_helper_subtree_and_the_next_exchange() {
     else {
         panic!("the next prompt starts a fresh exchange");
     };
-    assert!(hand.take(Then::Nothing, vec![]).unwrap().is_some());
+    assert!(hand.take(Then::Nothing, vec![], None).unwrap().is_some());
     assert!(!next.is_cancelled());
 }
 
@@ -348,8 +358,8 @@ fn beginning_an_exchange_stamps_its_clock_without_observation_renewing_rest() {
     else {
         panic!("the human prompt is lent");
     };
-    assert!(matches!(hand.front(), Some(Unit::Input(posts))
-        if matches!(&posts.first.1, Input::Human { text, .. } if text == "hi")
+    assert!(matches!(hand.front(), Some(Unit::Input { posts, .. })
+        if matches!(&posts.first.1, Post { sender: Sender::Human { .. }, text } if text == "hi")
             && posts.rest.is_empty()));
     assert!(
         hand.address()
@@ -357,7 +367,7 @@ fn beginning_an_exchange_stamps_its_clock_without_observation_renewing_rest() {
             .unwrap(),
         "lending alone does not stamp the exchange"
     );
-    assert!(hand.take(Then::Job, vec![]).unwrap().is_some());
+    assert!(hand.take(Then::Job, vec![], None).unwrap().is_some());
     drop(hand);
     let handle = root.mailbox.address();
     let (resting, last_exchange) = handle

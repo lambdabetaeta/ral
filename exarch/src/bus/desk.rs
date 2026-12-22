@@ -1,26 +1,23 @@
 //! The volatile part of one living agent, and a borrowed view of the whole of it.
 
-use super::mailbox::{Command, Input, RebindRequest};
+use super::mailbox::{Extra, RebindRequest};
 use super::post::ScheduleId;
 use crate::provider::Selected;
 use crate::record::{AgentId, ControlState, Mail, Model, Node, PostId, Schedules, Status};
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, ScopeNode};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Instant;
-
-pub(super) enum Queued {
-    Input(Input),
-    Command(Command),
-}
 
 #[allow(
     clippy::struct_excessive_bools,
     reason = "independent loop observations and stop/release marks, not a shared phase"
 )]
 pub(super) struct Desk {
-    /// Payloads of the posts not in a hand, by post.
-    pub(super) payloads: BTreeMap<PostId, Queued>,
+    /// The pending posts a `Hand` holds.
+    pub(super) lent: BTreeSet<PostId>,
+    /// Of pending posts, what each cannot say.
+    pub(super) extras: BTreeMap<PostId, Extra>,
     /// Helpers whose threads have ended.
     pub(super) joins: VecDeque<AgentId>,
     pub(super) home: ScopeNode,
@@ -40,13 +37,10 @@ pub(super) struct Desk {
 }
 
 impl Desk {
-    pub(super) fn new(
-        home: ScopeNode,
-        payloads: BTreeMap<PostId, Queued>,
-        waiting_for_input: bool,
-    ) -> Self {
+    pub(super) fn new(home: ScopeNode, waiting_for_input: bool) -> Self {
         Self {
-            payloads,
+            lent: BTreeSet::new(),
+            extras: BTreeMap::new(),
             joins: VecDeque::new(),
             home,
             exchange: None,
@@ -61,11 +55,6 @@ impl Desk {
             since: Instant::now(),
             last_exchange: None,
         }
-    }
-
-    pub(super) fn enqueue(&mut self, post: PostId, item: Queued) {
-        let _ = self.payloads.insert(post, item);
-        self.waiting_for_input = false;
     }
 
     pub(super) fn interrupt(&mut self) {

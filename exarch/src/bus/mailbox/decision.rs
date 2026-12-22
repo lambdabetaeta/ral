@@ -1,18 +1,17 @@
 //! Decisions that cross agents: each writes under one lock, then certifies and
 //! cancels outside it.
 
-use super::super::desk::Queued;
 use super::super::post::Source;
 use super::super::run::Guard;
 use super::super::seam::rows_of;
-use super::{Admission, AgentAddress, AgentIdentity, AgentMailbox, AgentMessage, Input, Refused};
+use super::{Admission, AgentAddress, AgentIdentity, AgentMailbox, Extra, Refused};
 use crate::app::now_unix_ms;
 use crate::bus::AgentLog;
 use crate::failure::notice;
 use crate::record::context::Context;
 use crate::record::{
     AgentId, Birth, BirthKind, Cause, Commit, Decision, Forensic, Line, LocalControl, LocalRow,
-    NonEmpty, PostId, Pre, Presentation, Refusal, Status, Unavailable,
+    NonEmpty, PostId, Pre, Presentation, Refusal, Started, Status, Unavailable,
 };
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, ScopeNode};
@@ -47,7 +46,7 @@ impl Guard<'_> {
         let lent = self
             .desks
             .get(&agent)
-            .is_some_and(|desk| !desk.payloads.contains_key(&post));
+            .is_some_and(|desk| desk.lent.contains(&post));
         (command && lent).then_some(()).ok_or(Unavailable::Ended)
     }
 
@@ -74,10 +73,10 @@ impl Guard<'_> {
         }
         let closed = self.log.subtree(id);
         let owes = self.view(&actor.0)?.owes();
-        let (text, item) = owes
+        let (text, extra) = owes
             .then(|| actor.report(Status::Failed(cause.clone())))
             .unzip();
-        let arrival = actor.parent_id().zip(item);
+        let arrival = actor.parent_id().zip(extra);
         let line = self
             .decide(id, None, arrival, now_unix_ms(), |pre| {
                 pre.close(id, take, cause, text)
@@ -131,24 +130,26 @@ impl AgentAddress {
         Ok(())
     }
 
-    /// Write the newborn's birth and give it its desk, in one critical section:
-    /// the owner's end of the newborn and its slice of the line. `context` is
-    /// this agent's, which a birth that inherits needs.
+    /// Write the birth of `child`, by this agent, and give it its desk, in one
+    /// critical section: the owner's end of the newborn and its slice of the
+    /// line. `context` is this agent's, which a birth that inherits needs.
     pub(crate) fn birth(
         &self,
         child: AgentIdentity,
-        birth: Birth,
+        started: Started,
+        kind: BirthKind,
+        system: String,
+        rows: Vec<Presentation>,
         context: Option<&mut Context>,
     ) -> Result<(AgentMailbox, Commit), Unavailable> {
-        let task = match &birth.kind {
-            BirthKind::Helper { task, .. } => Some(AgentMessage {
-                from: self.id(),
-                from_name: self.name().into(),
-                text: task.clone(),
-            }),
-            BirthKind::New { .. } | BirthKind::Branch { .. } => None,
+        let birth = Birth {
+            child: child.id,
+            actor: self.id(),
+            started,
+            kind,
+            system,
+            rows,
         };
-        let newborn = birth.child;
         let born = {
             let mut guard = self.run().lock()?;
             guard.live(self.id(), self.scope_node())?;
@@ -159,12 +160,11 @@ impl AgentAddress {
                 .append(Line::Decision(Decision::Birth(birth)), context, None)?
                 .commits
                 .into_iter()
-                .find(|commit| commit.agent() == newborn)
+                .find(|commit| commit.agent() == child.id)
                 .expect("the birth includes the newborn slice");
             #[cfg(any(test, feature = "test-util"))]
             crate::crash::hit(crate::crash::Point::BirthCommitted);
-            let initial = task.map(|task| (PostId::of(&born), Input::Task(task)));
-            guard.seat(&child, initial);
+            guard.seat(&child);
             born
         };
         Ok((AgentMailbox(Self::new(child)), born))
@@ -180,16 +180,8 @@ impl AgentAddress {
         let (line, post) = {
             let mut guard = self.run().lock()?;
             guard.live(self.id(), self.scope_node())?;
-            let seed = Input::Seed {
-                kind,
-                text: text.clone(),
-            };
             let decision = Decision::Stage(NonEmpty::one((self.id(), kind, text)));
-            let appended = guard.append(
-                Line::Decision(decision),
-                None,
-                Some((self.id(), Queued::Input(seed))),
-            )?;
+            let appended = guard.append(Line::Decision(decision), None, None)?;
             drop(guard);
             (appended.number, PostId::of(&appended.commits[0]))
         };
@@ -202,7 +194,7 @@ impl AgentAddress {
     pub(crate) fn message(
         &self,
         target: &Self,
-        text: String,
+        text: &str,
         rows: impl FnOnce(bool) -> NonEmpty<Presentation>,
     ) -> Result<(), Refused> {
         let line = {
@@ -232,38 +224,33 @@ impl AgentAddress {
                 let _ = guard.local(self.id(), presentation(rows(false)), None, None)?;
                 return Err(refused);
             }
-            let message = AgentMessage {
-                from: self.id(),
-                from_name: self.name().into(),
-                text,
-            };
             let decision = Decision::Message {
                 actor: self.id(),
                 target: target.id(),
-                text: message.render(),
+                text: format!(
+                    "[EXARCH AGENT {} MESSAGE: {}]\n{text}\n[/EXARCH]",
+                    self.id(),
+                    self.name()
+                ),
                 rows: rows(true).into_iter().collect(),
             };
-            let item = Queued::Input(Input::Message(message));
-            guard
-                .append(Line::Decision(decision), None, Some((target.id(), item)))?
-                .number
+            guard.append(Line::Decision(decision), None, None)?.number
         };
         #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::MessageCommitted);
         self.run().certify(line).map_err(Refused::Unsynced)
     }
 
-    /// What the parent is told, and the payload it takes up.
-    fn report(&self, status: Status<FOValue>) -> (String, Queued) {
+    /// What the parent is told, and what that text cannot say.
+    fn report(&self, status: Status<FOValue>) -> (String, Extra) {
         let elapsed = self.elapsed();
         let text = notice(self.name(), &status, elapsed);
-        let item = Queued::Input(Input::Child {
-            id: self.id(),
+        let extra = Extra::Ended {
             name: Arc::clone(self.name_arc()),
-            status,
+            outcome: status,
             elapsed,
-        });
-        (text, item)
+        };
+        (text, extra)
     }
 
     pub(crate) fn deliver_report(&self, status: Status<FOValue>) -> Result<(), Unavailable> {
@@ -274,12 +261,12 @@ impl AgentAddress {
             if self.parent().is_none() && !view.mail().answering() {
                 return Ok(());
             }
-            let (text, item) = view.owes().then(|| self.report(status.clone())).unzip();
-            if let Some(parent) = self.parent().filter(|_| item.is_some()) {
+            let (text, extra) = view.owes().then(|| self.report(status.clone())).unzip();
+            if let Some(parent) = self.parent().filter(|_| extra.is_some()) {
                 guard.live(parent.id(), parent.scope_node())?;
             }
             let id = self.id();
-            let arrival = self.parent_id().zip(item);
+            let arrival = self.parent_id().zip(extra);
             guard
                 .decide(id, None, arrival, now_unix_ms(), |pre| {
                     pre.pay(id, status, text)

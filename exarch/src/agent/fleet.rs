@@ -263,20 +263,17 @@ impl Fleet {
         )
         .expect("fixture founding line");
         let fleet = prepared.install(log);
-        let mailbox = AgentMailbox::new(
-            AgentIdentity {
-                id: founder,
-                name: name.clone().into(),
-                started: std::time::Instant::now(),
-                parent: None,
-                fuel: 0,
-                home: fleet.registry.root.child(),
-                admission: crate::bus::Admission::Free,
-                returns: false,
-                journal: fleet.log.emitter(founder),
-            },
-            None,
-        );
+        let mailbox = AgentMailbox::new(AgentIdentity {
+            id: founder,
+            name: name.clone().into(),
+            started: std::time::Instant::now(),
+            parent: None,
+            fuel: 0,
+            home: fleet.registry.root.child(),
+            admission: crate::bus::Admission::Free,
+            returns: false,
+            journal: fleet.log.emitter(founder),
+        });
         fleet
             .log
             .emitter(founder)

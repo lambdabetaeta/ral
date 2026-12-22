@@ -1,29 +1,26 @@
 use super::*;
 use crate::bus::AgentLog;
-use crate::record::{Birth, BirthKind};
+use crate::record::BirthKind;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-/// Every pending post has its payload either on the desk or in `lent`.
+/// The desk marks exactly the pending posts in `lent`, and every pending
+/// command has its extra.
 fn assert_queue_is_mail(address: &AgentAddress, lent: &VecDeque<Unit>) {
     address
         .inspect(|view| {
             let desk = view.desk.expect("a live owner has its desk");
-            let lent: Vec<_> = lent
-                .iter()
-                .flat_map(|unit| match unit {
-                    Unit::Input(inputs) => inputs.iter().map(|(id, _)| *id).collect(),
-                    Unit::Command(id, _) => vec![*id],
-                    Unit::Join(_) => Vec::new(),
-                })
-                .collect();
+            let lent: Vec<_> = lent.iter().flat_map(Unit::posts).collect();
             let pending: Vec<_> = view.mail().pending().map(|(id, _)| id).collect();
-            assert!(desk.payloads.keys().all(|id| pending.contains(id)));
             assert!(
-                pending
+                desk.lent
                     .iter()
-                    .all(|id| desk.payloads.contains_key(id) != lent.contains(id))
+                    .eq(pending.iter().filter(|id| lent.contains(id)))
             );
+            assert!(desk.extras.keys().all(|id| pending.contains(id)));
+            assert!(view.mail().pending().all(|(id, post)| {
+                !matches!(post.sender, Sender::Command(_)) || desk.extras.contains_key(&id)
+            }));
         })
         .unwrap();
 }
@@ -43,7 +40,7 @@ fn queue_restoration_matches_the_fold_after_takes_recalls_and_unwinds() {
         let mut hand = root.drain();
         assert_queue_is_mail(&address, &hand.units);
         if round % 2 == 0 {
-            let _ = hand.take(Then::Nothing, Vec::new()).unwrap().unwrap();
+            let _ = hand.take(Then::Nothing, Vec::new(), None).unwrap().unwrap();
         } else {
             address.recall().unwrap();
         }
@@ -70,7 +67,9 @@ fn a_join_does_not_split_a_human_run() {
     };
     assert_eq!(hand.join().unwrap(), Some(AgentId::new(19)));
     drop(hand);
-    assert!(matches!(take(&mut root).0, Input::Human { text, .. } if text == "first\nsecond"));
+    assert!(
+        matches!(take(&mut root).0, (Post { sender: Sender::Human { .. }, text }, _) if text == "first\nsecond")
+    );
 }
 
 #[test]
@@ -112,15 +111,17 @@ fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
         returns: false,
         journal: run.emitter(id),
     };
-    let birth = Birth {
-        child: identity.id,
-        actor: actor.id(),
-        started: started("second"),
-        kind: BirthKind::New { command },
-        system: "system".into(),
-        rows: Vec::new(),
-    };
-    let (second, _) = actor.birth(identity, birth, None).unwrap();
+    let kind = BirthKind::New { command };
+    let (second, _) = actor
+        .birth(
+            identity,
+            started("second"),
+            kind,
+            "system".into(),
+            Vec::new(),
+            None,
+        )
+        .unwrap();
     drop(hand);
     let second = second.address();
     let written = || dir.read(crate::record::RECORD).unwrap();
@@ -215,18 +216,20 @@ fn newborn(parent: &AgentAddress) -> AgentMailbox {
         returns: true,
         journal: run.emitter(id),
     };
-    let birth = Birth {
-        child: identity.id,
-        actor: parent.id(),
-        started: started("newborn"),
-        kind: BirthKind::Helper {
-            task: "task".into(),
-            inherited: None,
-        },
-        system: "system".into(),
-        rows: Vec::new(),
+    let kind = BirthKind::Helper {
+        task: "task".into(),
+        inherited: None,
     };
-    let (child, _) = parent.birth(identity, birth, None).unwrap();
+    let (child, _) = parent
+        .birth(
+            identity,
+            started("newborn"),
+            kind,
+            "system".into(),
+            Vec::new(),
+            None,
+        )
+        .unwrap();
     child
 }
 

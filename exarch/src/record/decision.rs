@@ -90,6 +90,14 @@ impl BirthKind {
             Self::Branch { .. } => EnquiryAction::Branch,
         }
     }
+
+    pub(crate) fn inherited(&self) -> Option<&Inherited> {
+        match self {
+            Self::Helper { inherited, .. } => inherited.as_ref(),
+            Self::Branch { inherited, .. } => Some(inherited),
+            Self::New { .. } => None,
+        }
+    }
 }
 
 impl Birth {
@@ -99,14 +107,6 @@ impl Birth {
             BirthKind::Helper { .. } => Lineage::Helper { parent: actor },
             BirthKind::New { .. } => Lineage::New { actor },
             BirthKind::Branch { .. } => Lineage::Branch { actor },
-        }
-    }
-
-    pub(crate) fn inherited(&self) -> Option<&Inherited> {
-        match &self.kind {
-            BirthKind::Helper { inherited, .. } => inherited.as_ref(),
-            BirthKind::Branch { inherited, .. } => Some(inherited),
-            BirthKind::New { .. } => None,
         }
     }
 
@@ -277,7 +277,7 @@ impl Decision {
     /// opening. Every other transcript row of a decision opens a fresh agent's.
     fn context_agent(&self) -> Option<AgentId> {
         match self {
-            Self::Birth(birth) => birth.inherited().map(|_| birth.actor),
+            Self::Birth(birth) => birth.kind.inherited().map(|_| birth.actor),
             Self::Clear { owner: agent, .. }
             | Self::Rebind { owner: agent, .. }
             | Self::Open { agent, .. } => Some(*agent),
@@ -329,7 +329,7 @@ impl Decision {
                     .chain(part(actor, rows.iter().cloned()))
                     .chain([(child, started_row(birth.lineage(), started))])
                     .chain(task)
-                    .chain(born_rows(child, birth.inherited(), system))
+                    .chain(born_rows(child, birth.kind.inherited(), system))
                     .collect()
             }
             Self::Message {
@@ -986,7 +986,7 @@ impl Stepped {
                 "a birth needs an actor older than its child, not agent {actor} for agent {child}"
             )));
         }
-        if let Some(inherited) = birth.inherited() {
+        if let Some(inherited) = birth.kind.inherited() {
             let context = pre.context_of(actor)?;
             if context.linked() != inherited.turns || context.evictions() != inherited.evictions {
                 return Err(pre.refuse(format!(

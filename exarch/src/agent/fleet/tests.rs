@@ -1,8 +1,9 @@
 use super::{Fleet, Unborn};
 use crate::agent::testkit::{TestAgent, TestAgentSpec, marshalled_child, single_input, test_agent};
 use crate::agent::{Agent, TestLaunch};
-use crate::bus::{Input, Next, Then};
+use crate::bus::{Next, Then};
 use crate::record::Status;
+use crate::record::{Post, Sender};
 use ral_core::data::FOValue;
 use ral_core::process::CancelCause;
 use std::sync::Arc;
@@ -29,8 +30,17 @@ fn configured_helper_idle_reaches_the_child_mailbox() {
     let Next::Take { mut hand, exchange } = helper.mailbox.next(false) else {
         panic!("the birth task takes precedence over the idle limit");
     };
-    let (_, unit) = hand.take(Then::Job, vec![]).unwrap().unwrap();
-    assert!(matches!(single_input(unit), Input::Task(_)));
+    let (_, unit) = hand.take(Then::Job, vec![], None).unwrap().unwrap();
+    assert!(matches!(
+        single_input(unit),
+        (
+            Post {
+                sender: Sender::Agent { .. },
+                ..
+            },
+            _
+        )
+    ));
     assert!(!exchange.is_cancelled());
     drop(hand);
     helper

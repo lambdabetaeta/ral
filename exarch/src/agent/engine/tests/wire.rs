@@ -1,7 +1,8 @@
 use super::super::*;
 use crate::agent::enquiry::Dispatch;
 use crate::agent::{Agent, Factory as _};
-use crate::bus::{Input, Then, Unit};
+use crate::bus::Extra;
+use crate::bus::{Then, Unit};
 use crate::record::{Control, PostId, Record, Sender};
 use crate::test_helper::{FakeFactory, Guest};
 use ral_core::carrier::Host;
@@ -130,11 +131,13 @@ fn wire_engine_install_deferred_installs_the_sink_for_a_settled_spawn_worker() {
     let deadline = Instant::now() + Duration::from_secs(10);
     let completed = 'waiting: loop {
         let mut hand = owner.mailbox.drain();
-        while let Some((_, unit)) = hand.take(Then::Nothing, Vec::new()).unwrap() {
-            let Unit::Input(posts) = unit else {
+        while let Some((_, unit)) = hand.take(Then::Nothing, Vec::new(), None).unwrap() {
+            let Unit::Input { posts, extra } = unit else {
                 panic!("only the wire worker can post here");
             };
-            if matches!(&posts.first.1, Input::Surface { done: Some(_) }) {
+            if matches!(posts.first.1.sender, Sender::Surface)
+                && matches!(extra, Some(Extra::Done(_)))
+            {
                 break 'waiting posts.first.0;
             }
         }

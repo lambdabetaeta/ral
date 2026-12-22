@@ -1,20 +1,26 @@
 //! Lending: items taken off a desk, exclusively borrowed from the mailbox until
 //! they are taken or given back.
 
-use super::super::desk::{Desk, Queued};
+use super::super::desk::Desk;
+use super::super::post::Source;
 use super::super::run::Guard;
 use super::super::seam::rows_of;
-use super::queue::{Group, grouped, waiting};
-use super::{AgentAddress, AgentMailbox, Command, Input};
+use super::queue::{grouped, waiting};
+use super::{AgentAddress, AgentMailbox, Command, Extra};
 use crate::provider::Selected;
 use crate::record::context::Context;
-use crate::record::{AgentId, Authored, Commit, LocalControl, Mail, NonEmpty, PostId, Unavailable};
-use std::collections::{BTreeMap, VecDeque};
+use crate::record::{
+    AgentId, Authored, Commit, LocalControl, Mail, NonEmpty, Post, PostId, Unavailable,
+};
+use std::collections::VecDeque;
 use std::time::Instant;
 
 pub(crate) enum Unit {
-    /// A run of human posts under its head's preface, or one other input, as posted.
-    Input(NonEmpty<(PostId, Input)>),
+    /// A run of human posts under its head's preface, or one other post.
+    Input {
+        posts: NonEmpty<(PostId, Post)>,
+        extra: Option<Extra>,
+    },
     Command(PostId, Command),
     /// A helper's thread has ended: join it.
     Join(AgentId),
@@ -34,20 +40,14 @@ pub(crate) enum Then {
 }
 
 impl Desk {
-    /// Move a group of waiting posts' payloads into a unit.
-    pub(super) fn lend(&mut self, group: Group<PostId>) -> Unit {
-        let mut take = |post| {
-            let payload = self.payloads.remove(&post);
-            (post, payload.expect("a waiting post has its payload"))
-        };
-        match group {
-            Group::Run(run) => Unit::Input(run.map(|post| match take(post) {
-                (id, Queued::Input(input)) => (id, input),
-                (_, Queued::Command(_)) => unreachable!("a human run contains only inputs"),
-            })),
-            Group::One(post) => match take(post) {
-                (id, Queued::Input(input)) => Unit::Input(NonEmpty::one((id, input))),
-                (id, Queued::Command(command)) => Unit::Command(id, command),
+    /// What a run of waiting posts is lent as.
+    pub(super) fn unit(&self, run: NonEmpty<(PostId, &Post)>) -> Unit {
+        let head = run.first.0;
+        match self.extras.get(&head) {
+            Some(Extra::Command(command)) => Unit::Command(head, command.clone()),
+            extra => Unit::Input {
+                posts: run.map(|(id, post)| (id, post.clone())),
+                extra: extra.cloned(),
             },
         }
     }
@@ -62,47 +62,40 @@ impl Guard<'_> {
         if desk.exchange_cancelled() {
             return VecDeque::new();
         }
-        let posts = waiting(control.mail(), desk).take_while(|(id, _)| {
-            !matches!(desk.payloads[id], Queued::Command(Command::Rewrite(_)))
-        });
-        let groups: Vec<_> = grouped(posts).map(Group::ids).collect();
-        let joins: Vec<_> = desk.joins.iter().copied().map(Unit::Join).collect();
-        if groups.is_empty() {
-            return joins.into();
+        let posts = waiting(control.mail(), desk)
+            .take_while(|(_, post)| Source::of(&post.sender) != Source::Rewrite);
+        let lent: Vec<_> = grouped(posts).map(|run| desk.unit(run)).collect();
+        let mut units: VecDeque<_> = desk.joins.iter().copied().map(Unit::Join).collect();
+        if !lent.is_empty()
+            && let Some(desk) = self.desks.get_mut(&owner)
+        {
+            desk.lent.extend(lent.iter().flat_map(Unit::posts));
         }
-        let desk = self.desks.get_mut(&owner).expect("read above");
-        joins
-            .into_iter()
-            .chain(groups.into_iter().map(|group| desk.lend(group)))
-            .collect()
+        units.extend(lent);
+        units
     }
 
-    /// Give back the payloads of the lent posts still pending.
+    /// Unmark the lent posts still pending.
     fn restore(&mut self, owner: AgentId, units: &mut VecDeque<Unit>) {
         let (Some(desk), Some(control)) = (self.desks.get(&owner), self.log.control(owner)) else {
             units.clear();
             return;
         };
-        let mail = control.mail();
-        let lent: BTreeMap<_, _> = units
-            .drain(..)
-            .flat_map(|unit| match unit {
-                Unit::Input(inputs) => inputs
-                    .into_iter()
-                    .map(|(id, input)| (id, Queued::Input(input)))
-                    .collect(),
-                Unit::Command(id, command) => vec![(id, Queued::Command(command))],
-                Unit::Join(_) => Vec::new(),
-            })
-            .filter(|&(id, _)| mail.post(id).is_some())
+        let given: Vec<_> = units
+            .iter()
+            .flat_map(Unit::posts)
+            .filter(|post| desk.lent.contains(post))
             .collect();
-        let over = desk.exchange.is_some() && mail.job().is_none();
+        units.clear();
+        let over = desk.exchange.is_some() && control.mail().job().is_none();
         // Writing nothing wakes nobody.
-        if lent.is_empty() && !over {
+        if given.is_empty() && !over {
             return;
         }
         let desk = self.desks.get_mut(&owner).expect("read above");
-        desk.payloads.extend(lent);
+        for post in &given {
+            let _ = desk.lent.remove(post);
+        }
         if over {
             desk.exchange = None;
         }
@@ -110,17 +103,22 @@ impl Guard<'_> {
 }
 
 impl Unit {
+    /// The posts a unit holds.
+    pub(super) fn posts(&self) -> impl Iterator<Item = PostId> {
+        let (inputs, command) = match self {
+            Self::Input { posts, .. } => (Some(posts), None),
+            Self::Command(id, _) => (None, Some(*id)),
+            Self::Join(_) => (None, None),
+        };
+        inputs
+            .into_iter()
+            .flat_map(|posts| posts.iter().map(|&(id, _)| id))
+            .chain(command)
+    }
+
     /// A lent unit's posts, which leave the mail together; none once it no longer holds them.
     fn lent_posts(&self, mail: &Mail) -> Option<NonEmpty<PostId>> {
-        let posts = match self {
-            Self::Input(inputs) => NonEmpty {
-                first: inputs.first.0,
-                rest: inputs.rest.iter().map(|(id, _)| *id).collect(),
-            },
-            Self::Command(id, _) => NonEmpty::one(*id),
-            Self::Join(_) => return None,
-        };
-        mail.post(posts.first).is_some().then_some(posts)
+        NonEmpty::collect(self.posts()).filter(|posts| mail.post(posts.first).is_some())
     }
 }
 
@@ -133,25 +131,9 @@ impl Hand<'_> {
         self.units.front()
     }
 
-    /// Commit the front post or human run and what it becomes.
+    /// Commit the front post or human run and what it becomes, folding `tail`
+    /// into `context` where one is given.
     pub(crate) fn take(
-        &mut self,
-        then: Then,
-        tail: Vec<Authored>,
-    ) -> Result<Option<(Commit, Unit)>, Unavailable> {
-        self.take_prepared(then, tail, None)
-    }
-
-    pub(crate) fn take_with_context(
-        &mut self,
-        context: &mut Context,
-        then: Then,
-        tail: Vec<Authored>,
-    ) -> Result<Option<(Commit, Unit)>, Unavailable> {
-        self.take_prepared(then, tail, Some(context))
-    }
-
-    fn take_prepared(
         &mut self,
         then: Then,
         tail: Vec<Authored>,
@@ -203,7 +185,7 @@ impl Hand<'_> {
         let prepared: Vec<_> = self
             .units
             .iter()
-            .take_while(|unit| matches!(unit, Unit::Input(_)))
+            .take_while(|unit| matches!(unit, Unit::Input { .. }))
             .map(prepare)
             .collect();
         self.decide(|units, guard, owner| {

@@ -188,7 +188,7 @@ fn resource_rows_survey_the_agents_accumulators() {
         TestAgentSpec::child("peer", session.address(), session.mailbox.home().child()),
     )
     .unwrap();
-    peer.message(session.address(), "go on".into(), |_| {
+    peer.message(session.address(), "go on", |_| {
         crate::record::NonEmpty::one(
             crate::record::Forensic::SystemNote {
                 text: "fixture message".into(),

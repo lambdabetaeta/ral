@@ -124,13 +124,17 @@ fn a_fire_sees_a_lent_wakeup_and_advances_without_posting_again() {
             .unwrap()
     );
     assert_eq!(address.queued_posts(), posts);
-    assert!(matches!(take_input(hand, Then::Nothing), Input::Wakeup { text } if text == "first"));
+    assert!(
+        matches!(take_input(hand, Then::Nothing), (Post { sender: Sender::Wakeup { .. }, text }, _) if text == "first")
+    );
     assert!(
         address
             .fire_schedule("tick", booking, 40, None, "last".into())
             .unwrap()
     );
-    assert!(matches!(take(&mut root).0, Input::Wakeup { text, .. } if text == "last"));
+    assert!(
+        matches!(take(&mut root).0, (Post { sender: Sender::Wakeup { .. }, text }, _) if text == "last")
+    );
     assert!(address.inspect(|view| view.schedules().is_empty()).unwrap());
 }
 
@@ -182,7 +186,7 @@ fn a_resting_helper_takes_its_wakeup_and_expires_once_the_booking_is_spent() {
     );
     assert!(matches!(
         take_with(&mut helper, Then::Job).0,
-        Input::Wakeup { text } if text == "tick"
+        (Post { sender: Sender::Wakeup { .. }, text }, _) if text == "tick"
     ));
     assert!(matches!(
         next(&mut helper, false),

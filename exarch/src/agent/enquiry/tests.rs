@@ -2,7 +2,7 @@ use super::*;
 use crate::agent::roster::summary;
 use crate::agent::testkit::{TestAgent, ral_call, single_input};
 use crate::agent::{Agent, TestLaunch};
-use crate::bus::{AgentLog, AgentMailbox, FleetBus, Input, Next, Signal, Then, commits};
+use crate::bus::{AgentLog, AgentMailbox, FleetBus, Next, Signal, Then, commits};
 use crate::card::Card;
 use crate::enquiry::AgentInfo;
 use crate::enquiry::{
@@ -16,6 +16,7 @@ use crate::record::EditAuthority;
 use crate::record::Status;
 use crate::record::{Cause, Memory, SeedKind, Voice};
 use crate::record::{Display, Line, Record, Span, Transient};
+use crate::record::{Post, Sender};
 use crate::schedule::{Asked, parse_duration};
 use ral_core::data::datum::tag;
 use ral_core::fact::{DecodeCause, DecodeFailure};
@@ -80,7 +81,7 @@ fn agent_records(seam: &crate::bus::Emitter) -> Vec<Record> {
 
 fn post_message(actor: &AgentAddress, target: &AgentAddress, text: &str) {
     actor
-        .message(target, text.into(), |_| {
+        .message(target, text, |_| {
             NonEmpty::one(
                 Forensic::SystemNote {
                     text: format!("fixture message to {}", target.name()),
@@ -199,7 +200,7 @@ fn with_spawnable_enquiries<R>(
     with_fleet_enquiries(fuel, |_| {}, f)
 }
 
-fn next_input(mailbox: &mut AgentMailbox, fleet: &Fleet) -> Input {
+fn next_input(mailbox: &mut AgentMailbox, fleet: &Fleet) -> (Post, Option<crate::bus::Extra>) {
     let root = mailbox.address().root().id();
     let registry = fleet.registry.clone();
     let (done, wait) = std::sync::mpsc::channel();
@@ -218,7 +219,7 @@ fn next_input(mailbox: &mut AgentMailbox, fleet: &Fleet) -> Input {
     else {
         panic!("expected a queued input before timeout");
     };
-    single_input(hand.take(Then::Nothing, vec![]).unwrap().unwrap().1)
+    single_input(hand.take(Then::Nothing, vec![], None).unwrap().unwrap().1)
 }
 
 fn wait_at_rest(helper: &AgentAddress) {
@@ -456,7 +457,16 @@ fn take_seed(mailbox: &mut AgentMailbox, fleet: &Fleet) {
         .address()
         .stage_for_test(SeedKind::Prompt, "test".into())
         .unwrap();
-    assert!(matches!(next_input(mailbox, fleet), Input::Seed { .. }));
+    assert!(matches!(
+        next_input(mailbox, fleet),
+        (
+            Post {
+                sender: Sender::Seed(_),
+                ..
+            },
+            _
+        )
+    ));
 }
 
 fn request_failure(cause: DecodeFailure) -> Reason {

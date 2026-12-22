@@ -2,9 +2,11 @@ use crate::agent::Agent;
 use crate::agent::testkit::{
     close_exchange, observe, ral_call, scripted, set_provider, single_input,
 };
-use crate::bus::{FleetBus, Input, Then};
+use crate::bus::Extra;
+use crate::bus::{FleetBus, Then};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::Status;
+use crate::record::{Post, Sender};
 use ral_core::data::FOValue;
 use ral_core::process::SessionScope;
 
@@ -37,11 +39,11 @@ fn no_children(session: &Agent) {
     );
 }
 
-fn take_input(session: &mut Agent) -> Option<Input> {
+fn take_input(session: &mut Agent) -> Option<(Post, Option<Extra>)> {
     let mut hand = session.mailbox.drain();
     hand.front()?;
     let (_, unit) = hand
-        .take(Then::Nothing, vec![])
+        .take(Then::Nothing, vec![], None)
         .unwrap()
         .expect("a posted input");
     Some(single_input(unit))
@@ -114,9 +116,17 @@ fn start_child(session: &mut Agent, name: &str, prompt: &str, command: &str) -> 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         if let Some(input) = take_input(session) {
-            let Input::Child {
-                name: from, status, ..
-            } = input
+            let (
+                Post {
+                    sender: Sender::Report { .. },
+                    ..
+                },
+                Some(Extra::Ended {
+                    outcome: status,
+                    name: from,
+                    ..
+                }),
+            ) = input
             else {
                 panic!("expected a child report");
             };
@@ -226,7 +236,14 @@ fn schedule_full_stack_round_trip_answers_the_table_and_posts_a_wakeup() {
     loop {
         session.fire_schedules().unwrap();
         if let Some(input) = take_input(&mut session) {
-            let Input::Wakeup { text, .. } = input else {
+            let (
+                Post {
+                    sender: Sender::Wakeup { .. },
+                    text,
+                },
+                _,
+            ) = input
+            else {
                 panic!("expected a scheduled wakeup");
             };
             assert!(text.contains("wake"), "{text}");

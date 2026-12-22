@@ -129,7 +129,7 @@ impl Dispatch<'_> {
             return Err(refuse(&mut self.body.log, act, subject, why));
         };
         let payload = text.clone();
-        let outcome = self.address.message(&to, text, |posted| {
+        let outcome = self.address.message(&to, &text, |posted| {
             let text = if posted {
                 act_line(act, subject, None, false)
             } else {

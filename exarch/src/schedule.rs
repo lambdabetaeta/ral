@@ -667,13 +667,13 @@ mod tests {
         drain_one, host, ral_call, scripted, set_provider, take_job, take_task, trunk,
     };
     use crate::bus::{
-        Admission, AgentIdentity, AgentLog, AgentMailbox, Command, Input, Next, Rewrite, Signal,
+        Admission, AgentIdentity, AgentLog, AgentMailbox, Command, Extra, Next, Rewrite, Signal,
         Unit, commits,
     };
     use crate::provider::scripted::{Reply, Script};
     use crate::record::{
-        AgentId, AgentState, Cause, Commit, Control, Forensic, JobId, Record, SeedKind, Sender,
-        Status, Transcript, Transient, Voice,
+        AgentId, AgentState, Cause, Commit, Control, Forensic, JobId, Post, Record, SeedKind,
+        Sender, Status, Transcript, Transient, Voice,
     };
     use jiff::civil::date;
     use ral_core::process::SessionScope;
@@ -685,20 +685,17 @@ mod tests {
         let home = SessionScope::default().child();
         let journal = log.seam().clone();
         (
-            AgentMailbox::new(
-                AgentIdentity {
-                    id,
-                    name: "test".into(),
-                    started: Instant::now(),
-                    parent: None,
-                    fuel: 0,
-                    home,
-                    admission: Admission::Free,
-                    returns: false,
-                    journal,
-                },
-                None,
-            ),
+            AgentMailbox::new(AgentIdentity {
+                id,
+                name: "test".into(),
+                started: Instant::now(),
+                parent: None,
+                fuel: 0,
+                home,
+                admission: Admission::Free,
+                returns: false,
+                journal,
+            }),
             log,
         )
     }
@@ -956,7 +953,14 @@ mod tests {
         .unwrap();
         assert!(matches!(mailbox.next(QUIET), Next::Rung));
         fire(&mut reg, &mailbox, Timestamp::now());
-        let Input::Wakeup { text, .. } = drain_one(&mut mailbox) else {
+        let (
+            Post {
+                sender: Sender::Wakeup { .. },
+                text,
+            },
+            _,
+        ) = drain_one(&mut mailbox)
+        else {
             panic!("exactly one tagged wakeup must be delivered");
         };
         assert!(text.contains("ping"), "delivered the prompt: {text}");
@@ -1035,7 +1039,16 @@ mod tests {
         mailbox.address().steer("start".into(), None).unwrap();
         assert!(matches!(
             take_job(mailbox, QUIET),
-            Some((Input::Human { .. }, _))
+            Some((
+                (
+                    Post {
+                        sender: Sender::Human { .. },
+                        ..
+                    },
+                    _
+                ),
+                _
+            ))
         ));
     }
 
@@ -1104,7 +1117,7 @@ mod tests {
             assert!(matches!(mailbox.next(QUIET), Next::Rung));
             fire(&mut registry, &mailbox, now);
             assert!(matches!(take_job(&mut mailbox, QUIET),
-                Some((Input::Wakeup { text, .. }, _)) if text.contains("last wakeup")
+                Some(((Post { sender: Sender::Wakeup { .. }, text }, _), _)) if text.contains("last wakeup")
             ));
             assert!(registry.by_label.is_empty());
             assert!(matches!(mailbox.next(QUIET), Next::Settled { .. }));
@@ -1149,7 +1162,7 @@ mod tests {
         fire(&mut registry, &mailbox, now);
         assert!(!remove(&mut registry, &mailbox, "last"));
         assert!(matches!(drain_one(&mut mailbox),
-            Input::Wakeup { text, .. } if text.contains("last wakeup")
+            (Post { sender: Sender::Wakeup { .. }, text }, _) if text.contains("last wakeup")
         ));
     }
 
@@ -1163,7 +1176,16 @@ mod tests {
         fire(&mut registry, &mailbox, terminal);
         assert!(registry.by_label.is_empty());
         assert_eq!(mailbox.address().queued_posts(), queued);
-        assert!(matches!(drain_one(&mut mailbox), Input::Wakeup { .. }));
+        assert!(matches!(
+            drain_one(&mut mailbox),
+            (
+                Post {
+                    sender: Sender::Wakeup { .. },
+                    ..
+                },
+                _
+            )
+        ));
     }
 
     #[test]
@@ -1173,7 +1195,16 @@ mod tests {
         registry.ring("last", mailbox.address());
         fire(&mut registry, &mailbox, now);
         assert!(registry.by_label.is_empty());
-        assert!(matches!(drain_one(&mut mailbox), Input::Wakeup { .. }));
+        assert!(matches!(
+            drain_one(&mut mailbox),
+            (
+                Post {
+                    sender: Sender::Wakeup { .. },
+                    ..
+                },
+                _
+            )
+        ));
     }
 
     #[test]
@@ -1187,13 +1218,31 @@ mod tests {
         registry.ring("last", mailbox.address());
         fire(&mut registry, &mailbox, next);
         assert_eq!(listed(&mailbox)[0].fires, 2);
-        assert!(matches!(drain_one(&mut mailbox), Input::Wakeup { .. }));
+        assert!(matches!(
+            drain_one(&mut mailbox),
+            (
+                Post {
+                    sender: Sender::Wakeup { .. },
+                    ..
+                },
+                _
+            )
+        ));
         assert!(!registry.by_label.is_empty());
         let next = next_fire(&mailbox);
         registry.ring("last", mailbox.address());
         fire(&mut registry, &mailbox, next);
         assert_eq!(listed(&mailbox)[0].fires, 3);
-        assert!(matches!(drain_one(&mut mailbox), Input::Wakeup { .. }));
+        assert!(matches!(
+            drain_one(&mut mailbox),
+            (
+                Post {
+                    sender: Sender::Wakeup { .. },
+                    ..
+                },
+                _
+            )
+        ));
     }
 
     #[test]
@@ -1524,7 +1573,16 @@ mod tests {
         registry.ring("last", mailbox.address());
         fire(&mut registry, &mailbox, now);
         assert_eq!(queued_bookings(&mailbox), [booking]);
-        assert!(matches!(drain_one(&mut mailbox), Input::Wakeup { .. }));
+        assert!(matches!(
+            drain_one(&mut mailbox),
+            (
+                Post {
+                    sender: Sender::Wakeup { .. },
+                    ..
+                },
+                _
+            )
+        ));
     }
 
     #[test]
@@ -1552,7 +1610,7 @@ mod tests {
         registry.ring("last", mailbox.address());
         fire(&mut registry, &mailbox, next_fire(&mailbox));
         assert!(matches!(drain_one(&mut mailbox),
-            Input::Wakeup { text, .. } if text.contains("replacement")
+            (Post { sender: Sender::Wakeup { .. }, text }, _) if text.contains("replacement")
         ));
     }
 
@@ -1621,8 +1679,10 @@ mod tests {
         assert!(listed(&mailbox).is_empty());
         assert_eq!(address.queued_posts(), [queued]);
         assert_eq!(queued_bookings(&mailbox), [booking]);
-        assert!(matches!(drain_one(&mut mailbox), Input::Wakeup { text }
-            if text.ends_with("original reset")));
+        assert!(
+            matches!(drain_one(&mut mailbox), (Post { sender: Sender::Wakeup { .. }, text }, _)
+            if text.ends_with("original reset"))
+        );
     }
 
     #[test]
@@ -1681,10 +1741,16 @@ mod tests {
             assert_eq!(commit_count(log), before + 1);
             assert!(matches!(
                 drain_one(&mut parent.mailbox),
-                Input::Child {
-                    status: Status::Replied(ral_core::data::FOValue::Unit),
-                    ..
-                }
+                (
+                    Post {
+                        sender: Sender::Report { .. },
+                        ..
+                    },
+                    Some(Extra::Ended {
+                        outcome: Status::Replied(ral_core::data::FOValue::Unit),
+                        ..
+                    })
+                )
             ));
             let commits = commits(log.seam());
             let last = commits.last().unwrap();

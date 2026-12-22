@@ -1,7 +1,7 @@
-//! Message payloads, commands and model notices.
+//! Commands, outcomes and model notices.
 
 use crate::failure::ProviderStop;
-use crate::record::{AgentId, Cause, Memory, Sender, Verb};
+use crate::record::{Cause, Memory, Sender, Verb};
 use ral_core::shell::runtime::DoneEvent;
 use std::{fmt, time::Duration};
 
@@ -79,20 +79,6 @@ impl AgentOutcome {
             Self::Stopped(reason) => Cause::ProviderStopped(reason),
             Self::Failed(reason) => reason,
         }
-    }
-}
-#[derive(Clone, Debug)]
-pub(crate) struct AgentMessage {
-    pub from: AgentId,
-    pub from_name: String,
-    pub text: String,
-}
-impl AgentMessage {
-    pub(crate) fn render(&self) -> String {
-        format!(
-            "[EXARCH AGENT {} MESSAGE: {}]\n{}\n[/EXARCH]",
-            self.from, self.from_name, self.text
-        )
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

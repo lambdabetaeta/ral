@@ -4,8 +4,10 @@ use crate::agent::testkit::{
     TestAgent, TestAgentSpec, drain_one, take_input_without_job, take_job, take_task, test_agent,
     trunk,
 };
-use crate::bus::{Input, Unit};
+use crate::bus::Extra;
+use crate::bus::Unit;
 use crate::record::{Cause, Control, Forensic, NonEmpty, Record, Status};
+use crate::record::{Post, Sender};
 use ral_core::data::FOValue;
 use std::time::Duration;
 
@@ -29,7 +31,7 @@ fn family() -> (Arc<Fleet>, TestAgent, TestAgent) {
 }
 
 fn message(from: &AgentAddress, to: &AgentAddress, text: &str) {
-    from.message(to, text.into(), |posted| {
+    from.message(to, text, |posted| {
         assert!(posted);
         NonEmpty::one(
             Forensic::SystemNote {
@@ -65,8 +67,8 @@ fn an_accepted_message_survives_its_senders_end() {
     fleet.registry.exit_root(parent.id(), Cause::Cancelled);
     assert!(!sender.is_live());
     assert!(
-        matches!(take_input_without_job(&mut receiver.mailbox, false).expect("a queued input"), Input::Message(message)
-        if message.text == "already said" && message.from == sender.id())
+        matches!(take_input_without_job(&mut receiver.mailbox, false).expect("a queued input"), (Post { sender: Sender::Agent { from }, text }, _)
+        if text.ends_with("]\nalready said\n[/EXARCH]") && from == sender.id())
     );
 }
 
@@ -78,14 +80,20 @@ fn one_report_answers_every_parent_message_taken_up() {
         message(&parent, &helper, text);
         assert!(matches!(
             take_input_without_job(&mut helper.mailbox, false),
-            Some(Input::Message(_))
+            Some((
+                Post {
+                    sender: Sender::Agent { .. },
+                    ..
+                },
+                _
+            ))
         ));
     }
     helper
         .deliver_report(Status::Replied(FOValue::Unit))
         .unwrap();
     assert!(
-        matches!(drain_one(&mut parent.mailbox), Input::Child { id, status: Status::Replied(FOValue::Unit), .. } if id == helper.id())
+        matches!(drain_one(&mut parent.mailbox), (Post { sender: Sender::Report { child }, .. }, Some(Extra::Ended { outcome: Status::Replied(FOValue::Unit), .. })) if child == helper.id())
     );
     assert!(helper.inspect(|view| !view.working()).unwrap());
     assert_eq!(parent.queued_posts(), []);
@@ -154,7 +162,7 @@ fn a_claimed_surface_declines_without_cancelling_the_current_exchange() {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
         let mut hand = owner.mailbox.drain();
-        if matches!(hand.front(), Some(Unit::Input(posts)) if matches!(&posts.first.1, Input::Surface { .. }))
+        if matches!(hand.front(), Some(Unit::Input { posts, .. }) if matches!(posts.first.1.sender, Sender::Surface))
         {
             assert!(
                 !crate::agent::attend::take_input(&mut hand, &mut owner.body, &owner.state)
@@ -274,7 +282,7 @@ fn orderly_helper_close_withdraws_unread_mail_and_pays_on_the_same_line() {
          Record::Control(Control::SessionClosed)]
         if posts.iter().copied().collect::<Vec<_>>() == pending));
     assert!(
-        matches!(drain_one(&mut parent.mailbox), Input::Child { id, status: Status::Failed(Cause::Ended), .. } if id == helper.id())
+        matches!(drain_one(&mut parent.mailbox), (Post { sender: Sender::Report { child }, .. }, Some(Extra::Ended { outcome: Status::Failed(Cause::Ended), .. })) if child == helper.id())
     );
 }
 

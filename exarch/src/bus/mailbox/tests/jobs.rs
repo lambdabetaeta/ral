@@ -14,8 +14,7 @@ fn opening_and_taking_the_prompt_name_one_job_before_the_transcript() {
     };
     let turn = log.context().next_id();
     let (taken, _) = hand
-        .take_with_context(
-            log.context_mut(),
+        .take(
             Then::Job,
             vec![
                 LocalTranscript::UserPrompt {
@@ -26,6 +25,7 @@ fn opening_and_taking_the_prompt_name_one_job_before_the_transcript() {
                 }
                 .into(),
             ],
+            Some(log.context_mut()),
         )
         .unwrap()
         .unwrap();
@@ -65,9 +65,9 @@ fn a_stop_before_or_after_a_take_preserves_the_recorded_race() {
         };
         if stop_first {
             assert_eq!(address.stop(job).unwrap(), Some(vec!["racing".into()]));
-            assert!(hand.take(Then::Job, Vec::new()).unwrap().is_none());
+            assert!(hand.take(Then::Job, Vec::new(), None).unwrap().is_none());
         } else {
-            assert!(hand.take(Then::Job, Vec::new()).unwrap().is_some());
+            assert!(hand.take(Then::Job, Vec::new(), None).unwrap().is_some());
             assert_eq!(address.stop(job).unwrap(), Some(Vec::new()));
         }
         assert!(exchange.is_cancelled());
@@ -103,7 +103,7 @@ fn a_failed_job_open_cuts_the_run_without_installing_the_fold() {
         panic!("expected input")
     };
     journal.fail_after(0);
-    assert!(hand.take(Then::Job, Vec::new()).is_err());
+    assert!(hand.take(Then::Job, Vec::new(), None).is_err());
     drop(hand);
     assert!(address.inspect(|view| view.mail().job().is_none()).unwrap());
     assert_eq!(address.queued_posts().len(), 1);

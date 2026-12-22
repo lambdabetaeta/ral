@@ -1,11 +1,14 @@
 use super::*;
-use crate::agent::Agent;
 use crate::agent::testkit::{
     HeldWorker, WORKER_REGISTRY_TEST_BUILTINS, dressed_trunk, observe, take_job, workers,
 };
+use crate::agent::{Agent, Prompt};
+use crate::bus::Extra;
 use crate::bus::FleetBus;
 use crate::card::testkit::card_value;
-use crate::record::{Cause, Commit, Control, JobId, Record, Status, Transcript};
+use crate::record::{
+    Cause, Commit, Control, JobId, Record, ScheduleOrigin, Sender, Status, Transcript,
+};
 use ral_core::carrier::Disconnect;
 use ral_core::fact::WorkerState;
 use ral_core::process::SessionScope;
@@ -22,15 +25,17 @@ fn attach_sink(session: &Agent) -> FleetBus {
     feed
 }
 
-fn surface(id: u64, title: &str) -> Input {
-    Input::Surface {
-        done: Some(DoneEvent {
-            id: WorkerId(id),
-            title: title.into(),
-            elapsed_ms: 25,
-            outcome: Done::Ok(()),
-        }),
+fn surface(id: u64, title: &str) -> DoneEvent {
+    DoneEvent {
+        id: WorkerId(id),
+        title: title.into(),
+        elapsed_ms: 25,
+        outcome: Done::Ok(()),
     }
+}
+
+fn vetted(session: &Agent, done: DoneEvent) -> Option<Prompt> {
+    session.prompt_for_input(&Sender::Surface, "", Some(&Extra::Done(done)))
 }
 
 fn take_line(session: &mut Agent, rx: &crate::bus::BusReceiver, accepted: bool) -> Commit {
@@ -218,14 +223,11 @@ fn an_absent_worker_completion_is_taken_without_a_prompt() {
     decline_completion(&mut session, surface(1, "absent"));
 }
 
-fn decline_completion(session: &mut Agent, input: Input) {
-    let Input::Surface { done } = input else {
-        panic!("a worker completion");
-    };
+fn decline_completion(session: &mut Agent, done: DoneEvent) {
     let feed = attach_sink(session);
     let rx = feed.rx();
     let address = session.mailbox.address();
-    address.post_surface(session.generation(), done, Vec::new());
+    address.post_surface(session.generation(), Some(done), Vec::new());
     let posted = address.queued_posts();
     assert_eq!(posted.len(), 1);
     drop(rx.drain_pending());
@@ -283,21 +285,9 @@ fn stopping_suppresses_wakeup_while_ready_and_running_deliver() {
         );
         std::thread::sleep(Duration::from_millis(5));
     };
-    assert!(
-        session
-            .prompt_for_input(&surface(stop_id, "stopping"))
-            .is_none()
-    );
-    assert!(
-        session
-            .prompt_for_input(&surface(ready_id, "ready"))
-            .is_some()
-    );
-    assert!(
-        session
-            .prompt_for_input(&surface(run_id, "running"))
-            .is_some()
-    );
+    assert!(vetted(&session, surface(stop_id, "stopping")).is_none());
+    assert!(vetted(&session, surface(ready_id, "ready")).is_some());
+    assert!(vetted(&session, surface(run_id, "running")).is_some());
     for entry in workers(&session) {
         cancel_worker_for_cleanup(&entry.handle);
     }
@@ -330,9 +320,14 @@ fn stale_surface_generation_is_quiet_and_wakeups_render() {
     assert!(rx.drain_pending().is_empty());
 
     let prompt = session
-        .prompt_for_input(&Input::Wakeup {
-            text: "current wakeup".into(),
-        })
+        .prompt_for_input(
+            &Sender::Wakeup {
+                booking: 1,
+                origin: ScheduleOrigin::Agent,
+            },
+            "current wakeup",
+            None,
+        )
         .unwrap();
     assert_eq!(prompt.text, "current wakeup");
     assert_eq!(prompt.voice, Voice::Wakeup);
@@ -376,12 +371,15 @@ fn join_collects_failures_without_a_model_prompt() {
     );
     assert!(
         session
-            .prompt_for_input(&Input::Child {
-                id: helper.id(),
-                name: "helper".into(),
-                status: Status::Stopped,
-                elapsed: Duration::ZERO,
-            })
+            .prompt_for_input(
+                &Sender::Report { child: helper.id() },
+                "report",
+                Some(&Extra::Ended {
+                    name: "helper".into(),
+                    outcome: Status::Stopped,
+                    elapsed: Duration::ZERO,
+                }),
+            )
             .is_some(),
         "a report from this epoch survives its helper's join"
     );

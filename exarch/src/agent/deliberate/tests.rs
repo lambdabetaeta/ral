@@ -9,11 +9,12 @@ use crate::agent::command::take_command;
 use crate::agent::gauge::EVICT_THRESHOLD;
 use crate::agent::nursery::{Joined, Teardown};
 use crate::agent::testkit::*;
-use crate::bus::{AgentLog, Command, Input, Next, commits};
+use crate::bus::{AgentLog, Command, Next, commits};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{
     Cause, Commit, Control, Decision, Display, EnquiryAction, Line, Record, Status, Transcript,
 };
+use crate::record::{Post, Sender};
 use genai::chat::ChatRole;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::process::{CancelCause, SessionScope};
@@ -31,7 +32,16 @@ fn open_for_drain(session: &mut Agent) -> crate::bus::Lease {
         .stage_for_test(crate::record::SeedKind::Prompt, "open".into())
         .unwrap();
     let (input, exchange) = take_job(&mut session.mailbox, false).unwrap();
-    assert!(matches!(input, Input::Seed { .. }));
+    assert!(matches!(
+        input,
+        (
+            Post {
+                sender: Sender::Seed(_),
+                ..
+            },
+            _
+        )
+    ));
     exchange
 }
 
@@ -1192,7 +1202,7 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
             0 => recipient
                 .parent()
                 .unwrap()
-                .message(&recipient, "boundary delivery".into(), |_| {
+                .message(&recipient, "boundary delivery", |_| {
                     crate::record::NonEmpty::one(
                         Forensic::SystemNote {
                             text: "fixture message".into(),

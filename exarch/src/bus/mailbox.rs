@@ -1,13 +1,14 @@
 //! One agent's address, and the owner's end of it.
 
-use super::desk::{Desk, Queued, View};
+use super::desk::{Desk, View};
+use super::post::Source;
 use super::run::{Guard, Run};
 use super::seam::rows_of;
-use super::{AgentMessage, Emitter as Recorder, Read, Rewrite};
+use super::{Emitter as Recorder, Read, Rewrite};
 use crate::provider::Pick;
 use crate::record::{
-    AgentId, Authored, Commit, LocalControl, LocalRow, Memory, NonEmpty, PostId, Presentation,
-    SeedKind, Sender, Status, Unavailable, Verb,
+    AgentId, Authored, Commit, LocalControl, LocalRow, Memory, NonEmpty, Presentation, Sender,
+    Status, Unavailable, Verb,
 };
 use ral_core::authority::policy::GrantStack;
 use ral_core::data::FOValue;
@@ -28,37 +29,28 @@ pub(crate) use decision::DismissError;
 pub(crate) use hand::{Hand, Then, Unit};
 pub(crate) use next::Next;
 pub(crate) use ops::{ScheduleBookError, StopAttempt};
+pub(crate) use queue::joined;
+use queue::waiting;
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests;
 
-pub(crate) enum Input {
-    /// `preface` is the harness's, never the human's: only the model reads it.
-    Human {
-        text: String,
-        preface: Option<String>,
-    },
-    Seed {
-        kind: SeedKind,
-        text: String,
-    },
-    Task(AgentMessage),
-    Message(AgentMessage),
-    Child {
-        id: AgentId,
+/// What a pending post cannot say.
+#[derive(Clone)]
+pub(crate) enum Extra {
+    /// A report's helper, as it ended.
+    Ended {
         name: Arc<str>,
-        status: Status<FOValue>,
+        outcome: Status<FOValue>,
         elapsed: Duration,
     },
-    Wakeup {
-        text: String,
-    },
-    Surface {
-        done: Option<DoneEvent>,
-    },
+    /// The worker completion a surface post announces.
+    Done(DoneEvent),
+    Command(Command),
 }
 
+#[derive(Clone)]
 pub enum Command {
     Read(Read),
     Rewrite(Rewrite),
@@ -220,47 +212,23 @@ impl From<Unavailable> for Refused {
 }
 
 impl Guard<'_> {
-    /// Give a born agent its desk. `initial` is all that is pending for it.
-    fn seat(&mut self, identity: &AgentIdentity, initial: Option<(PostId, Input)>) {
-        let control = self
-            .log
-            .control(identity.id)
-            .expect("a seated agent is born");
-        assert!(
-            control.mail().job().is_none(),
-            "a mailbox starts without an open job"
-        );
-        assert!(
-            control
-                .mail()
-                .pending()
-                .map(|(id, _)| id)
-                .eq(initial.iter().map(|(id, _)| *id)),
-            "initial input must fill the pending slot"
-        );
-        let waiting_for_input = initial.is_none() && control.schedules().is_empty();
-        let desk = Desk::new(
-            identity.home.clone(),
-            initial
-                .into_iter()
-                .map(|(id, input)| (id, Queued::Input(input)))
-                .collect(),
-            waiting_for_input,
-        );
-        assert!(
-            self.desks.insert(identity.id, desk).is_none(),
-            "one desk per agent"
-        );
+    /// Give a born agent its desk.
+    fn seat(&mut self, identity: &AgentIdentity) {
+        let waiting_for_input = self.log.control(identity.id).is_some_and(|control| {
+            control.mail().pending().next().is_none() && control.schedules().is_empty()
+        });
+        let desk = Desk::new(identity.home.clone(), waiting_for_input);
+        let _ = self.desks.insert(identity.id, desk);
     }
 }
 
 impl AgentMailbox {
     /// The owner's end of a founded or resumed agent; a birth returns its newborn's.
-    pub(crate) fn new(identity: AgentIdentity, initial: Option<(PostId, Input)>) -> Self {
+    pub(crate) fn new(identity: AgentIdentity) -> Self {
         let address = AgentAddress::new(identity);
         // A run whose lock is poisoned refuses every use of a desk.
         if let Ok(mut guard) = address.run().lock() {
-            guard.seat(&address.0, initial);
+            guard.seat(&address.0);
         }
         Self(address)
     }
@@ -313,19 +281,14 @@ impl AgentMailbox {
     pub(crate) fn has_input(&self) -> bool {
         let id = self.address().id();
         self.address().run().lock().is_ok_and(|guard| {
-            guard.desks.get(&id).is_some_and(|desk| {
-                desk.payloads.values().any(|item| {
-                    matches!(
-                        item,
-                        Queued::Input(
-                            Input::Human { .. }
-                                | Input::Seed { .. }
-                                | Input::Task(_)
-                                | Input::Message(_)
-                                | Input::Child { .. }
-                        )
-                    )
-                })
+            let (Some(desk), Some(control)) = (guard.desks.get(&id), guard.log.control(id)) else {
+                return false;
+            };
+            waiting(control.mail(), desk).any(|(_, post)| {
+                matches!(
+                    Source::of(&post.sender),
+                    Source::User | Source::Agent | Source::Message
+                )
             })
         })
     }
@@ -454,7 +417,7 @@ impl AgentAddress {
     }
 
     #[cfg(test)]
-    pub(crate) fn queued_posts(&self) -> Vec<PostId> {
+    pub(crate) fn queued_posts(&self) -> Vec<crate::record::PostId> {
         self.run().lock().map_or_else(
             |_| Vec::new(),
             |guard| match guard.view(&self.0) {

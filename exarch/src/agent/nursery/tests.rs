@@ -147,7 +147,7 @@ fn an_uncertified_payment_and_its_notice_precede_a_racing_follow_up() {
         let (actor, child) = (parent.address(), helper.address());
         let message = scope.spawn(move || {
             actor
-                .message(child, "follow up during payment".into(), |accepted| {
+                .message(child, "follow up during payment", |accepted| {
                     assert!(accepted);
                     authoring.send(()).unwrap();
                     crate::record::NonEmpty::one(

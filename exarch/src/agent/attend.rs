@@ -33,25 +33,31 @@ pub(super) fn take_input(
     body: &mut Body,
     state: &EngineState,
 ) -> Result<bool, Unavailable> {
-    let Some(Unit::Input(inputs)) = hand.front() else {
+    let Some(Unit::Input { posts, extra }) = hand.front() else {
         unreachable!("Next::Take lends an input");
     };
     let context = body.log.context();
-    let tail = prepare(state, &body.nursery, inputs, |text, voice, preface| {
-        assert!(context.is_ready(), "take-up requires a ready context");
-        LocalTranscript::UserPrompt {
-            turn: context.next_id(),
-            text,
-            voice,
-            preface,
-        }
-    });
+    let tail = prepare(
+        state,
+        &body.nursery,
+        posts,
+        extra.as_ref(),
+        |text, voice, preface| {
+            assert!(context.is_ready(), "take-up requires a ready context");
+            LocalTranscript::UserPrompt {
+                turn: context.next_id(),
+                text,
+                voice,
+                preface,
+            }
+        },
+    );
     if tail.is_empty() {
-        hand.take(Then::Nothing, vec![])?;
+        hand.take(Then::Nothing, vec![], None)?;
         return Ok(false);
     }
     Ok(hand
-        .take_with_context(body.log.context_mut(), Then::Job, tail)?
+        .take(Then::Job, tail, Some(body.log.context_mut()))?
         .is_some())
 }
 

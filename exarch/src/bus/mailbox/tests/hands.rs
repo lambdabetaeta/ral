@@ -27,14 +27,14 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
     let mut prepared = Vec::new();
     let steering = hand
         .take_steering(log.context_mut(), |unit| {
-            let Unit::Input(inputs) = unit else {
+            let Unit::Input { posts, .. } = unit else {
                 panic!("expected a steering input");
             };
-            let (id, input) = &inputs.first;
+            let (id, post) = &posts.first;
             prepared.push(*id);
-            let (text, voice) = match input {
-                Input::Human { text, .. } => (text, Voice::Human),
-                Input::Message(peer) => (&peer.text, Voice::Peer),
+            let voice = match post.sender {
+                Sender::Human { .. } => Voice::Human,
+                Sender::Agent { .. } => Voice::Peer,
                 _ => panic!("expected human or peer steering"),
             };
             if *id == a {
@@ -43,7 +43,7 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
             }
             vec![
                 LocalTranscript::Steering {
-                    text: text.clone(),
+                    text: post.text.clone(),
                     voice,
                     preface: None,
                 }
@@ -70,7 +70,7 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
     assert!(
         matches!(taken.values().as_slice(), [Record::Control(Control::Taken { posts }),
         Record::Transcript(Transcript::Steering { text, voice: Voice::Peer, preface: None })]
-        if posts == &NonEmpty::one(b) && text == "B")
+        if posts == &NonEmpty::one(b) && text.ends_with("]\nB\n[/EXARCH]"))
     );
     journal.assert_synced_through(withdrawal.number());
 }
@@ -92,17 +92,17 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
     let mut hand = mailbox.drain();
     let steering = hand
         .take_steering(log.context_mut(), |unit| {
-            let Unit::Input(inputs) = unit else {
+            let Unit::Input { posts, .. } = unit else {
                 panic!("expected a steering input");
             };
-            let Input::Message(peer) = &inputs.first.1 else {
+            let Sender::Agent { .. } = posts.first.1.sender else {
                 panic!("expected peer steering");
             };
             assert_eq!(address.stop(job).unwrap(), Some(Vec::new()));
             assert_eq!(journal.sync_count(), syncs, "an empty Stop does not sync");
             vec![
                 LocalTranscript::Steering {
-                    text: peer.text.clone(),
+                    text: posts.first.1.text.clone(),
                     voice: Voice::Peer,
                     preface: None,
                 }
@@ -119,7 +119,9 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
     assert_eq!(journal.sync_count(), syncs);
 
     let (input, resumed) = take(&mut mailbox);
-    assert!(matches!(input, Input::Message(peer) if peer.text == "peer"));
+    assert!(
+        matches!(input, (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\npeer\n[/EXARCH]"))
+    );
     assert!(!resumed.is_cancelled());
     settled(&mut mailbox, true);
 }
@@ -145,7 +147,7 @@ fn dropping_or_unwinding_a_partial_hand_restores_only_pending_payloads_in_place(
         let walked = catch_unwind(AssertUnwindSafe(|| {
             let mut hand = mailbox.drain();
             assert_eq!(hand.join().unwrap(), Some(join));
-            let _taken = hand.take(Then::Nothing, Vec::new()).unwrap().unwrap();
+            let _taken = hand.take(Then::Nothing, Vec::new(), None).unwrap().unwrap();
             assert_eq!(address.recall().unwrap(), ["withdrawn"]);
             assert!(!unwind, "unwind the partial hand");
         }));
@@ -174,6 +176,6 @@ fn dropping_or_unwinding_a_partial_hand_restores_only_pending_payloads_in_place(
         );
         assert!(matches!(drain(&mut mailbox).as_slice(),
             [Taken::Command(Command::Read(Read::Context)),
-             Taken::Input(Input::Message(peer))] if peer.text == "keep"));
+             Taken::Input(Post { sender: Sender::Agent { .. }, text })] if text.ends_with("]\nkeep\n[/EXARCH]")));
     }
 }

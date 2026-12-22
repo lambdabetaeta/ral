@@ -39,11 +39,12 @@ pub use sink::Sink;
 pub(crate) use channel::MERGE_TEXT_CAP;
 pub(crate) use emitter::{FleetBus, Publisher, UsageMeter};
 pub(crate) use lease::Lease;
+pub(crate) use mailbox::joined;
 pub(crate) use mailbox::{
-    AgentIdentity, AgentMailbox, DismissError, Hand, Input, Next, RebindRequest, ScheduleBookError,
+    AgentIdentity, AgentMailbox, DismissError, Extra, Hand, Next, RebindRequest, ScheduleBookError,
     StopAttempt, Then, Unit, WeakAgentAddress,
 };
-pub(crate) use post::{AgentMessage, surface_notice};
+pub(crate) use post::surface_notice;
 pub(crate) use run::Run;
 #[cfg(test)]
 pub(crate) use seam::{commits, commits_after};

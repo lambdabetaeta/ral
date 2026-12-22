@@ -84,14 +84,13 @@ fn recover(
     )
     .unwrap();
     let recovery = plan(tree, admitted, &options, &outcomes).unwrap();
-    let seeds = recovery.seeds().to_vec();
     let recovered = recovery.commit(dir).unwrap();
     let run = crate::bus::Run::new(
         recovered.log,
         prepared.root_scope(),
         prepared.publisher().clone(),
     );
-    (outcomes, prepared.assemble(run, recovered.contexts, &seeds))
+    (outcomes, prepared.assemble(run, recovered.contexts))
 }
 
 fn lost(outcomes: &BTreeMap<AgentId, Outcome>, id: AgentId) -> &str {

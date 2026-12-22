@@ -6,13 +6,14 @@ use crate::agent::fleet::{Fleet, Name, Unborn};
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{Admission, Agent, LaunchConfig, LaunchEngine, Prompt, TestLaunch, WireLaunch};
 use crate::bus::{
-    AgentAddress, AgentIdentity, AgentLog, AgentMailbox, FleetBus, Input, Lease, Next, Then, Unit,
+    AgentAddress, AgentIdentity, AgentLog, AgentMailbox, Extra, FleetBus, Lease, Next, Then, Unit,
+    joined,
 };
 use crate::host::Host;
 use crate::provider::Toolset;
 use crate::provider::scripted::Script;
 use crate::provider::{Provider, ToolCall};
-use crate::record::{Birth, BirthKind, Cause, Forensic, Memory, NonEmpty, Started, Voice};
+use crate::record::{BirthKind, Cause, Forensic, Memory, Post, Sender, Started, Voice};
 use ral_core::Runtime;
 use ral_core::Shell;
 use ral_core::Value;
@@ -249,32 +250,29 @@ pub(crate) fn test_agent(fleet: &Arc<Fleet>, spec: TestAgentSpec) -> Result<Test
         returns,
         journal: fleet.log.emitter(id),
     };
-    let birth = Birth {
-        child: id,
-        actor: actor.id(),
-        started: Started {
-            name,
-            selected: crate::provider::Selected::for_test("test-model"),
-            grants: RecordedGrants::default(),
-        },
-        kind,
-        system: String::new(),
-        rows: vec![
-            Forensic::SystemNote {
-                text: "synthetic fixture".into(),
-            }
-            .into(),
-        ],
+    let started = Started {
+        name,
+        selected: crate::provider::Selected::for_test("test-model"),
+        grants: RecordedGrants::default(),
     };
-    let (mailbox, commit) = if let Some(command) = birth.command() {
+    let rows = vec![
+        Forensic::SystemNote {
+            text: "synthetic fixture".into(),
+        }
+        .into(),
+    ];
+    let birth = |actor: &AgentAddress| {
+        actor.birth(identity, started, kind.clone(), String::new(), rows, None)
+    };
+    let (mailbox, commit) = if let BirthKind::New { command } = kind {
         let hand = fixture
             .as_mut()
             .expect("a synthetic root has a fixture actor")
             .drain();
         assert!(matches!(hand.front(), Some(Unit::Command(id, _)) if *id == command));
-        hand.address().birth(identity, birth, None)
+        birth(hand.address())
     } else {
-        actor.birth(identity, birth, None)
+        birth(&actor)
     }
     .expect("a synthetic agent's head records");
     fleet.registry.bind(&reserved, mailbox.address());
@@ -658,23 +656,23 @@ fn bind_fixture(
 ) -> Result<Agent, crate::record::Unavailable> {
     let id = prepared.id;
     let parent = matches!(kind, BirthKind::Helper { .. }).then(|| actor.clone());
-    let birth = Birth {
-        child: id,
-        actor: actor.id(),
-        started: prepared.started.clone(),
-        kind,
-        system: prepared.system.clone(),
-        rows: vec![
-            Forensic::SystemNote {
-                text: "test fixture birth".into(),
-            }
-            .into(),
-        ],
-    };
+    let rows = vec![
+        Forensic::SystemNote {
+            text: "test fixture birth".into(),
+        }
+        .into(),
+    ];
     prepared.attempt();
     let identity = prepared.identity(fleet, parent);
-    let context = birth.inherited().map(|_| context);
-    let (mailbox, commit) = actor.birth(identity, birth, context)?;
+    let context = kind.inherited().map(|_| context);
+    let (mailbox, commit) = actor.birth(
+        identity,
+        prepared.started.clone(),
+        kind,
+        prepared.system.clone(),
+        rows,
+        context,
+    )?;
     let log = AgentLog::born(
         fleet.log.emitter(id),
         fleet.launch.run_dir(),
@@ -855,41 +853,61 @@ impl Agent {
 }
 
 /// Open a job for a single queued input without preparing transcript records.
-pub(crate) fn take_job(mailbox: &mut AgentMailbox, owing: bool) -> Option<(Input, Lease)> {
+pub(crate) fn take_job(
+    mailbox: &mut AgentMailbox,
+    owing: bool,
+) -> Option<((Post, Option<Extra>), Lease)> {
     take_single(mailbox, owing, Then::Job)
 }
 
 /// Take a single queued input without opening a job or entering the context.
-pub(crate) fn take_input_without_job(mailbox: &mut AgentMailbox, owing: bool) -> Option<Input> {
+pub(crate) fn take_input_without_job(
+    mailbox: &mut AgentMailbox,
+    owing: bool,
+) -> Option<(Post, Option<Extra>)> {
     take_single(mailbox, owing, Then::Nothing).map(|(input, _)| input)
 }
 
-fn take_single(mailbox: &mut AgentMailbox, owing: bool, then: Then) -> Option<(Input, Lease)> {
+fn take_single(
+    mailbox: &mut AgentMailbox,
+    owing: bool,
+    then: Then,
+) -> Option<((Post, Option<Extra>), Lease)> {
     let Next::Take { mut hand, exchange } = mailbox.next(owing) else {
         return None;
     };
-    let (_, unit) = hand.take(then, vec![]).expect("fixture take-up records")?;
+    let (_, unit) = hand
+        .take(then, vec![], None)
+        .expect("fixture take-up records")?;
     Some((single_input(unit), exchange))
 }
 
-pub(crate) fn single_input(unit: Unit) -> Input {
-    let Unit::Input(NonEmpty {
-        first: (_, input),
-        rest,
-    }) = unit
-    else {
+/// A lent input as its prompt reads it: the head's sender, the run's text, and
+/// the extra.
+pub(crate) fn input(unit: Unit) -> (Post, Option<Extra>) {
+    let Unit::Input { posts, extra } = unit else {
         panic!("expected an input");
     };
-    assert!(rest.is_empty(), "expected a single input, not a human run");
-    input
+    let text = joined(posts.iter().map(|(_, post)| post));
+    let sender = posts.first.1.sender;
+    (Post { sender, text }, extra)
+}
+
+/// [`input`], of a unit that is no human run.
+pub(crate) fn single_input(unit: Unit) -> (Post, Option<Extra>) {
+    assert!(
+        !matches!(&unit, Unit::Input { posts, .. } if !posts.rest.is_empty()),
+        "expected a single input, not a human run"
+    );
+    input(unit)
 }
 
 /// Take the one queued input of `mailbox` without opening a job, and assert
 /// nothing else is queued.
-pub(crate) fn drain_one(mailbox: &mut AgentMailbox) -> Input {
+pub(crate) fn drain_one(mailbox: &mut AgentMailbox) -> (Post, Option<Extra>) {
     let mut hand = mailbox.drain();
     let (_, unit) = hand
-        .take(Then::Nothing, vec![])
+        .take(Then::Nothing, vec![], None)
         .expect("fixture take-up records")
         .expect("one queued input");
     assert!(hand.front().is_none(), "expected no further items");
@@ -900,10 +918,10 @@ pub(crate) fn drain_one(mailbox: &mut AgentMailbox) -> Input {
 pub(crate) fn take_task(mailbox: &mut AgentMailbox) {
     let mut hand = mailbox.drain();
     let (_, unit) = hand
-        .take(Then::Nothing, vec![])
+        .take(Then::Nothing, vec![], None)
         .expect("fixture task records")
         .expect("a queued task");
-    assert!(matches!(single_input(unit), Input::Task(_)));
+    assert!(matches!(single_input(unit).0.sender, Sender::Agent { .. }));
     assert!(hand.front().is_none());
 }
 

@@ -33,7 +33,7 @@ pub(super) fn take_front(
             }
             Ok(None)
         }
-        Some(Unit::Input(_)) => unreachable!("inputs are taken by the caller"),
+        Some(Unit::Input { .. }) => unreachable!("inputs are taken by the caller"),
         None => Ok(None),
     }
 }
@@ -191,9 +191,7 @@ fn take(
     then: Then,
     tail: Vec<Authored>,
 ) -> Result<bool, Unavailable> {
-    Ok(hand
-        .take_with_context(log.context_mut(), then, tail)?
-        .is_some())
+    Ok(hand.take(then, tail, Some(log.context_mut()))?.is_some())
 }
 
 fn refuse(hand: &mut Hand<'_>, log: &mut AgentLog, text: String) -> Result<(), Unavailable> {

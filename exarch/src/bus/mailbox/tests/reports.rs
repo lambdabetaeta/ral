@@ -1,4 +1,5 @@
 use super::*;
+use crate::record::SeedKind;
 
 #[test]
 fn a_helper_pays_its_parent_in_the_same_line_and_syncs_once() {
@@ -8,7 +9,7 @@ fn a_helper_pays_its_parent_in_the_same_line_and_syncs_once() {
     let address = helper.address().clone();
     assert!(address.owes());
     assert!(
-        matches!(take_with(&mut helper, Then::Job).0, Input::Task(task) if task.text == "do the work")
+        matches!(take_with(&mut helper, Then::Job).0, (Post { sender: Sender::Agent { .. }, text }, _) if text == "do the work")
     );
     let syncs = address.0.journal.sync_count();
     address
@@ -29,7 +30,7 @@ fn a_helper_pays_its_parent_in_the_same_line_and_syncs_once() {
     assert_eq!(actor.queued_posts(), [PostId::of(posted)]);
     assert!(!address.owes());
     assert!(
-        matches!(take(&mut parent).0, Input::Child { id, status: Status::Replied(FOValue::Unit), .. } if id == address.id())
+        matches!(take(&mut parent).0, (Post { sender: Sender::Report { child }, .. }, Some(Extra::Ended { outcome: Status::Replied(FOValue::Unit), .. })) if child == address.id())
     );
 }
 
@@ -41,28 +42,42 @@ fn a_second_parent_post_remains_owed_after_the_first_reply() {
     let address = helper.address().clone();
     let _task = take_with(&mut helper, Then::Job);
     actor
-        .message(&address, "follow up".into(), |_| rows("message"))
+        .message(&address, "follow up", |_| rows("message"))
         .unwrap();
     address
         .deliver_report(Status::Replied(FOValue::Unit))
         .unwrap();
     assert!(address.owes());
-    assert!(matches!(take(&mut helper).0, Input::Message(message) if message.text == "follow up"));
+    assert!(
+        matches!(take(&mut helper).0, (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\nfollow up\n[/EXARCH]"))
+    );
     address.deliver_report(Status::Stopped).unwrap();
     assert!(!address.owes());
     assert!(matches!(
         take(&mut parent).0,
-        Input::Child {
-            status: Status::Replied(_),
-            ..
-        }
+        (
+            Post {
+                sender: Sender::Report { .. },
+                ..
+            },
+            Some(Extra::Ended {
+                outcome: Status::Replied(_),
+                ..
+            })
+        )
     ));
     assert!(matches!(
         take(&mut parent).0,
-        Input::Child {
-            status: Status::Stopped,
-            ..
-        }
+        (
+            Post {
+                sender: Sender::Report { .. },
+                ..
+            },
+            Some(Extra::Ended {
+                outcome: Status::Stopped,
+                ..
+            })
+        )
     ));
 }
 
@@ -79,10 +94,16 @@ fn close_pays_a_taken_task_and_does_not_accept_an_extra_report() {
     ));
     assert!(matches!(
         take(&mut parent).0,
-        Input::Child {
-            status: Status::Failed(Cause::Ended),
-            ..
-        }
+        (
+            Post {
+                sender: Sender::Report { .. },
+                ..
+            },
+            Some(Extra::Ended {
+                outcome: Status::Failed(Cause::Ended),
+                ..
+            })
+        )
     ));
 }
 
@@ -99,10 +120,13 @@ fn a_root_reply_requires_a_taken_seed_but_never_creates_helper_debt() {
         .unwrap();
     assert!(matches!(
         take_with(&mut root, Then::Job).0,
-        Input::Seed {
-            kind: SeedKind::Prompt,
-            ..
-        }
+        (
+            Post {
+                sender: Sender::Seed(SeedKind::Prompt),
+                ..
+            },
+            _
+        )
     ));
     assert!(!address.owes());
     address.deliver_report(Status::Stopped).unwrap();

@@ -1,5 +1,7 @@
 use super::*;
-use crate::bus::{Command, Input, Next, Rewrite, Then, Unit};
+use crate::bus::Extra;
+use crate::bus::{Command, Next, Rewrite, Then, Unit};
+use crate::record::Post;
 use crate::record::{
     Commit, Control, Display, NonEmpty, PostId, Sender, Status, Transcript, Voice,
 };
@@ -96,7 +98,7 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
     drive_clear(&mut parent, |address, _| {
         address.steer("human before clear".into(), None).unwrap();
         peer.address()
-            .message(address, "peer before clear".into(), |posted| {
+            .message(address, "peer before clear", |posted| {
                 assert!(posted);
                 NonEmpty::one(
                     Forensic::SystemNote {
@@ -197,7 +199,7 @@ fn worker_delivery_groups_visible_records_without_syncing() {
     assert_eq!(recorder.sync_count(), before);
     assert!(matches!(
         agent.mailbox.drain().front(),
-        Some(Unit::Input(_))
+        Some(Unit::Input { .. })
     ));
 }
 
@@ -881,9 +883,9 @@ fn clear_preserves_human_input_during_preparation_and_outgoing_teardown() {
     let mut hand = session.mailbox.drain();
     assert!(matches!(
         hand.front(),
-        Some(Unit::Input(posts)) if posts.iter().all(|(_, input)| matches!(input, Input::Human { .. }))
+        Some(Unit::Input { posts, .. }) if posts.iter().all(|(_, input)| matches!(input.sender, Sender::Human { .. }))
     ));
-    drop(hand.take(Then::Nothing, Vec::new()).unwrap().unwrap());
+    drop(hand.take(Then::Nothing, Vec::new(), None).unwrap().unwrap());
     assert!(hand.front().is_none());
 }
 
@@ -965,7 +967,7 @@ fn clear_in_one_root_leaves_another_roots_queued_report_alone() {
     assert!(helper.address().is_live());
     assert_eq!(parent.address().queued_posts(), [PostId::of(&notice)]);
     assert!(matches!(drain_one(&mut parent.mailbox),
-        Input::Child { id, status: Status::Replied(FOValue::Unit), .. } if id == helper.id()
+        (Post { sender: Sender::Report { child }, .. }, Some(Extra::Ended { outcome: Status::Replied(FOValue::Unit), .. })) if child == helper.id()
     ));
 }
 

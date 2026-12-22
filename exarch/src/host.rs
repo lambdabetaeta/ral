@@ -253,7 +253,7 @@ impl Launch {
             .publish(&dir)
             .map_err(|error| unwritten(error, before))?;
         let run = Run::new(log, prepared.root_scope(), prepared.publisher().clone());
-        let assembled = prepared.assemble(run, contexts, &seeds);
+        let assembled = prepared.assemble(run, contexts);
         Ok(Self {
             assembled,
             signals,
@@ -290,7 +290,7 @@ impl Launch {
         #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::ResumeSynced);
         let run = Run::new(log, prepared.root_scope(), prepared.publisher().clone());
-        let assembled = prepared.assemble(run, contexts, &seeds);
+        let assembled = prepared.assemble(run, contexts);
         Ok(Self {
             assembled,
             signals,

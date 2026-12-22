@@ -12,8 +12,8 @@ use crate::enquiry::{Selection, Start};
 use crate::failure::{AgentFailure, ExarchFailure};
 use crate::provider::Provider;
 use crate::record::{
-    AgentId, Birth, BirthKind, Cause, Display, Forensic, Memory, NonEmpty, PostId, Presentation,
-    Resumed, Transient, Unavailable, act_line,
+    AgentId, BirthKind, Cause, Display, Forensic, Memory, NonEmpty, PostId, Presentation, Resumed,
+    Transient, Unavailable, act_line,
 };
 use ral_core::error::Error;
 use ral_core::fact::Reason;
@@ -391,7 +391,11 @@ pub(super) fn human_child(
     let failure = Forensic::Error {
         text: format!("could not open a session: {refused}"),
     };
-    drop(hand.take(Then::Nothing, vec![Presentation::from(failure).into()])?);
+    drop(hand.take(
+        Then::Nothing,
+        vec![Presentation::from(failure).into()],
+        None,
+    )?);
     Ok(())
 }
 
@@ -405,20 +409,19 @@ fn birth(
     rows: Vec<Presentation>,
 ) -> Result<AgentAddress, BirthError<Unavailable>> {
     let id = child.id;
-    let decided = Birth {
-        child: id,
-        actor: actor.id(),
-        started: child.started.clone(),
-        kind,
-        system: child.system.clone(),
-        rows,
-    };
-    let helper = decided.lineage().parent().is_some();
+    let helper = matches!(kind, BirthKind::Helper { .. });
     child.attempt();
     let identity = child.identity(fleet, helper.then(|| actor.clone()));
-    let context = decided.inherited().map(|_| body.log.context_mut());
+    let context = kind.inherited().map(|_| body.log.context_mut());
     let (mailbox, commit) = actor
-        .birth(identity, decided, context)
+        .birth(
+            identity,
+            child.started.clone(),
+            kind,
+            child.system.clone(),
+            rows,
+            context,
+        )
         .map_err(BirthError::Refused)?;
     let log = AgentLog::born(
         fleet.log.emitter(id),

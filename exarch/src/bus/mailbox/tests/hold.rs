@@ -23,7 +23,7 @@ fn an_item_in_hand_bars_a_hold_and_a_hold_bars_the_next_item() {
         .unwrap();
     drop(hold);
     let (_mailbox, input) = woken();
-    assert!(matches!(input, Input::Human { text, .. } if text == "second"));
+    assert!(matches!(input, (Post { sender: Sender::Human { .. }, text }, _) if text == "second"));
     assert!(run.try_hold().is_none(), "the next item is in hand");
 }
 
@@ -42,7 +42,7 @@ fn a_cut_during_held_park_certification_refuses_the_first_lend() {
         cutting
             .inspect(|view| {
                 let desk = view.desk.expect("the owner is parked");
-                assert_eq!(desk.payloads.keys().next(), Some(&post));
+                assert!(!desk.lent.contains(&post));
             })
             .unwrap();
         cut(&cutting);

@@ -5,69 +5,25 @@ use super::super::post::Source;
 use super::AgentAddress;
 use crate::record::{Mail, NonEmpty, Post, PostId, Sender};
 
-/// A preface opens a run.
-enum Part<T> {
-    Human { item: T, prefaced: bool },
-    Post(T),
+fn is_human(post: &Post) -> bool {
+    matches!(post.sender, Sender::Human { .. })
 }
 
-pub(super) enum Group<T> {
-    Run(NonEmpty<T>),
-    One(T),
-}
-
-impl Group<(PostId, &Post)> {
-    pub(super) fn ids(self) -> Group<PostId> {
-        match self {
-            Self::Run(run) => Group::Run(run.map(|(id, _)| id)),
-            Self::One((id, _)) => Group::One(id),
-        }
-    }
-}
-
-fn runs<T>(parts: impl Iterator<Item = Part<T>>) -> impl Iterator<Item = Group<T>> {
-    let mut parts = parts.peekable();
-    std::iter::from_fn(move || {
-        let first = match parts.next()? {
-            Part::Human { item, .. } => item,
-            Part::Post(item) => return Some(Group::One(item)),
-        };
-        let mut rest = Vec::new();
-        while let Some(Part::Human { item, .. }) = parts.next_if(|part| {
-            matches!(
-                part,
-                Part::Human {
-                    prefaced: false,
-                    ..
-                }
-            )
-        }) {
-            rest.push(item);
-        }
-        Some(Group::Run(NonEmpty { first, rest }))
-    })
-}
-
-fn part(item @ (_, post): (PostId, &Post)) -> Part<(PostId, &Post)> {
-    if let Sender::Human { preface } = &post.sender {
-        Part::Human {
-            item,
-            prefaced: preface.is_some(),
-        }
-    } else {
-        Part::Post(item)
-    }
-}
-
-/// Every pending post, in hand or waiting.
-pub(super) fn pending(mail: &Mail) -> impl Iterator<Item = Group<(PostId, &Post)>> {
-    grouped(mail.pending())
-}
-
+/// The posts as items: a human run, which a preface opens, is one.
 pub(super) fn grouped<'a>(
     posts: impl Iterator<Item = (PostId, &'a Post)>,
-) -> impl Iterator<Item = Group<(PostId, &'a Post)>> {
-    runs(posts.map(part))
+) -> impl Iterator<Item = NonEmpty<(PostId, &'a Post)>> {
+    let mut posts = posts.peekable();
+    std::iter::from_fn(move || {
+        let first = posts.next()?;
+        let mut rest = Vec::new();
+        if is_human(first.1) {
+            rest.extend(std::iter::from_fn(|| {
+                posts.next_if(|(_, post)| matches!(post.sender, Sender::Human { preface: None }))
+            }));
+        }
+        Some(NonEmpty { first, rest })
+    })
 }
 
 /// The pending posts that no `Hand` holds.
@@ -75,13 +31,12 @@ pub(super) fn waiting<'a>(
     mail: &'a Mail,
     desk: &'a Desk,
 ) -> impl Iterator<Item = (PostId, &'a Post)> {
-    mail.pending()
-        .filter(|(id, _)| desk.payloads.contains_key(id))
+    mail.pending().filter(|(id, _)| !desk.lent.contains(id))
 }
 
-pub(super) fn joined(run: &NonEmpty<(PostId, &Post)>) -> String {
-    run.iter()
-        .map(|(_, post)| post.text.as_str())
+/// The text of a run, as the agent reads it.
+pub(crate) fn joined<'a>(run: impl Iterator<Item = &'a Post>) -> String {
+    run.map(|post| post.text.as_str())
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -94,18 +49,16 @@ impl AgentAddress {
             if !view.is_live() {
                 return Vec::new();
             }
-            let groups: Vec<_> = match view.desk {
+            let runs: Vec<_> = match view.desk {
                 Some(desk) if commands => grouped(waiting(view.mail(), desk)).collect(),
-                _ if commands => Vec::new(),
-                _ => pending(view.mail()).collect(),
+                None if commands => Vec::new(),
+                _ => grouped(view.mail().pending()).collect(),
             };
-            groups
-                .into_iter()
-                .filter_map(|group| match group {
-                    Group::Run(run) => Some(joined(&run)),
-                    Group::One((_, post)) => (commands
-                        && matches!(post.sender, Sender::Command(_)))
-                    .then(|| post.text.clone()),
+            runs.into_iter()
+                .filter_map(|run| match run.first.1.sender {
+                    Sender::Human { .. } => Some(joined(run.iter().map(|&(_, post)| post))),
+                    Sender::Command(_) if commands => Some(run.first.1.text.clone()),
+                    _ => None,
                 })
                 .collect()
         })
@@ -115,11 +68,8 @@ impl AgentAddress {
     /// Items pending per source; a human run is one.
     pub(crate) fn source_depths(&self) -> Vec<(Source, u64)> {
         self.inspect(|view| {
-            let users = pending(view.mail())
-                .filter(|group| match group {
-                    Group::Run(_) => true,
-                    Group::One((_, post)) => matches!(post.sender, Sender::Seed(_)),
-                })
+            let users = grouped(view.mail().pending())
+                .filter(|run| matches!(run.first.1.sender, Sender::Human { .. } | Sender::Seed(_)))
                 .count();
             let joins = view.desk.map_or(0, |desk| desk.joins.len());
             Source::ALL

@@ -297,15 +297,16 @@ impl Agent {
     fn steer(&mut self) -> Result<(), Fault> {
         let mut hand = self.mailbox.drain();
         while let Some(unit) = hand.front() {
-            if let Unit::Input(_) = unit {
+            if let Unit::Input { .. } = unit {
                 let taken = hand.take_steering(self.body.log.context_mut(), |unit| {
-                    let Unit::Input(inputs) = unit else {
+                    let Unit::Input { posts, extra } = unit else {
                         unreachable!("only inputs prepare steering");
                     };
                     prepare(
                         &self.state,
                         &self.body.nursery,
-                        inputs,
+                        posts,
+                        extra.as_ref(),
                         |text, voice, preface| LocalTranscript::Steering {
                             text,
                             voice,

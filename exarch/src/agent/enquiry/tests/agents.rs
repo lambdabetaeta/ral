@@ -4,7 +4,9 @@ use super::*;
 use crate::agent::gauge::Gauges;
 use crate::agent::nursery::{Joined, Nursery, Teardown};
 use crate::agent::testkit::{TestAgentSpec, take_job, test_agent};
+use crate::bus::Extra;
 use crate::record::Commit;
+use crate::record::{Post, Sender};
 use std::collections::BTreeMap;
 
 fn actor_body(fleet: &Fleet, actor: &AgentAddress) -> crate::agent::Body {
@@ -64,10 +66,16 @@ fn agent_start_records_the_parent_task_and_reports_its_reply() {
         assert_eq!(live, 1, "the child is the one other agent alive");
 
         match next_input(agent, &fleet) {
-            Input::Child {
-                status: Status::Replied(value),
-                ..
-            } => {
+            (
+                Post {
+                    sender: Sender::Report { .. },
+                    ..
+                },
+                Some(Extra::Ended {
+                    outcome: Status::Replied(value),
+                    ..
+                }),
+            ) => {
                 assert_eq!(value, text("hi from child"));
             }
             _ => panic!("the helper must report its reply to its parent"),
@@ -400,10 +408,16 @@ fn start_answers_the_fleets_state_not_a_receipt() {
 
         assert!(matches!(
             next_input(agent, &fleet),
-            Input::Child {
-                status: Status::Replied(_),
-                ..
-            }
+            (
+                Post {
+                    sender: Sender::Report { .. },
+                    ..
+                },
+                Some(Extra::Ended {
+                    outcome: Status::Replied(_),
+                    ..
+                })
+            )
         ));
     });
 }
@@ -450,7 +464,7 @@ fn inherit_is_the_parents_provider_and_a_role_the_bound_one() {
                     expected
                 );
                 assert!(
-                    matches!(next_input(root, &fleet), Input::Child { status: Status::Replied(reply), .. } if reply == text(name))
+                    matches!(next_input(root, &fleet), (Post { sender: Sender::Report { .. }, .. }, Some(Extra::Ended { outcome: Status::Replied(reply), .. })) if reply == text(name))
                 );
             }
         },
@@ -617,10 +631,16 @@ fn fuel_bounds_depth_not_fanout() {
         for _ in 0..3 {
             assert!(matches!(
                 next_input(agent, enquiries.fleet),
-                Input::Child {
-                    status: Status::Replied(_),
-                    ..
-                }
+                (
+                    Post {
+                        sender: Sender::Report { .. },
+                        ..
+                    },
+                    Some(Extra::Ended {
+                        outcome: Status::Replied(_),
+                        ..
+                    })
+                )
             ));
         }
     });
@@ -711,7 +731,16 @@ fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
             assert!(enquiries.agent_stop("mid").is_err());
             let (input, exchange) = take_job(&mut grandchild.mailbox, false)
                 .expect("the parent task starts the descendant's job");
-            assert!(matches!(input, Input::Task(_)));
+            assert!(matches!(
+                input,
+                (
+                    Post {
+                        sender: Sender::Agent { .. },
+                        ..
+                    },
+                    _
+                )
+            ));
             grandchild.steer("human follow-up".into(), None).unwrap();
             assert_stop_row(&mut enquiries, false);
             assert!(
@@ -937,10 +966,19 @@ fn message_reaches_a_working_peer_but_a_resting_helper_admits_only_its_parent() 
             );
             let (input, _exchange) = take_job(&mut sibling.mailbox, false)
                 .expect("the parent task starts the sibling's job");
-            assert!(matches!(input, Input::Task(_)));
+            assert!(matches!(
+                input,
+                (
+                    Post {
+                        sender: Sender::Agent { .. },
+                        ..
+                    },
+                    _
+                )
+            ));
             assert!(enquiries.ask(message_req("sibling", "hi")).is_ok());
             assert!(
-                matches!(next_input(&mut sibling.mailbox, &fleet), Input::Message(message) if message.text == "hi")
+                matches!(next_input(&mut sibling.mailbox, &fleet), (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\nhi\n[/EXARCH]"))
             );
         },
     );
@@ -970,10 +1008,16 @@ fn dismiss_joins_a_resting_helper_and_reuses_its_name() {
         .unwrap();
         assert!(matches!(
             next_input(agent, &fleet),
-            Input::Child {
-                status: Status::Replied(_),
-                ..
-            }
+            (
+                Post {
+                    sender: Sender::Report { .. },
+                    ..
+                },
+                Some(Extra::Ended {
+                    outcome: Status::Replied(_),
+                    ..
+                })
+            )
         ));
         let old = fleet.registry.resolve("helper").unwrap();
         wait_at_rest(&old);
@@ -999,10 +1043,16 @@ fn dismiss_joins_a_resting_helper_and_reuses_its_name() {
         drop(hand);
         assert!(matches!(
             next_input(agent, &fleet),
-            Input::Child {
-                status: Status::Replied(_),
-                ..
-            }
+            (
+                Post {
+                    sender: Sender::Report { .. },
+                    ..
+                },
+                Some(Extra::Ended {
+                    outcome: Status::Replied(_),
+                    ..
+                })
+            )
         ));
         wait_at_rest(&newest);
         assert_eq!(
