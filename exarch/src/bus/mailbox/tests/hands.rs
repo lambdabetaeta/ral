@@ -146,9 +146,11 @@ fn dropping_or_unwinding_a_partial_hand_restores_only_pending_payloads_in_place(
         let [taken, _, withdrawn, kept, _]: [_; 5] = address.queued_posts().try_into().unwrap();
         let before = commits(&journal).len();
         let syncs = journal.sync_count();
+        assert!(matches!(mailbox.drain().front(), Some(Unit::Join(id)) if *id == join));
 
         let walked = catch_unwind(AssertUnwindSafe(|| {
             let mut hand = mailbox.drain();
+            assert_eq!(hand.join().unwrap(), Some(join));
             let _taken = hand.take(Then::Nothing, Vec::new()).unwrap().unwrap();
             assert_eq!(address.recall().unwrap(), ["withdrawn"]);
             assert!(!unwind, "unwind the partial hand");
@@ -177,7 +179,7 @@ fn dropping_or_unwinding_a_partial_hand_restores_only_pending_payloads_in_place(
             if posts == &NonEmpty::one(withdrawn))
         );
         assert!(matches!(drain(&mut mailbox).as_slice(),
-            [Taken::Join(id), Taken::Command(Command::Read(Read::Context)),
-             Taken::Input(Input::Message(peer))] if *id == join && peer.text == "keep"));
+            [Taken::Command(Command::Read(Read::Context)),
+             Taken::Input(Input::Message(peer))] if peer.text == "keep"));
     }
 }

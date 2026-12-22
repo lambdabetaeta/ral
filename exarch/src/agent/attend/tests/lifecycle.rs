@@ -328,6 +328,12 @@ fn human_posts_coalesce_across_an_unconsumed_join() {
     parent.address().steer("one".into(), None).unwrap();
     parent.address().queue_join(handle.id());
     parent.address().steer("two".into(), None).unwrap();
+    assert_eq!(parent.address().queued(), ["one\ntwo"]);
+    let Next::Hand(mut hand) = parent.mailbox.next(false) else {
+        panic!("the join is served first")
+    };
+    assert_eq!(hand.join().unwrap(), Some(handle.id()));
+    drop(hand);
     let Next::Take {
         mut hand,
         exchange: _exchange,

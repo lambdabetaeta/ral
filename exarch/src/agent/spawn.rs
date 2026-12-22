@@ -463,8 +463,6 @@ fn birth(
     } else {
         fleet.adopt(address.clone(), thread);
     }
-    #[cfg(any(test, feature = "test-util"))]
-    crate::crash::hit(crate::crash::Point::BirthBound);
     let activated = match fleet
         .log
         .certify(commit.number())

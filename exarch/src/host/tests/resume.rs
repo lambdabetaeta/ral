@@ -7,10 +7,7 @@ use crate::app::{EXARCH, RunLock, Scratch};
 use crate::host::{Host, Stage};
 use crate::provider::scripted::{Reply, Script};
 use crate::provider::{Provider, Toolset};
-use crate::record::{
-    self, AgentId, Control, RECORD, Record, SeedKind, Status, Transcript, recover,
-};
-use ral_core::data::FOValue;
+use crate::record::{self, AgentId, Control, RECORD, Record, SeedKind, Transcript, recover};
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::path::XdgKind;
 use ral_core::protocol::RecordedGrants;
@@ -260,25 +257,30 @@ fn a_lost_helper_without_a_debt_leaves_no_word_and_stays_readable() {
         admission: Admission::Free,
         ..launch_config(&run)
     };
-    let root = Agent::born_for_test(
+    let mut root = Agent::born_for_test(
         config(),
         "system".into(),
         identity("lost-helper"),
         scripted(Script::new().then(Reply::text("noted"))),
     )
     .unwrap();
-    let child = testkit::marshalled_child(&root, "helper", "`inherit");
-    child
-        .address()
-        .deliver_report(Status::Replied(FOValue::String {
-            value: "found it".into(),
-        }))
-        .unwrap();
-    // The root takes the report, so the helper owes nothing and nothing is pending.
+    let mut child = testkit::marshalled_child(&root, "scout", "`inherit");
+    testkit::set_provider(
+        &mut child,
+        scripted(
+            Script::new()
+                .then(Reply::tool_calls(vec![ral_call(
+                    "reply",
+                    "exarch-agents `reply 'found it'",
+                )]))
+                .then(Reply::text("replied")),
+        ),
+    );
+    // Launched into the root's nursery, so that the root takes its report.
+    let _ = testkit::launch_child(&mut root, child, None);
     let host = testkit::host(root);
     let _ = until_settled(&host);
     assert_eq!(host.end(), [] as [std::string::String; 0]);
-    drop(child);
     let before = root_rows(&run);
 
     let mut tree = recover::scan(run.open_update(RECORD).unwrap(), &run).unwrap();
@@ -294,7 +296,7 @@ fn a_lost_helper_without_a_debt_leaves_no_word_and_stays_readable() {
         "other-model",
         Script::new()
             .then(Reply::tool_calls(vec![
-                ral_call("read", "exarch-agents `read 'helper'"),
+                ral_call("read", "exarch-agents `read 'scout'"),
                 ral_call("list", "exarch-agents `list"),
             ]))
             .then(Reply::text("looked")),
@@ -313,7 +315,7 @@ fn a_lost_helper_without_a_debt_leaves_no_word_and_stays_readable() {
     assert!(
         after[before.len()..]
             .iter()
-            .all(|row| !row.contains("helper")),
+            .all(|row| !row.contains("scout")),
         "{after:?}"
     );
 
@@ -333,7 +335,7 @@ fn a_lost_helper_without_a_debt_leaves_no_word_and_stays_readable() {
             .expect("the call has a result")
     };
     assert!(result("read").contains("found it"), "{}", result("read"));
-    assert!(!result("list").contains("helper"), "{}", result("list"));
+    assert!(!result("list").contains("scout"), "{}", result("list"));
     assert_eq!(host.end(), [] as [std::string::String; 0]);
     drop(lock);
 }

@@ -192,6 +192,8 @@ impl AgentAddress {
             guard.seat(&child, initial);
             birth
         };
+        #[cfg(any(test, feature = "test-util"))]
+        crate::crash::hit(crate::crash::Point::BirthBound);
         Ok((AgentMailbox(Self::new(child)), birth))
     }
 

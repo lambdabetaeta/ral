@@ -389,7 +389,11 @@ fn parent_prose_is_copyable_while_its_helper_still_owes_a_report() {
                     }
                 }
             }
-            answer.is_some()
+            false
+        }
+        // The stream's boundary, sent after its records, retires the open line.
+        Signal::Transient(id, crate::record::Transient::Boundary) => {
+            *id == root && answer.is_some()
         }
         _ => false,
     });

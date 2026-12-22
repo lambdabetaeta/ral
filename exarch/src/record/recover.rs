@@ -104,7 +104,8 @@ pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree
         };
         let mut stepped = act.apply(&pre).map_err(invalid)?;
         // A birth that needs its actor's transcript is one that inherits.
-        let mut seeds = act.newborn().and(context).map(Context::fork_seeds);
+        let newborn = act.newborn();
+        let seeds = newborn.and(context).map(Context::fork_seeds);
         if let Some((id, started)) = birth(act) {
             let _ = agents.insert(
                 id,
@@ -125,15 +126,22 @@ pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree
                 .expect("an applied line touches known agents")
                 .control = control;
         }
+        // A birth's rows open its context in one fold, which hands the seeds to
+        // the row that inherits.
+        if let Some(id) = newborn
+            && let Some(context) = agents.get_mut(&id).and_then(|a| a.context.as_mut())
+        {
+            let rows = records.iter().filter(|row| row.agent() == id);
+            fold_transcripts(context, rows, seeds).map_err(invalid)?;
+        }
         for row in &records {
             let agent = agents
                 .get_mut(&row.agent())
                 .expect("an applied line shows rows to known agents");
-            let seeds = (act.newborn() == Some(row.agent()))
-                .then(|| seeds.take())
-                .flatten();
-            if let Some(context) = &mut agent.context {
-                fold_transcripts(context, [row], seeds).map_err(invalid)?;
+            if newborn != Some(row.agent())
+                && let Some(context) = &mut agent.context
+            {
+                fold_transcripts(context, [row], None).map_err(invalid)?;
             }
             if matches!(
                 row.value(),

@@ -96,6 +96,15 @@ fn only_an_input_in_hand_or_an_open_job_makes_a_gate_busy() {
     address.queue_join(AgentId::new(8));
     address.command(Command::Read(Read::Resources)).unwrap();
     let pending = address.queued_posts();
+    let Next::Hand(mut hand) = next(&mut root, false) else {
+        panic!("expected a join")
+    };
+    assert!(matches!(hand.front(), Some(Unit::Join(_))));
+    assert!(address.0.journal.run().try_hold().is_none());
+    assert_eq!(address.revoke(), Some(Gate::Revoked));
+    assert_eq!(hand.join().unwrap(), Some(AgentId::new(8)));
+    drop(hand);
+    assert!(address.release());
     let panic = catch_unwind(AssertUnwindSafe(|| {
         let Next::Take {
             hand: _hand,
@@ -121,13 +130,11 @@ fn only_an_input_in_hand_or_an_open_job_makes_a_gate_busy() {
     assert_eq!(address.revoke(), Some(Gate::Busy));
     let _input = take_input(hand, Then::Nothing);
     drop(exchange);
-    let Next::Hand(mut hand) = next(&mut root, false) else {
-        panic!("expected a join")
+    let Next::Hand(hand) = next(&mut root, false) else {
+        panic!("expected a command")
     };
-    assert!(matches!(hand.front(), Some(Unit::Join(_))));
-    assert!(address.0.journal.run().try_hold().is_none());
+    assert!(matches!(hand.front(), Some(Unit::Command(..))));
     assert_eq!(address.revoke(), Some(Gate::Revoked));
-    assert_eq!(hand.join().unwrap(), Some(AgentId::new(8)));
     drop(hand);
     assert!(address.release());
     let Next::Hand(hand) = next(&mut root, false) else {

@@ -1,6 +1,6 @@
 use super::*;
 use crate::provider::Usage;
-use crate::record::{LocalControl, Schedule, ScheduleOrigin};
+use crate::record::{Authored, LocalControl, LocalTranscript, Schedule, ScheduleOrigin};
 use ral_core::path::Visibility;
 
 const TAIL: &[u8] = b"{interrupted append";
@@ -167,9 +167,22 @@ fn every_prefix_of_the_recovery_batch_converges() {
     child
         .append_assistant(assistant_with_tool("in-flight"), None)
         .unwrap();
-    child
-        .begin_for_test("in-flight".into(), "pwd".into(), "where".into())
-        .unwrap();
+    let call = Display::ToolCall {
+        tool: RAL_TOOL.into(),
+        cmd: "pwd".into(),
+        summary: Some("where".into()),
+    };
+    let dispatched = LocalTranscript::ToolDispatched {
+        id: "in-flight".into(),
+    };
+    drop(
+        child
+            .record_line(NonEmpty {
+                first: dispatched.into(),
+                rest: vec![Authored::Present(call.into())],
+            })
+            .unwrap(),
+    );
     let _ = book(&child, "once", false, ScheduleOrigin::Agent);
     let _ = book(&root, "spent reset", false, ScheduleOrigin::ProviderReset);
     let _ = book(&root, "armed reset", false, ScheduleOrigin::ProviderReset);

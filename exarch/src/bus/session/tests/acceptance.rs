@@ -694,13 +694,16 @@ impl Live {
         self.forest = tree.forest;
     }
 
-    /// The slice names the agent's previous line as the scan does.
+    /// The slice names the agent's previous slice as the scan does.
     fn assert_prev(&self, commit: &Commit) {
-        let last = self.forest.get(commit.agent()).map_or(0, |node| node.last);
+        let last = self
+            .forest
+            .get(commit.agent())
+            .map_or(0, |node| node.last_slice);
         assert_eq!(
             commit.prev(),
             last,
-            "the writer's previous line of agent {} before line {}",
+            "the writer's previous slice of agent {} before line {}",
             commit.agent(),
             commit.number()
         );

@@ -220,7 +220,6 @@ fn start(mailbox: &mut AgentMailbox) -> Lease {
 enum Taken {
     Input(Input),
     Command(Command),
-    Join(AgentId),
 }
 
 fn drain(mailbox: &mut AgentMailbox) -> Vec<Taken> {
@@ -228,7 +227,7 @@ fn drain(mailbox: &mut AgentMailbox) -> Vec<Taken> {
     let mut taken = Vec::new();
     while let Some(unit) = hand.front() {
         if matches!(unit, Unit::Join(_)) {
-            taken.extend(hand.join().unwrap().map(Taken::Join));
+            let _ = hand.join().unwrap().expect("a queued join");
         } else if let Some((_, unit)) = hand.take(Then::Nothing, Vec::new()).unwrap() {
             taken.push(match unit {
                 Unit::Input(inputs) => Taken::Input(combined(inputs)),

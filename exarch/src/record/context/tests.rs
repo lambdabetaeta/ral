@@ -670,7 +670,7 @@ fn refuses_link(source: &Session, turns: Vec<Linked>) {
         system: String::new(),
         rows: Vec::new(),
     });
-    let image = fixture_dir();
+    let image = OwnDir::for_test("refused-link").unwrap();
     drop(
         image
             .publish(

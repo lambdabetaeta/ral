@@ -306,7 +306,7 @@ fn run_local(mut c: cli::Cli, mode: Frontend, stage: Option<Stage>) -> Result<()
             stage,
         ),
     }
-    .map_err(|e| format!("run initialization: {e}"))?;
+    .map_err(|e| format!("run initialization of {run}: {e}"))?;
     opened.remember(launch_cwd.as_path());
 
     let info = SessionInfo {
@@ -840,7 +840,9 @@ fn open(
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
-    use super::{Frontend, Host, RunDeclined, Stage, launch_config, locked_scan, select_resume};
+    use super::{
+        Frontend, Host, RunDeclined, Stage, launch_config, locked_scan, recover, select_resume,
+    };
     use crate::agent::LaunchEngine;
     use crate::app::{self, Scratch};
     use crate::provider::roles::Roles;
@@ -853,6 +855,7 @@ mod tests {
     use clap::Parser;
     use ral_core::own::OwnDir;
     use ral_core::path::{Visibility, XdgKind};
+    use std::collections::BTreeMap;
     use std::io::Write as _;
     use std::path::Path;
     use std::sync::Arc;
@@ -1138,35 +1141,50 @@ mod tests {
                     .unwrap();
                 let binding = run.read("scratch").unwrap();
 
-                let refuse = |args: &[&str], stage, message| {
-                    let c = crate::cli::Cli::try_parse_from(
-                        ["exarch", "--headless", "--resume"]
-                            .into_iter()
-                            .chain(args.iter().copied()),
-                    )
-                    .unwrap();
-                    let bytes = run.read(app::RECORD).unwrap();
-                    for target in [None, Some(run.path())] {
-                        let reason = select_resume(cwd, target, Frontend::of(&c), &c, stage)
-                            .err()
-                            .unwrap();
-                        assert!(
-                            reason.contains(message) && reason.contains("120001-42"),
-                            "{reason}"
-                        );
-                        assert_eq!(run.read(app::RECORD).unwrap(), bytes);
-                        assert_eq!(run.read("scratch").unwrap(), binding);
-                        let current = cache.dir(item).unwrap();
-                        assert!(current.same_directory(&stale));
-                        assert_eq!(current.read("proof").unwrap(), b"old scratch");
-                        assert!(app::RunLock::try_existing(&run).is_ok());
-                    }
+                let untouched = |bytes: &[u8]| {
+                    assert_eq!(run.read(app::RECORD).unwrap(), bytes);
+                    assert_eq!(run.read("scratch").unwrap(), binding);
+                    let current = cache.dir(item).unwrap();
+                    assert!(current.same_directory(&stale));
+                    assert_eq!(current.read("proof").unwrap(), b"old scratch");
+                    assert!(app::RunLock::try_existing(&run).is_ok());
                 };
-                refuse(
-                    &["--continue"],
-                    Some(&Stage::Continue),
-                    "agent \"main\" is not interrupted",
-                );
+                // Whether there is anything to continue is a fact of the fold,
+                // so selection succeeds and the planner refuses.
+                let c = crate::cli::Cli::try_parse_from([
+                    "exarch",
+                    "--headless",
+                    "--resume",
+                    "--continue",
+                ])
+                .unwrap();
+                for target in [None, Some(run.path())] {
+                    let bytes = run.read(app::RECORD).unwrap();
+                    let chosen =
+                        select_resume(cwd, target, Frontend::of(&c), &c, Some(&Stage::Continue))
+                            .unwrap();
+                    assert!(chosen.run.same_directory(&run));
+                    let ready = recover::Outcome::Ready {
+                        selected: Box::new(Selected::for_test("test-model")),
+                        system: "system".into(),
+                        due: Vec::new(),
+                    };
+                    let reason = recover::plan(
+                        chosen.tree,
+                        chosen.admitted,
+                        &chosen.options,
+                        &BTreeMap::from([(AgentId::new(0), ready)]),
+                    )
+                    .err()
+                    .unwrap()
+                    .to_string();
+                    assert!(
+                        reason.contains("agent \"main\" is not interrupted"),
+                        "{reason}"
+                    );
+                    drop(chosen.lock);
+                    untouched(&bytes);
+                }
                 append_line(
                     &run,
                     &Line::Decision(Decision::Stage(NonEmpty::one((
@@ -1176,11 +1194,21 @@ mod tests {
                     )))),
                 );
                 run.append(app::RECORD).unwrap().write_all(b"{").unwrap();
-                refuse(
-                    &[],
-                    None,
-                    "headless resume requires --prompt, --file, or an eligible --continue",
-                );
+                let c =
+                    crate::cli::Cli::try_parse_from(["exarch", "--headless", "--resume"]).unwrap();
+                let bytes = run.read(app::RECORD).unwrap();
+                for target in [None, Some(run.path())] {
+                    let reason = select_resume(cwd, target, Frontend::of(&c), &c, None)
+                        .err()
+                        .unwrap();
+                    assert!(
+                        reason.contains(
+                            "headless resume requires --prompt, --file, or an eligible --continue"
+                        ) && reason.contains("120001-42"),
+                        "{reason}"
+                    );
+                    untouched(&bytes);
+                }
             },
         );
     }

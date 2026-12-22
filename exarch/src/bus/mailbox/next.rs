@@ -88,13 +88,18 @@ fn poll(state: &State, me: &AgentIdentity, live: bool, owing: bool) -> Step {
         return Step::Rebind;
     }
     let mail = control.mail();
-    let front = desk.joins.front().copied().map(Front::Join).or_else(|| {
-        waiting(mail, desk)
-            .find(|&(id, _)| admits(me, mail, desk.released, id, &desk.payloads[&id]))
-            .map(|(id, _)| Front::Post(id))
-    });
-    let seed = matches!(front, Some(Front::Post(id))
-        if matches!(desk.payloads[&id], Queued::Input(Input::Seed { .. })));
+    let post = waiting(mail, desk)
+        .find(|&(id, _)| admits(me, mail, desk.released, id, &desk.payloads[&id]))
+        .map(|(id, _)| id);
+    // A seed precedes a ring, and so does a join served ahead of it.
+    let seed =
+        post.is_some_and(|id| matches!(desk.payloads[&id], Queued::Input(Input::Seed { .. })));
+    let front = desk
+        .joins
+        .front()
+        .copied()
+        .map(Front::Join)
+        .or_else(|| post.map(Front::Post));
     let rung = !desk.rung.is_empty();
     if let Some(front) = front
         && (seed || !rung)

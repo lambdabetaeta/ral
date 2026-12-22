@@ -39,7 +39,7 @@ fn next_input(parent: &mut Agent) -> (PostId, Input) {
         exchange: _exchange,
     } = next(parent, owing)
     else {
-        panic!("a helper posts a report before it queues the join");
+        panic!("a helper posts a report, taken once no join is queued");
     };
     let Some((_, Unit::Input(inputs))) = hand.take(Then::Nothing, vec![]).unwrap() else {
         panic!("expected a queued report");
@@ -145,6 +145,7 @@ fn a_panicking_helper_closes_its_subtree_and_reports_on_one_line() {
         "the grandchild was joined and retired"
     );
 
+    assert_eq!(next_join(&mut parent), helper.id());
     let (post, report) = next_input(&mut parent);
     let Input::Child {
         id,
@@ -156,7 +157,6 @@ fn a_panicking_helper_closes_its_subtree_and_reports_on_one_line() {
     };
     assert_eq!(id, helper.id());
     assert!(text.starts_with(WORKER_PANIC_PREFIX));
-    assert_eq!(next_join(&mut parent), helper.id());
     assert_eq!(
         helper
             .inspect(|view| (view.report().cloned(), view.owes()))
@@ -280,13 +280,13 @@ fn a_closed_helpers_name_is_reusable_when_died_is_published() {
             break;
         }
     }
-    assert!(matches!(next_input(&mut parent).1,
-        Input::Child { id, status: Status::Failed(Cause::Ended), .. } if id == helper.id()));
-    assert_eq!(next_join(&mut parent), helper.id());
     assert_eq!(
         parent.body.nursery.join(helper.id()),
         [] as [std::string::String; 0]
     );
+    assert_eq!(next_join(&mut parent), helper.id());
+    assert!(matches!(next_input(&mut parent).1,
+        Input::Child { id, status: Status::Failed(Cause::Ended), .. } if id == helper.id()));
 }
 
 #[test]
@@ -525,13 +525,13 @@ fn an_unwinding_helper_publishes_died_before_its_parent_settles() {
     let feed = observe(&parent);
     open_job(&mut parent);
     let helper = launch_child(&mut parent, child, None);
+    crate::agent::arrival::join(&mut parent.body, helper.id());
+    let id = next_join(&mut parent);
+    assert_eq!(id, helper.id());
     let (_, report) = next_input(&mut parent);
     assert!(
         matches!(&report, Input::Child { id, status: Status::Failed(Cause::Panicked(_)), .. } if *id == helper.id())
     );
-    let id = next_join(&mut parent);
-    assert_eq!(id, helper.id());
-    crate::agent::arrival::join(&mut parent.body, id);
     assert!(crate::agent::arrival::admit(&parent.body.nursery, &report, &[]).is_some());
     assert!(matches!(next(&mut parent, false), Next::Settled { .. }));
     let signals = feed.rx().drain_pending();
