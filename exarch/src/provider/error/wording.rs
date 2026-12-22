@@ -1,9 +1,9 @@
 //! The one wording of a provider failure, from the library's live error.
 
-use crate::failure::ServiceFailure;
+use crate::failure::{ServiceFailure, response};
 use genai::{ModelIden, resolver, webc};
 use reqwest::{StatusCode, header::HeaderMap};
-use std::{error::Error, io};
+use std::{error::Error, fmt, io};
 
 /// A chat call's failure, under the selected account's configured name.
 pub(super) fn chat_failure(error: &genai::Error, service: &str) -> ServiceFailure {
@@ -29,7 +29,7 @@ pub(in crate::provider) fn worded(error: &(dyn Error + 'static)) -> ServiceFailu
     {
         return worded(held);
     }
-    let own = ServiceFailure::response_summary(&error.to_string());
+    let own = response::summary(&error.to_string());
     match error.source() {
         Some(source) => under(&own, worded(source)),
         None => ServiceFailure::new(own),
@@ -48,6 +48,7 @@ fn genai_error(error: &genai::Error) -> ServiceFailure {
     use genai::Error as E;
     let said = ServiceFailure::new;
     match error {
+        E::JsonValueExt(cause) => unexpected_json(cause),
         E::WebAdapterCall {
             adapter_kind,
             webc_error: cause,
@@ -82,7 +83,7 @@ fn genai_error(error: &genai::Error) -> ServiceFailure {
                 message: format!(
                     "{} returned an error: {}",
                     model(model_iden),
-                    ServiceFailure::response_detail(&body)
+                    response::detail(&body)
                 ),
                 status,
                 body: Some(body),
@@ -99,8 +100,8 @@ fn genai_error(error: &genai::Error) -> ServiceFailure {
                 message: format!(
                     "could not generate a chat response for {}: {}; {}",
                     model(model_iden),
-                    ServiceFailure::response_summary(cause),
-                    ServiceFailure::response_detail(&body)
+                    response::summary(cause),
+                    response::detail(&body)
                 ),
                 status: None,
                 body: Some(body),
@@ -160,9 +161,16 @@ fn genai_error(error: &genai::Error) -> ServiceFailure {
         | E::CacheBreakpointNoEligibleContent { .. }
         | E::Internal(_)
         | E::ClientBuildFail { .. }
-        | E::JsonValueExt(_)
         | E::SerdeJson(_) => said(error.to_string().lines().collect::<Vec<_>>().join(" ")),
     }
+}
+
+/// `value_ext`'s `Display` is its `Debug`.
+fn unexpected_json(cause: &impl fmt::Display) -> ServiceFailure {
+    ServiceFailure::new(format!(
+        "the response JSON is not as expected: {}",
+        response::summary(&cause.to_string())
+    ))
 }
 
 fn webc_error(error: &webc::Error) -> ServiceFailure {
@@ -176,7 +184,7 @@ fn webc_error(error: &webc::Error) -> ServiceFailure {
         E::ResponseFailedNotJson { content_type, body } => ServiceFailure {
             message: format!(
                 "expected a JSON response, got content type {content_type:?}: {}",
-                ServiceFailure::response_detail(body)
+                response::detail(body)
             ),
             status: None,
             body: Some(body.clone()),
@@ -184,13 +192,13 @@ fn webc_error(error: &webc::Error) -> ServiceFailure {
         E::ResponseFailedInvalidJson { body, cause } => ServiceFailure {
             message: format!(
                 "the response is not valid JSON: {}; {}",
-                ServiceFailure::response_summary(cause),
-                ServiceFailure::response_detail(body)
+                response::summary(cause),
+                response::detail(body)
             ),
             status: None,
             body: Some(body.clone()),
         },
-        E::JsonValueExt(cause) => worded(cause),
+        E::JsonValueExt(cause) => unexpected_json(cause),
         E::Reqwest(cause) => worded(cause),
     }
 }
@@ -215,10 +223,7 @@ fn http(status: StatusCode, body: &str, headers: &HeaderMap) -> ServiceFailure {
     };
     let status = status.as_u16();
     ServiceFailure {
-        message: format!(
-            "HTTP {status}: {}{headers}",
-            ServiceFailure::response_detail(body)
-        ),
+        message: format!("HTTP {status}: {}{headers}", response::detail(body)),
         status: Some(status),
         body: Some(body.to_owned()),
     }

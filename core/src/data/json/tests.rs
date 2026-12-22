@@ -330,14 +330,14 @@ fn every_kind() -> FOValue {
 #[test]
 fn the_transport_spelling_is_serdes() {
     let value = every_kind();
-    let compact = to_vec(&value).unwrap();
+    let compact = serialize_structural(&value, JsonFormat::Compact);
     assert_eq!(compact, serde_json::to_vec(&value).unwrap());
-    let pretty = to_vec_pretty(&value).unwrap();
+    let pretty = serialize_structural(&value, JsonFormat::Pretty);
     assert_eq!(pretty, serde_json::to_vec_pretty(&value).unwrap());
     let raw = RawFOValue::from_value(&value);
     assert_eq!(serialize_structural(&raw, JsonFormat::Compact), compact);
     assert_eq!(raw.validate().as_ref(), Ok(&value));
-    assert_eq!(from_slice::<FOValue>(&pretty).as_ref(), Ok(&value));
+    assert_eq!(from_datum_slice::<FOValue>(&pretty).as_ref(), Ok(&value));
     assert_eq!(serde_json::from_slice::<FOValue>(&compact).unwrap(), value);
 }
 
@@ -411,7 +411,7 @@ fn a_malformed_wire_value_is_refused_where_it_is() {
             "]}}".repeat(depth),
         ]
         .concat();
-        match from_slice::<FOValue>(text.as_bytes()) {
+        match from_datum_slice::<FOValue>(text.as_bytes()) {
             Err(JsonInputFailure::Decode(failure)) => failure,
             other => panic!("{node} is refused, not {other:?}"),
         }

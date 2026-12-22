@@ -62,7 +62,8 @@ impl ModelPricing {
                 (cache_read as f64).mul_add(cr, output as f64 * self.output),
             ),
         );
-        cost
+        // A log line holds no non-finite number; such a cost is unpriced.
+        if cost.is_finite() { cost } else { 0.0 }
     }
 }
 
@@ -409,6 +410,22 @@ mod tests {
             };
             let dollars = pricing.dollars(1000, 100, 300, 500);
             assert!((dollars - expected).abs() < 1e-12, "{dollars}");
+        }
+    }
+
+    /// A rate may parse as infinite or NaN, which the run log cannot hold.
+    #[test]
+    fn a_cost_that_is_not_finite_is_unpriced() {
+        for rate in ["inf", "NaN", "1e999"] {
+            let pricing = ModelPricing {
+                input: parse_price(rate),
+                output: 75e-6,
+                ..ModelPricing::default()
+            };
+            assert!(
+                pricing.dollars(1000, 100, 0, 0).abs() < f64::EPSILON,
+                "{rate}"
+            );
         }
     }
 

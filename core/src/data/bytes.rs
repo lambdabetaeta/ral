@@ -82,22 +82,6 @@ impl<'de> Deserialize<'de> for Bytes {
     }
 }
 
-impl super::json::JsonDecode for Bytes {
-    fn decode_json(value: super::json::JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
-        let text: String = super::json::decode_structural(value)?;
-        Self::from_base64(&text)
-    }
-}
-
-impl super::json::JsonEncode for Bytes {
-    fn encode_json(
-        &self,
-        format: super::json::JsonFormat,
-    ) -> Result<Vec<u8>, crate::fact::JsonEncodeFailure> {
-        Ok(super::json::serialize_structural(self, format))
-    }
-}
-
 impl Datum for Bytes {
     fn encode(self) -> FOValue {
         FOValue::Bytes {

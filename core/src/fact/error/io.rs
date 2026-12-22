@@ -1,6 +1,6 @@
 //! Portable I/O failure facts.
 
-use super::decode::{DecodeFailure, JsonEncodeFailure};
+use super::decode::DecodeFailure;
 use super::shared::{Count, EntryNameFailure, JsonSyntaxFailure};
 use crate::path::XdgKind;
 use crate::sync::Torn;
@@ -219,7 +219,6 @@ pub enum IoLeaf {
     Owned(OwnLeaf),
     WriteAbortedUnknownPrefix(OsFailure),
     Torn,
-    JsonEncoding(JsonEncodeFailure),
 }
 variant!(IoLeaf {
     Os(OsFailure): "os",
@@ -227,7 +226,6 @@ variant!(IoLeaf {
     Owned(OwnLeaf): "owned",
     WriteAbortedUnknownPrefix(OsFailure): "write-aborted-unknown-prefix",
     Torn: "torn",
-    JsonEncoding(JsonEncodeFailure): "json-encoding",
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,12 +260,10 @@ variant!(OwnLeaf {
 pub enum OwnJsonCause {
     Syntax(JsonSyntaxFailure),
     Decode(DecodeFailure),
-    Encode(JsonEncodeFailure),
 }
 variant!(OwnJsonCause {
     Syntax(JsonSyntaxFailure): "syntax",
     Decode(DecodeFailure): "decode",
-    Encode(JsonEncodeFailure): "encode",
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -500,7 +496,6 @@ impl IoLeaf {
                 cause.describe()
             ),
             Self::Torn => "state was left torn by a failed mutation".into(),
-            Self::JsonEncoding(cause) => cause.to_string(),
         }
     }
 }
@@ -540,7 +535,6 @@ impl OwnJsonCause {
         match self {
             Self::Syntax(value) => format!("syntax: {}", value.describe()),
             Self::Decode(value) => format!("decode: {}", value.describe()),
-            Self::Encode(value) => format!("encode: {value}"),
         }
     }
 }

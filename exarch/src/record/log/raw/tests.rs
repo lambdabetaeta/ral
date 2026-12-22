@@ -5,7 +5,8 @@ use super::*;
 use crate::card::{self, Card, Change, Diff, Field, FieldVal, Hunk, Mark, Measure, Readout};
 use crate::card::{Row, Seg, Tag};
 use crate::failure::{
-    CredentialCause, CredentialFailure, CredentialService, RecordingFailure, ServiceFailure,
+    CredentialCause, CredentialFailure, CredentialService, CredentialStoreOperation,
+    RecordingFailure, RefreshFailure, RefreshOutcome, RefreshTokenField, ServiceFailure,
 };
 use crate::provider::{CancelSite, CutShort, Limit, ProviderError, Refusal, Tuning, Usage, Via};
 use crate::record::context::Linked;
@@ -20,10 +21,11 @@ use genai::chat::{
 use ral_core::carrier::Disconnect;
 use ral_core::data::FOValue;
 use ral_core::fact::{
-    ConnectionClosed, ConnectionFailure, Done, ErrorFact, ProtocolPeer, Reason, StateFailure,
-    WriteOutcome,
+    ConnectionClosed, ConnectionFailure, DecodeCause, DecodeFailure, Done, ErrorFact, IoCause,
+    IoLeaf, JsonInputFailure, ProtocolPeer, Reason, StateFailure, WriteOutcome,
 };
 use ral_core::protocol::{RecordedGrants, WireError};
+use std::time::Duration;
 
 fn reads_back(line: &Line) {
     let (_, bytes) = seal(0, line);
@@ -388,12 +390,57 @@ fn provider_errors() -> Vec<ProviderError> {
             cause: Box::new(CutShort::Stalled(ProviderError::Terminal(service()))),
         },
         ProviderError::Terminal(service()),
+    ]
+    .into_iter()
+    .chain(credential_causes().into_iter().map(|cause| {
         ProviderError::Credential(CredentialFailure {
             account: "a".into(),
             service: CredentialService::Codex,
-            cause: CredentialCause::Removed,
-        }),
+            cause,
+        })
+    }))
+    .collect()
+}
+
+fn credential_causes() -> Vec<CredentialCause> {
+    let refreshed = [
+        RefreshFailure::TimedOut(Duration::from_secs(30)),
+        RefreshFailure::Service("refused".into()),
+        RefreshFailure::Expired("expired".into()),
+        RefreshFailure::Response {
+            status: 200,
+            cause: JsonInputFailure::Decode(DecodeFailure::new(DecodeCause::MissingField(
+                "access_token".into(),
+            ))),
+        },
+        RefreshFailure::MissingToken(RefreshTokenField::Access),
+        RefreshFailure::EmptyToken(RefreshTokenField::Id),
+        RefreshFailure::InvalidExpiry(u64::MAX),
+        RefreshFailure::ExpiryOverflow {
+            now: u64::MAX,
+            seconds: 1,
+        },
     ]
+    .into_iter()
+    .map(|cause| CredentialCause::Refresh {
+        outcome: RefreshOutcome::Ambiguous,
+        cause,
+    });
+    [
+        CredentialCause::OwnerPanicked,
+        CredentialCause::OwnerStopped,
+        CredentialCause::Removed,
+        CredentialCause::UnresolvedRotation,
+        CredentialCause::Store {
+            operation: CredentialStoreOperation::Read,
+            cause: IoCause::new(IoLeaf::Torn),
+        },
+        CredentialCause::LeaseTimedOut,
+        CredentialCause::PreparationDeadline,
+    ]
+    .into_iter()
+    .chain(refreshed)
+    .collect()
 }
 
 fn forensics() -> Vec<Forensic> {

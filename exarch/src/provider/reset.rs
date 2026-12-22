@@ -2,7 +2,8 @@
 //! convention that names it, and what ran out. `at` takes the latest instant
 //! any names: asking before the last named clock runs out is refused again.
 
-use super::error::{Limit, error_object};
+use super::error::Limit;
+use crate::failure::response::error_object;
 use jiff::Timestamp;
 use jiff::fmt::rfc2822::DateTimeParser;
 use reqwest::header::HeaderMap;

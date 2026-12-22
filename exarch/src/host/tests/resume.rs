@@ -255,7 +255,7 @@ fn root_rows(run: &OwnDir) -> Vec<String> {
         .unwrap()
         .records()
         .unwrap()
-        .map(|row| serde_json::to_string(row.unwrap().value()).unwrap())
+        .map(|row| format!("{:?}", row.unwrap().value()))
         .collect()
 }
 

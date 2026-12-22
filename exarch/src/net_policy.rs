@@ -147,6 +147,10 @@ mod tests {
             (hosts("1"), ""),
             ("return [hosts: ['a.example']]".into(), "search"),
             (
+                "return [hosts: [], search: { echo }]".into(),
+                "'search' holds",
+            ),
+            (
                 "return [hosts: [], search: true, extra: 'x']".into(),
                 r#"unknown field "extra"; expected "hosts""#,
             ),

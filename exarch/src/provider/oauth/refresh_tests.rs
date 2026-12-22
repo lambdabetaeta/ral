@@ -39,7 +39,7 @@ fn service(failure: RefreshFailure) -> (String, bool) {
         other => panic!("{other:?} is not the service's"),
     };
     let told = failure
-        .strip_prefix("service \"xai-grok\" could not ")
+        .strip_prefix("service \"xai-grok\" ")
         .expect("the service is named");
     (told.to_owned(), expired)
 }
@@ -56,7 +56,7 @@ async fn a_request_that_never_left_is_not_submitted() {
         assert_eq!(outcome, RefreshOutcome::NotSubmitted);
         let (told, _) = service(failure);
         assert!(
-            told.starts_with("send the credential refresh request: "),
+            told.starts_with("could not send the credential refresh request: "),
             "{told}"
         );
     }
@@ -80,15 +80,13 @@ async fn a_refusals_status_alone_settles_whether_it_may_have_rotated() {
             assert_eq!(outcome, expected, "{status}");
             let (told, expired) = service(failure);
             assert_eq!(expired, status == 401, "{told}");
-            let opening = format!(
-                "read the credential refresh response: credential refresh returned HTTP {status}: "
-            );
-            let detail = told.strip_prefix(&opening).expect("the status is told");
-            assert_eq!(
-                detail.starts_with("could not read the response: "),
-                missing > 0,
-                "{detail}"
-            );
+            let failed = if missing > 0 {
+                "could not read the credential refresh response"
+            } else {
+                "refused the credential refresh"
+            };
+            let opening = format!("{failed}: HTTP {status}: ");
+            assert!(told.starts_with(&opening), "{told}");
         }
     }
 }
@@ -116,7 +114,7 @@ async fn an_unreadable_success_is_ambiguous_and_keeps_its_cause() {
     assert_eq!(outcome, RefreshOutcome::Ambiguous);
     let (told, _) = service(failure);
     assert!(
-        told.starts_with("read the credential refresh response: "),
+        told.starts_with("could not read the credential refresh response: "),
         "{told}"
     );
 

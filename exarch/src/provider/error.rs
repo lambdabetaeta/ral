@@ -7,7 +7,7 @@ mod wording;
 use super::reset;
 use super::retry::Recovery;
 use crate::clock;
-use crate::failure::{Cause, CredentialFailure, RecordingFailure, ServiceFailure};
+use crate::failure::{Cause, CredentialFailure, RecordingFailure, ServiceFailure, response};
 use jiff::Timestamp;
 use regex::Regex;
 use reqwest::StatusCode;
@@ -202,15 +202,12 @@ impl ProviderError {
                 if status.is_some_and(|status| status.is_server_error()) {
                     return Self::Transient { cause, attempts: 1 };
                 }
-                let text = body
-                    .and_then(body_message)
-                    .or_else(|| cause.body.clone())
-                    .unwrap_or_default();
-                match overflow(body, &text) {
+                let text = cause.body.as_deref().unwrap_or_default();
+                match overflow(body, text) {
                     Some((sent, limit)) => Self::Overflow {
                         model: model.to_owned(),
                         provider: body
-                            .and_then(error_object)
+                            .and_then(response::error_object)
                             .and_then(|o| o.get("provider"))
                             .and_then(serde_json::Value::as_str)
                             .map(str::to_owned),
@@ -272,11 +269,11 @@ impl ProviderError {
         self.service_failure()?.status
     }
 
-    /// Presentation/classification view; the original response remains in the service cause.
+    /// The response body, any gateway envelope removed.
     pub fn body(&self) -> Option<Box<serde_json::Value>> {
         serde_json::from_str(self.service_failure()?.body.as_deref()?)
             .ok()
-            .map(unwrap_relay)
+            .map(response::unwrap_relay)
             .map(Box::new)
     }
 
@@ -327,10 +324,9 @@ impl ProviderError {
 impl CutShort {
     pub fn summary(&self) -> String {
         match self {
-            Self::OutputCap { stop_reason } => format!(
-                "output cap ({})",
-                ServiceFailure::response_summary(stop_reason)
-            ),
+            Self::OutputCap { stop_reason } => {
+                format!("output cap ({})", response::summary(stop_reason))
+            }
             Self::Stalled(cause) => format!("stream stalled ({})", cause.summary()),
         }
     }
@@ -343,7 +339,7 @@ impl fmt::Display for ProviderError {
 }
 impl std::error::Error for ProviderError {}
 
-/// Recovery policy reads live typed sources, separately from evidence capture.
+/// What recovery policy reads of a live error.
 enum Fault<'a> {
     Response {
         status: Option<StatusCode>,
@@ -369,7 +365,7 @@ impl<'a> Fault<'a> {
             genai::Error::ChatResponse { body, .. } => Self::Response {
                 status: json_status_code(body).and_then(|code| StatusCode::from_u16(code).ok()),
                 headers: None,
-                body: Some(Box::new(unwrap_relay(body.clone()))),
+                body: Some(Box::new(response::unwrap_relay(body.clone()))),
             },
             genai::Error::ChatReqHasNoMessages { .. }
             | genai::Error::LastChatMessageIsNotUser { .. }
@@ -449,7 +445,7 @@ impl<'a> Fault<'a> {
             headers,
             body: serde_json::from_str(body)
                 .ok()
-                .map(unwrap_relay)
+                .map(response::unwrap_relay)
                 .map(Box::new),
         }
     }
@@ -468,16 +464,14 @@ static OVERFLOW_PHRASINGS: LazyLock<[Regex; 4]> = LazyLock::new(|| {
 /// `(sent, limit)` when an error body is a context overflow: a known phrasing
 /// matched, or the body's own `type`/`code` says so.
 fn overflow(body: Option<&serde_json::Value>, msg: &str) -> Option<(Option<u64>, Option<u64>)> {
-    let text = body
-        .and_then(body_message)
-        .unwrap_or_else(|| msg.to_string());
+    let text = body.and_then(response::message).unwrap_or(msg);
     let count = |c: &regex::Captures, name| c.name(name).and_then(|m| m.as_str().parse().ok());
     OVERFLOW_PHRASINGS
         .iter()
-        .find_map(|re| re.captures(&text))
+        .find_map(|re| re.captures(text))
         .map(|c| (count(&c, "sent"), count(&c, "limit")))
         .or_else(|| {
-            let o = error_object(body?)?;
+            let o = response::error_object(body?)?;
             ["type", "code"]
                 .iter()
                 .any(|k| {
@@ -487,30 +481,9 @@ fn overflow(body: Option<&serde_json::Value>, msg: &str) -> Option<(Option<u64>,
         })
 }
 
-/// The error-detail object inside a provider JSON body.  Providers wrap
-/// differently — `OpenAI` nests the detail under `error`, Anthropic sends
-/// `{"type":"error","error":{…}}`: so this is the single home of the
-/// nest-or-flat convention, read by classification, by
-/// [`ProviderError::summary`], and by the TUI's structured renderer alike.
-pub(crate) fn error_object(
-    body: &serde_json::Value,
-) -> Option<&serde_json::Map<String, serde_json::Value>> {
-    ServiceFailure::response_error_object(body)
-}
-
-/// A gateway's relay envelope, replaced by the upstream body it carries.
-/// `OpenRouter` answers an upstream provider's failure with a frame of its own
-/// — `{"error":{"message":"Provider returned error","metadata":{"raw":"…"}}}` —
-/// whose `raw` is that provider's own body, verbatim, as a JSON string. This
-/// view carries the upstream provider's name as `provider`; the service cause
-/// retains the original envelope.
-fn unwrap_relay(body: serde_json::Value) -> serde_json::Value {
-    ServiceFailure::response_body(body)
-}
-
 /// The status code in a provider JSON error body, nested or flat.
 fn json_status_code(body: &serde_json::Value) -> Option<u16> {
-    error_object(body)?
+    response::error_object(body)?
         .get("code")
         .and_then(serde_json::Value::as_u64)
         .and_then(|c| u16::try_from(c).ok())
@@ -528,18 +501,18 @@ pub(crate) fn transient_label(status: Option<u16>) -> &'static str {
 }
 
 fn detail(cause: &ServiceFailure) -> String {
-    cause.body.as_deref().map_or_else(
-        || ServiceFailure::response_summary(&cause.message),
-        body_detail,
-    )
+    cause
+        .body
+        .as_deref()
+        .map_or_else(|| response::summary(&cause.message), response::detail)
 }
 
 /// The kind label, suffixed with the provider's own JSON message when the body
 /// carries one: `rate limited: Weekly usage limit reached…`.
 fn with_body_message(kind: &str, body: Option<&serde_json::Value>) -> String {
     match body
-        .and_then(body_message)
-        .map(|message| ServiceFailure::response_summary(&message))
+        .and_then(response::message)
+        .map(response::summary)
         .filter(|message| !message.is_empty())
     {
         Some(message) => format!("{kind}: {message}"),
@@ -547,23 +520,6 @@ fn with_body_message(kind: &str, body: Option<&serde_json::Value>) -> String {
     }
 }
 
-fn body_message(body: &serde_json::Value) -> Option<String> {
-    ServiceFailure::response_message(body).map(str::to_owned)
-}
-
-/// The readable detail inside a raw response body: the provider's own JSON
-/// error message when there is one, else the body's first line.  A body that
-/// is neither — an HTML error page — says so rather than spilling.
-///
-/// Every shape is capped on the way out, the parsed message included: an error
-/// page from a proxy or WAF can reflect request context, and this string
-/// reaches both the screen and the log, so no backend's prose is trusted past
-/// a snippet.
-pub(crate) fn body_detail(body: &str) -> String {
-    ServiceFailure::response_detail(body)
-}
-
-/// Presentation stays on one line; stored evidence remains whole.
 fn first_line(s: &str) -> &str {
     s.lines().next().unwrap_or(s).trim_end()
 }

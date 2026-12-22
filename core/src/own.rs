@@ -6,6 +6,7 @@
 //! the program's layout; it and reads of user-supplied paths follow links.
 //! Writes to user-supplied paths require exclusive creation.
 
+use serde::{Serialize, de::DeserializeOwned};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
@@ -14,7 +15,7 @@ use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use crate::data::json::{self, JsonDecode, JsonEncode};
+use crate::data::json::{self, JsonFormat};
 use crate::fact::{IoCause, IoContext, IoLeaf, JsonInputFailure, OwnAct, OwnJsonCause, OwnLeaf};
 
 use self::site::Silent;
@@ -108,8 +109,7 @@ pub enum OwnError {
         to: Option<PathBuf>,
         error: io::Error,
     },
-    /// The JSON at `at` is not the value `act` was to read, or the value
-    /// `act` was to write has no JSON.
+    /// The JSON at `at` is not the value `act` was to read.
     Json {
         act: OwnAct,
         at: PathBuf,
@@ -585,7 +585,7 @@ impl OwnDir {
     /// # Errors
     /// [`OwnError::Linked`] for a link; the read's; [`OwnError::Json`] for
     /// text that is not the value, with its syntax or decode cause.
-    pub fn load<T: JsonDecode>(&self, name: &str) -> Result<Option<T>, OwnError> {
+    pub fn load<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, OwnError> {
         let bytes = match self.read(name) {
             Ok(bytes) => bytes,
             Err(error) if error.is_absent() => return Ok(None),
@@ -609,20 +609,18 @@ impl OwnDir {
     /// mode; `Secret` is owner-only whatever was there.
     ///
     /// # Errors
-    /// [`OwnError::Linked`] for a link; [`OwnError::Json`] for a value with no
-    /// JSON; the write's.
-    pub fn store<T: JsonEncode + ?Sized>(
+    /// [`OwnError::Linked`] for a link; the write's.
+    ///
+    /// # Panics
+    /// As [`json::serialize_structural`] does.
+    pub fn store<T: Serialize + ?Sized>(
         &self,
         name: &str,
         value: &T,
         visibility: Visibility,
     ) -> Result<(), OwnError> {
         let name = self.entry(OwnAct::Write, name)?;
-        let bytes = json::to_vec_pretty(value).map_err(|cause| OwnError::Json {
-            act: OwnAct::Write,
-            at: self.at(&name),
-            cause: OwnJsonCause::Encode(cause),
-        })?;
+        let bytes = json::serialize_structural(value, JsonFormat::Pretty);
         let failed = |error| self.failed(OwnAct::Write, &name, error);
         let mut staged = self
             .unlinked(OwnAct::Write, &name)?

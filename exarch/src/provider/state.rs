@@ -11,7 +11,6 @@ use crate::provider::models::{
     Listed, resolve_account, resolve_model_provider, resolve_pinned_provider,
 };
 use crate::provider::{Choice, Provider, Via};
-use ral_core::data::json::Structural;
 use ral_core::own::OwnDir;
 use ral_core::path::Visibility;
 use serde::{Deserialize, Serialize};
@@ -156,8 +155,7 @@ pub(crate) fn named(
 pub fn load(project: &OwnDir) -> Option<State> {
     // A remembered choice: a corrupt file reads as no selection rather than
     // bricking startup.
-    let saved = project.load(STATE_FILE).ok().flatten();
-    saved.map(|Structural(state)| state)
+    project.load(STATE_FILE).ok().flatten()
 }
 
 /// Replace `project/state.json` with `state`. Failure is returned, not fatal:
@@ -167,7 +165,7 @@ pub fn load(project: &OwnDir) -> Option<State> {
 /// # Errors
 /// Returns `Err` if serialising or writing fails.
 pub fn save(project: &OwnDir, state: &State) -> Result<(), String> {
-    Ok(project.store(STATE_FILE, &Structural(state), Visibility::Public)?)
+    Ok(project.store(STATE_FILE, state, Visibility::Public)?)
 }
 
 #[cfg(test)]

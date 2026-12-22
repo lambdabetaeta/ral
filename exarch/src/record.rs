@@ -172,7 +172,7 @@ impl AgentState {
 }
 
 /// One fact a session recorded, in one of four classes.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub enum Record {
     Transcript(Transcript),
     Control(Control),
@@ -217,7 +217,7 @@ impl Control {
 }
 
 /// What a reader sees happen to an agent's mail, schedules, model and life.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub enum Control {
     /// The head of every log and nowhere else.
     SessionStarted {
@@ -276,7 +276,7 @@ pub struct Started {
     pub grants: ral_core::protocol::RecordedGrants,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lineage {
     Found { resumable: bool },
     Helper { parent: AgentId },
@@ -323,13 +323,13 @@ impl PostId {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Post {
     pub sender: Sender,
     pub text: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Sender {
     Human {
         preface: Option<String>,
@@ -390,7 +390,7 @@ pub enum ScheduleOrigin {
 }
 
 /// What was said in the conversation and done to it; the `Context` folds it.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub enum Transcript {
     /// The system prompt every later request goes out under, until the next.
     System {

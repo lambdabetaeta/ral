@@ -186,7 +186,6 @@ async fn a_transport_failure_is_transient_and_says_what_failed() {
             ProviderError::Transient { attempts: 1, .. }
         ));
         let told = told(&error);
-        println!("{told}");
         assert!(told.contains(url) && told.contains(what), "{told}");
     }
 }

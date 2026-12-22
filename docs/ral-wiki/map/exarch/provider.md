@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 67d56186d
+generated_at_commit: 6e48647c8
 generated_at_date: 2026-12-22
 covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.rs]
 ---
@@ -10,7 +10,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 
 ## Facade
 
-- `provider.rs`: `Provider`, `Backend`, `Selected`, `Admission` and `Submission`, shared by the attempt loop, credential refresh, catalog and meters; `fetch_json`, the one JSON request, admitted immediately before its send, and `json_body`, the status check and decode it shares with sign-in; `admit_login` and `credential_files`.
+- `provider.rs`: `Provider`, `Backend`, `Selected`, `Admission` and `Submission`, shared by the attempt loop, credential refresh, catalog and meters; `fetch_json`, the request of the catalog and meters, admitted immediately before its send, and `json_body`, the status check and decode it shares with sign-in (pricing and the OAuth flows send their own requests); `admit_login` and `credential_files`.
 - `bureau.rs`: `Bureau::{build, build_admitted}` mint providers from a `Choice` and `Bureau::reopen` rebuilds a recorded `Selected`, offline; `Holdings` bundles the credential store, model catalog and `Rations`, and `Holdings::change` edits the store.
 - `scripted.rs`: `Script`, canned replies for `Backend::Scripted`.
 

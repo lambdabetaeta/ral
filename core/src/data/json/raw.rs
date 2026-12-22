@@ -4,13 +4,12 @@
 use super::de::number_failure;
 use super::syntax::{JsonId, JsonKind};
 use super::write::{JsonDialect, write};
-use super::{JsonDecode, JsonDocument, JsonEncode, JsonFormat, JsonRef, serialize_structural};
+use super::{JsonDocument, JsonRef};
 use crate::data::datum::Datum;
 use crate::data::token::assemble;
 use crate::data::{FOValue, Finite, Token, byte_encoding};
 use crate::fact::{
-    Count, CountRule, DecodeCause, DecodeFailure, JsonEncodeFailure, JsonNumberTarget, JsonShape,
-    Projection,
+    Count, CountRule, DecodeCause, DecodeFailure, JsonNumberTarget, JsonShape, Projection,
 };
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -83,18 +82,6 @@ impl<'de> Deserialize<'de> for FOValue {
         RawFOValue::deserialize(deserializer)?
             .validate()
             .map_err(de::Error::custom)
-    }
-}
-
-impl JsonDecode for FOValue {
-    fn decode_json(value: JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
-        walk(value)
-    }
-}
-
-impl JsonEncode for FOValue {
-    fn encode_json(&self, format: JsonFormat) -> Result<Vec<u8>, JsonEncodeFailure> {
-        Ok(serialize_structural(self, format))
     }
 }
 

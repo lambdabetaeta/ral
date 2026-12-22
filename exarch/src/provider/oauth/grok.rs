@@ -32,8 +32,8 @@ use super::{
     Grant, LoginPhase, OAuthToken, RefreshError, RefreshResponse, RefreshUpdate, Revocation,
     SignIn, json_or_error, jwt_payload, revoke_at, submit_refresh, wait,
 };
+use crate::failure::response;
 use crate::failure::{RefreshFailure, RefreshTokenField};
-use crate::provider::error::body_detail;
 use reqwest::{Client, StatusCode, Url};
 use serde::Deserialize;
 use std::sync::Arc;
@@ -259,7 +259,7 @@ fn poll_interval(status: StatusCode, body: &str, previous: u64) -> Result<u64, S
     let failure = || {
         format!(
             "xAI device token polling failed ({status}): {}",
-            body_detail(body)
+            response::detail(body)
         )
     };
     if status.is_server_error() {
@@ -537,7 +537,7 @@ mod tests {
             ),
         ] {
             let error = poll_interval(status, body, 5).unwrap_err();
-            assert!(error.contains(status.as_str()) && error.contains(&body_detail(body)));
+            assert!(error.contains(status.as_str()) && error.contains(&response::detail(body)));
         }
     }
 

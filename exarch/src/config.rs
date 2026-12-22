@@ -195,8 +195,15 @@ pub(crate) fn evaluate_trusted(
 /// `value` decoded from its first-order data; a refusal opens with `where_`.
 pub(crate) fn decode_data<T: Datum>(value: &Value, where_: &str) -> Result<T, String> {
     let data = FOValue::try_from(value).map_err(|why| {
+        let field = match value.view() {
+            View::Map(map) => map
+                .iter()
+                .find(|(_, held)| FOValue::try_from(*held).is_err()),
+            _ => None,
+        };
+        let holder = field.map_or_else(|| "the value".into(), |(name, _)| format!("'{name}'"));
         format!(
-            "{where_}: expected plain data, but the value holds {}",
+            "{where_}: expected plain data, but {holder} holds {}",
             why.leaf
         )
     })?;
@@ -390,7 +397,7 @@ mod tests {
             ("x: 'sk-secret'", "provider 'x': expected a map"),
             (
                 "x: [endpoint: {|_| echo}, protocol: 'completions']",
-                "provider 'x': expected plain data",
+                "provider 'x': expected plain data, but 'endpoint' holds",
             ),
             (
                 "x: [endpoint: 'https://x/', key: 'sk-secret', protocol: 'completions']",

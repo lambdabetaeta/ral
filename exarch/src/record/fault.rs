@@ -2,6 +2,7 @@
 //! readout the TUI block and the headless printer both render.
 
 use crate::clock;
+use crate::failure::response;
 use crate::provider::{self, CutShort, ProviderError, Recovery};
 use serde_json::Value;
 use std::borrow::Cow;
@@ -128,10 +129,10 @@ fn error_fields(e: &ProviderError) -> Vec<Field> {
                 Some(body) => fs.extend(body_fields(&body, &[])),
                 None => fs.push(text_field(
                     "message",
-                    cause.body.as_deref().map_or_else(
-                        || cause.message.clone(),
-                        crate::failure::ServiceFailure::response_detail,
-                    ),
+                    cause
+                        .body
+                        .as_deref()
+                        .map_or_else(|| cause.message.clone(), response::detail),
                 )),
             }
             fs
@@ -156,7 +157,7 @@ fn error_fields(e: &ProviderError) -> Vec<Field> {
                 e.body()
                     .as_deref()
                     .filter(|_| limit.is_none())
-                    .and_then(provider::error_object)
+                    .and_then(response::error_object)
                     .and_then(|o| o.get("message"))
                     .and_then(value_display)
                     .map(|m| text_field("message", m)),
@@ -217,7 +218,7 @@ fn value_display(v: &Value) -> Option<String> {
 /// skipping nulls and anything already `consumed` by a dedicated field, with
 /// `message` last because it is the one that wraps.
 fn body_fields(body: &Value, consumed: &[&str]) -> Vec<Field> {
-    let Some(obj) = provider::error_object(body) else {
+    let Some(obj) = response::error_object(body) else {
         return vec![];
     };
     let mut fs = Vec::new();

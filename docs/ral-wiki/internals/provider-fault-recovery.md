@@ -1,5 +1,5 @@
 ---
-verified_at_commit: ce5dc0b78
+verified_at_commit: 6e48647c8
 verified_at_date: 2026-12-22
 anchors: [Fault::of, ProviderError::from_genai, json_status_code, reset::at, Refusal::recovery, Wait::patient, retry_with_backoff, budget, stalled_step_out, STREAM_READ_TIMEOUT, Delta::Retry, Forensic::Retried]
 ---
@@ -99,7 +99,7 @@ A `Deferred` refusal ends the exchange and the transcript does not grow. `Ration
 
 ## Rendering
 
-A failure has one flat reading, `summary`, which `Display` returns and `Cause::Provider` carries with the failure's advice, and one structured reading, `record::fault::Readout`, that the TUI and headless printer both draw. A raw response body that must appear in a message passes through `body_detail`, which prefers the body's own message, names an HTML page instead of printing it, and caps every shape.
+A failure has one flat reading, `summary`, which `Display` returns and `Cause::Provider` carries with the failure's advice, and one structured reading, `record::fault::Readout`, that the TUI and headless printer both draw. A raw response body that must appear in a message passes through `failure::response::detail`, which prefers the body's own message, names an HTML page instead of printing it, and caps every shape.
 
 ## See also
 

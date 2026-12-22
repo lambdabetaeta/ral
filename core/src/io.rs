@@ -43,12 +43,6 @@ pub fn failure(error: &io::Error) -> IoCause {
     {
         return IoCause::new(IoLeaf::Torn);
     }
-    if let Some(cause) = error
-        .get_ref()
-        .and_then(|e| e.downcast_ref::<crate::fact::JsonEncodeFailure>())
-    {
-        return IoCause::new(IoLeaf::JsonEncoding(cause.clone()));
-    }
     IoCause::new(IoLeaf::Os(error.into()))
 }
 
@@ -159,18 +153,10 @@ mod failure_tests {
     }
 
     #[test]
-    fn torn_and_json_encoding_remain_distinct_local_leaves() {
+    fn a_torn_state_is_its_own_leaf() {
         assert_eq!(
             failure(&io::Error::from(crate::sync::Torn)),
             IoCause::new(IoLeaf::Torn)
-        );
-        let cause =
-            crate::fact::JsonEncodeFailure::new(crate::fact::JsonEncodeCause::NonUnicodePath(
-                crate::text::quote_native(std::ffi::OsStr::new("file")),
-            ));
-        assert_eq!(
-            failure(&io::Error::other(cause.clone())),
-            IoCause::new(IoLeaf::JsonEncoding(cause))
         );
     }
 

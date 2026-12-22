@@ -648,44 +648,6 @@ impl fmt::Display for JsonInputFailure {
 }
 impl std::error::Error for JsonInputFailure {}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum JsonEncodeCause {
-    /// Escaped native spelling, including quotes.
-    NonUnicodePath(String),
-}
-variant!(JsonEncodeCause {
-    NonUnicodePath(String): "non-unicode-path",
-});
-
-impl JsonEncodeCause {
-    #[must_use]
-    fn describe(&self) -> String {
-        match self {
-            Self::NonUnicodePath(shown) => {
-                format!("path {shown} is not Unicode and cannot be encoded as JSON")
-            }
-        }
-    }
-}
-
-pub type JsonEncodeFailure = Located<JsonEncodeCause>;
-
-impl JsonEncodeFailure {
-    #[must_use]
-    pub fn new(cause: JsonEncodeCause) -> Self {
-        Self {
-            path: Vec::new(),
-            cause,
-        }
-    }
-}
-
-impl fmt::Display for JsonEncodeCause {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.describe())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -793,14 +755,11 @@ mod tests {
     }
 
     #[test]
-    fn decode_and_encode_paths_prepend_outer_context() {
+    fn decode_paths_prepend_outer_context() {
         let path = crate::test_helper::steps("outer.3.`inner");
         let decode = DecodeFailure::new(DecodeCause::MissingField("x".into()));
         let decode = decode.payload("inner").index(3u64.into()).field("outer");
         assert_eq!(decode.path, path);
-        let encode = JsonEncodeFailure::new(JsonEncodeCause::NonUnicodePath("\"path\"".into()));
-        let encode = encode.payload("inner").index(3u64.into()).field("outer");
-        assert_eq!(encode.path, path);
     }
 
     #[test]

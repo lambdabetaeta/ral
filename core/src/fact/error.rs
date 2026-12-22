@@ -12,9 +12,7 @@ mod protocol;
 mod shared;
 mod state;
 
-pub use decode::{
-    DecodeCause, DecodeFailure, JsonEncodeCause, JsonEncodeFailure, JsonInputFailure, JsonShape,
-};
+pub use decode::{DecodeCause, DecodeFailure, JsonInputFailure, JsonShape};
 pub use denial::Denial;
 pub use host::{HostCause, HostFailure};
 pub use invalid::{

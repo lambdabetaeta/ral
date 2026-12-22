@@ -835,10 +835,7 @@ fn failed_required_repair_preserves_the_fold_until_resume_commits_it() {
             serde_json::to_value(log.context().rendered()).unwrap(),
             before
         );
-        assert_eq!(
-            serde_json::to_value(records(&log)).unwrap(),
-            serde_json::to_value(&prefix).unwrap()
-        );
+        assert_eq!(format!("{:?}", records(&log)), format!("{prefix:?}"));
         assert!(
             log.append_user("must refuse".into(), None, Voice::Human, None)
                 .is_err()
@@ -895,8 +892,8 @@ fn a_failed_capstone_keeps_the_committed_result() {
     let resumed = recover_root(&log);
     assert!(resumed.seam().check_available().is_ok());
     assert_eq!(
-        serde_json::to_value(&records(&resumed)[..committed.len()]).unwrap(),
-        serde_json::to_value(committed).unwrap()
+        format!("{:?}", &records(&resumed)[..committed.len()]),
+        format!("{committed:?}")
     );
     assert_eq!(resumed.context().next_id(), log.context().next_id() + 1);
 }

@@ -223,7 +223,7 @@ fn from_genai_relay_view_preserves_original_service_reply() {
         Some(text.as_str())
     );
     let view = error.body().unwrap();
-    let obj = error_object(&view).unwrap();
+    let obj = response::error_object(&view).unwrap();
     assert_eq!(obj["param"], "tools");
     assert_eq!(obj["provider"], "ModelRun");
 }
@@ -325,13 +325,13 @@ fn body_detail_preserves_ui_only_snippet_behavior() {
         ("", "the endpoint sent no detail"),
         ("  \n  ", "the endpoint sent no detail"),
     ] {
-        assert_eq!(body_detail(body), expected);
+        assert_eq!(response::detail(body), expected);
     }
-    let long = "x".repeat(ServiceFailure::BODY_DETAIL_CAP + 50);
-    let expected = format!("{}…", "x".repeat(ServiceFailure::BODY_DETAIL_CAP));
-    assert_eq!(body_detail(&long), expected);
+    let long = "x".repeat(response::BODY_DETAIL_CAP + 50);
+    let expected = format!("{}…", "x".repeat(response::BODY_DETAIL_CAP));
+    assert_eq!(response::detail(&long), expected);
     assert_eq!(
-        body_detail(&json!({"error":{"message":long}}).to_string()),
+        response::detail(&json!({"error":{"message":long}}).to_string()),
         expected
     );
 }

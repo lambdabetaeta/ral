@@ -674,9 +674,6 @@ fn copy_run(fixture: &Fixture, name: &str, source: &OwnDir, bytes: &[u8]) -> Own
     run
 }
 
-fn facts(tree: &recover::ValidatedTree) -> Vec<serde_json::Value> {
-    records(tree)
-        .iter()
-        .map(|row| serde_json::to_value(row).unwrap())
-        .collect()
+fn facts(tree: &recover::ValidatedTree) -> Vec<String> {
+    records(tree).iter().map(|row| format!("{row:?}")).collect()
 }

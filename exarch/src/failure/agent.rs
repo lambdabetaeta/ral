@@ -1,8 +1,8 @@
 //! Agent lifecycle and durable status facts.
 
-use super::ServiceFailure;
 use super::context::ContextFailure;
 use super::recording::RecordingFailure;
+use super::response;
 use genai::chat::StopReason;
 use ral_core::carrier::Disconnect;
 use ral_core::data::datum::as_datum;
@@ -280,7 +280,7 @@ impl Cause {
             StopReason::StopSequence(_) => "stop sequence",
             StopReason::Other(_) => "unclassified",
         };
-        let raw = ServiceFailure::response_summary(reason.raw());
+        let raw = response::summary(reason.raw());
         Self::ProviderStopped(format!("{kind}: {raw}"))
     }
 

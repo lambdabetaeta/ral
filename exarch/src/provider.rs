@@ -36,7 +36,6 @@ pub mod via;
 mod wire;
 
 pub use bureau::{Bureau, Choice, Holdings, Pick};
-pub(crate) use error::error_object;
 pub use error::{CancelSite, CutShort, Limit, ProviderError, Refusal};
 pub use identity::{
     Account, AccountId, Auth, Billing, HostedSearch, Login, Meter, ModelProtocol, Service,
@@ -55,8 +54,9 @@ pub use via::Via;
 
 pub use genai::chat::{ReasoningEffort, StopReason, ToolCall};
 
-use crate::failure::RecordingFailure;
+use crate::failure::{RecordingFailure, response};
 use allowance::{Allowance, LiveMeters};
+use ral_core::data::json;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -86,7 +86,10 @@ async fn fetch_json<T: DeserializeOwned>(
     submission: Submission,
 ) -> Result<T, String> {
     admit(admission, submission).map_err(|why| why.describe())?;
-    let response = request.send().await.map_err(|e| e.to_string())?;
+    let response = request
+        .send()
+        .await
+        .map_err(|e| error::worded(&e).message)?;
     json_body(response).await
 }
 
@@ -98,12 +101,15 @@ async fn json_body<T: DeserializeOwned>(response: reqwest::Response) -> Result<T
     let status = response.status();
     if !status.is_success() {
         let body = response.text().await.unwrap_or_default();
-        return Err(format!("HTTP {status}: {}", error::body_detail(&body)));
+        return Err(format!("HTTP {status}: {}", response::detail(&body)));
     }
-    response
-        .json()
+    let unreadable = |why: String| format!("unreadable response: {why}");
+    let bytes = response
+        .bytes()
         .await
-        .map_err(|e| format!("unreadable response: {e}"))
+        .map_err(|e| unreadable(error::worded(&e).message))?;
+    // Not serde_json's words: they can quote a token.
+    json::from_slice(&bytes).map_err(|e| unreadable(e.describe()))
 }
 
 /// Every file on this computer holding one of our own credentials, as
@@ -283,4 +289,39 @@ pub fn admit_login(
         let label = identity::label(&account, &store.available());
         Ok((account.id, label))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::fixture::{Peer, client};
+
+    #[tokio::test]
+    async fn a_refused_connection_says_so() {
+        let unbound = {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            format!("http://{}", listener.local_addr().unwrap())
+        };
+        let why = fetch_json::<serde_json::Value>(client().get(unbound), None, Submission::Meter)
+            .await
+            .unwrap_err();
+        assert!(why.contains("Connection refused"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_wrong_shaped_body_names_its_field_and_never_a_token() {
+        #[derive(Debug, Deserialize)]
+        #[allow(dead_code, reason = "only its refusal is read")]
+        struct Reply {
+            expires_in: u64,
+        }
+        let peer = Peer::start().await;
+        peer.reply(200, r#"{"expires_in":"secret-token"}"#);
+        let why = fetch_json::<Reply>(client().get(&peer.url), None, Submission::Meter)
+            .await
+            .unwrap_err();
+        assert!(why.starts_with("unreadable response: "), "{why}");
+        assert!(why.contains("expires_in"), "{why}");
+        assert!(!why.contains("secret"), "{why}");
+    }
 }

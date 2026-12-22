@@ -39,7 +39,6 @@ fn corrupt_stamp_store_is_unrecorded_and_replaced_on_update() {
 
 #[test]
 fn stamp_json_is_a_set_of_keys() {
-    let Structural(stamps) =
-        crate::data::json::from_slice::<StampStore>(br#"["a","a","b"]"#).unwrap();
+    let stamps = crate::data::json::from_slice::<StampStore>(br#"["a","a","b"]"#).unwrap();
     assert_eq!(stamps.len(), 2);
 }

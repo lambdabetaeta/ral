@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 41f7f1303
+generated_at_commit: 6e48647c8
 generated_at_date: 2026-12-22
 covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spawn.rs, core/src/data.rs, core/src/data/]
 ---
@@ -13,12 +13,11 @@ covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spaw
 - `data.rs` — `FOValue`, the one first-order vocabulary, with no arm for anything but data; its containers `Items`, `Entries` and `Payload` drop in a loop (`shed`, `dismantle`) ([[invariants/value-depth-costs-no-stack|value-depth-costs-no-stack]]).
 - `data/token.rs` — `Token` and `FOValue::tokens`, a value's pre-order walk, and `assemble`, which builds any `Assemble` tree from one; `Clone`, `PartialEq` and `Debug` for `FOValue` are these loops.
 - `data/datum.rs` — `Datum`, the strict codec every typed payload uses (`encode`, `decode`, `as_datum`), and the `record!`, `variant!` (unit, tuple, and inline record arms) and `label!` derivations. `u64` and `usize` use the full-range `Count` codec in `fact/error/shared.rs`; `UnsignedInt` keeps the written ral `Int` boundary explicit.
-- `data/json.rs`, `data/json/` — typed JSON boundaries: `JsonDocument` (syntax with source ranges), `decode_structural`, a type's own serde over that document; every refusal is a `DecodeFailure` at its JSON path ([[invariants/a-decoded-record-names-exactly-its-fields|a-decoded-record-names-exactly-its-fields]]).
+- `data/json.rs`, `data/json/` — typed JSON boundaries: `JsonDocument` (syntax with source ranges), `decode_structural`, a type's own serde over that document, and `serialize_structural`, whose `Serialize` must be total; every refusal is a `DecodeFailure` at its JSON path ([[invariants/a-decoded-record-names-exactly-its-fields|a-decoded-record-names-exactly-its-fields]]).
   - `data/json/raw.rs` — `RawFOValue` is a data node's text, not a tree: `from_value` writes it in `JsonDialect::Transport`, `validate` walks its parsed arena into `assemble`; `RawDatum` wraps it. `FOValue`'s serde delegates to it.
   - `data/json/de.rs` — the structural decoder. It hands a node named `RawFOValue::NODE` over as its source text instead of descending, and reports what a type's own reader refuses as `DecodeCause::Refused` at its path.
   - `data/json/write.rs` — `write` drives `serde_json`'s formatter from data tokens in a `JsonDialect`: `Transport`, `Codec` (`to-json`), `Legible` (`--audit`) or `Conventional` (exarch's headless result).
   - `data/json/user.rs` — `read`, any JSON document as data, for `from-json`.
-  - `Structural<T>` — a type read and written by its serde. Only its `Serialize` must be total.
 - `data/bytes.rs`, `data/byte_encoding.rs`, `data/string.rs`, `data/finite.rs` — `Bytes` (base64 in JSON), the shared `Str`, and `Finite`, a float that is neither NaN nor infinite by type (a non-finite one on the wire is `DecodeCause::FiniteBits`).
 - `data/print.rs` — `pretty_print` over `Printable`; the printer, not the codec ([[map/core/builtins|builtins]]). It quotes strings and labels through `syntax/quote.rs`, so a printed value pastes back as itself ([[map/core/syntax|syntax]]).
 - Conversion between `Value` and `FOValue` lives in `shell/runtime/value/first_order.rs` ([[map/core/shell-state|shell-state]]).

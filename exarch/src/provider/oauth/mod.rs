@@ -15,12 +15,13 @@ pub use session::CredentialHandle;
 pub(super) use session::PrepareError;
 
 use crate::failure::RefreshFailure;
-use crate::provider::error::{error_object, worded};
+use crate::failure::response::error_object;
+use crate::provider::error::worded;
 use crate::provider::identity::{self, Account, AccountId, Login};
 use crate::site::{Silent, site};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ral_core::data::json::{self as typed_json, Structural};
+use ral_core::data::json as typed_json;
 use ral_core::own::{OwnDir, OwnError};
 use ral_core::path::{Visibility, XdgKind};
 use serde::de::DeserializeOwned;
@@ -627,7 +628,7 @@ impl TryFrom<RawStoredToken> for OAuthToken {
 }
 
 fn read_at(state: &OwnDir) -> Result<(Option<String>, Vec<OAuthToken>), OwnError> {
-    let Some(Structural(store)) = state.load::<Structural<RawStore>>(TOKEN_FILE)? else {
+    let Some(store) = state.load::<RawStore>(TOKEN_FILE)? else {
         return Ok((None, Vec::new()));
     };
     let tokens = store
@@ -731,7 +732,7 @@ fn write_all_at(state: &OwnDir, host: Option<&str>, all: &[OAuthToken]) -> Resul
             .map(|token| (account_id(token).to_string(), RawStoredToken::from(token)))
             .collect(),
     };
-    state.store(TOKEN_FILE, &Structural(store), Visibility::Secret)
+    state.store(TOKEN_FILE, &store, Visibility::Secret)
 }
 
 /// Read and successfully delete under the same lock before returning a
@@ -788,14 +789,11 @@ enum RefreshError {
     Ambiguous(RefreshFailure),
 }
 
-const READ_REPLY: &str = "read the credential refresh response";
+const READ_REPLY: &str = "could not read the credential refresh response";
 
-fn refresh_call(current: &OAuthToken, operation: &str, cause: &str) -> String {
+fn refresh_call(current: &OAuthToken, failed: &str, cause: &str) -> String {
     let service = current.login().service().name;
-    format!(
-        "service {:?} could not {operation}: {cause}",
-        service.as_str()
-    )
+    format!("service {:?} {failed}: {cause}", service.as_str())
 }
 
 /// Submit one refresh request and decode its success body.
@@ -806,7 +804,7 @@ async fn submit_refresh<T: DeserializeOwned>(
     let response = request.send().await.map_err(|error| {
         let cause = RefreshFailure::Service(refresh_call(
             current,
-            "send the credential refresh request",
+            "could not send the credential refresh request",
             &worded(&error).message,
         ));
         if error.is_builder() || error.is_connect() {
@@ -831,8 +829,7 @@ async fn submit_refresh<T: DeserializeOwned>(
             &worded(&error).message,
         )))
     })?;
-    let parsed = typed_json::from_slice::<Structural<T>>(&bytes);
-    parsed.map(|Structural(reply)| reply).map_err(|cause| {
+    typed_json::from_slice(&bytes).map_err(|cause| {
         RefreshError::Ambiguous(RefreshFailure::Response {
             status: status.as_u16(),
             cause,
@@ -844,7 +841,7 @@ async fn refresh(current: &OAuthToken) -> Result<OAuthToken, RefreshError> {
     let client = build_http_client().map_err(|error| {
         RefreshError::NotSubmitted(RefreshFailure::Service(refresh_call(
             current,
-            "build the credential refresh client",
+            "could not build the credential refresh client",
             &worded(&error).message,
         )))
     })?;
@@ -923,12 +920,12 @@ pub(super) fn refresh_failure(
     body: reqwest::Result<String>,
     current: &OAuthToken,
 ) -> RefreshFailure {
-    let (detail, code) = match body {
-        Ok(body) => refusal_detail(&redacted(&body, current)),
-        Err(error) => (
-            format!("could not read the response: {}", worded(&error).message),
-            None,
-        ),
+    let (failed, detail, code) = match body {
+        Ok(body) => {
+            let (detail, code) = refusal_detail(&redacted(&body, current));
+            ("refused the credential refresh", detail, code)
+        }
+        Err(error) => (READ_REPLY, worded(&error).message, None),
     };
     let expired = status == reqwest::StatusCode::UNAUTHORIZED
         || code.as_deref().is_some_and(|code| {
@@ -944,11 +941,7 @@ pub(super) fn refresh_failure(
         });
     let status = status.as_u16();
     let code = code.map_or_else(String::new, |code| format!(" (code {code:?})"));
-    let failure = refresh_call(
-        current,
-        READ_REPLY,
-        &format!("credential refresh returned HTTP {status}: {detail}{code}"),
-    );
+    let failure = refresh_call(current, failed, &format!("HTTP {status}: {detail}{code}"));
     if expired {
         RefreshFailure::Expired(failure)
     } else {
@@ -1105,7 +1098,7 @@ mod tests {
     #[test]
     fn a_structural_failure_names_its_field_and_never_a_secret() {
         fn refused<T: DeserializeOwned>(input: &str) -> DecodeFailure {
-            match typed_json::from_slice::<Structural<T>>(input.as_bytes()) {
+            match typed_json::from_slice::<T>(input.as_bytes()) {
                 Err(JsonInputFailure::Decode(failure)) => failure,
                 _ => panic!("{input} is a structural failure"),
             }

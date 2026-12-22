@@ -44,7 +44,7 @@ anchors: [OwnDir, OwnDir::xdg_existing, OwnDir::create_dir, OwnDir::try_stat, Ow
 - **Scratch lives in `$XDG_CACHE_HOME/<app>/scratch/`**, on disk and owned by type, not by name. The grant vocabulary has a `scratch` place, and the restrictive profiles use it alone for session temp, with `$TMPDIR` under it and no `tempdir` or `/tmp` grant ([[decisions/261027_unix-sockets-follow-writes|unix-sockets-follow-writes]]).
 - **The scratch is carried as a spelling**, like `home` and `cwd`: `GrantResolver::with_scratch` takes it, the engine root sets it from the host-authored root attach's `$EXARCH_SCRATCH` (never from the overlay, so `within [env: …]` cannot redirect it), and a spawned child restores it, so `ProfileResolver` takes a `GrantResolver`. A held directory would have needed a process-wide registry and left synod's guest without scratch. Plain ral sets none and refuses `scratch` by name.
 - **No temp directory stands in for a missing home.** Where no `HOME` is bound, ral's own bases take the account's home from the user database (`AccountHome`), so `env -i`, cron and systemd units work; past that, `NoXdgBaseDir` says what to set. Bases, held roots and credential denies agree by construction.
-- **`OwnDir::load` and `store` are one typed JSON pair**, over `JsonDecode` and `JsonEncode`, so a refusal is a typed syntax, decode or encode cause naming the file. A type read and written by its serde crosses as `Structural<T>`; only its encoder must be total.
+- **`OwnDir::load` and `store` are one JSON pair** over a type's own serde, so a refused read is a typed syntax or decode cause naming the file. A write cannot be refused for its value: `Serialize` must be total.
 - **`OwnDir::load` reports errors**: `Ok(None)` means only that nothing is there. A caller that wants a corrupt cache read as none says so with `.ok().flatten()`. **A `Secret` store read in order to be written back aborts on a failed read**: never write over a store that could not be read.
 - **Production code cannot open own state at a test-supplied path.** Test doubles sit behind `cfg(any(test, feature = "test-util"))`, built on `OwnDir::for_test` and `OwnDir::temp_for_test`.
 - **Old files are neither read nor denied:** a stale `~/.config/<app>/keys.json` stays readable to an agent granted `xdg-config` until the user deletes it.
@@ -57,7 +57,7 @@ anchors: [OwnDir, OwnDir::xdg_existing, OwnDir::create_dir, OwnDir::try_stat, Ow
 
 ## Where
 
-- `core/src/own.rs`: `OwnDir::{xdg_existing, create_dir, try_stat, publish}`, `UserFile`, the user-named functions, `OwnError`, `reading`, `writing`. `Structural`: `core/src/data/json.rs`.
+- `core/src/own.rs`: `OwnDir::{xdg_existing, create_dir, try_stat, publish}`, `UserFile`, the user-named functions, `OwnError`, `reading`, `writing`. `serialize_structural`: `core/src/data/json.rs`.
 - `core/src/path/handle/`: `walk_dir_made` and `Dir::target` (`resolve.rs`), `Visibility` and `Located::{stage, stage_vacant, open_data, remove, rename}` and `StagedWrite::publish_vacant` (`object/write.rs`).
 - `Ungoverned`: `core/src/authority/policy/fs.rs`. The bans and their replacements: `clippy.toml`. The typed-site scan: `lint/tests/arch/sites.rs`.
 - `ral_core::host` (`core/src/host.rs`): the environment reader and the account-home fallback.

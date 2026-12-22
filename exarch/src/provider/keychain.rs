@@ -22,7 +22,6 @@
 use crate::app::App;
 use crate::provider::credential::SecretVault;
 use crate::provider::identity::Account;
-use ral_core::data::json::Structural;
 use ral_core::own::{OwnDir, OwnError};
 use ral_core::path::{Visibility, XdgKind};
 use std::collections::BTreeMap;
@@ -166,16 +165,13 @@ impl Keychain {
     /// read. A caller that writes the map back stops here: a
     /// file that could not be read is never written over.
     fn read_fallback(self) -> Result<BTreeMap<String, String>, String> {
-        Ok(self
-            .state()?
-            .load(FALLBACK_FILE)?
-            .map_or_default(|Structural(keys)| keys))
+        Ok(self.state()?.load(FALLBACK_FILE)?.unwrap_or_default())
     }
 
     fn write_fallback(self, keys: &BTreeMap<String, String>) -> Result<(), String> {
         Ok(self
             .state()?
-            .store(FALLBACK_FILE, &Structural(keys), Visibility::Secret)?)
+            .store(FALLBACK_FILE, keys, Visibility::Secret)?)
     }
 
     /// Where the fallback file lives: this app's state directory.

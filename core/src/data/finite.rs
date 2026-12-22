@@ -119,23 +119,6 @@ impl<'de> Deserialize<'de> for Finite {
     }
 }
 
-impl super::json::JsonDecode for Finite {
-    fn decode_json(
-        value: super::json::JsonRef<'_, '_>,
-    ) -> Result<Self, crate::fact::DecodeFailure> {
-        Self::from_bits(super::json::decode_structural(value)?)
-    }
-}
-
-impl super::json::JsonEncode for Finite {
-    fn encode_json(
-        &self,
-        format: super::json::JsonFormat,
-    ) -> Result<Vec<u8>, crate::fact::JsonEncodeFailure> {
-        Ok(super::json::serialize_structural(self, format))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

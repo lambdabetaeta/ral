@@ -5,7 +5,6 @@ use crate::record::{BlockKind, Blocks, Burst, Cursor, Presentation};
 use genai::chat::ToolResponse;
 use ral_core::data::datum::Datum as _;
 use ral_core::fact::{Observation, Observed, Read, WriteOutcome};
-use serde_json::to_value;
 
 const IDS: [&str; 3] = ["a", "b", "c"];
 const FIRST_RESULT: &str = "a actually finished\nwith this exact text\n";
@@ -24,8 +23,8 @@ fn batch() -> AgentLog {
 
 fn assert_line(commit: &Commit, expected: &[Record]) {
     assert_eq!(
-        to_value(commit.values()).unwrap(),
-        to_value(expected).unwrap(),
+        format!("{:?}", commit.values()),
+        format!("{expected:?}"),
         "commit {}",
         commit.number()
     );
@@ -146,8 +145,8 @@ fn assert_settled(log: &AgentLog, answers: [&str; 3]) {
         )
         .collect::<Vec<_>>();
     assert_eq!(
-        to_value(&context.rendered()[..expected.len()]).unwrap(),
-        to_value(expected).unwrap()
+        serde_json::to_value(&context.rendered()[..expected.len()]).unwrap(),
+        serde_json::to_value(expected).unwrap()
     );
 }
 

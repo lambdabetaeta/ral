@@ -6,14 +6,13 @@
 use super::acl::Target;
 use super::mutex::PathMutexGuard;
 use super::{DaclError, GrantKind, cancelled};
-use crate::data::json::Structural;
 use crate::own::{OwnDir, OwnError};
 use crate::path::{Visibility, XdgKind};
 use crate::process::cancel::Scope;
 use std::collections::BTreeSet;
 
 /// Record completed propagations for [`super::ensure_frozen_grant`].
-type StampStore = Structural<BTreeSet<String>>;
+type StampStore = BTreeSet<String>;
 
 /// Key completion by operation tag and unfolded canonical path, consistent
 /// with [`super::fs_capability_name`].
@@ -72,7 +71,7 @@ fn stamp_recorded(key: &str) -> bool {
     store_dir()
         .ok()
         .and_then(|dir| dir.load::<StampStore>(STAMP_STORE_FILE_NAME).ok().flatten())
-        .is_some_and(|Structural(stamps)| stamps.contains(key))
+        .is_some_and(|stamps| stamps.contains(key))
 }
 
 fn record_stamp(key: &str) -> Result<(), DaclError> {
@@ -89,14 +88,14 @@ fn set_stamp(key: &str, present: bool) -> Result<(), DaclError> {
     let dir = store_dir()?;
     let _guard = PathMutexGuard::acquire(&dir.path().join(STAMP_STORE_FILE_NAME))?;
     let mut store: StampStore = match dir.load(STAMP_STORE_FILE_NAME) {
-        Ok(found) => found.unwrap_or(Structural(BTreeSet::new())),
-        Err(OwnError::Json { .. }) => Structural(BTreeSet::new()),
+        Ok(found) => found.unwrap_or_default(),
+        Err(OwnError::Json { .. }) => BTreeSet::new(),
         Err(e) => return Err(e.into()),
     };
     let changed = if present {
-        store.0.insert(key.to_string())
+        store.insert(key.to_string())
     } else {
-        store.0.remove(key)
+        store.remove(key)
     };
     if !changed {
         return Ok(());

@@ -37,8 +37,6 @@ clipboard  = { workspace = true }
 libc       = { workspace = true }
 serde      = { workspace = true }
 serde_json = { workspace = true }
-# `record::log` reads a line at whatever depth it was written.
-serde_stacker = { workspace = true }
 clap       = { workspace = true }
 strum      = { version = "0.28", features = ["derive"] }
 shlex      = { workspace = true }

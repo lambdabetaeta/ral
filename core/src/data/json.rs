@@ -12,8 +12,9 @@ pub use syntax::{JsonDocument, JsonRef};
 pub use write::write;
 
 use super::datum::Datum;
-use crate::fact::{DecodeFailure, JsonEncodeFailure, JsonInputFailure};
+use crate::fact::JsonInputFailure;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::ser::CompactFormatter;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,35 +23,11 @@ pub enum JsonFormat {
     Pretty,
 }
 
-pub trait JsonDecode: Sized {
-    /// # Errors
-    /// Returns a structural or semantic failure with its logical path.
-    fn decode_json(value: JsonRef<'_, '_>) -> Result<Self, DecodeFailure>;
-}
-
-pub trait JsonEncode {
-    /// # Errors
-    /// Returns a typed refusal for a value the JSON schema cannot represent.
-    fn encode_json(&self, format: JsonFormat) -> Result<Vec<u8>, JsonEncodeFailure>;
-}
-
 /// # Errors
 /// Returns JSON syntax, structural or semantic validation failures.
-pub fn from_slice<T: JsonDecode>(bytes: &[u8]) -> Result<T, JsonInputFailure> {
+pub fn from_slice<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, JsonInputFailure> {
     let document = JsonDocument::parse(bytes).map_err(JsonInputFailure::Syntax)?;
-    T::decode_json(document.root()).map_err(JsonInputFailure::Decode)
-}
-
-/// # Errors
-/// Returns the schema's typed JSON encoding refusal.
-pub fn to_vec<T: JsonEncode + ?Sized>(value: &T) -> Result<Vec<u8>, JsonEncodeFailure> {
-    value.encode_json(JsonFormat::Compact)
-}
-
-/// # Errors
-/// Returns the schema's typed JSON encoding refusal.
-pub fn to_vec_pretty<T: JsonEncode + ?Sized>(value: &T) -> Result<Vec<u8>, JsonEncodeFailure> {
-    value.encode_json(JsonFormat::Pretty)
+    decode_structural(document.root()).map_err(JsonInputFailure::Decode)
 }
 
 /// # Errors
@@ -71,27 +48,11 @@ pub fn to_datum_vec<T: Datum>(value: T) -> Vec<u8> {
     .into_bytes()
 }
 
-/// A type read and written by its serde. Its `Serialize` must be total: a
-/// non-UTF-8 `PathBuf`, or a map with non-string keys, panics the encoder.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Structural<T>(pub T);
-
-impl<T: serde::de::DeserializeOwned> JsonDecode for Structural<T> {
-    fn decode_json(value: JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
-        decode_structural(value).map(Self)
-    }
-}
-
-impl<T: Serialize> JsonEncode for Structural<T> {
-    fn encode_json(&self, format: JsonFormat) -> Result<Vec<u8>, JsonEncodeFailure> {
-        Ok(serialize_structural(&self.0, format))
-    }
-}
-
 /// `value` as its serde writes it, at any depth of data.
 ///
 /// # Panics
-/// If `T`'s `Serialize` is not total.
+/// If `T`'s `Serialize` is not total: a non-UTF-8 `PathBuf`, or a map with
+/// non-string keys.
 pub fn serialize_structural<T: Serialize + ?Sized>(value: &T, format: JsonFormat) -> Vec<u8> {
     let mut bytes = Vec::new();
     match format {

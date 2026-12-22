@@ -85,7 +85,7 @@ mod tests {
             r#"{"bytes":{"value":"??"}}"#,
         ] {
             let Err(crate::fact::JsonInputFailure::Decode(failure)) =
-                crate::data::json::from_slice::<FOValue>(json.as_bytes())
+                crate::data::json::from_datum_slice::<FOValue>(json.as_bytes())
             else {
                 panic!("{json} is refused as data")
             };
