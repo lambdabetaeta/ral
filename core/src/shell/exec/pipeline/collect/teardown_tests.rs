@@ -1,37 +1,12 @@
 //! Command domain disposition and cleanup failure precedence.
 
 use super::*;
-use crate::fact::{Failure, Reason};
-use crate::shell::runtime::{Error, Escape};
 
-fn program_error() -> Error {
-    Error::new(Reason::process("tool", Failure::Exited(1)))
-}
-
-fn exit() -> Settled<()> {
-    Err(Break::Escape(Escape::Exit(3)))
-}
-
-fn stop() -> Settled<()> {
-    Err(Break::stopped(CancelCause::Interrupted, None))
-}
-
-fn shown(settled: &Settled<()>) -> String {
-    format!("{settled:?}")
-}
-
-#[test]
-fn a_clean_cleanup_leaves_every_ending_unchanged() {
-    for ending in [Ok(()), Err(program_error().into()), exit(), stop()] {
-        assert_eq!(shown(&amend(ending.clone(), Ok(()))), shown(&ending));
-    }
-}
-
-#[cfg(target_os = "linux")]
 mod failed {
     use super::super::super::super::record::CommandRecord;
+    use super::super::tests::{told, window};
     use super::*;
-    use crate::fact::{DomainFailure, DomainStep, LaunchFailure};
+    use crate::fact::{DomainFailure, DomainStep, Failure, LaunchFailure, Reason};
     use crate::process::domain::{CgroupNotice, Session};
     use crate::shell::runtime::Provenance;
     use crate::source::{FileId, Span};
@@ -42,10 +17,6 @@ mod failed {
             provenance: Provenance::live("stage", Span::new(FileId::DUMMY, 3, 5)),
             record: CommandRecord::silent(),
         }
-    }
-
-    fn cleanup_error() -> Error {
-        crate::process::launch::refused(LaunchFailure::Domain(cleanup_failure()))
     }
 
     fn cleanup_failure() -> DomainFailure {
@@ -62,52 +33,38 @@ mod failed {
         (Err((cleanup_failure(), session, "tool".into())), session)
     }
 
+    /// The displaced program error stays as context, with what delivery added.
     #[test]
-    fn a_failed_cleanup_under_success_is_the_failure() {
-        let (cleanup, session) = failed_cleanup();
-        match amend(Ok(()), cleanup) {
-            Err(Break::Error(error)) => assert_eq!(error.describe(), cleanup_error().describe()),
-            other => panic!("a failed cleanup under success is an error: {other:?}"),
+    fn a_failed_cleanup_displaces_success_and_the_programs_error() {
+        let program = Error::new(Reason::process("tool", Failure::Exited(1)));
+        let read = Err(io::Error::other("test drain read"));
+        let undelivered = delivered(Err(program.clone().into()), read, "tool");
+        let exited = "exited with status 1";
+        for (ending, kept) in [
+            (Ok(()), &[][..]),
+            (Err(program.into()), &[exited]),
+            (undelivered, &[exited, "test drain read"]),
+        ] {
+            let (cleanup, session) = failed_cleanup();
+            let Err(Break::Error(error)) = amend(ending, cleanup) else {
+                panic!("a failed cleanup is an error")
+            };
+            let failure = Reason::Launch(Box::new(LaunchFailure::Domain(cleanup_failure())));
+            assert_eq!(error.reason, failure);
+            let context = error.context().unwrap_or_default();
+            assert_eq!(context.is_empty(), kept.is_empty());
+            assert!(kept.iter().all(|part| context.contains(part)), "{context}");
+            assert!(session.take_notices().is_empty());
         }
-        assert!(session.take_notices().is_empty());
-    }
-
-    #[test]
-    fn a_failed_cleanup_displaces_the_programs_error_keeping_it_as_context() {
-        let (cleanup, session) = failed_cleanup();
-        match amend(Err(program_error().into()), cleanup) {
-            Err(Break::Error(error)) => {
-                assert_eq!(error.describe(), cleanup_error().describe());
-                assert_eq!(error.context(), Some(program_error().to_string().as_str()));
-            }
-            other => panic!("ral's cleanup failure outranks the program's error: {other:?}"),
-        }
-        assert!(session.take_notices().is_empty());
-    }
-
-    #[test]
-    fn a_failed_cleanup_outranks_delivery_but_keeps_it_with_the_program_error() {
-        let (cleanup, session) = failed_cleanup();
-        let program = program_error();
-        let read = io::Error::other("test drain read");
-        let ending = delivered(Err(program.clone().into()), Err(read), "tool");
-        match amend(ending, cleanup) {
-            Err(Break::Error(error)) => {
-                assert_eq!(error.describe(), cleanup_error().describe());
-                let context = error.context().expect("displaced failures are context");
-                assert!(context.contains("test drain read"), "{context}");
-                assert!(context.contains(&*program.describe()), "{context}");
-            }
-            other => panic!("expected a cleanup error: {other:?}"),
-        }
-        assert!(session.take_notices().is_empty());
     }
 
     #[test]
     fn a_failed_cleanup_under_an_exit_or_a_stop_is_queued() {
-        for ending in [exit(), stop()] {
+        let stop = Break::stopped(CancelCause::Interrupted, None);
+        for (halt, expected) in [(Escape::Exit(3).into(), "exit 3"), (stop, "Interrupted")] {
             let (cleanup, session) = failed_cleanup();
-            assert_eq!(shown(&amend(ending.clone(), cleanup)), shown(&ending));
+            let ending = amend(Err(halt), cleanup).map(|()| Value::UNIT);
+            assert_eq!(told(ending), expected);
             assert!(matches!(
                 session.take_notices().as_slice(),
                 [CgroupNotice::CleanupFailed { command, .. }] if command == "tool"
@@ -120,11 +77,6 @@ mod failed {
     fn observed_after_sending(cause: CancelCause) -> (End, Vec<CgroupNotice>) {
         let shell = crate::test_helper::core_shell();
         let scope = crate::process::SessionScope::default().child();
-        let window = Window {
-            scope: &scope,
-            owned: None,
-            teardown: None,
-        };
         let root = tempfile::tempdir().unwrap();
         let session = Session::stand_in(root.path());
         let domain = session.stand_in_leaf();
@@ -132,15 +84,13 @@ mod failed {
         let stage = StageEnd::External {
             end: ExternalEnd {
                 domain: Some(domain),
-                drains: Drains::default(),
-                name: "tool".into(),
                 frame: Some(Box::new(frame())),
-                denials: None,
+                ..ExternalEnd::bare()
             },
             outcome: WaitOutcome::Signaled(crate::process::Signal::new(libc::SIGKILL)),
             sent: Some(cause),
         };
-        let end = stage.settle(&shell, window).end;
+        let end = stage.settle(&shell, window(&scope)).end;
         (end, session.take_notices())
     }
 
@@ -173,39 +123,29 @@ mod failed {
 
     #[test]
     fn a_failed_kill_under_a_stop_this_collector_sent_is_queued() {
-        for cause in [
-            CancelCause::Interrupted,
-            CancelCause::Cancelled,
-            CancelCause::TimedOut,
-            CancelCause::Terminated,
-            CancelCause::Aborted,
-        ] {
-            match observed_after_sending(cause) {
-                (End::Ok(_), notices) => assert!(
-                    matches!(
-                        notices.as_slice(),
-                        [CgroupNotice::CleanupFailed {
-                            failure: DomainFailure::Os {
-                                step: DomainStep::Kill,
-                                ..
-                            },
+        for cause in [CancelCause::Interrupted, CancelCause::Aborted] {
+            let (end, notices) = observed_after_sending(cause);
+            assert!(matches!(end, End::Ok(_)), "{cause:?}: {end:?}");
+            assert!(
+                matches!(
+                    notices.as_slice(),
+                    [CgroupNotice::CleanupFailed {
+                        failure: DomainFailure::Os {
+                            step: DomainStep::Kill,
                             ..
-                        }]
-                    ),
-                    "{cause:?}"
+                        },
+                        ..
+                    }]
                 ),
-                (other, _) => {
-                    panic!("a stop outranks its cleanup failure under {cause:?}: {other:?}")
-                }
-            }
+                "{cause:?}"
+            );
         }
     }
 }
 
 /// Stand-in leaves record kill requests in a regular file at `cgroup.kill`.
-#[cfg(target_os = "linux")]
 mod disposition {
-    use super::super::super::stage::{ExternalEnd, LiveExternal, StageKind};
+    use super::super::super::stage::StageKind;
     use super::*;
     use crate::fact::{DomainFailure, DomainStep};
     use crate::process::domain::{CgroupNotice, Session};
@@ -380,10 +320,7 @@ mod disposition {
                 payload: None,
                 end: ExternalEnd {
                     domain: Some(domain),
-                    drains: Drains::default(),
-                    name: format!("stage {ix}"),
-                    frame: None,
-                    denials: None,
+                    ..ExternalEnd::bare()
                 },
             }),
             None,

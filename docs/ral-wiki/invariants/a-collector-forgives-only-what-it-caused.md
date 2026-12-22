@@ -11,7 +11,7 @@
 ## Where
 
 - `StageObservation::names`, `StageEnd::settle`, and `ExternalEnd::observe` through `WaitOutcome::cancelled_by` (`core/src/shell/exec/pipeline/collect.rs`).
-- `collect/tests.rs`: `a_stage_kill_is_forgiven_by_sent_and_kept_without_it`, `a_reader_gone_writer_is_forgiven_by_its_name`, `a_foreign_reader_gone_is_forwarded` and `an_armed_stage_that_ends_interrupted_is_kept`.
+- `collect/tests.rs`: `an_externals_death_is_charged_to_whoever_sent_it` and `a_collector_consumes_only_the_stops_that_name_its_stages`.
 
 ## See also
 

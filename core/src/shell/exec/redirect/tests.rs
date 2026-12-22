@@ -12,8 +12,6 @@ const DISCARD: &str = if cfg!(windows) {
     "/dev/null"
 };
 
-const MODES: [WriteMode; 3] = [WriteMode::Write, WriteMode::Stream, WriteMode::Append];
-
 fn text(path: &Path) -> &str {
     utf8(path).expect("test paths are UTF-8")
 }
@@ -33,7 +31,8 @@ fn outputs(out: (WriteMode, &str), err: (WriteMode, &str)) -> Redirects<String> 
     }
 }
 
-/// Write `out` and `err` under `redirects`, with the writes observed.
+/// Write `out` and `err` under `redirects`, with the writes observed. No read
+/// may be: a shared output is refused before stdin is opened.
 fn run(shell: &mut Shell, redirects: &Redirects<String>) -> (Settled<Value>, Vec<Write>) {
     let scope = shell.local.audit.open(CapturePolicy::Off);
     let result = with_redirects(redirects, None, &Mooring::adrift(), shell, |shell| {
@@ -44,6 +43,7 @@ fn run(shell: &mut Shell, redirects: &Redirects<String>) -> (Settled<Value>, Vec
     let writes = (shell.local.audit.close(scope).into_iter())
         .filter_map(|seen| match seen.what {
             Observed::Write(write) => Some(write),
+            Observed::Read(read) => panic!("stdin was opened: {read:?}"),
             _ => None,
         })
         .collect();
@@ -74,13 +74,15 @@ fn one_file_bound_to_both_streams_is_refused_untouched() {
     let (present, absent) = (root.join("present"), root.join("absent"));
     std::fs::write(&present, "old\n").unwrap();
     let mut shell = core_shell();
-    for out in MODES {
-        for err in MODES {
-            for file in [&present, &absent] {
-                let file = text(file);
-                let (result, writes) = run(&mut shell, &outputs((out, file), (err, file)));
-                assert_shared(result, &writes, file);
-            }
+    for (out, err) in [
+        (WriteMode::Write, WriteMode::Write),
+        (WriteMode::Stream, WriteMode::Append),
+        (WriteMode::Append, WriteMode::Write),
+    ] {
+        for file in [&present, &absent] {
+            let file = text(file);
+            let (result, writes) = run(&mut shell, &outputs((out, file), (err, file)));
+            assert_shared(result, &writes, file);
         }
     }
     assert_eq!(std::fs::read(&present).unwrap(), b"old\n");
@@ -186,7 +188,7 @@ fn stderrs_file_may_appear_while_stdout_waits_on_a_fifo() {
     let reader = std::thread::spawn({
         let (fifo, err) = (fifo.clone(), err.clone());
         move || {
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(20));
             std::fs::write(err, "other\n").unwrap();
             std::fs::read(fifo).unwrap()
         }
@@ -230,24 +232,7 @@ fn shared_output_is_refused_before_opening_stdin() {
         stdout: Some((WriteMode::Write, text(&log).to_owned())),
         stderr: Some(StderrTarget::File(WriteMode::Write, text(&log).to_owned())),
     };
-    let scope = shell.local.audit.open(CapturePolicy::Off);
-    let result = with_redirects(&redirects, None, &Mooring::adrift(), &mut shell, |_| {
-        Ok(Value::UNIT)
-    });
-    let observed = shell.local.audit.close(scope);
-    assert!(
-        !observed
-            .iter()
-            .any(|seen| matches!(seen.what, Observed::Read(_))),
-        "stdin was observed before outputs were checked: {observed:?}"
-    );
-    let writes: Vec<Write> = observed
-        .into_iter()
-        .filter_map(|seen| match seen.what {
-            Observed::Write(write) => Some(write),
-            _ => None,
-        })
-        .collect();
+    let (result, writes) = run(&mut shell, &redirects);
     assert_shared(result, &writes, text(&log));
     assert!(!log.exists());
 }

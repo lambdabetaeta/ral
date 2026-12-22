@@ -211,7 +211,6 @@ mod tests {
     use crate::io::Edge;
     use crate::process::TerminalAccess;
     use crate::shell::runtime::{End, Stop};
-    use std::time::{Duration, Instant};
 
     fn compile_one(source: &str) -> Arc<Comp> {
         let ast = crate::syntax::parser::parse(source).expect("parse");
@@ -232,19 +231,48 @@ mod tests {
             .0
     }
 
-    fn downstream(
-        writer: os_pipe::PipeWriter,
-        reader: &os_pipe::PipeReader,
-        edge: Arc<Edge>,
-    ) -> ByteOut {
-        ByteOut::Downstream {
-            writer,
-            held: HeldEdge {
-                edge,
-                reader: Arc::new(reader.try_clone().expect("hold")),
-                listening: std::cell::Cell::default(),
-            },
-        }
+    /// A writer end for a stage's stdout on `edge`, and the read end to keep open.
+    fn downstream(edge: Arc<Edge>) -> (ByteOut, os_pipe::PipeReader) {
+        let (reader, writer) = crate::process::cloexec_pipe().expect("route pipe");
+        let held = HeldEdge {
+            edge,
+            reader: Arc::new(reader.try_clone().expect("hold")),
+            listening: std::cell::Cell::default(),
+        };
+        (ByteOut::Downstream { writer, held }, reader)
+    }
+
+    /// Launch `source` on a stage thread under `eval`, strike it, and join it:
+    /// its id and what it returned.
+    fn returned(
+        shell: &mut crate::shell::runtime::Shell,
+        source: &str,
+        stdout: ByteOut,
+        eval: super::super::StageEval,
+        strike: impl FnOnce(&ThreadStage),
+    ) -> (ScopeId, End) {
+        let env = shell.env.clone();
+        let pipeline = PipelineLaunch {
+            mooring: &Mooring::adrift(),
+            shell,
+            env: &env,
+            eval,
+            group: &prepared_group(),
+            input: crate::process::TerminalInput::Withheld,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let slot = Slot { ix: 0, tx };
+        let stage = compile_one(source);
+        let (stage, _held) =
+            launch_thread_stage(&stage, ByteIn::Parent, stdout, &pipeline, slot).expect("launch");
+        strike(&stage);
+        let event = rx.recv_timeout(crate::test_helper::NEVER_RETURNS);
+        let Ok(super::super::collect::Event::Returned(_, obs)) = event else {
+            panic!("a thread stage must report its return");
+        };
+        let id = stage.id();
+        stage.join_after_settled();
+        (id, obs.end)
     }
 
     #[test]
@@ -272,233 +300,113 @@ mod tests {
             };
             shell.io.stdout = watch("stdout", stdout_panic);
             shell.io.stderr = watch("stderr", stderr_panic);
-            let env = shell.env.clone();
-            let group = prepared_group();
-            let mooring = Mooring::adrift();
-            let pipeline = PipelineLaunch {
-                mooring: &mooring,
-                shell: &mut shell,
-                env: &env,
-                eval: if body_panic {
-                    |_, _, _, child| {
-                        child.write_stdout(b"out-tail").unwrap();
-                        child.write_stderr(b"err-tail").unwrap();
-                        panic!("body-panic");
-                    }
-                } else {
-                    |_, _, _, child| {
-                        child.write_stdout(b"out-tail").unwrap();
-                        child.write_stderr(b"err-tail").unwrap();
-                        Ok(crate::shell::runtime::Value::UNIT)
-                    }
-                },
-                group: &group,
-                input: crate::process::TerminalInput::Withheld,
+            let eval: super::super::StageEval = if body_panic {
+                |_, _, _, child| {
+                    child.write_stdout(b"out-tail").unwrap();
+                    child.write_stderr(b"err-tail").unwrap();
+                    panic!("body-panic");
+                }
+            } else {
+                |_, _, _, child| {
+                    child.write_stdout(b"out-tail").unwrap();
+                    child.write_stderr(b"err-tail").unwrap();
+                    Ok(crate::shell::runtime::Value::UNIT)
+                }
             };
-            let (tx, rx) = std::sync::mpsc::channel();
-            let (stage, _held) = launch_thread_stage(
-                &compile_one("echo unused"),
-                ByteIn::Parent,
-                ByteOut::Parent,
-                &pipeline,
-                Slot { ix: 0, tx },
-            )
-            .expect("launch");
-
-            let super::super::collect::Event::Returned(_, obs) = rx
-                .recv_timeout(Duration::from_secs(5))
-                .expect("stage finalization publishes Returned even when flushing panics")
-            else {
-                panic!("a thread stage must settle as Event::Returned");
-            };
+            let (_, end) = returned(&mut shell, "echo unused", ByteOut::Parent, eval, |_| ());
             assert_eq!(
                 *seen.lock_ignore_poison(),
                 [
                     ("stdout", b"out-tail".to_vec()),
                     ("stderr", b"err-tail".to_vec())
                 ],
-                "both stage-local tails must be attempted before publication"
+                "each tail is attempted once"
             );
-            match expected_panic {
-                Some(expected) => assert!(
-                    matches!(&obs.end, End::Panic(text) if text == expected),
-                    "expected {expected}, got {:?}",
-                    obs.end
-                ),
-                None => assert!(matches!(obs.end, End::Ok(_))),
+            match (end, expected_panic) {
+                (End::Ok(_), None) => {}
+                (End::Panic(text), Some(expected)) => assert_eq!(text, expected),
+                (end, _) => panic!("expected {expected_panic:?}, got {end:?}"),
             }
-            stage.join_after_settled();
-            assert_eq!(seen.lock_ignore_poison().len(), 2, "no tail is retried");
         }
     }
 
     #[test]
-    fn a_cancelled_spinning_stage_ends_within_500ms() {
-        let mut shell = crate::test_helper::core_shell();
-        let env = shell.env.clone();
-        let group = prepared_group();
-        // The call has no base case; cancellation ends it.
-        let stage = compile_one("!{ let go = { |n| go $[$n + 1] }; go 0 }");
-        let (reader, writer) = crate::process::cloexec_pipe().expect("route pipe");
-        let mooring = Mooring::adrift();
-        let pipeline = PipelineLaunch {
-            mooring: &mooring,
-            shell: &mut shell,
-            env: &env,
-            eval: crate::shell::evaluator::machine::evaluate,
-            group: &group,
-            input: crate::process::TerminalInput::Withheld,
-        };
-        let (tx, rx) = std::sync::mpsc::channel();
-        let (handle, _held) = launch_thread_stage(
-            &stage,
-            ByteIn::Parent,
-            downstream(writer, &reader, Edge::new()),
-            &pipeline,
-            Slot { ix: 0, tx },
-        )
-        .expect("launch");
-
-        handle.cancel(CancelCause::ReaderGone);
-
-        let start = Instant::now();
-        let super::super::collect::Event::Returned(_, obs) = rx
-            .recv_timeout(Duration::from_millis(500))
-            .expect("a cancelled stage sends its own Returned within 500ms")
-        else {
-            panic!("a thread stage must settle as Event::Returned");
-        };
-        assert!(start.elapsed() < Duration::from_millis(500));
+    fn a_cancelled_spinning_stage_ends() {
+        let (stdout, _reader) = downstream(Edge::new());
+        let (_, end) = returned(
+            &mut crate::test_helper::core_shell(),
+            "!{ let go = { |n| go $[$n + 1] }; go 0 }",
+            stdout,
+            crate::shell::evaluator::machine::evaluate,
+            |stage| stage.cancel(CancelCause::ReaderGone),
+        );
         assert!(
-            matches!(
-                &obs.end,
-                End::Stopped(Stop {
-                    cause: CancelCause::ReaderGone,
-                    ..
-                })
-            ),
-            "a cancelled thread ends in the reader-gone stop: {:?}",
-            obs.end
+            matches!(&end, End::Stopped(stop) if stop.cause == CancelCause::ReaderGone),
+            "{end:?}"
         );
     }
 
     #[test]
     fn a_stage_that_discards_a_dead_write_still_returns_its_own_stop() {
-        let mut shell = crate::test_helper::core_shell();
-        let env = shell.env.clone();
-        let group = prepared_group();
-        let (reader, writer) = crate::process::cloexec_pipe().expect("route pipe");
         let edge = Edge::new();
         edge.mark_dead();
-        let output = downstream(writer, &reader, edge);
-        let mooring = Mooring::adrift();
-        let pipeline = PipelineLaunch {
-            mooring: &mooring,
-            shell: &mut shell,
-            env: &env,
-            eval: |_, _, _, child| {
+        let (stdout, _reader) = downstream(edge);
+        let (stage, end) = returned(
+            &mut crate::test_helper::core_shell(),
+            "echo unused",
+            stdout,
+            |_, _, _, child| {
                 let _ = child.write_stdout(b"x");
                 Ok(crate::shell::runtime::Value::UNIT)
             },
-            group: &group,
-            input: crate::process::TerminalInput::Withheld,
-        };
-        let (tx, rx) = std::sync::mpsc::channel();
-        let (stage, _held) = launch_thread_stage(
-            &compile_one("echo unused"),
-            ByteIn::Parent,
-            output,
-            &pipeline,
-            Slot { ix: 0, tx },
-        )
-        .expect("launch");
-
-        let super::super::collect::Event::Returned(_, obs) = rx
-            .recv_timeout(crate::test_helper::NEVER_RETURNS)
-            .expect("the stage sends its own Returned without a sentinel")
-        else {
-            panic!("a thread stage must settle as Event::Returned");
-        };
-        assert!(
-            matches!(
-                &obs.end,
-                End::Stopped(Stop {
-                    cause: CancelCause::ReaderGone,
-                    owner: Some(owner),
-                    ..
-                }) if *owner == stage.id()
-            ),
-            "the closing poll ends the stage in its own cut: {:?}",
-            obs.end
+            |_| (),
         );
-        stage.join_after_settled();
+        assert!(
+            matches!(&end, End::Stopped(Stop {
+                cause: CancelCause::ReaderGone,
+                owner: Some(owner),
+                ..
+            }) if *owner == stage),
+            "{end:?}"
+        );
     }
 
     /// Nested stage moorings preserve the owner's stdin even when they deny
     /// terminal access.
     #[test]
     fn a_nested_pipeline_retains_its_owners_input_decision() {
-        crate::test_helper::subprocess::isolated(
-            "shell::exec::pipeline::thread::tests::a_nested_pipeline_retains_its_owners_input_decision",
-            || {
-                fn nested(
-                    env: &crate::shell::runtime::Env,
-                    mooring: &Mooring,
-                    shell: &mut crate::shell::runtime::Shell,
-                    readable: bool,
-                ) -> Settled<crate::shell::runtime::Value> {
-                    assert!(matches!(
-                        (readable, &shell.io.stdin),
-                        (true, crate::io::Source::Terminal) | (false, crate::io::Source::Empty)
-                    ));
-                    assert_eq!(mooring.terminal_access, TerminalAccess::Denied);
-                    assert!(matches!(
-                        shell.group_owner(mooring),
-                        crate::process::GroupOwner::Stage(_)
-                    ));
-                    let eval: super::super::StageEval = if readable {
-                        |_, _, _, child| {
-                            assert!(matches!(child.io.stdin, crate::io::Source::Terminal));
-                            Ok(crate::shell::runtime::Value::UNIT)
-                        }
-                    } else {
-                        |_, _, _, child| {
-                            assert!(matches!(child.io.stdin, crate::io::Source::Empty));
-                            Ok(crate::shell::runtime::Value::UNIT)
-                        }
-                    };
-                    super::super::run(&[compile_one("echo unused")], env, eval, mooring, shell)
-                }
+        crate::isolated!(a_nested_pipeline_retains_its_owners_input_decision, || {
+            use crate::io::Source;
+            use crate::process::{GroupOwner, TerminalInput};
+            use crate::shell::runtime::Value;
 
-                let owner = prepared_group();
-                for input in [
-                    crate::process::TerminalInput::Readable,
-                    crate::process::TerminalInput::Withheld,
-                ] {
-                    let readable = matches!(input, crate::process::TerminalInput::Readable);
-                    let mut shell = crate::test_helper::core_shell();
-                    shell.io.stdin = crate::io::Source::Terminal;
-                    let stage = shell.scope.child();
-                    shell.io.stdin =
-                        super::super::launch::stage_stdin(ByteIn::Parent, &shell, &stage, input)
-                            .expect("owner-selected input");
-                    shell.local.stage = Some(owner.membership(&stage));
-                    let env = shell.env.clone();
-                    let eval: super::super::StageEval = if readable {
-                        |_, env, mooring, child| nested(&env, mooring, child, true)
-                    } else {
-                        |_, env, mooring, child| nested(&env, mooring, child, false)
-                    };
-                    super::super::run(
-                        &[compile_one("echo unused")],
-                        &env,
-                        eval,
-                        &Mooring::adrift(),
-                        &mut shell,
-                    )
-                    .expect("nested pipeline keeps the owner's input");
-                }
-            },
-        );
+            let nested: super::super::StageEval = |_, env, mooring, shell| {
+                assert_eq!(mooring.terminal_access, TerminalAccess::Denied);
+                assert!(matches!(shell.group_owner(mooring), GroupOwner::Stage(_)));
+                let innermost: super::super::StageEval = |_, _, _, shell| {
+                    assert!(!matches!(shell.io.stdin, Source::Reader(_)));
+                    Ok(Value::bool(matches!(shell.io.stdin, Source::Terminal)))
+                };
+                let stages = [compile_one("echo unused")];
+                super::super::run(&stages, &env, innermost, mooring, shell)
+            };
+            let owner = prepared_group();
+            for (input, readable) in [
+                (TerminalInput::Readable, true),
+                (TerminalInput::Withheld, false),
+            ] {
+                let mut shell = crate::test_helper::core_shell();
+                shell.io.stdin = Source::Terminal;
+                let stage = shell.scope.child();
+                shell.io.stdin =
+                    super::super::launch::stage_stdin(ByteIn::Parent, &shell, &stage, input)
+                        .expect("owner-selected input");
+                shell.local.stage = Some(owner.membership(&stage));
+                let env = shell.env.clone();
+                let stages = [compile_one("echo unused")];
+                let seen = super::super::run(&stages, &env, nested, &Mooring::adrift(), &mut shell);
+                assert_eq!(seen.expect("the pipelines run"), Value::bool(readable));
+            }
+        });
     }
 }

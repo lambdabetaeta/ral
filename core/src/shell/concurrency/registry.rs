@@ -450,12 +450,6 @@ mod tests {
         handle
     }
 
-    fn consumed_handle(id: u64, title: &str) -> HandleInner {
-        let handle = ready_handle(id, title);
-        let _ = handle.claim_ready();
-        handle
-    }
-
     fn entry_of(owner: Owner, handle: HandleInner) -> WorkerEntry {
         WorkerEntry {
             owner,
@@ -538,197 +532,112 @@ mod tests {
         );
     }
 
-    /// N uncapped live births followed by registration perform amortized O(N)
-    /// compaction visits, not two full scans per birth.
+    /// Births into an uncapped registry that nothing reads cost amortized O(1)
+    /// visits each, and leave at most a batch of claimed entries behind.
     #[test]
-    fn uncapped_live_births_have_amortized_linear_compaction_visits() {
-        let registry = WorkerRegistry::default();
-        let n = 200usize;
-        let mut permits = Vec::with_capacity(n);
-        for i in 0..n {
-            let res = registry.reserve(None).expect("uncapped reserve");
-            let (handle, permit) = test_handle(i as u64, "live");
-            registry.register(res, entry_of(Owner::Session, handle));
-            permits.push(permit);
-        }
-        assert_eq!(registry.raw_entry_count(), n);
-        let visits = registry.compaction_visits();
-        assert!(
-            visits <= 4 * n,
-            "expected amortized O(N) compaction visits for {n} live births, got {visits}"
-        );
-        for permit in permits {
-            permit();
-        }
+    fn uncapped_births_compact_on_an_amortized_schedule() {
+        let born = |claimed: bool| {
+            let registry = WorkerRegistry::default();
+            for id in 0..200 {
+                let reservation = registry.reserve(None).expect("uncapped reserve");
+                let (handle, finish) = test_handle(id, "worker");
+                registry.register(reservation, entry_of(Owner::Session, handle.clone()));
+                finish();
+                if claimed {
+                    let _ = handle.claim_ready();
+                }
+            }
+            registry
+        };
+        let kept = born(false);
+        assert_eq!(kept.raw_entry_count(), 200);
+        assert_eq!(kept.compaction_visits(), 32 + 64 + 128);
+        let claimed = born(true);
+        assert!(claimed.raw_entry_count() <= MIN_SWEEP_AT);
+        assert_eq!(claimed.count(), 0);
     }
 
-    /// Repeated uncapped spawn/await in one invocation, without directory reads,
-    /// leaves only a bounded batch of stale consumed entries.
-    #[test]
-    fn repeated_uncapped_births_and_claims_bound_stale_consumed_entries() {
-        let registry = WorkerRegistry::default();
-        for i in 0..200u64 {
-            let res = registry.reserve(None).expect("uncapped reserve");
-            let (handle, permit) = test_handle(i, "ephemeral");
-            registry.register(res, entry_of(Owner::Session, handle.clone()));
-            permit();
-            assert!(matches!(handle.claim_ready(), Sample::Ready(_)));
-        }
-        assert!(
-            registry.raw_entry_count() <= MIN_SWEEP_AT,
-            "stale consumed entries must stay bounded by MIN_SWEEP_AT, got {}",
-            registry.raw_entry_count()
-        );
-        assert_eq!(registry.count(), 0);
-        assert_eq!(registry.raw_entry_count(), 0);
-    }
-
-    /// Capped reserve prunes consumed entries and counts live (`running` +
-    /// `stopping`) entries in a single pass.
+    /// A capped reservation prunes claimed entries and counts `running` and
+    /// `stopping` ones in a single pass.
     #[test]
     fn capped_reserve_prunes_and_counts_in_one_pass_including_stopping() {
         let registry = WorkerRegistry::default();
-        let (running_h, running_permit) = test_handle(1, "running");
-        let (stopping_h, stopping_permit) = test_handle(2, "stopping");
-        stopping_h.claim_and_stop();
-        let ready_h = ready_handle(3, "ready");
-        let consumed_1 = consumed_handle(4, "consumed-1");
-        let consumed_2 = consumed_handle(5, "consumed-2");
-
-        for h in [
-            running_h,
-            stopping_h.clone(),
-            ready_h,
-            consumed_1,
-            consumed_2,
-        ] {
-            let res = registry.reserve(None).expect("uncapped seed");
-            registry.register(res, entry_of(Owner::Session, h));
+        let (running, _finish_running) = test_handle(1, "running");
+        let (stopping, finish_stopping) = test_handle(2, "stopping");
+        stopping.claim_and_stop();
+        let claimed = ready_handle(4, "claimed");
+        for handle in [running, stopping, ready_handle(3, "ready"), claimed.clone()] {
+            let reservation = registry.reserve(None).expect("uncapped seed");
+            registry.register(reservation, entry_of(Owner::Session, handle));
         }
-        // Register two handles while ready, then claim them so they sit in `entries` as Consumed.
-        let late_1 = ready_handle(6, "late-1");
-        let late_2 = ready_handle(7, "late-2");
-        for h in [late_1.clone(), late_2.clone()] {
-            let res = registry.reserve(None).expect("uncapped seed");
-            registry.register(res, entry_of(Owner::Session, h));
-        }
-        let _ = late_1.claim_ready();
-        let _ = late_2.claim_ready();
-
-        assert_eq!(
-            registry.raw_entry_count(),
-            5,
-            "running, stopping, ready, and two post-registration consumed entries"
-        );
+        let _ = claimed.claim_ready();
         assert_eq!(registry.compaction_visits(), 0);
 
-        // Cap 2 must be refused because `running` (1) + `stopping` (1) == 2 live workers.
         assert_eq!(
             registry.reserve(Some(2)).err(),
             Some(StateFailure::WorkerCap(2usize.into()))
         );
-        assert_eq!(
-            registry.compaction_visits(),
-            5,
-            "capped reserve must prune and count in a single pass over the 5 entries"
-        );
-        assert_eq!(
-            registry.raw_entry_count(),
-            3,
-            "consumed entries must be pruned during capped reserve"
-        );
+        assert_eq!(registry.compaction_visits(), 4);
+        assert_eq!(registry.raw_entry_count(), 3);
 
-        // Once the stopping worker finishes execution, it becomes Consumed and frees its slot.
-        stopping_permit();
-        assert_eq!(stopping_h.sample(), Sample::Consumed);
-        let admitted = registry
-            .reserve(Some(2))
-            .expect("finishing a stopping worker frees its capacity slot");
-        drop(admitted);
+        finish_stopping();
+        assert!(registry.reserve(Some(2)).is_ok());
         assert_eq!(registry.raw_entry_count(), 2);
-
-        running_permit();
     }
 
-    /// Retention never stamps or reaps `running` or `stopping`; only `ready`
-    /// expires; children of `stopping` parents and gather children are exempt;
-    /// consumed entries produce no reap notice.
+    /// Retention stamps and reaps only `ready` entries, sparing a gather's and a
+    /// live worker's children, and a claimed entry goes without a notice.
     #[test]
     fn retention_only_stamps_and_expires_ready_and_exempts_stopping_parent_children() {
         let registry = WorkerRegistry::default();
         registry.arm_retention(2);
-
-        let (running_h, running_permit) = test_handle(1, "running");
-        let (stopping_parent_h, stopping_parent_permit) = test_handle(2, "stopping-parent");
-        stopping_parent_h.claim_and_stop();
-        let child_of_stopping = ready_handle(3, "child-of-stopping");
-        let gather_child = ready_handle(4, "gather-child");
-        let ready_session = ready_handle(5, "ready-session");
-        let consumed_session = ready_handle(6, "consumed-session");
-
-        for (owner, h) in [
-            (Owner::Session, running_h),
-            (Owner::Session, stopping_parent_h),
-            (Owner::Worker(WorkerId(2)), child_of_stopping),
-            (Owner::Gather, gather_child),
-            (Owner::Session, ready_session),
-            (Owner::Session, consumed_session.clone()),
+        let (running, _finish_running) = test_handle(1, "running");
+        let (parent, finish_parent) = test_handle(2, "stopping-parent");
+        parent.claim_and_stop();
+        let claimed = ready_handle(6, "claimed");
+        for (owner, handle) in [
+            (Owner::Session, running),
+            (Owner::Session, parent),
+            (Owner::Worker(WorkerId(2)), ready_handle(3, "child")),
+            (Owner::Gather, ready_handle(4, "gathered")),
+            (Owner::Session, ready_handle(5, "ready")),
+            (Owner::Session, claimed.clone()),
         ] {
-            let res = registry.reserve(None).unwrap();
-            registry.register(res, entry_of(owner, h));
+            let reservation = registry.reserve(None).unwrap();
+            registry.register(reservation, entry_of(owner, handle));
         }
-        let _ = consumed_session.claim_ready();
+        let _ = claimed.claim_ready();
+        let stamped = || {
+            let entries = registry.snapshot().into_iter();
+            entries
+                .map(|entry| (entry.handle.id().0, entry.settled_epoch))
+                .collect::<Vec<_>>()
+        };
+        let reaped_after_two_calls = || {
+            registry.tick_epoch();
+            registry.tick_epoch();
+            registry.sweep_retention();
+            let notices = registry.take_reap_notices().into_iter();
+            notices
+                .map(|reap| (reap.id.0, reap.title, reap.cause))
+                .collect::<Vec<_>>()
+        };
 
-        // First sweep at epoch 0: prunes consumed_session silently, stamps only ready_session.
         registry.sweep_retention();
-        assert_eq!(registry.take_reap_notices().len(), 0);
-        let snap = registry.snapshot();
-        assert_eq!(snap.len(), 5);
-        for entry in &snap {
-            let expected = (entry.handle.id() == WorkerId(5)).then_some(0);
-            assert_eq!(
-                entry.settled_epoch,
-                expected,
-                "unexpected settled_epoch for worker {:?}",
-                entry.handle.id()
-            );
-        }
-
-        // Advance two epochs and sweep: only ready_session expires.
-        registry.tick_epoch();
-        registry.tick_epoch();
-        registry.sweep_retention();
+        assert_eq!(registry.take_reap_notices(), []);
+        let unstamped = [(1, None), (2, None), (3, None), (4, None)];
+        assert_eq!(stamped(), [&unstamped[..], &[(5, Some(0))]].concat());
         assert_eq!(
-            registry.take_reap_notices(),
-            vec![ReapNotice {
-                id: WorkerId(5),
-                title: "ready-session".into(),
-                cause: ReapCause::Retention,
-            }]
+            reaped_after_two_calls(),
+            [(5, "ready".into(), ReapCause::Retention)]
         );
 
-        // Once the stopping parent finishes, its ready child becomes eligible on the next sweep.
-        stopping_parent_permit();
+        finish_parent();
         registry.sweep_retention();
-        let snap = registry.snapshot();
-        let child_entry = snap
-            .iter()
-            .find(|e| e.handle.id() == WorkerId(3))
-            .expect("child-of-stopping still present");
-        assert_eq!(child_entry.settled_epoch, Some(2));
-
-        registry.tick_epoch();
-        registry.tick_epoch();
-        registry.sweep_retention();
+        assert_eq!(stamped(), [(1, None), (3, Some(2)), (4, None)]);
         assert_eq!(
-            registry.take_reap_notices(),
-            vec![ReapNotice {
-                id: WorkerId(3),
-                title: "child-of-stopping".into(),
-                cause: ReapCause::Retention,
-            }]
+            reaped_after_two_calls(),
+            [(3, "child".into(), ReapCause::Retention)]
         );
-
-        running_permit();
     }
 }

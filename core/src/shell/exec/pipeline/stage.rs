@@ -42,6 +42,20 @@ pub(super) struct ExternalEnd {
     pub(super) denials: Option<Denials>,
 }
 
+#[cfg(test)]
+impl ExternalEnd {
+    /// The end of `test`, with nothing to settle.
+    pub(super) fn bare() -> Self {
+        Self {
+            domain: None,
+            drains: Drains::default(),
+            name: "test".into(),
+            frame: None,
+            denials: None,
+        }
+    }
+}
+
 /// Failure provenance and audit record retained after the launch frame closes.
 pub(super) struct StageFrame {
     pub(super) provenance: Provenance,
@@ -157,23 +171,12 @@ impl StageHandle {
     }
 
     #[cfg(test)]
-    fn test_external(
-        slot: Slot,
-        watch: Arc<Watch>,
-        payload: Option<GroupHandle>,
-        name: &str,
-    ) -> Self {
+    fn test_external(slot: Slot, watch: Arc<Watch>, payload: Option<GroupHandle>) -> Self {
         Self::new(
             StageKind::External(LiveExternal {
                 watch,
                 payload,
-                end: ExternalEnd {
-                    domain: None,
-                    drains: Drains::default(),
-                    name: name.to_string(),
-                    frame: None,
-                    denials: None,
-                },
+                end: ExternalEnd::bare(),
             }),
             None,
             slot,
@@ -183,17 +186,7 @@ impl StageHandle {
     #[cfg(test)]
     pub(super) fn for_test(slot: Slot, child: crate::process::ChildHandle) -> Self {
         let watch = slot.watch(child);
-        Self::test_external(slot, watch, None, "test")
-    }
-
-    /// Use a real PID for signalling and a synthetic exit event for the collector.
-    #[cfg(test)]
-    pub(super) fn fake_external_for_step_test(slot: Slot, child: std::process::Child) -> Self {
-        let (tx, _rx) = std::sync::mpsc::channel();
-        let watch = Arc::new(
-            crate::process::ChildHandle::from_std(child).into_watch(tx, std::convert::identity),
-        );
-        Self::test_external(slot, watch, None, "fake")
+        Self::test_external(slot, watch, None)
     }
 
     /// Use a synthetic return event and a real scope for cancellation checks.
@@ -212,58 +205,33 @@ mod tests {
     #[test]
     fn cut_kills_a_wrapped_stages_payload_group() {
         let scope = crate::process::SessionScope::default().child();
-        let spawn_sleep = || {
+        let (tx, ended) = std::sync::mpsc::channel();
+        let sleeper = |name: &'static str| {
             let mut launch = crate::process::Launch::new("/bin/sleep");
             launch.arg("30");
-            launch
-                .spawn(crate::process::Placement::NewSession, &scope)
-                .expect("spawn sleep")
-                .child
+            let placement = crate::process::Placement::NewSession;
+            let child = launch.spawn(placement, &scope).expect("spawn sleep").child;
+            Arc::new(child.into_watch(tx.clone(), move |outcome| (name, outcome)))
         };
-        let (wrapper_tx, wrapper_rx) = std::sync::mpsc::channel();
-        let (payload_tx, payload_rx) = std::sync::mpsc::channel();
-        let wrapper = Arc::new(spawn_sleep().into_watch(wrapper_tx, std::convert::identity));
-        let payload = Arc::new(spawn_sleep().into_watch(payload_tx, std::convert::identity));
-        let mut handle = StageHandle::test_external(
-            Slot {
-                ix: 0,
-                tx: std::sync::mpsc::channel().0,
-            },
-            Arc::clone(&wrapper),
-            Some(GroupHandle::led_by(Arc::clone(&payload))),
-            "test",
-        );
+        let (wrapper, payload) = (sleeper("wrapper"), sleeper("payload"));
+        let slot = Slot {
+            ix: 0,
+            tx: std::sync::mpsc::channel().0,
+        };
+        let payload = GroupHandle::led_by(payload);
+        let mut handle = StageHandle::test_external(slot, wrapper, Some(payload));
 
         handle.cut();
-        let wrapper_ended = wrapper_rx.recv_timeout(Duration::from_secs(5));
-        let payload_ended = payload_rx.recv_timeout(Duration::from_secs(5));
-        if wrapper_ended.is_err() {
-            wrapper.kill();
-        }
-        if payload_ended.is_err() {
-            payload.kill();
-        }
-        let sent = handle.sent;
-        drop(handle);
-        if let Ok(watch) = Arc::try_unwrap(wrapper) {
-            watch.reap().expect("reap wrapper");
-        }
-        if let Ok(watch) = Arc::try_unwrap(payload) {
-            watch.reap().expect("reap payload");
-        }
-
-        assert_eq!(sent, Some(CancelCause::ReaderGone));
-        assert_eq!(
-            wrapper_ended,
-            Ok(WaitOutcome::Signaled(crate::process::Signal::new(
-                libc::SIGKILL
-            )))
-        );
-        assert_eq!(
-            payload_ended,
-            Ok(WaitOutcome::Signaled(crate::process::Signal::new(
-                libc::SIGKILL
-            )))
-        );
+        assert_eq!(handle.sent, Some(CancelCause::ReaderGone));
+        let mut killed = [(); 2].map(|()| {
+            let (name, outcome) = ended
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the cut kills both groups");
+            let kill = crate::process::Signal::new(libc::SIGKILL);
+            assert_eq!(outcome, WaitOutcome::Signaled(kill), "{name}");
+            name
+        });
+        killed.sort_unstable();
+        assert_eq!(killed, ["payload", "wrapper"]);
     }
 }

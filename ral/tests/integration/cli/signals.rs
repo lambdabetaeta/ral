@@ -1,6 +1,6 @@
 //! A stop's path from the key (or the closed stdout) to the top of a batch
 //! run: `try` does not see it, a `guard`'s acquisition and release are shielded
-//! under it within one grace. Law 1's witness is core's `a_try_cannot_see_a_stop`;
+//! under it within one grace. Law 1's witness is core's `no_delimiter_sees_a_stop`;
 //! these read the exit status and the marker files a run leaves.
 
 #![cfg(unix)]

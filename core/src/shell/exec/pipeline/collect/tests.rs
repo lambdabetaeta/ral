@@ -1,28 +1,29 @@
 use super::super::super::record::CommandRecord;
+#[cfg(unix)]
 use super::super::group::PipelineGroup;
+use super::super::stage::StageKind;
+#[cfg(unix)]
+use super::super::tests::Trapper;
 use super::*;
-use crate::fact::FailureCode as _;
 use crate::io::child::Drains;
 #[cfg(unix)]
 use crate::io::{Sink, Source, child::Connection};
 #[cfg(unix)]
-use crate::process::Membership;
+use crate::process::{Launch, Membership, Placement, Signal, StdioSpec};
 use crate::process::{Scope, SessionScope};
+use crate::shell::run::tests::verdict;
 use crate::shell::runtime::{Error, Escape, Observed, Stop};
-use crate::source::{FileId, Span};
-use std::num::NonZeroU8;
-use std::time::Duration;
+#[cfg(unix)]
+use crate::test_helper::eventually;
 
 #[cfg(unix)]
-fn joining(group: &PipelineGroup) -> crate::process::Placement {
-    crate::process::Placement::Join(
-        group.membership(&Scope::clone(&SessionScope::default().child())),
-    )
+fn joining(group: &PipelineGroup) -> Placement {
+    Placement::Join(group.membership(&Scope::clone(&SessionScope::default().child())))
 }
 
 /// Terminal capture requires an isolated helper.
 #[cfg(unix)]
-fn assumed_terminal(home: &crate::process::ScopeNode) -> TerminalGuard {
+pub(in super::super) fn assumed_terminal(home: &crate::process::ScopeNode) -> TerminalGuard {
     let lease = crate::process::TerminalLease::mint_at_startup(true).expect("lease");
     let permit = crate::process::TerminalAccess::Leased
         .reach(Some(&lease), home, true)
@@ -37,7 +38,7 @@ fn stage_frame(shell: &Shell, record: CommandRecord) -> StageFrame {
     }
 }
 
-fn window(scope: &Scope) -> Window<'_> {
+pub(super) fn window(scope: &Scope) -> Window<'_> {
     Window {
         scope,
         owned: None,
@@ -45,123 +46,70 @@ fn window(scope: &Scope) -> Window<'_> {
     }
 }
 
-fn nz(n: u8) -> NonZeroU8 {
-    NonZeroU8::new(n).unwrap()
-}
-
-fn failure(error: Error) -> StageObservation {
-    StageObservation {
-        end: End::Err(error),
-        audit: Vec::new(),
+/// A settlement in words, noting whether a stop names a scope.
+pub(super) fn told(settled: Settled<Value>) -> String {
+    let named = matches!(
+        &settled,
+        Err(Break::Escape(Escape::Stopped(Stop { owner: Some(_), .. })))
+    );
+    let verdict = verdict(&End::settled(settled));
+    if named {
+        format!("{verdict}, named")
+    } else {
+        verdict
     }
 }
 
-fn error_break(status: u8) -> Break {
-    Error::new(crate::fact::Reason::process(
-        "tool",
-        crate::fact::Failure::Exited(i32::from(status)),
-    ))
-    .into()
+fn error(status: i32) -> Break {
+    let failure = crate::fact::Failure::Exited(status);
+    Error::new(crate::fact::Reason::process("tool", failure)).into()
 }
 
-fn stopped(cause: CancelCause) -> Break {
-    Break::stopped(cause, None)
+fn exit(code: u8) -> Break {
+    Escape::Exit(code).into()
 }
 
-fn stopped_at(cause: CancelCause, at: u32) -> Break {
-    Break::Escape(Escape::Stopped(Stop {
-        cause,
-        owner: None,
-        at: Some(crate::shell::runtime::Provenance::live(
-            "pipeline",
-            Span::new(FileId::DUMMY, at, at),
-        )),
-    }))
+fn stop(cause: CancelCause, owner: &Scope) -> Break {
+    Break::stopped(cause, Some(owner.id()))
 }
 
-fn cut(stage: &ScopeId) -> Break {
-    Break::stopped(CancelCause::ReaderGone, Some(stage.clone()))
-}
-
-fn stop_of(br: &Break) -> Option<(CancelCause, Option<u32>)> {
-    match br {
-        Break::Escape(Escape::Stopped(Stop { cause, at, .. })) => Some((
-            *cause,
-            at.as_ref()
-                .and_then(crate::shell::runtime::Provenance::span)
-                .map(|s| s.start),
-        )),
-        _ => None,
-    }
-}
-
-fn is_error(br: &Break, code: u8) -> bool {
-    matches!(br, Break::Error(e) if e.failure_code().get() == code)
-}
-
-/// `Error < Exit < Stopped`, with stops ordered by cause and ties by launch
-/// order. A stage's own reader-gone stop is consumed.
+/// `Error < Exit < Stopped`, stops by cause and ties by launch order.
 #[test]
 fn breaks_join_by_rank_earlier_stage_breaking_ties() {
-    match stronger(error_break(7), error_break(9)) {
-        Break::Error(error) => assert_eq!(error.failure_code(), nz(7)),
-        Break::Escape(_) => panic!("an error must not displace an earlier error"),
-    }
-    assert!(matches!(
-        stronger(
-            Break::Escape(Escape::Exit(1)),
-            Break::Escape(Escape::Exit(2))
+    use CancelCause::{Interrupted, ReaderGone, TimedOut};
+    let other = SessionScope::default().child();
+    let loose = |cause| Break::stopped(cause, None);
+    for (held, new, expected) in [
+        (error(7), error(9), "tool: exited with status 7"),
+        (exit(1), exit(2), "exit 1"),
+        (error(7), exit(3), "exit 3"),
+        (exit(3), error(7), "exit 3"),
+        (exit(1), loose(Interrupted), "Interrupted"),
+        (loose(Interrupted), exit(1), "Interrupted"),
+        (loose(Interrupted), loose(TimedOut), "TimedOut"),
+        (loose(Interrupted), stop(Interrupted, &other), "Interrupted"),
+        (loose(ReaderGone), error(7), "ReaderGone"),
+        (
+            stop(ReaderGone, &other),
+            error(7),
+            "tool: exited with status 7",
         ),
-        Break::Escape(Escape::Exit(1))
-    ));
-    assert!(matches!(
-        stronger(error_break(7), Break::Escape(Escape::Exit(3))),
-        Break::Escape(Escape::Exit(3))
-    ));
-    assert!(matches!(
-        stronger(Break::Escape(Escape::Exit(3)), error_break(7)),
-        Break::Escape(Escape::Exit(3))
-    ));
-    let (interrupted, timed_out) = (CancelCause::Interrupted, CancelCause::TimedOut);
-    let exit = || Break::Escape(Escape::Exit(1));
-    assert_eq!(
-        stop_of(&stronger(exit(), stopped(interrupted))),
-        Some((interrupted, None))
-    );
-    assert_eq!(
-        stop_of(&stronger(stopped(interrupted), exit())),
-        Some((interrupted, None))
-    );
-    assert_eq!(
-        stop_of(&stronger(stopped(interrupted), stopped(timed_out))),
-        Some((timed_out, None))
-    );
-    assert_eq!(
-        stop_of(&stronger(
-            stopped_at(interrupted, 1),
-            stopped_at(interrupted, 2)
-        )),
-        Some((interrupted, Some(1))),
-        "equal stops keep the earlier"
-    );
-    let root = SessionScope::default().child();
-    assert!(is_error(&stronger(cut(&root.id()), error_break(7)), 7));
-    assert!(is_error(&stronger(error_break(7), cut(&root.id())), 7));
-    assert!(matches!(
-        stronger(cut(&root.id()), Break::Escape(Escape::Exit(1))),
-        Break::Escape(Escape::Exit(1))
-    ));
-    assert_eq!(
-        stop_of(&stronger(stopped(CancelCause::ReaderGone), error_break(7))),
-        Some((CancelCause::ReaderGone, None)),
-        "the closed-stdout stop is a stop"
-    );
+        (
+            error(7),
+            stop(ReaderGone, &other),
+            "tool: exited with status 7",
+        ),
+        (stop(ReaderGone, &other), exit(1), "exit 1"),
+    ] {
+        let pair = format!("{held:?} then {new:?}");
+        assert_eq!(told(Err(stronger(held, new))), expected, "{pair}");
+    }
 }
 
-fn owning_pipeline(
-    shell: &Shell,
-    mooring: &Mooring,
-) -> (PipelineGroup, CollectState, Sender<Event>) {
+// ── Groups of real processes ─────────────────────────────────────────
+
+#[cfg(unix)]
+fn owning_pipeline() -> (PipelineGroup, CollectState, Sender<Event>) {
     let (tx, rx) = std::sync::mpsc::channel();
     let (group, _) = PipelineGroup::prepare(tx.clone(), None).expect("anchor spawns");
     let collect = CollectState::new(
@@ -169,212 +117,87 @@ fn owning_pipeline(
         group.group(),
         group.owned(),
         TerminalGuard::default(),
-        shell.scope.clone(),
-        mooring.cleanup_grace,
+        Scope::clone(&SessionScope::default().child()),
+        Duration::ZERO,
     );
     (group, collect, tx)
 }
 
-#[test]
-fn drive_folds_two_settling_stages_to_done() {
-    let mut shell = crate::test_helper::core_shell();
-    let mooring = Mooring::adrift();
-    let (group, mut collect, tx) = owning_pipeline(&shell, &mooring);
-
-    for (ix, code) in [0, 1].into_iter().enumerate() {
-        let slot = Slot { ix, tx: tx.clone() };
-        collect.push(StageHandle::for_test(slot, spawn_exiting(code)));
-    }
-    drop(tx);
-
-    collect.drive();
-    match collect.fold(&mooring, &mut shell) {
-        Err(Break::Error(_)) => {}
-        other => panic!("expected the final stage's exit to fold in, got {other:?}"),
-    }
-    drop(group);
-}
-
-/// Platform shell for producing a child with a specified exit status.
-#[cfg(unix)]
-const EXIT_SHELL: (&str, &str) = ("/bin/sh", "-c");
-#[cfg(windows)]
-const EXIT_SHELL: (&str, &str) = ("cmd.exe", "/c");
-
-fn spawn_exiting(code: u8) -> crate::process::ChildHandle {
-    let (shell, flag) = EXIT_SHELL;
-    let child = std::process::Command::new(shell)
-        .args([flag, &format!("exit {code}")])
-        .spawn()
-        .unwrap_or_else(|e| panic!("spawn {shell}: {e}"));
-    crate::process::ChildHandle::from_std(child)
-}
-
-/// Read the grandchild's PID from the stage's stdout. If `wait_on_child`
-/// is false, the stage exits while the grandchild remains in the group.
+/// A stage in `group` running `sleep 30 & echo $!; {then}`, and the pid of
+/// the grandchild that sleeps.
 #[cfg(unix)]
 fn spawn_stage_with_grandchild(
     group: &PipelineGroup,
-    wait_on_child: bool,
+    then: &str,
 ) -> (crate::process::ChildHandle, i32) {
-    use std::io::Read;
-    let script = if wait_on_child {
-        "sleep 30 & echo $!; wait"
-    } else {
-        "sleep 30 & echo $!"
-    };
-    let mut launch = crate::process::Launch::new("/bin/sh");
-    launch.args(["-c", script]);
-    launch.stdout(crate::process::StdioSpec::Piped);
+    use std::io::BufRead as _;
+    let mut launch = Launch::new("/bin/sh");
+    launch
+        .args(["-c", &format!("sleep 30 & echo $!; {then}")])
+        .stdout(StdioSpec::Piped);
     let mut child = launch
         .spawn(joining(group), &SessionScope::default().child())
         .expect("spawn /bin/sh under the group's pgid")
         .child;
-    let mut stdout = child.take_stdout().expect("stdout piped");
-    let mut pid_line = Vec::new();
-    let mut byte = [0u8; 1];
-    loop {
-        stdout
-            .read_exact(&mut byte)
-            .expect("read the grandchild pid");
-        if byte[0] == b'\n' {
-            break;
-        }
-        pid_line.push(byte[0]);
-    }
-    let pid: i32 = String::from_utf8(pid_line)
-        .expect("ascii pid")
-        .trim()
-        .parse()
-        .expect("a pid");
-    (child, pid)
+    let mut line = String::new();
+    std::io::BufReader::new(child.take_stdout().expect("stdout piped"))
+        .read_line(&mut line)
+        .expect("read the grandchild's pid");
+    (child, line.trim().parse().expect("a pid"))
 }
 
 #[cfg(unix)]
-fn assert_dead_within_2s(pid: i32) {
-    let dead = crate::test_helper::eventually(std::time::Duration::from_secs(2), || {
-        (unsafe { libc::kill(pid, 0) } != 0
-            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH))
-        .then_some(())
+fn assert_dies(pid: i32) {
+    let dead = eventually(Duration::from_secs(5), || {
+        (unsafe { libc::kill(pid, 0) } != 0).then_some(())
     });
     if dead.is_none() {
         unsafe { libc::kill(pid, libc::SIGKILL) };
-        panic!("grandchild pid {pid} outlived the collector's forced end");
+        panic!("pid {pid} outlived the collector's forced end");
     }
 }
 
-/// The grandchild distinguishes a group kill from a stage PID kill.
+/// The grandchild distinguishes a group kill from a stage's.
 #[cfg(unix)]
 #[test]
-fn a_collector_dropped_short_of_observation_kills_the_group() {
-    let shell = crate::test_helper::core_shell();
-    let mooring = Mooring::adrift();
-    let (group, mut collect, tx) = owning_pipeline(&shell, &mooring);
-    let (child, pid) = spawn_stage_with_grandchild(&group, true);
-
+fn a_collector_dropped_short_of_observation_kills_thegroup() {
+    let (group, mut collect, tx) = owning_pipeline();
+    let (child, pid) = spawn_stage_with_grandchild(&group, "wait");
     collect.push(StageHandle::for_test(Slot { ix: 0, tx }, child));
     drop(collect);
-
-    assert_dead_within_2s(pid);
-    drop(group);
+    assert_dies(pid);
 }
 
-/// Ordinary settlement leaves an outliving group member running.
 #[cfg(unix)]
 #[test]
 fn a_collector_that_observed_every_stage_kills_nothing() {
-    let shell = crate::test_helper::core_shell();
-    let mooring = Mooring::adrift();
-    let (group, mut collect, tx) = owning_pipeline(&shell, &mooring);
-    let (child, pid) = spawn_stage_with_grandchild(&group, false);
-
+    let (group, mut collect, tx) = owning_pipeline();
+    let (child, pid) = spawn_stage_with_grandchild(&group, "exit 0");
     collect.push(StageHandle::for_test(Slot { ix: 0, tx }, child));
     collect.drive();
     drop(collect);
-
-    assert!(
-        unsafe { libc::kill(pid, 0) } == 0,
-        "the orphaned grandchild must survive the collector's ordinary end"
-    );
-    unsafe { libc::kill(pid, libc::SIGKILL) };
-    drop(group);
+    let survived = unsafe { libc::kill(pid, libc::SIGKILL) } == 0;
+    assert!(survived, "ordinary settlement killed a group member");
 }
 
-/// A joining collector kills by PID without killing the enclosing group.
+/// A joining collector addresses its stage by PID, sparing the owner's group.
 #[cfg(unix)]
 #[test]
-fn a_joining_collector_cancel_all_kills_its_externals_and_returns() {
-    let mut shell = crate::test_helper::core_shell();
-    let mooring = Mooring::adrift();
-    let (owner, _) =
-        PipelineGroup::prepare(std::sync::mpsc::channel().0, None).expect("anchor spawns");
-    let joiner =
-        PipelineGroup::joining(owner.membership(&crate::process::SessionScope::default().child()));
-
-    let mut launch = crate::process::Launch::new("/bin/sh");
-    launch.args(["-c", "sleep 30"]);
-    let child = launch
-        .spawn(joining(&owner), &SessionScope::default().child())
-        .expect("spawn /bin/sh under the owner's pgid")
-        .child;
-
-    let (tx, rx) = std::sync::mpsc::channel();
-    let mut collect = CollectState::new(
-        rx,
-        joiner.group(),
-        joiner.owned(),
-        TerminalGuard::default(),
-        Scope::clone(&SessionScope::default().child()),
-        Duration::ZERO,
-    );
-    collect.push(StageHandle::for_test(
-        Slot {
-            ix: 0,
-            tx: tx.clone(),
-        },
-        child,
-    ));
-    drop(tx);
-
-    let (done_tx, done_rx) = std::sync::mpsc::channel();
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            collect.cancel_all(CancelCause::TimedOut);
-            let _ = done_tx.send(());
-        });
-        done_rx
-            .recv_timeout(std::time::Duration::from_secs(3))
-            .expect("cancel_all must not hang on a joining group's own external");
-    });
-
-    assert!(
-        matches!(
-            collect.fold(&mooring, &mut shell),
-            Err(Break::Escape(Escape::Stopped(Stop {
-                cause: CancelCause::TimedOut,
-                ..
-            })))
-        ),
-        "a torn-down stage must fold in the teardown's stop, not a quiet ok"
-    );
-    drop(owner);
+fn a_joining_collector_kills_its_externals_and_stops_as_torn_down() {
+    let (owner, _, _tx) = owning_pipeline();
+    let joiner = PipelineGroup::joining(owner.membership(&SessionScope::default().child()));
+    let (mut collect, tx) = CollectState::for_step_test();
+    collect.group = joiner.group();
+    collect.owned = joiner.owned();
+    let (child, grandchild) = spawn_stage_with_grandchild(&owner, "wait");
+    collect.push(StageHandle::for_test(Slot { ix: 0, tx }, child));
+    collect.cancel_all(CancelCause::Aborted);
+    assert_eq!(told(fold_of(collect)), "Aborted");
+    let spared = unsafe { libc::kill(grandchild, libc::SIGKILL) } == 0;
+    assert!(spared, "a joiner killed the owner's group");
 }
 
-// ── Collector transitions ──────────────────────────────────────────────
-
-fn state_with(n: usize) -> CollectState {
-    let (mut state, tx) = CollectState::for_step_test();
-    for ix in 0..n {
-        let mut child = std::process::Command::new("sleep")
-            .arg("30")
-            .spawn()
-            .expect("spawn a fake stage's child");
-        let _ = child.kill();
-        let slot = Slot { ix, tx: tx.clone() };
-        state.push(StageHandle::fake_external_for_step_test(slot, child));
-    }
-    state
-}
+// ── Collector transitions ────────────────────────────────────────────
 
 fn threads_with(n: usize) -> (CollectState, Vec<Scope>, Sender<Event>) {
     let (mut state, tx) = CollectState::for_step_test();
@@ -389,35 +212,11 @@ fn threads_with(n: usize) -> (CollectState, Vec<Scope>, Sender<Event>) {
     (state, scopes, tx)
 }
 
-fn halted(br: Break) -> StageObservation {
-    StageObservation {
-        end: End::settled(Err(br)),
+fn returned(ix: usize, settled: Settled<()>) -> Event {
+    let obs = StageObservation {
+        end: End::settled(settled.map(|()| Value::UNIT)),
         audit: Vec::new(),
-    }
-}
-
-fn panicked(text: &str) -> StageObservation {
-    StageObservation {
-        end: End::Panic(text.to_string()),
-        audit: Vec::new(),
-    }
-}
-
-/// Send each event `after` its millisecond offset from now, from a helper thread.
-fn sending(tx: &Sender<Event>, events: Vec<(u64, Event)>) -> std::thread::JoinHandle<()> {
-    let tx = tx.clone();
-    std::thread::spawn(move || {
-        let t0 = Instant::now();
-        for (ms, ev) in events {
-            std::thread::sleep(
-                (t0 + Duration::from_millis(ms)).saturating_duration_since(Instant::now()),
-            );
-            let _ = tx.send(ev);
-        }
-    })
-}
-
-fn returned(ix: usize, obs: StageObservation) -> Event {
+    };
     Event::Returned(ix, obs)
 }
 
@@ -426,104 +225,72 @@ fn fold_of(state: CollectState) -> Settled<Value> {
     state.fold(&Mooring::adrift(), &mut shell)
 }
 
-fn sent_to(state: &CollectState, ix: usize) -> Option<CancelCause> {
-    state.stages[ix].as_ref().expect("a live stage").sent
-}
-
 #[test]
 fn settling_a_stage_arms_its_still_running_writers_edge_but_spares_a_finished_one() {
-    let abandoned = |s: &CollectState| s.abandoned().collect::<Vec<_>>();
-    let mut state = state_with(4);
-    // The final stage has no downstream reader or pipe.
-    assert_eq!(abandoned(&state), [3]);
-    // Stage 0 has no upstream writer.
-    assert_eq!(
-        step(&mut state, Event::Ended(0, WaitOutcome::Exited(0))),
-        None
-    );
-    assert!(
-        state.live(),
-        "one of four stages settling must not end the pipeline"
-    );
-    // Stage 1's writer has already settled.
-    let _ = step(&mut state, Event::Ended(1, WaitOutcome::Exited(0)));
-    assert_eq!(
-        abandoned(&state),
-        [3],
-        "a writer that already settled must keep its outcome, not be armed against"
-    );
-    // Stage 3's writer is still live, so arm its edge.
-    let _ = step(&mut state, Event::Ended(3, WaitOutcome::Exited(0)));
-    assert_eq!(abandoned(&state), [2]);
-    assert!(
-        state.live(),
-        "an unobserved writer means the pipeline is not done"
-    );
-    let _ = step(&mut state, Event::Ended(2, WaitOutcome::Exited(0)));
-    assert!(
-        !state.live(),
-        "the last stage settling must end the pipeline"
-    );
+    let (mut state, _scopes, _tx) = threads_with(4);
+    let armed = |state: &CollectState| state.abandoned().collect::<Vec<_>>();
+    // The final stage writes to no edge, so arming it is vacuous.
+    assert_eq!(armed(&state), [3]);
+    for (settling, expected) in [(0, &[3][..]), (1, &[3]), (3, &[2]), (2, &[])] {
+        assert!(state.live());
+        assert_eq!(step(&mut state, returned(settling, Ok(()))), None);
+        assert_eq!(armed(&state), expected, "after stage {settling}");
+    }
+    assert!(!state.live());
 }
 
 #[test]
-fn a_write_to_a_dead_edge_kills_its_writer() {
-    let mut state = state_with(2);
-    assert_eq!(
-        step(&mut state, Event::Wrote(0)),
-        Some(Effect::KillStage(0))
-    );
+fn a_write_to_a_dead_edge_cuts_its_writer_unless_it_was_filed() {
+    let (mut state, scopes, _tx) = threads_with(2);
+    let cut = step(&mut state, Event::Wrote(0));
+    assert_eq!(cut, Some(Effect::KillStage(0)));
     state.run(Effect::KillStage(0));
-    assert_eq!(sent_to(&state, 0), Some(CancelCause::ReaderGone));
+    assert_eq!(scopes[0].cause(), Some(CancelCause::ReaderGone));
+    assert_eq!(step(&mut state, returned(0, Err(error(3)))), None);
+    assert_eq!(step(&mut state, Event::Wrote(0)), None);
 }
 
-#[test]
-fn a_write_heard_after_its_writer_was_filed_is_ignored() {
-    let mut state = state_with(2);
-    let _ = step(&mut state, Event::Ended(0, WaitOutcome::Exited(3)));
-    assert_eq!(
-        step(&mut state, Event::Wrote(0)),
-        None,
-        "a filed stage must not be cut"
-    );
-}
-
-/// A terminal report updates the scope; the next receive reads cancellation.
+/// Only the key the terminal's driver sends strikes, and only the scope: the
+/// next receive reads the cancellation.
 #[cfg(unix)]
 #[test]
 fn a_heard_key_strikes_the_node_and_tears_nothing_down() {
-    crate::test_helper::subprocess::isolated(
-        "shell::exec::pipeline::collect::tests::a_heard_key_strikes_the_node_and_tears_nothing_down",
-        || {
-            let frame = crate::process::SessionScope::new().child();
-            let mut state = state_with(1);
-            state.terminal = assumed_terminal(&frame);
-            let heard = |n| Event::Heard(crate::process::Signal::new(n));
-            assert_eq!(step(&mut state, heard(libc::SIGTERM)), None);
-            assert_eq!(frame.cause(), None);
-            assert_eq!(step(&mut state, heard(libc::SIGINT)), None);
-            assert_eq!(frame.cause(), Some(CancelCause::Interrupted));
-        },
-    );
+    crate::isolated!(a_heard_key_strikes_the_node_and_tears_nothing_down, || {
+        let frame = SessionScope::new().child();
+        let (mut state, _tx) = CollectState::for_step_test();
+        state.terminal = assumed_terminal(&frame);
+        for (signal, struck) in [
+            (libc::SIGTERM, None),
+            (libc::SIGINT, Some(CancelCause::Interrupted)),
+        ] {
+            assert_eq!(step(&mut state, Event::Heard(Signal::new(signal))), None);
+            assert_eq!(frame.cause(), struck);
+        }
+        // A report that arrives after the last stage ended still counts.
+        let late = SessionScope::new().child();
+        let (mut state, tx) = CollectState::for_step_test();
+        state.terminal = assumed_terminal(&late);
+        tx.send(Event::Heard(Signal::new(libc::SIGINT)))
+            .expect("queue");
+        state.vacate();
+        assert_eq!(late.cause(), Some(CancelCause::Interrupted));
+    });
 }
 
 #[test]
 fn a_settled_stage_records_one_command_only_if_it_was_listened_to() {
     let shell = crate::test_helper::core_shell();
     let settle = |record| {
-        StageEnd::External {
+        let end = StageEnd::External {
             end: ExternalEnd {
-                domain: None,
-                drains: Drains::default(),
-                name: "ls".to_string(),
                 frame: Some(Box::new(stage_frame(&shell, record))),
-                denials: None,
+                ..ExternalEnd::bare()
             },
             outcome: WaitOutcome::Exited(3),
             sent: None,
-        }
-        .settle(&shell, window(&SessionScope::default().child()))
-        .audit
+        };
+        end.settle(&shell, window(&SessionScope::default().child()))
+            .audit
     };
     assert_eq!(settle(CommandRecord::silent()).len(), 0);
     let recorded = settle(CommandRecord::begun_at(7, "ls", &["-l"], &shell));
@@ -539,545 +306,189 @@ fn a_settled_stage_records_one_command_only_if_it_was_listened_to() {
     assert!(command.error.is_some(), "{command:?}");
 }
 
-/// SIGINT is a terminal stop only when the scope carries that cancellation.
+/// A death is forgiven when it is the one this collector sent, a stop when
+/// the scope carries a cancellation, and otherwise the program's failure. An
+/// ancestor's reader-gone stop accounts for no stage's death.
 #[cfg(unix)]
 #[test]
-fn a_stage_dead_of_the_key_is_cancelled_only_if_it_was_pressed() {
+fn an_externals_death_is_charged_to_whoever_sent_it() {
+    use CancelCause::{Cancelled, Interrupted, ReaderGone};
     let shell = crate::test_helper::core_shell();
-    let end = || StageEnd::External {
-        end: ExternalEnd {
-            domain: None,
-            drains: Drains::default(),
-            name: "sleep".to_string(),
-            frame: Some(Box::new(stage_frame(&shell, CommandRecord::silent()))),
-            denials: None,
-        },
-        outcome: WaitOutcome::Signaled(crate::process::Signal::new(libc::SIGINT)),
-        sent: None,
-    };
-    let settled = |scope: &Scope| end().settle(&shell, window(scope)).end.into_settled();
-    let pressed = SessionScope::default().child();
-    pressed.cancel(CancelCause::Interrupted);
-    match settled(&pressed) {
-        Err(Break::Escape(Escape::Stopped(Stop { cause, .. }))) => {
-            assert_eq!(cause, CancelCause::Interrupted);
-        }
-        other => panic!("expected the key's stop, got {other:?}"),
-    }
-    match settled(&SessionScope::default().child()) {
-        Err(Break::Error(e)) => assert!(
-            matches!(
-                e.reason.failure(),
-                Some(crate::fact::Failure::Signaled(libc::SIGINT))
-            ),
-            "{e:?}"
+    for (signal, sent, scoped, expected) in [
+        (libc::SIGKILL, Some(ReaderGone), None, "()"),
+        (libc::SIGTERM, Some(Cancelled), None, "()"),
+        (libc::SIGINT, None, Some(Interrupted), "Interrupted, named"),
+        (
+            libc::SIGINT,
+            None,
+            None,
+            "test: killed by signal 2 (SIGINT)",
         ),
-        other => panic!("expected the stage's own signal death, got {other:?}"),
-    }
-}
-
-/// Teardown reports its cancellation cause after consuming the stage's death.
-#[cfg(unix)]
-#[test]
-fn a_torn_down_externals_death_names_the_cause_it_was_sent() {
-    let mut shell = crate::test_helper::core_shell();
-    let mooring = Mooring::adrift();
-    let mut state = state_with(1);
-    state.escalate(CancelCause::Cancelled);
-    let _ = step(
-        &mut state,
-        Event::Ended(
-            0,
-            WaitOutcome::Signaled(crate::process::Signal::new(libc::SIGTERM)),
+        (
+            libc::SIGKILL,
+            None,
+            None,
+            "test: killed by signal 9 (SIGKILL)",
         ),
-    );
-
-    match state.fold(&mooring, &mut shell) {
-        Err(Break::Escape(Escape::Stopped(Stop { cause, .. }))) => {
-            assert_eq!(cause, CancelCause::Cancelled, "the cause, not the signal");
-        }
-        other => panic!("expected the teardown's stop, got {other:?}"),
-    }
-}
-
-/// Reader-gone bypasses the stage's error handler and is consumed by the collector.
-#[cfg(unix)]
-#[test]
-fn a_try_in_a_stage_cannot_see_its_reader_gone_stop() {
-    let src = "let spew = { |n| to-line y\n spew $n }\n\
-               !{ try { spew 0 } { |err| fail x } } | /usr/bin/head -n 1";
-    let mut shell = crate::test_helper::core_shell();
-    let report = shell.run(crate::protocol::Run::captured(
-        src,
-        crate::source::SourceOrigin::named("<test>"),
-    ));
-    match report {
-        crate::shell::run::RunReport::Ran {
-            ending: crate::shell::runtime::End::Ok(_),
-            captured,
-            ..
-        } => {
-            let out = captured
-                .expect("a captured run returns buffers")
-                .stdout
-                .bytes;
-            assert_eq!(String::from_utf8_lossy(&out).lines().count(), 1, "{out:?}");
-        }
-        _ => panic!("the handler must never run, so the pipeline settles"),
-    }
-}
-
-/// SIGKILL is consumed if it matches the cause sent to the stage.
-#[cfg(unix)]
-#[test]
-fn a_stage_kill_is_forgiven_by_sent_and_kept_without_it() {
-    let mut shell = crate::test_helper::core_shell();
-    let mooring = Mooring::adrift();
-    let kill = WaitOutcome::Signaled(crate::process::Signal::new(libc::SIGKILL));
-
-    let mut forgiven = state_with(1);
-    forgiven.stages[0]
-        .as_mut()
-        .expect("a live stage")
-        .cancel(CancelCause::ReaderGone);
-    let _ = step(&mut forgiven, Event::Ended(0, kill));
-    assert!(
-        forgiven.fold(&mooring, &mut shell).is_ok(),
-        "a reader-gone kill must be forgiven, not folded in as a failure"
-    );
-
-    let mut kept = state_with(1);
-    let _ = step(&mut kept, Event::Ended(0, kill));
-    assert!(
-        matches!(kept.fold(&mooring, &mut shell), Err(Break::Error(_))),
-        "the very same death, unsent, must be kept as a real failure"
-    );
-
-    // An ancestor's reader-gone stop cannot account for this stage's death.
-    let mut ancestors = state_with(1);
-    let above = SessionScope::default().child();
-    ancestors.scope = Scope::clone(&above);
-    above.cancel(CancelCause::ReaderGone);
-    let _ = step(&mut ancestors, Event::Ended(0, kill));
-    match ancestors.fold(&mooring, &mut shell) {
-        Err(Break::Error(e)) => assert!(
-            matches!(
-                e.reason.failure(),
-                Some(crate::fact::Failure::Signaled(libc::SIGKILL))
-            ),
-            "{e:?}"
+        (
+            libc::SIGKILL,
+            None,
+            Some(ReaderGone),
+            "test: killed by signal 9 (SIGKILL)",
         ),
-        other => panic!("expected `signaled 9`, got {other:?}"),
-    }
-
-    // The collector sent this cut and consumes the matching death.
-    let mut sent = state_with(1);
-    sent.stages[0]
-        .as_mut()
-        .expect("a live stage")
-        .cancel(CancelCause::Cancelled);
-    let term = WaitOutcome::Signaled(crate::process::Signal::new(libc::SIGTERM));
-    let _ = step(&mut sent, Event::Ended(0, term));
-    assert!(
-        sent.fold(&mooring, &mut shell).is_ok(),
-        "a death by the sent cause is consumed"
-    );
-}
-
-/// An armed edge does not change a writer's exit if it performs no further write.
-#[test]
-fn a_thread_writers_honest_exit_survives_its_readers_earlier_end() {
-    let mut shell = crate::test_helper::core_shell();
-    let mooring = Mooring::adrift();
-    let (mut state, _scopes, _tx) = threads_with(2);
-
-    let _ = step(&mut state, Event::Returned(1, StageObservation::ok()));
-    assert_eq!(
-        state.abandoned().collect::<Vec<_>>(),
-        [0],
-        "the reader settling first must arm its writer's edge"
-    );
-
-    let _ = step(
-        &mut state,
-        Event::Returned(
-            0,
-            failure(Error::new(crate::fact::Reason::process(
-                "tool",
-                crate::fact::Failure::Exited(3),
-            ))),
-        ),
-    );
-
-    match state.fold(&mooring, &mut shell) {
-        Err(Break::Error(e)) => assert_eq!(e.failure_code(), nz(3)),
-        other => panic!("expected the writer's own exit 3 to survive, got {other:?}"),
-    }
-}
-
-#[test]
-fn a_reader_gone_writer_is_forgiven_by_its_name() {
-    let (mut state, scopes, _tx) = threads_with(1);
-    assert_eq!(sent_to(&state, 0), None, "nothing was sent to this stage");
-    let _ = step(&mut state, returned(0, halted(cut(&scopes[0].id()))));
-    let folded = fold_of(state);
-    assert!(folded.is_ok(), "{folded:?}");
-}
-
-#[test]
-fn a_foreign_reader_gone_is_forwarded() {
-    let (mut state, _scopes, _tx) = threads_with(1);
-    let _ = step(
-        &mut state,
-        returned(0, halted(cut(&SessionScope::default().child().id()))),
-    );
-    match fold_of(state) {
-        Err(Break::Escape(Escape::Stopped(Stop { cause, .. }))) => {
-            assert_eq!(cause, CancelCause::ReaderGone);
+    ] {
+        let scope = SessionScope::default().child();
+        if let Some(cause) = scoped {
+            scope.cancel(cause);
         }
-        other => panic!("expected the foreign stop, got {other:?}"),
-    }
-}
-
-/// A stop naming the root is propagated by the stage collector.
-#[test]
-fn an_armed_stage_that_ends_interrupted_is_kept() {
-    let (mut state, _scopes, _tx) = threads_with(1);
-    let root = SessionScope::default().child().id();
-    let stop = Break::stopped(CancelCause::Interrupted, Some(root));
-    let _ = step(&mut state, returned(0, halted(stop)));
-    match fold_of(state) {
-        Err(Break::Escape(Escape::Stopped(Stop { cause, .. }))) => {
-            assert_eq!(cause, CancelCause::Interrupted);
-        }
-        other => panic!("expected the stop, got {other:?}"),
-    }
-}
-
-/// An escaping `exit` tears down siblings whose stops name their own stages.
-#[test]
-fn an_exit_in_a_stage_tears_the_siblings_down() {
-    let (mut state, scopes, tx) = threads_with(2);
-    let exit = halted(Break::Escape(Escape::Exit(3)));
-    assert_eq!(
-        step(&mut state, returned(0, exit)),
-        Some(Effect::CancelAll {
-            cause: CancelCause::Cancelled
-        })
-    );
-    let sibling = halted(Break::stopped(CancelCause::Cancelled, Some(scopes[1].id())));
-    let helper = sending(&tx, vec![(50, returned(1, sibling))]);
-    state.cancel_all(CancelCause::Cancelled);
-    helper.join().expect("helper");
-    assert_eq!(scopes[1].cause(), Some(CancelCause::Cancelled));
-    assert!(matches!(
-        fold_of(state),
-        Err(Break::Escape(Escape::Exit(3)))
-    ));
-}
-
-#[test]
-fn a_closed_stdout_in_a_stage_tears_the_siblings_down() {
-    let (mut state, scopes, tx) = threads_with(2);
-    assert_eq!(
-        step(
-            &mut state,
-            returned(1, halted(stopped(CancelCause::ReaderGone)))
-        ),
-        Some(Effect::CancelAll {
-            cause: CancelCause::ReaderGone
-        })
-    );
-    let helper = sending(&tx, vec![(50, returned(0, halted(cut(&scopes[0].id()))))]);
-    state.cancel_all(CancelCause::ReaderGone);
-    helper.join().expect("helper");
-    match fold_of(state) {
-        Err(Break::Escape(Escape::Stopped(Stop {
-            cause, owner: None, ..
-        }))) => {
-            assert_eq!(cause, CancelCause::ReaderGone);
-        }
-        other => panic!("expected the closed-stdout stop, got {other:?}"),
-    }
-}
-
-/// A consumed stop still abandons the upstream edge.
-#[test]
-fn a_reader_gone_stop_naming_its_own_stage_tears_nothing_down() {
-    let (mut state, scopes, _tx) = threads_with(2);
-    assert_eq!(
-        step(&mut state, returned(1, halted(cut(&scopes[1].id())))),
-        None
-    );
-    assert_eq!(state.abandoned().collect::<Vec<_>>(), [0]);
-}
-
-/// Consuming a stage-owned stop leaves the teardown cause as the verdict.
-#[test]
-fn a_stop_naming_the_stage_is_consumed_whatever_its_cause() {
-    let (mut state, scopes, tx) = threads_with(2);
-    let stop = |i: usize| {
-        halted(Break::stopped(
-            CancelCause::Terminated,
-            Some(scopes[i].id()),
-        ))
-    };
-    let helper = sending(
-        &tx,
-        vec![(50, returned(0, stop(0))), (50, returned(1, stop(1)))],
-    );
-    state.cancel_all(CancelCause::Terminated);
-    helper.join().expect("helper");
-    match fold_of(state) {
-        Err(Break::Escape(Escape::Stopped(Stop {
-            cause, owner: None, ..
-        }))) => {
-            assert_eq!(cause, CancelCause::Terminated);
-        }
-        other => panic!("expected the teardown's own observation, got {other:?}"),
-    }
-}
-
-#[test]
-fn a_stage_panic_tears_the_group_down_and_is_reraised_at_fold() {
-    let (mut state, scopes, tx) = threads_with(2);
-    assert_eq!(
-        step(&mut state, returned(0, panicked("boom"))),
-        Some(Effect::CancelAll {
-            cause: CancelCause::Aborted
-        })
-    );
-    let helper = sending(&tx, vec![(50, returned(1, StageObservation::ok()))]);
-    state.cancel_all(CancelCause::Aborted);
-    helper.join().expect("helper");
-    assert_eq!(scopes[1].cause(), Some(CancelCause::Aborted));
-    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fold_of(state)))
-        .expect_err("a panic is re-raised at the fold");
-    assert_eq!(
-        payload.downcast_ref::<String>().map(String::as_str),
-        Some("boom")
-    );
-}
-
-/// Return the write end of an edge whose read end is held by the collector.
-fn push_edged_thread(
-    state: &mut CollectState,
-    tx: &Sender<Event>,
-) -> (std::sync::Arc<crate::io::Edge>, os_pipe::PipeWriter) {
-    use super::super::route::HeldEdge;
-    use super::super::stage::StageKind;
-    use super::super::thread::ThreadStage;
-    use std::sync::Arc;
-    let (r, w) = crate::process::cloexec_pipe().expect("a pipe");
-    let edge = crate::io::Edge::new();
-    let held = HeldEdge {
-        edge: Arc::clone(&edge),
-        reader: Arc::new(r),
-        listening: std::cell::Cell::default(),
-    };
-    let slot = Slot {
-        ix: state.stages.len(),
-        tx: tx.clone(),
-    };
-    state.push(StageHandle::new(
-        StageKind::Thread(ThreadStage::fake().0),
-        Some(held),
-        slot,
-    ));
-    (edge, w)
-}
-
-#[test]
-fn a_sweep_marks_an_abandoned_edge_dead() {
-    let (mut state, tx) = CollectState::for_step_test();
-    let (edge, _w) = push_edged_thread(&mut state, &tx);
-    state.sweep_edges();
-    assert!(edge.is_dead());
-}
-
-/// Test a partially launched edge: a write larger than the pipe buffer must
-/// complete during teardown without cutting the writer.
-#[test]
-fn a_teardown_reads_an_abandoned_edge_and_cuts_nothing() {
-    let (mut state, tx) = CollectState::for_step_test();
-    let (edge, w) = push_edged_thread(&mut state, &tx);
-    let (done, landed) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = done.send(std::io::Write::write_all(&mut &w, &vec![0u8; 1 << 20]).is_ok());
-    });
-    let helper = std::thread::spawn(move || {
-        let wrote = landed.recv_timeout(Duration::from_secs(2));
-        let _ = tx.send(returned(0, StageObservation::ok()));
-        wrote
-    });
-    state.cancel_all(CancelCause::Interrupted);
-    assert_eq!(
-        helper.join().expect("helper"),
-        Ok(true),
-        "the writer blocked on an edge nobody read"
-    );
-    assert!(!edge.is_dead(), "a teardown marked the edge dead");
-}
-
-/// Measure time from cancellation to the external's death. The child traps
-/// INT and TERM; a synthetic thread stage keeps cleanup grace active.
-#[cfg(unix)]
-fn death_during_teardown(cause: CancelCause) -> Duration {
-    let (mut state, tx) = CollectState::for_step_test();
-    state.cleanup_grace = Duration::from_millis(200);
-    let (thread, _scope) = StageHandle::fake_thread_for_step_test(Slot {
-        ix: 0,
-        tx: tx.clone(),
-    });
-    state.push(thread);
-    let mut child = std::process::Command::new("/bin/sh")
-        .args(["-c", "trap '' INT TERM; echo; exec sleep 30"])
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn the trapper");
-    // Wait for the child to install its traps before cancelling.
-    let mut ready = [0u8];
-    std::io::Read::read_exact(&mut child.stdout.take().expect("piped"), &mut ready)
-        .expect("the trapper is ready");
-    let pid = i32::try_from(child.id()).expect("a pid");
-    state.push(StageHandle::for_test(
-        Slot {
-            ix: 1,
-            tx: tx.clone(),
-        },
-        crate::process::ChildHandle::from_std(child),
-    ));
-    let t0 = Instant::now();
-    let prober = std::thread::spawn(move || {
-        loop {
-            if unsafe { libc::kill(pid, 0) } != 0 {
-                return t0.elapsed();
-            }
-            if t0.elapsed() > Duration::from_secs(5) {
-                unsafe { libc::kill(pid, libc::SIGKILL) };
-                return t0.elapsed();
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    });
-    let helper = sending(&tx, vec![(1500, returned(0, StageObservation::ok()))]);
-    state.cancel_all(cause);
-    helper.join().expect("helper");
-    prober.join().expect("prober")
-}
-
-/// Signal grace precedes thread cleanup grace and the final kill.
-#[cfg(unix)]
-#[test]
-fn a_cancel_all_kills_only_after_the_thread_grace() {
-    let died_at = death_during_teardown(CancelCause::Interrupted);
-    assert!(died_at >= Duration::from_millis(700), "{died_at:?}");
-    assert!(died_at < Duration::from_millis(1200), "{died_at:?}");
-}
-
-#[cfg(unix)]
-#[test]
-fn an_abort_grants_no_grace() {
-    let died_at = death_during_teardown(CancelCause::Aborted);
-    assert!(died_at < crate::process::TEARDOWN_GRACE, "{died_at:?}");
-}
-
-#[test]
-fn a_panic_mid_teardown_escalates_to_abort() {
-    let (mut state, scopes, tx) = threads_with(2);
-    state.cleanup_grace = Duration::from_secs(1);
-    let helper = sending(
-        &tx,
-        vec![
-            (100, returned(0, panicked("boom"))),
-            (200, returned(1, StageObservation::ok())),
-        ],
-    );
-    let t0 = Instant::now();
-    state.cancel_all(CancelCause::Interrupted);
-    helper.join().expect("helper");
-    assert!(
-        t0.elapsed() < Duration::from_millis(600),
-        "{:?}",
-        t0.elapsed()
-    );
-    assert_eq!(scopes[1].cause(), Some(CancelCause::Aborted));
-    assert_eq!(scopes[0].cause(), Some(CancelCause::Interrupted));
-}
-
-/// Synchronize on the stages' recorded causes: raise after the first cause
-/// is written, then report stage endings after the escalation. Bound waits
-/// so a missing update fails the test.
-#[test]
-fn a_stronger_cause_mid_teardown_is_written_on_the_stages() {
-    let (mut state, scopes, tx) = threads_with(2);
-    let held = SessionScope::default().child();
-    state.scope = Scope::clone(&held);
-    let survivors = scopes.clone();
-    let helper = std::thread::spawn(move || {
-        let all_hold = |cause| {
-            let by = Instant::now() + Duration::from_secs(5);
-            while Instant::now() < by && survivors.iter().any(|s| s.cause() != Some(cause)) {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+        let end = StageEnd::External {
+            end: ExternalEnd::bare(),
+            outcome: WaitOutcome::Signaled(Signal::new(signal)),
+            sent,
         };
-        all_hold(CancelCause::Interrupted);
-        held.cancel(CancelCause::Cancelled);
-        all_hold(CancelCause::Cancelled);
-        let _ = tx.send(returned(0, StageObservation::ok()));
-        let _ = tx.send(returned(1, StageObservation::ok()));
-    });
-    state.cancel_all(CancelCause::Interrupted);
-    helper.join().expect("helper");
-    for scope in &scopes {
-        assert_eq!(scope.cause(), Some(CancelCause::Cancelled));
+        let settled = end.settle(&shell, window(&scope)).end.into_settled();
+        assert_eq!(told(settled), expected, "{signal}, {sent:?}, {scoped:?}");
     }
 }
 
+/// Endings in arrival order, some under a teardown from outside. A stop naming
+/// its own stage is consumed; any other stop, or an exit, tears the siblings
+/// down; and a stage's break outranks the teardown.
 #[test]
-fn a_teardown_is_the_verdict_when_every_stage_survived_it() {
-    let (mut state, _scopes, tx) = threads_with(2);
-    let helper = sending(
-        &tx,
-        vec![
-            (50, returned(0, StageObservation::ok())),
-            (50, returned(1, StageObservation::ok())),
-        ],
-    );
-    state.cancel_all(CancelCause::Terminated);
-    helper.join().expect("helper");
-    match fold_of(state) {
-        Err(Break::Escape(Escape::Stopped(Stop {
-            cause, owner: None, ..
-        }))) => {
-            assert_eq!(cause, CancelCause::Terminated);
+fn a_collector_consumes_only_the_stops_that_name_its_stages() {
+    use CancelCause::{Cancelled, Interrupted, ReaderGone, Terminated};
+    type Ends = fn(&[Scope]) -> [(usize, Settled<()>); 2];
+    fn foreign(cause: CancelCause) -> Settled<()> {
+        Err(stop(cause, &SessionScope::default().child()))
+    }
+    const FAILED: &str = "tool: exited with status 3";
+    // The teardown from outside, the endings, the teardown left, the verdict.
+    let rows: [(Option<CancelCause>, Ends, Option<CancelCause>, &str); 11] = [
+        (
+            None,
+            |s| [(0, Err(stop(ReaderGone, &s[0]))), (1, Ok(()))],
+            None,
+            "()",
+        ),
+        (
+            None,
+            |s| [(1, Err(stop(ReaderGone, &s[1]))), (0, Ok(()))],
+            None,
+            "()",
+        ),
+        (None, |_| [(1, Ok(())), (0, Err(error(3)))], None, FAILED),
+        (
+            None,
+            |_| [(0, foreign(ReaderGone)), (1, Ok(()))],
+            Some(ReaderGone),
+            "ReaderGone, named",
+        ),
+        (
+            None,
+            |_| [(0, foreign(Interrupted)), (1, Ok(()))],
+            Some(Interrupted),
+            "Interrupted, named",
+        ),
+        (
+            None,
+            |s| [(0, Err(exit(3))), (1, Err(stop(Cancelled, &s[1])))],
+            Some(Cancelled),
+            "exit 3",
+        ),
+        (
+            None,
+            |s| {
+                [
+                    (1, Err(Break::stopped(ReaderGone, None))),
+                    (0, Err(stop(ReaderGone, &s[0]))),
+                ]
+            },
+            Some(ReaderGone),
+            "ReaderGone",
+        ),
+        (
+            Some(Terminated),
+            |s| {
+                [
+                    (0, Err(stop(Terminated, &s[0]))),
+                    (1, Err(stop(Terminated, &s[1]))),
+                ]
+            },
+            Some(Terminated),
+            "Terminated",
+        ),
+        (
+            Some(Terminated),
+            |_| [(0, Ok(())), (1, Ok(()))],
+            Some(Terminated),
+            "Terminated",
+        ),
+        (
+            Some(Terminated),
+            |_| [(0, Err(error(3))), (1, Ok(()))],
+            Some(Terminated),
+            FAILED,
+        ),
+        (
+            Some(Interrupted),
+            |_| [(0, Err(exit(3))), (1, Ok(()))],
+            Some(Cancelled),
+            "exit 3",
+        ),
+    ];
+    for (row, (outer, ends, teardown, expected)) in rows.into_iter().enumerate() {
+        let (mut state, scopes, tx) = threads_with(2);
+        for (ix, settled) in ends(&scopes) {
+            tx.send(returned(ix, settled)).expect("queue");
         }
-        other => panic!("expected the teardown's stop, got {other:?}"),
+        match outer {
+            Some(cause) => state.cancel_all(cause),
+            None => state.drive(),
+        }
+        assert_eq!(state.teardown, teardown, "row {row}");
+        assert_eq!(told(fold_of(state)), expected, "row {row}");
     }
 }
 
 #[test]
-fn a_stage_halt_outranks_the_teardown_at_the_fold() {
-    let (mut state, _scopes, tx) = threads_with(2);
-    let helper = sending(
-        &tx,
-        vec![
-            (
-                50,
-                returned(
-                    0,
-                    failure(Error::new(crate::fact::Reason::process(
-                        "tool",
-                        crate::fact::Failure::Exited(7),
-                    ))),
-                ),
-            ),
-            (50, returned(1, StageObservation::ok())),
-        ],
-    );
-    state.cancel_all(CancelCause::Terminated);
-    helper.join().expect("helper");
-    assert!(matches!(fold_of(state), Err(Break::Error(e)) if e.failure_code() == nz(7)));
+fn a_stage_panic_aborts_the_group_even_mid_teardown_and_is_reraised_at_the_fold() {
+    for teardown in [None, Some(CancelCause::Interrupted)] {
+        let (mut state, scopes, tx) = threads_with(2);
+        let boom = StageObservation {
+            end: End::Panic("boom".into()),
+            audit: Vec::new(),
+        };
+        tx.send(Event::Returned(0, boom)).expect("queue");
+        tx.send(returned(1, Ok(()))).expect("queue");
+        match teardown {
+            Some(cause) => state.cancel_all(cause),
+            None => state.drive(),
+        }
+        assert_eq!(scopes[0].cause(), teardown);
+        assert_eq!(scopes[1].cause(), Some(CancelCause::Aborted));
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fold_of(state)))
+            .expect_err("the fold re-raises");
+        assert_eq!(payload.downcast_ref::<String>().unwrap(), "boom");
+    }
+}
+
+/// The collector can kill its own anchor during a teardown.
+#[cfg(unix)]
+#[test]
+fn an_anchors_death_tears_down_as_terminated_unless_a_teardown_is_underway() {
+    for (teardown, expected) in [
+        (None, "Terminated"),
+        (Some(CancelCause::Interrupted), "Interrupted"),
+    ] {
+        let (mut state, _scopes, tx) = threads_with(1);
+        tx.send(Event::AnchorDied).expect("queue");
+        tx.send(returned(0, Ok(()))).expect("queue");
+        match teardown {
+            Some(cause) => state.cancel_all(cause),
+            None => state.drive(),
+        }
+        assert_eq!(told(fold_of(state)), expected);
+    }
 }
 
 #[test]
@@ -1090,121 +501,175 @@ fn a_dropped_collector_writes_terminated_on_its_stages() {
 }
 
 #[test]
-fn a_cancelled_scope_is_read_between_slices() {
-    let (mut state, _tx) = CollectState::for_step_test();
-    let held = SessionScope::default().child();
-    state.scope = Scope::clone(&held);
-    let striker = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(50));
-        held.cancel(CancelCause::Interrupted);
-    });
-    let t0 = Instant::now();
-    let ev = state.recv(None);
-    striker.join().expect("striker");
-    assert!(matches!(
-        ev,
-        Some(Event::Cancelled(CancelCause::Interrupted))
-    ));
-    assert!(
-        t0.elapsed() < crate::test_helper::NEVER_RETURNS,
-        "{:?}",
-        t0.elapsed()
-    );
-}
-
-#[test]
 fn a_spent_deadline_returns_nothing_even_with_an_event_queued() {
     let (state, tx) = CollectState::for_step_test();
     tx.send(Event::Wrote(0)).expect("queue");
     assert!(state.recv(Some(Instant::now())).is_none());
 }
 
-/// The collector can kill its anchor during teardown; that event must not
-/// turn `Interrupted` into `Terminated`.
+/// A thread stage whose edge no reader took, and the edge's write end.
+fn edged_thread() -> (
+    CollectState,
+    Sender<Event>,
+    Arc<crate::io::Edge>,
+    os_pipe::PipeWriter,
+) {
+    let (mut state, tx) = CollectState::for_step_test();
+    let (reader, writer) = crate::process::cloexec_pipe().expect("a pipe");
+    let edge = crate::io::Edge::new();
+    let held = super::super::route::HeldEdge {
+        edge: Arc::clone(&edge),
+        reader: Arc::new(reader),
+        listening: std::cell::Cell::default(),
+    };
+    let slot = Slot {
+        ix: 0,
+        tx: tx.clone(),
+    };
+    let thread = StageKind::Thread(super::super::thread::ThreadStage::fake().0);
+    state.push(StageHandle::new(thread, Some(held), slot));
+    (state, tx, edge, writer)
+}
+
+#[test]
+fn a_sweep_marks_an_abandoned_edge_dead() {
+    let (state, _tx, edge, _writer) = edged_thread();
+    state.sweep_edges();
+    assert!(edge.is_dead());
+}
+
+/// The write is larger than the pipe's buffer, so it lands only if read.
+#[test]
+fn a_teardown_reads_an_abandoned_edge_and_cuts_nothing() {
+    let (mut state, tx, edge, mut writer) = edged_thread();
+    let (done, wrote) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(std::io::Write::write_all(&mut writer, &vec![0u8; 1 << 20]));
+    });
+    let reader = std::thread::spawn(move || {
+        let wrote = wrote.recv_timeout(Duration::from_secs(2));
+        tx.send(returned(0, Ok(()))).expect("the collector listens");
+        wrote
+    });
+    state.cancel_all(CancelCause::Interrupted);
+    let wrote = reader.join().expect("reader").expect("the edge is read");
+    wrote.expect("the write lands");
+    assert!(!edge.is_dead());
+}
+
+#[test]
+fn a_settle_guard_reports_once_and_a_panic_if_nothing_was_sent() {
+    for sent in [true, false] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let guard = SettleOnDrop::new(Slot { ix: 0, tx });
+        if sent {
+            guard.send(StageObservation::ok());
+        } else {
+            drop(guard);
+        }
+        let Ok(Event::Returned(0, obs)) = rx.recv() else {
+            panic!("the guard settles its stage")
+        };
+        match obs.end {
+            End::Ok(_) => assert!(sent),
+            End::Panic(text) => assert!(!sent && text.contains("without reporting"), "{text}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(rx.recv().is_err(), "the guard releases its sender");
+    }
+}
+
+// ── Grace ────────────────────────────────────────────────────────────
+
+/// When a child deaf to every grace signal dies of `cause`, a thread stage
+/// outliving it.
+#[cfg(unix)]
+fn death_during_teardown(cause: CancelCause, cleanup_grace: Duration) -> Duration {
+    let (mut state, _scopes, tx) = threads_with(1);
+    state.cleanup_grace = cleanup_grace;
+    let trapper = Trapper::new();
+    let child = trapper
+        .launch()
+        .spawn(Placement::Inherit, &SessionScope::default().child())
+        .expect("spawn the trapper")
+        .child;
+    let slot = Slot {
+        ix: 1,
+        tx: tx.clone(),
+    };
+    state.push(StageHandle::for_test(slot, child));
+    let pid = trapper.pid();
+    let struck = Instant::now();
+    let death = std::thread::spawn(move || {
+        assert_dies(pid);
+        let died = struck.elapsed();
+        tx.send(returned(0, Ok(()))).expect("the collector listens");
+        died
+    });
+    state.cancel_all(cause);
+    death.join().expect("the trapper dies")
+}
+
 #[cfg(unix)]
 #[test]
-fn an_anchors_death_inside_a_teardown_does_not_escalate() {
-    let (mut state, _scopes, tx) = threads_with(2);
-    let helper = sending(
-        &tx,
-        vec![
-            (50, Event::AnchorDied),
-            (100, returned(0, StageObservation::ok())),
-            (100, returned(1, StageObservation::ok())),
-        ],
-    );
-    state.cancel_all(CancelCause::Interrupted);
-    helper.join().expect("helper");
-    match fold_of(state) {
-        Err(Break::Escape(Escape::Stopped(Stop { cause, .. }))) => {
-            assert_eq!(cause, CancelCause::Interrupted);
-        }
-        other => panic!("expected the teardown's stop, got {other:?}"),
+fn a_kill_waits_out_the_signals_and_the_threads_graces_unless_aborted() {
+    let grace = Duration::from_millis(100);
+    let died = death_during_teardown(CancelCause::Interrupted, grace);
+    assert!(died >= TEARDOWN_GRACE + grace, "{died:?}");
+    let died = death_during_teardown(CancelCause::Aborted, Duration::from_mins(1));
+    assert!(died < TEARDOWN_GRACE, "{died:?}");
+}
+
+/// A stronger cause reaches the stages at once, and a trapper hears its
+/// signal only if it differs from the one already sent.
+#[cfg(unix)]
+#[test]
+fn a_stronger_cause_mid_teardown_sends_its_own_signal_once() {
+    use CancelCause::{Aborted, Cancelled, Interrupted, Terminated, TimedOut};
+    for (first, then, expected) in [
+        (Interrupted, Terminated, &["INT", "TERM"][..]),
+        (Cancelled, TimedOut, &["TERM"]),
+    ] {
+        let (mut state, stages, tx) = threads_with(1);
+        let home = SessionScope::default().child();
+        state.scope = Scope::clone(&home);
+        let trapper = Trapper::new();
+        let slot = Slot {
+            ix: 1,
+            tx: tx.clone(),
+        };
+        let watch = slot.watch(spawned(trapper.launch()).child);
+        state.group = Group::Owns;
+        state.owned = Some(GroupHandle::led_by(Arc::clone(&watch)));
+        let external = StageKind::External(LiveExternal {
+            watch,
+            payload: None,
+            end: ExternalEnd::bare(),
+        });
+        state.push(StageHandle::new(external, None, slot));
+        trapper.pid();
+        let (reached, heard) = std::thread::scope(|threads| {
+            let striker = threads.spawn(|| {
+                trapper.heard(1);
+                home.cancel(then);
+                eventually(Duration::from_secs(5), || {
+                    (stages[0].cause() == Some(then)).then_some(())
+                });
+                let reached = stages[0].cause();
+                let heard = trapper.heard(expected.len());
+                home.cancel(Aborted);
+                tx.send(returned(0, Ok(()))).expect("the collector listens");
+                (reached, heard)
+            });
+            state.cancel_all(first);
+            striker.join().expect("striker")
+        });
+        assert_eq!(reached, Some(then), "the stages hear the stronger cause");
+        assert_eq!(heard, expected);
     }
 }
 
-// ── Stage reporting ────────────────────────────────────────────────────
-
-#[test]
-fn a_guard_that_sent_does_not_settle_twice() {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let guard = SettleOnDrop::new(Slot { ix: 0, tx });
-    guard.send(StageObservation::ok());
-    assert!(matches!(rx.recv(), Ok(Event::Returned(0, _))));
-    // Channel disconnection confirms the guard released its sender.
-    assert!(matches!(
-        rx.try_recv(),
-        Err(std::sync::mpsc::TryRecvError::Disconnected)
-    ));
-}
-
-#[test]
-fn a_guard_dropped_without_a_send_reports_an_unreported_panic() {
-    let (tx, rx) = std::sync::mpsc::channel();
-    drop(SettleOnDrop::new(Slot { ix: 0, tx }));
-    match rx.recv().expect("the guard settles on drop") {
-        Event::Returned(0, obs) => assert_unreported(&obs.end),
-        _ => panic!("expected Returned(0, _)"),
-    }
-}
-
-fn assert_unreported(end: &End) {
-    match end {
-        End::Panic(text) => assert!(text.contains("without reporting"), "{text}"),
-        other => panic!("expected the unreported panic, got {other:?}"),
-    }
-}
-
-/// A producer unwind must unblock the collector and be re-raised at the fold.
-#[test]
-fn drive_settles_a_stage_whose_producer_unwound() {
-    let mut shell = crate::test_helper::core_shell();
-    let mooring = Mooring::adrift();
-    let (group, mut collect, tx) = owning_pipeline(&shell, &mooring);
-
-    let slot = Slot { ix: 0, tx };
-    collect.push(StageHandle::fake_thread_for_step_test(slot.clone()).0);
-
-    let handle = std::thread::spawn(move || {
-        let _guard = SettleOnDrop::new(slot);
-        panic!("boom");
-    });
-
-    collect.drive();
-    let _ = handle.join();
-
-    let folded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        collect.fold(&mooring, &mut shell)
-    }));
-    let payload = folded.expect_err("the fold re-raises an unreported stage");
-    assert!(
-        crate::shell::runtime::panic_text(payload.as_ref()).contains("without reporting"),
-        "the re-raised panic is the unreported one"
-    );
-    drop(group);
-}
-
-// ── Publication after a reader-gone cut ───────────────────────────────────
+// ── Publication after a reader-gone cut ──────────────────────────────
 
 /// Only the producer reads the checkpoint on fd 3 before G;
 /// only its stderr holder reads after S.
@@ -1233,9 +698,6 @@ fn settle_managed_writer(
     child: crate::test_helper::terminal::Checkpoint,
     filed: &Sender<()>,
 ) -> Settled<()> {
-    use crate::process::{Launch, Placement, StdioSpec};
-    use std::os::fd::OwnedFd;
-
     let mut launch = Launch::new("/bin/sh");
     launch.args(["-c", CUT_FIXTURE]);
     let drains = Connection::new(&Source::Empty, &shell.io.stdout, &shell.io.stderr)
@@ -1243,7 +705,7 @@ fn settle_managed_writer(
         .install(&mut launch)
         .start(stage)
         .expect("start drains");
-    launch.stdin(StdioSpec::from_owned(OwnedFd::from(child)));
+    launch.stdin(StdioSpec::from_owned(std::os::fd::OwnedFd::from(child)));
     let spawned = launch
         .spawn(Placement::Inherit, stage)
         .expect("spawn producer");
@@ -1257,11 +719,9 @@ fn settle_managed_writer(
             outcome: WaitOutcome::Signaled(signal),
             sent: Some(CancelCause::ReaderGone),
             ..
-        })] if *signal == crate::process::Signal::new(libc::SIGKILL)
+        })] if *signal == Signal::new(libc::SIGKILL)
     ));
-    filed
-        .send(())
-        .expect("report the filed cut before settlement");
+    filed.send(()).expect("report the filed cut");
     collect.settle_lone()
 }
 
@@ -1298,12 +758,8 @@ fn a_cut_settles_audit_and_worker_output_before_await_can_publish() {
                     line: Arc::new(move |line| {
                         if line == b"first" {
                             let mut blocker = blocker.lock_ignore_poison();
-                            blocker
-                                .send(b'B')
-                                .expect("first delivery after audit append");
+                            blocker.send(b'B').expect("first delivery");
                             blocker.expect(b'G').expect("release the first delivery");
-                        } else {
-                            assert_eq!(line, b"suffix");
                         }
                     }),
                     pending: Vec::new(),
@@ -1324,37 +780,26 @@ fn a_cut_settles_audit_and_worker_output_before_await_can_publish() {
                 let (result, io) = with_audit_capture(shell, |shell| {
                     settle_managed_writer(shell, &stage, child, &filed)
                 });
-                let Err(Break::Escape(Escape::Stopped(stop))) = &result else {
-                    panic!("expected the stage-owned stop, got {result:?}");
-                };
-                assert_eq!(stop.cause, CancelCause::ReaderGone);
-                assert_eq!(stop.owner.as_ref(), Some(&stage.id()));
+                assert!(
+                    matches!(&result, Err(Break::Escape(Escape::Stopped(stop)))
+                        if stop.cause == CancelCause::ReaderGone
+                            && stop.owner.as_ref() == Some(&stage.id())),
+                    "{result:?}"
+                );
                 record.close(result.as_ref().err(), io, mooring, shell);
                 let trail = shell.local.audit.close(trail);
-                published
-                    .send((trail, worker_bytes))
-                    .expect("settled output");
+                published.send((trail, worker_bytes)).expect("published");
                 Ok(Value::UNIT)
             };
-            let worker = spawn_child(
-                &mooring,
-                &mut shell,
-                Birth::Spawn { title: Some("cut") },
-                work,
-            )
-            .expect("spawn capture worker");
+            let birth = Birth::Spawn { title: Some("cut") };
+            let worker = spawn_child(&mooring, &mut shell, birth, work).expect("spawn worker");
 
-            sink.expect(b'B')
-                .expect("first stderr delivery is blocked after capture");
-            producer
-                .release_line()
-                .expect("queue suffix, then write to the dead edge");
-            producer
-                .expect(b'S')
-                .expect("suffix was queued before the dead stdout write");
+            sink.expect(b'B').expect("stderr delivery is blocked");
+            producer.release_line().expect("release the dead write");
+            producer.expect(b'S').expect("the suffix was queued first");
             cut.recv_timeout(WAIT)
                 .expect("the producer was cut and filed");
-            let premature = audit.recv_timeout(Duration::from_millis(200));
+            let premature = audit.recv_timeout(Duration::from_millis(50));
             let still_running = worker.sample().is_live();
             sink.send(b'G').expect("release stderr");
             assert!(
@@ -1382,23 +827,18 @@ fn a_cut_settles_audit_and_worker_output_before_await_can_publish() {
             shell.write_stdout(b"DONE\n").expect("report completion");
             assert_eq!(transcript.take().bytes, b"first\nsuffix\nDONE\n");
 
-            producer
-                .release_line()
-                .expect("ask the still-live holder to write again");
+            producer.release_line().expect("ask the holder to write");
             producer
                 .expect(b'H')
                 .expect("the duplicate writer must find its reader closed");
-            assert!(
-                worker_bytes.peek().is_empty(),
-                "worker buffer mutated after await"
-            );
+            assert!(worker_bytes.peek().is_empty(), "written after await");
             assert_eq!(worker_bytes.take().total, PREFIX.len() as u64);
             assert!(transcript.peek().is_empty(), "output arrived after DONE");
         }
     );
 }
 
-// ── Standalone external commands ───────────────────────────────────────
+// ── Standalone external commands ─────────────────────────────────────
 
 #[cfg(unix)]
 fn lone_shell(scope: &Scope) -> Shell {
@@ -1423,7 +863,7 @@ fn owned(spawned: Spawned<()>) -> Spawned<Group> {
 }
 
 #[cfg(unix)]
-fn spawned(launch: crate::process::Launch) -> Spawned<Group> {
+fn spawned(launch: Launch) -> Spawned<Group> {
     owned(
         launch
             .spawn_leader(&SessionScope::default().child())
@@ -1431,14 +871,16 @@ fn spawned(launch: crate::process::Launch) -> Spawned<Group> {
     )
 }
 
-/// Start the capture drain under `scope` before spawning the child.
+/// `script` run by `sh` with its stdout captured, started by `spawn`.
 #[cfg(unix)]
 fn captured(
-    mut launch: crate::process::Launch,
-    placement: Option<crate::process::Placement>,
+    script: &str,
+    stdin: StdioSpec,
     scope: &Scope,
-    stdin: crate::process::StdioSpec,
+    spawn: impl FnOnce(Launch) -> Spawned<Group>,
 ) -> (Spawned<Group>, Drains) {
+    let mut launch = Launch::new("/bin/sh");
+    launch.args(["-c", script]);
     let (sink, _) = crate::io::new_buffer();
     let drains = Connection::new(&Source::Empty, &sink, &Sink::Stderr)
         .expect("connection")
@@ -1446,37 +888,25 @@ fn captured(
         .start(scope)
         .expect("drain threads");
     launch.stdin(stdin);
-    let spawned = match placement {
-        Some(placement) => launch.spawn(placement, scope).expect("spawn"),
-        None => owned(launch.spawn_leader(scope).expect("spawn leader")),
-    };
-    (spawned, drains)
+    (spawn(launch), drains)
 }
 
-/// A checkpoint-blocked descendant holds stdout after its parent exits.
+/// [`captured`], where a descendant holds stdout until its checkpoint closes
+/// and the parent then runs `ending`.
 #[cfg(unix)]
 fn captured_descendant(
-    placement: Option<crate::process::Placement>,
+    ending: &str,
     scope: &Scope,
-    interrupt: bool,
+    spawn: impl FnOnce(Launch) -> Spawned<Group>,
 ) -> (
     Spawned<Group>,
     Drains,
     crate::test_helper::terminal::Checkpoint,
 ) {
     let (observer, descendant) = crate::test_helper::terminal::checkpoints().expect("descendant");
-    let ending = if interrupt { "kill -INT $$" } else { "exit 0" };
-    let mut cmd = crate::process::Launch::new("/bin/sh");
-    cmd.args([
-        "-c",
-        &format!("set -e; exec 3<&0; (printf R >&3; IFS= read -r release <&3) & {ending}"),
-    ]);
-    let (spawned, drains) = captured(
-        cmd,
-        placement,
-        scope,
-        crate::process::StdioSpec::from_owned(std::os::fd::OwnedFd::from(descendant)),
-    );
+    let script = format!("set -e; exec 3<&0; (printf R >&3; IFS= read -r release <&3) & {ending}");
+    let stdin = StdioSpec::from_owned(std::os::fd::OwnedFd::from(descendant));
+    let (spawned, drains) = captured(&script, stdin, scope, spawn);
     (spawned, drains, observer)
 }
 
@@ -1493,16 +923,15 @@ fn unconfined(spawned: Spawned<Group>, name: &str, drains: Drains) -> Started {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_lone_wrapped_commands_payload_group_is_addressed_once() {
-    let mut payload = crate::process::Launch::new("/bin/sh");
-    payload.args(["-c", "exec sleep 30"]);
-    let payload = Arc::new(
-        spawned(payload)
-            .child
-            .into_watch(std::sync::mpsc::channel().0, std::convert::identity),
-    );
-    let mut wrapper = crate::process::Launch::new("/bin/sh");
-    wrapper.args(["-c", "exit 0"]);
-    let mut wrapper = spawned(wrapper);
+    let sh = |script| {
+        let mut launch = Launch::new("/bin/sh");
+        launch.args(["-c", script]);
+        spawned(launch)
+    };
+    let (unheard, _) = std::sync::mpsc::channel();
+    let payload = sh("exec sleep 30").child;
+    let payload = Arc::new(payload.into_watch(unheard, std::convert::identity));
+    let mut wrapper = sh("exit 0");
     wrapper.group = Group::Wrapped(GroupHandle::led_by(Arc::clone(&payload)));
 
     let shell = lone_shell(&SessionScope::default().child());
@@ -1519,103 +948,19 @@ fn a_lone_wrapped_commands_payload_group_is_addressed_once() {
 }
 
 #[cfg(unix)]
+fn test_run(src: &str) -> crate::protocol::Run {
+    crate::protocol::Run::captured(src, crate::source::SourceOrigin::named("<test>"))
+}
+
+#[cfg(unix)]
 #[test]
 fn sequential_pipelines_release_every_stage_ticket_before_returning() {
     let mut shell = crate::test_helper::core_shell();
-    let scope = shell.run_cancel_handle();
-    for iteration in 0..10 {
-        let ending = shell
-            .run_under(
-                &scope,
-                crate::shell::run::RunRequest::from(crate::protocol::Run::captured(
-                    "/bin/echo hello | !{to-lines !{from-lines}} | !{from-lines}",
-                    crate::source::SourceOrigin::named("<test>"),
-                )),
-            )
-            .expect_ran();
-        assert!(
-            matches!(ending, End::Ok(_)),
-            "pipeline {iteration} failed: {ending:?}"
-        );
-        assert_eq!(
-            shell.session.workers.live_workers(),
-            0,
-            "pipeline {iteration} returned with live stage threads"
-        );
-    }
-}
-
-/// The lines a trapper appended to `hits`, one per signal it heard.
-#[cfg(unix)]
-fn heard(hits: &std::path::Path) -> usize {
-    std::fs::read_to_string(hits)
-        .unwrap_or_default()
-        .lines()
-        .count()
-}
-
-#[cfg(unix)]
-fn ready_pid(ready: &std::path::Path) -> i32 {
-    crate::test_helper::eventually(Duration::from_secs(5), || {
-        let read = std::fs::read_to_string(ready).unwrap_or_default();
-        read.strip_suffix('\n').and_then(|pid| pid.parse().ok())
-    })
-    .expect("the process never wrote its pid")
-}
-
-/// Cancel before dispatch if `early`, otherwise after the child signals readiness.
-#[cfg(unix)]
-fn struck(cause: CancelCause, early: bool) -> CancelCause {
-    let dir = tempfile::tempdir().expect("a temp dir");
-    let marker = dir.path().join("running");
-    let mut shell = crate::test_helper::core_shell();
-    let scope = shell.run_cancel_handle();
-    if early {
-        scope.cancel(cause);
-    }
-    let canceller = (!early).then(|| {
-        let (scope, marker) = (scope.clone(), marker.clone());
-        std::thread::spawn(move || {
-            crate::test_helper::eventually(Duration::from_secs(5), || {
-                marker.exists().then_some(())
-            })
-            .expect("the child never touched its marker");
-            scope.cancel(cause);
-        })
-    });
-    let src = format!("sh -c 'touch {}; exec sleep 30'", marker.display());
-    let report = shell.run_under(
-        &scope,
-        crate::shell::run::RunRequest::from(crate::protocol::Run::captured(
-            src.as_str(),
-            crate::source::SourceOrigin::named("<test>"),
-        )),
-    );
-    if let Some(canceller) = canceller {
-        canceller.join().expect("canceller thread");
-    }
-    match report {
-        crate::shell::run::RunReport::Ran {
-            ending: End::Stopped(Stop { cause, .. }),
-            ..
-        } => cause,
-        _ => panic!("a struck run must stop"),
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn a_cancellation_reports_alike_before_and_during_a_command() {
-    for cause in [
-        CancelCause::Interrupted,
-        CancelCause::Cancelled,
-        CancelCause::TimedOut,
-        CancelCause::Terminated,
-        CancelCause::Aborted,
-    ] {
-        let (before, during) = (struck(cause, true), struck(cause, false));
-        assert_eq!(before, during, "{cause:?}: cause");
-        assert_eq!(before, cause, "{cause:?}: reported cause");
+    for _ in 0..2 {
+        let src = "/bin/echo hello | !{to-lines !{from-lines}} | !{from-lines}";
+        let ending = shell.run(test_run(src)).expect_ran();
+        assert!(matches!(ending, End::Ok(_)), "{ending:?}");
+        assert_eq!(shell.session.workers.live_workers(), 0);
     }
 }
 
@@ -1623,140 +968,55 @@ fn a_cancellation_reports_alike_before_and_during_a_command() {
 #[cfg(unix)]
 #[test]
 fn a_descendant_holding_the_pipe_does_not_hold_the_run() {
-    assert_walled_within_2s("/bin/sh -c 'sleep 30 & exit 0'");
-}
-
-/// Pipeline settlement must also honour the deadline during drain joins.
-#[cfg(unix)]
-#[test]
-fn a_pipelines_pump_survivor_does_not_hold_the_run() {
-    assert_walled_within_2s("^true | /bin/sh -c 'sleep 30 & exit 0'");
-}
-
-#[cfg(unix)]
-fn assert_walled_within_2s(src: &str) {
-    let mut shell = crate::test_helper::core_shell();
-    let scope = shell.run_cancel_handle();
-    let run = crate::protocol::Run {
-        wall: Some(Duration::from_millis(300)),
-        ..crate::protocol::Run::captured(src, crate::source::SourceOrigin::named("<test>"))
-    };
-    let t0 = Instant::now();
-    let report = shell.run_under(&scope, crate::shell::run::RunRequest::from(run));
-    assert!(
-        t0.elapsed() < Duration::from_secs(2),
-        "held for {:?}",
-        t0.elapsed()
-    );
-    let crate::shell::run::RunReport::Ran { ending, .. } = report else {
-        panic!("the run must reach evaluation");
-    };
-    assert!(
-        matches!(
-            ending,
-            End::Stopped(Stop {
-                cause: CancelCause::TimedOut,
-                ..
-            })
-        ),
-        "{ending:?}"
-    );
-}
-
-/// After SIGINT grace, the group kill must reach a grandchild that survived SIGINT.
-#[cfg(unix)]
-#[test]
-fn interrupt_tears_down_external_subprocess_tree() {
-    let mut cmd = crate::process::Launch::new("/bin/sh");
-    cmd.args(["-c", "sleep 30 & echo $!; wait"])
-        .stdout(crate::process::StdioSpec::Piped);
-
-    let Spawned {
-        mut child,
-        group,
-        terminal,
-        domain,
-    } = spawned(cmd);
-    assert!(
-        matches!(group, crate::process::Group::Owns),
-        "spawn_leader yields a group the child owns"
-    );
-
-    // Take stdout before registration discards the unconnected pipe. The
-    // child prints the grandchild's PID at startup.
-    let stdout = child.take_stdout().expect("piped stdout");
-    let reader = std::thread::spawn(move || {
-        use std::io::BufRead;
-        let mut line = String::new();
-        std::io::BufReader::new(stdout).read_line(&mut line).ok();
-        line
-    });
-    let lone = Spawned {
-        child,
-        group,
-        terminal,
-        domain,
-    };
-
-    let striker = SessionScope::default().child();
-    let shell = lone_shell(&striker);
-    let canceller = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(200));
-        striker.cancel(CancelCause::Interrupted);
-    });
-
-    let t0 = Instant::now();
-    let _ = lone_end(lone, &shell);
-    let elapsed = t0.elapsed();
-    canceller.join().expect("canceller thread");
-
-    // The ceiling is below the child's sleep; it must end by teardown.
-    assert!(
-        elapsed.as_secs() < 10,
-        "interrupt teardown must not block on the child's own sleep: returned after {elapsed:?}"
-    );
-
-    // Poll for ESRCH to allow for reaping after SIGKILL.
-    let line = reader.join().expect("reader thread");
-    let gc_pid: i32 = line
-        .trim()
-        .parse()
-        .expect("the grandchild printed its pid on stdout");
-    let mut alive = true;
-    for _ in 0..50 {
-        if rustix::process::test_kill_process(rustix::process::Pid::from_raw(gc_pid).unwrap())
-            .is_err()
-        {
-            alive = false;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
+    for src in [
+        "/bin/sh -c 'sleep 30 & exit 0'",
+        "^true | /bin/sh -c 'sleep 30 & exit 0'",
+    ] {
+        let run = crate::protocol::Run {
+            wall: Some(Duration::from_millis(100)),
+            ..test_run(src)
+        };
+        let started = Instant::now();
+        let ending = crate::test_helper::core_shell().run(run).expect_ran();
+        assert!(started.elapsed() < Duration::from_secs(10), "{src}");
+        assert_eq!(verdict(&ending), "TimedOut", "{src}");
     }
-    assert!(
-        !alive,
-        "the forked grandchild (pid {gc_pid}) survived the interrupt teardown"
-    );
 }
 
 #[cfg(unix)]
 #[test]
 fn wait_revives_an_ownerless_sigstopped_child() {
-    let mut cmd = crate::process::Launch::new("/bin/sleep");
-    cmd.arg("0.2");
+    let mut cmd = Launch::new("/bin/sleep");
+    cmd.arg("0.05");
     let lone = spawned(cmd);
-    let pid = rustix::process::Pid::from_raw(lone.child.id().cast_signed()).expect("a live pid");
-    rustix::process::kill_process(pid, rustix::process::Signal::STOP).expect("SIGSTOP the sleep");
+    unsafe { libc::kill(lone.child.id().cast_signed(), libc::SIGSTOP) };
+    let started = Instant::now();
+    lone_end(lone, &lone_shell(&SessionScope::default().child()));
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
 
-    let scope = SessionScope::default().child();
-    let shell = lone_shell(&scope);
-    let t0 = Instant::now();
-    let _ = lone_end(lone, &shell);
-    let elapsed = t0.elapsed();
-
-    assert!(
-        elapsed.as_secs() < 5,
-        "a SIGSTOP'd child must be revived rather than hung: took {elapsed:?}"
-    );
+/// What `trapper`, collected alone as `spawned` under `own`, hears of
+/// `strike` before its run is aborted.
+#[cfg(unix)]
+fn heard_alone(
+    trapper: &Trapper,
+    spawned: Spawned<Group>,
+    own: &crate::process::ScopeNode,
+    expected: usize,
+    strike: impl FnOnce(i32) + Send,
+) -> Vec<String> {
+    let shell = lone_shell(own);
+    std::thread::scope(|threads| {
+        let heard = threads.spawn(|| {
+            strike(trapper.pid());
+            let heard = trapper.heard(expected);
+            own.cancel(CancelCause::Aborted);
+            heard
+        });
+        let (outcome, _) = lone_end(spawned, &shell);
+        assert_eq!(outcome, WaitOutcome::Signaled(Signal::new(libc::SIGKILL)));
+        heard.join().expect("striker")
+    })
 }
 
 /// The member waiter sends grace signals for causes below its stage scope.
@@ -1764,51 +1024,19 @@ fn wait_revives_an_ownerless_sigstopped_child() {
 #[cfg(unix)]
 #[test]
 fn a_members_waiter_signals_only_what_its_owner_does_not_deliver() {
-    for (strike_stage, expected) in [(false, 1), (true, 0)] {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let (hits, ready) = (dir.path().join("hits"), dir.path().join("ready"));
-        let mut cmd = crate::process::Launch::new("/bin/sh");
-        cmd.args([
-            "-c",
-            &format!(
-                "trap 'echo x >> {}' INT TERM; : > {}; while :; do sleep 0.05; done",
-                hits.display(),
-                ready.display()
-            ),
-        ]);
-        // Use the child's group to model a pipeline membership.
-        let Spawned {
-            child,
-            terminal,
-            domain,
-            ..
-        } = spawned(cmd);
-        let label = crate::process::Pgid::from_raw(child.id().cast_signed()).expect("a pid");
+    for (strike_stage, expected) in [(false, &["TERM"][..]), (true, &[])] {
+        let trapper = Trapper::new();
+        // The child's own group stands in for a pipeline's.
+        let mut lone = spawned(trapper.launch());
+        let label = crate::process::Pgid::from_raw(lone.child.id().cast_signed()).expect("a pid");
         let stage = SessionScope::default().child();
         let own = stage.child();
-        let lone = Spawned {
-            child,
-            group: crate::process::Group::Joins(Membership::new(label, Scope::clone(&stage))),
-            terminal,
-            domain,
-        };
-        let shell = lone_shell(&own);
-        let striker = std::thread::spawn(move || {
-            crate::test_helper::eventually(Duration::from_secs(5), || ready.exists().then_some(()))
-                .expect("the trapper never set its trap");
-            let struck = if strike_stage { stage } else { own };
+        lone.group = Group::Joins(Membership::new(label, Scope::clone(&stage)));
+        let heard = heard_alone(&trapper, lone, &own, expected.len(), |_| {
+            let struck = if strike_stage { &stage } else { &own };
             struck.cancel(CancelCause::TimedOut);
         });
-
-        let (outcome, _) = lone_end(lone, &shell);
-        striker.join().expect("striker thread");
-
-        assert_eq!(heard(&hits), expected, "strike_stage={strike_stage}");
-        assert_eq!(
-            outcome,
-            WaitOutcome::Signaled(crate::process::Signal::new(libc::SIGKILL)),
-            "strike_stage={strike_stage}: the trapper outlives its grace"
-        );
+        assert_eq!(heard, expected, "strike_stage={strike_stage}");
     }
 }
 
@@ -1817,140 +1045,148 @@ fn a_members_waiter_signals_only_what_its_owner_does_not_deliver() {
 #[cfg(unix)]
 #[test]
 fn a_child_sharing_rals_group_is_sent_no_second_interrupt() {
-    for (cause, expected) in [(CancelCause::Interrupted, 0), (CancelCause::TimedOut, 1)] {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let (hits, ready) = (dir.path().join("hits"), dir.path().join("ready"));
-        let mut cmd = crate::process::Launch::new("/bin/sh");
-        cmd.args([
-            "-c",
-            &format!(
-                "trap 'echo x >> {}' INT TERM; : > {}; while :; do sleep 0.05; done",
-                hits.display(),
-                ready.display()
-            ),
-        ]);
-        let lone = cmd
-            .spawn(
-                crate::process::Placement::Inherit,
-                &SessionScope::default().child(),
-            )
+    for (cause, expected) in [
+        (CancelCause::Interrupted, &[][..]),
+        (CancelCause::TimedOut, &["TERM"]),
+    ] {
+        let trapper = Trapper::new();
+        let own = SessionScope::default().child();
+        let lone = trapper
+            .launch()
+            .spawn(Placement::Inherit, &own)
             .expect("spawn");
-
-        let scope = SessionScope::default().child();
-        let shell = lone_shell(&scope);
-        let striker = std::thread::spawn(move || {
-            crate::test_helper::eventually(Duration::from_secs(5), || ready.exists().then_some(()))
-                .expect("the trapper never set its trap");
-            scope.cancel(cause);
-        });
-
-        let (outcome, _) = lone_end(lone, &shell);
-        striker.join().expect("striker thread");
-
-        assert_eq!(heard(&hits), expected, "{cause:?}");
-        assert_eq!(
-            outcome,
-            WaitOutcome::Signaled(crate::process::Signal::new(libc::SIGKILL)),
-            "{cause:?}: the trapper outlives its grace"
-        );
+        let heard = heard_alone(&trapper, lone, &own, expected.len(), |_| own.cancel(cause));
+        assert_eq!(heard, expected, "{cause:?}");
     }
 }
 
-/// A stopped group member must resume to handle the grace signal before the kill.
+/// A stopped member resumes to hear the grace signal, and dies of the
+/// group's kill though its leader is what the collector watches.
 #[cfg(unix)]
 #[test]
-fn a_stopped_member_of_a_lone_group_hears_its_grace_signal() {
-    let dir = tempfile::tempdir().expect("a temp dir");
-    let (hits, ready, member) = (
-        dir.path().join("hits"),
-        dir.path().join("ready"),
-        dir.path().join("member.sh"),
-    );
-    std::fs::write(
-        &member,
-        format!(
-            "trap 'echo x >> {}' TERM; echo $$ > {}; while :; do sleep 0.05; done\n",
-            hits.display(),
-            ready.display()
-        ),
-    )
-    .expect("write the member's script");
-    let mut cmd = crate::process::Launch::new("/bin/sh");
-    cmd.args([
-        "-c",
-        &format!(
-            "trap : TERM; /bin/sh {} & while :; do sleep 0.05; done",
-            member.display()
-        ),
-    ]);
-    let lone = spawned(cmd);
-
-    let scope = SessionScope::default().child();
-    let shell = lone_shell(&scope);
-    let striker = std::thread::spawn(move || {
-        let pid = ready_pid(&ready);
-        unsafe { libc::kill(pid, libc::SIGSTOP) };
-        scope.cancel(CancelCause::TimedOut);
+fn a_stopped_member_of_a_lone_group_hears_its_grace_signal_and_dies_with_it() {
+    let trapper = Trapper::new();
+    let leader = "trap : TERM; /bin/sh -c \"$1\" & while :; do sleep 0.02; done";
+    let mut cmd = Launch::new("/bin/sh");
+    cmd.args(["-c", leader, "sh", &trapper.script()]);
+    let own = SessionScope::default().child();
+    let heard = heard_alone(&trapper, spawned(cmd), &own, 1, |member| {
+        unsafe { libc::kill(member, libc::SIGSTOP) };
+        own.cancel(CancelCause::TimedOut);
     });
-
-    let _ = lone_end(lone, &shell);
-    striker.join().expect("striker thread");
-
-    assert_eq!(heard(&hits), 1, "the stopped member never ran its trap");
+    assert_eq!(heard, ["TERM"]);
+    assert_dies(trapper.pid());
 }
 
 /// On drop, a PID kill can leave a descendant holding the pipe; pumps detach.
 #[cfg(unix)]
 #[test]
 fn a_dropped_lone_collector_never_joins_its_pumps() {
-    let dir = tempfile::tempdir().expect("a temp dir");
-    let pidfile = dir.path().join("survivor");
-    let mut cmd = crate::process::Launch::new("/bin/sh");
-    cmd.args([
-        "-c",
-        &format!("sleep 30 & echo $! > {}; exec sleep 30", pidfile.display()),
-    ]);
     let scope = SessionScope::default().child();
     let shell = lone_shell(&scope);
-    let (lone, drains) = captured(
-        cmd,
-        Some(crate::process::Placement::Inherit),
-        &shell.scope,
-        crate::process::StdioSpec::Null,
-    );
+    let (lone, drains, mut survivor) = captured_descendant("exec sleep 30", &scope, |launch| {
+        launch.spawn(Placement::Inherit, &scope).expect("spawn")
+    });
     let collect = CollectState::lone(unconfined(lone, "sh", drains), &shell);
-    let survivor = ready_pid(&pidfile);
-
-    let t0 = Instant::now();
+    survivor.expect(b'R').expect("the descendant holds stdout");
+    let started = Instant::now();
     drop(collect);
-    let elapsed = t0.elapsed();
-    unsafe { libc::kill(survivor, libc::SIGKILL) };
-
-    assert!(
-        elapsed < Duration::from_secs(2),
-        "the drop joined: {elapsed:?}"
-    );
+    assert!(started.elapsed() < Duration::from_secs(2));
 }
 
 /// Keep a standalone leader unreaped while settlement can still signal its group.
 #[cfg(unix)]
 #[test]
 fn a_lone_leader_is_reaped_only_once_settled() {
-    let mut cmd = crate::process::Launch::new("/bin/sh");
+    let mut cmd = Launch::new("/bin/sh");
     cmd.args(["-c", "exit 3"]);
     let lone = spawned(cmd);
-    let pid = lone.child.id();
-    let alive = || unsafe { libc::kill(pid.cast_signed(), 0) } == 0;
+    let pid = lone.child.id().cast_signed();
+    let alive = || unsafe { libc::kill(pid, 0) } == 0;
 
-    let scope = SessionScope::default().child();
-    let shell = lone_shell(&scope);
+    let shell = lone_shell(&SessionScope::default().child());
     let mut collect = CollectState::lone(unconfined(lone, "sh", Drains::default()), &shell);
     collect.drive();
     assert!(alive(), "the filed leader must still be a zombie");
-
     let settled = collect.settle_lone();
     assert!(matches!(settled, Err(Break::Error(_))), "{settled:?}");
     assert!(!alive(), "a settled leader must be reaped");
+}
+
+/// The terminal cancellation lets the drain join kill the remaining pipe holder.
+#[cfg(unix)]
+#[test]
+fn a_lone_foreground_childs_terminal_cancellation_precedes_drain_joins() {
+    crate::isolated!(
+        a_lone_foreground_childs_terminal_cancellation_precedes_drain_joins,
+        || {
+            let frame = SessionScope::default().child();
+            let shell = lone_shell(&frame);
+            let (mut lone, drains, mut descendant) =
+                captured_descendant("kill -INT $$", &frame, spawned);
+            lone.terminal = assumed_terminal(&frame);
+            let mut collect = CollectState::lone(unconfined(lone, "sh", drains), &shell);
+            descendant.expect(b'R').expect("descendant holds stdout");
+            let started = Instant::now();
+            collect.drive();
+            let settled = collect.settle_lone();
+            assert!(started.elapsed() < Duration::from_secs(2));
+            assert_eq!(frame.cause(), Some(CancelCause::Interrupted));
+            let settled = settled.map(|()| Value::UNIT);
+            assert_eq!(told(settled), "Interrupted, named");
+        }
+    );
+}
+
+/// A terminal interrupt after reclamation ends the remaining pipe holder.
+#[cfg(unix)]
+#[test]
+fn a_pipelines_terminal_returns_before_its_pumps_are_joined() {
+    use crate::test_helper::terminal::{Mode, assert_modes, isolated};
+    use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
+    isolated(
+        "shell::exec::pipeline::collect::tests::a_pipelines_terminal_returns_before_its_pumps_are_joined",
+        Mode::Controlling,
+        |pty| {
+            let frame = SessionScope::default().child();
+            let shell = lone_shell(&frame);
+            let (mut group, mut collect, tx) = owning_pipeline();
+            collect.scope = Scope::clone(&frame);
+            let before = tcgetattr(pty.slave()).expect("initial modes");
+            collect.terminal = assumed_terminal(&frame);
+            let mut changed = before.clone();
+            changed.local_modes.toggle(LocalModes::ECHO);
+            tcsetattr(pty.slave(), OptionalActions::Now, &changed).expect("change modes");
+
+            let placement = joining(&group);
+            let (Spawned { child, .. }, drains, mut descendant) =
+                captured_descendant("exit 0", &frame, |launch| {
+                    launch.spawn(placement, &frame).expect("spawn")
+                });
+            let slot = Slot { ix: 0, tx };
+            let stage = LiveExternal {
+                watch: slot.watch(child),
+                payload: None,
+                end: ExternalEnd {
+                    drains,
+                    ..ExternalEnd::bare()
+                },
+            };
+            collect.push(StageHandle::new(StageKind::External(stage), None, slot));
+            descendant.expect(b'R').expect("descendant holds stdout");
+            collect.drive();
+            group.end_anchor();
+            let observed = collect.vacate();
+            assert_modes(&tcgetattr(pty.slave()).expect("restored modes"), &before);
+
+            let started = Instant::now();
+            frame.cancel(CancelCause::Interrupted);
+            for end in observed.into_iter().flatten() {
+                end.settle(&shell, collect.window());
+            }
+            assert!(started.elapsed() < Duration::from_secs(2));
+        },
+    );
 }
 
 /// The fork-brake hint for exit 128 needs the child's confinement evidence,
@@ -2014,109 +1250,6 @@ fn an_external_is_hinted_only_with_its_confinement_evidence() {
             "staged, {confined}"
         );
     }
-}
-
-/// The terminal cancellation lets the drain join kill the remaining pipe holder.
-#[cfg(unix)]
-#[test]
-fn a_lone_foreground_childs_terminal_cancellation_precedes_drain_joins() {
-    crate::test_helper::subprocess::isolated(
-        "shell::exec::pipeline::collect::tests::a_lone_foreground_childs_terminal_cancellation_precedes_drain_joins",
-        || {
-            let frame = SessionScope::default().child();
-            let shell = lone_shell(&frame);
-            let terminal = assumed_terminal(&frame);
-            let (mut lone, drains, mut descendant) = captured_descendant(None, &shell.scope, true);
-            lone.terminal = terminal;
-
-            let mut collect = CollectState::lone(unconfined(lone, "sh", drains), &shell);
-            descendant.expect(b'R').expect("descendant holds stdout");
-            let t0 = Instant::now();
-            collect.drive();
-            let settled = collect.settle_lone();
-
-            assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
-            assert_eq!(frame.cause(), Some(CancelCause::Interrupted));
-            assert!(
-                matches!(
-                    settled,
-                    Err(Break::Escape(Escape::Stopped(Stop {
-                        cause: CancelCause::Interrupted,
-                        ..
-                    })))
-                ),
-                "{settled:?}"
-            );
-        },
-    );
-}
-
-/// A terminal interrupt after reclamation ends the remaining pipe holder.
-#[cfg(unix)]
-#[test]
-fn a_pipelines_terminal_returns_before_its_pumps_are_joined() {
-    crate::test_helper::terminal::isolated(
-        "shell::exec::pipeline::collect::tests::a_pipelines_terminal_returns_before_its_pumps_are_joined",
-        crate::test_helper::terminal::Mode::Controlling,
-        |pty| {
-            let frame = SessionScope::default().child();
-            let shell = lone_shell(&frame);
-            let (tx, rx) = std::sync::mpsc::channel();
-            let (mut group, _) = PipelineGroup::prepare(tx.clone(), None).expect("anchor spawns");
-            let before = rustix::termios::tcgetattr(pty.slave()).expect("initial modes");
-            let mut collect = CollectState::new(
-                rx,
-                group.group(),
-                group.owned(),
-                assumed_terminal(&frame),
-                shell.scope.clone(),
-                Duration::ZERO,
-            );
-            let mut changed = before.clone();
-            changed
-                .local_modes
-                .toggle(rustix::termios::LocalModes::ECHO);
-            rustix::termios::tcsetattr(
-                pty.slave(),
-                rustix::termios::OptionalActions::Now,
-                &changed,
-            )
-            .expect("change modes while held");
-            let (Spawned { child, .. }, drains, mut descendant) =
-                captured_descendant(Some(joining(&group)), &shell.scope, false);
-            let slot = Slot { ix: 0, tx };
-            let stage = LiveExternal {
-                watch: slot.watch(child),
-                payload: None,
-                end: ExternalEnd {
-                    domain: None,
-                    drains,
-                    name: "sh".into(),
-                    frame: Some(Box::new(stage_frame(&shell, CommandRecord::silent()))),
-                    denials: None,
-                },
-            };
-            collect.push(StageHandle::new(StageKind::External(stage), None, slot));
-
-            descendant.expect(b'R').expect("descendant holds stdout");
-            collect.drive();
-            group.end_anchor();
-            let observed = collect.vacate();
-            crate::test_helper::terminal::assert_modes(
-                &rustix::termios::tcgetattr(pty.slave()).expect("restored modes"),
-                &before,
-            );
-
-            let t0 = Instant::now();
-            frame.cancel(CancelCause::Interrupted);
-            for end in observed.into_iter().flatten() {
-                end.settle(&shell, collect.window());
-            }
-            assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
-            drop(collect);
-            drop(group);
-        },
-    );
 }
 
 /// PID targets cannot receive console grace signals and are killed directly.

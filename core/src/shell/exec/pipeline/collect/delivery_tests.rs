@@ -1,76 +1,50 @@
 //! Finite delivery at the collector's settlement boundaries.
 
+use super::tests::told;
 use super::*;
 use crate::fact::{Failure, FailureCode as _, Reason};
 use crate::io::{Sink, Source, child::Connection};
 use crate::process::{Launch, SessionScope};
 use crate::test_helper::NEVER_RETURNS;
 
-fn drain_failed(ending: Settled<()>) -> Settled<()> {
-    delivered(ending, Err(io::Error::other("test drain read")), "tool")
+/// `ending` with a failed delivery, in words.
+fn undelivered(ending: Settled<()>) -> String {
+    let read = Err(io::Error::other("test drain read"));
+    told(delivered(ending, read, "tool").map(|()| Value::UNIT))
 }
 
 #[test]
-fn delivery_failure_replaces_success_or_a_named_reader_gone_stop() {
+fn a_failed_delivery_replaces_success_or_a_named_reader_gone_stop_alone() {
+    use CancelCause::{ReaderGone, TimedOut};
     let owner = SessionScope::default().child().id();
-    for ending in [
-        Ok(()),
-        Err(Break::stopped(CancelCause::ReaderGone, Some(owner))),
-    ] {
-        let Err(Break::Error(error)) = drain_failed(ending) else {
-            panic!("delivery failure should become the error");
-        };
-        assert!(matches!(
-            error.reason,
-            Reason::Io(ref failure)
-                if failure.operation == IoOperation::Read && failure.subject == IoSubject::Pipe
-        ));
-        assert_eq!(error.context(), Some("tool"));
-    }
-}
-
-#[test]
-fn delivery_failure_keeps_a_program_error_an_exit_and_stronger_stops() {
     let program = Error::new(Reason::process("tool", Failure::Exited(3)));
-    let Err(Break::Error(error)) = drain_failed(Err(program.into())) else {
-        panic!("the program error should keep its exit status");
-    };
-    assert!(matches!(error.reason.failure(), Some(Failure::Exited(3))));
-    assert_eq!(error.failure_code().get(), 3);
-    assert!(error.context().unwrap().contains("test drain read"));
-
-    assert!(matches!(
-        drain_failed(Err(Escape::Exit(4).into())),
-        Err(Break::Escape(Escape::Exit(4)))
-    ));
-    for expected in [CancelCause::ReaderGone, CancelCause::TimedOut] {
-        assert!(matches!(
-            drain_failed(Err(Break::stopped(expected, None))),
-            Err(Break::Escape(Escape::Stopped(Stop { cause, owner: None, .. }))) if cause == expected
-        ));
+    let unread = "could not read a pipe: test drain read";
+    for (ending, expected) in [
+        (Ok(()), unread),
+        (Err(Break::stopped(ReaderGone, Some(owner))), unread),
+        (Err(program.clone().into()), "tool: exited with status 3"),
+        (Err(Escape::Exit(4).into()), "exit 4"),
+        (Err(Break::stopped(ReaderGone, None)), "ReaderGone"),
+        (Err(Break::stopped(TimedOut, None)), "TimedOut"),
+    ] {
+        let case = format!("{ending:?}");
+        assert_eq!(undelivered(ending), expected, "{case}");
     }
+    let read = Err(io::Error::other("test drain read"));
+    let Err(Break::Error(error)) = delivered(Err(program.into()), read, "tool") else {
+        panic!("the program's error is kept")
+    };
+    assert!(error.context().unwrap().contains("test drain read"));
 }
 
 #[test]
 fn a_stronger_classified_stop_cannot_be_forgiven_even_if_attribution_preceded_it() {
     let home = SessionScope::default().child();
-    let sent = CancelCause::ReaderGone;
-    let attributed = Some(sent);
-    assert!(forgives(
-        &Err(Break::cancelled(sent, &home)),
-        Some(sent),
-        attributed
-    ));
+    let sent = Some(CancelCause::ReaderGone);
+    let ending = || Err(Break::cancelled(CancelCause::ReaderGone, &home));
+    assert!(forgives(&ending(), sent, sent));
     home.cancel(CancelCause::TimedOut);
-    let ending = Err(Break::cancelled(sent, &home));
-    assert!(!forgives(&ending, Some(sent), attributed));
-    assert!(matches!(
-        drain_failed(ending),
-        Err(Break::Escape(Escape::Stopped(Stop {
-            cause: CancelCause::TimedOut,
-            ..
-        })))
-    ));
+    assert!(!forgives(&ending(), sent, sent));
 }
 
 #[test]
@@ -95,9 +69,7 @@ fn both_settlement_paths_finish_a_sent_cut_without_rewriting_the_filed_exit() {
             end: ExternalEnd {
                 domain,
                 drains,
-                name: "tool".into(),
-                frame: None,
-                denials: None,
+                ..ExternalEnd::bare()
             },
             outcome: WaitOutcome::Exited(3),
             sent: Some(CancelCause::ReaderGone),
@@ -127,6 +99,7 @@ fn both_settlement_paths_finish_a_sent_cut_without_rewriting_the_filed_exit() {
 
 #[cfg(unix)]
 mod held {
+    use super::super::tests::window;
     use super::*;
     use crate::io::LineFn;
     use crate::process::{Placement, StdioSpec};
@@ -186,21 +159,13 @@ mod held {
             );
             let shell = crate::test_helper::core_shell();
             let end = ExternalEnd {
-                domain: None,
                 drains,
-                name: "tool".into(),
-                frame: None,
-                denials: None,
-            };
-            let window = Window {
-                scope: &scope,
-                owned: None,
-                teardown: None,
+                ..ExternalEnd::bare()
             };
             let observed = end.observe(
                 WaitOutcome::Signaled(crate::process::Signal::new(libc::SIGKILL)),
                 Some(CancelCause::ReaderGone),
-                window,
+                window(&scope),
                 &shell,
             );
             assert!(matches!(
@@ -226,13 +191,8 @@ mod held {
             std::fs::write(leaf.join("pids.current"), b"1").unwrap();
             let scope = SessionScope::default().child();
             let drains = tail_drain(&scope, child, Arc::new(|_| std::panic::panic_any(37u8)));
-            let window = Window {
-                scope: &scope,
-                owned: None,
-                teardown: None,
-            };
             let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                drained(Some(domain), drains, None, window)
+                drained(Some(domain), drains, None, window(&scope))
             })) else {
                 panic!("hand-off must rethrow the sink panic");
             };

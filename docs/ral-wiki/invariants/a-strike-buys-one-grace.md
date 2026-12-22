@@ -11,7 +11,7 @@
 ## Where
 
 - `Scope::shielded` caps the grace by the enclosing shield; `resolve` admits from above only `Aborted`, or anything once `since + grace` has passed (`core/src/process/cancel.rs`).
-- Pinned by `nested_cleanups_share_one_grace`, `successive_cleanups_share_one_grace` and `an_abort_passes_a_cleanup` (`core/src/shell/run/tests.rs`).
+- Pinned by `a_strike_buys_one_grace_shared_by_every_shield` and `an_abort_passes_a_cleanup` (`core/src/shell/run/tests.rs`).
 
 ## See also
 

@@ -141,320 +141,263 @@ fn launch(
 #[cfg(all(test, unix))]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
-    use crate::process::{CancelCause, ScopeNode};
+    use super::{CollectState, PipelineGroup, finish};
+    use crate::process::{CancelCause, Launch, Placement, Scope, ScopeNode, SessionScope};
+    use crate::shell::runtime::{Break, Mooring};
     use crate::test_helper::eventually;
-    use std::path::PathBuf;
     use std::time::Duration;
 
     /// A launch can leave a descendant holding stderr before any stage is
     /// registered. Group rollback must release that pipe.
     #[test]
     fn a_joined_failed_start_rolls_back_before_settling_its_drains() {
-        crate::test_helper::subprocess::isolated(
-            "shell::exec::pipeline::tests::a_joined_failed_start_rolls_back_before_settling_its_drains",
+        crate::isolated!(
+            a_joined_failed_start_rolls_back_before_settling_its_drains,
             || {
-                use super::{CollectState, PipelineGroup, finish};
-                use crate::io::child::Connection;
-                use crate::io::{Sink, Source};
-                use crate::process::{Placement, Scope, SessionScope, TerminalGuard};
-                use crate::shell::runtime::{Break, Mooring};
-                use crate::test_helper::terminal::{WAIT, checkpoints};
-                use std::io::Read as _;
-                use std::os::fd::OwnedFd;
-                use std::sync::{Arc, Mutex, mpsc};
-
-                const MARKER: &[u8] = b"descendant retains stderr\n";
-                for cancelled in [false, true] {
-                    let home = SessionScope::default().child();
-                    let scope = Scope::clone(&home);
-                    let (mut ready, output) =
-                        crate::process::cloexec_socketpair().expect("readiness socket");
-                    ready
-                        .set_read_timeout(Some(WAIT))
-                        .expect("bound descendant readiness and EOF");
-                    let stdout = Sink::File(Arc::new(std::fs::File::from(OwnedFd::from(output))));
-                    let (report, writer) =
-                        crate::process::cloexec_socketpair().expect("startup report");
-                    let reporter = crate::process::report::StartupReporter::new(
-                        writer.try_clone().expect("duplicate report writer").into(),
-                    )
-                    .expect("report socket");
-                    let report = crate::process::report::Report::new(report, writer.into());
-                    let (mut observer, blocker) = checkpoints().expect("sink checkpoints");
-                    let blocker = Mutex::new(blocker);
-                    let (capture, bytes) = crate::io::new_buffer();
-                    let stderr = Sink::Tee(
-                        Box::new(Sink::Watch {
-                            line: Arc::new(move |line| {
-                                assert_eq!(line, &MARKER[..MARKER.len() - 1]);
-                                let mut blocker = blocker.lock().unwrap();
-                                blocker.send(b'B').expect("sink entered");
-                                blocker.expect(b'R').expect("release sink");
-                            }),
-                            pending: Vec::new(),
-                        }),
-                        Box::new(capture),
-                    );
-                    let (failed_tx, failed_rx) = mpsc::channel();
-                    let (done_tx, done_rx) = mpsc::channel();
-                    let worker = std::thread::spawn(move || {
-                        let mut shell = crate::test_helper::core_shell();
-                        shell.scope = scope;
-                        let mooring = Mooring::adrift();
-                        let (tx, rx) = mpsc::channel();
-                        let (group, _) =
-                            PipelineGroup::prepare(tx.clone(), None).expect("owner anchor");
-                        let collect = CollectState::new(
-                            rx,
-                            group.group(),
-                            group.owned(),
-                            TerminalGuard::default(),
-                            shell.scope.clone(),
-                            mooring.cleanup_grace,
-                        );
-                        let command = crate::shell::exec::command::tests::joined_startup_report(
-                            &mut shell,
-                            // Signal readiness after the stderr write; bound the descendant's life.
-                            "(printf 'descendant retains stderr\n' >&2; printf D; exec /bin/sleep 20) & wait",
-                            report,
-                        );
-                        let io = Connection::new(&Source::Empty, &stdout, &stderr)
-                            .expect("captured stderr");
-                        drop(stdout);
-                        drop(stderr);
-                        let Err(failure) = command.start(
-                            io,
-                            Placement::Join(group.membership(&shell.scope)),
-                            &shell.scope,
-                        ) else {
-                            panic!("the startup report must refuse or cancel");
-                        };
-                        assert_eq!(matches!(*failure.reason, Break::Escape(_)), cancelled);
-                        failed_tx
-                            .send(())
-                            .expect("start returned ownership of drains");
-                        drop(tx);
-                        let settled = finish(group, collect, Err(failure), &mooring, &mut shell);
-                        assert_eq!(matches!(settled, Err(Break::Escape(_))), cancelled);
-                        if let Err(Break::Error(error)) = &settled {
-                            assert!(matches!(&error.reason, crate::fact::Reason::Launch(failure)
-                                if matches!(**failure, crate::fact::LaunchFailure::Warrant(crate::fact::WarrantFailure::Magic))));
-                        }
-                        done_tx.send(settled.is_err()).expect("settled failure");
-                    });
-                    let mut phase = [0];
-                    ready
-                        .read_exact(&mut phase)
-                        .expect("descendant wrote stderr and is live");
-                    assert_eq!(phase, [b'D']);
-                    observer.expect(b'B').expect("drain is blocked in the sink");
-                    if cancelled {
-                        home.cancel(CancelCause::Aborted);
-                        // Keep the report open so cancellation ends `first()`.
-                    } else {
-                        reporter.refused(crate::fact::LaunchFailure::Warrant(
-                            crate::fact::WarrantFailure::Magic,
-                        ));
-                    }
-                    failed_rx
-                        .recv_timeout(WAIT)
-                        .expect("failed start must return before joining drains");
-                    assert_eq!(
-                        ready
-                            .read(&mut phase)
-                            .expect("owner rollback closes descendant output"),
-                        0
-                    );
-                    let premature = done_rx.recv_timeout(Duration::from_millis(200));
-                    observer.send(b'R').expect("release sink after rollback");
-                    assert!(
-                        matches!(premature, Err(mpsc::RecvTimeoutError::Timeout)),
-                        "failure escaped before drain settlement: {premature:?}"
-                    );
-                    assert!(
-                        done_rx
-                            .recv_timeout(WAIT)
-                            .expect("settlement completes after release")
-                    );
-                    worker.join().expect("pipeline settlement worker");
-                    let retained = bytes.take();
-                    assert_eq!(retained.bytes, MARKER);
-                    assert_eq!(retained.total, MARKER.len() as u64);
-                    assert!(retained.is_whole());
-                }
-            },
+                failed_start_rolls_back_before_settling(false);
+                failed_start_rolls_back_before_settling(true);
+            }
         );
     }
 
-    /// A `sh` that appends a line to `hits` for every SIGINT or SIGTERM it
-    /// hears and carries on, writing its pid to `ready` once the trap is set.
-    struct Trapper(tempfile::TempDir);
+    fn failed_start_rolls_back_before_settling(cancelled: bool) {
+        use crate::fact::{LaunchFailure, Reason, WarrantFailure};
+        use crate::io::child::Connection;
+        use crate::io::{Sink, Source};
+        use crate::process::report::{Report, StartupReporter};
+        use crate::process::{TerminalGuard, cloexec_socketpair};
+        use crate::test_helper::terminal::{WAIT, checkpoints};
+        use std::io::Read as _;
+        use std::os::fd::OwnedFd;
+        use std::sync::{Arc, Mutex, mpsc};
+
+        const MARKER: &[u8] = b"descendant retains stderr\n";
+        // Readiness comes after the stderr write; the sleep bounds the descendant.
+        const SCRIPT: &str = "(printf 'descendant retains stderr\n' >&2; printf D; \
+                              exec /bin/sleep 20) & wait";
+        let home = SessionScope::default().child();
+        let scope = Scope::clone(&home);
+        let (mut ready, output) = cloexec_socketpair().expect("readiness socket");
+        ready.set_read_timeout(Some(WAIT)).expect("bound the reads");
+        let stdout = Sink::File(Arc::new(std::fs::File::from(OwnedFd::from(output))));
+        let (report, writer) = cloexec_socketpair().expect("startup report");
+        let reporter = StartupReporter::new(writer.try_clone().expect("duplicate").into())
+            .expect("report socket");
+        let report = Report::new(report, writer.into());
+        let (mut observer, blocker) = checkpoints().expect("sink checkpoints");
+        let blocker = Mutex::new(blocker);
+        let (capture, bytes) = crate::io::new_buffer();
+        let blocking = Sink::Watch {
+            line: Arc::new(move |_| {
+                let mut blocker = blocker.lock().unwrap();
+                blocker.send(b'B').expect("sink entered");
+                blocker.expect(b'R').expect("release sink");
+            }),
+            pending: Vec::new(),
+        };
+        let stderr = Sink::Tee(Box::new(blocking), Box::new(capture));
+        let (failed_tx, failed) = mpsc::channel();
+        let (settled_tx, settled) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut shell = crate::test_helper::core_shell();
+            shell.scope = scope;
+            let mooring = Mooring::adrift();
+            let (tx, rx) = mpsc::channel();
+            let (group, _) = PipelineGroup::prepare(tx, None).expect("owner anchor");
+            let collect = CollectState::new(
+                rx,
+                group.group(),
+                group.owned(),
+                TerminalGuard::default(),
+                shell.scope.clone(),
+                mooring.cleanup_grace,
+            );
+            let command = crate::shell::exec::command::tests::joined_startup_report(
+                &mut shell, SCRIPT, report,
+            );
+            let io = Connection::new(&Source::Empty, &stdout, &stderr).expect("captured stderr");
+            drop((stdout, stderr));
+            let placement = Placement::Join(group.membership(&shell.scope));
+            let Err(failure) = command.start(io, placement, &shell.scope) else {
+                panic!("the startup report must refuse or cancel");
+            };
+            failed_tx.send(()).expect("the start returned its drains");
+            let ending = finish(group, collect, Err(failure), &mooring, &mut shell);
+            settled_tx.send(()).expect("settled");
+            ending
+        });
+        let mut phase = [0];
+        ready
+            .read_exact(&mut phase)
+            .expect("the descendant is live");
+        observer.expect(b'B').expect("the drain is blocked");
+        let refusal = LaunchFailure::Warrant(WarrantFailure::Magic);
+        if cancelled {
+            // The report stays open, so only the cancellation ends the wait on it.
+            home.cancel(CancelCause::Aborted);
+        } else {
+            reporter.refused(refusal.clone());
+        }
+        failed
+            .recv_timeout(WAIT)
+            .expect("a failed start returns before joining its drains");
+        let left = ready.read(&mut phase).expect("rollback closes the output");
+        assert_eq!(left, 0);
+        let premature = settled.recv_timeout(Duration::from_millis(50));
+        observer.send(b'R').expect("release the sink");
+        assert_eq!(premature, Err(mpsc::RecvTimeoutError::Timeout));
+        match worker.join().expect("settlement") {
+            Err(Break::Escape(_)) => assert!(cancelled),
+            Err(Break::Error(error)) => {
+                assert!(!cancelled);
+                assert_eq!(error.reason, Reason::Launch(Box::new(refusal)));
+            }
+            Ok(value) => panic!("a failed start settled as {value:?}"),
+        }
+        assert_eq!(bytes.take().bytes, MARKER);
+    }
+
+    /// A `sh` that logs each SIGINT or SIGTERM it hears and runs on.
+    pub(super) struct Trapper(tempfile::TempDir);
 
     impl Trapper {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             Self(tempfile::tempdir().expect("a temp dir"))
         }
 
-        fn path(&self, name: &str) -> PathBuf {
-            self.0.path().join(name)
+        fn log(&self, name: &str) -> String {
+            std::fs::read_to_string(self.0.path().join(name)).unwrap_or_default()
         }
 
-        fn script(&self) -> String {
+        pub(super) fn script(&self) -> String {
+            let dir = self.0.path().display();
             format!(
-                "trap \"echo x >> {}\" INT TERM; echo $$ > {}; while :; do sleep 0.05; done",
-                self.path("hits").display(),
-                self.path("ready").display(),
+                "trap \"echo INT >> {dir}/hits\" INT; trap \"echo TERM >> {dir}/hits\" TERM; \
+                 echo $$ > {dir}/ready; while :; do sleep 0.02; done"
             )
         }
 
-        fn command(&self) -> String {
-            format!("sh -c '{}'", self.script())
+        pub(super) fn launch(&self) -> Launch {
+            let mut launch = Launch::new("/bin/sh");
+            launch.args(["-c", &self.script()]);
+            launch
         }
 
-        fn pid(&self) -> i32 {
+        /// Its pid, once its traps are set.
+        pub(super) fn pid(&self) -> i32 {
             eventually(Duration::from_secs(5), || {
-                let read = std::fs::read_to_string(self.path("ready")).unwrap_or_default();
-                read.strip_suffix('\n').and_then(|p| p.parse().ok())
+                self.log("ready").strip_suffix('\n')?.parse().ok()
             })
             .expect("the trapper never set its trap")
         }
 
-        fn hits(&self) -> usize {
-            std::fs::read_to_string(self.path("hits"))
-                .unwrap_or_default()
-                .lines()
-                .count()
+        /// The signals it heard, once `n` are in and one more has had time to come.
+        pub(super) fn heard(&self, n: usize) -> Vec<String> {
+            let hits = || {
+                let log = self.log("hits");
+                log.lines().map(str::to_owned).collect::<Vec<_>>()
+            };
+            eventually(Duration::from_secs(5), || (hits().len() >= n).then_some(()));
+            std::thread::sleep(Duration::from_millis(100));
+            hits()
         }
     }
 
-    /// Call `strike` after the child installs its signal traps.
-    fn run_struck(src: &str, trapper: &Trapper, strike: impl FnOnce(&ScopeNode, i32) + Send) {
+    /// What the trapper `src` makes a stage hears of `strike`, before the run
+    /// is aborted.
+    fn heard_in(src: impl Fn(&str) -> String, strike: fn(&ScopeNode, i32)) -> Vec<String> {
+        let trapper = Trapper::new();
+        let src = src(&format!("sh -c '{}'", trapper.script()));
         let mut shell = crate::test_helper::core_shell();
         let scope = shell.run_cancel_handle();
-        std::thread::scope(|s| {
-            s.spawn(|| strike(&scope, trapper.pid()));
-            let _ = shell.run_under(
-                &scope,
-                crate::shell::run::RunRequest::from(crate::protocol::Run::captured(
-                    src,
-                    crate::source::SourceOrigin::named("<test>"),
-                )),
-            );
-        });
-    }
-
-    /// A member waiter must not repeat the owner's group signal.
-    #[test]
-    fn a_struck_frame_signals_a_stage_member_once() {
-        let trapper = Trapper::new();
-        run_struck(
-            &format!("!{{ {} }} | /bin/cat", trapper.command()),
-            &trapper,
-            |scope, _| {
-                scope.cancel(CancelCause::Interrupted);
-            },
-        );
-        assert_eq!(trapper.hits(), 1);
-    }
-
-    /// Without a terminal loan, the anchor's report does not trigger signal
-    /// delivery. Abort ends the trapper without a grace signal.
-    #[test]
-    fn a_group_signal_reaches_a_stage_member_once() {
-        let trapper = Trapper::new();
-        run_struck(
-            &format!("!{{ {} }} | /bin/cat", trapper.command()),
-            &trapper,
-            |scope, pid| {
-                let pid = rustix::process::Pid::from_raw(pid).expect("a live pid");
-                let pgid = rustix::process::getpgid(Some(pid)).expect("the trapper's group");
-                unsafe { libc::kill(-pgid.as_raw_nonzero().get(), libc::SIGINT) };
-                eventually(Duration::from_secs(5), || {
-                    (trapper.hits() > 0).then_some(())
-                })
-                .expect("the trapper never heard SIGINT");
-                // Allow time for a duplicate signal to arrive.
-                std::thread::sleep(Duration::from_millis(300));
+        std::thread::scope(|threads| {
+            let heard = threads.spawn(|| {
+                strike(&scope, trapper.pid());
+                let heard = trapper.heard(1);
                 scope.cancel(CancelCause::Aborted);
-            },
-        );
-        assert_eq!(trapper.hits(), 1);
+                heard
+            });
+            let run = crate::protocol::Run::captured(
+                src.as_str(),
+                crate::source::SourceOrigin::named("<test>"),
+            );
+            let _ = shell.run_under(&scope, run.into());
+            heard.join().expect("striker")
+        })
     }
 
-    /// Nested members receive SIGTERM from the outer owner without duplicates.
+    /// Only the outermost owner signals; no member's waiter repeats it.
     #[test]
-    fn a_nested_pipelines_member_hears_the_outer_owner_once() {
-        let trapper = Trapper::new();
-        run_struck(
-            &format!("!{{ {} | /bin/cat }} | /bin/cat", trapper.command()),
-            &trapper,
+    fn a_stage_member_hears_its_owners_signal_once_however_deep() {
+        let struck = heard_in(
+            |sh| format!("!{{ {sh} }} | /bin/cat"),
+            |scope, _| scope.cancel(CancelCause::Interrupted),
+        );
+        assert_eq!(struck, ["INT"]);
+        let nested = heard_in(
+            |sh| format!("!{{ {sh} | /bin/cat }} | /bin/cat"),
             |scope, _| scope.cancel(CancelCause::TimedOut),
         );
-        assert_eq!(trapper.hits(), 1);
+        assert_eq!(nested, ["TERM"]);
     }
 
-    /// Rollback applies Ctrl-C received during launch. The stage traps both
-    /// signals so the grace wait lets the anchor report Ctrl-C before the kill.
+    /// Without a terminal loan, the anchor's report strikes nothing.
     #[test]
-    fn a_key_heard_while_a_launch_failed_is_struck() {
-        crate::test_helper::subprocess::isolated(
-            "shell::exec::pipeline::tests::a_key_heard_while_a_launch_failed_is_struck",
-            || {
-                use super::stage::StageHandle;
-                use super::{CollectState, PipelineGroup, Slot, join};
-                use crate::shell::runtime::Mooring;
-
-                let trapper = Trapper::new();
-                let mut shell = crate::test_helper::core_shell();
-                let mooring = Mooring::adrift();
-                let frame = crate::process::SessionScope::default().child();
-                let (tx, rx) = std::sync::mpsc::channel();
-                let (group, _) = PipelineGroup::prepare(tx.clone(), None).expect("anchor spawns");
-                let mut cmd = crate::process::Launch::new("/bin/sh");
-                cmd.args(["-c", &trapper.script()]);
-                let child = cmd
-                    .spawn(
-                        crate::process::Placement::Join(group.membership(&frame)),
-                        &frame,
-                    )
-                    .expect("spawn the trapper into the group")
-                    .child;
-                let mut collect = CollectState::new(
-                    rx,
-                    group.group(),
-                    group.owned(),
-                    {
-                        let lease =
-                            crate::process::TerminalLease::mint_at_startup(true).expect("lease");
-                        let permit = crate::process::TerminalAccess::Leased
-                            .reach(Some(&lease), &frame, true)
-                            .expect("permit");
-                        crate::process::TerminalSnapshot::capture(permit).assumed()
-                    },
-                    shell.scope.clone(),
-                    mooring.cleanup_grace,
-                );
-                collect.push(StageHandle::for_test(Slot { ix: 0, tx }, child));
-                let pid = trapper.pid();
-                // Model terminal delivery to the whole process group.
-                group
-                    .owned()
-                    .expect("owning group")
-                    .signal(crate::process::Signal::new(libc::SIGINT));
-
-                collect.roll_back();
-                let _ = join(collect, group, &mooring, &mut shell);
-                assert_eq!(
-                    frame.cause(),
-                    Some(CancelCause::Interrupted),
-                    "a key heard during the launch must be struck on the run's node"
-                );
-                assert_ne!(
-                    unsafe { libc::kill(pid, 0) },
-                    0,
-                    "the started stage must be torn down"
-                );
+    fn a_group_signal_reaches_a_stage_member_once() {
+        let heard = heard_in(
+            |sh| format!("!{{ {sh} }} | /bin/cat"),
+            |_, pid| unsafe {
+                libc::kill(-libc::getpgid(pid), libc::SIGINT);
             },
         );
+        assert_eq!(heard, ["INT"]);
+    }
+
+    /// Rollback applies Ctrl-C received during launch: the trapper keeps the
+    /// grace running until the anchor has reported it.
+    #[test]
+    fn a_key_heard_while_a_launch_failed_is_struck() {
+        crate::isolated!(a_key_heard_while_a_launch_failed_is_struck, || {
+            use super::stage::StageHandle;
+            use super::{Slot, join};
+
+            let trapper = Trapper::new();
+            let mut shell = crate::test_helper::core_shell();
+            let home = SessionScope::default().child();
+            shell.scope = Scope::clone(&home);
+            let mooring = Mooring::adrift();
+            let frame = SessionScope::default().child();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (group, _) = PipelineGroup::prepare(tx.clone(), None).expect("anchor spawns");
+            let child = trapper
+                .launch()
+                .spawn(Placement::Join(group.membership(&frame)), &frame)
+                .expect("spawn the trapper into the group")
+                .child;
+            let mut collect = CollectState::new(
+                rx,
+                group.group(),
+                group.owned(),
+                super::collect::tests::assumed_terminal(&frame),
+                shell.scope.clone(),
+                mooring.cleanup_grace,
+            );
+            collect.push(StageHandle::for_test(Slot { ix: 0, tx }, child));
+            let pid = trapper.pid();
+            // The terminal delivers a key to the whole process group.
+            let key = crate::process::Signal::new(libc::SIGINT);
+            group.owned().expect("owning group").signal(key);
+
+            std::thread::scope(|threads| {
+                threads.spawn(|| {
+                    eventually(Duration::from_secs(5), || frame.cause());
+                    home.cancel(CancelCause::Aborted);
+                });
+                collect.roll_back();
+            });
+            let _ = join(collect, group, &mooring, &mut shell);
+            assert_eq!(frame.cause(), Some(CancelCause::Interrupted));
+            assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "the stage is torn down");
+        });
     }
 }

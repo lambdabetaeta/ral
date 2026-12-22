@@ -45,6 +45,6 @@ anchors: [Frame::Acquire, Frame::Guard, Frame::Cleanup, guard_release, exit_case
 - `core/src/process/cancel.rs`: `Scope::shielded`, `resolve`; `core/src/shell/runtime/state/mod.rs`: `Shell::shield`.
 - `core/src/shell/exec/command.rs`: `would_run`; `core/src/shell/builtins/fs.rs`: `require_rm`; `core/src/shell/prelude.ral`: `with-temp-dir`, `with-temp-file`.
 - `core/src/shell/exec/pipeline/thread.rs`: `launch_thread_stage`; `core/src/shell/concurrency/birth.rs`: `spawn_child`.
-- Pinned by `a_cleanups_fail_pre_empts_an_exit` (core/tests/integration/api/escapes.rs), `a_stop_pending_at_guard_entry_runs_no_acquire`, `an_acquire_struck_within_grace_installs_release_before_the_body_polls`, `nested_cleanups_share_one_grace`, `successive_cleanups_share_one_grace`, `an_abort_passes_a_cleanup` (core/src/shell/run/tests.rs).
+- Pinned by `a_cleanups_fail_pre_empts_an_exit` (core/tests/integration/api/escapes.rs), `a_stop_pending_at_guard_entry_runs_no_acquire`, `an_acquire_struck_within_grace_installs_release_before_the_body_polls`, `a_strike_buys_one_grace_shared_by_every_shield`, `an_abort_passes_a_cleanup` (core/src/shell/run/tests.rs).
 
 See [[design/failure|failure]] and [[internals/evaluator-machine|the machine]]. User contract: `docs/SPEC.md` §8.7.

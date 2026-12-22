@@ -105,205 +105,115 @@ impl Report {
 }
 
 #[cfg(test)]
-mod runtime_report_tests {
+mod tests {
     use super::*;
+    use crate::protocol::{Program, Run};
+    use crate::shell::run::StaticDiagnostics;
+    use crate::source::SourceOrigin;
+
+    fn report(shell: &mut Shell, program: impl Into<Program>) -> Report {
+        shell
+            .run(Run::captured(program, SourceOrigin::named("<test>")))
+            .into_report(shell)
+    }
 
     #[test]
     fn a_wire_data_refusal_keeps_its_run_base_after_the_register_is_restored() {
         let mut shell = crate::test_helper::core_shell();
         let before = shell.local.audit.call_site().clone();
-        let report = shell.run(crate::protocol::Run::captured(
-            "return { return 1 }",
-            crate::source::SourceOrigin::named("<data-boundary>"),
-        ));
+        let report = report(&mut shell, "return { return 1 }");
         assert_eq!(shell.local.audit.call_site(), &before);
         let Report::Ran(Ran {
             ending: Ending::Err(record),
             rendered,
             ..
-        }) = report.into_report(&shell)
+        }) = report
         else {
             panic!("a block cannot cross the data boundary")
         };
-        assert_eq!(record.frame(), "<data-boundary>");
-        assert_eq!(record.site().script.as_ref(), "<data-boundary>");
+        assert_eq!(record.frame(), "<test>");
+        assert_eq!(record.site().script.as_ref(), "<test>");
         assert_eq!((record.site().line, record.site().col), (1, 1));
-        assert!(rendered.contains("<data-boundary>"), "{rendered}");
+        assert!(rendered.contains("<test>"), "{rendered}");
     }
 
-    #[test]
-    fn runtime_error_projects_to_a_full_diagnostic_string() {
+    /// The wire report for `ending`, that of a lone command.
+    fn projected(ending: End) -> Ran {
         let shell = crate::test_helper::core_shell();
-        let err = Error::new(Reason::raised("boom")).with_hint("try harder");
-        // A single command whose error carries no span: the compact one-liner.
-        let Report::Ran(Ran {
-            rendered,
-            ending: Ending::Err(record),
-            single_command,
-            ..
-        }) = (RunReport::Ran {
-            ending: End::Err(err),
+        let report = RunReport::Ran {
+            ending,
             base: shell.local.audit.call_site().clone(),
             compact: Some(crate::source::FileId(0)),
             captured: None,
             trail: Vec::new(),
-        })
-        .into_report(&shell)
-        else {
-            panic!("expected failed run")
         };
-        assert!(single_command);
-        assert_eq!(
-            record.describe(),
-            "boom",
-            "the record carries the bare message: {record:?}"
-        );
-        assert!(
-            rendered.contains("error"),
-            "error prefix missing: {rendered:?}"
-        );
-        assert!(rendered.contains("boom"), "message missing: {rendered:?}");
-        assert!(
-            !rendered.contains("exit status"),
-            "a raised reason has no redundant exit status: {rendered:?}"
-        );
-        assert!(
-            rendered.contains("try harder"),
-            "hint missing: {rendered:?}"
-        );
-        assert!(
-            rendered.ends_with('\n'),
-            "the protocol must supply the trailing newline the host prints verbatim: {rendered:?}"
-        );
-    }
-}
-
-#[cfg(test)]
-mod static_report_tests {
-    use super::*;
-    use crate::protocol::Run;
-    use crate::shell::run::StaticDiagnostics;
-    use crate::source::SourceOrigin;
-    use std::num::NonZeroU8;
-
-    /// The wire report for `src`, and how many registry ids the run minted.
-    fn project(src: &str) -> (String, u8, u32) {
-        let mut shell = crate::test_helper::core_shell();
-        let before = shell.sources().next_id().0;
-        let report = shell.run(Run::captured(src, SourceOrigin::named("<test>")));
-        assert!(
-            matches!(report, RunReport::Static { .. }),
-            "{src:?} must fail before evaluation"
-        );
-        let minted = shell.sources().next_id().0 - before;
-        let Report::Static {
-            rendered, status, ..
-        } = report.into_report(&shell)
-        else {
-            panic!("a static run must project to Report::Static");
-        };
-        (rendered, status.get(), minted)
-    }
-
-    #[test]
-    fn a_parse_failure_projects_to_a_caret_report() {
-        let (rendered, status, _) = project("let = ");
-        assert_eq!(status, 2, "a parse failure exits 2: {rendered:?}");
-        assert!(
-            rendered.contains("[P0001]"),
-            "the code must survive: {rendered:?}"
-        );
-        assert!(
-            rendered.contains("<test>:1:5"),
-            "the resolved position must survive: {rendered:?}"
-        );
-        assert!(
-            rendered.contains('╰'),
-            "the caret must survive: {rendered:?}"
-        );
-    }
-
-    /// `code()`, `render_label()` and `hint()` are exactly what `Display` drops.
-    #[test]
-    fn a_type_failure_projects_with_its_code_label_and_hint() {
-        let (rendered, status, _) = project("$[1 + true]");
-        assert_eq!(status, 1, "a type failure exits 1: {rendered:?}");
-        assert!(
-            rendered.contains("[T0010]"),
-            "the code must survive: {rendered:?}"
-        );
-        assert!(
-            rendered.contains("Integer doesn't match Bool"),
-            "the under-caret label must survive: {rendered:?}"
-        );
-        assert!(
-            rendered.contains("Help:"),
-            "the hint must survive: {rendered:?}"
-        );
-        assert!(
-            !rendered.contains("@0.."),
-            "raw byte offsets must not reach a host: {rendered:?}"
-        );
-    }
-
-    #[test]
-    fn a_static_failure_registers_its_root_once() {
-        for src in ["let = ", "$[1 + true]"] {
-            let (_, _, minted) = project(src);
-            assert_eq!(minted, 1, "{src:?} must retain its registered root");
+        match report.into_report(&shell) {
+            Report::Ran(ran) => ran,
+            other => panic!("expected a run, got {other:?}"),
         }
     }
 
-    /// The `Host` arm is spanless, so it renders as the one-liner.
+    /// A host prints the rendering verbatim, so it ends its own line.
+    #[test]
+    fn a_failure_and_a_panic_render_whole_and_an_exit_renders_nothing() {
+        let error = Error::new(Reason::raised("boom")).with_hint("try harder");
+        let failed = projected(End::Err(error));
+        assert!(matches!(&failed.ending, Ending::Err(record) if record.describe() == "boom"));
+        for part in ["error", "boom", "try harder"] {
+            assert!(failed.rendered.contains(part), "{:?}", failed.rendered);
+        }
+        assert!(!failed.rendered.contains("exit status"));
+        assert!(failed.rendered.ends_with('\n'));
+
+        let panicked = projected(End::Panic("boom".into()));
+        assert!(panicked.rendered.contains("run panicked: boom"));
+        assert_eq!(Report::Ran(panicked).code(), crate::fact::PANIC_CODE);
+        assert_eq!(projected(End::Exited(3)).rendered, "");
+    }
+
+    #[test]
+    fn a_static_failure_is_reported_alike_by_a_run_and_a_check() {
+        for (src, status, parts) in [
+            ("let = ", 2, ["[P0001]", "<test>:1:5", "╰"]),
+            (
+                "$[1 + true]",
+                1,
+                ["[T0010]", "Integer doesn't match Bool", "Help:"],
+            ),
+        ] {
+            let [run, check] =
+                [Program::Source(src.into()), Program::Check(src.into())].map(|program| {
+                    let mut shell = crate::test_helper::core_shell();
+                    let before = shell.sources().next_id().0;
+                    let report = report(&mut shell, program);
+                    assert_eq!(shell.sources().next_id().0, before + 1, "{src:?}");
+                    report
+                });
+            assert_eq!(run, check);
+            let Report::Static {
+                rendered,
+                status: exit,
+                ..
+            } = run
+            else {
+                panic!("{src:?} must be refused before evaluation")
+            };
+            assert_eq!(exit.get(), status);
+            for part in parts {
+                assert!(rendered.contains(part), "{rendered}");
+            }
+        }
+    }
+
     #[test]
     fn a_host_fault_renders_without_a_caret() {
-        let reason = Reason::State(Box::new(crate::fact::StateFailure::MissingHook(
-            crate::fact::HookName::Session("x".into()),
-        )));
+        let hook = crate::fact::HookName::Session("x".into());
+        let reason = Reason::State(Box::new(crate::fact::StateFailure::MissingHook(hook)));
         let expected = reason.describe().into_owned();
         let (rendered, status) = StaticDiagnostics::Host(Error::new(reason))
             .render(&crate::shell::runtime::ExitHints::default());
-        assert_eq!(status, NonZeroU8::MIN);
-        assert!(rendered.contains(&expected));
-        assert!(!rendered.contains('╰'), "no span, no caret: {rendered:?}");
-        assert!(rendered.ends_with('\n'));
-    }
-
-    #[test]
-    fn a_panicked_run_projects_to_a_panic_ending() {
-        let shell = crate::test_helper::core_shell();
-        let report = RunReport::Ran {
-            ending: End::Panic("boom".into()),
-            base: shell.local.audit.call_site().clone(),
-            compact: None,
-            captured: None,
-            trail: Vec::new(),
-        }
-        .into_report(&shell);
-        assert_eq!(report.code(), crate::fact::PANIC_CODE);
-        let Report::Ran(Ran {
-            ending: Ending::Panic(text),
-            rendered,
-            ..
-        }) = report
-        else {
-            panic!("expected panic ending");
-        };
-        assert_eq!(text, "boom");
-        assert!(rendered.contains("run panicked: boom"), "{rendered:?}");
-    }
-
-    #[test]
-    fn ok_and_exit_render_nothing() {
-        let mut shell = crate::test_helper::core_shell();
-        for src in ["return 1", "exit 3"] {
-            let report = shell
-                .run(Run::captured(src, SourceOrigin::named("<test>")))
-                .into_report(&shell);
-            let Report::Ran(Ran { rendered, .. }) = report else {
-                panic!("expected run")
-            };
-            assert!(rendered.is_empty(), "{src}: {rendered:?}");
-        }
+        assert_eq!(status.get(), 1);
+        assert!(rendered.contains(&expected) && rendered.ends_with('\n'));
+        assert!(!rendered.contains('╰'), "{rendered}");
     }
 }

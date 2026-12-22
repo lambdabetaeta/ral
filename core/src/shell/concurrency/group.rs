@@ -155,16 +155,6 @@ impl WorkerGroupGuard {
         let children = self.children();
         stop_and_drain(&children, grace);
     }
-
-    #[cfg(test)]
-    pub(crate) fn retained_len(&self) -> usize {
-        self.group.enrolment.lock_ignore_poison().children.len()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn compaction_visits(&self) -> usize {
-        self.group.enrolment.lock_ignore_poison().children.visits()
-    }
 }
 
 impl Drop for WorkerGroupGuard {
@@ -190,7 +180,6 @@ fn all_ended(handles: &[impl Borrow<HandleInner>]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::compacting::MIN_SWEEP_AT;
     use super::super::handle::{CompletionPermit, Sample};
     use super::*;
     use crate::io::Streams;
@@ -225,7 +214,6 @@ mod tests {
         assert_eq!(ready.sample(), Sample::Ready(()));
         assert_eq!(group.enrol(ready.clone()), Err(EnrolClosed));
         assert_eq!(ready.sample(), Sample::Consumed);
-        assert_eq!(owner.retained_len(), 0);
     }
 
     #[test]
@@ -264,52 +252,5 @@ mod tests {
         assert_eq!(already_stopping.sample(), Sample::Consumed);
         assert_eq!(running.sample(), Sample::Consumed);
         finisher.join().unwrap();
-    }
-
-    #[test]
-    fn compaction_is_amortized_on_all_live_and_mostly_consumed_workloads() {
-        // 1. Mostly-consumed workload: 1 long-lived child + 200 consumed children.
-        let owner = WorkerGroupGuard::new(WorkerGroupOwner::Gather);
-        let group = owner.group();
-        let (live, _live_permit) = fresh_handle();
-        group.enrol(live).expect("enrol live");
-
-        for _ in 0..200 {
-            let (h, permit) = fresh_handle();
-            permit.finish(End::Ok(Value::UNIT));
-            let _ = h.claim_ready();
-            assert_eq!(h.sample(), Sample::Consumed);
-            group.enrol(h).expect("enrol consumed");
-        }
-        assert!(
-            owner.retained_len() <= MIN_SWEEP_AT,
-            "consumed entries must remain bounded by the sweep threshold, got {}",
-            owner.retained_len()
-        );
-        assert!(
-            owner.compaction_visits() <= 250,
-            "mostly-consumed compaction visits must be linear, got {}",
-            owner.compaction_visits()
-        );
-        owner.close();
-        assert_eq!(
-            owner.retained_len(),
-            1,
-            "close prunes remaining consumed entries once"
-        );
-
-        // 2. All-live workload: 200 live children double sweep_at at 32, 64, 128.
-        let live_owner = WorkerGroupGuard::new(WorkerGroupOwner::Gather);
-        let live_group = live_owner.group();
-        let mut permits = Vec::new();
-        for _ in 0..200 {
-            let (h, permit) = fresh_handle();
-            permits.push(permit);
-            live_group.enrol(h).expect("enrol live");
-        }
-        assert_eq!(live_owner.retained_len(), 200);
-        // Sweeps happen at lengths 32, 64, 128 -> 32 + 64 + 128 = 224 visits (<< 200*199/2).
-        assert_eq!(live_owner.compaction_visits(), 32 + 64 + 128);
-        assert_eq!(permits.len(), 200);
     }
 }

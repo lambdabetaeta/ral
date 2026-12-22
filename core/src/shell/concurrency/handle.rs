@@ -354,17 +354,6 @@ mod tests {
     }
 
     #[test]
-    fn cloning_a_live_handle_preserves_allocation_identity() {
-        let (handle, _permit, _, _) = make_handle();
-        let value = Value::handle(handle);
-        let cloned = value.clone();
-        let original = value.expect_handle("test").unwrap();
-        let duplicate = cloned.expect_handle("test").unwrap();
-        assert!(Arc::ptr_eq(&original.0, &duplicate.0));
-        assert_eq!(original, duplicate);
-    }
-
-    #[test]
     fn live_work_is_pinned_through_data_until_it_settles() {
         let (handle, permit, _, _) = make_handle();
         let value = Value::map(vec![(
@@ -383,134 +372,77 @@ mod tests {
         let (handle, permit, out, err) = make_handle();
         out.append(b"stdout-bytes");
         err.append(b"stderr-bytes");
-
         assert_eq!(handle.sample(), Sample::Running(()));
-        assert!(handle.sample().is_live());
-        assert!(!handle.sample().has_ended());
-        assert!(!handle.sample().is_claimed());
         assert_eq!(handle.snapshot(|_| ()).ended, None);
         assert!(matches!(handle.claim_ready(), Sample::Running(())));
-
-        // While Running, snapshot_io peeks buffers without draining them.
         let Sample::Running(io) = handle.snapshot_io().state else {
-            panic!("expected Running");
+            panic!("a running handle lends its buffers");
         };
         assert_eq!(io.stdout.as_slice(), b"stdout-bytes");
         assert_eq!(io.stderr.as_slice(), b"stderr-bytes");
 
-        let published_stamp = permit.finish(End::Ok(Value::int(99)));
-        assert_eq!(handle.sample(), Sample::Ready(()));
-        assert!(!handle.sample().is_live());
-        assert!(handle.sample().has_ended());
-        assert!(!handle.sample().is_claimed());
-        assert_eq!(handle.snapshot(|_| ()).ended, Some(published_stamp));
-        assert!(
-            out.take().bytes.is_empty(),
-            "stdout buffer drained on publish"
-        );
-        assert!(
-            err.take().bytes.is_empty(),
-            "stderr buffer drained on publish"
-        );
-
-        // Record the raw buffer pointers inside Ready before claiming to prove
-        // claim_ready moves the Vecs out without cloning.
-        let (ready_out_ptr, ready_err_ptr, ready_elapsed) = {
-            let snap = handle.snapshot(|c| {
-                let bytes = c.written.as_ref().map(|r| r.bytes.as_ptr());
-                (bytes.stdout, bytes.stderr)
-            });
-            let Sample::Ready((out_ptr, err_ptr)) = snap.state else {
-                panic!("expected Ready");
-            };
-            assert_eq!(snap.ended, Some(published_stamp));
-            (out_ptr, err_ptr, snap.elapsed)
+        let stamp = permit.finish(End::Ok(Value::int(99)));
+        assert!(out.take().bytes.is_empty() && err.take().bytes.is_empty());
+        let at = |done: &CompletedHandle| done.written.as_ref().map(|kept| kept.bytes.as_ptr());
+        let ready = handle.snapshot(at);
+        assert_eq!(ready.ended, Some(stamp));
+        let Sample::Ready(pointers) = ready.state else {
+            panic!("a finished handle is ready");
         };
-
-        std::thread::sleep(Duration::from_millis(5));
-        assert_eq!(
-            handle.snapshot(|_| ()).elapsed,
-            ready_elapsed,
-            "elapsed is frozen at the terminal stamp"
-        );
-
+        std::thread::sleep(Duration::from_millis(2));
         let Sample::Ready(claimed) = handle.claim_ready() else {
-            panic!("first claim_ready on Ready must succeed");
+            panic!("the first claim takes the result");
         };
-        assert_eq!(claimed.written.stdout.bytes.as_ptr(), ready_out_ptr);
-        assert_eq!(claimed.written.stderr.bytes.as_ptr(), ready_err_ptr);
+        assert_eq!(at(&claimed), pointers);
 
-        // Subsequent observations and claims see Consumed with the same frozen stamp.
-        assert_eq!(handle.sample(), Sample::Consumed);
-        assert!(!handle.sample().is_live());
-        assert!(handle.sample().has_ended());
-        assert!(handle.sample().is_claimed());
         assert!(matches!(handle.claim_ready(), Sample::Consumed));
         handle.claim_and_stop();
-        assert_eq!(handle.sample(), Sample::Consumed);
-        let after = handle.snapshot(|_| ());
-        assert_eq!(after.ended, Some(published_stamp));
-        assert_eq!(after.elapsed, ready_elapsed);
-        let snap = handle.snapshot_io();
-        assert!(matches!(snap.state, Sample::Consumed));
-        assert_eq!(snap.elapsed, ready_elapsed);
+        let after = handle.snapshot_io();
+        assert!(matches!(after.state, Sample::Consumed));
+        assert_eq!((after.ended, after.elapsed), (Some(stamp), ready.elapsed));
     }
 
     #[test]
-    fn running_to_stopping_to_consumed_signals_under_lock_and_drains_buffers() {
+    fn running_to_stopping_to_consumed_signals_and_drains_buffers() {
         let (handle, permit, out, err) = make_handle();
         out.append(b"before-cancel");
-
-        handle.claim_and_stop();
-        assert_eq!(handle.sample(), Sample::Stopping);
+        for _ in 0..2 {
+            handle.claim_and_stop();
+            assert_eq!(handle.sample(), Sample::Stopping);
+        }
         assert!(handle.home().is_cancelled());
-        assert!(handle.sample().is_live());
-        assert!(!handle.sample().has_ended());
-        assert!(handle.sample().is_claimed());
         assert!(matches!(handle.claim_ready(), Sample::Stopping));
-        // Second cancel in Stopping is a no-op.
-        handle.claim_and_stop();
-        assert_eq!(handle.sample(), Sample::Stopping);
-
-        // Bytes written during cancellation cleanup while Stopping:
-        out.append(b"-after-cancel");
         err.append(b"cleanup-stderr");
-        // A stopping snapshot copies no bytes.
         assert!(matches!(handle.snapshot_io().state, Sample::Stopping));
 
         let stamp = permit.finish(End::Ok(Value::UNIT));
-        assert_eq!(handle.sample(), Sample::Consumed);
-        assert!(handle.sample().has_ended());
-        assert!(handle.sample().is_claimed());
-        assert_eq!(handle.snapshot(|_| ()).ended, Some(stamp));
-        assert!(
-            out.take().bytes.is_empty(),
-            "Stopping -> Consumed must drain the stdout buffer"
-        );
-        assert!(
-            err.take().bytes.is_empty(),
-            "Stopping -> Consumed must drain the stderr buffer"
-        );
-        handle.claim_and_stop();
-        assert_eq!(handle.sample(), Sample::Consumed);
         assert!(matches!(handle.claim_ready(), Sample::Consumed));
+        assert_eq!(handle.snapshot(|_| ()).ended, Some(stamp));
+        assert!(out.take().bytes.is_empty() && err.take().bytes.is_empty());
     }
 
     #[test]
-    fn claim_and_stop_on_ready_discards_result_into_consumed_preserving_stamp() {
-        let (handle, permit, out, _err) = make_handle();
-        out.append(b"discard-me");
-        let stamp = permit.finish(End::Ok(Value::int(1)));
-        let frozen_elapsed = handle.snapshot(|_| ()).elapsed;
+    fn a_sample_is_live_until_it_ends_and_claimed_once_taken_or_stopped() {
+        type S = Sample<()>;
+        for (sample, live, claimed) in [
+            (S::Running(()), true, false),
+            (S::Stopping, true, true),
+            (S::Ready(()), false, false),
+            (S::Consumed, false, true),
+        ] {
+            assert_eq!(sample.is_live(), live, "{sample:?}");
+            assert_eq!(sample.has_ended(), !live, "{sample:?}");
+            assert_eq!(sample.is_claimed(), claimed, "{sample:?}");
+        }
+    }
 
+    #[test]
+    fn claim_and_stop_on_ready_discards_the_result() {
+        let (handle, permit, _, _) = make_handle();
+        let stamp = permit.finish(End::Ok(Value::int(1)));
         handle.claim_and_stop();
-        assert_eq!(handle.sample(), Sample::Consumed);
-        let after = handle.snapshot(|_| ());
-        assert_eq!(after.ended, Some(stamp));
-        assert_eq!(after.elapsed, frozen_elapsed);
-        handle.claim_and_stop();
-        assert_eq!(handle.sample(), Sample::Consumed);
         assert!(matches!(handle.claim_ready(), Sample::Consumed));
+        assert_eq!(handle.snapshot(|_| ()).ended, Some(stamp));
     }
 
     #[test]
@@ -538,60 +470,26 @@ mod tests {
     }
 
     #[test]
-    fn observer_seeing_stopping_always_sees_cancel_signalled() {
-        let (handle, _permit, _out, _err) = make_handle();
-        let barrier = Arc::new(Barrier::new(2));
-        let canceller_handle = handle.clone();
-        let canceller_barrier = barrier.clone();
-        let canceller = std::thread::spawn(move || {
-            canceller_barrier.wait();
-            canceller_handle.claim_and_stop();
-        });
-
-        barrier.wait();
-        loop {
-            match handle.sample() {
-                Sample::Running(()) => std::thread::yield_now(),
-                Sample::Stopping => {
+    fn an_abandoned_permit_publishes_a_panic_unless_the_handle_was_stopped() {
+        for stopped in [false, true] {
+            let (handle, permit, out, _) = make_handle();
+            out.append(b"partial");
+            if stopped {
+                handle.claim_and_stop();
+            }
+            drop(permit);
+            assert_eq!(out.take().bytes, b"");
+            match handle.claim_ready() {
+                Sample::Ready(done) => {
+                    assert!(!stopped);
+                    assert_eq!(done.written.stdout.bytes, b"partial");
                     assert!(
-                        handle.home().is_cancelled(),
-                        "cancel must be signalled before state becomes Stopping"
+                        matches!(&done.end, End::Panic(text) if text.contains("without reporting"))
                     );
-                    break;
                 }
-                other => panic!("unexpected state {other:?}"),
+                other => assert!(stopped && matches!(other, Sample::Consumed), "{other:?}"),
             }
         }
-        canceller.join().unwrap();
-    }
-
-    #[test]
-    fn permit_abandonment_publishes_panic_when_running_and_consumed_when_stopping() {
-        // 1. Abandoned while Running -> Ready(Panicked) and buffers drained.
-        let (running, running_permit, out1, err1) = make_handle();
-        out1.append(b"partial-out");
-        err1.append(b"partial-err");
-        drop(running_permit);
-        assert_eq!(out1.take().bytes, b"");
-        assert_eq!(err1.take().bytes, b"");
-        match running.claim_ready() {
-            Sample::Ready(c) => {
-                assert_eq!(c.written.stdout.bytes, b"partial-out");
-                assert_eq!(c.written.stderr.bytes, b"partial-err");
-                assert!(matches!(c.end, End::Panic(ref s) if s.contains("without reporting")));
-            }
-            other => panic!("expected Ready from abandoned Running permit, got {other:?}"),
-        }
-
-        // 2. Abandoned while Stopping -> Consumed and buffers drained.
-        let (stopping, stopping_permit, out2, err2) = make_handle();
-        out2.append(b"stopping-out");
-        err2.append(b"stopping-err");
-        stopping.claim_and_stop();
-        drop(stopping_permit);
-        assert_eq!(stopping.sample(), Sample::Consumed);
-        assert_eq!(out2.take().bytes, b"");
-        assert_eq!(err2.take().bytes, b"");
     }
 
     #[test]

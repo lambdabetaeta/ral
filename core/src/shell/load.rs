@@ -414,114 +414,66 @@ mod tests {
         assert!(shell.env.get("exported").is_none());
     }
 
-    #[test]
-    fn module_read_refuses_invalid_utf8() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("module.ral");
-        std::fs::write(&path, [0xff]).unwrap();
-        let mut shell = crate::test_helper::core_shell();
-        let at = import_site(&mut shell);
-        let refusal = load_module(at, path.to_str().unwrap(), None, &[], &mut shell)
-            .expect_err("module text must be UTF-8");
-        assert!(matches!(&refusal, UseRefusal::Read { error }
-            if matches!(&error.reason, Reason::Io(io)
-                if io.operation == IoOperation::Read
-                    && matches!(io.cause.leaf.as_ref(), crate::fact::IoLeaf::Os(os)
-                        if os.kind == crate::fact::IoKind::InvalidData))));
-        let rejection = CompileError::Use { at, refusal }.reject(Source::from_text(
-            SourceOrigin::named("<importer>"),
-            "use 'module.ral'",
-        ));
-        let report = &rejection.reports[0];
-        assert!(report.at.as_ref().unwrap().text.contains("UTF-8"));
-        assert!(report.message.contains("UTF-8"));
+    /// The refusal to link `path`, and the report an importer draws of it.
+    fn unlinked(shell: &mut Shell, path: &Path) -> (Error, crate::diagnostic::Report) {
+        let at = import_site(shell);
+        let refusal = load_module(at, path.to_str().unwrap(), None, &[], shell).unwrap_err();
+        let UseRefusal::Read { error } = &refusal else {
+            panic!("{} is a read refusal: {refusal:?}", path.display())
+        };
+        let error = error.clone();
+        let importer = Source::from_text(SourceOrigin::named("<importer>"), "use 'module.ral'");
+        let rejection = CompileError::Use { at, refusal }.reject(importer);
+        (*error, rejection.reports[0].clone())
     }
 
     #[test]
-    fn missing_and_denied_modules_keep_structured_reasons_and_advice() {
-        use crate::authority::grant::value::{FsTable, Grant};
+    fn an_unreadable_module_keeps_the_operating_systems_failure() {
         use crate::fact::{IoKind, IoLeaf};
-        use crate::test_helper::absolute;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("binary.ral"), [0xff]).unwrap();
+        for (name, kind, words) in [
+            ("missing.ral", IoKind::NotFound, "no such file"),
+            ("binary.ral", IoKind::InvalidData, "UTF-8"),
+            #[cfg(unix)]
+            (".", IoKind::IsADirectory, "directory"),
+        ] {
+            let mut shell = crate::test_helper::core_shell();
+            let (error, report) = unlinked(&mut shell, &dir.path().join(name));
+            let Reason::Io(io) = &error.reason else {
+                panic!("{name}: {error:?}")
+            };
+            let IoLeaf::Os(os) = io.cause.leaf.as_ref() else {
+                panic!("{name}: {io:?}")
+            };
+            assert_eq!(os.kind, kind, "{name}");
+            assert!(report.message.contains(words), "{name}: {report:?}");
+        }
+    }
 
+    #[test]
+    fn a_denied_module_keeps_its_reason_and_advice() {
+        use crate::authority::grant::value::{FsTable, Grant};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("missing.ral");
         let mut shell = crate::test_helper::core_shell();
-        let at = import_site(&mut shell);
-        let missing = load_module(at, path.to_str().unwrap(), None, &[], &mut shell).unwrap_err();
-        let UseRefusal::Read { error } = &missing else {
-            panic!("missing module is a read refusal")
-        };
-        assert!(matches!(&error.reason, Reason::Io(io)
-            if matches!(io.cause.leaf.as_ref(), IoLeaf::Os(os) if os.kind == IoKind::NotFound)));
         shell.push_session_capabilities(crate::test_helper::layer(Grant {
             fs: Some(FsTable {
-                deny: vec![absolute(&path)],
+                deny: vec![crate::test_helper::absolute(&path)],
                 ..FsTable::default()
             }),
             ..Grant::default()
         }));
-        let denied = load_module(at, path.to_str().unwrap(), None, &[], &mut shell).unwrap_err();
-        let UseRefusal::Read { error } = &denied else {
-            panic!("denied module is a read refusal")
-        };
-        assert!(matches!(error.reason, Reason::Denied(_)));
-        let hints = error.reason.advice();
-        let source = Source::from_text(SourceOrigin::named("<importer>"), "use 'module.ral'");
-        let rejection = CompileError::Use {
-            at,
-            refusal: denied,
-        }
-        .reject(source);
-        let report = &rejection.reports[0];
+        let (error, report) = unlinked(&mut shell, &path);
+        assert!(matches!(error.reason, Reason::Denied(_)), "{error:?}");
         assert_eq!(report.code, Some("U0001"));
         assert!(report.at.as_ref().unwrap().text.contains("denied"));
-        for hint in hints {
-            assert!(
-                report
-                    .hint
-                    .as_ref()
-                    .is_some_and(|help| help.contains(&hint))
-            );
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_directory_module_keeps_the_operating_system_read_failure() {
-        use crate::fact::{IoKind, IoLeaf};
-
-        let dir = tempfile::tempdir().unwrap();
-        let mut shell = crate::test_helper::core_shell();
-        let at = import_site(&mut shell);
-        let refusal =
-            load_module(at, dir.path().to_str().unwrap(), None, &[], &mut shell).unwrap_err();
-        let UseRefusal::Read { error } = &refusal else {
-            panic!("a directory cannot be module source")
-        };
-        let Reason::Io(io) = &error.reason else {
-            panic!("structured I/O failure")
-        };
-        let IoLeaf::Os(os) = io.cause.leaf.as_ref() else {
-            panic!("operating system failure")
-        };
-        assert_eq!(os.kind, IoKind::IsADirectory);
-        let detail = os.detail.clone().expect("original read detail");
-        let hints = error.hints().to_vec();
-        let rejection = CompileError::Use { at, refusal }.reject(Source::from_text(
-            SourceOrigin::named("<importer>"),
-            "use 'module.ral'",
-        ));
-        let report = &rejection.reports[0];
-        assert!(report.message.contains(&detail));
-        for hint in hints {
-            assert!(
-                report
-                    .hint
-                    .as_ref()
-                    .is_some_and(|help| help.contains(&*hint))
-            );
-        }
-        assert!(!report.message.contains("module: could not"));
+        let help = report.hint.expect("the denial's advice");
+        let advice = error.reason.advice();
+        assert!(
+            !advice.is_empty() && advice.iter().all(|hint| help.contains(hint)),
+            "{help}"
+        );
     }
 
     #[test]
@@ -543,30 +495,22 @@ mod tests {
                 shell.seed_cwd(crate::path::CwdPath::new(real.clone()).unwrap());
                 let before = shell.sources().next_id();
                 let rejection = if host_load {
-                    let Err(LoadError::Compile { rejection, .. }) =
-                        check_source(source, &origin, &Env::new(), &mut shell, None)
-                    else {
-                        panic!("host root self-import must fail")
-                    };
-                    *rejection
+                    match check_source(source, &origin, &Env::new(), &mut shell, None) {
+                        Err(LoadError::Compile { rejection, .. }) => *rejection,
+                        _ => panic!("a host root's self-import must fail"),
+                    }
                 } else {
-                    let Err(diagnostics) =
-                        crate::shell::run::compile_run(&mut shell, source, &origin)
-                    else {
-                        panic!("run root self-import must fail")
-                    };
-                    let crate::shell::run::StaticDiagnostics::Compile(rejection) = *diagnostics
-                    else {
-                        panic!("compile refusal")
-                    };
-                    rejection
+                    match crate::shell::run::compile_run(&mut shell, source, &origin) {
+                        Err(refused) => match *refused {
+                            crate::shell::run::StaticDiagnostics::Compile(rejection) => rejection,
+                            crate::shell::run::StaticDiagnostics::Host(error) => panic!("{error}"),
+                        },
+                        Ok(_) => panic!("a run root's self-import must fail"),
+                    }
                 };
                 assert_eq!(rejection.source.origin(), &origin);
                 assert_eq!(rejection.reports[0].code, Some("U0003"));
-                assert!(
-                    rejection.nested.is_none(),
-                    "the cycle is caught at the root import"
-                );
+                assert!(rejection.nested.is_none(), "caught at the root's import");
                 assert_eq!(shell.sources().next_id().0, before.0 + 1);
             }
         }

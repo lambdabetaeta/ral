@@ -378,14 +378,17 @@ mod tests {
         });
     }
 
-    /// Compile `src` without the prelude shape check to test `seat` directly.
-    fn baked(src: &str) -> BakedPrelude {
+    /// Compile `src` without the prelude shape check.
+    fn annotated(src: &str) -> crate::ir::Toplevel {
         let ast = crate::syntax::parser::parse(src).expect("parse");
         let top = crate::elaborator::elaborate(&ast, [], None, &mut crate::compile::no_modules)
             .expect("elaborate");
+        crate::bake_prelude(&top, &HostSurface::default().manifest())
+    }
+
+    fn baked(src: &str) -> BakedPrelude {
         let this = BakedPrelude::from_blob(&[]);
-        let annotated = crate::bake_prelude(&top, &HostSurface::default().manifest());
-        let _ = this.comp.set(Arc::new(annotated));
+        let _ = this.comp.set(Arc::new(annotated(src)));
         this
     }
 
@@ -410,29 +413,16 @@ mod tests {
         baked("exit 3").seat(&mut bare);
     }
 
-    /// A prelude phrase whose RHS is computed at boot — an `if`, here — fails
-    /// the bake, naming the bound name.
     #[test]
     #[should_panic(expected = "prelude binding `x` is computed at boot")]
-    fn non_return_prelude_binding_fails_the_bake() {
-        let ast =
-            crate::syntax::parser::parse("let x = if !{_ansi-ok} { return 1 } else { return 2 }")
-                .expect("parse");
-        let top = crate::elaborator::elaborate(&ast, [], None, &mut crate::compile::no_modules)
-            .expect("elaborate");
-        let annotated = crate::bake_prelude(&top, &HostSurface::default().manifest());
-        validate_prelude_shape(&annotated);
+    fn a_prelude_binding_computed_at_boot_fails_the_bake() {
+        validate_prelude_shape(&annotated(
+            "let x = if !{_ansi-ok} { return 1 } else { return 2 }",
+        ));
     }
 
-    /// A prelude phrase whose RHS is `Return(V)` — a literal or a thunk —
-    /// passes the bake.
     #[test]
-    fn return_prelude_binding_passes_the_bake() {
-        let ast =
-            crate::syntax::parser::parse("let x = 1\nlet f = { |y| return $y }").expect("parse");
-        let top = crate::elaborator::elaborate(&ast, [], None, &mut crate::compile::no_modules)
-            .expect("elaborate");
-        let annotated = crate::bake_prelude(&top, &HostSurface::default().manifest());
-        validate_prelude_shape(&annotated);
+    fn a_literal_or_a_thunk_passes_the_bake() {
+        validate_prelude_shape(&annotated("let x = 1\nlet f = { |y| return $y }"));
     }
 }

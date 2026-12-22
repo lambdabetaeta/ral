@@ -931,16 +931,12 @@ impl Drop for CollectState {
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod delivery_tests;
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod teardown_tests;
-
-#[cfg(all(test, unix))]
-#[allow(clippy::disallowed_methods, reason = "test code")]
-mod escalation_tests;

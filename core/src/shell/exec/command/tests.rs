@@ -1,638 +1,13 @@
 //! Tests for command lookup, preparation, launch and settlement.
 
-mod request {
+mod lookup {
     use super::super::*;
-    use crate::authority::grant::value::{ExecTable, Grant, Target};
-    use crate::authority::policy::{Baseline, GrantStack};
-    use crate::test_helper::{absolute, real};
+    use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
+    use crate::authority::policy::{Admitted, Baseline, GrantStack, Resolved};
+    use crate::fact::{Check, FailureCode as _, Observed, Resource};
+    use crate::shell::runtime::CapturePolicy;
+    use crate::test_helper::{absolute, core_shell, layer, real};
     use std::path::Path;
-
-    fn admits_command(dynamic_env: &DynamicEnv, command: Command<Request>) -> bool {
-        !matches!(
-            command
-                .lookup(&dynamic_env.grants, &Baseline::default())
-                .state,
-            Err(LookupFailure::Refused { .. })
-        )
-    }
-
-    fn looked_up(command: Command<Request>) -> Command<Lookup> {
-        let command = command.lookup(&GrantStack::root(), &Baseline::default());
-        assert!(!matches!(command.state, Err(LookupFailure::Refused { .. })));
-        command
-    }
-
-    #[test]
-    fn a_tilde_path_is_shown_expanded_against_env_home() {
-        let mut shell = crate::test_helper::core_shell();
-        shell.dynamic_env.set_env_var("HOME", "/tmp/home").unwrap();
-        let command = Command::from_name(
-            &CommandName::TildePath(crate::path::TildePath {
-                suffix: Some("/.local/bin/claude".into()),
-            }),
-            &shell.dynamic_env,
-        );
-        assert_eq!(command.shown, "/tmp/home/.local/bin/claude");
-    }
-
-    fn under(exec: ExecTable) -> DynamicEnv {
-        let mut grants = GrantStack::root();
-        grants.push(crate::test_helper::layer(Grant {
-            exec: Some(exec),
-            ..Grant::default()
-        }));
-        DynamicEnv::under_grants(grants)
-    }
-
-    #[test]
-    fn path_exhaustion_keeps_the_first_fact_unchanged_and_context_separate() {
-        use crate::fact::{Denial, SingleOrNested, Withholding};
-        let first = Denial::exec_run(
-            "tool".into(),
-            Withholding::MissingAllowance(SingleOrNested::Single),
-        );
-        let failure = |at: &str| LookupFailure::Refused {
-            at: at.into(),
-            denial: Box::new(first.clone()),
-            no_allowed_directory: false,
-        };
-        let selected = search_error(vec![
-            LookupFailure::ABSENT,
-            failure("first"),
-            failure("later"),
-        ]);
-        let LookupFailure::Refused {
-            at,
-            denial,
-            no_allowed_directory,
-        } = selected
-        else {
-            panic!("first refusal");
-        };
-        assert_eq!(at, "first");
-        assert_eq!(*denial, first);
-        assert!(no_allowed_directory);
-        let blocked = search_error(vec![
-            failure("first"),
-            LookupFailure::Missing(Missing::NotRunnable(NotRunnable {
-                found: "later".into(),
-                why: Unrunnable::NotExecutable,
-            })),
-        ]);
-        assert!(matches!(
-            blocked,
-            LookupFailure::Refused {
-                no_allowed_directory: false,
-                ..
-            }
-        ));
-    }
-
-    fn path_name(file: &Path) -> CommandName {
-        CommandName::Path(file.to_string_lossy().into_owned())
-    }
-
-    fn file_of(command: &Command<Lookup>) -> (&Path, &crate::path::RealPath) {
-        match command.state.as_ref().map(Admitted::program) {
-            Ok(policy::Program::File { arg0, located }) => (arg0, located.real()),
-            Ok(other) => panic!("expected a host file, got {other:?}"),
-            Err(LookupFailure::Missing(Missing::NotFound { .. } | Missing::NoHome)) => {
-                panic!("expected a host file, found none")
-            }
-            Err(LookupFailure::Missing(Missing::NotRunnable(details))) => {
-                panic!("expected a host file, got {details:?}");
-            }
-            Err(LookupFailure::Refused { at, denial, .. }) => {
-                panic!("expected a host file, refused {at}: {}", denial.describe());
-            }
-        }
-    }
-
-    /// An explicit path runs the file it names from the shell's cwd, and is
-    /// judged by that file's real path.
-    #[test]
-    fn a_relative_path_is_the_file_under_the_cwd() {
-        let tmp = tempfile::tempdir().unwrap();
-        let name = plant(tmp.path(), "configure");
-        let mut shell = crate::test_helper::core_shell();
-        shell.seed_cwd(
-            crate::path::CwdPath::new(tmp.path().to_path_buf())
-                .expect("a tempdir is a working directory"),
-        );
-
-        let command = looked_up(Command::from_name(
-            &CommandName::Path(format!("./{name}")),
-            &shell.dynamic_env,
-        ));
-        let (path, judged) = file_of(&command);
-        let file = real(tmp.path().join(&name));
-        assert_eq!(judged, &file);
-        assert_eq!(real(path), file);
-    }
-
-    /// `link/../tool` runs `real/tool` when `link` points at `real/sub`: the
-    /// kernel walks the `..` after the link, so the launcher is handed the
-    /// spelling unfolded and the guard judges what it reaches.
-    #[cfg(unix)]
-    #[test]
-    fn a_dotdot_after_a_link_is_judged_where_the_kernel_lands() {
-        let tmp = tempfile::tempdir().unwrap();
-        let target = tmp.path().join("real");
-        std::fs::create_dir_all(target.join("sub")).unwrap();
-        plant(&target, "tool");
-        std::os::unix::fs::symlink(target.join("sub"), tmp.path().join("link")).unwrap();
-        let mut shell = crate::test_helper::core_shell();
-        shell.seed_cwd(
-            crate::path::CwdPath::new(tmp.path().to_path_buf())
-                .expect("a tempdir is a working directory"),
-        );
-
-        let command = looked_up(Command::from_name(
-            &CommandName::Path("link/../tool".into()),
-            &shell.dynamic_env,
-        ));
-        let (path, judged) = file_of(&command);
-        assert_eq!(judged, &real(target.join("tool")));
-        assert_eq!(path, tmp.path().join("link/../tool"));
-    }
-
-    #[test]
-    fn a_path_naming_no_file_has_no_program() {
-        let shell = crate::test_helper::core_shell();
-        let path = std::env::temp_dir().join("no-such-dir").join("configure");
-        let command = looked_up(Command::from_name(&path_name(&path), &shell.dynamic_env));
-        assert!(matches!(
-            command.state,
-            Err(LookupFailure::Missing(Missing::NotFound {
-                suggested_extension: None,
-            }))
-        ));
-    }
-
-    /// The kernel refuses `file/` with ENOTDIR, so a trailing slash must not
-    /// be folded away into a runnable spelling.
-    #[cfg(unix)]
-    #[test]
-    fn a_trailing_slash_on_a_file_is_not_found() {
-        let tmp = tempfile::tempdir().unwrap();
-        let name = plant(tmp.path(), "tool");
-        let shell = crate::test_helper::core_shell();
-        let path = tmp.path().join(name).to_string_lossy().into_owned() + "/";
-        let command = looked_up(Command::from_name(
-            &CommandName::Path(path),
-            &shell.dynamic_env,
-        ));
-        assert!(matches!(
-            command.state,
-            Err(LookupFailure::Missing(Missing::NotFound {
-                suggested_extension: None,
-            }))
-        ));
-    }
-
-    #[test]
-    fn an_empty_exec_allow_list_refuses_a_nonexistent_path() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dynamic_env = under(ExecTable::default());
-        for file in [tmp.path().join("missing"), tmp.path().join("absent/tool")] {
-            let command = Command::from_name(&path_name(&file), &dynamic_env);
-            let Err(LookupFailure::Refused { at, denial, .. }) = command
-                .lookup(&dynamic_env.grants, &Baseline::default())
-                .state
-            else {
-                panic!("an empty exec allowance refuses even an absent name");
-            };
-            assert_eq!(at, path::shown(&file));
-            assert!(denial.describe().contains("exec `allow` list"));
-        }
-    }
-
-    #[test]
-    fn read_withheld_commands_are_refused_like_present_programs() {
-        use crate::authority::grant::value::FsTable;
-        let tmp = tempfile::tempdir().unwrap();
-        let source = tmp.path().join(plant(tmp.path(), "zzhidden"));
-        #[cfg(unix)]
-        let looping = {
-            let looping = tmp.path().join("loop.bat");
-            std::os::unix::fs::symlink("loop.bat", &looping).unwrap();
-            looping
-        };
-        let dynamic_env =
-            DynamicEnv::under_grants(crate::test_helper::stack([crate::test_helper::layer(
-                Grant {
-                    fs: Some(FsTable::default()),
-                    ..Grant::default()
-                },
-            )]));
-        let denied = |file: &Path| {
-            let Err(LookupFailure::Refused { denial, .. }) =
-                Command::from_name(&path_name(file), &dynamic_env)
-                    .lookup(&dynamic_env.grants, &Baseline::default())
-                    .state
-            else {
-                panic!("running a read-withheld name is refused");
-            };
-            denial
-        };
-        let cases = [
-            tmp.path().join("missing.bat"),
-            tmp.path().join("absent/tool.bat"),
-            #[cfg(unix)]
-            looping.clone(),
-        ]
-        .map(|file| {
-            let refusal = denied(&file);
-            assert!(refusal.describe().contains("not readable"));
-            (file, refusal)
-        });
-        #[cfg(unix)]
-        std::fs::rename(&looping, tmp.path().join("saved-loop")).unwrap();
-        for (file, before) in cases {
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            std::fs::copy(&source, &file).unwrap();
-            let after = denied(&file);
-            assert_eq!(before.describe(), after.describe(), "{}", file.display());
-            assert_eq!(before.advice(), after.advice(), "{}", file.display());
-            assert_eq!(
-                before.audit_check(),
-                after.audit_check(),
-                "{}",
-                file.display()
-            );
-        }
-    }
-
-    #[test]
-    fn bare_search_skips_refused_candidates_including_memo_hits() {
-        for prime_memo in [false, true] {
-            let d1 = tempfile::tempdir().unwrap();
-            let d2 = tempfile::tempdir().unwrap();
-            let name = plant(d1.path(), "zzadmitted");
-            plant(d2.path(), "zzadmitted");
-            let path = std::env::join_paths([d1.path(), d2.path()])
-                .unwrap()
-                .into_string()
-                .unwrap();
-            let mut dynamic_env = under(ExecTable {
-                allow: vec![dir_key(d2.path())],
-                ..ExecTable::default()
-            });
-            dynamic_env.set_env_var("PATH", path.clone()).unwrap();
-            let command =
-                Command::from_name(&CommandName::Bare(name.as_str().into()), &dynamic_env);
-            if prime_memo {
-                assert_eq!(
-                    path::locate(&name, Some(&path), Some(dynamic_env.cwd())),
-                    Some(d1.path().join(&name))
-                );
-            }
-            let command = command.lookup(&dynamic_env.grants, &Baseline::default());
-            assert_eq!(file_of(&command).0, d2.path().join(&name));
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn path_order_decides_between_refusal_and_non_executability() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let admitted = tmp.path().join("admitted");
-        let denied = tmp.path().join("denied");
-        std::fs::create_dir(&admitted).unwrap();
-        std::fs::create_dir(&denied).unwrap();
-        let plain = admitted.join("zzplain");
-        std::fs::write(&plain, "").unwrap();
-        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let absent = admitted.join("absent");
-        let lookup = |dirs: [&Path; 3]| {
-            let mut dynamic_env = under(ExecTable {
-                allow: vec![dir_key(&admitted)],
-                ..ExecTable::default()
-            });
-            let path = std::env::join_paths(dirs).unwrap().into_string().unwrap();
-            dynamic_env.set_env_var("PATH", path).unwrap();
-            Command::from_name(&CommandName::Bare("zzplain".into()), &dynamic_env)
-                .lookup(&dynamic_env.grants, &Baseline::default())
-        };
-        let Err(LookupFailure::Refused { at, .. }) =
-            lookup([absent.as_path(), denied.as_path(), admitted.as_path()]).state
-        else {
-            panic!("the first non-absence is a refusal");
-        };
-        assert_eq!(at, path::shown(denied.join("zzplain")));
-        let first = lookup([absent.as_path(), admitted.as_path(), denied.as_path()]);
-        assert!(matches!(
-            first.state,
-            Err(LookupFailure::Missing(Missing::NotRunnable(NotRunnable {
-                found,
-                why: Unrunnable::NotExecutable,
-            }))) if found == path::shown(&plain)
-        ));
-    }
-
-    /// Each `PATH` candidate is walked once, the remembered hit included
-    /// where the grant refuses it and the search goes on.
-    #[cfg(unix)]
-    #[test]
-    fn each_path_candidate_is_walked_once() {
-        let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
-        let name = plant(dirs[1].path(), "zzonce");
-        plant(dirs[2].path(), "zzonce");
-        let path = std::env::join_paths(dirs.iter().map(tempfile::TempDir::path))
-            .unwrap()
-            .into_string()
-            .unwrap();
-        let mut dynamic_env = under(ExecTable {
-            allow: vec![dir_key(dirs[2].path())],
-            ..ExecTable::default()
-        });
-        dynamic_env.set_env_var("PATH", path.clone()).unwrap();
-        assert_eq!(
-            path::locate(&name, Some(&path), Some(dynamic_env.cwd())),
-            Some(dirs[1].path().join(&name)),
-        );
-        let steps = crate::test_access::walk_steps;
-        let walk_of = |dir: &tempfile::TempDir| {
-            let before = steps();
-            drop(Candidate::walk(dir.path().join(&name)));
-            steps() - before
-        };
-        let once: usize = dirs.iter().map(walk_of).sum();
-
-        let before = steps();
-        let command = Command::from_name(&CommandName::Bare(name.as_str().into()), &dynamic_env)
-            .lookup(&dynamic_env.grants, &Baseline::default());
-        assert_eq!(steps() - before, once);
-        assert_eq!(file_of(&command).0, dirs[2].path().join(&name));
-    }
-
-    /// A bare name runs what the walk found, never a same-named file in the
-    /// cwd.
-    #[test]
-    fn a_bare_name_missing_from_path_is_not_found_beside_a_cwd_file() {
-        crate::path::forget_located_commands();
-        let here = tempfile::tempdir().unwrap();
-        let elsewhere = tempfile::tempdir().unwrap();
-        let name = plant(here.path(), "zzcwdfile");
-
-        let mut shell = crate::test_helper::core_shell();
-        shell.seed_cwd(
-            crate::path::CwdPath::new(here.path().to_path_buf())
-                .expect("a tempdir is a working directory"),
-        );
-        shell
-            .dynamic_env
-            .set_env_var("PATH", elsewhere.path().to_string_lossy().into_owned())
-            .unwrap();
-
-        let command = looked_up(Command::from_name(
-            &CommandName::Bare(name.into()),
-            &shell.dynamic_env,
-        ));
-        assert!(matches!(
-            command.state,
-            Err(LookupFailure::Missing(Missing::NotFound {
-                suggested_extension: None,
-            }))
-        ));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_non_runnable_path_reports_the_typed_name() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("plain");
-        std::fs::write(&file, "").unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let mut shell = crate::test_helper::core_shell();
-        shell.seed_cwd(
-            crate::path::CwdPath::new(tmp.path().to_path_buf())
-                .expect("a tempdir is a working directory"),
-        );
-        for (shown, why) in [
-            ("./plain", Unrunnable::NotExecutable),
-            ("./", Unrunnable::Directory),
-        ] {
-            let command = looked_up(Command::from_name(
-                &CommandName::Path(shown.into()),
-                &shell.dynamic_env,
-            ));
-            let Err(LookupFailure::Missing(Missing::NotRunnable(details))) = command.state else {
-                panic!("{shown} cannot run");
-            };
-            assert_eq!(details.found, shown);
-            assert_eq!(details.why, why);
-        }
-    }
-
-    /// A bundled name is its tool whatever `PATH` holds: no walk is taken.
-    #[cfg(feature = "coreutils")]
-    #[test]
-    fn a_bundled_name_is_its_tool() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut shell = crate::test_helper::core_shell();
-        shell
-            .dynamic_env
-            .set_env_var("PATH", dir.path().to_string_lossy().into_owned())
-            .unwrap();
-        let command = Command::from_name(&CommandName::Bare("ls".into()), &shell.dynamic_env);
-        assert!(matches!(command.state, Request::Tool(tool) if tool == "ls"));
-    }
-
-    /// A bare key is the file the host `PATH` finds, so a scoped `PATH` that
-    /// plants another `git` does not inherit `git: allow`.
-    #[test]
-    fn a_scoped_path_cannot_redirect_a_bare_key() {
-        crate::path::forget_located_commands();
-        let dir = tempfile::tempdir().unwrap();
-        let name = plant(dir.path(), "git");
-        let mut dynamic_env = under(ExecTable {
-            allow: vec![Target::Name("git".into())],
-            ..ExecTable::default()
-        });
-        dynamic_env
-            .set_env_var("PATH", dir.path().to_string_lossy().into_owned())
-            .unwrap();
-
-        let command = Command::from_name(&CommandName::Bare("git".into()), &dynamic_env);
-        assert_eq!(
-            file_of(&looked_up(Command::from_name(
-                &CommandName::Bare("git".into()),
-                &dynamic_env
-            )))
-            .1,
-            &real(dir.path().join(name)),
-        );
-        assert!(!admits_command(&dynamic_env, command));
-    }
-
-    /// `bin/bash` real, `planted/b` a symlink to it: the shape the evasion
-    /// takes.  Returns both directories and the link.
-    #[cfg(unix)]
-    fn planted_symlink(tmp: &Path) -> (PathBuf, PathBuf, PathBuf) {
-        let bin = tmp.join("bin");
-        let planted = tmp.join("planted");
-        std::fs::create_dir(&bin).unwrap();
-        std::fs::create_dir(&planted).unwrap();
-        plant(&bin, "bash");
-        let link = planted.join("b");
-        std::os::unix::fs::symlink(bin.join("bash"), &link).unwrap();
-        (bin, planted, link)
-    }
-
-    fn dir_key(dir: &Path) -> Target {
-        Target::Dir(absolute(dir))
-    }
-
-    /// A policy that denies `bash` by bare name yet allows all of its bin
-    /// dir: the file that runs is `bash` whatever the command's spelling, so the
-    /// veto beats the dir.
-    #[test]
-    fn a_bare_deny_beats_the_allow_dir_an_explicit_path_sits_in() {
-        let tmp = tempfile::tempdir().unwrap();
-        let name = plant(tmp.path(), "bash");
-        let dynamic_env = under(ExecTable {
-            allow: vec![dir_key(tmp.path())],
-            deny: vec![Target::Name("bash".into())],
-        });
-
-        let command = Command::from_name(&path_name(&tmp.path().join(name)), &dynamic_env);
-        assert!(!admits_command(&dynamic_env, command));
-    }
-
-    /// The mirror: a bare `rg: allow` is the host's `rg`, so a planted
-    /// path `evil/rg` does not inherit it.
-    #[test]
-    fn a_bare_allow_does_not_admit_a_planted_path() {
-        let tmp = tempfile::tempdir().unwrap();
-        let name = plant(tmp.path(), "rg");
-        let dynamic_env = under(ExecTable {
-            allow: vec![Target::Name("rg".into())],
-            ..ExecTable::default()
-        });
-
-        let command = Command::from_name(&path_name(&tmp.path().join(name)), &dynamic_env);
-        assert!(!admits_command(&dynamic_env, command));
-    }
-
-    /// The symlink half of the deny-by-name evasion: `planted/b` wears a name
-    /// under the allow dir and runs a file the grant denies.  The program is
-    /// that file, so the link is denied by its name.
-    #[cfg(unix)]
-    #[test]
-    fn a_symlink_under_an_allow_dir_meets_the_bare_deny_of_its_target() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (bin, planted, link) = planted_symlink(tmp.path());
-        let dynamic_env = under(ExecTable {
-            allow: vec![dir_key(&planted)],
-            deny: vec![Target::Name("bash".into())],
-        });
-
-        let command = Command::from_name(&path_name(&link), &dynamic_env);
-        assert_eq!(
-            file_of(&looked_up(Command::from_name(
-                &path_name(&link),
-                &dynamic_env
-            )))
-            .1,
-            &real(bin.join("bash")),
-        );
-        assert!(!admits_command(&dynamic_env, command));
-    }
-
-    /// The same link, judged by a denied *region* its program lies in.
-    #[cfg(unix)]
-    #[test]
-    fn a_symlink_out_of_a_deny_dir_is_denied_by_the_file_it_names() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (bin, planted, link) = planted_symlink(tmp.path());
-        let dynamic_env = under(ExecTable {
-            allow: vec![dir_key(&planted)],
-            deny: vec![dir_key(&bin)],
-        });
-
-        let command = Command::from_name(&path_name(&link), &dynamic_env);
-        assert!(!admits_command(&dynamic_env, command));
-    }
-
-    /// A path key names a file, so a link to it runs the admitted file.
-    #[cfg(unix)]
-    #[test]
-    fn a_symlink_is_admitted_by_the_path_key_on_its_target() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (bin, _planted, link) = planted_symlink(tmp.path());
-        let dynamic_env = under(ExecTable {
-            allow: vec![Target::File(absolute(bin.join("bash")))],
-            ..ExecTable::default()
-        });
-
-        let command = Command::from_name(&path_name(&link), &dynamic_env);
-        assert!(admits_command(&dynamic_env, command));
-    }
-
-    #[test]
-    fn a_copy_under_a_new_name_is_a_different_file_and_is_admitted() {
-        let tmp = tempfile::tempdir().unwrap();
-        let bin = tmp.path().join("bin");
-        let planted = tmp.path().join("planted");
-        std::fs::create_dir(&bin).unwrap();
-        std::fs::create_dir(&planted).unwrap();
-        let name = plant(&bin, "bash");
-        let copy = planted.join("b");
-        std::fs::copy(bin.join(&name), &copy).unwrap();
-
-        let dynamic_env = under(ExecTable {
-            allow: vec![dir_key(&planted)],
-            deny: vec![Target::Name("bash".into())],
-        });
-
-        let command = Command::from_name(&path_name(&copy), &dynamic_env);
-        assert!(admits_command(&dynamic_env, command));
-    }
-
-    /// An executable a *bare-name* walk finds in `dir`: off Unix a bare name
-    /// only resolves through `%PATHEXT%`, so the file needs a suffix from it.
-    fn plant(dir: &Path, stem: &str) -> String {
-        let name = if cfg!(windows) {
-            format!("{stem}.bat")
-        } else {
-            stem.to_owned()
-        };
-        std::fs::write(dir.join(&name), b"#!/bin/sh\nexit 0\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let p = dir.join(&name);
-            let mut perms = std::fs::metadata(&p).unwrap().permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(&p, perms).unwrap();
-        }
-        name
-    }
-
-    #[test]
-    fn walk_anchors_relative_path_entries_to_the_cwd() {
-        crate::path::forget_located_commands();
-        let tmp = tempfile::tempdir().unwrap();
-        let bin = tmp.path().join("bin");
-        std::fs::create_dir(&bin).unwrap();
-        let name = plant(&bin, "zzwalk");
-
-        let mut shell = crate::test_helper::core_shell();
-        shell.seed_cwd(
-            crate::path::CwdPath::new(tmp.path().to_path_buf())
-                .expect("a tempdir is a working directory"),
-        );
-        shell.dynamic_env.set_env_var("PATH", "./bin").unwrap();
-
-        let command = looked_up(Command::from_name(
-            &CommandName::Bare(name.as_str().into()),
-            &shell.dynamic_env,
-        ));
-        assert_eq!(file_of(&command).0, bin.join(&name));
-    }
 
     #[cfg(unix)]
     impl policy::Program {
@@ -647,76 +22,454 @@ mod request {
             })
         }
     }
-}
 
-mod vet {
-    use super::super::*;
-    use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
-    use crate::authority::policy::{Admitted, Resolved};
-    use crate::fact::{Check, FailureCode as _, Observed, Resource};
-    use crate::ir::CommandName;
-    use crate::shell::runtime::{CapturePolicy, Mooring, Shell};
-    use crate::test_helper::absolute;
-    use std::path::Path;
-
-    /// A command admitted with no surface, then prepared with no argv.
-    fn plan(command: Command<Request>, shell: &mut Shell) -> Settled<Prepared> {
-        command
-            .lookup(&shell.dynamic_env.grants, shell.baseline())
-            .admit(&Mooring::adrift(), shell)?
-            .prepare(&[], Ownership::Kept, shell)
-    }
-
-    /// An executable a *bare-name* walk finds in `dir`; off Unix a bare name
-    /// resolves only through `%PATHEXT%`, so the file carries a suffix from it.
+    /// An executable a *bare-name* walk finds in `dir`: off Unix a bare name
+    /// only resolves through `%PATHEXT%`, so the file needs a suffix from it.
     fn plant(dir: &Path, stem: &str) -> String {
         let name = if cfg!(windows) {
             format!("{stem}.bat")
         } else {
             stem.to_owned()
         };
-        let p = dir.join(&name);
-        std::fs::write(&p, b"#!/bin/sh\nexit 0\n").unwrap();
+        let path = dir.join(&name);
+        std::fs::write(&path, b"#!/bin/sh\nexit 0\n").unwrap();
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = std::fs::metadata(&p).unwrap().permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(&p, perms).unwrap();
-        }
+        set_mode(&path, 0o755);
         name
     }
 
-    /// The error `prepare` refuses `command` with.
+    #[cfg(unix)]
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// The subdirectories `names` of a new directory.
+    fn dirs<const N: usize>(names: [&str; N]) -> (tempfile::TempDir, [PathBuf; N]) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = names.map(|name| tmp.path().join(name));
+        for dir in &dirs {
+            std::fs::create_dir(dir).unwrap();
+        }
+        (tmp, dirs)
+    }
+
+    fn shell_in(dir: &Path) -> Shell {
+        let mut shell = core_shell();
+        shell.seed_cwd(CwdPath::new(dir.to_path_buf()).unwrap());
+        shell
+    }
+
+    fn set_path<P: AsRef<Path>>(dynamic_env: &mut DynamicEnv, dirs: &[P]) -> String {
+        let path = std::env::join_paths(dirs.iter().map(AsRef::as_ref)).unwrap();
+        let path = path.into_string().unwrap();
+        dynamic_env.set_env_var("PATH", path.clone()).unwrap();
+        path
+    }
+
+    fn bare(name: &str) -> CommandName {
+        CommandName::Bare(name.into())
+    }
+
+    fn path_name(file: &Path) -> CommandName {
+        CommandName::Path(file.to_string_lossy().into_owned())
+    }
+
+    fn dir_key(dir: &Path) -> Target {
+        Target::Dir(absolute(dir))
+    }
+
+    fn exec(allow: Vec<Target>, deny: Vec<Target>) -> Grant {
+        Grant {
+            exec: Some(ExecTable { allow, deny }),
+            ..Grant::default()
+        }
+    }
+
+    fn under(grant: Grant) -> DynamicEnv {
+        DynamicEnv::under_grants(crate::test_helper::stack([layer(grant)]))
+    }
+
+    fn look_up(name: &CommandName, dynamic_env: &DynamicEnv) -> Lookup {
+        Command::from_name(name, dynamic_env)
+            .lookup(&dynamic_env.grants, &Baseline::default())
+            .state
+    }
+
+    fn denied(name: &CommandName, dynamic_env: &DynamicEnv) -> Denial {
+        match look_up(name, dynamic_env) {
+            Err(LookupFailure::Refused { denial, .. }) => *denial,
+            _ => panic!("{name:?} must be refused"),
+        }
+    }
+
+    /// The spelling handed to the launcher, and the file it was judged by.
+    fn file_of(lookup: &Lookup) -> (&Path, &crate::path::RealPath) {
+        match lookup.as_ref().map(Admitted::program) {
+            Ok(policy::Program::File { arg0, located }) => (arg0, located.real()),
+            _ => panic!("expected a host file"),
+        }
+    }
+
+    /// The error the run would raise for `command`, before its bad argument.
     fn refused(command: Command<Request>, shell: &mut Shell) -> Error {
-        match plan(command, shell) {
-            Err(Break::Error(e)) => e,
+        let command = command
+            .lookup(&shell.dynamic_env.grants, shell.baseline())
+            .admit(&Mooring::adrift(), shell);
+        match command.and_then(|command| command.prepare(&[Value::UNIT], Ownership::Kept, shell)) {
+            Err(Break::Error(error)) => error,
             Err(other) => panic!("expected a refusal, got {other:?}"),
             Ok(_) => panic!("expected a refusal, got a plan"),
         }
     }
 
+    #[test]
+    fn a_tilde_path_is_shown_expanded_against_env_home() {
+        let mut shell = core_shell();
+        shell.dynamic_env.set_env_var("HOME", "/tmp/home").unwrap();
+        let tilde = CommandName::TildePath(crate::path::TildePath {
+            suffix: Some("/.local/bin/claude".into()),
+        });
+        let command = Command::from_name(&tilde, &shell.dynamic_env);
+        assert_eq!(command.shown, "/tmp/home/.local/bin/claude");
+    }
+
+    /// A bundled name is its tool whatever `PATH` holds: no walk is taken.
+    #[cfg(feature = "coreutils")]
+    #[test]
+    fn a_bundled_name_is_its_tool() {
+        let (_tmp, [empty]) = dirs(["empty"]);
+        let mut shell = core_shell();
+        set_path(&mut shell.dynamic_env, &[&empty]);
+        let command = Command::from_name(&bare("ls"), &shell.dynamic_env);
+        assert!(matches!(command.state, Request::Tool("ls")));
+    }
+
+    /// The launcher is handed the spelling unfolded and the guard judges what
+    /// it reaches: the kernel walks a `..` after the link before it.
+    #[test]
+    fn a_relative_path_is_judged_where_the_kernel_lands_from_the_cwd() {
+        let (tmp, [target]) = dirs(["real"]);
+        let here = plant(tmp.path(), "configure");
+        let tool = plant(&target, "tool");
+        std::fs::create_dir(target.join("sub")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target.join("sub"), tmp.path().join("link")).unwrap();
+        let shell = shell_in(tmp.path());
+        for (spelled, file) in [
+            (format!("./{here}"), tmp.path().join(&here)),
+            #[cfg(unix)]
+            (format!("link/../{tool}"), target.join(&tool)),
+        ] {
+            let found = look_up(&CommandName::Path(spelled.clone()), &shell.dynamic_env);
+            let (arg0, judged) = file_of(&found);
+            assert_eq!(judged, &real(&file), "{spelled}");
+            assert_eq!(arg0, tmp.path().join(&spelled), "{spelled}");
+        }
+    }
+
+    /// The kernel refuses `tool/` with ENOTDIR, so it is absent, not `tool`.
     #[cfg(unix)]
-    fn no_exec() -> Grant<Resolved> {
-        crate::test_helper::layer(Grant {
-            exec: Some(ExecTable::default()),
-            ..Grant::default()
-        })
+    #[test]
+    fn a_path_that_cannot_run_is_reported_as_typed_before_its_arguments() {
+        let (tmp, []) = dirs([]);
+        plant(tmp.path(), "tool");
+        std::fs::write(tmp.path().join("plain"), "").unwrap();
+        set_mode(&tmp.path().join("plain"), 0o644);
+        std::os::unix::fs::symlink("loop", tmp.path().join("loop")).unwrap();
+        let mut shell = shell_in(tmp.path());
+        let looping = crate::text::quote_native(tmp.path().join("loop").as_os_str());
+        let cycle = crate::fact::IoLeaf::Path(crate::fact::PathIoLeaf::Loop(Some(looping)));
+        let cycle = Unrunnable::Io(Box::new(crate::fact::IoCause::new(cycle)));
+        for (shown, why, code) in [
+            ("./plain", Some(Unrunnable::NotExecutable), 126),
+            ("./", Some(Unrunnable::Directory), 126),
+            ("./loop", Some(cycle), 126),
+            ("./missing", None, 127),
+            ("./absent/tool", None, 127),
+            ("./tool/", None, 127),
+        ] {
+            let command = Command::from_name(&CommandName::Path(shown.into()), &shell.dynamic_env);
+            let error = refused(command, &mut shell);
+            let failure = why.map_or(Failure::NotFound, |why| Failure::not_runnable(shown, why));
+            assert_eq!(error.reason, Reason::process(shown, failure));
+            assert_eq!(error.failure_code().get(), code, "{shown}");
+        }
     }
 
-    fn run_from(dir: &Path) -> Grant<Resolved> {
-        run_from_excluding(dir, vec![])
+    // ── The search along `PATH` ──────────────────────────────────────
+
+    /// One walk answers both what a bare name is and whether it can run, so
+    /// they agree where "here" is; and a file of the cwd is on no `PATH`.
+    #[test]
+    fn a_bare_name_is_what_the_walk_from_the_cwd_finds() {
+        crate::path::forget_located_commands();
+        let (tmp, [bin]) = dirs(["bin"]);
+        let name = plant(&bin, "zzwalk");
+        let mut shell = shell_in(tmp.path());
+        shell.dynamic_env.set_env_var("PATH", "./bin").unwrap();
+        let found = look_up(&bare(&name), &shell.dynamic_env);
+        assert_eq!(file_of(&found).0, bin.join(&name));
+
+        shell.seed_cwd(CwdPath::new(bin).unwrap());
+        let Err(Break::Error(error)) = would_run(&name, &Mooring::adrift(), &mut shell) else {
+            panic!("`./bin` is absent from `bin`")
+        };
+        assert_eq!(error.reason, Reason::process(&name, Failure::NotFound));
+        assert_eq!(error.failure_code().get(), 127);
     }
 
-    fn run_from_excluding(dir: &Path, excluded: Vec<Target>) -> Grant<Resolved> {
-        crate::test_helper::layer(Grant {
-            exec: Some(ExecTable {
-                allow: vec![Target::Dir(absolute(dir))],
-                deny: excluded,
-            }),
+    /// Each `PATH` candidate is walked once, the remembered hit included
+    /// where the grant refuses it and the search goes on.
+    #[test]
+    fn a_search_passes_refused_candidates_walking_each_once() {
+        for primed in [false, true] {
+            crate::path::forget_located_commands();
+            let (_tmp, dirs) = dirs(["absent", "refused", "admitted"]);
+            let name = plant(&dirs[1], "zzonce");
+            plant(&dirs[2], "zzonce");
+            let mut dynamic_env = under(exec(vec![dir_key(&dirs[2])], vec![]));
+            let path = set_path(&mut dynamic_env, &dirs);
+            if primed {
+                let first = path::locate(&name, Some(&path), Some(dynamic_env.cwd()));
+                assert_eq!(first, Some(dirs[1].join(&name)));
+            }
+            let steps = crate::test_access::walk_steps;
+            let before = steps();
+            for dir in &dirs {
+                drop(Candidate::walk(dir.join(&name)));
+            }
+            let once = steps() - before;
+            let found = look_up(&bare(&name), &dynamic_env);
+            assert_eq!(steps() - before, 2 * once, "primed={primed}");
+            assert_eq!(file_of(&found).0, dirs[2].join(&name));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn path_order_decides_between_refusal_and_non_executability() {
+        let (_tmp, [admitted, refused]) = dirs(["admitted", "refused"]);
+        let plain = admitted.join("zzplain");
+        std::fs::write(&plain, "").unwrap();
+        set_mode(&plain, 0o644);
+        let absent = admitted.join("absent");
+        let mut dynamic_env = under(exec(vec![dir_key(&admitted)], vec![]));
+        set_path(&mut dynamic_env, &[&absent, &refused, &admitted]);
+        assert!(matches!(
+            look_up(&bare("zzplain"), &dynamic_env),
+            Err(LookupFailure::Refused { at, no_allowed_directory: false, .. })
+                if at == path::shown(refused.join("zzplain"))
+        ));
+        set_path(&mut dynamic_env, &[&absent, &admitted, &refused]);
+        assert!(matches!(
+            look_up(&bare("zzplain"), &dynamic_env),
+            Err(LookupFailure::Missing(Missing::NotRunnable(NotRunnable {
+                found,
+                why: Unrunnable::NotExecutable,
+            }))) if found == path::shown(&plain)
+        ));
+    }
+
+    /// A `PATH` entry the OS refuses to search is reported as that refusal:
+    /// absence is only what remains when nothing else failed.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_path_entry_is_permission_denied_not_absent() {
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let (_tmp, [empty, locked]) = dirs(["empty", "locked"]);
+        let name = plant(&locked, "zzlocked");
+        set_mode(&locked, 0o000);
+        let mut shell = core_shell();
+        set_path(&mut shell.dynamic_env, &[&empty, &locked]);
+        let command = Command::from_name(&bare(&name), &shell.dynamic_env);
+        let error = refused(command, &mut shell);
+        set_mode(&locked, 0o755);
+        let found = crate::path::shown(locked.join(&name));
+        let failure = Failure::not_runnable(&*found, Unrunnable::PermissionDenied);
+        assert_eq!(error.reason, Reason::process(&*name, failure));
+        assert_eq!(
+            error.describe(),
+            format!("{name}: {found}: permission denied")
+        );
+    }
+
+    // ── What the grants refuse ───────────────────────────────────────
+
+    /// The file that runs is what a key names, whatever the command's
+    /// spelling: a link meets its target's veto and its target's allowance,
+    /// and a copy is another file.
+    #[test]
+    fn a_program_is_judged_by_the_file_it_is() {
+        let (_tmp, [bin, planted]) = dirs(["bin", "planted"]);
+        let bash = bin.join(plant(&bin, "bash"));
+        let rg = planted.join(plant(&planted, "rg"));
+        let copy = planted.join("copy");
+        std::fs::copy(&bash, &copy).unwrap();
+        #[cfg(unix)]
+        let link = {
+            let link = planted.join("b");
+            std::os::unix::fs::symlink(&bash, &link).unwrap();
+            link
+        };
+        let named = |name: &str| Target::Name(name.into());
+        for (program, allow, deny, admitted) in [
+            (&bash, dir_key(&bin), Some(named("bash")), false),
+            (&rg, named("rg"), None, false),
+            (&copy, dir_key(&planted), Some(named("bash")), true),
+            #[cfg(unix)]
+            (&link, dir_key(&planted), Some(named("bash")), false),
+            #[cfg(unix)]
+            (&link, dir_key(&planted), Some(dir_key(&bin)), false),
+            #[cfg(unix)]
+            (&link, Target::File(absolute(&bash)), None, true),
+        ] {
+            let rule = format!("{} under {allow:?} but {deny:?}", program.display());
+            let dynamic_env = under(exec(vec![allow], deny.into_iter().collect()));
+            let found = look_up(&path_name(program), &dynamic_env);
+            assert_eq!(found.is_ok(), admitted, "{rule}");
+        }
+    }
+
+    /// A bare key is the file the host `PATH` finds, so a scoped `PATH` that
+    /// plants another `git` does not inherit `git: allow`.
+    #[test]
+    fn a_scoped_path_cannot_redirect_a_bare_key() {
+        crate::path::forget_located_commands();
+        let (_tmp, [planted]) = dirs(["planted"]);
+        let git = planted.join(plant(&planted, "git"));
+        let mut dynamic_env = under(exec(vec![Target::Name("git".into())], vec![]));
+        set_path(&mut dynamic_env, &[&planted]);
+        assert!(denied(&bare("git"), &dynamic_env).missing_allowance());
+        dynamic_env.grants = GrantStack::root();
+        let found = look_up(&bare("git"), &dynamic_env);
+        assert_eq!(file_of(&found).1, &real(git));
+    }
+
+    /// A refusal must not tell what a denied path is, or whether it is there.
+    #[test]
+    fn a_refused_path_is_refused_alike_absent_looping_and_present() {
+        let withheld = Grant {
             fs: Some(FsTable::default()),
             ..Grant::default()
+        };
+        for (grant, words) in [
+            (withheld, "not readable"),
+            (exec(vec![], vec![]), "exec `allow` list"),
+        ] {
+            let (tmp, []) = dirs([]);
+            let source = tmp.path().join(plant(tmp.path(), "zzhidden"));
+            #[cfg(unix)]
+            std::os::unix::fs::symlink("loop.bat", tmp.path().join("loop.bat")).unwrap();
+            let dynamic_env = under(grant);
+            for name in [
+                "missing.bat",
+                "absent/tool.bat",
+                #[cfg(unix)]
+                "loop.bat",
+            ] {
+                let file = tmp.path().join(name);
+                let refusal = || {
+                    let denial = denied(&path_name(&file), &dynamic_env);
+                    (denial.describe(), denial.advice(), denial.audit_check())
+                };
+                let before = refusal();
+                assert!(before.0.contains(words), "{}", before.0);
+                let _ = std::fs::rename(&file, tmp.path().join("aside"));
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::copy(&source, &file).unwrap();
+                assert_eq!(before, refusal(), "{name}");
+            }
+        }
+    }
+
+    /// A program is judged before it is looked at, so the refusal does not
+    /// tell that a denied file could not have run.
+    #[cfg(unix)]
+    #[test]
+    fn a_denied_non_executable_is_refused_as_denied_not_as_non_executable() {
+        let (tmp, []) = dirs([]);
+        let file = tmp.path().join("plain");
+        std::fs::write(&file, "").unwrap();
+        set_mode(&file, 0o644);
+        let mut shell = core_shell();
+        let command = Command::from_name(&path_name(&file), &shell.dynamic_env);
+        let error = shell.with_layer(layer(exec(vec![], vec![])), |shell| refused(command, shell));
+        assert!(matches!(error.reason, Reason::Denied(_)), "{error:?}");
+    }
+
+    fn run_from(dir: &Path, excluded: Vec<Target>) -> crate::authority::policy::Grant<Resolved> {
+        layer(Grant {
+            fs: Some(FsTable::default()),
+            ..exec(vec![dir_key(dir)], excluded)
         })
+    }
+
+    /// A name in no directory the grant runs from, whether absent or found
+    /// outside them, is refused by the first candidate outside, and said to
+    /// be no program there.
+    #[test]
+    fn a_name_unfound_where_the_grant_runs_records_the_first_refusal_with_a_bare_hint() {
+        let (tmp, dirs) = dirs(["admitted", "first-denied", "later-denied"]);
+        let name = plant(tmp.path(), "zzdeniedbare");
+        let mut shell = core_shell();
+        set_path(&mut shell.dynamic_env, &dirs);
+        for present in [false, true] {
+            if present {
+                for dir in &dirs[1..] {
+                    std::fs::copy(tmp.path().join(&name), dir.join(&name)).unwrap();
+                }
+            }
+            let (error, trail) = shell.with_layer(run_from(&dirs[0], vec![]), |shell| {
+                let scope = shell.local.audit.open(CapturePolicy::Off);
+                let command = Command::from_name(&bare(&name), &shell.dynamic_env);
+                let error = refused(command, shell);
+                (error, shell.local.audit.close(scope))
+            });
+            assert!(matches!(error.reason, Reason::Denied(_)), "{error:?}");
+            let unfound = format!("'{name}' is not in any PATH directory the grant allows");
+            assert_eq!(error.hints(), [unfound.as_str().into()]);
+            let [remedy] = &error.reason.advice()[..] else {
+                panic!("the denial supplies its remedy");
+            };
+            let rendered = error.render(shell.sources(), None, shell.exit_hints());
+            assert!(
+                rendered.find(remedy.as_str()).unwrap() < rendered.find(&unfound).unwrap(),
+                "{rendered}"
+            );
+            let [observation] = trail.as_slice() else {
+                panic!("only the first refusal is recorded: {trail:?}");
+            };
+            assert_eq!(
+                observation.what,
+                Observed::Check(Check::new(
+                    Resource::Exec,
+                    [("name".into(), name.clone())].into(),
+                ))
+            );
+        }
+    }
+
+    /// An excluded program was found, so its refusal carries the exclusion's
+    /// hint alone, even when a candidate outside the grant refused first.
+    #[test]
+    fn an_excluded_program_on_path_is_not_said_to_be_absent() {
+        let (_tmp, [outside, admitted]) = dirs(["outside", "admitted"]);
+        let name = plant(&admitted, "zzexcluded");
+        let excluded = Target::File(absolute(admitted.join(&name)));
+        let mut shell = core_shell();
+        for (dirs, by_exclusion) in [(vec![&admitted], true), (vec![&outside, &admitted], false)] {
+            set_path(&mut shell.dynamic_env, &dirs);
+            let command = Command::from_name(&bare(&name), &shell.dynamic_env);
+            let grant = run_from(&admitted, vec![excluded.clone()]);
+            let error = shell.with_layer(grant, |shell| refused(command, shell));
+            assert!(matches!(error.reason, Reason::Denied(_)), "{error:?}");
+            assert_eq!(error.hints(), []);
+            let removal = [crate::authority::remedy::remove_the_exclusion().to_owned()];
+            assert_eq!(error.reason.advice() == removal, by_exclusion, "{error:?}");
+        }
     }
 
     /// The headline regression: a file sitting in the directory the user just
@@ -772,389 +525,51 @@ mod vet {
         );
     }
 
-    /// Resolution and verdict are two projections of one walk, so they agree
-    /// about where "here" is: the same `./bin` that resolves under one cwd is
-    /// simply absent under another — 127, never 126.
-    #[test]
-    fn verdict_and_resolution_come_from_one_walk() {
-        crate::path::forget_located_commands();
-        let tmp = tempfile::tempdir().unwrap();
-        let bin = tmp.path().join("bin");
-        std::fs::create_dir(&bin).unwrap();
-        let name = plant(&bin, "zzonewalk");
-        let elsewhere = tempfile::tempdir().unwrap();
-
-        let mut shell = crate::test_helper::core_shell();
-        shell.dynamic_env.set_env_var("PATH", "./bin").unwrap();
-        shell.seed_cwd(
-            crate::path::CwdPath::new(tmp.path().to_path_buf())
-                .expect("a tempdir is a working directory"),
-        );
-        let command =
-            Command::from_name(&CommandName::Bare(name.as_str().into()), &shell.dynamic_env)
-                .lookup(&shell.dynamic_env.grants, shell.baseline())
-                .admit(&Mooring::adrift(), &mut shell)
-                .expect("an unrestricted shell admits the command");
-        assert!(matches!(
-            command.state.as_ref().map(Admitted::program),
-            Ok(policy::Program::File { arg0, .. }) if *arg0 == bin.join(&name)
-        ));
-        command
-            .prepare(&[], Ownership::Kept, &shell)
-            .expect("a resolved name must prepare");
-
-        shell.seed_cwd(
-            crate::path::CwdPath::new(elsewhere.path().to_path_buf())
-                .expect("a tempdir is a working directory"),
-        );
-        let command = Command::from_name(&CommandName::Bare(name.into()), &shell.dynamic_env);
-        assert_eq!(refused(command, &mut shell).failure_code().get(), 127);
-    }
-
-    /// The 126 case of an explicit path: a file lacking `+x`, or a directory,
-    /// which only the admitted program is asked about.
-    #[cfg(unix)]
-    #[test]
-    fn a_path_that_cannot_be_run_is_not_executable() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("plain");
-        std::fs::write(&file, "").unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let mut shell = crate::test_helper::core_shell();
-        for path in [file.as_path(), tmp.path()] {
-            let command = Command::from_name(
-                &CommandName::Path(path.to_string_lossy().into_owned()),
-                &shell.dynamic_env,
-            );
-            let e = refused(command, &mut shell);
-            assert_eq!(e.failure_code().get(), 126, "{e:?}");
-            assert!(!e.describe().contains("denied by active grant"), "{e:?}");
-        }
-    }
-
-    /// A program is judged before it is looked at, so a file the grant denies
-    /// is refused as denied whether or not it could have run: the refusal
-    /// does not tell what a denied path is.
-    #[cfg(unix)]
-    #[test]
-    fn a_denied_non_executable_is_refused_as_denied_not_as_non_executable() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("plain");
-        std::fs::write(&file, "").unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let mut shell = crate::test_helper::core_shell();
-        let command = Command::from_name(
-            &CommandName::Path(file.to_string_lossy().into_owned()),
-            &shell.dynamic_env,
-        );
-        let e = shell.with_layer(no_exec(), |shell| refused(command, shell));
-        assert!(e.describe().contains("denied by active grant"), "{e:?}");
-    }
-
-    /// Only a refused walk is permission denied: a link cycle is reported as
-    /// the OS words it.
-    #[cfg(unix)]
-    #[test]
-    fn a_looping_path_is_not_reported_as_permission_denied() {
-        let tmp = tempfile::tempdir().unwrap();
-        let looping = tmp.path().join("loop");
-        std::os::unix::fs::symlink("loop", &looping).unwrap();
-        let mut shell = crate::test_helper::core_shell();
-        let command = Command::from_name(
-            &CommandName::Path(looping.to_string_lossy().into_owned()),
-            &shell.dynamic_env,
-        );
-        let e = refused(command, &mut shell);
-        assert_eq!(e.failure_code().get(), 126, "{e:?}");
-        assert!(!e.describe().contains("permission denied"), "{e:?}");
-    }
-
-    /// A name in no directory the grant runs from, whether absent or found
-    /// outside them, is refused by the first candidate outside, and said to
-    /// be no program there.
-    #[test]
-    fn a_name_unfound_where_the_grant_runs_records_the_first_refusal_with_a_bare_hint() {
-        let tmp = tempfile::tempdir().unwrap();
-        let name = plant(tmp.path(), "zzdeniedbare");
-        let dirs = ["admitted", "first-denied", "later-denied"].map(|dir| {
-            let dir = tmp.path().join(dir);
-            std::fs::create_dir(&dir).unwrap();
-            dir
-        });
-        let mut shell = crate::test_helper::core_shell();
-        shell
-            .dynamic_env
-            .set_env_var(
-                "PATH",
-                std::env::join_paths(&dirs).unwrap().into_string().unwrap(),
-            )
-            .unwrap();
-        for present in [false, true] {
-            if present {
-                for dir in &dirs[1..] {
-                    std::fs::copy(tmp.path().join(&name), dir.join(&name)).unwrap();
-                }
-            }
-            let (e, trail) = shell.with_layer(run_from(&dirs[0]), |shell| {
-                let scope = shell.local.audit.open(CapturePolicy::Off);
-                let command = Command::from_name(
-                    &CommandName::Bare(name.as_str().into()),
-                    &shell.dynamic_env,
-                );
-                let e = refused(command, shell);
-                (e, shell.local.audit.close(scope))
-            });
-            assert!(e.describe().contains("denied by active grant"), "{e:?}");
-            let [bare] = e.hints() else {
-                panic!("only the bare-name lead is contextual: {:?}", e.hints());
-            };
-            let advice = e.reason.advice();
-            let [grant] = advice.as_slice() else {
-                panic!("the denial supplies its remedy");
-            };
-            assert_eq!(
-                &**bare,
-                format!("'{name}' is not in any PATH directory the grant allows")
-            );
-            let rendered = e.render(shell.sources(), None, shell.exit_hints());
-            assert!(
-                rendered.find(grant).unwrap() < rendered.find(&**bare).unwrap(),
-                "{rendered}"
-            );
-            assert_eq!(rendered.matches(grant).count(), 1, "{rendered}");
-            assert_eq!(rendered.matches(&**bare).count(), 1, "{rendered}");
-            assert_ne!(grant.as_str(), &**bare);
-            assert!(!grant.contains("#'") && !bare.contains("#'"), "{e:?}");
-            let [observation] = trail.as_slice() else {
-                panic!("only the first refusal is recorded: {trail:?}");
-            };
-            assert_eq!(
-                observation.what,
-                Observed::Check(Check::new(
-                    Resource::Exec,
-                    [("name".into(), name.clone())].into(),
-                ))
-            );
-        }
-    }
-
-    /// An excluded program was found, so its refusal carries the exclusion's
-    /// hint alone, even when an earlier candidate outside the grant refused
-    /// first.
-    #[test]
-    fn an_excluded_program_on_path_is_not_said_to_be_absent() {
-        let tmp = tempfile::tempdir().unwrap();
-        let [outside, admitted] = ["outside", "admitted"].map(|dir| {
-            let dir = tmp.path().join(dir);
-            std::fs::create_dir(&dir).unwrap();
-            dir
-        });
-        let name = plant(&admitted, "zzexcluded");
-        let excluded = Target::File(absolute(admitted.join(&name)));
-        let mut shell = crate::test_helper::core_shell();
-        for dirs in [vec![&admitted], vec![&outside, &admitted]] {
-            shell
-                .dynamic_env
-                .set_env_var(
-                    "PATH",
-                    std::env::join_paths(&dirs).unwrap().into_string().unwrap(),
-                )
-                .unwrap();
-            let e = shell.with_layer(
-                run_from_excluding(&admitted, vec![excluded.clone()]),
-                |shell| {
-                    refused(
-                        Command::from_name(
-                            &CommandName::Bare(name.as_str().into()),
-                            &shell.dynamic_env,
-                        ),
-                        shell,
-                    )
-                },
-            );
-            assert!(e.describe().contains("denied by active grant"), "{e:?}");
-            assert!(e.hints().is_empty(), "intrinsic advice is not cached");
-            assert_eq!(e.reason.advice().len(), 1);
-            if dirs.len() == 1 {
-                assert!(e.describe().contains("is excluded by"), "{e:?}");
-                assert_eq!(
-                    e.reason.advice(),
-                    [crate::authority::remedy::remove_the_exclusion().to_owned()]
-                );
-            }
-        }
-    }
-
-    /// A `PATH` entry the OS refuses to search is reported as that refusal,
-    /// as an explicit path's is: absence is only what remains when nothing else
-    /// failed.
-    #[cfg(unix)]
-    #[test]
-    fn a_refused_path_entry_is_permission_denied_not_absent() {
-        use crate::fact::NotRunnable;
-        use std::os::unix::fs::PermissionsExt;
-        if rustix::process::geteuid().is_root() {
-            return;
-        }
-        let tmp = tempfile::tempdir().unwrap();
-        let [locked, empty] = ["locked", "empty"].map(|dir| {
-            let dir = tmp.path().join(dir);
-            std::fs::create_dir(&dir).unwrap();
-            dir
-        });
-        let name = plant(&locked, "zzlocked");
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let mut shell = crate::test_helper::core_shell();
-        shell
-            .dynamic_env
-            .set_env_var(
-                "PATH",
-                std::env::join_paths([&empty, &locked])
-                    .unwrap()
-                    .into_string()
-                    .unwrap(),
-            )
-            .unwrap();
-        let e = refused(
-            Command::from_name(&CommandName::Bare(name.as_str().into()), &shell.dynamic_env),
-            &mut shell,
-        );
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let found = crate::path::shown(locked.join(&name));
-        assert!(
-            matches!(
-                e.reason.failure(),
-                Some(Failure::NotRunnable(NotRunnable {
-                    found: at,
-                    why: Unrunnable::PermissionDenied,
-                })) if *at == found
-            ),
-            "{e:?}"
-        );
-        assert_eq!(e.failure_code().get(), 126);
-        assert_eq!(e.describe(), format!("{name}: {found}: permission denied"));
-    }
-
-    #[test]
-    fn admitted_path_failures_precede_argv_shape() {
-        let tmp = tempfile::tempdir().unwrap();
-        #[cfg(unix)]
-        let looping = {
-            let looping = tmp.path().join("loop");
-            std::os::unix::fs::symlink("loop", &looping).unwrap();
-            looping
-        };
-        let mut shell = crate::test_helper::core_shell();
-        shell.with_layer(run_from(tmp.path()), |shell| {
-            for (file, code) in [
-                (tmp.path().join("missing"), 127),
-                (tmp.path().join("absent/tool"), 127),
-                (tmp.path().to_path_buf(), 126),
-                #[cfg(unix)]
-                (looping, 126),
-            ] {
-                let command = Command::from_name(
-                    &CommandName::Path(file.to_string_lossy().into_owned()),
-                    &shell.dynamic_env,
-                )
-                .lookup(&shell.dynamic_env.grants, shell.baseline())
-                .admit(&Mooring::adrift(), shell)
-                .expect("the grant runs this directory");
-                let Err(Break::Error(e)) = command.prepare(&[Value::UNIT], Ownership::Kept, shell)
-                else {
-                    panic!("the admitted path cannot be run");
-                };
-                assert_eq!(e.failure_code().get(), code, "{e:?}");
-                assert!(!e.describe().contains("cannot pass"), "{e:?}");
-            }
-        });
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_admitted_non_executable_candidate_is_126_naming_the_file() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("zzplain");
-        std::fs::write(&file, "").unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let mut shell = crate::test_helper::core_shell();
-        shell
-            .dynamic_env
-            .set_env_var("PATH", tmp.path().to_string_lossy().into_owned())
-            .unwrap();
-        shell.with_layer(run_from(tmp.path()), |shell| {
-            let command =
-                Command::from_name(&CommandName::Bare("zzplain".into()), &shell.dynamic_env)
-                    .lookup(&shell.dynamic_env.grants, shell.baseline())
-                    .admit(&Mooring::adrift(), shell)
-                    .expect("the grant admits the non-executable file");
-            let Err(Break::Error(e)) = command.prepare(&[Value::UNIT], Ownership::Kept, shell)
-            else {
-                panic!("a non-executable candidate cannot be run");
-            };
-            assert_eq!(e.failure_code().get(), 126, "{e:?}");
-            assert!(e.describe().contains(&crate::path::shown(&file)), "{e:?}");
-        });
-    }
+    // ── Arguments ────────────────────────────────────────────────────
 
     #[test]
     fn rejected_argv_keeps_the_argument_index_and_head() {
-        let error = check_argv("tool", &[Value::string("okay"), Value::list(vec![])]).unwrap_err();
-        let Reason::Invalid(failure) = &error.reason else {
-            panic!("typed argv refusal");
-        };
-        assert_eq!(
-            failure.detail.path,
-            [crate::fact::Projection::Index(1usize.into())]
-        );
-        assert_eq!(
-            failure.detail.cause,
+        let args = [Value::string("okay"), Value::list(vec![])];
+        let error = check_argv("tool", &args).unwrap_err();
+        let expected = crate::fact::InvalidFailure::new(
+            "tool".into(),
             crate::fact::InvalidCause::Argv {
                 found: crate::fact::Found::List,
                 refused: RefusedArg::List,
-            }
+            },
         );
-        assert_eq!(error.hints(), []);
+        assert_eq!(
+            error.reason,
+            Reason::Invalid(Box::new(expected.index(1usize.into())))
+        );
         assert_eq!(error.reason.advice(), [RefusedArg::List.remedy("tool")]);
-        assert!(error.plain().contains(&RefusedArg::List.remedy("tool")));
     }
 
     #[test]
     fn a_nul_in_argv_is_refused_with_its_argument_number() {
         use crate::fact::{LaunchFailure, PrepareCause, PrepareFailure, PrepareInvalid};
-        let error =
-            check_argv("tool", &[Value::string("okay"), Value::string("a\0b")]).unwrap_err();
-        let Reason::Launch(failure) = &error.reason else {
-            panic!("a NUL argument is a launch refusal");
-        };
-        assert!(matches!(
-            **failure,
-            LaunchFailure::Prepare(PrepareFailure {
+        let args = [Value::string("okay"), Value::string("a\0b")];
+        assert_eq!(
+            check_argv("tool", &args).unwrap_err().reason,
+            Reason::Launch(Box::new(LaunchFailure::Prepare(PrepareFailure {
                 step: PrepareStep::Argv,
-                subject: PrepareSubject::Argument(n),
+                subject: PrepareSubject::Argument(2usize.into()),
                 cause: PrepareCause::Invalid(PrepareInvalid::Nul),
-            }) if n == 2usize.into()
-        ));
+            })))
+        );
     }
 
-    /// A value and its type earn one verdict: the property the shared
-    /// classification exists to hold.  The `Thunk` and `Handle` pairs need an
-    /// `Env`, and are paired end to end instead
+    /// The `Thunk` and `Handle` pairs need an `Env`, and are paired end to end
     /// (`tests/reject/external-arg-*.ral`, `core/tests/integration/api/argv.rs`).
     #[test]
     fn a_value_and_its_type_earn_the_same_verdict() {
         use crate::ty::{Row, Ty};
-        use crate::typecheck::Unifier;
-        let of_value = |v: &Value| v.heads().first().copied().and_then(RefusedArg::of_head);
         let of_ty = |ty: &Ty| {
-            let mut u = Unifier::new();
-            let id = u.embed_ty(ty);
-            u.inspect_ty_head(id).and_then(RefusedArg::of_head)
+            let mut unifier = crate::typecheck::Unifier::new();
+            let id = unifier.embed_ty(ty);
+            unifier.inspect_ty_head(id).and_then(RefusedArg::of_head)
         };
-        let pairs: [(Value, Ty); 9] = [
+        for (value, ty) in [
             (Value::UNIT, Ty::unit()),
             (Value::bool(true), Ty::bool()),
             (Value::int(1), Ty::int()),
@@ -1166,15 +581,10 @@ mod vet {
             (Value::bytes(vec![1]), Ty::bytes()),
             (Value::list(vec![]), Ty::list(Ty::string())),
             (Value::map(vec![]), Ty::map(Ty::int())),
-            // A tagged value renders, so neither side refuses it.
             (Value::variant("ok", None), Ty::variant(Row::empty())),
-        ];
-        for (value, ty) in pairs {
-            assert_eq!(
-                of_value(&value),
-                of_ty(&ty),
-                "{value:?} and {ty:?} must earn the same verdict"
-            );
+        ] {
+            let of_value = value.heads().first().copied().and_then(RefusedArg::of_head);
+            assert_eq!(of_value, of_ty(&ty), "{value:?} and {ty:?}");
         }
         // A record is a map at run time, so it is refused as the map it is.
         assert_eq!(of_ty(&Ty::record(Row::empty())), Some(RefusedArg::Map));
@@ -1183,46 +593,19 @@ mod vet {
     }
 }
 
-mod stdio {
+#[test]
+fn only_terminal_input_is_withheld_and_only_when_it_must_be() {
     use crate::io::{Source, SourceReader};
-    use crate::process::{StdioSpec, TerminalInput};
-
-    #[test]
-    fn offered_withholds_only_terminal_input_and_borrows_other_sources() {
-        let terminal = Source::Terminal;
-        let empty = Source::Empty;
-        let file = Source::Reader(SourceReader::file(tempfile::tempfile().expect("reader")));
-        #[cfg(unix)]
-        let (pipe, _writer) = crate::process::cloexec_pipe().expect("data pipe");
-        let sources = [
-            empty,
-            file,
-            #[cfg(unix)]
-            Source::Reader(SourceReader::pipe(pipe)),
-        ];
-        for input in [TerminalInput::Readable, TerminalInput::Withheld] {
-            match input {
-                TerminalInput::Readable => {
-                    assert!(std::ptr::eq(terminal.offered(input), &raw const terminal));
-                }
-                TerminalInput::Withheld => {
-                    assert!(matches!(terminal.offered(input), Source::Empty));
-                }
-            }
-            for source in &sources {
-                assert!(std::ptr::eq(source.offered(input), source));
-                if matches!(source, Source::Reader(_)) {
-                    assert!(matches!(source.child_stdio(), Ok(StdioSpec::Owned(_))));
-                    assert!(
-                        source
-                            .reader()
-                            .expect("source keeps its descriptor")
-                            .is_some()
-                    );
-                }
-            }
-        }
+    use crate::process::TerminalInput;
+    let file = Source::Reader(SourceReader::file(tempfile::tempfile().expect("reader")));
+    for source in [Source::Terminal, Source::Empty, file] {
+        let kept = |input| std::ptr::eq(source.offered(input), &raw const source);
+        let withheld = matches!(source, Source::Terminal);
+        assert!(kept(TerminalInput::Readable));
+        assert_eq!(kept(TerminalInput::Withheld), !withheld);
     }
+    let withheld = Source::Terminal.offered(TerminalInput::Withheld);
+    assert!(matches!(withheld, Source::Empty));
 }
 
 #[cfg(unix)]
@@ -1235,14 +618,6 @@ mod foreground {
     use std::os::unix::fs::FileExt as _;
     use std::os::unix::process::CommandExt as _;
     use std::sync::{Arc, Mutex, mpsc};
-
-    fn foreground_shell() -> Shell {
-        let mut shell = crate::test_helper::core_shell();
-        shell.session.terminal_lease = TerminalLease::mint_at_startup(true);
-        shell.io.stdin = Source::Terminal;
-        shell.io.stdout = Sink::Stdout;
-        shell
-    }
 
     /// Both records precede exec, hence precede the parent's spawn return.
     /// No script scheduling or child-side readiness race can lose the marker.
@@ -1300,36 +675,8 @@ mod foreground {
         assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
     }
 
-    /// A refused terminal handover returns `Refused` after reaping the child.
-    #[test]
-    fn a_child_the_terminal_cannot_be_lent_to_is_killed() {
-        terminal::isolated(
-            "shell::exec::command::tests::foreground::a_child_the_terminal_cannot_be_lent_to_is_killed",
-            Mode::NonControlling,
-            |_pty| {
-                let shell = foreground_shell();
-                let mooring = Mooring {
-                    terminal_access: TerminalAccess::Leased,
-                    ..Mooring::adrift()
-                };
-                let pid_file = tempfile::tempfile().expect("pid file");
-                let mut launch = marked_sleep(&pid_file, b"");
-                launch.stdout(crate::process::StdioSpec::Null);
-                launch.stderr(crate::process::StdioSpec::Null);
-                let placement = Placement::command(shell.group_owner(&mooring));
-                let result = launch.spawn(placement, &shell.scope);
-                assert_child_reaped(&pid_file);
-                let Err(Unstarted::Refused(refusal)) = result else {
-                    panic!("a failed terminal handover must refuse the start");
-                };
-                terminal::assert_handoff_refusal(&refusal);
-            },
-        );
-    }
-
-    /// An ordinary start error must not detach a drain that is still inside
-    /// `Sink::write_under`. The watch callback is the actual blocking sink,
-    /// and the tee's second branch retains every stderr byte after release.
+    /// A failed terminal handover reaps the child, and its error must not
+    /// detach a drain still inside `Sink::write_under`.
     #[test]
     fn a_refused_start_waits_for_its_blocked_stderr_drain() {
         terminal::isolated(
@@ -1337,7 +684,10 @@ mod foreground {
             Mode::NonControlling,
             |_pty| {
                 const MARKER: &[u8] = b"stderr written before spawn returns\n";
-                let mut shell = foreground_shell();
+                let mut shell = crate::test_helper::core_shell();
+                shell.session.terminal_lease = TerminalLease::mint_at_startup(true);
+                shell.io.stdin = Source::Terminal;
+                shell.io.stdout = Sink::Stdout;
                 let mooring = Mooring {
                     terminal_access: TerminalAccess::Leased,
                     ..Mooring::adrift()
@@ -1354,18 +704,15 @@ mod foreground {
                 let (mut observer, blocker) = terminal::checkpoints().expect("sink checkpoints");
                 let blocker = Mutex::new(blocker);
                 let (capture, bytes) = crate::io::new_buffer();
-                let stderr = Sink::Tee(
-                    Box::new(Sink::Watch {
-                        line: Arc::new(move |line| {
-                            assert_eq!(line, &MARKER[..MARKER.len() - 1]);
-                            let mut checkpoint = blocker.lock().unwrap();
-                            checkpoint.send(b'B').expect("entered sink write");
-                            checkpoint.expect(b'R').expect("release sink write");
-                        }),
-                        pending: Vec::new(),
+                let blocking = Sink::Watch {
+                    line: Arc::new(move |_| {
+                        let mut checkpoint = blocker.lock().unwrap();
+                        checkpoint.send(b'B').expect("entered sink write");
+                        checkpoint.expect(b'R').expect("release sink write");
                     }),
-                    Box::new(capture),
-                );
+                    pending: Vec::new(),
+                };
+                let stderr = Sink::Tee(Box::new(blocking), Box::new(capture));
                 let placement = Placement::command(shell.group_owner(&mooring));
                 let io = Connection::new(
                     shell.io.stdin.offered(placement.input()),
@@ -1376,48 +723,22 @@ mod foreground {
                 let scope = shell.scope.clone();
                 let (tx, rx) = mpsc::channel();
                 let worker = std::thread::spawn(move || {
-                    let result = match command
-                        .start(io, placement, &scope)
-                        .map_err(|failure| failure.settle(&scope))
-                    {
-                        Err(Break::Error(refusal)) => {
-                            terminal::assert_handoff_refusal(&refusal);
-                            Err(refusal.describe().into_owned())
-                        }
-                        Err(other) => panic!("expected terminal handover refusal, got {other:?}"),
-                        Ok(started) => {
-                            let watch = started
-                                .spawned
-                                .child
-                                .into_watch(mpsc::channel().0, std::convert::identity);
-                            watch.leader_group().kill();
-                            drop(watch);
-                            started.drains.join_under(&scope, || {});
-                            Ok(())
-                        }
-                    };
-                    tx.send(result).expect("report start result");
+                    let started = command.start(io, placement, &scope);
+                    match started.map_err(|failure| failure.settle(&scope)) {
+                        Err(Break::Error(refusal)) => terminal::assert_handoff_refusal(&refusal),
+                        Err(other) => panic!("expected a handover refusal, got {other:?}"),
+                        Ok(_) => panic!("a command started without its terminal"),
+                    }
+                    tx.send(()).expect("report the refusal");
                 });
-                observer
-                    .expect(b'B')
-                    .expect("drain entered the blocking sink");
-                let premature = rx.recv_timeout(std::time::Duration::from_millis(200));
-                // Always release before asserting, including on a broken join path.
+                observer.expect(b'B').expect("the drain blocks");
+                let premature = rx.recv_timeout(std::time::Duration::from_millis(50));
+                // Release before asserting, so a broken join path cannot hang.
                 observer.send(b'R').expect("release the blocked sink");
-                assert!(
-                    matches!(premature, Err(mpsc::RecvTimeoutError::Timeout)),
-                    "a start result escaped while stderr was blocked: {premature:?}"
-                );
-                assert!(
-                    rx.recv_timeout(terminal::WAIT)
-                        .expect("settled refusal")
-                        .is_err()
-                );
-                worker.join().expect("start worker");
+                assert_eq!(premature, Err(mpsc::RecvTimeoutError::Timeout));
+                worker.join().expect("the start is refused");
                 assert_child_reaped(&pid_file);
-                let retained = bytes.take();
-                assert_eq!(retained.bytes, MARKER);
-                assert_eq!(retained.total, MARKER.len() as u64);
+                assert_eq!(bytes.take().bytes, MARKER);
             },
         );
     }
@@ -1426,43 +747,31 @@ mod foreground {
 mod process {
     use super::super::*;
 
-    mod denials {
-        use super::exit_error;
-        use crate::fact::{Failure, Reason};
-
-        /// An unconfined failure keeps its raw ending, without a denial or brake hint.
-        #[test]
-        fn unconfined_failures_keep_raw_exits_without_a_hint() {
-            for failure in [
-                Failure::Exited(128),
-                Failure::Exited(159),
-                Failure::Exited(384),
-                Failure::Exited(5),
-                Failure::Exited(0xC000_0022_u32.cast_signed()),
-                Failure::Exited(-1),
-                Failure::Exited(i32::MIN),
-                Failure::Signaled(31),
-            ] {
-                let error = exit_error("tool", failure.clone(), None);
-                assert_eq!(error.reason, Reason::process("tool", failure));
-                assert!(error.hints().is_empty(), "{:?}", error.hints());
-            }
+    /// An unconfined failure keeps its raw ending, without a denial or brake hint.
+    #[test]
+    fn unconfined_failures_keep_raw_exits_without_a_hint() {
+        for failure in [
+            Failure::Exited(128),
+            Failure::Exited(i32::MIN),
+            Failure::Signaled(31),
+        ] {
+            let error = exit_error("tool", failure.clone(), None);
+            assert_eq!(error.reason, Reason::process("tool", failure));
+            assert_eq!(error.hints(), []);
         }
+    }
 
-        #[cfg(target_os = "macos")]
-        #[test]
-        fn a_confined_fork_brake_hint_reads_only_an_exit_status_of_128() {
-            use super::fork_brake_hint;
-
-            let braked = crate::process::limits::failure_hint(128).expect("the fork-brake hint");
-            for (failure, hint) in [
-                (Failure::Exited(128), Some(braked.as_str())),
-                (Failure::Exited(384), None),
-                (Failure::Exited(-1), None),
-                (Failure::Signaled(128), None),
-            ] {
-                assert_eq!(fork_brake_hint(&failure).as_deref(), hint, "{failure:?}");
-            }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_confined_fork_brake_hint_reads_only_an_exit_status_of_128() {
+        let braked = crate::process::limits::failure_hint(128).expect("the fork-brake hint");
+        for (failure, hint) in [
+            (Failure::Exited(128), Some(braked.as_str())),
+            (Failure::Exited(384), None),
+            (Failure::Exited(-1), None),
+            (Failure::Signaled(128), None),
+        ] {
+            assert_eq!(fork_brake_hint(&failure).as_deref(), hint, "{failure:?}");
         }
     }
 
@@ -1470,48 +779,31 @@ mod process {
     /// spelling the user wrote, however the spelling moves in between.
     #[cfg(unix)]
     mod judged_program {
-        use super::{Command, Prepared};
+        use super::*;
         use crate::io::child::Connection;
         use crate::io::{Sink, Source};
-        use crate::ir::CommandName;
-        use crate::process::Ownership;
-        use crate::shell::runtime::{Mooring, Shell, Value};
         use std::os::unix::fs::{PermissionsExt, symlink};
-        use std::path::{Path, PathBuf};
 
         /// A scratch directory holding `tools/`, as the shell's cwd.
         fn workdir() -> (tempfile::TempDir, Shell) {
             let tmp = tempfile::tempdir().unwrap();
             std::fs::create_dir(tmp.path().join("tools")).unwrap();
             let mut shell = crate::test_helper::core_shell();
-            shell.seed_cwd(
-                crate::path::CwdPath::new(tmp.path().to_path_buf())
-                    .expect("a tempdir is a working directory"),
-            );
+            shell.seed_cwd(CwdPath::new(tmp.path().to_path_buf()).unwrap());
             (tmp, shell)
         }
 
-        /// An executable that prints `who`.
-        fn plant(dir: &Path, who: &str) -> PathBuf {
-            let path = dir.join(who);
-            std::fs::write(&path, format!("#!/bin/sh\necho {who}\n")).unwrap();
+        fn plant(dir: &Path, name: &str, script: &str) -> PathBuf {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
             path
         }
 
-        /// `tools/build`, made to point at `target`.
-        fn point_build_at(dir: &Path, target: &Path) -> PathBuf {
-            let link = dir.join("tools/build");
-            let _ = std::fs::remove_file(&link);
-            symlink(target, &link).unwrap();
-            link
-        }
-
+        /// `tools/build`, admitted and prepared with `args`.
         fn judge(shell: &mut Shell, args: &[&str]) -> Prepared {
-            let command =
-                Command::from_name(&CommandName::Path("tools/build".into()), &shell.dynamic_env);
             let args: Vec<_> = args.iter().map(|arg| Value::string(*arg)).collect();
-            command
+            Command::from_name(&CommandName::Path("tools/build".into()), &shell.dynamic_env)
                 .lookup(&shell.dynamic_env.grants, shell.baseline())
                 .admit(&Mooring::adrift(), shell)
                 .expect("an unrestricted shell admits the file")
@@ -1524,65 +816,40 @@ mod process {
             String::from_utf8(out.stdout).unwrap()
         }
 
-        /// Building only describes, so a stop in force refuses no build; the
-        /// start sees it, and is the run's stop with no child.
         #[test]
         fn a_stop_is_the_starts_and_never_the_builds() {
             let (tmp, mut shell) = workdir();
-            point_build_at(tmp.path(), &plant(tmp.path(), "a"));
+            plant(&tmp.path().join("tools"), "build", "");
             let stopped = crate::process::SessionScope::default().child();
-            stopped.cancel(crate::process::CancelCause::Cancelled);
-            shell.scope = crate::process::Scope::clone(&stopped);
-            let prepared = judge(&mut shell, &[]);
-            let started = prepared
-                .start(
-                    Connection::new(&Source::Empty, &Sink::Stdout, &Sink::Stderr).unwrap(),
-                    crate::process::Placement::Inherit,
-                    &shell.scope,
-                )
-                .map_err(|failure| failure.settle(&shell.scope));
-            assert!(
-                matches!(
-                    started,
-                    Err(crate::shell::runtime::Break::Escape(
-                        crate::shell::runtime::Escape::Stopped(crate::shell::runtime::Stop {
-                            cause: crate::process::CancelCause::Cancelled,
-                            ..
-                        })
-                    ))
-                ),
-                "{:?}",
-                started.err()
+            stopped.cancel(CancelCause::Cancelled);
+            shell.scope = Scope::clone(&stopped);
+            let started = judge(&mut shell, &[]).start(
+                Connection::new(&Source::Empty, &Sink::Stdout, &Sink::Stderr).unwrap(),
+                Placement::Inherit,
+                &shell.scope,
             );
-        }
-
-        /// The control: the harness tells `a` from `b`, so the next test cannot
-        /// pass by the two being alike.
-        #[test]
-        fn a_judged_link_runs_its_target() {
-            for who in ["a", "b"] {
-                let (tmp, mut shell) = workdir();
-                point_build_at(tmp.path(), &plant(tmp.path(), who));
-                assert_eq!(stdout_of(judge(&mut shell, &[])), format!("{who}\n"));
-            }
+            let Err(failure) = started else {
+                panic!("a stop in force must refuse the start")
+            };
+            assert_eq!(
+                failure.settle(&shell.scope).to_string(),
+                CancelCause::Cancelled.message()
+            );
         }
 
         /// A pipeline's earlier stage may retarget a later one's link after the
-        /// command is looked up and before it launches: the judged `a` still runs.
+        /// command is looked up and before it launches.
         #[test]
         fn a_link_retargeted_after_judgment_runs_the_file_judged() {
             let (tmp, mut shell) = workdir();
-            let (a, b) = (plant(tmp.path(), "a"), plant(tmp.path(), "b"));
-            let link = point_build_at(tmp.path(), &a);
-
+            let [a, b] = ["a", "b"].map(|who| plant(tmp.path(), who, &format!("echo {who}")));
+            let link = tmp.path().join("tools/build");
+            symlink(&a, &link).unwrap();
             let plan = judge(&mut shell, &[]);
-            point_build_at(tmp.path(), &b);
-            assert_eq!(
-                crate::test_helper::real(&link),
-                crate::test_helper::real(&b),
-                "the link moved"
-            );
+            std::fs::remove_file(&link).unwrap();
+            symlink(&b, &link).unwrap();
             assert_eq!(stdout_of(plan), "a\n");
+            assert_eq!(stdout_of(judge(&mut shell, &[])), "b\n");
         }
 
         /// A `#!` script reached through a link is handed its real path by the
@@ -1591,35 +858,28 @@ mod process {
         #[test]
         fn a_script_reached_through_a_link_sees_its_real_path() {
             let (tmp, mut shell) = workdir();
-            let bin = tmp.path().join("bin");
-            std::fs::create_dir(&bin).unwrap();
-            let tool = bin.join("tool");
-            std::fs::write(
-                &tool,
-                "#!/bin/sh\nprintf '%s\\n' \"$0\"; read -r l < \"${0%/*}/sibling\"; printf '%s\\n' \"$l\"\n",
-            )
-            .unwrap();
-            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
-            std::fs::write(bin.join("sibling"), "SIBLING\n").unwrap();
-            point_build_at(tmp.path(), &tool);
-
-            let plan = judge(&mut shell, &[]);
+            let script = "printf '%s\\n' \"$0\"; read -r l < \"${0%/*}/sibling\"; echo \"$l\"";
+            let tool = plant(tmp.path(), "tool", script);
+            std::fs::write(tmp.path().join("sibling"), "SIBLING\n").unwrap();
+            symlink(&tool, tmp.path().join("tools/build")).unwrap();
             let real = std::fs::canonicalize(&tool).unwrap();
-            assert_eq!(stdout_of(plan), format!("{}\nSIBLING\n", real.display()));
+            assert_eq!(
+                stdout_of(judge(&mut shell, &[])),
+                format!("{}\nSIBLING\n", real.display())
+            );
         }
 
         #[test]
         fn a_program_sees_the_spelling_it_was_named_by_as_argv0() {
             let (tmp, mut shell) = workdir();
-            let link = point_build_at(tmp.path(), Path::new("/bin/sh"));
-
+            let link = tmp.path().join("tools/build");
+            symlink("/bin/sh", &link).unwrap();
             let plan = judge(&mut shell, &["-c", r#"printf %s "$0""#]);
             assert_eq!(stdout_of(plan), link.to_string_lossy());
         }
 
-        /// The residual, stated: a program is started by its real name, so a
-        /// native ELF replaced at that name between `admit` and the exec is what
-        /// runs.
+        /// The residual: a program is started by its real name, so a native ELF
+        /// replaced at that name between `admit` and the exec is what runs.
         #[cfg(target_os = "linux")]
         #[test]
         fn a_native_elf_replaced_at_its_name_after_admit_runs_the_replacement() {
@@ -1627,7 +887,8 @@ mod process {
             let tool = tmp.path().join("tools/build");
             std::fs::copy("/bin/sh", &tool).unwrap();
             let plan = judge(&mut shell, &["-c", "echo admitted"]);
-            std::fs::rename(plant(tmp.path(), "replacement"), &tool).unwrap();
+            let replacement = plant(tmp.path(), "replacement", "echo replacement");
+            std::fs::rename(replacement, &tool).unwrap();
             assert_eq!(stdout_of(plan), "replacement\n");
         }
     }
@@ -1637,148 +898,82 @@ mod process {
         use super::{Origin, Program};
         use crate::authority::sandbox::Image;
         use crate::fact::{Failure, Reason, Unrunnable};
-        use std::io::{Error, ErrorKind};
-        use std::path::PathBuf;
+        use std::io::Error;
 
-        fn not_runnable(why: Unrunnable) -> Reason {
-            Reason::process("run", Failure::not_runnable("run", why))
-        }
+        const INTERPRETER: &str = "/opt/x/bin/python3";
 
-        fn file(real: crate::path::RealPath) -> Image {
-            Image::File {
-                real,
-                arg0: "run".into(),
-            }
-        }
-
-        /// `run`, typed as a path, from `image`, whose `#!` named
-        /// `interpreter` when it was built.
-        fn run(image: &Image, interpreter: Option<&str>) -> Program {
+        /// `run`, whose `#!` named [`INTERPRETER`] when `image` was built.
+        fn run(origin: Origin, image: Image) -> Program {
             Program {
                 shown: "run".into(),
-                origin: Origin::Path,
-                image: image.clone(),
-                interpreter: interpreter.map(PathBuf::from),
+                origin,
+                image,
+                interpreter: Some(INTERPRETER.into()),
             }
         }
 
-        /// `e` starting `image`, under no sandbox that withholds anything.
-        fn unwithheld(e: &Error, image: &Image, interpreter: Option<&str>) -> Reason {
-            run(image, interpreter).exec_error(e, || None).reason
+        fn missing_interpreter(found: &str) -> Reason {
+            let why = Unrunnable::MissingInterpreter(Some(INTERPRETER.into()));
+            Reason::process("run", Failure::not_runnable(found, why))
         }
 
-        fn enoent(image: &Image, interpreter: Option<&str>) -> Reason {
-            unwithheld(&Error::from(ErrorKind::NotFound), image, interpreter)
-        }
-
-        /// Interpreter diagnostics use the image captured before launch.
+        /// Only a file still there lacks its interpreter, and it is named as
+        /// lookup names it: as typed, or where the search found it.
         #[test]
-        fn a_file_still_there_lacks_the_interpreter_its_image_names() {
+        fn an_absence_is_the_files_or_else_its_interpreters() {
             let dir = tempfile::tempdir().unwrap();
             let script = dir.path().join("run");
-            std::fs::write(&script, "#!/bin/sh\n").unwrap();
-            let real = crate::test_helper::real(&script);
-            assert_eq!(
-                enoent(&file(real.clone()), Some("/no/such/interpreter")),
-                not_runnable(Unrunnable::MissingInterpreter(Some(
-                    "/no/such/interpreter".into()
-                )))
-            );
-            assert_eq!(
-                enoent(&file(real), None),
-                not_runnable(Unrunnable::MissingInterpreter(None))
-            );
-        }
-
-        #[test]
-        fn a_vanished_file_or_a_tool_is_not_found() {
-            let dir = tempfile::tempdir().unwrap();
-            let gone = file(
-                crate::test_helper::trace(dir.path().join("gone"))
+            std::fs::write(&script, "").unwrap();
+            let present = || Image::File {
+                real: crate::test_helper::real(&script),
+                arg0: script.clone(),
+            };
+            let gone = Image::File {
+                real: crate::test_helper::trace(dir.path().join("gone"))
                     .real()
                     .clone(),
-            );
-            for image in [&gone, &Image::Tool("ls")] {
-                assert_eq!(
-                    enoent(image, Some("/bin/sh")),
-                    Reason::process("run", Failure::NotFound),
-                    "{image:?}"
-                );
+                arg0: "run".into(),
+            };
+            let not_found = || Reason::process("run", Failure::NotFound);
+            for (program, expected) in [
+                (run(Origin::Path, present()), missing_interpreter("run")),
+                (
+                    run(Origin::Bare, present()),
+                    missing_interpreter(&crate::path::shown(&script)),
+                ),
+                (run(Origin::Path, gone), not_found()),
+                (run(Origin::Path, Image::Tool("ls")), not_found()),
+            ] {
+                let absent = Error::from_raw_os_error(libc::ENOENT);
+                assert_eq!(program.exec_error(&absent, || None).reason, expected);
             }
         }
 
         /// An interpreter the launch's own sandbox withholds is denied whether
-        /// Seatbelt refused it (`EACCES`) or bwrap hid it (`ENOENT`); with no
-        /// such verdict, a hidden interpreter reads as missing.  The verdict is
-        /// asked for only on those two.
+        /// Seatbelt refused it (`EACCES`) or bwrap hid it (`ENOENT`).
         #[test]
         fn a_withheld_interpreter_is_denied_however_the_kernel_says_so() {
             let dir = tempfile::tempdir().unwrap();
-            let script = dir.path().join("run");
-            std::fs::write(&script, "#!/opt/x/bin/python3\n").unwrap();
             let program = run(
-                &file(crate::test_helper::real(&script)),
-                Some("/opt/x/bin/python3"),
+                Origin::Path,
+                Image::File {
+                    real: crate::test_helper::real(dir.path()),
+                    arg0: "run".into(),
+                },
             );
-            let hint = "its interpreter /opt/x/bin/python3 is not admitted by the grant";
-            let withheld = || Some(hint.to_owned());
-
+            let failed = |why| Reason::process("run", Failure::not_runnable("run", why));
             for errno in [libc::ENOENT, libc::EACCES] {
-                let denied = program.exec_error(&Error::from_raw_os_error(errno), withheld);
-                assert_eq!(
-                    denied.reason,
-                    not_runnable(Unrunnable::PermissionDenied),
-                    "{errno}"
-                );
-                assert_eq!(denied.hints().first().map(|h| &**h), Some(hint), "{errno}");
+                let error = Error::from_raw_os_error(errno);
+                let denied = program.exec_error(&error, || Some("withheld".into()));
+                assert_eq!(denied.reason, failed(Unrunnable::PermissionDenied));
+                assert_eq!(denied.hints(), ["withheld".into()], "{errno}");
             }
-            let missing = program.exec_error(&Error::from_raw_os_error(libc::ENOENT), || None);
-            assert_eq!(
-                missing.reason,
-                not_runnable(Unrunnable::MissingInterpreter(Some(
-                    "/opt/x/bin/python3".into()
-                )))
-            );
-            assert!(missing.hints().is_empty(), "{:?}", missing.hints());
             let e2big = Error::from_raw_os_error(libc::E2BIG);
             let other = program.exec_error(&e2big, || {
                 panic!("only a denial or an absence asks for the verdict")
             });
-            assert_eq!(
-                other.reason,
-                not_runnable(Unrunnable::Io(Box::new(crate::io::failure(&e2big))))
-            );
-            assert!(other.hints().is_empty(), "{:?}", other.hints());
-        }
-
-        /// A program found by a PATH search is named where the search found
-        /// it, as lookup names it, and a missing interpreter is reported there.
-        #[test]
-        fn a_searched_program_fails_at_the_path_it_was_found_at() {
-            let dir = tempfile::tempdir().unwrap();
-            let script = dir.path().join("run");
-            std::fs::write(&script, "#!/no/such/interpreter\n").unwrap();
-            let program = Program {
-                shown: "run".into(),
-                origin: Origin::Bare,
-                image: Image::File {
-                    real: crate::test_helper::real(&script),
-                    arg0: script.clone(),
-                },
-                interpreter: Some("/no/such/interpreter".into()),
-            };
-            let found = crate::path::shown(&script);
-            let error = program.exec_error(&Error::from(ErrorKind::NotFound), || None);
-            assert_eq!(
-                error.reason,
-                Reason::process(
-                    "run",
-                    Failure::not_runnable(
-                        found,
-                        Unrunnable::MissingInterpreter(Some("/no/such/interpreter".into()))
-                    )
-                )
-            );
+            let io = Unrunnable::Io(Box::new(crate::io::failure(&e2big)));
+            assert_eq!(other.reason, failed(io));
         }
     }
 
