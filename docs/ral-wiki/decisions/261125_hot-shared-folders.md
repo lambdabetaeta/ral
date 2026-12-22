@@ -1,7 +1,7 @@
 ---
 status: active
-verified_at_commit: b94ee5fd
-verified_at_date: 2026-12-14
+verified_at_commit: 1a800c9be
+verified_at_date: 2026-12-22
 anchors: [Share, Shares, Exposure, Outcome, MountError, UnmountError, StopEvidence, Withdrawn, MAX_FOLDERS, Survivors, Mark, FROZEN_BUDGET, REQUEST_PATIENCE, PLUG_PATIENCE, instance_id, Hold, rebind_engine, Tenure, Withdrawal, Proof]
 ---
 
@@ -70,7 +70,7 @@ anchors: [Share, Shares, Exposure, Outcome, MountError, UnmountError, StopEviden
 - `vm-manager`'s public boundary carries the share request, the folder limit, the mount and unmount errors, stop evidence, `Withdrawn`, and the folder name and survivor policy from `guest-abi`.
 - VZ's forced stop is observed: a graceful stop whose force is unconfirmed refuses.
 - The session directory holds VZ's idle share, which teardown and the sweep recognise ([[design/guest-machine#What the host leaves behind|guest-machine]]).
-- Exarch has a fleet barrier, a revocable gate, an end-of-exchange transient and prefaced human posts ([[design/agents|agents]], [[internals/session-record|session-record]]).
+- Exarch has a run-wide hold, a revocable gate, an end-of-exchange transient and prefaced human posts ([[design/agents|agents]], [[internals/session-record|session-record]]).
 
 ## Where
 
@@ -78,6 +78,6 @@ anchors: [Share, Shares, Exposure, Outcome, MountError, UnmountError, StopEviden
 - `ral-guest/src/folders.rs` (staging, the mark, `Vacated`, certified unmount, holder scan), `maintenance.rs` (freeze, thaw, survivors, `FROZEN_BUDGET`), `init/mounts.rs` (the `ral-mounts` thread), `mount.rs` (`/run/ral`, the alias, `/work`).
 - `vm-manager/src/shares.rs` (`Shares`, `Exposure`, `Outcome`, `numbered`, `REQUEST_PATIENCE`, `PLUG_PATIENCE`); `machine.rs` (`MAX_FOLDERS`, `MountError`, `UnmountError`, `StopEvidence`, `Withdrawn`); `spec.rs` (`Share`); `lifecycle.rs` (`SessionDisk::idle`).
 - `vm-manager/src/vz/` (slots, `setShare`, forced stop); `vm-manager/src/openvmm/hypervisor.rs` (`Devices`), `proto.rs` (`add_vpci_virtio_fs`, `remove_vpci`, `instance_id`).
-- `exarch/src/bus/barrier.rs` (`Hold`), `bus/mailbox.rs` (`Gate`, `RebindMode`, `RebindOutcome`), `host.rs` (`try_hold`, `revoke`, `rebind_engine`), `vm.rs` (`Folder::{admit, clear_of, meets, mint}`).
+- `exarch/src/bus/hold.rs` (`Hold`), `bus/mailbox.rs` (`Gate`, `RebindMode`, `RebindOutcome`), `host.rs` (`try_hold`, `revoke`, `rebind_engine`), `vm.rs` (`Folder::{admit, clear_of, meets, mint}`).
 - `desktop/src/assistant/{conversation,gate,runtime,prompt}.rs` (`Tenure`, `judge`, the gate, `Proof`, `preface`); `desktop/src/wire.rs` (`Withdrawal`, `FolderAccount`, `RequestId`).
 - `synod/src/grant.rs` (`vm_ceiling`, `host_stack`).

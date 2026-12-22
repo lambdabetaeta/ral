@@ -5,8 +5,8 @@
 ## Why
 
 - `failure` is a leaf module: it holds exarch's own `HostCause` failures and `record.jsonl` persistence error families, importing no other `crate::*` module ([[invariants/core-names-no-host|core-names-no-host]]).
-- `provider` below `record`: a provider speaks the wire and knows nothing of the durable log. `record` below `bus`: it publishes through its `Publish` trait, never to a concrete bus.
-- `bus` below `agent` and `schedule`: the bus owns the mailbox, so `schedule` and `shell_eval` reach an agent without depending on it.
+- `provider` below `record`: a provider speaks the wire and knows nothing of the durable log. `record` below `bus`: the log is a plain value that holds no lock or handle, and `bus` writes it and publishes.
+- `bus` below `agent` and `schedule`: the bus owns the run lock and the mailbox, so `schedule` and `shell_eval` reach an agent without depending on it.
 - `agent` below `port`, `host`, `tui` and `headless`; `port` below `host`, `tui`, `headless` and `vm`: the host launches and joins roots, and the port addresses them without retaining their launch.
 - Frontends reach agents only through `port`: `tui` and `headless` name none of `agent`, `bus` or `host`, and `vm` names neither `agent` nor `bus` ([[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]]). Only `lib` depends on `vm`.
 
@@ -16,4 +16,4 @@
 
 ## See also
 
-[[invariants/a-line-is-what-its-decision-writes|a-line-is-what-its-decision-writes]], [[design/exarch-architecture|exarch-architecture]].
+[[invariants/a-line-is-a-checked-decision-or-local-batch|a-line-is-a-checked-decision-or-local-batch]], [[design/exarch-architecture|exarch-architecture]].

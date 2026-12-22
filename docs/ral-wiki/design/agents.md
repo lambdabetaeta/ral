@@ -13,7 +13,7 @@
 
 - Each agent's durable state is a projection of the run record. Participants in one act share one decision, so a surviving prefix cannot separate a report from its parent notice or an epoch from the descendants it supersedes ([[internals/session-record|session record]]).
 - A fresh engine takes the current launch ceiling met with the sealed narrowings recorded at birth. Replacement preserves the conversation; an epoch discards the old helpers, and `/clear` also withdraws the old context. `/new` and `/branch` start independent human roots under the launch ceiling; only `/branch` inherits conversation, not shell state ([[invariants/a-grant-is-decoded-where-it-lands|grants are decoded where they land]]).
-- Restart reconstructs durable facts, not executions. Bindings, workers, pins and a staged reply are not restored. Reconciling recorded input brings it into context without deciding to act on it; a new submission, an explicit `--continue`, or later live input is a separate choice ([[internals/resume|resume]]).
+- Restart reconstructs durable facts, not executions. Each open helper is reopened or else closed. Bindings, workers, pins and a staged reply are not restored. Reconciling recorded input brings it into context without deciding to act on it; a new submission, an explicit `--continue`, or later live input is a separate choice ([[internals/resume|resume]]).
 
 ## Launched, not called
 
@@ -53,8 +53,8 @@
 
 - **A wakeup schedules the agent, not a worker: a timer posts a prompt to the mailbox, and the agent takes it at a turn boundary.** A spawned worker yields a value the runtime observes; a wakeup yields a prompt the model acts on.
 - A trigger is a five-field cron expression in the host's timezone, recurring, or `after <n><s|m|h|d>`, one-shot. Cron because a resident agent's schedules are calendar-anchored and models write cron fluently. The harness also books a one-shot at an instant, to resume a root after a provider reset; the model cannot spell it.
-- A label is required and unique among live schedules. A booking keeps its identity across re-arms but not across removal and reuse. A booking's origin, not its label or trigger, says whose it is; the model cannot replace or remove the harness's reset booking. The family exists only under `--allow-schedule`.
-- A conversing agent's schedules may open a later job. A returning agent's armed schedules can hold its job open; a live helper payment or `/clear` retires them. On restart, permitted bookings survive, and missed occurrences coalesce into input for the recovered conversation ([[internals/resume|resume]]).
+- A label is required and unique among live schedules. A booking keeps its identity across re-arms but not across removal and reuse. A booking's origin, not its label or trigger, says whose it is; the model cannot replace or remove the harness's reset booking. Every agent with tools may schedule its own wakeups.
+- A conversing agent's schedules may open a later job. A returning agent's armed schedules can hold its job open; a helper's payment, a close or `/clear` retires them. On restart, bookings survive, and missed occurrences coalesce into input for the recovered conversation ([[internals/resume|resume]]).
 
 ## Rejected
 

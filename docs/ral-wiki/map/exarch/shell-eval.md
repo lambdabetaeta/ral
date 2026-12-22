@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
-generated_at_date: 2026-12-20
+generated_at_commit: 1a800c9be
+generated_at_date: 2026-12-22
 covers_paths: [exarch/src/shell_eval.rs, exarch/src/shell_eval/clip.rs, exarch/src/shell_eval/clip/, exarch/src/shell_eval/report.rs, exarch/src/shell_eval/report/, exarch/src/shell_eval/surface.rs, exarch/src/shell_eval/tests.rs]
 ---
 
@@ -30,6 +30,6 @@ covers_paths: [exarch/src/shell_eval.rs, exarch/src/shell_eval/clip.rs, exarch/s
 - `decode_surface` is the one decoder both delivery regimes share: the live drain (`SurfaceApplier`, a `Host` whose `enquire` answers `no_enquiry_handler()`) and the deferred batch (`deferred`). Each class is a variant with its own label, so arm order carries no meaning.
 - Arms and where each decodes: an observation through `Observation::from_surface`, then `Change::of` or `Landed::of` (`card/change.rs`, `card/observation.rs`); an edit through `value_to_edit`; a `Notice`; a card through `value_to_card` (`card/decode.rs`); a worker's completion through `DoneEvent::from_surface`. `Decoded::Landed` is an observation the host keeps off the rail; `Decoded::Unknown` records a `Forensic::SystemNote` naming the dropped shape.
 - No pin arm: `exarch-pins` is answered by the enquiry handler ([[design/pins|pins]]).
-- `SurfaceApplier` writes foreground records and collects worker births in its `HashSet`; `deferred` collects a `Vec<Record>` and the last completion for `SurfacePoster` ([[map/exarch/agent|agent]]). Observation cards are built in [[map/exarch/cards|cards]] and grouping is the view fold's ([[map/exarch/frontend|frontend]]).
+- `SurfaceApplier` writes foreground records and collects worker births in its `HashSet`; `deferred` collects a `Vec<Presentation>` and the last completion for `SurfacePoster` ([[map/exarch/agent|agent]]). Observation cards are built in [[map/exarch/cards|cards]] and grouping is the view fold's ([[map/exarch/frontend|frontend]]).
 - `vet` and `admit` for the completion are in `agent/arrival.rs` ([[map/exarch/agent|agent]]).
 - Core reports each operation and exarch gives it its appearance ([[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]]); redirect observations are always the model's own I/O ([[invariants/a-redirect-is-the-models-own-io|a-redirect-is-the-models-own-io]]); every exempt call site in core is typed ([[invariants/a-banned-call-is-exempt-only-at-a-typed-site|a-banned-call-is-exempt-only-at-a-typed-site]]).

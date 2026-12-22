@@ -1,0 +1,28 @@
+# One lock surrounds the run
+
+**One mutex holds the run's log and the volatile state beside it, only its guard reaches them, and a panic under it ends the whole run.**
+
+- The run lock is a leaf but for the failure latch, the publisher's channel and the usage meter, which take no other lock.
+- The registry's directory is a separate mutex and the two are never nested: a name is bound after the birth returns.
+- A line is written under the lock. A sync, engine work, provider work and a join never run under it.
+- Nothing that relocks is dropped under it: no `Hold`, `AgentMailbox` or `Hand`.
+- A closure run under it (an `inspect`, an admission, the rows of an operation) never calls back into `bus`.
+- A borrow that mutates marks the guard changed, and dropping or waiting on a marked guard wakes every waiter; nothing notifies by hand.
+- A cancellation a parked owner must see is made under the lock, or followed by `Run::wake`.
+- Owners share one condvar, so an owner writes its own marks only when they change.
+- A birth writes its line and seats the newborn's desk in one critical section.
+
+## Why
+
+One lock makes an agent's mail, its desk and every cross-agent decision one state, read and stepped together without lock ordering. It guards a file and the state that restates it, so after a panic inside it no root can be trusted.
+
+## Where
+
+- `Run`, `State` and `Guard` (`exarch/src/bus/run.rs`): the state is private to the module, `Run::lock` takes it with `lock_strict`, and `Guard`'s drop latches the failure, cancelling the root scope, before it unlocks. `Run::unseat` alone takes the lock ignoring poison, so that a dead run still releases whoever waits on a desk.
+- The owner's loop: `poll` and `AgentMailbox::next` (`exarch/src/bus/mailbox/next.rs`). Each other operation locks once (`exarch/src/bus/mailbox/{ops,decision}.rs`).
+- Tests: `a_panic_under_the_run_lock_ends_every_root_without_appending` (`exarch/src/bus/mailbox/tests/acceptance.rs`), `settled_owners_stay_parked_without_waking_each_other` (`exarch/src/bus/mailbox/tests/wakeups.rs`), `a_newborn_is_closed_by_its_parents_close_clear_or_rebind` (`exarch/src/bus/mailbox/tests/acceptance.rs`).
+- The nesting, drop and callback rules are not mechanically enforced: a review rule.
+
+## See also
+
+[[poison-is-ignored-unless-the-lock-restates-the-outside]], [[no-outside-action-outruns-its-sync]], [[a-failed-append-ends-the-session|a writer failure cuts the run]], [[internals/session-record|session-record]].

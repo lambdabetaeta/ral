@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 3c5f15b2ab7c7927404fcfb32f9ee3186ece26f9
-generated_at_date: 2026-12-21
+generated_at_commit: 1a800c9be
+generated_at_date: 2026-12-22
 covers_paths: [core/src/path/, core/src/path.rs]
 ---
 
@@ -25,7 +25,7 @@ covers_paths: [core/src/path/, core/src/path.rs]
 - `identity.rs` — `RealPath::contains` (an allowance by position, names as stored), `contains_folded`, `same_folded`, `overlaps_folded`, `Excluded::matches` (an exclusion under `collision_key`, or `windows_collision_key` on Windows), `command_name_key`, `MatchedBy` ([[internals/name-identity|name-identity]]).
 - `canon.rs` — `twins`, the names one object answers to (firmlinks); `render.rs` — `render_real`, `render_objects`, `render_excluded`, `pinned_dirs`: the names a kernel sandbox rule may mention.
 - `tree.rs`, `tree/` — `Walk`, the one directory-tree enumeration, judging each entry as it goes; `glob.rs` (`Glob`, a `Filter` automaton) and `ignore.rs` (the ignore rules).
-- `which.rs` — the one `PATH` search: `locate`, `path_dirs`, `search`, `Candidate`. `Query` captures the memo key and inputs to `candidate_paths`, which `locate` calls only on a cold lookup and `search` calls afresh. `path_entries` is the one splitter and drops an empty element on every platform, so a stray `:` or `;` never puts the cwd on the search list (`.` is honoured as written); a relative entry anchors to the shell's cwd cell, or is dropped with none; on Windows each `%PATHEXT%` suffix is appended to the name (`build.ps1` tries `build.ps1.EXE`, never `build.exe`).
+- `which.rs` — the one `PATH` search: `locate`, `path_dirs`, `search`, `Candidate`. `LocateKey` is the memo key, and its `candidate_paths` runs only on a cold lookup in `locate` and afresh in `search`. `path_entries` is the one splitter and drops an empty element on every platform, so a stray `:` or `;` never puts the cwd on the search list (`.` is honoured as written); a relative entry anchors to the shell's cwd cell, or is dropped with none; on Windows each `%PATHEXT%` suffix is appended to the name (`build.ps1` tries `build.ps1.EXE`, never `build.exe`).
 - `git.rs` — `work_tree_chain`, git directory discovery for `gitdir` grant paths; `shebang.rs` — a `#!` line; `procfs.rs` — a pinned descriptor's `/proc` name.
 - `site.rs` — the typed sites that lift a clippy ban inside `path/`.
 

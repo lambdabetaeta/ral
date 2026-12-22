@@ -9,7 +9,7 @@
 
 ## Where
 
-- `recover::opening` (`exarch/src/record/recover.rs`), `Host::{resume, activate}` (`exarch/src/host.rs`) and `Mail::step` on `SessionResumed` (`exarch/src/record/mail.rs`).
+- `opening` (`exarch/src/record/recover.rs`), `opening_mail` (`exarch/src/record/decision.rs`), `Mail::reopen` (`exarch/src/record/mail.rs`) and `Host::{resume, activate}` (`exarch/src/host.rs`).
 - Witnesses: `a_lent_but_untaken_seed_is_imported_not_dispatched_on_unseeded_resume` and `a_mid_batch_cut_keeps_the_complete_call_and_distinguishes_the_dispatched_one` (`exarch/src/host/tests/crash.rs`).
 
 ## See also

@@ -6,12 +6,12 @@
 
 - A message is queued, ordered and taken at a boundary. A cancellation that rode the queue would wait behind the very work it should end.
 - A scope is read cooperatively at every poll, so a stop lands inside an exchange without the agent having to receive anything ([[internals/cancellation|cancellation]]).
-- Stop and end act on the agent's own scope nodes under the cell lock; a session command that ends a life (`/close`) is a command taken only at an exchange boundary, not an input that cancels one.
+- A stop cancels the exchange's scope under the run lock; `/close` is a command taken only at an exchange boundary, not an input that cancels one.
 
 ## Where
 
-- `Input` has the arms `Human`, `Task`, `Message`, `Child`, `Wakeup` and `Surface`; `Command` has `Read`, `Rewrite` and `Model` (`exarch/src/bus/mailbox.rs`).
-- `Txn::stop` cancels the open exchange's scope with `Interrupted`; `AgentAddress::end` and the mailbox's drop cancel the home scope; `Rewrite::Close` runs only at the exchange boundary (`exarch/src/bus/mailbox.rs`, `exarch/src/agent/command.rs`).
+- `Input` has the arms `Human`, `Seed`, `Task`, `Message`, `Child`, `Wakeup` and `Surface`; `Command` has `Read`, `Rewrite` and `Model` (`exarch/src/bus/mailbox.rs`).
+- `Desk::interrupt` cancels the open exchange with `Interrupted` (`exarch/src/bus/desk.rs`). A close, dismiss, clear or rebind certifies its line, cancels the closed agents' home scopes and wakes their owners (`exarch/src/bus/mailbox/decision.rs`); `Registry::{exit_root, exit_run}` cancel a root or the run (`exarch/src/agent/fleet.rs`).
 - Not mechanically enforced beyond the shape of `Input`: a review rule for any new arm.
 
 ## See also

@@ -1,16 +1,17 @@
 # Retrying recovery preserves its decisions
 
-**With the same effective inputs, retrying recovery from any surviving decision prefix converges on the same facts without duplicating recorded effects.**
+**Every prefix of a recovery batch is a valid log, and resuming from it with the same effective inputs converges on the same facts without duplicating recorded effects.**
 
 ## Why
 
-- Reconciliation consumes the obligation it records: a call is answered, a booking advanced or retired, an opening resolved, and an imported post removed by ID. An unchanged staged seed keeps its ID.
-- Quarantine reuses an artifact only if its bytes match the remaining tear; retry does not overwrite evidence.
+- Each line consumes what caused it: a close ends a life, a fire advances or retires a booking, an opening imports its posts, a stage leaves a seed that the next resume reserves under the same ID.
+- Lost helpers are closed first, then survivors settle highest ID first, so a parent's opening imports its helpers' reports.
+- With other inputs, a helper reopened in a prefix may be closed by the next resume: the same rule applied again.
 
 ## Where
 
-- `maintenance`, `opening`, `reserved` and `archive_tail` (`exarch/src/record/recover.rs`).
-- Witnesses: `fixed_clock_retry_converges_at_each_maintenance_configuration_and_stage_cut` (`exarch/src/record/session/tests/repeat.rs`), `retries_at_quarantine_opening_and_staging_preserve_recovered_facts` (`exarch/src/host/tests/crash.rs`).
+- `recover::{admit, plan}` and `Recovery::commit` (`exarch/src/record/recover.rs`); `Draft::push` (`exarch/src/record/log.rs`), which accepts each planned line as the live append would.
+- Witnesses: `every_prefix_of_the_recovery_batch_converges` (`exarch/src/bus/session/tests/repeat.rs`), `retries_at_truncation_and_after_the_sync_preserve_recovered_facts` (`exarch/src/host/tests/crash.rs`).
 
 ## See also
 

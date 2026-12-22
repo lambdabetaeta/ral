@@ -1,9 +1,9 @@
 ---
 status: active
 amended_by: [decisions/261221_one-log-per-run]
-verified_at_commit: 4ed1aba61e8438a1e44efe6efa0a4225cb82e89c
-verified_at_date: 2026-12-21
-anchors: [AgentLog::seam, RunLog::decide, Emitter::local, ControlState::step, fold_transcripts, Blocks::try_step, Stream, Transient]
+verified_at_commit: 1a800c9be
+verified_at_date: 2026-12-22
+anchors: [AgentLog::seam, Log::append, Emitter::transcribe, ControlState::step_local, fold_transcripts, Blocks::try_step, Stream, Transient]
 ---
 
 # One seam, one log
@@ -16,7 +16,7 @@ A conversation with two writers has two authorities. If the model history and th
 
 ## Decision
 
-- **Durability follows the event, not its producer.** A frontend requests an action; it does not author the resulting facts. An accepted model switch is recorded by the agent; view chrome does not enter the log.
+- **Durability follows the event, not its producer.** A frontend requests an action; it does not author the resulting facts, and a writer's handle cannot author control rows. An accepted model switch is recorded by the agent; view chrome does not enter the log.
 - **Four record classes serve different readers.** Transcript supplies model context, control supplies the agent's control fold, display supplies rendered marks, and forensic rows supply evidence. Live-only events are disjoint from durable records.
 - **Append orders publication.** The feed carries observations in log order; readers catch up from the log. Each agent's folds receive its projection, whether the source is the live feed or a disk scan.
 - **Context edits are themselves facts.** A rewind names its target and an eviction names its span. The log retains withdrawn material and the fold decides what remains in view; no edit mutates a second copy of the context.
@@ -36,5 +36,5 @@ A conversation with two writers has two authorities. If the model history and th
 
 ## Where
 
-- `exarch/src/record/{session,seam,log}.rs`: `AgentLog::seam`, `RunLog::decide`, `Emitter::local`, `fold_transcripts`.
-- `exarch/src/record/{control,view,stream}.rs`: `ControlState::step`, `Blocks::try_step`, `Stream`; `exarch/src/record.rs`: `Transient`.
+- `exarch/src/bus/{session,seam}.rs`: `AgentLog::seam`, `Emitter::transcribe`; `exarch/src/record/log.rs`: `Log::append`; `exarch/src/record/context/fold.rs`: `fold_transcripts`.
+- `exarch/src/record/{control,view}.rs`: `ControlState::step_local`, `Blocks::try_step`; `exarch/src/bus/stream.rs`: `Stream`; `exarch/src/record.rs`: `Transient`.

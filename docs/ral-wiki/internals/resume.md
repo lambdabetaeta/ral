@@ -1,38 +1,68 @@
 ---
-verified_at_commit: 4ed1aba61e8438a1e44efe6efa0a4225cb82e89c
-verified_at_date: 2026-12-21
-anchors: [RunLock, ValidatedTree, recover::scan, admit_resume, Scratch::resumed, reconcile, Host::resume, retained_helpers, SeedKind, AssembledRun::activate, Headless::run]
+verified_at_commit: 1a800c9be
+verified_at_date: 2026-12-22
+anchors: [RunLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, Bureau::reopen, recover::plan, Recovery::commit, Draft, PendingOwner::activate, Headless::run]
 ---
 
 # Resume
 
-**Resume validates a run without changing it, reconciles the surviving decisions, and restores open lives without replaying work.** Storage and certification are in [[internals/session-record|session record]]; threads and engines are in [[internals/agent-lifecycle|agent lifecycle]].
+**Resume validates a run without changing it, reopens or closes each open helper, plans what the file is owed as one batch, and restores open lives without replaying work.** Storage and certification are in [[internals/session-record|session record]]; threads and engines are in [[internals/agent-lifecycle|agent lifecycle]].
+
+The order is scan, admit, preflight, plan, stop check, commit, assemble, activate. Nothing is written to the record before commit.
 
 ## Select and admit
 
 - A target names a managed run or its `record.jsonl`. Without a target, discovery visits the current project's candidates newest first, skipping unpublished, locked, non-resumable and all-closed runs. Damage, I/O failure and admission refusal stop the search rather than selecting an older run.
-- With the existing run lock held, scan the measured extent on the handle that will become the writer. The scan accepts each line against its pre-state and folds the forest, control state, open contexts, usage and last live activity without buffering the log. Only a final unterminated fragment or a final syntax or sum failure after the founding line is a tear. Foreign shape or records, damage inside the prefix, a refused decision and short reads are errors, not tears.
-- An admissible run was founded locally with harness tools and has an open human root. Admission checks open names, recorded grants and model selections, parses surviving schedules, and checks the scratch binding. One bounded read obtains the [[internals/context-fold|interrupted-call evidence]] used by both reconciliation passes. The dry run accepts the proposed decisions and establishes seed eligibility before provider setup or scratch mutation. Headless requires exactly one open root and a nonblank prompt or an eligible `--continue` ([[invariants/resume-admission-is-read-only|read-only admission]]).
+- With the existing run lock held, scan the measured extent on the handle that will become the writer. The scan applies each line to its pre-state and folds the forest, control state, open contexts, usage and last live activity without buffering the log. Only a final unterminated fragment or a final syntax or sum failure after the founding line is a tear. Foreign shape or records, damage inside the prefix, a refused line and short reads are errors, not tears.
+- An admissible run was founded locally with harness tools and has an open human root. Admission checks open names, that every open root is reopenable (recorded grants open, a complete model selection, parsable bookings) and the scratch binding. Headless requires exactly one open root and a nonblank prompt or an eligible `--continue` ([[invariants/resume-admission-is-read-only|read-only admission]]). One bounded read obtains the [[internals/context-fold|interrupted-call evidence]].
 
-## Prepare and certify
+## Reopen or close
 
-- After provider selection, local scratch is replaced at the same path by renaming the old directory away, not by emptying it. The run lock is held through scratch retirement. A lock is not evidence that prior host processes died: a surviving descriptor still reaches the retired object, while reopening the path reaches the new directory.
-- Under the current invocation's recipe and recorded narrowings, prepare fresh engines and park the open agents' threads, parents first. Human roots take the launch provider; helpers try their recorded selection and fall back to the launch provider if necessary. Preparation can replace scratch, but a refusal here does not change the record or archive.
-- Recheck the file length, archive a torn suffix by byte offset and then truncate the same held file. An existing artifact is reused only on byte equality. Sync the archive and run directories before truncation; on Windows, where directory sync is a no-op, namespace ordering across power loss is best-effort. Certify the surviving prefix before reconciliation and the reconciled prefix before staging ([[invariants/the-record-only-grows|the record only grows]]).
+**On resume each open helper is reopened if it can be, and otherwise closed with its descendants.**
 
-## Reconcile obligations, not execution
+- Local scratch is first replaced at the same path by renaming the old directory away, not by emptying it. The run lock is held through scratch retirement. A lock is not evidence that prior host processes died: a surviving descriptor still reaches the retired object, while reopening the path reaches the new directory.
+- *Preflight* visits open agents parents first and, under the current invocation's recipe and recorded narrowings, checks each, takes its name, rebuilds its provider, boots its engine and parks its thread. It writes nothing.
+- **Roots are strict**: if one cannot reopen, the resume fails and the file is unchanged.
+- **One failed helper never fails the resume.** Its failure is an outcome that the planner turns into a close. Its descendants are never booted, and an engine booted for a helper that then fails is ended.
+- A reopened helper keeps its identity, name, transcript, schedules and **recorded model**: it never changes model silently. The provider is built from the recorded selection alone (account, model, upstreams, window, tuning and output cap), reading no catalogue and making no request, so a resume works offline. A withdrawn model fails at its first request, as in a live agent. Human roots take the launch provider.
+- A helper that owes a reply pays `Failed(Restarted)`, reporting to its parent on the line that opens or closes it; a close's report also gives the reason. A reopened helper then waits, since a restart is not input.
+- **A parent is not told that a helper owing it nothing was closed.** It can still `read` that helper's last status: its nursery keeps the address of every direct helper closed in its current epoch. An opening note lists only the helpers that survive.
 
-- Walk open lives child before parent. Remove provider-reset bookings and their pending wakeups if disallowed, settle outstanding call debt, then coalesce each due booking into at most one pending wakeup. A one-shot is consumed; a recurring booking advances past the sampled recovery time. A stopped reconciliation leaves whole decisions for a later attempt to fold.
-- A matching staged seed is reserved by kind and exact text on its target root. An abandoned prompt is human input; a stale continuation is withdrawn and does not by itself mark the root interrupted. Recovery classifies interruption before settling or importing: an open job, an already interrupted life, or unreserved human, agent, report or abandoned prompt input suffices. Wakeups, commands and surfaces alone do not.
-- An opening decision, when owed, settles the open job, fails a helper's unpaid request with `Restarted` and posts that report to the parent on the same line. The parent can therefore import it and become interrupted. An opening imports pending user, agent, report and eligible wakeup text in post order into one transcript turn, preserving human prefaces; it withdraws stale commands, surfaces and continuations. An import removes those post IDs without opening a job or taking a request to answer. The resulting life is `Idle` or `Interrupted`.
-- Record changes of model or system prompt separately from opening; neither constitutes activity. Reconciliation retires obligations as it records their settlement, so repeating it with the same effective inputs does not duplicate payments, imports or missed fires. The resume notice distinguishes recovered facts from lost shell bindings, working directory, workers and pins.
+## Plan obligations, not execution
 
-## Stage and activate
+The planner does no I/O. It seals into a draft, under the same checks as a live append:
 
-- Assemble open lives parent first. A closed direct helper from an open parent's current epoch retains readable status, not a thread, engine, `Born` or name reservation. Both kinds are placed in the nursery in birth order, so a later namesake shadows an earlier one.
-- Stage a supplied prompt for the first open root, or `--continue` for prospectively interrupted roots only. Reuse matching reserved post IDs; all new seeds go on one line certified before activation, with no line when there are no new seeds. Fresh CLI prompts use the same staging path, not a frontend resubmission. Imports alone start no exchange; live input, including a later timer event, can start one ([[invariants/restart-is-not-input|restart is not input]]).
-- Restore armed timers, attach the first human root first and publish all births before handing off the parked owners in descending ID order. A staged seed lends ahead of rung timers and records a human-voiced prompt for real text or a harness-voiced prompt for `--continue`. A launch failure distinguishes not staged, written but uncertain, and certified but not activated; neither of the latter invites automatic resend.
-- Taking a root seed licenses a root status, not a report to a parent. Headless follows the exact staged post ID: observe its root's `Taken`, then that root's first subsequent `Status`, then certification through its line. Withdrawal, root death or lost feed can end the wait; a nonterminal fault and any helper status cannot. At death, an uncertified status is not a reply.
+1. a close for each lost helper, highest ID first;
+2. for each surviving agent, highest ID first, so that a parent's opening imports its helpers' reports: retirement of provider-reset bookings and their wakeups if disallowed, settlement of unanswered calls, due fires, an opening if one is due, then a changed system prompt and, for a root, a changed model;
+3. one staging line for the new seeds, if any.
+
+- Each due booking yields at most one pending wakeup: a one-shot is consumed, a recurring one advances past the resume time.
+- A matching staged seed is reserved by kind and exact text on its target root. An abandoned prompt is human input; a stale continuation is withdrawn and does not by itself mark the root interrupted. Interruption is classified before anything is settled or imported: an open job, an already interrupted life, or unreserved human, agent, report or abandoned prompt input suffices. Wakeups, commands and surfaces alone do not.
+- An opening settles the open job, fails an owed request and posts that report to the parent on the same line. It imports pending user, agent, report and wakeup text in post order into one transcript turn, preserving human prefaces, and withdraws stale commands, surfaces and continuations. An import opens no job and takes no request to answer. The resulting life is idle or interrupted.
+- A supplied prompt is staged for the first open root, `--continue` for interrupted roots only. A headless continuation of a run that is not interrupted is refused here, since only the fold knows.
+- **Every prefix of the batch is a valid log**, from which a later resume with the same outcomes converges on the same facts: each line consumes what caused it ([[invariants/retrying-recovery-preserves-its-decisions|retrying recovery]]). The resume notice distinguishes recovered facts from lost shell bindings, working directory, workers and pins.
+
+## Commit
+
+Commit checks that the file still has its scanned length, truncates any tear in place and syncs, syncs the run directory, writes the whole batch once and syncs the data. An empty batch still syncs, since the scanned prefix may be uncertified ([[invariants/the-record-only-grows|the record only grows]]).
+
+Founding a run uses the same draft: the founding line and any opening prompt are published as one file, whole or not at all.
+
+A launch that fails says what became of its submission:
+
+| Failure | Fate | Told to the submitter |
+|---|---|---|
+| before commit, or commit left the file untouched | not staged | `submission not staged: send it again once the failure is fixed` |
+| the same, with a matching seed already in the file; or a write or sync that may have landed | uncertain | `submission may already be in the run's record: check there before sending it again (a resume with the same text reuses a recorded one)` |
+| after commit | recorded, not run | `submission recorded but not run: do not send it as new (a resume with the same text runs it)` |
+
+A founding write is uncertain exactly when `record.jsonl` exists afterwards.
+
+## Assemble and activate
+
+- Assemble open lives parents first. A retained closed helper keeps readable status, not a thread, engine, `Born` or name reservation. Live and retained helpers sit in their nursery in birth order, so a later namesake shadows an earlier one.
+- Restore armed timers, attach parents first, then release the parked owners children first. A staged seed lends ahead of rung timers and records a human-voiced prompt for real text or a harness-voiced prompt for `--continue`. Imports alone start no exchange; live input, including a later timer event, can start one ([[invariants/restart-is-not-input|restart is not input]]). A stop seen at any check aborts the launch.
+- Taking a root seed licenses a root status, not a report to a parent. Headless follows the exact staged post ID: observe its root's `Taken`, then that root's first subsequent `Status`, then certify through its line before accepting it. Withdrawal, root death or lost feed can end the wait; a nonterminal fault and any helper status cannot.
 
 ## Crash evidence
 

@@ -1,8 +1,8 @@
 ---
 status: active
-verified_at_commit: dbb9e994d13b56b9476a77a1a14a493f7db25245
-verified_at_date: 2026-12-19
-anchors: [AgentMailbox::drain, AgentMailbox::next, Agent::answer, AgentLog::append_steering, run_batch]
+verified_at_commit: 1a800c9be
+verified_at_date: 2026-12-22
+anchors: [AgentMailbox::drain, AgentMailbox::next, Hand::take_steering, Agent::answer, AgentLog::append_steering, run_batch]
 ---
 
 # Tool-boundary steering for the prompt queue
@@ -15,7 +15,7 @@ A human types while the agent works. The provider protocol requires every tool c
 
 ## Decision
 
-- After the batch is answered, a live exchange without cancellation or a staged reply drains its mailbox and appends each queued prompt as a model-visible steering line before the next provider request ([[invariants/steering-lands-between-batches|steering-lands-between-batches]]).
+- After the batch is answered, a live exchange without cancellation or a staged reply drains its mailbox and appends each queued prompt as a model-visible steering line before the next provider request ([[invariants/steering-lands-between-batches|steering-lands-between-batches]]). Taking the posts and recording their steering rows is one line of the record.
 - Queued input steers the next assistant step; it does not stop the later calls of the batch the model already issued. The batch runs in order, with the result of each call recorded before the next starts.
 - Each agent drains its own mailbox; sub-agents never consume another agent's queue.
 - A prompt not drained mid-exchange reaches the model at the exchange boundary (`AgentMailbox::next`), oldest first.
@@ -29,7 +29,7 @@ A human types while the agent works. The provider protocol requires every tool c
 
 ## Where
 
-- `exarch/src/bus/mailbox.rs`: `AgentMailbox::drain` takes reads and deliveries in typed order and stops at a rewrite; `AgentMailbox::next` is the exchange boundary.
-- `exarch/src/record/session.rs`: `AgentLog::append_steering` admits a message only while an assistant reply is awaited; the final tool result makes that state available.
-- `exarch/src/agent/deliberate.rs`: `Agent::answer` runs the batch, returns on loss, cancellation or reply, then walks the drained arrivals in order, running a read and appending a delivery as steering.
-- Tests: `a_read_queued_mid_exchange_runs_at_the_tool_boundary_ahead_of_the_next_step` and `a_read_queued_after_a_prompt_runs_after_it_lands` (`exarch/src/agent/deliberate/tests.rs`); `drain_takes_messages_batches_reads_and_wakeups_until_the_first_rewrite` (`exarch/src/bus/mailbox/tests/queue.rs`).
+- `exarch/src/bus/mailbox/next.rs`: `AgentMailbox::drain` lends reads and deliveries in typed order and stops at a rewrite; `AgentMailbox::next` is the exchange boundary. `exarch/src/bus/mailbox/hand.rs`: `Hand::take_steering`.
+- `exarch/src/agent/deliberate.rs`: `Agent::answer` runs the batch, returns on loss, cancellation or reply, then walks the drained arrivals in order, running a read and taking a delivery as steering.
+- `exarch/src/bus/session.rs`: `AgentLog::append_steering` carries the harness's own notices. A steering row is admitted only while an assistant reply is awaited; the final tool result makes that state available.
+- Tests: `a_read_queued_mid_exchange_runs_at_the_tool_boundary_ahead_of_the_next_step` and `a_read_queued_after_a_prompt_runs_after_it_lands` (`exarch/src/agent/deliberate/tests.rs`); `a_cancelled_exchange_does_not_take_steering` (`exarch/src/bus/mailbox/tests/queue.rs`).

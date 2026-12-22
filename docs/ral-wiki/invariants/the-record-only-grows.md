@@ -1,16 +1,17 @@
 # The record only grows
 
-**The validated prefix of `record.jsonl` is never rewritten or removed; resume archives a torn tail in full before trimming it.**
+**The validated prefix of `record.jsonl` is never rewritten or removed; resume truncates only a torn final line, in place, and appends.**
 
 ## Why
 
 - A locus names a byte range and a slot on a sealed line. Appending preserves that address even when a turn leaves the model's context.
-- Quarantine preserves the original bytes for diagnosis, not as transcript evidence. Archive and run directories are synced before truncation; on Windows this ordering is best-effort under power loss.
+- A tear is no fact of the run, so nothing keeps it. The truncation is synced before the batch is written, and the batch before the run starts.
+- A file whose length changed since the scan has another writer, and is left alone.
 
 ## Where
 
-- `ValidatedTree::quarantine` and `archive_tail` (`exarch/src/record/recover.rs`); `OwnDir::publish` (`core/src/own.rs`).
-- Witnesses in `exarch/src/host/tests/crash.rs`: `power_loss_drops_or_tears_only_an_uncertified_post`, `retries_at_quarantine_opening_and_staging_preserve_recovered_facts`.
+- `Recovery::commit` (`exarch/src/record/recover.rs`); a founding publishes its lines as one new file, through `Draft::publish` (`exarch/src/record/log.rs`).
+- Witnesses: `power_loss_drops_or_tears_only_an_uncertified_post`, `retries_at_truncation_and_after_the_sync_preserve_recovered_facts` (`exarch/src/host/tests/crash.rs`), `a_resume_whose_record_grew_after_the_scan_stages_nothing` (`exarch/src/host/tests/resume.rs`).
 
 ## See also
 

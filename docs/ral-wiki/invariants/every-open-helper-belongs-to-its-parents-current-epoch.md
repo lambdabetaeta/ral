@@ -5,13 +5,14 @@
 ## Why
 
 - A close or epoch change closes exactly the open descendants it supersedes on the same line, descendants before ancestors. A `/new` or `/branch` birth starts its own human-root tree.
-- A volatile root cut changes no durable epoch or closure, so it leaves that tree recoverable without affecting another root.
+- A volatile cut of a root or the run changes no durable epoch or closure, so it leaves the trees recoverable.
+- A resume that closes a helper it cannot reopen closes its descendants on the same line.
 
 ## Where
 
-- `Forest::subtree` (`exarch/src/record/forest.rs`), `Decision::{Spawn, Hatch, Close, Dismiss, Clear, Rebind}` (`exarch/src/record/decision.rs`) and `Registry::exit_root` (`exarch/src/agent/fleet.rs`).
-- Tests: `sealed_decisions_cannot_omit_pairings_or_smuggle_other_authority` (`exarch/src/record/session/tests/decision.rs`), `a_clear_closes_descendants_and_preserves_human_input_and_later_commands` (`exarch/src/bus/mailbox/tests/queue.rs`), `a_poisoned_rebind_cuts_without_an_epoch_and_the_tree_resumes` (`exarch/src/agent/build/tests/resume.rs`).
+- `Forest::subtree` (`exarch/src/record/forest.rs`), `Decision::{Spawn, Hatch, Close, Dismiss, Clear, Rebind}` (`exarch/src/record/decision.rs`), `closing` (`exarch/src/record/recover.rs`) and `Registry::exit_root` (`exarch/src/agent/fleet.rs`).
+- Tests: `sealed_decisions_cannot_omit_pairings_or_smuggle_other_authority` (`exarch/src/bus/session/tests/decision.rs`), `a_clear_closes_descendants_and_preserves_human_input_and_later_commands` (`exarch/src/bus/mailbox/tests/queue.rs`), `a_poisoned_rebind_cuts_without_an_epoch_and_the_tree_resumes` (`exarch/src/agent/build/tests/resume.rs`), `a_lost_helpers_descendants_are_closed_and_never_booted` (same file).
 
 ## See also
 
-[[a-line-is-what-its-decision-writes]], [[a-failed-append-ends-the-session]], [[internals/agent-lifecycle|agent-lifecycle]].
+[[a-line-is-a-checked-decision-or-local-batch]], [[a-failed-append-ends-the-session]], [[internals/agent-lifecycle|agent-lifecycle]].

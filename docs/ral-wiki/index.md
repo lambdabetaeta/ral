@@ -287,18 +287,18 @@ Six layers, each with a different relationship to staleness:
 
 ### exarch
 
-- [[invariants/a-commit-is-published-under-its-append|a-commit-is-published-under-its-append]] — An append with attached participants publishes their slices as one event under the writer lock, in record order.
+- [[invariants/a-commit-is-published-under-its-append|a-commit-is-published-under-its-append]] — An append with attached participants publishes their slices as one event under the run lock, in record order.
 - [[invariants/a-committed-message-is-admissible-to-every-provider|a-committed-message-is-admissible-to-every-provider]] — Every message committed to the model projection is repaired or refused at the commit boundary so that every supported provider accepts the request.
-- [[invariants/a-damaged-line-ends-the-record|a-damaged-line-ends-the-record]] — Only an unterminated final fragment or a final syntax or sum failure after a valid founding line can be quarantined.
+- [[invariants/a-damaged-line-ends-the-record|a-damaged-line-ends-the-record]] — Only an unterminated final fragment or a final syntax or sum failure after a valid founding line is cut from the record.
 - [[invariants/a-failed-append-ends-the-session|a-failed-append-ends-the-session]] — The first writer failure is sticky and cuts the entire run without deciding a close or report.
 - [[invariants/a-lease-is-renewed-by-mention-alone|a-lease-is-renewed-by-mention-alone]] — A leased name is renewed only by appearing in a successfully compiled program or by being rebound; evaluation and enumeration renew nothing.
-- [[invariants/a-line-is-what-its-decision-writes|a-line-is-what-its-decision-writes]] — The log accepts a line only if its decision rebuilds it exactly against the pre-state, or it is a local one-agent line of permitted rows.
+- [[invariants/a-line-is-a-checked-decision-or-local-batch|a-line-is-a-checked-decision-or-local-batch]] — A line is a decision whose derived fields agree with the state before it, or one agent's rows, which cannot spell a decision's effects.
 - [[invariants/a-log-inherits-only-at-its-opening|a-log-inherits-only-at-its-opening]] — Inheritance is the newborn's first transcript record and must equal the actor's complete linked context and evictions.
 - [[invariants/a-pin-reads-back-as-it-renders|a-pin-reads-back-as-it-renders]] — Reading a pin returns the canonical re-encoding of the stored card, never the authored value.
 - [[invariants/a-provider-key-never-reaches-a-child|a-provider-key-never-reaches-a-child]] — exarch reads each provider key once, while single-threaded, then unsets it and makes the process non-dumpable before any session runs.
 - [[invariants/a-redirect-is-the-models-own-io|a-redirect-is-the-models-own-io]] — Host builtins do their file I/O below the redirect frame, so a redirect observation always means model-written ral.
 - [[invariants/a-retry-never-enters-the-transcript|a-retry-never-enters-the-transcript]] — A provider retry is recorded as a forensic boundary drawn nowhere; it never commits a model message.
-- [[invariants/a-report-accompanies-the-debt-it-settles|a-report-accompanies-the-debt-it-settles]] — A helper payment, self-close or recovery opening posts exactly one parent report on its own line iff it owes a reply.
+- [[invariants/a-report-accompanies-the-debt-it-settles|a-report-accompanies-the-debt-it-settles]] — A helper payment, self-close, recovery opening or recovery close posts exactly one parent report on its own line iff it owes a reply.
 - [[invariants/a-returning-agent-returns-only-its-reply|a-returning-agent-returns-only-its-reply]] — A returning agent's value is the argument of its `reply`, never scraped prose; a finish without a reply is re-nudged up to a budget, then fails.
 - [[invariants/an-agent-name-is-unique-among-the-living|an-agent-name-is-unique-among-the-living]] — A committed birth keeps its exclusive name reservation until both certified close and local teardown.
 - [[invariants/an-edit-batch-is-all-or-nothing|an-edit-batch-is-all-or-nothing]] — `edit-hash` resolves every witness against one read before writing, and writes nothing unless each names exactly one line and no two name the same.
@@ -310,19 +310,20 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/every-open-helper-belongs-to-its-parents-current-epoch|every-open-helper-belongs-to-its-parents-current-epoch]] — Every open helper has an open parent and was born in its parent's current epoch.
 - [[invariants/evictions-nest-or-are-disjoint|evictions-nest-or-are-disjoint]] — Eviction spans are laminar: a run that reaches into an eviction must cover it whole.
 - [[invariants/no-edit-touches-the-unclosed-turn|no-edit-touches-the-unclosed-turn]] — No eviction, cut or read-back may include the turn currently being written.
-- [[invariants/no-outside-action-outruns-its-sync|no-outside-action-outruns-its-sync]] — Model attempts, shell dispatches and durable acknowledgements wait for certification; certification does not admit a new effect.
+- [[invariants/no-outside-action-outruns-its-sync|no-outside-action-outruns-its-sync]] — A model attempt, shell dispatch, durable acknowledgement or released result waits for its deciding line to be certified.
+- [[invariants/one-lock-surrounds-the-run|one-lock-surrounds-the-run]] — One mutex holds the run's log and volatile state, only its guard reaches them, and a panic under it ends the run.
 - [[invariants/one-provider-request-per-attempt|one-provider-request-per-attempt]] — An owned whole-history provider request is built only by the wire manufacturer, inside the retry closure, once per HTTP attempt.
 - [[invariants/only-a-keybinding-holds-the-terminal|only-a-keybinding-holds-the-terminal]] — Of all plugin hook runs, only a keybinding handler holds the terminal; every event hook runs with terminal access denied.
 - [[invariants/provider-recovery-reads-types|provider-recovery-reads-types]] — Whether a provider failure is retried, waited out or surfaced is read from the variant, status, headers and body of the typed error, never its `Display` string.
 - [[invariants/quiesce-synthesises-only-what-is-owed|quiesce-synthesises-only-what-is-owed]] — Quiesce answers only outstanding calls and adds a capstone only after `reply`; it never invents an assistant turn on interruption.
 - [[invariants/replaying-the-log-rebuilds-the-live-state|replaying-the-log-rebuilds-the-live-state]] — Folding a validated run prefix reconstructs the durable state of every agent at that prefix.
 - [[invariants/restart-is-not-input|restart-is-not-input]] — Recovery restores idle or interrupted lives without rerunning old work or treating recovered mail as new input.
-- [[invariants/resume-admission-is-read-only|resume-admission-is-read-only]] — Resume scans and admits a run under its existing lock before modifying its log, archive or scratch.
-- [[invariants/retrying-recovery-preserves-its-decisions|retrying-recovery-preserves-its-decisions]] — At equal effective inputs, retrying from any surviving decision prefix converges without duplicating recorded effects.
+- [[invariants/resume-admission-is-read-only|resume-admission-is-read-only]] — Resume admits a run under its lock before touching log or scratch, and writes the log only after preflight and planning.
+- [[invariants/retrying-recovery-preserves-its-decisions|retrying-recovery-preserves-its-decisions]] — Every prefix of a recovery batch is a valid log that converges on the same facts, without duplicating recorded effects.
 - [[invariants/spawn-depth-is-bounded-by-fuel|spawn-depth-is-bounded-by-fuel]] — A fork gives its child one less spawn fuel without debiting the parent, and a zero-fuel spawn is refused, so delegation depth never exceeds the fuel.
 - [[invariants/steering-lands-between-batches|steering-lands-between-batches]] — A queued prompt enters the transcript only after every call of the pending tool batch has its result, and a cancelled batch admits none.
 - [[invariants/the-agent-cannot-reach-what-shapes-its-authority|the-agent-cannot-reach-what-shapes-its-authority]] — Wherever fs access is restricted, restrict files and credential files are denied in a layer of their own; where exec is restricted, exarch's own binary is excluded.
-- [[invariants/the-record-only-grows|the-record-only-grows]] — The validated prefix is never rewritten or removed; resume archives the complete torn tail before trimming it.
+- [[invariants/the-record-only-grows|the-record-only-grows]] — The validated prefix is never rewritten or removed; resume truncates only a torn final line, in place, and appends.
 - [[invariants/the-rc-commits-nothing-until-judged-whole|the-rc-commits-nothing-until-judged-whole]] — The engine judges every rc key and plugin manifest before committing any, so a refused rc commits no setting, binding or plugin.
 - [[invariants/the-shell-is-the-only-tool|the-shell-is-the-only-tool]] — The model's only effectful tool is the shell: spawning, messaging, scheduling, pinning and replying are ral builtins, answered by the host's enquiry handler.
 

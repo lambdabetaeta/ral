@@ -16,8 +16,8 @@ An exchange is one input taken through its nudge continuations.
 
 - `admits_new_turn` (`exarch/src/record/context/state.rs`) is true in every state but `AwaitingToolResults`. `transition`, which admits a record on replay, and `Context::is_ready`, which the live writer asks, both read it, so a live session and a replayed log cannot disagree.
 - `settle_turn` dispatches the calls of a truncated reply (`exarch/src/agent/deliberate.rs`). The next accepted input's take-up already contains its `UserPrompt`; `deliberate` starts from that commit.
-- `Agent::deliberate` calls `abort_unready` on return and `Agent::attempt` after an unwind (`exarch/src/agent/deliberate.rs`, `exarch/src/agent/attend.rs`); `recover::maintenance` quiesces an unready recovered context (`exarch/src/record/recover.rs`).
-- Tests: `quiesce_answers_tool_calls_that_never_ran_and_nothing_else`, `abandoned_work_is_kept_whole_and_read_whole` (`exarch/src/record/session/tests.rs`); `truncated_with_tool_calls_runs_and_continues` (`exarch/src/agent/deliberate/tests/scripted.rs`).
+- `Agent::deliberate` calls `abort_unready` on return and `Agent::attempt` after an unwind (`exarch/src/agent/deliberate.rs`, `exarch/src/agent/attend.rs`); `repair` quiesces an unready recovered context (`exarch/src/record/recover.rs`).
+- Tests: `quiesce_answers_tool_calls_that_never_ran_and_nothing_else`, `abandoned_work_is_kept_whole_and_read_whole` (`exarch/src/bus/session/tests.rs`); `truncated_with_tool_calls_runs_and_continues` (`exarch/src/agent/deliberate/tests/scripted.rs`).
 
 ## See also
 

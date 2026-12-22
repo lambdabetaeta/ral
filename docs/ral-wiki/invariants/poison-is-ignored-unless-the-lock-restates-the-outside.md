@@ -9,7 +9,7 @@ Ignoring poison is sound where every mutation under the lock is total: the panic
 ## Where
 
 - `clippy.toml` bans `Mutex::lock`, `RwLock::{read, write}` and `Condvar::wait*`; the replacements are `LockExt`, `RwLockExt` and `CondvarExt` in `core/src/sync.rs`, minted at `Silent::{IgnorePoison, KeepPoison}` (`core/src/sync/site.rs`).
-- `lock_strict` users: `core/src/protocol/channel.rs`, `netgate/src/ledger.rs`, `exarch/src/record/log.rs`, `exarch/src/bus/mailbox.rs`.
+- `lock_strict` users: `core/src/protocol/channel.rs`, `netgate/src/ledger.rs`, `exarch/src/bus/run.rs` ([[one-lock-surrounds-the-run|the run lock]]).
 - Pinned by `strict_keeps_the_poison_that_the_other_policy_recovers` (`core/src/sync.rs`). Whether a given lock restates the outside is a review rule.
 
 ## See also

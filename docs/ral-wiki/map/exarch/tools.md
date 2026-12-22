@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 3c5f15b2ab7c7927404fcfb32f9ee3186ece26f9
-generated_at_date: 2026-12-21
+generated_at_commit: 1a800c9be
+generated_at_date: 2026-12-22
 covers_paths: [exarch/src/agent/tools.rs, exarch/src/agent/tools/, exarch/src/agent/spawn.rs, exarch/src/agent/spawn/, exarch/src/agent/enquiry.rs, exarch/src/agent/enquiry/]
 ---
 
@@ -11,11 +11,11 @@ covers_paths: [exarch/src/agent/tools.rs, exarch/src/agent/tools/, exarch/src/ag
 - `agent/tools.rs`: `dispatch` selects an advertised tool from `LaunchConfig::tools`; `required_str` and `input_error` handle malformed arguments. The `Toolset` wire definitions are on [[map/exarch/provider|provider]].
 - `agent/tools/ral.rs`: `parse_args` and `dispatch`, the call boundary through `AgentLog::{begin_tool_call, complete_tool_call}` and `Agent::ral` ([[map/exarch/shell-eval|shell-eval]], [[internals/agent-lifecycle|agent-lifecycle]]).
 - `agent/tools/thinking.rs`: the optional thinking relay, recorded as `Display::Thinking`.
-- `agent/spawn.rs`: `Parked`, `Waiting::{attach, activate}` and `BirthGuard` hold thread and birth preparation; `helper`, `human_child` and `birth` launch children; `live` and `finish` bound attendance and terminal notification ([[map/exarch/agent|agent]]).
+- `agent/spawn.rs`: `park` and `PendingOwner::{restore_timers, attach, activate, abort}` hold thread and birth preparation; `helper`, `human_child` and `birth` launch children and `dismiss` closes one; `live` and `finish` bound attendance and terminal notification ([[map/exarch/agent|agent]]).
 
 ## Enquiry handling
 
 - `agent/enquiry.rs`: `Dispatch<'a>` implements `carrier::Host`, delegating surface events to `SurfaceApplier`. `row` prepares typed act rows; `finish` returns committed-act audit text and worker births.
-- `agent/enquiry/agents.rs`: helper `launch`, `message`, `agent_dismiss`, `agent_reply` and `agent_read` (the certified status read); `context.rs`, `pins.rs` and `schedules.rs` answer their respective enquiry families.
+- `agent/enquiry/agents.rs`: helper `launch`, `message`, `agent_stop`, `agent_dismiss`, `agent_reply` and `agent_read` (the certified status read); `context.rs`, `pins.rs` and `schedules.rs` answer their respective enquiry families.
 
 See [[internals/session-record|session-record]] for the act rows and [[design/transcript-graphic|transcript-graphic]] for their rendering.

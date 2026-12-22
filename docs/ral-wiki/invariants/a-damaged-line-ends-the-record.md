@@ -1,6 +1,6 @@
 # Only a final tear permits tail repair
 
-**Only an unterminated final fragment or a final line failing syntax or its sum, after a valid founding line, can be quarantined.**
+**Only an unterminated final fragment or a final line failing syntax or its sum, after a valid founding line, is cut from the record.**
 
 ## Why
 
@@ -9,8 +9,8 @@
 
 ## Where
 
-- `Unsealed::is_tear` (`exarch/src/record/log.rs`), `recover::scan` (`exarch/src/record/recover.rs`) and `locked_scan` (`exarch/src/lib.rs`).
-- Tests in `exarch/src/record/session/tests/acceptance.rs`: `scan_distinguishes_a_final_tear_from_foreign_or_interior_damage`, `an_empty_or_torn_published_head_and_an_old_sealed_body_refuse_read_only`.
+- `Unsealed::is_tear` and `read_lines` (`exarch/src/record/log.rs`), `recover::scan` (`exarch/src/record/recover.rs`) and `locked_scan` (`exarch/src/lib.rs`).
+- Tests: `scan_distinguishes_a_final_tear_from_foreign_or_interior_damage`, `an_empty_or_torn_published_head_and_an_old_sealed_body_refuse_read_only` (`exarch/src/bus/session/tests/acceptance.rs`).
 
 ## See also
 

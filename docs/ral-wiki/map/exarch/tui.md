@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 3c5f15b2ab7c7927404fcfb32f9ee3186ece26f9
-generated_at_date: 2026-12-21
+generated_at_commit: 1a800c9be
+generated_at_date: 2026-12-22
 covers_paths: [exarch/src/tui.rs, exarch/src/tui/, vendor/edtui/]
 ---
 
@@ -10,9 +10,9 @@ covers_paths: [exarch/src/tui.rs, exarch/src/tui/, vendor/edtui/]
 
 - `tui.rs`: `enter` and re-exports `choose`, `run` and `report`; `LINGER` (90 s), `DEMOTE_IDLE` (5 min).
 - `tui/tui_loop.rs`: `run`, `ui_loop`, `dispatch` and `report`; `tui/terminal.rs`: `TerminalGuard`, terminal modes, stderr capture and external-editor handoff ([[map/repl/frontend|repl frontend]]).
-- `tui/app.rs`: `App::{commit, born, synced, transient}` folds feed events; `key`, `KeyAction` and `Handoff` route input. `tui/commands.rs`: slash-command registry and `route_submit`.
+- `tui/app.rs`: `App::{commit, born, transient}` folds feed events; `App::copy_ready` certifies the focused pane before a copy; `key`, `KeyAction` and `Handoff` route input. `tui/commands.rs`: slash-command registry and `route_submit`.
 - `tui/tabs.rs`: `Tabs`, `Tab`, presentation `Status` and `Life`; `tui/matrix.rs`: the multi-agent strip.
-- `tui/scrollback.rs`: `Scrollback::{commit, catch_up, recall, copy_ready}`, the per-agent view over a run cursor and watermark. `tui/mirror.rs`: `Mirror` steps `Blocks<Face>`. `tui/export.rs`: `export_to` renders a live snapshot; `export_run` selects and renders an agent from a validated inactive run.
+- `tui/scrollback.rs`: `Scrollback::{commit, catch_up, recall}`, the per-agent view over a run cursor. `tui/mirror.rs`: `Mirror` steps `Blocks<Face>`. `tui/export.rs`: `export_to` renders a live snapshot; `export_run` selects and renders an agent from a validated inactive run.
 - `tui/block.rs`: `Face`, the per-block slot holding gloss, dials and render memo; `Chrome`, the unrecorded rows. `tui/group.rs`, `tui/dial.rs`, `tui/diff.rs`: a burst's call group, the `Detail` dial and a patch block.
 - `tui/render.rs`: `draw`, frame layout as a value and painting. `tui/row.rs`: `Row`, gutter apart from content. `tui/text.rs`, `tui/md.rs`, `tui/highlight.rs`: spans, markdown and ral highlighting. `tui/line.rs`: line builders that turn a `Card` into rows ([[map/exarch/cards|cards]]).
 - `tui/rail.rs`: `RailKind`, the margin mark. `tui/palette.rs`: colour and width constants, `AgentSlot`, `AGENT_HUES`. `tui/gauge.rs`, `tui/fidelity.rs`, `tui/status.rs`: magnitude glyphs, context-pressure and echo grading, the status rule. The visual rules are [[design/transcript-graphic|transcript-graphic]].

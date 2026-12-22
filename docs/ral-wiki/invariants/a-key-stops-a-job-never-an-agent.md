@@ -11,7 +11,7 @@
 ## Where
 
 - `KeyAction::Stop | KeyAction::Cancel` call `Port::stop(focused, job)` with the focused tab's open job, and nothing else (`exarch/src/tui/app.rs`, `exarch/src/port.rs`).
-- `AgentAddress::stop` marks the matching job stopped, cancels its latest exchange and recalls queued human text under one lock; a stale id does nothing (`exarch/src/bus/mailbox.rs`).
+- `AgentAddress::stop` marks the matching job stopped, cancels its exchange and recalls queued human text in one critical section of the run lock; a stale id does nothing (`exarch/src/bus/mailbox/ops.rs`).
 - Tests: `escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text`, `escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_continues_the_job` (`exarch/src/tui/app/tests.rs`).
 
 ## See also

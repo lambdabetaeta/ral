@@ -1,40 +1,43 @@
 ---
-generated_at_commit: 4ed1aba61e8438a1e44efe6efa0a4225cb82e89c
-generated_at_date: 2026-12-21
-covers_paths: [exarch/src/bus.rs, exarch/src/bus/channel.rs, exarch/src/bus/channel/, exarch/src/bus/emitter.rs, exarch/src/bus/post.rs, exarch/src/bus/signal.rs, exarch/src/bus/sink.rs, exarch/src/bus/sink/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
+generated_at_commit: 1a800c9be
+generated_at_date: 2026-12-22
+covers_paths: [exarch/src/bus.rs, exarch/src/bus/channel.rs, exarch/src/bus/channel/, exarch/src/bus/emitter.rs, exarch/src/bus/post.rs, exarch/src/bus/run.rs, exarch/src/bus/seam.rs, exarch/src/bus/seam/, exarch/src/bus/session.rs, exarch/src/bus/session/, exarch/src/bus/stream.rs, exarch/src/bus/stream/, exarch/src/bus/signal.rs, exarch/src/bus/sink.rs, exarch/src/bus/sink/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
 ---
 
 # Map: exarch / frontend
 
-**A frontend addresses agents through a port and observes the host's feed; these files are the bus, the record seam and the headless frontend.** A frontend holds a `Port` and a `BusReceiver`, never an agent or a launch ([[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]]). `port.rs` and `lib.rs` are on [[map/exarch|exarch]]; `host.rs`, the mailbox and the hold are on [[map/exarch/agent|agent]].
+**A frontend addresses agents through a port and observes the host's feed; these files are the bus, the record and the headless frontend.** A frontend holds a `Port` and a `BusReceiver`, never an agent or a launch ([[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]]). `port.rs` and `lib.rs` are on [[map/exarch|exarch]]; `host.rs`, the mailbox and the hold are on [[map/exarch/agent|agent]].
 
 ## Bus
 
-- `bus.rs`: the agent/frontend boundary, inbound posts and outbound signals.
-- `bus/signal.rs`: `Signal::Commit` carries a line's attached agent slices; `Synced` is the run watermark; `Born` and `Transient` address one agent.
-- `bus/sink.rs`: `Sink::accept` routes the feed to `commit` (one agent slice), `born`, `transient` and `synced`.
-- `bus/channel.rs`: `BusSender`, `BusReceiver`, `WeakSender`, `MERGE_TEXT_CAP` (256 KiB), and the `depth` and `bytes` probes.
-- `bus/emitter.rs`: `FleetBus::session` pairs the feed with one `Publisher`, which implements `Publish` and holds the run's `UsageMeter`.
-- `bus/post.rs`: inbound vocabulary: `Read`, `Rewrite`, `AgentMessage`, `AgentOutcome`, `Source`, worker notices.
-
-## Record seam
-
 The flow is [[internals/session-record|session-record]]; the decisions are [[decisions/260814_one-seam-one-log|one-seam-one-log]] and [[decisions/261029_a-line-is-a-commit|a-line-is-a-commit]].
 
-- `record.rs`: `Record` (`Control`, `Transcript`, `Display`, `Forensic`), `Lineage`, `Life`, `Sender`, `EnquiryAction`, `Born` and `Transient`; `Recorded` with `Seq` and `Locus`, `Cursor`, projected `Commit` and `Publish`.
-- `record/seam.rs`: `RunLog::{decide, ensure_synced, sync_through}`, agent-bound `Emitter::{attach, local, commit, commit_to}` and `Reader::{since, snapshot}`.
-- `record/log.rs`: `Log`, physical `Line`, `Line::project`, `Snapshot`, `LocusReader` and `Unavailable`; `record/log/raw.rs` seals and opens lines. `record/json.rs` and `record/json/` define the typed JSON codec, including `RawEntry`.
+- `bus.rs`: the agent/frontend boundary, inbound posts and outbound signals.
+- `bus/run.rs`: `Run`, one lock over the `Log`, the desks of the living ([[map/exarch/agent|agent]]), root seals, feed attachments and the certified cursor; `Guard::{append, decide, local}` and `Run::{certify, attach, with_admission, seal_root, seal_run}`.
+- `bus/seam.rs`: `Emitter`, `Reader` and `Born`, the handles on the `Run`, fixed to one agent: `Emitter::{emit, commit, transcribe, attach, certify, with_admission}` and `Reader::{since, snapshot}`.
+- `bus/session.rs`: `AgentLog`, one agent's authoring handle and owner-local transcript fold: `prepare_inheritance`, `begin_tool_call`, `complete_tool_call`, `quiesce`; `Uncommitted`.
+- `bus/stream.rs`: `Stream`, the prose and reasoning deltas cut into records.
+- `bus/signal.rs`: `Signal::{Commit, Born, Transient}`; a commit carries one line's attached agent slices.
+- `bus/sink.rs`: `Sink::accept` routes the feed to `commit` (one agent slice, by default stepping `fact`), `born` and `transient`.
+- `bus/channel.rs`: `BusSender`, `BusReceiver`, `WeakSender`, `MERGE_TEXT_CAP` (256 KiB), and the `depth` and `bytes` probes.
+- `bus/emitter.rs`: `FleetBus::session` pairs the feed with one `Publisher`, which holds the run's `UsageMeter`.
+- `bus/post.rs`: inbound vocabulary: `Read`, `Rewrite`, `AgentMessage`, `AgentOutcome`, `Source`, `ScheduleId`.
+
+## Record
+
+- `record.rs`: `Record` (`Control`, `Transcript`, `Display`, `Forensic`), the rows one agent writes (`LocalRow`, `Authored`, `Presentation`, `LocalControl`, `LocalTranscript`), `Lineage`, `Life`, `Sender`, `EnquiryAction`, `Transient`, `Recorded` with `Seq` and `Locus`, `Cursor` and `Commit`.
+- `record/decision.rs`: `Line` (a `Decision` or one agent's local rows), `Line::{apply, project}`, `Pre` and its builders, and `Refusal`.
+- `record/log.rs`: `Log`, `Draft`, the physical lines, `Snapshot`, `LocusReader` and `Unavailable`; `record/log/raw.rs` seals and opens lines. `record/json.rs` and `record/json/` define the typed JSON codec, `RawBody` and the mirrors of a line.
 - `record/forest.rs`: `Forest`, `Node` and `Forest::subtree`, the run's lineage and ID allocation.
-- `record/decision.rs`: `Decision::{line, entries, require}`, `Pre`, `accept`, `local_line`, `context_agent` and `Refusal`.
-- `record/control.rs`: `ControlState::{open, step}` and `close_line`; `record/{mail,schedules,model}.rs` hold its `Mail`, `Schedules` and `Model`.
-- `record/recover.rs`: `scan`, `ValidatedTree::quarantine`, `admit_resume` and `reconcile` ([[internals/resume|resume]]).
+- `record/control.rs`: `ControlState::{open, step_local}`; `record/{mail,schedules,model}.rs` hold its `Mail`, `Schedules` and `Model`.
+- `record/recover.rs`: `scan`, `ValidatedTree`, `admit`, `plan` and `Recovery::commit` ([[internals/resume|resume]]).
 - `record/context.rs` and `record/context/`: `Context`, transcript stepping and read-back through `Pointer` ([[internals/context-fold|context-fold]]).
-- `record/session.rs`: `AgentLog::{advance, prepare_inheritance, begin_tool_call, complete_tool_call, quiesce}`; `record/inflight.rs`: `evidence`, `act_line` and `WITNESS_LIMIT` (40 observation or change rows).
-- `record/view.rs`: `Blocks`, `BlockKind`, `Delta` and `BLOCKS_WINDOW` (10,000 blocks). `record/stream.rs`: `Stream`, the prose and reasoning projection. `record/fault.rs`: provider failure readouts. `record/non_empty.rs`: `NonEmpty`.
+- `record/inflight.rs`: `evidence`, `act_line` and `WITNESS_LIMIT` (40 observation or change rows).
+- `record/view.rs`: `Blocks`, `BlockKind`, `Delta` and `BLOCKS_WINDOW` (10,000 blocks). `record/fault.rs`: provider failure readouts. `record/non_empty.rs`: `NonEmpty`.
 
 ## Headless
 
-- `headless.rs`: `Headless::run`, the staged-post `Seed` tracker, `Sink` projection and `OutputFormat` for ral text or JSON.
+- `headless.rs`: `Headless::run`, which releases a reply only once `Port::certify` passes its line, the staged-post `Seed` tracker, `Sink` projection and `OutputFormat` for ral text or JSON.
 
 ## See also
 

@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 3c5f15b2ab7c7927404fcfb32f9ee3186ece26f9
-generated_at_date: 2026-12-21
+generated_at_commit: 1a800c9be
+generated_at_date: 2026-12-22
 covers_paths: [exarch/src/lib.rs, exarch/src/main.rs, exarch/src/cli.rs, exarch/src/app.rs, exarch/src/app/, exarch/src/boot.rs, exarch/src/clock.rs, exarch/src/config.rs, exarch/src/crash.rs, exarch/src/failure.rs, exarch/src/failure/, exarch/src/latch.rs, exarch/src/signals.rs, exarch/src/site.rs, exarch/src/net_policy.rs, exarch/src/net_policy/, exarch/src/port.rs, exarch/src/port/, exarch/src/prompt.rs, exarch/src/prompt/, exarch/src/vm.rs, exarch/src/test_helper.rs, exarch/data/system.md, exarch/data/ral.md, exarch/data/context.md, exarch/data/tasks.md, exarch/data/surface.md, exarch/data/grant-legend.md, exarch/data/edit-hash.md, exarch/data/edit-replace.md, exarch/data/agents.md, exarch/data/spawned.md, exarch/data/reply.md, exarch/data/roles.md, exarch/data/skills/, exarch-gui/]
 ---
 
@@ -11,7 +11,7 @@ covers_paths: [exarch/src/lib.rs, exarch/src/main.rs, exarch/src/cli.rs, exarch/
 ## Entry
 
 - `main.rs` calls `exit_if_re_exec_child`, then `lib.rs::run`, then `ral_core::authority::sandbox::teardown_session`. Which role a re-exec child serves is [[map/repl/startup|startup]]'s; `ENGINE_DEFINITIONS` registers exarch's engine definition and `pre_main_ctor!` the test form of the dispatch.
-- `lib.rs`: `run` selects `Frontend` and routes to `run_local` or `run_vm`. `select_resume` and `locked_scan` locate and validate a recorded run; `prepare_provider`, `launch_config` and `attend` connect provider, policy and frontend ([[map/exarch/provider|provider]], [[map/exarch/policy|policy]], [[map/exarch/tui|tui]], [[map/exarch/frontend|frontend]]).
+- `lib.rs`: `run` selects `Frontend` and routes to `run_local` or `run_vm`. `select_resume`, `resumable` and `locked_scan` locate and validate a recorded run, and `admit_resume` refuses one that cannot go ahead; `prepare_provider`, `launch_config` and `attend` connect provider, policy and frontend ([[map/exarch/provider|provider]], [[map/exarch/policy|policy]], [[map/exarch/tui|tui]], [[map/exarch/frontend|frontend]]).
 - `cli.rs`: `Cli`, `Cli::is_headless`, `load_seed` and `Command`; `--resume` and `--continue` select recovery and explicit continuation ([[internals/resume|resume]]).
 
 ## Boundary
@@ -19,7 +19,7 @@ covers_paths: [exarch/src/lib.rs, exarch/src/main.rs, exarch/src/cli.rs, exarch/
 **Other crates reach agents through `host` and `port` only.** The boundary is [[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]]'s.
 
 - `host.rs`: `Host` and launch types on [[map/exarch/agent|agent]].
-- `port.rs`: `Port::{submit, command, recall, stop, end}`, `AgentRow` and the feed re-exports. `row_of` projects `AgentAddress::inspect`; `end` cuts a human root.
+- `port.rs`: `Port::{submit, command, recall, stop, end, certify}`, `AgentRow` and the feed re-exports. `row_of` projects `AgentAddress::inspect`; `end` cuts a human root.
 - `vm.rs` (feature `vm`): the VM harness for the CLI and [[map/desktop|desktop]]: `boot_media`, `root_engine`, `Folder`, `room_for`, `opening_folders`, `Guest::{start, end}`, `MachineFactory` and `GuestReaper` ([[map/vm|vm]], [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]).
 - `exarch-gui/`: the companion desktop product over [[map/desktop|desktop]], using `policy::for_workspace` and `prompt::{assemble_guest, assemble_workspace}`.
 

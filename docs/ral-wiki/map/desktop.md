@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 3c5f15b2ab7c7927404fcfb32f9ee3186ece26f9
-generated_at_date: 2026-12-21
+generated_at_commit: 1a800c9be
+generated_at_date: 2026-12-22
 covers_paths: [desktop/]
 ---
 
@@ -31,7 +31,7 @@ The layers depend downward only: folder < wire < assistant < seam < window. `sit
 - `assistant/accounts.rs`: `wallet`, exarch's `Wallet` prepared once before any thread; `menu.rs`: cached model listings.
 - `assistant/conversation.rs`: `Conversation::begin` and `start_vm` open a fresh run ([[map/exarch|exarch]]); `Tenure`, `Ledger` and the `Seat` implementation account for shared folders.
 - `assistant/runtime.rs`: `Runtime` and `HostRuntime` hold the guest with its `RunLock` or the host with its `Scratch`; `Runtime::end` orders shutdown. `Proof`, `Unmade` and `apply_rebind_outcome` project folder changes.
-- `assistant/gate.rs`: `run`, `Seat`, `Stage` and `Order` for ingress; `observe_watermark` supplies the run certification bound for settlements.
+- `assistant/gate.rs`: `run`, `Seat`, `Stage` and `Order` for ingress; `Seat::certify` certifies a settled job's line before its folders are walked.
 - `assistant/prompt.rs`: `preface`, the harness note ahead of a human message.
 - `assistant/baseline.rs`: `Baseline`, one opening walk's thread; `take`.
 
