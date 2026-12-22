@@ -1624,7 +1624,7 @@ fn with_surface_feed<T>(observe: impl FnOnce(Emitter, &FleetBus) -> T) -> T {
         selected: crate::record::Selected::for_test("surface"),
         grants: ral_core::protocol::RecordedGrants::default(),
     };
-    let (run, _, _) = Run::found(&dir, &root, publisher, started, String::new()).unwrap();
+    let (run, _) = Run::found(&dir, &root, publisher, started, String::new()).unwrap();
     let recorder = run.emitter(AgentId::new(0));
     recorder
         .attach("surface".into(), None, None, &root.child())

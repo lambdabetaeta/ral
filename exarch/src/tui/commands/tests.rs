@@ -32,7 +32,7 @@ fn export_refuses_to_overwrite() {
     let mut agent = crate::agent::testkit::trunk(false);
     crate::agent::testkit::close_exchange(&mut agent, "exportable prompt", "reply");
     let recorder = agent.seam();
-    recorder.sync().unwrap();
+    recorder.certify().unwrap();
     let born = crate::tui::test_born(recorder, "main", None, None);
     let (mut app, _rx, _root) = app_born(&born);
     let fresh = dir.path().join("fresh.txt");

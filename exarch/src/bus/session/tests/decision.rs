@@ -97,37 +97,19 @@ fn built(
     build(&pre(tree, &states, AT, None)).unwrap()
 }
 
-fn local(run: &Arc<Run>, states: &mut States, agent: AgentId, control: LocalControl) -> Commit {
-    run.emitter(agent)
-        .local(
-            rows_of(NonEmpty::one(control), []),
-            Some(states.get_mut(&agent).unwrap()),
-            None,
-            None,
-        )
+fn local(run: &Arc<Run>, agent: AgentId, control: LocalControl) -> Commit {
+    run.write_rows(agent, rows_of(NonEmpty::one(control), []), None)
         .unwrap()
 }
 
-/// Write what `build` makes of the state before over every held state, and
-/// hold the states it births.
+/// Write what `build` makes of the state before.
 fn decide_by(
     run: &Arc<Run>,
-    states: &mut States,
     agent: AgentId,
     build: impl FnOnce(&Pre<'_>) -> Result<Decision, Refusal>,
     at: u64,
 ) {
-    let held = states.iter_mut().map(|(id, state)| (*id, state));
-    let appended = run.decide_by(agent, build, held, None, Some(at)).unwrap();
-    if let Some(state) = appended.born {
-        let child = appended
-            .commits
-            .iter()
-            .map(Commit::agent)
-            .find(|id| !states.contains_key(id))
-            .expect("a newborn shows a slice");
-        drop(states.insert(child, state));
-    }
+    drop(run.write_built(agent, None, at, build).unwrap());
 }
 
 /// A root over a helper that owes its task, which has a grandchild that has
@@ -135,18 +117,16 @@ fn decide_by(
 /// and a one-shot wakeup.
 fn world() -> (TestDir, AgentLog) {
     let dir = fixture_dir("decision-world");
-    let (root, _) = founding(&dir, "system", RecordedGrants::default());
+    let root = founding(&dir, "system", RecordedGrants::default());
     let child = mnemon(&root, CHILD);
     let _grand = mnemon(&child, GRAND);
     let run = root.seam().run();
-    let mut states = controls(&scanned(&dir));
-    let task = pending_post(&states[&GRAND], |sender| {
+    let task = pending_post(&run.control(GRAND), |sender| {
         matches!(sender, Sender::Agent { .. })
     });
-    drop(local(run, &mut states, GRAND, take(task)));
+    drop(local(run, GRAND, take(task)));
     decide_by(
         run,
-        &mut states,
         GRAND,
         |pre| pre.pay(GRAND, Status::Stopped, Some("done".into())),
         AT,
@@ -154,25 +134,20 @@ fn world() -> (TestDir, AgentLog) {
     let new = Verb::New {
         name: Some("requested".into()),
     };
-    drop(local(
-        run,
-        &mut states,
-        ROOT,
-        post(LocalSender::Command(new)),
-    ));
+    drop(local(run, ROOT, post(LocalSender::Command(new))));
     for (label, cron) in [("cron", Some("* * * * *")), ("once", None)] {
         let booking = LocalControl::Scheduled {
             label: label.into(),
             schedule: schedule_with(cron),
         };
-        drop(local(run, &mut states, ROOT, booking));
+        drop(local(run, ROOT, booking));
     }
     let seed = Decision::Stage(NonEmpty::one((
         ROOT,
         SeedKind::Prompt,
         "waiting for a take".into(),
     )));
-    decide_by(run, &mut states, ROOT, |_| Ok(seed), AT);
+    decide_by(run, ROOT, |_| Ok(seed), AT);
     (dir, root)
 }
 
@@ -338,20 +313,14 @@ fn sealed_decisions_cannot_omit_pairings_or_smuggle_other_authority() {
     refuse(&dir, &fire(booking, Some(AT), true), "must be after");
     refuse(&dir, &fire(booking, Some(AT + 1), false), "field `wakeup`");
 
-    let mut grand_state = states[&GRAND].clone();
-    drop(
-        root.seam()
-            .run()
-            .decide_by(
-                GRAND,
-                |pre| pre.close(GRAND, None, Cause::Ended, None),
-                [(GRAND, &mut grand_state)],
-                None,
-                Some(AT),
-            )
-            .unwrap(),
+    let run = root.seam().run();
+    decide_by(
+        run,
+        GRAND,
+        |pre| pre.close(GRAND, None, Cause::Ended, None),
+        AT,
     );
-    assert_eq!(scanned(&dir).agents[&GRAND].control, grand_state);
+    assert_eq!(scanned(&dir).agents[&GRAND].control, run.control(GRAND));
     assert_sealed_refusal(
         &dir,
         AT,
@@ -451,10 +420,8 @@ fn a_decision_line_has_one_physical_order() {
         Some((CHILD, Record::Control(Control::SessionClosed)))
     ));
 
-    let mut states = controls(&tree);
     let clear_post = local(
         root.seam().run(),
-        &mut states,
         ROOT,
         post(LocalSender::Command(Verb::Clear)),
     );
@@ -519,36 +486,34 @@ fn assert_reads_back(line: &Line) {
 /// 2 has taken its task, 5 has paid. 4 is a second root that has taken a seed.
 fn family() -> (TestDir, ValidatedTree) {
     let dir = fixture_dir("round-trip-family");
-    let (mut root, _) = founding(&dir, "system", RecordedGrants::default());
+    let mut root = founding(&dir, "system", RecordedGrants::default());
     let first = mnemon(&root, AgentId::new(1));
     let _under = mnemon(&first, AgentId::new(3));
     let _second = mnemon(&root, AgentId::new(2));
     let _fifth = mnemon(&root, AgentId::new(5));
     complete_round(&mut root, "one", "answer");
     let run = root.seam().run();
-    let mut states = controls(&scanned(&dir));
     let agent_post = |sender: &Sender| matches!(sender, Sender::Agent { .. });
     for id in [2, 5].map(AgentId::new) {
-        let task = pending_post(&states[&id], agent_post);
-        drop(local(run, &mut states, id, take(task)));
+        let task = pending_post(&run.control(id), agent_post);
+        drop(local(run, id, take(task)));
     }
     let fifth = AgentId::new(5);
     decide_by(
         run,
-        &mut states,
         fifth,
         |pre| pre.pay(fifth, Status::Stopped, Some("done".into())),
         AT,
     );
     let close = post(LocalSender::Command(Verb::Close));
-    drop(local(run, &mut states, fifth, close));
+    drop(local(run, fifth, close));
 
     let new = |name: Option<&str>| {
         post(LocalSender::Command(Verb::New {
             name: name.map(Into::into),
         }))
     };
-    let made = local(run, &mut states, ROOT, new(Some("second")));
+    let made = local(run, ROOT, new(Some("second")));
     let second_root = Decision::Hatch {
         child: AgentId::new(4),
         started: started_as(Lineage::New { actor: ROOT }, "second"),
@@ -557,39 +522,24 @@ fn family() -> (TestDir, ValidatedTree) {
         system: "system".into(),
         rows: Vec::new(),
     };
-    decide_by(run, &mut states, ROOT, |_| Ok(second_root), AT);
+    decide_by(run, ROOT, |_| Ok(second_root), AT);
     let seeds = Decision::Stage(NonEmpty {
         first: (ROOT, SeedKind::Prompt, "go".into()),
         rest: vec![(AgentId::new(4), SeedKind::Prompt, "go".into())],
     });
-    decide_by(run, &mut states, ROOT, |_| Ok(seeds), AT);
-    let seed = pending_post(&states[&AgentId::new(4)], |sender| {
+    decide_by(run, ROOT, |_| Ok(seeds), AT);
+    let seed = pending_post(&run.control(AgentId::new(4)), |sender| {
         matches!(sender, Sender::Seed(_))
     });
-    drop(local(run, &mut states, AgentId::new(4), take(seed)));
+    drop(local(run, AgentId::new(4), take(seed)));
 
-    drop(local(run, &mut states, ROOT, new(None)));
+    drop(local(run, ROOT, new(None)));
     let branch = Verb::Branch {
         name: Some("fork".into()),
     };
-    drop(local(
-        run,
-        &mut states,
-        ROOT,
-        post(LocalSender::Command(branch)),
-    ));
-    drop(local(
-        run,
-        &mut states,
-        ROOT,
-        post(LocalSender::Command(Verb::Clear)),
-    ));
-    drop(local(
-        run,
-        &mut states,
-        ROOT,
-        post(LocalSender::Human { preface: None }),
-    ));
+    drop(local(run, ROOT, post(LocalSender::Command(branch))));
+    drop(local(run, ROOT, post(LocalSender::Command(Verb::Clear))));
+    drop(local(run, ROOT, post(LocalSender::Human { preface: None })));
     let tree = scanned(&dir);
     (dir, tree)
 }
@@ -598,9 +548,8 @@ fn family() -> (TestDir, ValidatedTree) {
 /// cron whose last fire left its wakeup unread.
 fn booked() -> (TestDir, ValidatedTree) {
     let dir = fixture_dir("round-trip-bookings");
-    let (root, _) = founding(&dir, "system", RecordedGrants::default());
+    let root = founding(&dir, "system", RecordedGrants::default());
     let run = root.seam().run();
-    let mut states = controls(&scanned(&dir));
     for (label, cron) in [
         ("cron", Some("* * * * *")),
         ("once", None),
@@ -610,11 +559,10 @@ fn booked() -> (TestDir, ValidatedTree) {
             label: label.into(),
             schedule: schedule_with(cron),
         };
-        drop(local(run, &mut states, ROOT, booking));
+        drop(local(run, ROOT, booking));
     }
     decide_by(
         run,
-        &mut states,
         ROOT,
         |pre| pre.fire(ROOT, "pending", Some(STAMP), "earlier".into()),
         10,

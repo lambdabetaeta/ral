@@ -20,35 +20,29 @@ fn raw_record(dir: &OwnDir, line: &Line) {
     raw_append(dir, &bytes);
 }
 
-fn post_for(log: &AgentLog, state: &mut ControlState, sender: LocalSender, text: &str) -> PostId {
-    let line = log
-        .seam()
-        .local(
-            rows_of(
-                NonEmpty::one(LocalControl::Posted(LocalPost {
-                    sender,
-                    text: text.into(),
-                })),
-                [],
-            ),
-            Some(state),
-            None,
-            None,
-        )
-        .unwrap();
-    PostId::of(&line)
+fn post_for(log: &AgentLog, sender: LocalSender, text: &str) -> PostId {
+    let post = LocalControl::Posted(LocalPost {
+        sender,
+        text: text.into(),
+    });
+    PostId::of(&control_line(log, post))
 }
 
-fn stage_prompt(run: &Arc<Run>, id: AgentId, state: &mut ControlState, text: &str) -> PostId {
+fn control_line(log: &AgentLog, control: LocalControl) -> Commit {
+    let rows = rows_of(NonEmpty::one(control), []);
+    log.seam().run().write_rows(log.id(), rows, None).unwrap()
+}
+
+fn stage_prompt(run: &Arc<Run>, id: AgentId, text: &str) -> PostId {
     let stage = Decision::Stage(NonEmpty::one((id, SeedKind::Prompt, text.into())));
-    let mut appended = run.decide(stage, [(id, state)], None, None).unwrap();
+    let mut appended = run.write(stage, None).unwrap();
     PostId::of(&appended.commits.pop().unwrap())
 }
 
 #[test]
 fn live_slices_and_blocks_match_the_scanned_prefix() {
     let dir = fixture_dir("scan-parity");
-    let (mut root, mut state) = founding(&dir, "sys", RecordedGrants::default());
+    let mut root = founding(&dir, "sys", RecordedGrants::default());
     let id = root.id();
     let child = mnemon(&root, AgentId::new(1));
     root.append_user(
@@ -58,27 +52,13 @@ fn live_slices_and_blocks_match_the_scanned_prefix() {
         Some("preface".into()),
     )
     .unwrap();
-    let post = post_for(
+    let post = post_for(&root, LocalSender::Human { preface: None }, "steer");
+    drop(control_line(
         &root,
-        &mut state,
-        LocalSender::Human { preface: None },
-        "steer",
-    );
-    drop(
-        root.seam()
-            .local(
-                rows_of(
-                    NonEmpty::one(LocalControl::Taken {
-                        posts: NonEmpty::one(post),
-                    }),
-                    [],
-                ),
-                Some(&mut state),
-                None,
-                None,
-            )
-            .unwrap(),
-    );
+        LocalControl::Taken {
+            posts: NonEmpty::one(post),
+        },
+    ));
     root.append_steering("steer".into(), Voice::Human, None)
         .unwrap();
     root.append_assistant(ChatMessage::assistant("answer"), None)
@@ -117,7 +97,7 @@ fn live_slices_and_blocks_match_the_scanned_prefix() {
         folded.prompts().collect::<Vec<_>>(),
         live.prompts().collect::<Vec<_>>()
     );
-    assert_eq!(tree.agents[&id].control, state);
+    assert_eq!(tree.agents[&id].control, root.seam().run().control(id));
     assert_eq!(
         tree.agents[&id].last_activity,
         disk.last().unwrap().at_unix_ms()
@@ -231,25 +211,15 @@ fn recovery_pays_a_helper_once_and_imports_its_report_in_the_parent() {
     let root = fresh_root();
     let child = mnemon(&root, AgentId::new(1));
     let dir = root.context().run_dir();
-    let mut tree = scanned(dir);
-    let control = &mut tree.agents.get_mut(&child.id()).unwrap().control;
+    let tree = scanned(dir);
+    let control = &tree.agents[&child.id()].control;
     let task = control.mail().pending().next().unwrap().0;
-    drop(
-        child
-            .seam()
-            .local(
-                rows_of(
-                    NonEmpty::one(LocalControl::Taken {
-                        posts: NonEmpty::one(task),
-                    }),
-                    [],
-                ),
-                Some(control),
-                None,
-                None,
-            )
-            .unwrap(),
-    );
+    drop(control_line(
+        &child,
+        LocalControl::Taken {
+            posts: NonEmpty::one(task),
+        },
+    ));
     let mut tree = scanned(dir);
     let activity = tree.agents[&child.id()].last_activity;
     let mut request = options(Some((
@@ -288,8 +258,8 @@ fn recovery_pays_a_helper_once_and_imports_its_report_in_the_parent() {
 
 #[test]
 fn a_staged_prompt_is_reused_or_imported_once() {
-    let (root, mut state) = AgentLog::for_test(AgentId::new(0), "model").unwrap();
-    let first = stage_prompt(root.seam().run(), root.id(), &mut state, "old prompt");
+    let root = AgentLog::for_test(AgentId::new(0), "model").unwrap();
+    let first = stage_prompt(root.seam().run(), root.id(), "old prompt");
     let dir = root.context().run_dir();
     let mut tree = scanned(dir);
     let plan = admit(
@@ -334,8 +304,8 @@ fn a_staged_prompt_is_reused_or_imported_once() {
 
 #[test]
 fn read_only_admission_leaves_seed_and_booking_intact() {
-    let (log, mut state) = AgentLog::for_test(AgentId::new(0), "model").unwrap();
-    let _ = stage_prompt(log.seam().run(), log.id(), &mut state, "do something");
+    let log = AgentLog::for_test(AgentId::new(0), "model").unwrap();
+    let _ = stage_prompt(log.seam().run(), log.id(), "do something");
     let first = LocalControl::Scheduled {
         label: "cron".into(),
         schedule: Schedule {
@@ -347,16 +317,7 @@ fn read_only_admission_leaves_seed_and_booking_intact() {
             origin: ScheduleOrigin::Agent,
         },
     };
-    drop(
-        log.seam()
-            .local(
-                rows_of(NonEmpty::one(first), []),
-                Some(&mut state),
-                None,
-                None,
-            )
-            .unwrap(),
-    );
+    drop(control_line(&log, first));
     let dir = log.context().run_dir();
     let before = dir.read(RECORD).unwrap();
     let mut tree = scanned(dir);
@@ -369,7 +330,7 @@ fn read_only_admission_leaves_seed_and_booking_intact() {
 
 #[test]
 fn recovery_discards_a_spent_reset_wakeup_but_imports_one_missed_booking() {
-    let (root, mut state) = AgentLog::for_test(AgentId::new(0), "model").unwrap();
+    let root = AgentLog::for_test(AgentId::new(0), "model").unwrap();
     let schedule = |origin, prompt: &str| Schedule {
         prompt: prompt.into(),
         trigger: "once".into(),
@@ -385,36 +346,23 @@ fn recovery_discards_a_spent_reset_wakeup_but_imports_one_missed_booking() {
         ),
         ("check", schedule(ScheduleOrigin::Agent, "check the meter")),
     ] {
-        drop(
-            root.seam()
-                .local(
-                    rows_of(
-                        NonEmpty::one(LocalControl::Scheduled {
-                            label: label.into(),
-                            schedule: booking,
-                        }),
-                        [],
-                    ),
-                    Some(&mut state),
-                    None,
-                    None,
-                )
-                .unwrap(),
-        );
+        drop(control_line(
+            &root,
+            LocalControl::Scheduled {
+                label: label.into(),
+                schedule: booking,
+            },
+        ));
     }
     let id = root.id();
+    let run = root.seam().run();
     drop(
-        root.seam()
-            .run()
-            .decide_by(
-                id,
-                |pre| pre.fire(id, "reset", None, "old reset notice".into()),
-                [(id, &mut state)],
-                None,
-                Some(2),
-            )
-            .unwrap(),
+        run.write_built(id, None, 2, |pre| {
+            pre.fire(id, "reset", None, "old reset notice".into())
+        })
+        .unwrap(),
     );
+    let state = run.control(id);
     assert!(state.schedules().booked("reset").is_none());
     assert_eq!(state.mail().pending().count(), 1);
     let dir = root.context().run_dir();
@@ -468,22 +416,13 @@ fn closing_a_helper_in_flight_patches_its_resident_call_without_a_result() {
         .unwrap();
     let id = BlockId::new(dispatch.records().rest[0].locus().seq());
     let dir = root.context().run_dir();
-    let mut tree = scanned(dir);
-    let held = tree
-        .agents
-        .iter_mut()
-        .map(|(id, agent)| (*id, &mut agent.control));
     let (actor, helper) = (root.id(), child.id());
     let slices = root
         .seam()
         .run()
-        .decide_by(
-            actor,
-            |pre| pre.dismiss(actor, helper, vec![usage_row()]),
-            held,
-            None,
-            None,
-        )
+        .write_built(actor, None, crate::app::now_unix_ms(), |pre| {
+            pre.dismiss(actor, helper, vec![usage_row()])
+        })
         .unwrap();
     let [child_slice, root_slice] = slices.commits.as_slice() else {
         panic!("two slices")
@@ -535,23 +474,15 @@ fn closing_a_helper_in_flight_patches_its_resident_call_without_a_result() {
 #[test]
 fn recovery_preserves_narrowing_and_only_records_a_changed_system() {
     let dir = fixture_dir("model-resume");
-    let (log, mut state) = founding(&dir, "same", RecordedGrants::default());
-    drop(
-        log.seam()
-            .local(
-                rows_of(
-                    NonEmpty::one(LocalControl::WindowNarrowed {
-                        model: "model".into(),
-                        context_window: 100,
-                    }),
-                    [],
-                ),
-                Some(&mut state),
-                None,
-                None,
-            )
-            .unwrap(),
-    );
+    let log = founding(&dir, "same", RecordedGrants::default());
+    drop(control_line(
+        &log,
+        LocalControl::WindowNarrowed {
+            model: "model".into(),
+            context_window: 100,
+        },
+    ));
+    let state = log.seam().run().control(log.id());
     for text in ["same", "changed", "changed"] {
         let mut tree = scanned(&dir);
         let plan = admit(&mut tree, options(None)).unwrap();
@@ -648,7 +579,6 @@ fn imported_binary_reads_are_total_metadata_and_grep_never_reads_payloads() {
 struct Live {
     dir: TestDir,
     run: Arc<Run>,
-    states: BTreeMap<AgentId, ControlState>,
     logs: BTreeMap<AgentId, AgentLog>,
     publisher: Arc<Publisher>,
     lines: u64,
@@ -712,7 +642,7 @@ impl Live {
         let dir = fixture_dir("scan-parity-every-variant");
         let publisher = FleetBus::session().0;
         let started = started_as(Lineage::Found { resumable: true }, "main");
-        let (run, state, birth) = Run::found(
+        let (run, birth) = Run::found(
             &dir,
             &SessionScope::default(),
             Arc::clone(&publisher),
@@ -722,7 +652,6 @@ impl Live {
         .unwrap();
         let root = AgentLog::born(run.emitter(birth.agent()), &dir, &started, &birth, None);
         let mut live = Self {
-            states: BTreeMap::from([(root.id(), state)]),
             logs: BTreeMap::from([(root.id(), root)]),
             dir,
             run,
@@ -750,21 +679,15 @@ impl Live {
             assert!(self.run.has_head(id), "head of agent {id}");
             assert_eq!(self.run.closed_at(id), ended, "end of agent {id}");
             assert_eq!(
-                self.run.subtree(id).unwrap(),
+                self.run.subtree(id),
                 tree.forest.subtree(id),
                 "subtree of agent {id}"
             );
         }
-        assert_eq!(
-            self.states.keys().collect::<Vec<_>>(),
-            tree.agents.keys().collect::<Vec<_>>(),
-            "agents after line {}",
-            self.lines
-        );
         for (id, saved) in &tree.agents {
             assert_eq!(
-                self.states.get(id),
-                Some(&saved.control),
+                self.run.control(*id),
+                saved.control,
                 "control state of agent {id} after line {}",
                 self.lines
             );
@@ -795,7 +718,7 @@ impl Live {
     }
 
     fn pending(&self, agent: AgentId, wanted: impl Fn(&Sender) -> bool) -> PostId {
-        pending_post(&self.states[&agent], wanted)
+        pending_post(&self.run.control(agent), wanted)
     }
 
     /// Write `decision` through the log, then hold the agents it births.
@@ -818,20 +741,15 @@ impl Live {
         context: Option<AgentId>,
         mut seeds: Option<InheritanceSeeds>,
     ) {
-        let held = self.states.iter_mut().map(|(id, state)| (*id, state));
         let context = match context {
             Some(id) => self.logs.get_mut(&id).map(AgentLog::context_mut),
             None => None,
         };
-        let written = self
-            .run
-            .decide_by(agent, build, held, context, Some(AT))
-            .unwrap();
-        let mut born = written.born;
+        let written = self.run.write_built(agent, context, AT, build).unwrap();
         for commit in written.commits {
             self.assert_prev(&commit);
-            if let Some(state) = born.take_if(|_| !self.states.contains_key(&commit.agent())) {
-                let agent = commit.agent();
+            let agent = commit.agent();
+            if !self.logs.contains_key(&agent) {
                 let Record::Control(Control::SessionStarted(started)) =
                     commit.records().first.value()
                 else {
@@ -845,23 +763,14 @@ impl Live {
                     seeds.take(),
                 );
                 drop(self.logs.insert(agent, log));
-                drop(self.states.insert(agent, state));
             }
         }
         self.check();
     }
 
     fn local(&mut self, agent: AgentId, control: LocalControl) -> PostId {
-        let commit = self
-            .run
-            .emitter(agent)
-            .local(
-                rows_of(NonEmpty::one(control), []),
-                Some(self.states.get_mut(&agent).unwrap()),
-                None,
-                None,
-            )
-            .unwrap();
+        let rows = rows_of(NonEmpty::one(control), []);
+        let commit = self.run.write_rows(agent, rows, None).unwrap();
         self.assert_prev(&commit);
         self.check();
         PostId::of(&commit)
@@ -873,7 +782,7 @@ impl Live {
     }
 
     fn take_first(&mut self, agent: AgentId) {
-        let first = self.states[&agent].mail().pending().next().unwrap().0;
+        let first = self.run.control(agent).mail().pending().next().unwrap().0;
         self.local(
             agent,
             LocalControl::Taken {

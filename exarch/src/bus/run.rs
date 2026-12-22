@@ -1,6 +1,8 @@
-//! The one writer of a run, and the handles' shared state.
+//! The run and its one lock: the log, the desks of the living, and the volatile marks beside them.
 
+use super::desk::{Desk, Queued, View};
 use super::emitter::Publisher;
+use super::mailbox::AgentIdentity;
 use super::seam::{Born, Emitter, Reader};
 use crate::app::now_unix_ms;
 use crate::failure::{ExarchFailure, RecordingFailure, RecordingStage};
@@ -8,8 +10,8 @@ use crate::provider::Usage;
 use crate::record::context::Context;
 use crate::record::{
     AgentId, AppendError, Appended, Cause, Commit, ControlState, Cursor, Decision, End, Failure,
-    Forensic, Line, LocalRow, Log, NonEmpty, Pre, ReadStep, Record, Refusal, Resumed, Snapshot,
-    Started, Transient, Unavailable,
+    Forensic, Line, LocalRow, Log, NonEmpty, PostId, Pre, ReadStep, Record, Refusal, Resumed,
+    Snapshot, Started, Transient, Unavailable,
 };
 use ral_core::fact::Reason;
 use ral_core::own::OwnDir;
@@ -19,10 +21,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Deref, DerefMut};
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 use std::{fmt, io};
-
-type CutWake = Box<dyn Fn(Option<AgentId>) + Send + Sync>;
 
 pub(crate) struct Run {
     state: Mutex<State>,
@@ -32,18 +33,22 @@ pub(crate) struct Run {
     publisher: Arc<Publisher>,
     /// The log's directory, readable without the lock.
     dir: Option<OwnDir>,
-    cut_wake: OnceLock<CutWake>,
     #[cfg(test)]
     syncs: AtomicU64,
+    #[cfg(test)]
+    notifications: AtomicU64,
 }
 
-struct State {
-    log: Log,
+pub(super) struct State {
+    pub(super) log: Log,
+    pub(super) desks: BTreeMap<AgentId, Desk>,
     /// Human roots: the live scope, or the cause of a volatile cut.
     roots: BTreeMap<AgentId, RootSeal>,
     attached: BTreeSet<AgentId>,
-    certified: Cursor,
+    pub(super) certified: Cursor,
     syncing: bool,
+    /// A [`super::Hold`] lives: no owner takes up an item.
+    pub(super) held: bool,
     ended: bool,
     #[cfg(test)]
     before_sync: Option<Box<dyn FnOnce() -> io::Result<()> + Send>>,
@@ -55,6 +60,10 @@ enum RootSeal {
 }
 
 impl State {
+    pub(super) fn attached(&self, agent: AgentId) -> bool {
+        self.attached.contains(&agent)
+    }
+
     fn writable(&self, agent: AgentId) -> bool {
         !self.ended
             && self.log.node(agent).is_some_and(|node| {
@@ -69,15 +78,31 @@ impl State {
         }
     }
 
-    /// An agent that exists takes no line once it is closed, cut or the run sealed.
+    /// A run that has ended takes no line, nor does an agent that is closed or cut.
+    /// A newborn is not an agent yet.
     fn admit(&self, agents: &[AgentId]) -> Result<(), Unavailable> {
-        if agents
-            .iter()
-            .any(|&id| self.log.node(id).is_some() && !self.writable(id))
-        {
+        if self.ended {
             return Err(Unavailable::Ended);
         }
+        for &id in agents {
+            if self.log.node(id).is_some_and(|node| !node.is_open()) {
+                return Err(Unavailable::Ended);
+            }
+            if let Some(cut) = self.cut_of(id) {
+                return Err(Unavailable::Failed(cut.clone()));
+            }
+        }
         Ok(())
+    }
+
+    /// Posts that left the mail take their payloads with them.
+    fn prune_payloads(&mut self) {
+        let log = &self.log;
+        for (&agent, desk) in &mut self.desks {
+            let mail = log.control(agent).map(ControlState::mail);
+            desk.payloads
+                .retain(|&post, _| mail.is_some_and(|mail| mail.post(post).is_some()));
+        }
     }
 
     fn seal_root(&mut self, root: AgentId, failure: Arc<Failure>) -> Option<ScopeNode> {
@@ -123,7 +148,7 @@ impl State {
 
 /// The only way to the state. Borrowing it mutably marks it changed, and
 /// dropping it then wakes every waiter.
-struct Guard<'a> {
+pub(super) struct Guard<'a> {
     run: &'a Run,
     /// Vacated only while waiting, and on drop.
     state: Option<MutexGuard<'a, State>>,
@@ -132,18 +157,163 @@ struct Guard<'a> {
 }
 
 impl Guard<'_> {
-    fn wait(mut self) -> Result<Self, Unavailable> {
+    /// Release the lock until something changes, or `timeout` passes.
+    pub(super) fn wait(mut self, timeout: Option<Duration>) -> Result<Self, Unavailable> {
         if std::mem::take(&mut self.changed) {
-            self.run.changed.notify_all();
+            self.run.notify();
         }
         let state = self.state.take().expect("a guard holds the state");
-        let state = self.run.changed.wait_ignore_poison(state);
+        let state = match timeout {
+            Some(timeout) => {
+                self.run
+                    .changed
+                    .wait_timeout_ignore_poison(state, timeout)
+                    .0
+            }
+            None => self.run.changed.wait_ignore_poison(state),
+        };
         if self.run.state.is_poisoned() {
             drop(state);
             return Err(self.run.poisoned());
         }
         self.state = Some(state);
         Ok(self)
+    }
+
+    fn latch(&mut self, stage: RecordingStage, error: io::Error) -> Unavailable {
+        self.changed = true;
+        self.run.latch(stage, error)
+    }
+
+    /// Whether `agent`, living under `scope`, still takes work.
+    pub(super) fn live(&self, agent: AgentId, scope: &ScopeNode) -> Result<(), Unavailable> {
+        self.run.health()?;
+        if self.writable(agent) && !scope.is_cancelled() {
+            Ok(())
+        } else {
+            Err(Unavailable::Ended)
+        }
+    }
+
+    /// The desk of a live `agent`.
+    pub(super) fn owner(&self, agent: AgentId, scope: &ScopeNode) -> Result<&Desk, Unavailable> {
+        self.live(agent, scope)?;
+        self.desks.get(&agent).ok_or(Unavailable::Ended)
+    }
+
+    pub(super) fn view(&self, who: &AgentIdentity) -> Result<View<'_>, Unavailable> {
+        let (Some(node), Some(control)) = (self.log.node(who.id), self.log.control(who.id)) else {
+            return Err(Unavailable::Ended);
+        };
+        Ok(View {
+            node,
+            control,
+            desk: self.desks.get(&who.id),
+            live: self.live(who.id, &who.home).is_ok(),
+        })
+    }
+
+    /// Append, drop the payloads of posts that left the mail, install `arrival`
+    /// under the post it became, and publish the slices.
+    pub(super) fn append(
+        &mut self,
+        line: Line,
+        context: Option<&mut Context>,
+        arrival: Option<(AgentId, Queued)>,
+    ) -> Result<Appended, Unavailable> {
+        self.append_at(line, context, arrival, now_unix_ms())
+    }
+
+    /// Append `rows` as `agent`'s own line: its slice.
+    pub(super) fn local(
+        &mut self,
+        agent: AgentId,
+        rows: NonEmpty<LocalRow>,
+        context: Option<&mut Context>,
+        arrival: Option<Queued>,
+    ) -> Result<Commit, Unavailable> {
+        let mut appended = self.append(
+            Line::Local { agent, rows },
+            context,
+            arrival.map(|queued| (agent, queued)),
+        )?;
+        Ok(appended
+            .commits
+            .pop()
+            .expect("a local line has one participant"))
+    }
+
+    fn append_at(
+        &mut self,
+        line: Line,
+        context: Option<&mut Context>,
+        arrival: Option<(AgentId, Queued)>,
+        at: u64,
+    ) -> Result<Appended, Unavailable> {
+        self.run.health()?;
+        let named = line.agents();
+        self.admit(&named)?;
+        match self.log.append(line, context, at) {
+            Ok(appended) => {
+                let run = self.run;
+                let state = &mut **self;
+                state.prune_payloads();
+                if let Some((agent, queued)) = arrival
+                    && let Some(commit) = appended.commits.iter().find(|c| c.agent() == agent)
+                    && let Some(desk) = state.desks.get_mut(&agent)
+                {
+                    desk.enqueue(PostId::of(commit), queued);
+                }
+                state.publish(&run.publisher, &appended.commits);
+                Ok(appended)
+            }
+            Err(AppendError::Refused(refusal)) => Err(self.cut(&named, &refusal)),
+            Err(AppendError::Failed(error)) => Err(self.latch(RecordingStage::Append, error)),
+            Err(AppendError::Broken) => Err(self.latch(
+                RecordingStage::Append,
+                io::Error::other("an earlier write to the run log failed"),
+            )),
+        }
+    }
+
+    /// As [`Self::append`], for a decision whose fields come from the state
+    /// before it, read through the builders of [`Pre`]. `agent` is the one
+    /// deciding, `at` the line's time.
+    pub(super) fn decide(
+        &mut self,
+        agent: AgentId,
+        context: Option<&mut Context>,
+        arrival: Option<(AgentId, Queued)>,
+        at: u64,
+        build: impl FnOnce(&Pre<'_>) -> Result<Decision, Refusal>,
+    ) -> Result<Appended, Unavailable> {
+        self.run.health()?;
+        self.admit(&[agent])?;
+        let built = build(&self.log.pre(at, context.as_deref()));
+        match built {
+            Ok(decision) => self.append_at(Line::Decision(decision), context, arrival, at),
+            Err(refusal) => Err(self.cut(&[agent], &refusal)),
+        }
+    }
+
+    /// A refused line cuts every root it touched, and cancels their work.
+    fn cut(&mut self, named: &[AgentId], refusal: &Refusal) -> Unavailable {
+        let roots: BTreeSet<_> = named
+            .iter()
+            .filter_map(|&id| self.log.node(id).map(|node| node.root))
+            .collect();
+        let refusal = ExarchFailure::Recording(RecordingFailure::Refused(refusal.to_string()));
+        let error = ral_core::error::Error::new(Reason::host(&refusal));
+        let failure = Arc::new(Failure::new(
+            Cause::Refused(error.into()),
+            io::ErrorKind::InvalidData,
+        ));
+        for root in roots {
+            if let Some(scope) = self.seal_root(root, failure.clone()) {
+                scope.cancel(CancelCause::Cancelled);
+            }
+        }
+        Unavailable::Ended
     }
 }
 
@@ -166,14 +336,11 @@ impl Drop for Guard<'_> {
     fn drop(&mut self) {
         let torn = !self.panicking && std::thread::panicking();
         if torn {
-            drop(
-                self.run
-                    .latch(RecordingStage::Append, ral_core::sync::Torn.into()),
-            );
+            drop(self.latch(RecordingStage::Append, ral_core::sync::Torn.into()));
         }
         drop(self.state.take());
-        if torn || self.changed {
-            self.run.changed.notify_all();
+        if self.changed {
+            self.run.notify();
         }
     }
 }
@@ -185,11 +352,10 @@ struct Syncer<'a>(&'a Run);
 impl Drop for Syncer<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            drop(self.0.latch(
+            drop(self.0.fail(
                 RecordingStage::Sync,
                 io::Error::other("a thread panicked while syncing the run log"),
             ));
-            self.0.wake_cut(None);
         }
         // A poisoned lock has already woken every waiter.
         if let Ok(mut guard) = self.0.lock() {
@@ -210,10 +376,12 @@ impl Run {
         let run = Self {
             state: Mutex::new(State {
                 log,
+                desks: BTreeMap::new(),
                 roots: BTreeMap::new(),
                 attached: BTreeSet::new(),
                 certified: Cursor::start(),
                 syncing: false,
+                held: false,
                 ended: false,
                 #[cfg(test)]
                 before_sync: None,
@@ -222,9 +390,10 @@ impl Run {
             failure: FirstFailure::default(),
             publisher,
             dir,
-            cut_wake: OnceLock::new(),
             #[cfg(test)]
             syncs: AtomicU64::new(0),
+            #[cfg(test)]
+            notifications: AtomicU64::new(0),
         };
         run.failure.bind_root(scope);
         Arc::new(run)
@@ -237,21 +406,24 @@ impl Run {
         publisher: Arc<Publisher>,
         started: Started,
         system: String,
-    ) -> Result<(Arc<Self>, ControlState, Commit), Unavailable> {
+    ) -> Result<(Arc<Self>, Commit), Unavailable> {
         let run = Self::new(Log::founding(dir), scope, publisher);
-        let (state, commit) = run.found_head(started, system)?;
-        Ok((run, state, commit))
+        let commit = run.found_head(started, system)?;
+        Ok((run, commit))
     }
 
     pub(super) fn found_head(
         &self,
         started: Started,
         system: String,
-    ) -> Result<(ControlState, Commit), Unavailable> {
-        let mut appended = self.decide(Decision::Found { started, system }, [], None, None)?;
-        let commit = appended.commits.pop().expect("a founding has one slice");
-        let state = appended.born.expect("founding opens a state");
+    ) -> Result<Commit, Unavailable> {
         let mut guard = self.lock()?;
+        let mut appended = guard.append(
+            Line::Decision(Decision::Found { started, system }),
+            None,
+            None,
+        )?;
+        let commit = appended.commits.pop().expect("a founding has one slice");
         guard.certified = guard.log.written();
         #[cfg(any(test, feature = "test-util"))]
         if let Some(dir) = &self.dir {
@@ -260,14 +432,14 @@ impl Run {
             crate::crash::certified(dir, guard.certified.commit, guard.certified.end);
         }
         drop(guard);
-        Ok((state, commit))
+        Ok(commit)
     }
 
     pub(crate) fn emitter(self: &Arc<Self>, agent: AgentId) -> Emitter {
         Emitter::new(Arc::clone(self), agent)
     }
 
-    fn lock(&self) -> Result<Guard<'_>, Unavailable> {
+    pub(super) fn lock(&self) -> Result<Guard<'_>, Unavailable> {
         let state = self.state.lock_strict().map_err(|_| self.poisoned())?;
         Ok(Guard {
             run: self,
@@ -277,10 +449,28 @@ impl Run {
         })
     }
 
+    fn notify(&self) {
+        #[cfg(test)]
+        let _ = self.notifications.fetch_add(1, Ordering::Relaxed);
+        self.changed.notify_all();
+    }
+
+    /// The panicking guard has already woken every waiter.
     fn poisoned(&self) -> Unavailable {
-        let failure = self.latch(RecordingStage::Append, ral_core::sync::Torn.into());
-        self.wake_cut(None);
-        failure
+        self.latch(RecordingStage::Append, ral_core::sync::Torn.into())
+    }
+
+    /// Wake every parked owner: after a cancellation made outside the lock.
+    pub(crate) fn wake(&self) {
+        if let Ok(mut guard) = self.lock() {
+            guard.changed = true;
+        }
+    }
+
+    /// Take `agent`'s desk away, for its owner to drop unlocked. A poisoned lock
+    /// still yields it, so that whoever waits on its contents is released.
+    pub(super) fn unseat(&self, agent: AgentId) -> Option<Desk> {
+        self.state.lock_ignore_poison().desks.remove(&agent)
     }
 
     fn latch(&self, stage: RecordingStage, error: io::Error) -> Unavailable {
@@ -294,14 +484,10 @@ impl Run {
     }
 
     pub(super) fn fail(&self, stage: RecordingStage, error: io::Error) -> Unavailable {
-        let guard = match self.lock() {
-            Ok(guard) => guard,
-            Err(failure) => return failure,
-        };
-        let failure = self.latch(stage, error);
-        drop(guard);
-        self.wake_cut(None);
-        failure
+        match self.lock() {
+            Ok(mut guard) => guard.latch(stage, error),
+            Err(failure) => failure,
+        }
     }
 
     fn health(&self) -> Result<(), Unavailable> {
@@ -325,7 +511,7 @@ impl Run {
             if !guard.syncing {
                 break;
             }
-            guard = guard.wait()?;
+            guard = guard.wait(None)?;
         }
         let reached = guard.log.written();
         assert!(line <= reached.commit, "cannot certify an unwritten line");
@@ -358,23 +544,6 @@ impl Run {
         Ok(())
     }
 
-    pub(crate) fn bind_cut_wake(&self, wake: impl Fn(Option<AgentId>) + Send + Sync + 'static) {
-        assert!(
-            self.cut_wake.set(Box::new(wake)).is_ok(),
-            "one cut wake per run"
-        );
-    }
-
-    fn wake_cut(&self, root: Option<AgentId>) {
-        if let Some(wake) = self.cut_wake.get() {
-            wake(root);
-        }
-    }
-
-    pub(crate) fn wake_tree(&self, root: AgentId) {
-        self.wake_cut(Some(root));
-    }
-
     pub(crate) fn allocate(&self) -> Result<AgentId, Unavailable> {
         let mut guard = self.lock()?;
         self.health()?;
@@ -383,22 +552,11 @@ impl Run {
         }
         match guard.log.allocate() {
             Ok(id) => Ok(id),
-            Err(refusal) => {
-                let failure = self.latch(
-                    RecordingStage::Append,
-                    io::Error::other(refusal.to_string()),
-                );
-                drop(guard);
-                self.wake_cut(None);
-                Err(failure)
-            }
+            Err(refusal) => Err(guard.latch(
+                RecordingStage::Append,
+                io::Error::other(refusal.to_string()),
+            )),
         }
-    }
-
-    pub(crate) fn subtree(&self, target: AgentId) -> Result<Vec<AgentId>, Unavailable> {
-        let guard = self.lock()?;
-        self.health()?;
-        Ok(guard.log.subtree(target))
     }
 
     pub(crate) fn written(&self) -> Result<Cursor, Unavailable> {
@@ -433,18 +591,13 @@ impl Run {
         self.health()
     }
 
+    /// Cut `root`'s work out of the log. The caller cancels its scope, then wakes.
     pub(crate) fn seal_root(&self, root: AgentId, cause: Cause) {
-        self.seal_roots([(root, cause)]);
-    }
-
-    pub(crate) fn seal_roots(&self, cuts: impl IntoIterator<Item = (AgentId, Cause)>) {
         if let Ok(mut guard) = self.lock() {
-            for (root, cause) in cuts {
-                drop(guard.seal_root(
-                    root,
-                    Arc::new(Failure::new(cause, io::ErrorKind::BrokenPipe)),
-                ));
-            }
+            drop(guard.seal_root(
+                root,
+                Arc::new(Failure::new(cause, io::ErrorKind::BrokenPipe)),
+            ));
         }
     }
 
@@ -459,15 +612,11 @@ impl Run {
         &self,
         agent: AgentId,
         scope: &ScopeNode,
-        attached: bool,
         admit: impl FnOnce() -> T,
     ) -> Result<T, Unavailable> {
         let guard = self.lock()?;
-        self.health()?;
-        if guard.writable(agent)
-            && !scope.is_cancelled()
-            && (!attached || guard.attached.contains(&agent))
-        {
+        guard.live(agent, scope)?;
+        if guard.attached(agent) {
             Ok(admit())
         } else {
             Err(Unavailable::Ended)
@@ -572,139 +721,68 @@ impl Run {
         self.health()?;
         guard.log.snapshot(agent, guard.certified)
     }
-
-    /// Write `decision` as one line, stepping the `held` folds it touches. A
-    /// `context` of the line's transcript agent admits and then folds its rows.
-    ///
-    /// # Errors
-    /// The writer failed or an agent ended, or the log refused the decision
-    /// and cut the roots it touched.
-    pub(super) fn decide<'a>(
-        &self,
-        decision: Decision,
-        held: impl IntoIterator<Item = (AgentId, &'a mut ControlState)>,
-        context: Option<&mut Context>,
-        at: Option<u64>,
-    ) -> Result<Appended, Unavailable> {
-        let line = Line::Decision(decision);
-        let named = line.agents();
-        self.write(named, held, context, at, |_| Ok(line))
-    }
-
-    /// As [`Self::decide`], for a decision whose fields come from the state
-    /// before it: `build` reads it under the lock, through the builders of
-    /// [`Pre`]. `agent` is the one deciding.
-    ///
-    /// # Errors
-    /// As for [`Self::decide`].
-    pub(super) fn decide_by<'a>(
-        &self,
-        agent: AgentId,
-        build: impl FnOnce(&Pre<'_>) -> Result<Decision, Refusal>,
-        held: impl IntoIterator<Item = (AgentId, &'a mut ControlState)>,
-        context: Option<&mut Context>,
-        at: Option<u64>,
-    ) -> Result<Appended, Unavailable> {
-        self.write(vec![agent], held, context, at, |pre| {
-            build(pre).map(Line::Decision)
-        })
-    }
-
-    /// Write `rows` as `agent`'s own line.
-    pub(super) fn local(
-        &self,
-        agent: AgentId,
-        rows: NonEmpty<LocalRow>,
-        state: Option<&mut ControlState>,
-        context: Option<&mut Context>,
-        at: Option<u64>,
-    ) -> Result<Commit, Unavailable> {
-        let line = Line::Local { agent, rows };
-        let held = state.map(|state| (agent, state));
-        let mut appended = self.write(vec![agent], held, context, at, |_| Ok(line))?;
-        Ok(appended
-            .commits
-            .pop()
-            .expect("a local line has one participant"))
-    }
-
-    /// Build, append and publish one line under the lock. A refusal cuts the
-    /// roots of the `named` agents and of those the line names. A failed run
-    /// wakes its cells.
-    fn write<'a>(
-        &self,
-        mut named: Vec<AgentId>,
-        held: impl IntoIterator<Item = (AgentId, &'a mut ControlState)>,
-        context: Option<&mut Context>,
-        at: Option<u64>,
-        build: impl FnOnce(&Pre<'_>) -> Result<Line, Refusal>,
-    ) -> Result<Appended, Unavailable> {
-        let mut held: Vec<_> = held.into_iter().collect();
-        let written = (|| {
-            let mut guard = self.lock()?;
-            self.health()?;
-            if guard.ended {
-                return Err(Unavailable::Ended);
-            }
-            guard.admit(&named)?;
-            let at = at.unwrap_or_else(now_unix_ms);
-            let built = build(&guard.log.pre(at, &held, context.as_deref()));
-            let line = match built {
-                Ok(line) => line,
-                Err(refusal) => return Err(self.cut(guard, &named, &refusal)),
-            };
-            let agents = line.agents();
-            guard.admit(&agents)?;
-            named.extend(agents);
-            match guard.log.append(line, &mut held, context, at) {
-                Ok(appended) => {
-                    guard.publish(&self.publisher, &appended.commits);
-                    Ok(appended)
-                }
-                Err(AppendError::Refused(refusal)) => Err(self.cut(guard, &named, &refusal)),
-                Err(AppendError::Failed(error)) => Err(self.latch(RecordingStage::Append, error)),
-                Err(AppendError::Broken) => Err(self.latch(
-                    RecordingStage::Append,
-                    io::Error::other("an earlier write to the run log failed"),
-                )),
-            }
-        })();
-        written.inspect_err(|error| {
-            if matches!(error, Unavailable::Failed(_)) {
-                self.wake_cut(None);
-            }
-        })
-    }
-
-    /// A refused line cuts every root it touched, and cancels their work.
-    fn cut(&self, mut guard: Guard<'_>, named: &[AgentId], refusal: &Refusal) -> Unavailable {
-        let roots: BTreeSet<_> = named
-            .iter()
-            .filter_map(|&id| guard.log.node(id).map(|node| node.root))
-            .collect();
-        let refusal = ExarchFailure::Recording(RecordingFailure::Refused(refusal.to_string()));
-        let error = ral_core::error::Error::new(Reason::host(&refusal));
-        let failure = Arc::new(Failure::new(
-            Cause::Refused(error.into()),
-            io::ErrorKind::InvalidData,
-        ));
-        let scopes: Vec<_> = roots
-            .iter()
-            .filter_map(|&root| guard.seal_root(root, failure.clone()))
-            .collect();
-        drop(guard);
-        for scope in scopes {
-            scope.cancel(CancelCause::Cancelled);
-        }
-        for root in roots {
-            self.wake_cut(Some(root));
-        }
-        Unavailable::Ended
-    }
 }
 
 #[cfg(test)]
 impl Run {
+    /// Write `decision` as one line.
+    pub(super) fn write(
+        &self,
+        decision: Decision,
+        context: Option<&mut Context>,
+    ) -> Result<Appended, Unavailable> {
+        self.lock()?.append(Line::Decision(decision), context, None)
+    }
+
+    /// [`Self::write`], stamped `at`.
+    pub(super) fn write_at(
+        &self,
+        decision: Decision,
+        context: Option<&mut Context>,
+        at: u64,
+    ) -> Result<Appended, Unavailable> {
+        self.lock()?
+            .append_at(Line::Decision(decision), context, None, at)
+    }
+
+    /// As [`Guard::decide`].
+    pub(super) fn write_built(
+        &self,
+        agent: AgentId,
+        context: Option<&mut Context>,
+        at: u64,
+        build: impl FnOnce(&Pre<'_>) -> Result<Decision, Refusal>,
+    ) -> Result<Appended, Unavailable> {
+        self.lock()?.decide(agent, context, None, at, build)
+    }
+
+    pub(super) fn control(&self, agent: AgentId) -> ControlState {
+        let guard = self.lock().expect("run lock intact");
+        guard.log.control(agent).expect("a born agent").clone()
+    }
+
+    /// `rows` as `agent`'s own line, control rows and all.
+    pub(super) fn write_rows(
+        &self,
+        agent: AgentId,
+        rows: NonEmpty<LocalRow>,
+        context: Option<&mut Context>,
+    ) -> Result<Commit, Unavailable> {
+        self.lock()?.local(agent, rows, context, None)
+    }
+
+    pub(super) fn subtree(&self, agent: AgentId) -> Vec<AgentId> {
+        self.lock().expect("run lock intact").log.subtree(agent)
+    }
+
+    pub(super) fn notifications(&self) -> u64 {
+        self.notifications.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn is_held(&self) -> bool {
+        self.lock().expect("run lock intact").held
+    }
+
     /// `agent`'s state as replaying the run's lines gives it.
     pub(super) fn replayed(&self, agent: AgentId) -> ControlState {
         self.lock().expect("run lock intact").log.replayed(agent)

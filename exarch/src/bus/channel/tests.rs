@@ -267,7 +267,7 @@ fn closing_the_receiver_drops_pending_births_outside_the_queue_lock() {
     let dir = OwnDir::for_test("channel-drop").unwrap();
     let scope = SessionScope::default();
     let (publisher, _feed) = FleetBus::session();
-    let (run, _, _) = Run::found(
+    let (run, _) = Run::found(
         &dir,
         &scope,
         publisher,
@@ -280,10 +280,11 @@ fn closing_the_receiver_drops_pending_births_outside_the_queue_lock() {
         String::new(),
     )
     .unwrap();
-    // The run drops its cut wake, and the probe with it, when the birth does.
+    // The run drops its sync hook, and the probe with it, when the birth does.
     let probe = Probe(Arc::downgrade(&tx.0));
-    run.bind_cut_wake(move |_| {
+    run.emitter(AgentId::new(0)).before_sync(move || {
         let _ = &probe;
+        Ok(())
     });
     tx.send_signal(Signal::Born(
         ONE,

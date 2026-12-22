@@ -39,10 +39,7 @@ fn open_for_drain(session: &mut Agent) -> crate::bus::Lease {
 
 fn take_posted_command(session: &mut Agent) {
     let rest = session.owing();
-    let Next::Hand(mut hand) = session
-        .mailbox
-        .next_with(rest, |id| session.fleet.registry.get(id))
-    else {
+    let Next::Hand(mut hand) = session.mailbox.next(rest) else {
         panic!("the next item is a command");
     };
     let rewrite =
@@ -783,8 +780,8 @@ fn an_overflow_narrows_the_window_evicts_and_retries_once() {
     );
     assert_eq!(
         session
-            .mailbox
-            .transact(|txn| txn.model().window())
+            .address()
+            .inspect(|view| view.model().window())
             .unwrap(),
         Some(250_000)
     );
@@ -1208,16 +1205,22 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
             1 => {
                 recipient.steer("boundary delivery".into(), None).unwrap();
             }
-            2 => assert!(
-                recipient
-                    .try_transact(|txn| {
-                        let label = "follow-up";
-                        let at = txn.schedules().get(label).unwrap().next_unix_ms;
-                        let booking = txn.schedules().booked(label).unwrap();
-                        txn.fire(label, booking, at, None, "boundary delivery".into())
+            2 => {
+                let label = "follow-up";
+                let (at, booking) = recipient
+                    .inspect(|view| {
+                        (
+                            view.schedules().get(label).unwrap().next_unix_ms,
+                            view.schedules().booked(label).unwrap(),
+                        )
                     })
-                    .unwrap()
-            ),
+                    .unwrap();
+                assert!(
+                    recipient
+                        .fire_schedule(label, booking, at, None, "boundary delivery".into())
+                        .unwrap()
+                );
+            }
             _ => helper
                 .deliver_report(Status::Failed(Cause::NoReply))
                 .unwrap(),
@@ -1398,11 +1401,17 @@ fn two_new_roots_share_a_client_but_only_the_overflowing_root_learns_its_window(
         None
     );
     assert_eq!(
-        first.mailbox.transact(|txn| txn.model().window()).unwrap(),
+        first
+            .address()
+            .inspect(|view| view.model().window())
+            .unwrap(),
         Some(250_000)
     );
     assert_eq!(
-        second.mailbox.transact(|txn| txn.model().window()).unwrap(),
+        second
+            .address()
+            .inspect(|view| view.model().window())
+            .unwrap(),
         None
     );
     for (agent, count) in [(&first, 1), (&second, 0)] {
@@ -1461,8 +1470,8 @@ fn an_old_models_late_overflow_after_switch_records_nothing() {
     );
     assert_eq!(
         session
-            .mailbox
-            .transact(|txn| txn.model().window())
+            .address()
+            .inspect(|view| view.model().window())
             .unwrap(),
         None
     );

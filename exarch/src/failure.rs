@@ -186,7 +186,7 @@ mod agent_schedule_presentation_tests {
     #[test]
     fn recording_advice_reaches_every_direct_and_nested_route_once() {
         for recording in [
-            RecordingFailure::CellPoisoned(u64::MAX.into()),
+            RecordingFailure::Refused("an inadmissible decision".into()),
             RecordingFailure::Recording {
                 record: Some("log".into()),
                 stage: RecordingStage::Sync,

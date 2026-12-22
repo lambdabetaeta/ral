@@ -12,7 +12,7 @@ fn emitter() -> (TestDir, Emitter, FleetBus) {
     let dir = OwnDir::for_test("stream").expect("a test directory");
     let scope = SessionScope::default();
     let (publisher, feed) = FleetBus::session();
-    let (run, _, _) = Run::found(
+    let (run, _) = Run::found(
         &dir,
         &scope,
         publisher,

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::provider::Selected;
-use crate::record::{LocalControl, NonEmpty, Voice};
+use crate::record::Voice;
 
 const CEILING: u64 = 512 * 1024;
 const MIB: usize = 1024 * 1024;
@@ -90,17 +90,10 @@ fn with_window(session: &Agent, window: Option<u64>) {
         context_window: window,
         ..Selected::for_test("test-model")
     };
-    drop(
-        session
-            .mailbox
-            .try_transact(|txn| {
-                txn.commit(
-                    NonEmpty::one(LocalControl::ModelChanged { selected }),
-                    vec![],
-                )
-            })
-            .expect("a fixture's model change records"),
-    );
+    session
+        .address()
+        .set_model_for_test(selected)
+        .expect("a fixture's model change records");
 }
 
 /// A window of zero is no window: pressure falls back to serialised bytes,

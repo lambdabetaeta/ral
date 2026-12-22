@@ -72,7 +72,7 @@ fn close_pays_a_taken_task_and_does_not_accept_an_extra_report() {
     let mut helper = helper_of(parent.address(), "owed", WAIT);
     let address = helper.address().clone();
     let _task = take(&mut helper);
-    address.close(Cause::Ended, None, |_| None).unwrap();
+    address.close(Cause::Ended, None).unwrap();
     assert!(matches!(
         address.deliver_report(Status::Stopped),
         Err(Unavailable::Ended)

@@ -79,23 +79,23 @@ fn fork_inherits_its_provider_independently_of_later_parent_changes() {
     let child = parent.fresh_child().unwrap();
     assert_eq!(
         child
-            .mailbox
-            .transact(|txn| txn.model().name().to_string())
+            .address()
+            .inspect(|view| view.model().name().to_string())
             .unwrap(),
         "p-a"
     );
     set_provider(&mut parent, scripted("p-b", Script::new()));
     assert_eq!(
         parent
-            .mailbox
-            .transact(|txn| txn.model().name().to_string())
+            .address()
+            .inspect(|view| view.model().name().to_string())
             .unwrap(),
         "p-b"
     );
     assert_eq!(
         child
-            .mailbox
-            .transact(|txn| txn.model().name().to_string())
+            .address()
+            .inspect(|view| view.model().name().to_string())
             .unwrap(),
         "p-a"
     );

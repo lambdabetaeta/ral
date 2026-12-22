@@ -38,20 +38,14 @@ fn fixture_message(from: &crate::bus::AgentAddress, to: &crate::bus::AgentAddres
 
 fn settle(agent: &mut Agent, last: AgentOutcome) {
     let owing = agent.owing();
-    let Next::Settled { stopped, owes } = agent
-        .mailbox
-        .next_with(owing, |id| agent.fleet.registry.get(id))
-    else {
+    let Next::Settled { stopped, owes } = agent.mailbox.next(owing) else {
         panic!("an empty job with no pending helpers settles")
     };
     agent.settled(stopped, owes, Some(last));
 }
 
 fn close(agent: &Agent) {
-    agent
-        .address()
-        .close(Cause::Ended, None, |id| agent.fleet.registry.get(id))
-        .unwrap();
+    agent.address().close(Cause::Ended, None).unwrap();
 }
 
 fn reply(value: &str) -> Reply {
@@ -421,7 +415,7 @@ fn failed_payment_never_changes_a_fold_and_never_posts_to_the_parent() {
 }
 
 #[test]
-fn cell_poison_cannot_replace_an_earlier_writer_failure() {
+fn a_panic_under_the_run_lock_cannot_replace_an_earlier_writer_failure() {
     let parent = trunk(false);
     let child = parent.fresh_child().unwrap();
     let handle = child.address();
@@ -435,7 +429,7 @@ fn cell_poison_cannot_replace_an_earlier_writer_failure() {
         .to_string();
     assert!(
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _result = handle.transact(|_| panic!("poison after recording failed"));
+            let _result = handle.inspect(|_| panic!("poison after recording failed"));
         }))
         .is_err()
     );

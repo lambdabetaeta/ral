@@ -203,7 +203,7 @@ fn refuse(log: &mut AgentLog, act: EnquiryAction, subject: Option<&str>, error: 
 }
 
 fn sync_answer(log: &AgentLog) -> Result<(), Error> {
-    log.seam().sync().map_err(|why| recording(&why))
+    log.seam().certify().map_err(|why| recording(&why))
 }
 
 fn recording(why: &Unavailable) -> Error {

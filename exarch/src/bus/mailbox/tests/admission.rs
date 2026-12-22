@@ -32,11 +32,11 @@ fn a_staged_seed_precedes_a_ring_but_a_hold_still_allows_draining_the_ring() {
             "continue".into(),
         )])
         .unwrap();
-        let hold = held.then(|| address.0.barrier.try_hold().unwrap());
+        let hold = held.then(|| address.0.journal.run().try_hold().unwrap());
         address.ring("timer".into(), ScheduleId::new(1));
         if hold.is_some() {
             assert!(matches!(next(&mut root, false), Next::Rung));
-            assert_eq!(address.transact(|txn| txn.rung().len()).unwrap(), 1);
+            assert_eq!(address.take_rung().unwrap().len(), 1);
         }
         drop(hold);
         assert!(matches!(

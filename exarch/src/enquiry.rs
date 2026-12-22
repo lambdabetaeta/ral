@@ -1604,7 +1604,7 @@ mod tests {
         use crate::record::{AgentId, EditAuthority, Voice};
         use genai::chat::ChatMessage;
 
-        let mut log = AgentLog::for_test(AgentId::new(0), "m").unwrap().0;
+        let mut log = AgentLog::for_test(AgentId::new(0), "m").unwrap();
         for _ in 0..15 {
             log.append_user("earlier".into(), None, Voice::Human, None)
                 .unwrap();

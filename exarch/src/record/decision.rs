@@ -669,7 +669,7 @@ impl Pre<'_> {
     fn state(&self, id: AgentId) -> Result<&ControlState, Refusal> {
         self.states.get(&id).copied().ok_or_else(|| {
             self.refuse(format!(
-                "agent {id} has no control pre-state here: the line must carry every agent its decision touches, and a live writer must hold their cells"
+                "agent {id} has no control state: no line of this run founded or born it"
             ))
         })
     }

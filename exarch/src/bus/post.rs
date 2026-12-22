@@ -1,7 +1,7 @@
 //! Message payloads, commands and model notices.
 
 use crate::failure::ProviderStop;
-use crate::record::{AgentId, Cause, Memory};
+use crate::record::{AgentId, Cause, Memory, Sender, Verb};
 use ral_core::shell::runtime::DoneEvent;
 use std::{fmt, time::Duration};
 
@@ -117,6 +117,23 @@ impl Source {
         Self::Surface,
         Self::Model,
     ];
+    /// The source a pending post counts under.
+    pub(crate) fn of(sender: &Sender) -> Self {
+        match sender {
+            Sender::Human { .. } | Sender::Seed(_) => Self::User,
+            Sender::Agent { .. } => Self::Message,
+            Sender::Report { .. } => Self::Agent,
+            Sender::Wakeup { .. } => Self::Schedule,
+            Sender::Surface => Self::Surface,
+            Sender::Command(Verb::Model) => Self::Model,
+            Sender::Command(
+                Verb::New { .. } | Verb::Branch { .. } | Verb::Context | Verb::Resources,
+            ) => Self::Read,
+            Sender::Command(Verb::Clear | Verb::Evict | Verb::Rewind(_) | Verb::Close) => {
+                Self::Rewrite
+            }
+        }
+    }
     pub(crate) fn coalesces(self) -> bool {
         matches!(self, Self::User | Self::Schedule)
     }

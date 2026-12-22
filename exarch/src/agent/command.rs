@@ -64,7 +64,7 @@ pub(super) fn take_command(
                 Ok(client) => {
                     let then = Then::Model(client.selected().clone());
                     if take(hand, &mut body.log, then, Vec::new())? {
-                        body.log.seam().sync()?;
+                        body.log.seam().certify()?;
                         body.client = client;
                     }
                 }
@@ -170,17 +170,14 @@ pub(super) fn take_command(
                 });
             match prepared {
                 Ok(fresh) => {
-                    let address = hand.address();
-                    let generation =
-                        address.clear(post, |id| fleet.registry.get(id), &mut body.log)?;
+                    let generation = hand.address().clear(post, &mut body.log)?;
                     return Ok(generation.map(|generation| Decision::Clear { fresh, generation }));
                 }
                 Err(text) => refuse(hand, &mut body.log, format!("cannot clear: {text}"))?,
             }
         }
         Command::Rewrite(Rewrite::Close) => {
-            hand.address()
-                .close(Cause::Ended, Some(post), |id| fleet.registry.get(id))?;
+            hand.address().close(Cause::Ended, Some(post))?;
             return Ok(Some(Decision::Close));
         }
     }

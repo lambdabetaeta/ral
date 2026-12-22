@@ -124,9 +124,7 @@ fn a_certified_close_hides_the_agent_but_reserves_its_name_until_teardown() {
     let root = agent(&fleet, "root", None);
     let child = agent(&fleet, "child", Some(&root));
     assert_eq!(roster::listing(&root, &fleet).len(), 2);
-    child
-        .close(Cause::Ended, None, |id| fleet.registry.get(id))
-        .unwrap();
+    child.close(Cause::Ended, None).unwrap();
     assert!(fleet.log.name_releasable(child.id()));
     assert!(fleet.registry.resolve("child").is_none());
     assert_eq!(roster::listing(&root, &fleet).len(), 1);
@@ -145,9 +143,7 @@ fn retained_handles_do_not_reserve_a_closed_and_retired_owners_name() {
     let fleet = Fleet::for_test();
     let owner = agent(&fleet, "reused", None);
     let retained = AgentAddress::clone(&owner);
-    owner
-        .close(Cause::Ended, None, |id| fleet.registry.get(id))
-        .unwrap();
+    owner.close(Cause::Ended, None).unwrap();
     drop(owner);
     assert!(!retained.is_live());
     assert!(fleet.registry.is_empty());
@@ -198,9 +194,7 @@ fn closing_a_subtree_spares_its_parent_and_sibling() {
     let child = agent(&fleet, "child", Some(&root));
     let grandchild = agent(&fleet, "grandchild", Some(&child));
     let sibling = agent(&fleet, "sibling", Some(&root));
-    child
-        .close(Cause::Ended, None, |id| fleet.registry.get(id))
-        .unwrap();
+    child.close(Cause::Ended, None).unwrap();
     let line = fleet.log.closed_at(child.id()).unwrap();
     assert_eq!(fleet.log.closed_at(grandchild.id()), Some(line));
     assert!(!child.is_live());
@@ -241,7 +235,7 @@ fn stopping_an_exchange_spares_the_helper_subtree_and_the_next_exchange() {
     let Next::Take {
         mut hand,
         exchange: next,
-    } = child.mailbox.next_with(false, |id| fleet.registry.get(id))
+    } = child.mailbox.next(false)
     else {
         panic!("the next prompt starts a fresh exchange");
     };
@@ -274,10 +268,7 @@ fn the_summary_counts_only_resting_replies_to_the_reader() {
         roster::listing(&mid, &fleet).last().unwrap().state,
         RosterState::Busy
     ));
-    assert!(matches!(
-        child.mailbox.next_with(false, |id| fleet.registry.get(id)),
-        Next::Settled { .. }
-    ));
+    assert!(matches!(child.mailbox.next(false), Next::Settled { .. }));
     child.deliver_report(Status::Stopped).unwrap();
     assert_eq!(roster::summary(&mid, &fleet).replied, 0);
 }
@@ -353,7 +344,7 @@ fn beginning_an_exchange_stamps_its_clock_without_observation_renewing_rest() {
     let Next::Take {
         mut hand,
         exchange: _exchange,
-    } = root.mailbox.next_with(false, |id| fleet.registry.get(id))
+    } = root.mailbox.next(false)
     else {
         panic!("the human prompt is lent");
     };

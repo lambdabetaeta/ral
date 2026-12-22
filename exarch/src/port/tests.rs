@@ -2,7 +2,7 @@ use super::*;
 use crate::agent::fleet::Fleet;
 use crate::agent::testkit::{self, TestAgentSpec, scripted, set_provider, test_agent};
 use crate::provider::scripted::{Reply, Script};
-use crate::record::{Control, Forensic, LocalControl, NonEmpty, Record, Selected};
+use crate::record::{Control, Forensic, Record, Selected};
 use std::time::Instant;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -65,18 +65,7 @@ fn roster_orders_live_mailbox_rows_by_id_with_their_recorded_selection_and_waiti
     let ended = test_agent(&fleet, TestAgentSpec::new("ended")).unwrap();
     fleet.registry.exit_root(ended.id(), Cause::Cancelled);
     let selected = Selected::for_test("published-model");
-    second
-        .mailbox
-        .try_transact(|txn| {
-            txn.commit(
-                NonEmpty::one(LocalControl::ModelChanged {
-                    selected: selected.clone(),
-                }),
-                vec![],
-            )
-        })
-        .map(drop)
-        .unwrap();
+    second.set_model_for_test(selected.clone()).unwrap();
     let port = Port::new(fleet.registry.clone(), UsageMeter::default());
     port.submit(second.id(), "working".into(), None).unwrap();
     let (_, exchange) = testkit::take_job(&mut second.mailbox, false)

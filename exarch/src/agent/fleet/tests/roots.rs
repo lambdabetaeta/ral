@@ -74,9 +74,7 @@ fn joining_waits_for_a_root_after_its_last_name_leaves() {
     let fleet = Fleet::for_test();
     let owner = agent(&fleet, "departing", None);
     let retained = AgentAddress::clone(&owner);
-    owner
-        .close(Cause::Ended, None, |id| fleet.registry.get(id))
-        .unwrap();
+    owner.close(Cause::Ended, None).unwrap();
     let (left, departed) = mpsc::channel();
     let (release, resume) = mpsc::channel();
     fleet.adopt(

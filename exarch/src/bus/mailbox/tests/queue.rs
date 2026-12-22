@@ -88,13 +88,7 @@ fn a_clear_closes_descendants_and_preserves_human_input_and_later_commands() {
     assert!(
         matches!(hand.front(), Some(Unit::Command(id, Command::Rewrite(Rewrite::Clear))) if *id == clear)
     );
-    let generation = address
-        .clear(
-            clear,
-            |id| (id == child_address.id()).then(|| child_address.clone()),
-            &mut log,
-        )
-        .unwrap();
+    let generation = address.clear(clear, &mut log).unwrap();
     assert_eq!(generation, Some(1));
     drop(hand);
     assert!(child_address.home().is_cancelled());

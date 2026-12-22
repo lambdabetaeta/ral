@@ -77,8 +77,7 @@ impl Agent {
                     AgentState::Ready
                 }));
             }
-            let registry = &self.fleet.registry;
-            let work = match self.mailbox.next_with(owing, |id| registry.get(id)) {
+            let work = match self.mailbox.next(owing) {
                 Next::Ended => break,
                 Next::Take { mut hand, exchange } => {
                     #[cfg(any(test, feature = "test-util"))]
@@ -164,10 +163,7 @@ impl Agent {
         if self.address().parent().is_some()
             && self.address().is_live()
             && self.abort_unready().is_ok()
-            && self
-                .address()
-                .close(reason.clone(), None, |id| self.fleet.registry.get(id))
-                .is_ok()
+            && self.address().close(reason.clone(), None).is_ok()
         {
             return;
         }
@@ -340,7 +336,7 @@ impl Agent {
             vec![note.into()],
         );
         match scheduled {
-            Ok(()) => self.seam().sync(),
+            Ok(()) => self.seam().certify(),
             Err(ScheduleFailure::Recording { .. }) => Err(self
                 .seam()
                 .fault()

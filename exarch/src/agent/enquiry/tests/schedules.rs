@@ -86,7 +86,7 @@ fn a_duplicate_schedule_is_refused_and_tiers_its_act_row() {
 }
 
 #[test]
-fn schedules_list_reads_the_cell_even_when_the_timer_resource_is_empty() {
+fn schedules_list_reads_the_fold_even_when_the_timer_resource_is_empty() {
     with_enquiries(|enquiries, mailbox| {
         enquiries.ask(add_req("2h", "fold-backed", "wake")).unwrap();
         // Dropping timers changes no recorded booking.
@@ -180,7 +180,8 @@ fn provider_reset_is_reserved_for_both_add_and_remove() {
             RESUME_LABEL,
         );
         let booking = mailbox
-            .transact(|txn| txn.schedules().booked(RESUME_LABEL))
+            .address()
+            .inspect(|view| view.schedules().booked(RESUME_LABEL))
             .unwrap();
         assert!(booking.is_none());
 
@@ -202,10 +203,11 @@ fn provider_reset_is_reserved_for_both_add_and_remove() {
             .unwrap();
         let booking = || {
             mailbox
-                .transact(|txn| {
+                .address()
+                .inspect(|view| {
                     (
-                        txn.schedules().booked(label),
-                        txn.schedules().get(label).map(|schedule| schedule.origin),
+                        view.schedules().booked(label),
+                        view.schedules().get(label).map(|schedule| schedule.origin),
                     )
                 })
                 .unwrap()

@@ -85,7 +85,7 @@ fn service() -> ServiceFailure {
 }
 
 fn recording() -> RecordingFailure {
-    RecordingFailure::CellPoisoned(u64::MAX.into())
+    RecordingFailure::Refused("fixture refusal".into())
 }
 
 fn selected() -> Selected {

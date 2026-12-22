@@ -1,40 +1,33 @@
-//! The agent's cell: recorded facts and their pending payloads under one lock.
+//! One agent's address, and the owner's end of it.
 
-use super::barrier::{Activity, Barrier};
-use super::post::Source;
+use super::desk::{Desk, Queued, View};
+use super::run::{Guard, Run};
 use super::seam::rows_of;
-use super::{AgentMessage, Emitter as Recorder, Lease, Read, Rewrite, ScheduleId, surface_notice};
-use crate::failure::RecordingFailure;
-use crate::provider::{Pick, Selected};
-use crate::record::context::Context;
+use super::{AgentMessage, Emitter as Recorder, Read, Rewrite};
+use crate::provider::Pick;
 use crate::record::{
-    AgentId, Authored, Cause, Commit, ControlState, JobId, LocalControl, LocalPost, LocalSender,
-    Mail, Memory, Model, NonEmpty, Post, PostId, Presentation, Schedules, SeedKind, Sender, Status,
-    Unavailable, Verb,
+    AgentId, Authored, Commit, LocalControl, LocalRow, Memory, NonEmpty, PostId, Presentation,
+    SeedKind, Sender, Status, Unavailable, Verb,
 };
 use ral_core::authority::policy::GrantStack;
 use ral_core::data::FOValue;
 use ral_core::path::CwdPath;
-use ral_core::process::{CancelCause, Scope, ScopeNode};
+use ral_core::process::{Scope, ScopeNode};
 use ral_core::shell::runtime::DoneEvent;
-use ral_core::sync::LockExt;
-use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
-use std::ops::Range;
-#[cfg(test)]
-use std::sync::atomic::AtomicUsize;
-#[cfg(test)]
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 mod decision;
-mod guard;
+mod hand;
+mod next;
+mod ops;
+mod queue;
 
-pub(crate) use decision::stage;
-use guard::Guard;
-
-const PARK_POLL: Duration = Duration::from_millis(100);
+pub(crate) use decision::{DismissError, stage};
+pub(crate) use hand::{Hand, Then, Unit};
+pub(crate) use next::Next;
+pub(crate) use ops::{ScheduleBookError, StopAttempt};
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
@@ -104,48 +97,12 @@ impl fmt::Display for Command {
     }
 }
 
-pub(crate) enum Queued {
-    Input(Input),
-    Command(Command),
-}
-
-#[allow(
-    clippy::large_enum_variant,
-    reason = "the queue carries post payloads inline"
-)]
-enum Item {
-    Posted(PostId, Queued),
-    Lent(PostId, Source),
-    Join(AgentId),
-}
-
-pub(crate) enum Unit {
-    /// A run of human posts under its head's preface, or one other input, as posted.
-    Input(NonEmpty<(PostId, Input)>),
-    Command(PostId, Command),
-    /// A helper's thread has ended: join it.
-    Join(AgentId),
-}
-
-/// Lent items, exclusively borrowed from the mailbox.
-pub(crate) struct Hand<'a> {
-    mailbox: &'a mut AgentMailbox,
-    units: VecDeque<Unit>,
-}
-
-pub(crate) enum Then {
-    Nothing,
-    /// `JobOpened` iff no job is open.
-    Job,
-    Model(Selected),
-}
-
-/// Dropping the owner's end ends the home.
+/// Dropping the owner's end takes its desk away.
 pub(crate) struct AgentMailbox(AgentAddress);
 
 /// Identity and the one way to address an agent; retaining it never retains the owner.
 #[derive(Clone)]
-pub struct AgentAddress(Arc<Shared>);
+pub struct AgentAddress(Arc<AgentIdentity>);
 
 pub(crate) struct AgentIdentity {
     pub(crate) id: AgentId,
@@ -157,111 +114,10 @@ pub(crate) struct AgentIdentity {
     pub(crate) admission: Admission,
     pub(crate) returns: bool,
     pub(crate) journal: Recorder,
-    pub(crate) barrier: Arc<Barrier>,
 }
 
 #[derive(Clone)]
-pub(crate) struct WeakAgentAddress(Weak<Shared>);
-
-struct Shared {
-    id: AgentId,
-    name: Arc<str>,
-    started: Instant,
-    parent: Option<AgentAddress>,
-    fuel: u32,
-    home: ScopeNode,
-    root: (AgentId, ScopeNode),
-    admission: Admission,
-    returns: bool,
-    journal: Recorder,
-    barrier: Arc<Barrier>,
-    // A panic can leave the fold disagreeing with the journal: keep poison.
-    cell: Mutex<Cell>,
-    signal: Condvar,
-    #[cfg(test)]
-    notifications: AtomicUsize,
-}
-
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent loop observations and stop/release marks, not a shared phase"
-)]
-struct Cell {
-    control: ControlState,
-    queue: VecDeque<Item>,
-    generation: u64,
-    stopped: bool,
-    released: bool,
-    /// Held from taking up an item until the owner asks for the next.
-    activity: Option<Activity>,
-    since: Instant,
-    /// The exchange of an input in hand, held as `activity` is.
-    exchange: Option<ScopeNode>,
-    waiting_for_input: bool,
-    busy: bool,
-    last_exchange: Option<Instant>,
-    rung: BTreeMap<String, ScheduleId>,
-    rebind: Option<RebindRequest>,
-}
-
-/// A capability borrowed only inside a transaction's closure.
-pub(crate) struct Txn<'a> {
-    shared: &'a Arc<Shared>,
-    cell: &'a mut Cell,
-}
-
-pub(crate) struct View<'a> {
-    shared: &'a Shared,
-    cell: &'a Cell,
-}
-
-impl View<'_> {
-    pub(crate) fn mail(&self) -> &Mail {
-        self.cell.control.mail()
-    }
-    pub(crate) fn schedules(&self) -> &Schedules {
-        self.cell.control.schedules()
-    }
-    pub(crate) fn model(&self) -> &Model {
-        self.cell.control.model()
-    }
-    pub(crate) fn generation(&self) -> u64 {
-        self.cell.generation
-    }
-    pub(crate) fn is_live(&self) -> bool {
-        self.shared.writable().is_ok()
-    }
-    pub(crate) fn owes(&self) -> bool {
-        self.mail().owes(self.shared.parent_id())
-    }
-    pub(crate) fn working(&self) -> bool {
-        self.owes() || self.mail().job().is_some()
-    }
-    pub(crate) fn reply_pending(&self) -> bool {
-        self.owes() || (self.report().is_none() && self.mail().job().is_some())
-    }
-    pub(crate) fn waiting_for_input(&self) -> bool {
-        self.cell.waiting_for_input
-    }
-    pub(crate) fn busy(&self) -> bool {
-        self.cell.busy
-    }
-    pub(crate) fn rest_since(&self) -> Option<Instant> {
-        self.mail().job().is_none().then_some(self.cell.since)
-    }
-    pub(crate) fn last_exchange(&self) -> Option<Instant> {
-        self.cell.last_exchange
-    }
-    pub(crate) fn selected(&self) -> &Selected {
-        self.model().selected()
-    }
-    pub(crate) fn report(&self) -> Option<&Status<FOValue>> {
-        self.status_at().map(|(_, status)| status)
-    }
-    pub(crate) fn status_at(&self) -> Option<(u64, &Status<FOValue>)> {
-        self.mail().status().map(|(line, status)| (*line, status))
-    }
-}
+pub(crate) struct WeakAgentAddress(Weak<AgentIdentity>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RebindMode {
@@ -295,23 +151,6 @@ pub(crate) struct RebindRequest {
     pub system: Option<String>,
     pub mode: RebindMode,
     pub reply: std::sync::mpsc::SyncSender<RebindOutcome>,
-}
-
-pub(crate) enum Next<'a> {
-    /// A lent input and the exchange it would open.
-    Take {
-        hand: Hand<'a>,
-        exchange: Lease,
-    },
-    /// A lent command or join.
-    Hand(Hand<'a>),
-    Rung,
-    Settled {
-        stopped: bool,
-        owes: bool,
-    },
-    Ended,
-    Rebind(RebindRequest),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -380,665 +219,13 @@ impl From<Unavailable> for Refused {
     }
 }
 
-impl Queued {
-    fn source(&self) -> Source {
-        match self {
-            Self::Input(Input::Human { .. } | Input::Seed { .. }) => Source::User,
-            Self::Input(Input::Task(_) | Input::Message(_)) => Source::Message,
-            Self::Input(Input::Child { .. }) => Source::Agent,
-            Self::Input(Input::Wakeup { .. }) => Source::Schedule,
-            Self::Input(Input::Surface { .. }) => Source::Surface,
-            Self::Command(Command::Read(_)) => Source::Read,
-            Self::Command(Command::Rewrite(_)) => Source::Rewrite,
-            Self::Command(Command::Model(_)) => Source::Model,
-        }
-    }
-}
-
-impl Cell {
-    fn admitted(&self, item: &Item, shared: &Shared) -> bool {
-        let Item::Posted(id, queued) = item else {
-            return true;
-        };
-        let mail = self.control.mail();
-        if mail.job().is_some() {
-            return true;
-        }
-        match queued {
-            Queued::Command(_) | Queued::Input(Input::Child { .. } | Input::Seed { .. }) => true,
-            Queued::Input(input) => match shared.admission {
-                Admission::Free => true,
-                Admission::Gated => self.released,
-                Admission::Parent { .. } => {
-                    matches!(input, Input::Human { .. })
-                        || Mail::by_parent(
-                            shared.parent_id(),
-                            mail.post(*id).expect("queued post is pending"),
-                        )
-                }
-            },
-        }
-    }
-
-    fn next_index(&self, shared: &Shared) -> Option<usize> {
-        self.queue
-            .iter()
-            .position(|item| !matches!(item, Item::Lent(..)) && self.admitted(item, shared))
-    }
-
-    fn schedules_pending(&self, shared: &Shared) -> bool {
-        shared.returns
-            && (shared.parent.is_some() || self.control.mail().answering())
-            && !self.control.schedules().is_empty()
-    }
-
-    fn enqueue(&mut self, id: PostId, item: Queued) {
-        self.queue.push_back(Item::Posted(id, item));
-        self.waiting_for_input = false;
-        self.assert_queue();
-    }
-
-    fn prune(&mut self) {
-        let mail = self.control.mail();
-        self.queue
-            .retain(|item| item.post().is_none_or(|id| mail.post(id).is_some()));
-        self.assert_queue();
-    }
-
-    fn assert_queue(&self) {
-        debug_assert!(
-            self.queue.iter().filter_map(Item::post).eq(self
-                .control
-                .mail()
-                .pending()
-                .map(|(id, _)| id))
-        );
-    }
-
-    fn exchange_cancelled(&self) -> bool {
-        self.exchange
-            .as_ref()
-            .is_some_and(|exchange| exchange.is_cancelled())
-    }
-
-    fn groups(&self, indices: Range<usize>) -> impl Iterator<Item = Group<usize>> {
-        runs(indices.map(|index| self.queue[index].part(index)))
-    }
-
-    #[allow(
-        clippy::needless_collect,
-        reason = "finish reading slot groups before changing them"
-    )]
-    fn lend_prefix(&mut self) -> VecDeque<Unit> {
-        if self.exchange_cancelled() {
-            return VecDeque::new();
-        }
-        let end = self
-            .queue
-            .iter()
-            .position(|slot| matches!(slot, Item::Posted(_, Queued::Command(Command::Rewrite(_)))))
-            .unwrap_or(self.queue.len());
-        let groups: Vec<_> = self.groups(0..end).collect();
-        groups.into_iter().map(|group| self.lend(group)).collect()
-    }
-
-    fn lend(&mut self, group: Group<usize>) -> Unit {
-        match group {
-            Group::Run(run) => {
-                let mut input = |index| match self.lend_post(index) {
-                    (id, Queued::Input(input)) => (id, input),
-                    _ => unreachable!("a human run contains only inputs"),
-                };
-                let first = input(run.first);
-                let rest = run.rest.into_iter().map(input).collect();
-                Unit::Input(NonEmpty { first, rest })
-            }
-            Group::One(index) => {
-                if let Item::Join(id) = self.queue[index] {
-                    return Unit::Join(id);
-                }
-                match self.lend_post(index) {
-                    (id, Queued::Input(input)) => Unit::Input(NonEmpty::one((id, input))),
-                    (id, Queued::Command(command)) => Unit::Command(id, command),
-                }
-            }
-        }
-    }
-
-    fn lend_post(&mut self, index: usize) -> (PostId, Queued) {
-        let slot = &mut self.queue[index];
-        let (id, source) = (
-            slot.post().expect("a join is not lent as a post"),
-            slot.source(),
-        );
-        match std::mem::replace(slot, Item::Lent(id, source)) {
-            Item::Posted(_, queued) => (id, queued),
-            Item::Join(_) | Item::Lent(..) => unreachable!("only a posted slot can be lent"),
-        }
-    }
-}
-
-/// An aside (a `Join`) neither joins nor breaks a run. A preface opens a run.
-enum Part<T> {
-    Human { item: T, prefaced: bool },
-    Post(T),
-    Aside(T),
-}
-
-enum Group<T> {
-    Run(NonEmpty<T>),
-    One(T),
-}
-
-fn runs<T>(parts: impl Iterator<Item = Part<T>>) -> impl Iterator<Item = Group<T>> {
-    let mut parts = parts.peekable();
-    let mut asides = VecDeque::new();
-    std::iter::from_fn(move || {
-        if let Some(item) = asides.pop_front() {
-            return Some(Group::One(item));
-        }
-        let first = match parts.next()? {
-            Part::Human { item, .. } => item,
-            Part::Post(item) | Part::Aside(item) => return Some(Group::One(item)),
-        };
-        let mut rest = Vec::new();
-        while let Some(part) = parts.next_if(|part| {
-            matches!(
-                part,
-                Part::Human {
-                    prefaced: false,
-                    ..
-                } | Part::Aside(_)
-            )
-        }) {
-            match part {
-                Part::Human { item, .. } => rest.push(item),
-                Part::Aside(item) => asides.push_back(item),
-                Part::Post(_) => unreachable!("only humans and asides continue a run"),
-            }
-        }
-        Some(Group::Run(NonEmpty { first, rest }))
-    })
-}
-
-fn joined(run: &NonEmpty<(PostId, &Post)>) -> String {
-    run.iter()
-        .map(|(_, post)| post.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn post_part(item @ (_, post): (PostId, &Post)) -> Part<(PostId, &Post)> {
-    if let Sender::Human { preface } = &post.sender {
-        Part::Human {
-            item,
-            prefaced: preface.is_some(),
-        }
-    } else {
-        Part::Post(item)
-    }
-}
-
-fn pending(mail: &Mail) -> impl Iterator<Item = Group<(PostId, &Post)>> {
-    runs(mail.pending().map(post_part))
-}
-
-/// `pending` less the posts a `Hand` holds: those are in hand, not queued.
-fn queued(cell: &Cell) -> impl Iterator<Item = Group<(PostId, &Post)>> {
-    let mail = cell.control.mail();
-    runs(
-        cell.queue
-            .iter()
-            .filter_map(|item| match item {
-                Item::Posted(id, _) => mail.post(*id).map(|post| (*id, post)),
-                Item::Lent(..) | Item::Join(_) => None,
-            })
-            .map(post_part),
-    )
-}
-
-impl Item {
-    fn part(&self, index: usize) -> Part<usize> {
-        match self {
-            Self::Posted(_, Queued::Input(Input::Human { preface, .. })) => Part::Human {
-                item: index,
-                prefaced: preface.is_some(),
-            },
-            Self::Posted(..) => Part::Post(index),
-            Self::Join(_) => Part::Aside(index),
-            Self::Lent(..) => unreachable!("the owner holds no hand when lending"),
-        }
-    }
-
-    fn post(&self) -> Option<PostId> {
-        match self {
-            Self::Posted(id, _) | Self::Lent(id, _) => Some(*id),
-            Self::Join(_) => None,
-        }
-    }
-
-    fn source(&self) -> Source {
-        match self {
-            Self::Posted(_, queued) => queued.source(),
-            Self::Lent(_, source) => *source,
-            Self::Join(_) => Source::Agent,
-        }
-    }
-}
-
-impl Txn<'_> {
-    pub(crate) fn mail(&self) -> &Mail {
-        self.cell.control.mail()
-    }
-    pub(crate) fn schedules(&self) -> &Schedules {
-        self.cell.control.schedules()
-    }
-    pub(crate) fn model(&self) -> &Model {
-        self.cell.control.model()
-    }
-    pub(crate) fn generation(&self) -> u64 {
-        self.cell.generation
-    }
-    pub(crate) fn is_live(&self) -> bool {
-        self.shared.writable().is_ok()
-    }
-    fn post_with(
-        &mut self,
-        post: LocalPost,
-        item: Queued,
-        tail: Vec<Presentation>,
-    ) -> Result<(PostId, u64), Unavailable> {
-        self.shared.writable()?;
-        let commit = self.shared.journal.local(
-            rows_of(
-                NonEmpty::one(LocalControl::Posted(post)),
-                tail.into_iter().map(Authored::from),
-            ),
-            Some(&mut self.cell.control),
-            None,
-            None,
-        )?;
-        let id = PostId::of(&commit);
-        self.cell.enqueue(id, item);
-        Ok((id, commit.number()))
-    }
-
-    /// Every non-post write removes exactly the payloads its line withdrew or took.
-    pub(crate) fn commit(
-        &mut self,
-        line: NonEmpty<LocalControl>,
-        tail: Vec<Presentation>,
-    ) -> Result<Commit, Unavailable> {
-        self.commit_prepared(line, tail.into_iter().map(Authored::from).collect(), None)
-    }
-
-    fn commit_prepared(
-        &mut self,
-        line: NonEmpty<LocalControl>,
-        tail: Vec<Authored>,
-        context: Option<&mut Context>,
-    ) -> Result<Commit, Unavailable> {
-        assert!(
-            !line
-                .iter()
-                .any(|record| matches!(record, LocalControl::Posted(_))),
-            "only post may append Posted with its payload"
-        );
-        self.shared.writable()?;
-        let commit = self.shared.journal.local(
-            rows_of(line, tail),
-            Some(&mut self.cell.control),
-            context,
-            None,
-        )?;
-        self.cell.prune();
-        Ok(commit)
-    }
-
-    fn append_line(&mut self, line: NonEmpty<LocalControl>) -> Result<(), Unavailable> {
-        drop(self.commit(line, Vec::new())?);
-        Ok(())
-    }
-
-    pub(crate) fn fire(
-        &mut self,
-        label: &str,
-        booking: u64,
-        now: u64,
-        next: Option<u64>,
-        text: String,
-    ) -> Result<bool, Unavailable> {
-        self.shared.writable()?;
-        if self.schedules().booked(label) != Some(booking)
-            || self
-                .schedules()
-                .get(label)
-                .is_none_or(|schedule| schedule.next_unix_ms > now)
-        {
-            return Ok(false);
-        }
-        let agent = self.shared.id;
-        let mut appended = self.shared.journal.run().decide_by(
-            agent,
-            |pre| pre.fire(agent, label, next, text.clone()),
-            [(agent, &mut self.cell.control)],
-            None,
-            Some(now),
-        )?;
-        // Only a fire that posts its wakeup shows a slice.
-        if let Some(commit) = appended.commits.pop() {
-            self.cell
-                .enqueue(PostId::of(&commit), Queued::Input(Input::Wakeup { text }));
-        }
-        Ok(true)
-    }
-
-    pub(crate) fn rung(&mut self) -> BTreeMap<String, ScheduleId> {
-        std::mem::take(&mut self.cell.rung)
-    }
-
-    pub(crate) fn narrow(&mut self, model: &str, limit: u64) -> Result<bool, Unavailable> {
-        if !self.model().narrows(model, limit) {
-            return Ok(false);
-        }
-        self.append_line(NonEmpty::one(LocalControl::WindowNarrowed {
-            model: model.to_string(),
-            context_window: limit,
-        }))?;
-        Ok(true)
-    }
-
-    fn recall(&mut self) -> Result<(Vec<String>, Option<u64>), Unavailable> {
-        let runs: Vec<_> = pending(self.mail())
-            .filter_map(|group| match group {
-                Group::Run(run) => Some(run),
-                Group::One(_) => None,
-            })
-            .collect();
-        let texts = runs.iter().map(joined).collect();
-        let line = NonEmpty::collect(runs.iter().flatten().map(|(id, _)| *id))
-            .map(|posts| self.commit(NonEmpty::one(LocalControl::Withdrawn { posts }), Vec::new()))
-            .transpose()?
-            .map(|commit| commit.number());
-        Ok((texts, line))
-    }
-
-    /// Whether `job`, or whichever job is open when `None`, can be stopped.
-    pub(crate) fn stoppable(&self, job: Option<JobId>) -> bool {
-        self.is_live()
-            && self
-                .mail()
-                .job()
-                .is_some_and(|open| job.is_none_or(|job| job == open))
-    }
-
-    pub(crate) fn interrupt(&mut self) {
-        self.cell.stopped = true;
-        if let Some(exchange) = &self.cell.exchange {
-            exchange.cancel(CancelCause::Interrupted);
-        }
-    }
-
-    fn stop(&mut self, job: Option<JobId>) -> bool {
-        let stopped = self.stoppable(job);
-        if stopped {
-            self.interrupt();
-        }
-        stopped
-    }
-}
-
-impl Unit {
-    /// A lent unit's posts, which leave the mail together; none once it no longer holds them.
-    fn lent_posts(&self, mail: &Mail) -> Option<NonEmpty<PostId>> {
-        let posts = match self {
-            Self::Input(inputs) => NonEmpty {
-                first: inputs.first.0,
-                rest: inputs.rest.iter().map(|(id, _)| *id).collect(),
-            },
-            Self::Command(id, _) => NonEmpty::one(*id),
-            Self::Join(_) => return None,
-        };
-        mail.post(posts.first).is_some().then_some(posts)
-    }
-}
-
-impl Hand<'_> {
-    pub(crate) fn address(&self) -> &AgentAddress {
-        self.mailbox.address()
-    }
-
-    pub(crate) fn front(&self) -> Option<&Unit> {
-        self.units.front()
-    }
-
-    /// Commit the front post or human run and what it becomes.
-    pub(crate) fn take(
-        &mut self,
-        then: Then,
-        tail: Vec<Authored>,
-    ) -> Result<Option<(Commit, Unit)>, Unavailable> {
-        self.take_prepared(then, tail, None)
-    }
-
-    pub(crate) fn take_with_context(
-        &mut self,
-        context: &mut Context,
-        then: Then,
-        tail: Vec<Authored>,
-    ) -> Result<Option<(Commit, Unit)>, Unavailable> {
-        self.take_prepared(then, tail, Some(context))
-    }
-
-    fn take_prepared(
-        &mut self,
-        then: Then,
-        tail: Vec<Authored>,
-        context: Option<&mut Context>,
-    ) -> Result<Option<(Commit, Unit)>, Unavailable> {
-        self.decide(|units, txn| {
-            let Some(unit) = units.front() else {
-                return Ok(None);
-            };
-            let Some(posts) = unit.lent_posts(txn.mail()) else {
-                drop(units.pop_front());
-                return Ok(None);
-            };
-            let taken = LocalControl::Taken { posts };
-            let job = matches!(then, Then::Job);
-            let opens = job && txn.mail().job().is_none();
-            let line = match then {
-                Then::Job if opens => NonEmpty {
-                    first: LocalControl::JobOpened,
-                    rest: vec![taken],
-                },
-                Then::Model(selected) => NonEmpty {
-                    first: taken,
-                    rest: vec![LocalControl::ModelChanged { selected }],
-                },
-                Then::Nothing | Then::Job => NonEmpty::one(taken),
-            };
-            let commit = txn.commit_prepared(line, tail, context)?;
-            if opens {
-                txn.cell.stopped = false;
-                txn.cell.released = false;
-            }
-            if job {
-                txn.cell.last_exchange = Some(Instant::now());
-            }
-            Ok(Some((
-                commit,
-                units.pop_front().expect("the taken unit is at the front"),
-            )))
-        })
-    }
-
-    pub(crate) fn take_steering(
-        &mut self,
-        context: &mut Context,
-        prepare: impl FnMut(&Unit) -> Vec<Authored>,
-    ) -> Result<Option<Commit>, Unavailable> {
-        let prepared: Vec<_> = self
-            .units
-            .iter()
-            .take_while(|unit| matches!(unit, Unit::Input(_)))
-            .map(prepare)
-            .collect();
-        self.decide(|units, txn| {
-            let count = prepared.len();
-            let mut posts = Vec::new();
-            let mut tail = Vec::new();
-            for (unit, records) in units.iter().zip(prepared) {
-                if let Some(unit_posts) = unit.lent_posts(txn.mail()) {
-                    posts.extend(unit_posts);
-                    tail.extend(records);
-                }
-            }
-            let commit = NonEmpty::collect(posts)
-                .map(|posts| {
-                    txn.commit_prepared(
-                        NonEmpty::one(LocalControl::Taken { posts }),
-                        tail,
-                        Some(context),
-                    )
-                })
-                .transpose()?;
-            drop(units.drain(..count));
-            Ok(commit)
-        })
-    }
-
-    /// Pops a front `Join` and removes its slot.
-    pub(crate) fn join(&mut self) -> Result<Option<AgentId>, Unavailable> {
-        self.decide(|units, txn| {
-            let Some(Unit::Join(id)) = units.front() else {
-                return Ok(None);
-            };
-            let id = *id;
-            let index = txn
-                .cell
-                .queue
-                .iter()
-                .position(|item| matches!(item, Item::Join(slot) if *slot == id))
-                .expect("a lent join keeps its slot");
-            drop(txn.cell.queue.remove(index));
-            drop(units.pop_front());
-            Ok(Some(id))
-        })
-    }
-
-    fn decide<T>(
-        &mut self,
-        decide: impl FnOnce(&mut VecDeque<Unit>, &mut Txn<'_>) -> Result<Option<T>, Unavailable>,
-    ) -> Result<Option<T>, Unavailable> {
-        self.mailbox.try_transact(|txn| {
-            txn.shared.journal.check_available()?;
-            if !txn.is_live() || txn.cell.exchange_cancelled() {
-                Self::release(&mut self.units, txn.cell);
-                return Ok(None);
-            }
-            decide(&mut self.units, txn)
-        })
-    }
-
-    fn release(units: &mut VecDeque<Unit>, cell: &mut Cell) {
-        let mut payloads = BTreeMap::new();
-        for unit in units.drain(..) {
-            match unit {
-                Unit::Input(inputs) => payloads.extend(
-                    inputs
-                        .into_iter()
-                        .map(|(id, input)| (id, Queued::Input(input))),
-                ),
-                Unit::Command(id, command) => {
-                    drop(payloads.insert(id, Queued::Command(command)));
-                }
-                Unit::Join(_) => {}
-            }
-        }
-        for slot in &mut cell.queue {
-            if let Item::Lent(id, _) = slot
-                && let Some(payload) = payloads.remove(id)
-            {
-                *slot = Item::Posted(*id, payload);
-            }
-        }
-        if cell.control.mail().job().is_none() {
-            cell.exchange = None;
-        }
-    }
-}
-
-impl Drop for Hand<'_> {
-    fn drop(&mut self) {
-        if let Ok(mut cell) = Guard::lock(&self.mailbox.address().0) {
-            Self::release(&mut self.units, &mut cell);
-        }
-    }
-}
-
-impl Shared {
-    fn parent_id(&self) -> Option<AgentId> {
-        self.parent.as_ref().map(AgentAddress::id)
-    }
-
-    fn writable(&self) -> Result<(), Unavailable> {
-        self.journal.writable(&self.home)
-    }
-
-    fn poison_cause(&self) -> Cause {
-        Cause::Recording(RecordingFailure::CellPoisoned(self.id.get().into()))
-    }
-
-    fn seal_poison(&self) {
-        self.journal
-            .run()
-            .seal_root(self.root.0, self.poison_cause());
-    }
-
-    fn cancel_poison(&self) {
-        self.root.1.cancel(CancelCause::Cancelled);
-        self.journal.run().wake_tree(self.root.0);
-        self.notify();
-    }
-
-    fn poisoned(&self) -> Unavailable {
-        self.seal_poison();
-        self.cancel_poison();
-        self.journal
-            .check_available()
-            .err()
-            .unwrap_or(Unavailable::Ended)
-    }
-
-    fn notify(&self) {
-        #[cfg(test)]
-        self.notifications.fetch_add(1, Ordering::Relaxed);
-        self.signal.notify_all();
-    }
-}
-
-impl AgentMailbox {
-    pub(crate) fn new(
-        identity: AgentIdentity,
-        control: ControlState,
-        initial: Option<(PostId, Input)>,
-    ) -> Self {
-        let AgentIdentity {
-            id,
-            name,
-            started,
-            parent,
-            fuel,
-            home,
-            admission,
-            returns,
-            journal,
-            barrier,
-        } = identity;
-        let root = parent
-            .as_ref()
-            .map_or_else(|| (id, home.clone()), |parent| parent.0.root.clone());
+impl Guard<'_> {
+    /// Give a born agent its desk. `initial` is all that is pending for it.
+    fn seat(&mut self, identity: &AgentIdentity, initial: Option<(PostId, Input)>) {
+        let control = self
+            .log
+            .control(identity.id)
+            .expect("a seated agent is born");
         assert!(
             control.mail().job().is_none(),
             "a mailbox starts without an open job"
@@ -1052,192 +239,39 @@ impl AgentMailbox {
             "initial input must fill the pending slot"
         );
         let waiting_for_input = initial.is_none() && control.schedules().is_empty();
-        let cell = Cell {
-            control,
-            queue: initial
+        let desk = Desk::new(
+            identity.home.clone(),
+            initial
                 .into_iter()
-                .map(|(id, input)| Item::Posted(id, Queued::Input(input)))
+                .map(|(id, input)| (id, Queued::Input(input)))
                 .collect(),
-            generation: 0,
-            stopped: false,
-            released: false,
-            activity: None,
-            since: Instant::now(),
-            exchange: None,
             waiting_for_input,
-            busy: false,
-            last_exchange: None,
-            rung: BTreeMap::new(),
-            rebind: None,
-        };
-        Self(AgentAddress(Arc::new(Shared {
-            id,
-            name,
-            started,
-            parent,
-            fuel,
-            home,
-            root,
-            admission,
-            returns,
-            journal,
-            barrier,
-            cell: Mutex::new(cell),
-            signal: Condvar::new(),
-            #[cfg(test)]
-            notifications: AtomicUsize::new(0),
-        })))
+        );
+        assert!(
+            self.desks.insert(identity.id, desk).is_none(),
+            "one desk per agent"
+        );
+    }
+}
+
+impl AgentMailbox {
+    /// The owner's end of a founded or resumed agent; a birth returns its newborn's.
+    pub(crate) fn new(identity: AgentIdentity, initial: Option<(PostId, Input)>) -> Self {
+        let address = AgentAddress::new(identity);
+        // A run whose lock is poisoned refuses every use of a desk.
+        if let Ok(mut guard) = address.run().lock() {
+            guard.seat(&address.0, initial);
+        }
+        Self(address)
     }
 
     pub(crate) fn address(&self) -> &AgentAddress {
         &self.0
     }
+
     #[cfg(test)]
     pub(crate) fn home(&self) -> Scope {
         self.address().home().clone()
-    }
-    #[cfg(test)]
-    pub(crate) fn transact<T>(&self, f: impl FnOnce(&mut Txn<'_>) -> T) -> Result<T, Unavailable> {
-        self.address().transact(f)
-    }
-    /// Merges a poisoned cell and a failed operation into one error.
-    pub(crate) fn try_transact<T>(
-        &self,
-        f: impl FnOnce(&mut Txn<'_>) -> Result<T, Unavailable>,
-    ) -> Result<T, Unavailable> {
-        self.address().try_transact(f)
-    }
-
-    pub(crate) fn next_with(
-        &mut self,
-        owing: bool,
-        resolve: impl Fn(AgentId) -> Option<AgentAddress>,
-    ) -> Next<'_> {
-        let address = self.address().clone();
-        let shared = &address.0;
-        let Ok(mut cell) = Guard::lock(shared) else {
-            return Next::Ended;
-        };
-        cell.activity = None;
-        cell.exchange = None;
-        loop {
-            if shared.writable().is_err() {
-                cell.rebind = None;
-                return Next::Ended;
-            }
-            if let Some(req) = cell.rebind.take() {
-                return Next::Rebind(req);
-            }
-            cell.busy = owing;
-            let index = cell.next_index(shared);
-            let seed = index.is_some_and(|index| {
-                matches!(
-                    &cell.queue[index],
-                    Item::Posted(_, Queued::Input(Input::Seed { .. }))
-                )
-            });
-            let rung = !cell.rung.is_empty();
-            if let Some(index) = index.filter(|_| seed || !rung)
-                && let Some(activity) = shared.barrier.lease()
-            {
-                let lent = shared.journal.admit(&shared.home).map(|()| {
-                    let group = cell
-                        .groups(index..cell.queue.len())
-                        .next()
-                        .expect("the ready slot opens a unit");
-                    let unit = cell.lend(group);
-                    let exchange =
-                        matches!(unit, Unit::Input(_)).then(|| Lease::under(&shared.home));
-                    cell.exchange = exchange.as_ref().map(Lease::node);
-                    cell.waiting_for_input = false;
-                    cell.activity = Some(activity);
-                    (unit, exchange)
-                });
-                drop(cell);
-                let Ok((unit, exchange)) = lent else {
-                    return Next::Ended;
-                };
-                let hand = Hand {
-                    mailbox: self,
-                    units: VecDeque::from([unit]),
-                };
-                return match exchange {
-                    Some(exchange) => Next::Take { hand, exchange },
-                    None => Next::Hand(hand),
-                };
-            }
-            if rung {
-                return Next::Rung;
-            }
-            let held = index.is_some();
-            let wait = match (cell.control.mail().job(), shared.admission) {
-                (Some(job), _) if !held && !owing && !cell.schedules_pending(shared) => {
-                    let stopped = cell.stopped;
-                    let mut txn = Txn {
-                        shared,
-                        cell: &mut cell,
-                    };
-                    if txn
-                        .append_line(NonEmpty::one(LocalControl::JobSettled { job, stopped }))
-                        .is_err()
-                    {
-                        return Next::Ended;
-                    }
-                    txn.cell.since = Instant::now();
-                    txn.cell.waiting_for_input = false;
-                    return Next::Settled {
-                        stopped,
-                        owes: txn.mail().owes(shared.parent_id()),
-                    };
-                }
-                (None, Admission::Parent { idle })
-                    if !owing && !held && cell.control.schedules().is_empty() =>
-                {
-                    let remaining = idle.saturating_sub(cell.since.elapsed());
-                    if remaining.is_zero() {
-                        drop(cell);
-                        if !matches!(address.close_idle(owing, idle, &resolve), Ok(false)) {
-                            return Next::Ended;
-                        }
-                        let Ok(again) = Guard::lock(shared) else {
-                            return Next::Ended;
-                        };
-                        cell = again;
-                        continue;
-                    }
-                    PARK_POLL.min(remaining)
-                }
-                _ => PARK_POLL,
-            };
-            if !shared.journal.is_synced() {
-                drop(cell);
-                if shared.journal.sync().is_err() {
-                    return Next::Ended;
-                }
-                let Ok(again) = Guard::lock(shared) else {
-                    return Next::Ended;
-                };
-                cell = again;
-                continue;
-            }
-            cell.waiting_for_input = !held && !owing && !cell.schedules_pending(shared);
-            if cell.wait(wait).is_err() {
-                return Next::Ended;
-            }
-        }
-    }
-
-    pub(crate) fn drain(&mut self) -> Hand<'_> {
-        let units = self
-            .try_transact(|txn| {
-                txn.shared.journal.admit(&txn.shared.home)?;
-                Ok(txn.cell.lend_prefix())
-            })
-            .unwrap_or_default();
-        Hand {
-            mailbox: self,
-            units,
-        }
     }
 
     /// Commits `[Withdrawn { pending surfaces }?] + tail` and advances the
@@ -1246,65 +280,59 @@ impl AgentMailbox {
         &self,
         tail: NonEmpty<Presentation>,
     ) -> Result<Option<(Commit, u64)>, Unavailable> {
-        self.try_transact(|txn| {
-            if !txn.is_live() {
-                return Ok(None);
-            }
-            let surfaces = NonEmpty::collect(
-                txn.mail()
-                    .pending()
-                    .filter_map(|(id, post)| matches!(post.sender, Sender::Surface).then_some(id)),
-            );
-            let commit = match surfaces {
-                Some(posts) => txn.commit(
-                    NonEmpty::one(LocalControl::Withdrawn { posts }),
-                    tail.into_iter().collect(),
-                )?,
-                None => txn.shared.journal.commit(tail)?,
-            };
-            txn.cell.generation += 1;
-            Ok(Some((commit, txn.cell.generation)))
-        })
+        let address = self.address();
+        let id = address.id();
+        let mut guard = address.run().lock()?;
+        match guard.owner(id, address.scope_node()) {
+            Ok(_) => {}
+            Err(Unavailable::Ended) => return Ok(None),
+            Err(failure) => return Err(failure),
+        }
+        let surfaces = NonEmpty::collect(
+            guard
+                .log
+                .control(id)
+                .expect("a live agent has its folds")
+                .mail()
+                .pending()
+                .filter_map(|(post, held)| matches!(held.sender, Sender::Surface).then_some(post)),
+        );
+        let tail = tail.map(Authored::from);
+        let rows = match surfaces {
+            Some(posts) => rows_of(NonEmpty::one(LocalControl::Withdrawn { posts }), tail),
+            None => tail.map(LocalRow::Authored),
+        };
+        let commit = guard.local(id, rows, None, None)?;
+        let desk = guard.desks.get_mut(&id).expect("the owner has its desk");
+        desk.generation += 1;
+        let generation = desk.generation;
+        drop(guard);
+        Ok(Some((commit, generation)))
     }
 
     pub(crate) fn has_input(&self) -> bool {
-        self.address()
-            .inspect(|view| {
-                view.cell.queue.iter().any(|item| {
+        let id = self.address().id();
+        self.address().run().lock().is_ok_and(|guard| {
+            guard.desks.get(&id).is_some_and(|desk| {
+                desk.payloads.values().any(|item| {
                     matches!(
                         item,
-                        Item::Posted(
-                            _,
-                            Queued::Input(
-                                Input::Human { .. }
-                                    | Input::Seed { .. }
-                                    | Input::Task(_)
-                                    | Input::Message(_)
-                                    | Input::Child { .. }
-                            )
+                        Queued::Input(
+                            Input::Human { .. }
+                                | Input::Seed { .. }
+                                | Input::Task(_)
+                                | Input::Message(_)
+                                | Input::Child { .. }
                         )
                     )
                 })
             })
-            .unwrap_or(false)
+        })
     }
 
     pub(crate) fn retire(&self) {
-        let shared = &self.0.0;
-        let entered = super::transaction::Entered::new(shared.id);
-        let resources = {
-            let mut cell = shared.cell.lock_ignore_poison();
-            (
-                cell.activity.take(),
-                cell.exchange.take(),
-                cell.rebind.take(),
-                std::mem::take(&mut cell.queue),
-                std::mem::take(&mut cell.rung),
-            )
-        };
-        drop(entered);
-        drop(resources);
-        shared.notify();
+        let desk = self.address().run().unseat(self.address().id());
+        drop(desk);
     }
 }
 
@@ -1321,6 +349,15 @@ impl WeakAgentAddress {
 }
 
 impl AgentAddress {
+    /// An address with no desk: nobody owns it yet, or ever again.
+    pub(crate) fn new(identity: AgentIdentity) -> Self {
+        Self(Arc::new(identity))
+    }
+
+    fn run(&self) -> &Arc<Run> {
+        self.0.journal.run()
+    }
+
     pub(crate) fn id(&self) -> AgentId {
         self.0.id
     }
@@ -1338,6 +375,9 @@ impl AgentAddress {
     }
     pub(crate) fn parent(&self) -> Option<&Self> {
         self.0.parent.as_ref()
+    }
+    fn parent_id(&self) -> Option<AgentId> {
+        self.parent().map(Self::id)
     }
     pub(crate) fn fuel(&self) -> u32 {
         self.0.fuel
@@ -1366,146 +406,24 @@ impl AgentAddress {
         None
     }
 
-    /// Merges a poisoned cell and a failed operation into one error.
-    pub(crate) fn try_transact<T>(
-        &self,
-        f: impl FnOnce(&mut Txn<'_>) -> Result<T, Unavailable>,
-    ) -> Result<T, Unavailable> {
-        self.transact(f)?
-    }
-
+    /// Read the agent as it stands, under the run lock: `f` must not call back
+    /// into the bus.
     pub(crate) fn inspect<T>(&self, f: impl FnOnce(&View<'_>) -> T) -> Result<T, Unavailable> {
-        let cell = Guard::lock(&self.0)?;
-        Ok(f(&View {
-            shared: &self.0,
-            cell: &cell,
-        }))
+        let guard = self.run().lock()?;
+        Ok(f(&guard.view(&self.0)?))
     }
 
-    pub(crate) fn transact<T>(&self, f: impl FnOnce(&mut Txn<'_>) -> T) -> Result<T, Unavailable> {
-        let mut cell = Guard::lock(&self.0)?;
-        Ok(f(&mut Txn {
-            shared: &self.0,
-            cell: &mut cell,
-        }))
-    }
-
-    pub(crate) fn rebind(
-        &self,
-        grants: GrantStack,
-        cwd: Option<CwdPath>,
-        system: Option<String>,
-        mode: RebindMode,
-    ) -> Result<RebindOutcome, Ended> {
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        let req = RebindRequest {
-            grants,
-            cwd,
-            system,
-            mode,
-            reply: tx,
-        };
-        let queued = self
-            .transact(|txn| {
-                if !txn.is_live() {
-                    return false;
-                }
-                assert!(txn.cell.rebind.is_none(), "rebind request already pending");
-                txn.cell.rebind = Some(req);
-                true
-            })
-            .map_err(|_| Ended(self.id()))?;
-        if queued {
-            rx.recv().map_err(|_| Ended(self.id()))
-        } else {
-            Err(Ended(self.id()))
-        }
-    }
-
+    /// Wake the parked owners, to see a scope cancelled outside the lock.
     pub(crate) fn wake(&self) {
-        self.0.notify();
+        self.run().wake();
     }
 
     pub(crate) fn weak(&self) -> WeakAgentAddress {
         WeakAgentAddress(Arc::downgrade(&self.0))
     }
 
-    pub(crate) fn ring(&self, label: String, id: ScheduleId) {
-        let _ = self.transact(|txn| {
-            if txn.is_live() {
-                txn.cell
-                    .rung
-                    .entry(label)
-                    .and_modify(|rung| {
-                        if rung.get() < id.get() {
-                            *rung = id;
-                        }
-                    })
-                    .or_insert(id);
-            }
-        });
-    }
-
-    pub(crate) fn queue_join(&self, id: AgentId) {
-        let _ = self.transact(|txn| {
-            if txn.is_live() {
-                txn.cell.queue.push_back(Item::Join(id));
-                txn.cell.waiting_for_input = false;
-            }
-        });
-    }
-
-    fn queue_external(&self, post: LocalPost, item: Queued) -> Result<PostId, Refused> {
-        let (post, line) = self.try_transact(|txn| txn.post_with(post, item, Vec::new()))?;
-        #[cfg(any(test, feature = "test-util"))]
-        crate::crash::hit(crate::crash::Point::PostCommitted);
-        self.0
-            .journal
-            .run()
-            .certify(line)
-            .map_err(Refused::Unsynced)?;
-        Ok(post)
-    }
-
-    pub(crate) fn command(&self, command: Command) -> Result<PostId, Refused> {
-        let post = LocalPost {
-            sender: LocalSender::Command(command.verb()),
-            text: command.to_string(),
-        };
-        self.queue_external(post, Queued::Command(command))
-    }
-
-    /// Commits `[Posted] + tail` iff the agent is live and `generation` current.
-    pub(crate) fn post_surface(
-        &self,
-        generation: u64,
-        done: Option<DoneEvent>,
-        tail: Vec<Presentation>,
-    ) {
-        let _ = self.try_transact(|txn| {
-            if txn.is_live() && txn.generation() == generation {
-                let post = LocalPost {
-                    sender: LocalSender::Surface,
-                    text: surface_notice(done.as_ref()),
-                };
-                txn.post_with(post, Queued::Input(Input::Surface { done }), tail)?;
-            }
-            Ok(())
-        });
-    }
-
-    pub(crate) fn steer(&self, text: String, preface: Option<String>) -> Result<PostId, Refused> {
-        let post = LocalPost {
-            sender: LocalSender::Human {
-                preface: preface.clone(),
-            },
-            text: text.clone(),
-        };
-        self.queue_external(post, Queued::Input(Input::Human { text, preface }))
-    }
-
     pub(crate) fn ensure_synced(&self, line: u64) -> Result<(), Unavailable> {
-        self.0.journal.run().certify(line)
+        self.run().certify(line)
     }
 
     pub(crate) fn queued(&self) -> Vec<String> {
@@ -1517,130 +435,25 @@ impl AgentAddress {
         self.listed(false)
     }
 
-    fn listed(&self, commands: bool) -> Vec<String> {
-        self.inspect(|view| {
-            if !view.is_live() {
-                return Vec::new();
-            }
-            // `recall` withdraws lent human runs too; `queued` shows only what waits.
-            let groups: Vec<_> = if commands {
-                queued(view.cell).collect()
-            } else {
-                pending(view.mail()).collect()
-            };
-            groups
-                .into_iter()
-                .filter_map(|group| match group {
-                    Group::Run(run) => Some(joined(&run)),
-                    Group::One((_, post)) => (commands
-                        && matches!(post.sender, Sender::Command(_)))
-                    .then(|| post.text.clone()),
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-    }
-
-    pub(crate) fn recall(&self) -> Result<Vec<String>, Unavailable> {
-        let (texts, line) = self.try_transact(|txn| match txn.shared.writable() {
-            Ok(()) => txn.recall(),
-            Err(Unavailable::Ended) => Ok((Vec::new(), None)),
-            Err(failure) => Err(failure),
-        })?;
-        if let Some(line) = line {
-            self.0.journal.run().certify(line)?;
-        }
-        Ok(texts)
-    }
-
-    pub(crate) fn stop_current(&self) -> bool {
-        self.transact(|txn| txn.stop(None)).unwrap_or(false)
-    }
-    pub(crate) fn stop(&self, job: JobId) -> Result<Option<Vec<String>>, Unavailable> {
-        let stopped = self.try_transact(|txn| match txn.shared.writable() {
-            Ok(()) => txn.stop(Some(job)).then(|| txn.recall()).transpose(),
-            Err(Unavailable::Ended) => Ok(None),
-            Err(failure) => Err(failure),
-        })?;
-        let Some((texts, line)) = stopped else {
-            return Ok(None);
-        };
-        if let Some(line) = line {
-            self.0.journal.run().certify(line)?;
-        }
-        Ok(Some(texts))
-    }
-
-    pub(crate) fn release(&self) -> bool {
-        self.transact(|txn| {
-            if !txn.is_live() {
-                return false;
-            }
-            if self.0.admission == Admission::Gated && txn.mail().job().is_none() {
-                txn.cell.released = true;
-            }
-            true
-        })
-        .unwrap_or(false)
-    }
-
-    /// Withdraws a gated root's unused release; `None` once it has ended.
-    pub(crate) fn revoke(&self) -> Option<Gate> {
-        self.transact(|txn| {
-            txn.is_live().then(|| {
-                if txn.cell.exchange.is_some() || txn.mail().job().is_some() {
-                    Gate::Busy
-                } else if std::mem::take(&mut txn.cell.released) {
-                    Gate::Revoked
-                } else {
-                    Gate::Shut
-                }
-            })
-        })
-        .ok()
-        .flatten()
-    }
-
     pub(crate) fn is_live(&self) -> bool {
-        self.inspect(|view| view.shared.writable().is_ok())
-            .unwrap_or(false)
+        self.inspect(|view| view.live).unwrap_or(false)
     }
 
     pub(crate) fn owes(&self) -> bool {
-        self.inspect(|view| view.mail().owes(self.0.parent_id()))
+        self.inspect(|view| view.mail().owes(self.parent_id()))
             .unwrap_or(true)
-    }
-
-    pub(crate) fn source_depths(&self) -> Vec<(Source, u64)> {
-        self.inspect(|view| {
-            let users = pending(view.mail())
-                .filter(|group| match group {
-                    Group::Run(_) => true,
-                    Group::One((_, post)) => matches!(post.sender, Sender::Seed(_)),
-                })
-                .count();
-            Source::ALL
-                .into_iter()
-                .map(|source| {
-                    let depth = if source == Source::User {
-                        users
-                    } else {
-                        view.cell
-                            .queue
-                            .iter()
-                            .filter(|slot| slot.source() == source)
-                            .count()
-                    };
-                    (source, u64::try_from(depth).unwrap_or(u64::MAX))
-                })
-                .collect()
-        })
-        .unwrap_or_else(|_| Source::ALL.into_iter().map(|source| (source, 0)).collect())
     }
 
     #[cfg(test)]
     pub(crate) fn queued_posts(&self) -> Vec<PostId> {
-        self.inspect(|view| view.cell.queue.iter().filter_map(Item::post).collect())
-            .unwrap_or_default()
+        self.run().lock().map_or_else(
+            |_| Vec::new(),
+            |guard| match guard.view(&self.0) {
+                Ok(view) if view.desk.is_some() => {
+                    view.mail().pending().map(|(id, _)| id).collect()
+                }
+                _ => Vec::new(),
+            },
+        )
     }
 }

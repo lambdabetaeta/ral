@@ -356,10 +356,11 @@ pub(crate) type ReadStep = io::Result<(Cursor, Option<Commit>)>;
 
 type Lines = Box<dyn Iterator<Item = Result<PhysicalLine, LineError>> + Send>;
 
-/// The folds of every accepted line.
+/// The folds of every accepted line. Closed agents keep their state.
 struct Ledger {
     written: Cursor,
     forest: Forest,
+    agents: BTreeMap<AgentId, ControlState>,
 }
 
 enum Storage {
@@ -368,6 +369,16 @@ enum Storage {
     File(Arc<File>),
     #[cfg(test)]
     Fileless(Vec<u8>),
+}
+
+impl Ledger {
+    fn empty() -> Self {
+        Self {
+            written: Cursor::start(),
+            forest: Forest::default(),
+            agents: BTreeMap::new(),
+        }
+    }
 }
 
 /// The single writer of a run.
@@ -387,8 +398,6 @@ pub(crate) struct Appended {
     pub(crate) number: u64,
     /// One slice per agent the line shows rows to, in the order it first does.
     pub(crate) commits: Vec<Commit>,
-    /// The opened state of the agent born on the line.
-    pub(crate) born: Option<ControlState>,
 }
 
 #[derive(Debug)]
@@ -407,9 +416,9 @@ impl From<Refusal> for AppendError {
 }
 
 impl Log {
-    fn new(dir: Option<OwnDir>, storage: Storage, written: Cursor, forest: Forest) -> Self {
+    fn new(dir: Option<OwnDir>, storage: Storage, ledger: Ledger) -> Self {
         Self {
-            ledger: Ledger { written, forest },
+            ledger,
             dir,
             storage,
             broken: false,
@@ -419,12 +428,7 @@ impl Log {
     }
 
     pub(crate) fn founding(dir: &OwnDir) -> Self {
-        Self::new(
-            Some(dir.clone()),
-            Storage::Unpublished,
-            Cursor::start(),
-            Forest::default(),
-        )
+        Self::new(Some(dir.clone()), Storage::Unpublished, Ledger::empty())
     }
 
     /// Continue the run in `file`, whose accepted prefix ends at `written`.
@@ -433,62 +437,60 @@ impl Log {
         mut file: File,
         written: Cursor,
         forest: Forest,
+        agents: BTreeMap<AgentId, ControlState>,
     ) -> io::Result<Self> {
         let _ = file.seek(SeekFrom::Start(written.end))?;
         let storage = Storage::File(Arc::new(file));
-        Ok(Self::new(Some(dir.clone()), storage, written, forest))
+        let ledger = Ledger {
+            written,
+            forest,
+            agents,
+        };
+        Ok(Self::new(Some(dir.clone()), storage, ledger))
     }
 
     #[cfg(test)]
     pub(crate) fn fileless() -> Self {
-        Self::new(
-            None,
-            Storage::Fileless(Vec::new()),
-            Cursor::start(),
-            Forest::default(),
-        )
+        Self::new(None, Storage::Fileless(Vec::new()), Ledger::empty())
     }
 
-    /// The state the next line is applied to. `held` are the folds of the
-    /// agents it may touch, `context` the transcript it may read.
-    pub(crate) fn pre<'a>(
-        &'a self,
-        at: u64,
-        held: &'a [(AgentId, &mut ControlState)],
-        context: Option<&'a Context>,
-    ) -> Pre<'a> {
+    /// The state the next line is applied to; `context` is the transcript it
+    /// may read.
+    pub(crate) fn pre<'a>(&'a self, at: u64, context: Option<&'a Context>) -> Pre<'a> {
         Pre {
             number: self.ledger.written.commit.saturating_add(1),
             stamp: at,
             forest: &self.ledger.forest,
-            states: held.iter().map(|(id, state)| (*id, &**state)).collect(),
+            states: self
+                .ledger
+                .agents
+                .iter()
+                .map(|(&id, state)| (id, state))
+                .collect(),
             context,
         }
     }
 
-    /// Apply, seal, check and write `line`, then step the `held` folds and
-    /// `context`, which admits the line's transcript rows. A refusal changes
-    /// nothing.
+    /// Apply, seal, check and write `line`, then step the folds and `context`,
+    /// which admits the line's transcript rows. A refusal changes nothing.
     ///
     /// The founding line publishes the file, so it is durable on return.
     pub(crate) fn append(
         &mut self,
         line: Line,
-        held: &mut [(AgentId, &mut ControlState)],
         context: Option<&mut Context>,
         at: u64,
     ) -> Result<Appended, AppendError> {
         if self.broken {
             return Err(AppendError::Broken);
         }
-        self.try_append(line, held, context, at)
+        self.try_append(line, context, at)
             .inspect_err(|error| self.broken = matches!(error, AppendError::Failed(_)))
     }
 
     fn try_append(
         &mut self,
         line: Line,
-        held: &mut [(AgentId, &mut ControlState)],
         context: Option<&mut Context>,
         at: u64,
     ) -> Result<Appended, AppendError> {
@@ -499,7 +501,7 @@ impl Log {
             .commit
             .checked_add(1)
             .ok_or_else(|| failed("run line number overflow"))?;
-        let mut stepped = line.apply(&self.pre(at, held, context.as_deref()))?;
+        let stepped = line.apply(&self.pre(at, context.as_deref()))?;
         let body =
             encode(at, &line).map_err(|error| AppendError::Failed(io::Error::other(error)))?;
         let (sum, mut bytes) = enclose(&body);
@@ -537,17 +539,8 @@ impl Log {
         self.ledger.written = line.cursor();
         let commits = slices(records, &self.ledger.forest);
         self.ledger.forest.install(stepped.delta);
-        let born = newborn.and_then(|id| stepped.touched.remove(&id));
-        for (agent, state) in held {
-            if let Some(next) = stepped.touched.remove(agent) {
-                **state = next;
-            }
-        }
-        Ok(Appended {
-            number,
-            commits,
-            born,
-        })
+        self.ledger.agents.extend(stepped.touched);
+        Ok(Appended { number, commits })
     }
 
     /// Put a sealed line where the run keeps its lines.
@@ -609,6 +602,10 @@ impl Log {
 
     pub(crate) fn node(&self, agent: AgentId) -> Option<&Node> {
         self.ledger.forest.get(agent)
+    }
+
+    pub(crate) fn control(&self, agent: AgentId) -> Option<&ControlState> {
+        self.ledger.agents.get(&agent)
     }
 
     /// `agent` and its open descendants.

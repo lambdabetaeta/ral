@@ -84,7 +84,7 @@ fn open_exchange(app: &mut App, root: &mut TestAgent) -> crate::bus::Lease {
     let (_, exchange) = take_job(&mut root.mailbox, REST).expect("the queued prompt starts a job");
     let job = root
         .inspect(|view| view.mail().job())
-        .expect("the cell is available")
+        .expect("the run is healthy")
         .expect("taking the prompt records a job");
     job_commit(app, root.id(), job.get(), crate::record::Control::JobOpened);
     exchange
@@ -399,7 +399,7 @@ fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
                             .then_some(line)
                     })
                 })
-                .expect("the cell is available")
+                .expect("the run is healthy")
         })
         .expect("the helper replies and rests before its writer fails");
         handle.ensure_synced(payment).unwrap();
@@ -548,7 +548,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
                     panic!("queued prompts and draft are all recalled: {recalled:?}")
                 });
             assert_eq!(app.tabs.focused_job(), Some(job), "Stop is not settlement");
-            let Next::Hand(mut hand) = mailbox.next_with(REST, |_| None) else {
+            let Next::Hand(mut hand) = mailbox.next(REST) else {
                 panic!("the unrecalled command is lent");
             };
             assert!(matches!(
@@ -557,7 +557,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             ));
             drop(hand);
             assert!(matches!(
-                mailbox.next_with(REST, |_| None),
+                mailbox.next(REST),
                 Next::Settled { stopped: true, .. }
             ));
             job_commit(
@@ -574,7 +574,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             let Next::Take {
                 mut hand,
                 exchange: next,
-            } = mailbox.next_with(REST, |_| None)
+            } = mailbox.next(REST)
             else {
                 panic!("a new exchange takes the next prompt");
             };
@@ -604,7 +604,7 @@ fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_contin
     let root_exchange = open_exchange(&mut app, &mut root);
     let job = root
         .inspect(|view| view.mail().job())
-        .expect("the cell is available")
+        .expect("the run is healthy")
         .expect("the root's job is open");
 
     app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &ctx());
@@ -622,12 +622,12 @@ fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_contin
     assert!(!exchange.is_cancelled(), "the report runs a live exchange");
     assert_eq!(
         root.inspect(|view| view.mail().job())
-            .expect("the cell is available"),
+            .expect("the run is healthy"),
         Some(job),
         "the same job continues"
     );
     assert!(matches!(
-        root.mailbox.next_with(REST, |_| None),
+        root.mailbox.next(REST),
         Next::Settled { stopped: true, .. }
     ));
     job_commit(
@@ -650,7 +650,7 @@ fn escape_waits_for_job_opened_and_does_nothing_after_job_settled() {
     let (_, exchange) = take_job(&mut root.mailbox, REST).expect("the queued prompt starts a job");
     let job = root
         .inspect(|view| view.mail().job())
-        .expect("the cell is available")
+        .expect("the run is healthy")
         .unwrap();
     app.key(esc, &ctx());
     assert!(
@@ -661,7 +661,7 @@ fn escape_waits_for_job_opened_and_does_nothing_after_job_settled() {
     app.key(esc, &ctx());
     assert!(exchange.is_cancelled());
     assert!(matches!(
-        root.mailbox.next_with(REST, |_| None),
+        root.mailbox.next(REST),
         Next::Settled { stopped: true, .. }
     ));
     job_commit(
@@ -1242,7 +1242,7 @@ fn rewind_acts_on_the_tab_it_was_opened_on() {
     app.overlay_input(&Input::Key(KeyCode::Enter), &ctx());
 
     assert!(app.overlay.is_none(), "Enter closes the overlay");
-    let Next::Hand(mut hand) = root.mailbox.next_with(REST, |_| None) else {
+    let Next::Hand(mut hand) = root.mailbox.next(REST) else {
         panic!("the rewind went to the tab it was opened on");
     };
     assert!(matches!(

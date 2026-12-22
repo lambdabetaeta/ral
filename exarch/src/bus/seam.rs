@@ -4,8 +4,8 @@ use super::run::Run;
 use crate::failure::RecordingStage;
 use crate::record::context::Context;
 use crate::record::{
-    AgentId, Authored, Commit, ControlState, Cursor, Failure, LocalControl, LocalRow, NonEmpty,
-    Presentation, ReadStep, Record, Recorded, Resumed, Snapshot, Transient, Unavailable,
+    AgentId, Authored, Commit, Cursor, Failure, LocalControl, LocalRow, NonEmpty, Presentation,
+    ReadStep, Record, Recorded, Resumed, Snapshot, Transient, Unavailable,
 };
 use ral_core::process::ScopeNode;
 #[cfg(test)]
@@ -128,6 +128,10 @@ impl Emitter {
         &self.run
     }
 
+    pub(crate) fn id(&self) -> AgentId {
+        self.agent
+    }
+
     pub(crate) fn reader(&self) -> Reader {
         Reader {
             run: self.run.clone(),
@@ -153,10 +157,6 @@ impl Emitter {
         self.run.check_available()
     }
 
-    pub(crate) fn writable(&self, scope: &ScopeNode) -> Result<(), Unavailable> {
-        self.run.with_admission(self.agent, scope, false, || ())
-    }
-
     pub(crate) fn admit(&self, scope: &ScopeNode) -> Result<(), Unavailable> {
         self.with_admission(scope, || ())
     }
@@ -166,7 +166,7 @@ impl Emitter {
         scope: &ScopeNode,
         admit: impl FnOnce() -> T,
     ) -> Result<T, Unavailable> {
-        self.run.with_admission(self.agent, scope, true, admit)
+        self.run.with_admission(self.agent, scope, admit)
     }
 
     #[cfg(test)]
@@ -187,36 +187,38 @@ impl Emitter {
         self.run.is_synced(self.agent)
     }
 
-    pub(crate) fn sync(&self) -> Result<(), Unavailable> {
+    /// Return once this agent's latest line is durable.
+    pub(crate) fn certify(&self) -> Result<(), Unavailable> {
         self.run.certify(self.run.last(self.agent)?)
     }
 
-    /// Append one agent's rows as a line of its own. `state` is stepped over
-    /// the control rows; `context` admits and folds the transcript rows.
+    fn append(
+        &self,
+        rows: NonEmpty<LocalRow>,
+        context: Option<&mut Context>,
+    ) -> Result<Commit, Unavailable> {
+        self.run.lock()?.local(self.agent, rows, context, None)
+    }
+
+    /// Append transcript and presentation rows as one line; `context` admits
+    /// and folds the transcript rows.
     ///
     /// # Errors
     /// The writer failed, the agent ended, or the log refused the line.
-    pub(crate) fn local(
+    pub(crate) fn transcribe(
         &self,
-        rows: NonEmpty<LocalRow>,
-        state: Option<&mut ControlState>,
-        context: Option<&mut Context>,
-        at: Option<u64>,
+        rows: NonEmpty<Authored>,
+        context: &mut Context,
     ) -> Result<Commit, Unavailable> {
-        self.run.local(self.agent, rows, state, context, at)
+        self.append(rows.map(LocalRow::Authored), Some(context))
     }
 
-    /// Append rows that need neither a control fold nor a context witness.
+    /// Append rows that need no context witness.
     ///
     /// # Errors
-    /// As for [`Self::local`].
+    /// As for [`Self::transcribe`].
     pub fn commit(&self, rows: NonEmpty<Presentation>) -> Result<Commit, Unavailable> {
-        self.local(
-            rows.map(|row| LocalRow::Authored(row.into())),
-            None,
-            None,
-            None,
-        )
+        self.append(rows.map(|row| LocalRow::Authored(row.into())), None)
     }
 
     /// Append one presentation or evidence row.
@@ -261,7 +263,7 @@ impl Emitter {
     }
 
     #[cfg(test)]
-    pub(super) fn replayed_for_test(&self) -> ControlState {
+    pub(super) fn replayed_for_test(&self) -> crate::record::ControlState {
         self.run.replayed(self.agent)
     }
 

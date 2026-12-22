@@ -26,9 +26,7 @@ fn configured_helper_idle_reaches_the_child_mailbox() {
     let parent = Agent::for_test_with(launch).unwrap();
     assert_eq!(parent.fleet.launch.policy.helper_idle, Duration::ZERO);
     let mut helper = marshalled_child(&parent, "short-lived", "`inherit");
-    let registry = &parent.fleet.registry;
-    let Next::Take { mut hand, exchange } = helper.mailbox.next_with(false, |id| registry.get(id))
-    else {
+    let Next::Take { mut hand, exchange } = helper.mailbox.next(false) else {
         panic!("the birth task takes precedence over the idle limit");
     };
     let (_, unit) = hand.take(Then::Job, vec![]).unwrap().unwrap();
@@ -39,18 +37,12 @@ fn configured_helper_idle_reaches_the_child_mailbox() {
         .address()
         .deliver_report(Status::Replied(FOValue::Unit))
         .unwrap();
-    assert!(matches!(
-        helper.mailbox.next_with(false, |id| registry.get(id)),
-        Next::Settled { .. }
-    ));
+    assert!(matches!(helper.mailbox.next(false), Next::Settled { .. }));
     assert!(
         helper.address().is_live(),
         "settlement does not end the life"
     );
-    assert!(matches!(
-        helper.mailbox.next_with(false, |id| registry.get(id)),
-        Next::Ended
-    ));
+    assert!(matches!(helper.mailbox.next(false), Next::Ended));
     assert_eq!(helper.mailbox.home().cause(), Some(CancelCause::TimedOut));
     assert!(parent.address().is_live());
     assert!(parent.fleet.registry.resolve("short-lived").is_none());

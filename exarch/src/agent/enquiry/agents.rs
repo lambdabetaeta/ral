@@ -2,7 +2,7 @@
 
 use crate::agent::roster::summary;
 use crate::agent::spawn::{self, BirthError};
-use crate::bus::{AgentAddress, Refused};
+use crate::bus::{AgentAddress, DismissError, Refused, StopAttempt};
 use crate::enquiry::{Deposit, Message, Start};
 use crate::failure::{AgentFailure, ExarchFailure};
 use crate::record::{Cause, Status, act_line};
@@ -65,26 +65,27 @@ impl Dispatch<'_> {
                     let error = agent_failure(AgentFailure::NotDescendant(name.into()));
                     refuse(&mut self.body.log, act, subject, error)
                 })?;
-                target
-                    .transact(|txn| {
-                        if txn.is_live() && txn.stoppable(None) {
-                            let text = format!(
-                                "stopped agent '{name}': its current exchange is cancelled; \
-                                 its own helpers work on"
-                            );
-                            self.stand(None, act, subject, text.clone(), text)?;
-                            txn.interrupt();
-                            Ok(())
-                        } else {
-                            let text = if txn.is_live() {
-                                format!("agent '{name}' is at rest")
-                            } else {
-                                format!("agent '{name}' had already ended")
-                            };
-                            Self::decline(&mut self.body.log, act, subject, text.clone(), text)
-                        }
+                let text = |attempt| match attempt {
+                    StopAttempt::Stopped => format!(
+                        "stopped agent '{name}': its current exchange is cancelled; \
+                         its own helpers work on"
+                    ),
+                    StopAttempt::AtRest => format!("agent '{name}' is at rest"),
+                    StopAttempt::Ended => format!("agent '{name}' had already ended"),
+                };
+                let attempt = self
+                    .address
+                    .stop_descendant(&target, |attempt| {
+                        let text = text(attempt);
+                        let failed = attempt != StopAttempt::Stopped;
+                        Self::row(act, subject, text.clone(), failed, text)
+                            .into_iter()
+                            .collect()
                     })
-                    .map_err(|why| recording(&why))??;
+                    .map_err(|why| recording(&why))?;
+                if attempt == StopAttempt::Stopped {
+                    self.stood(act, subject, None);
+                }
             }
         }
         Ok(self.summary())
@@ -105,14 +106,15 @@ impl Dispatch<'_> {
             };
             Self::row(act, subject, String::new(), !committed, text)
         };
-        let mut committed = false;
-        let result = spawn::dismiss(self.fleet, self.address, self.body, &helper, rows, || {
-            committed = true;
-        });
-        if committed {
-            self.stood(act, subject, None);
+        match spawn::dismiss(self.fleet, self.address, self.body, &helper, rows) {
+            Ok(true) => self.stood(act, subject, None),
+            Ok(false) => {}
+            Err(DismissError::Uncertified(why)) => {
+                self.stood(act, subject, None);
+                return Err(recording(&why));
+            }
+            Err(DismissError::Unwritten(why)) => return Err(recording(&why)),
         }
-        result.map_err(|why| recording(&why))?;
         Ok(self.summary())
     }
 

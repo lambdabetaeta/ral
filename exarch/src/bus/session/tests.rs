@@ -41,7 +41,7 @@ fn read_context(log: &AgentLog) -> Context {
         .unwrap()
 }
 
-fn founding(dir: &OwnDir, system: &str, grants: RecordedGrants) -> (AgentLog, ControlState) {
+fn founding(dir: &OwnDir, system: &str, grants: RecordedGrants) -> AgentLog {
     let scope = SessionScope::default();
     let started = Started {
         lineage: Lineage::Found { resumable: true },
@@ -49,7 +49,7 @@ fn founding(dir: &OwnDir, system: &str, grants: RecordedGrants) -> (AgentLog, Co
         selected: Selected::for_test("model"),
         grants,
     };
-    let (run, state, birth) = Run::found(
+    let (run, birth) = Run::found(
         dir,
         &scope,
         FleetBus::session().0,
@@ -57,10 +57,7 @@ fn founding(dir: &OwnDir, system: &str, grants: RecordedGrants) -> (AgentLog, Co
         system.into(),
     )
     .unwrap();
-    (
-        AgentLog::born(run.emitter(birth.agent()), dir, &started, &birth, None),
-        state,
-    )
+    AgentLog::born(run.emitter(birth.agent()), dir, &started, &birth, None)
 }
 
 fn options(seed: Option<(SeedKind, String)>) -> ResumeOptions {
@@ -112,10 +109,10 @@ fn recover_root(log: &AgentLog) -> AgentLog {
 
 fn clear_root(log: &mut AgentLog) {
     let id = log.id();
-    let mut scan = scanned(log.context().run_dir());
-    let posted = log
-        .seam()
-        .local(
+    let run = log.seam().run().clone();
+    let posted = run
+        .write_rows(
+            id,
             rows_of(
                 NonEmpty::one(LocalControl::Posted(LocalPost {
                     sender: LocalSender::Command(Verb::Clear),
@@ -123,31 +120,23 @@ fn clear_root(log: &mut AgentLog) {
                 })),
                 [],
             ),
-            Some(&mut scan.agents.get_mut(&id).unwrap().control),
-            None,
             None,
         )
         .unwrap();
     let command = PostId::of(&posted);
-    let held = scan
-        .agents
-        .iter_mut()
-        .map(|(id, agent)| (*id, &mut agent.control));
-    let run = log.seam().run().clone();
     drop(
-        run.decide_by(
+        run.write_built(
             id,
-            |pre| pre.clear(id, command),
-            held,
             Some(log.context_mut()),
-            None,
+            crate::app::now_unix_ms(),
+            |pre| pre.clear(id, command),
         )
         .unwrap(),
     );
 }
 
 fn fresh_root() -> AgentLog {
-    AgentLog::for_test(AgentId::new(0), "model").expect("log").0
+    AgentLog::for_test(AgentId::new(0), "model").expect("log")
 }
 
 fn tool_call(id: &str) -> ContentPart {
@@ -529,7 +518,7 @@ fn a_rewind_withdraws_the_anchor_on_and_the_next_prompt_takes_the_next_id() {
 #[test]
 fn a_clear_withdraws_every_turn_in_the_same_file() {
     let sessions = fixture_dir("clear");
-    let mut s = founding(&sessions, "be brief", RecordedGrants::default()).0;
+    let mut s = founding(&sessions, "be brief", RecordedGrants::default());
     complete_round(&mut s, "one", "one");
     complete_round(&mut s, "two", "two");
     s.evict(span(3, 4), None, EditAuthority::Model).unwrap();
@@ -604,7 +593,7 @@ fn the_newest_withdrawn_turn_reads_back() {
 #[test]
 fn resume_after_a_clear_and_a_rewind_yields_the_live_table() {
     let sessions = fixture_dir("resume-withdrawals");
-    let mut live = founding(&sessions, "sys", RecordedGrants::default()).0;
+    let mut live = founding(&sessions, "sys", RecordedGrants::default());
     complete_round(&mut live, "one", "one");
     complete_round(&mut live, "two", "two");
     live.evict(span(1, 2), Some("note".into()), EditAuthority::Model)
@@ -1317,7 +1306,7 @@ fn fork_selected(parent: &AgentLog, child: AgentId, selected: Selected) -> Agent
     let run = parent.seam().run();
     let mut actor = parent.context().clone();
     let birth = run
-        .decide(spawn, [], Some(&mut actor), None)
+        .write(spawn, Some(&mut actor))
         .unwrap()
         .commits
         .pop()
@@ -1622,7 +1611,7 @@ fn a_broken_ancestry_link_is_refused_by_path_and_fault() {
 fn a_moved_run_resumes_and_reads_its_inherited_turns_back() {
     let owner = fixture_dir("movable");
     let run = owner.create_dir("original").unwrap();
-    let (mut parent, _) = founding(&run, "", RecordedGrants::default());
+    let mut parent = founding(&run, "", RecordedGrants::default());
     complete_round(&mut parent, "one", "answer one");
     let child = mnemon(&parent, AgentId::new(1));
     let id = child.id();
@@ -2004,7 +1993,7 @@ fn a_live_append_failure_remains_recording_unavailable_before_the_fold_moves() {
 fn recorded_grants_persist_across_founding_and_scan() {
     let run = fixture_dir("grants-persist");
     let grants = RecordedGrants::seal(ral_core::authority::policy::GrantStack::root());
-    let (log, _) = founding(&run, "sys", grants.clone());
+    let log = founding(&run, "sys", grants.clone());
     let lines = commits(log.seam());
     let [head] = lines.as_slice() else {
         panic!("a root opening is one line")
@@ -2079,7 +2068,7 @@ fn a_live_forged_inheritance_of_departed_turns_is_refused_and_cuts_the_root() {
         let run = parent.seam().run();
         let mut actor_context = parent.context().clone();
         assert!(matches!(
-            run.decide(spawn, [], Some(&mut actor_context), None),
+            run.write(spawn, Some(&mut actor_context)),
             Err(Unavailable::Ended)
         ));
         assert_eq!(dir.read(RECORD).unwrap(), before);

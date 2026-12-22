@@ -28,9 +28,7 @@ fn next_child(parent: &mut Agent) -> (crate::record::AgentId, Status<FOValue>) {
     let Next::Take {
         mut hand,
         exchange: _exchange,
-    } = parent
-        .mailbox
-        .next_with(owing, |id| parent.fleet.registry.get(id))
+    } = parent.mailbox.next(owing)
     else {
         panic!("a parent takes the report")
     };
@@ -62,9 +60,7 @@ fn an_open_helper_answers_a_follow_up_after_its_first_reply() {
         next_child(&mut parent),
         (handle.id(), Status::Replied(FOValue::Int { value: 2 }))
     );
-    handle
-        .close(Cause::Ended, None, |id| parent.fleet.registry.get(id))
-        .unwrap();
+    handle.close(Cause::Ended, None).unwrap();
     assert_eq!(
         parent.body.nursery.join(handle.id()),
         [] as [std::string::String; 0]
@@ -141,9 +137,7 @@ fn an_armed_booking_prevents_idle_expiry() {
     let _ = next_child(&mut parent);
     std::thread::sleep(Duration::from_millis(120));
     assert!(handle.is_live());
-    handle
-        .close(Cause::Ended, None, |id| parent.fleet.registry.get(id))
-        .unwrap();
+    handle.close(Cause::Ended, None).unwrap();
     assert_eq!(
         parent.body.nursery.join(handle.id()),
         [] as [std::string::String; 0]
@@ -337,9 +331,7 @@ fn human_posts_coalesce_across_an_unconsumed_join() {
     let Next::Take {
         mut hand,
         exchange: _exchange,
-    } = parent
-        .mailbox
-        .next_with(false, |id| parent.fleet.registry.get(id))
+    } = parent.mailbox.next(false)
     else {
         panic!("human run")
     };

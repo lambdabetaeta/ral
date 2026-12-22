@@ -198,7 +198,7 @@ fn live_snapshot_requires_the_agent_watermark_and_excludes_later_rows() {
     let recorder = agent.seam();
     let reader = recorder.reader();
     assert!(reader.snapshot().is_err());
-    recorder.sync().unwrap();
+    recorder.certify().unwrap();
     let snapshot = reader.snapshot().unwrap();
     let _later = recorder
         .emit(Display::Answer {
@@ -231,10 +231,7 @@ fn inactive_export_lists_closed_heads_on_ambiguity_and_renders_only_the_explicit
     close_exchange(&mut root, "founding prompt", "reply");
     close_exchange(&mut closed, "closed prompt", "reply");
     close_exchange(&mut later, "later prompt", "reply");
-    closed
-        .address()
-        .close(Cause::Ended, None, |id| root.fleet.registry.get(id))
-        .unwrap();
+    closed.address().close(Cause::Ended, None).unwrap();
     drop((later, closed, root, lock));
 
     let before = held.run.read(RECORD).unwrap();

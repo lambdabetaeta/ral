@@ -64,7 +64,7 @@ impl Host {
             let prepared = fleet.found(engine, provider)?;
             check_startup_stop()?;
             let (started, system) = prepared.founding();
-            let (run, state, commit) = Run::found(
+            let (run, commit) = Run::found(
                 &dir,
                 prepared.root_scope(),
                 prepared.publisher().clone(),
@@ -75,7 +75,7 @@ impl Host {
             let context = AgentLog::born(run.emitter(founder), &dir, started, &commit, None)
                 .context()
                 .clone();
-            let mut folded = Some((state, Some(context)));
+            let mut folded = Some((None, Some(context)));
             Ok(prepared.assemble(run, |_| folded.take().expect("founding assembles one root")))
         };
         let assembled = assemble().map_err(|error| {
@@ -126,7 +126,7 @@ impl Host {
                 let agent = agents
                     .remove(&id)
                     .expect("every assembled life was validated");
-                (agent.control, agent.context)
+                (Some(agent.control), agent.context)
             }))
         };
         let assembled = prepare().map_err(|error| launch_error(error, fate, Vec::new()))?;
@@ -267,7 +267,7 @@ impl Host {
     /// multi-root fleet is refused.
     ///
     /// # Panics
-    /// If `hold` was not acquired from this `Host`'s fleet barrier.
+    /// If `hold` was not acquired from this `Host`.
     ///
     /// # Errors
     /// Returns `Ended` once the agent has ended.
@@ -281,8 +281,8 @@ impl Host {
         mode: RebindMode,
     ) -> Result<RebindOutcome, Ended> {
         assert!(
-            hold.belongs_to(&self.fleet.barrier),
-            "rebind_engine requires a Hold taken from this Host's fleet barrier"
+            hold.belongs_to(&self.fleet.log),
+            "rebind_engine requires a Hold taken from this Host"
         );
         let address = self
             .fleet
@@ -311,7 +311,7 @@ impl Host {
     /// While held no agent takes up an item, so no exchange or command runs and no
     /// engine is dialled; an open job may still settle. Dropping the hold ends it.
     pub fn try_hold(&self) -> Option<Hold> {
-        self.fleet.barrier.try_hold()
+        self.fleet.log.try_hold()
     }
 
     pub fn run_dir(&self) -> &OwnDir {

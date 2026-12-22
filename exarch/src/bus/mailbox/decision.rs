@@ -1,235 +1,254 @@
-//! Cross-cell decisions. Forest order and lock order are independent.
+//! Decisions that cross agents: each writes under one lock, then certifies and
+//! cancels outside it.
 
-use super::guard::Guards;
-use super::{Admission, AgentAddress, AgentMessage, Cell, Input, Item, Queued, Refused, Txn};
+use super::super::desk::Queued;
+use super::super::post::Source;
+use super::super::run::Guard;
+use super::super::seam::rows_of;
+use super::{Admission, AgentAddress, AgentIdentity, AgentMailbox, AgentMessage, Input, Refused};
+use crate::app::now_unix_ms;
 use crate::bus::AgentLog;
 use crate::failure::notice;
 use crate::record::context::Context;
 use crate::record::{
-    AgentId, Cause, Commit, ControlState, Decision, Forensic, Inherited, LocalControl, NonEmpty,
+    AgentId, Cause, Commit, Decision, Forensic, Inherited, Line, LocalControl, LocalRow, NonEmpty,
     PostId, Presentation, SeedKind, Started, Status, Unavailable,
 };
 use ral_core::data::FOValue;
-use ral_core::process::CancelCause;
+use ral_core::process::{CancelCause, ScopeNode};
 use std::sync::Arc;
-use std::time::Duration;
 
-fn ordered(addresses: impl IntoIterator<Item = AgentAddress>) -> Vec<AgentAddress> {
-    let mut addresses: Vec<_> = addresses.into_iter().collect();
-    addresses.sort_unstable_by_key(AgentAddress::id);
-    addresses.dedup_by_key(|address| address.id());
-    addresses
+/// Why a dismissal did not complete.
+#[derive(Debug)]
+pub(crate) enum DismissError {
+    /// Nothing was written.
+    Unwritten(Unavailable),
+    /// The dismissal is written, but stable storage failed.
+    Uncertified(Unavailable),
 }
 
-/// Every locked cell's control fold, for a decision to step in place.
-fn held<'a>(guards: &'a mut Guards<'_>) -> impl Iterator<Item = (AgentId, &'a mut ControlState)> {
-    guards
-        .iter_mut()
-        .map(|cell| (cell.shared.id, &mut cell.control))
+fn presentation(rows: NonEmpty<Presentation>) -> NonEmpty<LocalRow> {
+    rows.map(|row| LocalRow::Authored(row.into()))
 }
 
-fn state<'a>(guards: &'a Guards<'_>, id: AgentId) -> &'a ControlState {
-    &guards[guards
-        .binary_search_by_key(&id, |cell| cell.shared.id)
-        .expect("the decision holds this participant")]
-    .control
-}
+impl Guard<'_> {
+    /// Refuse unless `post` is a command of `agent`'s that its `Hand` holds.
+    fn lent_command(&self, agent: AgentId, post: PostId) -> Result<(), Unavailable> {
+        let command = self
+            .log
+            .control(agent)
+            .and_then(|control| control.mail().post(post))
+            .is_some_and(|post| {
+                matches!(
+                    Source::of(&post.sender),
+                    Source::Read | Source::Rewrite | Source::Model
+                )
+            });
+        let lent = self
+            .desks
+            .get(&agent)
+            .is_some_and(|desk| !desk.payloads.contains_key(&post));
+        (command && lent).then_some(()).ok_or(Unavailable::Ended)
+    }
 
-fn lent_command(cell: &Cell, post: PostId) -> Result<(), Unavailable> {
-    cell.queue.iter().any(|item| matches!(item, Item::Lent(id, source) if *id == post && matches!(source, super::Source::Read | super::Source::Rewrite | super::Source::Model)))
-        .then_some(()).ok_or(Unavailable::Ended)
-}
+    /// The homes of those of `agents` whose owners live.
+    fn homes(&self, agents: &[AgentId]) -> Vec<ScopeNode> {
+        agents
+            .iter()
+            .filter_map(|agent| self.desks.get(agent).map(|desk| desk.home.clone()))
+            .collect()
+    }
 
-fn cancel(addresses: &[AgentAddress], cause: CancelCause) {
-    for address in addresses {
-        address.0.home.cancel(cause);
-        address.wake();
+    /// Write `actor`'s close, posting what it owes its parent: the line, and the
+    /// homes of those it closed.
+    pub(super) fn write_close(
+        &mut self,
+        actor: &AgentAddress,
+        cause: Cause,
+        take: Option<PostId>,
+    ) -> Result<(u64, Vec<ScopeNode>), Unavailable> {
+        let id = actor.id();
+        self.live(id, actor.scope_node())?;
+        if let Some(take) = take {
+            self.lent_command(id, take)?;
+        }
+        let closed = self.log.subtree(id);
+        let owes = self.view(&actor.0)?.owes();
+        let (text, item) = owes
+            .then(|| actor.report(Status::Failed(cause.clone())))
+            .unzip();
+        let arrival = actor.parent_id().zip(item);
+        let line = self
+            .decide(id, None, arrival, now_unix_ms(), |pre| {
+                pre.close(id, take, cause, text)
+            })?
+            .number;
+        Ok((line, self.homes(&closed)))
+    }
+
+    /// Write a clear or rebind: the line, the owner's new generation, and the
+    /// homes of those it closed.
+    fn write_epoch(
+        &mut self,
+        owner: &AgentAddress,
+        take: Option<PostId>,
+        system: Option<String>,
+        context: &mut Context,
+    ) -> Result<(u64, u64, Vec<ScopeNode>), Unavailable> {
+        let id = owner.id();
+        let _ = self.owner(id, owner.scope_node())?;
+        let mut closed = self.log.subtree(id);
+        closed.retain(|&agent| agent != id);
+        let line = self
+            .decide(id, Some(context), None, now_unix_ms(), |pre| match take {
+                Some(command) => pre.clear(id, command),
+                None => pre.rebind(id, system.expect("a rebind has a system prompt")),
+            })?
+            .number;
+        let homes = self.homes(&closed);
+        let desk = self.desks.get_mut(&id).expect("a live owner");
+        desk.joins.clear();
+        desk.generation += 1;
+        Ok((line, desk.generation, homes))
     }
 }
 
 impl AgentAddress {
-    fn with_subtree<T>(
-        &self,
-        target: &Self,
-        extra: Option<&Self>,
-        resolve: &impl Fn(AgentId) -> Option<Self>,
-        decide: impl FnOnce(&[AgentId], &mut Guards<'_>) -> Result<T, Unavailable>,
-    ) -> Result<(T, Vec<Self>), Unavailable> {
-        let run = self.0.journal.run();
-        loop {
-            self.0.writable()?;
-            let ids = run.subtree(target.id())?;
-            let Some(subtree) = ids
-                .iter()
-                .map(|&id| {
-                    if id == target.id() {
-                        Some(target.clone())
-                    } else {
-                        resolve(id)
-                    }
-                })
-                .collect::<Option<Vec<_>>>()
-            else {
-                std::thread::yield_now();
-                continue;
-            };
-            let addresses = ordered(
-                subtree
-                    .iter()
-                    .cloned()
-                    .chain([self.clone()])
-                    .chain(extra.cloned()),
-            );
-            let mut guards = Guards::lock(&addresses)?;
-            if run.subtree(target.id())? != ids {
-                continue;
-            }
-            let value = decide(&ids, &mut guards)?;
-            drop(guards);
-            return Ok((value, subtree));
+    /// Cancel the homes of the closed, and let their owners see it.
+    fn cancel(&self, homes: &[ScopeNode], cause: CancelCause) {
+        for home in homes {
+            home.cancel(cause);
         }
+        self.wake();
     }
 
+    pub(super) fn finish_close(
+        &self,
+        line: u64,
+        homes: &[ScopeNode],
+        cancellation: CancelCause,
+    ) -> Result<(), Unavailable> {
+        #[cfg(any(test, feature = "test-util"))]
+        crate::crash::hit(crate::crash::Point::CloseCommitted);
+        self.run().certify(line)?;
+        self.cancel(homes, cancellation);
+        Ok(())
+    }
+
+    /// Write the newborn's birth and give it its desk, in one critical section:
+    /// the owner's end of the newborn and its slice of the line.
     #[allow(
         clippy::too_many_arguments,
         reason = "a birth takes prepared resources and both participants' rows"
     )]
     pub(crate) fn birth(
         &self,
+        child: AgentIdentity,
         started: Started,
-        child: AgentId,
         task: Option<AgentMessage>,
         take: Option<PostId>,
         inheritance: Option<(&Inherited, &mut Context)>,
-        actor_rows: Vec<Presentation>,
+        rows: Vec<Presentation>,
         system: String,
-        bind: impl FnOnce(ControlState, Commit, Option<(PostId, Input)>),
-    ) -> Result<Commit, Unavailable> {
+    ) -> Result<(AgentMailbox, Commit), Unavailable> {
         let (inherited, context) = inheritance.map_or((None, None), |(snapshot, source)| {
             (Some(snapshot.clone()), Some(source))
         });
-        let commit = self.try_transact(|txn| {
-            txn.shared.writable()?;
-            let actor = self.id();
+        let newborn = child.id;
+        let birth = {
+            let mut guard = self.run().lock()?;
+            guard.live(self.id(), self.scope_node())?;
             let decision = if let Some(task) = &task {
                 assert!(take.is_none(), "a spawn does not take a command");
                 Decision::Spawn {
-                    child,
+                    child: newborn,
                     started,
                     task: task.text.clone(),
                     inherited,
                     system,
-                    rows: actor_rows,
+                    rows,
                 }
             } else {
                 let command = take.expect("a hatch takes a command");
-                lent_command(txn.cell, command)?;
+                guard.lent_command(self.id(), command)?;
                 Decision::Hatch {
-                    child,
+                    child: newborn,
                     started,
                     command,
                     inherited,
                     system,
-                    rows: actor_rows,
+                    rows,
                 }
             };
-            let appended = txn.shared.journal.run().decide(
-                decision,
-                [(actor, &mut txn.cell.control)],
-                context,
-                None,
-            )?;
-            let birth = appended
+            let birth = guard
+                .append(Line::Decision(decision), context, None)?
                 .commits
                 .into_iter()
-                .find(|commit| commit.agent() == child)
+                .find(|commit| commit.agent() == newborn)
                 .expect("the birth includes the newborn slice");
             #[cfg(any(test, feature = "test-util"))]
             crate::crash::hit(crate::crash::Point::BirthCommitted);
             let initial = task.map(|task| (PostId::of(&birth), Input::Task(task)));
-            let written = birth.clone();
-            bind(
-                appended.born.expect("the birth installs the newborn fold"),
-                birth,
-                initial,
-            );
-            txn.cell.prune();
-            Ok(written)
-        })?;
-        #[cfg(any(test, feature = "test-util"))]
-        crate::crash::hit(crate::crash::Point::BirthBound);
-        Ok(commit)
+            guard.seat(&child, initial);
+            birth
+        };
+        Ok((AgentMailbox(Self::new(child)), birth))
     }
 
+    /// Note `text` to `target`; `rows` records, for this agent, whether it was
+    /// accepted, and must not call back into the bus.
     pub(crate) fn message(
         &self,
         target: &Self,
         text: String,
         rows: impl FnOnce(bool) -> NonEmpty<Presentation>,
     ) -> Result<(), Refused> {
-        let journal = &self.0.journal;
-        if self.id() == target.id() {
-            drop(journal.commit(rows(false))?);
-            return Err(Refused::SelfTarget);
-        }
-        let addresses = ordered([self.clone(), target.clone()]);
-        let mut guards = match Guards::lock(&addresses) {
-            Ok(guards) => guards,
-            Err(why) => {
-                if self.0.writable().is_ok() {
-                    drop(journal.commit(rows(false))?);
+        let line = {
+            let mut guard = self.run().lock()?;
+            if self.id() == target.id() {
+                let _ = guard.local(self.id(), presentation(rows(false)), None, None)?;
+                return Err(Refused::SelfTarget);
+            }
+            guard.live(self.id(), self.scope_node())?;
+            let at_work = guard
+                .log
+                .control(target.id())
+                .is_some_and(|control| control.mail().job().is_some());
+            let refused = match guard.live(target.id(), target.scope_node()) {
+                Err(Unavailable::Ended) => Some(Refused::Ended),
+                Err(failure) => return Err(failure.into()),
+                Ok(())
+                    if matches!(target.0.admission, Admission::Parent { .. })
+                        && !at_work
+                        && target.parent_id() != Some(self.id()) =>
+                {
+                    Some(Refused::Resting)
                 }
-                return Err(why.into());
+                Ok(()) => None,
+            };
+            if let Some(refused) = refused {
+                let _ = guard.local(self.id(), presentation(rows(false)), None, None)?;
+                return Err(refused);
             }
+            let message = AgentMessage {
+                from: self.id(),
+                from_name: self.name().into(),
+                text,
+            };
+            let decision = Decision::Message {
+                actor: self.id(),
+                target: target.id(),
+                text: message.render(),
+                rows: rows(true).into_iter().collect(),
+            };
+            let item = Queued::Input(Input::Message(message));
+            guard
+                .append(Line::Decision(decision), None, Some((target.id(), item)))?
+                .number
         };
-        self.0.writable()?;
-        let destination = guards
-            .binary_search_by_key(&target.id(), |cell| cell.shared.id)
-            .expect("target cell held");
-        let refused = match target.0.writable() {
-            Err(Unavailable::Ended) => Some(Refused::Ended),
-            Err(failure) => return Err(failure.into()),
-            Ok(())
-                if matches!(target.0.admission, Admission::Parent { .. })
-                    && guards[destination].control.mail().job().is_none()
-                    && target.0.parent_id() != Some(self.id()) =>
-            {
-                Some(Refused::Resting)
-            }
-            Ok(()) => None,
-        };
-        if let Some(refused) = refused {
-            drop(guards);
-            drop(journal.commit(rows(false))?);
-            return Err(refused);
-        }
-        let message = AgentMessage {
-            from: self.id(),
-            from_name: self.name().into(),
-            text,
-        };
-        let decision = Decision::Message {
-            actor: self.id(),
-            target: target.id(),
-            text: message.render(),
-            rows: rows(true).into_iter().collect(),
-        };
-        let item = Queued::Input(Input::Message(message));
-        let commit = journal
-            .run()
-            .decide(decision, held(&mut guards), None, None)?
-            .commits
-            .into_iter()
-            .nth(1)
-            .expect("the message includes the target slice");
-        guards[destination].enqueue(PostId::of(&commit), item);
-        drop(guards);
         #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::MessageCommitted);
-        journal
-            .run()
-            .certify(commit.number())
-            .map_err(Refused::Unsynced)
+        self.run().certify(line).map_err(Refused::Unsynced)
     }
 
     /// What the parent is told, and the payload it takes up.
@@ -246,292 +265,167 @@ impl AgentAddress {
     }
 
     pub(crate) fn deliver_report(&self, status: Status<FOValue>) -> Result<(), Unavailable> {
-        let addresses = ordered(self.parent().cloned().into_iter().chain([self.clone()]));
-        let mut guards = Guards::lock(&addresses)?;
-        self.0.writable()?;
-        let control = state(&guards, self.id());
-        let mail = control.mail();
-        if self.parent().is_none() && !mail.answering() {
-            return Ok(());
-        }
-        let (text, item) = mail
-            .owes(self.0.parent_id())
-            .then(|| self.report(status.clone()))
-            .unzip();
-        if let Some(parent) = self.parent().filter(|_| item.is_some()) {
-            parent.0.writable()?;
-        }
-        let mut commits = self
-            .0
-            .journal
-            .run()
-            .decide_by(
-                self.id(),
-                |pre| pre.pay(self.id(), status, text),
-                held(&mut guards),
-                None,
-                None,
-            )?
-            .commits
-            .into_iter();
-        let commit = commits.next().expect("the payment includes its author");
-        guards
-            .last_mut()
-            .expect("the author follows its parent")
-            .prune();
-        if let Some(item) = item {
-            let post = commits.next().expect("owed payment posts to the parent");
-            guards[0].enqueue(PostId::of(&post), item);
-        }
-        drop(guards);
+        let line = {
+            let mut guard = self.run().lock()?;
+            guard.live(self.id(), self.scope_node())?;
+            let view = guard.view(&self.0)?;
+            if self.parent().is_none() && !view.mail().answering() {
+                return Ok(());
+            }
+            let (text, item) = view.owes().then(|| self.report(status.clone())).unzip();
+            if let Some(parent) = self.parent().filter(|_| item.is_some()) {
+                guard.live(parent.id(), parent.scope_node())?;
+            }
+            let id = self.id();
+            let arrival = self.parent_id().zip(item);
+            guard
+                .decide(id, None, arrival, now_unix_ms(), |pre| {
+                    pre.pay(id, status, text)
+                })?
+                .number
+        };
         #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::ReportCommitted);
-        self.0.journal.run().certify(commit.number())
+        self.run().certify(line)
     }
 
-    pub(crate) fn close(
-        &self,
-        cause: Cause,
-        take: Option<PostId>,
-        resolve: impl Fn(AgentId) -> Option<Self>,
-    ) -> Result<(), Unavailable> {
-        self.close_when(cause, take, CancelCause::Cancelled, &resolve, |_| true)
-            .map(|_| ())
+    /// End this agent and its open descendants.
+    pub(crate) fn close(&self, cause: Cause, take: Option<PostId>) -> Result<(), Unavailable> {
+        let (line, homes) = self.run().lock()?.write_close(self, cause, take)?;
+        self.finish_close(line, &homes, CancelCause::Cancelled)
     }
 
-    pub(super) fn close_idle(
-        &self,
-        owing: bool,
-        idle: Duration,
-        resolve: &impl Fn(AgentId) -> Option<Self>,
-    ) -> Result<bool, Unavailable> {
-        self.close_when(Cause::Ended, None, CancelCause::TimedOut, resolve, |cell| {
-            cell.control.mail().job().is_none()
-                && !owing
-                && cell.rebind.is_none()
-                && cell.rung.is_empty()
-                && cell.control.schedules().is_empty()
-                && cell.next_index(&self.0).is_none()
-                && cell.since.elapsed() >= idle
-        })
-    }
-
-    fn close_when(
-        &self,
-        cause: Cause,
-        take: Option<PostId>,
-        cancellation: CancelCause,
-        resolve: &impl Fn(AgentId) -> Option<Self>,
-        ready: impl FnOnce(&Cell) -> bool,
-    ) -> Result<bool, Unavailable> {
-        let journal = &self.0.journal;
-        let (line, subtree) = self.with_subtree(self, self.parent(), resolve, |ids, guards| {
-            self.0.writable()?;
-            let owner: &Cell = guards
-                .iter()
-                .find(|guard| guard.shared.id == self.id())
-                .expect("close holds its author");
-            if !ready(owner) {
-                return Ok(None);
-            }
-            if let Some(take) = take {
-                lent_command(owner, take)?;
-            }
-            let (text, item) = owner
-                .control
-                .mail()
-                .owes(self.0.parent_id())
-                .then(|| self.report(Status::Failed(cause.clone())))
-                .unzip();
-            let mut appended = journal.run().decide_by(
-                self.id(),
-                |pre| pre.close(self.id(), take, cause, text),
-                held(guards),
-                None,
-                None,
-            )?;
-            let line = appended.number;
-            if let Some(item) = item {
-                let post = appended.commits.pop().expect("close reports last");
-                guards[0].enqueue(PostId::of(&post), item);
-            }
-            for cell in guards
-                .iter_mut()
-                .filter(|cell| ids.contains(&cell.shared.id))
-            {
-                cell.prune();
-            }
-            Ok(Some(line))
-        })?;
-        let Some(line) = line else { return Ok(false) };
-        #[cfg(any(test, feature = "test-util"))]
-        crate::crash::hit(crate::crash::Point::CloseCommitted);
-        journal.run().certify(line)?;
-        cancel(&subtree, cancellation);
-        Ok(true)
-    }
-
+    /// Close a direct helper; `false` if it had already ended. `rows` records,
+    /// for this agent, whether it was dismissed, and must not call back into
+    /// the bus.
     pub(crate) fn dismiss(
         &self,
         helper: &Self,
         rows: impl FnOnce(bool) -> NonEmpty<Presentation>,
-        resolve: impl Fn(AgentId) -> Option<Self>,
-        committed: impl FnOnce(),
-    ) -> Result<bool, Unavailable> {
+    ) -> Result<bool, DismissError> {
         assert_eq!(
-            helper.parent().map(Self::id),
+            helper.parent_id(),
             Some(self.id()),
             "dismiss requires a direct helper"
         );
-        let journal = &self.0.journal;
-        let (line, subtree) = self.with_subtree(helper, None, &resolve, |ids, guards| {
-            if ids.is_empty() {
-                drop(journal.commit(rows(false))?);
+        let written = (|| {
+            let mut guard = self.run().lock()?;
+            guard.live(self.id(), self.scope_node())?;
+            let closed = guard.log.subtree(helper.id());
+            if closed.is_empty() {
+                let _ = guard.local(self.id(), presentation(rows(false)), None, None)?;
                 return Ok(None);
             }
-            let rows = rows(true).into_iter().collect();
-            let appended = journal.run().decide_by(
-                self.id(),
-                |pre| pre.dismiss(self.id(), helper.id(), rows),
-                held(guards),
-                None,
-                None,
-            )?;
-            guards
-                .iter_mut()
-                .filter(|cell| cell.shared.id != self.id())
-                .for_each(|cell| cell.prune());
-            Ok(Some(appended.number))
-        })?;
-        let Some(line) = line else { return Ok(false) };
-        committed();
+            let (actor, target) = (self.id(), helper.id());
+            let shown = rows(true).into_iter().collect();
+            let line = guard
+                .decide(actor, None, None, now_unix_ms(), |pre| {
+                    pre.dismiss(actor, target, shown)
+                })?
+                .number;
+            Ok(Some((line, guard.homes(&closed))))
+        })()
+        .map_err(DismissError::Unwritten)?;
+        let Some((line, homes)) = written else {
+            return Ok(false);
+        };
         #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::DismissCommitted);
-        journal.run().certify(line)?;
-        cancel(&subtree, CancelCause::Cancelled);
+        self.run()
+            .certify(line)
+            .map_err(DismissError::Uncertified)?;
+        self.cancel(&homes, CancelCause::Cancelled);
         Ok(true)
     }
 
+    /// Take the `/clear` command and start afresh: the new generation, or
+    /// `None` where the clear is refused.
     pub(crate) fn clear(
         &self,
         take: PostId,
-        resolve: impl Fn(AgentId) -> Option<Self>,
         log: &mut AgentLog,
     ) -> Result<Option<u64>, Unavailable> {
-        self.epoch(Some(take), None, resolve, log)
-    }
-
-    pub(crate) fn rebound(
-        &self,
-        system: String,
-        resolve: impl Fn(AgentId) -> Option<Self>,
-        log: &mut AgentLog,
-    ) -> Result<u64, Unavailable> {
-        Ok(self
-            .epoch(None, Some(system), resolve, log)?
-            .expect("a rebind is not a clear refusal"))
-    }
-
-    fn epoch(
-        &self,
-        take: Option<PostId>,
-        system: Option<String>,
-        resolve: impl Fn(AgentId) -> Option<Self>,
-        log: &mut AgentLog,
-    ) -> Result<Option<u64>, Unavailable> {
-        assert_eq!(log.id(), self.id(), "epoch requires its owner's context");
-        let shared = &self.0;
-        let (epoch, subtree) = self.with_subtree(self, None, &resolve, |ids, guards| {
-            shared.writable()?;
-            let owner = guards.iter().find(|cell| cell.shared.id == self.id()).expect("epoch holds its owner");
-            if let Some(take) = take {
-                lent_command(owner, take)?;
-                if self.parent().is_some() && owner.control.mail().answering() {
-                    let owner: &mut Cell = guards
-                        .iter_mut()
-                        .find(|cell| cell.shared.id == self.id())
-                        .expect("epoch holds its owner");
-                    let mut txn = Txn { shared, cell: owner };
-                    drop(txn.commit(NonEmpty::one(LocalControl::Taken { posts: NonEmpty::one(take) }), vec![Forensic::Error {
-                        text: "Cannot clear while answering a parent request. Finish or stop the job, or close the agent.".into(),
-                    }.into()])?);
-                    return Ok(None);
-                }
+        assert_eq!(log.id(), self.id(), "a clear requires its owner's context");
+        let (line, generation, homes) = {
+            let mut guard = self.run().lock()?;
+            guard.live(self.id(), self.scope_node())?;
+            guard.lent_command(self.id(), take)?;
+            if self.parent().is_some() && guard.view(&self.0)?.mail().answering() {
+                let taken = LocalControl::Taken {
+                    posts: NonEmpty::one(take),
+                };
+                let refusal = Forensic::Error {
+                    text: "Cannot clear while answering a parent request. Finish or stop the job, or close the agent.".into(),
+                };
+                let rows = rows_of(NonEmpty::one(taken), [Presentation::from(refusal).into()]);
+                let _ = guard.local(self.id(), rows, None, None)?;
+                return Ok(None);
             }
-            let mut appended = shared.journal.run().decide_by(
-                self.id(),
-                |pre| match take {
-                    Some(command) => pre.clear(self.id(), command),
-                    None => pre.rebind(self.id(), system.expect("rebind has a system prompt")),
-                },
-                held(guards),
-                Some(log.context_mut()),
-                None,
-            )?;
-            let commit = appended.commits.pop().expect("the epoch publishes its owner last");
-            for cell in guards.iter_mut().filter(|cell| ids.contains(&cell.shared.id)) {
-                cell.prune();
-            }
-            let owner = guards.iter_mut().find(|cell| cell.shared.id == self.id()).expect("epoch holds its owner");
-            owner.queue.retain(|item| !matches!(item, Item::Join(_)));
-            owner.generation += 1;
-            Ok(Some((commit, owner.generation)))
-        })?;
-        let Some((commit, generation)) = epoch else {
-            return Ok(None);
+            guard.write_epoch(self, Some(take), None, log.context_mut())?
         };
         #[cfg(any(test, feature = "test-util"))]
-        crate::crash::hit(if take.is_some() {
-            crate::crash::Point::ClearCommitted
-        } else {
-            crate::crash::Point::RebindCommitted
-        });
-        shared.journal.run().certify(commit.number())?;
-        cancel(&subtree[1..], CancelCause::Cancelled);
+        crate::crash::hit(crate::crash::Point::ClearCommitted);
+        self.run().certify(line)?;
+        self.cancel(&homes, CancelCause::Cancelled);
         Ok(Some(generation))
+    }
+
+    /// Start afresh under a new system prompt: the new generation.
+    pub(crate) fn rebound(&self, system: String, log: &mut AgentLog) -> Result<u64, Unavailable> {
+        assert_eq!(log.id(), self.id(), "a rebind requires its owner's context");
+        let (line, generation, homes) =
+            self.run()
+                .lock()?
+                .write_epoch(self, None, Some(system), log.context_mut())?;
+        #[cfg(any(test, feature = "test-util"))]
+        crate::crash::hit(crate::crash::Point::RebindCommitted);
+        self.run().certify(line)?;
+        self.cancel(&homes, CancelCause::Cancelled);
+        Ok(generation)
     }
 }
 
+/// Post every seed on one line.
 pub(crate) fn stage(
     mut seeds: Vec<(AgentAddress, SeedKind, String)>,
 ) -> Result<Vec<(AgentId, PostId)>, Refused> {
     seeds.sort_unstable_by_key(|(address, _, _)| address.id());
-    let (addresses, payloads): (Vec<_>, Vec<_>) = seeds
-        .into_iter()
-        .map(|(address, kind, text)| (address, Queued::Input(Input::Seed { kind, text })))
-        .unzip();
-    let Some(first) = addresses.first() else {
+    let Some(planned) = NonEmpty::collect(
+        seeds
+            .iter()
+            .map(|(address, kind, text)| (address.id(), *kind, text.clone())),
+    ) else {
         return Ok(Vec::new());
     };
     assert!(
-        addresses.windows(2).all(|pair| pair[0].id() < pair[1].id()),
+        seeds.windows(2).all(|pair| pair[0].0.id() < pair[1].0.id()),
         "stage has distinct targets"
     );
-    let mut guards = Guards::lock(&addresses)?;
-    for cell in &*guards {
-        cell.shared.writable()?;
-    }
-    let planned = NonEmpty::collect(addresses.iter().zip(&payloads).map(|(address, item)| {
-        let Queued::Input(Input::Seed { kind, text }) = item else {
-            unreachable!("stage has only seeds")
-        };
-        (address.id(), *kind, text.clone())
-    }))
-    .expect("stage has a target");
-    let run = first.0.journal.run();
-    let appended = run.decide(Decision::Stage(planned), held(&mut guards), None, None)?;
-    let line = appended.number;
-    let posted = guards
-        .iter_mut()
-        .zip(payloads)
-        .zip(appended.commits)
-        .map(|((cell, item), commit)| {
-            let post = PostId::of(&commit);
-            cell.enqueue(post, item);
-            (commit.agent(), post)
-        })
-        .collect();
-    drop(guards);
+    let run = Arc::clone(seeds[0].0.run());
+    let (line, posted) = {
+        let mut guard = run.lock()?;
+        for (address, ..) in &seeds {
+            guard.live(address.id(), address.scope_node())?;
+        }
+        let appended = guard.append(Line::Decision(Decision::Stage(planned)), None, None)?;
+        let posted = seeds
+            .iter()
+            .zip(appended.commits)
+            .map(|((_, kind, text), commit)| {
+                let post = PostId::of(&commit);
+                if let Some(desk) = guard.desks.get_mut(&commit.agent()) {
+                    let seed = Input::Seed {
+                        kind: *kind,
+                        text: text.clone(),
+                    };
+                    desk.enqueue(post, Queued::Input(seed));
+                }
+                (commit.agent(), post)
+            })
+            .collect();
+        drop(guard);
+        (appended.number, posted)
+    };
     run.certify(line).map_err(Refused::Unsynced)?;
     Ok(posted)
 }

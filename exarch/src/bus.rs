@@ -4,10 +4,14 @@
 //! Outbound, workers stamp facts through the record seam and those ride a
 //! coalescing `channel` to a `Sink` as `Signal`s (`signal`, `channel`,
 //! `emitter`, `sink`).
+//!
+//! Both halves meet in `run`: the log and every living agent's `desk` under
+//! one lock.
 
-mod barrier;
 mod channel;
+mod desk;
 mod emitter;
+mod hold;
 mod lease;
 mod mailbox;
 mod post;
@@ -17,12 +21,11 @@ mod session;
 mod signal;
 mod sink;
 pub(crate) mod stream;
-mod transaction;
 
-pub use barrier::Hold;
 pub use channel::BusReceiver;
 #[cfg(any(test, feature = "test-util"))]
 pub use channel::{BusSender, channel};
+pub use hold::Hold;
 pub use mailbox::{
     Admission, AgentAddress, Command, Ended, Gate, RebindMode, RebindOutcome, Refused,
 };
@@ -33,13 +36,12 @@ pub use session::{AgentLog, Uncommitted};
 pub use signal::Signal;
 pub use sink::Sink;
 
-pub(crate) use barrier::Barrier;
 pub(crate) use channel::MERGE_TEXT_CAP;
 pub(crate) use emitter::{FleetBus, Publisher, UsageMeter};
 pub(crate) use lease::Lease;
 pub(crate) use mailbox::{
-    AgentIdentity, AgentMailbox, Hand, Input, Next, RebindRequest, Then, Unit, WeakAgentAddress,
-    stage,
+    AgentIdentity, AgentMailbox, DismissError, Hand, Input, Next, RebindRequest, ScheduleBookError,
+    StopAttempt, Then, Unit, WeakAgentAddress, stage,
 };
 pub(crate) use post::{AgentMessage, surface_notice};
 pub(crate) use run::Run;

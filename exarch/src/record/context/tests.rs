@@ -3,16 +3,15 @@ use super::table::holder;
 use super::*;
 use crate::failure::{ContextFailure, WithdrawalEvidence};
 use crate::record::{
-    AgentId, AppendError, Appended, Authored, Commit, ControlState, Decision, Forensic, GrepHit,
-    Line, Lineage, LocalRow, LocalTranscript, Log, NonEmpty, Presentation, RECORD, Record, Refusal,
-    Selected, Seq, Started, ToolResult, Voice, commit_line, completion, fixture_dir,
-    fold_transcripts, recover::scan, tests::assert_sealed_refusal,
+    AgentId, AppendError, Appended, Authored, Commit, Decision, Forensic, GrepHit, Line, Lineage,
+    LocalRow, LocalTranscript, Log, NonEmpty, Presentation, RECORD, Record, Refusal, Selected, Seq,
+    Started, ToolResult, Voice, commit_line, completion, fixture_dir, fold_transcripts,
+    recover::scan, tests::assert_sealed_refusal,
 };
 use ral_core::own::TestDir;
 use ral_core::path::Visibility;
 use ral_core::protocol::RecordedGrants;
 use regex::Regex;
-use std::collections::BTreeMap;
 use std::io::Write as _;
 
 /// A turn in the context. Its records are elided: every fold under test
@@ -183,10 +182,9 @@ fn exchanges(n: u64) -> Context {
     context
 }
 
-/// A log on disk and the folds of its agents.
+/// A log on disk.
 struct Run {
     log: Log,
-    states: BTreeMap<AgentId, ControlState>,
     dir: TestDir,
 }
 
@@ -203,17 +201,7 @@ impl Run {
         line: Line,
         context: Option<&mut Context>,
     ) -> Result<Appended, AppendError> {
-        let mut held: Vec<_> = self
-            .states
-            .iter_mut()
-            .map(|(&id, state)| (id, state))
-            .collect();
-        let mut appended = self.log.append(line, &mut held, context, 0)?;
-        if let Some(state) = appended.born.take() {
-            let born = appended.commits.last().expect("a birth shows rows").agent();
-            drop(self.states.insert(born, state));
-        }
-        Ok(appended)
+        self.log.append(line, context, 0)
     }
 
     /// A child of `actor`, inheriting its context.
@@ -333,7 +321,6 @@ fn log() -> Session {
     let dir = OwnDir::for_test("context-log").expect("a test directory");
     let mut run = Run {
         log: Log::founding(&dir),
-        states: BTreeMap::new(),
         dir,
     };
     let found = Decision::Found {

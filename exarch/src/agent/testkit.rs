@@ -12,9 +12,7 @@ use crate::host::Host;
 use crate::provider::Toolset;
 use crate::provider::scripted::Script;
 use crate::provider::{Provider, ToolCall};
-use crate::record::{
-    Cause, Forensic, Lineage, LocalControl, Memory, NonEmpty, PostId, Started, Voice,
-};
+use crate::record::{Cause, Forensic, Lineage, Memory, NonEmpty, PostId, Started, Voice};
 use ral_core::Runtime;
 use ral_core::Shell;
 use ral_core::Value;
@@ -239,26 +237,16 @@ pub(crate) fn test_agent(fleet: &Arc<Fleet>, spec: TestAgentSpec) -> Result<Test
         (Some(post), None, Lineage::New { actor: actor.id() })
     };
     reserved.attempt(id);
-    let mut mailbox = None;
-    let mut bind = |control, _, slot| {
-        let owner = AgentMailbox::new(
-            AgentIdentity {
-                id,
-                name: Arc::clone(reserved.as_arc()),
-                started,
-                parent: parent.clone(),
-                fuel,
-                home: home.clone(),
-                admission,
-                returns,
-                journal: fleet.log.emitter(id),
-                barrier: fleet.barrier.clone(),
-            },
-            control,
-            slot,
-        );
-        fleet.registry.bind(&reserved, owner.address());
-        mailbox = Some(owner);
+    let identity = AgentIdentity {
+        id,
+        name: Arc::clone(reserved.as_arc()),
+        started,
+        parent: parent.clone(),
+        fuel,
+        home,
+        admission,
+        returns,
+        journal: fleet.log.emitter(id),
     };
     let head = Started {
         lineage,
@@ -272,31 +260,23 @@ pub(crate) fn test_agent(fleet: &Arc<Fleet>, spec: TestAgentSpec) -> Result<Test
         }
         .into(),
     ];
-    let commit = if let Some(post) = take {
+    let (mailbox, commit) = if let Some(post) = take {
         let hand = fixture
             .as_mut()
             .expect("a synthetic root has a fixture actor")
             .drain();
         assert!(matches!(hand.front(), Some(Unit::Command(id, _)) if *id == post));
-        hand.address().birth(
-            head,
-            id,
-            task,
-            Some(post),
-            None,
-            rows,
-            String::new(),
-            &mut bind,
-        )
+        hand.address()
+            .birth(identity, head, task, Some(post), None, rows, String::new())
     } else {
-        actor.birth(head, id, task, None, None, rows, String::new(), &mut bind)
+        actor.birth(identity, head, task, None, None, rows, String::new())
     }
     .expect("a synthetic agent's head records");
+    fleet.registry.bind(&reserved, mailbox.address());
     fleet
         .log
         .certify(commit.number())
         .expect("fixture head certifies");
-    let mailbox = mailbox.expect("fixture was bound");
     let address = mailbox.address();
     fleet
         .log
@@ -402,16 +382,8 @@ pub(crate) fn tmp(tag: &str) -> TestDir {
 /// Install a fixture's choice and its client before the next request.
 pub(crate) fn set_provider(session: &mut Agent, provider: Arc<Provider>) {
     session
-        .mailbox
-        .try_transact(|txn| {
-            txn.commit(
-                NonEmpty::one(LocalControl::ModelChanged {
-                    selected: provider.selected().clone(),
-                }),
-                vec![],
-            )
-        })
-        .map(drop)
+        .address()
+        .set_model_for_test(provider.selected().clone())
         .expect("a fixture's model change records");
     session.body.client = provider;
 }
@@ -438,16 +410,16 @@ pub(crate) fn schedule(
 
 pub(crate) fn schedules(session: &Agent) -> Vec<crate::schedule::ScheduleInfo> {
     session
-        .mailbox
-        .transact(|txn| {
-            txn.schedules()
+        .address()
+        .inspect(|view| {
+            view.schedules()
                 .iter()
                 .map(|(label, schedule)| {
                     crate::schedule::ScheduleInfo::of(label, schedule, jiff::Timestamp::now())
                 })
                 .collect()
         })
-        .expect("a fixture's available cell")
+        .expect("a fixture's available run")
 }
 
 pub(crate) fn ral_call(id: &str, cmd: &str) -> ToolCall {
@@ -681,21 +653,18 @@ fn drive_birth(
 fn bind_fixture(
     fleet: &Arc<Fleet>,
     (actor, context): (&AgentAddress, &mut crate::record::context::Context),
-    mut prepared: PreparedAgent,
+    prepared: PreparedAgent,
     inheritance: Option<(crate::record::Inherited, crate::bus::InheritanceSeeds)>,
     task: Option<crate::bus::AgentMessage>,
     take: Option<PostId>,
 ) -> Result<Agent, crate::record::Unavailable> {
     let id = prepared.id;
     let parent = task.as_ref().map(|_| actor.clone());
-    let (witness, seeds) = inheritance.map_or((None, None), |(witness, seeds)| {
-        (Some(witness), Some(seeds))
-    });
+    let (witness, seeds) = inheritance.unzip();
     prepared.attempt();
-    let mut owner = None;
-    let commit = actor.birth(
+    let (mailbox, commit) = actor.birth(
+        prepared.identity(fleet, parent),
         prepared.started.clone(),
-        id,
         task,
         take,
         witness.as_ref().map(|rows| (rows, context)),
@@ -706,24 +675,19 @@ fn bind_fixture(
             .into(),
         ],
         prepared.system.clone(),
-        |state, born, initial| {
-            let log = AgentLog::born(
-                fleet.log.emitter(id),
-                fleet.launch.run_dir(),
-                &prepared.started,
-                &born,
-                seeds,
-            );
-            owner = Some(prepared.assemble(fleet.clone(), parent, log, state, initial));
-        },
     )?;
+    let log = AgentLog::born(
+        fleet.log.emitter(id),
+        fleet.launch.run_dir(),
+        &prepared.started,
+        &commit,
+        seeds,
+    );
+    let (mut owner, engine, _parked) = prepared.assemble(fleet.clone(), log, mailbox);
     fleet.log.certify(commit.number())?;
-    let mut owner = owner.expect("test fixture binds");
     attach(&owner);
-    prepared.engine.install(owner.address(), 0);
-    owner.state = super::EngineState::Live {
-        engine: prepared.engine,
-    };
+    engine.install(owner.address(), 0);
+    owner.state = super::EngineState::Live { engine };
     Ok(owner)
 }
 
@@ -847,10 +811,7 @@ impl Agent {
             .map_err(|why| why.to_string())?;
         let decision = {
             let owing = self.owing();
-            let Next::Hand(mut hand) = self
-                .mailbox
-                .next_with(owing, |id| self.fleet.registry.get(id))
-            else {
+            let Next::Hand(mut hand) = self.mailbox.next(owing) else {
                 return Err("the fixture did not lend the clear command".into());
             };
             super::command::take_command(&mut hand, &mut self.body, &self.state, &self.fleet)
@@ -886,10 +847,7 @@ impl Agent {
     /// Admit and commit a queued exchange's prompt without deliberating.
     pub(crate) fn take_exchange(&mut self) -> Option<Lease> {
         let owing = self.owing();
-        let Next::Take { mut hand, exchange } = self
-            .mailbox
-            .next_with(owing, |id| self.fleet.registry.get(id))
-        else {
+        let Next::Take { mut hand, exchange } = self.mailbox.next(owing) else {
             return None;
         };
         super::attend::take_input(&mut hand, &mut self.body, &self.state)
@@ -909,7 +867,7 @@ pub(crate) fn take_input_without_job(mailbox: &mut AgentMailbox, owing: bool) ->
 }
 
 fn take_single(mailbox: &mut AgentMailbox, owing: bool, then: Then) -> Option<(Input, Lease)> {
-    let Next::Take { mut hand, exchange } = mailbox.next_with(owing, |_| None) else {
+    let Next::Take { mut hand, exchange } = mailbox.next(owing) else {
         return None;
     };
     let (_, unit) = hand.take(then, vec![]).expect("fixture take-up records")?;

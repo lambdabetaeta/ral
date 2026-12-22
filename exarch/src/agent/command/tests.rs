@@ -50,10 +50,7 @@ fn take(session: &mut Agent, command: Command) -> (PostId, u64, Vec<Commit>) {
     assert_eq!(posted.commit, post.get());
     let before = recorder.sync_count();
     let owing = session.owing();
-    let Next::Hand(mut hand) = session
-        .mailbox
-        .next_with(owing, |id| session.fleet.registry.get(id))
-    else {
+    let Next::Hand(mut hand) = session.mailbox.next(owing) else {
         panic!("a queued command lends a hand");
     };
     assert!(

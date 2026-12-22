@@ -3,6 +3,7 @@ use crate::agent::attend::hooks::panic_on_run;
 use crate::agent::testkit::*;
 use crate::agent::{Agent, TestLaunch};
 use crate::bus::{Command, Input, Next, Read, Rewrite, Signal, Then, Unit, commits_after};
+use crate::failure::{RecordingFailure, RecordingStage};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{
     AgentId, Cause, Control, Forensic, Life, Post, PostId, RECORD, Record, Sender, Status,
@@ -28,9 +29,7 @@ fn next(parent: &mut Agent, owing: bool) -> Next<'_> {
     let root = parent.id();
     let _timeout =
         ral_core::process::arm_callback(WAIT, move || registry.exit_root(root, Cause::Cancelled));
-    parent
-        .mailbox
-        .next_with(owing, |id| parent.fleet.registry.get(id))
+    parent.mailbox.next(owing)
 }
 
 fn next_input(parent: &mut Agent) -> (PostId, Input) {
@@ -442,7 +441,7 @@ fn a_cut_helper_retires_while_the_run_flush_is_stalled() {
             syncing.send(()).unwrap();
             released.recv_timeout(WAIT).map_err(std::io::Error::other)
         });
-        let flush = scope.spawn(|| recorder.sync());
+        let flush = scope.spawn(|| recorder.certify());
         at_sync.recv_timeout(WAIT).unwrap();
         parent
             .fleet
@@ -554,8 +553,8 @@ fn an_unwinding_helper_publishes_died_before_its_parent_settles() {
 }
 
 #[test]
-fn poisoning_a_working_helper_cuts_the_tree_without_a_report_or_settlement() {
-    let held = HeldWorker::new("test-poisoned-helper-hold");
+fn a_panic_under_the_run_lock_stops_a_working_helper_without_a_report_or_settlement() {
+    let held = HeldWorker::new("test-torn-run-hold");
     let builtins = held.builtins();
     let mut parent = Agent::for_test_with(TestLaunch {
         definitions: dressed(move |runtime| runtime.install_captured_builtins(&builtins)),
@@ -563,14 +562,14 @@ fn poisoning_a_working_helper_cuts_the_tree_without_a_report_or_settlement() {
     })
     .unwrap();
     let _release = held.release_on_drop();
-    let mut child = marshalled_child(&parent, "poisoned-helper", "`inherit");
+    let mut child = marshalled_child(&parent, "torn-helper", "`inherit");
     set_provider(
         &mut child,
         scripted(
             "test-model",
             Script::new().then(Reply::tool_calls(vec![ral_call(
                 "block",
-                "test-poisoned-helper-hold",
+                "test-torn-run-hold",
             )])),
         ),
     );
@@ -590,15 +589,21 @@ fn poisoning_a_working_helper_cuts_the_tree_without_a_report_or_settlement() {
     drop(feed.rx().drain_pending());
     assert!(
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _result = helper.transact(|_| panic!("poison the live helper cell"));
+            let _result = helper.inspect(|_| panic!("panic under the run lock"));
         }))
         .is_err()
     );
-    helper.inspect(|_| ()).expect_err("poisoned cell");
-    let fault = parent.seam().fault().expect("the poison cut the root");
+    helper.inspect(|_| ()).expect_err("a torn run");
+    let fault = parent.seam().fault().expect("the panic ended the run");
     let cause = fault.cause().clone();
     let expected = fault.to_string();
-    assert!(expected.contains("state cell is poisoned"));
+    assert!(matches!(
+        cause,
+        Cause::Recording(RecordingFailure::Recording {
+            stage: RecordingStage::Append,
+            ..
+        })
+    ));
     assert!(!parent.address().is_live());
     assert!(!helper.is_live());
     held.release();

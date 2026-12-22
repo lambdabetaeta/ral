@@ -11,14 +11,8 @@ fn publish(dir: &OwnDir, name: &str, bytes: &[u8]) {
     drop(dir.publish(name, bytes, Visibility::Private).unwrap());
 }
 
-fn step(
-    run: &Arc<Run>,
-    agent: AgentId,
-    state: &mut ControlState,
-    decision: Decision,
-    at: u64,
-) -> Commit {
-    run.decide(decision, [(agent, state)], None, Some(at))
+fn step(run: &Arc<Run>, decision: Decision, at: u64) -> Commit {
+    run.write_at(decision, None, at)
         .unwrap()
         .commits
         .pop()
@@ -29,52 +23,35 @@ fn step(
 fn fire(
     run: &Arc<Run>,
     agent: AgentId,
-    state: &mut ControlState,
     label: &str,
     next: Option<u64>,
     text: &str,
     at: u64,
 ) -> Commit {
-    run.decide_by(
-        agent,
-        |pre| pre.fire(agent, label, next, text.into()),
-        [(agent, state)],
-        None,
-        Some(at),
-    )
+    run.write_built(agent, None, at, |pre| {
+        pre.fire(agent, label, next, text.into())
+    })
     .unwrap()
     .commits
     .pop()
     .unwrap()
 }
 
-fn book(
-    log: &AgentLog,
-    state: &mut ControlState,
-    label: &str,
-    cron: bool,
-    origin: ScheduleOrigin,
-) -> u64 {
+fn book(log: &AgentLog, label: &str, cron: bool, origin: ScheduleOrigin) -> u64 {
+    let booking = LocalControl::Scheduled {
+        label: label.into(),
+        schedule: Schedule {
+            prompt: format!("{label} input"),
+            trigger: "test trigger".into(),
+            cron: cron.then(|| "* * * * *".into()),
+            next_unix_ms: 10,
+            fires: 0,
+            origin,
+        },
+    };
     log.seam()
-        .local(
-            rows_of(
-                NonEmpty::one(LocalControl::Scheduled {
-                    label: label.into(),
-                    schedule: Schedule {
-                        prompt: format!("{label} input"),
-                        trigger: "test trigger".into(),
-                        cron: cron.then(|| "* * * * *".into()),
-                        next_unix_ms: 10,
-                        fires: 0,
-                        origin,
-                    },
-                }),
-                [],
-            ),
-            Some(state),
-            None,
-            None,
-        )
+        .run()
+        .write_rows(log.id(), rows_of(NonEmpty::one(booking), []), None)
         .unwrap()
         .number()
 }
@@ -103,8 +80,8 @@ fn resume(
         before,
         "the dry run does not write"
     );
-    let (run, mut agents) = reconcile_tree(dir, tree, &plan, prepared);
-    let state = &mut agents.get_mut(&root).unwrap().control;
+    let (run, agents) = reconcile_tree(dir, tree, &plan, prepared);
+    let state = &agents[&root].control;
     assert_eq!(state.mail().life(), Life::Interrupted);
     let seed = if already_staged {
         assert_eq!(plan.stage, [] as [(AgentId, SeedKind, String); 0]);
@@ -114,8 +91,6 @@ fn resume(
         assert_eq!(plan.stage, [(root, SeedKind::Continue, CONTINUE.into())]);
         let stage = step(
             &run,
-            root,
-            state,
             Decision::Stage(NonEmpty::collect(plan.stage).unwrap()),
             now,
         );
@@ -124,7 +99,7 @@ fn resume(
     };
     let disk = scanned(dir);
     for (id, live) in agents {
-        assert_eq!(disk.agents[&id].control, live.control);
+        assert_eq!(disk.agents[&id].control, run.control(id));
         assert_eq!(
             disk.agents[&id].context.as_ref().unwrap().linked(),
             live.context.unwrap().linked(),
@@ -136,57 +111,32 @@ fn resume(
 #[test]
 fn fixed_clock_retry_converges_at_each_maintenance_configuration_and_stage_cut() {
     let dir = fixture_dir("recovery-cuts");
-    let (root, mut root_state) = founding(&dir, "original system", RecordedGrants::default());
+    let root = founding(&dir, "original system", RecordedGrants::default());
     let (root_id, child_id) = (root.id(), AgentId::new(1));
     let child = mnemon(&root, child_id);
-    let mut child_state = scanned(&dir).agents.remove(&child_id).unwrap().control;
+    let child_state = root.seam().run().control(child_id);
     let task = child_state.mail().pending().next().unwrap().0;
+    let taken = NonEmpty {
+        first: LocalControl::Taken {
+            posts: NonEmpty::one(task),
+        },
+        rest: vec![LocalControl::JobOpened],
+    };
     drop(
         child
             .seam()
-            .local(
-                rows_of(
-                    NonEmpty {
-                        first: LocalControl::Taken {
-                            posts: NonEmpty::one(task),
-                        },
-                        rest: vec![LocalControl::JobOpened],
-                    },
-                    [],
-                ),
-                Some(&mut child_state),
-                None,
-                None,
-            )
+            .run()
+            .write_rows(child_id, rows_of(taken, []), None)
             .unwrap(),
     );
-    let _ = book(
-        &child,
-        &mut child_state,
-        "once",
-        false,
-        ScheduleOrigin::Agent,
-    );
-    let _ = book(
-        &root,
-        &mut root_state,
-        "spent reset",
-        false,
-        ScheduleOrigin::ProviderReset,
-    );
-    let _ = book(
-        &root,
-        &mut root_state,
-        "armed reset",
-        false,
-        ScheduleOrigin::ProviderReset,
-    );
-    let cron = book(&root, &mut root_state, "cron", true, ScheduleOrigin::Agent);
+    let _ = book(&child, "once", false, ScheduleOrigin::Agent);
+    let _ = book(&root, "spent reset", false, ScheduleOrigin::ProviderReset);
+    let _ = book(&root, "armed reset", false, ScheduleOrigin::ProviderReset);
+    let cron = book(&root, "cron", true, ScheduleOrigin::Agent);
     let run = root.seam().run();
     drop(fire(
         run,
         root_id,
-        &mut root_state,
         "spent reset",
         None,
         "obsolete reset input",
@@ -195,7 +145,6 @@ fn fixed_clock_retry_converges_at_each_maintenance_configuration_and_stage_cut()
     let pending_cron = PostId::of(&fire(
         run,
         root_id,
-        &mut root_state,
         "cron",
         Some(20),
         "already pending cron input",

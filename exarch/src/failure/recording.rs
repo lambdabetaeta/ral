@@ -1,6 +1,6 @@
 //! Durable recording failure facts.
 
-use ral_core::fact::{Count, IoCause};
+use ral_core::fact::IoCause;
 use ral_core::{label, variant};
 use strum::{IntoStaticStr, VariantArray};
 
@@ -11,13 +11,11 @@ pub enum RecordingFailure {
         stage: RecordingStage,
         cause: IoCause,
     },
-    CellPoisoned(Count),
     Refused(String),
     Ended,
 }
 variant!(RecordingFailure {
     Recording { record: "record", stage: "stage", cause: "cause" }: "recording",
-    CellPoisoned(Count): "cell-poisoned",
     Refused(String): "refused",
     Ended: "ended",
 });
@@ -49,9 +47,6 @@ impl RecordingFailure {
                     cause.describe()
                 )
             }
-            Self::CellPoisoned(agent) => {
-                format!("agent tree ended because agent {agent}'s state cell is poisoned")
-            }
             Self::Refused(reason) => reason.clone(),
             Self::Ended => "the agent has ended; recording is no longer permitted".into(),
         }
@@ -64,10 +59,6 @@ impl RecordingFailure {
             ],
             Self::Ended => Vec::new(),
             Self::Refused(_) => vec!["this is a bug in the live decision; no line was appended".into()],
-            Self::CellPoisoned(_) => vec![
-                "a thread panicked inside the agent's transaction, so its state may no longer match its log".into(),
-                "resuming the run rebuilds its state from the log".into(),
-            ],
         }
     }
 }

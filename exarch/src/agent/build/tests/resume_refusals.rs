@@ -77,9 +77,7 @@ fn wire_preflight_refuses_before_attaching_and_leaves_the_prefix_alone() {
 fn admission_refuses_an_orderly_closed_forest_without_appending() {
     let dir = tmp("resume-closed");
     let root = founded(&dir, "resume-closed");
-    root.address()
-        .close(Cause::Ended, None, |id| root.fleet.registry.get(id))
-        .unwrap();
+    root.address().close(Cause::Ended, None).unwrap();
     drop(root);
     let before = dir.read(RECORD).unwrap();
     let mut tree = scan_run(&dir);

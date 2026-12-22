@@ -456,7 +456,11 @@ pub(crate) fn reconcile(
         mut agents,
         ..
     } = tree;
-    let mut log = Log::reopen(dir, file, written, forest)?;
+    let states = agents
+        .iter()
+        .map(|(&id, agent)| (id, agent.control.clone()))
+        .collect();
+    let mut log = Log::reopen(dir, file, written, forest, states)?;
     // No line may follow a prefix that power loss could still take.
     sync(dir, &log)?;
     let mut write = |agents: &mut BTreeMap<AgentId, SavedAgent>, step| {
@@ -816,34 +820,18 @@ fn real_step(
         Step::Decide(Act::Fire { .. }) => Some(crate::crash::Point::FireCommitted),
         Step::Local(..) | Step::Decide(Act::Stage(_)) => None,
     };
-    let appended = match step {
-        Step::Local(id, rows) => {
-            let SavedAgent {
-                control, context, ..
-            } = agents.get_mut(&id).expect("recovery touches a known agent");
-            let line = Line::Local { agent: id, rows };
-            log.append(line, &mut [(id, control)], context.as_mut(), stamp)
-        }
-        Step::Decide(act) => {
-            let mut context = None;
-            let mut held = Vec::new();
-            for (id, agent) in agents.iter_mut() {
-                let SavedAgent {
-                    control,
-                    context: saved,
-                    ..
-                } = agent;
-                if owner == Some(*id) {
-                    context = saved.as_mut();
-                }
-                held.push((*id, control));
-            }
-            let decision = act
-                .decision(&log.pre(stamp, &held, context.as_deref()))
-                .map_err(invalid)?;
-            log.append(Line::Decision(decision), &mut held, context, stamp)
-        }
+    let context = owner.and_then(|id| {
+        let agent = agents.get_mut(&id).expect("recovery touches a known agent");
+        agent.context.as_mut()
+    });
+    let line = match step {
+        Step::Local(agent, rows) => Line::Local { agent, rows },
+        Step::Decide(act) => Line::Decision(
+            act.decision(&log.pre(stamp, context.as_deref()))
+                .map_err(invalid)?,
+        ),
     };
+    let appended = log.append(line, context, stamp);
     let _ = appended.map_err(|error| match error {
         AppendError::Refused(refusal) => invalid(refusal),
         AppendError::Failed(error) => {
@@ -852,6 +840,10 @@ fn real_step(
         }
         AppendError::Broken => io::Error::other("the run log is broken by an earlier failed write"),
     })?;
+    for (&id, agent) in agents {
+        let state = log.control(id).expect("the ledger holds every saved agent");
+        agent.control.clone_from(state);
+    }
     #[cfg(any(test, feature = "test-util"))]
     if let Some(cut) = cut {
         crate::crash::hit(cut);

@@ -54,10 +54,7 @@ fn drive_clear(
     use crate::agent::command::{Decision, take_command};
 
     let decision = {
-        let Next::Hand(mut hand) = agent
-            .mailbox
-            .next_with(false, |id| agent.fleet.registry.get(id))
-        else {
+        let Next::Hand(mut hand) = agent.mailbox.next(false) else {
             panic!("the queued clear command must be lent");
         };
         assert!(matches!(
@@ -90,7 +87,7 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
     let peer = human_child(&mut parent, Memory::Amnemon, Some("peer".into())).unwrap();
     let mut child = parent.fresh_child_named("helper").unwrap();
     take_task(&mut child.mailbox);
-    child.seam().sync().unwrap();
+    child.seam().certify().unwrap();
     let child_engine = identity(&child);
     let helper = launch_child(&mut parent, child, None);
     let helper_seam = parent.fleet.log.emitter(helper.id());
@@ -376,7 +373,7 @@ exarch-pins `set [key: "goal", body: `text [spans: [[text: "keep this pin"]]]]"#
     assert_eq!(entries.len(), 1);
     let mut child = agent.fresh_child_named("helper").unwrap();
     take_task(&mut child.mailbox);
-    child.seam().sync().unwrap();
+    child.seam().certify().unwrap();
     let helper_engine = identity(&child);
     let helper = launch_child(&mut agent, child, None);
     crate::agent::testkit::schedule(
@@ -690,10 +687,7 @@ fn rewind_validates_the_anchor_and_rearms_nudge_edges() {
         handle
             .command(Command::Rewrite(Rewrite::Rewind(anchor)))
             .unwrap();
-        let Next::Hand(mut hand) = agent
-            .mailbox
-            .next_with(false, |id| agent.fleet.registry.get(id))
-        else {
+        let Next::Hand(mut hand) = agent.mailbox.next(false) else {
             panic!("the owner takes the rewind command");
         };
         assert!(

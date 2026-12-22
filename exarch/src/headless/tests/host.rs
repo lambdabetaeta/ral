@@ -138,7 +138,7 @@ fn headless_no_reply_runs_through_the_host_feed_in_both_formats() {
         assert!(
             root_handle
                 .inspect(|view| view.report() == Some(&Status::Failed(Cause::NoReply)))
-                .expect("the cell is available")
+                .expect("the run is healthy")
         );
         assert_eq!(host.end(), [] as [String; 0]);
     }
@@ -162,12 +162,12 @@ fn headless_stopped_runs_through_the_host_feed_in_both_formats() {
             until(|| {
                 handle
                     .inspect(|view| view.mail().job())
-                    .expect("the cell is available")
+                    .expect("the run is healthy")
                     .is_some()
             });
             let job = handle
                 .inspect(|view| view.mail().job())
-                .expect("the cell is available")
+                .expect("the run is healthy")
                 .expect("the blocking exchange stays open");
             assert_eq!(handle.stop(job).unwrap(), Some(Vec::new()));
         });
@@ -180,7 +180,7 @@ fn headless_stopped_runs_through_the_host_feed_in_both_formats() {
         assert!(
             root_handle
                 .inspect(|view| view.report() == Some(&Status::Stopped))
-                .expect("the cell is available")
+                .expect("the run is healthy")
         );
         assert!(root_handle.is_live(), "Stop does not end the root's life");
         assert_eq!(host.end(), [] as [String; 0]);
@@ -244,7 +244,7 @@ fn a_nonterminal_fault_does_not_replace_the_seed_status_or_terminal_cause() {
             until(|| {
                 handle
                     .inspect(|view| view.mail().job())
-                    .expect("the cell is available")
+                    .expect("the run is healthy")
                     .is_some()
             });
             assert!(handle.stop_current());
@@ -293,7 +293,7 @@ fn converse_carries_context_from_one_job_into_the_next() {
     assert!(
         root_handle
             .inspect(|view| view.report().is_none())
-            .expect("the cell is available")
+            .expect("the run is healthy")
     );
     assert!(root_handle.is_live());
     assert!(!first.iter().any(|signal| {
@@ -448,7 +448,7 @@ fn stop_keeps_helpers_working_and_their_report_in_the_same_job() {
     });
     let job = root
         .inspect(|view| view.mail().job())
-        .expect("the cell is available")
+        .expect("the run is healthy")
         .expect("pending helper keeps the job open");
     assert_eq!(root.stop(job).unwrap(), Some(Vec::new()));
     assert!(helper.is_live(), "Stop cancels no helper life");
@@ -482,7 +482,7 @@ fn stop_keeps_helpers_working_and_their_report_in_the_same_job() {
     assert!(
         helper
             .inspect(|view| view.report() == Some(&Status::Replied(FOValue::Int { value: 42 })))
-            .expect("the cell is available")
+            .expect("the run is healthy")
     );
     assert_eq!(
         root.stop(job).unwrap(),
@@ -557,7 +557,7 @@ fn a_stale_stop_leaves_the_next_jobs_queue_untouched() {
     assert!(
         handle
             .inspect(|view| view.report().is_none())
-            .expect("the cell is available"),
+            .expect("the run is healthy"),
         "a conversing root returns no report"
     );
     let job = first
@@ -641,14 +641,14 @@ fn a_reused_helper_keeps_its_thread_and_live_feed() {
     assert!(
         helper
             .inspect(|view| view.report() == Some(&Status::Replied(FOValue::Int { value: 1 })))
-            .expect("the cell is available")
+            .expect("the run is healthy")
     );
     root_handle.steer("follow up".into(), None).unwrap();
     signals.extend(wait_settled(&host));
     assert!(
         helper
             .inspect(|view| view.report() == Some(&Status::Replied(FOValue::Int { value: 2 })))
-            .expect("the cell is available")
+            .expect("the run is healthy")
     );
     assert!(helper.is_live());
     signals.extend(host.feed().drain_pending());

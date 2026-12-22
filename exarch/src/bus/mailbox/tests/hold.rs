@@ -7,12 +7,12 @@ const PARKED: Duration = Duration::from_millis(300);
 fn an_item_in_hand_bars_a_hold_and_a_hold_bars_the_next_item() {
     let mut mailbox = mailbox(Admission::Free);
     let address = mailbox.address().clone();
-    let barrier = &address.0.barrier;
+    let run = address.0.journal.run();
     let exchange = start(&mut mailbox);
-    assert!(barrier.try_hold().is_none(), "the owner holds a lease");
+    assert!(run.try_hold().is_none(), "the owner holds a lease");
     drop(exchange);
     settled(&mut mailbox, false);
-    let hold = barrier.try_hold().expect("a resting owner holds no lease");
+    let hold = run.try_hold().expect("a resting owner holds no lease");
     address.steer("second".into(), None).unwrap();
     std::thread::scope(|scope| {
         let (send, recv) = mpsc::channel();
@@ -22,30 +22,33 @@ fn an_item_in_hand_bars_a_hold_and_a_hold_bars_the_next_item() {
             recv.recv_timeout(PARKED),
             Err(mpsc::RecvTimeoutError::Timeout)
         ));
-        assert!(!address.inspect(|view| view.cell.waiting_for_input).unwrap());
+        address
+            .inspect(|view| assert!(!view.waiting_for_input()))
+            .unwrap();
         drop(hold);
         assert!(
             matches!(recv.recv_timeout(WAIT).unwrap(), Input::Human { text, .. } if text == "second")
         );
     });
-    assert!(barrier.try_hold().is_none(), "the next item is in hand");
+    assert!(run.try_hold().is_none(), "the next item is in hand");
 }
 
 #[test]
 fn a_cut_during_held_park_certification_refuses_the_first_lend() {
     let (_dir, journal, mut root) = journaled(Admission::Free, "seal-held-park");
     let address = root.address().clone();
-    let hold = address.0.barrier.try_hold().unwrap();
+    let run = address.0.journal.run().clone();
+    let hold = run.try_hold().unwrap();
     let post = address.steer("not lent".into(), None).unwrap();
     let dirty = journal.commit(rows("dirty before park")).unwrap().number();
     let cutting = address.clone();
+    let held = run.clone();
     journal.before_sync(move || {
+        assert!(held.is_held());
         cutting
             .inspect(|view| {
-                assert!(cutting.0.barrier.is_held());
-                assert!(
-                    matches!(view.cell.queue.front(), Some(Item::Posted(id, _)) if *id == post)
-                );
+                let desk = view.desk.expect("the owner is parked");
+                assert_eq!(desk.payloads.keys().next(), Some(&post));
             })
             .unwrap();
         cut(&cutting);
@@ -56,7 +59,7 @@ fn a_cut_during_held_park_certification_refuses_the_first_lend() {
     let _timeout = ral_core::process::arm_callback(WAIT, move || cut(&watchdog));
     let boundaries = journal.sync_count();
     assert!(matches!(next(&mut root, false), Next::Ended));
-    assert!(!address.0.barrier.is_held());
+    assert!(!run.is_held());
     assert_eq!(address.queued_posts(), [post]);
     assert_eq!(journal.run().written().unwrap().commit, dirty);
     journal.assert_synced_through(dirty);
@@ -77,7 +80,7 @@ fn revoking_a_release_reports_the_gate_as_it_stood() {
         panic!("expected input")
     };
     assert_eq!(address.revoke(), Some(Gate::Busy));
-    assert!(address.0.barrier.try_hold().is_none());
+    assert!(address.0.journal.run().try_hold().is_none());
     let _input = take_input(hand, Then::Job);
     drop(exchange);
     settled(&mut root, false);
@@ -128,7 +131,7 @@ fn only_an_input_in_hand_or_an_open_job_makes_a_gate_busy() {
         panic!("expected a join")
     };
     assert!(matches!(hand.front(), Some(Unit::Join(_))));
-    assert!(address.0.barrier.try_hold().is_none());
+    assert!(address.0.journal.run().try_hold().is_none());
     assert_eq!(address.revoke(), Some(Gate::Revoked));
     assert_eq!(hand.join().unwrap(), Some(AgentId::new(8)));
     drop(hand);
@@ -138,4 +141,20 @@ fn only_an_input_in_hand_or_an_open_job_makes_a_gate_busy() {
     };
     assert!(matches!(hand.front(), Some(Unit::Command(..))));
     assert_eq!(address.revoke(), Some(Gate::Revoked));
+}
+
+#[test]
+fn a_hold_is_granted_only_while_no_lease_is_out_and_shuts_out_leases() {
+    let mut root = mailbox(Admission::Free);
+    let run = root.address().0.journal.run().clone();
+    let exchange = start(&mut root);
+    assert!(run.try_hold().is_none());
+    drop(exchange);
+    settled(&mut root, false);
+    let hold = run.try_hold().expect("no lease is out");
+    assert!(run.is_held());
+    assert!(run.try_hold().is_none());
+    drop(hold);
+    assert!(!run.is_held());
+    let _exchange = start(&mut root);
 }

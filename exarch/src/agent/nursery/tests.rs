@@ -49,9 +49,7 @@ fn a_join_collects_failures_once_and_keeps_epoch_membership() {
         .deliver_report(Status::Replied(FOValue::Unit))
         .unwrap();
     assert!(!nursery.owing());
-    handle
-        .close(Cause::Ended, None, |id| parent.fleet.registry.get(id))
-        .unwrap();
+    handle.close(Cause::Ended, None).unwrap();
     assert!(!nursery.owing());
     assert!(nursery.holds(handle.id()));
     release.send(()).unwrap();
@@ -94,9 +92,7 @@ fn newest_name_shadows_retained_old_members() {
     let parent = trunk(false);
     let old = parent.fresh_child_named("helper").unwrap();
     let old_address = old.address().clone();
-    old_address
-        .close(Cause::Ended, None, |id| parent.fleet.registry.get(id))
-        .unwrap();
+    old_address.close(Cause::Ended, None).unwrap();
     drop(old);
     let new = parent.fresh_child_named("helper").unwrap();
     let mut nursery = Nursery::default();

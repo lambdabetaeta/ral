@@ -246,14 +246,13 @@ impl Agent {
             }
         };
         let address = self.address().clone();
-        let generation =
-            match address.rebound(system, |id| fleet.registry.get(id), &mut self.body.log) {
-                Ok(generation) => generation,
-                Err(Unavailable::Ended) => return self.ended(),
-                Err(why @ Unavailable::Failed(_)) => {
-                    return RebindOutcome::LogRefused(why.to_string());
-                }
-            };
+        let generation = match address.rebound(system, &mut self.body.log) {
+            Ok(generation) => generation,
+            Err(Unavailable::Ended) => return self.ended(),
+            Err(why @ Unavailable::Failed(_)) => {
+                return RebindOutcome::LogRefused(why.to_string());
+            }
+        };
         self.join_helpers();
         if !self.body.failures.is_empty() {
             self.lose(Loss::Uncertified);

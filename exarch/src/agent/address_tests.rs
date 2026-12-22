@@ -180,7 +180,8 @@ fn a_claimed_surface_declines_without_cancelling_the_current_exchange() {
 }
 
 #[test]
-fn a_poisoned_helper_cuts_only_its_own_root_without_a_report() {
+fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
+    use crate::record::Unavailable;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     let (fleet, parent, mut helper) = family();
     let other = root(&fleet, "other");
@@ -188,14 +189,19 @@ fn a_poisoned_helper_cuts_only_its_own_root_without_a_report() {
     let before = fleet.launch.run_dir().read(crate::record::RECORD).unwrap();
     assert!(
         catch_unwind(AssertUnwindSafe(|| {
-            let _result = helper.transact(|_| panic!("poison the helper"));
+            let _result = helper.inspect(|_| panic!("panic under the run lock"));
         }))
         .is_err()
     );
-    assert!(helper.deliver_report(Status::Stopped).is_err());
-    assert!(!parent.is_live());
-    assert!(other.is_live());
-    assert_eq!(parent.queued_posts(), []);
+    assert!(matches!(
+        helper.deliver_report(Status::Stopped),
+        Err(Unavailable::Failed(_))
+    ));
+    assert!(fleet.registry.root.is_cancelled());
+    for address in [&*parent, &*helper, &*other] {
+        assert!(!address.is_live());
+        assert!(address.home().is_cancelled());
+    }
     assert_eq!(
         fleet.launch.run_dir().read(crate::record::RECORD).unwrap(),
         before
@@ -203,25 +209,11 @@ fn a_poisoned_helper_cuts_only_its_own_root_without_a_report() {
 }
 
 #[test]
-fn a_grandchild_born_during_close_discovery_is_closed_on_the_same_line() {
+fn a_grandchild_born_before_a_close_is_closed_on_the_same_line() {
     let (fleet, parent, helper) = family();
-    let grandchild = std::cell::OnceCell::new();
-    let discovered = std::cell::Cell::new(0);
-    parent
-        .close(Cause::Ended, None, |id| {
-            if id == helper.id() {
-                discovered.set(discovered.get() + 1);
-                assert!(discovered.get() <= 2, "close did not stabilize");
-                grandchild.get_or_init(|| child(&fleet, &helper, "grandchild"));
-            }
-            Some(fleet.registry.get(id).expect("a bound descendant"))
-        })
-        .unwrap();
-    let grandchild = grandchild
-        .into_inner()
-        .expect("the race created a grandchild");
+    let grandchild = child(&fleet, &helper, "grandchild");
+    parent.close(Cause::Ended, None).unwrap();
     let close = fleet.log.closed_at(parent.id()).unwrap();
-    assert_eq!(discovered.get(), 2, "the stale snapshot was retried");
     for address in [&*parent, &*helper, &*grandchild] {
         assert_eq!(fleet.log.closed_at(address.id()), Some(close));
         assert!(address.home().is_cancelled());
@@ -230,46 +222,36 @@ fn a_grandchild_born_during_close_discovery_is_closed_on_the_same_line() {
 }
 
 #[test]
-fn unwinding_a_dismissal_cuts_the_locked_tree_in_lifo_order() {
+fn a_panic_while_dismissing_ends_the_run_without_appending() {
+    use crate::record::Unavailable;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     let (fleet, parent, helper) = family();
     let grandchild = child(&fleet, &helper, "grandchild");
-    let sibling = child(&fleet, &parent, "unlocked");
+    let sibling = child(&fleet, &parent, "sibling");
     let other = root(&fleet, "independent");
     let dir = fleet.launch.run_dir();
     let before = dir.read(crate::record::RECORD).unwrap();
     let seam = fleet.log.emitter(parent.id());
     let syncs = seam.sync_count();
     let unwind = catch_unwind(AssertUnwindSafe(|| {
-        parent.dismiss(
-            &helper,
-            |accepted| {
-                assert!(accepted);
-                panic!("while holding the dismissal cells");
-            },
-            |id| fleet.registry.get(id),
-            || panic!("dismissal must not commit"),
-        )
+        parent.dismiss(&helper, |accepted| {
+            assert!(accepted);
+            panic!("while dismissing");
+        })
     }))
     .unwrap_err();
-    assert_eq!(
-        unwind.downcast_ref::<&str>(),
-        Some(&"while holding the dismissal cells")
-    );
-    for address in [&*parent, &*helper, &*grandchild] {
+    assert_eq!(unwind.downcast_ref::<&str>(), Some(&"while dismissing"));
+    for address in [&*parent, &*helper, &*grandchild, &*sibling, &*other] {
         assert!(matches!(
             address.inspect(|_| ()),
-            Err(crate::record::Unavailable::Ended)
+            Err(Unavailable::Failed(_))
         ));
         assert!(address.home().is_cancelled());
     }
-    assert!(sibling.inspect(|view| !view.is_live()).unwrap());
-    assert!(sibling.home().is_cancelled());
     assert_eq!(seam.sync_count(), syncs);
     assert_eq!(dir.read(crate::record::RECORD).unwrap(), before);
-    assert!(other.is_live());
-    other.steer("unrelated work".into(), None).unwrap();
+    assert!(other.steer("unrelated work".into(), None).is_err());
 }
 
 #[test]
@@ -277,9 +259,7 @@ fn orderly_helper_close_withdraws_unread_mail_and_pays_on_the_same_line() {
     let (fleet, mut parent, helper) = family();
     message(&parent, &helper, "unread");
     let pending = helper.queued_posts();
-    helper
-        .close(Cause::Ended, None, |id| fleet.registry.get(id))
-        .unwrap();
+    helper.close(Cause::Ended, None).unwrap();
     assert_eq!(helper.queued_posts(), []);
     let reader = fleet.log.emitter(helper.id()).reader();
     let (_, commits) = reader.since(None, 0, None).unwrap();

@@ -5,7 +5,7 @@ use crate::agent::engine::Engine;
 use crate::agent::index::{BuiltinIndex, Grants};
 use crate::agent::location::Location;
 use crate::agent::nursery::{Joined, Nursery, Teardown};
-use crate::bus::{AgentAddress, Barrier, FleetBus, Publisher, Run};
+use crate::bus::{AgentAddress, FleetBus, Publisher, Run};
 use crate::enquiry::check_name;
 use crate::failure::{AgentFailure, describe_invalid_agent_name};
 use crate::record::{AgentId, Cause};
@@ -114,19 +114,12 @@ impl PreparedFleet {
     }
 
     pub(super) fn install(self, log: Arc<Run>) -> Arc<Fleet> {
-        let registry = Arc::downgrade(&self.registry);
-        log.bind_cut_wake(move |root| {
-            if let Some(registry) = registry.upgrade() {
-                registry.wake_cut(root);
-            }
-        });
         assert!(self.registry.log.set(log.clone()).is_ok());
         Arc::new(Fleet {
             registry: self.registry,
             launch: self.launch,
             log,
             human: Mutex::default(),
-            barrier: Arc::default(),
             bus: self.bus,
             feed: Mutex::new(Some(self.feed)),
             #[cfg(test)]
@@ -161,7 +154,6 @@ pub(crate) struct Fleet {
     pub(crate) launch: Launch,
     pub(crate) log: Arc<Run>,
     pub(crate) human: Mutex<Nursery>,
-    pub(crate) barrier: Arc<Barrier>,
     pub(crate) bus: Arc<Publisher>,
     feed: Mutex<Option<FleetBus>>,
     #[cfg(test)]
@@ -240,7 +232,7 @@ impl Fleet {
         });
         let founder = super::build::FIRST_ID;
         let name = "fixture".to_owned();
-        let (log, control, _) = Run::found(
+        let (log, _) = Run::found(
             prepared.launch.run_dir(),
             &prepared.registry.root,
             prepared.bus.clone(),
@@ -265,9 +257,7 @@ impl Fleet {
                 admission: crate::bus::Admission::Free,
                 returns: false,
                 journal: fleet.log.emitter(founder),
-                barrier: fleet.barrier.clone(),
             },
-            control,
             None,
         );
         fleet
@@ -412,30 +402,26 @@ impl Registry {
     }
 
     pub(crate) fn exit_root(&self, root: AgentId, cause: Cause) {
-        if let Some(log) = self.log.get() {
-            log.seal_root(root, cause);
+        if let Some(run) = self.log.get() {
+            run.seal_root(root, cause);
         }
         if let Some(address) = self.get(root) {
             address.scope_node().cancel(CancelCause::Cancelled);
         }
-        self.wake_cut(Some(root));
+        if let Some(run) = self.log.get() {
+            run.wake();
+        }
         #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::RootCut);
     }
 
     pub(crate) fn exit_run(&self, cause: RootCause) {
-        if let Some(log) = self.log.get() {
-            log.seal_run();
+        if let Some(run) = self.log.get() {
+            run.seal_run();
         }
         self.root.cancel(cause);
-        self.wake_cut(None);
-    }
-
-    fn wake_cut(&self, root: Option<AgentId>) {
-        for address in self.addresses() {
-            if root.is_none_or(|root| address.root().id() == root) {
-                address.wake();
-            }
+        if let Some(run) = self.log.get() {
+            run.wake();
         }
     }
 

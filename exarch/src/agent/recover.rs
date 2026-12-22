@@ -271,32 +271,33 @@ impl PreparedRun {
 
     #[cfg(test)]
     pub(super) fn drive_found(mut self) -> io::Result<super::Agent> {
-        let mut owner = self
+        let owner = self
             .owners
             .remove(&FIRST_ID)
             .expect("founding has its root");
         let dir = self.fleet.launch.run_dir();
-        let (log, control, commit) = Run::found(
+        let (run, commit) = Run::found(
             dir,
             self.root_scope(),
             self.publisher().clone(),
             owner.started.clone(),
             owner.system.clone(),
         )?;
-        let context = AgentLog::born(log.emitter(FIRST_ID), dir, &owner.started, &commit, None);
-        let mut agent = owner.assemble(self.fleet.install(log), None, context, control, None);
+        let log = AgentLog::born(run.emitter(FIRST_ID), dir, &owner.started, &commit, None);
+        let fleet = self.fleet.install(run);
+        let mailbox = AgentMailbox::new(owner.identity(&fleet, None), None);
+        let (mut agent, engine, _parked) = owner.assemble(fleet, log, mailbox);
         super::testkit::attach(&agent);
-        owner.engine.install(agent.address(), 0);
-        agent.state = super::EngineState::Live {
-            engine: owner.engine,
-        };
+        engine.install(agent.address(), 0);
+        agent.state = super::EngineState::Live { engine };
         Ok(agent)
     }
 
+    /// `folded` is asked once for each owner; a founded root has no control state yet.
     pub(crate) fn assemble(
         self,
         log: Arc<Run>,
-        mut folded: impl FnMut(AgentId) -> (ControlState, Option<Context>),
+        mut folded: impl FnMut(AgentId) -> (Option<ControlState>, Option<Context>),
     ) -> AssembledRun {
         let Self {
             fleet,
@@ -312,12 +313,12 @@ impl PreparedRun {
             owners: BTreeMap::new(),
             handed_off: false,
         };
-        for (id, mut owner) in owners {
+        for (id, owner) in owners {
             if resumed.contains_key(&id) {
                 owner.attempt();
             }
             let (state, context) = folded(id);
-            let initial = pending_seed(&state);
+            let initial = state.as_ref().and_then(pending_seed);
             let parent = owner
                 .started
                 .lineage
@@ -328,10 +329,11 @@ impl PreparedRun {
                 &owner.started,
                 context.expect("an open life has a context"),
             );
-            let agent = owner.assemble(fleet.clone(), parent, log, state, initial);
+            let mailbox = AgentMailbox::new(owner.identity(&fleet, parent), initial);
+            let (agent, engine, parked) = owner.assemble(fleet.clone(), log, mailbox);
             assembled.owners.insert(
                 id,
-                Waiting::new(agent, owner.engine, owner.parked, resumed.get(&id).copied()),
+                Waiting::new(agent, engine, parked, resumed.get(&id).copied()),
             );
         }
         let mut retained = retained;
@@ -357,8 +359,7 @@ impl PreparedRun {
                         .adopt(address, thread);
                 } else {
                     let started = retained.remove(&id).expect("a non-live helper is retained");
-                    let (state, _) = folded(id);
-                    let address = retained_address(&fleet, &parent, id, started, state);
+                    let address = retained_address(&fleet, &parent, id, started);
                     assembled
                         .owners
                         .get_mut(&parent_id)
@@ -398,26 +399,19 @@ fn retained_address(
     parent: &AgentAddress,
     id: AgentId,
     started: Started,
-    state: ControlState,
 ) -> AgentAddress {
     let terms = Parent::of(parent).terms(&fleet.launch.policy, &fleet.registry.root);
-    let mailbox = AgentMailbox::new(
-        AgentIdentity {
-            id,
-            name: started.name.into(),
-            started: Instant::now(),
-            parent: Some(parent.clone()),
-            fuel: terms.fuel,
-            home: terms.home,
-            admission: terms.admission,
-            returns: terms.returns,
-            journal: fleet.log.emitter(id),
-            barrier: fleet.barrier.clone(),
-        },
-        state,
-        None,
-    );
-    mailbox.address().clone()
+    AgentAddress::new(AgentIdentity {
+        id,
+        name: started.name.into(),
+        started: Instant::now(),
+        parent: Some(parent.clone()),
+        fuel: terms.fuel,
+        home: terms.home,
+        admission: terms.admission,
+        returns: terms.returns,
+        journal: fleet.log.emitter(id),
+    })
 }
 
 pub(crate) struct AssembledRun {

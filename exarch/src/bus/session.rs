@@ -5,8 +5,8 @@ use crate::failure::{ContextFailure, ContextOperation, ProviderMessageRole};
 use crate::provider::tools::RAL_TOOL;
 use crate::record::context::{Context, Eviction, Span, checked_call_ids};
 use crate::record::{
-    AgentId, Authored, Commit, Display, EditAuthority, Inherited, LocalRow, LocalTranscript, Locus,
-    NonEmpty, Presentation, QuiesceReason, RECORD, Seeds, Started, ToolResult, Unavailable, Voice,
+    AgentId, Authored, Commit, Display, EditAuthority, Inherited, LocalTranscript, Locus, NonEmpty,
+    Presentation, QuiesceReason, RECORD, Seeds, Started, ToolResult, Unavailable, Voice,
     completion, evidence, fold_transcripts, quiesce_rows,
 };
 use genai::chat::{ChatMessage, ChatRole};
@@ -79,13 +79,11 @@ impl AgentLog {
     }
 
     #[cfg(test)]
-    pub(crate) fn for_test(
-        id: AgentId,
-        model: &str,
-    ) -> io::Result<(Self, crate::record::ControlState)> {
+    pub(crate) fn for_test(id: AgentId, model: &str) -> io::Result<Self> {
         use super::{FleetBus, Run};
         use crate::record::{
-            Decision, Lineage, LocalControl, LocalPost, LocalSender, PostId, Selected, Verb,
+            Decision, Lineage, LocalControl, LocalPost, LocalRow, LocalSender, PostId, Selected,
+            Verb,
         };
         let dir = OwnDir::for_test("agent-log")?;
         let root = ral_core::process::SessionScope::default();
@@ -96,7 +94,7 @@ impl AgentLog {
             selected: Selected::for_test(model),
             grants: RecordedGrants::default(),
         };
-        let (run, mut state, mut commit) = Run::found(
+        let (run, mut commit) = Run::found(
             &dir,
             &root,
             FleetBus::session().0,
@@ -107,12 +105,12 @@ impl AgentLog {
         if id != owner {
             started.lineage = Lineage::New { actor: owner };
             started.name = format!("test-{id}");
-            let command = run.emitter(owner).local(
+            let command = run.lock()?.local(
+                owner,
                 NonEmpty::one(LocalRow::Control(LocalControl::Posted(LocalPost {
                     sender: LocalSender::Command(Verb::New { name: None }),
                     text: "/new".into(),
                 }))),
-                Some(&mut state),
                 None,
                 None,
             )?;
@@ -124,16 +122,15 @@ impl AgentLog {
                 system: String::new(),
                 rows: Vec::new(),
             };
-            let mut born = run.decide(hatch, [(owner, &mut state)], None, None)?;
+            let mut born = run.write(hatch, None)?;
             commit = born.commits.pop().expect("newborn slice");
-            state = born.born.expect("newborn state");
             run.certify(commit.number())?;
         }
         let seam = run.emitter(id);
         seam.attach(started.name.clone(), None, None, &home)?;
         let mut log = Self::born(seam, &dir, &started, &commit, None);
         log.fixture = Some((dir, home));
-        Ok((log, state))
+        Ok(log)
     }
 
     #[cfg(test)]
@@ -161,7 +158,7 @@ impl AgentLog {
     }
 
     pub fn id(&self) -> AgentId {
-        self.seam.reader().agent()
+        self.seam.id()
     }
 
     pub fn grants(&self) -> &RecordedGrants {
@@ -438,21 +435,15 @@ impl AgentLog {
             .unwrap_or_else(|why| panic!("model fold refused a recorded slice: {why}"));
     }
 
-    /// An opening that imports `note`, over the control state a scan of the run gives.
+    /// An opening that imports `note`.
     #[cfg(test)]
     pub(crate) fn import_note(&mut self, note: ChatMessage) -> Result<(), Unavailable> {
         let id = self.id();
-        let dir = self.context.run_dir();
-        let mut tree = crate::record::recover::scan(dir.open_update(RECORD).unwrap(), dir).unwrap();
-        let held = [(id, &mut tree.agents.get_mut(&id).unwrap().control)];
         let run = self.seam.run().clone();
-        drop(run.decide_by(
-            id,
-            |pre| pre.open(id, None, note, Vec::new(), None),
-            held,
-            Some(&mut self.context),
-            None,
-        )?);
+        let at = crate::app::now_unix_ms();
+        drop(run.write_built(id, Some(&mut self.context), at, |pre| {
+            pre.open(id, None, note, Vec::new(), None)
+        })?);
         Ok(())
     }
 
@@ -506,12 +497,7 @@ impl AgentLog {
 
     /// Commit a line of this agent's rows; the append admits and folds them.
     pub(crate) fn record_line(&mut self, rows: NonEmpty<Authored>) -> Result<Commit, Unavailable> {
-        self.seam.local(
-            rows.map(LocalRow::Authored),
-            None,
-            Some(&mut self.context),
-            None,
-        )
+        self.seam.transcribe(rows, &mut self.context)
     }
 }
 

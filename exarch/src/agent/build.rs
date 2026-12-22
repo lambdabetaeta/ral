@@ -11,10 +11,10 @@ use crate::agent::nursery::Nursery;
 use crate::agent::spawn::{Parked, park};
 use crate::agent::{Admission, Agent, Body, EngineState, gauge, nudge};
 use crate::app::{SCRATCH_VAR, Scratch, guest_scratch_env};
-use crate::bus::{AgentAddress, AgentIdentity, AgentLog, AgentMailbox, Input};
+use crate::bus::{AgentAddress, AgentIdentity, AgentLog, AgentMailbox};
 use crate::failure::EngineStep;
 use crate::provider::{Provider, Toolset};
-use crate::record::{AgentId, ControlState, Lineage, PostId, Started};
+use crate::record::{AgentId, Lineage, Started};
 use crate::shell_eval::builtins;
 use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::GrantStack;
@@ -266,7 +266,7 @@ pub(super) struct PreparedAgent {
     pub(super) started: Started,
     pub(super) system: String,
     pub(super) terms: Terms,
-    name: Option<Name>,
+    name: Name,
     pub(super) engine: Engine,
     pub(super) provider: Arc<Provider>,
     pub(super) parked: Parked,
@@ -315,7 +315,7 @@ impl PreparedAgent {
             },
             system,
             terms,
-            name: Some(name),
+            name,
             engine,
             provider,
             parked,
@@ -323,40 +323,37 @@ impl PreparedAgent {
     }
 
     pub(super) fn attempt(&self) {
-        self.name.as_ref().expect("unbound owner").attempt(self.id);
+        self.name.attempt(self.id);
     }
 
+    /// What the bus knows of this owner, born now.
+    pub(super) fn identity(&self, fleet: &Fleet, parent: Option<AgentAddress>) -> AgentIdentity {
+        AgentIdentity {
+            id: self.id,
+            name: Arc::clone(self.name.as_arc()),
+            started: Instant::now(),
+            parent,
+            fuel: self.terms.fuel,
+            home: self.terms.home.clone(),
+            admission: self.terms.admission,
+            returns: self.terms.returns,
+            journal: fleet.log.emitter(self.id),
+        }
+    }
+
+    /// Bind the name to `mailbox` and release what the thread has yet to take up.
     pub(super) fn assemble(
-        &mut self,
+        self,
         fleet: Arc<Fleet>,
-        parent: Option<AgentAddress>,
         log: AgentLog,
-        state: ControlState,
-        initial: Option<(PostId, Input)>,
-    ) -> Agent {
-        let name = self.name.as_ref().expect("unbound owner");
-        let mailbox = AgentMailbox::new(
-            AgentIdentity {
-                id: self.id,
-                name: Arc::clone(name.as_arc()),
-                started: Instant::now(),
-                parent,
-                fuel: self.terms.fuel,
-                home: self.terms.home.clone(),
-                admission: self.terms.admission,
-                returns: self.terms.returns,
-                journal: log.seam().clone(),
-                barrier: Arc::clone(&fleet.barrier),
-            },
-            state,
-            initial,
-        );
-        fleet.registry.bind(name, mailbox.address());
-        Agent {
+        mailbox: AgentMailbox,
+    ) -> (Agent, Engine, Parked) {
+        fleet.registry.bind(&self.name, mailbox.address());
+        let agent = Agent {
             mailbox,
             body: Body {
                 log,
-                client: self.provider.clone(),
+                client: self.provider,
                 nursery: Nursery::default(),
                 reply: None,
                 failures: Vec::new(),
@@ -368,8 +365,9 @@ impl PreparedAgent {
             state: EngineState::Replacing,
             losses: 0,
             fleet,
-            _name: self.name.take().expect("owner takes its bound name"),
-        }
+            _name: self.name,
+        };
+        (agent, self.engine, self.parked)
     }
 }
 

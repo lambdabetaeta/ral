@@ -1,10 +1,28 @@
 use super::*;
+use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-fn queue_is_mail(address: &AgentAddress) {
-    let queued = address.queued_posts();
+/// Every pending post has its payload either on the desk or in `lent`.
+fn assert_queue_is_mail(address: &AgentAddress, lent: &VecDeque<Unit>) {
     address
-        .inspect(|view| assert!(view.mail().pending().map(|(id, _)| id).eq(queued)))
+        .inspect(|view| {
+            let desk = view.desk.expect("a live owner has its desk");
+            let lent: Vec<_> = lent
+                .iter()
+                .flat_map(|unit| match unit {
+                    Unit::Input(inputs) => inputs.iter().map(|(id, _)| *id).collect(),
+                    Unit::Command(id, _) => vec![*id],
+                    Unit::Join(_) => Vec::new(),
+                })
+                .collect();
+            let pending: Vec<_> = view.mail().pending().map(|(id, _)| id).collect();
+            assert!(desk.payloads.keys().all(|id| pending.contains(id)));
+            assert!(
+                pending
+                    .iter()
+                    .all(|id| desk.payloads.contains_key(id) != lent.contains(id))
+            );
+        })
         .unwrap();
 }
 
@@ -19,21 +37,21 @@ fn queue_restoration_matches_the_fold_after_takes_recalls_and_unwinds() {
             .unwrap();
         address.command(Command::Read(Read::Resources)).unwrap();
         address.steer(format!("later {round}"), None).unwrap();
-        queue_is_mail(&address);
+        assert_queue_is_mail(&address, &VecDeque::new());
         let mut hand = root.drain();
-        queue_is_mail(&address);
+        assert_queue_is_mail(&address, &hand.units);
         if round % 2 == 0 {
             let _ = hand.take(Then::Nothing, Vec::new()).unwrap().unwrap();
         } else {
             address.recall().unwrap();
         }
-        queue_is_mail(&address);
+        assert_queue_is_mail(&address, &hand.units);
         drop(hand);
         drop(drain(&mut root));
-        queue_is_mail(&address);
+        assert_queue_is_mail(&address, &VecDeque::new());
         let replayed = journal.replayed_for_test();
         address
-            .inspect(|view| assert_eq!(view.cell.control, replayed))
+            .inspect(|view| assert_eq!(view.control, &replayed))
             .unwrap();
     }
 }
@@ -45,36 +63,88 @@ fn a_join_does_not_split_a_human_run() {
     address.steer("first".into(), None).unwrap();
     address.queue_join(AgentId::new(19));
     address.steer("second".into(), None).unwrap();
-    assert!(matches!(take(&mut root).0, Input::Human { text, .. } if text == "first\nsecond"));
     let Next::Hand(mut hand) = next(&mut root, false) else {
         panic!("expected join")
     };
     assert_eq!(hand.join().unwrap(), Some(AgentId::new(19)));
+    drop(hand);
+    assert!(matches!(take(&mut root).0, Input::Human { text, .. } if text == "first\nsecond"));
 }
 
 #[test]
-fn a_poisoned_cell_cuts_its_root_without_appending() {
-    let parent = mailbox(Admission::Free);
-    let child = helper_of(parent.address(), "pending", WAIT);
-    let child = child.address();
-    let before = child.0.journal.run().written().unwrap();
+fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
+    let (publisher, _feed) = FleetBus::session();
+    let dir = OwnDir::for_test("run-lock-poison").unwrap();
+    let scope = SessionScope::default();
+    let (run, _) = Run::found(
+        &dir,
+        &scope,
+        publisher,
+        started("root", Lineage::Found { resumable: false }),
+        "system".into(),
+    )
+    .unwrap();
+    let mut first = attach(run.emitter(AgentId::new(0)), Admission::Free, scope.child());
+    let actor = first.address().clone();
+    let command = actor
+        .command(Command::Read(Read::Hatch {
+            memory: Memory::Amnemon,
+            name: None,
+        }))
+        .unwrap();
+    let Next::Hand(hand) = next(&mut first, false) else {
+        panic!("expected a command")
+    };
+    let id = run.allocate().unwrap();
+    let identity = AgentIdentity {
+        id,
+        name: "second".into(),
+        started: Instant::now(),
+        parent: None,
+        fuel: 0,
+        home: scope.child(),
+        admission: Admission::Free,
+        returns: false,
+        journal: run.emitter(id),
+    };
+    let (second, _) = actor
+        .birth(
+            identity,
+            started("second", Lineage::New { actor: actor.id() }),
+            None,
+            Some(command),
+            None,
+            Vec::new(),
+            "system".into(),
+        )
+        .unwrap();
+    drop(hand);
+    let second = second.address();
+    let written = || dir.read(crate::record::RECORD).unwrap();
+    let before = written();
     assert!(
         catch_unwind(AssertUnwindSafe(
-            || child.transact(|_| panic!("cell unwind"))
+            || second.inspect(|_| panic!("unwind under the run lock"))
         ))
         .is_err()
     );
-    assert!(!parent.address().is_live());
-    assert!(matches!(child.inspect(|_| ()), Err(Unavailable::Ended)));
+    for root in [&actor, second] {
+        assert!(!root.is_live());
+        assert!(root.home().is_cancelled());
+        assert!(matches!(root.inspect(|_| ()), Err(Unavailable::Failed(_))));
+        assert!(matches!(
+            root.steer("refused".into(), None),
+            Err(Refused::Failed(_))
+        ));
+    }
     assert!(matches!(
-        child.0.journal.fault().unwrap().cause(),
-        Cause::Recording(RecordingFailure::CellPoisoned(_))
+        second.0.journal.fault().unwrap().cause(),
+        Cause::Recording(RecordingFailure::Recording {
+            stage: RecordingStage::Append,
+            ..
+        })
     ));
-    assert_eq!(child.0.journal.run().written().unwrap(), before);
-    assert!(matches!(
-        parent.address().steer("refused".into(), None),
-        Err(Refused::Ended)
-    ));
+    assert_eq!(written(), before);
 }
 
 #[test]
@@ -84,45 +154,26 @@ fn dismissal_reports_the_written_decision_before_sync_failure() {
     let child = helper_of(actor, "pending", WAIT);
     let helper = child.address();
     journal.before_sync(|| Err(std::io::Error::other("dismissal sync failed")));
-    let mut committed = false;
-    let result = actor.dismiss(
-        helper,
-        |_| rows("dismiss"),
-        |_| None,
-        || {
-            assert!(!helper.is_live());
-            assert!(helper.0.journal.closed_at().is_some());
-            assert!(actor.inspect(|_| ()).is_ok());
-            committed = true;
-        },
-    );
-    assert!(committed);
-    assert!(matches!(result, Err(Unavailable::Failed(_))));
+    let result = actor.dismiss(helper, |_| rows("dismiss"));
+    assert!(matches!(
+        result,
+        Err(DismissError::Uncertified(Unavailable::Failed(_)))
+    ));
+    assert!(!helper.is_live());
+    assert!(helper.0.journal.closed_at().is_some());
+    assert!(actor.inspect(|_| ()).is_ok());
 }
 
 #[test]
 fn inspection_does_not_notify_but_poison_does() {
     let root = mailbox(Admission::Free);
     let address = root.address();
-    let notifications = || address.0.notifications.load(Ordering::Relaxed);
+    let notifications = || address.0.journal.run().notifications();
     let before = notifications();
     address.inspect(|_| ()).unwrap();
     assert_eq!(notifications(), before);
     assert!(catch_unwind(AssertUnwindSafe(|| address.inspect(|_| panic!("unwind")))).is_err());
     assert!(notifications() > before);
-}
-
-#[cfg(debug_assertions)]
-#[test]
-fn a_locked_helper_cannot_enter_its_parent_cell() {
-    let parent = mailbox(Admission::Free);
-    let child = helper_of(parent.address(), "pending", WAIT);
-    let entered = catch_unwind(AssertUnwindSafe(|| {
-        child
-            .address()
-            .inspect(|_| parent.address().inspect(|_| ()))
-    }));
-    assert!(entered.is_err());
 }
 
 #[test]

@@ -453,7 +453,6 @@ fn dressed_batch(run: &OwnDir) -> Host {
 
 fn tree(run: &OwnDir) -> Host {
     let root = dressed_owner(run);
-    let registry = &root.fleet.registry;
     let first = testkit::marshalled_child(&root, "first", "`inherit");
     first
         .address()
@@ -465,17 +464,10 @@ fn tree(run: &OwnDir) -> Host {
     root.address()
         .message(first.address(), "a second task".into(), |_| rows.clone())
         .unwrap();
-    first
-        .address()
-        .close(Cause::Ended, None, |id| registry.get(id))
-        .unwrap();
+    first.address().close(Cause::Ended, None).unwrap();
     drop(first);
     let second = testkit::marshalled_child(&root, "second", "`inherit");
-    assert!(
-        root.address()
-            .dismiss(second.address(), |_| rows, |id| registry.get(id), || {})
-            .unwrap()
-    );
+    assert!(root.address().dismiss(second.address(), |_| rows).unwrap());
     drop(second);
     testkit::host(root)
 }

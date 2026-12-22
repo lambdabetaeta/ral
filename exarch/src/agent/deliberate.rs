@@ -105,7 +105,7 @@ impl Agent {
             let exchange = exchange.clone();
             move |request| {
                 if matches!(request, Submission::Model) {
-                    recorder.sync().map_err(|why| why.failure())?;
+                    recorder.certify().map_err(|why| why.failure())?;
                 }
                 let active = recorder
                     .with_admission(&home, || !exchange.is_cancelled())
@@ -178,10 +178,10 @@ impl Agent {
         else {
             return Err(error.into());
         };
-        self.mailbox.try_transact(|txn| {
-            *listed = txn.model().window();
-            limit.map_or(Ok(false), |limit| txn.narrow(model, limit))
-        })?;
+        *listed = self.address().inspect(|view| view.model().window())?;
+        if let Some(limit) = *limit {
+            self.address().narrow_window(model, limit)?;
+        }
         if retried || exchange.is_cancelled() || !self.force_eviction() {
             return Err(error.into());
         }

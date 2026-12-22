@@ -34,7 +34,7 @@ fn dropping_a_host_cuts_and_joins_every_root_without_closing_their_lives() {
     assert!(fleet.join_children().is_empty(), "drop consumes every join");
 }
 
-/// A lent hand's activity clears only at its actor's next `next_with`, so idleness is awaited.
+/// A lent hand's activity clears only when its actor next calls `next`, so idleness is awaited.
 fn idle_hold(host: &Host) -> crate::bus::Hold {
     let deadline = Instant::now() + WAIT;
     loop {
@@ -763,7 +763,7 @@ fn rebind_engine_ends_a_root_whose_log_refuses_the_new_prompt() {
 }
 
 #[test]
-#[should_panic(expected = "rebind_engine requires a Hold taken from this Host's fleet barrier")]
+#[should_panic(expected = "rebind_engine requires a Hold taken from this Host")]
 fn rebind_engine_panics_on_foreign_hold() {
     let host_a = testkit::host(trunk(false));
     let host_b = testkit::host(trunk(false));

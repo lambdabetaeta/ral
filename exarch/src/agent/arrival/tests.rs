@@ -363,9 +363,7 @@ fn join_collects_failures_without_a_model_prompt() {
     }));
     session.body.nursery.adopt(handle, joined);
     assert!(session.owing(), "the admitted task still owes an answer");
-    helper
-        .close(Cause::Ended, None, |id| session.fleet.registry.get(id))
-        .unwrap();
+    helper.close(Cause::Ended, None).unwrap();
     join(&mut session.body, helper.id());
     assert!(!session.body.nursery.holds(helper.id()));
     assert!(!session.owing());

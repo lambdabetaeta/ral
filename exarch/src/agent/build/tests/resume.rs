@@ -53,7 +53,7 @@ fn resumed_agent_keeps_completed_turns_and_adds_an_opening_note() {
     let dir = tmp("resume-agent");
     let mut root = founded(&dir, "resume-agent");
     close_exchange(&mut root, "before the crash", "saved answer");
-    root.seam().sync().unwrap();
+    root.seam().certify().unwrap();
     let before = root.rendered_messages();
     let bytes = dir.read(RECORD).unwrap().len() as u64;
     drop(root);
@@ -93,10 +93,7 @@ fn resume_allocates_above_closed_and_open_heads() {
     let root = founded(&dir, "resume-ids");
     let helper = root.fresh_child_named("old-helper").unwrap();
     let id = helper.id();
-    helper
-        .address()
-        .close(Cause::Ended, None, |id| root.fleet.registry.get(id))
-        .unwrap();
+    helper.address().close(Cause::Ended, None).unwrap();
     let closed = dir.read(RECORD).unwrap();
     drop((helper, root));
     assert_eq!(
@@ -120,35 +117,26 @@ fn a_poisoned_rebind_cuts_without_an_epoch_and_the_tree_resumes() {
     let grandchild = child.fresh_child_named("grandchild").unwrap();
     let ids = [parent.id(), child.id(), grandchild.id()];
     let address = parent.address().clone();
-    let fleet = parent.fleet.clone();
     let prefix = dir.read(RECORD).unwrap();
     let syncs = parent.seam().sync_count();
-    let pending = child.address().queued_posts();
-    let resolve = |id| {
-        if id == grandchild.id() {
-            let unwind = catch_unwind(AssertUnwindSafe(|| {
-                grandchild
-                    .address()
-                    .transact(|_| panic!("poison after discovery"))
-            }))
-            .unwrap_err();
-            assert_eq!(
-                unwind.downcast_ref::<&str>(),
-                Some(&"poison after discovery")
-            );
-        }
-        Some(fleet.registry.get(id).expect("bound descendant"))
-    };
+    let unwind = catch_unwind(AssertUnwindSafe(|| {
+        grandchild
+            .address()
+            .inspect(|_| panic!("panic under the run lock"))
+    }))
+    .unwrap_err();
+    assert_eq!(
+        unwind.downcast_ref::<&str>(),
+        Some(&"panic under the run lock")
+    );
     assert!(matches!(
-        address.rebound("must not install".into(), resolve, &mut parent.body.log),
-        Err(Unavailable::Ended)
+        address.rebound("must not install".into(), &mut parent.body.log),
+        Err(Unavailable::Failed(_))
     ));
-    assert_eq!(parent.generation(), 0);
-    assert_eq!(child.address().queued_posts(), pending);
-    assert!(address.inspect(|view| !view.is_live()).unwrap());
+    assert!(!address.is_live());
     assert!(address.home().is_cancelled());
     assert_eq!(parent.seam().sync_count(), syncs);
-    drop((grandchild, child, parent, fleet));
+    drop((grandchild, child, parent));
     assert_eq!(dir.read(RECORD).unwrap(), prefix);
 
     let host = resume(&dir, "resume-poisoned-rebind");

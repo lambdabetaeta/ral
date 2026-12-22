@@ -34,7 +34,7 @@ fn accept_routes_birth_sync_commit_records_and_transient_in_feed_order() {
     let id = AgentId::new(0);
     let dir = ral_core::own::OwnDir::for_test("bus-sink").unwrap();
     let scope = ral_core::process::SessionScope::default();
-    let (run, _, _) = Run::found(
+    let (run, _) = Run::found(
         &dir,
         &scope,
         publisher,
@@ -65,7 +65,7 @@ fn accept_routes_birth_sync_commit_records_and_transient_in_feed_order() {
             ],
         })
         .unwrap();
-    recorder.sync().unwrap();
+    recorder.certify().unwrap();
     recorder.transient(Transient::Boundary);
 
     #[derive(Default)]

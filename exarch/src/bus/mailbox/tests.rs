@@ -1,7 +1,11 @@
 use super::*;
-use crate::bus::{FleetBus, Run, commits};
-use crate::record::{Control, Forensic, Lineage, Record, Started};
+use crate::bus::post::Source;
+use crate::bus::{FleetBus, Lease, Run, ScheduleId, commits};
+use crate::failure::{RecordingFailure, RecordingStage};
+use crate::provider::Selected;
+use crate::record::{Cause, Control, Forensic, JobId, Lineage, Record, Started};
 use ral_core::own::{OwnDir, TestDir};
+use ral_core::process::CancelCause;
 use ral_core::process::SessionScope;
 use ral_core::protocol::RecordedGrants;
 use ral_core::test_helper::eventually;
@@ -32,16 +36,14 @@ fn started(name: &str, lineage: Lineage) -> Started {
 }
 
 fn mailbox(admission: Admission) -> AgentMailbox {
-    let journal = Recorder::none();
-    let state = journal.replayed_for_test();
-    attach(journal, admission, SessionScope::default().child(), state)
+    attach(Recorder::none(), admission, SessionScope::default().child())
 }
 
 fn journaled(admission: Admission, label: &str) -> (TestDir, Recorder, AgentMailbox) {
     let (publisher, _feed) = FleetBus::session();
     let dir = OwnDir::for_test(label).unwrap();
     let scope = SessionScope::default();
-    let (run, state, _) = Run::found(
+    let (run, _) = Run::found(
         &dir,
         &scope,
         publisher,
@@ -50,16 +52,11 @@ fn journaled(admission: Admission, label: &str) -> (TestDir, Recorder, AgentMail
     )
     .unwrap();
     let journal = run.emitter(AgentId::new(0));
-    let mailbox = attach(journal.clone(), admission, scope.child(), state);
+    let mailbox = attach(journal.clone(), admission, scope.child());
     (dir, journal, mailbox)
 }
 
-fn attach(
-    journal: Recorder,
-    admission: Admission,
-    home: ScopeNode,
-    state: ControlState,
-) -> AgentMailbox {
+fn attach(journal: Recorder, admission: Admission, home: ScopeNode) -> AgentMailbox {
     journal.attach("root".into(), None, None, &home).unwrap();
     AgentMailbox::new(
         AgentIdentity {
@@ -72,9 +69,7 @@ fn attach(
             admission,
             returns: false,
             journal,
-            barrier: Arc::default(),
         },
-        state,
         None,
     )
 }
@@ -97,34 +92,28 @@ fn helper_of(parent: &AgentAddress, text: &str, idle: Duration) -> AgentMailbox 
         admission: Admission::Parent { idle },
         returns: true,
         journal: journal.clone(),
-        barrier: parent.0.barrier.clone(),
     };
     let task = AgentMessage {
         from: parent.id(),
         from_name: parent.name().into(),
         text: text.into(),
     };
-    let mut helper = None;
-    let commit = parent
+    let (helper, commit) = parent
         .birth(
+            terms,
             started(
                 "helper",
                 Lineage::Helper {
                     parent: parent.id(),
                 },
             ),
-            id,
             Some(task),
             None,
             None,
             rows("spawn").into_iter().collect(),
             "system".into(),
-            |state, _, input| {
-                helper = Some(AgentMailbox::new(terms, state, input));
-            },
         )
         .unwrap();
-    let helper = helper.unwrap();
     run.certify(commit.number()).unwrap();
     journal
         .attach(
@@ -147,14 +136,18 @@ fn peer_message(target: &AgentAddress, text: &str) {
 }
 
 fn cut(address: &AgentAddress) {
-    let (root, home) = &address.0.root;
-    address.0.journal.run().seal_root(*root, Cause::Cancelled);
-    home.cancel(CancelCause::Cancelled);
-    address.0.notify();
+    let root = address.root();
+    address
+        .0
+        .journal
+        .run()
+        .seal_root(root.id(), Cause::Cancelled);
+    root.scope_node().cancel(CancelCause::Cancelled);
+    address.wake();
 }
 
 fn next(mailbox: &mut AgentMailbox, owing: bool) -> Next<'_> {
-    mailbox.next_with(owing, |_| None)
+    mailbox.next(owing)
 }
 
 fn booking_of(address: &AgentAddress, post: PostId) -> Option<u64> {

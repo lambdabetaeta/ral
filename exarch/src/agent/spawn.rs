@@ -5,15 +5,15 @@ use super::fleet::{Fleet, PreparedFleet};
 use super::nursery::{Joined, Teardown};
 use super::{Agent, Body, EngineState, engine::Engine};
 use crate::bus::{
-    AgentAddress, AgentLog, AgentMessage, Hand, InheritanceSeeds, Input, Then, WORKER_PANIC_PREFIX,
-    panic_msg,
+    AgentAddress, AgentLog, AgentMessage, DismissError, Hand, InheritanceSeeds, Then,
+    WORKER_PANIC_PREFIX, panic_msg,
 };
 use crate::enquiry::{Selection, Start};
 use crate::failure::{AgentFailure, ExarchFailure};
 use crate::provider::Provider;
 use crate::record::{
-    AgentId, Cause, Commit, ControlState, Display, EnquiryAction, Forensic, Inherited, Lineage,
-    Memory, NonEmpty, PostId, Presentation, Resumed, Transient, Unavailable, act_line,
+    AgentId, Cause, Display, EnquiryAction, Forensic, Inherited, Lineage, Memory, NonEmpty, PostId,
+    Presentation, Resumed, Transient, Unavailable, act_line,
 };
 use ral_core::error::Error;
 use ral_core::fact::Reason;
@@ -261,7 +261,7 @@ fn unavailable(why: &Unavailable) -> Error {
     Error::new(Reason::host(&ExarchFailure::Recording(why.failure())))
 }
 
-/// An attempted birth keeps its root safe even if the append panics before binding.
+/// A recorded birth whose owner never starts cuts its root.
 struct BirthGuard<'a> {
     fleet: &'a Fleet,
     id: AgentId,
@@ -457,60 +457,45 @@ fn birth(
     let id = child.id;
     let helper = task.is_some();
     child.attempt();
-    let started = child.started.clone();
-    let (snapshot, seeds) = inherited.map_or((None, None), |(snapshot, seeds)| {
-        (Some(snapshot), Some(seeds))
-    });
-    let system = child.system.clone();
-    let home = child.terms.home.clone();
-    let mut child = Some(child);
-    let mut waiting = None;
+    let (snapshot, seeds) = inherited.unzip();
     let mut rollback = BirthGuard {
         fleet,
         id,
         root: if helper { actor.root().id() } else { id },
-        home,
+        home: child.terms.home.clone(),
         armed: true,
     };
-    let adopt = |control: ControlState, commit: Commit, slot: Option<(PostId, Input)>| {
-        let prepared = child.as_mut().expect("unbound child");
-        let log = AgentLog::born(
-            fleet.log.emitter(id),
-            fleet.launch.run_dir(),
-            &prepared.started,
-            &commit,
-            seeds,
-        );
-        let parent = helper.then(|| actor.clone());
-        let agent = prepared.assemble(fleet.clone(), parent, log, control, slot);
-        let PreparedAgent { engine, parked, .. } = child.take().expect("bound child");
-        let address = agent.address().clone();
-        let owner = waiting.insert(Waiting::new(agent, engine, parked, None));
-        let thread = owner.take_thread();
-        if helper {
-            body.nursery.adopt(address, thread);
-        } else {
-            fleet.adopt(address, thread);
-        }
-    };
-    let commit = match actor.birth(
-        started,
-        id,
+    let (mailbox, commit) = match actor.birth(
+        child.identity(fleet, helper.then(|| actor.clone())),
+        child.started.clone(),
         task,
         take,
         snapshot.as_ref().map(|rows| (rows, body.log.context_mut())),
         rows,
-        system,
-        adopt,
+        child.system.clone(),
     ) {
-        Ok(commit) => commit,
+        Ok(born) => born,
         Err(Unavailable::Ended) if take.is_some() => return Ok(None),
         Err(why) => return Err(BirthError::Refused(unavailable(&why))),
     };
-    let owner = waiting
-        .as_mut()
-        .expect("the committed owner is adopted under the actor's cell");
+    let log = AgentLog::born(
+        fleet.log.emitter(id),
+        fleet.launch.run_dir(),
+        &child.started,
+        &commit,
+        seeds,
+    );
+    let (agent, engine, parked) = child.assemble(fleet.clone(), log, mailbox);
+    let mut owner = Waiting::new(agent, engine, parked, None);
     let address = owner.agent().address().clone();
+    let thread = owner.take_thread();
+    if helper {
+        body.nursery.adopt(address.clone(), thread);
+    } else {
+        fleet.adopt(address.clone(), thread);
+    }
+    #[cfg(any(test, feature = "test-util"))]
+    crate::crash::hit(crate::crash::Point::BirthBound);
     let activated = fleet
         .log
         .certify(commit.number())
@@ -525,28 +510,34 @@ fn birth(
     Ok(Some(address))
 }
 
+/// `true` once the helper's close is written and certified, `false` if it had
+/// already ended.
 pub(crate) fn dismiss(
     fleet: &Fleet,
     actor: &AgentAddress,
     body: &mut Body,
     helper: &AgentAddress,
     rows: impl FnOnce(bool) -> NonEmpty<Presentation>,
-    committed: impl FnOnce(),
-) -> Result<(), Unavailable> {
+) -> Result<bool, DismissError> {
     let id = helper.id();
     let dismissed = if body.nursery.holds(id) {
-        actor.dismiss(helper, rows, |id| fleet.registry.get(id), committed)?
+        actor.dismiss(helper, rows)?
     } else {
-        drop(body.log.seam().commit(rows(false))?);
+        drop(
+            body.log
+                .seam()
+                .commit(rows(false))
+                .map_err(DismissError::Unwritten)?,
+        );
         false
     };
     if !dismissed && let Some(close) = fleet.log.closed_at(id) {
-        fleet.log.certify(close)?;
+        fleet.log.certify(close).map_err(DismissError::Unwritten)?;
         helper.scope_node().cancel(CancelCause::Cancelled);
         helper.wake();
     }
     body.failures.extend(body.nursery.join(id));
-    Ok(())
+    Ok(dismissed)
 }
 
 #[cfg(test)]

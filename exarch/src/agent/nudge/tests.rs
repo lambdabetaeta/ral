@@ -2,9 +2,7 @@ use super::*;
 use crate::record::AgentId;
 
 fn fresh_log() -> AgentLog {
-    AgentLog::for_test(AgentId::new(0), "test")
-        .expect("session log")
-        .0
+    AgentLog::for_test(AgentId::new(0), "test").expect("session log")
 }
 
 fn facts() -> Facts {

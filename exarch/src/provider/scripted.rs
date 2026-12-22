@@ -213,7 +213,7 @@ mod tests {
         };
         let refuse: Admission = Arc::new(|submission| {
             assert!(matches!(submission, Submission::Model));
-            Err(RecordingFailure::CellPoisoned(1u64.into()))
+            Err(RecordingFailure::Ended)
         });
         let refused = provider.complete(
             request,

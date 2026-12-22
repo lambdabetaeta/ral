@@ -32,15 +32,7 @@ fn actor_body(fleet: &Fleet, actor: &AgentAddress) -> crate::agent::Body {
 fn set_enquiries_provider(enquiries: &mut Dispatch<'_>, provider: Arc<Provider>) {
     enquiries
         .address
-        .try_transact(|txn| {
-            txn.commit(
-                crate::record::NonEmpty::one(crate::record::LocalControl::ModelChanged {
-                    selected: provider.selected().clone(),
-                }),
-                vec![],
-            )
-        })
-        .map(drop)
+        .set_model_for_test(provider.selected().clone())
         .unwrap();
     enquiries.body.client = provider;
 }
@@ -59,7 +51,7 @@ fn agent_start_records_the_parent_task_and_reports_its_reply() {
         ));
         set_enquiries_provider(enquiries, provider);
 
-        let hold = fleet.barrier.try_hold().expect("the fixture is idle");
+        let hold = fleet.log.try_hold().expect("the fixture is idle");
         let syncs = enquiries.body.log.seam().sync_count();
         let answer = with_parent(enquiries, |enquiries, parent| {
             enquiries.ask(start_req(parent, TASK, "helper"))
@@ -144,20 +136,17 @@ fn a_birth_overtaken_after_adoption_neither_attaches_nor_takes_its_task() {
                     } else {
                         assert!(
                             actor
-                                .dismiss(
-                                    &helper,
-                                    |accepted| {
-                                        assert!(accepted);
-                                        NonEmpty::one(
-                                            Forensic::SystemNote {
-                                                text: "dismiss parked helper".into(),
-                                            }
-                                            .into(),
-                                        )
-                                    },
-                                    |id| fleet.registry.get(id),
-                                    || sealed.send(()).unwrap(),
-                                )
+                                .dismiss(&helper, |accepted| {
+                                    assert!(accepted);
+                                    // The parked sync resumes only once this line is written.
+                                    sealed.send(()).unwrap();
+                                    NonEmpty::one(
+                                        Forensic::SystemNote {
+                                            text: "dismiss parked helper".into(),
+                                        }
+                                        .into(),
+                                    )
+                                })
                                 .unwrap()
                         );
                     }
@@ -229,9 +218,7 @@ fn read_answers_the_published_reply_even_after_the_helper_ends() {
             .unwrap();
         for ended in [false, true] {
             if ended {
-                child
-                    .close(Cause::Ended, None, |id| fleet.registry.get(id))
-                    .unwrap();
+                child.close(Cause::Ended, None).unwrap();
             }
             let answer = enquiries
                 .ask(Request::Agents(Agents::Read("helper".into())))
@@ -897,9 +884,7 @@ fn dismissing_an_already_joined_helper_does_not_claim_an_act() {
         )
         .unwrap();
         let helper = adopt_failing(enquiries, helper, vec![]);
-        helper
-            .close(Cause::Ended, None, |id| enquiries.fleet.registry.get(id))
-            .unwrap();
+        helper.close(Cause::Ended, None).unwrap();
         assert_eq!(enquiries.body.nursery.join(helper.id()), [] as [String; 0]);
         let syncs = enquiries.body.log.seam().sync_count();
         enquiries
@@ -1007,7 +992,7 @@ fn dismiss_joins_a_resting_helper_and_reuses_its_name() {
         .unwrap();
         let newest = fleet.registry.resolve("helper").unwrap();
         assert_ne!(old.id(), newest.id());
-        let Next::Hand(mut hand) = agent.next_with(true, |id| fleet.registry.get(id)) else {
+        let Next::Hand(mut hand) = agent.next(true) else {
             panic!("the dismissed helper's join precedes the new helper's report");
         };
         assert_eq!(hand.join().unwrap(), Some(old.id()));
@@ -1144,7 +1129,9 @@ fn reply_refuses_a_poisoned_mail_cell_without_staging_a_value() {
     with_enquiries(|enquiries, agent| {
         assert!(
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _result = agent.transact(|_| panic!("poison the mail cell"));
+                let _result = agent
+                    .address()
+                    .inspect(|_| panic!("panic under the run lock"));
             }))
             .is_err()
         );
@@ -1155,6 +1142,7 @@ fn reply_refuses_a_poisoned_mail_cell_without_staging_a_value() {
             Reason::host(&ExarchFailure::Recording(failure))
         );
         assert!(!agent.address().is_live());
+        assert!(enquiries.fleet.log.check_available().is_err());
         assert!(enquiries.body.reply.is_none());
     });
 }
