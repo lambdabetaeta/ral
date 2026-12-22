@@ -540,26 +540,18 @@ pub(crate) static REQUEST_SERIAL: Serial = Serial::new();
 mod tests {
     use super::*;
 
-    /// A teardown's wait ends at its witness, or at its deadline when the
-    /// witness never comes.
     #[test]
     fn a_teardown_wait_ends_at_its_witness_or_its_deadline() {
         let start = Instant::now();
-        wait_ended(start + 3 * POLL_SLICE, || false);
-        assert!(start.elapsed() >= 3 * POLL_SLICE);
+        wait_ended(start + POLL_SLICE, || false);
+        assert!(start.elapsed() >= POLL_SLICE);
 
-        let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let setter = Arc::clone(&ended);
-        let witness = std::thread::spawn(move || {
-            std::thread::sleep(2 * POLL_SLICE);
-            setter.store(true, Ordering::Release);
+        let looks = std::cell::Cell::new(0);
+        wait_ended(start + Duration::from_hours(1), || {
+            looks.set(looks.get() + 1);
+            looks.get() == 3
         });
-        let start = Instant::now();
-        wait_ended(start + Duration::from_secs(30), || {
-            ended.load(Ordering::Acquire)
-        });
-        assert!(start.elapsed() < Duration::from_secs(5));
-        witness.join().unwrap();
+        assert_eq!(looks.get(), 3);
     }
 
     /// The escalation order being total is what makes `fetch_max` on the flag
@@ -592,58 +584,17 @@ mod tests {
         assert_eq!(CancelCause::from_repr(0), None, "0 means uncancelled");
     }
 
-    #[test]
-    fn child_cancel_isolates_from_parent_and_siblings() {
-        let parent = SessionScope::default();
-        let one = parent.child();
-        let two = parent.child();
-        one.cancel(CancelCause::Interrupted);
-        assert!(one.is_cancelled(), "the cancelled child observes its flag");
-        assert!(
-            !parent.is_cancelled(),
-            "cancelling a child must not cancel the parent"
-        );
-        assert!(
-            !two.is_cancelled(),
-            "cancelling one child must not cancel a sibling"
-        );
-    }
-
-    #[test]
-    fn a_nested_frame_observes_its_parents_interrupt() {
-        let root = SessionScope::new();
-        let outer = root.child().child();
-        outer.cancel(CancelCause::Interrupted);
-        let inner = outer.child();
-        assert_eq!(
-            inner.cause(),
-            Some(CancelCause::Interrupted),
-            "the nested run observes the interrupt through the frame it nests in"
-        );
-        assert_eq!(
-            outer.cause(),
-            Some(CancelCause::Interrupted),
-            "and so does the run it nests in: sharing, not shadowing"
-        );
-    }
-
+    /// A strike reaches the node's descendants alone, whenever they are minted:
+    /// a run's interrupt spares a worker beside it, and a shutdown does not.
     #[test]
     fn a_worker_is_spared_the_interrupt_and_hears_the_shutdown() {
         let root = SessionScope::new();
-        let frame = root.child().child();
-        let worker = root.child();
+        let (frame, worker) = (root.child().child(), root.child());
         frame.cancel(CancelCause::Interrupted);
-        assert_eq!(
-            worker.cause(),
-            None,
-            "a run's interrupt must not reach a worker"
-        );
+        assert_eq!(frame.child().cause(), Some(CancelCause::Interrupted));
+        assert_eq!((root.cause(), worker.cause()), (None, None));
         root.cancel(RootCause::Terminated);
-        assert_eq!(
-            worker.cause(),
-            Some(CancelCause::Terminated),
-            "but a shutdown reaches it through its root"
-        );
+        assert_eq!(worker.cause(), Some(CancelCause::Terminated));
     }
 
     /// A root cause escalates as the cause it records, so `REQUESTED_ROOT`'s
@@ -663,48 +614,18 @@ mod tests {
 
     #[test]
     fn a_poll_names_the_outermost_node_attaining_the_join() {
-        let (parent, child) = pair();
-        parent.cancel(CancelCause::Interrupted);
-        child.cancel(CancelCause::Interrupted);
-        assert_eq!(
-            child.poll(),
-            Err(Cancellation {
-                cause: CancelCause::Interrupted,
-                owner: parent.id(),
-            })
-        );
-
-        let (parent, child) = pair();
-        parent.cancel(CancelCause::Cancelled);
-        child.cancel(CancelCause::Interrupted);
-        assert_eq!(
-            child.poll(),
-            Err(Cancellation {
-                cause: CancelCause::Cancelled,
-                owner: parent.id(),
-            })
-        );
-
-        let (parent, child) = pair();
-        parent.cancel(CancelCause::Interrupted);
-        child.cancel(CancelCause::Cancelled);
-        assert_eq!(
-            child.poll(),
-            Err(Cancellation {
-                cause: CancelCause::Cancelled,
-                owner: child.id(),
-            })
-        );
-    }
-
-    #[test]
-    fn a_shield_masks_its_ancestors_within_the_grace() {
-        let (parent, node) = pair();
-        let s = node.shielded(Duration::from_secs(1));
-        node.cancel(CancelCause::Cancelled);
-        parent.cancel(CancelCause::Interrupted);
-        assert_eq!(s.cause(), None);
-        assert_eq!(node.cause(), Some(CancelCause::Cancelled));
+        use CancelCause::{Cancelled, Interrupted};
+        for (above, below, cause, parents) in [
+            (Interrupted, Interrupted, Interrupted, true),
+            (Cancelled, Interrupted, Cancelled, true),
+            (Interrupted, Cancelled, Cancelled, false),
+        ] {
+            let (parent, child) = pair();
+            parent.cancel(above);
+            child.cancel(below);
+            let owner = if parents { parent.id() } else { child.id() };
+            assert_eq!(child.poll(), Err(Cancellation { cause, owner }));
+        }
     }
 
     #[test]
@@ -723,194 +644,108 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_abort_passes_a_shield() {
-        let (parent, node) = pair();
-        let s = node.shielded(Duration::from_secs(1));
-        parent.cancel(CancelCause::Aborted);
-        assert_eq!(s.cause(), Some(CancelCause::Aborted));
-    }
+    const GRACE: Duration = Duration::from_secs(1);
 
-    /// The cause once the shield has lapsed: polled, so only expiry is timed.
-    fn cause_once_lapsed(node: &Scope) -> Option<CancelCause> {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while node.cause().is_none() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
+    /// A cleanup's grace runs from the first strike on its chain, by whichever
+    /// node, and neither a later shield nor a stronger cause renews it.
+    #[test]
+    fn a_stronger_cause_keeps_the_first_strike() {
+        use CancelCause::{Cancelled, Interrupted};
+        for (second_on_parent, second, cause) in [
+            (true, Cancelled, Cancelled),
+            (false, Cancelled, Cancelled),
+            (false, Interrupted, Interrupted),
+        ] {
+            let _clock = TestClock::enter(Instant::now());
+            let (parent, node) = pair();
+            let shield = node.shielded(GRACE);
+            parent.cancel(Interrupted);
+            assert_eq!(shield.cause(), None, "within the grace");
+            assert_eq!(node.cause(), Some(Interrupted));
+            TestClock::advance(GRACE / 2);
+            if second_on_parent { &parent } else { &node }.cancel(second);
+            let later = node.shielded(GRACE);
+            assert_eq!((shield.cause(), later.cause()), (None, None));
+            TestClock::advance(GRACE / 2);
+            for spent in [shield, later] {
+                assert_eq!(spent.cause(), Some(cause), "{second:?}");
+            }
         }
-        node.cause()
-    }
-
-    #[test]
-    fn a_spent_shield_masks_nothing() {
-        let (parent, node) = pair();
-        let s = node.shielded(Duration::from_millis(200));
-        parent.cancel(CancelCause::Interrupted);
-        assert_eq!(s.cause(), None);
-        assert_eq!(cause_once_lapsed(&s), Some(CancelCause::Interrupted));
-    }
-
-    #[test]
-    fn a_grace_counts_from_the_strike_not_the_shield() {
-        // Sleeps only overshoot, so only the unexpired check needs slack.
-        let (parent, node) = pair();
-        parent.cancel(CancelCause::Interrupted);
-        std::thread::sleep(Duration::from_millis(20));
-        let s = node.shielded(Duration::from_millis(1));
-        assert_eq!(s.cause(), Some(CancelCause::Interrupted));
-        let t = node.shielded(Duration::from_secs(1));
-        assert_eq!(t.cause(), None);
-        assert_eq!(cause_once_lapsed(&t), Some(CancelCause::Interrupted));
-    }
-
-    #[test]
-    fn successive_shields_share_the_strike() {
-        // Sleeps only overshoot, which lapses the grace the sooner.
-        let (parent, node) = pair();
-        parent.cancel(CancelCause::Interrupted);
-        let s1 = node.shielded(Duration::from_millis(100));
-        std::thread::sleep(Duration::from_millis(75));
-        drop(s1);
-        let s2 = node.shielded(Duration::from_millis(100));
-        std::thread::sleep(Duration::from_millis(40));
-        assert_eq!(s2.cause(), Some(CancelCause::Interrupted));
     }
 
     #[test]
     fn a_nested_shield_ends_with_its_enclosing_one() {
+        let _clock = TestClock::enter(Instant::now());
         let (parent, node) = pair();
-        let outer = node.shielded(Duration::from_millis(50));
-        let inner = outer.shielded(Duration::from_secs(10));
+        let inner = node.shielded(GRACE).shielded(10 * GRACE);
         parent.cancel(CancelCause::Interrupted);
-        assert_eq!(cause_once_lapsed(&inner), Some(CancelCause::Interrupted));
+        assert_eq!(inner.cause(), None);
+        TestClock::advance(GRACE);
+        assert_eq!(inner.cause(), Some(CancelCause::Interrupted));
     }
 
     #[test]
-    fn a_stronger_cause_keeps_the_first_strike() {
-        // Sleeps only overshoot, which lapses the grace the sooner.
+    fn an_abort_passes_a_shield() {
         let (parent, node) = pair();
-        parent.cancel(CancelCause::Interrupted);
-        std::thread::sleep(Duration::from_millis(75));
-        parent.cancel(CancelCause::Cancelled);
-        let s = node.shielded(Duration::from_millis(100));
-        std::thread::sleep(Duration::from_millis(40));
-        assert_eq!(s.cause(), Some(CancelCause::Cancelled));
+        parent.cancel(CancelCause::Aborted);
+        assert_eq!(node.shielded(GRACE).cause(), Some(CancelCause::Aborted));
     }
 
+    /// Bounds the wait for what a forwarder is owed.
+    const OWED: Duration = Duration::from_secs(5);
+
     fn deliver_to_forwarder(guard: &AmbientForward, causes: &[Ambient]) {
-        let listeners = LISTENERS.lock_ignore_poison();
-        let (_, listener) = listeners
-            .iter()
-            .find(|(id, _)| *id == guard.id)
-            .expect("the test forwarder is registered");
-        for cause in causes {
-            listener
-                .tx
-                .send(*cause)
-                .expect("deliver to the test listener");
+        for (id, listener) in LISTENERS.lock_ignore_poison().iter() {
+            for cause in causes.iter().filter(|_| *id == guard.id) {
+                listener.tx.send(*cause).unwrap();
+            }
         }
-        drop(listeners);
     }
 
     fn wait_for_forwarder_unregistration(id: u64) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if LISTENERS
-                .try_lock()
-                .is_ok_and(|listeners| listeners.iter().all(|(registered, _)| *registered != id))
-            {
-                return;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "drop must unregister and release LISTENERS before waiting for the callback"
-            );
-            std::thread::yield_now();
-        }
+        let gone = || {
+            let listeners = LISTENERS.try_lock().ok()?;
+            (listeners.iter().all(|(registered, _)| *registered != id)).then_some(())
+        };
+        crate::test_helper::eventually(OWED, gone)
+            .expect("drop must unregister and release LISTENERS before the join");
     }
 
+    /// The drop unregisters and lets the registry go first, so a callback may
+    /// itself listen, then waits for the queued callbacks and their captures.
     #[test]
-    fn dropping_an_idle_ambient_forwarder_releases_its_capture() {
+    fn dropping_an_ambient_forwarder_waits_for_its_blocked_callback() {
         let _serial = REQUEST_SERIAL.lock();
         let capture = Arc::new(());
         let captured = Arc::clone(&capture);
-        let guard = forward_ambient(move |_| {
-            assert_eq!(Arc::strong_count(&captured), 2);
-        });
-
-        drop(guard);
-
-        assert!(
-            Arc::into_inner(capture).is_some(),
-            "guard destruction must release the callback's capture before returning"
-        );
-    }
-
-    fn drop_blocked_ambient_forwarder(during_drop: impl Fn() + Send + 'static) {
-        let _serial = REQUEST_SERIAL.lock();
-        let timeout = Duration::from_secs(5);
-        let capture = Arc::new(());
-        let captured = Arc::clone(&capture);
-        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let (forwarded_tx, forwarded_rx) = std::sync::mpsc::channel();
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let (heard_tx, heard) = std::sync::mpsc::channel();
         let guard = forward_ambient(move |ambient| {
             assert_eq!(Arc::strong_count(&captured), 2);
             if ambient == Ambient::Interrupt {
-                entered_tx.send(()).expect("announce callback entry");
-                release_rx
-                    .recv_timeout(timeout)
-                    .expect("the test releases the blocked callback");
-                during_drop();
+                entered_tx.send(()).unwrap();
+                released.recv_timeout(OWED).unwrap();
+                drop(forward_ambient(|_| {}));
             }
-            forwarded_tx.send(ambient).expect("record queued delivery");
+            heard_tx.send(ambient).unwrap();
         });
         let causes = [Ambient::Interrupt, Ambient::Root(RootCause::Terminated)];
         deliver_to_forwarder(&guard, &causes);
-        entered_rx.recv_timeout(timeout).expect("callback entered");
+        entered.recv_timeout(OWED).expect("the callback is entered");
 
         let id = guard.id;
-        let (dropped_tx, dropped_rx) = std::sync::mpsc::channel();
-        let dropper = std::thread::spawn(move || {
-            drop(guard);
-            dropped_tx.send(()).expect("announce completed destruction");
-        });
+        let dropper = std::thread::spawn(move || drop(guard));
         wait_for_forwarder_unregistration(id);
-        let pending = dropped_rx.recv_timeout(Duration::from_millis(100));
-        release_tx.send(()).expect("release the callback");
-        if pending == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-            dropped_rx
-                .recv_timeout(timeout)
-                .expect("destruction completes after the callback is released");
-        }
-        dropper.join().expect("guard destruction must not panic");
-
-        assert_eq!(
-            pending,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout),
-            "destruction must wait for the blocked callback"
-        );
+        std::thread::sleep(POLL_SLICE);
+        assert!(!dropper.is_finished(), "the callback is still blocked");
+        release.send(()).unwrap();
+        dropper.join().unwrap();
         assert!(
             Arc::into_inner(capture).is_some(),
-            "destruction must release the callback's capture"
+            "the capture is released"
         );
-        assert_eq!(
-            forwarded_rx.try_iter().collect::<Vec<_>>(),
-            causes,
-            "destruction must drain queued causes in order"
-        );
-    }
-
-    #[test]
-    fn dropping_an_ambient_forwarder_waits_for_its_blocked_callback() {
-        drop_blocked_ambient_forwarder(|| {});
-    }
-
-    #[test]
-    fn dropping_an_ambient_forwarder_releases_the_registry_before_joining() {
-        drop_blocked_ambient_forwarder(|| {
-            let nested = forward_ambient(|_| {});
-            drop(nested);
-        });
+        assert_eq!(heard.try_iter().collect::<Vec<_>>(), causes);
     }
 
     #[test]
@@ -918,32 +753,22 @@ mod tests {
         let _serial = REQUEST_SERIAL.lock();
         let capture = Arc::new(());
         let captured = Arc::clone(&capture);
-        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let guard = forward_ambient(move |_| {
             assert_eq!(Arc::strong_count(&captured), 2);
-            entered_tx.send(()).expect("announce callback entry");
             panic!("test callback panic");
         });
         deliver_to_forwarder(&guard, &[Ambient::Interrupt]);
-        entered_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the panicking callback entered");
-
         let dropped = std::thread::spawn(move || drop(guard)).join();
-
         assert!(dropped.is_ok(), "callback panic must not escape guard drop");
-        assert!(
-            Arc::into_inner(capture).is_some(),
-            "guard destruction must release the panicked callback's capture"
-        );
+        assert!(Arc::into_inner(capture).is_some());
     }
 
     /// A forwarder hears the interrupts raised after it and none before, and a
     /// root request whenever it stands, being absolute.
     #[test]
     fn a_forwarder_hears_what_it_is_owed() {
-        use std::time::Duration;
-        let _g = REQUEST_SERIAL.lock();
+        let _serial = REQUEST_SERIAL.lock();
+        clear_root_request();
         let listen = || {
             let (tx, rx) = std::sync::mpsc::channel();
             let guard = forward_ambient(move |ambient| {
@@ -951,39 +776,19 @@ mod tests {
             });
             (guard, rx)
         };
-        let owed = Duration::from_secs(5);
-        let unowed = Duration::from_millis(200);
+        let shutdown = Ambient::Root(RootCause::Terminated);
 
         request_interrupt();
-        let (_first, first) = listen();
-        assert!(
-            first.recv_timeout(unowed).is_err(),
-            "an interrupt raised before the forwarder was aimed at other runs"
-        );
+        let (_guard, heard) = listen();
+        // Were the interrupt before it forwarded, two would come first.
         request_interrupt();
-        assert_eq!(
-            first.recv_timeout(owed),
-            Ok(Ambient::Interrupt),
-            "an interrupt raised after it is forwarded"
-        );
+        assert_eq!(heard.recv_timeout(OWED), Ok(Ambient::Interrupt));
         request_root_cancel(RootCause::Terminated);
-        assert_eq!(
-            first.recv_timeout(owed),
-            Ok(Ambient::Root(RootCause::Terminated)),
-            "a shutdown request is forwarded"
-        );
+        assert_eq!(heard.recv_timeout(OWED), Ok(shutdown));
 
-        let (_second, second) = listen();
-        let standing = second.recv_timeout(owed);
+        let (late_guard, late) = listen();
         clear_root_request();
-        assert_eq!(
-            standing,
-            Ok(Ambient::Root(RootCause::Terminated)),
-            "a shutdown request already standing is forwarded at once"
-        );
-        assert!(
-            second.recv_timeout(unowed).is_err(),
-            "and nothing else: the older interrupts were not its to hear"
-        );
+        drop(late_guard);
+        assert_eq!(late.iter().collect::<Vec<_>>(), [shutdown]);
     }
 }

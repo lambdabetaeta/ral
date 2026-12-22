@@ -127,100 +127,117 @@ fn an_identity_is_its_fixed_width_fields_and_nothing_else() {
     ));
 }
 
+/// Why `wire` spells no `T`.
+fn refused<T: Datum + std::fmt::Debug>(wire: &FOValue) -> LexicalPathFailure {
+    match *T::decode(wire).unwrap_err().cause {
+        DecodeCause::Path { cause, .. } => cause,
+        other => panic!("not a path refusal: {other:?}"),
+    }
+}
+
 #[test]
-fn entry_name_validation_retains_rule_and_logical_field_path() {
-    for (text, expected) in [
+fn an_entry_name_is_one_normal_component() {
+    for (text, rule) in [
         ("", EntryNameFailure::Empty),
         (".", EntryNameFailure::Dots),
         ("..", EntryNameFailure::Dots),
         ("a/b", EntryNameFailure::Separator),
+        ("a/", EntryNameFailure::Separator),
+        #[cfg(windows)]
+        ("a:b", EntryNameFailure::Stream),
     ] {
-        let original = trace();
-        let step = record_map(vec![
-            ("name".into(), os(text)),
-            ("id".into(), id().encode()),
-            ("kind".into(), Kind::File.encode()),
-        ]);
-        let wire = wire(
-            original.root.encode(),
-            FOValue::List {
-                items: vec![step].into(),
-            },
-            Vec::<EntryName>::new().encode(),
-        );
-        let error = Trace::decode(&wire).unwrap_err();
-        assert_eq!(
-            error.path,
-            vec![
-                Projection::Field("steps".into()),
-                Projection::Index(0_usize.into()),
-                Projection::Field("name".into())
-            ]
-        );
-        assert!(
-            matches!(*error.cause, DecodeCause::Path { cause: LexicalPathFailure::EntryName(cause), .. } if cause == expected)
-        );
+        let cause = refused::<EntryName>(&os(text));
+        assert_eq!(cause, LexicalPathFailure::EntryName(rule), "{text:?}");
     }
-    #[cfg(windows)]
-    assert!(matches!(
-        *EntryName::decode(&os("a:b")).unwrap_err().cause,
-        DecodeCause::Path {
-            cause: LexicalPathFailure::EntryName(EntryNameFailure::Stream),
-            ..
-        }
-    ));
+    #[cfg(unix)]
+    for text in [".hidden", "..a", "a b", r"a\b", "a:b"] {
+        let name = EntryName::parse(OsStr::new(text)).unwrap();
+        assert_eq!(EntryName::decode(&name.clone().encode()), Ok(name));
+    }
 }
 
 #[test]
-fn root_and_position_checks_are_pure_lexical_causes() {
+fn a_refused_name_retains_its_logical_field_path() {
     let original = trace();
-    let root = original.root.0.as_os_str();
-    let root_cause = |wire: &FOValue| RootName::decode(wire).err().map(|why| *why.cause);
-    let real_cause = |wire: &FOValue| RealPath::decode(wire).err().map(|why| *why.cause);
-    let lexical = |cause: Option<DecodeCause>| match cause {
-        Some(DecodeCause::Path { cause, .. }) => cause,
-        other => panic!("not a path refusal: {other:?}"),
+    let step = record_map(vec![
+        ("name".into(), os("a/b")),
+        ("id".into(), id().encode()),
+        ("kind".into(), Kind::File.encode()),
+    ]);
+    let steps = FOValue::List {
+        items: vec![step].into(),
     };
-    assert_eq!(
-        lexical(root_cause(&os("relative"))),
-        LexicalPathFailure::Relative
+    let wire = wire(
+        original.root.encode(),
+        steps,
+        Vec::<EntryName>::new().encode(),
     );
     assert_eq!(
-        lexical(root_cause(&original.real.clone().encode())),
-        LexicalPathFailure::MoreThanRoot
+        Trace::decode(&wire).unwrap_err().path,
+        [
+            Projection::Field("steps".into()),
+            Projection::Index(0_usize.into()),
+            Projection::Field("name".into())
+        ]
     );
-    let mut parent = root.to_os_string();
-    parent.push("../leaf");
-    assert_eq!(
-        lexical(real_cause(&parent.encode())),
-        LexicalPathFailure::ParentInPosition
-    );
-    let mut doubled = root.to_os_string();
-    doubled.push("leaf//child");
-    assert_eq!(
-        lexical(real_cause(&doubled.encode())),
-        LexicalPathFailure::NonCanonicalPosition
-    );
+}
+
+#[test]
+fn a_root_is_a_root_alone_and_a_position_canonical_beneath_one() {
+    let original = trace();
+    let root = original.root.0.to_str().unwrap();
+    assert!(RootName::decode(&os(root)).is_ok());
+    assert!(RealPath::decode(&os(root)).is_ok());
+    let more = original.real.clone().encode();
+    assert_eq!(refused::<RootName>(&more), LexicalPathFailure::MoreThanRoot);
+    for relative in ["", "x", "a/b", "."] {
+        let relative = os(relative);
+        assert_eq!(refused::<RootName>(&relative), LexicalPathFailure::Relative);
+        assert_eq!(refused::<RealPath>(&relative), LexicalPathFailure::Relative);
+    }
+    for (beneath, rule) in [
+        ("../leaf", LexicalPathFailure::ParentInPosition),
+        ("..", LexicalPathFailure::ParentInPosition),
+        ("leaf//child", LexicalPathFailure::NonCanonicalPosition),
+        ("leaf/./child", LexicalPathFailure::NonCanonicalPosition),
+        ("leaf/", LexicalPathFailure::NonCanonicalPosition),
+    ] {
+        let position = os(&format!("{root}{beneath}"));
+        assert_eq!(refused::<RealPath>(&position), rule, "{beneath}");
+    }
     #[cfg(windows)]
     assert_eq!(
-        lexical(root_cause(&os(r"\\server"))),
+        refused::<RootName>(&os(r"\\server")),
         LexicalPathFailure::MalformedRoot
     );
 }
 
+/// Neither a step nor a tail comes after a file.
 #[test]
-fn a_tail_past_a_file_is_refused() {
+fn a_trace_goes_on_only_past_directories() {
     let original = trace();
-    let child = EntryName::parse("child".as_ref()).unwrap();
-    let past_a_file = wire(
-        original.root.encode(),
-        original.steps.encode(),
-        vec![child].encode(),
-    );
-    assert!(matches!(
-        *Trace::decode(&past_a_file).unwrap_err().cause,
-        DecodeCause::NonDirectorySpine
-    ));
+    let [file] = &original.steps[..] else {
+        panic!("a one-step trace")
+    };
+    let dir = Step {
+        kind: Kind::Dir,
+        ..file.clone()
+    };
+    let more = || vec![file.name.clone()];
+    for (steps, tail, whole) in [
+        (vec![dir.clone(), file.clone()], vec![], true),
+        (vec![dir.clone()], more(), true),
+        (vec![file.clone(), dir], vec![], false),
+        (vec![file.clone()], more(), false),
+    ] {
+        let wire = wire(
+            original.root.clone().encode(),
+            steps.encode(),
+            tail.encode(),
+        );
+        let cause = Trace::decode(&wire).err().map(|why| *why.cause);
+        assert_eq!(cause, (!whole).then_some(DecodeCause::NonDirectorySpine));
+    }
 }
 
 #[test]

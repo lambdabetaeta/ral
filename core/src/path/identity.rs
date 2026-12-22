@@ -469,7 +469,6 @@ pub(crate) fn windows_stored_components(p: &OsStr) -> impl Iterator<Item = Cow<'
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     fn os(s: &str) -> &OsStr {
         OsStr::new(s)
@@ -508,10 +507,9 @@ mod tests {
     #[test]
     fn a_non_utf8_byte_is_not_its_replacement_character() {
         use std::os::unix::ffi::OsStrExt;
-        assert_lossless(
-            Path::new(OsStr::from_bytes(b"/opt/\xFFsecret")),
-            Path::new("/opt/\u{FFFD}secret"),
-        );
+        let raw = Path::new(OsStr::from_bytes(b"/opt/\xFFsecret"));
+        assert_lossless(raw, Path::new("/opt/\u{FFFD}secret"));
+        assert_lossless(raw, Path::new(OsStr::from_bytes(b"/opt/\xFEsecret")));
     }
 
     /// An unpaired surrogate is not U+FFFD, under either identity and
@@ -526,41 +524,24 @@ mod tests {
             .chain("secret".encode_utf16())
             .collect();
         assert_lossless(
-            &PathBuf::from(std::ffi::OsString::from_wide(&wide)),
+            Path::new(&std::ffi::OsString::from_wide(&wide)),
             Path::new("C:\\opt\\\u{FFFD}secret"),
         );
     }
 
+    /// NTFS upcases beyond ASCII, so a lock keyed by a path must too.
     #[test]
     fn spellings_of_one_windows_path_share_a_collision_key() {
-        let key = windows_collision_key(os(r"C:\Tmp\Foo"));
-        for spelling in [r"c:\tmp\foo", r"\\?\C:\TMP\foo", "c:/tmp/foo/"] {
-            assert_eq!(windows_collision_key(os(spelling)), key, "{spelling}");
-        }
-        assert_eq!(
-            windows_collision_key(os(r"\\?\UNC\Srv\Sh\x")),
-            windows_collision_key(os(r"\\srv\sh\X"))
-        );
-        assert_ne!(
-            windows_collision_key(os(r"C:\tmp\foo")),
-            windows_collision_key(os(r"C:\tmp\fo"))
-        );
-    }
-
-    /// NTFS upcases beyond ASCII, so a lock keyed by a path must too: the
-    /// two spellings below are one NTFS name.
-    #[test]
-    fn a_collision_key_folds_beyond_ascii() {
-        for (a, b) in [
-            (r"C:\Ä\state", r"C:\ä\state"),
-            (r"C:\Σ\x", r"C:\σ\x"),
-            (r"C:\work\ÉCLAIR", r"c:\WORK\éclair"),
+        for (a, b, same) in [
+            (r"C:\Tmp\Foo", r"\\?\C:\TMP\foo", true),
+            (r"C:\Tmp\Foo", "c:/tmp/foo/", true),
+            (r"\\?\UNC\Srv\Sh\x", r"\\srv\sh\X", true),
+            (r"C:\work\ÉCLAIR", r"c:\WORK\éclair", true),
+            (r"C:\Σ\x", r"C:\σ\x", true),
+            (r"C:\tmp\foo", r"C:\tmp\fo", false),
         ] {
-            assert_eq!(
-                windows_collision_key(os(a)),
-                windows_collision_key(os(b)),
-                "{a} {b}"
-            );
+            let key = |spelling| windows_collision_key(os(spelling));
+            assert_eq!(key(a) == key(b), same, "{a} {b}");
         }
     }
 
@@ -586,42 +567,6 @@ mod tests {
         }
     }
 
-    /// Security regression: two distinct non-UTF-8 byte sequences can decode
-    /// to the same U+FFFD-substituted string, so comparing lossy forms would
-    /// let an unrelated path match a grant prefix.
-    #[cfg(unix)]
-    #[test]
-    fn path_within_does_not_collide_distinct_non_utf8_paths() {
-        use std::ffi::OsStr;
-        use std::os::unix::ffi::OsStrExt;
-
-        // `/opt` (unlike `/tmp`, `/var`, `/etc`) is no firmlink source, so
-        // these never reach `twins`: what is under test is
-        // `path_within`'s comparison, not the aliasing.
-        let prefix_bytes: &[u8] = b"/opt/\xFFsecret";
-        let candidate_bytes: &[u8] = b"/opt/\xFEsecret";
-        // Sanity: the two invalid bytes really do lossy-collide, or this
-        // test proves nothing.
-        assert_eq!(
-            Path::new(OsStr::from_bytes(prefix_bytes)).to_string_lossy(),
-            Path::new(OsStr::from_bytes(candidate_bytes)).to_string_lossy(),
-        );
-
-        let prefix = Path::new(OsStr::from_bytes(prefix_bytes));
-        let candidate_path = PathBuf::from(OsStr::from_bytes(candidate_bytes)).join("file");
-        assert!(
-            !path_within(&candidate_path, prefix, Identity::Stored),
-            "distinct non-UTF-8 paths must not collide via lossy string comparison"
-        );
-    }
-
-    #[test]
-    fn only_lowercase_ascii_takes_the_borrowed_fold_path() {
-        assert!(matches!(collision_fold("secret-1"), Cow::Borrowed(_)));
-        assert!(matches!(collision_fold("Secret-1"), Cow::Owned(_)));
-        assert_eq!(collision_fold("𝚤"), "i");
-    }
-
     /// The key merges every pair some filesystem merges, and nothing
     /// finer.
     #[test]
@@ -639,6 +584,7 @@ mod tests {
             ("f\u{131}le", "FILE"),
             ("\u{1d6a4}", "\u{131}"),
             ("\u{ff21}", "a"),
+            ("𝚤", "i"),
         ] {
             assert_eq!(key(a), key(b), "{a:?} and {b:?} must collide");
         }

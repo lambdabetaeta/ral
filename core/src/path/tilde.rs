@@ -180,6 +180,7 @@ mod tests {
         let parsed = TildePath::parse_for(r"~\sub", PathRules::Windows);
         assert_eq!(parsed, Some(tilde(Some(r"\sub"))));
         assert_eq!(parsed.unwrap().to_literal(), r"~\sub");
+        assert_eq!(TildePath::parse_for(r"~\sub", PathRules::Posix), None);
     }
 
     /// `shown` reads [`PathRules::HOST`], so this one is pinned on Windows
@@ -212,103 +213,37 @@ mod tests {
         }
     }
 
+    /// Under Windows rules separators fold and the prefix is found past case, a
+    /// verbatim head and either separator, the tail keeping its own case; under
+    /// POSIX rules `\` is a byte of a name and the prefix is exact.
     #[test]
-    fn backslash_is_an_ordinary_byte_off_windows() {
-        assert_eq!(TildePath::parse_for(r"~\sub", PathRules::Posix), None);
-    }
-
-    /// An unknown home folds nothing — the prompt shows the path whole rather
-    /// than an accidental `~`-relative reading of it.
-    #[test]
-    fn abbreviation_without_home_leaves_the_path_alone() {
-        assert_eq!(abbreviate_home_for("/a/b", None, PathRules::Posix), "/a/b");
-    }
-
-    // No `cfg(windows)` on the fold tests below: the rules are a parameter,
-    // and nothing the host parses is read, so each runs alike on every host.
-
-    #[test]
-    fn abbreviation_renders_forward_slashes_on_windows() {
-        assert_eq!(
-            abbreviate_home_for(r"/h/projects\ral", Some("/h"), PathRules::Windows),
-            "~/projects/ral"
-        );
-    }
-
-    #[test]
-    fn abbreviation_folds_separators_in_the_unabbreviated_fallback_on_windows() {
-        assert_eq!(
-            abbreviate_home_for(r"D:\work\thing", Some(r"C:\Users\al"), PathRules::Windows),
-            "D:/work/thing"
-        );
-    }
-
-    /// Off Windows `\` is an ordinary filename byte, so display folding must
-    /// leave it alone.
-    #[test]
-    fn abbreviation_keeps_backslash_bytes_off_windows() {
-        assert_eq!(
-            abbreviate_home_for(r"/h/we\ird", Some("/h"), PathRules::Posix),
-            r"~/we\ird"
-        );
-    }
-
-    /// Under Posix rules a `\` home is one name, never a prefix of a longer
-    /// one, as a host `Path` on Windows would read it; a trailing `/` on home
-    /// is no name.
-    #[test]
-    fn abbreviation_under_posix_rules_splits_on_slash_alone() {
-        assert_eq!(
-            abbreviate_home_for(r"C:\Users\al\x", Some(r"C:\Users\al"), PathRules::Posix),
-            r"C:\Users\al\x"
-        );
-        assert_eq!(
-            abbreviate_home_for("/h/x", Some("/h/"), PathRules::Posix),
-            "~/x"
-        );
-        assert_eq!(abbreviate_home_for("/h", Some("/h"), PathRules::Posix), "~");
-        assert_eq!(
-            abbreviate_home_for("/home/alex", Some("/home/al"), PathRules::Posix),
-            "/home/alex"
-        );
-    }
-
-    /// `USERPROFILE` and the path under test disagree on casing — exactly the
-    /// drift `Path::strip_prefix` cannot see past, since it folds separators
-    /// but not case.  The displayed tail keeps `path`'s own casing (`MyProject`,
-    /// not `myproject`): only the prefix comparison is case-insensitive, not
-    /// the fold that renders `MyProject` on top of it.
-    #[test]
-    fn abbreviation_is_case_insensitive_to_home_on_windows() {
-        assert_eq!(
-            abbreviate_home_for("/h/users/MyProject", Some("/H/Users"), PathRules::Windows),
-            "~/MyProject"
-        );
-    }
-
-    /// Same identity rule as `identity::starts_with_identity`'s own tests: a
-    /// verbatim `\\?\` prefix and a case difference both fall away, and the
-    /// tail keeps its own case regardless.
-    #[test]
-    fn abbreviation_strips_verbatim_prefix_and_case_on_windows() {
-        assert_eq!(
-            abbreviate_home_for(
-                r"\\?\C:\Users\Al\Work",
-                Some(r"c:\users\al"),
-                PathRules::Windows
+    fn abbreviation_reads_the_home_prefix_by_the_given_rules() {
+        use PathRules::{Posix, Windows};
+        for (rules, home, path, want) in [
+            (Posix, None, "/a/b", "/a/b"),
+            (Posix, Some("/h"), "/h", "~"),
+            (Posix, Some("/h/"), "/h/x", "~/x"),
+            (Posix, Some("/h"), r"/h/we\ird", r"~/we\ird"),
+            (Posix, Some("/home/al"), "/home/alex", "/home/alex"),
+            (Posix, Some("/H/Users"), "/h/users/x", "/h/users/x"),
+            (Posix, Some(r"C:\al"), r"C:\al\x", r"C:\al\x"),
+            (Windows, Some("/h"), r"/h/projects\ral", "~/projects/ral"),
+            (
+                Windows,
+                Some("/H/Users"),
+                "/h/users/MyProject",
+                "~/MyProject",
             ),
-            "~/Work"
-        );
-    }
-
-    /// A `Path::strip_prefix`-only rule would leave this printed in full: the
-    /// case mismatch defeats a byte-exact strip even though the two spellings
-    /// name the same directory under Windows identity.
-    #[test]
-    fn abbreviation_off_windows_stays_case_sensitive() {
-        assert_eq!(
-            abbreviate_home_for("/h/users/x", Some("/H/Users"), PathRules::Posix),
-            "/h/users/x"
-        );
+            (
+                Windows,
+                Some(r"c:\users\al"),
+                r"\\?\C:\Users\Al\Work",
+                "~/Work",
+            ),
+            (Windows, Some(r"C:\Users\al"), r"D:\work\x", "D:/work/x"),
+        ] {
+            let shown = abbreviate_home_for(path, home, rules);
+            assert_eq!(shown, want, "{path} at home {home:?} under {rules:?}");
+        }
     }
 }

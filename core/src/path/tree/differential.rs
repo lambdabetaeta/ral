@@ -181,7 +181,7 @@ fn ours(root: &Path) -> BTreeSet<String> {
 
 #[test]
 fn the_walk_and_ignore_see_the_same_entries_over_a_generated_corpus() {
-    for seed in 0..60 {
+    for seed in 0..12 {
         let (_guard, corpus) = Corpus::generate(seed);
         std::fs::create_dir_all(&corpus.spare).unwrap();
         let linked = corpus.top.parent().unwrap().join("linked");

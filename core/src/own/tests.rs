@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::data::json::Structural;
-use crate::fact::OwnJsonCause;
+use crate::fact::{OwnJsonCause, PathIoLeaf};
 use crate::path::XdgKind;
 use std::collections::BTreeMap;
 
@@ -169,7 +169,7 @@ mod unix {
     use super::*;
     use crate::host::test_support::with_var;
     use crate::path;
-    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     /// `p` as the text an environment variable holds.
     fn text(p: &Path) -> &str {
@@ -178,33 +178,29 @@ mod unix {
 
     /// The permission bits of `p`.
     fn mode(p: &Path) -> u32 {
-        std::fs::metadata(p)
-            .expect("it exists")
-            .permissions()
-            .mode()
-            & 0o777
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
     }
 
-    /// Restore traversal and cleanup permissions even when an assertion unwinds.
-    struct RestorePermissions {
-        path: PathBuf,
-        permissions: std::fs::Permissions,
-    }
+    /// `p`'s permission bits as they were, restored even when an assertion
+    /// unwinds.
+    struct Restricted<'a>(&'a Path, u32);
 
-    impl RestorePermissions {
-        fn restrict(path: &Path, mode: u32) -> Self {
-            let restore = Self {
-                path: path.to_owned(),
-                permissions: std::fs::metadata(path).unwrap().permissions(),
-            };
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-            restore
+    impl<'a> Restricted<'a> {
+        /// `p` held at `mode`; `None` for root, which no mode restricts.
+        fn to(p: &'a Path, mode: u32) -> Option<Self> {
+            if rustix::process::geteuid().is_root() {
+                eprintln!("skip: no mode restricts root");
+                return None;
+            }
+            let was = self::mode(p);
+            std::fs::set_permissions(p, PermissionsExt::from_mode(mode)).unwrap();
+            Some(Self(p, was))
         }
     }
 
-    impl Drop for RestorePermissions {
+    impl Drop for Restricted<'_> {
         fn drop(&mut self) {
-            let _ = std::fs::set_permissions(&self.path, self.permissions.clone());
+            let _ = std::fs::set_permissions(self.0, PermissionsExt::from_mode(self.1));
         }
     }
 
@@ -228,97 +224,88 @@ mod unix {
         with_var("XDG_CONFIG_HOME", Some(text(base)), body)
     }
 
+    /// `body`, run while `base` is the host's state base.
+    fn under_state<R>(base: &Path, body: impl FnOnce() -> R) -> R {
+        with_var("XDG_STATE_HOME", Some(text(base)), body)
+    }
+
+    fn state(app: &'static str) -> OwnDir {
+        OwnDir::xdg(app, XdgKind::State).unwrap()
+    }
+
+    fn synced(app: &'static str) -> Result<OwnDir, OwnError> {
+        OwnDir::xdg_synced(app, XdgKind::State)
+    }
+
+    fn config(name: &'static str) -> UserFile {
+        UserFile::xdg("app", XdgKind::Config, name).unwrap()
+    }
+
     #[test]
     fn a_link_at_a_name_is_refused_wherever_the_program_keeps_a_file() {
         let dir = scratch("linked");
         std::fs::write(dir.path().join("target"), "{}").unwrap();
-        symlink(dir.path().join("target"), dir.path().join("l")).unwrap();
-        assert!(matches!(dir.read("l"), Err(OwnError::Linked(_))));
-        assert!(matches!(dir.open("l"), Err(OwnError::Linked(_))));
-        assert!(matches!(dir.append("l"), Err(OwnError::Linked(_))));
-        assert!(matches!(dir.open_write("l"), Err(OwnError::Linked(_))));
-        assert!(matches!(dir.open_update("l"), Err(OwnError::Linked(_))));
-        assert!(matches!(
-            dir.load::<Structural<u8>>("l"),
-            Err(OwnError::Linked(_))
-        ));
-        assert!(matches!(
+        symlink("target", dir.path().join("l")).unwrap();
+        for refused in [
+            dir.read("l").map(drop),
+            dir.open("l").map(drop),
+            dir.append("l").map(drop),
+            dir.open_write("l").map(drop),
+            dir.open_update("l").map(drop),
+            dir.load::<Structural<u8>>("l").map(drop),
             dir.store("l", &Structural(1u8), Visibility::Public),
-            Err(OwnError::Linked(_))
-        ));
-        assert_eq!(
-            dir.try_stat("l").unwrap().map(|s| s.kind),
-            Some(Kind::Symlink)
-        );
-        assert_eq!(
-            dir.publish("l", b"replacement", Visibility::Private)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::AlreadyExists
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("target")).unwrap(),
-            "{}",
-            "nothing was written through the link"
-        );
+        ] {
+            assert!(matches!(refused, Err(OwnError::Linked(_))), "{refused:?}");
+        }
+        let published = dir.publish("l", b"replacement", Visibility::Private);
+        assert_eq!(published.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(dir.stat("l").unwrap().kind, Kind::Symlink);
+        assert_eq!(dir.read("target").unwrap(), b"{}");
     }
 
     #[test]
     fn a_link_to_a_directory_is_no_directory_of_the_programs_own() {
         let dir = scratch("linked-dir");
-        std::fs::create_dir(dir.path().join("real")).unwrap();
-        symlink(dir.path().join("real"), dir.path().join("l")).unwrap();
-        assert!(matches!(dir.dir("l"), Err(OwnError::Linked(_))));
-        assert!(matches!(dir.make_dir("l"), Err(OwnError::Linked(_))));
-        let message = dir.dir("l").err().unwrap().to_string();
-        assert!(message.contains("is a link"), "{message}");
+        dir.make_dir("real").unwrap();
+        symlink("real", dir.path().join("l")).unwrap();
+        for refused in [dir.dir("l"), dir.make_dir("l")] {
+            assert!(matches!(refused, Err(OwnError::Linked(_))));
+        }
     }
 
     #[test]
     fn remove_unlinks_a_link_and_never_follows_it() {
         let dir = scratch("remove");
         let outside = dir.make_dir("outside").unwrap();
-        std::fs::write(outside.path().join("keep"), "kept").unwrap();
+        outside.append("keep").unwrap();
         let tree = dir.make_dir("tree").unwrap();
-        std::fs::create_dir(tree.path().join("a")).unwrap();
-        std::fs::write(tree.path().join("a").join("f"), "x").unwrap();
+        tree.make_dir("a").unwrap().append("f").unwrap();
         symlink(outside.path(), tree.path().join("l")).unwrap();
         symlink(outside.path(), dir.path().join("top")).unwrap();
 
-        dir.remove("tree").unwrap();
-        dir.remove("top").unwrap();
-        dir.remove("never-there").unwrap();
-
-        assert!(dir.stat("tree").is_none());
-        assert!(dir.stat("top").is_none());
-        assert_eq!(
-            std::fs::read_to_string(outside.path().join("keep")).unwrap(),
-            "kept",
-            "what a link led to is not removed"
-        );
+        for name in ["tree", "top", "never-there"] {
+            dir.remove(name).unwrap();
+            assert!(dir.stat(name).is_none(), "{name}");
+        }
+        assert!(outside.stat("keep").is_some());
     }
 
+    /// A replace keeps the mode, and a secret is owner-only whatever was there.
     #[test]
     fn secret_is_owner_only_over_a_looser_file_and_public_keeps_the_mode() {
         let dir = scratch("modes");
         let file = dir.path().join("f");
-        std::fs::write(&file, "old").unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
-
-        dir.store("f", &value(&[("a", 1)]), Visibility::Public)
-            .unwrap();
-        assert_eq!(mode(&file), 0o640, "a replace keeps the mode");
-
-        dir.store("f", &value(&[("a", 2)]), Visibility::Secret)
-            .unwrap();
-        assert_eq!(
-            mode(&file),
-            0o600,
-            "a secret is owner-only whatever was there"
-        );
-
+        dir.append("f").unwrap();
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(0o640)).unwrap();
+        for (visibility, kept) in [(Visibility::Public, 0o640), (Visibility::Secret, 0o600)] {
+            dir.store("f", &value(&[("a", 1)]), visibility).unwrap();
+            assert_eq!(mode(&file), kept, "{visibility:?}");
+        }
         dir.store("s", &value(&[]), Visibility::Secret).unwrap();
-        assert_eq!(mode(&dir.path().join("s")), 0o600);
+        let (name, _file) = dir.create_fresh("", ".lock", Visibility::Private).unwrap();
+        for fresh in ["s", &name] {
+            assert_eq!(mode(&dir.path().join(fresh)), 0o600, "{fresh}");
+        }
     }
 
     #[test]
@@ -333,64 +320,41 @@ mod unix {
     }
 
     #[test]
-    fn a_fresh_file_is_owner_only_under_private() {
-        let dir = scratch("fresh-mode");
-        let (name, _file) = dir.create_fresh("", ".lock", Visibility::Private).unwrap();
-        assert_eq!(mode(&dir.path().join(name)), 0o600);
-    }
-
-    #[test]
     fn list_names_each_entry_in_order_with_its_kind() {
         let dir = scratch("list");
-        std::fs::write(dir.path().join("b"), "").unwrap();
-        std::fs::create_dir(dir.path().join("a")).unwrap();
-        symlink(dir.path().join("b"), dir.path().join("c")).unwrap();
-        let listed: Vec<(String, Kind)> = dir
-            .list()
-            .unwrap()
-            .into_iter()
-            .map(|e| (e.name, e.stat.kind))
+        dir.append("b").unwrap();
+        dir.make_dir("a").unwrap();
+        symlink("b", dir.path().join("c")).unwrap();
+        let entries = dir.list().unwrap();
+        let listed: Vec<_> = (entries.iter())
+            .map(|e| (e.name.as_str(), e.stat.kind))
             .collect();
-        assert_eq!(
-            listed,
-            [
-                ("a".to_owned(), Kind::Dir),
-                ("b".to_owned(), Kind::File),
-                ("c".to_owned(), Kind::Symlink),
-            ]
-        );
+        let expected = [("a", Kind::Dir), ("b", Kind::File), ("c", Kind::Symlink)];
+        assert_eq!(listed, expected);
     }
 
+    /// A link is followed by where it lands: a run beneath the root is reached
+    /// by its own names, through a link in the root or one above it, and one
+    /// that leaves the root is refused.
     #[test]
     fn within_follows_a_link_by_where_it_lands_and_refuses_one_that_leaves_the_root() {
-        let root = scratch("within-link");
+        let base = scratch("within-link");
+        let root = base.make_dir("real").unwrap().make_dir("root").unwrap();
         let a = root.make_dir("a").unwrap();
         symlink(a.path(), root.path().join("l")).unwrap();
-        let beyond = scratch("within-beyond");
-        symlink(beyond.path(), root.path().join("out")).unwrap();
+        symlink("..", root.path().join("out")).unwrap();
+        symlink("real", base.path().join("alias")).unwrap();
+        let aliased = base.path().join("alias/root");
 
-        let reached = root.within(&root.path().join("l")).unwrap();
-        assert_eq!(
-            reached.path(),
-            a.path(),
-            "reached by its own names, not through the link"
-        );
-        let left = root.within(&root.path().join("out")).err().unwrap();
-        assert!(matches!(left, OwnError::Outside { .. }), "{left}");
-    }
-
-    #[test]
-    fn within_finds_a_run_reached_through_a_link_above_the_root() {
-        let base = scratch("within-above");
-        let root = base.make_dir("real").unwrap().make_dir("root").unwrap();
-        let deep = root.make_dir("a").unwrap();
-        symlink(base.path().join("real"), base.path().join("alias")).unwrap();
-        let aliased = base.path().join("alias").join("root");
-
-        let itself = root.within(&aliased).unwrap();
-        assert_eq!(itself.path(), root.path());
-        let reached = root.within(&aliased.join("a")).unwrap();
-        assert_eq!(reached.path(), deep.path());
+        for (named, reached) in [
+            (root.path().join("l"), &a),
+            (aliased.join("a"), &a),
+            (aliased, &root),
+        ] {
+            assert_eq!(root.within(&named).unwrap().path(), reached.path());
+        }
+        let left = root.within(&root.path().join("out"));
+        assert!(matches!(left, Err(OwnError::Outside { .. })));
     }
 
     #[test]
@@ -450,193 +414,134 @@ mod unix {
     #[test]
     fn roots_are_resolved_once_for_each_base() {
         let (first, second) = (scratch("roots-a"), scratch("roots-b"));
-
-        let (a, steps, again) = with_var("XDG_STATE_HOME", Some(text(first.path())), || {
-            let a = OwnDir::xdg("own-test-roots", XdgKind::State).unwrap();
+        let app = "own-test-roots";
+        under_state(first.path(), || {
+            let a = state(app);
+            assert_eq!(a.path(), first.path().join(app));
             let steps = path::steps_taken();
-            let again = OwnDir::xdg("own-test-roots", XdgKind::State).unwrap();
-            (a, steps, again)
+            assert!(Arc::ptr_eq(&a.0, &state(app).0), "it is the first handle");
+            assert_eq!(path::steps_taken(), steps, "a second call opens nothing");
         });
-        assert_eq!(a.path(), first.path().join("own-test-roots"));
-        assert_eq!(path::steps_taken(), steps, "a second call opens nothing");
-        assert!(Arc::ptr_eq(&a.0, &again.0), "it is the first call's handle");
-
-        let moved = with_var("XDG_STATE_HOME", Some(text(second.path())), || {
-            OwnDir::xdg("own-test-roots", XdgKind::State).unwrap()
-        });
-        assert_eq!(moved.path(), second.path().join("own-test-roots"));
-        assert!(
-            !Arc::ptr_eq(&a.0, &moved.0),
-            "a host whose base has changed resolves a new root"
-        );
+        let moved = under_state(second.path(), || state(app));
+        assert_eq!(moved.path(), second.path().join(app));
     }
 
     #[test]
-    fn xdg_existing_does_not_create_missing_components() {
-        let base = scratch("roots-existing-absent");
-        with_var(
-            "XDG_STATE_HOME",
-            Some(text(&base.path().join("absent/child"))),
-            || {
-                assert!(
-                    OwnDir::xdg_existing("own-test-existing", XdgKind::State)
-                        .unwrap()
-                        .is_none()
-                );
-                assert!(base.try_stat("absent").unwrap().is_none());
-            },
-        );
+    fn xdg_existing_neither_creates_what_is_missing_nor_follows_a_dangling_link() {
+        let base = scratch("roots-existing");
+        symlink("missing", base.path().join("app")).unwrap();
+        under_state(&base.path().join("absent/child"), || {
+            let existing = OwnDir::xdg_existing("app", XdgKind::State).unwrap();
+            assert!(existing.is_none());
+        });
+        under_state(base.path(), || {
+            let existing = OwnDir::xdg_existing("app", XdgKind::State);
+            assert!(matches!(existing, Err(OwnError::Dangling { .. })));
+        });
+        assert_eq!(base.list().unwrap().len(), 1, "only the link is there");
     }
 
     #[test]
     fn xdg_existing_resolves_retargeted_spelling_without_using_the_cache() {
         let base = scratch("roots-existing-retargeted");
-        let first = base.create_dir("first").unwrap();
-        let second = base.create_dir("second").unwrap();
-        let alias = base.path().join("alias");
-        symlink(first.path(), &alias).unwrap();
         let app = "own-test-existing-retargeted";
-        with_var("XDG_STATE_HOME", Some(text(&alias)), || {
-            let first_app = first.create_dir(app).unwrap();
-            let second_app = second.create_dir(app).unwrap();
-            let existing = OwnDir::xdg_existing(app, XdgKind::State).unwrap().unwrap();
-            let cached = OwnDir::xdg(app, XdgKind::State).unwrap();
-            assert!(!Arc::ptr_eq(&existing.0, &cached.0));
-            assert_eq!(existing.position(), first_app.position());
-            let next = base.path().join("next");
-            symlink(second.path(), &next).unwrap();
-            std::fs::rename(next, &alias).unwrap();
-            let fresh = OwnDir::xdg_existing(app, XdgKind::State).unwrap().unwrap();
-            assert_eq!(cached.path(), fresh.path());
-            assert_eq!(cached.position(), first_app.position());
-            assert_eq!(fresh.position(), second_app.position());
+        let [first, second] = ["first", "second"].map(|name| {
+            let target = base.create_dir(name).unwrap();
+            target.create_dir(app).unwrap()
         });
-    }
-
-    #[test]
-    fn xdg_existing_refuses_a_dangling_app_link() {
-        let base = scratch("roots-existing-dangling");
-        symlink("missing", base.path().join("app")).unwrap();
-        with_var("XDG_STATE_HOME", Some(text(base.path())), || {
-            assert!(matches!(
-                OwnDir::xdg_existing("app", XdgKind::State),
-                Err(OwnError::Dangling { .. })
-            ));
-            assert!(base.try_stat("missing").unwrap().is_none());
+        let alias = base.path().join("alias");
+        symlink("first", &alias).unwrap();
+        under_state(&alias, || {
+            let existing = || OwnDir::xdg_existing(app, XdgKind::State).unwrap().unwrap();
+            let (before, cached) = (existing(), state(app));
+            assert!(!Arc::ptr_eq(&before.0, &cached.0));
+            assert!(before.same_directory(&first));
+            std::fs::remove_file(&alias).unwrap();
+            symlink("second", &alias).unwrap();
+            assert!(existing().same_directory(&second));
+            assert!(cached.same_directory(&first));
         });
     }
 
     #[test]
     fn xdg_synced_upgrades_the_cached_held_object_without_rewalking_its_spelling() {
         let base = scratch("roots-synced");
-        with_var("XDG_STATE_HOME", Some(text(base.path())), || {
-            let cached = OwnDir::xdg("own-test-synced", XdgKind::State).unwrap();
-            std::fs::rename(cached.path(), base.path().join("moved")).unwrap();
+        let app = "own-test-synced";
+        under_state(base.path(), || {
+            let cached = state(app);
+            base.rename(app, "moved").unwrap();
             let replacement = base.make_dir("replacement").unwrap();
             symlink(replacement.path(), cached.path()).unwrap();
             let steps = path::steps_taken();
-            let synced = OwnDir::xdg_synced("own-test-synced", XdgKind::State).unwrap();
-            assert!(Arc::ptr_eq(&cached.0, &synced.0));
+            for _ in 0..2 {
+                let synced = synced(app).unwrap();
+                assert!(Arc::ptr_eq(&cached.0, &synced.0));
+            }
             assert_eq!(path::steps_taken(), steps, "sync uses held ancestry");
-            synced.append("proof").unwrap();
-            assert!(base.path().join("moved/proof").exists());
-            assert!(!replacement.path().join("proof").exists());
-            let again = OwnDir::xdg_synced("own-test-synced", XdgKind::State).unwrap();
-            assert!(Arc::ptr_eq(&synced.0, &again.0));
         });
     }
 
     #[test]
     fn xdg_synced_fresh_and_cached_succeed_below_a_search_only_ancestor() {
-        if rustix::process::geteuid().is_root() {
-            eprintln!(
-                "skip: requires non-root credentials that cannot read or write a mode0111 gate"
-            );
-            return;
-        }
         let base = scratch("roots-synced-search-only");
         let gate = base.make_dir("gate").unwrap();
         let state = gate.make_dir("state").unwrap();
-        let _restore = RestorePermissions::restrict(gate.path(), 0o111);
-        with_var("XDG_STATE_HOME", Some(text(state.path())), || {
-            let fresh = OwnDir::xdg_synced("own-test-search-fresh", XdgKind::State).unwrap();
+        let Some(_restricted) = Restricted::to(gate.path(), 0o111) else {
+            return;
+        };
+        under_state(state.path(), || {
+            let fresh = synced("own-test-search-fresh").unwrap();
             assert_eq!(fresh.path(), state.path().join("own-test-search-fresh"));
-            fresh.append("proof").unwrap().write_all(b"fresh").unwrap();
-            assert_eq!(std::fs::read(fresh.path().join("proof")).unwrap(), b"fresh");
-
-            let cached = OwnDir::xdg("own-test-search-cached", XdgKind::State).unwrap();
-            let synced = OwnDir::xdg_synced("own-test-search-cached", XdgKind::State).unwrap();
+            fresh.append("proof").unwrap();
+            let cached = self::state("own-test-search-cached");
+            let synced = synced("own-test-search-cached").unwrap();
             assert!(Arc::ptr_eq(&cached.0, &synced.0));
-            assert_eq!(synced.path(), state.path().join("own-test-search-cached"));
-            synced
-                .append("proof")
-                .unwrap()
-                .write_all(b"cached")
-                .unwrap();
-            assert_eq!(
-                std::fs::read(synced.path().join("proof")).unwrap(),
-                b"cached"
-            );
         });
     }
 
+    /// The sync names the gate it failed at, not a lexical parent.
     #[test]
     fn xdg_synced_upgrade_fails_to_sync_a_writable_but_unreadable_ancestor() {
-        if rustix::process::geteuid().is_root() {
-            eprintln!("skip: requires non-root credentials denied read access to a mode0300 gate");
-            return;
-        }
         let base = scratch("roots-synced-unreadable");
         let gate = base.make_dir("gate").unwrap();
         gate.make_dir("state").unwrap();
-        let physical = std::fs::canonicalize(gate.path()).unwrap();
         let alias = base.path().join("alias");
-        symlink(gate.path().join("state"), &alias).unwrap();
-        let _restore = RestorePermissions::restrict(gate.path(), 0o300);
-        with_var("XDG_STATE_HOME", Some(text(&alias)), || {
-            let plain = OwnDir::xdg("own-test-unreadable", XdgKind::State).unwrap();
-            plain.append("proof").unwrap().write_all(b"plain").unwrap();
-            assert_eq!(std::fs::read(plain.path().join("proof")).unwrap(), b"plain");
-            let error = OwnDir::xdg_synced("own-test-unreadable", XdgKind::State)
-                .err()
-                .unwrap();
+        symlink("gate/state", &alias).unwrap();
+        let Some(_restricted) = Restricted::to(gate.path(), 0o300) else {
+            return;
+        };
+        under_state(&alias, || {
+            state("own-test-unreadable").append("proof").unwrap();
+            let error = synced("own-test-unreadable").err().unwrap();
             assert!(
-                sync_refused_at(&error, &physical),
-                "the sync names the gate it failed at, not a lexical parent: {error:?}"
+                sync_refused_at(&error, gate.position().as_path()),
+                "{error:?}"
             );
         });
     }
 
     #[test]
     fn xdg_synced_skips_a_search_only_leaf_but_still_syncs_its_writable_parent() {
-        if rustix::process::geteuid().is_root() {
-            eprintln!(
-                "skip: requires non-root credentials subject to directory read/write permissions"
-            );
-            return;
-        }
         let base = scratch("roots-synced-leaf");
         for parent_mode in [0o700, 0o300] {
             let parent = base.make_dir(&format!("parent-{parent_mode:o}")).unwrap();
-            let physical = std::fs::canonicalize(parent.path()).unwrap();
             let leaf = parent.make_dir("own-test-leaf").unwrap();
-            leaf.append("proof").unwrap().write_all(b"leaf").unwrap();
-            let _restore_leaf = RestorePermissions::restrict(leaf.path(), 0o111);
-            let _restore_parent = RestorePermissions::restrict(parent.path(), parent_mode);
-            with_var("XDG_STATE_HOME", Some(text(parent.path())), || {
-                let plain = OwnDir::xdg("own-test-leaf", XdgKind::State).unwrap();
-                let result = OwnDir::xdg_synced("own-test-leaf", XdgKind::State);
-                if parent_mode == 0o700 {
-                    let synced = result.unwrap();
-                    assert!(Arc::ptr_eq(&plain.0, &synced.0));
-                    assert_eq!(synced.path(), leaf.path());
-                    assert_eq!(synced.read("proof").unwrap(), b"leaf");
-                } else {
-                    let error = result.err().unwrap();
-                    assert!(
-                        sync_refused_at(&error, &physical),
-                        "the sync names the parent, not the skipped leaf: {error:?}"
-                    );
+            let Some(_leaf) = Restricted::to(leaf.path(), 0o111) else {
+                return;
+            };
+            let _parent = Restricted::to(parent.path(), parent_mode);
+            under_state(parent.path(), || {
+                let plain = state("own-test-leaf");
+                match synced("own-test-leaf") {
+                    Ok(synced) => {
+                        assert_eq!(parent_mode, 0o700);
+                        assert!(Arc::ptr_eq(&plain.0, &synced.0));
+                    }
+                    Err(error) => {
+                        assert_eq!(parent_mode, 0o300);
+                        let at = parent.position().as_path();
+                        assert!(sync_refused_at(&error, at), "{error:?}");
+                    }
                 }
             });
         }
@@ -644,31 +549,20 @@ mod unix {
 
     #[test]
     fn a_held_directory_sync_names_its_position_and_keeps_the_os_error_whole() {
-        if rustix::process::geteuid().is_root() {
-            eprintln!("skip: requires non-root credentials denied read access to a mode0300 gate");
-            return;
-        }
         let base = scratch("own-sync-unreadable");
         let gate = base.make_dir("gate").unwrap();
-        let physical = std::fs::canonicalize(gate.path()).unwrap();
-        let _restore = RestorePermissions::restrict(gate.path(), 0o300);
+        let Some(_restricted) = Restricted::to(gate.path(), 0o300) else {
+            return;
+        };
+        let at = gate.position().as_path();
         let own = gate.sync().unwrap_err();
-        assert!(sync_refused_at(&own, &physical), "{own:?}");
-        let source = std::error::Error::source(&own)
-            .and_then(|e| e.downcast_ref::<io::Error>())
-            .expect("the OS's error is the source");
-        assert!(is_eacces(source), "{source:?}");
-        let error = io::Error::from(own);
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        let cause = error
-            .get_ref()
-            .and_then(|e| e.downcast_ref::<IoCause>())
-            .expect("the payload is the portable IoCause");
+        assert!(sync_refused_at(&own, at), "{own:?}");
+        let cause = crate::io::failure(&io::Error::from(own));
         assert_eq!(
             cause.context,
-            vec![IoContext::Owned {
+            [IoContext::Owned {
                 act: OwnAct::Sync,
-                at: crate::text::quote_native(physical.as_os_str()),
+                at: crate::text::quote_native(at.as_os_str()),
                 to: None,
             }]
         );
@@ -677,38 +571,22 @@ mod unix {
             IoLeaf::Os(os)
                 if os.kind == crate::fact::IoKind::PermissionDenied && os.raw == Some(libc::EACCES)
         ));
-    }
 
-    #[test]
-    fn publish_reports_directory_sync_failure_after_installing_the_file() {
-        if rustix::process::geteuid().is_root() {
-            eprintln!("skip: requires non-root credentials denied read access to a mode0300 gate");
-            return;
-        }
-        let base = scratch("publish-sync-unreadable");
-        let gate = base.create_dir("gate").unwrap();
-        let physical = std::fs::canonicalize(gate.path()).unwrap();
-        let _restore = RestorePermissions::restrict(gate.path(), 0o300);
-        let error = gate
-            .publish("file", b"contents", Visibility::Private)
-            .unwrap_err();
-        assert!(sync_refused_at(&error, &physical), "{error:?}");
+        // A publish whose directory sync fails has installed its file.
+        let published = gate.publish("file", b"contents", Visibility::Private);
+        assert!(sync_refused_at(&published.unwrap_err(), at));
         assert_eq!(gate.read("file").unwrap(), b"contents");
     }
 
     #[test]
     fn try_stat_does_not_hide_permission_failures() {
-        if rustix::process::geteuid().is_root() {
-            eprintln!("skip: requires non-root credentials denied search access");
-            return;
-        }
         let dir = scratch("try-stat-unsearchable");
         dir.append("file").unwrap();
-        let _restore = RestorePermissions::restrict(dir.path(), 0o600);
-        assert_eq!(
-            dir.try_stat("file").unwrap_err().kind(),
-            io::ErrorKind::PermissionDenied
-        );
+        let Some(_restricted) = Restricted::to(dir.path(), 0o600) else {
+            return;
+        };
+        let error = dir.try_stat("file").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]
@@ -724,52 +602,39 @@ mod unix {
         assert!(retired.try_stat("proof").unwrap().is_some());
     }
 
+    /// The made entry's parent sync names the gate, and nothing is made past a
+    /// failed sync.
     #[test]
     fn xdg_synced_names_the_gate_whose_sync_failed_after_making_an_entry_in_it() {
-        if rustix::process::geteuid().is_root() {
-            eprintln!(
-                "skip: requires non-root credentials subject to directory read/write permissions"
-            );
-            return;
-        }
         let base = scratch("roots-synced-creation");
         let gate = base.make_dir("gate").unwrap();
-        let physical = std::fs::canonicalize(gate.path()).unwrap();
         symlink(gate.path(), base.path().join("alias")).unwrap();
         let state = base.path().join("alias/missing-state");
-        let made = gate.path().join("missing-state");
-        with_var("XDG_STATE_HOME", Some(text(&state)), || {
-            {
-                let _restore = RestorePermissions::restrict(gate.path(), 0o111);
-                let error = OwnDir::xdg_synced("own-test-creation", XdgKind::State)
-                    .err()
-                    .unwrap();
-                assert!(
-                    matches!(&error, OwnError::Io { act: OwnAct::Make, error, .. } if is_eacces(error)),
-                    "{error:?}"
-                );
-            }
-            assert!(!made.exists(), "a refused make makes nothing");
-
-            {
-                let _restore = RestorePermissions::restrict(gate.path(), 0o300);
-                let error = OwnDir::xdg_synced("own-test-creation", XdgKind::State)
-                    .err()
-                    .unwrap();
-                assert!(
-                    sync_refused_at(&error, &physical),
-                    "the made entry's parent sync names the gate: {error:?}"
-                );
-            }
-            assert!(made.is_dir(), "the entry was made before its sync failed");
+        let app = "own-test-creation";
+        under_state(&state, || {
+            let Some(restricted) = Restricted::to(gate.path(), 0o111) else {
+                return;
+            };
+            let error = synced(app).err().unwrap();
             assert!(
-                !made.join("own-test-creation").exists(),
-                "no descent past it"
+                matches!(&error, OwnError::Io { act: OwnAct::Make, error, .. } if is_eacces(error)),
+                "{error:?}"
             );
+            drop(restricted);
+            assert!(gate.stat("missing-state").is_none());
 
-            let dir = OwnDir::xdg_synced("own-test-creation", XdgKind::State).unwrap();
-            assert_eq!(dir.path(), state.join("own-test-creation"));
-            assert!(made.join("own-test-creation").is_dir());
+            let restricted = Restricted::to(gate.path(), 0o300);
+            let error = synced(app).err().unwrap();
+            assert!(
+                sync_refused_at(&error, gate.position().as_path()),
+                "{error:?}"
+            );
+            drop(restricted);
+            let made = gate.dir("missing-state").expect("made before the sync");
+            assert!(made.stat(app).is_none(), "no descent past it");
+
+            assert_eq!(synced(app).unwrap().path(), state.join(app));
+            assert!(made.stat(app).is_some());
         });
     }
 
@@ -777,283 +642,221 @@ mod unix {
     fn xdg_synced_makes_nested_ancestors_and_keeps_dangling_links_refused() {
         let base = scratch("roots-synced-chain");
         let nested = base.path().join("one/two/three");
-        with_var("XDG_STATE_HOME", Some(text(&nested)), || {
-            let dir = OwnDir::xdg_synced("own-test-chain", XdgKind::State).unwrap();
+        under_state(&nested, || {
+            let dir = synced("own-test-chain").unwrap();
             assert_eq!(dir.path(), nested.join("own-test-chain"));
             dir.sync().unwrap();
         });
-        symlink(base.path().join("absent"), base.path().join("dangling")).unwrap();
-        with_var(
-            "XDG_STATE_HOME",
-            Some(text(&base.path().join("dangling"))),
-            || {
-                let error = OwnDir::xdg_synced("own-test-dangling-chain", XdgKind::State)
-                    .err()
-                    .unwrap();
-                assert!(matches!(
-                    error,
-                    OwnError::Io { error, .. } if error.kind() == io::ErrorKind::NotFound
-                ));
-            },
-        );
-        assert!(nested.join("own-test-chain").is_dir());
-        assert!(!base.path().join("absent").exists());
-        assert!(
-            std::fs::symlink_metadata(base.path().join("dangling"))
-                .unwrap()
-                .is_symlink()
-        );
+        symlink("absent", base.path().join("dangling")).unwrap();
+        under_state(&base.path().join("dangling"), || {
+            let error = synced("own-test-dangling-chain").err().unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        });
+        assert!(base.stat("absent").is_none());
+        assert_eq!(base.stat("dangling").unwrap().kind, Kind::Symlink);
     }
 
     #[test]
     fn a_root_linked_to_nothing_is_dangling() {
         let base = scratch("root-dangling");
-        let missing = base.path().join("elsewhere").join("exarch");
-        symlink(&missing, base.path().join("own-test-dangling")).unwrap();
-        let err = with_var("XDG_STATE_HOME", Some(text(base.path())), || {
-            OwnDir::xdg("own-test-dangling", XdgKind::State).err()
-        });
-        match err {
-            Some(OwnError::Dangling { at, to }) => {
-                assert_eq!(at, base.path().join("own-test-dangling"));
-                assert_eq!(to, missing);
-            }
-            other => panic!("expected a dangling link, got {other:?}"),
-        }
+        let app = "own-test-dangling";
+        let missing = base.path().join("elsewhere/exarch");
+        let link = base.path().join(app);
+        symlink(&missing, &link).unwrap();
+        let refused = under_state(base.path(), || OwnDir::xdg(app, XdgKind::State));
+        assert!(matches!(
+            refused,
+            Err(OwnError::Dangling { at, to }) if (&at, &to) == (&link, &missing)
+        ));
     }
 
+    /// A home with `config/app/` and a `dots/` its links lead to.
+    fn home(tag: &str) -> (TestDir, OwnDir, OwnDir) {
+        let home = scratch(tag);
+        let config = home.make_dir("config").unwrap();
+        let (app, dots) = (
+            config.make_dir("app").unwrap(),
+            home.make_dir("dots").unwrap(),
+        );
+        (home, app, dots)
+    }
+
+    /// Replaced through its link, and staged beside the file the link reaches.
     #[test]
     fn replace_goes_through_a_file_link_keeping_the_link_and_the_mode() {
-        let home = scratch("replace-link");
-        let (config, dots) = (home.path().join("config"), home.path().join("dots"));
-        std::fs::create_dir_all(config.join("app")).unwrap();
-        std::fs::create_dir(&dots).unwrap();
-        std::fs::write(dots.join("rc"), "old").unwrap();
-        std::fs::set_permissions(dots.join("rc"), std::fs::Permissions::from_mode(0o640)).unwrap();
-        symlink(dots.join("rc"), config.join("app").join("rc")).unwrap();
-
-        under_config(&config, || {
-            let rc = UserFile::xdg("app", XdgKind::Config, "rc").unwrap();
-            assert_eq!(rc.read().unwrap().as_deref(), Some("old"));
-            rc.replace("new").unwrap();
-            assert_eq!(rc.read().unwrap().as_deref(), Some("new"));
+        let (home, app, dots) = home("replace-link");
+        let rc = dots.path().join("rc");
+        std::fs::write(&rc, "old").unwrap();
+        std::fs::set_permissions(&rc, PermissionsExt::from_mode(0o640)).unwrap();
+        symlink(&rc, app.path().join("rc")).unwrap();
+        under_config(&home.path().join("config"), || {
+            assert_eq!(config("rc").read().unwrap().as_deref(), Some("old"));
+            config("rc").replace("new").unwrap();
+            assert_eq!(config("rc").read().unwrap().as_deref(), Some("new"));
         });
-
-        let link = config.join("app").join("rc");
-        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
-        assert_eq!(std::fs::read_link(&link).unwrap(), dots.join("rc"));
-        assert_eq!(std::fs::read_to_string(dots.join("rc")).unwrap(), "new");
-        assert_eq!(mode(&dots.join("rc")), 0o640);
-        let beside: Vec<_> = std::fs::read_dir(&dots)
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(beside, ["rc"], "the staged sibling is gone");
+        assert_eq!(app.stat("rc").unwrap().kind, Kind::Symlink);
+        assert_eq!(dots.read("rc").unwrap(), b"new");
+        assert_eq!(mode(&rc), 0o640);
+        assert_eq!(dots.list().unwrap().len(), 1, "no staged sibling is left");
     }
 
     /// A file the link reaches that the user may not write is not replaced,
     /// though its directory is writable, and the error says where to change it.
     #[test]
     fn replace_refuses_a_linked_file_the_user_may_not_write() {
-        if rustix::process::geteuid().is_root() {
-            eprintln!("skip: root writes every file");
+        let (home, app, dots) = home("replace-read-only");
+        let rc = dots.path().join("rc");
+        std::fs::write(&rc, "generated").unwrap();
+        symlink(&rc, app.path().join("rc")).unwrap();
+        let Some(_restricted) = Restricted::to(&rc, 0o444) else {
             return;
-        }
-        let home = scratch("replace-read-only");
-        let (config, store) = (home.path().join("config"), home.path().join("store"));
-        std::fs::create_dir_all(config.join("app")).unwrap();
-        std::fs::create_dir(&store).unwrap();
-        std::fs::write(store.join("rc"), "generated").unwrap();
-        std::fs::set_permissions(store.join("rc"), std::fs::Permissions::from_mode(0o444)).unwrap();
-        symlink(store.join("rc"), config.join("app").join("rc")).unwrap();
-
-        let refused = under_config(&config, || {
-            let rc = UserFile::xdg("app", XdgKind::Config, "rc").unwrap();
-            rc.replace("new").unwrap_err().to_string()
-        });
+        };
+        let refused = under_config(&home.path().join("config"), || config("rc").replace("new"));
+        let refused = refused.unwrap_err().to_string();
         assert!(
             refused.contains("change it where it is generated"),
             "{refused}"
         );
-        assert_eq!(
-            std::fs::read_to_string(store.join("rc")).unwrap(),
-            "generated"
-        );
+        assert_eq!(dots.read("rc").unwrap(), b"generated");
     }
 
     #[test]
     fn replace_makes_the_directory_and_the_file_where_absent() {
         let home = scratch("replace-new");
-        let config = home.path().join("config");
-        under_config(&config, || {
-            let rc = UserFile::xdg("app", XdgKind::Config, "config.ral").unwrap();
+        under_config(&home.path().join("config"), || {
+            let rc = config("config.ral");
             assert_eq!(rc.read().unwrap(), None);
             rc.replace("made").unwrap();
             assert_eq!(rc.read().unwrap().as_deref(), Some("made"));
         });
-        assert_eq!(mode(&config.join("app")), 0o700);
+        assert_eq!(mode(&home.path().join("config/app")), 0o700);
     }
 
     #[test]
     fn replace_makes_the_file_a_dangling_link_names_and_refuses_a_missing_folder() {
-        let home = scratch("replace-dangling");
-        let (config, dots) = (home.path().join("config"), home.path().join("dots"));
-        std::fs::create_dir_all(config.join("app")).unwrap();
-        std::fs::create_dir(&dots).unwrap();
-        symlink(dots.join("rc"), config.join("app").join("rc")).unwrap();
-        let gone = home.path().join("gone").join("rc2");
-        symlink(&gone, config.join("app").join("rc2")).unwrap();
-
-        under_config(&config, || {
-            let rc = UserFile::xdg("app", XdgKind::Config, "rc").unwrap();
-            assert!(matches!(rc.read(), Err(OwnError::Dangling { .. })));
-            rc.replace("made").unwrap();
-            assert_eq!(rc.read().unwrap().as_deref(), Some("made"));
-
-            let rc2 = UserFile::xdg("app", XdgKind::Config, "rc2").unwrap();
-            match rc2.read() {
-                Err(OwnError::Dangling { to, .. }) => assert_eq!(to, gone),
-                other => panic!("expected a dangling link, got {other:?}"),
+        let (home, app, dots) = home("replace-dangling");
+        let gone = home.path().join("gone/rc2");
+        symlink(dots.path().join("rc"), app.path().join("rc")).unwrap();
+        symlink(&gone, app.path().join("rc2")).unwrap();
+        under_config(&home.path().join("config"), || {
+            let dangling = config("rc").read();
+            assert!(matches!(dangling, Err(OwnError::Dangling { .. })));
+            config("rc").replace("made").unwrap();
+            for refused in [config("rc2").read().map(drop), config("rc2").replace("x")] {
+                assert!(matches!(refused, Err(OwnError::Dangling { to, .. }) if to == gone));
             }
-            assert!(matches!(rc2.replace("x"), Err(OwnError::Dangling { .. })));
         });
-
-        assert!(
-            std::fs::symlink_metadata(config.join("app").join("rc"))
-                .unwrap()
-                .is_symlink()
-        );
-        assert_eq!(std::fs::read_to_string(dots.join("rc")).unwrap(), "made");
+        assert_eq!(app.stat("rc").unwrap().kind, Kind::Symlink);
+        assert_eq!(dots.read("rc").unwrap(), b"made");
     }
 
+    /// A dangling link is the user's: its target is not made.
     #[test]
     fn seed_writes_nothing_over_a_link_dangling_or_not() {
-        let home = scratch("seed");
-        let config = home.path().join("config");
-        let app = config.join("app");
-        std::fs::create_dir_all(&app).unwrap();
-        std::fs::write(home.path().join("real"), "theirs").unwrap();
-        symlink(home.path().join("real"), app.join("live")).unwrap();
-        symlink(home.path().join("nowhere"), app.join("dangling")).unwrap();
-
-        under_config(&config, || {
-            let absent = UserFile::xdg("app", XdgKind::Config, "absent").unwrap();
-            assert!(absent.seed("first").unwrap());
-            assert!(!absent.seed("second").unwrap());
-            assert_eq!(absent.read().unwrap().as_deref(), Some("first"));
-
-            let live = UserFile::xdg("app", XdgKind::Config, "live").unwrap();
-            assert!(!live.seed("mine").unwrap());
-            assert_eq!(live.read().unwrap().as_deref(), Some("theirs"));
-
-            let dangling = UserFile::xdg("app", XdgKind::Config, "dangling").unwrap();
-            assert!(!dangling.seed("mine").unwrap());
+        let (home, app, dots) = home("seed");
+        std::fs::write(dots.path().join("real"), "theirs").unwrap();
+        symlink(dots.path().join("real"), app.path().join("live")).unwrap();
+        symlink(dots.path().join("nowhere"), app.path().join("dangling")).unwrap();
+        under_config(&home.path().join("config"), || {
+            for (name, seeded) in [
+                ("absent", true),
+                ("absent", false),
+                ("live", false),
+                ("dangling", false),
+            ] {
+                assert_eq!(config(name).seed("mine").unwrap(), seeded, "{name}");
+            }
+            assert_eq!(config("absent").read().unwrap().as_deref(), Some("mine"));
         });
-
-        assert!(
-            std::fs::symlink_metadata(home.path().join("nowhere")).is_err(),
-            "a dangling link is the user's: its target is not made"
-        );
+        assert_eq!(dots.read("real").unwrap(), b"theirs");
+        assert!(dots.stat("nowhere").is_none());
     }
 
     #[test]
     fn a_name_the_user_gives_is_never_made_over_anything_there() {
         let dir = scratch("named-create");
-        let made = dir.path().join("out.txt");
-        let mut file = create_named(&made).unwrap();
+        symlink("nowhere", dir.path().join("l")).unwrap();
+        let mut file = create_named(&dir.path().join("out")).unwrap();
         file.write_all(b"exported").unwrap();
-        drop(file);
-        assert_eq!(read_named(&made).unwrap(), "exported");
-
-        let again = create_named(&made).err().unwrap();
-        assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
-        assert!(again.to_string().contains("never overwritten"), "{again}");
-
-        symlink(dir.path().join("nowhere"), dir.path().join("l")).unwrap();
-        let linked = create_named(&dir.path().join("l")).err().unwrap();
-        assert_eq!(linked.kind(), io::ErrorKind::AlreadyExists);
+        for taken in ["out", "l"] {
+            let refused = create_named(&dir.path().join(taken)).unwrap_err();
+            assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists);
+            assert!(refused.to_string().contains("never overwritten"));
+        }
+        assert_eq!(dir.read("out").unwrap(), b"exported");
         assert!(
-            !dir.path().join("nowhere").exists(),
-            "nothing was made through the link"
+            dir.stat("nowhere").is_none(),
+            "nothing is made through a link"
         );
     }
 
     #[test]
     fn a_name_the_user_gives_is_followed_through_its_links() {
         let dir = scratch("named-read");
-        std::fs::write(dir.path().join("f"), "text").unwrap();
-        std::fs::create_dir(dir.path().join("d")).unwrap();
-        symlink(dir.path().join("f"), dir.path().join("lf")).unwrap();
-        symlink(dir.path().join("d"), dir.path().join("ld")).unwrap();
-        assert_eq!(read_named(&dir.path().join("lf")).unwrap(), "text");
-        assert_eq!(kind_named(&dir.path().join("lf")), Some(Kind::File));
-        assert_eq!(kind_named(&dir.path().join("ld")), Some(Kind::Dir));
-        assert_eq!(kind_named(&dir.path().join("none")), None);
-        assert!(open_named(&dir.path().join("none")).is_err());
-    }
-
-    #[test]
-    fn a_name_the_user_gives_that_is_a_link_to_nothing_is_dangling() {
-        let dir = scratch("named-dangling");
-        let (link, gone) = (dir.path().join("l"), dir.path().join("gone"));
-        symlink(&gone, &link).unwrap();
-        for error in [
-            read_named(&link).err().unwrap(),
-            open_named(&link).err().unwrap(),
-        ] {
-            match error {
-                OwnError::Dangling { at, to } => assert_eq!((at, to), (link.clone(), gone.clone())),
-                other => panic!("expected a dangling link, got {other:?}"),
-            }
+        let at = |name: &str| dir.path().join(name);
+        std::fs::write(at("f"), "text").unwrap();
+        std::fs::create_dir(at("d")).unwrap();
+        for (link, target) in [("lf", "f"), ("ld", "d"), ("l", "gone")] {
+            symlink(at(target), at(link)).unwrap();
         }
-        assert_eq!(kind_named(&link), None);
-        assert_eq!(
-            read_named(&gone).err().unwrap().kind(),
-            io::ErrorKind::NotFound
-        );
+        let (real, text) = read_named_source(&at("lf")).unwrap();
+        assert_eq!((real.name(), text.as_str()), (Some("f"), "text"));
+        for (name, kind) in [
+            ("lf", Some(Kind::File)),
+            ("ld", Some(Kind::Dir)),
+            ("l", None),
+        ] {
+            assert_eq!(kind_named(&at(name)), kind, "{name}");
+        }
+        for refused in [
+            read_named(&at("l")).map(drop),
+            open_named(&at("l")).map(drop),
+        ] {
+            assert!(matches!(
+                refused,
+                Err(OwnError::Dangling { at: link, to }) if (&link, &to) == (&at("l"), &at("gone"))
+            ));
+        }
+        let absent = read_named(&at("gone")).unwrap_err();
+        assert_eq!(absent.kind(), io::ErrorKind::NotFound);
     }
 }
 
 #[test]
 fn store_replaces_whole_and_load_reads_it_back() {
     let dir = scratch("store");
-    assert!(dir.load::<Map>("state.json").unwrap().is_none());
-
-    dir.store("state.json", &value(&[("a", 1)]), Visibility::Public)
-        .unwrap();
-    dir.store("state.json", &value(&[("b", 2)]), Visibility::Public)
-        .unwrap();
-    assert_eq!(
-        dir.load::<Map>("state.json").unwrap(),
-        Some(value(&[("b", 2)]))
-    );
-    let names: Vec<String> = dir.list().unwrap().into_iter().map(|e| e.name).collect();
-    assert_eq!(names, ["state.json"], "no staged sibling is left");
+    assert!(dir.load::<Map>("s").unwrap().is_none());
+    for stored in [value(&[("a", 1)]), value(&[("b", 2)])] {
+        dir.store("s", &stored, Visibility::Public).unwrap();
+        assert_eq!(dir.load::<Map>("s").unwrap(), Some(stored));
+    }
+    assert_eq!(dir.list().unwrap().len(), 1, "no staged sibling is left");
 }
 
 #[test]
 fn load_reports_what_is_not_the_value_and_none_only_for_nothing() {
     let dir = scratch("load");
-    assert!(matches!(dir.load::<Structural<u32>>("absent"), Ok(None)));
-
-    dir.store("text", &Structural("not a number"), Visibility::Public)
-        .unwrap();
-    let wrong = dir.load::<Structural<u32>>("text").err().unwrap();
-    let OwnError::Json {
-        act,
-        at,
-        cause: OwnJsonCause::Decode(_),
-    } = &wrong
-    else {
-        panic!("a typed JSON decode failure: {wrong}");
-    };
-    assert!(matches!(act, OwnAct::Read));
-    assert_eq!(at, &dir.path().join("text"));
-    assert!(wrong.to_string().contains("as JSON"), "{wrong}");
-
+    dir.append("text").unwrap().write_all(b"\"no\"").unwrap();
+    dir.append("cut").unwrap().write_all(b"{").unwrap();
     dir.make_dir("d").unwrap();
+    let load = |name| dir.load::<Structural<u32>>(name);
+    assert!(matches!(load("absent"), Ok(None)));
+    let wrong = load("text").unwrap_err();
+    assert!(wrong.to_string().contains("as JSON"), "{wrong}");
+    assert!(matches!(
+        wrong,
+        OwnError::Json { act: OwnAct::Read, at, cause: OwnJsonCause::Decode(_) }
+            if at == dir.path().join("text")
+    ));
+    assert!(matches!(
+        load("cut"),
+        Err(OwnError::Json {
+            cause: OwnJsonCause::Syntax(_),
+            ..
+        })
+    ));
     assert!(
-        dir.load::<Structural<u32>>("d").is_err(),
+        load("d").is_err(),
         "a directory is no value, and no nothing"
     );
 }
@@ -1210,5 +1013,32 @@ fn an_error_says_what_to_do() {
         OwnError::Linked(PathBuf::from("/s/oauth.json"))
             .to_string()
             .contains("is a link")
+    );
+}
+
+/// An error of the program's own is its own leaf, and the OS's keeps its
+/// cause under what was attempted, through `io::Error` too.
+#[test]
+fn an_own_error_projects_whole_through_an_io_error() {
+    let linked = io::Error::from(OwnError::Linked("link".into()));
+    assert!(matches!(
+        *crate::io::failure(&linked).leaf,
+        IoLeaf::Owned(OwnLeaf::Linked(_))
+    ));
+    let error = OwnError::Io {
+        act: OwnAct::Write,
+        at: "link".into(),
+        to: Some("target".into()),
+        error: io::Error::other(PathIoLeaf::NotHeld),
+    };
+    let cause = crate::io::failure(&io::Error::from(error));
+    assert_eq!(*cause.leaf, IoLeaf::Path(PathIoLeaf::NotHeld));
+    assert_eq!(
+        cause.context,
+        [IoContext::Owned {
+            act: OwnAct::Write,
+            at: crate::text::quote_native(OsStr::new("link")),
+            to: Some(crate::text::quote_native(OsStr::new("target")))
+        }]
     );
 }

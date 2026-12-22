@@ -25,8 +25,6 @@ pub(in crate::path) use head::{
     is_working_directory, parse_bytes, windows_head,
 };
 pub(crate) use head::{has_drive, windows_components};
-#[cfg(test)]
-pub(in crate::path) use head::{is_network, is_verbatim_drive};
 pub(crate) use join::relative_suffix;
 pub(in crate::path) use join::{Rerooting, join_relative, join_under};
 pub use join::{join_slash, strip_appended_suffix, with_appended_suffix};

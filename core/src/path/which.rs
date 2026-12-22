@@ -414,7 +414,7 @@ mod memo_tests {
     }
 
     #[test]
-    fn a_memoised_lookup_returns_the_same_answer() {
+    fn an_answer_stands_until_any_thread_forgets_it() {
         let _guard = cache_guard();
         let tmp = tempfile::tempdir().unwrap();
         let planted = plant(tmp.path(), "runme");
@@ -422,20 +422,8 @@ mod memo_tests {
 
         let first = locate("runme", Some(&path_value), None).expect("planted binary must resolve");
         std::fs::remove_file(&planted).unwrap();
-        // The file is gone, so a second walk could only answer `None`.
         assert_eq!(locate("runme", Some(&path_value), None), Some(first));
-    }
-
-    #[test]
-    fn forgetting_re_probes_a_deleted_executable() {
-        let _guard = cache_guard();
-        let tmp = tempfile::tempdir().unwrap();
-        let planted = plant(tmp.path(), "runme");
-        let path_value = as_path_value(tmp.path());
-
-        assert!(locate("runme", Some(&path_value), None).is_some());
-        std::fs::remove_file(&planted).unwrap();
-        forget_located_commands();
+        std::thread::spawn(forget_located_commands).join().unwrap();
         assert_eq!(locate("runme", Some(&path_value), None), None);
     }
 
@@ -687,21 +675,6 @@ mod tests {
         let (_tmp, dirs) = shadowed_tool();
         assert_eq!(locate_in("tool", dirs.clone()), Some(dirs[2].join("tool")));
         assert_eq!(locate_in("tool", dirs[..2].to_vec()), None);
-    }
-
-    /// A bump made on one thread clears the memo of another.
-    #[test]
-    fn forgetting_on_another_thread_clears_this_threads_memo() {
-        let _guard = super::memo_tests::cache_guard();
-        let tmp = tempfile::tempdir().unwrap();
-        let planted = tmp.path().join("runme");
-        touch(&planted, 0o755);
-        let path = tmp.path().to_str().unwrap();
-
-        assert!(locate("runme", Some(path), None).is_some());
-        std::fs::remove_file(&planted).unwrap();
-        std::thread::spawn(forget_located_commands).join().unwrap();
-        assert_eq!(locate("runme", Some(path), None), None);
     }
 
     /// A search hands its judge a file `locate` passes over as no program.

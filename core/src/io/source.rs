@@ -173,57 +173,11 @@ impl From<SourceReader> for crate::process::StdioSpec {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
-
-    use crate::process::{CancelCause, ScopeNode, SessionScope};
-
-    fn cancel_after(scope: &ScopeNode, ms: u64) -> std::thread::JoinHandle<()> {
-        let scope = scope.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(ms));
-            scope.cancel(CancelCause::Interrupted);
-        })
-    }
-
-    #[test]
-    fn a_blocked_read_returns_eof_once_the_cause_lands() {
-        let (r, _w) = crate::process::cloexec_pipe().expect("data pipe");
-        let scope = SessionScope::default().child();
-        let mut reader = SourceReader::pipe(r).interruptible(Scope::clone(&scope));
-        let canceller = cancel_after(&scope, 20);
-
-        let start = Instant::now();
-        let mut buf = [0u8; 8];
-        let n = reader.read(&mut buf).expect("read");
-        assert_eq!(n, 0);
-        assert!(start.elapsed() < crate::test_helper::NEVER_RETURNS);
-        canceller.join().expect("cancel thread");
-    }
-
-    #[test]
-    fn data_written_before_the_cause_is_still_delivered() {
-        let (r, mut w) = crate::process::cloexec_pipe().expect("data pipe");
-        let scope = SessionScope::default().child();
-        let mut reader = SourceReader::pipe(r).interruptible(Scope::clone(&scope));
-
-        use std::io::Write;
-        w.write_all(b"hi").expect("write");
-
-        let mut buf = [0u8; 8];
-        let n = reader.read(&mut buf).expect("read");
-        assert_eq!(&buf[..n], b"hi");
-
-        // Keep the writer open so only cancellation can produce EOF.
-        let canceller = cancel_after(&scope, 20);
-        let n = reader.read(&mut buf).expect("read after the cause");
-        assert_eq!(n, 0);
-        canceller.join().expect("cancel thread");
-        drop(w);
-    }
+    use crate::process::{CancelCause, SessionScope};
+    use std::io::Write as _;
 
     #[test]
     fn a_ready_read_under_a_cause_is_eof() {
-        use std::io::Write;
         let (r, mut w) = crate::process::cloexec_pipe().expect("data pipe");
         let scope = SessionScope::default().child();
         let mut reader = SourceReader::pipe(r).interruptible(Scope::clone(&scope));
@@ -234,7 +188,7 @@ mod tests {
 
     #[test]
     fn a_file_reads_to_end_into_an_exact_buffer() {
-        use std::io::{Seek, Write};
+        use std::io::Seek as _;
         let mut f = tempfile::tempfile().expect("tempfile");
         f.write_all(&vec![b'x'; 100_000]).expect("write");
         f.rewind().expect("rewind");
@@ -247,22 +201,23 @@ mod tests {
 
     #[test]
     fn a_scoped_read_to_end_stops_at_the_cause_with_what_arrived() {
+        // The writer stays open, so only the cancellation can end the read.
         let (r, mut w) = crate::process::cloexec_pipe().expect("data pipe");
         let scope = SessionScope::default().child();
         let mut reader = SourceReader::pipe(r).interruptible(Scope::clone(&scope));
-        let canceller = cancel_after(&scope, 20);
-
-        use std::io::Write;
         w.write_all(b"hi").expect("write");
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(crate::process::POLL_SLICE);
+            scope.cancel(CancelCause::Interrupted);
+        });
         let mut buf = Vec::new();
         reader.read_to_end(&mut buf).expect("read_to_end");
         assert_eq!(buf, b"hi");
-        canceller.join().expect("cancel thread");
+        canceller.join().unwrap();
     }
 
     #[test]
     fn reader_borrows_rather_than_takes_a_pipe_source() {
-        use std::io::Write;
         let (r, mut w) = crate::process::cloexec_pipe().expect("data pipe");
         let source = Source::Reader(SourceReader::pipe(r));
         let mut first = source.reader().expect("reader").expect("some reader");

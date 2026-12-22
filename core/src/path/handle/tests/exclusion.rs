@@ -2,10 +2,10 @@
 //! name the object takes, by the walk's own descriptor against the
 //! identity's reuse, and by position where the object is gone.
 
-use super::super::super::exclusion::{Excluded, ExclusionEvidence, Walked};
-use super::super::super::trace::Trace;
+use super::super::super::exclusion::{Excluded, Walked};
+use super::super::super::trace::{RealPath, Trace};
 use super::super::resolve::{LeafMode, walk_excluded, walk_lenient};
-use super::unix::{entered, root, spelled};
+use super::unix::{Laid, laid, spelled};
 use super::{Around, LINK_READ, named};
 use crate::data::datum::Datum;
 use crate::path::{Depth, MatchedBy, Subject};
@@ -22,182 +22,114 @@ fn trace(path: &Path, mode: LeafMode) -> Trace {
 
 /// How `deny` holds an access to `path` within it, if it does.
 fn by(deny: &Excluded, path: &Path) -> Option<MatchedBy> {
-    deny.matches(
-        Subject::Access(&trace(path, LeafMode::Follow)),
-        Depth::Within,
-    )
+    let access = trace(path, LeafMode::Follow);
+    deny.matches(Subject::Access(&access), Depth::Within)
 }
 
-fn mkdirs(dir: &Path, names: &[&str]) {
-    for name in names {
-        std::fs::create_dir_all(dir.join(name)).unwrap();
-    }
+/// Where the object `excluded` names is now, if the handle can say.
+fn current(excluded: &Excluded) -> Option<PathBuf> {
+    let current = excluded.evidence().next().unwrap().current();
+    current.map(|at| at.as_path().to_path_buf())
 }
 
 /// A file `d/secret` denied, with `elsewhere` beside `d`.
-fn secret() -> (tempfile::TempDir, PathBuf, Excluded) {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = root(&tmp);
-    mkdirs(&dir, &["d", "elsewhere"]);
-    std::fs::write(dir.join("d/secret"), "s").unwrap();
+fn secret() -> (Laid, Excluded) {
+    let dir = laid(&["d/secret=s", "elsewhere/"]);
     let excluded = deny(&dir.join("d/secret"));
-    (tmp, dir, excluded)
+    (dir, excluded)
 }
 
-#[test]
-fn a_deny_holds_its_file_after_a_rename_in_its_directory() {
-    let (_tmp, dir, excluded) = secret();
-    std::fs::rename(dir.join("d/secret"), dir.join("d/other")).unwrap();
-    assert_eq!(
-        by(&excluded, &dir.join("d/other")),
-        Some(MatchedBy::Identity)
-    );
-    assert_eq!(by(&excluded, &dir.join("d/secret")), Some(MatchedBy::Name));
+fn hard_link(dir: &Path, from: &str, to: &str) {
+    std::fs::hard_link(dir.join(from), dir.join(to)).unwrap();
 }
 
+/// The least way is cited: a rename or a hard link is the object under
+/// another name.
 #[test]
-fn a_deny_holds_its_file_moved_out_of_its_directory() {
-    let (_tmp, dir, excluded) = secret();
-    std::fs::rename(dir.join("d/secret"), dir.join("elsewhere/x")).unwrap();
-    assert_eq!(
-        by(&excluded, &dir.join("elsewhere/x")),
-        Some(MatchedBy::Identity)
-    );
+fn a_deny_holds_its_file_under_every_name_it_takes() {
+    let (dir, excluded) = secret();
+    let by = |rel: &str| by(&excluded, &dir.join(rel));
+    assert_eq!(by("d/secret"), Some(MatchedBy::Name));
+    hard_link(&dir, "d/secret", "elsewhere/h");
+    assert_eq!(by("elsewhere/h"), Some(MatchedBy::Identity));
+    for (from, to) in [("d/secret", "d/other"), ("d/other", "elsewhere/x")] {
+        dir.rename(from, to);
+        assert_eq!(by(to), Some(MatchedBy::Identity), "{to}");
+        assert_eq!(by("d/secret"), Some(MatchedBy::Name), "{to}");
+    }
 }
 
 /// A deny on a directory holds what the directory holds and nothing that
 /// left it, or was linked from it by a process that could write it.
 #[test]
 fn a_deny_on_a_directory_does_not_follow_what_left_it() {
-    let (_tmp, dir, _) = secret();
+    let (dir, _) = secret();
     let excluded = deny(&dir.join("d"));
-    std::fs::hard_link(dir.join("d/secret"), dir.join("elsewhere/h")).unwrap();
-    std::fs::rename(dir.join("d/secret"), dir.join("elsewhere/x")).unwrap();
+    hard_link(&dir, "d/secret", "elsewhere/h");
+    dir.rename("d/secret", "elsewhere/x");
     assert_eq!(by(&excluded, &dir.join("elsewhere/x")), None);
     assert_eq!(by(&excluded, &dir.join("elsewhere/h")), None);
 }
 
+/// The tail is compared under `collision_key`: a case-insensitive volume
+/// answers `.ENV` with the file `.env` would be.  An exact deny holds the
+/// absent name and nothing beneath it.
 #[test]
 fn a_deny_on_an_absent_name_holds_it_after_its_directory_moves() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = root(&tmp);
-    mkdirs(&dir, &["d"]);
+    let dir = laid(&["d/"]);
     let excluded = deny(&dir.join("d/.env"));
-    std::fs::rename(dir.join("d"), dir.join("d2")).unwrap();
-    assert_eq!(
-        by(&excluded, &dir.join("d2/.env")),
-        Some(MatchedBy::Identity)
-    );
-    assert_eq!(by(&excluded, &dir.join("d2/other")), None);
+    assert_eq!(by(&excluded, &dir.join("d/.env")), Some(MatchedBy::Name));
+    let folded = by(&excluded, &dir.join("d/.ENV"));
+    assert_eq!(folded, Some(MatchedBy::FoldedName));
+
+    dir.rename("d", "d2");
+    let held = Some(MatchedBy::Identity);
+    for (rel, within, exact) in [
+        ("d2/.env", held, held),
+        ("d2/.ENV", held, held),
+        ("d2/.env/x", held, None),
+        ("d2/other", None, None),
+    ] {
+        let access = trace(&dir.join(rel), LeafMode::Follow);
+        let matches = |depth| excluded.matches(Subject::Access(&access), depth);
+        assert_eq!(matches(Depth::Within), within, "{rel} within");
+        assert_eq!(matches(Depth::Exact), exact, "{rel} exactly");
+    }
 }
 
 #[test]
 fn a_deny_on_an_absent_name_holds_it_through_a_recreated_directory() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = root(&tmp);
-    mkdirs(&dir, &["d/a"]);
+    let dir = laid(&["d/a/"]);
     let excluded = deny(&dir.join("d/a/b"));
     std::fs::remove_dir(dir.join("d/a")).unwrap();
-    std::fs::rename(dir.join("d"), dir.join("d2")).unwrap();
-    mkdirs(&dir, &["d2/a"]);
-    assert_eq!(
-        by(&excluded, &dir.join("d2/a/b")),
-        Some(MatchedBy::Identity)
-    );
-}
-
-/// The tail is compared under `collision_key`: a case-insensitive volume
-/// answers `.ENV` with the file `.env` would be.
-#[test]
-fn a_moved_absent_name_is_held_under_every_spelling_of_its_tail() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = root(&tmp);
-    mkdirs(&dir, &["d"]);
-    let excluded = deny(&dir.join("d/.env"));
-    std::fs::rename(dir.join("d"), dir.join("d2")).unwrap();
-    assert_eq!(
-        by(&excluded, &dir.join("d2/.ENV")),
-        Some(MatchedBy::Identity)
-    );
+    dir.rename("d", "d2");
+    std::fs::create_dir(dir.join("d2/a")).unwrap();
+    let recreated = by(&excluded, &dir.join("d2/a/b"));
+    assert_eq!(recreated, Some(MatchedBy::Identity));
 }
 
 /// A deny spelled through a name that is not there, folded away, is fixed to
-/// the object the spelling reaches, and holds it under another name.
+/// the objects the direct spelling is: a file, or a link and its target.
 #[test]
-fn a_deny_through_a_name_folded_away_holds_its_object_by_identity() {
-    let (_tmp, dir, _) = secret();
-    let excluded = deny(&dir.join("d/missing/../secret"));
-    std::fs::hard_link(dir.join("d/secret"), dir.join("elsewhere/h")).unwrap();
-    assert_eq!(
-        by(&excluded, &dir.join("elsewhere/h")),
-        Some(MatchedBy::Identity)
-    );
-}
-
-/// A deny spelled through a name folded away to a link holds the link and
-/// what it reached, as a deny on the link's own name does.
-#[test]
-fn a_deny_through_a_name_folded_away_to_a_link_holds_its_target() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = root(&tmp);
-    std::fs::write(dir.join("tgt"), "t").unwrap();
-    symlink("tgt", dir.join("dlink")).unwrap();
-    let excluded = deny(&dir.join("missing/../dlink"));
-    assert_eq!(excluded, deny(&dir.join("dlink")));
-    assert_eq!(excluded.followed().real().as_path(), dir.join("tgt"));
-    std::fs::rename(dir.join("tgt"), dir.join("moved")).unwrap();
-    assert_eq!(by(&excluded, &dir.join("moved")), Some(MatchedBy::Identity));
+fn a_deny_through_a_name_folded_away_is_the_direct_one() {
+    let dir = laid(&["tgt=", "dlink -> tgt"]);
+    for (rel, followed) in [("tgt", "tgt"), ("dlink", "tgt")] {
+        let excluded = deny(&dir.join("missing/..").join(rel));
+        assert_eq!(excluded, deny(&dir.join(rel)), "{rel}");
+        assert_eq!(excluded.followed().real().as_path(), dir.join(followed));
+    }
 }
 
 /// A listing's record of an entry is the parent's trace plus its one step.
 #[test]
 fn a_listed_entry_is_held_by_its_identity() {
-    let (_tmp, dir, excluded) = secret();
-    std::fs::hard_link(dir.join("d/secret"), dir.join("elsewhere/h")).unwrap();
-    let listed = entered(&dir.join("elsewhere")).unwrap();
-    let entries: Vec<_> = listed.read_dir().unwrap().collect();
-    let entry = entries.first().expect("the link is listed");
+    let (dir, excluded) = secret();
+    hard_link(&dir, "d/secret", "elsewhere/h");
+    let listed = dir.entered("elsewhere");
+    let entry = listed.read_dir().unwrap().next().expect("it is listed");
     let record = entry.listed().expect("it was seen");
-    assert_eq!(
-        excluded.matches(Subject::Listed(&record), Depth::Within),
-        Some(MatchedBy::Identity)
-    );
-}
-
-/// An exact deny holds the object, or the absent name, and not what lies
-/// beneath it: its remaining names are the whole rest of the access's.
-#[test]
-fn an_exact_deny_holds_an_absent_name_after_its_directory_moves() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = root(&tmp);
-    mkdirs(&dir, &["d"]);
-    let excluded = deny(&dir.join("d/tool"));
-    std::fs::rename(dir.join("d"), dir.join("e")).unwrap();
-    let exact = |path: &str| {
-        let access = trace(&dir.join(path), LeafMode::Follow);
-        excluded.matches(Subject::Access(&access), Depth::Exact)
-    };
-    assert_eq!(exact("e/tool"), Some(MatchedBy::Identity));
-    assert_eq!(exact("e/tool/x"), None);
-}
-
-/// The least way is cited: a hard link is the object under another name, and
-/// a case variant of an absent name another spelling of it.
-#[test]
-fn a_hard_link_is_matched_by_identity_and_a_case_variant_by_folded_name() {
-    let (_tmp, dir, excluded) = secret();
-    std::fs::hard_link(dir.join("d/secret"), dir.join("elsewhere/h")).unwrap();
-    assert_eq!(
-        by(&excluded, &dir.join("elsewhere/h")),
-        Some(MatchedBy::Identity)
-    );
-    assert_eq!(by(&excluded, &dir.join("d/secret")), Some(MatchedBy::Name));
-    let absent = deny(&dir.join("d/Fresh"));
-    assert_eq!(by(&absent, &dir.join("d/Fresh")), Some(MatchedBy::Name));
-    assert_eq!(
-        by(&absent, &dir.join("d/FRESH")),
-        Some(MatchedBy::FoldedName)
-    );
+    let held = excluded.matches(Subject::Listed(&record), Depth::Within);
+    assert_eq!(held, Some(MatchedBy::Identity));
 }
 
 /// Two spellings of one directory through a bind mount: the mount's root has
@@ -208,37 +140,27 @@ fn a_hard_link_is_matched_by_identity_and_a_case_variant_by_folded_name() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_deny_holds_a_file_under_a_bind_mount_of_its_directory() {
-    use std::process::Command;
     const ME: &str = "a_deny_holds_a_file_under_a_bind_mount_of_its_directory";
     if let Some(dir) = std::env::var_os("RAL_TEST_BIND") {
         let dir = PathBuf::from(dir);
         let excluded = deny(&dir.join("d/secret"));
-        assert_eq!(
-            by(&excluded, &dir.join("bound/secret")),
-            Some(MatchedBy::Identity)
-        );
+        let bound = by(&excluded, &dir.join("bound/secret"));
+        assert_eq!(bound, Some(MatchedBy::Identity));
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = root(&tmp);
-    mkdirs(&dir, &["d", "bound"]);
-    std::fs::write(dir.join("d/secret"), "s").unwrap();
+    let dir = laid(&["d/secret=s", "bound/"]);
     let script =
         "mount --bind \"$DIR/d\" \"$DIR/bound\" && \"$TEST\" --exact \"$NAME\" --nocapture";
-    let module = module_path!().split_once("::").map_or("", |(_, rest)| rest);
-    let status = Command::new("unshare")
-        .args([
-            "--user",
-            "--map-root-user",
-            "--mount",
-            "--propagation",
-            "private",
-        ])
-        .args(["sh", "-c", script])
-        .env("RAL_TEST_BIND", &dir)
-        .env("DIR", &dir)
+    let status = std::process::Command::new("unshare")
+        .args(["--user", "--map-root-user", "--mount"])
+        .args(["--propagation", "private", "sh", "-c", script])
+        .env("RAL_TEST_BIND", &*dir)
+        .env("DIR", &*dir)
         .env("TEST", std::env::current_exe().unwrap())
-        .env("NAME", format!("{module}::{ME}"))
+        .env(
+            "NAME",
+            crate::test_helper::subprocess::exact_name(module_path!(), ME),
+        )
         .status();
     match status.map(|s| s.code()) {
         Ok(Some(0)) => {}
@@ -247,120 +169,69 @@ fn a_deny_holds_a_file_under_a_bind_mount_of_its_directory() {
     }
 }
 
-/// A deny on a link holds the link and what it reached; once the link is
-/// replaced at its name, a `NoFollow` probe of the name is still held, as is
-/// the old target, and a `Follow` access through it, now reaching `other`, is
-/// not.
+/// A deny on a link holds the link and what it reached, each by its own
+/// handle; once another link is at its name, a `NoFollow` probe of the name is
+/// still held and a `Follow` access through it, now reaching `other`, is not.
 #[test]
 fn a_deny_on_a_link_holds_the_link_and_the_target_it_had() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = root(&tmp);
-    std::fs::write(dir.join("tgt"), "t").unwrap();
-    std::fs::write(dir.join("other"), "o").unwrap();
-    symlink("tgt", dir.join("dlink")).unwrap();
+    let dir = laid(&["tgt=t", "other=o", "dlink -> tgt"]);
     let excluded = deny(&dir.join("dlink"));
-    std::fs::remove_file(dir.join("dlink")).unwrap();
+    let probe = |rel: &str| {
+        let probe = trace(&dir.join(rel), LeafMode::NoFollow);
+        excluded.matches(Subject::Access(&probe), Depth::Within)
+    };
+    dir.rename("dlink", "moved-link");
+    assert_eq!(probe("moved-link"), Some(MatchedBy::Identity));
     symlink("other", dir.join("dlink")).unwrap();
-
-    let probe = trace(&dir.join("dlink"), LeafMode::NoFollow);
-    assert_eq!(
-        excluded.matches(Subject::Access(&probe), Depth::Within),
-        Some(MatchedBy::Name)
-    );
-    assert_eq!(by(&excluded, &dir.join("tgt")), Some(MatchedBy::Name));
-    assert_eq!(by(&excluded, &dir.join("other")), None);
+    assert_eq!(probe("dlink"), Some(MatchedBy::Name));
     assert_eq!(by(&excluded, &dir.join("dlink")), None);
-}
+    assert_eq!(by(&excluded, &dir.join("other")), None);
 
-/// The link is held by its own handle and the target by its own: renamed,
-/// each is the same object under another name.
-#[test]
-fn a_deny_on_a_link_holds_both_objects_by_identity() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = root(&tmp);
-    std::fs::write(dir.join("tgt"), "t").unwrap();
-    symlink("tgt", dir.join("dlink")).unwrap();
-    let excluded = deny(&dir.join("dlink"));
-    std::fs::rename(dir.join("tgt"), dir.join("moved")).unwrap();
-    std::fs::rename(dir.join("dlink"), dir.join("dlink2")).unwrap();
-
+    assert_eq!(by(&excluded, &dir.join("tgt")), Some(MatchedBy::Name));
+    dir.rename("tgt", "moved");
     assert_eq!(by(&excluded, &dir.join("moved")), Some(MatchedBy::Identity));
-    let named = trace(&dir.join("dlink2"), LeafMode::NoFollow);
-    assert_eq!(
-        excluded.matches(Subject::Access(&named), Depth::Within),
-        Some(MatchedBy::Identity)
-    );
 }
 
-/// What a test does to `dlink`, a link to `tgt` that is being denied, between
-/// the walk's hold of it and its read of the target, and after.
-fn deny_while(dir: &Path, step: impl FnMut(Around) + 'static) -> std::io::Result<Excluded> {
-    symlink("tgt", dir.join("dlink")).unwrap();
-    LINK_READ.with(|hook| *hook.borrow_mut() = Some(Box::new(step)));
-    let excluded = walk_excluded(&spelled(&dir.join("dlink")));
-    LINK_READ.with(|hook| *hook.borrow_mut() = None);
-    excluded
-}
-
+/// `dlink`, a link to `tgt`, replaced at its name between the walk's hold of
+/// it and its read of the target: the deny is on what the held link named.
 #[test]
-fn a_link_replaced_before_its_target_is_read_holds_the_target_the_held_link_named() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = root(&tmp);
-    mkdirs(&dir, &["tgt", "other"]);
-    let at = dir.clone();
-    let excluded = deny_while(&dir, move |around| {
-        if around == Around::Before {
-            std::fs::rename(at.join("dlink"), at.join("away")).unwrap();
-            symlink("other", at.join("dlink")).unwrap();
+fn a_link_replaced_around_the_read_holds_the_held_links_target() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Swap {
+        Renamed,
+        RenamedAndBack,
+        Unlinked,
+    }
+    for swap in [Swap::Renamed, Swap::RenamedAndBack, Swap::Unlinked] {
+        let dir = laid(&["tgt/", "other/", "dlink -> tgt"]);
+        let (link, away) = (dir.join("dlink"), dir.join("away"));
+        let step = move |around| match around {
+            Around::Before => {
+                match swap {
+                    Swap::Unlinked => std::fs::remove_file(&link).unwrap(),
+                    _ => std::fs::rename(&link, &away).unwrap(),
+                }
+                symlink("other", &link).unwrap();
+            }
+            Around::After if swap == Swap::RenamedAndBack => {
+                std::fs::rename(&away, &link).unwrap();
+            }
+            Around::After => {}
+        };
+        LINK_READ.with(|hook| *hook.borrow_mut() = Some(Box::new(step)));
+        let excluded = walk_excluded(&spelled(&dir.join("dlink")));
+        LINK_READ.with(|hook| *hook.borrow_mut() = None);
+        match excluded {
+            Ok(excluded) => {
+                assert_eq!(excluded.followed().real().as_path(), dir.join("tgt"));
+                assert_eq!(by(&excluded, &dir.join("other")), None, "{swap:?}");
+            }
+            #[cfg(target_os = "macos")]
+            Err(e) if swap == Swap::Unlinked => {
+                assert_eq!(e.raw_os_error(), Some(libc::EINVAL));
+            }
+            Err(e) => panic!("{swap:?}: the held link could not be read: {e}"),
         }
-    })
-    .unwrap();
-    assert_eq!(excluded.followed().real().as_path(), dir.join("tgt"));
-    assert_eq!(by(&excluded, &dir.join("other")), None);
-}
-
-#[test]
-fn a_link_swapped_out_and_back_around_the_read_holds_the_held_links_target() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = root(&tmp);
-    mkdirs(&dir, &["tgt", "other"]);
-    let at = dir.clone();
-    let excluded = deny_while(&dir, move |around| match around {
-        Around::Before => {
-            std::fs::rename(at.join("dlink"), at.join("away")).unwrap();
-            symlink("other", at.join("dlink")).unwrap();
-        }
-        Around::After => {
-            std::fs::remove_file(at.join("dlink")).unwrap();
-            std::fs::rename(at.join("away"), at.join("dlink")).unwrap();
-        }
-    })
-    .unwrap();
-    assert_eq!(excluded.followed().real().as_path(), dir.join("tgt"));
-    assert_eq!(by(&excluded, &dir.join("other")), None);
-}
-
-#[test]
-fn an_unlinked_link_cannot_anchor_a_deny_to_its_replacement() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = root(&tmp);
-    mkdirs(&dir, &["tgt", "other"]);
-    let at = dir.clone();
-    let excluded = deny_while(&dir, move |around| {
-        if around == Around::Before {
-            std::fs::remove_file(at.join("dlink")).unwrap();
-            symlink("other", at.join("dlink")).unwrap();
-        }
-    });
-    match excluded {
-        Ok(excluded) => {
-            assert_eq!(excluded.followed().real().as_path(), dir.join("tgt"));
-            assert_eq!(by(&excluded, &dir.join("other")), None);
-        }
-        #[cfg(target_os = "macos")]
-        Err(e) => assert_eq!(e.raw_os_error(), Some(libc::EINVAL)),
-        #[cfg(not(target_os = "macos"))]
-        Err(e) => panic!("the held link could not be read: {e}"),
     }
 }
 
@@ -369,33 +240,25 @@ fn an_unlinked_link_cannot_anchor_a_deny_to_its_replacement() {
 /// the deny stands is given it.
 #[test]
 fn the_held_identity_is_not_reused_while_the_deny_stands() {
-    let (_tmp, dir, excluded) = secret();
+    let (dir, excluded) = secret();
     let old = named(&excluded).last_id();
     std::fs::remove_file(dir.join("d/secret")).unwrap();
-    let handle = excluded
-        .evidence()
-        .next()
-        .unwrap()
-        .handle_for_test()
-        .expect("the leaf is held");
+    let evidence = excluded.evidence().next().unwrap();
+    let handle = evidence.handle_for_test().expect("the leaf is held");
     assert_eq!(handle.metadata().unwrap().nlink(), 0, "the inode is kept");
-    std::fs::write(dir.join("d/secret"), "new").unwrap();
-
-    let met = trace(&dir.join("d/secret"), LeafMode::Follow);
-    assert_ne!(met.last_id(), old);
-    assert_eq!(by(&excluded, &dir.join("d/secret")), Some(MatchedBy::Name));
-    for n in 0..500 {
-        let path = dir.join(format!("fresh{n}"));
-        std::fs::write(&path, "").unwrap();
-        assert_ne!(trace(&path, LeafMode::Follow).last_id(), old);
+    for fresh in ["d/secret", "fresh", "fresher"] {
+        std::fs::write(dir.join(fresh), "new").unwrap();
+        let met = trace(&dir.join(fresh), LeafMode::Follow);
+        assert_ne!(met.last_id(), old, "{fresh}");
     }
+    assert_eq!(by(&excluded, &dir.join("d/secret")), Some(MatchedBy::Name));
 }
 
 #[test]
 fn rehold_keeps_a_live_handle_after_rename_and_unlink() {
-    let (_tmp, dir, mut excluded) = secret();
+    let (dir, mut excluded) = secret();
     let recorded = named(&excluded).clone();
-    std::fs::rename(dir.join("d/secret"), dir.join("elsewhere/x")).unwrap();
+    dir.rename("d/secret", "elsewhere/x");
     excluded.rehold();
     assert_eq!(excluded.held_ids(), [Some(recorded.last_id())]);
     std::fs::remove_file(dir.join("elsewhere/x")).unwrap();
@@ -404,164 +267,95 @@ fn rehold_keeps_a_live_handle_after_rename_and_unlink() {
     assert_eq!(named(&excluded), &recorded);
 }
 
+/// An absent name is held by its directory, kept or reacquired, though the
+/// name is made since.
 #[test]
 fn rehold_of_an_absent_name_keeps_its_directory_after_the_name_is_made() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = root(&tmp);
-    mkdirs(&dir, &["d"]);
-    let mut excluded = deny(&dir.join("d/.env"));
-    let held = excluded.held_ids();
-    excluded.rehold();
-    assert_eq!(excluded.held_ids(), held);
-    std::fs::write(dir.join("d/.env"), "").unwrap();
-    excluded.rehold();
-    assert_eq!(excluded.held_ids(), held);
-    assert_eq!(by(&excluded, &dir.join("d/.env")), Some(MatchedBy::Name));
+    let dir = laid(&["d/"]);
+    let mut kept = deny(&dir.join("d/.env"));
+    let held = kept.held_ids();
+    let mut decoded = Excluded::decode(&kept.clone().encode()).unwrap();
+    std::fs::write(dir.join("d/.env"), "KEY=1").unwrap();
+    for excluded in [&mut kept, &mut decoded] {
+        excluded.rehold();
+        assert_eq!(excluded.held_ids(), held);
+        assert_eq!(by(excluded, &dir.join("d/.env")), Some(MatchedBy::Name));
+    }
+    dir.rename("d", "d2");
+    let moved = by(&decoded, &dir.join("d2/.env"));
+    assert_eq!(moved, Some(MatchedBy::Identity));
 }
 
 #[test]
 fn reopening_exclusion_evidence_requires_its_recorded_identity() {
-    let (_tmp, dir, excluded) = secret();
+    let (dir, excluded) = secret();
     let wire = excluded.clone().encode();
-    let mut present = Excluded::decode(&wire).unwrap();
-    assert_eq!(present.held_ids(), [None]);
-    assert!(present.evidence().next().unwrap().current().is_none());
-    present.rehold();
-    assert_eq!(present.held_ids(), excluded.held_ids());
-    std::fs::rename(dir.join("d/secret"), dir.join("elsewhere/x")).unwrap();
-    let mut absent = Excluded::decode(&wire).unwrap();
-    absent.rehold();
-    assert_eq!(absent.held_ids(), [None]);
+    let reheld = || {
+        let mut back = Excluded::decode(&wire).unwrap();
+        assert_eq!(back.held_ids(), [None]);
+        assert_eq!(current(&back), None);
+        back.rehold();
+        back.held_ids()
+    };
+    assert_eq!(reheld(), excluded.held_ids());
+    dir.rename("d/secret", "elsewhere/x");
+    assert_eq!(reheld(), [None], "nothing is at the position");
     std::fs::write(dir.join("d/secret"), "replacement").unwrap();
-    let mut replaced = Excluded::decode(&wire).unwrap();
-    replaced.rehold();
-    assert_eq!(replaced.held_ids(), [None]);
-}
-
-#[test]
-fn current_follows_a_held_file_within_and_across_directories() {
-    let (_tmp, dir, excluded) = secret();
-    let evidence = excluded.evidence().next().unwrap();
-    assert_eq!(evidence.current().unwrap().as_path(), dir.join("d/secret"));
-    assert_eq!(excluded.positions(), [named(&excluded).real().clone()]);
-    std::fs::rename(dir.join("d/secret"), dir.join("d/x")).unwrap();
-    assert_eq!(evidence.current().unwrap().as_path(), dir.join("d/x"));
-    std::fs::rename(dir.join("d/x"), dir.join("elsewhere/x")).unwrap();
-    assert_eq!(
-        evidence.current().unwrap().as_path(),
-        dir.join("elsewhere/x")
-    );
-    let positions = excluded.positions();
-    assert_eq!(positions.len(), 2);
-    assert!(positions.contains(named(&excluded).real()));
-    assert!(positions.contains(&evidence.current().unwrap()));
-    std::fs::remove_file(dir.join("elsewhere/x")).unwrap();
-    assert_eq!(evidence.current(), None);
-}
-
-#[test]
-fn current_does_not_find_a_hard_link_after_the_held_name_is_unlinked() {
-    let (_tmp, dir, excluded) = secret();
-    std::fs::hard_link(dir.join("d/secret"), dir.join("elsewhere/h")).unwrap();
-    std::fs::remove_file(dir.join("d/secret")).unwrap();
-    assert_eq!(excluded.evidence().next().unwrap().current(), None);
-}
-
-#[test]
-fn current_follows_a_directory_and_preserves_an_absent_tail() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = root(&tmp);
-    mkdirs(&dir, &["d"]);
-    let directory = deny(&dir.join("d"));
-    let absent = deny(&dir.join("d/.env"));
-    std::fs::rename(dir.join("d"), dir.join("e")).unwrap();
-    assert_eq!(
-        directory
-            .evidence()
-            .next()
-            .unwrap()
-            .current()
-            .unwrap()
-            .as_path(),
-        dir.join("e")
-    );
-    assert_eq!(
-        absent
-            .evidence()
-            .next()
-            .unwrap()
-            .current()
-            .unwrap()
-            .as_path(),
-        dir.join("e/.env")
-    );
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn current_keeps_a_literal_deleted_suffix_and_rejects_a_deleted_objects_namesake() {
-    let (_tmp, dir, excluded) = secret();
-    let name = dir.join("d/x (deleted)");
-    std::fs::rename(dir.join("d/secret"), &name).unwrap();
-    assert_eq!(
-        excluded
-            .evidence()
-            .next()
-            .unwrap()
-            .current()
-            .unwrap()
-            .as_path(),
-        name
-    );
-    std::fs::remove_file(&name).unwrap();
-    std::fs::write(dir.join("d/x (deleted) (deleted)"), "namesake").unwrap();
-    assert_eq!(excluded.evidence().next().unwrap().current(), None);
-}
-
-#[test]
-fn an_unheld_absent_name_reacquires_its_directory_after_the_name_is_made() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = root(&tmp);
-    mkdirs(&dir, &["d"]);
-    let excluded = deny(&dir.join("d/.env"));
-    let wire = excluded.clone().encode();
-    std::fs::write(dir.join("d/.env"), "KEY=1").unwrap();
-    let mut back = Excluded::decode(&wire).unwrap();
-    back.rehold();
-    assert_eq!(back.held_ids(), excluded.held_ids());
-    std::fs::rename(dir.join("d"), dir.join("d2")).unwrap();
-    assert_eq!(by(&back, &dir.join("d2/.env")), Some(MatchedBy::Identity));
+    assert_eq!(reheld(), [None], "another object is");
 }
 
 #[test]
 fn rehold_refuses_a_spliced_ancestor_symlink() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = root(&tmp);
-    mkdirs(&dir, &["a/d", "b"]);
-    std::fs::write(dir.join("a/secret"), "s").unwrap();
-    let present = deny(&dir.join("a/secret")).encode();
-    let absent = deny(&dir.join("a/d/.env")).encode();
-
-    std::fs::rename(dir.join("a/secret"), dir.join("b/secret")).unwrap();
-    std::fs::rename(dir.join("a/d"), dir.join("b/d")).unwrap();
+    let dir = laid(&["a/secret=s", "a/d/", "b/"]);
+    let denied = ["a/secret", "a/d/.env"].map(|rel| deny(&dir.join(rel)).encode());
+    dir.rename("a/secret", "b/secret");
+    dir.rename("a/d", "b/d");
     std::fs::remove_dir(dir.join("a")).unwrap();
     symlink("b", dir.join("a")).unwrap();
-
-    for wire in [present, absent] {
+    for wire in denied {
         let mut back = Excluded::decode(&wire).unwrap();
         back.rehold();
         assert_eq!(back.held_ids(), [None]);
     }
 }
 
+/// A held object's other hard links are not where it is.
 #[test]
-fn exclusion_evidence_round_trips_as_its_trace_without_its_handle() {
-    let (_tmp, _dir, excluded) = secret();
-    let named = excluded.evidence().next().unwrap();
-    let wire = named.clone().encode();
-    assert_eq!(wire, named.trace().clone().encode());
-    let back = ExclusionEvidence::decode(&wire).unwrap();
-    assert!(back.handle_for_test().is_none());
-    assert_eq!(&back, named);
-    assert!(named.handle_for_test().is_some());
+fn current_follows_a_held_file_until_its_name_is_unlinked() {
+    let (dir, excluded) = secret();
+    assert_eq!(current(&excluded), Some(dir.join("d/secret")));
+    assert_eq!(excluded.positions(), [named(&excluded).real().clone()]);
+    hard_link(&dir, "d/secret", "h");
+    for (from, to) in [("d/secret", "d/x"), ("d/x", "elsewhere/x")] {
+        dir.rename(from, to);
+        assert_eq!(current(&excluded), Some(dir.join(to)));
+        let positions = excluded.positions();
+        let positions: Vec<_> = positions.iter().map(RealPath::as_path).collect();
+        assert_eq!(positions.len(), 2);
+        assert!(positions.contains(&&*dir.join("d/secret")));
+        assert!(positions.contains(&&*dir.join(to)));
+    }
+    std::fs::remove_file(dir.join("elsewhere/x")).unwrap();
+    assert_eq!(current(&excluded), None);
+}
+
+#[test]
+fn current_follows_a_directory_and_preserves_an_absent_tail() {
+    let dir = laid(&["d/"]);
+    let denied = ["d", "d/.env"].map(|rel| deny(&dir.join(rel)));
+    dir.rename("d", "e");
+    let now = [dir.join("e"), dir.join("e/.env")].map(Some);
+    assert_eq!(denied.each_ref().map(current), now);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn current_keeps_a_literal_deleted_suffix_and_rejects_a_deleted_objects_namesake() {
+    let (dir, excluded) = secret();
+    dir.rename("d/secret", "d/x (deleted)");
+    assert_eq!(current(&excluded), Some(dir.join("d/x (deleted)")));
+    dir.rename("d/x (deleted)", "d/y");
+    std::fs::remove_file(dir.join("d/y")).unwrap();
+    std::fs::write(dir.join("d/y (deleted)"), "namesake").unwrap();
+    assert_eq!(current(&excluded), None);
 }

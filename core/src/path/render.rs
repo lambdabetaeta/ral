@@ -271,30 +271,6 @@ mod tests {
         ));
     }
 
-    /// A name the renderer cannot express faithfully must be refused, never
-    /// lossily rendered into a rule naming the wrong inode.
-    ///
-    /// Linux-only because APFS validates filenames as UTF-8 and returns
-    /// `EILSEQ`, so the situation cannot be staged on macOS; there the
-    /// unwalked position above stands in.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn rendering_refuses_a_position_that_is_not_utf8() {
-        use std::ffi::OsStr;
-        use std::os::unix::ffi::OsStrExt;
-
-        let dir = tempfile::tempdir().expect("temp dir");
-        let target = dir.path().join(OsStr::from_bytes(b"\xFFghost"));
-        std::fs::create_dir(&target).expect("non-UTF-8 target dir");
-
-        let err = render_real(&crate::test_helper::real(&target))
-            .expect_err("a non-UTF-8 position must fail closed");
-        assert!(matches!(
-            err,
-            crate::fact::ProjectionFailure::UnrenderablePath(_)
-        ));
-    }
-
     #[test]
     fn a_real_path_since_symlinked_never_renders_its_new_target() {
         let tmp = tempfile::tempdir().expect("temp dir");

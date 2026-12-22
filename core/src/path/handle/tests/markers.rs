@@ -22,70 +22,35 @@ use std::path::{Path, PathBuf};
 struct Absent;
 
 /// Every operation the markers withhold, as a method no inherent one shadows.
-trait Fallback {
-    fn read(&self) -> Absent {
-        Absent
-    }
-    fn stat(&self) -> Absent {
-        Absent
-    }
-    fn read_link(&self) -> Absent {
-        Absent
-    }
-    fn read_dir(&self) -> Absent {
-        Absent
-    }
-    fn open_dir<T>(&self, _: T) -> Absent {
-        Absent
-    }
-    fn locate<T>(&self, _: T, _: T) -> Absent {
-        Absent
-    }
-    fn open_streaming<T>(&self, _: T) -> Absent {
-        Absent
-    }
-    fn create_new<T>(&self, _: T, _: T) -> Absent {
-        Absent
-    }
-    fn create_file<T>(&self, _: T) -> Absent {
-        Absent
-    }
-    fn stage<T>(&self, _: T) -> Absent {
-        Absent
-    }
-    fn open_data<T>(&self, _: T, _: T) -> Absent {
-        Absent
-    }
-    fn remove(&self) -> Absent {
-        Absent
-    }
-    fn remove_all<T>(&self, _: T) -> Absent {
-        Absent
-    }
-    fn rename<T>(&self, _: T) -> Absent {
-        Absent
-    }
-    fn target<T>(&self, _: T, _: T) -> Absent {
-        Absent
-    }
-    fn create_dir<T>(&self, _: T) -> Absent {
-        Absent
-    }
-    fn leaf_fd(&self) -> Absent {
-        Absent
-    }
-    fn reopen<T>(&self, _: T) -> Absent {
-        Absent
-    }
-    fn is_local(&self) -> Absent {
-        Absent
-    }
-    fn clone(&self) -> Absent {
-        Absent
-    }
+macro_rules! withheld {
+    ($($op:ident($($unit:ty),*))*) => {
+        trait Fallback {
+            $(fn $op(&self $(, _: $unit)*) -> Absent {
+                Absent
+            })*
+        }
+    };
+}
+withheld! {
+    read() stat() read_link() read_dir() leaf_fd() is_local() clone() remove()
+    open_dir(()) reopen(()) open_streaming(()) stage(()) create_file(()) create_dir(())
+    remove_all(()) rename(()) locate((), ()) target((), ()) open_data((), ()) create_new((), ())
 }
 
 impl<T> Fallback for T {}
+
+macro_rules! absent {
+    ($handle:ident: $($op:ident($($unit:expr),*))*) => {
+        $(let _: Absent = $handle.$op($($unit),*);)*
+    };
+}
+
+macro_rules! no_write {
+    ($handle:ident) => {
+        absent!($handle: open_streaming(()) stage(()) open_data((), ()) create_new((), ()));
+        absent!($handle: create_file(()) create_dir(()) remove() remove_all(()) rename(()));
+    };
+}
 
 /// A file and a directory under a fresh root, walked: the unjudged handles
 /// the walk returns.
@@ -103,28 +68,13 @@ fn sub() -> EntryName {
     EntryName::parse(OsStr::new("sub")).expect("a name")
 }
 
-/// Nobody has vouched: the walk's product offers its trace and nothing more.
 #[test]
 fn an_unjudged_object_offers_its_trace_and_nothing_more() {
     let (_tmp, located, _) = walked();
     let _: &Trace = located.trace();
     let _: &RealPath = located.real();
-    let _: Absent = located.read();
-    let _: Absent = located.stat();
-    let _: Absent = located.read_link();
-    let _: Absent = located.open_streaming(());
-    let _: Absent = located.stage(());
-    let _: Absent = located.open_data((), ());
-    let _: Absent = located.remove();
-    let _: Absent = located.remove_all(());
-    let _: Absent = located.rename(());
-    let _: Absent = located.create_new((), ());
-    let _: Absent = located.create_file(());
-    let _: Absent = located.create_dir(());
-    let _: Absent = located.leaf_fd();
-    let _: Absent = located.reopen(());
-    let _: Absent = located.is_local();
-    let _: Absent = located.clone();
+    absent!(located: read() stat() read_link() leaf_fd() reopen(()) is_local() clone());
+    no_write!(located);
 }
 
 #[test]
@@ -132,17 +82,10 @@ fn an_unjudged_directory_lists_nothing_and_states_nothing() {
     let (_tmp, _, dir) = walked();
     let _: &Trace = dir.trace();
     let _: &RealPath = dir.real();
-    let _: Absent = dir.read_dir();
-    let _: Absent = dir.stat();
-    let _: Absent = dir.open_dir(());
-    let _: Absent = dir.locate((), ());
-    let _: Absent = dir.target((), ());
-    let _: Absent = dir.reopen(());
-    let _: Absent = dir.is_local();
-    let _: Absent = dir.clone();
+    absent!(dir: read_dir() stat() open_dir(()) locate((), ()) target((), ()));
+    absent!(dir: reopen(()) is_local() clone());
 }
 
-/// A read judgment buys bytes, metadata and a listing, and no write operation.
 #[test]
 fn a_read_judged_object_reads_and_states_and_has_no_write_operation() {
     let (_tmp, located, _) = walked();
@@ -150,18 +93,8 @@ fn a_read_judged_object_reads_and_states_and_has_no_write_operation() {
     let _: io::Result<File> = located.read();
     let _: Option<&Stat> = located.stat();
     let _: io::Result<PathBuf> = located.read_link();
-    let _: Absent = located.open_streaming(());
-    let _: Absent = located.stage(());
-    let _: Absent = located.open_data((), ());
-    let _: Absent = located.remove();
-    let _: Absent = located.remove_all(());
-    let _: Absent = located.rename(());
-    let _: Absent = located.create_new((), ());
-    let _: Absent = located.create_file(());
-    let _: Absent = located.create_dir(());
-    let _: Absent = located.leaf_fd();
-    let _: Absent = located.reopen(());
-    let _: Absent = located.is_local();
+    absent!(located: leaf_fd() reopen(()) is_local());
+    no_write!(located);
 }
 
 /// A judged directory's children are unjudged: the region judges each on entry.
@@ -170,35 +103,22 @@ fn a_read_judged_directory_descends_to_an_unjudged_one() {
     let (_tmp, _, dir) = walked();
     let dir: Dir<Reading> = dir.marked();
     let _: io::Result<Listing<'_>> = dir.read_dir();
-    let child: io::Result<Dir<Unjudged>> = dir.open_dir(&sub());
-    assert!(child.is_ok());
-    let _: Absent = dir.reopen(());
-    let _: Absent = dir.is_local();
+    let _: io::Result<Dir<Unjudged>> = dir.open_dir(&sub());
+    absent!(dir: reopen(()) is_local());
 }
 
 /// The sandbox side keeps its authority down a tree, and reads nothing.
 #[test]
-fn an_installing_directory_lists_and_descends_to_an_installing_one_and_reads_nothing() {
-    let (_tmp, _, dir) = walked();
+fn an_installing_object_states_and_reads_nothing() {
+    let (_tmp, located, dir) = walked();
     let dir: Dir<Installing> = dir.marked();
     let _: io::Result<Listing<'_>> = dir.read_dir();
-    let child: io::Result<Dir<Installing>> = dir.open_dir(&sub());
-    assert!(child.is_ok());
-    let _: Absent = dir.read();
-}
-
-#[test]
-fn an_installing_object_states_and_reads_nothing() {
-    let (_tmp, located, _) = walked();
+    let _: io::Result<Dir<Installing>> = dir.open_dir(&sub());
+    absent!(dir: read());
     let located: Located<Installing> = located.marked();
     let _: Option<&Stat> = located.stat();
-    let _: Absent = located.read();
-    let _: Absent = located.open_streaming(());
-    let _: Absent = located.stage(());
-    let _: Absent = located.open_data((), ());
-    let _: Absent = located.remove();
-    let _: Absent = located.remove_all(());
-    let _: Absent = located.rename(());
+    absent!(located: read());
+    no_write!(located);
 }
 
 /// Whether `T` is `AsFd`, as an associated constant, which an inherent

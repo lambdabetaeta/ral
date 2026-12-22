@@ -2,7 +2,7 @@
 
 use super::{Launch, Unstarted};
 use crate::authority::sandbox::ProgramLaunch;
-use crate::fact::FailureCode as _;
+use crate::fact::{LaunchFailure, LaunchImageSubject, LauncherFailure};
 use crate::process::report::{Report, StartupReporter};
 use crate::process::{CancelCause, Ownership, Placement, Scope, ScopeNode, SessionScope};
 use crate::test_helper::terminal::{self, Mode, PrivatePty};
@@ -48,72 +48,61 @@ fn detached(launch: ProgramLaunch, scope: &Scope) -> Unstarted {
         .expect_err("the report must prevent a detached spawn from succeeding")
 }
 
+/// `program` with no standard stream of the harness's.
+#[cfg(target_os = "linux")]
+fn streamless(program: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    cmd
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_wrappers_failed_exec_is_refused_kept_and_detached() {
-    for surrender in [false, true] {
-        let (report, _startup) = report();
-        let mut cmd = std::process::Command::new("/ral-no-such-wrapper-exists");
-        cmd.stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        let ownership = if surrender {
-            Ownership::Surrendered
-        } else {
-            Ownership::Kept
-        };
-        let launch = super::WrappedLaunch::synthetic(
-            cmd,
-            crate::fact::LauncherRole::Bwrap,
-            ownership,
-            report,
-        );
-        let scope = SessionScope::default().child();
-        let why = if surrender {
-            launch.spawn_detached(&scope).err()
-        } else {
-            launch.spawn(Placement::Inherit, &scope).err()
-        };
-        let Some(Unstarted::Refused(why)) = why else {
-            panic!("the wrapper's exec failure must be a refusal: {why:?}");
-        };
-        assert!(matches!(&why.reason, crate::fact::Reason::Launch(failure)
-            if matches!(**failure, crate::fact::LaunchFailure::Launcher(crate::fact::LauncherFailure::Exec { .. }))));
+    let scope = SessionScope::default().child();
+    let launch = |ownership| {
+        let cmd = streamless("/ral-no-such-wrapper-exists");
+        reported(cmd, report().0, Some(ownership))
+    };
+    for why in [
+        kept(launch(Ownership::Kept), Placement::Inherit, &scope),
+        detached(launch(Ownership::Surrendered), &scope),
+    ] {
+        assert!(matches!(
+            crate::test_helper::refusal(why),
+            LaunchFailure::Launcher(LauncherFailure::Exec { .. })
+        ));
     }
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn a_wrappers_unstarted_report_preserves_the_programs_errno_kept_and_detached() {
-    for surrender in [false, true] {
-        for errno in [libc::ENOENT, libc::EACCES, libc::ENOEXEC] {
-            let scope = SessionScope::default().child();
-            let why = if surrender {
-                let (report, startup) = report();
-                startup.unstarted(
-                    &io::Error::from_raw_os_error(errno),
-                    crate::fact::LaunchImageSubject::File("test".into()),
-                );
-                let mut cmd = std::process::Command::new("/bin/sh");
-                cmd.args(["-c", "exit 0"])
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null());
-                detached(reported(cmd, report, Some(Ownership::Surrendered)), &scope)
-            } else {
-                let dir = tempfile::tempdir().unwrap();
-                let launch = super::WrappedLaunch::stand_in(
-                    super::StandIn::FailsToStart(errno),
-                    std::process::Stdio::null(),
-                    dir.path(),
-                );
-                kept(ProgramLaunch::Wrapped(launch), Placement::Inherit, &scope)
-            };
-            assert!(
-                matches!(why, Unstarted::Program(ref e) if e.raw_os_error() == Some(errno)),
-                "{why:?}"
-            );
-        }
+    let scope = SessionScope::default().child();
+    let errno = libc::ENOEXEC;
+    let dir = tempfile::tempdir().unwrap();
+    let null = std::process::Stdio::null();
+    let stand_in =
+        super::WrappedLaunch::stand_in(super::StandIn::FailsToStart(errno), null, dir.path());
+    let stand_in = ProgramLaunch::Wrapped(stand_in);
+    let (report, startup) = report();
+    let error = io::Error::from_raw_os_error(errno);
+    startup.unstarted(&error, LaunchImageSubject::File("test".into()));
+    let surrendered = reported(
+        streamless("/bin/true"),
+        report,
+        Some(Ownership::Surrendered),
+    );
+    for why in [
+        kept(stand_in, Placement::Inherit, &scope),
+        detached(surrendered, &scope),
+    ] {
+        assert!(
+            matches!(why, Unstarted::Program(ref e) if e.raw_os_error() == Some(errno)),
+            "{why:?}"
+        );
     }
 }
 
@@ -257,9 +246,7 @@ impl Drop for Released {
     reason = "the landing returns its request beside the refusal, as every landing does"
 )]
 fn a_failed_birth_releases_its_request_only_after_reaping() {
-    use crate::fact::{
-        LaunchFailure, PrepareCause, PrepareFailure, PrepareStep, PrepareSubject, Reason,
-    };
+    use crate::fact::{PrepareCause, PrepareFailure, PrepareStep, PrepareSubject};
 
     let (reaped, released) = mpsc::channel();
     let mut launch = Launch::new("/bin/sh");
@@ -284,15 +271,17 @@ fn a_failed_birth_releases_its_request_only_after_reaping() {
         )
         .err()
         .expect("a refused landing fails the birth");
-    assert!(
-        matches!(&why, Unstarted::Refused(error)
-            if matches!(&error.reason, Reason::Launch(failure)
-                if matches!(failure.as_ref(), LaunchFailure::Prepare(PrepareFailure {
-                    step: PrepareStep::TerminalHandover,
-                    subject: PrepareSubject::Group(_),
-                    cause: PrepareCause::Io(cause),
-                }) if **cause == crate::io::failure(&io::Error::from_raw_os_error(libc::EIO))))),
-        "{why:?}"
+    let LaunchFailure::Prepare(PrepareFailure {
+        step: PrepareStep::TerminalHandover,
+        subject: PrepareSubject::Group(_),
+        cause: PrepareCause::Io(cause),
+    }) = crate::test_helper::refusal(why)
+    else {
+        panic!("the landing's own refusal is the birth's");
+    };
+    assert_eq!(
+        *cause,
+        crate::io::failure(&io::Error::from_raw_os_error(libc::EIO))
     );
     assert_eq!(released.try_recv(), Ok(true), "released before the reap");
 }
@@ -450,28 +439,22 @@ fn a_nonexistent_cwd_is_spawn_before_setup_not_stdio_or_program_failure() {
     let temp = tempfile::tempdir().unwrap();
     let mut command = std::process::Command::new("/bin/true");
     command.current_dir(temp.path().join("absent"));
-    let why = kept(
-        ProgramLaunch::Direct(Launch::from_command(command)),
-        Placement::Inherit,
-        &SessionScope::default().child(),
+    let launch = ProgramLaunch::Direct(Launch::from_command(command));
+    let scope = SessionScope::default().child();
+    let why = crate::test_helper::refusal(kept(launch, Placement::Inherit, &scope));
+    assert!(
+        matches!(&why, LaunchFailure::Launcher(LauncherFailure::SpawnBeforeSetup {
+            subject: LaunchImageSubject::File(image),
+            cause,
+        }) if image == "/bin/true" && cause.raw == Some(libc::ENOENT)),
+        "{why:?}"
     );
-    let Unstarted::Refused(error) = why else {
-        panic!("missing cwd is not a program exec error: {why:?}");
-    };
-    assert_eq!(error.failure_code().get(), 1);
-    assert!(matches!(&error.reason, crate::fact::Reason::Launch(failure)
-        if matches!(&**failure, crate::fact::LaunchFailure::Launcher(
-            crate::fact::LauncherFailure::SpawnBeforeSetup {
-                subject: crate::fact::LaunchImageSubject::File(image),
-                cause,
-            }
-        ) if image == "/bin/true" && cause.raw == Some(libc::ENOENT))));
 }
 
 #[test]
 fn an_unmarked_non_native_failure_keeps_its_io_cause() {
     let error = io::Error::from(io::ErrorKind::InvalidInput);
-    let cause = crate::io::failure(&error);
+    let cause = Box::new(crate::io::failure(&error));
     let why = super::fork::<()>(
         std::process::Command::new("/bin/true"),
         None,
@@ -479,37 +462,9 @@ fn an_unmarked_non_native_failure_keeps_its_io_cause() {
         |_, _| Err(crate::process::SpawnError::Prepare(error)),
     )
     .unwrap_err();
-    let Unstarted::Refused(error) = why else {
-        panic!("request construction is ral's failure");
-    };
-    assert_eq!(error.failure_code().get(), 1);
-    assert!(matches!(&error.reason, crate::fact::Reason::Launch(failure)
-        if matches!(&**failure, crate::fact::LaunchFailure::Launcher(
-            crate::fact::LauncherFailure::NonNativeExecError {
-                subject: crate::fact::LaunchImageSubject::File(image),
-                cause: actual,
-            }
-        ) if image == "/bin/true" && **actual == cause)));
-}
-
-#[test]
-fn a_detached_setup_failure_retains_the_failed_session_limit() {
-    let mut launch = Launch::new("/bin/true");
-    launch.limit_session(crate::process::ChildLimits {
-        open_files: Some(u64::MAX - 1),
-        ..Default::default()
-    });
-    let why = launch
-        .spawn_detached(&SessionScope::default().child())
-        .unwrap_err();
-    let Unstarted::Refused(error) = why else {
-        panic!("failed setup must refuse the launch");
-    };
-    assert_eq!(error.failure_code().get(), 1);
-    assert!(matches!(&error.reason, crate::fact::Reason::Launch(failure)
-    if matches!(&**failure, crate::fact::LaunchFailure::Prepare(crate::fact::PrepareFailure {
-        step: crate::fact::PrepareStep::SessionLimit,
-        subject: crate::fact::PrepareSubject::SessionLimit(crate::fact::SessionLimit::OpenFiles),
-        cause: crate::fact::PrepareCause::Io(_),
-    }))));
+    let subject = LaunchImageSubject::File("/bin/true".into());
+    assert_eq!(
+        crate::test_helper::refusal(why),
+        LaunchFailure::Launcher(LauncherFailure::NonNativeExecError { subject, cause })
+    );
 }

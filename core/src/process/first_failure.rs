@@ -88,45 +88,27 @@ mod tests {
         assert_eq!(failure.cause(), Some("first"));
     }
 
+    /// Bound before the latch or after it.
     #[test]
     fn latching_ends_the_bound_life() {
-        let failure = FirstFailure::default();
-        let life = SessionScope::default().child();
-        failure.bind(life.clone());
-        assert!(!life.is_cancelled());
-        failure.latch(());
-        assert_eq!(life.cause(), Some(CancelCause::Cancelled));
-    }
-
-    #[test]
-    fn a_life_bound_after_the_latch_ends_at_once() {
-        let failure = FirstFailure::default();
-        failure.latch(());
-        let life = SessionScope::default().child();
-        failure.bind(life.clone());
-        assert_eq!(life.cause(), Some(CancelCause::Cancelled));
-    }
-
-    #[test]
-    fn latching_ends_the_bound_root_and_its_descendants() {
-        let failure = FirstFailure::default();
-        let root = SessionScope::default();
-        let child = root.child();
-        failure.bind_root(&root);
-        assert!(!root.is_cancelled());
-
-        failure.latch(());
-        assert_eq!(root.cause(), Some(CancelCause::Cancelled));
-        assert_eq!(child.cause(), Some(CancelCause::Cancelled));
-        assert_eq!(root.child().cause(), Some(CancelCause::Cancelled));
-    }
-
-    #[test]
-    fn a_root_bound_after_the_latch_ends_at_once() {
-        let failure = FirstFailure::default();
-        failure.latch(());
-        let root = SessionScope::default();
-        failure.bind_root(&root);
-        assert_eq!(root.cause(), Some(CancelCause::Cancelled));
+        for bound_first in [true, false] {
+            let (node, root) = (SessionScope::default().child(), SessionScope::default());
+            let (of_node, of_root) = (FirstFailure::default(), FirstFailure::default());
+            let bind = || {
+                of_node.bind(node.clone());
+                of_root.bind_root(&root);
+            };
+            if bound_first {
+                bind();
+                assert!(!node.is_cancelled() && !root.is_cancelled());
+            }
+            of_node.latch(());
+            of_root.latch(());
+            if !bound_first {
+                bind();
+            }
+            assert_eq!(node.cause(), Some(CancelCause::Cancelled));
+            assert_eq!(root.child().cause(), Some(CancelCause::Cancelled));
+        }
     }
 }

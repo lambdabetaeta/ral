@@ -125,6 +125,8 @@ mod tests {
         ] {
             assert!(reserved_device_refusal(p.as_bytes(), W).is_some(), "{p}");
         }
+        let named = reserved_device_refusal(br"\\?\C:\denied\nul.txt", W);
+        assert_eq!(named.as_deref(), Some("nul.txt"));
     }
 
     #[test]
@@ -150,17 +152,5 @@ mod tests {
         ] {
             assert_eq!(reserved_device_refusal(p.as_bytes(), W), None, "{p}");
         }
-    }
-
-    #[test]
-    fn reserved_device_refusal_retains_only_the_component() {
-        assert_eq!(
-            reserved_device_refusal(br"C:\x\NUL", W).as_deref(),
-            Some("NUL")
-        );
-        assert_eq!(
-            reserved_device_refusal(br"\\?\C:\denied\nul.txt", W).as_deref(),
-            Some("nul.txt")
-        );
     }
 }

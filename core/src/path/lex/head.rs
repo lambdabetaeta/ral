@@ -36,19 +36,6 @@ pub(crate) fn has_drive(path: impl AsRef<OsStr>) -> bool {
     parse_bytes(path.as_ref().as_encoded_bytes(), PathRules::Windows).has_drive()
 }
 
-/// Whether `path` names a network share: `\\server\share`, or its verbatim
-/// spelling `\\?\UNC\server\share`.
-#[cfg(test)]
-pub(crate) fn is_network(path: impl AsRef<OsStr>) -> bool {
-    parse_bytes(path.as_ref().as_encoded_bytes(), PathRules::Windows).is_network()
-}
-
-/// Whether `path` is a verbatim drive path (`\\?\C:\x`).
-#[cfg(test)]
-pub(crate) fn is_verbatim_drive(path: impl AsRef<OsStr>) -> bool {
-    parse_bytes(path.as_ref().as_encoded_bytes(), PathRules::Windows).is_verbatim_drive()
-}
-
 /// Whether `path` is a volume GUID path, `\\?\Volume{…}\` under any
 /// exact backslash namespace head (`\\?\`, `\\.\`, `\??\`) the OS returns, as
 /// a volume mounted in a folder is the reparse target of that folder.
@@ -389,19 +376,6 @@ impl<'a> Parsed<'a> {
                 self.kind,
                 HeadKind::Drive { .. } | HeadKind::DriveRelative { .. }
             )
-    }
-
-    /// Whether `self` names a UNC share (`\\srv\sh` or `\\?\UNC\srv\sh`).
-    #[cfg(test)]
-    pub(crate) fn is_network(&self) -> bool {
-        matches!(self.kind, HeadKind::Unc { .. })
-    }
-
-    /// Whether `self` is a verbatim drive path (`\\?\C:\x`).
-    #[cfg(test)]
-    pub(crate) fn is_verbatim_drive(&self) -> bool {
-        matches!(self.spelling.namespace, Some(Namespace::Verbatim { .. }))
-            && matches!(self.kind, HeadKind::Drive { .. })
     }
 
     /// Whether `self` opens with an exact backslash namespace head

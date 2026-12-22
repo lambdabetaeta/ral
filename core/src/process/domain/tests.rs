@@ -100,38 +100,19 @@ fn leaves_are_numbered_in_memory_from_zero_and_named_below_their_session() {
     assert!(!dir.path().join("exec-0").exists() && !dir.path().join("exec-1").exists());
 }
 
-#[test]
-fn a_session_that_cannot_be_opened_is_an_open_failure() {
-    let dir = tempfile::tempdir().expect("a directory");
-    let failure = Session::open(&dir.path().join("missing"))
-        .err()
-        .expect("a missing session cannot be opened");
-    failed_at(&failure, DomainStep::Open);
-}
-
-#[test]
-fn a_leaf_whose_name_is_taken_is_a_creation_failure() {
-    let (dir, session) = stand_in();
-    put(&dir.path().join("exec-0"), "");
-    let failure = session
-        .admit("tool".into())
-        .err()
-        .expect("a taken name admits nobody");
-    failed_at(&failure, DomainStep::Create);
-}
-
-/// A plain leaf has no `cgroup.procs`, so the admission cannot be opened:
-/// nobody was admitted, and the leaf goes again.
+/// Nobody is admitted where the session, the leaf or its `cgroup.procs`, which
+/// a plain leaf lacks, cannot be opened or made, and no leaf is left.
 #[test]
 fn an_admission_that_cannot_be_opened_leaves_no_leaf() {
     let (dir, session) = stand_in();
-    let failure = session
-        .admit("tool".into())
-        .err()
-        .expect("a leaf without cgroup.procs admits nobody");
-    failed_at(&failure, DomainStep::Open);
+    let missing = Session::open(&dir.path().join("missing"));
+    failed_at(&missing.err().unwrap(), DomainStep::Open);
+    let admit = || session.admit("tool".into()).err().unwrap();
+    failed_at(&admit(), DomainStep::Open);
     assert!(!dir.path().join("exec-0").exists());
     assert!(session.take_notices().is_empty());
+    put(&dir.path().join("exec-1"), "");
+    failed_at(&admit(), DomainStep::Create);
 }
 
 // ── Kill and observation ───────────────────────────────────────────────
@@ -147,87 +128,67 @@ fn a_kill_writes_cgroup_kill_and_one_already_gone_succeeds() {
 }
 
 #[test]
-fn a_kill_that_cannot_write_is_a_kill_failure() {
-    let (dir, session) = stand_in();
-    let domain = session.stand_in_leaf();
-    std::fs::create_dir(dir.path().join("exec-0/cgroup.kill")).expect("a directory");
-    failed_at(&domain.kill().expect_err("EISDIR"), DomainStep::Kill);
-}
-
-#[test]
 fn population_is_read_from_cgroup_events() {
     let (dir, session) = stand_in();
     let domain = session.stand_in_leaf();
     let events = dir.path().join("exec-0/cgroup.events");
     assert_eq!(domain.populated(), Ok(false), "no cgroup.events: gone");
-    put(&events, "populated 1\nfrozen 0\n");
-    assert_eq!(domain.populated(), Ok(true));
-    put(&events, "populated 0\nfrozen 0\n");
-    assert_eq!(domain.populated(), Ok(false));
-}
-
-#[test]
-fn unreadable_events_are_an_observation_failure() {
-    let (dir, session) = stand_in();
-    let domain = session.stand_in_leaf();
-    std::fs::create_dir(dir.path().join("exec-0/cgroup.events")).expect("a directory");
-    failed_at(
-        &domain.populated().expect_err("a directory reads as EISDIR"),
-        DomainStep::Observe,
-    );
+    for (says, populated) in [
+        ("populated 1\nfrozen 0\n", true),
+        ("populated 0\nfrozen 0\n", false),
+    ] {
+        put(&events, says);
+        assert_eq!(domain.populated(), Ok(populated));
+    }
 }
 
 // ── Finish ─────────────────────────────────────────────────────────────
 
+/// An empty leaf is removed and one already gone is no failure.
 #[test]
-fn finishing_an_empty_leaf_removes_it_and_keeps_nothing() {
+fn finishing_or_releasing_an_empty_leaf_leaves_nothing() {
     let (dir, session) = stand_in();
-    let domain = session.stand_in_leaf();
-    domain
-        .finish(Duration::ZERO)
-        .expect("an empty leaf finishes");
-    assert!(!dir.path().join("exec-0").exists());
+    let ends: [fn(super::Domain) -> Result<(), DomainFailure>; 2] = [
+        |domain| domain.finish(Duration::ZERO),
+        super::Domain::release,
+    ];
+    for (k, (gone, end)) in [
+        (false, ends[0]),
+        (true, ends[0]),
+        (false, ends[1]),
+        (true, ends[1]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let domain = session.stand_in_leaf();
+        let leaf = dir.path().join(format!("exec-{k}"));
+        if gone {
+            std::fs::remove_dir(&leaf).unwrap();
+        }
+        end(domain).expect("nothing is left to kill or remove");
+        assert!(!leaf.exists());
+    }
     assert!(session.retained_cgroups().is_empty() && session.take_notices().is_empty());
 }
 
+/// A leaf that cannot be killed, or seen to be empty, stays the session's.
 #[test]
-fn finishing_a_leaf_already_gone_succeeds() {
-    let (dir, session) = stand_in();
-    let domain = session.stand_in_leaf();
-    std::fs::remove_dir(dir.path().join("exec-0")).expect("remove the leaf");
-    domain
-        .finish(Duration::ZERO)
-        .expect("nothing is left to kill");
-}
-
-/// A kill that fails leaves the leaf to the session, unkilled.
-#[test]
-fn a_failed_kill_keeps_the_leaf_as_unkilled() {
-    let (dir, session) = stand_in();
-    let domain = session.stand_in_leaf();
-    let leaf = dir.path().join("exec-0");
-    std::fs::create_dir(leaf.join("cgroup.kill")).expect("a directory");
-    put(&leaf.join("pids.current"), "2");
-    failed_at(
-        &domain.finish(Duration::ZERO).expect_err("EISDIR"),
-        DomainStep::Kill,
-    );
-    assert!(leaf.is_dir());
-    assert_eq!(session.retained_cgroups(), [retained_row(2, true)]);
-}
-
-#[test]
-fn a_failed_observation_keeps_the_leaf_as_unkilled() {
-    let (dir, session) = stand_in();
-    let domain = session.stand_in_leaf();
-    let leaf = dir.path().join("exec-0");
-    std::fs::create_dir(leaf.join("cgroup.events")).expect("a directory");
-    put(&leaf.join("pids.current"), "3");
-    failed_at(
-        &domain.finish(Duration::ZERO).expect_err("EISDIR"),
-        DomainStep::Observe,
-    );
-    assert_eq!(session.retained_cgroups(), [retained_row(3, true)]);
+fn a_failed_kill_or_observation_keeps_the_leaf_as_unkilled() {
+    for (file, step) in [
+        ("cgroup.kill", DomainStep::Kill),
+        ("cgroup.events", DomainStep::Observe),
+    ] {
+        let (dir, session) = stand_in();
+        let domain = session.stand_in_leaf();
+        let leaf = dir.path().join("exec-0");
+        std::fs::create_dir(leaf.join(file)).expect("a directory");
+        put(&leaf.join("pids.current"), "2");
+        let failure = domain.finish(Duration::ZERO).expect_err("EISDIR");
+        failed_at(&failure, step);
+        assert!(leaf.is_dir());
+        assert_eq!(session.retained_cgroups(), [retained_row(2, true)]);
+    }
 }
 
 /// A leaf still populated when the grace ends is reported with its pids,
@@ -278,25 +239,6 @@ fn a_failed_removal_after_the_kill_keeps_nothing() {
 
 // ── Release, drop and abandonment ──────────────────────────────────────
 
-#[test]
-fn releasing_a_leaf_already_gone_succeeds() {
-    let (dir, session) = stand_in();
-    let domain = session.stand_in_leaf();
-    std::fs::remove_dir(dir.path().join("exec-0")).expect("remove the leaf");
-    domain.release().expect("ENOENT is a removal");
-}
-
-#[test]
-fn a_failed_release_is_a_removal_failure() {
-    let (dir, session) = stand_in();
-    let domain = session.stand_in_leaf();
-    put(&dir.path().join("exec-0/cgroup.kill"), "");
-    failed_at(
-        &domain.release().expect_err("ENOTEMPTY"),
-        DomainStep::Remove,
-    );
-}
-
 /// A domain dropped by an unwind only requests the kill; the leaf waits
 /// for the session's end.
 #[test]
@@ -310,21 +252,19 @@ fn a_dropped_domain_requests_the_kill_and_keeps_its_leaf() {
     assert!(dir.path().join("exec-0").is_dir());
 }
 
-#[test]
-fn an_abandoned_empty_leaf_is_removed_without_a_notice() {
-    let (dir, session) = stand_in();
-    session.stand_in_leaf().abandon();
-    assert!(!dir.path().join("exec-0").exists());
-    assert!(session.take_notices().is_empty());
-}
-
 /// A failed birth's rollback cannot fail its command, which never ran: its
 /// failure reaches the session's notices, and the leaf stays unkilled.
 #[test]
 fn an_abandoned_leaf_that_cannot_be_killed_reaches_the_notices() {
     let (dir, session) = stand_in();
+    session.stand_in_leaf().abandon();
+    assert!(!dir.path().join("exec-0").exists());
+    assert!(
+        session.take_notices().is_empty(),
+        "an empty leaf is removed"
+    );
     let domain = session.stand_in_leaf();
-    let leaf = dir.path().join("exec-0");
+    let leaf = dir.path().join("exec-1");
     std::fs::create_dir(leaf.join("cgroup.kill")).expect("a directory");
     put(&leaf.join("pids.current"), "1");
     domain.abandon();
@@ -463,26 +403,6 @@ fn probing_retained_cgroups_omits_empty_ones_without_pruning() {
     put(&leaf.join("pids.current"), "0");
     assert_eq!(session.retained_cgroups(), [] as [RetainedCgroupRow; 0]);
     assert!(leaf.is_dir(), "listing releases nothing");
-}
-
-#[test]
-fn queued_failures_are_taken_in_order() {
-    let (_dir, session) = stand_in();
-    let failure = |step| DomainFailure::Os {
-        domain: "d".into(),
-        step,
-        cause: (&io::Error::from(io::ErrorKind::PermissionDenied)).into(),
-    };
-    session.queue_cleanup_failure("a".into(), failure(DomainStep::Kill));
-    session.queue_cleanup_failure("b".into(), failure(DomainStep::Remove));
-    assert_eq!(
-        failures(&session.take_notices()),
-        [
-            ("a", Some(DomainStep::Kill)),
-            ("b", Some(DomainStep::Remove))
-        ]
-    );
-    assert!(session.take_notices().is_empty());
 }
 
 // ── What the failures say ──────────────────────────────────────────────

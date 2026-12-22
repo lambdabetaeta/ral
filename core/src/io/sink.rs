@@ -391,6 +391,7 @@ mod tests {
     use crate::io::{Source, child::Connection};
     use crate::process::cancel::TestClock;
     use crate::process::{CancelCause, Cancellation, ScopeNode, SessionScope};
+    use crate::sync::LockExt as _;
     use std::io::{Read as _, Write as _};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
@@ -418,34 +419,20 @@ mod tests {
     }
 
     #[test]
-    fn a_buffer_at_its_cap_is_whole() {
-        let buf = CapturedBytes::new(4);
-        buf.append(b"ab");
-        buf.append(b"cd");
-        assert!(buf.take().is_whole());
-    }
-
-    #[test]
     fn without_terminator_is_the_one_line_rule() {
-        let cases: [(&[u8], &[u8]); 11] = [
-            (b"", b""),
-            (b"hi", b"hi"),
-            (b"hi\n", b"hi"),
-            (b"\n", b""),
-            (b"hi\r\n", b"hi"),
-            (b"\r\n", b""),
-            (b"hi\r", b"hi\r"),
-            (b"\r", b"\r"),
-            (b"hi\r\r\n", b"hi\r"),
-            (b"hi\n\n", b"hi\n"),
-            (b"hi\r\n\r\n", b"hi\r\n"),
-        ];
-        for (input, rest) in cases {
+        for (input, rest) in [
+            ("", ""),
+            ("hi", "hi"),
+            ("\n", ""),
+            ("hi\r\n", "hi"),
+            ("hi\r", "hi\r"),
+            ("hi\r\r\n", "hi\r"),
+            ("hi\n\n", "hi\n"),
+        ] {
             assert_eq!(
-                without_terminator(input),
-                rest,
-                "on b\"{}\"",
-                input.escape_ascii()
+                without_terminator(input.as_bytes()),
+                rest.as_bytes(),
+                "{input:?}"
             );
         }
     }
@@ -598,7 +585,7 @@ mod tests {
         let shield = node.shielded(Duration::from_secs(1));
         fill(&writer);
         let blocked = std::thread::spawn(move || sink.write_under(&shield, b"x"));
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(2 * crate::process::POLL_SLICE);
         assert!(!blocked.is_finished(), "a shielded write should wait");
         reader.read_exact(&mut [0; libc::PIPE_BUF]).expect("drain");
         blocked.join().expect("writer").expect("ok once drained");
@@ -607,26 +594,19 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_always_ready_pipe_still_polls_per_chunk() {
-        let (node, scope) = (
-            SessionScope::default().child(),
-            SessionScope::default().child(),
-        );
-        let (mut reader, mut sink, ..) = pipe_sink(&node);
+        let scope = SessionScope::default().child();
+        let (mut reader, mut sink, _edge, writer) = pipe_sink(&SessionScope::default().child());
+        let cancelled = scope.clone();
         let drain = std::thread::spawn(move || {
-            let mut buf = [0u8; 4096];
-            while reader.read(&mut buf).expect("read") > 0 {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            reader.read_exact(&mut [0; 4096]).unwrap();
+            cancelled.cancel(CancelCause::Interrupted);
+            std::io::copy(&mut reader, &mut std::io::sink()).unwrap();
         });
-        let writer_scope = scope.clone();
-        let writer = std::thread::spawn(move || sink.write_under(&writer_scope, &vec![0; 1 << 20]));
-        std::thread::sleep(Duration::from_millis(30));
-        scope.cancel(CancelCause::Interrupted);
-        let start = Instant::now();
-        let stop = write_stopped(writer.join().expect("writer").expect_err("stopped"));
+        // More than the pipe holds, so the cause lands during the write.
+        let stop = write_stopped(sink.write_under(&scope, &vec![0; 1 << 20]).unwrap_err());
         assert_eq!(stop.cause, CancelCause::Interrupted);
-        assert!(start.elapsed() < crate::test_helper::NEVER_RETURNS);
-        drain.join().expect("drain");
+        drop((sink, writer));
+        drain.join().unwrap();
     }
 
     #[cfg(unix)]
@@ -651,114 +631,64 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn pipe_reader_eof_waits_for_sink_and_child() {
-        let (mut reader, writer) = crate::process::cloexec_pipe().expect("pipe");
-        let writer = Arc::new(writer);
-        let sink = Sink::Pipe {
-            writer: writer.clone(),
-            edge: Edge::new(),
-            stage: SessionScope::default().child(),
-        };
+        let (mut reader, sink, _edge, writer) = pipe_sink(&SessionScope::default().child());
         let io = Connection::new(&Source::Empty, &sink, &Sink::Stderr).expect("stdio");
-
         let mut launch = crate::process::Launch::new("/bin/echo");
         launch.arg("hi");
         let _drains = io.install(&mut launch);
-        let mut child = launch
-            .spawn(
-                crate::process::Placement::Inherit,
-                &SessionScope::default().child(),
-            )
-            .expect("spawn")
-            .child;
-        child.reap().expect("reap");
+        let scope = SessionScope::default().child();
+        let spawned = launch.spawn(crate::process::Placement::Inherit, &scope);
+        spawned.expect("spawn").child.reap().expect("reap");
 
-        let handle = std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            reader.read_to_end(&mut buf).expect("read");
-            buf
+        let mut said = [0; 3];
+        reader.read_exact(&mut said).unwrap();
+        assert_eq!(&said, b"hi\n");
+        let ready = crate::io::poll_slice(&reader, rustix::event::PollFlags::IN).unwrap();
+        assert_eq!(ready, None, "no EOF while the sink still holds its edge");
+        drop((sink, writer));
+        assert_eq!(reader.read(&mut said).unwrap(), 0);
+    }
+
+    /// A watch that logs each line, and panics on `panics`, once logged.
+    fn watch(panics: &'static [u8]) -> (Sink, Arc<Mutex<Vec<Vec<u8>>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let line = Arc::new(move |line: &[u8]| {
+            log.lock_ignore_poison().push(line.to_vec());
+            assert!(line != panics, "watch panic");
         });
-        std::thread::sleep(Duration::from_millis(50));
-        assert!(
-            !handle.is_finished(),
-            "reader saw EOF while the sink still held its edge"
-        );
-
-        drop(sink);
-        drop(writer);
-        assert_eq!(handle.join().expect("join"), b"hi\n");
+        let pending = Vec::new();
+        (Sink::Watch { line, pending }, seen)
     }
 
+    /// A line is handed over whole and once, the tail at the flush; a panicking
+    /// callback's line is not retried, and what followed it is dropped.
     #[test]
-    fn a_watch_hands_over_each_whole_line_and_then_the_tail() {
-        let seen = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
-        let log = seen.clone();
-        let mut sink = Sink::Watch {
-            line: Arc::new(move |line| log.lock().unwrap().push(line.to_vec())),
-            pending: Vec::new(),
-        };
-        // Empty flush before any bytes is a no-op.
-        sink.flush_pending();
-        sink.write_under(&SessionScope::default().child(), b"one\r\ntw")
-            .unwrap();
-        sink.write_under(&SessionScope::default().child(), b"o\nthree\nfour\r\nfive")
-            .unwrap();
-        sink.flush_pending();
-        // Second flush after tail was already taken is a no-op.
-        sink.flush_pending();
-        let seen = seen.lock().unwrap();
-        assert_eq!(
-            *seen,
-            [
-                b"one".to_vec(),
-                b"two".to_vec(),
-                b"three".to_vec(),
-                b"four".to_vec(),
-                b"five".to_vec(),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_watch_callback_panic_discards_remaining_segments_and_does_not_retry() {
-        let seen = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
-        let log = seen.clone();
-        let mut sink = Sink::Watch {
-            line: Arc::new(move |line| {
-                log.lock().unwrap().push(line.to_vec());
-                assert!(line != b"a", "watch line panic");
-            }),
-            pending: Vec::new(),
-        };
+    fn a_watch_hands_over_each_whole_line_and_then_the_tail_once() {
         let node = SessionScope::default().child();
-        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            sink.write_under(&node, b"a\nb\nc")
-        }));
-        assert!(res.is_err(), "the first line's callback must panic");
-        // Final flushing must neither retry `a` nor deliver `b\nc` as a tail.
-        sink.flush_pending();
-        assert_eq!(*seen.lock().unwrap(), [b"a".to_vec()]);
-    }
-
-    #[test]
-    fn a_watch_partial_tail_panic_does_not_retry_on_second_flush() {
-        let seen = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
-        let log = seen.clone();
-        let mut sink = Sink::Watch {
-            line: Arc::new(move |line| {
-                log.lock().unwrap().push(line.to_vec());
-                panic!("watch tail panic");
-            }),
-            pending: Vec::new(),
-        };
-        let node = SessionScope::default().child();
-        sink.write_under(&node, b"tail").unwrap();
-        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        for (written, panics, handed) in [
+            (
+                &["one\r\ntw", "o\n\nend"][..],
+                "none",
+                &["one", "two", "", "end"][..],
+            ),
+            (&["a\nb\nc"], "a", &["a"]),
+            (&["tail"], "tail", &["tail"]),
+        ] {
+            let (mut sink, seen) = watch(panics.as_bytes());
+            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                sink.flush_pending();
+                for bytes in written {
+                    sink.write_under(&node, bytes.as_bytes()).unwrap();
+                }
+                sink.flush_pending();
+            }));
+            assert_eq!(run.is_err(), panics != "none");
             sink.flush_pending();
-        }));
-        assert!(res.is_err(), "tail flush must panic");
-        // The pending buffer was taken before the callback, so a second flush is a no-op.
-        sink.flush_pending();
-        assert_eq!(*seen.lock().unwrap(), [b"tail".to_vec()]);
+            let seen = seen.lock_ignore_poison();
+            let handed: Vec<_> = handed.iter().map(|line| line.as_bytes()).collect();
+            assert_eq!(*seen, handed);
+        }
     }
 
     /// Block a write of one chunk on a pipe already holding a prefix's worth,

@@ -392,11 +392,7 @@ mod tests {
         let reaped = unsafe { libc::waitpid(raw, std::ptr::null_mut(), libc::WNOHANG) };
         let errno = std::io::Error::last_os_error().raw_os_error();
         assert_eq!(reaped, -1, "the survivor must not be waitable from here");
-        assert_eq!(
-            errno,
-            Some(libc::ECHILD),
-            "the survivor is a grandchild: no wait here can name it, and none can leak it as a zombie"
-        );
+        assert_eq!(errno, Some(libc::ECHILD));
 
         #[cfg(target_os = "linux")]
         {
@@ -420,47 +416,17 @@ mod tests {
         unsafe { libc::kill(raw, libc::SIGKILL) };
     }
 
-    /// The intermediate is reaped inside the birth, leaving the caller no child
-    /// to wait for and no zombie to accumulate.
     #[test]
-    fn detached_birth_leaves_nothing_to_reap() {
-        let mut cmd = detachable("sleep");
-        cmd.arg("30");
-        let Survivor::Named(pid) = spawn_detached(&mut cmd).expect("detached birth") else {
-            panic!("pid lost")
-        };
-        let raw = i32::try_from(pid).expect("a live pid fits an i32");
-
-        assert_eq!(
-            unsafe { libc::kill(raw, 0) },
-            0,
-            "the pid handed back must be the surviving grandchild, not the exited intermediate"
-        );
-        let reaped = unsafe { libc::waitpid(raw, std::ptr::null_mut(), libc::WNOHANG) };
-        let errno = std::io::Error::last_os_error().raw_os_error();
-        assert_eq!(reaped, -1);
-        assert_eq!(errno, Some(libc::ECHILD));
-
-        unsafe { libc::kill(raw, libc::SIGKILL) };
-    }
-
-    /// Poll for the detached child's output at the redirected file.
-    #[test]
-    fn detached_stdout_lands_in_its_file() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let out = dir.path().join("out");
+    fn detached_stdout_lands_where_it_was_sent() {
+        use std::io::Read;
+        let (mut reader, writer) = crate::process::cloexec_pipe().unwrap();
         let mut cmd = detachable("/bin/echo");
-        cmd.arg("hello")
-            .stdout(std::fs::File::create(&out).expect("create the stdout file"));
+        cmd.arg("hello").stdout(writer);
         spawn_detached(&mut cmd).expect("detached birth");
-
-        for _ in 0..300 {
-            if std::fs::read_to_string(&out).is_ok_and(|text| text == "hello\n") {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        panic!("the survivor's stdout never reached {}", out.display());
+        drop(cmd);
+        let mut said = String::new();
+        reader.read_to_string(&mut said).unwrap();
+        assert_eq!(said, "hello\n");
     }
 
     /// The grandchild's exec error reaches the caller across the second fork.

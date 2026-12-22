@@ -770,9 +770,7 @@ mod tests {
     use super::{Launch, Unstarted};
     use crate::environ::EnvVars;
     use crate::fact::FailureCode as _;
-    use crate::fact::{
-        LaunchFailure, PrepareCause, PrepareFailure, PrepareStep, PrepareSubject, Reason,
-    };
+    use crate::fact::{LaunchFailure, PrepareCause, PrepareFailure, PrepareStep, PrepareSubject};
     use crate::process::{
         CancelCause, Membership, Pgid, Placement, Scope, ScopeNode, SessionScope,
     };
@@ -781,54 +779,57 @@ mod tests {
         SessionScope::default().child()
     }
 
-    /// `situate` refuses the pair with a NUL fact about `subject`.
-    fn situate_refuses(key: &str, value: &str, subject: &PrepareSubject) {
+    /// The launch failure `why` was refused with.
+    fn refusal(why: Option<Unstarted>) -> LaunchFailure {
+        crate::test_helper::refusal(why.expect("the launch must fail"))
+    }
+
+    #[test]
+    fn situate_refuses_a_nul_naming_the_key_or_the_keys_value() {
         let cwd = crate::test_helper::process_cwd();
-        let env = EnvVars::from_pairs([(key, value)]).unwrap();
-        let error = Launch::new("/bin/true")
-            .situate(&env.for_child(&cwd, false))
-            .map(drop)
-            .unwrap_err();
-        let Reason::Launch(failure) = &error.reason else {
-            panic!("a NUL is a launch refusal");
-        };
-        assert!(matches!(&**failure, LaunchFailure::Prepare(PrepareFailure {
-            step: PrepareStep::Environment, subject: found, cause: PrepareCause::Invalid(crate::fact::PrepareInvalid::Nul),
-        }) if found == subject));
-        assert_eq!(error.failure_code().get(), 1);
+        let quoted = |raw: &str| crate::text::quote_native(std::ffi::OsStr::new(raw));
+        for (key, value, subject) in [
+            ("K", "a\0b", PrepareSubject::EnvironmentValue(quoted("K"))),
+            ("K\0", "v", PrepareSubject::EnvironmentKey(quoted("K\0"))),
+        ] {
+            let env = EnvVars::from_pairs([(key, value)]).unwrap();
+            let mut launch = Launch::new("/bin/true");
+            let error = launch.situate(&env.for_child(&cwd, false)).err().unwrap();
+            assert_eq!(error.failure_code().get(), 1);
+            assert_eq!(
+                refusal(Some(Unstarted::Refused(error))),
+                LaunchFailure::Prepare(PrepareFailure {
+                    step: PrepareStep::Environment,
+                    subject,
+                    cause: PrepareCause::Invalid(crate::fact::PrepareInvalid::Nul),
+                })
+            );
+        }
     }
 
-    #[test]
-    fn situate_refuses_a_nul_value() {
-        situate_refuses(
-            "K",
-            "a\0b",
-            &PrepareSubject::EnvironmentValue(crate::text::quote_native(std::ffi::OsStr::new("K"))),
-        );
-    }
-
-    #[test]
-    fn situate_refuses_a_nul_key() {
-        let subject =
-            PrepareSubject::EnvironmentKey(crate::text::quote_native(std::ffi::OsStr::new("K\0")));
-        situate_refuses("K\0", "v", &subject);
-    }
-
+    /// Kept or detached.
     #[test]
     fn a_failed_session_limit_reports_its_exact_subject() {
-        let mut launch = Launch::new("/bin/true");
-        launch.limit_session(crate::process::ChildLimits {
-            open_files: Some(u64::MAX - 1),
-            ..Default::default()
-        });
-        let Err(Unstarted::Refused(error)) = launch.spawn(Placement::Inherit, &unstopped()) else {
-            panic!("a soft limit above the hard limit must fail");
-        };
-        assert!(matches!(&error.reason, crate::fact::Reason::Launch(failure)
-        if matches!(**failure, crate::fact::LaunchFailure::Prepare(crate::fact::PrepareFailure {
-            step: crate::fact::PrepareStep::SessionLimit,
-            subject: crate::fact::PrepareSubject::SessionLimit(crate::fact::SessionLimit::OpenFiles), ..
-        }))));
+        for detached in [false, true] {
+            let mut launch = Launch::new("/bin/true");
+            launch.limit_session(crate::process::ChildLimits {
+                open_files: Some(u64::MAX - 1),
+                ..Default::default()
+            });
+            let why = if detached {
+                launch.spawn_detached(&unstopped()).err()
+            } else {
+                launch.spawn(Placement::Inherit, &unstopped()).err()
+            };
+            assert!(matches!(
+                refusal(why),
+                LaunchFailure::Prepare(PrepareFailure {
+                    step: PrepareStep::SessionLimit,
+                    subject: PrepareSubject::SessionLimit(crate::fact::SessionLimit::OpenFiles),
+                    cause: PrepareCause::Io(_),
+                })
+            ));
+        }
     }
 
     /// A group nobody leads: no pid reaches `i32::MAX`.
@@ -891,32 +892,6 @@ mod tests {
         assert_eq!(output, "64\n");
     }
 
-    /// ral's own step failing refuses the launch; the `execve` failing is
-    /// the program's.
-    #[test]
-    fn ral_s_failed_step_is_refused_and_the_program_s_exec_is_its_own() {
-        let Err(Unstarted::Refused(why)) = Launch::new("/bin/sh").spawn(nobody(), &unstopped())
-        else {
-            panic!("a group nobody leads cannot be joined");
-        };
-        assert!(matches!(&why.reason, crate::fact::Reason::Launch(failure)
-        if matches!(**failure, crate::fact::LaunchFailure::Prepare(crate::fact::PrepareFailure {
-            step: crate::fact::PrepareStep::Group, ..
-        }))));
-        assert!(
-            why.describe().contains("place the child in process group"),
-            "{why}"
-        );
-
-        let missing =
-            Launch::new("ral-no-such-program-exists").spawn(Placement::Inherit, &unstopped());
-        assert!(
-            matches!(&missing, Err(Unstarted::Program(e)) if e.kind() == std::io::ErrorKind::NotFound),
-            "{:?}",
-            missing.err()
-        );
-    }
-
     /// `program` run under a trampoline that is never told anything.
     fn confined(program: &str) -> Launch {
         let (reader, writer) = crate::process::cloexec_socketpair().expect("socketpair");
@@ -926,32 +901,33 @@ mod tests {
         )
     }
 
-    /// Confinement changes whose the `execve` is, never whose ral's own
-    /// step is: a failed placement is ral's, not the launcher's.
+    /// Confinement changes whose the `execve` is, the launcher's and not the
+    /// program's, never whose ral's own step is.
     #[test]
-    fn a_confined_launch_s_failed_step_is_ral_s_and_its_exec_the_launcher_s() {
-        let Err(Unstarted::Refused(why)) = confined("/bin/sh").spawn(nobody(), &unstopped()) else {
-            panic!("a group nobody leads cannot be joined, confined or not");
-        };
-        assert!(matches!(&why.reason, crate::fact::Reason::Launch(failure)
-        if matches!(**failure, crate::fact::LaunchFailure::Prepare(crate::fact::PrepareFailure {
-            step: crate::fact::PrepareStep::Group, ..
-        }))));
-        assert!(
-            why.describe().contains("place the child in process group"),
-            "{why}"
-        );
-
-        let missing =
-            confined("ral-no-such-program-exists").spawn(Placement::Inherit, &unstopped());
-        let Err(Unstarted::Refused(why)) = missing else {
-            panic!(
-                "a launcher that cannot start is unavailable: {:?}",
-                missing.err()
-            );
-        };
-        assert!(matches!(&why.reason, crate::fact::Reason::Launch(failure)
-            if matches!(**failure, crate::fact::LaunchFailure::Launcher(crate::fact::LauncherFailure::Exec { .. }))));
+    fn ral_s_failed_step_is_refused_and_the_program_s_exec_is_its_own() {
+        for launch in [Launch::new("/bin/sh"), confined("/bin/sh")] {
+            let why = refusal(launch.spawn(nobody(), &unstopped()).err());
+            assert!(matches!(
+                &why,
+                LaunchFailure::Prepare(PrepareFailure {
+                    step: PrepareStep::Group,
+                    ..
+                })
+            ));
+            let said = why.describe();
+            assert!(said.contains("place the child in process group"), "{said}");
+        }
+        let missing = "ral-no-such-program-exists";
+        let own = Launch::new(missing).spawn(Placement::Inherit, &unstopped());
+        assert!(matches!(
+            own.err(),
+            Some(Unstarted::Program(e)) if e.kind() == std::io::ErrorKind::NotFound
+        ));
+        let launchers = confined(missing).spawn(Placement::Inherit, &unstopped());
+        assert!(matches!(
+            refusal(launchers.err()),
+            LaunchFailure::Launcher(crate::fact::LauncherFailure::Exec { .. })
+        ));
     }
 
     #[cfg(target_os = "linux")]
@@ -981,19 +957,11 @@ mod tests {
     fn a_launch_started_under_a_stop_makes_no_child() {
         let stopped = unstopped();
         stopped.cancel(CancelCause::Cancelled);
-        for launch in [Launch::new("/bin/sh"), confined("/bin/sh")] {
-            let spawned = launch.spawn(Placement::Inherit, &stopped);
-            assert!(
-                matches!(spawned, Err(Unstarted::Stopped(_))),
-                "{:?}",
-                spawned.err()
-            );
-        }
+        let direct = Launch::new("/bin/sh").spawn(Placement::Inherit, &stopped);
+        let kept = confined("/bin/sh").spawn(Placement::Inherit, &stopped);
         let survivor = confined("/bin/sh").spawn_detached(&stopped);
-        assert!(
-            matches!(survivor, Err(Unstarted::Stopped(_))),
-            "{:?}",
-            survivor.err()
-        );
+        for why in [direct.err(), kept.err(), survivor.err()] {
+            assert!(matches!(why, Some(Unstarted::Stopped(_))), "{why:?}");
+        }
     }
 }

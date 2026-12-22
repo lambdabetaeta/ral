@@ -177,104 +177,67 @@ fn daemon_loop(daemon: &Daemon) {
 mod tests {
     use super::*;
     use crate::process::SessionScope;
+    use crate::test_helper::NEVER_RETURNS;
+    use std::sync::mpsc::channel;
 
+    const SOON: Duration = Duration::from_millis(5);
+
+    /// The daemon fires the sooner of two first, though armed second, and
+    /// passes over a disarmed one that was due before both.
     #[test]
-    fn multiple_armed_scopes_each_fire() {
-        let one = SessionScope::default().child();
-        let two = SessionScope::default().child();
-        let _d1 = arm_lifetime(one.clone(), Duration::from_millis(20));
-        let _d2 = arm_lifetime(two.clone(), Duration::from_millis(20));
-
-        let mut both = false;
-        for _ in 0..200 {
-            if one.is_cancelled() && two.is_cancelled() {
-                both = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
+    fn deadlines_fire_in_order_and_a_disarmed_one_does_not() {
+        let (tx, fired) = channel();
+        let arm = |after, name| {
+            let tx = tx.clone();
+            arm_callback(after, move || tx.send(name).unwrap())
+        };
+        arm(4 * SOON, "later").keep();
+        arm(2 * SOON, "sooner").keep();
+        drop(arm(SOON, "dropped"));
+        assert!(arm(SOON, "disarmed").disarm().is_none());
+        for name in ["sooner", "later"] {
+            assert_eq!(fired.recv_timeout(NEVER_RETURNS), Ok(name));
         }
-        assert!(both, "every armed scope in the heap must fire");
     }
 
+    #[test]
+    fn a_kept_lifetime_times_its_scope_out() {
+        let scope = SessionScope::default().child();
+        arm_lifetime(scope.clone(), SOON).keep();
+        let cause = crate::test_helper::eventually(NEVER_RETURNS, || scope.cause());
+        assert_eq!(cause, Some(CancelCause::TimedOut));
+    }
+
+    /// A disarm too late to stop its action can wait for it to finish.
     #[test]
     fn a_claimed_deadline_is_reported() {
-        let scope = SessionScope::default().child();
-        let claimed = arm_lifetime(scope.clone(), Duration::from_millis(1));
-        for _ in 0..200 {
-            if scope.is_cancelled() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        claimed.disarm().expect("the daemon has claimed it").wait();
-        assert!(scope.is_cancelled());
-
-        let scope = SessionScope::default().child();
-        let distant = arm_lifetime(scope.clone(), Duration::from_hours(1));
-        assert!(distant.disarm().is_none());
-        std::thread::sleep(Duration::from_millis(20));
-        assert!(!scope.is_cancelled());
-    }
-
-    #[test]
-    fn disarmed_deadline_does_not_fire() {
-        let scope = SessionScope::default().child();
-        drop(arm_lifetime(scope.clone(), Duration::from_millis(20)));
-        std::thread::sleep(Duration::from_millis(80));
-        assert!(
-            !scope.is_cancelled(),
-            "a disarmed deadline must not fire after the guard is dropped"
-        );
-    }
-
-    #[test]
-    fn kept_deadline_fires_after_handle_dropped() {
-        let scope = SessionScope::default().child();
-        arm_lifetime(scope.clone(), Duration::from_millis(20)).keep();
-
-        let mut fired = false;
-        for _ in 0..200 {
-            if scope.is_cancelled() {
-                fired = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(fired, "a kept deadline must fire though its handle is gone");
-        assert_eq!(
-            scope.cause(),
-            Some(CancelCause::TimedOut),
-            "the daemon fires the Deadline cause"
-        );
+        let (entered, claimed) = channel();
+        let (release, released) = channel::<()>();
+        let done = Arc::new(AtomicBool::new(false));
+        let finished = Arc::clone(&done);
+        let deadline = arm_callback(SOON, move || {
+            entered.send(()).unwrap();
+            released.recv().unwrap();
+            finished.store(true, Ordering::Release);
+        });
+        claimed.recv_timeout(NEVER_RETURNS).unwrap();
+        let claimed = deadline.disarm().expect("the daemon has claimed it");
+        release.send(()).unwrap();
+        claimed.wait();
+        assert!(done.load(Ordering::Acquire));
     }
 
     /// A callback can re-arm itself without deadlocking on the heap lock.
     #[test]
-    fn callback_can_rearm_itself() {
-        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-
-        fn rearm(count: &Arc<std::sync::atomic::AtomicUsize>) {
-            let n = count.fetch_add(1, Ordering::AcqRel) + 1;
-            if n < 3 {
-                let next = count.clone();
-                arm_callback(Duration::from_millis(15), move || rearm(&next)).keep();
+    fn a_callback_can_rearm_itself() {
+        fn rearm(left: u32, done: std::sync::mpsc::Sender<()>) {
+            match left {
+                0 => done.send(()).unwrap(),
+                _ => arm_callback(SOON, move || rearm(left - 1, done)).keep(),
             }
         }
-
-        let first = count.clone();
-        arm_callback(Duration::from_millis(15), move || rearm(&first)).keep();
-
-        let mut reached = false;
-        for _ in 0..200 {
-            if count.load(Ordering::Acquire) >= 3 {
-                reached = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(
-            reached,
-            "a self-re-arming Run closure must fire each scheduled occurrence"
-        );
+        let (tx, done) = channel();
+        rearm(3, tx);
+        assert_eq!(done.recv_timeout(NEVER_RETURNS), Ok(()));
     }
 }

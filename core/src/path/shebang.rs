@@ -36,23 +36,12 @@ mod tests {
     }
 
     #[test]
-    fn a_relative_interpreter_yields_nothing() {
-        assert_eq!(shebang_of("#!sh\n"), None);
-        assert_eq!(shebang_of("#!\n"), None);
-        assert_eq!(shebang_of("#! \t \n"), None);
-    }
-
-    #[test]
-    fn blanks_before_the_interpreter_are_skipped() {
-        assert_eq!(
-            shebang_of("#! \t/bin/sh -e\n"),
-            Some(PathBuf::from("/bin/sh"))
-        );
-    }
-
-    #[test]
-    fn a_line_with_no_end_in_the_buffer_yields_nothing() {
-        assert_eq!(shebang_of("#!/bin/sh"), None);
+    fn a_shebang_is_a_whole_line_naming_an_absolute_interpreter() {
+        for none in ["#!sh\n", "#!\n", "#! \t \n", "#!/bin/sh"] {
+            assert_eq!(shebang_of(none), None, "{none:?}");
+        }
+        let spaced = shebang_of("#! \t/bin/sh -e\n");
+        assert_eq!(spaced, Some(PathBuf::from("/bin/sh")));
     }
 
     /// macOS ends the `#!` line at a `#`; Linux reads it as part of the name.

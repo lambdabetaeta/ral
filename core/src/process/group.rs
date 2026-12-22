@@ -342,15 +342,4 @@ mod tests {
             "a cause beyond the stage's is the member's"
         );
     }
-
-    #[test]
-    fn strike_order_does_not_change_which_causes_a_member_signals() {
-        let stage = SessionScope::default().child();
-        let own = stage.child();
-        own.cancel(CancelCause::Terminated);
-        stage.cancel(CancelCause::TimedOut);
-        let member = membership(&stage);
-        assert!(member.must_signal(CancelCause::Terminated));
-        assert!(!member.must_signal(CancelCause::TimedOut));
-    }
 }

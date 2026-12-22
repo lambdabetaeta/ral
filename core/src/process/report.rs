@@ -438,9 +438,17 @@ mod tests {
     #[test]
     fn a_cut_or_unknown_record_is_an_error_not_an_end() {
         let ended = Record::Ended(ExitStatus::from_raw(0)).into_bytes();
-        for bytes in [&ended[..3], &[9][..], &[REFUSED, 4, 0][..]] {
+        for bytes in [&ended[..3], &[REFUSED, 4, 0][..]] {
             assert!(Record::read(&mut &bytes[..]).is_err(), "{bytes:?}");
         }
+        assert_eq!(
+            Record::read(&mut [9].as_slice()),
+            Err(LauncherFailure::ReportUnknownTag(9))
+        );
+        assert!(matches!(
+            Record::read(&mut [REFUSED, 1, 0, b'{'].as_slice()),
+            Err(LauncherFailure::ReportDecode(_))
+        ));
     }
 
     /// A program can stop its supervisor before `started`, leaving the
@@ -452,7 +460,7 @@ mod tests {
         let scope = SessionScope::default().child();
         let stopper = scope.clone();
         let stop = std::thread::spawn(move || {
-            std::thread::sleep(3 * POLL_SLICE);
+            std::thread::sleep(POLL_SLICE);
             stopper.cancel(CancelCause::Interrupted);
         });
         let heard = ReportReader(reader).first(&scope, || {
@@ -642,53 +650,26 @@ mod tests {
         assert_eq!(open.amend(bwrap), WaitOutcome::Exited(3));
     }
 
+    /// The longest that fits crosses whole.
     #[test]
     fn an_overlong_refusal_is_replaced_whole() {
-        let failure = LaunchFailure::BatchImage("é".repeat(usize::from(u16::MAX)));
-        let actual = to_datum_vec(failure.clone()).len();
+        let limit = usize::from(u16::MAX);
+        let overhead = to_datum_vec(LaunchFailure::BatchImage(String::new())).len();
+        let refusal = |length: usize| LaunchFailure::BatchImage("x".repeat(length - overhead));
+        let fits = refusal(limit);
+        assert_eq!(to_datum_vec(fits.clone()).len(), limit);
         assert_eq!(
-            round_trip(Record::Refused(failure)),
+            round_trip(Record::Refused(fits.clone())),
+            Some(Record::Refused(fits))
+        );
+        assert_eq!(
+            round_trip(Record::Refused(refusal(limit + 1))),
             Some(Record::Refused(LaunchFailure::Launcher(
                 LauncherFailure::ReportEncodingTooLarge {
-                    actual: actual.into(),
-                    limit: usize::from(u16::MAX).into(),
+                    actual: (limit + 1).into(),
+                    limit: limit.into(),
                 }
             )))
-        );
-    }
-
-    #[test]
-    fn a_near_limit_whole_refusal_crosses_a_socket_with_concurrent_reading() {
-        let mut failure = LaunchFailure::BatchImage(String::new());
-        let overhead = to_datum_vec(failure.clone()).len();
-        let length = usize::from(u16::MAX) - overhead;
-        failure = LaunchFailure::BatchImage("x".repeat(length));
-        assert_eq!(to_datum_vec(failure.clone()).len(), usize::from(u16::MAX));
-        let (mut reader, writer) = crate::process::cloexec_socketpair().unwrap();
-        let expected = failure.clone();
-        let sender = std::thread::spawn(move || {
-            StartupReporter::new(writer.into())
-                .unwrap()
-                .refused(failure);
-        });
-        assert_eq!(
-            Record::read(&mut reader).unwrap(),
-            Some(Record::Refused(expected))
-        );
-        sender.join().unwrap();
-        assert_eq!(Record::read(&mut reader).unwrap(), None);
-    }
-
-    #[test]
-    fn malformed_refusals_keep_decode_evidence() {
-        let bytes = [REFUSED, 1, 0, b'{'];
-        assert!(matches!(
-            Record::read(&mut bytes.as_slice()),
-            Err(LauncherFailure::ReportDecode(_))
-        ));
-        assert_eq!(
-            Record::read(&mut [9].as_slice()),
-            Err(LauncherFailure::ReportUnknownTag(9))
         );
     }
 }

@@ -256,88 +256,45 @@ mod tests {
 
     // ── Signal translation ─────────────────────────────────────────────────
 
-    /// A listener on the ambient causes, and how long a forwarded one may take.
-    fn listen() -> (
-        crate::process::AmbientForward,
-        std::sync::mpsc::Receiver<crate::process::Ambient>,
-    ) {
+    /// What a listener hears of `raise`, and whether it ticked the ladder, read
+    /// at once: a concurrent run's `compile_run` clears it.
+    fn heard_of(raise: impl FnOnce()) -> (bool, Vec<Ambient>) {
         let (tx, rx) = std::sync::mpsc::channel();
+        clear();
+        clear_root_request();
         let guard = crate::process::forward_ambient(move |ambient| {
             let _ = tx.send(ambient);
         });
-        (guard, rx)
-    }
-    const OWED: std::time::Duration = std::time::Duration::from_secs(5);
-
-    #[test]
-    fn shutdown_translates_sigint_into_an_interrupt() {
-        let _serial = REQUEST_SERIAL.lock();
+        raise();
+        let escalates = escalation_pending();
+        crate::process::cancel::scan_ambient();
+        drop(guard);
         clear();
-        let (_guard, heard) = listen();
-
-        shutdown(libc::SIGINT);
-        // Read at once: a concurrent run's `compile_run` clears the ladder.
-        assert!(
-            escalation_pending(),
-            "a delivered signal must tick the escalation ladder"
-        );
-        assert_eq!(
-            heard.recv_timeout(OWED),
-            Ok(Ambient::Interrupt),
-            "SIGINT must interrupt the run in flight"
-        );
-        assert!(
-            heard
-                .recv_timeout(std::time::Duration::from_millis(200))
-                .is_err(),
-            "SIGINT must not cancel the session"
-        );
-        clear();
+        clear_root_request();
+        (escalates, rx.iter().collect())
     }
 
     #[test]
-    fn shutdown_translates_sigterm_and_sighup_into_root_terminate() {
+    fn shutdown_translates_its_signals_and_ticks_the_ladder() {
         let _serial = REQUEST_SERIAL.lock();
-        clear();
-        clear_root_request();
-        let (_guard, heard) = listen();
-
-        shutdown(libc::SIGTERM);
-        assert_eq!(
-            heard.recv_timeout(OWED),
-            Ok(Ambient::Root(RootCause::Terminated)),
-            "SIGTERM must terminate the session"
-        );
-        shutdown(libc::SIGHUP);
-        assert!(
-            heard
-                .recv_timeout(std::time::Duration::from_millis(200))
-                .is_err(),
-            "SIGHUP is the same shutdown request as SIGTERM, already heard"
-        );
-        clear();
-        clear_root_request();
+        let terminated = Ambient::Root(RootCause::Terminated);
+        for (signals, heard) in [
+            (&[libc::SIGINT][..], Ambient::Interrupt),
+            (&[libc::SIGTERM], terminated),
+            // SIGHUP is the same request as SIGTERM, already heard.
+            (&[libc::SIGTERM, libc::SIGHUP], terminated),
+        ] {
+            let raised = heard_of(|| signals.iter().for_each(|&signal| shutdown(signal)));
+            assert_eq!(raised, (true, vec![heard]), "{signals:?}");
+        }
     }
 
     #[test]
     fn interrupt_and_abort_never_escalate() {
         let _serial = REQUEST_SERIAL.lock();
-        clear();
-        clear_root_request();
-        let (_guard, heard) = listen();
-
-        interrupt(libc::SIGINT);
-        assert_eq!(heard.recv_timeout(OWED), Ok(Ambient::Interrupt));
-        abort(libc::SIGQUIT);
-        assert_eq!(
-            heard.recv_timeout(OWED),
-            Ok(Ambient::Root(RootCause::Aborted)),
-            "Ctrl-\\ must abort the session"
-        );
-        assert!(
-            !escalation_pending(),
-            "neither may tick the escalation ladder"
-        );
-        clear_root_request();
+        let interrupted = heard_of(|| interrupt(libc::SIGINT));
+        assert_eq!(interrupted, (false, vec![Ambient::Interrupt]));
+        let aborted = heard_of(|| abort(libc::SIGQUIT));
+        assert_eq!(aborted, (false, vec![Ambient::Root(RootCause::Aborted)]));
     }
 }

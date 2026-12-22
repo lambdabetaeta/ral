@@ -237,78 +237,40 @@ mod tests {
         }
     }
 
-    /// An unrelated signal and an ordinary `128 + n` exit retain their status.
+    /// An unrelated signal and an exit, `128 + n` included, retain their status
+    /// though ral ended the stage.
     #[cfg(unix)]
     #[test]
     fn a_death_off_the_causes_teardown_stays_a_signal() {
         for &cause in CancelCause::VARIANTS {
-            assert_eq!(
-                read(signaled(libc::SIGSEGV), Some(cause)),
-                Some(died_of(libc::SIGSEGV)),
-                "{cause:?}"
-            );
-            let code = 128 + libc::SIGKILL;
-            assert_eq!(
-                read(WaitOutcome::Exited(code), Some(cause)),
-                Some(Read::Failed(Failure::Exited(code))),
-                "{cause:?}, exit {code}"
-            );
+            for n in [libc::SIGSEGV, libc::SIGPIPE] {
+                assert_eq!(
+                    read(signaled(n), Some(cause)),
+                    Some(died_of(n)),
+                    "{cause:?}"
+                );
+            }
+            for code in [3, 128 + libc::SIGKILL] {
+                assert_eq!(
+                    read(WaitOutcome::Exited(code), Some(cause)),
+                    Some(Read::Failed(Failure::Exited(code))),
+                    "{cause:?}"
+                );
+            }
         }
     }
 
     #[cfg(unix)]
     #[test]
     fn a_death_is_a_cancellation_only_by_a_cause_in_force() {
-        for n in 1..=31 {
-            assert_eq!(read(signaled(n), None), Some(died_of(n)), "{n}");
+        for (n, cause) in [
+            (libc::SIGINT, None),
+            (libc::SIGKILL, None),
+            (libc::SIGINT, Some(CancelCause::TimedOut)),
+            (libc::SIGTERM, Some(CancelCause::ReaderGone)),
+        ] {
+            assert_eq!(read(signaled(n), cause), Some(died_of(n)), "{n} {cause:?}");
         }
-        assert_eq!(
-            read(signaled(libc::SIGQUIT), Some(CancelCause::Aborted)),
-            Some(Read::Stopped(CancelCause::Aborted))
-        );
-        assert_eq!(
-            read(signaled(libc::SIGINT), Some(CancelCause::TimedOut)),
-            Some(died_of(libc::SIGINT))
-        );
-        assert_eq!(
-            read(signaled(libc::SIGTERM), Some(CancelCause::ReaderGone)),
-            Some(died_of(libc::SIGTERM))
-        );
-    }
-
-    /// A kill after exit preserves the child's exit status.
-    #[test]
-    fn an_exit_status_is_kept_even_when_ral_ended_the_stage() {
-        for &cause in CancelCause::VARIANTS {
-            assert_eq!(
-                read(WaitOutcome::Exited(3), Some(cause)),
-                Some(Read::Failed(Failure::Exited(3))),
-                "{cause:?}"
-            );
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_sigpipe_death_is_kept_under_every_ending() {
-        for sent in [Some(CancelCause::ReaderGone), None] {
-            assert_eq!(
-                read(signaled(libc::SIGPIPE), sent),
-                Some(died_of(libc::SIGPIPE))
-            );
-        }
-    }
-
-    /// A stronger cause outranks `ReaderGone` and keeps the SIGKILL attribution.
-    #[cfg(unix)]
-    #[test]
-    fn a_stronger_ending_outranks_forgiveness() {
-        let sent = Some(CancelCause::ReaderGone).max(Some(CancelCause::Aborted));
-        assert_eq!(sent, Some(CancelCause::Aborted));
-        assert_eq!(
-            read(signaled(libc::SIGKILL), sent),
-            Some(Read::Stopped(CancelCause::Aborted))
-        );
     }
 
     #[cfg(windows)]

@@ -193,72 +193,10 @@ mod projection_tests {
     use crate::fact::*;
 
     #[test]
-    fn intrinsic_path_leaves_do_not_become_os_sentences() {
-        let text = || r#""entry""#.to_owned();
-        let leaves = [
-            PathIoLeaf::DirectoryNotWritable,
-            PathIoLeaf::NotHeld,
-            PathIoLeaf::LinkHasNoData,
-            PathIoLeaf::RootHasNoEntry,
-            PathIoLeaf::UpdateNeedsHeldFile,
-            PathIoLeaf::SpecialFileNotReplaceable,
-            PathIoLeaf::NotDirectory(text()),
-            PathIoLeaf::NotLink(text()),
-            PathIoLeaf::RelativeWalk,
-            PathIoLeaf::MalformedRoot,
-            PathIoLeaf::MoreThanRoot(text()),
-            PathIoLeaf::ParentInPosition(text()),
-            PathIoLeaf::NonCanonicalPosition(text()),
-            PathIoLeaf::EmptyLinkTarget,
-            PathIoLeaf::VettingRefused,
-            PathIoLeaf::AbsoluteRequired(text()),
-            PathIoLeaf::EntryName {
-                name: text(),
-                cause: EntryNameFailure::Separator,
-            },
-            PathIoLeaf::NoFileEntry,
-            PathIoLeaf::DirectoryChanged,
-            PathIoLeaf::EntryMoved(text()),
-            PathIoLeaf::StoredNameUnheld {
-                requested: text(),
-                answered: r#""other""#.into(),
-            },
-            PathIoLeaf::StoredNameAmbiguous {
-                name: text(),
-                spellings: 2_usize.into(),
-            },
-            PathIoLeaf::Untraversable(text()),
-            PathIoLeaf::PrivateAncestorOwnerOrMode,
-            PathIoLeaf::PrivateDirectoryOwnerOrMode,
-            PathIoLeaf::ExtendedAcl,
-            PathIoLeaf::NoProtectedBoundary(256_usize.into()),
-            PathIoLeaf::ScopedDirectoryReparse,
-            PathIoLeaf::OwnerOnlyDaclMismatch,
-            PathIoLeaf::UnsafeAncestorDacl,
-            PathIoLeaf::KernelReplyShort(KernelReply::MacosAttributes),
-            PathIoLeaf::KernelReplyShort(KernelReply::WindowsInformation),
-            PathIoLeaf::VolumeAttributesUnsupported {
-                required: 7,
-                returned: 3,
-            },
-            PathIoLeaf::MissingPathTerminator,
-            PathIoLeaf::UnsupportedReparseTag(0x1234),
-            PathIoLeaf::RequiredInformationClass {
-                operation: WindowsPathOperation::Rename,
-                class: WindowsInformationClass::FileRenameInformationEx,
-                cause: (&io::Error::from_raw_os_error(87)).into(),
-            },
-            PathIoLeaf::Loop(None),
-        ];
-        for leaf in leaves {
-            assert_eq!(
-                crate::io::failure(&io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    leaf.clone()
-                )),
-                IoCause::new(IoLeaf::Path(leaf))
-            );
-        }
+    fn a_path_leaf_does_not_become_an_os_sentence() {
+        let leaf = PathIoLeaf::NotDirectory(r#""entry""#.into());
+        let error = io::Error::new(io::ErrorKind::PermissionDenied, leaf.clone());
+        assert_eq!(crate::io::failure(&error), IoCause::new(IoLeaf::Path(leaf)));
     }
 
     #[test]

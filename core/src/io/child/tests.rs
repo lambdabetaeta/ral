@@ -47,6 +47,63 @@ fn start_drain(
     (drain, writer)
 }
 
+/// A drain feeding `sink`, as a launch would bind and start it, and the end a
+/// child would write.
+fn bound(sink: &Sink, fd: OutFd, scope: &Scope) -> (Drains, std::fs::File) {
+    let mut pending = PendingDrains::default();
+    let StdioSpec::Owned(writer) = pending.bind(sink, fd).unwrap() else {
+        panic!("a drain has a writer");
+    };
+    (pending.start(scope).unwrap(), std::fs::File::from(writer))
+}
+
+/// A watch on `line`, and what closes once the sink is let go.
+fn watch(line: impl Fn(&[u8]) + Send + Sync + 'static) -> (Sink, mpsc::Receiver<()>) {
+    let (released, sink_gone) = mpsc::channel();
+    let sink = Sink::Watch {
+        line: Arc::new(move |bytes| {
+            let _held_with_the_sink = &released;
+            line(bytes);
+        }),
+        pending: Vec::new(),
+    };
+    (sink, sink_gone)
+}
+
+/// A watch that sends each line on, so its output disconnects with the sink.
+fn watched() -> (Sink, mpsc::Receiver<Vec<u8>>) {
+    let (line, output) = mpsc::channel();
+    (
+        watch(move |bytes| line.send(bytes.to_vec()).unwrap()).0,
+        output,
+    )
+}
+
+/// What a watch handed over, up to its sink's release.
+fn handed(output: &mpsc::Receiver<Vec<u8>>) -> Vec<Vec<u8>> {
+    let next = || match output.recv_timeout(crate::test_helper::NEVER_RETURNS) {
+        Ok(line) => Some(line),
+        Err(mpsc::RecvTimeoutError::Disconnected) => None,
+        Err(mpsc::RecvTimeoutError::Timeout) => panic!("the sink is still held"),
+    };
+    std::iter::from_fn(next).collect()
+}
+
+fn wait_gone(sink_gone: &mpsc::Receiver<()>) {
+    let gone = sink_gone.recv_timeout(crate::test_helper::NEVER_RETURNS);
+    assert_eq!(gone, Err(mpsc::RecvTimeoutError::Disconnected));
+}
+
+/// The drain has closed its read end.  A process another test is forking holds
+/// a copy until its exec, so the refusal is waited for.
+fn assert_closed(mut writer: impl Write) {
+    let refused = crate::test_helper::eventually(crate::test_helper::NEVER_RETURNS, || {
+        writer.write(b"later").err()
+    });
+    let refused = refused.expect("the read end is still open");
+    assert_eq!(refused.kind(), io::ErrorKind::BrokenPipe);
+}
+
 fn wait<T>(receiver: &mpsc::Receiver<T>) -> T {
     receiver
         .recv_timeout(crate::test_helper::NEVER_RETURNS)
@@ -72,24 +129,11 @@ fn pause() -> (impl FnOnce() + Send, mpsc::Receiver<()>, mpsc::Sender<()>) {
     )
 }
 
-struct NotifyOnDrop(mpsc::Sender<()>);
-
-impl Drop for NotifyOnDrop {
-    fn drop(&mut self) {
-        let _ = self.0.send(());
-    }
-}
-
 #[test]
 fn a_drain_already_owns_its_reader_before_any_child_exists() {
     let (sink, bytes) = new_buffer();
-    let mut pending = PendingDrains::default();
-    let StdioSpec::Owned(writer) = pending.bind(&sink, OutFd::Stdout).unwrap() else {
-        panic!("a drain has a writer");
-    };
     let scope = SessionScope::default().child();
-    let drains = pending.start(&scope).unwrap();
-    let mut writer = std::fs::File::from(writer);
+    let (drains, mut writer) = bound(&sink, OutFd::Stdout, &scope);
     writer.write_all(b"owned reader").unwrap();
     drop(writer);
     drains.join_under(&scope, || panic!("not cancelled"));
@@ -170,23 +214,14 @@ fn merged_child_streams_reach_the_same_reader_on_each_platform() {
 
 #[test]
 fn a_drain_flushes_a_watch_tail_once() {
-    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let log = seen.clone();
-    let sink = Sink::Watch {
-        line: Arc::new(move |line| log.lock().unwrap().push(line.to_vec())),
-        pending: Vec::new(),
-    };
-    let mut pending = PendingDrains::default();
-    let StdioSpec::Owned(writer) = pending.bind(&sink, OutFd::Stdout).unwrap() else {
-        panic!("a drain has a writer");
-    };
+    let (sink, output) = watched();
     let scope = SessionScope::default().child();
-    let drains = pending.start(&scope).unwrap();
-    let mut writer = std::fs::File::from(writer);
+    let (drains, mut writer) = bound(&sink, OutFd::Stdout, &scope);
+    drop(sink);
     writer.write_all(b"line\ntail").unwrap();
     drop(writer);
     drains.join_under(&scope, || panic!("not cancelled"));
-    assert_eq!(*seen.lock().unwrap(), [b"line".to_vec(), b"tail".to_vec()]);
+    assert_eq!(handed(&output), [&b"line"[..], b"tail"]);
 }
 
 #[test]
@@ -207,13 +242,8 @@ fn a_drain_strikes_the_stage_even_though_it_discards_the_dead_write_result() {
         },
         16,
     );
-    let mut pending = PendingDrains::default();
-    let StdioSpec::Owned(feed) = pending.bind(&sink, OutFd::Stdout).unwrap() else {
-        panic!("a tee uses a drain");
-    };
+    let (drains, mut feed) = bound(&sink, OutFd::Stdout, &stage.child());
     drop(sink);
-    let drains = pending.start(&stage.child()).unwrap();
-    let mut feed = std::fs::File::from(feed);
     feed.write_all(b"x").unwrap();
     drop(feed);
     drains.join_under(&session, || panic!("only the stage should be struck"));
@@ -236,7 +266,6 @@ fn a_drain_blocked_on_a_full_edge_still_drains_its_source_after_cancellation() {
     use crate::io::Edge;
     use crate::process::CancelCause;
     use rustix::event::PollFlags;
-    use std::time::{Duration, Instant};
 
     let scope = SessionScope::default().child();
     let (_reader, writer) = crate::process::cloexec_pipe().unwrap();
@@ -261,56 +290,35 @@ fn a_drain_blocked_on_a_full_edge_still_drains_its_source_after_cancellation() {
     }])
     .start(&scope)
     .unwrap();
-    std::thread::sleep(Duration::from_millis(30));
-    assert!(!drains.0[0].thread.is_finished());
+    std::thread::sleep(2 * crate::process::POLL_SLICE);
+    assert!(!feeder.is_finished());
     scope.cancel(CancelCause::Interrupted);
-    let start = Instant::now();
-    while !drains.0[0].thread.is_finished() {
-        assert!(start.elapsed() < crate::test_helper::NEVER_RETURNS);
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    drains.join_under(&scope, || {});
+    wait(&in_background(move || drains.join_under(&scope, || {})));
     feeder.join().unwrap();
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn a_hand_off_delivers_what_a_held_pipe_holds_and_keeps_it_open() {
-    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let log = seen.clone();
-    let sink = Sink::Watch {
-        line: Arc::new(move |line| log.lock().unwrap().push(line.to_vec())),
-        pending: Vec::new(),
-    };
-    let mut pending = PendingDrains::default();
-    let StdioSpec::Owned(writer) = pending.bind(&sink, OutFd::Stderr).unwrap() else {
-        panic!("a drain has a writer");
-    };
+    let (sink, output) = watched();
     let scope = SessionScope::default().child();
-    let drains = pending.start(&scope).unwrap();
-    let mut writer = std::fs::File::from(writer);
+    let (drains, mut writer) = bound(&sink, OutFd::Stderr, &scope);
+    drop(sink);
     writer.write_all(b"line\ntail").unwrap();
     let (held, delivery) = drains.hand_off();
     delivery.unwrap().unwrap();
     assert_eq!(held, [StandardStream::Stderr]);
-    assert_eq!(*seen.lock().unwrap(), [b"line".to_vec(), b"tail".to_vec()]);
     // No `EPIPE`: the discarding drain still holds the read end.
     writer.write_all(b"later\n").unwrap();
-    drop(writer);
-    assert_eq!(seen.lock().unwrap().len(), 2);
+    assert_eq!(handed(&output), [&b"line"[..], b"tail"]);
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn a_hand_off_names_no_stream_once_every_writer_closed() {
     let (sink, bytes) = new_buffer();
-    let mut pending = PendingDrains::default();
-    let StdioSpec::Owned(writer) = pending.bind(&sink, OutFd::Stdout).unwrap() else {
-        panic!("a drain has a writer");
-    };
     let scope = SessionScope::default().child();
-    let drains = pending.start(&scope).unwrap();
-    let mut writer = std::fs::File::from(writer);
+    let (drains, mut writer) = bound(&sink, OutFd::Stdout, &scope);
     writer.write_all(b"everything").unwrap();
     drop(writer);
     let (held, delivery) = drains.hand_off();
@@ -322,37 +330,21 @@ fn a_hand_off_names_no_stream_once_every_writer_closed() {
 #[test]
 fn finite_finish_closes_an_idle_reader_without_waiting_for_its_writer() {
     let (sink, bytes) = new_buffer();
-    let (drain, mut writer) = start_drain(sink, OutFd::Stdout, |_| Ok(()));
+    let (drain, writer) = start_drain(sink, OutFd::Stdout, |_| Ok(()));
     wait(&in_background(move || Drains(vec![drain]).finish_cut())).unwrap();
-    assert_eq!(
-        writer.write(b"later").unwrap_err().kind(),
-        io::ErrorKind::BrokenPipe
-    );
+    assert_closed(writer);
     assert_eq!(bytes.take().bytes, b"");
 }
 
 #[test]
 fn a_closed_source_can_finish_before_the_cut_is_requested() {
-    let (released, sink_gone) = mpsc::channel();
-    let released = NotifyOnDrop(released);
-    let (line, output) = mpsc::channel();
-    let sink = Sink::Watch {
-        line: Arc::new(move |bytes| {
-            let _release_with_sink = &released;
-            line.send(bytes.to_vec()).unwrap();
-        }),
-        pending: Vec::new(),
-    };
+    let (sink, output) = watched();
     let (drain, mut writer) = start_drain(sink, OutFd::Stdout, |_| Ok(()));
     writer.write_all(b"EOF tail").unwrap();
     drop(writer);
-    wait(&sink_gone);
+    // Ends only once the drain has let its sink go.
+    assert_eq!(handed(&output), [b"EOF tail"]);
     wait(&in_background(move || Drains(vec![drain]).finish_cut())).unwrap();
-    assert_eq!(wait(&output), b"EOF tail");
-    assert!(matches!(
-        output.try_recv(),
-        Err(mpsc::TryRecvError::Disconnected)
-    ));
 }
 
 #[test]
@@ -396,30 +388,19 @@ fn a_racing_read_precedes_the_snapshot_but_later_bytes_do_not() {
 
 #[test]
 fn cut_wakes_a_peer_while_a_sink_is_blocked_and_waits_to_report_its_failure() {
-    let (resume_read, mut resume_write) = crate::process::cloexec_pipe().unwrap();
-    let (entered, sink_blocked) = mpsc::channel();
+    let (block, sink_blocked, resume) = pause();
+    let block = std::sync::Mutex::new(Some(block));
     let (delivered, output) = mpsc::channel();
-    let sink = Sink::Watch {
-        line: Arc::new(move |bytes| {
-            if bytes == b"block" {
-                entered.send(()).unwrap();
-                (&resume_read).read_exact(&mut [0]).unwrap();
-            }
-            delivered.send(bytes.to_vec()).unwrap();
-        }),
-        pending: Vec::new(),
-    };
+    let (sink, _) = watch(move |bytes| {
+        if bytes == b"block" {
+            block.lock().unwrap().take().unwrap()();
+        }
+        delivered.send(bytes.to_vec()).unwrap();
+    });
     let (blocked, mut feed) = start_drain(sink, OutFd::Stdout, |_| Ok(()));
     feed.write_all(b"block\ntail").unwrap();
     wait(&sink_blocked);
-    let (failing, failed) = mpsc::channel();
-    let released = NotifyOnDrop(failing);
-    let sink = Sink::Watch {
-        line: Arc::new(move |_| {
-            let _release_with_sink = &released;
-        }),
-        pending: Vec::new(),
-    };
+    let (sink, failed) = watch(|_| {});
     #[cfg(windows)]
     let (in_window, peer_reading) = mpsc::channel();
     let (peer, _held) = start_drain(sink, OutFd::Stderr, move |point| {
@@ -436,97 +417,51 @@ fn cut_wakes_a_peer_while_a_sink_is_blocked_and_waits_to_report_its_failure() {
     #[cfg(windows)]
     wait(&peer_reading);
     let result = in_background(move || Drains(vec![blocked, peer]).finish_cut());
-    wait(&failed);
+    wait_gone(&failed);
     assert!(matches!(result.try_recv(), Err(mpsc::TryRecvError::Empty)));
-    resume_write.write_all(b"x").unwrap();
-    assert_eq!(
-        wait(&result).unwrap_err().to_string(),
-        "injected count failure"
-    );
-    assert_eq!(wait(&output), b"block");
-    assert_eq!(wait(&output), b"tail");
-    assert!(matches!(
-        output.try_recv(),
-        Err(mpsc::TryRecvError::Disconnected)
-    ));
-    assert_eq!(
-        feed.write(b"later").unwrap_err().kind(),
-        io::ErrorKind::BrokenPipe
-    );
+    resume.send(()).unwrap();
+    let failure = wait(&result).unwrap_err();
+    assert_eq!(failure.to_string(), "injected count failure");
+    assert_eq!(handed(&output), [&b"block"[..], b"tail"]);
+    assert_closed(feed);
 }
 
 #[test]
 fn an_early_source_error_is_retained_after_tail_flush_and_sink_release() {
-    let (released, sink_gone) = mpsc::channel();
-    let released = NotifyOnDrop(released);
-    let (line, output) = mpsc::channel();
-    let sink = Sink::Watch {
-        line: Arc::new(move |bytes| {
-            let _release_with_sink = &released;
-            line.send(bytes.to_vec()).unwrap();
-        }),
-        pending: Vec::new(),
-    };
-    let (pause_read, prefix_read, resume_read) = pause();
-    let mut pause_read = Some(pause_read);
-    let mut first = true;
+    let (sink, output) = watched();
+    let (reading, read) = mpsc::channel();
+    let mut reading = Some(reading);
     let (drain, mut writer) = start_drain(sink, OutFd::Stdout, move |point| match point {
         Point::AfterRead => {
-            pause_read.take().unwrap()();
+            drop(reading.take());
             Ok(())
         }
-        Point::BeforeRead if !std::mem::replace(&mut first, false) => {
-            Err(io::Error::other("injected read failure"))
-        }
+        Point::BeforeRead if reading.is_none() => Err(io::Error::other("injected read failure")),
         _ => Ok(()),
     });
     writer.write_all(b"tail before error").unwrap();
-    wait(&prefix_read);
+    wait_gone(&read);
     writer.write_all(b"make the next read ready").unwrap();
-    resume_read.send(()).unwrap();
-    wait(&sink_gone);
-    assert_eq!(wait(&output), b"tail before error");
-    assert_eq!(
-        wait(&in_background(move || Drains(vec![drain]).finish_cut()))
-            .unwrap_err()
-            .to_string(),
-        "injected read failure"
-    );
-    assert!(matches!(
-        output.try_recv(),
-        Err(mpsc::TryRecvError::Disconnected)
-    ));
-    assert_eq!(
-        writer.write(b"closed").unwrap_err().kind(),
-        io::ErrorKind::BrokenPipe
-    );
+    // Ends only once the drain has let its sink go.
+    assert_eq!(handed(&output), [b"tail before error"]);
+    let failure = wait(&in_background(move || Drains(vec![drain]).finish_cut()));
+    assert_eq!(failure.unwrap_err().to_string(), "injected read failure");
+    assert_closed(writer);
 }
 
 #[test]
 fn finite_finish_rethrows_an_early_callback_panic_without_waiting_for_eof() {
-    let (released, sink_gone) = mpsc::channel();
-    let released = NotifyOnDrop(released);
-    let sink = Sink::Watch {
-        line: Arc::new(move |line| {
-            let _release_with_sink = &released;
-            assert_eq!(line, b"panic");
-            std::panic::panic_any(37u32);
-        }),
-        pending: Vec::new(),
-    };
+    let (sink, sink_gone) = watch(|_| std::panic::panic_any(37u32));
     let (drain, mut writer) = start_drain(sink, OutFd::Stdout, |_| Ok(()));
     writer.write_all(b"panic\n").unwrap();
-    wait(&sink_gone);
+    wait_gone(&sink_gone);
     let result = in_background(move || {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             Drains(vec![drain]).finish_cut()
         }))
     });
     assert_eq!(wait(&result).unwrap_err().downcast_ref::<u32>(), Some(&37));
-    assert_eq!(
-        writer.write(b"closed").unwrap_err().kind(),
-        io::ErrorKind::BrokenPipe
-    );
+    assert_closed(writer);
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
@@ -558,14 +493,7 @@ fn a_queued_wake_byte_survives_coordinator_close() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_hand_off_keeps_a_held_stream_even_if_delivery_failed_before_the_request() {
-    let (released, sink_gone) = mpsc::channel();
-    let released = NotifyOnDrop(released);
-    let sink = Sink::Watch {
-        line: Arc::new(move |_| {
-            let _release_with_sink = &released;
-        }),
-        pending: Vec::new(),
-    };
+    let (sink, sink_gone) = watch(|_| {});
     let (drain, mut writer) = start_drain(sink, OutFd::Stderr, |point| {
         if point == Point::BeforeRead {
             Err(io::Error::other("injected read failure"))
@@ -574,70 +502,49 @@ fn a_hand_off_keeps_a_held_stream_even_if_delivery_failed_before_the_request() {
         }
     });
     writer.write_all(b"queued").unwrap();
-    wait(&sink_gone);
+    wait_gone(&sink_gone);
     let mut writer = wait(&in_background(move || {
         writer.write_all(&vec![b'x'; 1 << 20]).unwrap();
         writer
     }));
     let (held, delivery) = wait(&in_background(move || Drains(vec![drain]).hand_off()));
     assert_eq!(held, [StandardStream::Stderr]);
-    assert_eq!(
-        delivery.unwrap().unwrap_err().to_string(),
-        "injected read failure"
-    );
+    let failure = delivery.unwrap().unwrap_err();
+    assert_eq!(failure.to_string(), "injected read failure");
     writer.write_all(b"later").unwrap();
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn a_hand_off_releases_both_sinks_and_discards_even_after_a_tail_flush_panics() {
-    let (released, sink_gone) = mpsc::channel();
-    let released = NotifyOnDrop(released);
-    let (pause_flush, flushing, resume_flush) = pause();
-    let pause_flush = std::sync::Mutex::new(Some(pause_flush));
-    let sink = Sink::Watch {
-        line: Arc::new(move |tail| {
-            let _release_with_sink = &released;
-            assert_eq!(tail, b"panic tail");
-            pause_flush.lock().unwrap().take().unwrap()();
-            std::panic::panic_any(37u32);
-        }),
-        pending: Vec::new(),
-    };
+    let (sink, sink_gone) = watch(|tail| {
+        assert_eq!(tail, b"panic tail");
+        std::panic::panic_any(37u32);
+    });
     let (panicking, mut held) = start_drain(sink, OutFd::Stdout, |_| Ok(()));
     held.write_all(b"panic tail").unwrap();
 
     let (pause_peer, peer_blocked, resume_peer) = pause();
     let pause_peer = std::sync::Mutex::new(Some(pause_peer));
     let (line, output) = mpsc::channel();
-    let sink = Sink::Watch {
-        line: Arc::new(move |bytes| {
-            if bytes == b"block" {
-                pause_peer.lock().unwrap().take().unwrap()();
-            }
-            line.send(bytes.to_vec()).unwrap();
-        }),
-        pending: Vec::new(),
-    };
+    let (sink, _) = watch(move |bytes| {
+        if bytes == b"block" {
+            pause_peer.lock().unwrap().take().unwrap()();
+        }
+        line.send(bytes.to_vec()).unwrap();
+    });
     let (peer, mut peer_held) = start_drain(sink, OutFd::Stderr, |_| Ok(()));
     peer_held.write_all(b"block\n").unwrap();
     wait(&peer_blocked);
     peer_held.write_all(b"peer tail").unwrap();
     let result = in_background(move || Drains(vec![panicking, peer]).hand_off());
-    wait(&flushing);
-    resume_flush.send(()).unwrap();
-    wait(&sink_gone);
+    wait_gone(&sink_gone);
     assert!(matches!(result.try_recv(), Err(mpsc::TryRecvError::Empty)));
     resume_peer.send(()).unwrap();
     let (streams, delivery) = wait(&result);
     assert_eq!(streams, [StandardStream::Stdout, StandardStream::Stderr]);
     assert_eq!(*delivery.unwrap_err().downcast::<u32>().unwrap(), 37);
-    assert_eq!(wait(&output), b"block");
-    assert_eq!(wait(&output), b"peer tail");
-    assert!(matches!(
-        output.try_recv(),
-        Err(mpsc::TryRecvError::Disconnected)
-    ));
+    assert_eq!(handed(&output), [&b"block"[..], b"peer tail"]);
 
     // More than a pipe can hold: both readers must continue consuming without sinks.
     for mut writer in [held, peer_held] {

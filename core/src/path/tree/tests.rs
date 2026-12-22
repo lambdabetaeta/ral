@@ -88,6 +88,27 @@ fn kept(root: &Path) -> Vec<String> {
     seen(Walk::respecting_ignores(&lexical(root)))
 }
 
+/// `root` entered, as `entries` judges it.
+fn judged(entries: &Entries, root: &Path) -> Dir<Reading> {
+    let dir = entries.region.judge(walk_dir(&lexical(root)).unwrap());
+    dir.unwrap_or_else(|_| panic!("the root is readable"))
+}
+
+/// What `walk` finds while `closed`, a directory, refuses entry; `None` for
+/// root, which enters every directory.
+#[cfg(unix)]
+fn run_closed<F: Filter>(walk: Walk<F>, closed: &Path) -> Option<Vec<WalkEntry>> {
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::geteuid().is_root() {
+        eprintln!("skip: root enters every directory");
+        return None;
+    }
+    std::fs::set_permissions(closed, PermissionsExt::from_mode(0o000)).unwrap();
+    let entries = run(walk, open());
+    std::fs::set_permissions(closed, PermissionsExt::from_mode(0o700)).unwrap();
+    Some(entries)
+}
+
 fn found<'a>(entries: &'a [WalkEntry], name: &str) -> &'a Found {
     let entry = entries
         .iter()
@@ -110,22 +131,6 @@ fn entries_come_root_first_then_depth_first_in_name_order() {
     names.extend(named(&entries));
     assert_eq!(names, ["", "a", "b", "b/y", "b/z"]);
     assert!(entries[1].is_file() && !entries[2].is_file());
-}
-
-#[test]
-fn a_dangling_link_is_an_entry_of_kind_symlink() {
-    let (_tmp, root) = tmp();
-    link(&root.join("nowhere"), &root.join("dangling"));
-    for walk in [
-        Walk::all(&lexical(&root)),
-        Walk::all(&lexical(&root)).follow_links(),
-    ] {
-        let entries = run(walk, open());
-        assert!(matches!(
-            found(&entries, "dangling"),
-            Found::Seen(stat) if stat.kind == Kind::Symlink
-        ));
-    }
 }
 
 #[test]
@@ -172,77 +177,6 @@ fn a_directory_the_region_refuses_is_not_entered() {
 }
 
 #[test]
-fn a_denied_gitignore_is_not_applied_and_its_directory_is_entered() {
-    let (_tmp, root) = tmp();
-    let repo = root.join("repo");
-    lay(
-        &repo,
-        &[
-            (".git/", ""),
-            (".gitignore", "skip.txt\n"),
-            ("skip.txt", ""),
-            ("keep.txt", ""),
-        ],
-    );
-    assert_eq!(kept(&repo), ["keep.txt"]);
-    let walk = Walk::respecting_ignores(&lexical(&repo));
-    let region = reading(&root, &[&repo.join(".gitignore")]);
-    let mut names = named(&run(walk, region));
-    names.sort();
-    assert_eq!(names, ["keep.txt", "skip.txt"]);
-}
-
-#[test]
-fn a_denied_dot_git_makes_its_directory_no_repository() {
-    let (_tmp, root) = tmp();
-    let repo = root.join("repo");
-    lay(
-        &repo,
-        &[
-            (".git", "gitdir: /nowhere\n"),
-            (".gitignore", "skip.txt\n"),
-            ("skip.txt", ""),
-            ("keep.txt", ""),
-        ],
-    );
-    assert_eq!(kept(&repo), ["keep.txt"]);
-    let walk = Walk::respecting_ignores(&lexical(&repo));
-    let region = reading(&root, &[&repo.join(".git")]);
-    let mut names = named(&run(walk, region));
-    names.sort();
-    assert_eq!(names, ["keep.txt", "skip.txt"]);
-}
-
-#[test]
-fn an_ancestors_denied_ignore_is_not_applied_and_the_walk_proceeds() {
-    let (_tmp, root) = tmp();
-    let work = root.join("work");
-    lay(
-        &root,
-        &[
-            (".ignore", "skip.txt\n"),
-            ("work/skip.txt", ""),
-            ("work/keep.txt", ""),
-        ],
-    );
-    assert_eq!(kept(&work), ["keep.txt"]);
-    let walk = Walk::respecting_ignores(&lexical(&work));
-    let mut names = named(&run(walk, reading(&work, &[])));
-    names.sort();
-    assert_eq!(names, ["keep.txt", "skip.txt"]);
-}
-
-#[test]
-fn the_filter_and_the_region_compose() {
-    let (_tmp, root) = tmp();
-    lay(&root, &[("a/x", ""), ("a/y", ""), ("b/z", "")]);
-    let walk = Walk::all(&lexical(&root)).filter(|name: &EntryName| name.as_os_str() != "b");
-    let mut names = named(&run(walk, reading(&root, &[&root.join("a/y")])));
-    names.sort();
-    assert_eq!(names, ["a", "a/x"]);
-}
-
-#[test]
 fn a_link_followed_elsewhere_splices_dotdot_from_where_it_landed() {
     let (_tmp, root) = tmp();
     lay(
@@ -258,21 +192,6 @@ fn a_link_followed_elsewhere_splices_dotdot_from_where_it_landed() {
         !names.iter().any(|name| name.starts_with("link/next/wrong")),
         "{names:?}"
     );
-}
-
-#[test]
-fn an_ignore_file_that_links_above_its_directory_applies() {
-    let (_tmp, root) = tmp();
-    lay(
-        &root,
-        &[
-            ("rules", "skip.txt\n"),
-            ("sub/skip.txt", ""),
-            ("sub/keep.txt", ""),
-        ],
-    );
-    link(Path::new("../rules"), &root.join("sub/.ignore"));
-    assert_eq!(kept(&root.join("sub")), ["keep.txt"]);
 }
 
 #[test]
@@ -333,26 +252,13 @@ fn the_depth_limit_prunes_what_it_does_not_enter() {
 }
 
 #[test]
-fn a_hidden_root_and_an_ignored_root_asked_for_by_name_are_searched() {
-    let (_tmp, root) = tmp();
-    lay(
-        &root,
-        &[
-            (".hidden/x", ""),
-            ("repo/.git/", ""),
-            ("repo/.gitignore", "build/\n"),
-            ("repo/build/out.txt", ""),
-        ],
-    );
-    assert_eq!(kept(&root.join(".hidden")), ["x"]);
-    assert_eq!(kept(&root.join("repo/build")), ["out.txt"]);
-    assert_eq!(kept(&root.join("repo")), Vec::<String>::new());
-}
-
-#[test]
-fn a_root_that_is_a_link_is_entered_through_it() {
+fn a_root_that_is_a_link_is_entered_through_it_and_a_file_is_the_only_entry() {
     let (_tmp, root) = tmp();
     lay(&root, &[("real/a", "")]);
+    let file = Walk::respecting_ignores(&lexical(&root.join("real/a")));
+    let entries = run(file, open());
+    assert!(entries.len() == 1 && entries[0].is_file());
+
     let at = root.join("link");
     link(&root.join("real"), &at);
     let entries = run(Walk::respecting_ignores(&lexical(&at)), open());
@@ -361,199 +267,165 @@ fn a_root_that_is_a_link_is_entered_through_it() {
     assert_eq!(entries[1].shown, lexical(&at.join("a")));
 }
 
+/// A root asked for by name is searched, though hidden or ignored.
 #[test]
-fn a_root_that_is_a_file_is_the_only_entry() {
+fn a_root_is_searched_whatever_the_rules_say_of_it() {
     let (_tmp, root) = tmp();
-    lay(&root, &[("f.txt", "")]);
-    let entries = run(
-        Walk::respecting_ignores(&lexical(&root.join("f.txt"))),
-        open(),
-    );
-    assert_eq!(entries.len(), 1);
-    assert!(entries[0].is_file());
+    let repo = [
+        (".hidden/x", ""),
+        ("repo/.git/", ""),
+        ("repo/.gitignore", "build/"),
+        ("repo/build/out", ""),
+    ];
+    lay(&root, &repo);
+    for (at, left) in [
+        (".hidden", &["x"][..]),
+        ("repo/build", &["out"]),
+        ("repo", &[]),
+    ] {
+        assert_eq!(kept(&root.join(at)), left, "{at}");
+    }
 }
 
+/// What the region refuses to read is not applied: a repository's
+/// `.gitignore`, the `.git` that makes it one, an ancestor's `.ignore`.
 #[test]
-fn a_gitignore_is_honoured_within_a_repository_only() {
-    let (_tmp, root) = tmp();
-    lay(
-        &root,
-        &[
-            ("repo/.git/", ""),
-            ("repo/.gitignore", "*.log\n"),
-            ("repo/a.log", ""),
-            ("repo/a.txt", ""),
-            ("loose/.gitignore", "*.log\n"),
-            ("loose/a.log", ""),
-        ],
-    );
-    assert_eq!(kept(&root.join("repo")), ["a.txt"]);
-    assert_eq!(kept(&root.join("loose")), ["a.log"]);
+fn a_denied_rule_is_not_applied_and_the_walk_proceeds() {
+    for (rules, denied) in [
+        (
+            [("work/.git/", ""), ("work/.gitignore", "skip")],
+            "work/.gitignore",
+        ),
+        (
+            [
+                ("work/.git", "gitdir: /nowhere"),
+                ("work/.gitignore", "skip"),
+            ],
+            "work/.git",
+        ),
+        ([(".ignore", "skip"), ("work/", "")], ".ignore"),
+    ] {
+        let (_tmp, root) = tmp();
+        let work = root.join("work");
+        lay(&root, &rules);
+        lay(&work, &[("skip", ""), ("keep", "")]);
+        assert_eq!(kept(&work), ["keep"], "{denied}");
+        let walk = Walk::respecting_ignores(&lexical(&work));
+        let entries = run(walk, reading(&root, &[&root.join(denied)]));
+        assert_eq!(named(&entries), ["keep", "skip"], "{denied}");
+    }
 }
 
-#[test]
-fn an_ignore_file_is_honoured_and_an_ancestors_outside_any_repository() {
-    let (_tmp, root) = tmp();
-    lay(
-        &root,
-        &[
-            (".ignore", "*.tmp\n"),
-            ("work/.ignore", "*.log\n"),
-            ("work/a.tmp", ""),
-            ("work/a.log", ""),
-            ("work/a.txt", ""),
-        ],
-    );
-    assert_eq!(kept(&root.join("work")), ["a.txt"]);
-}
-
+/// A repository's `info/exclude` is found through a `.git` pointer, and a
+/// linked worktree's through its `commondir` besides.
 #[test]
 fn info_exclude_applies_through_a_dot_git_pointer_file() {
-    let (_tmp, root) = tmp();
-    let git = root.join("gitdir");
-    lay(
-        &root,
-        &[
-            ("gitdir/info/exclude", "skip.txt\n"),
-            ("work/.git", &format!("gitdir: {}\n", shown(&git))),
-            ("work/skip.txt", ""),
-            ("work/keep.txt", ""),
-        ],
-    );
-    assert_eq!(kept(&root.join("work")), ["keep.txt"]);
+    for (git, commondir) in [("gitdir", None), ("main/.git/worktrees/w", Some("../.."))] {
+        let (_tmp, root) = tmp();
+        let git = root.join(git);
+        let common = git.join(commondir.unwrap_or(""));
+        lay(&git, &[("commondir", commondir.unwrap_or("."))]);
+        lay(&common, &[("info/exclude", "skip\n")]);
+        let pointer = format!("gitdir: {}\n", shown(&git));
+        let work = [
+            ("work/.git", &*pointer),
+            ("work/skip", ""),
+            ("work/keep", ""),
+        ];
+        lay(&root, &work);
+        assert_eq!(kept(&root.join("work")), ["keep"], "{commondir:?}");
+    }
 }
 
+/// A rule file is read as `ignore` reads it: through a link, and as far as
+/// its first line that is not UTF-8.
 #[test]
-fn an_info_exclude_keeps_the_lines_before_one_that_is_not_utf8() {
+fn a_rule_file_is_read_through_a_link_up_to_a_line_not_utf8() {
     let (_tmp, root) = tmp();
-    lay(
-        &root,
-        &[
-            ("repo/.git/", ""),
-            ("repo/skip.txt", ""),
-            ("repo/keep.txt", ""),
-        ],
-    );
-    std::fs::create_dir_all(root.join("repo/.git/info")).unwrap();
-    std::fs::write(
-        root.join("repo/.git/info/exclude"),
-        b"skip.txt\n\xff\xfekeep.txt\n",
-    )
-    .unwrap();
-    assert_eq!(kept(&root.join("repo")), ["keep.txt"]);
+    lay(&root, &[("sub/skip", ""), ("sub/keep", "")]);
+    std::fs::write(root.join("rules"), b"skip\n\xff\xfe\nkeep\n").unwrap();
+    link(Path::new("../rules"), &root.join("sub/.ignore"));
+    assert_eq!(kept(&root.join("sub")), ["keep"]);
 }
 
+/// Each tree under a rule of precedence or of reach: `.ignore` crosses
+/// repositories, `.gitignore` applies within the nearest one, the deepest file
+/// of a class decides, and `.ignore` beats `.gitignore`.
 #[test]
-fn a_linked_worktree_reads_info_exclude_through_its_commondir() {
-    let (_tmp, root) = tmp();
-    let linked = root.join("main/.git/worktrees/w");
-    lay(
-        &root,
-        &[
-            ("main/.git/info/exclude", "skip.txt\n"),
-            ("main/.git/worktrees/w/commondir", "../..\n"),
-            ("wt/.git", &format!("gitdir: {}\n", shown(&linked))),
-            ("wt/skip.txt", ""),
-            ("wt/keep.txt", ""),
-        ],
-    );
-    assert_eq!(kept(&root.join("wt")), ["keep.txt"]);
-}
-
-#[test]
-fn a_gitignore_with_a_byte_order_mark_applies() {
-    let (_tmp, root) = tmp();
-    lay(
-        &root,
-        &[
-            (".git/", ""),
-            (".gitignore", "\u{feff}skip.txt\r\n"),
-            ("skip.txt", ""),
-            ("keep.txt", ""),
-        ],
-    );
-    assert_eq!(kept(&root), ["keep.txt"]);
-}
-
-#[test]
-fn ignore_beats_gitignore_in_one_directory() {
-    let (_tmp, root) = tmp();
-    lay(
-        &root,
-        &[
-            (".git/", ""),
-            (".ignore", "!keep.txt\n"),
-            (".gitignore", "keep.txt\n"),
-            ("keep.txt", ""),
-        ],
-    );
-    assert_eq!(kept(&root), ["keep.txt"]);
-}
-
-#[test]
-fn an_ancestors_ignore_beats_a_deeper_gitignores_whitelist() {
-    let (_tmp, root) = tmp();
-    lay(
-        &root,
-        &[
-            (".git/", ""),
-            (".ignore", "secret.txt\n"),
-            ("sub/.gitignore", "!secret.txt\n"),
-            ("sub/secret.txt", ""),
-            ("sub/open.txt", ""),
-        ],
-    );
-    assert_eq!(kept(&root), ["sub", "sub/open.txt"]);
-}
-
-#[test]
-fn a_deeper_file_beats_an_ancestors_within_one_class() {
-    let (_tmp, root) = tmp();
-    lay(
-        &root,
-        &[
-            (".git/", ""),
-            (".gitignore", "*.log\n"),
-            ("sub/.gitignore", "!keep.log\n"),
-            ("a.log", ""),
-            ("sub/keep.log", ""),
-            ("sub/b.log", ""),
-        ],
-    );
-    assert_eq!(kept(&root), ["sub", "sub/keep.log"]);
-}
-
-#[test]
-fn an_outer_gitignore_stops_at_a_nested_repository_and_an_outer_ignore_does_not() {
-    let (_tmp, root) = tmp();
-    lay(
-        &root,
-        &[
-            (".git/", ""),
-            (".gitignore", "secret.txt\n"),
-            (".ignore", "hush.txt\n"),
-            ("nested/.git/", ""),
-            ("nested/secret.txt", ""),
-            ("nested/hush.txt", ""),
-            ("secret.txt", ""),
-        ],
-    );
-    assert_eq!(kept(&root), ["nested", "nested/secret.txt"]);
-}
-
-#[test]
-fn a_whitelist_admits_a_dotfile_the_hidden_rule_would_skip() {
-    let (_tmp, root) = tmp();
-    lay(
-        &root,
-        &[
-            (".git/", ""),
-            (".gitignore", "!.visible\n"),
-            (".visible", ""),
-            (".other", ""),
-        ],
-    );
-    assert_eq!(kept(&root), [".visible"]);
+fn the_ignore_rules_apply_by_reach_and_precedence() {
+    const REPO: (&str, &str) = (".git/", "");
+    for (rule, files, left) in [
+        (
+            "a .gitignore outside a repository is a file like any",
+            &[(".gitignore", "*.log"), ("a.log", "")][..],
+            &["a.log"][..],
+        ),
+        (
+            "a .gitignore applies in a repository, past its byte-order mark",
+            &[
+                REPO,
+                (".gitignore", "\u{feff}skip\r\n"),
+                ("skip", ""),
+                ("keep", ""),
+            ],
+            &["keep"],
+        ),
+        (
+            ".ignore beats .gitignore in one directory",
+            &[REPO, (".ignore", "!f"), (".gitignore", "f"), ("f", "")],
+            &["f"],
+        ),
+        (
+            "an ancestor's .ignore beats a deeper .gitignore",
+            &[
+                REPO,
+                (".ignore", "secret"),
+                ("sub/.gitignore", "!secret"),
+                ("sub/secret", ""),
+                ("sub/open", ""),
+            ],
+            &["sub", "sub/open"],
+        ),
+        (
+            "a deeper file beats an ancestor's of its class",
+            &[
+                REPO,
+                (".gitignore", "*.log"),
+                ("sub/.gitignore", "!keep.log"),
+                ("a.log", ""),
+                ("sub/keep.log", ""),
+                ("sub/b.log", ""),
+            ],
+            &["sub", "sub/keep.log"],
+        ),
+        (
+            "a .gitignore stops at a nested repository, an .ignore does not",
+            &[
+                REPO,
+                (".gitignore", "secret"),
+                (".ignore", "hush"),
+                ("nested/.git/", ""),
+                ("nested/secret", ""),
+                ("nested/hush", ""),
+                ("secret", ""),
+            ],
+            &["nested", "nested/secret"],
+        ),
+        (
+            "a whitelist admits a dotfile the hidden rule would skip",
+            &[
+                REPO,
+                (".gitignore", "!.seen"),
+                (".seen", ""),
+                (".other", ""),
+            ],
+            &[".seen"],
+        ),
+    ] {
+        let (_tmp, root) = tmp();
+        lay(&root, files);
+        assert_eq!(kept(&root), left, "{rule}");
+    }
 }
 
 /// The work tree keeps what the ignore rules leave, hidden or not, and no
@@ -602,49 +474,22 @@ fn an_entry_with_the_hidden_attribute_is_hidden() {
     assert_eq!(kept(&root), ["plain.txt"]);
 }
 
-#[cfg(unix)]
-#[test]
-fn a_directory_the_open_refuses_is_unentered_with_its_error() {
-    use std::os::unix::fs::PermissionsExt;
-    if rustix::process::geteuid().is_root() {
-        eprintln!("skip: root enters every directory");
-        return;
-    }
-    let (_tmp, root) = tmp();
-    lay(&root, &[("closed/inside", ""), ("open", "")]);
-    let closed = root.join("closed");
-    std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
-    let entries = run(Walk::all(&lexical(&root)), open());
-    std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o700)).unwrap();
-    assert!(matches!(
-        found(&entries, "closed"),
-        Found::Unentered { why: Unentered::Refused(e), .. }
-            if e.kind() == io::ErrorKind::PermissionDenied
-    ));
-    assert_eq!(named(&entries), ["closed", "open"]);
-}
-
 /// A filter that would yield neither is still told of the directory the walk
 /// could not enter and of the entry it could not see.
 #[cfg(unix)]
 #[test]
 fn what_the_walk_could_not_read_is_yielded_whatever_the_filter_yields() {
-    use std::os::unix::fs::PermissionsExt;
-    if rustix::process::geteuid().is_root() {
-        eprintln!("skip: root enters every directory");
-        return;
-    }
     let (_tmp, root) = tmp();
     lay(&root, &[("closed/x", ""), ("open/x", "")]);
-    let closed = root.join("closed");
-    std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
     let glob = Glob::parse("**/x").unwrap();
-    let entries = run(glob.walk(&lexical(&root)), open());
-    std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o700)).unwrap();
+    let Some(entries) = run_closed(glob.walk(&lexical(&root)), &root.join("closed")) else {
+        return;
+    };
     assert_eq!(named(&entries), ["closed", "open/x"]);
     assert!(matches!(
-        found(&entries, "closed").unread(),
-        Some(e) if e.kind() == io::ErrorKind::PermissionDenied
+        found(&entries, "closed"),
+        Found::Unentered { why: Unentered::Refused(e), .. }
+            if e.kind() == io::ErrorKind::PermissionDenied
     ));
 
     // A listed entry whose stat fails, which no mode on Linux arranges.
@@ -689,17 +534,13 @@ fn a_root_the_walk_cannot_enter_is_unentered_with_the_walks_error() {
 #[cfg(unix)]
 #[test]
 fn a_root_beneath_an_unenterable_directory_is_unseen() {
-    use std::os::unix::fs::PermissionsExt;
-    if rustix::process::geteuid().is_root() {
-        eprintln!("skip: root enters every directory");
-        return;
-    }
     let (_tmp, root) = tmp();
     lay(&root, &[("closed/inner/f", "")]);
     let closed = root.join("closed");
-    std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
-    let entries = run(Walk::all(&lexical(&closed.join("inner"))), open());
-    std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o700)).unwrap();
+    let inner = Walk::all(&lexical(&closed.join("inner")));
+    let Some(entries) = run_closed(inner, &closed) else {
+        return;
+    };
     assert_eq!(entries.len(), 1);
     assert!(matches!(
         &entries[0].found,
@@ -712,8 +553,7 @@ fn an_entry_removed_between_the_listing_and_its_stat_is_unseen() {
     let (_tmp, root) = tmp();
     lay(&root, &[("gone", ""), ("here", "")]);
     let entries = Walk::all(&lexical(&root)).entries(open(), scope());
-    let dir = entries.region.judge(walk_dir(&lexical(&root)).unwrap());
-    let dir = dir.unwrap_or_else(|_| panic!("the root is readable"));
+    let dir = judged(&entries, &root);
     let listing = dir.read_dir().unwrap();
     std::fs::remove_file(root.join("gone")).unwrap();
     let (items, _) = entries.admit(listing).unwrap();
@@ -734,8 +574,7 @@ fn a_listing_states_the_live_length_before_its_writer_closes() {
         .open(root.join("record.jsonl"))
         .unwrap();
     let entries = Walk::all(&lexical(&root)).entries(open(), scope());
-    let dir = entries.region.judge(walk_dir(&lexical(&root)).unwrap());
-    let dir = dir.unwrap_or_else(|_| panic!("the root is readable"));
+    let dir = judged(&entries, &root);
     let listing = dir.read_dir().unwrap();
     writer.write_all(b"appended").unwrap();
     writer.flush().unwrap();
@@ -770,8 +609,7 @@ fn a_cancelled_scope_stops_a_listing_between_its_entries() {
     lay(&root, &[("a", ""), ("b", "")]);
     let node = SessionScope::default().child();
     let entries = Walk::all(&lexical(&root)).entries(open(), Scope::clone(&node));
-    let dir = entries.region.judge(walk_dir(&lexical(&root)).unwrap());
-    let dir = dir.unwrap_or_else(|_| panic!("the root is readable"));
+    let dir = judged(&entries, &root);
     let listing = dir.read_dir().unwrap();
     node.cancel(CancelCause::Interrupted);
     let Err(cancellation) = entries.admit(listing) else {
@@ -779,6 +617,19 @@ fn a_cancelled_scope_stops_a_listing_between_its_entries() {
     };
     assert_eq!(cancellation.cause, CancelCause::Interrupted);
     assert_eq!(cancellation.owner, node.id());
+}
+
+/// A link that leads to nothing is an entry like any, followed or not.
+#[test]
+fn a_dangling_link_is_an_entry_of_kind_symlink() {
+    let (_tmp, root) = tmp();
+    link(&root.join("nowhere"), &root.join("dangling"));
+    let all = || Walk::all(&lexical(&root));
+    for walk in [all(), all().follow_links()] {
+        let entries = run(walk, open());
+        let found = found(&entries, "dangling");
+        assert!(matches!(found, Found::Seen(stat) if stat.kind == Kind::Symlink));
+    }
 }
 
 /// A link the walk fails to follow for a reason other than what it leads to

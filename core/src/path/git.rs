@@ -229,48 +229,34 @@ fn core_worktree_of(text: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// The submodule shape git writes, `worktree` under `[core]`.
+    /// A `worktree` key belongs to `[core]`: another section's, or a comment,
+    /// claims no tree.
     #[test]
     fn core_worktree_reads_the_key_from_its_own_section() {
-        let text = "[core]\n\trepositoryformatversion = 0\n\tworktree = ../../../sub\n";
-        assert_eq!(core_worktree_of(text), Some("../../../sub".to_string()));
-    }
-
-    /// A `worktree` key belongs to `[core]`; the same word elsewhere is a
-    /// different key, and reading it would let an unrelated section claim a tree.
-    #[test]
-    fn core_worktree_ignores_the_key_in_another_section() {
-        let text = "[core]\n\tbare = false\n[submodule \"sub\"]\n\tworktree = /elsewhere\n";
-        assert_eq!(core_worktree_of(text), None);
-    }
-
-    #[test]
-    fn core_worktree_drops_a_commented_key() {
-        let text = "[core]\n\t# worktree = /elsewhere\n\t; worktree = /also-not\n";
-        assert_eq!(core_worktree_of(text), None);
-    }
-
-    /// Why a `.git` file in a fresh directory, read through `read`, is refused.
-    fn bad_pointer(read: impl FnMut(&LexicalPath) -> io::Result<String>) -> Pointer {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join(".git"), "").unwrap();
-        match discover_git_dir(tmp.path(), read) {
-            Err(bad) => bad.why,
-            Ok(_) => panic!("a bad pointer must be refused"),
+        for (text, tree) in [
+            (
+                "[core]\n\tbare = false\n\tworktree = ../../sub\n",
+                Some("../../sub"),
+            ),
+            ("[core]\n[submodule \"s\"]\n\tworktree = /elsewhere\n", None),
+            ("[core]\n\t# worktree = /a\n\t; worktree = /b\n", None),
+        ] {
+            assert_eq!(core_worktree_of(text).as_deref(), tree, "{text}");
         }
     }
 
     #[test]
-    fn a_pointer_that_cannot_be_read_is_unreadable() {
-        let denied =
-            |_: &LexicalPath| -> io::Result<String> { Err(io::ErrorKind::PermissionDenied.into()) };
-        assert!(matches!(bad_pointer(denied), Pointer::Unreadable(_)));
-    }
-
-    #[test]
-    fn a_pointer_file_without_a_gitdir_line_names_nothing() {
-        let body = |_: &LexicalPath| -> io::Result<String> { Ok("not a pointer\n".into()) };
-        assert!(matches!(bad_pointer(body), Pointer::NoGitdirLine));
+    fn a_pointer_that_cannot_be_read_or_names_no_gitdir_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join(".git"), "").unwrap();
+        let why = |read: fn(&LexicalPath) -> io::Result<String>| {
+            let refused = discover_git_dir(tmp.path(), read).err();
+            refused.expect("a bad pointer must be refused").why
+        };
+        let denied = why(|_| Err(io::ErrorKind::PermissionDenied.into()));
+        assert!(matches!(denied, Pointer::Unreadable(_)));
+        let nameless = why(|_| Ok("not a pointer\n".into()));
+        assert!(matches!(nameless, Pointer::NoGitdirLine));
     }
 
     #[test]
