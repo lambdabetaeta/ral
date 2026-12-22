@@ -562,32 +562,10 @@ fn record_json_foreign_json_prefix_cleanup_and_destination_replacement_are_safe(
 }
 
 #[test]
-fn record_json_transcript_chat_structural_contract_keeps_model_name_asymmetry() {
-    let text = br#"{"kind":"assistant_message","turn":18446744073709551615,"message":{"role":"User","content":[{"Custom":{"model_iden":{"adapter_kind":"OpenAI","model_name":"plain"},"data":{"x":18446744073709551615}}}]}}"#;
-    let back: LocalTranscript = json::from_slice(text).unwrap();
-    let bytes = json::to_vec(&back).unwrap();
-    let LocalTranscript::AssistantMessage { message, .. } = &back else {
-        panic!("assistant message")
-    };
-    assert_eq!(
-        bytes,
-        format!(
-            r#"{{"kind":"assistant_message","turn":18446744073709551615,"message":{}}}"#,
-            structural(message)
-        )
-        .as_bytes()
-    );
-    assert!(
-        json::from_slice::<LocalTranscript>(&bytes).is_err(),
-        "pinned ModelName writes an enum but reads a borrowed string"
-    );
-    let escaped = std::str::from_utf8(text)
-        .unwrap()
-        .replace("plain", r"pl\u0061in");
-    assert!(matches!(
-        *failure::<LocalTranscript>(&escaped).cause,
-        DecodeCause::JsonString(_)
-    ));
+fn record_json_a_part_that_names_its_model_reads_back() {
+    let text = r#"{"kind":"assistant_message","turn":1,"message":{"role":"Assistant","content":[{"Custom":{"model_iden":{"adapter_kind":"OpenAI","model_name":"a \"b\""},"data":{"type":"reasoning.encrypted"}}}]}}"#;
+    let back: LocalTranscript = json::from_slice(text.as_bytes()).unwrap();
+    spelled(&back, text);
 }
 
 #[test]

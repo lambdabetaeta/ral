@@ -727,3 +727,39 @@ fn successful_signed_tool_streams_account_only_the_end_report_or_its_absence() {
         }
     }
 }
+
+/// A redacted block reaches the log as a part that names its model.
+#[test]
+fn a_run_that_recorded_a_redacted_thinking_block_can_be_resumed() {
+    let mut sse = start(true);
+    sse.push_str(&event(
+        "content_block_start",
+        &json!({"index":0,"content_block":{"type":"redacted_thinking","data":"sealed"}}),
+    ));
+    sse.push_str(&event("content_block_stop", &json!({"index":0})));
+    let arguments = json!({"command":"exarch-agents `reply 'safe'","description":"fixture"});
+    sse.push_str(&tool_block(1, "reply", &arguments.to_string()));
+    sse.push_str(&tool_end(true));
+    let server = Sse::serve(vec![sse]);
+    let provider = server.provider(Billing::Metered);
+    let mut root = testkit::trunk(true);
+    set_provider(&mut root, provider.clone());
+    let seed = stage(&root, "finish safely");
+    let id = root.id();
+    let host = testkit::host(root);
+    run_json(&host, &provider, seed);
+    let run = host.run_dir();
+    let tree = recover::scan(run.open(record::RECORD).unwrap(), run).unwrap();
+    let rendered = tree.replay.context(id).unwrap().rendered();
+    let redacted = rendered
+        .iter()
+        .flat_map(|message| &message.content)
+        .find_map(|part| part.as_custom())
+        .expect("the redacted block is recorded");
+    assert_eq!(redacted.typ(), Some("redacted_thinking"));
+    assert_eq!(
+        redacted.adapter_kind(),
+        Some(genai::adapter::AdapterKind::Anthropic)
+    );
+    assert_eq!(host.end(), [] as [String; 0]);
+}

@@ -233,7 +233,7 @@ structural!(
     MessageOptions,
     Binary,
     ToolResponse,
-    genai::ModelIden
+    genai::adapter::AdapterKind
 );
 
 impl<T: Mirror> Mirror for Vec<T> {

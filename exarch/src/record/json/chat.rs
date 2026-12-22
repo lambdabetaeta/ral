@@ -5,6 +5,8 @@ use super::{
     Serialize, ToolCall, ToolResponse, decode_structural, duplicate, external, length, missing,
     on_json_stack, required_payload,
 };
+use genai::{ModelIden, adapter::AdapterKind};
+
 #[derive(Debug, Serialize)]
 pub(crate) struct RawChatMessage {
     role: ChatRole,
@@ -91,16 +93,42 @@ impl Mirror for RawToolCall {
     }
 }
 
+/// A name as a string: genai writes an enum of its own, which it cannot read.
+#[derive(Debug, Serialize)]
+pub(crate) struct RawModelIden {
+    adapter_kind: AdapterKind,
+    model_name: String,
+}
+impl Mirror for RawModelIden {
+    type Value = ModelIden;
+    fn read(value: JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
+        let fields = Fields::product(value)?;
+        read_fields!(fields, false, Self, { adapter_kind: AdapterKind => required, model_name: String => required })
+    }
+    fn check(&self) -> Result<(), DecodeFailure> {
+        Ok(())
+    }
+    fn hydrate(&self) -> ModelIden {
+        ModelIden::new(self.adapter_kind, self.model_name.as_str())
+    }
+    fn from_value(value: &ModelIden) -> Result<Self, JsonEncodeFailure> {
+        Ok(Self {
+            adapter_kind: value.adapter_kind,
+            model_name: value.model_name.to_string(),
+        })
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct RawCustomPart {
-    model_iden: Option<genai::ModelIden>,
+    model_iden: Option<RawModelIden>,
     data: RawForeignValue,
 }
 impl Mirror for RawCustomPart {
     type Value = CustomPart;
     fn read(value: JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
         let fields = Fields::product(value)?;
-        read_fields!(fields, false, Self, { model_iden: Option<genai::ModelIden> => optional, data: RawForeignValue => required })
+        read_fields!(fields, false, Self, { model_iden: Option<RawModelIden> => optional, data: RawForeignValue => required })
     }
     fn check(&self) -> Result<(), DecodeFailure> {
         self.model_iden.check().map_err(|e| e.field("model_iden"))?;
@@ -115,7 +143,7 @@ impl Mirror for RawCustomPart {
     }
     fn from_value(value: &Self::Value) -> Result<Self, JsonEncodeFailure> {
         Ok(Self {
-            model_iden: <Option<genai::ModelIden> as Mirror>::from_value(&value.model_iden)
+            model_iden: <Option<RawModelIden> as Mirror>::from_value(&value.model_iden)
                 .map_err(|e| e.field("model_iden"))?,
             data: <RawForeignValue as Mirror>::from_value(&value.data)
                 .map_err(|e| e.field("data"))?,
