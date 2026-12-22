@@ -386,7 +386,7 @@ fn agent_outcome(result: &Result<Outcome, ProviderError>) -> AgentOutcome {
         Ok(Outcome::Complete | Outcome::Empty) => AgentOutcome::Failed(Cause::NoReply),
         Ok(Outcome::Stopped { reason }) => AgentOutcome::Stopped(reason.clone()),
         Ok(Outcome::Cancelled) => AgentOutcome::Cancelled,
-        Err(error) => AgentOutcome::Failed(Cause::Provider(error.failure())),
+        Err(error) => AgentOutcome::Failed(error.to_cause()),
     }
 }
 

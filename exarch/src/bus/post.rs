@@ -1,7 +1,7 @@
 //! Commands, outcomes and model notices.
 
-use crate::failure::ProviderStop;
 use crate::record::{Cause, Memory, Sender, Verb};
+use genai::chat::StopReason;
 use ral_core::shell::runtime::DoneEvent;
 use std::{fmt, time::Duration};
 
@@ -66,7 +66,7 @@ impl fmt::Display for Rewrite {
 #[derive(Clone, Debug)]
 pub enum AgentOutcome {
     Replied,
-    Stopped(ProviderStop),
+    Stopped(StopReason),
     Cancelled,
     Failed(Cause),
 }
@@ -76,7 +76,7 @@ impl AgentOutcome {
         match self {
             Self::Replied => Cause::Ended,
             Self::Cancelled => Cause::Cancelled,
-            Self::Stopped(reason) => Cause::ProviderStopped(reason),
+            Self::Stopped(reason) => Cause::stopped(&reason),
             Self::Failed(reason) => reason,
         }
     }

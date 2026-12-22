@@ -1,7 +1,7 @@
 //! One agent's authoring handle and its owner-local transcript fold.
 
 use super::Emitter;
-use crate::failure::{ContextFailure, ContextOperation, ProviderMessageRole};
+use crate::failure::{ContextFailure, ContextOperation};
 use crate::provider::tools::RAL_TOOL;
 use crate::record::context::{Context, Eviction, Span, checked_call_ids};
 #[cfg(test)]
@@ -290,12 +290,7 @@ impl AgentLog {
         }
         if message.role != ChatRole::Assistant {
             return Err(Uncommitted::Refused(ContextFailure::AssistantRole(
-                match message.role {
-                    ChatRole::System => ProviderMessageRole::System,
-                    ChatRole::User => ProviderMessageRole::User,
-                    ChatRole::Assistant => ProviderMessageRole::Assistant,
-                    ChatRole::Tool => ProviderMessageRole::Tool,
-                },
+                message.role.to_string().to_lowercase(),
             )));
         }
         drop(checked_call_ids(&message).map_err(Uncommitted::Refused)?);

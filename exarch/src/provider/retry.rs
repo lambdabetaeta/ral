@@ -172,7 +172,7 @@ mod tests {
         assert_eq!(replaced.len(), MAX_ATTEMPTS as usize);
         assert!(replaced[0].is_none());
         for previous in &replaced[1..] {
-            assert_eq!(previous.as_ref().unwrap().failure(), error.failure());
+            assert_eq!(previous.as_ref().unwrap().summary(), error.summary());
         }
         assert!(matches!(
             surfaced,

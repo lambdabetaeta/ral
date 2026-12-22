@@ -112,27 +112,24 @@ fn error_fields(e: &ProviderError) -> Vec<Field> {
         .chain(body_or_cause(
             e.body().as_deref(),
             provider::reset::BODY_KEYS,
-            &r.cause.describe(),
+            &r.cause.message,
         ))
         .collect(),
         ProviderError::Transient { cause, attempts } => {
             std::iter::once(text_field("attempts", attempts.to_string()))
                 .chain(e.status().map(status_field))
-                .chain(body_or_cause(e.body().as_deref(), &[], &cause.describe()))
+                .chain(body_or_cause(e.body().as_deref(), &[], &cause.message))
                 .collect()
         }
         ProviderError::Api { model, cause } => {
             let mut fs: Vec<Field> = e.status().map(status_field).into_iter().collect();
             fs.push(text_field("model", model.clone()));
-            if let Some(url) = e.endpoint() {
-                fs.push(text_field("url", url));
-            }
             match e.body() {
                 Some(body) => fs.extend(body_fields(&body, &[])),
                 None => fs.push(text_field(
                     "message",
-                    cause.body().map_or_else(
-                        || cause.describe(),
+                    cause.body.as_deref().map_or_else(
+                        || cause.message.clone(),
                         crate::failure::ServiceFailure::response_detail,
                     ),
                 )),
@@ -178,7 +175,7 @@ fn error_fields(e: &ProviderError) -> Vec<Field> {
             }
             CutShort::Stalled(error) => error_fields(error),
         },
-        ProviderError::Terminal(cause) => vec![text_field("cause", prettify(&cause.describe()))],
+        ProviderError::Terminal(cause) => vec![text_field("cause", prettify(&cause.message))],
         ProviderError::Credential(cause) => std::iter::once(text_field("cause", cause.describe()))
             .chain(
                 cause
@@ -271,23 +268,18 @@ fn prettify_embedded_json(s: &str) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::failure::{GenaiFailure, ServiceCause, ServiceFailure, ServiceOperation};
+    use crate::failure::ServiceFailure;
 
     #[test]
     fn typed_service_evidence_renders_ordered_fields_and_derived_remedies() {
         let error = ProviderError::Api {
             model: "model-a".into(),
             cause: ServiceFailure {
-                service: "service-a".into(),
-                operation: ServiceOperation::Chat,
-                context: Vec::new(),
-                cause: Box::new(ServiceCause::Genai(GenaiFailure::HttpError {
-                    status: 401,
-                    canonical_reason: "Unauthorized".into(),
-                    body: r#"{"error":{"type":"auth","code":"expired","message":"sign in"}}"#
-                        .into(),
-                    headers: Vec::new(),
-                })),
+                message: "HTTP 401".into(),
+                status: Some(401),
+                body: Some(
+                    r#"{"error":{"type":"auth","code":"expired","message":"sign in"}}"#.into(),
+                ),
             },
         };
         let readout = Readout::fatal(&error);

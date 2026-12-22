@@ -373,7 +373,7 @@ mod tests {
         let Some(CutShort::Stalled(stalled)) = &step.cut_short else {
             panic!("{:?} is no stall", step.cut_short)
         };
-        assert_eq!(stalled.failure(), cause.failure());
+        assert_eq!(stalled.summary(), cause.summary());
         assert!(step.stop_reason.is_none());
         let content: Vec<_> = step.assistant_message.content.iter().collect();
         assert!(matches!(&content[..], [ContentPart::Text(text)] if text == "partial"));

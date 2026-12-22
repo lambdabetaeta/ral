@@ -27,7 +27,6 @@
 use crate::agent::gauge::{Load, Reminder, Unit};
 use crate::agent::outcome::Outcome;
 use crate::bus::AgentLog;
-use crate::failure::ProviderStop;
 use crate::provider::{CutShort, ProviderError};
 use crate::record::context::wrap_reminder;
 use crate::record::{Forensic, Spent};
@@ -215,15 +214,7 @@ impl Nudges {
             Ok(Outcome::Complete) => self.on_complete(facts, log),
             Ok(Outcome::Empty) => self.repair("empty turn".into(), EMPTY_MESSAGE, log),
             Ok(Outcome::Stopped { reason }) => {
-                let raw = match reason {
-                    ProviderStop::Completed(raw)
-                    | ProviderStop::MaxTokens(raw)
-                    | ProviderStop::ToolCall(raw)
-                    | ProviderStop::ContentFilter(raw)
-                    | ProviderStop::StopSequence(raw)
-                    | ProviderStop::Unclassified(raw) => raw,
-                };
-                self.repair(format!("stop={raw}"), EARLY_STOP_MESSAGE, log)
+                self.repair(format!("stop={}", reason.raw()), EARLY_STOP_MESSAGE, log)
             }
             Err(ProviderError::Truncated { cause }) => match cause.as_ref() {
                 CutShort::OutputCap { .. } => {

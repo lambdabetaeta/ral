@@ -350,10 +350,7 @@ impl<F: FnMut(Vec<DesktopEvent>)> Sink for Narrator<F> {
 mod tests {
     use super::*;
     use exarch::card::{Change, Mark};
-    use exarch::failure::{
-        ProviderUrlFailure, RetryableProviderCause, ServiceCause, ServiceFailure, ServiceOperation,
-        StreamTimeoutKind,
-    };
+    use exarch::failure::ServiceFailure;
     use exarch::port::Signal;
     use exarch::provider::{CancelSite, CutShort, Usage};
     use exarch::record::{AgentState, Cause, NonEmpty};
@@ -458,17 +455,9 @@ mod tests {
 
     #[test]
     fn a_stall_is_a_warning_beside_graded_provider_errors() {
-        let service = |cause| ServiceFailure {
-            service: "fixture".into(),
-            operation: ServiceOperation::Chat,
-            context: Vec::new(),
-            cause: Box::new(cause),
-        };
-        let terminal =
-            || ProviderError::Terminal(service(ServiceCause::Url(ProviderUrlFailure::InvalidPort)));
-        let timeout = ServiceCause::StreamTimeout(StreamTimeoutKind::Read);
+        let terminal = || ProviderError::Terminal(ServiceFailure::new("an invalid URL"));
         let transient = ProviderError::Transient {
-            cause: RetryableProviderCause::Service(service(timeout)),
+            cause: ServiceFailure::new("a silent stream"),
             attempts: 1,
         };
         let cut = |cause| ProviderError::Truncated {

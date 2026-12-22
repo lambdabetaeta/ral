@@ -98,7 +98,7 @@ fn stalled_stream_commits_partial_and_truncates() {
     };
     assert!(
         matches!(error, ProviderError::Truncated { cause } if matches!(&**cause, CutShort::Stalled(cause)
-        if cause.summary() == "connection failed: service \"scripted\" could not complete the chat request: timed out waiting for stream data"))
+        if cause.summary() == "connection failed: the stream stalled"))
     );
     assert!(matches!(
         error.stall_cause(),

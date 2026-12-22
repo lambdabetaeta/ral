@@ -925,7 +925,7 @@ fn a_reply_keeps_its_capstone_and_stays_visible() {
 
 #[test]
 fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
-    use crate::failure::{ContextOperation, ContextState, ProviderMessageRole};
+    use crate::failure::{ContextOperation, ContextState};
     let mut log = fresh_root();
     assert_eq!(
         log.render_messages().unwrap_err(),
@@ -940,9 +940,7 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
     let syncs = log.seam().sync_count();
     assert!(matches!(
         log.append_assistant(ChatMessage::user("wrong role"), None),
-        Err(Uncommitted::Refused(ContextFailure::AssistantRole(
-            ProviderMessageRole::User
-        )))
+        Err(Uncommitted::Refused(ContextFailure::AssistantRole(role))) if role == "user"
     ));
     let reply =
         |ids: [&str; 2]| ChatMessage::assistant(ids.into_iter().map(tool_call).collect::<Vec<_>>());

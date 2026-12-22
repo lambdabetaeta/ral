@@ -1,24 +1,19 @@
-//! Retry-facing carriers; portable projections retain causes before rendering.
+//! What a provider call failed with, and what to do about it.
 
-mod projection;
 #[cfg(test)]
 mod tests;
+mod wording;
 
 use super::reset;
 use super::retry::Recovery;
 use crate::clock;
-use crate::failure::{
-    CredentialFailure, ProviderCancelSite, ProviderContext, ProviderFailure, ProviderInstant,
-    ProviderLeaf, ProviderLimit, ProviderRefusal, ProviderRefusalCause, RecordingFailure,
-    RetryableProviderCause, ServiceFailure,
-};
+use crate::failure::{Cause, CredentialFailure, RecordingFailure, ServiceFailure};
 use jiff::Timestamp;
-pub use projection::{provider_stop, reqwest_failure, service_from_reqwest};
-use ral_core::fact::Count;
 use regex::Regex;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use std::{fmt, sync::LazyLock};
+pub(super) use wording::worded;
 
 type Body = Box<serde_json::Value>;
 
@@ -46,14 +41,12 @@ pub enum ProviderError {
     Unavailable(#[serde(with = "ral_core::data::datum::as_datum")] RecordingFailure),
     Cancelled(CancelSite),
     Transient {
-        #[serde(with = "ral_core::data::datum::as_datum")]
-        cause: RetryableProviderCause,
+        cause: ServiceFailure,
         attempts: u32,
     },
     Refused(Refusal),
     Api {
         model: String,
-        #[serde(with = "ral_core::data::datum::as_datum")]
         cause: ServiceFailure,
     },
     Overflow {
@@ -62,14 +55,13 @@ pub enum ProviderError {
         sent: Option<u64>,
         limit: Option<u64>,
         listed: Option<u64>,
-        #[serde(with = "ral_core::data::datum::as_datum")]
         cause: Box<ServiceFailure>,
     },
     Truncated {
         cause: Box<CutShort>,
     },
-    Terminal(#[serde(with = "ral_core::data::datum::as_datum")] ServiceFailure),
-    Credential(#[serde(with = "ral_core::data::datum::as_datum")] CredentialFailure),
+    Terminal(ServiceFailure),
+    Credential(CredentialFailure),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,8 +87,7 @@ pub struct Refusal {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<Timestamp>,
     pub received: Timestamp,
-    #[serde(with = "ral_core::data::datum::as_datum")]
-    pub cause: ProviderRefusalCause,
+    pub cause: ServiceFailure,
 }
 
 impl Refusal {
@@ -119,26 +110,9 @@ impl Refusal {
             limit,
             resets_at,
             received,
-            cause: ProviderRefusalCause::Held {
-                service: service.to_owned(),
-                model: model.to_owned(),
-            },
-        }
-    }
-
-    pub fn failure(&self) -> ProviderRefusal {
-        let instant = |at: Timestamp| ProviderInstant {
-            seconds: at.as_second(),
-            subsec_nanoseconds: at.subsec_nanosecond(),
-        };
-        ProviderRefusal {
-            limit: match self.limit {
-                Limit::Rate => ProviderLimit::Rate,
-                Limit::Allowance => ProviderLimit::Allowance,
-            },
-            resets_at: self.resets_at.map(instant),
-            received: instant(self.received),
-            cause: self.cause.clone(),
+            cause: ServiceFailure::new(format!(
+                "request to service {service:?} for model {model:?} was not sent because of an earlier limit"
+            )),
         }
     }
 
@@ -155,7 +129,6 @@ impl Refusal {
     }
 }
 
-/// Live recursion stays outside the portable Typed graph.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum CutShort {
@@ -189,17 +162,16 @@ impl ProviderError {
 
     pub fn stream_ended_without_end(service: &str, model: &str) -> Self {
         Self::Transient {
-            cause: RetryableProviderCause::StreamEndedWithoutEnd {
-                service: service.to_owned(),
-                model: model.to_owned(),
-            },
+            cause: ServiceFailure::new(format!(
+                "service {service:?} ended the stream for model {model:?} without a completion event"
+            )),
             attempts: 1,
         }
     }
 
     /// `service` is the selected account's configured name, never inferred from an error.
     pub fn from_genai(error: &genai::Error, service: &str, model: &str) -> Self {
-        let cause = projection::genai_failure(error, service);
+        let cause = wording::chat_failure(error, service);
         match Fault::of(error) {
             Fault::Response {
                 status,
@@ -220,22 +192,19 @@ impl ProviderError {
                         resets_at: reset::at(
                             headers,
                             body,
-                            cause.body().unwrap_or_default(),
+                            cause.body.as_deref().unwrap_or_default(),
                             received,
                         ),
                         received,
-                        cause: ProviderRefusalCause::Service(cause),
+                        cause,
                     });
                 }
                 if status.is_some_and(|status| status.is_server_error()) {
-                    return Self::Transient {
-                        cause: RetryableProviderCause::Service(cause),
-                        attempts: 1,
-                    };
+                    return Self::Transient { cause, attempts: 1 };
                 }
                 let text = body
                     .and_then(body_message)
-                    .or_else(|| cause.body().map(str::to_owned))
+                    .or_else(|| cause.body.clone())
                     .unwrap_or_default();
                 match overflow(body, &text) {
                     Some((sent, limit)) => Self::Overflow {
@@ -256,79 +225,43 @@ impl ProviderError {
                     },
                 }
             }
-            Fault::Transport => Self::Transient {
-                cause: RetryableProviderCause::Service(cause),
-                attempts: 1,
-            },
+            Fault::Transport => Self::Transient { cause, attempts: 1 },
             Fault::Terminal => Self::Terminal(cause),
         }
     }
 
-    /// Flatten only the live truncation links, retaining their order and count.
-    pub fn failure(&self) -> ProviderFailure {
-        let mut context = Vec::new();
-        let mut current = self;
-        let leaf = loop {
-            break match current {
-                Self::Truncated { cause } => match cause.as_ref() {
-                    CutShort::Stalled(inner) => {
-                        context.push(ProviderContext::Truncated);
-                        current = inner;
-                        continue;
-                    }
-                    CutShort::OutputCap { stop_reason } => {
-                        ProviderLeaf::OutputCap(stop_reason.clone())
-                    }
-                },
-                Self::Unavailable(cause) => ProviderLeaf::Unavailable(cause.clone()),
-                Self::Cancelled(site) => ProviderLeaf::Cancelled(match site {
-                    CancelSite::BeforeRequest => ProviderCancelSite::BeforeRequest,
-                    CancelSite::MidStream => ProviderCancelSite::MidStream,
-                    CancelSite::Backoff => ProviderCancelSite::Backoff,
-                }),
-                Self::Transient { cause, attempts } => ProviderLeaf::Transient {
-                    cause: cause.clone(),
-                    attempts: Count::from_u64(u64::from(*attempts)),
-                },
-                Self::Refused(cause) => ProviderLeaf::Refused(cause.failure()),
-                Self::Api { model, cause } => ProviderLeaf::Api {
-                    model: model.clone(),
-                    cause: cause.clone(),
-                },
-                Self::Overflow {
-                    model,
-                    provider,
-                    sent,
-                    limit,
-                    listed,
-                    cause,
-                } => ProviderLeaf::Overflow {
-                    model: model.clone(),
-                    provider: provider.clone(),
-                    sent: sent.map(Count::from_u64),
-                    limit: limit.map(Count::from_u64),
-                    listed: listed.map(Count::from_u64),
-                    cause: cause.as_ref().clone(),
-                },
-                Self::Terminal(cause) => ProviderLeaf::Terminal(cause.clone()),
-                Self::Credential(cause) => ProviderLeaf::Credential(cause.clone()),
-            };
-        };
-        ProviderFailure { context, leaf }
+    /// The cause an agent that failed on this error reports.
+    pub(crate) fn to_cause(&self) -> Cause {
+        Cause::Provider {
+            message: self.summary(),
+            advice: self.advice(),
+        }
+    }
+
+    /// What the reader can do, beyond what [`Self::summary`] says.
+    fn advice(&self) -> Vec<String> {
+        match self {
+            Self::Credential(cause) => cause.advice(),
+            Self::Unavailable(cause) => cause.advice(),
+            Self::Truncated { cause } => match cause.as_ref() {
+                CutShort::Stalled(inner) => inner.advice(),
+                CutShort::OutputCap { .. } => Vec::new(),
+            },
+            Self::Cancelled(_)
+            | Self::Transient { .. }
+            | Self::Refused(_)
+            | Self::Api { .. }
+            | Self::Overflow { .. }
+            | Self::Terminal(_) => Vec::new(),
+        }
     }
 
     pub fn service_failure(&self) -> Option<&ServiceFailure> {
         match self {
-            Self::Transient {
-                cause: RetryableProviderCause::Service(cause),
-                ..
-            }
+            Self::Transient { cause, .. }
             | Self::Api { cause, .. }
             | Self::Terminal(cause)
-            | Self::Refused(Refusal {
-                cause: ProviderRefusalCause::Service(cause),
-                ..
-            }) => Some(cause),
+            | Self::Refused(Refusal { cause, .. }) => Some(cause),
             Self::Overflow { cause, .. } => Some(cause.as_ref()),
             _ => None,
         }
@@ -336,62 +269,31 @@ impl ProviderError {
 
     /// Response status only; a reqwest transport error is not a received response.
     pub fn status(&self) -> Option<u16> {
-        let service = self.service_failure()?;
-        if matches!(
-            service.cause.as_ref(),
-            crate::failure::ServiceCause::Reqwest(_)
-        ) {
-            return None;
-        }
-        match service.cause.as_ref() {
-            crate::failure::ServiceCause::Genai(crate::failure::GenaiFailure::ChatResponse {
-                body,
-                ..
-            }) => serde_json::from_str(body)
-                .ok()
-                .as_ref()
-                .and_then(json_status_code)
-                .and_then(|code| StatusCode::from_u16(code).ok())
-                .map(|status| status.as_u16()),
-            _ => service
-                .status()
-                .and_then(|status| u16::try_from(status).ok()),
-        }
+        self.service_failure()?.status
     }
 
     /// Presentation/classification view; the original response remains in the service cause.
     pub fn body(&self) -> Option<Box<serde_json::Value>> {
-        serde_json::from_str(self.service_failure()?.body()?)
+        serde_json::from_str(self.service_failure()?.body.as_deref()?)
             .ok()
             .map(unwrap_relay)
             .map(Box::new)
     }
 
-    pub fn endpoint(&self) -> Option<&str> {
-        self.service_failure()?.endpoint()
-    }
-
     pub fn summary(&self) -> String {
         let summary = match self {
             Self::Cancelled(site) => format!("cancelled {site}"),
-            Self::Transient { cause, .. } if self.status().is_none() => {
-                format!("connection failed: {}", first_line(&cause.describe()))
-            }
-            Self::Transient { .. } => {
-                with_body_message(transient_label(self.status()), self.body().as_deref())
-            }
+            Self::Transient { cause, .. } => match cause.status {
+                Some(status) => format!("server error {status}: {}", detail(cause)),
+                None => format!("connection failed: {}", first_line(&cause.message)),
+            },
             Self::Refused(r) => with_body_message(&r.headline(), self.body().as_deref()),
-            Self::Api { cause, .. } => {
-                let detail = cause.body().map_or_else(
-                    || ServiceFailure::response_summary(&cause.describe()),
-                    body_detail,
-                );
-                match self.status() {
-                    Some(status) => format!("api error {status}: {detail}"),
-                    None => format!("api error: {detail}"),
-                }
+            Self::Api { model, cause } => {
+                let status = cause.status.map_or_else(String::new, |s| format!(" {s}"));
+                format!("api error{status} for model {model:?}: {}", detail(cause))
             }
             Self::Overflow {
+                model,
                 provider,
                 sent,
                 limit,
@@ -399,17 +301,17 @@ impl ProviderError {
             } => {
                 let host = provider
                     .as_deref()
-                    .map_or(String::new(), |p| format!(" for {p}"));
+                    .map_or(String::new(), |p| format!(" on {p}"));
                 let counts = match (sent, limit) {
                     (Some(s), Some(l)) => format!(": {s} tokens sent, {l} allowed"),
                     (Some(s), None) => format!(": {s} tokens sent"),
                     (None, Some(l)) => format!(": {l} tokens allowed"),
                     (None, None) => String::new(),
                 };
-                format!("context too long{host}{counts}")
+                format!("context too long for model {model:?}{host}{counts}")
             }
             Self::Truncated { cause } => format!("reply cut off: {}", cause.summary()),
-            Self::Terminal(cause) => first_line(&cause.describe()).to_owned(),
+            Self::Terminal(cause) => first_line(&cause.message).to_owned(),
             Self::Credential(cause) => first_line(&cause.describe()).to_owned(),
             Self::Unavailable(cause) => first_line(&cause.describe()).to_owned(),
         };
@@ -623,6 +525,13 @@ pub(crate) fn transient_label(status: Option<u16>) -> &'static str {
     } else {
         "connection failed"
     }
+}
+
+fn detail(cause: &ServiceFailure) -> String {
+    cause.body.as_deref().map_or_else(
+        || ServiceFailure::response_summary(&cause.message),
+        body_detail,
+    )
 }
 
 /// The kind label, suffixed with the provider's own JSON message when the body

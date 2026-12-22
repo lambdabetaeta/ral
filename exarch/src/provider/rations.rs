@@ -195,11 +195,11 @@ mod tests {
         let Err(ProviderError::Refused(refusal)) = admit(Limit::Allowance, hour, "b") else {
             panic!("an allowance holds every model");
         };
-        assert!(matches!(
-            &refusal.cause,
-            crate::failure::ProviderRefusalCause::Held { service, model }
-                if service == account.service.name.as_str() && model == "b"
-        ));
+        let sent_nothing = format!(
+            "request to service {:?} for model \"b\" was not sent because of an earlier limit",
+            account.service.name.as_str()
+        );
+        assert_eq!(refusal.cause.message, sent_nothing);
         assert!(admit(Limit::Rate, hour, "a").is_err());
         assert!(admit(Limit::Rate, hour, "b").is_ok());
         assert!(admit(Limit::Allowance, now + Duration::from_secs(10), "a").is_ok());

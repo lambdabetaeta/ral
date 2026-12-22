@@ -248,9 +248,7 @@ impl Agent {
                         Outcome::Empty
                     }
                 }
-                Some(reason) => Outcome::Stopped {
-                    reason: crate::provider::provider_stop(&reason),
-                },
+                Some(reason) => Outcome::Stopped { reason },
             })),
         }
     }

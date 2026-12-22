@@ -1,5 +1,5 @@
 use super::*;
-use crate::failure::{RefreshOutcome, ReqwestClass};
+use crate::failure::RefreshOutcome;
 use crate::provider::fixture::{Peer, client, token};
 use ral_core::fact::JsonInputFailure;
 
@@ -31,12 +31,17 @@ async fn replied(status: u16, body: &str, missing: usize) -> (RefreshOutcome, Re
     submit(&peer.url).await
 }
 
-fn service(failure: RefreshFailure) -> (ServiceOperation, ServiceCause) {
-    let RefreshFailure::Service(failure) = failure else {
-        panic!("{failure:?} is not the service's")
+/// The sentence after its opening, and whether the sign-in expired.
+fn service(failure: RefreshFailure) -> (String, bool) {
+    let (failure, expired) = match failure {
+        RefreshFailure::Service(failure) => (failure, false),
+        RefreshFailure::Expired(failure) => (failure, true),
+        other => panic!("{other:?} is not the service's"),
     };
-    assert_eq!(failure.service, "xai-grok");
-    (failure.operation, *failure.cause)
+    let told = failure
+        .strip_prefix("service \"xai-grok\" could not ")
+        .expect("the service is named");
+    (told.to_owned(), expired)
 }
 
 /// A refused connection carried nothing.
@@ -46,17 +51,14 @@ async fn a_request_that_never_left_is_not_submitted() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         format!("http://{}", listener.local_addr().unwrap())
     };
-    for (url, class) in [
-        (":invalid-url", ReqwestClass::Builder),
-        (&*unbound, ReqwestClass::Request),
-    ] {
+    for url in [":invalid-url", &*unbound] {
         let (outcome, failure) = submit(url).await;
         assert_eq!(outcome, RefreshOutcome::NotSubmitted);
-        let (operation, ServiceCause::Reqwest(cause)) = service(failure) else {
-            panic!("a transport cause")
-        };
-        assert_eq!(operation, ServiceOperation::RefreshRequest);
-        assert_eq!(cause.summary.class, class);
+        let (told, _) = service(failure);
+        assert!(
+            told.starts_with("send the credential refresh request: "),
+            "{told}"
+        );
     }
 }
 
@@ -67,6 +69,7 @@ async fn a_refusals_status_alone_settles_whether_it_may_have_rotated() {
     for (status, expected) in [
         (304, RefreshOutcome::Rejected),
         (400, RefreshOutcome::Rejected),
+        (401, RefreshOutcome::Rejected),
         (503, RefreshOutcome::Ambiguous),
     ] {
         for missing in [0, 20] {
@@ -75,33 +78,47 @@ async fn a_refusals_status_alone_settles_whether_it_may_have_rotated() {
             }
             let (outcome, failure) = replied(status, "", missing).await;
             assert_eq!(outcome, expected, "{status}");
-            let (operation, ServiceCause::RefreshResponse(response)) = service(failure) else {
-                panic!("a response")
-            };
-            assert_eq!(operation, ServiceOperation::RefreshResponse);
-            assert_eq!(response.status, u32::from(status));
-            let unread = matches!(response.body, RefreshResponseBody::ReadFailed(_));
-            assert_eq!(unread, missing > 0, "{status}");
+            let (told, expired) = service(failure);
+            assert_eq!(expired, status == 401, "{told}");
+            let opening = format!(
+                "read the credential refresh response: credential refresh returned HTTP {status}: "
+            );
+            let detail = told.strip_prefix(&opening).expect("the status is told");
+            assert_eq!(
+                detail.starts_with("could not read the response: "),
+                missing > 0,
+                "{detail}"
+            );
         }
     }
 }
 
 #[tokio::test]
-async fn an_invalid_grant_is_an_expired_or_revoked_sign_in() {
-    let (_, failure) = replied(400, r#"{"error":"invalid_grant"}"#, 0).await;
-    let (_, ServiceCause::RefreshResponse(response)) = service(failure) else {
-        panic!("a response")
-    };
-    assert!(response.expired_or_revoked());
+async fn each_code_of_a_dead_grant_is_an_expired_or_revoked_sign_in() {
+    for code in [
+        "invalid_grant",
+        "invalid_refresh_token",
+        "token_expired",
+        "refresh_token_expired",
+        "refresh_token_invalidated",
+        "refresh_token_reused",
+    ] {
+        let (_, failure) = replied(400, &format!(r#"{{"error":"{code}"}}"#), 0).await;
+        assert!(service(failure).1, "{code}");
+    }
+    let (_, failure) = replied(400, r#"{"error":"invalid_request"}"#, 0).await;
+    assert!(!service(failure).1);
 }
 
 #[tokio::test]
 async fn an_unreadable_success_is_ambiguous_and_keeps_its_cause() {
     let (outcome, failure) = replied(200, "incomplete", 20).await;
     assert_eq!(outcome, RefreshOutcome::Ambiguous);
-    let (operation, cause) = service(failure);
-    assert_eq!(operation, ServiceOperation::RefreshResponse);
-    assert!(matches!(cause, ServiceCause::Reqwest(_)));
+    let (told, _) = service(failure);
+    assert!(
+        told.starts_with("read the credential refresh response: "),
+        "{told}"
+    );
 
     for (body, is_syntax) in [("{", true), (r#"{"access_token":false}"#, false)] {
         let (outcome, failure) = replied(200, body, 0).await;
@@ -123,27 +140,25 @@ fn a_refusals_detail_is_bounded_and_redacted() {
         ..current()
     };
     let refused = |body: &str| {
-        let response = refresh_failure(reqwest::StatusCode::BAD_REQUEST, body, &current);
-        let rendered = response.describe();
-        assert!(
-            !rendered.contains("secret") && !rendered.contains('\n'),
-            "{rendered}"
-        );
-        match response.body {
-            RefreshResponseBody::Detail { code, detail } => (code, detail),
-            RefreshResponseBody::ReadFailed(_) => panic!("the body was read"),
-        }
+        let status = reqwest::StatusCode::BAD_REQUEST;
+        let failure = refresh_failure(status, Ok(body.to_owned()), &current);
+        let logged = serde_json::to_string(&failure).unwrap();
+        assert!(!logged.contains("secret"), "{logged}");
+        let (RefreshFailure::Service(failure) | RefreshFailure::Expired(failure)) = failure else {
+            panic!("the service's")
+        };
+        assert!(!failure.contains('\n'), "{failure}");
+        let (_, told) = failure.split_once("HTTP 400: ").unwrap();
+        told.to_owned()
     };
     refused(r#"{"error":"access-secret refresh-secret id-secret"}"#);
     refused(r#"{"error":"\u0061ccess-secret refresh-secret id-secret"}"#);
     let long = "x".repeat(201);
-    let (code, detail) = refused(&format!(
+    let told = refused(&format!(
         r#"{{"error":{{"code":"nested","message":"{long}"}},"error_code":"later"}}"#
     ));
-    assert_eq!(code.as_deref(), Some("nested"));
     let preview = "x".repeat(200);
-    let truncated = true;
-    assert_eq!(detail, RefreshResponseDetail::Text { preview, truncated });
-    assert_eq!(refused(" <html>").1, RefreshResponseDetail::Html);
-    assert_eq!(refused("  ").1, RefreshResponseDetail::Empty);
+    assert_eq!(told, format!("{preview}… (code \"nested\")"));
+    assert_eq!(refused(" <html>"), "HTML response");
+    assert_eq!(refused("  "), "empty response");
 }

@@ -17,28 +17,18 @@ pub use agent::{Cause, Status};
 pub use context::{ContextFailure, InvertedTurnSpan, TurnSpan};
 pub use credential::{CredentialCause, CredentialFailure, CredentialService};
 pub use engine::{EngineFactoryFailure, FactoryBackend, LocationError, ReapRefusal};
-pub use provider::{
-    GenaiFailure, ProviderFailure, ProviderRefusal, ProviderRefusalCause, ProviderStop,
-    ProviderUrlFailure, ReqwestFailure, RetryableProviderCause, ServiceCause, ServiceFailure,
-    ServiceOperation, StreamTimeoutKind,
-};
+pub use provider::ServiceFailure;
 pub use recording::RecordingFailure;
 
 pub(crate) use agent::{AgentFailure, describe_invalid_agent_name, notice};
 pub(crate) use context::{ContextOperation, ContextState, WithdrawalEvidence};
 pub(crate) use credential::{
-    CredentialStoreOperation, RefreshFailure, RefreshOutcome, RefreshResponseBody,
-    RefreshResponseDetail, RefreshServiceResponse, RefreshTokenField,
+    CredentialStoreOperation, RefreshFailure, RefreshOutcome, RefreshTokenField,
 };
 pub(crate) use edit::{EditFailure, LiteralMiss};
 pub(crate) use engine::{EngineCause, EngineFailure, EngineStep};
 pub(crate) use policy::{EscapedLoad, PolicyFailure};
-pub(crate) use provider::{
-    ForeignJsonCategory, ForeignJsonFailure, ProviderAdapter, ProviderCancelSite, ProviderContext,
-    ProviderInstant, ProviderLeaf, ProviderLimit, ProviderMessageRole, ProviderModel,
-    ProviderResponseHeader, ReqwestClass, ReqwestSource, ReqwestSummary, ResolverFailure,
-    ServiceContext, ValueExtFailure, ViaFailure, WebcFailure,
-};
+pub(crate) use provider::ViaFailure;
 pub(crate) use record::{RecordLineFailure, RecordReadFailure};
 pub(crate) use recording::RecordingStage;
 pub(crate) use schedule::{
@@ -198,10 +188,10 @@ mod tests {
             ),
             (failed(Cause::Recording(recording.clone())), None),
             (
-                failed(Cause::Provider(ProviderFailure {
-                    context: Vec::new(),
-                    leaf: ProviderLeaf::Unavailable(recording.clone()),
-                })),
+                failed(Cause::Provider {
+                    message: "unavailable".into(),
+                    advice: recording.advice(),
+                }),
                 None,
             ),
             (

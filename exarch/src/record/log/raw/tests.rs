@@ -5,8 +5,7 @@ use super::*;
 use crate::card::{self, Card, Change, Diff, Field, FieldVal, Hunk, Mark, Measure, Readout};
 use crate::card::{Row, Seg, Tag};
 use crate::failure::{
-    CredentialCause, CredentialFailure, CredentialService, ProviderStop, RecordingFailure,
-    RetryableProviderCause, ServiceCause, ServiceFailure, ServiceOperation, StreamTimeoutKind,
+    CredentialCause, CredentialFailure, CredentialService, RecordingFailure, ServiceFailure,
 };
 use crate::provider::{CancelSite, CutShort, Limit, ProviderError, Refusal, Tuning, Usage, Via};
 use crate::record::context::Linked;
@@ -207,7 +206,7 @@ fn wire() -> WireError {
 fn causes() -> [Cause; 5] {
     [
         Cause::Ended,
-        Cause::ProviderStopped(ProviderStop::ContentFilter("blocked".into())),
+        Cause::ProviderStopped("content filter: blocked".into()),
         Cause::Restarted,
         Cause::Refused(wire()),
         Cause::Panicked("evidence".into()),
@@ -348,10 +347,9 @@ fn displays() -> Vec<Display> {
 
 fn service() -> ServiceFailure {
     ServiceFailure {
-        service: "service".into(),
-        operation: ServiceOperation::Chat,
-        context: vec![],
-        cause: Box::new(ServiceCause::StreamTimeout(StreamTimeoutKind::Read)),
+        message: "told".into(),
+        status: Some(u16::MAX),
+        body: Some("body".into()),
     }
 }
 
@@ -364,7 +362,7 @@ fn provider_errors() -> Vec<ProviderError> {
         ProviderError::Cancelled(CancelSite::MidStream),
         ProviderError::Cancelled(CancelSite::Backoff),
         ProviderError::Transient {
-            cause: RetryableProviderCause::Service(service()),
+            cause: service(),
             attempts: u32::MAX,
         },
         ProviderError::Refused(refused(None)),

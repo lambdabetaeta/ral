@@ -1,5 +1,5 @@
 use super::*;
-use crate::record::{AgentId, Blocks, Cause, Display, EnquiryAction, Locus, Record, Recorded, Seq};
+use crate::record::{AgentId, Blocks, Display, EnquiryAction, Locus, Record, Recorded, Seq};
 
 #[test]
 fn notification_text_shares_one_wrap_boundary() {
@@ -22,13 +22,11 @@ fn notification_text_shares_one_wrap_boundary() {
 fn subagent_failure_wraps_at_each_width_without_losing_its_reason() {
     let detail = "The ChatGPT user has reached their Subscription Sharing usage limit. \
                   Try again after the limit resets or use an API key instead.";
-    let failure = Cause::Provider(
-        crate::provider::ProviderError::Api {
-            model: "test-model".into(),
-            cause: crate::agent::testkit::service_response(429, detail),
-        }
-        .failure(),
-    );
+    let failure = crate::provider::ProviderError::Api {
+        model: "test-model".into(),
+        cause: crate::agent::testkit::service_response(429, detail),
+    }
+    .to_cause();
     let reason = failure.to_string();
     let face = Face::aside(Chrome::Subagent {
         name: "credential-diagnostics".into(),

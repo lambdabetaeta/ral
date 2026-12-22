@@ -4,9 +4,10 @@
 //! [`Agent::deliberate`]: super::Agent::deliberate
 
 use crate::bus::Uncommitted;
-use crate::failure::{ContextFailure, ProviderStop};
+use crate::failure::ContextFailure;
 use crate::provider::ProviderError;
 use crate::record::Unavailable;
+use genai::chat::StopReason;
 use ral_core::carrier::Disconnect;
 
 /// [`Self::Empty`] and [`Self::Stopped`] become nudges, [`Self::Cancelled`]
@@ -21,7 +22,7 @@ pub enum Outcome {
     Replied,
     Empty,
     Stopped {
-        reason: ProviderStop,
+        reason: StopReason,
     },
     Cancelled,
 }

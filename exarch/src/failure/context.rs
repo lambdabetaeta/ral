@@ -1,6 +1,5 @@
 //! Conversation context and turn-span failure facts.
 
-use super::provider::ProviderMessageRole;
 use super::record::RecordReadFailure;
 use ral_core::fact::Count;
 use ral_core::{label, record, variant};
@@ -51,7 +50,7 @@ pub enum ContextFailure {
         state: ContextState,
     },
     SteeringWithoutTurn,
-    AssistantRole(ProviderMessageRole),
+    AssistantRole(String),
     NotNextCall {
         next: String,
         got: String,
@@ -68,7 +67,7 @@ variant!(ContextFailure {
     ReadBack { turn: "turn", source: "source", record: "record", cause: "cause" }: "read-back",
     Mutation { operation: "operation", state: "state" }: "mutation",
     SteeringWithoutTurn: "steering-without-turn",
-    AssistantRole(ProviderMessageRole): "assistant-role",
+    AssistantRole(String): "assistant-role",
     NotNextCall { next: "next", got: "got" }: "not-next-call",
     EmptyCallId: "empty-call-id",
     RepeatedCallId(String): "repeated-call-id",
@@ -228,10 +227,9 @@ impl ContextFailure {
             Self::SteeringWithoutTurn => {
                 "cannot accept a steering prompt: no turn is being written".into()
             }
-            Self::AssistantRole(found) => format!(
-                "a {} message arrived where the assistant's reply was expected",
-                found.describe()
-            ),
+            Self::AssistantRole(found) => {
+                format!("a {found} message arrived where the assistant's reply was expected")
+            }
             Self::NotNextCall { next, got } => {
                 format!("cannot record tool call {got:?}: the log awaits tool call {next:?}")
             }

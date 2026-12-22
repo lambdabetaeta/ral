@@ -1,6 +1,6 @@
 ---
-verified_at_commit: b94ee5fd
-verified_at_date: 2026-12-14
+verified_at_commit: ce5dc0b78
+verified_at_date: 2026-12-22
 anchors: [Fault::of, ProviderError::from_genai, json_status_code, reset::at, Refusal::recovery, Wait::patient, retry_with_backoff, budget, stalled_step_out, STREAM_READ_TIMEOUT, Delta::Retry, Forensic::Retried]
 ---
 
@@ -27,7 +27,7 @@ The match is exhaustive, with no wildcard arm: a genai release that adds a varia
 
 ## Verdict: `ProviderError`
 
-`ProviderError::from_genai` turns the leaf into the failure the rest of exarch sees. Each cause is a typed `ServiceFailure` that retains the original response; the parsed body is a derived view.
+`ProviderError::from_genai` turns the leaf into the failure the rest of exarch sees. Each cause is a `ServiceFailure`: the whole sentence, and the status and body of the response it came with. The parsed body is a derived view.
 
 | leaf | variant | retried |
 |---|---|---|
@@ -55,6 +55,10 @@ Four more variants are never produced by `from_genai`: `Unavailable` (the record
 - `InPlace(Some(wait))`: the reset is within the patient ceiling; only `Wait::patient` makes a `Wait`.
 - `InPlace(None)`: no reset is named; back off.
 - `Deferred(at)`: the reset lies past the ceiling.
+
+## Wording
+
+`error/wording.rs` words a library error once, from the live value, by one recursion over the error and its sources. A `genai::Error` at any depth is matched by its own arm, exhaustively, so a request payload never reaches a message, a body or the log; any other error is its `Display` followed by its source's wording. The status and body are those of the response, wherever it sits in the chain. A credential refresh words its own reply, redacting every token, and decides from the status and code whether the sign-in has expired (`RefreshFailure::Expired`) before they become text.
 
 ## The retry driver
 
@@ -95,7 +99,7 @@ A `Deferred` refusal ends the exchange and the transcript does not grow. `Ration
 
 ## Rendering
 
-A failure has one flat reading, `summary`, which `Display` returns, and one structured reading, `record::fault::Readout`, that the TUI and headless printer both draw. A raw response body that must appear in a message passes through `body_detail`, which prefers the body's own message, names an HTML page instead of printing it, and caps every shape.
+A failure has one flat reading, `summary`, which `Display` returns and `Cause::Provider` carries with the failure's advice, and one structured reading, `record::fault::Readout`, that the TUI and headless printer both draw. A raw response body that must appear in a message passes through `body_detail`, which prefers the body's own message, names an HTML page instead of printing it, and caps every shape.
 
 ## See also
 

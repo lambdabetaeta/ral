@@ -1,33 +1,28 @@
 //! OAuth credential and refresh failure facts.
 
-use super::provider::{ReqwestFailure, ServiceCause, ServiceFailure};
-use ral_core::fact::{Count, IoCause, JsonInputFailure};
-use ral_core::{label, record, variant};
+use ral_core::data::datum::as_datum;
+use ral_core::fact::{IoCause, JsonInputFailure};
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
-use strum::{IntoStaticStr, VariantArray};
+use strum::IntoStaticStr;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CredentialFailure {
     pub account: String,
     pub service: CredentialService,
     pub cause: CredentialCause,
 }
-record!(CredentialFailure {
-    account: "account",
-    service: "service",
-    cause: "cause"
-});
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, Serialize, Deserialize)]
 #[strum(serialize_all = "kebab-case")]
+#[serde(rename_all = "snake_case")]
 pub enum CredentialService {
     Chatgpt,
     Codex,
     Grok,
 }
-label!(CredentialService);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum CredentialCause {
     OwnerPanicked,
     OwnerStopped,
@@ -35,6 +30,7 @@ pub enum CredentialCause {
     UnresolvedRotation,
     Store {
         operation: CredentialStoreOperation,
+        #[serde(with = "as_datum")]
         cause: IoCause,
     },
     LeaseTimedOut,
@@ -44,19 +40,8 @@ pub enum CredentialCause {
         cause: RefreshFailure,
     },
 }
-variant!(CredentialCause {
-    OwnerPanicked: "owner-panicked",
-    OwnerStopped: "owner-stopped",
-    Removed: "removed",
-    UnresolvedRotation: "unresolved-rotation",
-    Store { operation: "operation", cause: "cause" }: "store",
-    LeaseTimedOut: "lease-timed-out",
-    PreparationDeadline: "preparation-deadline",
-    Refresh { outcome: "outcome", cause: "cause" }: "refresh",
-});
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CredentialStoreOperation {
     OpenLease,
     LockLease,
@@ -64,44 +49,35 @@ pub enum CredentialStoreOperation {
     PersistSuccessor,
     PersistFreshRotation,
 }
-label!(CredentialStoreOperation);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RefreshOutcome {
     NotSubmitted,
     Rejected,
     Ambiguous,
 }
-label!(RefreshOutcome);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum RefreshFailure {
     TimedOut(Duration),
-    Service(ServiceFailure),
+    Service(String),
+    /// The issuer says the sign-in no longer holds.
+    Expired(String),
     Response {
-        status: u32,
+        status: u16,
+        #[serde(with = "as_datum")]
         cause: JsonInputFailure,
     },
     MissingToken(RefreshTokenField),
     EmptyToken(RefreshTokenField),
-    InvalidExpiry(Count),
+    InvalidExpiry(u64),
     ExpiryOverflow {
-        now: Count,
-        seconds: Count,
+        now: u64,
+        seconds: u64,
     },
 }
-variant!(RefreshFailure {
-    TimedOut(Duration): "timed-out",
-    Service(ServiceFailure): "service",
-    Response { status: "status", cause: "cause" }: "response",
-    MissingToken(RefreshTokenField): "missing-token",
-    EmptyToken(RefreshTokenField): "empty-token",
-    InvalidExpiry(Count): "invalid-expiry",
-    ExpiryOverflow { now: "now", seconds: "seconds" }: "expiry-overflow",
-});
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RefreshTokenField {
     #[strum(serialize = "access-token")]
     Access,
@@ -110,47 +86,6 @@ pub enum RefreshTokenField {
     #[strum(serialize = "id-token")]
     Id,
 }
-label!(RefreshTokenField);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RefreshServiceResponse {
-    pub status: u32,
-    pub body: RefreshResponseBody,
-}
-record!(RefreshServiceResponse {
-    status: "status",
-    body: "body"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RefreshResponseBody {
-    Detail {
-        code: Option<String>,
-        detail: RefreshResponseDetail,
-    },
-    ReadFailed(ReqwestFailure),
-}
-variant!(RefreshResponseBody {
-    Detail { code: "code", detail: "detail" }: "detail",
-    ReadFailed(ReqwestFailure): "read-failed",
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RefreshResponseDetail {
-    /// Sanitized response prefix, at most 200 characters, with no appended ellipsis.
-    Text {
-        preview: String,
-        truncated: bool,
-    },
-    Html,
-    Empty,
-}
-variant!(RefreshResponseDetail {
-    Text { preview: "preview", truncated: "truncated" }: "text",
-    Html: "html",
-    Empty: "empty",
-});
-
 impl CredentialFailure {
     pub(crate) fn describe(&self) -> String {
         format!(
@@ -163,14 +98,11 @@ impl CredentialFailure {
 
     fn expired_or_revoked(&self) -> bool {
         matches!(
-            &self.cause,
+            self.cause,
             CredentialCause::Refresh {
-                cause: RefreshFailure::Service(service),
+                cause: RefreshFailure::Expired(_),
                 ..
-            } if matches!(
-                service.cause.as_ref(),
-                ServiceCause::RefreshResponse(response) if response.expired_or_revoked()
-            )
+            }
         )
     }
 
@@ -249,7 +181,7 @@ impl RefreshFailure {
             Self::TimedOut(value) => {
                 format!("timed out: {}", ral_core::text::precise_seconds(*value))
             }
-            Self::Service(value) => value.describe(),
+            Self::Service(value) | Self::Expired(value) => value.clone(),
             Self::Response { status, cause } => format!(
                 "invalid credential refresh response (HTTP {status}): {}",
                 cause.describe()
@@ -271,57 +203,5 @@ impl RefreshFailure {
 impl RefreshTokenField {
     fn describe(self) -> String {
         <&str>::from(self).replace('-', " ")
-    }
-}
-
-impl RefreshServiceResponse {
-    pub(crate) fn describe(&self) -> String {
-        format!(
-            "credential refresh returned HTTP {}: {}",
-            self.status,
-            self.body.describe()
-        )
-    }
-
-    pub(crate) fn expired_or_revoked(&self) -> bool {
-        self.status == 401
-            || match &self.body {
-                RefreshResponseBody::Detail { code, .. } => code.as_deref().is_some_and(|code| {
-                    matches!(
-                        code,
-                        "invalid_grant"
-                            | "invalid_refresh_token"
-                            | "token_expired"
-                            | "refresh_token_expired"
-                            | "refresh_token_invalidated"
-                            | "refresh_token_reused"
-                    )
-                }),
-                RefreshResponseBody::ReadFailed(_) => false,
-            }
-    }
-}
-
-impl RefreshResponseBody {
-    fn describe(&self) -> String {
-        match self {
-            Self::Detail { code, detail } => match code {
-                Some(code) => format!("{} (code {code:?})", detail.describe()),
-                None => detail.describe(),
-            },
-            Self::ReadFailed(value) => format!("could not read the response: {}", value.describe()),
-        }
-    }
-}
-
-impl RefreshResponseDetail {
-    fn describe(&self) -> String {
-        match self {
-            Self::Text { preview, truncated } => {
-                format!("{preview}{}", if *truncated { "…" } else { "" })
-            }
-            Self::Html => "HTML response".into(),
-            Self::Empty => "empty response".into(),
-        }
     }
 }

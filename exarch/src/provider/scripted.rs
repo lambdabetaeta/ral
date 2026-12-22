@@ -47,16 +47,7 @@ impl Reply {
                 usage: Usage::unreported(true),
                 stop_reason: None,
                 cut_short: Some(CutShort::Stalled(ProviderError::Transient {
-                    cause: crate::failure::RetryableProviderCause::Service(
-                        crate::failure::ServiceFailure {
-                            service: "scripted".into(),
-                            operation: crate::failure::ServiceOperation::Chat,
-                            context: vec![],
-                            cause: Box::new(crate::failure::ServiceCause::StreamTimeout(
-                                crate::failure::StreamTimeoutKind::Read,
-                            )),
-                        },
-                    ),
+                    cause: crate::failure::ServiceFailure::new("the stream stalled"),
                     attempts: 1,
                 })),
                 served: Served::default(),

@@ -37,10 +37,7 @@ mod wire;
 
 pub use bureau::{Bureau, Choice, Holdings, Pick};
 pub(crate) use error::error_object;
-pub use error::{
-    CancelSite, CutShort, Limit, ProviderError, Refusal, provider_stop, reqwest_failure,
-    service_from_reqwest,
-};
+pub use error::{CancelSite, CutShort, Limit, ProviderError, Refusal};
 pub use identity::{
     Account, AccountId, Auth, Billing, HostedSearch, Login, Meter, ModelProtocol, Service,
     ServiceName,

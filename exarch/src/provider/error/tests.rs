@@ -1,8 +1,6 @@
 use super::*;
-use crate::failure::{ServiceCause, StreamTimeoutKind};
 use crate::provider::retry::Wait;
 use genai::{ModelIden, adapter::AdapterKind};
-use ral_core::data::datum::Datum;
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::json;
 use std::time::Duration;
@@ -35,15 +33,14 @@ fn stream(error: impl std::error::Error + Send + Sync + 'static) -> genai::Error
 #[test]
 fn a_stream_timeout_is_transient() {
     let error = classify(&stream(genai::webc::StreamTimeout::Read));
-    let ProviderError::Transient {
-        cause: RetryableProviderCause::Service(cause),
-        attempts: 1,
-    } = error
-    else {
+    let ProviderError::Transient { cause, attempts: 1 } = error else {
         panic!("{error:?} is not transient")
     };
-    let read = ServiceCause::StreamTimeout(StreamTimeoutKind::Read);
-    assert_eq!(*cause.cause, read);
+    assert_eq!(
+        cause.message,
+        "service \"configured service\" could not complete the chat request: \
+         streaming from Anthropic model \"m\": model response body read timed out"
+    );
 }
 
 #[test]
@@ -117,6 +114,9 @@ fn a_status_routes_the_same_through_every_wrapper() {
             ProviderError::Transient { attempts: 1, .. }
         ));
     }
+    let unreadable = http(StatusCode::BAD_GATEWAY, "no upstream", HeaderMap::new());
+    let told = classify(&unreadable).summary();
+    assert_eq!(told, "server error 502: no upstream");
     for error in status_of(StatusCode::BAD_REQUEST, "7") {
         assert_eq!(error.status(), Some(400));
         assert!(matches!(error, ProviderError::Api { .. }));
@@ -133,7 +133,7 @@ fn a_refusals_reset_is_read_from_its_replys_text_through_nested_wrappers() {
     };
     let resets_at = refusal.received + Duration::from_secs(600);
     assert_eq!(refusal.resets_at, Some(resets_at));
-    assert_eq!(error.service_failure().unwrap().body(), Some(body));
+    assert_eq!(error.service_failure().unwrap().body.as_deref(), Some(body));
     assert_eq!(
         error.summary(),
         format!("{}: slow down", refusal.headline())
@@ -202,7 +202,10 @@ fn a_json_reply_is_judged_by_the_status_its_body_names() {
         body,
     }));
     assert!(matches!(error, ProviderError::Api { .. }));
-    assert_eq!(error.summary(), "api error: try after the limit resets");
+    assert_eq!(
+        error.summary(),
+        r#"api error for model "m": try after the limit resets"#
+    );
 }
 
 #[test]
@@ -211,8 +214,14 @@ fn from_genai_relay_view_preserves_original_service_reply() {
     let body = json!({"error":{"code":"400","message":"Provider returned error", "metadata":{"raw":raw.to_string(),"provider_name":"ModelRun"}}});
     let text = body.to_string();
     let error = classify(&http(StatusCode::BAD_REQUEST, &text, HeaderMap::new()));
-    assert_eq!(error.summary(), "api error 400: unsupported schema keyword");
-    assert_eq!(error.service_failure().unwrap().body(), Some(text.as_str()));
+    assert_eq!(
+        error.summary(),
+        r#"api error 400 for model "m": unsupported schema keyword"#
+    );
+    assert_eq!(
+        error.service_failure().unwrap().body.as_deref(),
+        Some(text.as_str())
+    );
     let view = error.body().unwrap();
     let obj = error_object(&view).unwrap();
     assert_eq!(obj["param"], "tools");
@@ -232,7 +241,7 @@ fn an_overflow_is_read_from_every_providers_wording() {
     ));
     assert_eq!(
         error.summary(),
-        "context too long for InferenceNet: 250015 tokens sent, 250000 allowed"
+        r#"context too long for model "m" on InferenceNet: 250015 tokens sent, 250000 allowed"#
     );
     for (body, counts) in [
         (
@@ -266,51 +275,24 @@ fn an_overflow_is_read_from_every_providers_wording() {
             _ => None,
         };
         assert_eq!(read, counts, "{body}");
-        assert_eq!(error.service_failure().unwrap().body(), Some(body));
+        assert_eq!(error.service_failure().unwrap().body.as_deref(), Some(body));
     }
 }
 
 #[test]
-fn refusal_held_is_unsent_and_instants_preserve_signed_subseconds() {
+fn a_held_request_is_a_refusal_with_no_response() {
     let received = Timestamp::from_nanosecond(-1).unwrap();
-    let resets_at = Timestamp::from_nanosecond(1_000_000_001).unwrap();
-    for (limit, expected_limit) in [
-        (Limit::Rate, ProviderLimit::Rate),
-        (Limit::Allowance, ProviderLimit::Allowance),
-    ] {
-        let refusal = Refusal::held(limit, Some(resets_at), received, "service", "model");
-        let projected = refusal.failure();
-        assert_eq!(projected.limit, expected_limit);
-        assert_eq!(
-            projected.received,
-            ProviderInstant {
-                seconds: received.as_second(),
-                subsec_nanoseconds: received.subsec_nanosecond()
-            }
-        );
-        assert_eq!(
-            projected.resets_at,
-            Some(ProviderInstant {
-                seconds: resets_at.as_second(),
-                subsec_nanoseconds: resets_at.subsec_nanosecond()
-            })
-        );
-        assert_eq!(
-            projected.cause,
-            ProviderRefusalCause::Held {
-                service: "service".into(),
-                model: "model".into(),
-            }
-        );
-        assert_eq!(
-            ProviderRefusal::decode(&projected.clone().encode()).unwrap(),
-            projected
-        );
-    }
+    let held = Refusal::held(Limit::Rate, None, received, "service", "model");
+    let error = ProviderError::Refused(held);
+    assert_eq!((error.status(), error.body()), (None, None));
+    assert_eq!(
+        error.service_failure().unwrap().message,
+        "request to service \"service\" for model \"model\" was not sent because of an earlier limit"
+    );
 }
 
 #[test]
-fn provider_truncation_spine_has_no_depth_cap() {
+fn a_stall_nested_256_deep_is_still_summarised() {
     let mut error = ProviderError::stream_ended_without_end("service", "model");
     for _ in 0..256 {
         error = ProviderError::Truncated {
@@ -318,13 +300,10 @@ fn provider_truncation_spine_has_no_depth_cap() {
         };
     }
     assert!(error.stall_cause().is_some());
-    let projected = error.failure();
-    assert_eq!(projected.context, vec![ProviderContext::Truncated; 256]);
-    assert!(matches!(projected.leaf, ProviderLeaf::Transient { .. }));
-    assert_eq!(
-        ProviderFailure::decode(&projected.clone().encode()).unwrap(),
-        projected
-    );
+    assert_eq!(error.advice(), [] as [String; 0]);
+    let summary = error.summary();
+    assert_eq!(summary.matches("stream stalled").count(), 256);
+    assert!(summary.contains("without a completion event"), "{summary}");
 }
 
 #[test]

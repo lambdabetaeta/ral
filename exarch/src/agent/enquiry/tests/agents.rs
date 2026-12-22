@@ -263,7 +263,7 @@ fn read_refuses_each_status_that_is_no_reply() {
         assert_eq!(error.reason, refusal(AgentFailure::ReplyPending(name())));
         for cause in [
             Cause::NoReply,
-            Cause::Provider(stream_ended.failure()),
+            stream_ended.to_cause(),
             Cause::Panicked("private lifecycle panic evidence".into()),
             Cause::disconnected(&crate::agent::testkit::dropped()),
         ] {

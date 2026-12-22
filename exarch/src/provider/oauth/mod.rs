@@ -15,11 +15,8 @@ mod session;
 pub use session::CredentialHandle;
 pub(super) use session::PrepareError;
 
-use crate::failure::{
-    RefreshFailure, RefreshResponseBody, RefreshResponseDetail, RefreshServiceResponse,
-    ServiceCause, ServiceFailure, ServiceOperation,
-};
-use crate::provider::error::{body_detail, error_object, reqwest_failure, service_from_reqwest};
+use crate::failure::RefreshFailure;
+use crate::provider::error::{body_detail, error_object, worded};
 use crate::provider::identity::{self, Account, AccountId, Login};
 use crate::site::{Silent, site};
 use base64::Engine;
@@ -792,17 +789,26 @@ enum RefreshError {
     Ambiguous(RefreshFailure),
 }
 
+const READ_REPLY: &str = "read the credential refresh response";
+
+fn refresh_call(current: &OAuthToken, operation: &str, cause: &str) -> String {
+    let service = current.login().service().name;
+    format!(
+        "service {:?} could not {operation}: {cause}",
+        service.as_str()
+    )
+}
+
 /// Submit one refresh request and decode its success body.
 async fn submit_refresh<T: JsonDecode>(
     request: reqwest::RequestBuilder,
     current: &OAuthToken,
 ) -> Result<T, RefreshError> {
-    let service = current.login().service().name;
     let response = request.send().await.map_err(|error| {
-        let cause = RefreshFailure::Service(service_from_reqwest(
-            &error,
-            service.as_str(),
-            ServiceOperation::RefreshRequest,
+        let cause = RefreshFailure::Service(refresh_call(
+            current,
+            "send the credential refresh request",
+            &worded(&error).message,
         ));
         if error.is_builder() || error.is_connect() {
             RefreshError::NotSubmitted(cause)
@@ -812,19 +818,7 @@ async fn submit_refresh<T: JsonDecode>(
     })?;
     let status = response.status();
     if !status.is_success() {
-        let response = match response.text().await {
-            Ok(body) => refresh_failure(status, &body, current),
-            Err(error) => RefreshServiceResponse {
-                status: u32::from(status.as_u16()),
-                body: RefreshResponseBody::ReadFailed(reqwest_failure(&error)),
-            },
-        };
-        let cause = RefreshFailure::Service(ServiceFailure {
-            service: service.as_str().to_owned(),
-            operation: ServiceOperation::RefreshResponse,
-            context: Vec::new(),
-            cause: Box::new(ServiceCause::RefreshResponse(response)),
-        });
+        let cause = refresh_failure(status, response.text().await, current);
         return Err(if status.is_server_error() {
             RefreshError::Ambiguous(cause)
         } else {
@@ -832,15 +826,15 @@ async fn submit_refresh<T: JsonDecode>(
         });
     }
     let bytes = response.bytes().await.map_err(|error| {
-        RefreshError::Ambiguous(RefreshFailure::Service(service_from_reqwest(
-            &error,
-            service.as_str(),
-            ServiceOperation::RefreshResponse,
+        RefreshError::Ambiguous(RefreshFailure::Service(refresh_call(
+            current,
+            READ_REPLY,
+            &worded(&error).message,
         )))
     })?;
     typed_json::from_slice(&bytes).map_err(|cause| {
         RefreshError::Ambiguous(RefreshFailure::Response {
-            status: u32::from(status.as_u16()),
+            status: status.as_u16(),
             cause,
         })
     })
@@ -848,10 +842,10 @@ async fn submit_refresh<T: JsonDecode>(
 
 async fn refresh(current: &OAuthToken) -> Result<OAuthToken, RefreshError> {
     let client = build_http_client().map_err(|error| {
-        RefreshError::NotSubmitted(RefreshFailure::Service(service_from_reqwest(
-            &error,
-            current.login().service().name.as_str(),
-            ServiceOperation::BuildRefreshClient,
+        RefreshError::NotSubmitted(RefreshFailure::Service(refresh_call(
+            current,
+            "build the credential refresh client",
+            &worded(&error).message,
         )))
     })?;
     match &current.grant {
@@ -922,11 +916,84 @@ pub(super) async fn revoke_at(
     }
 }
 
+/// A refused refresh, with every token the reply may echo redacted.  Expiry is
+/// read from the status and code before they become text.
 pub(super) fn refresh_failure(
     status: reqwest::StatusCode,
-    body: &str,
+    body: reqwest::Result<String>,
     current: &OAuthToken,
-) -> RefreshServiceResponse {
+) -> RefreshFailure {
+    let (detail, code) = match body {
+        Ok(body) => refusal_detail(&redacted(&body, current)),
+        Err(error) => (
+            format!("could not read the response: {}", worded(&error).message),
+            None,
+        ),
+    };
+    let expired = status == reqwest::StatusCode::UNAUTHORIZED
+        || code.as_deref().is_some_and(|code| {
+            matches!(
+                code,
+                "invalid_grant"
+                    | "invalid_refresh_token"
+                    | "token_expired"
+                    | "refresh_token_expired"
+                    | "refresh_token_invalidated"
+                    | "refresh_token_reused"
+            )
+        });
+    let status = status.as_u16();
+    let code = code.map_or_else(String::new, |code| format!(" (code {code:?})"));
+    let failure = refresh_call(
+        current,
+        READ_REPLY,
+        &format!("credential refresh returned HTTP {status}: {detail}{code}"),
+    );
+    if expired {
+        RefreshFailure::Expired(failure)
+    } else {
+        RefreshFailure::Service(failure)
+    }
+}
+
+/// The reply's text, capped, and its error code.
+fn refusal_detail(body: &str) -> (String, Option<String>) {
+    let json: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let code = [
+        json.get("error").filter(|e| e.is_string()),
+        json.pointer("/error/code"),
+        json.get("error_code"),
+        json.get("code"),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|code| code.as_str())
+    .map(str::to_owned);
+    let message = error_object(&json)
+        .and_then(|error| error.get("message"))
+        .and_then(serde_json::Value::as_str);
+    let html = body.trim().starts_with('<');
+    let text = message.or_else(|| {
+        body.lines()
+            .map(str::trim)
+            .find(|line| !html && !line.is_empty())
+    });
+    let Some(text) = text else {
+        let detail = if html {
+            "HTML response"
+        } else {
+            "empty response"
+        };
+        return (detail.into(), code);
+    };
+    let (preview, cut) = match text.char_indices().nth(200) {
+        Some((end, _)) => (&text[..end], "…"),
+        None => (text, ""),
+    };
+    (format!("{preview}{cut}"), code)
+}
+
+fn redacted(body: &str, current: &OAuthToken) -> String {
     let mut redacted = serde_json::from_str::<serde_json::Value>(body)
         .map_or_else(|_| body.to_string(), |value| value.to_string());
     let id_token = match &current.grant {
@@ -947,42 +1014,7 @@ pub(super) fn refresh_failure(
             .replace(&quoted[1..quoted.len() - 1], "[redacted]")
             .replace(secret, "[redacted]");
     }
-    let body = redacted.as_str();
-    let json: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
-    let code = [
-        json.get("error").filter(|e| e.is_string()),
-        json.pointer("/error/code"),
-        json.get("error_code"),
-        json.get("code"),
-    ]
-    .into_iter()
-    .flatten()
-    .find_map(|code| code.as_str());
-    let message = error_object(&json)
-        .and_then(|error| error.get("message"))
-        .and_then(serde_json::Value::as_str);
-    let detail = match message {
-        Some(message) => text_detail(message),
-        None if body.trim().starts_with('<') => RefreshResponseDetail::Html,
-        None => match body.lines().find(|line| !line.trim().is_empty()) {
-            Some(line) => text_detail(line.trim()),
-            None => RefreshResponseDetail::Empty,
-        },
-    };
-    RefreshServiceResponse {
-        status: u32::from(status.as_u16()),
-        body: RefreshResponseBody::Detail {
-            code: code.map(str::to_owned),
-            detail,
-        },
-    }
-}
-
-fn text_detail(detail: &str) -> RefreshResponseDetail {
-    RefreshResponseDetail::Text {
-        preview: detail.chars().take(200).collect(),
-        truncated: detail.chars().count() > 200,
-    }
+    redacted
 }
 
 pub(super) fn http_client() -> Result<reqwest::Client, String> {

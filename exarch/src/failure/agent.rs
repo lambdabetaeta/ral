@@ -1,8 +1,9 @@
 //! Agent lifecycle and durable status facts.
 
+use super::ServiceFailure;
 use super::context::ContextFailure;
-use super::provider::{ProviderFailure, ProviderStop};
 use super::recording::RecordingFailure;
+use genai::chat::StopReason;
 use ral_core::carrier::Disconnect;
 use ral_core::data::datum::as_datum;
 use ral_core::fact::ConnectionFailure;
@@ -79,8 +80,13 @@ pub enum Cause {
     Ended,
     Restarted,
     Cancelled,
-    ProviderStopped(ProviderStop),
-    Provider(ProviderFailure),
+    /// The sentence of the provider's stop reason.
+    ProviderStopped(String),
+    /// A provider error's summary and advice.
+    Provider {
+        message: String,
+        advice: Vec<String>,
+    },
     Connection(ConnectionFailure),
     Context(ContextFailure),
     Recording(RecordingFailure),
@@ -92,8 +98,8 @@ variant!(Cause {
     Ended: "ended",
     Restarted: "restarted",
     Cancelled: "cancelled",
-    ProviderStopped(ProviderStop): "provider-stopped",
-    Provider(ProviderFailure): "provider",
+    ProviderStopped(String): "provider-stopped",
+    Provider { message: "message", advice: "advice" }: "provider",
     Connection(ConnectionFailure): "connection",
     Context(ContextFailure): "context",
     Recording(RecordingFailure): "recording",
@@ -265,14 +271,27 @@ impl Cause {
         }
     }
 
+    pub(crate) fn stopped(reason: &StopReason) -> Self {
+        let kind = match reason {
+            StopReason::Completed(_) => "completed",
+            StopReason::MaxTokens(_) => "max tokens",
+            StopReason::ToolCall(_) => "tool call",
+            StopReason::ContentFilter(_) => "content filter",
+            StopReason::StopSequence(_) => "stop sequence",
+            StopReason::Other(_) => "unclassified",
+        };
+        let raw = ServiceFailure::response_summary(reason.raw());
+        Self::ProviderStopped(format!("{kind}: {raw}"))
+    }
+
     pub(crate) fn describe(&self) -> String {
         match self {
             Self::NoReply => "ended without calling `reply`".to_owned(),
             Self::Ended => "ended".to_owned(),
             Self::Restarted => "interrupted by a restart".to_owned(),
             Self::Cancelled => "cancelled".to_owned(),
-            Self::ProviderStopped(value) => format!("provider stopped: {}", value.describe()),
-            Self::Provider(value) => format!("provider: {}", value.describe()),
+            Self::ProviderStopped(value) => format!("provider stopped: {value}"),
+            Self::Provider { message, .. } => format!("provider: {message}"),
             Self::Connection(value) => format!("engine connection failed: {}", value.describe()),
             Self::Context(value) => format!("context: {}", value.describe()),
             Self::Recording(value) => value.describe(),
@@ -291,7 +310,7 @@ impl Cause {
 
     fn advice(&self) -> Vec<String> {
         match self {
-            Self::Provider(value) => value.advice(),
+            Self::Provider { advice, .. } => advice.clone(),
             Self::Context(value) => value.advice(),
             Self::Recording(value) => value.advice(),
             Self::NoReply

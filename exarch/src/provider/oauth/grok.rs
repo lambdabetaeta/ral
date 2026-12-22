@@ -286,13 +286,10 @@ struct IdClaims {
 fn expires_at(expires_in: Option<u64>, now: u64) -> Result<u64, RefreshFailure> {
     let seconds = expires_in.unwrap_or(3600);
     if seconds == 0 {
-        return Err(RefreshFailure::InvalidExpiry(seconds.into()));
+        return Err(RefreshFailure::InvalidExpiry(seconds));
     }
     now.checked_add(seconds)
-        .ok_or_else(|| RefreshFailure::ExpiryOverflow {
-            now: now.into(),
-            seconds: seconds.into(),
-        })
+        .ok_or(RefreshFailure::ExpiryOverflow { now, seconds })
 }
 
 fn finalize(raw: RefreshResponse) -> Result<OAuthToken, String> {

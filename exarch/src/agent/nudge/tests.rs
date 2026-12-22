@@ -16,15 +16,9 @@ fn facts(must_reply: bool, pinned: Option<&str>) -> Facts {
     }
 }
 
-fn timed_out(kind: crate::failure::StreamTimeoutKind) -> ProviderError {
-    use crate::failure::{RetryableProviderCause, ServiceCause, ServiceFailure, ServiceOperation};
+fn timed_out() -> ProviderError {
     ProviderError::Transient {
-        cause: RetryableProviderCause::Service(ServiceFailure {
-            service: "test-service".into(),
-            operation: ServiceOperation::Chat,
-            context: vec![],
-            cause: Box::new(ServiceCause::StreamTimeout(kind)),
-        }),
+        cause: crate::failure::ServiceFailure::new("timed out"),
         attempts: 3,
     }
 }
@@ -35,14 +29,14 @@ fn timed_out(kind: crate::failure::StreamTimeoutKind) -> ProviderError {
 #[test]
 fn what_a_nudge_cannot_mend_is_left_alone() {
     let log = fresh_log();
-    let transient = timed_out(crate::failure::StreamTimeoutKind::Headers);
+    let transient = timed_out();
     let due = facts(true, Some("unfinished"));
     let busy = Facts {
         quiet: false,
         ..facts(true, Some("unfinished"))
     };
     let stopped = Outcome::Stopped {
-        reason: crate::failure::ProviderStop::Unclassified("early".into()),
+        reason: genai::chat::StopReason::Other("early".into()),
     };
     for (steers, outcome, facts) in [
         (true, Err(&transient), &due),
@@ -69,7 +63,7 @@ fn what_a_nudge_cannot_mend_is_left_alone() {
 #[test]
 fn a_stalled_truncation_gets_its_own_message_and_cause() {
     let mut nudges = Nudges::new(true);
-    let stall = timed_out(crate::failure::StreamTimeoutKind::Read);
+    let stall = timed_out();
     let error = ProviderError::Truncated {
         cause: Box::new(CutShort::Stalled(stall)),
     };
