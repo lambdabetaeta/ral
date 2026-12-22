@@ -69,7 +69,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for NonEmpty<T> {
         let mut elements = Vec::<T>::deserialize(deserializer)?.into_iter();
         let first = elements
             .next()
-            .ok_or_else(|| de::Error::invalid_length(0, &"at least one element"))?;
+            .ok_or_else(|| de::Error::custom("expected at least one element, got none"))?;
         Ok(Self {
             first,
             rest: elements.collect(),

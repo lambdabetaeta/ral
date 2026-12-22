@@ -1,7 +1,7 @@
 ---
 status: active
 amended_by: [decisions/261221_one-log-per-run]
-verified_at_commit: c4651e40e
+verified_at_commit: 41f7f1303
 verified_at_date: 2026-12-22
 anchors: [Commit, Seq, Locus, Sum, Cursor, Line::project, Run::certify, LocusReader::record, Reader::since, Recovery::commit]
 ---
@@ -26,7 +26,7 @@ A single transition may have several consequences. If readers can see only part 
 - **One record per line.** A crash could cut one transition in half.
 - **Discarding every unreadable line.** An unrecognized format or a refused line does not authorize discarding durable facts.
 - **An integer checksum in JSON.** Tools that read every number as a double cannot preserve the whole integer.
-- **Serde's derived decoding of tagged records.** It buffers a tagged record and recurses on the native stack for deep reply values; a line is decoded by hand from the parsed document.
+- **Internally tagged records.** Serde reads one through its own buffer, which recurses on the native stack for deep reply values. The log's enums are tagged externally, with derived serde read by core's decoder, and a refused line names its path.
 
 ## Where
 

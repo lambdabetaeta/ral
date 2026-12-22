@@ -7,8 +7,8 @@ pub mod user;
 pub mod write;
 
 pub use de::decode_structural;
-pub use raw::{RawDatum, RawFOValue};
-pub use syntax::{JsonDocument, JsonId, JsonRef};
+pub(crate) use raw::{RawDatum, RawFOValue};
+pub use syntax::{JsonDocument, JsonRef};
 pub use write::write;
 
 use super::datum::Datum;
@@ -71,15 +71,8 @@ pub fn to_datum_vec<T: Datum>(value: T) -> Vec<u8> {
     .into_bytes()
 }
 
-/// A plain serde representation, decoded and encoded as it stands: naming it
-/// is the caller's audit that it has no semantic validator and a total
-/// `Serialize`.
-///
-/// `try_from`, `deserialize_with`, a hand-written refusing impl, an untagged,
-/// internally tagged or flattened enum, and std's `NonZero*`, `Duration`,
-/// `char` and `SystemTime` all panic the decoder on bad input, and `FOValue`
-/// or a serde-through-`Datum` leaf on any; a non-UTF-8 `PathBuf` or a map
-/// with non-string keys panics the encoder.
+/// A type read and written by its serde. Its `Serialize` must be total: a
+/// non-UTF-8 `PathBuf`, or a map with non-string keys, panics the encoder.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Structural<T>(pub T);
 
@@ -95,10 +88,10 @@ impl<T: Serialize> JsonEncode for Structural<T> {
     }
 }
 
-/// For audited raw serializers with every fallible leaf already validated.
+/// `value` as its serde writes it, at any depth of data.
 ///
 /// # Panics
-/// Only if the audited structural representation violates its total-serialization contract.
+/// If `T`'s `Serialize` is not total.
 pub fn serialize_structural<T: Serialize + ?Sized>(value: &T, format: JsonFormat) -> Vec<u8> {
     let mut bytes = Vec::new();
     match format {
@@ -106,21 +99,20 @@ pub fn serialize_structural<T: Serialize + ?Sized>(value: &T, format: JsonFormat
             let mut serializer = serde_json::Serializer::new(&mut bytes);
             value
                 .serialize(serde_stacker::Serializer::new(&mut serializer))
-                .expect("audited structural JSON serialization is total");
+                .expect("a structural Serialize is total");
         }
         JsonFormat::Pretty => {
             let mut serializer = serde_json::Serializer::pretty(&mut bytes);
             value
                 .serialize(serde_stacker::Serializer::new(&mut serializer))
-                .expect("audited structural JSON serialization is total");
+                .expect("a structural Serialize is total");
         }
     }
     bytes
 }
 
-/// Stack growth for recursive raw/domain conversion, independent of compiler
-/// stacks and reusable by owner adapters in other crates.
-pub fn on_json_stack<T>(f: impl FnOnce() -> T) -> T {
+/// Stack growth for recursive conversion, independent of compiler stacks.
+pub(crate) fn on_json_stack<T>(f: impl FnOnce() -> T) -> T {
     stacker::maybe_grow(64 * 1024, 2 * 1024 * 1024, f)
 }
 

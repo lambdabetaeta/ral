@@ -11,10 +11,10 @@ fn tally(hunks: &[Hunk]) -> (u32, u32) {
     hunks
         .iter()
         .flat_map(|h| h.rows.iter())
-        .fold((0, 0), |(a, r): (u32, u32), row| match row {
-            Row::Add(_) => (a.saturating_add(1), r),
-            Row::Del(_) => (a, r.saturating_add(1)),
-            Row::Context(_) => (a, r),
+        .fold((0, 0), |(a, r): (u32, u32), row| match row.tag {
+            Tag::Add => (a.saturating_add(1), r),
+            Tag::Del => (a, r.saturating_add(1)),
+            Tag::Context => (a, r),
         })
 }
 
@@ -24,6 +24,7 @@ fn tally(hunks: &[Hunk]) -> (u32, u32) {
 /// `old` and `new` are the 1-indexed lines of the first row before and after
 /// the edit; the gutter walks a counter from each.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Hunk {
     pub old: u32,
     pub new: u32,
@@ -33,6 +34,7 @@ pub struct Hunk {
 /// One run of a row's text, `emph` when it is the part that changed against
 /// the row's paired line — `similar`'s intra-line word diff.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Seg {
     pub emph: bool,
     pub text: String,
@@ -48,33 +50,35 @@ impl Seg {
     }
 }
 
-/// One row of a [`Hunk`]'s unified list — context, a removed line, or an
-/// inserted line — carrying its text as a run of [`Seg`]ments.
+/// One row of a [`Hunk`]'s unified list, carrying its text as a run of
+/// [`Seg`]ments.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "tag", content = "segs", rename_all = "snake_case")]
-pub enum Row {
-    Context(Vec<Seg>),
-    Del(Vec<Seg>),
-    Add(Vec<Seg>),
+#[serde(deny_unknown_fields)]
+pub struct Row {
+    pub tag: Tag,
+    pub segs: Vec<Seg>,
+}
+
+/// Context, a removed line, or an inserted line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tag {
+    Context,
+    Del,
+    Add,
 }
 
 impl Row {
-    /// The row's segments, whatever its kind.
-    pub fn segs(&self) -> &[Seg] {
-        match self {
-            Self::Context(s) | Self::Del(s) | Self::Add(s) => s,
-        }
-    }
-
     /// The row's segments concatenated, dropping the emphasis distinction.
     pub fn text(&self) -> String {
-        self.segs().iter().map(|s| s.text.as_str()).collect()
+        self.segs.iter().map(|s| s.text.as_str()).collect()
     }
 }
 
 /// A line diff cut at the source: hunks with two lines of context, keeping
 /// at most [`KEPT_ROWS`] rows, and every changed line counted, kept or not.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Diff {
     pub hunks: Vec<Hunk>,
     pub added: u32,
@@ -175,11 +179,12 @@ fn row(change: &InlineChange<'_, str>) -> Row {
     if segs.last().is_some_and(|s| s.text.is_empty()) {
         segs.pop();
     }
-    match change.tag() {
-        ChangeTag::Equal => Row::Context(segs),
-        ChangeTag::Delete => Row::Del(segs),
-        ChangeTag::Insert => Row::Add(segs),
-    }
+    let tag = match change.tag() {
+        ChangeTag::Equal => Tag::Context,
+        ChangeTag::Delete => Tag::Del,
+        ChangeTag::Insert => Tag::Add,
+    };
+    Row { tag, segs }
 }
 
 #[cfg(test)]
@@ -191,15 +196,11 @@ mod tests {
     fn a_changed_line_threads_inline_segments() {
         let diff = Diff::between("alpha\nthe quick brown fox\n", "alpha\nthe quick red fox\n");
         let rows: Vec<&Row> = diff.hunks.iter().flat_map(|h| h.rows.iter()).collect();
-        let find = |want: fn(&Row) -> bool| *rows.iter().find(|r| want(r)).expect("the row");
+        let find = |tag| *rows.iter().find(|r| r.tag == tag).expect("the row");
 
-        assert_eq!(find(|r| matches!(r, Row::Context(_))).text(), "alpha");
-        for (row, text) in [
-            (find(|r| matches!(r, Row::Del(_))), "the quick brown fox"),
-            (find(|r| matches!(r, Row::Add(_))), "the quick red fox"),
-        ] {
-            assert_eq!(row.text(), text);
-        }
+        assert_eq!(find(Tag::Context).text(), "alpha");
+        assert_eq!(find(Tag::Del).text(), "the quick brown fox");
+        assert_eq!(find(Tag::Add).text(), "the quick red fox");
     }
 
     /// Lines inserted above a hunk shift its new side, not its old.

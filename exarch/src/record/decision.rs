@@ -15,6 +15,7 @@ use super::{
 };
 use genai::chat::{ChatMessage, ChatRole};
 use ral_core::data::FOValue;
+use serde::{Deserialize, Serialize};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::{fmt, iter};
@@ -49,7 +50,10 @@ impl fmt::Display for Refusal {
 impl std::error::Error for Refusal {}
 
 /// One physical line: an act of the run, or rows one agent writes alone.
-#[derive(Clone, Debug)]
+/// The log's enums are tagged externally: an internally tagged one is read
+/// through serde's buffer, which recurses on the native stack.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Line {
     Decision(Decision),
     Local {
@@ -59,7 +63,8 @@ pub(crate) enum Line {
 }
 
 /// A child of `actor`; `rows` are the actor's record of the birth.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Birth {
     pub(crate) child: AgentId,
     pub(crate) actor: AgentId,
@@ -70,7 +75,8 @@ pub(crate) struct Birth {
 }
 
 /// A helper is owed its task; a `/new` or `/branch` takes its command.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum BirthKind {
     Helper {
         task: String,
@@ -123,7 +129,8 @@ impl Birth {
 
 /// One act of the run. `closed` holds the proper open descendants of the
 /// closing agent, deepest first.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Decision {
     Found {
         started: Started,
@@ -184,6 +191,7 @@ pub(crate) enum Decision {
         imported: Vec<PostId>,
         discarded: Vec<PostId>,
         reserved: Option<PostId>,
+        #[serde(with = "super::message")]
         note: ChatMessage,
         rows: Vec<Presentation>,
         /// A helper's owed reply, paid `Failed(Restarted)`.

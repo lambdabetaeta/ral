@@ -74,19 +74,14 @@ fn syntax_checks_the_entire_input_and_places_its_error() {
 }
 
 #[test]
-fn a_struct_reads_an_object_or_a_sequence_and_refuses_repeats() {
+fn a_struct_reads_an_object_and_refuses_repeats() {
     let decoded = Product {
         required: 9,
         optional: None,
         defaulted: vec![],
     };
-    for text in [
-        r#"{"ignored":1,"required":9,"ignored":2}"#,
-        "[9,null,[]]",
-        "[9,null]",
-    ] {
-        assert_eq!(structural::<Product>(text).as_ref(), Ok(&decoded), "{text}");
-    }
+    let text = r#"{"ignored":1,"required":9,"ignored":2}"#;
+    assert_eq!(structural::<Product>(text), Ok(decoded));
     let field = String::from;
     for (text, cause) in [
         (
@@ -97,8 +92,14 @@ fn a_struct_reads_an_object_or_a_sequence_and_refuses_repeats() {
     ] {
         assert_eq!(structural::<Product>(text), Err(refusal("", cause)));
     }
-    let short = structural::<Product>("[9]").unwrap_err();
-    assert!(matches!(*short.cause, DecodeCause::Length { .. }));
+    let array = DecodeCause::JsonShape {
+        expected: vec![JsonShape::Object],
+        found: JsonShape::Array,
+    };
+    assert_eq!(
+        structural::<Product>("[9,null,[]]"),
+        Err(refusal("", array))
+    );
 
     let strict = structural::<Strict>(r#"{"flag":true}"#);
     assert_eq!(strict, Ok(Strict { flag: true }));
@@ -120,7 +121,7 @@ fn an_enum_reads_its_tag_and_payload_and_is_refused_at_its_path() {
         (r#""Empty""#, Choice::Empty),
         (r#"{"Empty":null}"#, Choice::Empty),
         (r#"{"Pair":[3,"x"]}"#, pair()),
-        (r#"{"Product":[true]}"#, product),
+        (r#"{"Product":{"enabled":true}}"#, product),
     ] {
         assert_eq!(structural::<Choice>(text), Ok(choice), "{text}");
     }
@@ -159,11 +160,54 @@ fn an_enum_reads_its_tag_and_payload_and_is_refused_at_its_path() {
     }
 }
 
-/// The structural decoder rejects `FOValue` even on valid input.
+#[derive(Debug, Deserialize)]
+#[serde(try_from = "String")]
+struct Small(#[allow(dead_code, reason = "shown by `Debug`")] String);
+
+impl TryFrom<String> for Small {
+    type Error = &'static str;
+    fn try_from(text: String) -> Result<Self, &'static str> {
+        (text.len() < 3).then_some(Self(text)).ok_or("too long")
+    }
+}
+
+/// A refusal of a type's own reader is one of its words, at its path, and
+/// none of ours quotes the input.
 #[test]
-#[should_panic(expected = "a structural graph names `FOValue`")]
-fn a_structural_graph_naming_fovalue_panics_on_any_input() {
-    let _ = structural::<FOValue>(r#""unit""#);
+fn a_types_own_refusal_is_worded_at_its_path() {
+    fn refused<T: for<'a> Deserialize<'a> + std::fmt::Debug>(text: &str) -> (String, String) {
+        let failure = structural::<BTreeMap<String, T>>(text).unwrap_err();
+        let DecodeCause::Refused(why) = *failure.cause else {
+            panic!("{text}: {:?}", failure.cause);
+        };
+        assert!(!why.contains("secret"), "{why}");
+        (format!("{:?}", failure.path), why)
+    }
+    let at = format!("{:?}", steps("k"));
+    let says = |why: &str| (at.clone(), why.to_owned());
+    assert_eq!(refused::<Small>(r#"{"k":"secret"}"#), says("too long"));
+    assert_eq!(
+        refused::<char>(r#"{"k":"secret"}"#),
+        says("expected a character, got another string")
+    );
+    assert_eq!(
+        refused::<std::num::NonZeroU8>(r#"{"k":0}"#),
+        says("expected a nonzero u8, got another number")
+    );
+    let (_, why) = refused::<FOValue>(r#"{"k":{"list":{"items":[{"int":{"value":"secret"}}]}}}"#);
+    assert!(why.contains("items"), "{why}");
+}
+
+/// `serde_json::Value` reads the raw-value key's member and stops.
+#[test]
+fn an_object_is_read_to_its_end_or_refused() {
+    let raw = r#"{"$serde_json::private::RawValue":"1"}"#;
+    assert_eq!(structural(raw), Ok(serde_json::json!(1)));
+    let more = r#"{"$serde_json::private::RawValue":"1","later":2}"#;
+    assert_eq!(
+        structural::<serde_json::Value>(more),
+        Err(refusal("", length(1, 2)))
+    );
 }
 
 #[test]
@@ -220,11 +264,9 @@ fn numbers_are_read_as_serde_json_reads_them() {
 fn an_escaped_string_cannot_be_borrowed() {
     assert_eq!(structural::<&str>(r#""plain""#), Ok("plain"));
     assert_eq!(structural(r#""escaped\n""#), Ok("escaped\n".to_owned()));
-    let borrowed = DecodeCause::JsonString(JsonStringFailure::BorrowedRequired);
-    assert_eq!(
-        structural::<&str>(r#""escaped\n""#),
-        Err(refusal("", borrowed))
-    );
+    let refused = structural::<&str>(r#""escaped\n""#).unwrap_err();
+    let why = "expected a borrowed string, got string";
+    assert_eq!(refused.cause.to_string(), why);
 }
 
 #[test]

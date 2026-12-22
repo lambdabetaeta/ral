@@ -6,7 +6,7 @@
 
 use ral_core::data::FOValue;
 
-use super::diff::{Diff, Hunk, Row, Seg};
+use super::diff::{Diff, Hunk, Row, Seg, Tag};
 use super::{Card, Field, FieldVal, Mark, Measure, Readout, Role, Span};
 
 fn string(value: impl Into<String>) -> FOValue {
@@ -115,14 +115,14 @@ fn encode_seg(seg: &Seg) -> FOValue {
 }
 
 fn encode_row(row: &Row) -> FOValue {
-    let (tag, segs) = match row {
-        Row::Context(segs) => ("context", segs),
-        Row::Del(segs) => ("del", segs),
-        Row::Add(segs) => ("add", segs),
+    let tag = match row.tag {
+        Tag::Context => "context",
+        Tag::Del => "del",
+        Tag::Add => "add",
     };
     record(vec![
         ("tag", string(tag)),
-        ("segs", list(segs.iter().map(encode_seg).collect())),
+        ("segs", list(row.segs.iter().map(encode_seg).collect())),
     ])
 }
 

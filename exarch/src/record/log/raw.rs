@@ -1,9 +1,19 @@
 //! The envelope borrows commit syntax; sealing never reconstructs input bytes.
 
-use super::{DecodeFailure, JsonEncodeFailure, Line, Range, Sum, Unsealed};
-use crate::record::json::{duplicate, missing, shape};
-use ral_core::data::json::{JsonDocument, JsonFormat, JsonRef, decode_structural};
+use super::{DecodeFailure, Line, Range, Sum, Unsealed};
+use ral_core::data::json::{
+    JsonDocument, JsonFormat, JsonRef, decode_structural, serialize_structural,
+};
 use ral_core::fact::{DecodeCause, JsonShape};
+use serde::{Deserialize, Serialize};
+
+/// What a line seals.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Body<L> {
+    pub(super) at_unix_ms: u64,
+    pub(super) line: L,
+}
 
 #[derive(Debug)]
 pub(super) struct SealedLine<'a> {
@@ -41,9 +51,14 @@ pub(super) fn unseal(line: &[u8]) -> Result<SealedLine<'_>, Unsealed> {
 }
 
 fn envelope<'d, 'a>(value: JsonRef<'d, 'a>) -> Result<(String, JsonRef<'d, 'a>), DecodeFailure> {
-    let members = value
-        .members()
-        .ok_or_else(|| shape(value, &[JsonShape::Object]))?;
+    let members = value.members().ok_or_else(|| {
+        DecodeFailure::new(DecodeCause::JsonShape {
+            expected: vec![JsonShape::Object],
+            found: value.shape(),
+        })
+    })?;
+    let duplicate = |key: &str| DecodeFailure::new(DecodeCause::DuplicateField(key.into()));
+    let missing = |key: &str| DecodeFailure::new(DecodeCause::MissingField(key.into()));
     let mut sum = None;
     let mut commit = None;
     for (key, value) in members {
@@ -76,14 +91,13 @@ fn envelope<'d, 'a>(value: JsonRef<'d, 'a>) -> Result<(String, JsonRef<'d, 'a>),
 
 /// A sealed line, as tests write one.
 #[cfg(test)]
-pub(super) fn seal(at_unix_ms: u64, line: &Line) -> Result<(Sum, Vec<u8>), JsonEncodeFailure> {
-    Ok(enclose(&encode(at_unix_ms, line)?))
+pub(super) fn seal(at_unix_ms: u64, line: &Line) -> (Sum, Vec<u8>) {
+    enclose(&encode(at_unix_ms, line))
 }
 
-/// Body conversion is fallible; its one encoding is both hashed and written.
-pub(super) fn encode(at_unix_ms: u64, line: &Line) -> Result<Vec<u8>, JsonEncodeFailure> {
-    let body = crate::record::json::RawBody::from_line(at_unix_ms, line)?;
-    Ok(body.encode(JsonFormat::Compact))
+/// A line's body, whose one encoding is both hashed and written.
+pub(super) fn encode(at_unix_ms: u64, line: &Line) -> Vec<u8> {
+    serialize_structural(&Body { at_unix_ms, line }, JsonFormat::Compact)
 }
 
 /// The line holding an already-encoded body.
@@ -99,3 +113,6 @@ pub(super) fn enclose(commit: &[u8]) -> (Sum, Vec<u8>) {
 pub(super) fn sealed_fixture(commit: &[u8]) -> Vec<u8> {
     enclose(commit).1
 }
+
+#[cfg(test)]
+mod tests;

@@ -4,10 +4,11 @@ use super::context::ContextFailure;
 use super::provider::{ProviderFailure, ProviderStop};
 use super::recording::RecordingFailure;
 use ral_core::carrier::Disconnect;
+use ral_core::data::datum::as_datum;
 use ral_core::fact::ConnectionFailure;
 use ral_core::protocol::WireError;
 use ral_core::variant;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{fmt, time::Duration};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,7 +51,7 @@ pub(crate) enum AgentFailure {
 #[serde(rename_all = "snake_case")]
 pub enum Status<V> {
     Replied(V),
-    Failed(#[serde(with = "ral_core::data::datum::as_datum")] Cause),
+    Failed(Cause),
     Stopped,
 }
 
@@ -99,6 +100,16 @@ variant!(Cause {
     Refused(WireError): "refused",
     Panicked(String): "panicked",
 });
+impl Serialize for Cause {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        as_datum::serialize(self, s)
+    }
+}
+impl<'de> Deserialize<'de> for Cause {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        as_datum::deserialize(d)
+    }
+}
 
 pub(crate) fn notice<V>(name: &str, status: &Status<V>, elapsed: Duration) -> String {
     let took = crate::card::elapsed_phrase(elapsed);

@@ -3,7 +3,7 @@
 //! The reply goes to stdout; progress, failures, and the run summary go to stderr.
 
 use crate::SessionInfo;
-use crate::card::{self, Card, Landed, Mark, Row, observation_card};
+use crate::card::{self, Card, Landed, Mark, Tag, observation_card};
 use crate::port::{BusReceiver, Port, Signal, Sink, WORKER_PANIC_PREFIX};
 use crate::provider::{Provider, Usage};
 use crate::record::fault::Remedy;
@@ -242,10 +242,10 @@ fn card_stderr(card: &Card) -> Vec<String> {
                 for h in &diff.hunks {
                     for row in &h.rows {
                         let text = row.text();
-                        out.push(match row {
-                            Row::Context(_) => format!("    {text}"),
-                            Row::Del(_) => format!("  - {text}"),
-                            Row::Add(_) => format!("  + {text}"),
+                        out.push(match row.tag {
+                            Tag::Context => format!("    {text}"),
+                            Tag::Del => format!("  - {text}"),
+                            Tag::Add => format!("  + {text}"),
                         });
                     }
                 }

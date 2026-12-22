@@ -1,5 +1,5 @@
 ---
-generated_at_commit: c4651e40e
+generated_at_commit: 41f7f1303
 generated_at_date: 2026-12-22
 covers_paths: [exarch/src/card.rs, exarch/src/card/]
 ---
@@ -14,7 +14,7 @@ A card is a closed set of marks decoded once and drawn by one interpreter; this 
 - `decode.rs` — `value_to_card`, the one card decoder over the first-order `FOValue`, and `value_to_edit`, which reads an editor's surfaced diff as a `Change`. An unknown mark or role degrades to plain text. A bare known mark lifts into a one-mark card.
 - `encode.rs` — `encode_card`, the inverse of `value_to_card` on its image, and `encode_edit`. A pin reads back through it ([[invariants/a-pin-reads-back-as-it-renders|a-pin-reads-back-as-it-renders]]).
 - `value.rs` — the field readers the decoders share.
-- `diff.rs` — `Diff`, `Hunk`, `Row`, `Seg`; `Diff::between` is the one place two texts become hunks, cut at the source.
+- `diff.rs` — `Diff`, `Hunk`, `Row`, `Tag`, `Seg`; `Diff::between` is the one place two texts become hunks, cut at the source.
 - `change.rs` — `Change { path, outcome, diff }`, `Change::of` (a write observation to its change), `change_card`, `settled` ([[decisions/261006_a-file-change-is-one-fact|a-file-change-is-one-fact]]).
 - `observation.rs` — `Landed::of`, the one refinement of a core observation to what the host draws; `observation_card`, `observation_spans`, and the `Listing`s that group a burst's reads, greps and execs. Core's observation carries no mark ([[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]]).
 - `done.rs` — `settled_spans`, `settled_text`: a worker's completion as a rail line, not a card ([[design/endings|endings]]).

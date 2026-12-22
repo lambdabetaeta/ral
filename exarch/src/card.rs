@@ -34,7 +34,7 @@ pub(crate) mod testkit;
 mod value;
 
 pub use change::{Change, change_card};
-pub use diff::{Diff, Hunk, Row, Seg};
+pub use diff::{Diff, Hunk, Row, Seg, Tag};
 
 pub(crate) use change::settled;
 pub(crate) use decode::{value_to_card, value_to_edit};
@@ -80,6 +80,7 @@ impl Role {
 /// A run of text optionally carrying a nominal [`Role`] — never a magnitude,
 /// which is [`Measure`]'s and [`Mark::Diff`]'s work.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Span {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<Role>,
@@ -108,6 +109,7 @@ impl Span {
 /// a `log2` size bar.  What labels it is the position it sits in — a
 /// [`Measure`]'s label, or a [`Field`]'s.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Readout {
     pub value: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -136,9 +138,9 @@ impl Readout {
 /// The quantitative mark: a [`Readout`] standing on its own, so it carries the
 /// label nothing else supplies.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Measure {
     pub label: String,
-    #[serde(flatten)]
     pub readout: Readout,
 }
 
@@ -164,6 +166,7 @@ impl FieldVal {
 
 /// One `(label, value)` row of a [`Mark::Fields`] matrix.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Field {
     pub label: String,
     pub value: FieldVal,
@@ -175,7 +178,7 @@ pub struct Field {
 /// A kit may surface every variant; `Raw` is pre-formed bytes appended
 /// verbatim.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "mark", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Mark {
     Text { spans: Vec<Span> },
     Measure(Measure),

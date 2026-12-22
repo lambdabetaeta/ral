@@ -59,8 +59,6 @@ pub(crate) enum DecodeRefusal {
     Card(CardFailure),
     Note(NoteFailure),
     Via(ViaFailure),
-    SealSpelling(String),
-    Timestamp { text: String, detail: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,10 +128,6 @@ impl HostCause for DecodeRefusal {
             Self::Card(c) => c.describe(),
             Self::Note(c) => c.describe(),
             Self::Via(c) => c.describe(),
-            Self::SealSpelling(text) => {
-                format!("invalid seal {text:?}: expected exactly 16 lowercase hexadecimal digits")
-            }
-            Self::Timestamp { text, detail } => format!("invalid timestamp {text:?}: {detail}"),
         }
     }
 }

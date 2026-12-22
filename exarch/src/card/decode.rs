@@ -9,7 +9,7 @@ use ral_core::data::datum::untag;
 use ral_core::shell::runtime::WriteOutcome;
 
 use super::change::Change;
-use super::diff::{Diff, Hunk, Row, Seg};
+use super::diff::{Diff, Hunk, Row, Seg, Tag};
 use super::value::{count_field, items, record, shown, str_field};
 use super::{Card, Field, FieldVal, Mark, Measure, Readout, Role, Span};
 
@@ -205,11 +205,12 @@ fn decode_row(m: &FOValue) -> Row {
         .filter_map(record)
         .map(decode_seg)
         .collect();
-    match str_field(m, "tag").as_deref() {
-        Some("del") => Row::Del(segs),
-        Some("add") => Row::Add(segs),
-        _ => Row::Context(segs),
-    }
+    let tag = match str_field(m, "tag").as_deref() {
+        Some("del") => Tag::Del,
+        Some("add") => Tag::Add,
+        _ => Tag::Context,
+    };
+    Row { tag, segs }
 }
 
 fn decode_seg(m: &FOValue) -> Seg {

@@ -9,7 +9,8 @@ use super::{
     fold_transcripts, transcript_witness,
 };
 use crate::failure::{RecordLineFailure, RecordReadFailure, RecordingFailure, RecordingStage};
-use ral_core::fact::{DecodeFailure, JsonEncodeFailure, JsonSyntaxFailure};
+use ral_core::data::json::decode_structural;
+use ral_core::fact::{DecodeFailure, JsonSyntaxFailure};
 use ral_core::own::OwnDir;
 use ral_core::path::Visibility;
 use std::collections::BTreeMap;
@@ -73,9 +74,8 @@ impl PhysicalLine {
         number: u64,
         bytes: Range<u64>,
     ) -> Result<Self, Unsealed> {
-        let (at_unix_ms, line) = super::json::RawBody::read(sealed.body())
-            .and_then(|body| body.validate())
-            .map_err(Unsealed::Records)?;
+        let raw::Body { at_unix_ms, line } =
+            decode_structural(sealed.body()).map_err(Unsealed::Records)?;
         Ok(Self {
             number,
             bytes,
@@ -257,7 +257,7 @@ pub(super) fn read_lines<R: Read + Seek>(
 
 #[cfg(test)]
 pub(crate) fn commit_line(line: &Line) -> Vec<u8> {
-    seal(0, line).expect("a line serialises").1
+    seal(0, line).1
 }
 
 #[cfg(test)]
@@ -366,7 +366,7 @@ fn seal_next(written: Cursor, line: Line, at: u64) -> io::Result<(Vec<u8>, Physi
         .commit
         .checked_add(1)
         .ok_or_else(|| io::Error::other("run line number overflow"))?;
-    let body = encode(at, &line).map_err(io::Error::other)?;
+    let body = encode(at, &line);
     let (sum, mut bytes) = enclose(&body);
     bytes.push(b'\n');
     let start = written.end;

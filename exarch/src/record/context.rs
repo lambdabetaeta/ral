@@ -121,6 +121,7 @@ pub struct Eviction {
 
 /// The source agent and whole-line loci of a turn's records.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Pointer {
     pub source: AgentId,
     pub loci: Vec<Locus>,

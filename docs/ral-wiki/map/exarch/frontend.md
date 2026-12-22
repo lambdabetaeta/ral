@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 287073b08
+generated_at_commit: 41f7f1303
 generated_at_date: 2026-12-22
 covers_paths: [exarch/src/bus.rs, exarch/src/bus/channel.rs, exarch/src/bus/channel/, exarch/src/bus/emitter.rs, exarch/src/bus/post.rs, exarch/src/bus/run.rs, exarch/src/bus/seam.rs, exarch/src/bus/seam/, exarch/src/bus/session.rs, exarch/src/bus/session/, exarch/src/bus/stream.rs, exarch/src/bus/stream/, exarch/src/bus/signal.rs, exarch/src/bus/sink.rs, exarch/src/bus/sink/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
 ---
@@ -28,7 +28,7 @@ The flow is [[internals/session-record|session-record]]; the decisions are [[dec
 - `record.rs`: `Record` (`Control`, `Transcript`, `Display`, `Forensic`), the rows one agent writes (`LocalRow`, `Authored`, `Presentation`, `LocalControl`, `LocalTranscript`), `Lineage`, `Life`, `Sender`, `EnquiryAction`, `Transient`, `Recorded` with `Seq` and `Locus`, `Cursor` and `Commit`.
 - `record/decision.rs`: `Line` (a `Decision` or one agent's local rows), `Birth` and `BirthKind`, `Line::{apply, project}`, `Pre` and `Refusal`.
 - `record/decision/build.rs`: the builders on `Pre` and the opening policy, `opening_mail` and `opens`.
-- `record/log.rs`: `Log`, `Replay`, `Draft`, the physical lines, `Snapshot`, `LocusReader` and `Unavailable`; `record/log/raw.rs` seals and opens lines. `record/json.rs` and `record/json/` define the typed JSON codec, `RawBody` and the mirrors of a line.
+- `record/log.rs`: `Log`, `Replay`, `Draft`, the physical lines, `Snapshot`, `LocusReader` and `Unavailable`; `record/log/raw.rs` seals and opens lines. A line is read and written by its serde; `record/message.rs` is the one hand-written form, a model's message.
 - `record/forest.rs`: `Forest`, `Node` and `Forest::subtree`, the run's lineage and ID allocation.
 - `record/control.rs`: `ControlState::{open, step_local}`; `record/{mail,schedules,model}.rs` hold its `Mail`, `Schedules` and `Model`.
 - `record/recover.rs`: `scan`, `ValidatedTree`, `admit`, `plan` and `Recovery::commit` ([[internals/resume|resume]]).

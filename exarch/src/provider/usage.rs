@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 #[derive(Default, Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Usage {
     /// genai's `prompt_tokens`, which already includes both cache counts below;
     /// `ModelPricing::dollars` subtracts them before billing the remainder.

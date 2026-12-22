@@ -133,10 +133,8 @@ fn an_unknown_row_tag_degrades_to_context() {
     )) else {
         panic!("a diff mark");
     };
-    assert!(matches!(
-        diff.hunks[0].rows.as_slice(),
-        [Row::Context(_), Row::Context(_), Row::Add(_)]
-    ));
+    let tags: Vec<Tag> = diff.hunks[0].rows.iter().map(|row| row.tag).collect();
+    assert_eq!(tags, [Tag::Context, Tag::Context, Tag::Add]);
 }
 
 fn an_edit() -> Diff {

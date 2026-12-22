@@ -3,7 +3,7 @@
 use super::surface::SurfaceApplier;
 use super::*;
 use crate::bus::{Emitter, FleetBus, Run};
-use crate::card::{Change, Row};
+use crate::card::{Change, Row, Tag};
 use crate::record::{AgentId, Decision, Display, Record, Started};
 use ral_core::authority::grant::value::{FsTable, Grant};
 use ral_core::carrier::{IdentityTransport, Transport as _};
@@ -656,10 +656,10 @@ fn changes(records: &[Record]) -> Vec<Change> {
 /// A change's rows as a unified diff spells them.
 fn unified(change: &Change) -> Option<Vec<String>> {
     let spell = |row: &Row| {
-        let sign = match row {
-            Row::Context(_) => ' ',
-            Row::Del(_) => '-',
-            Row::Add(_) => '+',
+        let sign = match row.tag {
+            Tag::Context => ' ',
+            Tag::Del => '-',
+            Tag::Add => '+',
         };
         format!("{sign}{}", row.text())
     };

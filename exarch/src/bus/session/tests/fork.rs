@@ -29,7 +29,7 @@ fn refuses_at_scan(parent: &AgentLog, inherited: Inherited) {
     let record = parent.context().run_dir().read(RECORD).unwrap();
     drop(image.publish(RECORD, &record, Visibility::Private).unwrap());
     let line = Line::Decision(spawn(parent, AgentId::new(9), inherited));
-    assert_sealed_refusal(&image, 0, &line, "exact snapshot");
+    assert_sealed_refusal(&image, &line, "exact snapshot");
 }
 
 fn read_openings(log: &AgentLog, turns: &[u64]) -> Vec<String> {

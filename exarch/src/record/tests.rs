@@ -1,6 +1,5 @@
 use super::*;
 use ral_core::carrier::Disconnect;
-use ral_core::data::json::JsonFormat;
 use ral_core::fact::{ConnectionClosed, ConnectionFailure, ProtocolFailure, Reason};
 use ral_core::own::OwnDir;
 use ral_core::protocol::WireError;
@@ -24,26 +23,20 @@ pub(crate) fn sealed(body: &str) -> String {
     )
 }
 
-/// Seal `line` at `stamp` and append it to the run in `dir`; return the new
+/// Seal `line` and append it to the run in `dir`; return the new
 /// image and the line's number.
-fn append_sealed(dir: &OwnDir, stamp: u64, line: &Line) -> (Vec<u8>, u64) {
-    let body = json::RawBody::from_line(stamp, line)
-        .unwrap()
-        .encode(JsonFormat::Compact);
-    let body = std::str::from_utf8(&body).unwrap();
+fn append_sealed(dir: &OwnDir, line: &Line) -> (Vec<u8>, u64) {
     let mut image = dir.read(RECORD).unwrap();
     let number = image.split_inclusive(|b| *b == b'\n').count() as u64 + 1;
-    let sealed = sealed(body);
-    dir.append(RECORD)
-        .unwrap()
-        .write_all(sealed.as_bytes())
-        .unwrap();
-    image.extend_from_slice(sealed.as_bytes());
+    let mut sealed = commit_line(line);
+    sealed.push(b'\n');
+    dir.append(RECORD).unwrap().write_all(&sealed).unwrap();
+    image.extend_from_slice(&sealed);
     (image, number)
 }
 
-pub(crate) fn assert_sealed_refusal(dir: &OwnDir, stamp: u64, line: &Line, reason: &str) {
-    let (image, number) = append_sealed(dir, stamp, line);
+pub(crate) fn assert_sealed_refusal(dir: &OwnDir, line: &Line, reason: &str) {
+    let (image, number) = append_sealed(dir, line);
     let error = recover::scan(dir.open_update(RECORD).unwrap(), dir)
         .err()
         .expect("a sealed line the state does not allow must refuse");

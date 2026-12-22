@@ -10,6 +10,7 @@ use super::{Card, Mark, Role, Span};
 /// One file mutation: where, how it settled, and — where both sides were
 /// known as text — the change itself.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Change {
     pub path: String,
     pub outcome: WriteOutcome,

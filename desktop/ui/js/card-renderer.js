@@ -60,25 +60,26 @@ function renderMeasureMark(m) {
   const label = document.createElement("span");
   label.className = "measure-label";
   label.textContent = m.label;
-  row.append(label, ...measureValue(m));
+  row.append(label, ...measureValue(m.readout));
   return row;
 }
 
-function measureValue(m) {
+/** @param {Record<string, any>} readout */
+function measureValue({ value, max, unit }) {
   const meter = document.createElement("span");
   meter.className = "meter";
   const fill = document.createElement("span");
   fill.className = "meter-fill";
-  const pct = m.max
-    ? Math.min(100, 100 * m.value / m.max)
-    : Math.min(100, 100 * Math.log2(m.value + 1) / 32);
+  const pct = max
+    ? Math.min(100, 100 * value / max)
+    : Math.min(100, 100 * Math.log2(value + 1) / 32);
   fill.style.width = pct + "%";
   meter.appendChild(fill);
 
-  const readout = document.createElement("span");
-  readout.className = "measure-readout";
-  readout.textContent = String(m.value) + (m.max ? "/" + m.max : "") + (m.unit ? " " + m.unit : "");
-  return [meter, readout];
+  const text = document.createElement("span");
+  text.className = "measure-readout";
+  text.textContent = String(value) + (max ? "/" + max : "") + (unit ? " " + unit : "");
+  return [meter, text];
 }
 
 function renderFieldsMark(m) {
@@ -94,10 +95,10 @@ function renderFieldsMark(m) {
     value.className = "f-value";
     if (row.value && row.value.inline) {
       for (const span of row.value.inline) value.appendChild(roleSpan(span));
-    } else if (row.value && row.value.measure) {
+    } else if (row.value && row.value.readout) {
       const bare = document.createElement("div");
       bare.className = "measure-row";
-      bare.append(...measureValue(row.value.measure));
+      bare.append(...measureValue(row.value.readout));
       value.appendChild(bare);
     }
     grid.appendChild(value);

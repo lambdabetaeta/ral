@@ -241,6 +241,7 @@ impl Fact {
 /// What a result told the call it answers: how much it moved, and whether
 /// the run failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Verdict {
     pub lines: u32,
     pub failed: bool,

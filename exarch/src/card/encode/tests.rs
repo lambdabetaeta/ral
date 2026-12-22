@@ -1,5 +1,5 @@
 use super::super::decode::value_to_card;
-use super::super::diff::{Hunk, Row, Seg};
+use super::super::diff::{Hunk, Row, Seg, Tag};
 use super::*;
 
 fn round_trip(card: &Card) -> Card {
@@ -44,12 +44,21 @@ fn round_trips_every_mark_with_optionals() {
                     old: 7,
                     new: 9,
                     rows: vec![
-                        Row::Del(vec![Seg {
-                            emph: true,
-                            text: "x".into(),
-                        }]),
-                        Row::Add(vec![Seg::plain("y")]),
-                        Row::Context(vec![Seg::plain("z")]),
+                        Row {
+                            tag: Tag::Del,
+                            segs: vec![Seg {
+                                emph: true,
+                                text: "x".into(),
+                            }],
+                        },
+                        Row {
+                            tag: Tag::Add,
+                            segs: vec![Seg::plain("y")],
+                        },
+                        Row {
+                            tag: Tag::Context,
+                            segs: vec![Seg::plain("z")],
+                        },
                     ],
                 }],
                 added: 5,

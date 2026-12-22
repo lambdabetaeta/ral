@@ -18,6 +18,7 @@ pub(crate) struct Request<'a> {
 /// Per-selection reasoning and sampling controls. A `None` field sends no
 /// option at all, unlike `ReasoningEffort::Zero` — an explicit "no reasoning".
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Tuning {
     pub effort: Option<ReasoningEffort>,
     pub temperature: Option<f64>,

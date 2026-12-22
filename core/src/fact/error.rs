@@ -40,8 +40,8 @@ pub use state::{AmbientSetting, HookName, StateFailure};
 /// `pub` exports so `fact.rs` can re-export both globs without overlap.
 pub(crate) mod internal {
     pub(crate) use super::decode::{
-        Base64Failure, DecodeIntegerTarget, JsonNumberFault, JsonNumberTarget, JsonStringFailure,
-        LexicalPathFailure, NodeSort, OsStringPlatform, RowDefect, RowKind, VarSort,
+        Base64Failure, DecodeIntegerTarget, JsonNumberFault, JsonNumberTarget, LexicalPathFailure,
+        NodeSort, OsStringPlatform, RowDefect, RowKind, VarSort,
     };
     pub(crate) use super::denial::{SingleOrNested, Withholding};
     pub(crate) use super::evaluation::{

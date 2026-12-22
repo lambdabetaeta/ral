@@ -26,7 +26,7 @@ fn row(text: &str) -> Line {
 }
 
 fn encoded(at: u64, line: &Line) -> Vec<u8> {
-    let (_, mut bytes) = seal(at, line).unwrap();
+    let (_, mut bytes) = seal(at, line);
     bytes.push(b'\n');
     bytes
 }
@@ -126,14 +126,14 @@ fn a_deep_reply_round_trips_through_a_physical_line() {
 
 #[test]
 fn the_seal_covers_original_body_bytes_not_a_reencoding() {
-    let body = br#"{ "line" : {"kind":"local","agent":0,"rows":[{"forensic":{"error":{"text":"\u0062ravo"}}}]} , "at_unix_ms" : 18446744073709551615 }"#;
+    let body = br#"{ "line" : {"local":{"agent":0,"rows":[{"authored":{"present":{"forensic":{"error":{"text":"\u0062ravo"}}}}}]}} , "at_unix_ms" : 18446744073709551615 }"#;
     let bytes = raw::sealed_fixture(body);
     let sealed = unseal(&bytes).unwrap();
     assert_eq!(sealed.body().source(), body);
     assert_eq!(sealed.sum, Sum::of(body));
     let line = PhysicalLine::decode(&sealed, 1, 0..bytes.len() as u64).unwrap();
     let key = only(&line);
-    let (normalized, _) = seal(line.at_unix_ms(), line.line()).unwrap();
+    let (normalized, _) = seal(line.at_unix_ms(), line.line());
     assert_ne!(key.locus().sum(), normalized);
     assert!(matches!(key.value(), Record::Forensic(Forensic::Error { text }) if text == "bravo"));
 }
@@ -163,13 +163,13 @@ fn syntax_envelope_sum_and_records_refuse_in_that_order() {
     ));
     assert!(matches!(
         fault(&raw::sealed_fixture(
-            br#"{"at_unix_ms":0,"line":{"kind":"local","agent":0,"rows":[]}}"#
+            br#"{"at_unix_ms":0,"line":{"local":{"agent":0,"rows":[]}}}"#
         )),
         Unsealed::Records(_)
     ));
     assert!(matches!(
         fault(&raw::sealed_fixture(
-            br#"{"at_unix_ms":0,"line":{"kind":"local","agent":0,"rows":["job_opened"]}}"#
+            br#"{"at_unix_ms":0,"line":{"local":{"agent":0,"rows":["job_opened"]}}}"#
         )),
         Unsealed::Records(_)
     ));
@@ -263,7 +263,7 @@ fn a_locus_cannot_report_a_body_refusal_for_another_seal() {
     let dir = OwnDir::for_test("locus-foreign").unwrap();
     let path = dir.path().join(RECORD);
     let mut bytes =
-        raw::sealed_fixture(br#"{"at_unix_ms":0,"line":{"kind":"local","agent":0,"rows":[]}}"#);
+        raw::sealed_fixture(br#"{"at_unix_ms":0,"line":{"local":{"agent":0,"rows":[]}}}"#);
     let sum = unseal(&bytes).unwrap().sum;
     bytes.push(b'\n');
     let locus = Locus {

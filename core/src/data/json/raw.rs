@@ -45,7 +45,7 @@ impl RawFOValue {
     }
 }
 
-/// A data node's text, under either newtype name.
+/// A data node's text.
 struct Node;
 
 impl<'de> Visitor<'de> for Node {
@@ -78,17 +78,9 @@ impl Serialize for FOValue {
     }
 }
 
-impl FOValue {
-    /// The structural decoder rejects this newtype on all input because
-    /// `FOValue` validation uses serde's `custom` error channel.
-    pub(crate) const SERDE_NODE: &str = "ral::FOValue";
-}
-
-/// For serde's self-describing formats. Structural graphs use [`RawFOValue`].
 impl<'de> Deserialize<'de> for FOValue {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer
-            .deserialize_newtype_struct(Self::SERDE_NODE, Node)?
+        RawFOValue::deserialize(deserializer)?
             .validate()
             .map_err(de::Error::custom)
     }
@@ -418,15 +410,6 @@ pub struct RawDatum<T> {
     marker: PhantomData<fn() -> T>,
 }
 
-impl<T> RawDatum<T> {
-    pub fn new(value: RawFOValue) -> Self {
-        Self {
-            value,
-            marker: PhantomData,
-        }
-    }
-}
-
 impl<T: Datum> RawDatum<T> {
     /// # Errors
     /// Returns raw leaf failures or the canonical `Datum` validation failure.
@@ -434,6 +417,9 @@ impl<T: Datum> RawDatum<T> {
         T::decode(&self.value.validate()?)
     }
     pub fn from_datum(value: T) -> Self {
-        Self::new(RawFOValue::from_value(&value.encode()))
+        Self {
+            value: RawFOValue::from_value(&value.encode()),
+            marker: PhantomData,
+        }
     }
 }

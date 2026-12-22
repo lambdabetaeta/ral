@@ -5,7 +5,7 @@ use super::dial::Detail;
 use super::gauge::{grain_run, size_bar};
 use super::palette::{Col, LIME_HOT, RED_HOT, SLATE, card_span};
 use super::text::hang;
-use crate::card::{self, Change, Diff, Hunk, Row as DiffRow, Seg};
+use crate::card::{self, Change, Diff, Hunk, Seg, Tag};
 use ral_core::shell::runtime::WriteOutcome;
 use ratatui::{
     style::{Color, Modifier, Style},
@@ -165,17 +165,17 @@ fn hunk_max_lineno(h: &Hunk) -> u32 {
     let (mut old, mut new) = (h.old, h.new);
     let mut max = old.max(new);
     for row in &h.rows {
-        match row {
-            DiffRow::Context(_) => {
+        match row.tag {
+            Tag::Context => {
                 max = max.max(new);
                 old += 1;
                 new += 1;
             }
-            DiffRow::Del(_) => {
+            Tag::Del => {
                 max = max.max(old);
                 old += 1;
             }
-            DiffRow::Add(_) => {
+            Tag::Add => {
                 max = max.max(new);
                 new += 1;
             }
@@ -190,17 +190,18 @@ fn hunk_max_lineno(h: &Hunk) -> u32 {
 fn push_hunk(ls: &mut Vec<Line<'static>>, h: &Hunk, cols: DiffCols, cap: usize) -> usize {
     let (mut old, mut new) = (h.old, h.new);
     for row in h.rows.iter().take(cap) {
-        match row {
-            DiffRow::Context(segs) => {
+        let segs = &row.segs;
+        match row.tag {
+            Tag::Context => {
                 push_gutter_row(ls, cols, new, ' ', segs, SLATE, None);
                 old += 1;
                 new += 1;
             }
-            DiffRow::Del(segs) => {
+            Tag::Del => {
                 push_gutter_row(ls, cols, old, '-', segs, RED_HOT, Some(RED_HOT));
                 old += 1;
             }
-            DiffRow::Add(segs) => {
+            Tag::Add => {
                 push_gutter_row(ls, cols, new, '+', segs, LIME_HOT, Some(LIME_HOT));
                 new += 1;
             }

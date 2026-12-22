@@ -267,26 +267,26 @@ impl<'d, 'a> JsonRef<'d, 'a> {
 
     /// # Panics
     /// Only if a syntax-validated number token is not UTF-8.
-    pub fn number(self) -> Option<&'a str> {
+    pub(crate) fn number(self) -> Option<&'a str> {
         matches!(self.node().kind, JsonKind::Number)
             .then(|| std::str::from_utf8(self.source()).expect("validated number"))
     }
 
-    pub fn as_str(self) -> Option<&'d str> {
+    pub(crate) fn as_str(self) -> Option<&'d str> {
         match &self.node().kind {
             JsonKind::String(value) => Some(value),
             _ => None,
         }
     }
 
-    pub fn as_bool(self) -> Option<bool> {
+    pub(crate) fn as_bool(self) -> Option<bool> {
         match self.node().kind {
             JsonKind::Bool(value) => Some(value),
             _ => None,
         }
     }
 
-    pub fn items(self) -> Option<impl ExactSizeIterator<Item = Self> + 'd> {
+    pub(crate) fn items(self) -> Option<impl ExactSizeIterator<Item = Self> + 'd> {
         match &self.node().kind {
             JsonKind::Array(items) => Some(items.iter().map(move |id| self.child(*id))),
             _ => None,

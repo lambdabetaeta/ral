@@ -1,157 +1,126 @@
-//! Structured serde bridge for audited structural representations only.
+//! Serde over parsed JSON, every refusal typed or worded and at its path.
 
 use super::syntax::{JsonKind, JsonMember};
 use super::{JsonRef, RawFOValue, on_json_stack};
-use crate::data::FOValue;
 use crate::fact::{
     Count, CountRule, DecodeCause, DecodeFailure, JsonNumberFault, JsonNumberTarget, JsonShape,
-    JsonStringFailure, Projection,
+    Projection,
 };
-use serde::de::{self, DeserializeSeed, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor};
+use serde::de::{
+    self, DeserializeSeed, EnumAccess, Expected, MapAccess, SeqAccess, Unexpected, VariantAccess,
+    Visitor,
+};
 use serde::{Deserialize, Deserializer};
 use std::borrow::Cow;
 use std::fmt;
 
+/// A decode in progress; a newtype so that `DecodeFailure` is no serde error
+/// outside.
 #[derive(Debug)]
-enum Cause {
-    Ready(Box<DecodeCause>),
-    Type(JsonShape),
-    Length(usize),
-}
-
-#[derive(Debug)]
-struct Error {
-    path: Vec<Projection>,
-    cause: Cause,
-}
+struct Error(DecodeFailure);
 
 type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
-    fn ready(cause: DecodeCause) -> Self {
-        Self {
-            path: Vec::new(),
-            cause: Cause::Ready(Box::new(cause)),
-        }
+    fn new(cause: DecodeCause) -> Self {
+        Self(DecodeFailure::new(cause))
     }
-    fn at(mut self, step: Projection) -> Self {
-        self.path.insert(0, step);
-        self
-    }
-    fn finish(mut self, expected: &[JsonShape], length: Option<usize>) -> Self {
-        self.cause = Cause::Ready(match self.cause {
-            Cause::Ready(cause) => cause,
-            Cause::Type(found) => Box::new(DecodeCause::JsonShape {
-                expected: expected.to_vec(),
-                found,
-            }),
-            Cause::Length(got) => Box::new(DecodeCause::Length {
-                expected: CountRule::Exactly(Count::from(length.expect("cardinality context"))),
-                got: Count::from(got),
-            }),
-        });
-        self
-    }
-    fn portable(self) -> DecodeFailure {
-        let Cause::Ready(cause) = self.cause else {
-            panic!("JSON bridge lost the enclosing structural expectation")
-        };
-        DecodeFailure {
-            path: self.path,
-            cause,
-        }
+    fn at(self, step: Projection) -> Self {
+        Self(self.0.at(step))
     }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("structural JSON decoding failed")
+        self.0.fmt(f)
     }
 }
 impl std::error::Error for Error {}
 
+fn names(offered: &[&str]) -> Vec<String> {
+    offered.iter().map(|name| (*name).into()).collect()
+}
+
+/// Input may be a credential: name what was found, never quote it.
+fn found(unexpected: Unexpected<'_>) -> &'static str {
+    match unexpected {
+        Unexpected::Unit => JsonShape::Null.into(),
+        Unexpected::Bool(_) => JsonShape::Bool.into(),
+        Unexpected::Signed(_) | Unexpected::Unsigned(_) | Unexpected::Float(_) => {
+            JsonShape::Number.into()
+        }
+        Unexpected::Str(_) | Unexpected::Char(_) => JsonShape::String.into(),
+        Unexpected::Seq => JsonShape::Array.into(),
+        Unexpected::Map => JsonShape::Object.into(),
+        _ => "value",
+    }
+}
+
 impl de::Error for Error {
-    fn custom<T: fmt::Display>(_message: T) -> Self {
-        panic!("semantic serde custom error in an unaudited JSON representation")
+    /// `message` is the type's own reader's, which must not quote a secret.
+    fn custom<T: fmt::Display>(message: T) -> Self {
+        Self::new(DecodeCause::Refused(message.to_string()))
     }
-    fn invalid_type(unexpected: de::Unexpected<'_>, _expected: &dyn de::Expected) -> Self {
-        let found = match unexpected {
-            de::Unexpected::Unit => JsonShape::Null,
-            de::Unexpected::Bool(_) => JsonShape::Bool,
-            de::Unexpected::Signed(_) | de::Unexpected::Unsigned(_) | de::Unexpected::Float(_) => {
-                JsonShape::Number
-            }
-            de::Unexpected::Str(_) | de::Unexpected::Char(_) => JsonShape::String,
-            de::Unexpected::Seq => JsonShape::Array,
-            de::Unexpected::Map => JsonShape::Object,
-            _ => panic!("non-JSON visitor mismatch in an unaudited JSON representation"),
-        };
-        Self {
-            path: Vec::new(),
-            cause: Cause::Type(found),
-        }
+    fn invalid_type(unexpected: Unexpected<'_>, expected: &dyn Expected) -> Self {
+        Self::custom(format_args!(
+            "expected {expected}, got {}",
+            found(unexpected)
+        ))
     }
-    /// The audited representation may report this only for non-finite floats.
-    fn invalid_value(unexpected: de::Unexpected<'_>, _expected: &dyn de::Expected) -> Self {
-        match unexpected {
-            de::Unexpected::Float(float) if !float.is_finite() => {
-                Self::ready(DecodeCause::FiniteBits(Count::from_u64(float.to_bits())))
-            }
-            _ => panic!("semantic serde invalid_value in an unaudited JSON representation"),
-        }
+    fn invalid_value(unexpected: Unexpected<'_>, expected: &dyn Expected) -> Self {
+        Self::custom(format_args!(
+            "expected {expected}, got another {}",
+            found(unexpected)
+        ))
     }
-    fn invalid_length(len: usize, _expected: &dyn de::Expected) -> Self {
-        Self {
-            path: Vec::new(),
-            cause: Cause::Length(len),
-        }
+    fn invalid_length(len: usize, expected: &dyn Expected) -> Self {
+        Self::custom(format_args!("expected {expected}, got {len}"))
     }
     fn missing_field(field: &'static str) -> Self {
-        Self::ready(DecodeCause::MissingField(field.into()))
+        Self::new(DecodeCause::MissingField(field.into()))
     }
     fn duplicate_field(field: &'static str) -> Self {
-        Self::ready(DecodeCause::DuplicateField(field.into()))
+        Self::new(DecodeCause::DuplicateField(field.into()))
     }
     fn unknown_field(field: &str, expected: &'static [&'static str]) -> Self {
-        Self::ready(DecodeCause::UnknownField {
+        Self::new(DecodeCause::UnknownField {
             field: field.into(),
-            offered: expected.iter().map(|s| (*s).into()).collect(),
+            offered: names(expected),
         })
     }
     fn unknown_variant(variant: &str, expected: &'static [&'static str]) -> Self {
-        Self::ready(DecodeCause::UnknownTag {
+        Self::new(DecodeCause::UnknownTag {
             tag: variant.into(),
-            offered: expected.iter().map(|s| (*s).into()).collect(),
+            offered: names(expected),
         })
     }
 }
 
-/// Decode an audited structural raw graph.
+/// Decode through `T`'s serde, at any depth of data.
 ///
-/// Only use for structural raw graphs with no semantic serde validators,
-/// buffered tagging, flattening, or untagged replay. Semantic serde `custom`
-/// errors are not a fallback: they violate this audited structural contract.
+/// An internally tagged, untagged or flattened type reads on the native stack
+/// instead, through serde's buffer.
 ///
 /// # Errors
-/// Returns a typed structural mismatch with its logical path.
+/// The first mismatch or refusal, with its path.
 pub fn decode_structural<'a, T: Deserialize<'a>>(
     value: JsonRef<'_, 'a>,
 ) -> std::result::Result<T, DecodeFailure> {
-    T::deserialize(serde_stacker::Deserializer::new(Decoder(value))).map_err(Error::portable)
+    T::deserialize(serde_stacker::Deserializer::new(Decoder(value))).map_err(|error| error.0)
 }
 
 #[derive(Clone, Copy)]
 struct Decoder<'d, 'a>(JsonRef<'d, 'a>);
 
 fn wrong(value: JsonRef<'_, '_>, expected: &[JsonShape]) -> Error {
-    Error::ready(DecodeCause::JsonShape {
+    Error::new(DecodeCause::JsonShape {
         expected: expected.to_vec(),
         found: value.shape(),
     })
 }
 
 fn length(expected: usize, got: usize) -> Error {
-    Error::ready(DecodeCause::Length {
+    Error::new(DecodeCause::Length {
         expected: CountRule::Exactly(Count::from(expected)),
         got: Count::from(got),
     })
@@ -175,7 +144,7 @@ pub(super) fn number_failure(text: &str, target: JsonNumberTarget) -> DecodeCaus
 }
 
 fn number_error(text: &str, target: JsonNumberTarget) -> Error {
-    Error::ready(number_failure(text, target))
+    Error::new(number_failure(text, target))
 }
 
 macro_rules! number {
@@ -187,9 +156,7 @@ macro_rules! number {
                 .ok_or_else(|| wrong(self.0, &[JsonShape::Number]))?;
             let value: $ty = serde_json::from_str(text)
                 .map_err(|_| number_error(text, JsonNumberTarget::$target))?;
-            visitor
-                .$visit(value)
-                .map_err(|e: Error| e.finish(&[JsonShape::Number], None))
+            visitor.$visit(value)
         }
     };
 }
@@ -199,16 +166,19 @@ impl<'a> Decoder<'_, 'a> {
         let JsonKind::Array(items) = &self.0.node().kind else {
             return Err(wrong(self.0, &[JsonShape::Array]));
         };
+        if let Some(expected) = expected
+            && expected != items.len()
+        {
+            return Err(length(expected, items.len()));
+        }
         let mut access = Sequence {
             parent: self.0,
             items,
             at: 0,
         };
-        let value = visitor
-            .visit_seq(&mut access)
-            .map_err(|e: Error| e.finish(&[JsonShape::Array], expected))?;
+        let value = visitor.visit_seq(&mut access)?;
         if access.at != items.len() {
-            return Err(length(expected.unwrap_or(access.at), items.len()));
+            return Err(length(access.at, items.len()));
         }
         Ok(value)
     }
@@ -221,14 +191,11 @@ impl<'a> Decoder<'_, 'a> {
             members,
             at: 0,
         };
-        let value = visitor
-            .visit_map(&mut access)
-            .map_err(|e: Error| e.finish(&[JsonShape::Object], None))?;
-        assert_eq!(
-            access.at,
-            members.len(),
-            "structural visitor must consume its object"
-        );
+        let value = visitor.visit_map(&mut access)?;
+        // `serde_json::Value` reads no further than its raw-value key.
+        if access.at != members.len() {
+            return Err(length(access.at, members.len()));
+        }
         Ok(value)
     }
     fn text<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value> {
@@ -240,17 +207,10 @@ impl<'a> Decoder<'_, 'a> {
 }
 
 fn visit_text<'a, V: Visitor<'a>>(text: &Cow<'a, str>, visitor: V) -> Result<V::Value> {
-    let result = match text {
+    match text {
         Cow::Borrowed(text) => visitor.visit_borrowed_str(text),
         Cow::Owned(text) => visitor.visit_str(text),
-    };
-    result.map_err(|e: Error| {
-        if matches!(text, Cow::Owned(_)) && matches!(e.cause, Cause::Type(JsonShape::String)) {
-            Error::ready(DecodeCause::JsonString(JsonStringFailure::BorrowedRequired))
-        } else {
-            e.finish(&[JsonShape::String], None)
-        }
-    })
+    }
 }
 
 impl<'a> Deserializer<'a> for Decoder<'_, 'a> {
@@ -264,14 +224,13 @@ impl<'a> Deserializer<'a> for Decoder<'_, 'a> {
                 let text = self.0.number().expect("number node");
                 let value: serde_json::Number = serde_json::from_str(text)
                     .map_err(|_| number_error(text, JsonNumberTarget::F64))?;
-                let result = if let Some(n) = value.as_u64() {
+                if let Some(n) = value.as_u64() {
                     visitor.visit_u64(n)
                 } else if let Some(n) = value.as_i64() {
                     visitor.visit_i64(n)
                 } else {
                     visitor.visit_f64(value.as_f64().expect("JSON number"))
-                };
-                result.map_err(|e: Error| e.finish(&[JsonShape::Number], None))
+                }
             }
             JsonKind::String(_) => self.text(visitor),
             JsonKind::Array(_) => self.sequence(visitor, None),
@@ -283,9 +242,7 @@ impl<'a> Deserializer<'a> for Decoder<'_, 'a> {
             .0
             .as_bool()
             .ok_or_else(|| wrong(self.0, &[JsonShape::Bool]))?;
-        visitor
-            .visit_bool(value)
-            .map_err(|e: Error| e.finish(&[JsonShape::Bool], None))
+        visitor.visit_bool(value)
     }
     number!(deserialize_i8, i8, visit_i8, I8);
     number!(deserialize_i16, i16, visit_i16, I16);
@@ -333,9 +290,7 @@ impl<'a> Deserializer<'a> for Decoder<'_, 'a> {
         if self.0.shape() != JsonShape::Null {
             return Err(wrong(self.0, &[JsonShape::Null]));
         }
-        visitor
-            .visit_unit()
-            .map_err(|e: Error| e.finish(&[JsonShape::Null], None))
+        visitor.visit_unit()
     }
     fn deserialize_unit_struct<V: Visitor<'a>>(
         self,
@@ -344,8 +299,7 @@ impl<'a> Deserializer<'a> for Decoder<'_, 'a> {
     ) -> Result<V::Value> {
         self.deserialize_unit(visitor)
     }
-    /// Passes [`RawFOValue::NODE`] through as text for [`RawFOValue::validate`]
-    /// and rejects [`FOValue::SERDE_NODE`] on all input.
+    /// A data node is delivered as its text, whatever its depth.
     fn deserialize_newtype_struct<V: Visitor<'a>>(
         self,
         name: &'static str,
@@ -356,11 +310,6 @@ impl<'a> Deserializer<'a> for Decoder<'_, 'a> {
                 std::str::from_utf8(self.0.source()).expect("a validated JSON node is UTF-8");
             return visitor.visit_borrowed_str(text);
         }
-        assert_ne!(
-            name,
-            FOValue::SERDE_NODE,
-            "a structural graph names `FOValue`, whose serde refuses through `custom`: name `RawFOValue` and validate it"
-        );
         visitor.visit_newtype_struct(self)
     }
     fn deserialize_seq<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value> {
@@ -383,14 +332,10 @@ impl<'a> Deserializer<'a> for Decoder<'_, 'a> {
     fn deserialize_struct<V: Visitor<'a>>(
         self,
         _name: &'static str,
-        fields: &'static [&'static str],
+        _fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value> {
-        match self.0.shape() {
-            JsonShape::Array => self.sequence(visitor, Some(fields.len())),
-            JsonShape::Object => self.object(visitor),
-            _ => Err(wrong(self.0, &[JsonShape::Array, JsonShape::Object])),
-        }
+        self.object(visitor)
     }
     fn deserialize_enum<V: Visitor<'a>>(
         self,
@@ -454,7 +399,7 @@ impl<'a> MapAccess<'a> for &mut Object<'_, 'a> {
         })
         .map(Some)
         .map_err(|e| {
-            if matches!(&e.cause, Cause::Ready(cause) if matches!(cause.as_ref(), DecodeCause::UnknownField { .. })) {
+            if matches!(*e.0.cause, DecodeCause::UnknownField { .. }) {
                 e
             } else {
                 e.at(Projection::Field(member.name.to_string()))
@@ -499,28 +444,28 @@ impl<'a> VariantAccess<'a> for Enumeration<'_, 'a> {
     fn newtype_variant_seed<T: DeserializeSeed<'a>>(self, seed: T) -> Result<T::Value> {
         let value = self
             .payload
-            .ok_or_else(|| Error::ready(DecodeCause::MissingPayload(self.tag.to_string())))?;
+            .ok_or_else(|| Error::new(DecodeCause::MissingPayload(self.tag.to_string())))?;
         on_json_stack(|| seed.deserialize(Decoder(value)))
             .map_err(|e| e.at(Projection::Payload(self.tag.to_string())))
     }
     fn tuple_variant<V: Visitor<'a>>(self, len: usize, visitor: V) -> Result<V::Value> {
         let value = self
             .payload
-            .ok_or_else(|| Error::ready(DecodeCause::MissingPayload(self.tag.to_string())))?;
+            .ok_or_else(|| Error::new(DecodeCause::MissingPayload(self.tag.to_string())))?;
         Decoder(value)
             .sequence(visitor, Some(len))
             .map_err(|e| e.at(Projection::Payload(self.tag.to_string())))
     }
     fn struct_variant<V: Visitor<'a>>(
         self,
-        fields: &'static [&'static str],
+        _fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value> {
         let value = self
             .payload
-            .ok_or_else(|| Error::ready(DecodeCause::MissingPayload(self.tag.to_string())))?;
+            .ok_or_else(|| Error::new(DecodeCause::MissingPayload(self.tag.to_string())))?;
         Decoder(value)
-            .deserialize_struct("", fields, visitor)
+            .object(visitor)
             .map_err(|e| e.at(Projection::Payload(self.tag.to_string())))
     }
 }
@@ -564,7 +509,7 @@ macro_rules! numeric_key {
             bytes.extend_from_slice(b":null}");
             let PrimitiveKey(value): PrimitiveKey<$ty> =
                 serde_json::from_slice(&bytes).map_err(|_| {
-                    Error::ready(DecodeCause::JsonMapKey {
+                    Error::new(DecodeCause::JsonMapKey {
                         text: self.text.to_string(),
                         lexeme: std::str::from_utf8(self.source)
                             .expect("validated JSON map key")
@@ -572,9 +517,7 @@ macro_rules! numeric_key {
                         target: JsonNumberTarget::$target,
                     })
                 })?;
-            visitor
-                .$visit(value)
-                .map_err(|e: Error| e.finish(&[JsonShape::String], None))
+            visitor.$visit(value)
         }
     };
 }
@@ -599,7 +542,7 @@ impl<'a> Deserializer<'a> for Key<'_, 'a> {
         match self.source {
             b"\"true\"" => visitor.visit_bool(true),
             b"\"false\"" => visitor.visit_bool(false),
-            _ => Err(Error::ready(DecodeCause::JsonShape {
+            _ => Err(Error::new(DecodeCause::JsonShape {
                 expected: vec![JsonShape::Bool],
                 found: JsonShape::String,
             })),

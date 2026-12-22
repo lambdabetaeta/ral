@@ -18,9 +18,9 @@ mod decision;
 pub mod fault;
 mod forest;
 pub(crate) mod inflight;
-pub(crate) mod json;
 mod log;
 mod mail;
+mod message;
 mod model;
 mod non_empty;
 pub(crate) mod recover;
@@ -172,11 +172,7 @@ impl AgentState {
 }
 
 /// One fact a session recorded, in one of four classes.
-///
-/// Externally tagged, as is each class: an internally tagged enum buffers
-/// through serde's `Content`, whose replay recurses natively, so the log
-/// could not read back a value as deep as it wrote.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub enum Record {
     Transcript(Transcript),
     Control(Control),
@@ -221,8 +217,7 @@ impl Control {
 }
 
 /// What a reader sees happen to an agent's mail, schedules, model and life.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Debug, Clone, Serialize)]
 pub enum Control {
     /// The head of every log and nowhere else.
     SessionStarted {
@@ -281,8 +276,7 @@ pub struct Started {
     pub grants: ral_core::protocol::RecordedGrants,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Lineage {
     Found { resumable: bool },
     Helper { parent: AgentId },
@@ -329,18 +323,15 @@ impl PostId {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Post {
     pub sender: Sender,
     pub text: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Sender {
     Human {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         preface: Option<String>,
     },
     Agent {
@@ -399,8 +390,7 @@ pub enum ScheduleOrigin {
 }
 
 /// What was said in the conversation and done to it; the `Context` folds it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Debug, Clone, Serialize)]
 pub enum Transcript {
     /// The system prompt every later request goes out under, until the next.
     System {
@@ -412,7 +402,6 @@ pub enum Transcript {
         text: String,
         voice: Voice,
         /// The harness's, read by the model ahead of `text`; no view shows it.
-        #[serde(skip_serializing_if = "Option::is_none")]
         preface: Option<String>,
     },
     /// A user line extending the newest turn: a steering line, or a nudge
@@ -421,7 +410,6 @@ pub enum Transcript {
         text: String,
         voice: Voice,
         /// As a prompt's.
-        #[serde(skip_serializing_if = "Option::is_none")]
         preface: Option<String>,
     },
     /// A harness-authored message opening a turn of its own: the resume note.
@@ -707,28 +695,32 @@ impl Stage {
 }
 
 /// The rows of a line that carry no fact: what a decision may take beside it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Presentation {
     Display(Display),
     Forensic(Forensic),
 }
 
 /// Who may post without a decision.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum LocalSender {
     Human { preface: Option<String> },
     Surface,
     Command(Verb),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LocalPost {
     pub sender: LocalSender,
     pub text: String,
 }
 
 /// The control rows one agent writes alone; see [`Control`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum LocalControl {
     JobOpened,
     JobSettled { job: JobId, stopped: bool },
@@ -742,7 +734,8 @@ pub enum LocalControl {
 }
 
 /// The transcript rows one agent writes alone; see [`Transcript`].
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum LocalTranscript {
     System {
         text: String,
@@ -760,6 +753,7 @@ pub enum LocalTranscript {
     },
     AssistantMessage {
         turn: u64,
+        #[serde(with = "message")]
         message: ChatMessage,
         stop_reason: Option<String>,
     },
@@ -774,14 +768,16 @@ pub enum LocalTranscript {
 }
 
 /// What an emitter may write.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Authored {
     Transcript(LocalTranscript),
     Present(Presentation),
 }
 
 /// One row of a local line.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LocalRow {
     Control(LocalControl),
     Authored(Authored),
@@ -926,7 +922,8 @@ pub struct Resumed {
 ///
 /// The table is turn by turn under the parent's own ids, each row carrying
 /// the address that makes it readable whoever recorded it first.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Inherited {
     /// The parent's table at the fork, each row beside the address its
     /// transcript copy lies at.
@@ -985,6 +982,7 @@ pub enum Transient {
 /// One tool result as the model sees it: the rendered, per-section-capped
 /// string, never the raw stdout or stderr bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ToolResult {
     pub id: String,
     pub content: String,
@@ -1060,6 +1058,7 @@ impl TurnKind {
 
 /// What a repair spent of the consecutive-repair budget, as the record keeps it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Spent {
     pub used: u32,
     pub max: u32,
@@ -1068,6 +1067,7 @@ pub struct Spent {
 /// A record's place in the log: its commit (the line it was appended in,
 /// counted from 1) and its index there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Seq {
     // Declaration order is the derived lexicographic order.
     commit: u64,
@@ -1171,6 +1171,7 @@ impl<'de> Deserialize<'de> for Sum {
 /// Where one record lives: its [`Seq`], and the byte range and [`Sum`] of
 /// its line, so a stale range fails rather than answering with a neighbour.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 #[must_use]
 pub struct Locus {
     seq: Seq,

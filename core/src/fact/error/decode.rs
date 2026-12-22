@@ -97,13 +97,6 @@ pub enum JsonNumberFault {
 }
 label!(JsonNumberFault);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
-pub enum JsonStringFailure {
-    BorrowedRequired,
-}
-label!(JsonStringFailure);
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(
     clippy::enum_variant_names,
@@ -274,7 +267,6 @@ pub enum DecodeCause {
         lexeme: String,
         target: JsonNumberTarget,
     },
-    JsonString(JsonStringFailure),
     JsonSyntax(JsonSyntaxFailure),
     Base64(Base64Failure),
     FiniteBits(Count),
@@ -343,6 +335,8 @@ pub enum DecodeCause {
         bound: Vec<String>,
         schemed: Vec<String>,
     },
+    /// A type's own reader refused, in its words.
+    Refused(String),
     Host(Box<HostFailure>),
 }
 variant!(DecodeCause {
@@ -362,7 +356,6 @@ variant!(DecodeCause {
     JsonShape { expected: "expected", found: "found" }: "json-shape",
     JsonNumber { text: "text", target: "target", cause: "cause" }: "json-number",
     JsonMapKey { text: "text", lexeme: "lexeme", target: "target" }: "json-map-key",
-    JsonString(JsonStringFailure): "json-string",
     JsonSyntax(JsonSyntaxFailure): "json-syntax",
     Base64(Base64Failure): "base64",
     FiniteBits(Count): "finite-bits",
@@ -383,6 +376,7 @@ variant!(DecodeCause {
     UnguardedCycle { sort: "sort", id: "id" }: "unguarded-cycle",
     VariableConflict { sort: "sort", var: "var" }: "variable-conflict",
     SchemeNames { bound: "bound", schemed: "schemed" }: "scheme-names",
+    Refused(String): "refused",
     Host(Box<HostFailure>): "host",
 });
 
@@ -456,9 +450,6 @@ impl DecodeCause {
                 "JSON map key {text:?} (token {lexeme:?}) cannot decode as {}: expected an unescaped numeric spelling valid for this type",
                 <&str>::from(*target)
             ),
-            Self::JsonString(JsonStringFailure::BorrowedRequired) => {
-                "JSON string requires borrowing but contains escapes".into()
-            }
             Self::JsonSyntax(c) => c.describe(),
             Self::Base64(c) => c.describe(),
             Self::FiniteBits(bits) => format!("IEEE bits {bits} do not represent a finite float"),
@@ -562,6 +553,7 @@ impl DecodeCause {
                     list(schemed)
                 )
             }
+            Self::Refused(why) => why.clone(),
             Self::Host(host) => host.message().to_owned(),
         }
     }

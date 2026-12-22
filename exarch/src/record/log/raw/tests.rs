@@ -1,0 +1,737 @@
+//! What a line holds reads back as it was written, or is refused where it is wrong.
+
+use super::super::PhysicalLine;
+use super::*;
+use crate::card::{self, Card, Change, Diff, Field, FieldVal, Hunk, Mark, Measure, Readout};
+use crate::card::{Row, Seg, Tag};
+use crate::failure::{
+    CredentialCause, CredentialFailure, CredentialService, ProviderStop, RecordingFailure,
+    RetryableProviderCause, ServiceCause, ServiceFailure, ServiceOperation, StreamTimeoutKind,
+};
+use crate::provider::{CancelSite, CutShort, Limit, ProviderError, Refusal, Tuning, Usage, Via};
+use crate::record::context::Linked;
+use crate::record::tests::{DEEP, on_a_tiny_stack};
+use crate::record::*;
+use genai::ModelIden;
+use genai::adapter::AdapterKind;
+use genai::chat::{
+    Binary, ChatMessage, ContentPart, CustomPart, MessageContent, MessageOptions, ToolCall,
+    ToolResponse,
+};
+use ral_core::carrier::Disconnect;
+use ral_core::data::FOValue;
+use ral_core::fact::{
+    ConnectionClosed, ConnectionFailure, Done, ErrorFact, ProtocolPeer, Reason, StateFailure,
+    WriteOutcome,
+};
+use ral_core::protocol::{RecordedGrants, WireError};
+
+fn reads_back(line: &Line) {
+    let (_, bytes) = seal(0, line);
+    let back = PhysicalLine::parse(1, 0..bytes.len() as u64, &bytes)
+        .unwrap_or_else(|error| panic!("{line:?}: {error:?}"));
+    assert_eq!(format!("{:?}", back.line()), format!("{line:?}"));
+}
+
+fn rows(rows: impl IntoIterator<Item = impl Into<LocalRow>>) {
+    for row in rows {
+        reads_back(&Line::Local {
+            agent: AgentId::new(7),
+            rows: NonEmpty::one(row.into()),
+        });
+    }
+}
+
+fn says(parts: Vec<ContentPart>) -> ChatMessage {
+    ChatMessage::assistant(MessageContent::from_parts(parts))
+        .with_options(MessageOptions::default())
+}
+
+fn assistant(message: ChatMessage) -> LocalTranscript {
+    LocalTranscript::AssistantMessage {
+        turn: u64::MAX,
+        message,
+        stop_reason: Some("stop".into()),
+    }
+}
+
+fn custom(model_iden: Option<ModelIden>) -> ContentPart {
+    ContentPart::Custom(CustomPart {
+        model_iden,
+        data: serde_json::json!({"x": [true, null, "text", u64::MAX, 1.5]}),
+    })
+}
+
+#[test]
+fn record_json_a_part_that_names_its_model_reads_back() {
+    let model = ModelIden::new(AdapterKind::OpenAI, r#"a "b""#);
+    rows([Authored::Transcript(assistant(says(vec![custom(Some(
+        model,
+    ))])))]);
+}
+
+#[test]
+fn every_local_row_reads_back() {
+    let parts = vec![
+        ContentPart::Text("text".into()),
+        ContentPart::Binary(Binary::from_base64("image/png", "AA==", None)),
+        ContentPart::Binary(Binary::from_url("image/png", "url", Some("name".into()))),
+        ContentPart::ToolCall(ToolCall {
+            call_id: "id".into(),
+            fn_name: "fn".into(),
+            fn_arguments: serde_json::json!({"z": u64::MAX, "a": null}),
+            thought_signatures: Some(vec!["signature".into()]),
+        }),
+        ContentPart::ToolResponse(ToolResponse::new("id", "result")),
+        ContentPart::ThoughtSignature("thought".into()),
+        ContentPart::ReasoningContent("reasoning".into()),
+        custom(None),
+    ];
+    let eviction = Eviction {
+        span: Span::new(1, u64::MAX).unwrap(),
+        note: Some("note".into()),
+        by: EditAuthority::Model,
+    };
+    rows(
+        [
+            LocalTranscript::System { text: "s".into() },
+            LocalTranscript::UserPrompt {
+                turn: 1,
+                text: "prompt".into(),
+                voice: Voice::Human,
+                preface: None,
+            },
+            LocalTranscript::Steering {
+                text: "steer".into(),
+                voice: Voice::Harness,
+                preface: Some("changed".into()),
+            },
+            assistant(says(parts)),
+            LocalTranscript::ToolDispatched { id: "call".into() },
+            LocalTranscript::ToolResult(ToolResult {
+                id: "call".into(),
+                content: "result".into(),
+            }),
+            LocalTranscript::Evicted(eviction),
+            LocalTranscript::Rewound { anchor: 1 },
+        ]
+        .map(Authored::Transcript),
+    );
+
+    let verbs = [
+        Verb::New { name: None },
+        Verb::Branch {
+            name: Some("other".into()),
+        },
+        Verb::Context,
+        Verb::Resources,
+        Verb::Clear,
+        Verb::Evict,
+        Verb::Rewind(3),
+        Verb::Close,
+        Verb::Model,
+    ];
+    let senders = [
+        LocalSender::Human { preface: None },
+        LocalSender::Human {
+            preface: Some("changed".into()),
+        },
+        LocalSender::Surface,
+    ]
+    .into_iter()
+    .chain(verbs.map(LocalSender::Command));
+    rows(senders.map(|sender| {
+        LocalControl::Posted(LocalPost {
+            sender,
+            text: "text".into(),
+        })
+    }));
+    let scheduled = |origin| LocalControl::Scheduled {
+        label: "wake".into(),
+        schedule: Schedule {
+            prompt: "prompt".into(),
+            trigger: "tomorrow".into(),
+            cron: Some("* * * * *".into()),
+            next_unix_ms: 0,
+            fires: u64::MAX,
+            origin,
+        },
+    };
+    rows([
+        LocalControl::JobOpened,
+        LocalControl::JobSettled {
+            job: JobId(1),
+            stopped: true,
+        },
+        LocalControl::Taken {
+            posts: NonEmpty::one(PostId(1)),
+        },
+        LocalControl::Withdrawn {
+            posts: NonEmpty::one(PostId(2)),
+        },
+        scheduled(ScheduleOrigin::Agent),
+        scheduled(ScheduleOrigin::ProviderReset),
+        LocalControl::Unscheduled {
+            label: "wake".into(),
+        },
+        LocalControl::ModelChanged {
+            selected: Selected::for_test("m"),
+        },
+        LocalControl::WindowNarrowed {
+            model: "m".into(),
+            context_window: u64::MAX,
+        },
+    ]);
+    rows(
+        displays()
+            .into_iter()
+            .map(Presentation::Display)
+            .map(Authored::Present),
+    );
+    rows(
+        forensics()
+            .into_iter()
+            .map(Presentation::Forensic)
+            .map(Authored::Present),
+    );
+}
+
+fn wire() -> WireError {
+    WireError {
+        reason: Reason::State(Box::new(StateFailure::NoEnquiryHandler)),
+        context: Some("context".into()),
+        hints: vec!["hint".into()],
+    }
+}
+
+fn causes() -> [Cause; 5] {
+    [
+        Cause::Ended,
+        Cause::ProviderStopped(ProviderStop::ContentFilter("blocked".into())),
+        Cause::Restarted,
+        Cause::Refused(wire()),
+        Cause::Panicked("evidence".into()),
+    ]
+}
+
+fn statuses<V: Clone>(value: V) -> impl Iterator<Item = Status<V>> {
+    [Status::Replied(value), Status::Stopped]
+        .into_iter()
+        .chain(causes().map(Status::Failed))
+}
+
+fn card() -> Card {
+    let row = |tag, emph| Row {
+        tag,
+        segs: vec![Seg {
+            emph,
+            text: "text".into(),
+        }],
+    };
+    let readout = Readout {
+        value: u32::MAX,
+        max: Some(u32::MAX),
+        unit: Some("bytes".into()),
+    };
+    Card(vec![
+        Mark::Text {
+            spans: vec![
+                card::Span::new(card::Role::Strong, "title"),
+                card::Span::plain("x"),
+            ],
+        },
+        Mark::Measure(Measure {
+            label: "count".into(),
+            readout: readout.clone(),
+        }),
+        Mark::Fields {
+            rows: [FieldVal::Inline(vec![]), FieldVal::Readout(readout)]
+                .map(|value| Field {
+                    label: "field".into(),
+                    value,
+                })
+                .into(),
+        },
+        Mark::Diff {
+            path: "file".into(),
+            diff: Diff {
+                hunks: vec![Hunk {
+                    old: 1,
+                    new: 2,
+                    rows: vec![
+                        row(Tag::Context, false),
+                        row(Tag::Del, false),
+                        row(Tag::Add, true),
+                    ],
+                }],
+                added: 4,
+                removed: 1,
+            },
+        },
+        Mark::Raw {
+            bytes: vec![0, 255],
+        },
+    ])
+}
+
+fn displays() -> Vec<Display> {
+    let done = |outcome| Display::Done {
+        id: Some(u64::MAX),
+        title: "done".into(),
+        elapsed_ms: Some(1),
+        outcome,
+    };
+    let error = ErrorFact::new(wire().reason, "op".into(), ral_core::test_helper::site());
+    let span_row = |location| SpanRow {
+        span: Span::single(1),
+        role: Role::User,
+        kind: ItemKind::Eviction,
+        label: "span".into(),
+        bytes: usize::MAX,
+        location,
+    };
+    let mut displays = vec![
+        Display::Thinking { text: "t".into() },
+        Display::Answer { text: "a".into() },
+        Display::ToolCall {
+            tool: "ral".into(),
+            cmd: "cmd".into(),
+            summary: None,
+        },
+        Display::HarnessCall {
+            verb: EnquiryAction::ContextEvict,
+            subject: Some("s".into()),
+            payload: "p".into(),
+            failed: true,
+        },
+        Display::Verdict {
+            call: BlockId::new(Seq::new(1, 0)),
+            verdict: Verdict {
+                lines: u32::MAX,
+                failed: false,
+            },
+        },
+        Display::Observation {
+            value: FOValue::Float {
+                value: ral_core::data::Finite::new(1.5).unwrap(),
+            },
+            deferred: false,
+        },
+        Display::Change {
+            change: Change {
+                path: "file".into(),
+                outcome: WriteOutcome::Failed,
+                diff: None,
+            },
+            deferred: true,
+        },
+        Display::Card { card: card() },
+        done(Done::Ok(())),
+        done(Done::Err(error.record())),
+        Display::Context {
+            rows: [
+                Location::Resident,
+                Location::Evicted(Span::new(1, 9).unwrap()),
+                Location::Withdrawn,
+            ]
+            .map(span_row)
+            .into(),
+        },
+    ];
+    displays.extend(statuses(()).map(|outcome| Display::SubagentDone {
+        name: "child".into(),
+        outcome,
+        elapsed_ms: u64::MAX,
+    }));
+    displays
+}
+
+fn service() -> ServiceFailure {
+    ServiceFailure {
+        service: "service".into(),
+        operation: ServiceOperation::Chat,
+        context: vec![],
+        cause: Box::new(ServiceCause::StreamTimeout(StreamTimeoutKind::Read)),
+    }
+}
+
+fn provider_errors() -> Vec<ProviderError> {
+    let at = "2026-11-10T03:00:00Z".parse().unwrap();
+    let refused = |resets_at| Refusal::held(Limit::Allowance, resets_at, at, "service", "model");
+    vec![
+        ProviderError::Unavailable(RecordingFailure::Refused("refused".into())),
+        ProviderError::Cancelled(CancelSite::BeforeRequest),
+        ProviderError::Cancelled(CancelSite::MidStream),
+        ProviderError::Cancelled(CancelSite::Backoff),
+        ProviderError::Transient {
+            cause: RetryableProviderCause::Service(service()),
+            attempts: u32::MAX,
+        },
+        ProviderError::Refused(refused(None)),
+        ProviderError::Refused(refused(Some(at))),
+        ProviderError::Api {
+            model: "m".into(),
+            cause: service(),
+        },
+        ProviderError::Overflow {
+            model: "m".into(),
+            provider: Some("upstream".into()),
+            sent: Some(u64::MAX),
+            limit: Some(0),
+            listed: None,
+            cause: Box::new(service()),
+        },
+        ProviderError::Truncated {
+            cause: Box::new(CutShort::OutputCap {
+                stop_reason: "length".into(),
+            }),
+        },
+        ProviderError::Truncated {
+            cause: Box::new(CutShort::Stalled(ProviderError::Terminal(service()))),
+        },
+        ProviderError::Terminal(service()),
+        ProviderError::Credential(CredentialFailure {
+            account: "a".into(),
+            service: CredentialService::Codex,
+            cause: CredentialCause::Removed,
+        }),
+    ]
+}
+
+fn forensics() -> Vec<Forensic> {
+    let lost = ConnectionFailure::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine));
+    let mut forensics = vec![
+        Forensic::EngineDisconnected {
+            cause: Disconnect::Refused(wire()),
+        },
+        Forensic::EngineReplacing {
+            cause: Disconnect::Lost(lost),
+        },
+        Forensic::TeardownFailed {
+            failure: "evidence".into(),
+        },
+        Forensic::TurnStarted {
+            turn: u64::MAX,
+            tuning: Tuning::initial(),
+            via: Some(Via::parse("upstream").unwrap()),
+        },
+        Forensic::UsageDelta {
+            usage: Usage::default(),
+            generation: Some("generation".into()),
+            provider: None,
+        },
+        Forensic::Cancelled,
+        Forensic::Error { text: "e".into() },
+        Forensic::Nudge {
+            cause: "nudge".into(),
+            spent: Some(Spent { used: 1, max: 2 }),
+        },
+        Forensic::SystemNote { text: "n".into() },
+        Forensic::HarnessResult { text: "r".into() },
+        Forensic::Pin { key: "pin".into() },
+        Forensic::Unpin { key: "pin".into() },
+        Forensic::Reap {
+            title: "worker".into(),
+            cause: "retention".into(),
+        },
+        Forensic::Prune {
+            names: vec!["binding".into()],
+            idle_calls: vec![u64::MAX],
+        },
+    ];
+    for error in provider_errors() {
+        forensics.push(Forensic::Retried {
+            error: error.clone(),
+        });
+        forensics.push(Forensic::ProviderError { error });
+    }
+    forensics
+}
+
+#[test]
+fn every_decision_reads_back() {
+    let id = AgentId::new;
+    let started = Started {
+        name: "agent".into(),
+        selected: Selected::for_test("m"),
+        grants: RecordedGrants::seal(ral_core::authority::policy::GrantStack::root()),
+    };
+    let inherited = Inherited {
+        turns: vec![Linked {
+            row: TurnRow {
+                id: u64::MAX,
+                role: Role::Assistant,
+                kind: TurnKind::Inherited,
+                label: "turn".into(),
+                bytes: 1,
+                location: Location::Resident,
+            },
+            at: Pointer {
+                source: id(0),
+                loci: vec![Locus::placeholder(Seq::new(u64::MAX, 2))],
+            },
+        }],
+        evictions: vec![Eviction {
+            span: Span::single(1),
+            note: None,
+            by: EditAuthority::Harness,
+        }],
+    };
+    let row = || vec![Presentation::Forensic(Forensic::Cancelled)];
+    let report = || Some((id(0), "report".to_owned()));
+    let birth = |kind| {
+        Decision::Birth(Birth {
+            child: id(1),
+            actor: id(0),
+            started: started.clone(),
+            kind,
+            system: "s".into(),
+            rows: row(),
+        })
+    };
+    let fire = |next_unix_ms, wakeup| Decision::Fire {
+        agent: id(0),
+        label: "wake".into(),
+        booking: 1,
+        next_unix_ms,
+        wakeup,
+    };
+    let mut decisions = vec![
+        Decision::Found {
+            started: started.clone(),
+            resumable: true,
+            system: "s".into(),
+        },
+        birth(BirthKind::Helper {
+            task: "task".into(),
+            inherited: None,
+        }),
+        birth(BirthKind::New { command: PostId(2) }),
+        birth(BirthKind::Branch {
+            command: PostId(2),
+            inherited,
+        }),
+        Decision::Message {
+            actor: id(1),
+            target: id(0),
+            text: "hi".into(),
+            rows: row(),
+        },
+        Decision::Close {
+            target: id(1),
+            closed: vec![id(2)],
+            taken: Some(PostId(3)),
+            withdrawn: vec![PostId(4)],
+            report: Some((Cause::Ended, (id(0), "report".into()))),
+        },
+        Decision::Dismiss {
+            actor: id(0),
+            helper: id(1),
+            closed: vec![id(2)],
+            rows: row(),
+        },
+        Decision::Clear {
+            owner: id(0),
+            command: PostId(5),
+            closed: vec![],
+            withdrawn: vec![PostId(6)],
+        },
+        Decision::Rebind {
+            owner: id(0),
+            system: "s".into(),
+            closed: vec![],
+            withdrawn: vec![],
+        },
+        fire(None, None),
+        fire(Some(9), Some((ScheduleOrigin::ProviderReset, "due".into()))),
+        Decision::Stage(NonEmpty::one((id(0), SeedKind::Continue, "go".into()))),
+        Decision::Open {
+            agent: id(0),
+            turn: 2,
+            interrupted: true,
+            imported: vec![PostId(1)],
+            discarded: vec![],
+            reserved: Some(PostId(7)),
+            note: ChatMessage::user("resumed"),
+            rows: row(),
+            report: report(),
+        },
+    ];
+    let nested = FOValue::List {
+        items: vec![FOValue::Unit].into(),
+    };
+    decisions.extend(statuses(nested).map(|status| Decision::Pay {
+        agent: id(1),
+        status,
+        report: report(),
+    }));
+    for decision in decisions {
+        reads_back(&Line::Decision(decision));
+    }
+}
+
+/// How the line sealing `body` is refused: its path, and why.
+fn refused(body: &str) -> String {
+    let line = sealed_fixture(body.as_bytes());
+    let parsed = PhysicalLine::parse(2, 0..line.len() as u64, &line);
+    let Err(Unsealed::Records(failure)) = parsed else {
+        panic!("{body}: {parsed:?}");
+    };
+    failure.to_string()
+}
+
+/// A body holding `rows`, one agent's local line.
+fn local(rows: &str) -> String {
+    format!(r#"{{"at_unix_ms":0,"line":{{"local":{{"agent":0,"rows":[{rows}]}}}}}}"#)
+}
+
+#[test]
+fn a_refused_line_names_the_path_and_the_rule() {
+    let line = |line: &str| format!(r#"{{"at_unix_ms":0,"line":{line}}}"#);
+    let decision = |decision: &str| line(&format!(r#"{{"decision":{decision}}}"#));
+    let control = |row: &str| local(&format!(r#"{{"control":{row}}}"#));
+    let transcript = |row: &str| local(&format!(r#"{{"authored":{{"transcript":{row}}}}}"#));
+    let present = |row: &str| local(&format!(r#"{{"authored":{{"present":{row}}}}}"#));
+    let forensic = |row: &str| present(&format!(r#"{{"forensic":{row}}}"#));
+    let mark = |mark: &str| present(&format!(r#"{{"display":{{"card":{{"card":[{mark}]}}}}}}"#));
+    let pointer = |pointer: &str| {
+        decision(&format!(
+            r#"{{"birth":{{"child":1,"kind":{{"branch":{{"command":1,"inherited":{{"turns":[{{"at":{pointer}}}]}}}}}}}}}}"#
+        ))
+    };
+    let locus = |locus: &str| pointer(&format!(r#"{{"source":0,"loci":[{locus}]}}"#));
+    let custom = |data: &str| {
+        transcript(&format!(
+            r#"{{"assistant_message":{{"turn":1,"message":{{"role":"Assistant","parts":[{{"custom":{{"data":{data}}}}}]}}}}}}"#
+        ))
+    };
+    for (body, told) in [
+        (
+            transcript(r#"{"evicted":{"span":{"from":2,"to":1},"by":"model"}}"#),
+            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "transcript": tag "evicted": field "span": turn span starts at 2 after its end 1"#,
+        ),
+        (
+            locus(
+                r#"{"seq":{"commit":1,"index":0},"bytes":{"start":0,"end":1},"sum":"ABCDEF0000000000"}"#,
+            ),
+            r#"field "line": tag "decision": tag "birth": field "kind": tag "branch": field "inherited": field "turns": element 0: field "at": field "loci": element 0: field "sum": expected 16 lowercase hex digits, got another string"#,
+        ),
+        (
+            forensic(r#"{"turn_started":{"turn":1,"tuning":{},"via":["a","a"]}}"#),
+            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "present": tag "forensic": tag "turn_started": field "via": upstream "a" is given twice"#,
+        ),
+        (
+            forensic(
+                r#"{"provider_error":{"error":{"refused":{"limit":"rate","received":"nonsense"}}}}"#,
+            ),
+            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "present": tag "forensic": tag "provider_error": field "error": tag "refused": field "received": failed to parse four digit integer as year: invalid digit, expected 0-9 but got n"#,
+        ),
+        (
+            forensic(r#"{"engine_replacing":{"cause":{"int":{"value":"x"}}}}"#),
+            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "present": tag "forensic": tag "engine_replacing": field "cause": tag "int": field "value": expected JSON number, got string"#,
+        ),
+        (
+            forensic(r#"{"engine_replacing":{"cause":{"int":{"value":3}}}}"#),
+            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "present": tag "forensic": tag "engine_replacing": field "cause": expected one of the tags "refused", "lost", got the integer 3"#,
+        ),
+        (
+            local(""),
+            r#"field "line": tag "local": field "rows": expected at least one element, got none"#,
+        ),
+        (
+            custom(r#"{"$serde_json::private::RawValue":"1","later":2}"#),
+            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "transcript": tag "assistant_message": field "message": field "parts": element 0: tag "custom": field "data": expected a length of exactly 1, got 2"#,
+        ),
+        (
+            custom(r#"{"$serde_json::private::RawValue":"["}"#),
+            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "transcript": tag "assistant_message": field "message": field "parts": element 0: tag "custom": field "data": EOF while parsing a list at line 1 column 1"#,
+        ),
+        (
+            r#"{"at_unix_ms":0,"other":0}"#.into(),
+            r#"unknown field "other"; expected "at_unix_ms", "line""#,
+        ),
+        (
+            decision(r#"{"clear":{"other":0}}"#),
+            r#"field "line": tag "decision": tag "clear": unknown field "other"; expected "owner", "command", "closed", "withdrawn" (did you mean "owner"?)"#,
+        ),
+        (
+            locus(r#"{"other":0}"#),
+            r#"field "line": tag "decision": tag "birth": field "kind": tag "branch": field "inherited": field "turns": element 0: field "at": field "loci": element 0: unknown field "other"; expected "seq", "bytes", "sum""#,
+        ),
+        (
+            pointer(r#"{"other":0}"#),
+            r#"field "line": tag "decision": tag "birth": field "kind": tag "branch": field "inherited": field "turns": element 0: field "at": unknown field "other"; expected "source", "loci""#,
+        ),
+        (
+            mark(r#"{"diff":{"path":"p","diff":{"hunks":[{"other":0}]}}}"#),
+            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "present": tag "display": tag "card": field "card": element 0: tag "diff": field "diff": field "hunks": element 0: unknown field "other"; expected "old", "new", "rows""#,
+        ),
+        (
+            mark(r#"{"raw":{"other":0}}"#),
+            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "present": tag "display": tag "card": field "card": element 0: tag "raw": unknown field "other"; expected "bytes""#,
+        ),
+        (
+            forensic(r#"{"provider_error":{"error":{"api":{"other":0}}}}"#),
+            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "present": tag "forensic": tag "provider_error": field "error": tag "api": unknown field "other"; expected "model", "cause""#,
+        ),
+        (
+            r#"{"at_unix_ms":0,"at_unix_ms":1}"#.into(),
+            r#"field "at_unix_ms" given twice"#,
+        ),
+        (
+            line(r#"{"commit":{}}"#),
+            r#"field "line": unknown tag "commit"; expected "decision", "local""#,
+        ),
+        (
+            decision(r#"{"retire":{}}"#),
+            r#"field "line": tag "decision": unknown tag "retire"; expected "found", "birth", "message", "pay", "close", "dismiss", "clear", "rebind", "fire", "stage", "open""#,
+        ),
+        (
+            local(r#"{"record":{}}"#),
+            r#"field "line": tag "local": field "rows": element 0: unknown tag "record"; expected "control", "authored""#,
+        ),
+        (
+            control(r#"{"session_started":{}}"#),
+            r#"field "line": tag "local": field "rows": element 0: tag "control": unknown tag "session_started"; expected "job_opened", "job_settled", "posted", "taken", "withdrawn", "scheduled", "unscheduled", "model_changed", "window_narrowed""#,
+        ),
+        (
+            transcript(r#"{"import":{}}"#),
+            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "transcript": unknown tag "import"; expected "system", "user_prompt", "steering", "assistant_message", "tool_dispatched", "tool_result", "evicted", "rewound""#,
+        ),
+        (
+            control(r#"{"posted":{"sender":{"agent":{"from":1}},"text":""}}"#),
+            r#"field "line": tag "local": field "rows": element 0: tag "control": tag "posted": field "sender": unknown tag "agent"; expected "human", "surface", "command""#,
+        ),
+        (
+            control(r#"{"taken":{"posts":[]}}"#),
+            r#"field "line": tag "local": field "rows": element 0: tag "control": tag "taken": field "posts": expected at least one element, got none"#,
+        ),
+        ("[]".into(), "expected JSON object, got array"),
+        (
+            r#"{"at_unix_ms":0}"#.into(),
+            r#"missing required field "line""#,
+        ),
+    ] {
+        assert_eq!(refused(&body), told, "{body}");
+    }
+}
+
+#[test]
+fn a_deep_datum_before_a_refused_row_does_not_overflow() {
+    on_a_tiny_stack(|| {
+        let deep = format!(
+            r#"{}"unit"{}"#,
+            r#"{"list":{"items":["#.repeat(DEEP),
+            "]}}".repeat(DEEP)
+        );
+        let first = format!(
+            r#"{{"authored":{{"present":{{"display":{{"observation":{{"value":{deep},"deferred":false}}}}}}}}}}"#
+        );
+        let second =
+            r#"{"authored":{"transcript":{"evicted":{"span":{"from":2,"to":1},"by":"model"}}}}"#;
+        assert_eq!(
+            refused(&local(&format!("{first},{second}"))),
+            r#"field "line": tag "local": field "rows": element 1: tag "authored": tag "transcript": tag "evicted": field "span": turn span starts at 2 after its end 1"#
+        );
+    });
+}

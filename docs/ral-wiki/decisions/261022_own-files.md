@@ -1,7 +1,7 @@
 ---
 status: active
-verified_at_commit: 3c5f15b2ab7c7927404fcfb32f9ee3186ece26f9
-verified_at_date: 2026-12-21
+verified_at_commit: 41f7f1303
+verified_at_date: 2026-12-22
 anchors: [OwnDir, OwnDir::xdg_existing, OwnDir::create_dir, OwnDir::try_stat, OwnDir::publish, UserFile, OwnError, Ungoverned, walk_dir_made, AccountHome, ProfileResolver, GrantResolver::with_scratch]
 ---
 
@@ -44,7 +44,7 @@ anchors: [OwnDir, OwnDir::xdg_existing, OwnDir::create_dir, OwnDir::try_stat, Ow
 - **Scratch lives in `$XDG_CACHE_HOME/<app>/scratch/`**, on disk and owned by type, not by name. The grant vocabulary has a `scratch` place, and the restrictive profiles use it alone for session temp, with `$TMPDIR` under it and no `tempdir` or `/tmp` grant ([[decisions/261027_unix-sockets-follow-writes|unix-sockets-follow-writes]]).
 - **The scratch is carried as a spelling**, like `home` and `cwd`: `GrantResolver::with_scratch` takes it, the engine root sets it from the host-authored root attach's `$EXARCH_SCRATCH` (never from the overlay, so `within [env: …]` cannot redirect it), and a spawned child restores it, so `ProfileResolver` takes a `GrantResolver`. A held directory would have needed a process-wide registry and left synod's guest without scratch. Plain ral sets none and refuses `scratch` by name.
 - **No temp directory stands in for a missing home.** Where no `HOME` is bound, ral's own bases take the account's home from the user database (`AccountHome`), so `env -i`, cron and systemd units work; past that, `NoXdgBaseDir` says what to set. Bases, held roots and credential denies agree by construction.
-- **`OwnDir::load` and `store` are one typed JSON pair**, over `JsonDecode` and `JsonEncode`, so a refusal is a typed syntax, decode or encode cause naming the file. A plain serde representation crosses as `Structural<T>`, which names the caller's audit that no validator lies beneath it and its encoding is total.
+- **`OwnDir::load` and `store` are one typed JSON pair**, over `JsonDecode` and `JsonEncode`, so a refusal is a typed syntax, decode or encode cause naming the file. A type read and written by its serde crosses as `Structural<T>`; only its encoder must be total.
 - **`OwnDir::load` reports errors**: `Ok(None)` means only that nothing is there. A caller that wants a corrupt cache read as none says so with `.ok().flatten()`. **A `Secret` store read in order to be written back aborts on a failed read**: never write over a store that could not be read.
 - **Production code cannot open own state at a test-supplied path.** Test doubles sit behind `cfg(any(test, feature = "test-util"))`, built on `OwnDir::for_test` and `OwnDir::temp_for_test`.
 - **Old files are neither read nor denied:** a stale `~/.config/<app>/keys.json` stays readable to an agent granted `xdg-config` until the user deletes it.

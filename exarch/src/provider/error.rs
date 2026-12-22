@@ -41,7 +41,7 @@ impl fmt::Display for CancelSite {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProviderError {
     Unavailable(#[serde(with = "ral_core::data::datum::as_datum")] RecordingFailure),
     Cancelled(CancelSite),
@@ -89,6 +89,7 @@ impl Limit {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Refusal {
     pub limit: Limit,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -156,7 +157,7 @@ impl Refusal {
 
 /// Live recursion stays outside the portable Typed graph.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum CutShort {
     OutputCap { stop_reason: String },
     Stalled(ProviderError),
