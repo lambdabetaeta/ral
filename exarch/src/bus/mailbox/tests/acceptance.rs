@@ -31,8 +31,7 @@ fn queue_restoration_matches_the_fold_after_takes_recalls_and_unwinds() {
         drop(hand);
         drop(drain(&mut root));
         queue_is_mail(&address);
-        let slices = commits(&journal);
-        let replayed = ControlState::replay_for_test(slices.iter().flat_map(Commit::records));
+        let replayed = ControlState::replay_for_test(&journal);
         address
             .inspect(|view| assert_eq!(view.cell.control, replayed))
             .unwrap();

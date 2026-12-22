@@ -331,7 +331,6 @@ fn stale_surface_generation_is_quiet_and_wakeups_render() {
 
     let prompt = session
         .prompt_for_input(&Input::Wakeup {
-            booking: 2,
             text: "current wakeup".into(),
         })
         .unwrap();

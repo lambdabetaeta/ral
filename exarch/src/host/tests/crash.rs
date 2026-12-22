@@ -8,8 +8,8 @@ use self::driver::{Action, Child, Fixture};
 use crate::app::RunLock;
 use crate::crash::{Point, SIDECAR};
 use crate::record::{
-    AgentId, Cause, Control, Cursor, Forensic, Life, RECORD, Record, Recorded, SeedKind, Sender,
-    Status, ToolResult, Transcript, recover,
+    AgentId, Cause, Control, Cursor, Decision, Forensic, Life, Line, RECORD, Record, Recorded,
+    SeedKind, Sender, Status, ToolResult, Transcript, read_last_line, recover,
 };
 use ral_core::own::OwnDir;
 use ral_core::path::{Kind, Visibility};
@@ -458,21 +458,8 @@ fn scratch_rotation_retries_after_rename_and_make_without_reusing_the_old_direct
     );
 }
 
-fn decision_at_end(tree: &recover::ValidatedTree) -> Vec<(AgentId, Record)> {
-    let last = tree.written.commit;
-    tree.forest
-        .iter()
-        .flat_map(|(agent, _)| {
-            tree.snapshot(agent)
-                .unwrap()
-                .records()
-                .unwrap()
-                .filter_map(move |row| {
-                    let row = row.unwrap();
-                    (row.locus().seq().commit() == last).then(|| (agent, row.into_value()))
-                })
-        })
-        .collect()
+fn last_line(run: &OwnDir) -> Line {
+    read_last_line(&run.path().join(RECORD)).unwrap()
 }
 
 #[test]
@@ -493,62 +480,50 @@ fn cross_agent_decisions_survive_uncertified_cuts_as_whole_lines() {
         cut(&fixture, name, Action::Tree, point, true);
         let tree = scan(&run);
         assert_eq!(tree.written.commit, certified(&run).commit + 1, "{point:?}");
-        let rows = decision_at_end(&tree);
-        let has_report = rows.iter().any(|(id, row)| *id == ROOT && matches!(row,
-            Record::Control(Control::Posted(post)) if post.sender == Sender::Report { child: first }
-        ));
-        let closes = |target| {
-            rows.iter().any(|(id, row)| {
-                *id == target && matches!(row, Record::Control(Control::SessionClosed))
-            })
+        let line = last_line(&run);
+        let reaches_root = |report: &Option<(AgentId, String)>| {
+            report.as_ref().is_some_and(|(parent, _)| *parent == ROOT)
         };
-        match point {
-            Point::BirthCommitted | Point::BirthBound => {
-                assert!(rows.iter().any(|(id, row)| *id == first && matches!(row,
-                    Record::Control(Control::SessionStarted(head)) if head.lineage.parent() == Some(ROOT)
-                )));
+        let holds = match (point, &line) {
+            (
+                Point::BirthCommitted | Point::BirthBound,
+                Line::Decision(Decision::Spawn { child, started, .. }),
+            ) => {
                 assert_eq!(tree.agents[&first].control.mail().pending().count(), 1);
+                *child == first && started.lineage.parent() == Some(ROOT)
             }
-            Point::ReportCommitted => {
-                assert!(has_report);
-                assert!(rows.iter().any(|(id, row)| *id == first
-                    && matches!(
-                        row,
-                        Record::Control(Control::Status {
-                            status: Status::Replied(_)
-                        })
-                    )));
+            (
+                Point::ReportCommitted,
+                Line::Decision(Decision::Pay {
+                    agent,
+                    status: Status::Replied(_),
+                    report,
+                }),
+            ) => *agent == first && reaches_root(report),
+            (
+                Point::MessageCommitted,
+                Line::Decision(Decision::Message {
+                    actor,
+                    target,
+                    text,
+                    ..
+                }),
+            ) => *actor == ROOT && *target == first && text.contains("a second task"),
+            (
+                Point::CloseCommitted,
+                Line::Decision(Decision::Close {
+                    target,
+                    failed: Some(Cause::Ended),
+                    report,
+                    ..
+                }),
+            ) => *target == first && reaches_root(report),
+            (Point::DismissCommitted, Line::Decision(Decision::Dismiss { actor, helper, .. })) => {
+                *actor == ROOT && *helper == second
             }
-            Point::MessageCommitted => {
-                assert!(rows.iter().any(|(id, row)| *id == first && matches!(row,
-                    Record::Control(Control::Posted(post)) if post.sender == Sender::Agent { from: ROOT } && post.text.contains("a second task")
-                )));
-            }
-            Point::CloseCommitted => {
-                assert!(closes(first));
-                assert!(has_report);
-                assert!(rows.iter().any(|(id, row)| *id == first
-                    && matches!(
-                        row,
-                        Record::Control(Control::Status {
-                            status: Status::Failed(Cause::Ended)
-                        })
-                    )));
-            }
-            Point::DismissCommitted => {
-                assert!(closes(second));
-                assert!(rows.iter().any(|(id, row)| *id == ROOT
-                    && matches!(row,
-                        Record::Control(Control::Dismissed { helper }) if *helper == second
-                    )));
-                assert!(
-                    !rows
-                        .iter()
-                        .any(|(_, row)| matches!(row, Record::Control(Control::Posted(_))))
-                );
-            }
-            _ => unreachable!(),
-        }
+            _ => false,
+        };
+        assert!(holds, "{point:?}: {line:?}");
     }
 }
 
@@ -566,7 +541,6 @@ fn epochs_and_fires_are_single_written_decisions_but_a_root_cut_is_not() {
         cut(&fixture, name, action, point, true);
         let tree = scan(&run);
         let through = certified(&run);
-        let rows = decision_at_end(&tree);
         if point == Point::RootCut {
             assert_eq!(tree.written, through);
             assert_eq!(
@@ -585,22 +559,25 @@ fn epochs_and_fires_are_single_written_decisions_but_a_root_cut_is_not() {
             if point != Point::FireCommitted {
                 assert!(tree.written.commit > through.commit, "{point:?}");
             }
-            assert!(
-                rows.iter().any(|(_, row)| match (point, row) {
-                    (Point::ClearCommitted, Record::Control(Control::Cleared))
-                    | (Point::RebindCommitted, Record::Control(Control::Rebound)) => true,
-                    (
-                        Point::FireCommitted,
-                        Record::Control(Control::Fired {
-                            label,
-                            next_unix_ms: None,
-                            ..
-                        }),
-                    ) => label == "alarm",
-                    _ => false,
-                }),
-                "{point:?}: {rows:?}"
-            );
+            let line = last_line(&run);
+            let holds = match (point, &line) {
+                (Point::ClearCommitted, Line::Decision(Decision::Clear { owner, .. }))
+                | (Point::RebindCommitted, Line::Decision(Decision::Rebind { owner, .. })) => {
+                    *owner == ROOT
+                }
+                (
+                    Point::FireCommitted,
+                    Line::Decision(Decision::Fire {
+                        agent,
+                        label,
+                        next_unix_ms: None,
+                        wakeup: Some(_),
+                        ..
+                    }),
+                ) => *agent == ROOT && label == "alarm",
+                _ => false,
+            };
+            assert!(holds, "{point:?}: {line:?}");
         }
     }
 }

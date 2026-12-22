@@ -1,11 +1,12 @@
 //! Typed record representations, separate from the log's byte envelope.
 
 use super::{
-    AgentId, BlockId, Card, Cause, Change, ChatMessage, Control, Display, EditAuthority,
-    EnquiryAction, Eviction, FOValue, Forensic, ItemKind, JobId, Lineage, Linked, Location, Locus,
-    NonEmpty, Pointer, Post, PostId, ProviderError, Range, Record, Role, Schedule, Selected, Seq,
-    Span, SpanRow, Spent, Started, Status, Sum, ToolResult, Transcript, Tuning, TurnKind, TurnRow,
-    Verdict, Via, Voice,
+    AgentId, Authored, BlockId, Card, Cause, Change, ChatMessage, Decision, Display, EditAuthority,
+    EnquiryAction, Eviction, FOValue, Forensic, Inherited, ItemKind, JobId, Line, Lineage, Linked,
+    LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Location, Locus, NonEmpty,
+    Pointer, PostId, Presentation, ProviderError, Range, Role, Schedule, ScheduleOrigin, SeedKind,
+    Selected, Seq, Span, SpanRow, Spent, Started, Status, Sum, ToolResult, Tuning, TurnKind,
+    TurnRow, Verb, Verdict, Via, Voice,
 };
 use crate::card::{Diff, Hunk, Row};
 use crate::failure::{
@@ -214,10 +215,11 @@ structural!(
     TurnKind,
     ItemKind,
     EditAuthority,
-    ToolResult,
     Spent,
-    Post,
     Schedule,
+    ScheduleOrigin,
+    SeedKind,
+    Verb,
     Verdict,
     Tuning,
     Usage,
@@ -330,7 +332,7 @@ impl Mirror for RawFOValue {
 }
 
 mod leaves;
-use leaves::{RawNonEmpty, RawSpan, RawSum, RawTimestamp, RawVia, nonempty};
+use leaves::{RawNonEmpty, RawSpan, RawSum, RawTimestamp, RawVia};
 mod context;
 use context::{RawEviction, RawLinked, RawLocation, RawLocus, RawPointer, RawSpanRow, RawTurnRow};
 mod provider;
@@ -340,101 +342,42 @@ use chat::RawChatMessage;
 mod card;
 use card::{RawChange, RawDiff, RawHunk};
 mod graph;
-pub(crate) use graph::RawRecord;
-use graph::{RawControl, RawDisplay, RawForensic, RawStarted, RawStatus, RawTranscript};
+use graph::{RawDisplay, RawForensic, RawStarted, RawStatus};
 mod tagged;
 use tagged::{RawCard, RawMark, RawMeasure, RawRow};
+mod line;
+use line::{
+    RawDecision, RawInherited, RawLine, RawLocalControl, RawLocalRow, RawLocalTranscript,
+    RawPresentation,
+};
 
 /// An object-only commit body. The caller owns and hashes its original bytes.
 #[derive(Debug, Serialize)]
 pub(crate) struct RawBody {
     at_unix_ms: u64,
-    records: Vec<RawEntry>,
-}
-
-#[derive(Debug, Serialize)]
-struct RawEntry {
-    agent: AgentId,
-    record: RawRecord,
-}
-
-impl Mirror for RawEntry {
-    type Value = (AgentId, Record);
-
-    fn read(value: JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
-        let fields = Fields::object(value)?;
-        read_fields!(fields, true, Self, { agent: AgentId => required, record: RawRecord => required })
-    }
-
-    fn check(&self) -> Result<(), DecodeFailure> {
-        self.record.check().map_err(|e| e.field("record"))
-    }
-
-    fn hydrate(&self) -> Self::Value {
-        (self.agent, self.record.hydrate())
-    }
-
-    fn from_value((agent, record): &Self::Value) -> Result<Self, JsonEncodeFailure> {
-        Self::encode_record(*agent, record)
-    }
-}
-
-impl RawEntry {
-    fn encode_record(agent: AgentId, record: &Record) -> Result<Self, JsonEncodeFailure> {
-        Ok(Self {
-            agent,
-            record: RawRecord::from_value(record).map_err(|e| e.field("record"))?,
-        })
-    }
+    line: RawLine,
 }
 
 impl RawBody {
     pub(crate) fn read(value: JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
         let fields = Fields::object(value)?;
-        read_fields!(fields, true, Self, { at_unix_ms: u64 => required, records: Vec<RawEntry> => required })
+        read_fields!(fields, true, Self, { at_unix_ms: u64 => required, line: RawLine => required })
     }
     pub(crate) fn check(&self) -> Result<(), DecodeFailure> {
-        nonempty(self.records.len()).map_err(|e| e.field("records"))?;
-        self.records.check().map_err(|e| e.field("records"))
+        self.line.check().map_err(|e| e.field("line"))
     }
-    pub(crate) fn validate(&self) -> Result<(u64, NonEmpty<(AgentId, Record)>), DecodeFailure> {
+    pub(crate) fn validate(&self) -> Result<(u64, Line), DecodeFailure> {
         self.check()?;
-        Ok((
-            self.at_unix_ms,
-            NonEmpty::collect(self.records.hydrate()).expect("nonempty checked"),
-        ))
+        Ok((self.at_unix_ms, self.line.hydrate()))
     }
-    pub(crate) fn from_records<'a>(
-        at_unix_ms: u64,
-        records: impl IntoIterator<Item = (AgentId, &'a Record)>,
-    ) -> Result<Self, JsonEncodeFailure> {
-        let records = records
-            .into_iter()
-            .enumerate()
-            .map(|(i, (agent, record))| {
-                RawEntry::encode_record(agent, record)
-                    .map_err(|e| e.index(i.into()).field("records"))
-            })
-            .collect::<Result<_, _>>()?;
+    pub(crate) fn from_line(at_unix_ms: u64, line: &Line) -> Result<Self, JsonEncodeFailure> {
         Ok(Self {
             at_unix_ms,
-            records,
+            line: <RawLine as Mirror>::from_value(line).map_err(|e| e.field("line"))?,
         })
     }
     pub(crate) fn encode(&self, format: JsonFormat) -> Vec<u8> {
         serialize_structural(self, format)
-    }
-}
-
-impl RawRecord {
-    pub(crate) fn read(value: JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
-        <Self as Mirror>::read(value)
-    }
-    pub(crate) fn check(&self) -> Result<(), DecodeFailure> {
-        <Self as Mirror>::check(self)
-    }
-    pub(crate) fn from_value(value: &Record) -> Result<Self, JsonEncodeFailure> {
-        <Self as Mirror>::from_value(value)
     }
 }
 
@@ -454,7 +397,10 @@ macro_rules! endpoints {
         }
     )*};
 }
-endpoints!(Record => RawRecord, Transcript => RawTranscript, Control => RawControl,
+endpoints!(
+    Line => RawLine, Decision => RawDecision, LocalRow => RawLocalRow,
+    LocalControl => RawLocalControl, LocalTranscript => RawLocalTranscript,
+    Presentation => RawPresentation, Inherited => RawInherited,
     Display => RawDisplay, Forensic => RawForensic, Started => RawStarted,
     Cause => RawDatum<Cause>, Status<FOValue> => RawStatus<RawFOValue>, Status<()> => RawStatus<()>,
     Locus => RawLocus, Span => RawSpan, Eviction => RawEviction, Pointer => RawPointer,
@@ -462,8 +408,9 @@ endpoints!(Record => RawRecord, Transcript => RawTranscript, Control => RawContr
     Selected => RawSelected, ProviderError => RawProviderError, Refusal => RawRefusal,
     CutShort => RawCutShort, Card => RawCard, Change => RawChange,
     crate::card::Mark => RawMark, crate::card::Measure => RawMeasure,
-    crate::card::Row => RawRow, crate::card::Hunk => RawHunk, crate::card::Diff => RawDiff, Post => Post, Schedule => Schedule, Sum => RawSum,
-    NonEmpty<Record> => RawNonEmpty<RawRecord>);
+    crate::card::Row => RawRow, crate::card::Hunk => RawHunk, crate::card::Diff => RawDiff,
+    Schedule => Schedule, Sum => RawSum,
+);
 
 #[cfg(test)]
 mod tests;

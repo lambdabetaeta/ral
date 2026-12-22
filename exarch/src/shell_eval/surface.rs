@@ -2,7 +2,7 @@
 //! live or a worker delivers a deferred batch.
 
 use crate::card::{Change, Landed, value_to_card, value_to_edit};
-use crate::record::{Display, Emitter, Forensic, Record};
+use crate::record::{Display, Emitter, Forensic, Presentation};
 use ral_core::carrier::Host;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
@@ -71,7 +71,7 @@ pub fn decode_surface(ev: &FOValue) -> Decoded {
 }
 
 impl Decoded {
-    fn into_record(self, deferred: bool) -> Option<Record> {
+    fn into_row(self, deferred: bool) -> Option<Presentation> {
         Some(match self {
             Self::Landed => return None,
             Self::Unknown { shape } => Forensic::SystemNote {
@@ -148,8 +148,8 @@ impl Host for SurfaceApplier {
         {
             self.births.insert(id.0);
         }
-        if let Some(record) = decoded.into_record(false) {
-            self.recorder.emit_or_end(record);
+        if let Some(row) = decoded.into_row(false) {
+            self.recorder.emit_or_end(row);
         }
     }
 
@@ -158,14 +158,14 @@ impl Host for SurfaceApplier {
     }
 }
 
-/// Keep a worker's records in order, leaving its last completion for take-up.
-pub(crate) fn deferred(values: &[FOValue]) -> (Vec<Record>, Option<DoneEvent>) {
+/// Keep a worker's rows in order, leaving its last completion for take-up.
+pub(crate) fn deferred(values: &[FOValue]) -> (Vec<Presentation>, Option<DoneEvent>) {
     let mut tail = Vec::new();
     let mut done = None;
     for value in values {
         match decode_surface(value) {
             Decoded::Surface(Surface::Done(event)) => done = Some(event),
-            decoded => tail.extend(decoded.into_record(true)),
+            decoded => tail.extend(decoded.into_row(true)),
         }
     }
     (tail, done)

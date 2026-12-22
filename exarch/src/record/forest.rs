@@ -14,7 +14,10 @@ pub(crate) struct Node {
     pub(crate) lineage: Lineage,
     pub(crate) root: AgentId,
     pub(crate) birth: u64,
+    /// The latest line that touched the agent.
     pub(crate) last: u64,
+    /// The latest line that gave it a slice, which [`super::Commit::prev`] names.
+    pub(crate) last_slice: u64,
     pub(crate) epoch: u64,
     pub(crate) end: End,
 }

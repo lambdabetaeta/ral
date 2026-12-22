@@ -1,13 +1,11 @@
 //! One agent's authoring handle and its owner-local transcript fold.
 
-use super::context::{
-    Context, Eviction, ItemKind, Linked, Seeds, Span, checked_call_ids, read_seeds,
-};
+use super::context::{Context, Eviction, ItemKind, Linked, Seeds, Span, checked_call_ids};
 use super::inflight::{UNRUN_TOOL_CALL, evidence};
 use super::{
-    AgentId, BlockId, Commit, Display, EditAuthority, Emitter, Forensic, Locus, NonEmpty,
-    QuiesceReason, RECORD, Record, Recorded, Role, Seq, Started, ToolResult, Transcript,
-    Unavailable, Verdict, Voice,
+    AgentId, Authored, BlockId, Commit, Display, EditAuthority, Emitter, Forensic, LocalRow,
+    LocalTranscript, Locus, NonEmpty, Presentation, QuiesceReason, RECORD, Record, Recorded, Role,
+    Seq, Started, ToolResult, Transcript, Unavailable, Verdict, Voice,
 };
 use crate::failure::{ContextFailure, ContextOperation, ProviderMessageRole};
 use crate::provider::tools::RAL_TOOL;
@@ -155,7 +153,9 @@ impl AgentLog {
     ) -> Self {
         let context = Context::new(commit.agent(), run_dir.clone());
         let mut log = Self::recovered(seam, started, context);
-        log.advance_with(commit, seeds);
+        assert_eq!(commit.agent(), log.id(), "a birth slice is its own agent's");
+        fold_transcripts(&mut log.context, commit.records(), seeds)
+            .unwrap_or_else(|why| panic!("model fold refused a live birth: {why}"));
         log
     }
 
@@ -171,7 +171,9 @@ impl AgentLog {
 
     #[cfg(test)]
     pub(crate) fn for_test(id: AgentId, model: &str) -> io::Result<(Self, super::ControlState)> {
-        use super::{Control, Decision, Lineage, Post, RunLog, Selected, Sender, Verb};
+        use super::{
+            Decision, Lineage, LocalControl, LocalPost, LocalSender, RunLog, Selected, Verb,
+        };
         let dir = OwnDir::for_test("agent-log")?;
         let root = ral_core::process::SessionScope::default();
         let home = root.child();
@@ -195,8 +197,8 @@ impl AgentLog {
             let actor = run.emitter(owner);
             let command = actor.commit_to(
                 &mut state,
-                NonEmpty::one(Control::Posted(Post {
-                    sender: Sender::Command(Verb::New { name: None }),
+                NonEmpty::one(LocalControl::Posted(LocalPost {
+                    sender: LocalSender::Command(Verb::New { name: None }),
                     text: "/new".into(),
                 })),
                 Vec::new(),
@@ -210,7 +212,7 @@ impl AgentLog {
                 system: String::new(),
                 rows: Vec::new(),
             };
-            let mut born = run.decide(&hatch, [(owner, &mut state)], None, None)?;
+            let mut born = run.decide(hatch, [(owner, &mut state)], None, None)?;
             let (child, control) = born.pop().expect("newborn slice");
             state = control.expect("newborn state");
             commit = child;
@@ -261,6 +263,11 @@ impl AgentLog {
         &self.context
     }
 
+    /// For an append through another handle, which folds its transcript rows in.
+    pub(crate) fn context_mut(&mut self) -> &mut Context {
+        &mut self.context
+    }
+
     /// Render the context for the next provider request.
     ///
     /// # Errors
@@ -274,14 +281,12 @@ impl AgentLog {
         Ok(self.context.rendered())
     }
 
-    pub(crate) fn prepare_inheritance(&self) -> Result<(Inherited, InheritanceSeeds), Unavailable> {
+    pub(crate) fn prepare_inheritance(&self) -> (Inherited, InheritanceSeeds) {
         let snapshot = Inherited {
             turns: self.context.linked(),
             evictions: self.context.evictions(),
         };
-        let seeds = read_seeds(self.context.run_dir(), &snapshot.turns)
-            .map_err(|cause| self.seam.fail(io::Error::other(cause.describe())))?;
-        Ok((snapshot, seeds))
+        (snapshot, self.context.fork_seeds())
     }
 
     // ── Transcript mutations ────────────────────────────────────────────────
@@ -307,13 +312,13 @@ impl AgentLog {
         // A continuation is honoured only while the turn it names is in the
         // context and is the prompt it answers.
         let record = if continues.is_some_and(|id| self.context.live_prompt() == Some(id)) {
-            Transcript::Steering {
+            LocalTranscript::Steering {
                 text,
                 voice,
                 preface,
             }
         } else {
-            Transcript::UserPrompt {
+            LocalTranscript::UserPrompt {
                 turn: self.context.next_id(),
                 text,
                 voice,
@@ -346,7 +351,7 @@ impl AgentLog {
         if self.context.unclosed_turn().is_none() {
             return Err(Uncommitted::Refused(ContextFailure::SteeringWithoutTurn));
         }
-        self.record_transcript(Transcript::Steering {
+        self.record_transcript(LocalTranscript::Steering {
             text,
             voice,
             preface,
@@ -383,7 +388,7 @@ impl AgentLog {
         }
         drop(checked_call_ids(&message).map_err(Uncommitted::Refused)?);
         let turn = self.context.next_id();
-        self.record_transcript(Transcript::AssistantMessage {
+        self.record_transcript(LocalTranscript::AssistantMessage {
             turn,
             message,
             stop_reason,
@@ -401,15 +406,15 @@ impl AgentLog {
     ) -> Result<(), Uncommitted> {
         self.expect_call(&id, ContextOperation::DispatchCall, false)?;
         let line = self.record_line(NonEmpty {
-            first: Transcript::ToolDispatched { id }.into(),
-            rest: vec![
+            first: LocalTranscript::ToolDispatched { id }.into(),
+            rest: vec![Authored::Present(
                 Display::ToolCall {
                     tool: RAL_TOOL.into(),
                     cmd,
                     summary: Some(intent),
                 }
                 .into(),
-            ],
+            )],
         })?;
         self.seam.run().sync_through(line.number())?;
         #[cfg(any(test, feature = "test-util"))]
@@ -436,17 +441,13 @@ impl AgentLog {
     /// Answer the next call without dispatching it to the shell.
     pub(crate) fn answer_call(
         &mut self,
-        shown: Record,
+        shown: Presentation,
         result: ToolResult,
     ) -> Result<(), Uncommitted> {
-        assert!(
-            matches!(shown, Record::Display(_) | Record::Forensic(_)),
-            "a call's display must be Display or Forensic"
-        );
         self.expect_call(&result.id, ContextOperation::AnswerCall, false)?;
         self.record_line(NonEmpty {
-            first: shown,
-            rest: vec![Transcript::ToolResult(result).into()],
+            first: shown.into(),
+            rest: vec![LocalTranscript::ToolResult(result).into()],
         })
         .map(drop)
         .map_err(Uncommitted::from)
@@ -487,7 +488,7 @@ impl AgentLog {
         self.context
             .resolve_cut(span)
             .map_err(Uncommitted::Refused)?;
-        self.record_transcript(Transcript::Evicted(Eviction { span, note, by }))
+        self.record_transcript(LocalTranscript::Evicted(Eviction { span, note, by }))
             .map_err(Uncommitted::from)
     }
 
@@ -501,7 +502,7 @@ impl AgentLog {
         self.context
             .rewindable(anchor)
             .map_err(Uncommitted::Refused)?;
-        self.record_transcript(Transcript::Rewound { anchor })
+        self.record_transcript(LocalTranscript::Rewound { anchor })
             .map_err(Uncommitted::from)
     }
 
@@ -517,6 +518,13 @@ impl AgentLog {
             ));
         }
         Ok(())
+    }
+
+    /// Fold a committed slice of this agent's, to rebuild a past context.
+    #[cfg(test)]
+    pub(crate) fn replay(&mut self, commit: &Commit) {
+        fold_transcripts(&mut self.context, commit.records(), None)
+            .unwrap_or_else(|why| panic!("model fold refused a recorded slice: {why}"));
     }
 
     // ── Internal helpers ──────────────────────────────────────────────────
@@ -563,30 +571,18 @@ impl AgentLog {
         read().map_err(|error| self.seam.fail(error))
     }
 
-    fn record_transcript(&mut self, record: Transcript) -> Result<(), Unavailable> {
+    fn record_transcript(&mut self, record: LocalTranscript) -> Result<(), Unavailable> {
         self.record_line(NonEmpty::one(record.into())).map(drop)
     }
 
-    /// Commit a prepared line and advance the context over its transcript.
-    pub(crate) fn record_line(&mut self, records: NonEmpty<Record>) -> Result<Commit, Unavailable> {
-        let commit = self.seam.local(records, None, Some(&self.context), None)?;
-        self.advance(&commit);
-        Ok(commit)
-    }
-
-    /// Advance over a committed line whose transcript was checked before append.
-    pub(crate) fn advance(&mut self, commit: &Commit) {
-        self.advance_with(commit, None);
-    }
-
-    fn advance_with(&mut self, commit: &Commit, seeds: Option<InheritanceSeeds>) {
-        assert_eq!(
-            commit.agent(),
-            self.id(),
-            "only the owning agent's slice advances its context"
-        );
-        fold_transcripts(&mut self.context, commit.records(), seeds)
-            .unwrap_or_else(|why| panic!("model fold refused a live record: {why}"));
+    /// Commit a line of this agent's rows; the append admits and folds them.
+    pub(crate) fn record_line(&mut self, rows: NonEmpty<Authored>) -> Result<Commit, Unavailable> {
+        self.seam.local(
+            rows.map(LocalRow::Authored),
+            None,
+            Some(&mut self.context),
+            None,
+        )
     }
 }
 
@@ -614,13 +610,13 @@ fn transcript_witness(record: &Recorded<Record>) -> Option<Recorded<Transcript>>
     Some(record.with_value(value.clone()))
 }
 
-fn completion(dispatch: &Locus, result: ToolResult, failed: bool) -> NonEmpty<Record> {
+fn completion(dispatch: &Locus, result: ToolResult, failed: bool) -> NonEmpty<Authored> {
     let seq = dispatch.seq();
     let call = BlockId::new(Seq::new(seq.commit(), seq.index() + 1));
     let verdict = Verdict::of(&result.content, failed);
     NonEmpty {
-        first: Transcript::ToolResult(result).into(),
-        rest: vec![Display::Verdict { call, verdict }.into()],
+        first: LocalTranscript::ToolResult(result).into(),
+        rest: vec![Authored::Present(Display::Verdict { call, verdict }.into())],
     }
 }
 
@@ -628,7 +624,7 @@ pub(super) fn quiesce_rows(
     context: &Context,
     reason: QuiesceReason,
     answer: Option<String>,
-) -> Option<NonEmpty<Record>> {
+) -> Option<NonEmpty<Authored>> {
     let mut pending = context.pending_calls();
     let dispatched = context.in_flight().map(|dispatch| {
         let id = pending
@@ -639,11 +635,11 @@ pub(super) fn quiesce_rows(
         completion(dispatch, ToolResult { id, content }, true)
     });
     let (unrun, marker) = match reason {
-        QuiesceReason::Cancelled => (None, Some(Forensic::Cancelled.into())),
+        QuiesceReason::Cancelled => (None, Some(Authored::Present(Forensic::Cancelled.into()))),
         QuiesceReason::Replied if context.is_mid_turn() => (
             None,
             Some(
-                Transcript::AssistantMessage {
+                LocalTranscript::AssistantMessage {
                     turn: context.next_id(),
                     message: ChatMessage::assistant(
                         "[EXARCH // Deliberation ended: replied to parent.]",
@@ -662,7 +658,7 @@ pub(super) fn quiesce_rows(
             .into_iter()
             .flatten()
             .chain(pending.map(|id| {
-                Transcript::ToolResult(ToolResult {
+                LocalTranscript::ToolResult(ToolResult {
                     id: id.into(),
                     content: unrun.into(),
                 })

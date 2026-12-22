@@ -3,13 +3,13 @@
 use super::barrier::{Activity, Barrier};
 use super::post::Source;
 use super::{AgentMessage, Lease, Read, Rewrite, ScheduleId, surface_notice};
-use crate::failure::{RecordingFailure, notice};
+use crate::failure::RecordingFailure;
 use crate::provider::{Pick, Selected};
 use crate::record::context::Context;
 use crate::record::{
-    AgentId, Cause, Commit, Control, ControlState, Decision, Emitter as Recorder, JobId, Mail,
-    Memory, Model, NonEmpty, Post, PostId, Record, Schedules, SeedKind, Sender, Status,
-    Unavailable, Verb,
+    AgentId, Authored, Cause, Commit, ControlState, Emitter as Recorder, JobId, LocalControl,
+    LocalPost, LocalSender, Mail, Memory, Model, NonEmpty, Post, PostId, Presentation, Schedules,
+    SeedKind, Sender, Status, Unavailable, Verb,
 };
 use ral_core::authority::policy::GrantStack;
 use ral_core::data::FOValue;
@@ -58,7 +58,6 @@ pub(crate) enum Input {
         elapsed: Duration,
     },
     Wakeup {
-        booking: u64,
         text: String,
     },
     Surface {
@@ -232,7 +231,7 @@ impl View<'_> {
         self.shared.writable().is_ok()
     }
     pub(crate) fn owes(&self) -> bool {
-        self.mail().owes()
+        self.mail().owes(self.shared.parent_id())
     }
     pub(crate) fn working(&self) -> bool {
         self.owes() || self.mail().job().is_some()
@@ -381,41 +380,6 @@ impl From<Unavailable> for Refused {
 }
 
 impl Queued {
-    fn posted(&self) -> Post {
-        let (sender, text) = match self {
-            Self::Input(Input::Human { text, preface }) => (
-                Sender::Human {
-                    preface: preface.clone(),
-                },
-                text.clone(),
-            ),
-            Self::Input(Input::Seed { kind, text }) => (Sender::Seed(*kind), text.clone()),
-            Self::Input(Input::Task(message)) => {
-                (Sender::Agent { from: message.from }, message.text.clone())
-            }
-            Self::Input(Input::Message(message)) => {
-                (Sender::Agent { from: message.from }, message.render())
-            }
-            Self::Input(Input::Child {
-                id,
-                name,
-                status,
-                elapsed,
-            }) => (
-                Sender::Report { child: *id },
-                notice(name, status, *elapsed),
-            ),
-            Self::Input(Input::Wakeup { booking, text }) => {
-                (Sender::Wakeup { booking: *booking }, text.clone())
-            }
-            Self::Input(Input::Surface { done }) => {
-                (Sender::Surface, surface_notice(done.as_ref()))
-            }
-            Self::Command(command) => (Sender::Command(command.verb()), command.to_string()),
-        };
-        Post { sender, text }
-    }
-
     fn source(&self) -> Source {
         match self {
             Self::Input(Input::Human { .. } | Input::Seed { .. }) => Source::User,
@@ -431,7 +395,7 @@ impl Queued {
 }
 
 impl Cell {
-    fn admitted(&self, item: &Item, admission: Admission) -> bool {
+    fn admitted(&self, item: &Item, shared: &Shared) -> bool {
         let Item::Posted(id, queued) = item else {
             return true;
         };
@@ -441,27 +405,29 @@ impl Cell {
         }
         match queued {
             Queued::Command(_) | Queued::Input(Input::Child { .. } | Input::Seed { .. }) => true,
-            Queued::Input(input) => match admission {
+            Queued::Input(input) => match shared.admission {
                 Admission::Free => true,
                 Admission::Gated => self.released,
                 Admission::Parent { .. } => {
                     matches!(input, Input::Human { .. })
-                        || mail.by_parent(mail.post(*id).expect("queued post is pending"))
+                        || Mail::by_parent(
+                            shared.parent_id(),
+                            mail.post(*id).expect("queued post is pending"),
+                        )
                 }
             },
         }
     }
 
-    fn next_index(&self, admission: Admission) -> Option<usize> {
+    fn next_index(&self, shared: &Shared) -> Option<usize> {
         self.queue
             .iter()
-            .position(|item| !matches!(item, Item::Lent(..)) && self.admitted(item, admission))
+            .position(|item| !matches!(item, Item::Lent(..)) && self.admitted(item, shared))
     }
 
-    fn schedules_pending(&self, returns: bool) -> bool {
-        let mail = self.control.mail();
-        returns
-            && (mail.parent().is_some() || mail.answering())
+    fn schedules_pending(&self, shared: &Shared) -> bool {
+        shared.returns
+            && (shared.parent.is_some() || self.control.mail().answering())
             && !self.control.schedules().is_empty()
     }
 
@@ -675,12 +641,17 @@ impl Txn<'_> {
     pub(crate) fn is_live(&self) -> bool {
         self.shared.writable().is_ok()
     }
-    fn post_with(&mut self, item: Queued, tail: Vec<Record>) -> Result<(PostId, u64), Unavailable> {
+    fn post_with(
+        &mut self,
+        post: LocalPost,
+        item: Queued,
+        tail: Vec<Presentation>,
+    ) -> Result<(PostId, u64), Unavailable> {
         self.shared.writable()?;
         let commit = self.shared.journal.commit_to(
             &mut self.cell.control,
-            NonEmpty::one(Control::Posted(item.posted())),
-            tail,
+            NonEmpty::one(LocalControl::Posted(post)),
+            tail.into_iter().map(Authored::from).collect(),
             None,
         )?;
         let id = PostId::of(&commit);
@@ -691,22 +662,22 @@ impl Txn<'_> {
     /// Every non-post write removes exactly the payloads its line withdrew or took.
     pub(crate) fn commit(
         &mut self,
-        line: NonEmpty<Control>,
-        tail: Vec<Record>,
+        line: NonEmpty<LocalControl>,
+        tail: Vec<Presentation>,
     ) -> Result<Commit, Unavailable> {
-        self.commit_prepared(line, tail, None)
+        self.commit_prepared(line, tail.into_iter().map(Authored::from).collect(), None)
     }
 
     fn commit_prepared(
         &mut self,
-        line: NonEmpty<Control>,
-        tail: Vec<Record>,
-        context: Option<&Context>,
+        line: NonEmpty<LocalControl>,
+        tail: Vec<Authored>,
+        context: Option<&mut Context>,
     ) -> Result<Commit, Unavailable> {
         assert!(
             !line
                 .iter()
-                .any(|record| matches!(record, Control::Posted(_))),
+                .any(|record| matches!(record, LocalControl::Posted(_))),
             "only post may append Posted with its payload"
         );
         self.shared.writable()?;
@@ -718,7 +689,7 @@ impl Txn<'_> {
         Ok(commit)
     }
 
-    fn append_line(&mut self, line: NonEmpty<Control>) -> Result<(), Unavailable> {
+    fn append_line(&mut self, line: NonEmpty<LocalControl>) -> Result<(), Unavailable> {
         drop(self.commit(line, Vec::new())?);
         Ok(())
     }
@@ -740,33 +711,18 @@ impl Txn<'_> {
         {
             return Ok(false);
         }
-        let decision = Decision::fire(
-            self.shared.id,
-            &self.cell.control,
-            label,
-            next,
-            text.clone(),
-        )
-        .expect("the fire rechecked its booking");
-        let posted = matches!(
-            decision,
-            Decision::Fire {
-                wakeup: Some(_),
-                ..
-            }
-        );
-        let mut commits = self.shared.journal.run().decide(
-            &decision,
-            [(self.shared.id, &mut self.cell.control)],
+        let agent = self.shared.id;
+        let mut commits = self.shared.journal.run().decide_by(
+            agent,
+            |pre| pre.fire(agent, label, next, text.clone()),
+            [(agent, &mut self.cell.control)],
             None,
             Some(now),
         )?;
-        let (commit, _) = commits.pop().expect("a fire has one participant");
-        if posted {
-            self.cell.enqueue(
-                PostId::of(&commit),
-                Queued::Input(Input::Wakeup { booking, text }),
-            );
+        // Only a fire that posts its wakeup shows a slice.
+        if let Some((commit, _)) = commits.pop() {
+            self.cell
+                .enqueue(PostId::of(&commit), Queued::Input(Input::Wakeup { text }));
         }
         Ok(true)
     }
@@ -779,7 +735,7 @@ impl Txn<'_> {
         if !self.model().narrows(model, limit) {
             return Ok(false);
         }
-        self.append_line(NonEmpty::one(Control::WindowNarrowed {
+        self.append_line(NonEmpty::one(LocalControl::WindowNarrowed {
             model: model.to_string(),
             context_window: limit,
         }))?;
@@ -795,7 +751,7 @@ impl Txn<'_> {
             .collect();
         let texts = runs.iter().map(joined).collect();
         let line = NonEmpty::collect(runs.iter().flatten().map(|(id, _)| *id))
-            .map(|posts| self.commit(NonEmpty::one(Control::Withdrawn { posts }), Vec::new()))
+            .map(|posts| self.commit(NonEmpty::one(LocalControl::Withdrawn { posts }), Vec::new()))
             .transpose()?
             .map(|commit| commit.number());
         Ok((texts, line))
@@ -854,16 +810,16 @@ impl Hand<'_> {
     pub(crate) fn take(
         &mut self,
         then: Then,
-        tail: Vec<Record>,
+        tail: Vec<Authored>,
     ) -> Result<Option<(Commit, Unit)>, Unavailable> {
         self.take_prepared(then, tail, None)
     }
 
     pub(crate) fn take_with_context(
         &mut self,
-        context: &Context,
+        context: &mut Context,
         then: Then,
-        tail: Vec<Record>,
+        tail: Vec<Authored>,
     ) -> Result<Option<(Commit, Unit)>, Unavailable> {
         self.take_prepared(then, tail, Some(context))
     }
@@ -871,8 +827,8 @@ impl Hand<'_> {
     fn take_prepared(
         &mut self,
         then: Then,
-        tail: Vec<Record>,
-        context: Option<&Context>,
+        tail: Vec<Authored>,
+        context: Option<&mut Context>,
     ) -> Result<Option<(Commit, Unit)>, Unavailable> {
         self.decide(|units, txn| {
             let Some(unit) = units.front() else {
@@ -882,17 +838,17 @@ impl Hand<'_> {
                 drop(units.pop_front());
                 return Ok(None);
             };
-            let taken = Control::Taken { posts };
+            let taken = LocalControl::Taken { posts };
             let job = matches!(then, Then::Job);
             let opens = job && txn.mail().job().is_none();
             let line = match then {
                 Then::Job if opens => NonEmpty {
-                    first: Control::JobOpened,
+                    first: LocalControl::JobOpened,
                     rest: vec![taken],
                 },
                 Then::Model(selected) => NonEmpty {
                     first: taken,
-                    rest: vec![Control::ModelChanged { selected }],
+                    rest: vec![LocalControl::ModelChanged { selected }],
                 },
                 Then::Nothing | Then::Job => NonEmpty::one(taken),
             };
@@ -913,8 +869,8 @@ impl Hand<'_> {
 
     pub(crate) fn take_steering(
         &mut self,
-        context: &Context,
-        prepare: impl FnMut(&Unit) -> Vec<Record>,
+        context: &mut Context,
+        prepare: impl FnMut(&Unit) -> Vec<Authored>,
     ) -> Result<Option<Commit>, Unavailable> {
         let prepared: Vec<_> = self
             .units
@@ -935,7 +891,7 @@ impl Hand<'_> {
             let commit = NonEmpty::collect(posts)
                 .map(|posts| {
                     txn.commit_prepared(
-                        NonEmpty::one(Control::Taken { posts }),
+                        NonEmpty::one(LocalControl::Taken { posts }),
                         tail,
                         Some(context),
                     )
@@ -1016,6 +972,10 @@ impl Drop for Hand<'_> {
 }
 
 impl Shared {
+    fn parent_id(&self) -> Option<AgentId> {
+        self.parent.as_ref().map(AgentAddress::id)
+    }
+
     fn writable(&self) -> Result<(), Unavailable> {
         self.journal.writable(&self.home)
     }
@@ -1163,7 +1123,7 @@ impl AgentMailbox {
                 return Next::Rebind(req);
             }
             cell.busy = owing;
-            let index = cell.next_index(shared.admission);
+            let index = cell.next_index(shared);
             let seed = index.is_some_and(|index| {
                 matches!(
                     &cell.queue[index],
@@ -1205,14 +1165,14 @@ impl AgentMailbox {
             }
             let held = index.is_some();
             let wait = match (cell.control.mail().job(), shared.admission) {
-                (Some(job), _) if !held && !owing && !cell.schedules_pending(shared.returns) => {
+                (Some(job), _) if !held && !owing && !cell.schedules_pending(shared) => {
                     let stopped = cell.stopped;
                     let mut txn = Txn {
                         shared,
                         cell: &mut cell,
                     };
                     if txn
-                        .append_line(NonEmpty::one(Control::JobSettled { job, stopped }))
+                        .append_line(NonEmpty::one(LocalControl::JobSettled { job, stopped }))
                         .is_err()
                     {
                         return Next::Ended;
@@ -1221,7 +1181,7 @@ impl AgentMailbox {
                     txn.cell.waiting_for_input = false;
                     return Next::Settled {
                         stopped,
-                        owes: txn.mail().owes(),
+                        owes: txn.mail().owes(shared.parent_id()),
                     };
                 }
                 (None, Admission::Parent { idle })
@@ -1254,7 +1214,7 @@ impl AgentMailbox {
                 cell = again;
                 continue;
             }
-            cell.waiting_for_input = !held && !owing && !cell.schedules_pending(shared.returns);
+            cell.waiting_for_input = !held && !owing && !cell.schedules_pending(shared);
             if cell.wait(wait).is_err() {
                 return Next::Ended;
             }
@@ -1278,7 +1238,7 @@ impl AgentMailbox {
     /// generation; `None` once the agent has ended.
     pub(crate) fn fence(
         &self,
-        tail: NonEmpty<Record>,
+        tail: NonEmpty<Presentation>,
     ) -> Result<Option<(Commit, u64)>, Unavailable> {
         self.try_transact(|txn| {
             if !txn.is_live() {
@@ -1291,7 +1251,7 @@ impl AgentMailbox {
             );
             let commit = match surfaces {
                 Some(posts) => txn.commit(
-                    NonEmpty::one(Control::Withdrawn { posts }),
+                    NonEmpty::one(LocalControl::Withdrawn { posts }),
                     tail.into_iter().collect(),
                 )?,
                 None => txn.shared.journal.commit(tail)?,
@@ -1489,8 +1449,8 @@ impl AgentAddress {
         });
     }
 
-    fn queue_external(&self, item: Queued) -> Result<PostId, Refused> {
-        let (post, line) = self.try_transact(|txn| txn.post_with(item, Vec::new()))?;
+    fn queue_external(&self, post: LocalPost, item: Queued) -> Result<PostId, Refused> {
+        let (post, line) = self.try_transact(|txn| txn.post_with(post, item, Vec::new()))?;
         #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::PostCommitted);
         self.0
@@ -1502,21 +1462,40 @@ impl AgentAddress {
     }
 
     pub(crate) fn command(&self, command: Command) -> Result<PostId, Refused> {
-        self.queue_external(Queued::Command(command))
+        let post = LocalPost {
+            sender: LocalSender::Command(command.verb()),
+            text: command.to_string(),
+        };
+        self.queue_external(post, Queued::Command(command))
     }
 
     /// Commits `[Posted] + tail` iff the agent is live and `generation` current.
-    pub(crate) fn post_surface(&self, generation: u64, done: Option<DoneEvent>, tail: Vec<Record>) {
+    pub(crate) fn post_surface(
+        &self,
+        generation: u64,
+        done: Option<DoneEvent>,
+        tail: Vec<Presentation>,
+    ) {
         let _ = self.try_transact(|txn| {
             if txn.is_live() && txn.generation() == generation {
-                txn.post_with(Queued::Input(Input::Surface { done }), tail)?;
+                let post = LocalPost {
+                    sender: LocalSender::Surface,
+                    text: surface_notice(done.as_ref()),
+                };
+                txn.post_with(post, Queued::Input(Input::Surface { done }), tail)?;
             }
             Ok(())
         });
     }
 
     pub(crate) fn steer(&self, text: String, preface: Option<String>) -> Result<PostId, Refused> {
-        self.queue_external(Queued::Input(Input::Human { text, preface }))
+        let post = LocalPost {
+            sender: LocalSender::Human {
+                preface: preface.clone(),
+            },
+            text: text.clone(),
+        };
+        self.queue_external(post, Queued::Input(Input::Human { text, preface }))
     }
 
     pub(crate) fn ensure_synced(&self, line: u64) -> Result<(), Unavailable> {
@@ -1622,7 +1601,8 @@ impl AgentAddress {
     }
 
     pub(crate) fn owes(&self) -> bool {
-        self.inspect(|view| view.mail().owes()).unwrap_or(true)
+        self.inspect(|view| view.mail().owes(self.0.parent_id()))
+            .unwrap_or(true)
     }
 
     pub(crate) fn source_depths(&self) -> Vec<(Source, u64)> {

@@ -856,8 +856,8 @@ mod tests {
     use crate::provider::scripted::Script;
     use crate::provider::{Bureau, Provider};
     use crate::record::{
-        Control, Lineage, Post, Record, SeedKind, Selected, Sender, Started, Transcript,
-        commit_line,
+        AgentId, Decision, Line, Lineage, LocalControl, LocalPost, LocalSender, NonEmpty, SeedKind,
+        Selected, Started, commit_line,
     };
     use clap::Parser;
     use ral_core::own::OwnDir;
@@ -901,8 +901,8 @@ mod tests {
         panic!("{test} exceeded its deadline; kill: {killed:?}; exit: {exited:?}");
     }
 
-    fn append_line(run: &OwnDir, rows: &[Record]) {
-        let mut bytes = commit_line(rows);
+    fn append_line(run: &OwnDir, line: &Line) {
+        let mut bytes = commit_line(line);
         bytes.push(b'\n');
         run.append(app::RECORD).unwrap().write_all(&bytes).unwrap();
     }
@@ -911,18 +911,15 @@ mod tests {
         drop(app::RunLock::try_acquire(run).unwrap());
         append_line(
             run,
-            &[
-                Record::Control(Control::SessionStarted(Started {
+            &Line::Decision(Decision::Found {
+                started: Started {
                     lineage: Lineage::Found { resumable },
                     name: "main".into(),
                     selected: Selected::for_test("test-model"),
                     grants: ral_core::protocol::RecordedGrants::default(),
-                })),
-                Transcript::System {
-                    text: "system".into(),
-                }
-                .into(),
-            ],
+                },
+                system: "system".into(),
+            }),
         );
     }
 
@@ -1036,7 +1033,17 @@ mod tests {
                 drop(scratch);
                 let closed = new(1);
                 found(&closed, true);
-                append_line(&closed, &[Record::Control(Control::SessionClosed)]);
+                append_line(
+                    &closed,
+                    &Line::Decision(Decision::Close {
+                        target: AgentId::new(0),
+                        closed: Vec::new(),
+                        taken: None,
+                        withdrawn: Vec::new(),
+                        failed: None,
+                        report: None,
+                    }),
+                );
                 let nonresumable = new(2);
                 found(&nonresumable, false);
                 let unpublished = new(3);
@@ -1099,10 +1106,16 @@ mod tests {
                 found(&older, true);
                 append_line(
                     &older,
-                    &[Record::Control(Control::Posted(Post {
-                        sender: Sender::Human { preface: None },
-                        text: "an older interrupted run".into(),
-                    }))],
+                    &Line::Local {
+                        agent: AgentId::new(0),
+                        rows: NonEmpty::one(
+                            LocalControl::Posted(LocalPost {
+                                sender: LocalSender::Human { preface: None },
+                                text: "an older interrupted run".into(),
+                            })
+                            .into(),
+                        ),
+                    },
                 );
                 drop(
                     Scratch::found(
@@ -1168,10 +1181,11 @@ mod tests {
                 );
                 append_line(
                     &run,
-                    &[Record::Control(Control::Posted(Post {
-                        sender: Sender::Seed(SeedKind::Prompt),
-                        text: "pending prompt".into(),
-                    }))],
+                    &Line::Decision(Decision::Stage(NonEmpty::one((
+                        AgentId::new(0),
+                        SeedKind::Prompt,
+                        "pending prompt".into(),
+                    )))),
                 );
                 run.append(app::RECORD).unwrap().write_all(b"{").unwrap();
                 refuse(

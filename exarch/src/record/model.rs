@@ -1,6 +1,6 @@
 //! The model in force and its own learned context limit.
 
-use super::{Control, Selected};
+use super::{Control, LocalControl, Selected};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Model {
@@ -33,29 +33,35 @@ impl Model {
         model == self.name() && self.window().is_none_or(|window| limit < window)
     }
 
+    fn change(&mut self, selected: &Selected) {
+        *self = Self::new(selected.clone());
+    }
+
+    fn narrow(&mut self, model: &str, context_window: u64) -> Result<(), String> {
+        if !self.narrows(model, context_window) {
+            return Err(format!(
+                "WindowNarrowed names {model:?} with limit {context_window}, but the model in force is {:?} with window {:?}; the limit must narrow that model",
+                self.name(),
+                self.window()
+            ));
+        }
+        self.narrowed = Some(context_window);
+        Ok(())
+    }
+
+    /// Follow the model through a reader's rows.
     pub(super) fn step(&mut self, control: &Control) -> Result<(), String> {
         match control {
-            Control::ModelChanged { selected } => *self = Self::new(selected.clone()),
+            Control::ModelChanged { selected } => self.change(selected),
             Control::WindowNarrowed {
                 model,
                 context_window,
-            } => {
-                if !self.narrows(model, *context_window) {
-                    return Err(format!(
-                        "WindowNarrowed names {model:?} with limit {context_window}, but the model in force is {:?} with window {:?}; the limit must narrow that model",
-                        self.name(),
-                        self.window()
-                    ));
-                }
-                self.narrowed = Some(*context_window);
-            }
+            } => self.narrow(model, *context_window)?,
             Control::SessionStarted(_)
             | Control::SessionResumed { .. }
             | Control::SessionClosed
             | Control::Cleared
             | Control::Rebound
-            | Control::Dismissed { .. }
-            | Control::Fired { .. }
             | Control::JobOpened
             | Control::JobSettled { .. }
             | Control::Status { .. }
@@ -64,6 +70,24 @@ impl Model {
             | Control::Withdrawn { .. }
             | Control::Scheduled { .. }
             | Control::Unscheduled { .. } => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn step_local(&mut self, control: &LocalControl) -> Result<(), String> {
+        match control {
+            LocalControl::ModelChanged { selected } => self.change(selected),
+            LocalControl::WindowNarrowed {
+                model,
+                context_window,
+            } => self.narrow(model, *context_window)?,
+            LocalControl::JobOpened
+            | LocalControl::JobSettled { .. }
+            | LocalControl::Posted(_)
+            | LocalControl::Taken { .. }
+            | LocalControl::Withdrawn { .. }
+            | LocalControl::Scheduled { .. }
+            | LocalControl::Unscheduled { .. } => {}
         }
         Ok(())
     }

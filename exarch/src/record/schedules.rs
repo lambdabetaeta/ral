@@ -1,6 +1,6 @@
 //! Booked wakeups, independent of the timers made from them.
 
-use super::{Control, Schedule};
+use super::{LocalControl, Schedule};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,9 +32,9 @@ impl Schedules {
         self.0.is_empty()
     }
 
-    pub(super) fn step(&mut self, line: u64, control: &Control) -> Result<(), String> {
+    pub(super) fn step_local(&mut self, line: u64, control: &LocalControl) -> Result<(), String> {
         match control {
-            Control::Scheduled { label, schedule } => {
+            LocalControl::Scheduled { label, schedule } => {
                 if let Some((_, current)) = self.0.get_mut(label) {
                     if current.origin != schedule.origin {
                         return Err(format!(
@@ -53,54 +53,42 @@ impl Schedules {
                     drop(self.0.insert(label.clone(), (line, schedule.clone())));
                 }
             }
-            Control::Unscheduled { label } => {
+            LocalControl::Unscheduled { label } => {
                 drop(
                     self.0
                         .remove(label)
                         .ok_or_else(|| format!("no schedule bears label {label:?}"))?,
                 );
             }
-            Control::Fired {
-                label,
-                booking,
-                next_unix_ms,
-            } => {
-                let Some((current, schedule)) = self.0.get_mut(label) else {
-                    return Err(format!("no schedule bears label {label:?}"));
-                };
-                if current != booking {
-                    return Err(format!(
-                        "schedule {label:?} has booking {current}, not {booking}"
-                    ));
-                }
-                if let Some(next) = next_unix_ms {
-                    schedule.fires = schedule
-                        .fires
-                        .checked_add(1)
-                        .ok_or_else(|| format!("schedule {label:?} has too many fires"))?;
-                    schedule.next_unix_ms = *next;
-                } else {
-                    drop(self.0.remove(label));
-                }
-            }
-            Control::SessionClosed if !self.is_empty() => {
-                return Err("SessionClosed requires all scheduled wakeups retired".into());
-            }
-            Control::SessionStarted(_)
-            | Control::SessionResumed { .. }
-            | Control::SessionClosed
-            | Control::Cleared
-            | Control::Rebound
-            | Control::Dismissed { .. }
-            | Control::JobOpened
-            | Control::JobSettled { .. }
-            | Control::Status { .. }
-            | Control::Posted(_)
-            | Control::Taken { .. }
-            | Control::Withdrawn { .. }
-            | Control::ModelChanged { .. }
-            | Control::WindowNarrowed { .. } => {}
+            LocalControl::JobOpened
+            | LocalControl::JobSettled { .. }
+            | LocalControl::Posted(_)
+            | LocalControl::Taken { .. }
+            | LocalControl::Withdrawn { .. }
+            | LocalControl::ModelChanged { .. }
+            | LocalControl::WindowNarrowed { .. } => {}
         }
         Ok(())
+    }
+
+    /// Move `label`'s booking to `next`, or consume it when there is none.
+    pub(super) fn fire(&mut self, label: &str, next_unix_ms: Option<u64>) -> Result<(), String> {
+        let Some((_, schedule)) = self.0.get_mut(label) else {
+            return Err(format!("no schedule bears label {label:?}"));
+        };
+        if let Some(next) = next_unix_ms {
+            schedule.fires = schedule
+                .fires
+                .checked_add(1)
+                .ok_or_else(|| format!("schedule {label:?} has too many fires"))?;
+            schedule.next_unix_ms = next;
+        } else {
+            drop(self.0.remove(label));
+        }
+        Ok(())
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
     }
 }

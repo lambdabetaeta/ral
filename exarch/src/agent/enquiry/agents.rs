@@ -147,10 +147,7 @@ impl Dispatch<'_> {
     pub(super) fn agent_reply(&mut self, value: FOValue) -> Result<FOValue, Error> {
         let returns = self
             .address
-            .inspect(|view| {
-                let mail = view.mail();
-                mail.parent().is_some() || mail.answering()
-            })
+            .inspect(|view| self.address.parent().is_some() || view.mail().answering())
             .map_err(|why| recording(&why))?;
         let act = EnquiryAction::Reply;
         if !returns {

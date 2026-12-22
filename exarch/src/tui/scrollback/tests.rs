@@ -1,8 +1,8 @@
 use super::*;
 use crate::card::{Card, Mark};
 use crate::record::{
-    AgentId, BlockId, Display, Emitter as Recorder, Forensic, Locus, NonEmpty, Record, Recorded,
-    Seq, Transcript, Verdict, Voice,
+    AgentId, BlockId, Display, Emitter as Recorder, Forensic, Locus, NonEmpty, Presentation,
+    Record, Recorded, Seq, Transcript, Verdict, Voice,
 };
 
 fn scrollback() -> Scrollback {
@@ -355,7 +355,7 @@ fn prompt(text: &str) -> Transcript {
 
 /// A presentation row: the writer admits it on any open agent, with no
 /// transcript pre-state.
-fn answer(text: &str) -> Record {
+fn answer(text: &str) -> Presentation {
     Display::Answer {
         text: format!("{text}\n"),
     }

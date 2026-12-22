@@ -2,7 +2,7 @@
 
 use crate::enquiry::{Evict, Note, Survey};
 use crate::failure::{ContextFailure, ExarchFailure};
-use crate::record::{AgentLog, EditAuthority, Eviction, Transcript};
+use crate::record::{AgentLog, EditAuthority, Eviction, LocalTranscript};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
@@ -80,7 +80,7 @@ impl Dispatch<'_> {
         })?;
         let stand = if span.is_single() { "stands" } else { "stand" };
         let payload = format!("note {note}");
-        let evicted = Transcript::Evicted(Eviction {
+        let evicted = LocalTranscript::Evicted(Eviction {
             span,
             note: Some(note),
             by: EditAuthority::Model,

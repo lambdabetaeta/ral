@@ -1,9 +1,11 @@
 use super::*;
 use crate::provider::Usage;
+use crate::record::decision::Pre;
 use crate::record::forest::End;
 use crate::record::tests::pending_post;
 use crate::record::{
-    BlockKind, Blocks, Born, Burst, Delta, Forest, InheritanceSeeds, Publish, Schedule,
+    Authored, BlockKind, Blocks, Born, Burst, Delta, Forest, InheritanceSeeds, Line, LocalControl,
+    LocalPost, LocalRow, LocalSender, LocalTranscript, Presentation, Publish, Refusal, Schedule,
     ScheduleOrigin, Sum, Transient,
 };
 use genai::chat::Binary;
@@ -13,18 +15,18 @@ fn raw_append(dir: &OwnDir, bytes: &[u8]) {
     dir.append(RECORD).unwrap().write_all(bytes).unwrap();
 }
 
-fn raw_record(dir: &OwnDir, record: Record) {
-    let mut bytes = commit_line(&[record]);
+fn raw_record(dir: &OwnDir, line: &Line) {
+    let mut bytes = commit_line(line);
     bytes.push(b'\n');
     raw_append(dir, &bytes);
 }
 
-fn post_for(log: &AgentLog, state: &mut ControlState, sender: Sender, text: &str) -> PostId {
+fn post_for(log: &AgentLog, state: &mut ControlState, sender: LocalSender, text: &str) -> PostId {
     let line = log
         .seam()
         .commit_to(
             state,
-            NonEmpty::one(Control::Posted(Post {
+            NonEmpty::one(LocalControl::Posted(LocalPost {
                 sender,
                 text: text.into(),
             })),
@@ -37,7 +39,7 @@ fn post_for(log: &AgentLog, state: &mut ControlState, sender: Sender, text: &str
 
 fn stage_prompt(run: &RunLog, id: AgentId, state: &mut ControlState, text: &str) -> PostId {
     let stage = Decision::Stage(NonEmpty::one((id, SeedKind::Prompt, text.into())));
-    let mut slices = run.decide(&stage, [(id, state)], None, None).unwrap();
+    let mut slices = run.decide(stage, [(id, state)], None, None).unwrap();
     PostId::of(&slices.pop().unwrap().0)
 }
 
@@ -54,12 +56,17 @@ fn live_slices_and_blocks_match_the_scanned_prefix() {
         Some("preface".into()),
     )
     .unwrap();
-    let post = post_for(&root, &mut state, Sender::Human { preface: None }, "steer");
+    let post = post_for(
+        &root,
+        &mut state,
+        LocalSender::Human { preface: None },
+        "steer",
+    );
     drop(
         root.seam()
             .commit_to(
                 &mut state,
-                NonEmpty::one(Control::Taken {
+                NonEmpty::one(LocalControl::Taken {
                     posts: NonEmpty::one(post),
                 }),
                 Vec::new(),
@@ -125,7 +132,7 @@ fn invalid_transcript_is_refused_before_append_and_as_a_sealed_line_at_scan() {
     let mut agent = fresh_root();
     let path = agent.context().run_dir().clone();
     let before = path.read(RECORD).unwrap();
-    let forbidden = Transcript::ToolDispatched {
+    let forbidden = LocalTranscript::ToolDispatched {
         id: "unsolicited".into(),
     };
     assert!(matches!(
@@ -139,7 +146,13 @@ fn invalid_transcript_is_refused_before_append_and_as_a_sealed_line_at_scan() {
         .expect("the refused line cuts its root");
     assert!(matches!(refusal.cause(), Cause::Refused(_)));
 
-    raw_record(&path, forbidden.into());
+    raw_record(
+        &path,
+        &Line::Local {
+            agent: agent.id(),
+            rows: NonEmpty::one(LocalRow::Authored(forbidden.into())),
+        },
+    );
     let malformed = path.read(RECORD).unwrap();
     let error = scan(path.open_update(RECORD).unwrap(), &path)
         .err()
@@ -221,7 +234,7 @@ fn recovery_pays_a_helper_once_and_imports_its_report_in_the_parent() {
             .seam()
             .commit_to(
                 control,
-                NonEmpty::one(Control::Taken {
+                NonEmpty::one(LocalControl::Taken {
                     posts: NonEmpty::one(task),
                 }),
                 Vec::new(),
@@ -315,7 +328,7 @@ fn a_staged_prompt_is_reused_or_imported_once() {
 fn read_only_admission_leaves_seed_and_booking_intact() {
     let (log, mut state) = AgentLog::for_test(AgentId::new(0), "model").unwrap();
     let _ = stage_prompt(log.seam().run(), log.id(), &mut state, "do something");
-    let first = Control::Scheduled {
+    let first = LocalControl::Scheduled {
         label: "cron".into(),
         schedule: Schedule {
             prompt: "check".into(),
@@ -363,7 +376,7 @@ fn recovery_discards_a_spent_reset_wakeup_but_imports_one_missed_booking() {
             root.seam()
                 .commit_to(
                     &mut state,
-                    NonEmpty::one(Control::Scheduled {
+                    NonEmpty::one(LocalControl::Scheduled {
                         label: label.into(),
                         schedule: booking,
                     }),
@@ -374,11 +387,16 @@ fn recovery_discards_a_spent_reset_wakeup_but_imports_one_missed_booking() {
         );
     }
     let id = root.id();
-    let reset = Decision::fire(id, &state, "reset", None, "old reset notice".into()).unwrap();
     drop(
         root.seam()
             .run()
-            .decide(&reset, [(id, &mut state)], None, Some(2))
+            .decide_by(
+                id,
+                |pre| pre.fire(id, "reset", None, "old reset notice".into()),
+                [(id, &mut state)],
+                None,
+                Some(2),
+            )
             .unwrap(),
     );
     assert!(state.schedules().booked("reset").is_none());
@@ -418,36 +436,38 @@ fn closing_a_helper_in_flight_patches_its_resident_call_without_a_result() {
         .unwrap();
     let dispatch = child
         .record_line(NonEmpty {
-            first: Transcript::ToolDispatched {
+            first: LocalTranscript::ToolDispatched {
                 id: "in-flight".into(),
             }
             .into(),
-            rest: vec![
+            rest: vec![Authored::Present(
                 Display::ToolCall {
                     tool: RAL_TOOL.into(),
                     cmd: "pwd".into(),
                     summary: Some("where".into()),
                 }
                 .into(),
-            ],
+            )],
         })
         .unwrap();
     let id = BlockId::new(dispatch.records().rest[0].locus().seq());
     let dir = root.context().run_dir();
     let mut tree = scanned(dir);
-    let dismiss = Decision::Dismiss {
-        actor: root.id(),
-        helper: child.id(),
-        rows: Vec::new(),
-    };
     let held = tree
         .agents
         .iter_mut()
         .map(|(id, agent)| (*id, &mut agent.control));
+    let (actor, helper) = (root.id(), child.id());
     let slices = root
         .seam()
         .run()
-        .decide(&dismiss, held, None, None)
+        .decide_by(
+            actor,
+            |pre| pre.dismiss(actor, helper, vec![usage_row()]),
+            held,
+            None,
+            None,
+        )
         .unwrap();
     let [(child_slice, _), (root_slice, _)] = slices.as_slice() else {
         panic!("two slices")
@@ -463,10 +483,7 @@ fn closing_a_helper_in_flight_patches_its_resident_call_without_a_result() {
     );
 
     let prefix = scanned(dir);
-    assert_eq!(
-        prefix.agents[&child.id()].control.mail().life(),
-        Life::Closed
-    );
+    assert!(!prefix.forest.get(child.id()).unwrap().is_open());
     assert!(prefix.agents[&child.id()].context.is_none());
     let snapshot = prefix.snapshot(child.id()).unwrap();
     let mut blocks = Blocks::<()>::new();
@@ -507,7 +524,7 @@ fn recovery_preserves_narrowing_and_only_records_a_changed_system() {
         log.seam()
             .commit_to(
                 &mut state,
-                NonEmpty::one(Control::WindowNarrowed {
+                NonEmpty::one(LocalControl::WindowNarrowed {
                     model: "model".into(),
                     context_window: 100,
                 }),
@@ -635,7 +652,7 @@ struct Live {
 
 const AT: u64 = 1_000;
 
-fn usage_row() -> Record {
+fn usage_row() -> Presentation {
     Forensic::UsageDelta {
         usage: Usage {
             input: 3,
@@ -657,8 +674,8 @@ fn started_as(lineage: Lineage, name: &str) -> Started {
     }
 }
 
-fn posted(sender: Sender) -> Control {
-    Control::Posted(Post {
+fn posted(sender: LocalSender) -> LocalControl {
+    LocalControl::Posted(LocalPost {
         sender,
         text: "input".into(),
     })
@@ -747,7 +764,7 @@ impl Live {
             );
             match &saved.context {
                 Some(scanned) => assert_same_context(*id, self.logs[id].context(), scanned),
-                None => assert_eq!(saved.control.mail().life(), Life::Closed),
+                None => assert!(!tree.forest.get(*id).unwrap().is_open()),
             }
         }
         assert_eq!(
@@ -775,20 +792,39 @@ impl Live {
         pending_post(&self.states[&agent], wanted)
     }
 
-    /// Write `decision` through the log, then advance the contexts it touched
-    /// and hold the agents it births. `seeds` are the birth's inheritance.
+    /// Write `decision` through the log, then hold the agents it births.
+    /// `context` names the agent whose transcript the line needs; `seeds` are
+    /// the birth's inheritance.
     fn decide(
         &mut self,
-        decision: &Decision,
+        decision: Decision,
+        context: Option<AgentId>,
+        seeds: Option<InheritanceSeeds>,
+    ) {
+        self.decide_by(AgentId::new(0), |_| Ok(decision), context, seeds);
+    }
+
+    /// As [`Self::decide`], for a decision built from the state before it.
+    fn decide_by(
+        &mut self,
+        agent: AgentId,
+        build: impl FnOnce(&Pre<'_>) -> Result<Decision, Refusal>,
         context: Option<AgentId>,
         mut seeds: Option<InheritanceSeeds>,
     ) {
         let held = self.states.iter_mut().map(|(id, state)| (*id, state));
-        let context = context.map(|id| self.logs[&id].context());
-        for (commit, born) in self.run.decide(decision, held, context, Some(AT)).unwrap() {
-            let agent = commit.agent();
+        let context = match context {
+            Some(id) => self.logs.get_mut(&id).map(AgentLog::context_mut),
+            None => None,
+        };
+        let written = self
+            .run
+            .decide_by(agent, build, held, context, Some(AT))
+            .unwrap();
+        for (commit, born) in written {
             self.assert_prev(&commit);
             if let Some(state) = born {
+                let agent = commit.agent();
                 let Record::Control(Control::SessionStarted(started)) =
                     commit.records().first.value()
                 else {
@@ -803,14 +839,12 @@ impl Live {
                 );
                 drop(self.logs.insert(agent, log));
                 drop(self.states.insert(agent, state));
-            } else if let Some(log) = self.logs.get_mut(&agent) {
-                log.advance(&commit);
             }
         }
         self.check();
     }
 
-    fn local(&mut self, agent: AgentId, control: Control) -> PostId {
+    fn local(&mut self, agent: AgentId, control: LocalControl) -> PostId {
         let commit = self
             .run
             .emitter(agent)
@@ -835,14 +869,14 @@ impl Live {
         let first = self.states[&agent].mail().pending().next().unwrap().0;
         self.local(
             agent,
-            Control::Taken {
+            LocalControl::Taken {
                 posts: NonEmpty::one(first),
             },
         );
     }
 
     fn spawn(&mut self, parent: AgentId, child: AgentId) {
-        let (link, seeds) = self.logs[&parent].prepare_inheritance().unwrap();
+        let (link, seeds) = self.logs[&parent].prepare_inheritance();
         let spawn = Decision::Spawn {
             child,
             started: started_as(Lineage::Helper { parent }, "helper"),
@@ -851,7 +885,7 @@ impl Live {
             system: String::new(),
             rows: vec![usage_row()],
         };
-        self.decide(&spawn, Some(parent), Some(seeds));
+        self.decide(spawn, Some(parent), Some(seeds));
     }
 }
 
@@ -871,7 +905,7 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
         log.append_assistant(ChatMessage::assistant("answer"), None)
             .unwrap();
     });
-    live.local(root, posted(Sender::Human { preface: None }));
+    live.local(root, posted(LocalSender::Human { preface: None }));
     live.log(root, |log| {
         drop(log.seam().emit(usage_row()).unwrap());
     });
@@ -885,35 +919,35 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
         text: "look at this".into(),
         rows: vec![usage_row()],
     };
-    live.decide(&message, None, None);
+    live.decide(message, None, None);
 
     live.take_first(h1);
-    let pay = Decision::Pay {
-        agent: h1,
-        status: Status::Stopped,
-        report: Some("done".into()),
-    };
-    live.decide(&pay, None, None);
-    let close = Decision::Close {
-        target: h1,
-        taken: None,
-        owed: None,
-    };
-    live.decide(&close, None, None);
-    let owing = Decision::Close {
-        target: h6,
-        taken: None,
-        owed: Some((Cause::Ended, "closed".into())),
-    };
-    live.decide(&owing, None, None);
-    let dismiss = Decision::Dismiss {
-        actor: root,
-        helper: h2,
-        rows: vec![usage_row()],
-    };
-    live.decide(&dismiss, None, None);
+    live.decide_by(
+        h1,
+        |pre| pre.pay(h1, Status::Stopped, Some("done".into())),
+        None,
+        None,
+    );
+    live.decide_by(
+        h1,
+        |pre| pre.close(h1, None, Cause::Ended, None),
+        None,
+        None,
+    );
+    live.decide_by(
+        h6,
+        |pre| pre.close(h6, None, Cause::Ended, Some("closed".into())),
+        None,
+        None,
+    );
+    live.decide_by(
+        root,
+        |pre| pre.dismiss(root, h2, vec![usage_row()]),
+        None,
+        None,
+    );
 
-    let booking = Control::Scheduled {
+    let booking = LocalControl::Scheduled {
         label: "cron".into(),
         schedule: Schedule {
             prompt: "check".into(),
@@ -926,14 +960,17 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
     };
     live.local(root, booking);
     for next in [AT + 1, AT + 2] {
-        let state = &live.states[&root];
-        let fire = Decision::fire(root, state, "cron", Some(next), "tick".into()).unwrap();
-        live.decide(&fire, None, None);
+        live.decide_by(
+            root,
+            |pre| pre.fire(root, "cron", Some(next), "tick".into()),
+            None,
+            None,
+        );
     }
     let stage = Decision::Stage(NonEmpty::one((root, SeedKind::Prompt, "again".into())));
-    live.decide(&stage, None, None);
+    live.decide(stage, None, None);
 
-    let new = live.local(root, posted(Sender::Command(Verb::New { name: None })));
+    let new = live.local(root, posted(LocalSender::Command(Verb::New { name: None })));
     let hatch = Decision::Hatch {
         child: r1,
         started: started_as(Lineage::New { actor: root }, "new"),
@@ -942,9 +979,12 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
         system: "sys".into(),
         rows: Vec::new(),
     };
-    live.decide(&hatch, None, None);
-    let branch = live.local(root, posted(Sender::Command(Verb::Branch { name: None })));
-    let (link, seeds) = live.logs[&root].prepare_inheritance().unwrap();
+    live.decide(hatch, None, None);
+    let branch = live.local(
+        root,
+        posted(LocalSender::Command(Verb::Branch { name: None })),
+    );
+    let (link, seeds) = live.logs[&root].prepare_inheritance();
     let hatch = Decision::Hatch {
         child: r2,
         started: started_as(Lineage::Branch { actor: root }, "branch"),
@@ -953,50 +993,58 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
         system: "sys".into(),
         rows: vec![usage_row()],
     };
-    live.decide(&hatch, Some(root), Some(seeds));
+    live.decide(hatch, Some(root), Some(seeds));
     let stage = Decision::Stage(NonEmpty {
         first: (r1, SeedKind::Continue, "carry on".into()),
         rest: vec![(r2, SeedKind::Prompt, "go".into())],
     });
-    live.decide(&stage, None, None);
+    live.decide(stage, None, None);
     live.take_first(r2);
-    let reply = Decision::Pay {
-        agent: r2,
-        status: Status::Stopped,
-        report: None,
-    };
-    live.decide(&reply, None, None);
+    live.decide_by(r2, |pre| pre.pay(r2, Status::Stopped, None), None, None);
 
     live.take_first(h5);
-    let reopen = |agent, report: Option<&str>| Decision::Open {
-        agent,
-        reserved: None,
-        note: ChatMessage::user("resumed"),
-        rows: Vec::new(),
-        report: report.map(Into::into),
+    let reopen = |live: &mut Live, agent, report: Option<&str>| {
+        let report = report.map(Into::into);
+        live.decide_by(
+            agent,
+            |pre| {
+                pre.open(
+                    agent,
+                    None,
+                    ChatMessage::user("resumed"),
+                    Vec::new(),
+                    report,
+                )
+            },
+            Some(agent),
+            None,
+        );
     };
-    live.decide(&reopen(h5, Some("restarted")), Some(h5), None);
-    live.decide(&reopen(r1, None), Some(r1), None);
+    reopen(&mut live, h5, Some("restarted"));
+    reopen(&mut live, r1, None);
 
-    let rebind = Decision::Rebind {
-        owner: root,
-        system: "rebound".into(),
-    };
-    live.decide(&rebind, Some(root), None);
+    live.decide_by(
+        root,
+        |pre| pre.rebind(root, "rebound".into()),
+        Some(root),
+        None,
+    );
     live.spawn(root, h7);
-    let clear = live.local(root, posted(Sender::Command(Verb::Clear)));
-    let clear = Decision::Clear {
-        owner: root,
-        command: clear,
-    };
-    live.decide(&clear, Some(root), None);
+    let command = live.local(root, posted(LocalSender::Command(Verb::Clear)));
+    live.decide_by(root, |pre| pre.clear(root, command), Some(root), None);
     let seed = live.pending(root, |sender| matches!(sender, Sender::Seed(_)));
-    let open = Decision::Open {
-        agent: root,
-        reserved: Some(seed),
-        note: ChatMessage::user("resumed"),
-        rows: vec![usage_row()],
-        report: None,
-    };
-    live.decide(&open, Some(root), None);
+    live.decide_by(
+        root,
+        |pre| {
+            pre.open(
+                root,
+                Some(seed),
+                ChatMessage::user("resumed"),
+                vec![usage_row()],
+                None,
+            )
+        },
+        Some(root),
+        None,
+    );
 }

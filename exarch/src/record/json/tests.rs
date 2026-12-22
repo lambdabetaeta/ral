@@ -6,7 +6,7 @@ use crate::failure::{
     CredentialCause, CredentialService, InvertedTurnSpan, ProviderStop, ServiceCause,
     ServiceOperation, StreamTimeoutKind, ViaFailure,
 };
-use crate::record::{ScheduleOrigin, SeedKind, Sender, Verb};
+use crate::record::{ScheduleOrigin, SeedKind, Verb};
 use ral_core::data::datum::tag;
 use ral_core::data::json::{self, JsonDocument};
 use ral_core::fact::{
@@ -17,14 +17,12 @@ use ral_core::protocol::WireError;
 use ral_core::test_helper::deep::{DEPTH, on_a_small_stack};
 use std::time::Duration;
 
-fn body(records: &[&str]) -> String {
-    let entries = records
-        .iter()
-        .enumerate()
-        .map(|(i, record)| format!(r#"{{"agent":{i},"record":{record}}}"#))
-        .collect::<Vec<_>>()
-        .join(",");
-    format!(r#"{{"at_unix_ms":0,"records":[{entries}]}}"#)
+/// A commit body holding `rows`, one agent's local line.
+fn body(rows: &[&str]) -> String {
+    format!(
+        r#"{{"at_unix_ms":0,"line":{{"kind":"local","agent":0,"rows":[{}]}}}}"#,
+        rows.join(",")
+    )
 }
 
 fn failure<T: JsonDecode>(text: &str) -> DecodeFailure {
@@ -43,6 +41,30 @@ fn round_trip<T: JsonDecode + JsonEncode + Serialize>(value: &T) {
         let back: T = json::from_slice(&bytes).unwrap();
         assert_eq!(json::to_vec(&back).unwrap(), json::to_vec(value).unwrap());
     }
+}
+
+/// `value` writes exactly `wire`, and reads back from either format.
+fn spelled<T: JsonDecode + JsonEncode>(value: &T, wire: &str) {
+    assert_eq!(
+        String::from_utf8(json::to_vec(value).unwrap()).unwrap(),
+        wire
+    );
+    for bytes in [
+        json::to_vec(value).unwrap(),
+        json::to_vec_pretty(value).unwrap(),
+    ] {
+        let back: T = json::from_slice(&bytes).unwrap();
+        assert_eq!(json::to_vec(&back).unwrap(), wire.as_bytes());
+    }
+}
+
+/// `value` as its own serde writes it.
+fn structural<T: Serialize>(value: &T) -> String {
+    String::from_utf8(serialize_structural(value, JsonFormat::Compact)).unwrap()
+}
+
+fn encoded<T: JsonEncode>(value: &T) -> String {
+    String::from_utf8(json::to_vec(value).unwrap()).unwrap()
 }
 
 fn wire() -> WireError {
@@ -181,37 +203,67 @@ fn record_json_via_precedence_and_present_value_paths_are_typed() {
 
 #[test]
 fn record_json_nonempty_body_and_post_lists_retain_length_causes() {
-    let doc = JsonDocument::parse(br#"{"at_unix_ms":0,"records":[]}"#).unwrap();
-    let body_failure = RawBody::read(doc.root()).unwrap().validate().unwrap_err();
-    assert_eq!(body_failure.path, vec![Projection::Field("records".into())]);
+    let doc = JsonDocument::parse(body(&[]).as_bytes())
+        .map(|doc| RawBody::read(doc.root()).unwrap().validate().unwrap_err())
+        .unwrap();
     assert_eq!(
-        *body_failure.cause,
+        doc.path,
+        vec![
+            Projection::Field("line".into()),
+            Projection::Payload("local".into()),
+            Projection::Field("rows".into())
+        ]
+    );
+    assert_eq!(
+        *doc.cause,
         DecodeCause::Length {
             expected: CountRule::AtLeast(1u64.into()),
             got: 0u64.into()
         }
     );
-    for text in [r#"{"taken":{"posts":[]}}"#, r#"{"withdrawn":{"posts":[]}}"#] {
+    for text in [
+        r#"{"event":"taken","posts":[]}"#,
+        r#"{"event":"withdrawn","posts":[]}"#,
+    ] {
         assert!(matches!(
-            *failure::<Control>(text).cause,
+            *failure::<LocalControl>(text).cause,
             DecodeCause::Length { .. }
         ));
     }
+    assert!(matches!(
+        *failure::<Decision>(r#"{"act":"stage","seeds":[]}"#).cause,
+        DecodeCause::Length { .. }
+    ));
 }
 
 #[test]
 fn record_json_body_is_object_only_and_strict() {
+    let row = r#"{"control":{"event":"job_opened"}}"#;
+    let doc = JsonDocument::parse(body(&[row]).as_bytes())
+        .map(|doc| RawBody::read(doc.root()).unwrap().validate().map(drop))
+        .unwrap();
+    assert!(doc.is_ok());
+    let line = format!(r#"{{"kind":"local","agent":0,"rows":[{row}]}}"#);
     for text in [
-        r"[0,[]]",
-        r#"{"at_unix_ms":0,"records":[],"other":0}"#,
-        r#"{"at_unix_ms":0,"at_unix_ms":1,"records":[]}"#,
-        r#"{"at_unix_ms":0,"records":[{"Control":"job_opened"}]}"#,
-        r#"{"at_unix_ms":0,"records":[[0,{"Control":"job_opened"}]]}"#,
-        r#"{"at_unix_ms":0,"records":[{"agent":0,"agent":1,"record":{"Control":"job_opened"}}]}"#,
-        r#"{"at_unix_ms":0,"records":[{"agent":0,"record":{"Control":"job_opened"},"extra":0}]}"#,
+        format!("[0,{line}]"),
+        format!(r#"{{"at_unix_ms":0,"line":{line},"other":0}}"#),
+        format!(r#"{{"at_unix_ms":0,"at_unix_ms":1,"line":{line}}}"#),
+        r#"{"at_unix_ms":0,"line":"job_opened"}"#.into(),
+        format!(r#"{{"at_unix_ms":0,"line":["local",0,[{row}]]}}"#),
+        format!(
+            r#"{{"at_unix_ms":0,"line":{{"kind":"local","agent":0,"agent":1,"rows":[{row}]}}}}"#
+        ),
+        format!(
+            r#"{{"at_unix_ms":0,"line":{{"kind":"local","agent":0,"rows":[{row}],"extra":0}}}}"#
+        ),
+        format!(
+            r#"{{"at_unix_ms":0,"line":{{"kind":"local","kind":"local","agent":0,"rows":[{row}]}}}}"#
+        ),
+        body(&[r#"{"control":{"event":"job_opened","extra":0}}"#]),
+        body(&[r#""job_opened""#]),
     ] {
         let doc = JsonDocument::parse(text.as_bytes()).unwrap();
-        assert!(RawBody::read(doc.root()).is_err());
+        assert!(RawBody::read(doc.root()).is_err(), "{text}");
     }
 }
 
@@ -416,11 +468,11 @@ fn record_json_card_recognized_duplicates_and_missing_tag_content_are_typed() {
 #[test]
 fn record_json_card_selected_payload_paths_and_byte_ranges_are_structured() {
     let error =
-        failure::<Record>(r#"{"Display":{"card":{"card":[{"mark":"raw","bytes":[256]}]}}}"#);
+        failure::<Presentation>(r#"{"display":{"card":{"card":[{"mark":"raw","bytes":[256]}]}}}"#);
     assert_eq!(
         error.path,
         vec![
-            Projection::Payload("Display".into()),
+            Projection::Payload("display".into()),
             Projection::Payload("card".into()),
             Projection::Field("card".into()),
             Projection::Index(0u64.into()),
@@ -441,10 +493,10 @@ fn record_json_deep_data_prefixes_are_not_hydrated_before_later_refusal() {
             "]}}".repeat(DEPTH)
         );
         let first =
-            format!(r#"{{"Display":{{"observation":{{"value":{deep},"deferred":false}}}}}}"#);
+            format!(r#"{{"display":{{"observation":{{"value":{deep},"deferred":false}}}}}}"#);
         let text = body(&[
             &first,
-            r#"{"Transcript":{"evicted":{"span":{"from":2,"to":1},"by":"model"}}}"#,
+            r#"{"transcript":{"kind":"evicted","span":{"from":2,"to":1},"by":"model"}}"#,
         ]);
         let doc = JsonDocument::parse(text.as_bytes()).unwrap();
         let raw = RawBody::read(doc.root()).unwrap();
@@ -456,7 +508,7 @@ fn record_json_deep_data_prefixes_are_not_hydrated_before_later_refusal() {
             }))
         );
         drop(raw);
-        let structural = body(&[&first, r#"{"Transcript":{"system":{"text":false}}}"#]);
+        let structural = body(&[&first, r#"{"transcript":{"kind":"system","text":false}}"#]);
         let doc = JsonDocument::parse(structural.as_bytes()).unwrap();
         assert!(RawBody::read(doc.root()).is_err());
     });
@@ -469,13 +521,13 @@ fn record_json_raw_recursive_provider_drop_survives_a_later_field_refusal() {
         "{prefix}{{\"cancelled\":\"backoff\"}}{}",
         "}}}".repeat(4000)
     );
-    let text = format!(r#"{{"Forensic":{{"retried":{{"error":{deep},"extra":0}}}}}}"#);
+    let text = format!(r#"{{"forensic":{{"retried":{{"error":{deep},"extra":0}}}}}}"#);
     assert!(matches!(
-        *failure::<Record>(&text).cause,
+        *failure::<Presentation>(&text).cause,
         DecodeCause::UnknownField { .. }
     ));
-    let first = format!(r#"{{"Forensic":{{"retried":{{"error":{deep}}}}}}}"#);
-    let text = body(&[&first, r#"{"Control":{"taken":{"posts":[]}}}"#]);
+    let first = format!(r#"{{"forensic":{{"retried":{{"error":{deep}}}}}}}"#);
+    let text = body(&[&first, r#"{"control":{"event":"taken","posts":[]}}"#]);
     let doc = JsonDocument::parse(text.as_bytes()).unwrap();
     assert!(matches!(
         *RawBody::read(doc.root())
@@ -491,18 +543,18 @@ fn record_json_raw_recursive_provider_drop_survives_a_later_field_refusal() {
 fn record_json_foreign_json_prefix_cleanup_and_destination_replacement_are_safe() {
     let deep = format!("{}0{}", "[".repeat(4000), "]".repeat(4000));
     let text = format!(
-        r#"{{"import":{{"turn":1,"message":{{"role":"User","content":[{{"Custom":{{"data":{deep},"model_iden":false}}}}]}}}}}}"#
+        r#"{{"kind":"assistant_message","turn":1,"message":{{"role":"User","content":[{{"Custom":{{"data":{deep},"model_iden":false}}}}]}}}}"#
     );
     assert!(matches!(
-        *failure::<Transcript>(&text).cause,
+        *failure::<LocalTranscript>(&text).cause,
         DecodeCause::JsonShape { .. }
     ));
     let text = format!(
-        r#"{{"import":{{"turn":1,"message":{{"role":"User","content":[{{"Custom":{{"data":{{"x":{deep},"x":1}}}}}}]}}}}}}"#
+        r#"{{"kind":"assistant_message","turn":1,"message":{{"role":"User","content":[{{"Custom":{{"data":{{"x":{deep},"x":1}}}}}}]}}}}"#
     );
-    let back: Transcript = json::from_slice(text.as_bytes()).unwrap();
-    let Transcript::Import { message, .. } = back else {
-        panic!("import")
+    let back: LocalTranscript = json::from_slice(text.as_bytes()).unwrap();
+    let LocalTranscript::AssistantMessage { message, .. } = back else {
+        panic!("assistant message")
     };
     assert!(
         matches!(message.content.iter().next(), Some(ContentPart::Custom(part)) if part.data["x"] == 1)
@@ -511,19 +563,29 @@ fn record_json_foreign_json_prefix_cleanup_and_destination_replacement_are_safe(
 
 #[test]
 fn record_json_transcript_chat_structural_contract_keeps_model_name_asymmetry() {
-    let text = br#"{"import":{"turn":18446744073709551615,"message":{"role":"User","content":[{"Custom":{"model_iden":{"adapter_kind":"OpenAI","model_name":"plain"},"data":{"x":18446744073709551615}}}]}}}"#;
-    let back: Transcript = json::from_slice(text).unwrap();
+    let text = br#"{"kind":"assistant_message","turn":18446744073709551615,"message":{"role":"User","content":[{"Custom":{"model_iden":{"adapter_kind":"OpenAI","model_name":"plain"},"data":{"x":18446744073709551615}}}]}}"#;
+    let back: LocalTranscript = json::from_slice(text).unwrap();
     let bytes = json::to_vec(&back).unwrap();
-    assert_eq!(bytes, serialize_structural(&back, JsonFormat::Compact));
+    let LocalTranscript::AssistantMessage { message, .. } = &back else {
+        panic!("assistant message")
+    };
+    assert_eq!(
+        bytes,
+        format!(
+            r#"{{"kind":"assistant_message","turn":18446744073709551615,"message":{}}}"#,
+            structural(message)
+        )
+        .as_bytes()
+    );
     assert!(
-        json::from_slice::<Transcript>(&bytes).is_err(),
+        json::from_slice::<LocalTranscript>(&bytes).is_err(),
         "pinned ModelName writes an enum but reads a borrowed string"
     );
     let escaped = std::str::from_utf8(text)
         .unwrap()
         .replace("plain", r"pl\u0061in");
     assert!(matches!(
-        *failure::<Transcript>(&escaped).cause,
+        *failure::<LocalTranscript>(&escaped).cause,
         DecodeCause::JsonString(_)
     ));
 }
@@ -565,16 +627,13 @@ fn record_json_disconnects_use_repeated_validation_and_later_checks() {
         assert_eq!(raw.validate().unwrap(), cause);
         assert_eq!(raw.validate().unwrap(), cause);
     }
-    let first = serialize_structural(
-        &Record::Forensic(Forensic::EngineDisconnected {
+    let first = format!(
+        r#"{{"forensic":{}}}"#,
+        structural(&Forensic::EngineDisconnected {
             cause: Disconnect::Refused(wire()),
-        }),
-        JsonFormat::Compact,
+        })
     );
-    let text = body(&[
-        std::str::from_utf8(&first).unwrap(),
-        r#"{"Control":{"taken":{"posts":[]}}}"#,
-    ]);
+    let text = body(&[&first, r#"{"control":{"event":"taken","posts":[]}}"#]);
     let doc = JsonDocument::parse(text.as_bytes()).unwrap();
     assert!(matches!(
         *RawBody::read(doc.root())
@@ -679,7 +738,7 @@ fn record_json_ordinary_products_keep_sequence_optional_unknown_and_duplicate_ru
         DecodeCause::UnknownField { .. }
     ));
     assert!(
-        matches!(*failure::<Transcript>(r#"{"system":{"text":"first","text":"second"}}"#).cause, DecodeCause::DuplicateField(f) if f == "text")
+        matches!(*failure::<LocalTranscript>(r#"{"kind":"system","text":"first","text":"second"}"#).cause, DecodeCause::DuplicateField(f) if f == "text")
     );
     let locus: Locus = json::from_slice(br#"{"seq":{"commit":1,"index":0},"bytes":{"start":0,"end":1},"sum":"0123456789abcdef","ignored":true}"#).unwrap();
     assert_eq!(locus.seq(), Seq::new(1, 0));
@@ -690,7 +749,7 @@ fn record_json_ordinary_products_keep_sequence_optional_unknown_and_duplicate_ru
 #[test]
 fn record_json_schedule_origin_is_required_and_closed() {
     let mut wire = serde_json::json!({
-        "scheduled": {
+            "event": "scheduled",
             "label": "provider-reset",
             "schedule": {
                 "prompt": "retry",
@@ -698,166 +757,421 @@ fn record_json_schedule_origin_is_required_and_closed() {
                 "next_unix_ms": 100,
                 "fires": 0,
             },
-        },
     });
     assert!(matches!(
-        *failure::<Control>(&wire.to_string()).cause,
+        *failure::<LocalControl>(&wire.to_string()).cause,
         DecodeCause::MissingField(field) if field == "origin"
     ));
-    wire["scheduled"]["schedule"]["origin"] = "other".into();
+    wire["schedule"]["origin"] = "other".into();
     assert!(matches!(
-        *failure::<Control>(&wire.to_string()).cause,
+        *failure::<LocalControl>(&wire.to_string()).cause,
         DecodeCause::UnknownTag { tag, .. } if tag == "other"
     ));
     for (tag, origin) in [
         ("agent", ScheduleOrigin::Agent),
         ("provider_reset", ScheduleOrigin::ProviderReset),
     ] {
-        wire["scheduled"]["schedule"]["origin"] = tag.into();
-        let control: Control = json::from_slice(wire.to_string().as_bytes()).unwrap();
+        wire["schedule"]["origin"] = tag.into();
+        let control: LocalControl = json::from_slice(wire.to_string().as_bytes()).unwrap();
         assert!(
-            matches!(&control, Control::Scheduled { schedule, .. } if schedule.origin == origin)
+            matches!(&control, LocalControl::Scheduled { schedule, .. } if schedule.origin == origin)
         );
-        round_trip(&control);
-        assert_eq!(serde_json::to_value(control).unwrap(), wire);
+        spelled(&control, &encoded(&control));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&json::to_vec(&control).unwrap()).unwrap(),
+            wire
+        );
     }
 }
 
 #[test]
-fn record_json_every_record_arm_matches_successful_compact_and_pretty_serde() {
+fn record_json_every_local_row_arm_keeps_its_spelling() {
     let eviction = Eviction {
         span: Span::single(1),
         note: None,
         by: EditAuthority::Harness,
     };
     let selected = selected();
-    let transcripts = vec![
-        Transcript::System {
-            text: "system".into(),
-        },
-        Transcript::UserPrompt {
-            turn: u64::MAX,
-            text: "prompt".into(),
-            voice: Voice::Human,
-            preface: None,
-        },
-        Transcript::UserPrompt {
-            turn: 3,
-            text: "prompt".into(),
-            voice: Voice::Human,
-            preface: Some("the folders changed".into()),
-        },
-        Transcript::Steering {
-            text: "steer".into(),
-            voice: Voice::Harness,
-            preface: None,
-        },
-        Transcript::Steering {
-            text: "steer".into(),
-            voice: Voice::Human,
-            preface: Some("the folders changed".into()),
-        },
-        Transcript::Import {
-            turn: 1,
-            message: ChatMessage::user("import"),
-        },
-        Transcript::Inherited {
-            turns: vec![],
-            evictions: vec![eviction.clone()],
-        },
-        Transcript::AssistantMessage {
-            turn: 2,
-            message: ChatMessage::assistant(vec![ContentPart::ToolCall(ToolCall {
-                call_id: "call".into(),
-                fn_name: "ral".into(),
-                fn_arguments: serde_json::json!({}),
-                thought_signatures: None,
-            })]),
-            stop_reason: None,
-        },
-        Transcript::ToolDispatched { id: "call".into() },
-        Transcript::ToolResult(ToolResult {
-            id: "call".into(),
-            content: "result".into(),
-        }),
-        Transcript::Evicted(eviction),
-        Transcript::Rewound { anchor: 1 },
-        Transcript::Cleared,
-    ];
-    let controls = vec![
-        Control::SessionStarted(Started {
-            lineage: Lineage::Branch {
-                actor: AgentId::new(0),
+    let assistant = ChatMessage::assistant(vec![ContentPart::ToolCall(ToolCall {
+        call_id: "call".into(),
+        fn_name: "ral".into(),
+        fn_arguments: serde_json::json!({}),
+        thought_signatures: None,
+    })]);
+    for (row, wire) in [
+        (
+            LocalTranscript::System {
+                text: "system".into(),
             },
-            name: "agent".into(),
-            selected: selected.clone(),
-            grants: RecordedGrants::seal(ral_core::authority::policy::GrantStack::root()),
-        }),
-        Control::SessionResumed {
-            interrupted: true,
-            imported: vec![PostId(2)],
-        },
-        Control::SessionClosed,
-        Control::Cleared,
-        Control::Rebound,
-        Control::Dismissed {
-            helper: AgentId::new(2),
-        },
-        Control::Fired {
-            label: "wake".into(),
-            booking: 1,
-            next_unix_ms: None,
-        },
-        Control::JobOpened,
-        Control::JobSettled {
-            job: JobId::from(1),
-            stopped: true,
-        },
-        Control::Status {
-            status: Status::Stopped,
-        },
-        Control::Posted(Post {
-            sender: Sender::Command(Verb::New {
-                name: Some("other".into()),
-            }),
-            text: "cmd".into(),
-        }),
-        Control::Posted(Post {
-            sender: Sender::Human {
+            r#"{"kind":"system","text":"system"}"#.to_owned(),
+        ),
+        (
+            LocalTranscript::UserPrompt {
+                turn: u64::MAX,
+                text: "prompt".into(),
+                voice: Voice::Human,
+                preface: None,
+            },
+            r#"{"kind":"user_prompt","turn":18446744073709551615,"text":"prompt","voice":"human"}"#
+                .into(),
+        ),
+        (
+            LocalTranscript::UserPrompt {
+                turn: 3,
+                text: "prompt".into(),
+                voice: Voice::Human,
                 preface: Some("the folders changed".into()),
             },
-            text: "hello".into(),
-        }),
-        Control::Posted(Post {
-            sender: Sender::Seed(SeedKind::Continue),
-            text: "continue".into(),
-        }),
-        Control::Taken {
-            posts: NonEmpty::one(PostId(1)),
-        },
-        Control::Withdrawn {
-            posts: NonEmpty::one(PostId(2)),
-        },
-        Control::Scheduled {
-            label: "wake".into(),
-            schedule: Schedule {
-                prompt: "prompt".into(),
-                trigger: "tomorrow".into(),
-                cron: None,
-                next_unix_ms: 0,
-                fires: u64::MAX,
-                origin: ScheduleOrigin::Agent,
+            r#"{"kind":"user_prompt","turn":3,"text":"prompt","voice":"human","preface":"the folders changed"}"#
+                .into(),
+        ),
+        (
+            LocalTranscript::Steering {
+                text: "steer".into(),
+                voice: Voice::Harness,
+                preface: None,
             },
+            r#"{"kind":"steering","text":"steer","voice":"harness"}"#.into(),
+        ),
+        (
+            LocalTranscript::Steering {
+                text: "steer".into(),
+                voice: Voice::Human,
+                preface: Some("the folders changed".into()),
+            },
+            r#"{"kind":"steering","text":"steer","voice":"human","preface":"the folders changed"}"#
+                .into(),
+        ),
+        (
+            LocalTranscript::AssistantMessage {
+                turn: 2,
+                message: assistant.clone(),
+                stop_reason: None,
+            },
+            format!(
+                r#"{{"kind":"assistant_message","turn":2,"message":{}}}"#,
+                structural(&assistant)
+            ),
+        ),
+        (
+            LocalTranscript::ToolDispatched { id: "call".into() },
+            r#"{"kind":"tool_dispatched","id":"call"}"#.into(),
+        ),
+        (
+            LocalTranscript::ToolResult(ToolResult {
+                id: "call".into(),
+                content: "result".into(),
+            }),
+            r#"{"kind":"tool_result","id":"call","content":"result"}"#.into(),
+        ),
+        (
+            LocalTranscript::Evicted(eviction),
+            r#"{"kind":"evicted","span":{"from":1,"to":1},"by":"harness"}"#.into(),
+        ),
+        (
+            LocalTranscript::Rewound { anchor: 1 },
+            r#"{"kind":"rewound","anchor":1}"#.into(),
+        ),
+    ] {
+        spelled(&row, &wire);
+    }
+    let posted = |sender, text: &str| {
+        LocalControl::Posted(LocalPost {
+            sender,
+            text: text.into(),
+        })
+    };
+    let schedule = Schedule {
+        prompt: "prompt".into(),
+        trigger: "tomorrow".into(),
+        cron: None,
+        next_unix_ms: 0,
+        fires: u64::MAX,
+        origin: ScheduleOrigin::Agent,
+    };
+    for (row, wire) in [
+        (
+            LocalControl::JobOpened,
+            r#"{"event":"job_opened"}"#.to_owned(),
+        ),
+        (
+            LocalControl::JobSettled {
+                job: JobId::from(1),
+                stopped: true,
+            },
+            r#"{"event":"job_settled","job":1,"stopped":true}"#.into(),
+        ),
+        (
+            posted(
+                LocalSender::Command(Verb::New {
+                    name: Some("other".into()),
+                }),
+                "cmd",
+            ),
+            r#"{"event":"posted","sender":{"kind":"command","verb":{"new":{"name":"other"}}},"text":"cmd"}"#
+                .into(),
+        ),
+        (
+            posted(
+                LocalSender::Human {
+                    preface: Some("the folders changed".into()),
+                },
+                "hello",
+            ),
+            r#"{"event":"posted","sender":{"kind":"human","preface":"the folders changed"},"text":"hello"}"#
+                .into(),
+        ),
+        (
+            posted(LocalSender::Human { preface: None }, "hello"),
+            r#"{"event":"posted","sender":{"kind":"human"},"text":"hello"}"#.into(),
+        ),
+        (
+            posted(LocalSender::Surface, "notice"),
+            r#"{"event":"posted","sender":{"kind":"surface"},"text":"notice"}"#.into(),
+        ),
+        (
+            LocalControl::Taken {
+                posts: NonEmpty::one(PostId(1)),
+            },
+            r#"{"event":"taken","posts":[1]}"#.into(),
+        ),
+        (
+            LocalControl::Withdrawn {
+                posts: NonEmpty::one(PostId(2)),
+            },
+            r#"{"event":"withdrawn","posts":[2]}"#.into(),
+        ),
+        (
+            LocalControl::Scheduled {
+                label: "wake".into(),
+                schedule: schedule.clone(),
+            },
+            format!(
+                r#"{{"event":"scheduled","label":"wake","schedule":{}}}"#,
+                structural(&schedule)
+            ),
+        ),
+        (
+            LocalControl::Unscheduled {
+                label: "wake".into(),
+            },
+            r#"{"event":"unscheduled","label":"wake"}"#.into(),
+        ),
+        (
+            LocalControl::ModelChanged {
+                selected: selected.clone(),
+            },
+            format!(
+                r#"{{"event":"model_changed","selected":{}}}"#,
+                encoded(&selected)
+            ),
+        ),
+        (
+            LocalControl::WindowNarrowed {
+                model: "m".into(),
+                context_window: u64::MAX,
+            },
+            r#"{"event":"window_narrowed","model":"m","context_window":18446744073709551615}"#
+                .into(),
+        ),
+    ] {
+        spelled(&row, &wire);
+        spelled(
+            &LocalRow::Control(row),
+            &format!(r#"{{"control":{wire}}}"#),
+        );
+    }
+    spelled(
+        &Line::Local {
+            agent: AgentId::new(7),
+            rows: NonEmpty::one(LocalRow::Authored(Authored::Transcript(
+                LocalTranscript::Rewound { anchor: 1 },
+            ))),
         },
-        Control::Unscheduled {
-            label: "wake".into(),
-        },
-        Control::ModelChanged { selected },
-        Control::WindowNarrowed {
-            model: "m".into(),
-            context_window: u64::MAX,
-        },
-    ];
+        r#"{"kind":"local","agent":7,"rows":[{"transcript":{"kind":"rewound","anchor":1}}]}"#,
+    );
+}
+
+#[test]
+fn record_json_every_decision_arm_keeps_its_spelling() {
+    let id = AgentId::new;
+    let started = Started {
+        lineage: Lineage::Branch { actor: id(0) },
+        name: "agent".into(),
+        selected: selected(),
+        grants: RecordedGrants::seal(ral_core::authority::policy::GrantStack::root()),
+    };
+    let start = encoded(&started);
+    let inherited = Inherited {
+        turns: vec![],
+        evictions: vec![Eviction {
+            span: Span::single(1),
+            note: None,
+            by: EditAuthority::Harness,
+        }],
+    };
+    let carried = encoded(&inherited);
+    let note = ChatMessage::user("resumed");
+    let spoken = structural(&note);
+    let row = || vec![Presentation::Forensic(Forensic::Cancelled)];
+    let rows = r#"[{"forensic":"cancelled"}]"#;
+    let report = || Some((id(0), "report".to_owned()));
+    let told = r#"{"parent":0,"text":"report"}"#;
+    let cause = encoded(&Cause::Ended);
+    for (decision, wire) in [
+        (
+            Decision::Found {
+                started: started.clone(),
+                system: "s".into(),
+            },
+            format!(r#"{{"act":"found","started":{start},"system":"s"}}"#),
+        ),
+        (
+            Decision::Spawn {
+                child: id(1),
+                started: started.clone(),
+                task: "task".into(),
+                inherited: None,
+                system: "s".into(),
+                rows: row(),
+            },
+            format!(
+                r#"{{"act":"spawn","child":1,"started":{start},"task":"task","system":"s","rows":{rows}}}"#
+            ),
+        ),
+        (
+            Decision::Hatch {
+                child: id(1),
+                started,
+                command: PostId(2),
+                inherited: Some(inherited),
+                system: "s".into(),
+                rows: vec![],
+            },
+            format!(
+                r#"{{"act":"hatch","child":1,"started":{start},"command":2,"inherited":{carried},"system":"s","rows":[]}}"#
+            ),
+        ),
+        (
+            Decision::Message {
+                actor: id(1),
+                target: id(0),
+                text: "hi".into(),
+                rows: row(),
+            },
+            format!(r#"{{"act":"message","actor":1,"target":0,"text":"hi","rows":{rows}}}"#),
+        ),
+        (
+            Decision::Pay {
+                agent: id(1),
+                status: Status::Stopped,
+                report: report(),
+            },
+            format!(r#"{{"act":"pay","agent":1,"status":"stopped","report":{told}}}"#),
+        ),
+        (
+            Decision::Close {
+                target: id(1),
+                closed: vec![id(2)],
+                taken: Some(PostId(3)),
+                withdrawn: vec![PostId(4)],
+                failed: Some(Cause::Ended),
+                report: report(),
+            },
+            format!(
+                r#"{{"act":"close","target":1,"closed":[2],"taken":3,"withdrawn":[4],"failed":{cause},"report":{told}}}"#
+            ),
+        ),
+        (
+            Decision::Close {
+                target: id(1),
+                closed: vec![],
+                taken: None,
+                withdrawn: vec![],
+                failed: None,
+                report: None,
+            },
+            r#"{"act":"close","target":1,"closed":[],"withdrawn":[]}"#.into(),
+        ),
+        (
+            Decision::Dismiss {
+                actor: id(0),
+                helper: id(1),
+                closed: vec![id(2)],
+                rows: row(),
+            },
+            format!(r#"{{"act":"dismiss","actor":0,"helper":1,"closed":[2],"rows":{rows}}}"#),
+        ),
+        (
+            Decision::Clear {
+                owner: id(0),
+                command: PostId(5),
+                closed: vec![],
+                withdrawn: vec![PostId(6)],
+            },
+            r#"{"act":"clear","owner":0,"command":5,"closed":[],"withdrawn":[6]}"#.into(),
+        ),
+        (
+            Decision::Rebind {
+                owner: id(0),
+                system: "s".into(),
+                closed: vec![],
+                withdrawn: vec![],
+            },
+            r#"{"act":"rebind","owner":0,"system":"s","closed":[],"withdrawn":[]}"#.into(),
+        ),
+        (
+            Decision::Fire {
+                agent: id(0),
+                label: "wake".into(),
+                booking: 1,
+                next_unix_ms: Some(9),
+                wakeup: Some((ScheduleOrigin::ProviderReset, "due".into())),
+            },
+            r#"{"act":"fire","agent":0,"label":"wake","booking":1,"next_unix_ms":9,"wakeup":{"origin":"provider_reset","text":"due"}}"#
+                .into(),
+        ),
+        (
+            Decision::Fire {
+                agent: id(0),
+                label: "wake".into(),
+                booking: 1,
+                next_unix_ms: None,
+                wakeup: None,
+            },
+            r#"{"act":"fire","agent":0,"label":"wake","booking":1}"#.into(),
+        ),
+        (
+            Decision::Stage(NonEmpty::one((id(0), SeedKind::Continue, "go".into()))),
+            r#"{"act":"stage","seeds":[{"agent":0,"kind":"continue","text":"go"}]}"#.into(),
+        ),
+        (
+            Decision::Open {
+                agent: id(0),
+                turn: 2,
+                interrupted: true,
+                imported: vec![PostId(1)],
+                discarded: vec![],
+                reserved: Some(PostId(7)),
+                note,
+                rows: vec![],
+                report: None,
+            },
+            format!(
+                r#"{{"act":"open","agent":0,"turn":2,"interrupted":true,"imported":[1],"discarded":[],"reserved":7,"note":{spoken},"rows":[]}}"#
+            ),
+        ),
+    ] {
+        spelled(&decision, &wire);
+        spelled(
+            &Line::Decision(decision),
+            &format!(r#"{{"kind":"decision","act":{wire}}}"#),
+        );
+    }
+}
+
+#[test]
+fn record_json_every_presentation_arm_matches_successful_compact_and_pretty_serde() {
     let displays = vec![
         Display::Thinking {
             text: "think".into(),
@@ -967,14 +1281,19 @@ fn record_json_every_record_arm_matches_successful_compact_and_pretty_serde() {
             idle_calls: vec![u64::MAX],
         },
     ];
-    for record in transcripts
-        .into_iter()
-        .map(Record::Transcript)
-        .chain(controls.into_iter().map(Record::Control))
-        .chain(displays.into_iter().map(Record::Display))
-        .chain(forensics.into_iter().map(Record::Forensic))
-    {
-        round_trip(&record);
+    for display in displays {
+        round_trip(&display);
+        spelled(
+            &Presentation::Display(display.clone()),
+            &format!(r#"{{"display":{}}}"#, structural(&display)),
+        );
+    }
+    for forensic in forensics {
+        round_trip(&forensic);
+        spelled(
+            &Presentation::Forensic(forensic.clone()),
+            &format!(r#"{{"forensic":{}}}"#, structural(&forensic)),
+        );
     }
 }
 
@@ -1007,7 +1326,18 @@ fn record_json_chat_all_content_arms_are_audited_structural_reuse() {
         }),
     ]))
     .with_options(MessageOptions::default());
-    round_trip(&Transcript::Import { turn: 1, message });
+    let wire = format!(
+        r#"{{"kind":"assistant_message","turn":1,"message":{}}}"#,
+        structural(&message)
+    );
+    spelled(
+        &LocalTranscript::AssistantMessage {
+            turn: 1,
+            message,
+            stop_reason: None,
+        },
+        &wire,
+    );
 }
 
 #[test]

@@ -2,7 +2,7 @@ use super::*;
 use crate::agent::fleet::Fleet;
 use crate::agent::testkit::{self, TestAgentSpec, scripted, set_provider, test_agent};
 use crate::provider::scripted::{Reply, Script};
-use crate::record::{Control, Forensic, NonEmpty, Record, Selected};
+use crate::record::{Control, Forensic, LocalControl, NonEmpty, Record, Selected};
 use std::time::Instant;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -69,7 +69,7 @@ fn roster_orders_live_mailbox_rows_by_id_with_their_recorded_selection_and_waiti
         .mailbox
         .try_transact(|txn| {
             txn.commit(
-                NonEmpty::one(Control::ModelChanged {
+                NonEmpty::one(LocalControl::ModelChanged {
                     selected: selected.clone(),
                 }),
                 vec![],

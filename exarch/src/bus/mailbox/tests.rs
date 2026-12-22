@@ -1,6 +1,6 @@
 use super::*;
 use crate::bus::FleetBus;
-use crate::record::{Forensic, Lineage, RunLog, Started, commits};
+use crate::record::{Control, Forensic, Lineage, Record, RunLog, Started, commits};
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::process::SessionScope;
 use ral_core::protocol::RecordedGrants;
@@ -33,8 +33,7 @@ fn started(name: &str, lineage: Lineage) -> Started {
 
 fn mailbox(admission: Admission) -> AgentMailbox {
     let journal = Recorder::none();
-    let records = commits(&journal);
-    let state = ControlState::replay_for_test(records.iter().flat_map(Commit::records));
+    let state = ControlState::replay_for_test(&journal);
     attach(journal, admission, SessionScope::default().child(), state)
 }
 
@@ -80,7 +79,7 @@ fn attach(
     )
 }
 
-fn rows(text: &str) -> NonEmpty<Record> {
+fn rows(text: &str) -> NonEmpty<Presentation> {
     NonEmpty::one(Forensic::SystemNote { text: text.into() }.into())
 }
 
@@ -156,6 +155,15 @@ fn cut(address: &AgentAddress) {
 
 fn next(mailbox: &mut AgentMailbox, owing: bool) -> Next<'_> {
     mailbox.next_with(owing, |_| None)
+}
+
+fn booking_of(address: &AgentAddress, post: PostId) -> Option<u64> {
+    address
+        .inspect(|view| match view.mail().post(post)?.sender {
+            Sender::Wakeup { booking, .. } => Some(booking),
+            _ => None,
+        })
+        .unwrap()
 }
 
 fn combined(inputs: NonEmpty<(PostId, Input)>) -> Input {

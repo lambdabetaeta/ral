@@ -1,6 +1,6 @@
 use super::*;
 use crate::provider::{Selected, Usage};
-use crate::record::{Forensic, Lineage, Transcript};
+use crate::record::{Forensic, Lineage, LocalControl, LocalRow, LocalTranscript};
 use ral_core::own::TestDir;
 use ral_core::protocol::RecordedGrants;
 use std::sync::Mutex;
@@ -89,7 +89,7 @@ fn helper(run: &RunLog) -> (AgentId, ControlState, Commit) {
             .into(),
         ],
     };
-    let (commit, state) = run.decide(&spawn, [], None, None).unwrap().pop().unwrap();
+    let (commit, state) = run.decide(spawn, [], None, None).unwrap().pop().unwrap();
     (id, state.unwrap(), commit)
 }
 
@@ -163,7 +163,7 @@ fn a_line_publishes_once_with_ordered_participants_and_distinct_previous_touches
         ],
     };
     let line = run
-        .decide(&message, [(ROOT, &mut root_state)], None, None)
+        .decide(message, [(ROOT, &mut root_state)], None, None)
         .unwrap();
     let events = capture.drain();
     let [Event::Commit(slices)] = events.as_slice() else {
@@ -230,7 +230,7 @@ fn a_refused_control_does_not_touch_the_file_or_the_fold_and_cuts_only_its_tree(
     assert!(matches!(
         root.commit_to(
             &mut state,
-            NonEmpty::one(Control::JobSettled {
+            NonEmpty::one(LocalControl::JobSettled {
                 job: 99.into(),
                 stopped: false
             }),
@@ -259,18 +259,24 @@ fn a_refused_control_does_not_touch_the_file_or_the_fold_and_cuts_only_its_tree(
 fn a_transcript_needs_its_owners_context_before_writing() {
     let (dir, _scope, _capture, run, _, head) = found("context-witness");
     let root = run.emitter(ROOT);
-    let context = Context::new(ROOT, (*dir).clone());
+    let mut context = Context::new(ROOT, (*dir).clone());
     let records = || {
-        NonEmpty::one(
-            Transcript::System {
+        NonEmpty::one(LocalRow::Authored(
+            LocalTranscript::System {
                 text: "next".into(),
             }
             .into(),
-        )
+        ))
     };
-    let commit = root.local(records(), None, Some(&context), None).unwrap();
+    let commit = root
+        .local(records(), None, Some(&mut context), None)
+        .unwrap();
     assert_eq!(commit.prev(), head.number());
-    assert!(matches!(root.commit(records()), Err(Unavailable::Ended)));
+    assert_eq!(&**context.system(), "next");
+    assert!(matches!(
+        root.local(records(), None, None, None),
+        Err(Unavailable::Ended)
+    ));
     assert_eq!(run.written().unwrap().commit, commit.number());
     assert!(matches!(root.fault().unwrap().cause(), Cause::Refused(_)));
 }
@@ -313,11 +319,14 @@ fn a_close_detaches_but_a_boundary_still_publishes_its_watermark() {
     drop(capture.drain());
     let close = Decision::Close {
         target: ROOT,
+        closed: Vec::new(),
         taken: None,
-        owed: None,
+        withdrawn: Vec::new(),
+        failed: None,
+        report: None,
     };
     let (close, _) = run
-        .decide(&close, [(ROOT, &mut state)], None, None)
+        .decide(close, [(ROOT, &mut state)], None, None)
         .unwrap()
         .pop()
         .unwrap();

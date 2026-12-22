@@ -4,7 +4,7 @@ use crate::agent::nursery::Nursery;
 use crate::agent::{Body, EngineState};
 use crate::bus::{Input, surface_notice};
 use crate::record::{
-    AgentId, Display, NonEmpty, PostId, Record, SeedKind, Transcript, Voice, notice,
+    AgentId, Authored, Display, LocalTranscript, NonEmpty, PostId, SeedKind, Voice, notice,
 };
 use crate::shell_eval::surface::completion_display;
 
@@ -38,13 +38,13 @@ fn vet(state: &EngineState, input: &Input) -> bool {
         .is_ok_and(|rows| done.unclaimed_in(&rows)))
 }
 
-/// The records a lent run becomes, its prompt cast by `into`; none when declined.
+/// The rows a lent run becomes, its prompt cast by `into`; none when declined.
 pub(super) fn prepare(
     state: &EngineState,
     nursery: &Nursery,
     inputs: &NonEmpty<(PostId, Input)>,
-    into: impl FnOnce(String, Voice, Option<String>) -> Transcript,
-) -> Vec<Record> {
+    into: impl FnOnce(String, Voice, Option<String>) -> LocalTranscript,
+) -> Vec<Authored> {
     if !vet(state, &inputs.first.1) {
         return Vec::new();
     }
@@ -61,8 +61,8 @@ pub(super) fn prepare(
     };
     display
         .into_iter()
-        .map(Into::into)
-        .chain([into(text, voice, preface).into()])
+        .map(|display| Authored::Present(display.into()))
+        .chain([Authored::Transcript(into(text, voice, preface))])
         .collect()
 }
 

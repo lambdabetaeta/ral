@@ -401,10 +401,9 @@ fn parent_prose_is_copyable_while_its_helper_still_owes_a_report() {
         Signal::Synced { through } => answer.is_some_and(|commit| *through >= commit),
         _ => false,
     });
-    assert!(
-        helper.inspect(|view| view.mail().owes()).unwrap(),
-        "helper is still held, not reported"
-    );
+    helper
+        .inspect(|view| assert!(view.owes(), "helper is still held, not reported"))
+        .unwrap();
     assert!(host.port().is_live(root));
     let sb = app.tabs.focused_scrollback().unwrap();
     assert!(sb.copy_ready());

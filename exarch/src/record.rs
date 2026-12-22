@@ -39,8 +39,8 @@ pub use crate::failure::{Cause, Status};
 pub use crate::provider::Selected;
 pub use context::{Eviction, ItemKind, Linked, Location, Pointer, Span, SpanRow, TurnRow};
 pub(crate) use control::ControlState;
-pub(crate) use decision::Decision;
 pub use decision::Refusal;
+pub(crate) use decision::{Decision, Line};
 pub(crate) use forest::Forest;
 pub(crate) use inflight::act_line;
 pub(crate) use log::Snapshot;
@@ -206,6 +206,11 @@ impl From<Transcript> for Record {
         Self::Transcript(p)
     }
 }
+impl From<Control> for Record {
+    fn from(c: Control) -> Self {
+        Self::Control(c)
+    }
+}
 impl From<Display> for Record {
     fn from(d: Display) -> Self {
         Self::Display(d)
@@ -232,7 +237,7 @@ impl Control {
     }
 }
 
-/// The agent's own state, folded by `Mail`, `Schedules` and `Model`.
+/// What a reader sees happen to an agent's mail, schedules, model and life.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Control {
@@ -245,14 +250,6 @@ pub enum Control {
     SessionClosed,
     Cleared,
     Rebound,
-    Dismissed {
-        helper: AgentId,
-    },
-    Fired {
-        label: String,
-        booking: u64,
-        next_unix_ms: Option<u64>,
-    },
     /// Its commit names the job.
     JobOpened,
     JobSettled {
@@ -330,7 +327,6 @@ pub enum Life {
     Idle,
     Working(JobId),
     Interrupted,
-    Closed,
 }
 
 /// The commit that posted an item.
@@ -358,11 +354,21 @@ pub struct Post {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Sender {
-    Human { preface: Option<String> },
-    Agent { from: AgentId },
-    Report { child: AgentId },
-    Wakeup { booking: u64 },
+    Human {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preface: Option<String>,
+    },
+    Agent {
+        from: AgentId,
+    },
+    Report {
+        child: AgentId,
+    },
     Surface,
+    Wakeup {
+        booking: u64,
+        origin: ScheduleOrigin,
+    },
     Command(Verb),
     Seed(SeedKind),
 }
@@ -696,6 +702,234 @@ pub enum Forensic {
     },
 }
 
+/// What a root is staged to do next.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Continue,
+    Prompt(String),
+}
+
+impl Stage {
+    pub const CONTINUE_PROMPT: &str = "Carry on where you left off.";
+
+    #[must_use]
+    pub fn seed(&self) -> (SeedKind, &str) {
+        match self {
+            Self::Continue => (SeedKind::Continue, Self::CONTINUE_PROMPT),
+            Self::Prompt(prompt) => (SeedKind::Prompt, prompt.as_str()),
+        }
+    }
+}
+
+/// The rows of a line that carry no fact: what a decision may take beside it.
+#[derive(Clone, Debug)]
+pub enum Presentation {
+    Display(Display),
+    Forensic(Forensic),
+}
+
+/// Who may post without a decision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LocalSender {
+    Human { preface: Option<String> },
+    Surface,
+    Command(Verb),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalPost {
+    pub sender: LocalSender,
+    pub text: String,
+}
+
+/// The control rows one agent writes alone; see [`Control`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum LocalControl {
+    JobOpened,
+    JobSettled { job: JobId, stopped: bool },
+    Posted(LocalPost),
+    Taken { posts: NonEmpty<PostId> },
+    Withdrawn { posts: NonEmpty<PostId> },
+    Scheduled { label: String, schedule: Schedule },
+    Unscheduled { label: String },
+    ModelChanged { selected: Selected },
+    WindowNarrowed { model: String, context_window: u64 },
+}
+
+/// The transcript rows one agent writes alone; see [`Transcript`].
+#[derive(Clone, Debug)]
+pub enum LocalTranscript {
+    System {
+        text: String,
+    },
+    UserPrompt {
+        turn: u64,
+        text: String,
+        voice: Voice,
+        preface: Option<String>,
+    },
+    Steering {
+        text: String,
+        voice: Voice,
+        preface: Option<String>,
+    },
+    AssistantMessage {
+        turn: u64,
+        message: ChatMessage,
+        stop_reason: Option<String>,
+    },
+    ToolDispatched {
+        id: String,
+    },
+    ToolResult(ToolResult),
+    Evicted(context::Eviction),
+    Rewound {
+        anchor: u64,
+    },
+}
+
+/// What an [`Emitter`] may write.
+#[derive(Clone, Debug)]
+pub enum Authored {
+    Transcript(LocalTranscript),
+    Present(Presentation),
+}
+
+/// One row of a local line.
+#[derive(Clone, Debug)]
+pub enum LocalRow {
+    Control(LocalControl),
+    Authored(Authored),
+}
+
+macro_rules! from {
+    ($($from:ty => $into:ty: $wrap:path),* $(,)?) => {$(
+        impl From<$from> for $into {
+            fn from(value: $from) -> Self {
+                $wrap(value.into())
+            }
+        }
+    )*};
+}
+
+from!(
+    Display => Presentation: Presentation::Display,
+    Forensic => Presentation: Presentation::Forensic,
+    Presentation => Authored: Authored::Present,
+    LocalTranscript => Authored: Authored::Transcript,
+    Authored => LocalRow: LocalRow::Authored,
+    LocalControl => LocalRow: LocalRow::Control,
+);
+
+impl From<LocalSender> for Sender {
+    fn from(sender: LocalSender) -> Self {
+        match sender {
+            LocalSender::Human { preface } => Self::Human { preface },
+            LocalSender::Surface => Self::Surface,
+            LocalSender::Command(verb) => Self::Command(verb),
+        }
+    }
+}
+
+impl From<LocalPost> for Post {
+    fn from(post: LocalPost) -> Self {
+        Self {
+            sender: post.sender.into(),
+            text: post.text,
+        }
+    }
+}
+
+impl From<LocalControl> for Control {
+    fn from(control: LocalControl) -> Self {
+        match control {
+            LocalControl::JobOpened => Self::JobOpened,
+            LocalControl::JobSettled { job, stopped } => Self::JobSettled { job, stopped },
+            LocalControl::Posted(post) => Self::Posted(post.into()),
+            LocalControl::Taken { posts } => Self::Taken { posts },
+            LocalControl::Withdrawn { posts } => Self::Withdrawn { posts },
+            LocalControl::Scheduled { label, schedule } => Self::Scheduled { label, schedule },
+            LocalControl::Unscheduled { label } => Self::Unscheduled { label },
+            LocalControl::ModelChanged { selected } => Self::ModelChanged { selected },
+            LocalControl::WindowNarrowed {
+                model,
+                context_window,
+            } => Self::WindowNarrowed {
+                model,
+                context_window,
+            },
+        }
+    }
+}
+
+impl From<LocalTranscript> for Transcript {
+    fn from(transcript: LocalTranscript) -> Self {
+        match transcript {
+            LocalTranscript::System { text } => Self::System { text },
+            LocalTranscript::UserPrompt {
+                turn,
+                text,
+                voice,
+                preface,
+            } => Self::UserPrompt {
+                turn,
+                text,
+                voice,
+                preface,
+            },
+            LocalTranscript::Steering {
+                text,
+                voice,
+                preface,
+            } => Self::Steering {
+                text,
+                voice,
+                preface,
+            },
+            LocalTranscript::AssistantMessage {
+                turn,
+                message,
+                stop_reason,
+            } => Self::AssistantMessage {
+                turn,
+                message,
+                stop_reason,
+            },
+            LocalTranscript::ToolDispatched { id } => Self::ToolDispatched { id },
+            LocalTranscript::ToolResult(result) => Self::ToolResult(result),
+            LocalTranscript::Evicted(eviction) => Self::Evicted(eviction),
+            LocalTranscript::Rewound { anchor } => Self::Rewound { anchor },
+        }
+    }
+}
+
+impl From<Presentation> for Record {
+    fn from(row: Presentation) -> Self {
+        match row {
+            Presentation::Display(display) => Self::Display(display),
+            Presentation::Forensic(forensic) => Self::Forensic(forensic),
+        }
+    }
+}
+
+impl From<Authored> for Record {
+    fn from(row: Authored) -> Self {
+        match row {
+            Authored::Transcript(transcript) => Self::Transcript(transcript.into()),
+            Authored::Present(row) => row.into(),
+        }
+    }
+}
+
+impl From<LocalRow> for Record {
+    fn from(row: LocalRow) -> Self {
+        match row {
+            LocalRow::Control(control) => Self::Control(control.into()),
+            LocalRow::Authored(row) => row.into(),
+        }
+    }
+}
+
 /// An agent's attachment to the feed, with its catch-up bounds.
 #[derive(Debug, Clone)]
 pub struct Born {
@@ -954,7 +1188,7 @@ pub struct Locus {
 
 impl Locus {
     /// A locus with no file behind it, for folds that never read back.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn placeholder(seq: Seq) -> Self {
         Self {
             seq,
@@ -985,9 +1219,23 @@ pub struct Commit {
 impl Commit {
     #[cfg(any(test, feature = "test-util"))]
     pub fn placeholder(agent: AgentId, prev: u64, number: u64, records: NonEmpty<Record>) -> Self {
+        let stamp = |index, record| {
+            Recorded::new(
+                agent,
+                Locus::placeholder(Seq::new(number, index)),
+                0,
+                record,
+            )
+        };
         Self {
             prev,
-            records: log::Line::placeholder(number, records, agent).into_records(),
+            records: NonEmpty {
+                first: stamp(0, records.first),
+                rest: (1..)
+                    .zip(records.rest)
+                    .map(|(index, record)| stamp(index, record))
+                    .collect(),
+            },
         }
     }
 
@@ -1086,13 +1334,13 @@ impl BlockId {
 }
 
 #[cfg(test)]
-pub(crate) use testkit::{commits, commits_after, fixture_dir, read_records};
+pub(crate) use testkit::{commits, commits_after, fixture_dir, read_last_line, read_records};
 
 /// What a test of the record needs that touches the host's directories.
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod testkit {
-    use super::{AgentId, Born, Commit, Cursor, Emitter, Record, Recorded, log};
+    use super::{AgentId, Born, Commit, Cursor, Emitter, Line, Record, Recorded, log};
     use ral_core::own::OwnDir;
     use std::fs::File;
     use std::path::Path;
@@ -1139,8 +1387,19 @@ mod testkit {
         let len = file.metadata()?.len();
         let mut records = Vec::new();
         for line in log::read_lines(file, path, Cursor::start(), len)? {
-            records.extend(line?.into_records().into_iter().map(Recorded::into_value));
+            records.extend(line?.records().into_iter().map(Recorded::into_value));
         }
         Ok(records)
+    }
+
+    /// The last line of the run log at `path`.
+    pub(crate) fn read_last_line(path: &Path) -> std::io::Result<Line> {
+        let file = File::open(path)?;
+        let len = file.metadata()?.len();
+        let mut last = None;
+        for line in log::read_lines(file, path, Cursor::start(), len)? {
+            last = Some(line?.line().clone());
+        }
+        last.ok_or_else(|| std::io::Error::other("the run log holds no line"))
     }
 }

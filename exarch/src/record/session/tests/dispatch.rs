@@ -1,7 +1,7 @@
 use super::*;
 use crate::card::{Card, Change, Effect, Landed, Mark};
 use crate::failure::{RecordingFailure, RecordingStage};
-use crate::record::{BlockKind, Blocks, Burst, Cursor};
+use crate::record::{BlockKind, Blocks, Burst, Cursor, Presentation};
 use genai::chat::ToolResponse;
 use ral_core::data::datum::Datum as _;
 use ral_core::fact::{Observation, Observed, Read, WriteOutcome};
@@ -269,7 +269,7 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
     let syncs = emitter.sync_count();
     drop(witness(&live, "b.txt"));
     let seen = emitter.emit(read("seen.txt", false)).unwrap();
-    let worker = NonEmpty {
+    let worker: NonEmpty<Presentation> = NonEmpty {
         first: change("worker-a.txt", true).into(),
         rest: vec![
             change("worker-b.txt", true).into(),
@@ -291,7 +291,10 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
         panic!("the worker batch is one line after the foreground read");
     };
     assert_eq!(foreground.records().first.locus(), seen.locus());
-    assert_line(background, &worker.into_iter().collect::<Vec<_>>());
+    assert_line(
+        background,
+        &worker.into_iter().map(Record::from).collect::<Vec<_>>(),
+    );
     assert!(foreground.number() > synced && background.number() > synced);
     drop(emitter.emit(read("seen.txt", false)).unwrap());
     drop(emitter.emit(read("later.txt", false)).unwrap());

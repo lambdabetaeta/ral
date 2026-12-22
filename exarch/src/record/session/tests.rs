@@ -3,8 +3,9 @@ use crate::failure::{ContextFailure, RecordReadFailure};
 use crate::provider::Tuning;
 use crate::record::context::{ItemKind, Location};
 use crate::record::{
-    Cause, Control, ControlState, Decision, Life, Lineage, Post, PostId, RunLog, SeedKind,
-    Selected, Sender, Spent, Status, TurnKind, Verb, commit_line, commits,
+    Cause, Control, ControlState, Decision, Life, Lineage, LocalControl, LocalPost, LocalSender,
+    Post, PostId, RunLog, SeedKind, Selected, Sender, Spent, Status, TurnKind, Verb, commit_line,
+    commits,
     recover::{
         Prepared, ResumeOptions, ResumePlan, SavedAgent, ValidatedTree, admit_resume, reconcile,
         scan,
@@ -16,7 +17,7 @@ use ral_core::process::SessionScope;
 use regex::Regex;
 use std::fs;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn fixture_dir(tag: &str) -> TestDir {
     OwnDir::for_test(&format!("record-{tag}")).expect("run directory")
@@ -119,30 +120,30 @@ fn clear_root(log: &mut AgentLog) {
         .seam()
         .commit_to(
             &mut scan.agents.get_mut(&id).unwrap().control,
-            NonEmpty::one(Control::Posted(Post {
-                sender: Sender::Command(Verb::Clear),
+            NonEmpty::one(LocalControl::Posted(LocalPost {
+                sender: LocalSender::Command(Verb::Clear),
                 text: "/clear".into(),
             })),
             Vec::new(),
             None,
         )
         .unwrap();
-    let clear = Decision::Clear {
-        owner: id,
-        command: PostId::of(&posted),
-    };
+    let command = PostId::of(&posted);
     let held = scan
         .agents
         .iter_mut()
         .map(|(id, agent)| (*id, &mut agent.control));
-    let (commit, _) = log
-        .seam()
-        .run()
-        .decide(&clear, held, Some(log.context()), None)
-        .unwrap()
-        .pop()
-        .unwrap();
-    log.advance(&commit);
+    let run = log.seam().run().clone();
+    drop(
+        run.decide_by(
+            id,
+            |pre| pre.clear(id, command),
+            held,
+            Some(log.context_mut()),
+            None,
+        )
+        .unwrap(),
+    );
 }
 
 fn fresh_root() -> AgentLog {
@@ -1299,7 +1300,7 @@ fn fork_selected(parent: &AgentLog, child: AgentId, selected: Selected) -> Agent
         selected,
         grants: RecordedGrants::default(),
     };
-    let (link, seeds) = parent.prepare_inheritance().unwrap();
+    let (link, seeds) = parent.prepare_inheritance();
     let spawn = Decision::Spawn {
         child,
         started: started.clone(),
@@ -1314,8 +1315,9 @@ fn fork_selected(parent: &AgentLog, child: AgentId, selected: Selected) -> Agent
         ],
     };
     let run = parent.seam().run();
+    let mut actor = parent.context().clone();
     let (birth, _) = run
-        .decide(&spawn, [], Some(parent.context()), None)
+        .decide(spawn, [], Some(&mut actor), None)
         .unwrap()
         .pop()
         .unwrap();
@@ -1851,21 +1853,31 @@ fn a_forks_resident_rows_are_read_through_their_pointers() {
     );
 }
 
-/// Preflight reads the evidence before authoring a head.
+/// Inheritance is built from the context in memory: damage to the record on
+/// disk neither refuses nor ends the fork's preflight.
 #[test]
-fn an_unreadable_parent_refuses_fork_preflight_without_a_birth() {
-    let mut parent = fresh_root();
-    complete_round(&mut parent, "one", "one");
-    let source = record_path(&parent);
-    let id = parent.seam().run().allocate().unwrap();
-    fs::remove_file(&source).unwrap();
-    let error = parent.prepare_inheritance().unwrap_err();
-    assert!(
-        error.to_string().contains("could not be read back"),
-        "{error}"
-    );
-    assert!(parent.seam().fault().is_some());
-    assert!(!parent.seam().run().has_head(id));
+fn fork_preflight_reads_nothing_from_the_record() {
+    for damage in [
+        (|source: &Path| fs::remove_file(source).unwrap()) as fn(&Path),
+        |source| {
+            let bytes = fs::read_to_string(source)
+                .unwrap()
+                .replace("alpha", "gamma");
+            fs::write(source, bytes).unwrap();
+        },
+    ] {
+        let mut parent = fresh_root();
+        complete_round(&mut parent, "alpha", "alpha");
+        let source = record_path(&parent);
+        let intact = parent.prepare_inheritance();
+        damage(&source);
+        let damaged = fs::read(&source).ok();
+        let (link, seeds) = parent.prepare_inheritance();
+        assert_eq!(link, intact.0);
+        assert_eq!(format!("{seeds:?}"), format!("{:?}", intact.1));
+        assert!(parent.seam().fault().is_none());
+        assert_eq!(fs::read(&source).ok(), damaged);
+    }
 }
 
 #[test]
@@ -1967,22 +1979,6 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
         ["a", "b"]
     );
     assert_eq!(log.context().in_flight(), Some(&dispatch));
-}
-
-#[test]
-fn corrupt_resident_evidence_ends_recording_before_a_birth() {
-    let mut parent = fresh_root();
-    complete_round(&mut parent, "alpha", "alpha");
-    let source = record_path(&parent);
-    let id = parent.seam().run().allocate().unwrap();
-    let bytes = fs::read_to_string(&source)
-        .unwrap()
-        .replace("alpha", "gamma");
-    fs::write(&source, &bytes).unwrap();
-    assert!(parent.prepare_inheritance().is_err());
-    assert!(parent.seam().fault().is_some());
-    assert!(!parent.seam().run().has_head(id));
-    assert_eq!(fs::read_to_string(source).unwrap(), bytes);
 }
 
 #[test]

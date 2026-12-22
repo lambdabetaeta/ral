@@ -17,7 +17,7 @@ use crate::failure::{
     CronCause, CronFailure, CronField, CronFieldCause, DecodeRefusal, DurationCause,
     DurationFailure, ScheduleFailure,
 };
-use crate::record::{Control, NonEmpty, Record, Schedule, ScheduleOrigin, Unavailable};
+use crate::record::{LocalControl, NonEmpty, Presentation, Schedule, ScheduleOrigin, Unavailable};
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, Zoned};
@@ -457,7 +457,7 @@ impl ScheduleRegistry {
         prompt: String,
         label: String,
         origin: ScheduleOrigin,
-        tail: Vec<Record>,
+        tail: Vec<Presentation>,
     ) -> Result<(), ScheduleFailure> {
         let described = trigger.describe();
         let next = trigger
@@ -491,7 +491,7 @@ impl ScheduleRegistry {
                 };
                 drop(
                     txn.commit(
-                        NonEmpty::one(Control::Scheduled {
+                        NonEmpty::one(LocalControl::Scheduled {
                             label: label.clone(),
                             schedule,
                         }),
@@ -518,14 +518,14 @@ impl ScheduleRegistry {
         &mut self,
         address: &AgentAddress,
         label: &str,
-        tail: Vec<Record>,
+        tail: Vec<Presentation>,
     ) -> Result<bool, Unavailable> {
         let removed = address.try_transact(|txn| {
             if txn.schedules().get(label).is_none() {
                 return Ok(false);
             }
             drop(txn.commit(
-                NonEmpty::one(Control::Unscheduled {
+                NonEmpty::one(LocalControl::Unscheduled {
                     label: label.to_string(),
                 }),
                 tail,
@@ -709,8 +709,8 @@ mod tests {
     };
     use crate::provider::scripted::{Reply, Script};
     use crate::record::{
-        AgentId, AgentLog, AgentState, Cause, Commit, Forensic, JobId, SeedKind, Status,
-        Transcript, Transient, Voice,
+        AgentId, AgentLog, AgentState, Cause, Commit, Control, Forensic, JobId, Record, SeedKind,
+        Sender, Status, Transcript, Transient, Voice,
     };
     use jiff::civil::date;
     use ral_core::process::SessionScope;
@@ -782,6 +782,23 @@ mod tests {
 
     fn fire(registry: &mut ScheduleRegistry, mailbox: &AgentMailbox, now: Timestamp) {
         registry.fire(mailbox.address(), now).unwrap();
+    }
+
+    /// The booking each queued wakeup names.
+    fn queued_bookings(mailbox: &AgentMailbox) -> Vec<u64> {
+        let address = mailbox.address();
+        let posts = address.queued_posts();
+        address
+            .inspect(|view| {
+                posts
+                    .iter()
+                    .filter_map(|&id| match view.mail().post(id)?.sender {
+                        Sender::Wakeup { booking, .. } => Some(booking),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap()
     }
 
     fn sched(expr: &str) -> CronSchedule {
@@ -1532,8 +1549,9 @@ mod tests {
         assert_eq!(host.end(), [] as [String; 0]);
     }
 
-    fn commit_count(log: &AgentLog) -> usize {
-        crate::record::commits(log.seam()).len()
+    /// Physical lines: a line may show its agent no rows.
+    fn commit_count(log: &AgentLog) -> u64 {
+        log.seam().run().written().unwrap().commit
     }
 
     #[test]
@@ -1551,9 +1569,8 @@ mod tests {
         assert_eq!(commit_count(&log), before);
         registry.ring("last", mailbox.address());
         fire(&mut registry, &mailbox, now);
-        assert!(
-            matches!(drain_one(&mut mailbox), Input::Wakeup { booking: id, .. } if id == booking)
-        );
+        assert_eq!(queued_bookings(&mailbox), [booking]);
+        assert!(matches!(drain_one(&mut mailbox), Input::Wakeup { .. }));
     }
 
     #[test]
@@ -1649,10 +1666,9 @@ mod tests {
         assert!(registry.by_label.is_empty());
         assert!(listed(&mailbox).is_empty());
         assert_eq!(address.queued_posts(), [queued]);
-        assert!(
-            matches!(drain_one(&mut mailbox), Input::Wakeup { booking: received, text }
-            if received == booking && text.ends_with("original reset"))
-        );
+        assert_eq!(queued_bookings(&mailbox), [booking]);
+        assert!(matches!(drain_one(&mut mailbox), Input::Wakeup { text }
+            if text.ends_with("original reset")));
     }
 
     #[test]
@@ -1708,6 +1724,7 @@ mod tests {
             address
                 .deliver_report(Status::Replied(ral_core::data::FOValue::Unit))
                 .unwrap();
+            assert_eq!(commit_count(log), before + 1);
             assert!(matches!(
                 drain_one(&mut parent.mailbox),
                 Input::Child {
@@ -1715,7 +1732,6 @@ mod tests {
                     ..
                 }
             ));
-            assert_eq!(commit_count(log), before + 1);
             let commits = crate::record::commits(log.seam());
             let last = commits.last().unwrap();
             assert!(matches!(
@@ -1724,16 +1740,14 @@ mod tests {
                     status: Status::Replied(ral_core::data::FOValue::Unit)
                 })
             ));
-            assert!(last.records().iter().any(|record| matches!(record.value(),
-                Record::Control(Control::Withdrawn { posts }) if posts.iter().copied().collect::<Vec<_>>() == queued)));
-            assert_eq!(
-                last.records()
-                    .iter()
-                    .filter(|record| matches!(record.value(),
-                Record::Control(Control::Unscheduled { label }) if label == "last"))
-                    .count(),
-                usize::from(matches!(family, Terminal::ExhaustedCron))
-            );
+            assert_eq!(last.records().iter().count(), 1);
+            mailbox
+                .address()
+                .inspect(|view| {
+                    assert!(queued.iter().all(|&id| view.mail().post(id).is_none()));
+                    assert!(view.schedules().is_empty());
+                })
+                .unwrap();
             assert_eq!(
                 mailbox.address().queued_posts(),
                 Vec::<crate::record::PostId>::new()

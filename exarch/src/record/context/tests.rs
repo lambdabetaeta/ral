@@ -3,10 +3,11 @@ use super::table::holder;
 use super::*;
 use crate::failure::{ContextFailure, WithdrawalEvidence};
 use crate::record::{
-    AgentId, AgentLog, Control, Decision, Forensic, GrepHit, Lineage, NonEmpty, Post, RECORD,
-    Record, Refusal, Selected, Sender, Seq, Started, ToolResult, Uncommitted, Voice, commit_line,
-    commits, fixture_dir, recover::scan, tests::assert_sealed_refusal,
+    AgentId, AgentLog, Decision, Forensic, GrepHit, Line, Lineage, LocalRow, LocalTranscript,
+    NonEmpty, RECORD, Record, Refusal, Selected, Seq, Started, ToolResult, Uncommitted, Voice,
+    commit_line, commits, fixture_dir, recover::scan, tests::assert_sealed_refusal,
 };
+use ral_core::path::Visibility;
 use regex::Regex;
 use std::io::Write as _;
 
@@ -289,16 +290,16 @@ fn batch(ids: &[&str]) -> ChatMessage {
     )
 }
 
-fn batch_turn(ids: &[&str]) -> Transcript {
-    Transcript::AssistantMessage {
+fn batch_turn(ids: &[&str]) -> LocalTranscript {
+    LocalTranscript::AssistantMessage {
         turn: 2,
         message: batch(ids),
         stop_reason: None,
     }
 }
 
-fn dispatched(id: &str) -> Transcript {
-    Transcript::ToolDispatched { id: id.into() }
+fn dispatched(id: &str) -> LocalTranscript {
+    LocalTranscript::ToolDispatched { id: id.into() }
 }
 
 fn dispatch(log: &mut AgentLog, id: &str) {
@@ -414,7 +415,7 @@ fn replay_refuses_invalid_call_sequences_as_foreign_without_touching_the_file() 
         ),
         (
             "result out of order",
-            vec![batch_turn(&BATCH), Transcript::ToolResult(result("c"))],
+            vec![batch_turn(&BATCH), LocalTranscript::ToolResult(result("c"))],
             unexpected,
         ),
         (
@@ -422,7 +423,7 @@ fn replay_refuses_invalid_call_sequences_as_foreign_without_touching_the_file() 
             vec![
                 batch_turn(&BATCH),
                 dispatched("a"),
-                Transcript::ToolResult(result("c")),
+                LocalTranscript::ToolResult(result("c")),
             ],
             unexpected,
         ),
@@ -440,8 +441,8 @@ fn replay_refuses_invalid_call_sequences_as_foreign_without_touching_the_file() 
             "result after the last",
             vec![
                 batch_turn(&["a"]),
-                Transcript::ToolResult(result("a")),
-                Transcript::ToolResult(result("a")),
+                LocalTranscript::ToolResult(result("a")),
+                LocalTranscript::ToolResult(result("a")),
             ],
             unexpected,
         ),
@@ -452,7 +453,11 @@ fn replay_refuses_invalid_call_sequences_as_foreign_without_touching_the_file() 
         let dir = log.context().run_dir();
         for record in records {
             let mut file = dir.append(RECORD).unwrap();
-            file.write_all(&commit_line(&[record.into()])).unwrap();
+            let line = Line::Local {
+                agent: log.id(),
+                rows: NonEmpty::one(LocalRow::Authored(record.into())),
+            };
+            file.write_all(&commit_line(&line)).unwrap();
             file.write_all(b"\n").unwrap();
         }
         let mut bytes = dir.read(RECORD).unwrap();
@@ -515,18 +520,7 @@ fn a_fork_drops_partial_batches_and_keeps_complete_results_in_order_with_their_t
 
     let mut turns = complete.linked();
     turns[1].at.loci.swap(2, 3);
-    let offending = turns[1].at.loci[2].seq();
-    let path = source.context().run_dir().path().join(RECORD);
-    assert_eq!(
-        refused_seed(&source, &turns),
-        ContextFailure::InadmissibleInheritedRecord {
-            turn: 2u64.into(),
-            source: source.id().get().into(),
-            record: ral_core::text::quote_native(path.as_os_str()),
-            commit: offending.commit().into(),
-            index: offending.index().into(),
-        }
-    );
+    refuses_link(&source, turns);
 }
 
 fn fork(parent: &AgentLog, child: u64) -> AgentLog {
@@ -539,7 +533,7 @@ fn fork(parent: &AgentLog, child: u64) -> AgentLog {
         selected: Selected::for_test("model"),
         grants: parent.grants().clone(),
     };
-    let (link, seeds) = parent.prepare_inheritance().unwrap();
+    let (link, seeds) = parent.prepare_inheritance();
     let spawn = Decision::Spawn {
         child: id,
         started: started.clone(),
@@ -554,8 +548,9 @@ fn fork(parent: &AgentLog, child: u64) -> AgentLog {
         ],
     };
     let run = parent.seam().run();
+    let mut actor = parent.context().clone();
     let (birth, _) = run
-        .decide(&spawn, [], Some(parent.context()), None)
+        .decide(spawn, [], Some(&mut actor), None)
         .unwrap()
         .pop()
         .unwrap();
@@ -568,8 +563,38 @@ fn fork(parent: &AgentLog, child: u64) -> AgentLog {
     )
 }
 
-fn refused_seed(source: &AgentLog, turns: &[Linked]) -> ContextFailure {
-    read_seeds(source.context().run_dir(), turns).unwrap_err()
+/// The run of `source`, extended by a spawn that inherits `turns` in place of
+/// the actor's own linked rows, is refused.
+fn refuses_link(source: &AgentLog, turns: Vec<Linked>) {
+    let line = Line::Decision(Decision::Spawn {
+        child: AgentId::new(9),
+        started: Started {
+            lineage: Lineage::Helper {
+                parent: source.id(),
+            },
+            name: "forger".into(),
+            selected: Selected::for_test("model"),
+            grants: source.grants().clone(),
+        },
+        task: "task".into(),
+        inherited: Some(crate::record::Inherited {
+            turns,
+            evictions: source.context().evictions(),
+        }),
+        system: String::new(),
+        rows: Vec::new(),
+    });
+    let image = fixture_dir();
+    drop(
+        image
+            .publish(
+                RECORD,
+                &source.context().run_dir().read(RECORD).unwrap(),
+                Visibility::Private,
+            )
+            .unwrap(),
+    );
+    assert_sealed_refusal(&image, 0, &line, "exact snapshot");
 }
 
 fn scanned(dir: &OwnDir, id: AgentId) -> Context {
@@ -609,34 +634,28 @@ fn an_inherited_resident_pointer_must_open_as_its_row() {
     let mut pointless = turns;
     pointless[0].at.loci.clear();
 
-    for (case, turns) in [
-        ("no opener", headless),
-        ("out of log order", permuted),
-        ("another turn's opener", wrong_id),
-        ("another role's opener", wrong_role),
-    ] {
-        let cause = refused_seed(&source, &turns);
-        assert!(
-            matches!(cause, ContextFailure::InadmissibleInheritedRecord { .. }),
-            "{case}: {cause:?}"
-        );
-        let message = cause.describe();
-        assert!(
-            message.contains("turn 1 cannot be inherited"),
-            "{case}: {message}"
-        );
-        assert!(message.contains("source agent 0"), "{case}: {message}");
+    for turns in [headless, permuted, wrong_id, wrong_role, pointless] {
+        refuses_link(&source, turns);
     }
-
-    let cause = refused_seed(&source, &pointless);
-    assert!(
-        matches!(cause, ContextFailure::EmptyInheritedPointer { .. }),
-        "no records: {cause:?}"
-    );
 
     let mut wrong_source = source.context().linked();
     wrong_source[0].at.source = AgentId::new(42);
-    let refusal = refused_seed(&source, &wrong_source);
+    refuses_link(&source, wrong_source.clone());
+    let mut departed = there(1, span(1, 1), Role::User, "one", 10);
+    departed.body = Body::Evicted {
+        at: wrong_source[0].at.clone(),
+        under: span(1, 1),
+    };
+    let reader = Context {
+        table: Table::seeded(
+            AgentId::new(0),
+            source.context().run_dir().clone(),
+            vec![departed],
+            vec![eviction(1, 1, None)],
+        ),
+        ..Context::new(AgentId::new(0), source.context().run_dir().clone())
+    };
+    let refusal = reader.read_transcript(&[1]).unwrap_err();
     assert!(matches!(refusal, ContextFailure::ReadBack {
         cause: crate::failure::RecordReadFailure::LocusAgentMismatch { expected, found }, ..
     } if expected == 42u64.into() && found == source.id().get().into()));
@@ -881,7 +900,7 @@ fn rewind_withdraws_by_id_and_refuses_an_anchor_inside_an_eviction() {
     );
     assert!(matches!(
         step(&mut context, Transcript::Rewound { anchor: 2 }),
-        Err(Refusal { reason, .. }) if reason.contains("inside the eviction over turns 1–2")
+        Err(Refusal { reason, .. }) if reason.contains("turn 2 cuts the eviction over turns 1–2")
     ));
     step(&mut context, Transcript::Rewound { anchor: 5 }).expect("an eviction's first turn");
     assert_eq!(
@@ -928,7 +947,10 @@ fn rewind_withdraws_by_id_and_refuses_an_anchor_inside_an_eviction() {
             evidence: WithdrawalEvidence::NothingRetained
         }
     );
-    for (anchor, said) in [(1, "already withdrawn"), (9, "never recorded")] {
+    for (anchor, said) in [
+        (1, "already rewound or cleared away"),
+        (9, "turn 9 is not recorded"),
+    ] {
         assert!(
             matches!(
                 step(&mut context, Transcript::Rewound { anchor }),
@@ -992,7 +1014,7 @@ fn live_and_scan_refuse_forged_inheritance_of_departed_turns() {
         cut(&mut parent, 3, 4, Some("inner"));
         cut(&mut parent, 2, 5, Some("outer"));
         parent.rewind(7).unwrap();
-        let (actor, _) = parent.prepare_inheritance().unwrap();
+        let (actor, _) = parent.prepare_inheritance();
         assert_eq!(actor.turns[2].row.location, under(3, 4));
         assert_eq!(actor.turns[6].row.location, Location::Withdrawn);
         let mut forged = actor.clone();
@@ -1009,9 +1031,9 @@ fn live_and_scan_refuse_forged_inheritance_of_departed_turns() {
         };
         let spawn = Decision::Spawn {
             child: id,
-            started: started.clone(),
+            started,
             task: "task".into(),
-            inherited: Some(forged.clone()),
+            inherited: Some(forged),
             system: String::new(),
             rows: vec![
                 Forensic::HarnessResult {
@@ -1023,7 +1045,8 @@ fn live_and_scan_refuse_forged_inheritance_of_departed_turns() {
         let dir = parent.context().run_dir();
         let before = dir.read(RECORD).unwrap();
         let run = parent.seam().run();
-        let result = run.decide(&spawn, [], Some(parent.context()), None);
+        let mut actor_context = parent.context().clone();
+        let result = run.decide(spawn.clone(), [], Some(&mut actor_context), None);
         assert!(matches!(result, Err(crate::record::Unavailable::Ended)));
         assert_eq!(dir.read(RECORD).unwrap(), before);
         assert!(!run.has_head(id));
@@ -1031,40 +1054,7 @@ fn live_and_scan_refuse_forged_inheritance_of_departed_turns() {
             parent.seam().fault().unwrap().cause(),
             crate::record::Cause::Refused(_)
         ));
-        let line: Vec<(AgentId, Record)> = [
-            (
-                parent.id(),
-                Forensic::HarnessResult {
-                    text: "attempted spawn".into(),
-                }
-                .into(),
-            ),
-            (id, Record::Control(Control::SessionStarted(started))),
-            (
-                id,
-                Record::Control(Control::Posted(Post {
-                    sender: Sender::Agent { from: parent.id() },
-                    text: "task".into(),
-                })),
-            ),
-            (
-                id,
-                Transcript::Inherited {
-                    turns: forged.turns,
-                    evictions: forged.evictions,
-                }
-                .into(),
-            ),
-            (
-                id,
-                Transcript::System {
-                    text: String::new(),
-                }
-                .into(),
-            ),
-        ]
-        .into();
-        assert_sealed_refusal(dir, 0, &line, "exact snapshot");
+        assert_sealed_refusal(dir, 0, &Line::Decision(spawn), "exact snapshot");
     }
 }
 
@@ -1387,27 +1377,30 @@ fn an_import_must_be_fresh() {
     assert_eq!(context.current_turn(), Some(3));
 }
 
-/// A link whose parent's file will not read back is refused as unreadable,
-/// by the file's name, and leaves the structure as it was.
+/// A turn whose source file will not read back is refused as unreadable, by
+/// the file's name.
 #[test]
-fn an_unreadable_parent_refuses_the_link_and_changes_nothing() {
+fn an_unreadable_source_refuses_the_read_back() {
     let source = AgentId::new(7);
     let run = OwnDir::for_test("unreadable-parent").expect("a test directory");
-    let turns = vec![Linked {
-        row: TurnRow {
-            id: 1,
-            role: Role::User,
-            kind: TurnKind::Inherited,
-            label: "one".into(),
-            bytes: 10,
-            location: Location::Resident,
-        },
+    let mut departed = there(1, span(1, 1), Role::User, "one", 10);
+    departed.body = Body::Evicted {
         at: Pointer {
             source,
             loci: vec![Locus::placeholder(Seq::new(1, 0))],
         },
-    }];
-    let error = read_seeds(&run, &turns).unwrap_err();
+        under: span(1, 1),
+    };
+    let context = Context {
+        table: Table::seeded(
+            AgentId::new(0),
+            run.clone(),
+            vec![departed],
+            vec![eviction(1, 1, None)],
+        ),
+        ..Context::new(AgentId::new(0), run.clone())
+    };
+    let error = context.read_transcript(&[1]).unwrap_err();
     let named = run.path().join(RECORD);
     assert!(matches!(error,
         ContextFailure::ReadBack { turn, source: actual_source, record, cause: crate::failure::RecordReadFailure::Io(_) }

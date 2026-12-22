@@ -228,25 +228,8 @@ impl Context {
                 "record {n} names turn {id}, which the log had already moved past; no live session records a stale id"
             )));
         }
-        if let Transcript::Rewound { anchor } = protocol
-            && let Some(gone) = match self.turn(*anchor) {
-                None => Some("was never recorded"),
-                Some(turn) => turn
-                    .is_withdrawn()
-                    .then_some("a /clear or /rewind had already withdrawn"),
-            }
-        {
-            return Err(foreign(format!(
-                "record {n} rewinds to turn {anchor}, which {gone}; was record.jsonl hand-edited?"
-            )));
-        }
-        if let Transcript::Rewound { anchor } = protocol
-            && let Some(eviction) = self.table.straddling(*anchor)
-        {
-            return Err(foreign(format!(
-                "record {n} rewinds to turn {anchor}, inside the eviction over {}; was record.jsonl hand-edited?",
-                eviction.span
-            )));
+        if let Transcript::Rewound { anchor } = protocol {
+            self.rewindable(*anchor).map_err(|why| why.describe())?;
         }
         if let Transcript::Evicted(eviction) = protocol
             && let Err(reason) = self.resolve_cut(eviction.span)

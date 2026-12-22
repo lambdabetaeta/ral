@@ -197,7 +197,7 @@ pub(super) fn resting(records: &[Recorded<Transcript>]) -> State {
 pub(super) fn admissible_prefix(
     records: &[Recorded<Transcript>],
     opener: (u64, Role),
-) -> Result<usize, &Recorded<Transcript>> {
+) -> Option<usize> {
     let mut state = turn_start(records);
     let mut end = 0;
     let mut previous = None;
@@ -218,13 +218,13 @@ pub(super) fn admissible_prefix(
         };
         let seq = record.locus().seq();
         if !belongs || previous.is_some_and(|prev| seq <= prev) {
-            return Err(record);
+            return None;
         }
         previous = Some(seq);
-        state = transition(&state, record).ok_or(record)?;
+        state = transition(&state, record)?;
         if admits_new_turn(&state) {
             end = index + 1;
         }
     }
-    Ok(end)
+    Some(end)
 }

@@ -1,6 +1,6 @@
 use super::*;
 use crate::provider::Usage;
-use crate::record::{Schedule, ScheduleOrigin};
+use crate::record::{LocalControl, Schedule, ScheduleOrigin};
 use ral_core::path::Visibility;
 
 const CRASH: &str = "record.jsonl.crash";
@@ -15,7 +15,7 @@ fn step(
     run: &RunLog,
     agent: AgentId,
     state: &mut ControlState,
-    decision: &Decision,
+    decision: Decision,
     at: u64,
 ) -> Commit {
     run.decide(decision, [(agent, state)], None, Some(at))
@@ -23,6 +23,29 @@ fn step(
         .pop()
         .unwrap()
         .0
+}
+
+/// Fire `label`'s current booking, returning the line that posts its wakeup.
+fn fire(
+    run: &RunLog,
+    agent: AgentId,
+    state: &mut ControlState,
+    label: &str,
+    next: Option<u64>,
+    text: &str,
+    at: u64,
+) -> Commit {
+    run.decide_by(
+        agent,
+        |pre| pre.fire(agent, label, next, text.into()),
+        [(agent, state)],
+        None,
+        Some(at),
+    )
+    .unwrap()
+    .pop()
+    .unwrap()
+    .0
 }
 
 fn book(
@@ -35,7 +58,7 @@ fn book(
     log.seam()
         .commit_to(
             state,
-            NonEmpty::one(Control::Scheduled {
+            NonEmpty::one(LocalControl::Scheduled {
                 label: label.into(),
                 schedule: Schedule {
                     prompt: format!("{label} input"),
@@ -90,7 +113,7 @@ fn resume(
             &run,
             root,
             state,
-            &Decision::Stage(NonEmpty::collect(plan.stage).unwrap()),
+            Decision::Stage(NonEmpty::collect(plan.stage).unwrap()),
             now,
         );
         run.sync_through(stage.number()).unwrap();
@@ -121,10 +144,10 @@ fn fixed_clock_retry_converges_at_each_maintenance_configuration_and_stage_cut()
             .commit_to(
                 &mut child_state,
                 NonEmpty {
-                    first: Control::Taken {
+                    first: LocalControl::Taken {
                         posts: NonEmpty::one(task),
                     },
-                    rest: vec![Control::JobOpened],
+                    rest: vec![LocalControl::JobOpened],
                 },
                 Vec::new(),
                 None,
@@ -154,24 +177,24 @@ fn fixed_clock_retry_converges_at_each_maintenance_configuration_and_stage_cut()
     );
     let cron = book(&root, &mut root_state, "cron", true, ScheduleOrigin::Agent);
     let run = root.seam().run();
-    let reset = Decision::fire(
+    drop(fire(
+        run,
         root_id,
-        &root_state,
+        &mut root_state,
         "spent reset",
         None,
-        "obsolete reset input".into(),
-    )
-    .unwrap();
-    drop(step(run, root_id, &mut root_state, &reset, 10));
-    let fire = Decision::fire(
+        "obsolete reset input",
+        10,
+    ));
+    let pending_cron = PostId::of(&fire(
+        run,
         root_id,
-        &root_state,
+        &mut root_state,
         "cron",
         Some(20),
-        "already pending cron input".into(),
-    )
-    .unwrap();
-    let pending_cron = PostId::of(&step(run, root_id, &mut root_state, &fire, 10));
+        "already pending cron input",
+        10,
+    ));
     let usage = Usage {
         input: 23,
         output: 5,

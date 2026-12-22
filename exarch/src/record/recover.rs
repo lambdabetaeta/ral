@@ -1,22 +1,22 @@
 //! Validation and reconciliation of a crash prefix, never replay of its work.
 
 use super::context::Context;
-use super::decision::{self, Decision, Pre, accept, context_agent, local_line};
+use super::decision::{self, Pre};
 use super::forest::End;
 use super::inflight::evidence;
 use super::log::read_lines;
 use super::session::{fold_transcripts, quiesce_rows};
 use super::{
-    AgentId, Cause, Commit, Control, ControlState, Cursor, Forensic, Forest, Life, Lineage, Locus,
-    NonEmpty, Post, PostId, QuiesceReason, RECORD, Record, Recorded, Resumed, RunLog, Schedule,
-    ScheduleOrigin, SeedKind, Selected, Sender, Seq, Snapshot, Started, Status, Sum, Transcript,
-    notice,
+    AgentId, Cause, Control, ControlState, Cursor, Decision, Forensic, Forest, Life, Line, Lineage,
+    LocalControl, LocalRow, LocalTranscript, Locus, NonEmpty, Post, PostId, Presentation,
+    QuiesceReason, RECORD, Record, Recorded, Refusal, Resumed, RunLog, Schedule, ScheduleOrigin,
+    SeedKind, Selected, Sender, Seq, Snapshot, Started, Status, Sum, Transcript, notice,
 };
 use crate::provider::Usage;
 use genai::chat::ChatMessage;
 use ral_core::own::OwnDir;
 use ral_core::path::{Kind, Visibility};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::PathBuf;
@@ -58,7 +58,6 @@ pub(crate) struct ValidatedTree {
     pub(crate) forest: Forest,
     pub(crate) agents: BTreeMap<AgentId, SavedAgent>,
     path: PathBuf,
-    reset_wakeups: BTreeSet<(AgentId, u64)>,
 }
 
 pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree> {
@@ -69,7 +68,6 @@ pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree
     let mut agents = BTreeMap::<AgentId, SavedAgent>::new();
     let mut usage = Usage::default();
     let mut tear = None;
-    let mut reset_wakeups = BTreeSet::new();
     for line in read_lines(&mut file, &path, written, measured_len)? {
         let line = match line {
             Ok(line) => line,
@@ -82,109 +80,81 @@ pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree
             Err(error) => return Err(error.into()),
         };
         let cursor = line.cursor();
-        let at = line.records().first.at_unix_ms();
-        let touched: BTreeSet<_> = line.records().iter().map(Recorded::agent).collect();
-        let states: BTreeMap<_, _> = touched
+        let at = line.at_unix_ms();
+        let records = line.records();
+        let act = line.line();
+        let states: BTreeMap<_, _> = act
+            .agents()
             .into_iter()
+            .chain(records.iter().map(Recorded::agent))
             .filter_map(|id| agents.get(&id).map(|a| (id, a.control.clone())))
             .collect();
-        let rows: Vec<_> = line
-            .records()
-            .iter()
-            .map(|row| (row.agent(), row.value()))
-            .collect();
+        let context = act
+            .context_agent()
+            .and_then(|id| agents.get(&id))
+            .and_then(|agent| agent.context.as_ref());
         let pre = Pre {
             number: cursor.commit,
             stamp: at,
             forest: &forest,
             states: &states,
-            context: None,
+            context,
         };
-        let context = context_agent(&rows, &pre)
-            .map_err(invalid)?
-            .and_then(|id| agents.get(&id))
-            .and_then(|agent| agent.context.as_ref());
-        let pre = Pre { context, ..pre };
-        let mut stepped = accept(&rows, &pre).map_err(invalid)?;
-        let inherits = rows
-            .iter()
-            .any(|(_, row)| matches!(row, Record::Transcript(Transcript::Inherited { .. })));
-        let mut seeds = context.filter(|_| inherits).map(Context::fork_seeds);
-        for slice in line.project(&forest) {
-            let id = slice.agent();
-            let control = stepped
-                .states
-                .remove(&id)
-                .expect("scan supplied the agent's pre-state");
-            if let Record::Control(Control::SessionStarted(started)) = slice.records().first.value()
-            {
-                let mut context = Context::new(id, run_dir.clone());
-                fold_transcripts(&mut context, slice.records(), seeds.take()).map_err(invalid)?;
-                let _ = agents.insert(
-                    id,
-                    SavedAgent {
-                        started: started.clone(),
-                        control,
-                        context: Some(context),
-                        last_activity: at,
-                    },
-                );
-            } else {
-                let agent = agents
-                    .get_mut(&id)
-                    .expect("acceptance requires a known agent");
-                fold_transcripts(
-                    agent.context.as_mut().expect("the agent was open"),
-                    slice.records(),
-                    None,
-                )
-                .map_err(invalid)?;
-                for row in slice.records() {
-                    if matches!(
-                        row.value(),
-                        Record::Control(Control::JobOpened | Control::Taken { .. })
-                            | Record::Transcript(
-                                Transcript::AssistantMessage { .. }
-                                    | Transcript::ToolDispatched { .. }
-                            )
-                    ) {
-                        agent.last_activity = at;
-                    }
-                    if let Record::Control(Control::Fired { booking, label, .. }) = row.value()
-                        && agent
-                            .control
-                            .schedules()
-                            .get(label)
-                            .is_some_and(|s| s.origin == ScheduleOrigin::ProviderReset)
-                    {
-                        let _ = reset_wakeups.insert((id, *booking));
-                    }
-                }
-                agent.control = control;
-                if agent.control.mail().life() == Life::Closed {
-                    agent.context = None;
-                }
-                let pending: BTreeSet<_> = agent
-                    .control
-                    .mail()
-                    .pending()
-                    .filter_map(|(_, post)| {
-                        if let Sender::Wakeup { booking } = post.sender {
-                            Some(booking)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                reset_wakeups.retain(|&(agent, booking)| agent != id || pending.contains(&booking));
+        let mut stepped = act.apply(&pre).map_err(invalid)?;
+        // A birth that needs its actor's transcript is one that inherits.
+        let mut seeds = act.newborn().and(context).map(Context::fork_seeds);
+        if let Some((id, started)) = birth(act) {
+            let _ = agents.insert(
+                id,
+                SavedAgent {
+                    started: started.clone(),
+                    control: stepped
+                        .touched
+                        .remove(&id)
+                        .expect("an applied birth opens its state"),
+                    context: Some(Context::new(id, run_dir.clone())),
+                    last_activity: at,
+                },
+            );
+        }
+        for (id, control) in stepped.touched {
+            agents
+                .get_mut(&id)
+                .expect("an applied line touches known agents")
+                .control = control;
+        }
+        for row in &records {
+            let agent = agents
+                .get_mut(&row.agent())
+                .expect("an applied line shows rows to known agents");
+            let seeds = (act.newborn() == Some(row.agent()))
+                .then(|| seeds.take())
+                .flatten();
+            if let Some(context) = &mut agent.context {
+                fold_transcripts(context, [row], seeds).map_err(invalid)?;
             }
-            for row in slice.records() {
-                if let Record::Forensic(Forensic::UsageDelta { usage: delta, .. }) = row.value() {
-                    usage += *delta;
-                }
+            if matches!(
+                row.value(),
+                Record::Control(Control::JobOpened | Control::Taken { .. })
+                    | Record::Transcript(
+                        Transcript::AssistantMessage { .. } | Transcript::ToolDispatched { .. }
+                    )
+            ) {
+                agent.last_activity = at;
+            }
+            if let Record::Forensic(Forensic::UsageDelta { usage: delta, .. }) = row.value() {
+                usage += *delta;
             }
         }
         forest.install(stepped.delta);
+        for row in &records {
+            if forest.get(row.agent()).is_some_and(|node| !node.is_open()) {
+                agents
+                    .get_mut(&row.agent())
+                    .expect("a closed agent is known")
+                    .context = None;
+            }
+        }
         written = cursor;
     }
     if written.commit == 0 {
@@ -202,8 +172,21 @@ pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree
         forest,
         agents,
         path,
-        reset_wakeups,
     })
+}
+
+/// The agent `line` births, as it was started.
+fn birth(line: &Line) -> Option<(AgentId, &Started)> {
+    if let Line::Decision(
+        Decision::Found { started, .. }
+        | Decision::Spawn { started, .. }
+        | Decision::Hatch { started, .. },
+    ) = line
+    {
+        line.newborn().map(|id| (id, started))
+    } else {
+        None
+    }
 }
 
 impl ValidatedTree {
@@ -317,7 +300,6 @@ pub(crate) struct ResumePlan {
     roots: Vec<AgentId>,
     due: BTreeMap<AgentId, Vec<(String, Option<u64>)>>,
     evidence: BTreeMap<AgentId, String>,
-    reset_wakeups: BTreeSet<(AgentId, u64)>,
 }
 
 pub(crate) struct Prepared {
@@ -413,7 +395,6 @@ pub(crate) fn admit_resume(
         roots,
         due,
         evidence,
-        reset_wakeups: tree.reset_wakeups.clone(),
         reserved: BTreeMap::new(),
         stage: Vec::new(),
     };
@@ -451,7 +432,7 @@ pub(crate) fn admit_resume(
             &mut forest,
             &mut written,
             plan.options.now,
-            Step::Decide(Decision::Stage(seeds)),
+            Step::Decide(Act::Stage(seeds)),
         )?;
     }
     Ok(plan)
@@ -484,19 +465,12 @@ pub(crate) fn reconcile(
         let system = (**agent.context().system() != configuration.system)
             .then(|| configuration.system.clone());
         if let Some(selected) = model {
-            write(
-                agents,
-                Step::Local(
-                    id,
-                    NonEmpty::one(Record::Control(Control::ModelChanged { selected })),
-                ),
-            )?;
+            let row = LocalRow::Control(LocalControl::ModelChanged { selected });
+            write(agents, Step::Local(id, NonEmpty::one(row)))?;
         }
         if let Some(text) = system {
-            write(
-                agents,
-                Step::Local(id, NonEmpty::one(Transcript::System { text }.into())),
-            )?;
+            let row = LocalRow::Authored(LocalTranscript::System { text }.into());
+            write(agents, Step::Local(id, NonEmpty::one(row)))?;
         }
     }
     Ok(())
@@ -509,7 +483,7 @@ fn maintenance(
     mut step: impl FnMut(&mut BTreeMap<AgentId, SavedAgent>, Step) -> io::Result<()>,
 ) -> io::Result<()> {
     for &id in plan.open.iter().rev() {
-        if let Some(removed) = reset_retirements(plan, id, &agents[&id]) {
+        if let Some(removed) = reset_retirements(plan, &agents[&id]) {
             step(agents, Step::Local(id, removed))?;
         }
         let context = agents[&id].context();
@@ -520,11 +494,11 @@ fn maintenance(
                 plan.evidence.get(&id).cloned(),
             )
         {
-            step(agents, Step::Local(id, rows))?;
+            step(agents, Step::Local(id, rows.map(LocalRow::Authored)))?;
         }
         for (label, next) in plan.due.get(&id).into_iter().flatten() {
-            let state = &agents[&id].control;
-            let schedule = state
+            let schedule = agents[&id]
+                .control
                 .schedules()
                 .get(label)
                 .expect("the due booking survives maintenance");
@@ -533,9 +507,15 @@ fn maintenance(
                 "[scheduled '{label}' · missed at {due_at}] {}",
                 schedule.prompt
             );
-            let fire = Decision::fire(id, state, label, *next, prompt)
-                .expect("the due booking is current");
-            step(agents, Step::Decide(fire))?;
+            step(
+                agents,
+                Step::Decide(Act::Fire {
+                    agent: id,
+                    label: label.clone(),
+                    next: *next,
+                    prompt,
+                }),
+            )?;
         }
         if let Some(open) = opening(
             agents,
@@ -549,40 +529,30 @@ fn maintenance(
     Ok(())
 }
 
-fn reset_retirements(
-    plan: &ResumePlan,
-    id: AgentId,
-    agent: &SavedAgent,
-) -> Option<NonEmpty<Record>> {
+fn reset_retirements(plan: &ResumePlan, agent: &SavedAgent) -> Option<NonEmpty<LocalRow>> {
     if plan.options.resume_on_reset {
         return None;
     }
-    let scheduled: Vec<_> = agent
-        .control
+    let state = &agent.control;
+    let unschedule = state
         .schedules()
-        .bookings()
-        .filter(|(_, _, s)| s.origin == ScheduleOrigin::ProviderReset)
-        .collect();
-    let remove = agent.control.mail().pending().filter_map(|(post, input)| {
-        if let Sender::Wakeup { booking } = input.sender
-            && (plan.reset_wakeups.contains(&(id, booking))
-                || scheduled.iter().any(|(_, b, _)| booking == *b))
-        {
-            Some(post)
-        } else {
-            None
-        }
-    });
-    let withdraw = ControlState::withdraw(remove);
-    NonEmpty::collect(
-        scheduled
-            .into_iter()
-            .map(|(label, _, _)| Control::Unscheduled {
-                label: label.into(),
-            })
-            .chain(withdraw)
-            .map(Record::Control),
-    )
+        .iter()
+        .filter(|(_, schedule)| schedule.origin == ScheduleOrigin::ProviderReset)
+        .map(|(label, _)| LocalControl::Unscheduled {
+            label: label.into(),
+        });
+    let withdraw = NonEmpty::collect(state.mail().pending().filter_map(|(id, post)| {
+        matches!(
+            post.sender,
+            Sender::Wakeup {
+                origin: ScheduleOrigin::ProviderReset,
+                ..
+            }
+        )
+        .then_some(id)
+    }))
+    .map(|posts| LocalControl::Withdrawn { posts });
+    NonEmpty::collect(unschedule.chain(withdraw).map(LocalRow::Control))
 }
 
 fn opening(
@@ -590,13 +560,14 @@ fn opening(
     plan: &ResumePlan,
     id: AgentId,
     fallback: Option<&str>,
-) -> Option<Decision> {
+) -> Option<Act> {
     let agent = &agents[&id];
     let state = &agent.control;
     let mail = state.mail();
+    let parent = agent.started.lineage.parent();
     let reserved = reserved(plan, id, agent);
     let (_, imported, discarded) = decision::opening_mail(state, reserved);
-    if !decision::opens(state, &imported, &discarded) {
+    if !decision::opens(state, parent, &imported, &discarded) {
         return None;
     }
     let describe = |ids: &[PostId]| -> Vec<String> {
@@ -644,20 +615,19 @@ fn opening(
         text.push_str(&arrived.join("\n\n"));
     }
     let status = Status::<()>::Failed(Cause::Restarted);
-    Some(Decision::Open {
+    Some(Act::Open {
         agent: id,
         reserved,
         note: ChatMessage::user(text),
         rows: (!withdrawn.is_empty())
             .then(|| {
-                Forensic::SystemNote {
+                Presentation::from(Forensic::SystemNote {
                     text: format!("restart withdrew {}", withdrawn.join("; ")),
-                }
-                .into()
+                })
             })
             .into_iter()
             .collect(),
-        report: mail.owes().then(|| {
+        report: mail.owes(parent).then(|| {
             notice(
                 &agent.started.name,
                 &status,
@@ -703,16 +673,63 @@ fn reserved(plan: &ResumePlan, id: AgentId, agent: &SavedAgent) -> Option<PostId
 
 /// One recovery write: a local line of one agent, or a decision.
 enum Step {
-    Local(AgentId, NonEmpty<Record>),
-    Decide(Decision),
+    Local(AgentId, NonEmpty<LocalRow>),
+    Decide(Act),
+}
+
+/// A decision still to be completed from the state before its line.
+enum Act {
+    Fire {
+        agent: AgentId,
+        label: String,
+        next: Option<u64>,
+        prompt: String,
+    },
+    Stage(NonEmpty<(AgentId, SeedKind, String)>),
+    Open {
+        agent: AgentId,
+        reserved: Option<PostId>,
+        note: ChatMessage,
+        rows: Vec<Presentation>,
+        report: Option<String>,
+    },
+}
+
+impl Act {
+    /// The agent deciding.
+    fn agent(&self) -> AgentId {
+        match self {
+            Self::Fire { agent, .. } | Self::Open { agent, .. } => *agent,
+            Self::Stage(seeds) => seeds.first.0,
+        }
+    }
+
+    fn decision(self, pre: &Pre<'_>) -> Result<Decision, Refusal> {
+        match self {
+            Self::Fire {
+                agent,
+                label,
+                next,
+                prompt,
+            } => pre.fire(agent, &label, next, prompt),
+            Self::Stage(seeds) => Ok(Decision::Stage(seeds)),
+            Self::Open {
+                agent,
+                reserved,
+                note,
+                rows,
+                report,
+            } => pre.open(agent, reserved, note, rows, report),
+        }
+    }
 }
 
 impl Step {
     /// The agent whose context checks the transcript rows of this step.
     fn owner(&self) -> Option<AgentId> {
         match self {
-            Self::Local(id, _) => Some(*id),
-            Self::Decide(decision) => decision.context_agent(),
+            Self::Local(id, _) | Self::Decide(Act::Open { agent: id, .. }) => Some(*id),
+            Self::Decide(Act::Fire { .. } | Act::Stage(_)) => None,
         }
     }
 }
@@ -739,32 +756,27 @@ fn dry_step(
         states: &states,
         context: step.owner().and_then(|id| agents[&id].context.as_ref()),
     };
-    let (line, mut stepped) = match step {
-        Step::Local(id, rows) => local_line(id, rows, &pre),
-        Step::Decide(decision) => decision.line(&pre),
+    let line = match step {
+        Step::Local(agent, rows) => Line::Local { agent, rows },
+        Step::Decide(act) => Line::Decision(act.decision(&pre).map_err(invalid)?),
+    };
+    let stepped = line.apply(&pre).map_err(invalid)?;
+    for (id, control) in stepped.touched {
+        agents
+            .get_mut(&id)
+            .expect("recovery touches a known agent")
+            .control = control;
     }
-    .map_err(invalid)?;
-    let mut recorded = BTreeMap::<AgentId, Vec<_>>::new();
-    for (index, (id, value)) in line.into_iter().enumerate() {
+    for (index, (id, value)) in line.project().into_iter().enumerate() {
         let locus = Locus {
             seq: Seq::new(number, index),
             bytes: 0..0,
             sum: Sum::of(&[]),
         };
-        recorded
-            .entry(id)
-            .or_default()
-            .push(Recorded::new(id, locus, stamp, value));
-    }
-    for (id, rows) in recorded {
+        let row = Recorded::new(id, locus, stamp, value);
         let agent = agents.get_mut(&id).expect("recovery touches a known agent");
-        agent.control = stepped.states.remove(&id).expect("accepted recovery state");
-        fold_transcripts(
-            agent.context.as_mut().expect("an open agent has a context"),
-            &rows,
-            None,
-        )
-        .map_err(invalid)?;
+        let context = agent.context.as_mut().expect("an open agent has a context");
+        fold_transcripts(context, [&row], None).map_err(invalid)?;
     }
     forest.install(stepped.delta);
     written.commit = number;
@@ -780,21 +792,21 @@ fn real_step(
     let owner = step.owner();
     #[cfg(any(test, feature = "test-util"))]
     let cut = match &step {
-        Step::Decide(Decision::Open { .. }) => Some(crate::crash::Point::ResumeOpenedOne),
-        Step::Decide(Decision::Fire { .. }) => Some(crate::crash::Point::FireCommitted),
-        Step::Local(..) | Step::Decide(_) => None,
+        Step::Decide(Act::Open { .. }) => Some(crate::crash::Point::ResumeOpenedOne),
+        Step::Decide(Act::Fire { .. }) => Some(crate::crash::Point::FireCommitted),
+        Step::Local(..) | Step::Decide(Act::Stage(_)) => None,
     };
-    let commits: Vec<Commit> = match step {
-        Step::Local(id, records) => {
+    match step {
+        Step::Local(id, rows) => {
             let SavedAgent {
                 control, context, ..
             } = agents.get_mut(&id).expect("recovery touches a known agent");
-            let commit =
+            drop(
                 run.emitter(id)
-                    .local(records, Some(control), context.as_ref(), Some(stamp))?;
-            vec![commit]
+                    .local(rows, Some(control), context.as_mut(), Some(stamp))?,
+            );
         }
-        Step::Decide(decision) => {
+        Step::Decide(act) => {
             let mut context = None;
             let mut held = Vec::new();
             for (id, agent) in agents.iter_mut() {
@@ -804,22 +816,18 @@ fn real_step(
                     ..
                 } = agent;
                 if owner == Some(*id) {
-                    context = saved.as_ref();
+                    context = saved.as_mut();
                 }
                 held.push((*id, control));
             }
-            run.decide(&decision, held, context, Some(stamp))?
-                .into_iter()
-                .map(|(commit, _)| commit)
-                .collect()
+            drop(run.decide_by(
+                act.agent(),
+                |pre| act.decision(pre),
+                held,
+                context,
+                Some(stamp),
+            )?);
         }
-    };
-    for commit in commits {
-        let context = agents
-            .get_mut(&commit.agent())
-            .and_then(|a| a.context.as_mut())
-            .expect("a recovery slice is open");
-        fold_transcripts(context, commit.records(), None).map_err(invalid)?;
     }
     #[cfg(any(test, feature = "test-util"))]
     if let Some(cut) = cut {

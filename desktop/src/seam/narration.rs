@@ -1066,27 +1066,20 @@ mod tests {
     }
 
     #[test]
-    fn report_fire_clear_and_resume_lines_project_no_event() {
-        use exarch::record::{Post, Sender};
+    fn report_wakeup_clear_and_resume_lines_project_no_event() {
+        use exarch::record::{Post, ScheduleOrigin, Sender};
 
         let controls = [
             Control::Status {
                 status: Status::Failed(Cause::Ended),
             },
             Control::Posted(Post {
-                sender: Sender::Wakeup { booking: 2 },
+                sender: Sender::Wakeup {
+                    booking: 2,
+                    origin: ScheduleOrigin::Agent,
+                },
                 text: "wake".into(),
             }),
-            Control::Fired {
-                label: "wake".into(),
-                booking: 2,
-                next_unix_ms: Some(3),
-            },
-            Control::Fired {
-                label: "wake".into(),
-                booking: 2,
-                next_unix_ms: None,
-            },
             Control::Cleared,
             Control::Rebound,
             Control::SessionResumed {

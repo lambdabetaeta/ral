@@ -6,7 +6,7 @@ use crate::agent::location::Location;
 use crate::agent::{
     Agent, EngineLost, EngineState, Loss, MAX_CONSECUTIVE_LOSSES, RebindMode, RebindOutcome, gauge,
 };
-use crate::record::{Cause, Forensic, NonEmpty, Record, Unavailable};
+use crate::record::{Cause, Forensic, NonEmpty, Presentation, Unavailable};
 use ral_core::authority::policy::GrantStack;
 use ral_core::carrier::Disconnect;
 use ral_core::error::Error;
@@ -59,11 +59,10 @@ impl Agent {
     }
 
     /// Fence and sync (S7) before dismissing helpers or retiring the engine.
-    fn fence_engine(&mut self, record: Record) -> Result<Option<u64>, Unavailable> {
-        let Some((commit, generation)) = self.mailbox.fence(NonEmpty::one(record))? else {
+    fn fence_engine(&self, row: Presentation) -> Result<Option<u64>, Unavailable> {
+        let Some((commit, generation)) = self.mailbox.fence(NonEmpty::one(row))? else {
             return Ok(None);
         };
-        self.body.log.advance(&commit);
         self.fleet.log.sync_through(commit.number())?;
         Ok(Some(generation))
     }
@@ -117,7 +116,7 @@ impl Agent {
 
     /// A booted successor to an engine disconnected by `cause`, its replacement
     /// recorded first; `None` where the agent must end instead.
-    fn successor(&mut self, cause: &Disconnect) -> Option<(Engine, u64)> {
+    fn successor(&self, cause: &Disconnect) -> Option<(Engine, u64)> {
         if self.losses >= MAX_CONSECUTIVE_LOSSES {
             return None;
         }

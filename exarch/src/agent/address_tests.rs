@@ -101,7 +101,7 @@ fn an_unclosed_owners_drop_cuts_its_tree_without_a_report() {
     drop(child);
     assert!(!handle.is_live());
     assert!(!parent.address().is_live());
-    assert!(handle.inspect(|view| view.mail().owes()).unwrap());
+    handle.inspect(|view| assert!(view.owes())).unwrap();
     assert_eq!(
         parent.run_dir().read(crate::record::RECORD).unwrap(),
         before
@@ -303,7 +303,7 @@ fn recalling_a_roots_unread_human_post_does_not_create_a_reply() {
     let owner = trunk(true);
     let handle = owner.address().clone();
     handle.steer("unread".into(), None).unwrap();
-    assert!(!handle.inspect(|view| view.mail().owes()).unwrap());
+    assert!(!handle.owes());
     assert_eq!(handle.recall().unwrap(), ["unread"]);
     let reader = owner.seam().reader();
     let _fleet = owner.fleet.clone();

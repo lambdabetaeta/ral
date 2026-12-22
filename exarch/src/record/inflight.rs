@@ -1,5 +1,7 @@
 use super::log::read_lines;
-use super::{AgentId, Control, Cursor, Display, EnquiryAction, Lineage, Locus, Record, Transcript};
+use super::{
+    AgentId, Cursor, Decision, Display, EnquiryAction, Line, Lineage, Locus, Record, Transcript,
+};
 use crate::card::{self, Change};
 use ral_core::fact::WriteOutcome;
 use std::collections::BTreeMap;
@@ -31,13 +33,14 @@ pub(super) fn evidence(
     for line in read_lines(file, path, reached, end.end)? {
         let line = line?;
         reached = line.cursor();
-        let birth = line.records().iter().find_map(|r| {
-            if let Record::Control(Control::SessionStarted(started)) = r.value() {
-                Some((r.agent(), started.lineage))
-            } else {
-                None
-            }
-        });
+        let birth = if let Line::Decision(
+            Decision::Spawn { child, started, .. } | Decision::Hatch { child, started, .. },
+        ) = line.line()
+        {
+            Some((*child, started.lineage))
+        } else {
+            None
+        };
         for row in line.records() {
             let id = row.agent();
             let Some(dispatch) = dispatches.get(&id) else {

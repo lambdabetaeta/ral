@@ -7,8 +7,8 @@ use crate::agent::{Body, EngineState, resources, spawn};
 use crate::bus::{Command, Hand, Read, Rewrite, Then, Unit};
 use crate::provider::Pick;
 use crate::record::{
-    AgentLog, AgentState, Cause, Display, EditAuthority, Eviction, Forensic, Record, Transcript,
-    Transient, Unavailable,
+    AgentLog, AgentState, Authored, Cause, Display, EditAuthority, Eviction, Forensic,
+    LocalTranscript, Transient, Unavailable,
 };
 use std::sync::Arc;
 
@@ -79,7 +79,7 @@ pub(super) fn take_command(
             let anchor = *anchor;
             match body.log.context().rewindable(anchor) {
                 Ok(()) => {
-                    let tail = vec![Transcript::Rewound { anchor }.into()];
+                    let tail = vec![LocalTranscript::Rewound { anchor }.into()];
                     if take(hand, &mut body.log, Then::Nothing, tail)? {
                         body.nudges = body.nudges.reborn();
                     }
@@ -103,7 +103,7 @@ pub(super) fn take_command(
                 match context.resolve_cut(span) {
                     Ok(()) => {
                         let tail = vec![
-                            Transcript::Evicted(Eviction {
+                            LocalTranscript::Evicted(Eviction {
                                 span,
                                 note: None,
                                 by: EditAuthority::Harness,
@@ -128,7 +128,9 @@ pub(super) fn take_command(
         }
         Command::Read(Read::Context) => {
             let survey = body.log.context().context_survey();
-            let tail = vec![Display::Context { rows: survey.rows }.into()];
+            let tail = vec![Authored::Present(
+                Display::Context { rows: survey.rows }.into(),
+            )];
             take(hand, &mut body.log, Then::Nothing, tail)?;
         }
         Command::Read(Read::Resources) => {
@@ -139,7 +141,7 @@ pub(super) fn take_command(
                     }
                 }
                 Err(text) => {
-                    let tail = vec![Forensic::SystemNote { text }.into()];
+                    let tail = vec![Authored::Present(Forensic::SystemNote { text }.into())];
                     take(hand, &mut body.log, Then::Nothing, tail)?;
                 }
             }
@@ -190,13 +192,11 @@ fn take(
     hand: &mut Hand<'_>,
     log: &mut AgentLog,
     then: Then,
-    tail: Vec<Record>,
+    tail: Vec<Authored>,
 ) -> Result<bool, Unavailable> {
-    let Some((commit, _)) = hand.take_with_context(log.context(), then, tail)? else {
-        return Ok(false);
-    };
-    log.advance(&commit);
-    Ok(true)
+    Ok(hand
+        .take_with_context(log.context_mut(), then, tail)?
+        .is_some())
 }
 
 fn refuse(hand: &mut Hand<'_>, log: &mut AgentLog, text: String) -> Result<(), Unavailable> {
@@ -204,7 +204,7 @@ fn refuse(hand: &mut Hand<'_>, log: &mut AgentLog, text: String) -> Result<(), U
         hand,
         log,
         Then::Nothing,
-        vec![Forensic::Error { text }.into()],
+        vec![Authored::Present(Forensic::Error { text }.into())],
     )
     .map(drop)
 }

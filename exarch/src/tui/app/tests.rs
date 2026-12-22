@@ -151,7 +151,7 @@ fn catch_up_does_not_apply_a_future_epoch_ahead_of_the_helpers_close() {
 fn catch_up_before_epoch(clear: bool) {
     use crate::agent::testkit::trunk;
     use crate::host::{RebindMode, RebindOutcome};
-    use crate::record::{Blocks, Delta, Display, NonEmpty};
+    use crate::record::{Blocks, Delta, Display, NonEmpty, Presentation};
 
     let mut root = trunk(false);
     let id = root.id();
@@ -193,7 +193,8 @@ fn catch_up_before_epoch(clear: bool) {
     app.transient(child, Transient::Token("unfinished helper text".into()), rx);
     assert!(text(&mut app, child).contains("unfinished helper text"));
 
-    let say = |text: &str| NonEmpty::one(Record::Display(Display::Answer { text: text.into() }));
+    let say =
+        |text: &str| NonEmpty::one(Presentation::Display(Display::Answer { text: text.into() }));
     let omitted = root.seam().commit(say("omitted prose\n")).unwrap();
     let trigger = root.seam().commit(say("trigger prose\n")).unwrap();
     if clear {

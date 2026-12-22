@@ -46,18 +46,6 @@ pub enum ContextFailure {
         record: String,
         cause: RecordReadFailure,
     },
-    EmptyInheritedPointer {
-        turn: Count,
-        source: Count,
-        record: String,
-    },
-    InadmissibleInheritedRecord {
-        turn: Count,
-        source: Count,
-        record: String,
-        commit: Count,
-        index: Count,
-    },
     Mutation {
         operation: ContextOperation,
         state: ContextState,
@@ -78,8 +66,6 @@ variant!(ContextFailure {
     CurrentlyWritten(Count): "currently-written",
     StraddledEviction { requested: "requested", covering: "covering" }: "straddled-eviction",
     ReadBack { turn: "turn", source: "source", record: "record", cause: "cause" }: "read-back",
-    EmptyInheritedPointer { turn: "turn", source: "source", record: "record" }: "empty-inherited-pointer",
-    InadmissibleInheritedRecord { turn: "turn", source: "source", record: "record", commit: "commit", index: "index" }: "inadmissible-inherited-record",
     Mutation { operation: "operation", state: "state" }: "mutation",
     SteeringWithoutTurn: "steering-without-turn",
     AssistantRole(ProviderMessageRole): "assistant-role",
@@ -191,22 +177,6 @@ impl ContextFailure {
                 "turn {turn} could not be read back from {record} (source agent {source}): {}",
                 cause.describe()
             ),
-            Self::EmptyInheritedPointer {
-                turn,
-                source,
-                record,
-            } => format!(
-                "turn {turn} cannot be inherited from {record} (source agent {source}): its pointer names no records, so there is no record to open it"
-            ),
-            Self::InadmissibleInheritedRecord {
-                turn,
-                source,
-                record,
-                commit,
-                index,
-            } => format!(
-                "turn {turn} cannot be inherited from {record} (source agent {source}): record {index} of commit {commit} is inadmissible in that turn: it must open as turn {turn}, with every later record extending it in log order"
-            ),
             Self::Mutation { operation, state } => {
                 let state_text = state.describe();
                 match operation {
@@ -292,9 +262,6 @@ impl ContextFailure {
             }
             Self::ReadBack { .. } => vec![
                 "check that the recorded session file is present, readable, and unchanged; was its directory moved, copied or edited?".into(),
-            ],
-            Self::EmptyInheritedPointer { .. } | Self::InadmissibleInheritedRecord { .. } => vec![
-                "check that the inherited turn points to its original records in log order".into(),
             ],
             Self::EmptySelection
             | Self::TurnNotRecorded { .. }

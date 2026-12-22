@@ -2,7 +2,7 @@ use super::*;
 use crate::agent::SPAWN_FUEL;
 use crate::agent::testkit::*;
 use crate::provider::scripted::Script;
-use crate::record::{AgentId, Cause, Forensic, Lineage, Memory, RECORD, Record, Unavailable};
+use crate::record::{AgentId, Cause, Forensic, Lineage, Memory, RECORD, Record};
 #[cfg(unix)]
 use crate::test_helper::{FakeFactory, Guest};
 #[cfg(unix)]
@@ -375,7 +375,7 @@ fn unwind_ends_non_owing_agents_with_schedules() {
 }
 
 #[test]
-fn unreadable_inheritance_cuts_the_run_without_writing_a_birth() {
+fn a_fork_inherits_from_memory_without_reading_the_record() {
     use crate::bus::{Command, Read};
 
     let mut parent = trunk(false);
@@ -384,7 +384,7 @@ fn unreadable_inheritance_cuts_the_run_without_writing_a_birth() {
         .address()
         .command(Command::Read(Read::Hatch {
             memory: Memory::Mnemon,
-            name: Some("unopened".into()),
+            name: Some("branch".into()),
         }))
         .unwrap();
     let run = parent.run_dir().clone();
@@ -403,25 +403,36 @@ fn unreadable_inheritance_cuts_the_run_without_writing_a_birth() {
         fs::rename(&moved, &source).unwrap();
         result
     };
-    let Err(Unavailable::Failed(failure)) = result else {
-        panic!("missing inheritance must fault the writer");
-    };
-    let text = failure.to_string();
-    assert!(text.contains("turn 1 could not be read back"), "{text}");
-    assert!(text.contains("source agent 0"), "{text}");
-    assert!(!parent.address().is_live());
-    assert!(parent.fleet.registry.resolve("unopened").is_none());
-    assert!(parent.fleet.registry.name("unopened").is_ok());
-    assert_eq!(run.read(RECORD).unwrap(), before);
+    assert!(matches!(result, Ok(None)), "the hatch is taken whole");
+    assert!(parent.address().is_live());
+    let child = parent
+        .fleet
+        .registry
+        .resolve("branch")
+        .expect("the hatch starts a root")
+        .id();
+    parent.fleet.registry.exit_root(child, Cause::Ended);
+    assert_eq!(parent.fleet.join_children(), [] as [String; 0]);
+    let after = run.read(RECORD).unwrap();
+    assert!(after.len() > before.len() && after.starts_with(&before));
     let tree = resume::scan_run(&run);
-    assert_eq!(tree.agents.len(), 1);
     assert!(
         tree.agents[&parent.id()]
             .control
             .mail()
             .post(post)
-            .is_some()
+            .is_none()
     );
+    let inherited = tree.agents[&child]
+        .context
+        .as_ref()
+        .expect("an open newborn has a context")
+        .rendered();
+    let texts: Vec<_> = inherited
+        .iter()
+        .filter_map(|message| message.content.first_text())
+        .collect();
+    assert_eq!(texts, ["ancestor", "answer"]);
 }
 
 /// Two dirs holding `a.txt` ("alpha") and `b.txt` ("beta").

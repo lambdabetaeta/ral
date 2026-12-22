@@ -13,7 +13,7 @@ fn book(address: &AgentAddress, label: &str) -> u64 {
                 origin: ScheduleOrigin::Agent,
             };
             let _ = txn.commit(
-                NonEmpty::one(Control::Scheduled {
+                NonEmpty::one(LocalControl::Scheduled {
                     label: label.into(),
                     schedule,
                 }),
@@ -36,6 +36,7 @@ fn a_fire_sees_a_lent_wakeup_and_advances_without_posting_again() {
     );
     let posts = address.queued_posts();
     assert_eq!(posts.len(), 1);
+    assert_eq!(booking_of(&address, posts[0]), Some(booking));
     let Next::Take {
         hand,
         exchange: _exchange,
@@ -49,9 +50,7 @@ fn a_fire_sees_a_lent_wakeup_and_advances_without_posting_again() {
             .unwrap()
     );
     assert_eq!(address.queued_posts(), posts);
-    assert!(
-        matches!(take_input(hand, Then::Nothing), Input::Wakeup { booking: id, text } if id == booking && text == "first")
-    );
+    assert!(matches!(take_input(hand, Then::Nothing), Input::Wakeup { text } if text == "first"));
     assert!(
         address
             .try_transact(|txn| txn.fire("tick", booking, 40, None, "last".into()))
@@ -69,7 +68,7 @@ fn replacing_a_schedule_does_not_make_an_old_booking_current() {
     let _ = address
         .try_transact(|txn| {
             txn.commit(
-                NonEmpty::one(Control::Unscheduled {
+                NonEmpty::one(LocalControl::Unscheduled {
                     label: "tick".into(),
                 }),
                 Vec::new(),

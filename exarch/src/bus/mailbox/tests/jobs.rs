@@ -1,5 +1,5 @@
 use super::*;
-use crate::record::{AgentLog, Transcript, Voice};
+use crate::record::{AgentLog, LocalTranscript, Transcript, Voice};
 
 #[test]
 fn opening_and_taking_the_prompt_name_one_job_before_the_transcript() {
@@ -17,13 +17,14 @@ fn opening_and_taking_the_prompt_name_one_job_before_the_transcript() {
     let Next::Take { mut hand, exchange } = next(&mut mailbox, false) else {
         panic!("expected input")
     };
+    let turn = log.context().next_id();
     let (taken, _) = hand
         .take_with_context(
-            log.context(),
+            log.context_mut(),
             Then::Job,
             vec![
-                Transcript::UserPrompt {
-                    turn: log.context().next_id(),
+                LocalTranscript::UserPrompt {
+                    turn,
                     text: "human".into(),
                     voice: Voice::Human,
                     preface: None,
@@ -33,7 +34,6 @@ fn opening_and_taking_the_prompt_name_one_job_before_the_transcript() {
         )
         .unwrap()
         .unwrap();
-    log.advance(&taken);
     assert!(
         matches!(taken.values().as_slice(), [Record::Control(Control::JobOpened), Record::Control(Control::Taken { posts }), Record::Transcript(Transcript::UserPrompt { .. })] if posts == &NonEmpty::one(posted))
     );

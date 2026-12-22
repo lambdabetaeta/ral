@@ -9,7 +9,8 @@ use crate::enquiry::{
 };
 use crate::failure::ExarchFailure;
 use crate::record::{
-    AgentId, AgentLog, Display, EnquiryAction, Forensic, NonEmpty, Record, Unavailable, act_line,
+    AgentId, AgentLog, Authored, Display, EnquiryAction, Forensic, NonEmpty, Presentation,
+    Unavailable, act_line,
 };
 use crate::shell_eval::surface::SurfaceApplier;
 use ral_core::carrier::Host;
@@ -70,7 +71,7 @@ impl<'a> Dispatch<'a> {
         payload: String,
         failed: bool,
         text: String,
-    ) -> NonEmpty<Record> {
+    ) -> NonEmpty<Presentation> {
         NonEmpty {
             first: Display::HarnessCall {
                 verb: act,
@@ -90,13 +91,13 @@ impl<'a> Dispatch<'a> {
     /// Commit `effect` with the act's row, then count the act as done.
     fn stand(
         &mut self,
-        effect: Option<Record>,
+        effect: Option<Authored>,
         act: EnquiryAction,
         subject: Option<&str>,
         payload: String,
         text: String,
     ) -> Result<(), Error> {
-        let rows = Self::row(act, subject, payload, false, text);
+        let rows = Self::row(act, subject, payload, false, text).map(Authored::Present);
         let line = match effect {
             Some(first) => NonEmpty {
                 first,
@@ -122,7 +123,7 @@ impl<'a> Dispatch<'a> {
         payload: String,
         text: String,
     ) -> Result<(), Error> {
-        log.record_line(Self::row(act, subject, payload, true, text))
+        log.record_line(Self::row(act, subject, payload, true, text).map(Authored::Present))
             .map(drop)
             .map_err(|why| recording(&why))
     }

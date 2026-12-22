@@ -1,16 +1,18 @@
 use super::*;
 use crate::card::Diff;
-use crate::record::{Forensic, RECORD, Selected, Seq, Started, Sum, json::RawBody};
+use crate::record::{
+    Authored, Forensic, LocalRow, LocalTranscript, NonEmpty, Presentation, RECORD, Selected, Seq,
+    Started, commit_line, parse_line,
+};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
-use ral_core::data::json::JsonFormat;
 use ral_core::fact::{Observation, Observed, Read};
 use ral_core::own::OwnDir;
 use ral_core::path::Visibility;
 use ral_core::protocol::RecordedGrants;
 use std::io::{Seek as _, SeekFrom, Write as _};
 
-fn read(path: &str) -> Record {
+fn read(path: &str) -> Presentation {
     Display::Observation {
         value: Observation {
             site: ral_core::test_helper::site(),
@@ -25,7 +27,7 @@ fn read(path: &str) -> Record {
     .into()
 }
 
-fn change(path: &str, outcome: WriteOutcome, diff: Option<Diff>) -> Record {
+fn change(path: &str, outcome: WriteOutcome, diff: Option<Diff>) -> Presentation {
     Display::Change {
         change: Change {
             path: path.into(),
@@ -37,7 +39,7 @@ fn change(path: &str, outcome: WriteOutcome, diff: Option<Diff>) -> Record {
     .into()
 }
 
-fn desk(verb: EnquiryAction, subject: &str, failed: bool) -> Record {
+fn desk(verb: EnquiryAction, subject: &str, failed: bool) -> Presentation {
     Display::HarnessCall {
         verb,
         subject: Some(subject.into()),
@@ -49,23 +51,32 @@ fn desk(verb: EnquiryAction, subject: &str, failed: bool) -> Record {
 
 const ACTOR: AgentId = AgentId::new(0);
 
-fn rows(records: impl IntoIterator<Item = Record>) -> Vec<(AgentId, Record)> {
-    records.into_iter().map(|record| (ACTOR, record)).collect()
+/// `agent`'s presentation rows on a line of their own.
+fn local(agent: AgentId, rows: impl IntoIterator<Item = Presentation>) -> Line {
+    let rows = rows.into_iter().map(|row| LocalRow::Authored(row.into()));
+    Line::Local {
+        agent,
+        rows: NonEmpty::collect(rows).expect("a line holds a row"),
+    }
 }
 
-fn answer(lines: impl IntoIterator<Item = Vec<(AgentId, Record)>>, restarted: bool) -> String {
+fn rows(records: impl IntoIterator<Item = Presentation>) -> Line {
+    local(ACTOR, records)
+}
+
+fn answer(lines: impl IntoIterator<Item = Line>, restarted: bool) -> String {
     let dir = OwnDir::for_test("in-flight").unwrap();
-    let dispatch = vec![(
-        ACTOR,
-        Transcript::ToolDispatched { id: "run".into() }.into(),
-    )];
-    let seal = |rows: Vec<(AgentId, Record)>| {
-        let body = RawBody::from_records(0, rows.iter().map(|(agent, record)| (*agent, record)))
-            .unwrap()
-            .encode(JsonFormat::Compact);
-        let body = std::str::from_utf8(&body).unwrap();
-        let sum = Sum::of(body.as_bytes());
-        (sum, format!("{{\"sum\":\"{sum}\",\"commit\":{body}}}\n"))
+    let dispatch = Line::Local {
+        agent: ACTOR,
+        rows: NonEmpty::one(LocalRow::Authored(Authored::Transcript(
+            LocalTranscript::ToolDispatched { id: "run".into() },
+        ))),
+    };
+    let seal = |line: Line| {
+        let mut bytes = commit_line(&line);
+        let (sum, _) = parse_line(&bytes).expect("a written line unseals");
+        bytes.push(b'\n');
+        (sum, bytes)
     };
     let (sum, head) = seal(dispatch);
     let locus = Locus {
@@ -73,16 +84,14 @@ fn answer(lines: impl IntoIterator<Item = Vec<(AgentId, Record)>>, restarted: bo
         bytes: 0..head.len() as u64,
         sum,
     };
-    let mut file = dir
-        .publish(RECORD, head.as_bytes(), Visibility::Private)
-        .unwrap();
+    let mut file = dir.publish(RECORD, &head, Visibility::Private).unwrap();
     let mut end = Cursor {
         commit: 1,
         end: head.len() as u64,
     };
     let _ = file.seek(SeekFrom::End(0)).unwrap();
     for (_, line) in lines.into_iter().map(seal) {
-        file.write_all(line.as_bytes()).unwrap();
+        file.write_all(&line).unwrap();
         end.commit += 1;
         end.end += line.len() as u64;
     }
@@ -160,7 +169,7 @@ fn interrupted_evidence_caps_observations_and_changes_together_but_not_desk_rows
 
 #[test]
 fn interrupted_evidence_without_witnesses_says_no_effect_was_recorded() {
-    let records = [
+    let records: [Presentation; 3] = [
         Display::Observation {
             value: FOValue::Unit,
             deferred: false,
@@ -191,20 +200,24 @@ fn interrupted_evidence_without_witnesses_says_no_effect_was_recorded() {
 fn evidence_uses_the_birth_on_its_line_and_ignores_sibling_rows() {
     let child = AgentId::new(23);
     let sibling = AgentId::new(9);
-    let birth = Record::Control(Control::SessionStarted(Started {
-        lineage: Lineage::Helper { parent: ACTOR },
-        name: "newborn".into(),
-        selected: Selected::for_test("test"),
-        grants: RecordedGrants::default(),
-    }));
+    let birth = Line::Decision(Decision::Spawn {
+        child,
+        started: Started {
+            lineage: Lineage::Helper { parent: ACTOR },
+            name: "newborn".into(),
+            selected: Selected::for_test("test"),
+            grants: RecordedGrants::default(),
+        },
+        task: "task".into(),
+        inherited: None,
+        system: "system".into(),
+        rows: vec![desk(EnquiryAction::Spawn, "newborn", false)],
+    });
     let evidence = answer(
         [
-            vec![
-                (sibling, read("not the actor's observation")),
-                (ACTOR, desk(EnquiryAction::Spawn, "newborn", false)),
-                (child, birth),
-                (sibling, desk(EnquiryAction::Message, "irrelevant", false)),
-            ],
+            local(sibling, [read("not the actor's observation")]),
+            birth,
+            local(sibling, [desk(EnquiryAction::Message, "irrelevant", false)]),
             rows([
                 desk(EnquiryAction::Pin, "key", false),
                 desk(EnquiryAction::Reply, "", false),

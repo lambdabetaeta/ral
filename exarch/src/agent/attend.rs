@@ -13,7 +13,7 @@ use crate::clock;
 use crate::failure::ScheduleFailure;
 use crate::provider::{Limit, ProviderError, Recovery};
 use crate::record::{
-    AgentState, Cause, Forensic, QuiesceReason, ScheduleOrigin, Status, Transcript, Transient,
+    AgentState, Cause, Forensic, LocalTranscript, QuiesceReason, ScheduleOrigin, Status, Transient,
     Unavailable, Voice,
 };
 use crate::schedule::{RESUME_LABEL, Trigger};
@@ -39,7 +39,7 @@ pub(super) fn take_input(
     let context = body.log.context();
     let tail = prepare(state, &body.nursery, inputs, |text, voice, preface| {
         assert!(context.is_ready(), "take-up requires a ready context");
-        Transcript::UserPrompt {
+        LocalTranscript::UserPrompt {
             turn: context.next_id(),
             text,
             voice,
@@ -50,11 +50,9 @@ pub(super) fn take_input(
         hand.take(Then::Nothing, vec![])?;
         return Ok(false);
     }
-    let Some((commit, _)) = hand.take_with_context(context, Then::Job, tail)? else {
-        return Ok(false);
-    };
-    body.log.advance(&commit);
-    Ok(true)
+    Ok(hand
+        .take_with_context(body.log.context_mut(), Then::Job, tail)?
+        .is_some())
 }
 
 impl Agent {

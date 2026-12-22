@@ -1,6 +1,6 @@
 //! The envelope borrows commit syntax; sealing never reconstructs input bytes.
 
-use super::{AgentId, DecodeFailure, JsonEncodeFailure, Range, Record, Sum, Unsealed};
+use super::{DecodeFailure, JsonEncodeFailure, Line, Range, Sum, Unsealed};
 use crate::record::json::{duplicate, missing, shape};
 use ral_core::data::json::{JsonDocument, JsonFormat, JsonRef, decode_structural};
 use ral_core::fact::{DecodeCause, JsonShape};
@@ -76,30 +76,14 @@ fn envelope<'d, 'a>(value: JsonRef<'d, 'a>) -> Result<(String, JsonRef<'d, 'a>),
 
 /// A sealed line, as tests write one.
 #[cfg(test)]
-pub(super) fn seal<'a>(
-    at_unix_ms: u64,
-    records: impl IntoIterator<Item = (AgentId, &'a Record)>,
-) -> Result<(Sum, Vec<u8>), JsonEncodeFailure> {
-    Ok(enclose(&encode(at_unix_ms, records)?))
+pub(super) fn seal(at_unix_ms: u64, line: &Line) -> Result<(Sum, Vec<u8>), JsonEncodeFailure> {
+    Ok(enclose(&encode(at_unix_ms, line)?))
 }
 
 /// Body conversion is fallible; its one encoding is both hashed and written.
-pub(super) fn encode<'a>(
-    at_unix_ms: u64,
-    records: impl IntoIterator<Item = (AgentId, &'a Record)>,
-) -> Result<Vec<u8>, JsonEncodeFailure> {
-    let body = crate::record::json::RawBody::from_records(at_unix_ms, records)?;
+pub(super) fn encode(at_unix_ms: u64, line: &Line) -> Result<Vec<u8>, JsonEncodeFailure> {
+    let body = crate::record::json::RawBody::from_line(at_unix_ms, line)?;
     Ok(body.encode(JsonFormat::Compact))
-}
-
-/// The encoding of `left`, when `right` has the same one, row by row in physical order.
-pub(in crate::record) fn shared_encoding<'a, 'b>(
-    at_unix_ms: u64,
-    left: impl IntoIterator<Item = (AgentId, &'a Record)>,
-    right: impl IntoIterator<Item = (AgentId, &'b Record)>,
-) -> Result<Option<Vec<u8>>, JsonEncodeFailure> {
-    let left = encode(at_unix_ms, left)?;
-    Ok((left == encode(at_unix_ms, right)?).then_some(left))
 }
 
 /// The line holding an already-encoded body.

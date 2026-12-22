@@ -25,29 +25,23 @@ impl AgentLog {
         let id = self.id();
         let dir = self.context().run_dir();
         let mut tree = recover::scan(dir.open_update(RECORD).unwrap(), dir).unwrap();
-        let open = Decision::Open {
-            agent: id,
-            reserved: None,
-            note,
-            rows: Vec::new(),
-            report: None,
-        };
         let held = [(id, &mut tree.agents.get_mut(&id).unwrap().control)];
-        let (commit, _) = self
-            .seam()
-            .run()
-            .decide(&open, held, Some(self.context()), None)?
-            .pop()
-            .expect("an opening has one slice");
-        self.advance(&commit);
+        let run = self.seam().run().clone();
+        drop(run.decide_by(
+            id,
+            |pre| pre.open(id, None, note, Vec::new(), None),
+            held,
+            Some(self.context_mut()),
+            None,
+        )?);
         Ok(())
     }
 }
 
 /// Seal `line` at `stamp` and append it to the run in `dir`; return the new
 /// image and the line's number.
-fn append_sealed(dir: &OwnDir, stamp: u64, line: &[(AgentId, Record)]) -> (Vec<u8>, u64) {
-    let body = json::RawBody::from_records(stamp, line.iter().map(|(agent, row)| (*agent, row)))
+fn append_sealed(dir: &OwnDir, stamp: u64, line: &Line) -> (Vec<u8>, u64) {
+    let body = json::RawBody::from_line(stamp, line)
         .unwrap()
         .encode(JsonFormat::Compact);
     let body = std::str::from_utf8(&body).unwrap();
@@ -65,16 +59,11 @@ fn append_sealed(dir: &OwnDir, stamp: u64, line: &[(AgentId, Record)]) -> (Vec<u
     (image, number)
 }
 
-pub(super) fn assert_sealed_refusal(
-    dir: &OwnDir,
-    stamp: u64,
-    line: &[(AgentId, Record)],
-    reason: &str,
-) {
+pub(super) fn assert_sealed_refusal(dir: &OwnDir, stamp: u64, line: &Line, reason: &str) {
     let (image, number) = append_sealed(dir, stamp, line);
     let error = recover::scan(dir.open_update(RECORD).unwrap(), dir)
         .err()
-        .expect("a sealed non-decision must refuse");
+        .expect("a sealed line the state does not allow must refuse");
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     let refusal = error
         .get_ref()
@@ -89,11 +78,11 @@ pub(super) fn assert_sealed_refusal(
     assert!(dir.try_stat("record.jsonl.crash").unwrap().is_none());
 }
 
-/// The converse: a sealed line that a decision writes is accepted.
-pub(super) fn assert_sealed_acceptance(dir: &OwnDir, stamp: u64, line: &[(AgentId, Record)]) {
+/// The converse: a sealed line the state allows is accepted.
+pub(super) fn assert_sealed_acceptance(dir: &OwnDir, stamp: u64, line: &Line) {
     let (image, number) = append_sealed(dir, stamp, line);
     let tree = recover::scan(dir.open_update(RECORD).unwrap(), dir)
-        .unwrap_or_else(|error| panic!("a line its decision writes must be accepted: {error}"));
+        .unwrap_or_else(|error| panic!("an allowed line must be accepted: {error}"));
     assert_eq!(tree.written.commit, number);
     assert_eq!(dir.read(RECORD).unwrap(), image);
 }
@@ -124,17 +113,16 @@ fn status_preserves_refusals_panics_and_provider_stops_without_the_reply_value()
     ] {
         let status: Status<FOValue> = Status::Failed(cause.clone());
         assert_eq!(status.as_ref().map(drop), Status::Failed(cause));
-        let line = commit_line(&[Record::Control(Control::Status {
+        let line = commit_line(&Line::Decision(Decision::Pay {
+            agent: AgentId::new(0),
             status: status.clone(),
-        })]);
+            report: None,
+        }));
         let stored: serde_json::Value = serde_json::from_slice(&line).unwrap();
-        assert_eq!(stored["commit"]["records"][0]["agent"], 0);
-        assert!(
-            stored["commit"]["records"][0]["record"]["Control"]["status"]["status"]["failed"]
-                .is_object()
-        );
-        let (_, records) = parse_line(&line).expect("stored status must unseal");
-        let [Record::Control(Control::Status { status: back })] = records.as_slice() else {
+        assert_eq!(stored["commit"]["line"]["act"]["agent"], 0);
+        assert!(stored["commit"]["line"]["act"]["status"]["failed"].is_object());
+        let (_, back) = parse_line(&line).expect("stored status must unseal");
+        let Line::Decision(Decision::Pay { status: back, .. }) = &back else {
             panic!("stored status");
         };
         assert_eq!(back, &status);

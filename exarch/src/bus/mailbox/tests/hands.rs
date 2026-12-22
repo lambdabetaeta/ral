@@ -1,5 +1,5 @@
 use super::*;
-use crate::record::{AgentLog, Transcript, Voice};
+use crate::record::{AgentLog, LocalTranscript, Transcript, Voice};
 
 fn owner_log(dir: &OwnDir, journal: &Recorder) -> AgentLog {
     let slices = commits(journal);
@@ -31,7 +31,7 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
     let mut hand = mailbox.drain();
     let mut prepared = Vec::new();
     let steering = hand
-        .take_steering(log.context(), |unit| {
+        .take_steering(log.context_mut(), |unit| {
             let Unit::Input(inputs) = unit else {
                 panic!("expected a steering input");
             };
@@ -47,7 +47,7 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
                 assert_eq!(address.queued_posts(), [b]);
             }
             vec![
-                Transcript::Steering {
+                LocalTranscript::Steering {
                     text: text.clone(),
                     voice,
                     preface: None,
@@ -96,7 +96,7 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
 
     let mut hand = mailbox.drain();
     let steering = hand
-        .take_steering(log.context(), |unit| {
+        .take_steering(log.context_mut(), |unit| {
             let Unit::Input(inputs) = unit else {
                 panic!("expected a steering input");
             };
@@ -106,7 +106,7 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
             assert_eq!(address.stop(job).unwrap(), Some(Vec::new()));
             assert_eq!(journal.sync_count(), syncs, "an empty Stop does not sync");
             vec![
-                Transcript::Steering {
+                LocalTranscript::Steering {
                     text: peer.text.clone(),
                     voice: Voice::Peer,
                     preface: None,

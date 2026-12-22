@@ -12,7 +12,8 @@ use crate::agent::testkit::*;
 use crate::bus::{Command, Input, Next};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{
-    AgentLog, Cause, Commit, Control, Display, EnquiryAction, Record, Status, Transcript, commits,
+    AgentLog, Cause, Commit, Control, Decision, Display, EnquiryAction, Line, Record, Status,
+    Transcript, commits,
 };
 use genai::chat::ChatRole;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
@@ -172,9 +173,12 @@ fn a_completion_append_failure_stops_the_batch_and_the_next_model_request() {
     let records: Vec<_> = prefix
         .split(|&byte| byte == b'\n')
         .flat_map(|line| {
-            crate::record::parse_line(line)
-                .expect("a validated line is sealed")
-                .1
+            let (_, line) = crate::record::parse_line(line).expect("a validated line is sealed");
+            match line {
+                Line::Local { rows, .. } => rows.into_iter().map(Record::from).collect(),
+                Line::Decision(Decision::Found { .. }) => Vec::new(),
+                Line::Decision(other) => panic!("one root only founds: {other:?}"),
+            }
         })
         .collect();
     assert_eq!(
@@ -505,7 +509,7 @@ fn survey_before(session: &Agent, commits: &[Commit], line: u64) -> Vec<crate::r
         None,
     );
     for commit in tail.iter().take_while(|commit| commit.number() < line) {
-        log.advance(commit);
+        log.replay(commit);
     }
     log.context().context_survey().rows
 }

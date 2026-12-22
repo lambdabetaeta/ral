@@ -752,12 +752,16 @@ impl Scrollback {
                 Record::Control(Control::JobOpened) => {
                     self.job = Some(JobId::from(commit.number()));
                 }
-                Record::Control(Control::JobSettled { .. }) => self.job = None,
+                Record::Control(Control::JobSettled { .. } | Control::SessionResumed { .. }) => {
+                    self.job = None;
+                }
                 Record::Control(Control::Cleared | Control::Rebound) => {
+                    self.job = None;
                     self.close_lanes();
                     update = update.max(Update::Epoch);
                 }
                 Record::Control(Control::SessionClosed) => {
+                    self.job = None;
                     self.close_lanes();
                     update = Update::Closed;
                 }

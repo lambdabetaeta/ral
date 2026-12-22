@@ -18,7 +18,8 @@ use crate::failure::RecordingFailure;
 use crate::provider::{Admission, Delta, ProviderError, StepOut, StopReason, Submission, ToolCall};
 use crate::record::stream::Stream;
 use crate::record::{
-    AgentState, EditAuthority, Forensic, QuiesceReason, Transcript, Transient, Unavailable, Voice,
+    AgentState, EditAuthority, Forensic, LocalTranscript, QuiesceReason, Transient, Unavailable,
+    Voice,
 };
 use genai::chat::{ChatMessage, ContentPart, MessageContent};
 use ral_core::data::FOValue;
@@ -298,7 +299,7 @@ impl Agent {
         let mut hand = self.mailbox.drain();
         while let Some(unit) = hand.front() {
             if let Unit::Input(_) = unit {
-                if let Some(commit) = hand.take_steering(self.body.log.context(), |unit| {
+                let taken = hand.take_steering(self.body.log.context_mut(), |unit| {
                     let Unit::Input(inputs) = unit else {
                         unreachable!("only inputs prepare steering");
                     };
@@ -306,19 +307,19 @@ impl Agent {
                         &self.state,
                         &self.body.nursery,
                         inputs,
-                        |text, voice, preface| Transcript::Steering {
+                        |text, voice, preface| LocalTranscript::Steering {
                             text,
                             voice,
                             preface,
                         },
                     )
-                })? {
-                    self.body.log.advance(&commit);
+                })?;
+                drop(taken.inspect(|_| {
                     #[cfg(test)]
                     if let Some(hook) = AFTER_STEERING.take() {
                         hook();
                     }
-                }
+                }));
             } else {
                 let rewrite = take_front(&mut hand, &mut self.body, &self.state, &self.fleet)?;
                 assert!(rewrite.is_none(), "steering lends no rewrites");

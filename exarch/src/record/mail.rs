@@ -1,40 +1,31 @@
 //! Pending input and its reply obligations.
 
-use super::{AgentId, Control, JobId, Life, Lineage, Post, PostId, Sender, Status};
+use super::{AgentId, Cause, JobId, Life, LocalControl, Post, PostId, Sender, Status};
 use ral_core::data::FOValue;
 use std::collections::BTreeMap;
 
+/// One agent's mail. Its owner's parent, which decides what it owes, is the
+/// forest's to say.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mail {
-    parent: Option<AgentId>,
     life: Life,
     pending: BTreeMap<PostId, Post>,
     answering: bool,
     status: Option<(u64, Status<FOValue>)>,
-    epoch: Option<u64>,
     named: u64,
     opening_due: bool,
 }
 
 impl Mail {
-    pub(super) fn new(lineage: Lineage) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            parent: match lineage {
-                Lineage::Helper { parent } => Some(parent),
-                Lineage::Found { .. } | Lineage::New { .. } | Lineage::Branch { .. } => None,
-            },
             life: Life::Idle,
             pending: BTreeMap::new(),
             answering: false,
             status: None,
-            epoch: None,
             named: 0,
             opening_due: true,
         }
-    }
-
-    pub fn parent(&self) -> Option<AgentId> {
-        self.parent
     }
 
     pub fn life(&self) -> Life {
@@ -49,13 +40,15 @@ impl Mail {
         self.pending.get(&id)
     }
 
-    pub fn by_parent(&self, post: &Post) -> bool {
-        matches!(post.sender, Sender::Agent { from } if Some(from) == self.parent)
+    /// Whether `post` comes from `parent`, and so is owed a reply.
+    pub fn by_parent(parent: Option<AgentId>, post: &Post) -> bool {
+        matches!(post.sender, Sender::Agent { from } if Some(from) == parent)
     }
 
-    pub fn owes(&self) -> bool {
-        self.parent.is_some()
-            && (self.answering || self.pending.values().any(|p| self.by_parent(p)))
+    /// Whether this agent, a helper of `parent`, owes it a reply.
+    pub fn owes(&self, parent: Option<AgentId>) -> bool {
+        parent.is_some()
+            && (self.answering || self.pending.values().any(|p| Self::by_parent(parent, p)))
     }
 
     pub fn answering(&self) -> bool {
@@ -69,38 +62,22 @@ impl Mail {
     pub fn job(&self) -> Option<JobId> {
         match self.life {
             Life::Working(job) => Some(job),
-            Life::Idle | Life::Interrupted | Life::Closed => None,
+            Life::Idle | Life::Interrupted => None,
         }
-    }
-
-    pub fn epoch(&self) -> Option<u64> {
-        self.epoch
     }
 
     pub fn opening_due(&self) -> bool {
         self.opening_due
     }
 
-    pub(super) fn step(&mut self, line: u64, control: &Control) -> Result<(), String> {
-        if self.life == Life::Closed {
-            return Err("the session is closed".into());
-        }
+    pub(super) fn step_local(
+        &mut self,
+        line: u64,
+        parent: Option<AgentId>,
+        control: &LocalControl,
+    ) -> Result<(), String> {
         match control {
-            Control::SessionResumed {
-                interrupted,
-                imported,
-            } => {
-                self.rest("SessionResumed")?;
-                self.remove(imported, false)?;
-                self.answering = false;
-                self.life = if *interrupted {
-                    Life::Interrupted
-                } else {
-                    Life::Idle
-                };
-                self.opening_due = false;
-            }
-            Control::JobOpened => {
+            LocalControl::JobOpened => {
                 if !matches!(self.life, Life::Idle | Life::Interrupted) {
                     return Err("JobOpened needs an idle or interrupted session".into());
                 }
@@ -108,7 +85,7 @@ impl Mail {
                 self.life = Life::Working(JobId::from(line));
                 self.opening_due = true;
             }
-            Control::JobSettled { job, .. } => {
+            LocalControl::JobSettled { job, .. } => {
                 if self.job() != Some(*job) {
                     return Err(format!(
                         "JobSettled names {job:?}, but the open job is {:?}",
@@ -117,42 +94,116 @@ impl Mail {
                 }
                 self.life = Life::Idle;
             }
-            Control::Status { status } => {
-                self.status = Some((line, status.clone()));
-                self.answering = false;
+            LocalControl::Posted(post) => self.enqueue(line, post.clone().into())?,
+            LocalControl::Taken { posts } => {
+                posts.iter().try_for_each(|&id| self.take_one(id, parent))?;
             }
-            Control::Posted(post) => {
-                self.name(line)?;
-                drop(self.pending.insert(PostId(line), post.clone()));
-            }
-            Control::Taken { posts } => self.remove(posts, true)?,
-            Control::Withdrawn { posts } => self.remove(posts, false)?,
-            Control::Cleared => {
-                self.rest("Cleared")?;
-                self.answering = false;
-                self.life = Life::Idle;
-                self.opening_due = true;
-                self.epoch = Some(line);
-            }
-            Control::Rebound => self.epoch = Some(line),
-            Control::SessionClosed => {
-                if self.job().is_some() || self.owes() || !self.pending.is_empty() {
-                    return Err(
-                        "SessionClosed requires no open job, reply debt or pending input".into(),
-                    );
+            LocalControl::Withdrawn { posts } => {
+                for &id in posts {
+                    match self.pending.get(&id).map(|post| &post.sender) {
+                        Some(Sender::Human { .. } | Sender::Surface | Sender::Wakeup { .. }) => {}
+                        Some(_) => {
+                            return Err(format!(
+                                "post {} is withdrawn only inside the decision of its sender; a line alone withdraws human, surface and wakeup posts",
+                                id.get()
+                            ));
+                        }
+                        None => return Err(format!("post {} is not pending", id.get())),
+                    }
+                    let _ = self.withdraw_one(id)?;
                 }
-                self.life = Life::Closed;
-                self.epoch = Some(line);
             }
-            Control::SessionStarted(_)
-            | Control::Dismissed { .. }
-            | Control::Fired { .. }
-            | Control::Scheduled { .. }
-            | Control::Unscheduled { .. }
-            | Control::ModelChanged { .. }
-            | Control::WindowNarrowed { .. } => {}
+            LocalControl::Scheduled { .. }
+            | LocalControl::Unscheduled { .. }
+            | LocalControl::ModelChanged { .. }
+            | LocalControl::WindowNarrowed { .. } => {}
         }
         Ok(())
+    }
+
+    /// `line` names the post.
+    pub(super) fn enqueue(&mut self, line: u64, post: Post) -> Result<(), String> {
+        self.name(line)?;
+        drop(self.pending.insert(PostId(line), post));
+        Ok(())
+    }
+
+    /// Take a pending post as input; a parent's request or a root's seed is then answering.
+    pub(super) fn take_one(&mut self, id: PostId, parent: Option<AgentId>) -> Result<(), String> {
+        let post = self.withdraw_one(id)?;
+        self.answering |= Self::by_parent(parent, &post)
+            || (parent.is_none() && matches!(post.sender, Sender::Seed(_)));
+        Ok(())
+    }
+
+    /// Record `status` as the answer. A helper's pending wakeups die with its debt.
+    pub(super) fn pay(&mut self, line: u64, parent: Option<AgentId>, status: Status<FOValue>) {
+        self.answer(line, status);
+        if parent.is_some() {
+            self.pending
+                .retain(|_, post| !matches!(post.sender, Sender::Wakeup { .. }));
+        }
+    }
+
+    /// Close: nothing stays in hand or pending, and a `cause` fails what was owed.
+    pub(super) fn close(&mut self, line: u64, cause: Option<Cause>) {
+        if let Some(cause) = cause {
+            self.answer(line, Status::Failed(cause));
+        }
+        self.life = Life::Idle;
+        self.answering = false;
+        self.pending.clear();
+    }
+
+    /// Start afresh, taking the `/clear` `command`.
+    pub(super) fn clear_epoch(
+        &mut self,
+        command: PostId,
+        withdrawn: &[PostId],
+    ) -> Result<(), String> {
+        let _ = self.withdraw_one(command)?;
+        self.rebind_epoch(withdrawn)?;
+        self.answering = false;
+        self.life = Life::Idle;
+        self.opening_due = true;
+        Ok(())
+    }
+
+    pub(super) fn rebind_epoch(&mut self, withdrawn: &[PostId]) -> Result<(), String> {
+        withdrawn
+            .iter()
+            .try_for_each(|&id| self.withdraw_one(id).map(drop))
+    }
+
+    /// Reopen after a restart, which fails a helper's owed reply.
+    pub(super) fn reopen(
+        &mut self,
+        line: u64,
+        parent: Option<AgentId>,
+        interrupted: bool,
+        imported: &[PostId],
+        discarded: &[PostId],
+    ) -> Result<(), String> {
+        if self.owes(parent) {
+            self.answer(line, Status::Failed(Cause::Restarted));
+        }
+        imported
+            .iter()
+            .chain(discarded)
+            .try_for_each(|&id| self.withdraw_one(id).map(drop))?;
+        self.answering = false;
+        self.life = if interrupted {
+            Life::Interrupted
+        } else {
+            Life::Idle
+        };
+        self.opening_due = false;
+        Ok(())
+    }
+
+    fn answer(&mut self, line: u64, status: Status<FOValue>) {
+        self.status = Some((line, status));
+        self.answering = false;
     }
 
     fn name(&mut self, line: u64) -> Result<(), String> {
@@ -163,29 +214,9 @@ impl Mail {
         Ok(())
     }
 
-    fn rest(&self, action: &str) -> Result<(), String> {
-        if self.job().is_some() || (self.parent.is_some() && self.answering) {
-            return Err(format!(
-                "{action} requires no open job or taken parent debt"
-            ));
-        }
-        Ok(())
-    }
-
-    fn remove<'a>(
-        &mut self,
-        posts: impl IntoIterator<Item = &'a PostId>,
-        taken: bool,
-    ) -> Result<(), String> {
-        for id in posts {
-            let post = self
-                .pending
-                .remove(id)
-                .ok_or_else(|| format!("post {id:?} is not pending"))?;
-            self.answering |= taken
-                && (self.by_parent(&post)
-                    || (self.parent.is_none() && matches!(post.sender, Sender::Seed(_))));
-        }
-        Ok(())
+    fn withdraw_one(&mut self, id: PostId) -> Result<Post, String> {
+        self.pending
+            .remove(&id)
+            .ok_or_else(|| format!("post {id:?} is not pending"))
     }
 }

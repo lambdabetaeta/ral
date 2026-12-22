@@ -378,7 +378,10 @@ fn a_helper_payment_retires_its_timers_and_keeps_the_parent_notice() {
         "continuation".into(),
     );
     assert_eq!(schedules(&helper).len(), 1);
-    assert!(helper.address().inspect(|view| view.mail().owes()).unwrap());
+    helper
+        .address()
+        .inspect(|view| assert!(view.owes()))
+        .unwrap();
     helper.report(Status::Replied(FOValue::Unit));
     assert!(schedules(&helper).is_empty());
     assert!(
@@ -407,7 +410,7 @@ fn failed_payment_never_changes_a_fold_and_never_posts_to_the_parent() {
         assert!(handle.deliver_report(Status::Stopped).is_err());
         assert_eq!(
             handle
-                .inspect(|view| (view.report().cloned(), view.mail().owes()))
+                .inspect(|view| (view.report().cloned(), view.owes()))
                 .unwrap(),
             (status, owed)
         );

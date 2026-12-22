@@ -1,7 +1,7 @@
 //! The pins family of the enquiries.
 
 use crate::card::{Card, encode_card};
-use crate::record::{Forensic, Transient, act_line};
+use crate::record::{Authored, Forensic, Transient, act_line};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
@@ -17,7 +17,7 @@ impl Dispatch<'_> {
         };
         let subject = Some(key.as_str());
         self.stand(
-            Some(effect.into()),
+            Some(Authored::Present(effect.into())),
             act,
             subject,
             String::new(),

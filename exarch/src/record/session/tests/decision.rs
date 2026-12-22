@@ -1,12 +1,14 @@
 use super::*;
 use crate::record::decision::Pre;
 use crate::record::tests::{assert_sealed_acceptance, assert_sealed_refusal, pending_post};
-use crate::record::{Display, EnquiryAction, Forest, Schedule, ScheduleOrigin};
+use crate::record::{
+    Authored, Display, EnquiryAction, Forest, Line, LocalControl, LocalPost, LocalRow, LocalSender,
+    Presentation, Refusal, Schedule, ScheduleOrigin, Sum, parse_line,
+};
 use ral_core::path::Visibility;
 use std::collections::HashSet;
 use std::{iter, mem};
 
-type Line = Vec<(AgentId, Record)>;
 type States = BTreeMap<AgentId, ControlState>;
 
 const AT: u64 = 100;
@@ -14,24 +16,27 @@ const ROOT: AgentId = AgentId::new(0);
 const CHILD: AgentId = AgentId::new(1);
 const GRAND: AgentId = AgentId::new(2);
 
-fn one(agent: AgentId, control: Control) -> Line {
-    vec![(agent, Record::Control(control))]
+fn local_line(agent: AgentId, row: impl Into<LocalRow>) -> Line {
+    Line::Local {
+        agent,
+        rows: NonEmpty::one(row.into()),
+    }
 }
 
-fn post(sender: Sender) -> Control {
-    Control::Posted(Post {
+fn post(sender: LocalSender) -> LocalControl {
+    LocalControl::Posted(LocalPost {
         sender,
         text: "input".into(),
     })
 }
 
-fn take(id: PostId) -> Control {
-    Control::Taken {
+fn take(id: PostId) -> LocalControl {
+    LocalControl::Taken {
         posts: NonEmpty::one(id),
     }
 }
 
-fn display_as(verb: EnquiryAction) -> Record {
+fn display_as(verb: EnquiryAction) -> Presentation {
     Display::HarnessCall {
         verb,
         subject: None,
@@ -84,22 +89,16 @@ fn pre<'a>(
     }
 }
 
-/// The flat line `decision` writes at the end of the scanned run.
-fn written(
+/// The decision `build` makes at the end of the scanned run.
+fn built(
     tree: &ValidatedTree,
-    decision: &Decision,
-    stamp: u64,
-    context: Option<AgentId>,
-) -> Line {
+    build: impl FnOnce(&Pre<'_>) -> Result<Decision, Refusal>,
+) -> Decision {
     let states = controls(tree);
-    decision
-        .entries(&pre(tree, &states, stamp, context))
-        .unwrap()
-        .into_iter()
-        .collect()
+    build(&pre(tree, &states, AT, None)).unwrap()
 }
 
-fn local(run: &RunLog, states: &mut States, agent: AgentId, control: Control) -> Commit {
+fn local(run: &RunLog, states: &mut States, agent: AgentId, control: LocalControl) -> Commit {
     run.emitter(agent)
         .commit_to(
             states.get_mut(&agent).unwrap(),
@@ -110,16 +109,17 @@ fn local(run: &RunLog, states: &mut States, agent: AgentId, control: Control) ->
         .unwrap()
 }
 
-/// Write `decision` over every held state, and hold the states it births.
-fn decide(
+/// Write what `build` makes of the state before over every held state, and
+/// hold the states it births.
+fn decide_by(
     run: &RunLog,
     states: &mut States,
-    decision: &Decision,
-    context: Option<&Context>,
+    agent: AgentId,
+    build: impl FnOnce(&Pre<'_>) -> Result<Decision, Refusal>,
     at: u64,
 ) {
     let held = states.iter_mut().map(|(id, state)| (*id, state));
-    for (commit, born) in run.decide(decision, held, context, Some(at)).unwrap() {
+    for (commit, born) in run.decide_by(agent, build, held, None, Some(at)).unwrap() {
         if let Some(state) = born {
             drop(states.insert(commit.agent(), state));
         }
@@ -140,18 +140,24 @@ fn world() -> (TestDir, AgentLog) {
         matches!(sender, Sender::Agent { .. })
     });
     drop(local(run, &mut states, GRAND, take(task)));
-    let pay = Decision::Pay {
-        agent: GRAND,
-        status: Status::Stopped,
-        report: Some("done".into()),
-    };
-    decide(run, &mut states, &pay, None, AT);
+    decide_by(
+        run,
+        &mut states,
+        GRAND,
+        |pre| pre.pay(GRAND, Status::Stopped, Some("done".into())),
+        AT,
+    );
     let new = Verb::New {
         name: Some("requested".into()),
     };
-    drop(local(run, &mut states, ROOT, post(Sender::Command(new))));
+    drop(local(
+        run,
+        &mut states,
+        ROOT,
+        post(LocalSender::Command(new)),
+    ));
     for (label, cron) in [("cron", Some("* * * * *")), ("once", None)] {
-        let booking = Control::Scheduled {
+        let booking = LocalControl::Scheduled {
             label: label.into(),
             schedule: schedule_with(cron),
         };
@@ -162,12 +168,12 @@ fn world() -> (TestDir, AgentLog) {
         SeedKind::Prompt,
         "waiting for a take".into(),
     )));
-    decide(run, &mut states, &seed, None, AT);
+    decide_by(run, &mut states, ROOT, |_| Ok(seed), AT);
     (dir, root)
 }
 
 /// The run in `dir`, extended by the sealed `line`, is refused for `reason`.
-fn refuse(dir: &OwnDir, line: &[(AgentId, Record)], reason: &str) {
+fn refuse(dir: &OwnDir, line: &Line, reason: &str) {
     let image = fixture_dir("sealed-line");
     drop(
         image
@@ -178,7 +184,7 @@ fn refuse(dir: &OwnDir, line: &[(AgentId, Record)], reason: &str) {
 }
 
 /// The run in `dir`, extended by the sealed `line`, is accepted.
-fn accepts(dir: &OwnDir, line: &[(AgentId, Record)]) {
+fn accepts(dir: &OwnDir, line: &Line) {
     let image = fixture_dir("sealed-line");
     drop(
         image
@@ -186,6 +192,13 @@ fn accepts(dir: &OwnDir, line: &[(AgentId, Record)]) {
             .unwrap(),
     );
     assert_sealed_acceptance(&image, AT, line);
+}
+
+/// `decision` with its fields altered by `forge`.
+fn forged(decision: &Decision, forge: impl FnOnce(&mut Decision)) -> Line {
+    let mut decision = decision.clone();
+    forge(&mut decision);
+    Line::Decision(decision)
 }
 
 #[test]
@@ -198,150 +211,147 @@ fn sealed_decisions_cannot_omit_pairings_or_smuggle_other_authority() {
     });
     let booking = states[&ROOT].schedules().booked("cron").unwrap();
 
-    let pay = |agent, report: Option<&str>| Decision::Pay {
-        agent,
-        status: Status::Stopped,
-        report: report.map(Into::into),
-    };
-    let paid = written(&tree, &pay(CHILD, Some("report")), AT, None);
-    accepts(&dir, &paid);
-    let mut unpaired = paid.clone();
-    unpaired.push((CHILD, display_as(EnquiryAction::Message)));
-    refuse(
-        &dir,
-        &unpaired,
-        "the line is not what its payment decision writes",
-    );
-    let mut piggybacked = paid;
-    piggybacked.push((GRAND, Forensic::Cancelled.into()));
-    refuse(
-        &dir,
-        &piggybacked,
-        "the line is not what its payment decision writes",
-    );
-    let mut unowed = written(&tree, &pay(GRAND, None), AT, None);
-    assert!(unowed.iter().all(|(agent, _)| *agent == GRAND));
-    unowed.extend(one(CHILD, post(Sender::Report { child: GRAND })));
-    refuse(&dir, &unowed, "no debt authorizes a report");
-    refuse(
-        &dir,
-        &one(
-            ROOT,
-            Control::Status {
-                status: Status::Stopped,
-            },
-        ),
-        "taken, unanswered seed",
-    );
-
-    let close = written(
-        &tree,
-        &Decision::Close {
-            target: CHILD,
-            taken: None,
-            owed: Some((Cause::Ended, "closed".into())),
-        },
-        AT,
-        None,
-    );
-    accepts(&dir, &close);
-    let mut missing = close.clone();
-    missing.retain(|(agent, _)| *agent != GRAND);
-    refuse(&dir, &missing, "agent 2 has no control pre-state here");
-    let mut unresolved = close.clone();
-    unresolved.retain(|(agent, row)| {
-        *agent != CHILD || !matches!(row, Record::Control(Control::Withdrawn { .. }))
+    let paid = built(&tree, |pre| {
+        pre.pay(CHILD, Status::Stopped, Some("report".into()))
     });
+    accepts(&dir, &Line::Decision(paid.clone()));
+    let report_to = |to: Option<(AgentId, String)>| {
+        forged(&paid, |decision| {
+            let Decision::Pay { report, .. } = decision else {
+                unreachable!("a payment")
+            };
+            *report = to;
+        })
+    };
+    refuse(&dir, &report_to(None), "field `report`");
     refuse(
         &dir,
-        &unresolved,
-        "the line is not what its close decision writes",
+        &report_to(Some((GRAND, "report".into()))),
+        "field `report`",
     );
-    let mut late_presentation = close;
-    late_presentation.push((CHILD, Forensic::Cancelled.into()));
+    let unowed = built(&tree, |pre| {
+        pre.pay(GRAND, Status::Stopped, Some("done".into()))
+    });
+    refuse(&dir, &Line::Decision(unowed), "field `report`");
+    let rootless = Decision::Pay {
+        agent: ROOT,
+        status: Status::Stopped,
+        report: None,
+    };
+    refuse(&dir, &Line::Decision(rootless), "taken, unanswered seed");
+
+    let close = built(&tree, |pre| {
+        pre.close(CHILD, None, Cause::Ended, Some("closed".into()))
+    });
+    accepts(&dir, &Line::Decision(close.clone()));
+    let close_forged = |forge: fn(&mut Vec<AgentId>, &mut Vec<PostId>, &mut Option<Cause>)| {
+        forged(&close, |decision| {
+            let Decision::Close {
+                closed,
+                withdrawn,
+                failed,
+                ..
+            } = decision
+            else {
+                unreachable!("a close")
+            };
+            forge(closed, withdrawn, failed);
+        })
+    };
     refuse(
         &dir,
-        &late_presentation,
-        "the line is not what its close decision writes",
+        &close_forged(|closed, _, _| closed.clear()),
+        "field `closed`",
+    );
+    refuse(
+        &dir,
+        &close_forged(|_, withdrawn, _| withdrawn.clear()),
+        "field `withdrawn`",
+    );
+    refuse(
+        &dir,
+        &close_forged(|_, _, failed| *failed = None),
+        "field `failed`",
     );
 
     let unborn = AgentId::new(3);
-    let mut spawn = written(
-        &tree,
-        &Decision::Spawn {
-            child: unborn,
-            started: started_as(Lineage::Helper { parent: ROOT }, "helper"),
-            task: "task".into(),
-            inherited: None,
-            system: "system".into(),
-            rows: vec![display_as(EnquiryAction::Spawn)],
-        },
-        AT,
-        None,
+    let spawned = |lineage, child| Decision::Spawn {
+        child,
+        started: started_as(lineage, "helper"),
+        task: "task".into(),
+        inherited: None,
+        system: "system".into(),
+        rows: vec![display_as(EnquiryAction::Spawn)],
+    };
+    refuse(
+        &dir,
+        &Line::Decision(spawned(Lineage::New { actor: ROOT }, unborn)),
+        "a spawn births a helper",
     );
-    spawn[0].1 = Record::Control(take(command));
-    refuse(&dir, &spawn, "carries only Display or Forensic rows");
-    let hatch = Decision::Hatch {
+    refuse(
+        &dir,
+        &Line::Decision(spawned(Lineage::Helper { parent: ROOT }, GRAND)),
+        "already used",
+    );
+    let hatch = |name: &str| Decision::Hatch {
         child: unborn,
-        started: started_as(Lineage::New { actor: ROOT }, "requested"),
+        started: started_as(Lineage::New { actor: ROOT }, name),
         command,
         inherited: None,
         system: "system".into(),
         rows: Vec::new(),
     };
-    let mut hatched = written(&tree, &hatch, AT, None);
-    accepts(&dir, &hatched);
-    for (_, row) in &mut hatched {
-        if let Record::Control(Control::SessionStarted(started)) = row {
-            started.name = "wrong name".into();
-        }
-    }
-    refuse(&dir, &hatched, "differs from the requested name");
+    accepts(&dir, &Line::Decision(hatch("requested")));
     refuse(
         &dir,
-        &one(CHILD, post(Sender::Seed(SeedKind::Prompt))),
+        &Line::Decision(hatch("wrong name")),
+        "differs from the requested name",
+    );
+    refuse(
+        &dir,
+        &Line::Decision(Decision::Stage(NonEmpty::one((
+            CHILD,
+            SeedKind::Prompt,
+            "input".into(),
+        )))),
         "distinct, open human root",
     );
 
-    let fired = |booking, next| Control::Fired {
-        label: "cron".into(),
-        booking,
-        next_unix_ms: Some(next),
-    };
-    let wake = |booking, next| {
-        let mut line = one(ROOT, post(Sender::Wakeup { booking }));
-        line.extend(one(ROOT, fired(booking, next)));
-        line
+    let fire = |booking, next_unix_ms, wakeup: bool| {
+        Line::Decision(Decision::Fire {
+            agent: ROOT,
+            label: "cron".into(),
+            booking,
+            next_unix_ms,
+            wakeup: wakeup.then(|| (ScheduleOrigin::Agent, "input".into())),
+        })
     };
     refuse(
         &dir,
-        &wake(booking - 1, AT + 1),
-        "the line is not what its fire decision writes",
+        &fire(booking - 1, Some(AT + 1), true),
+        "field `booking`",
     );
-    refuse(&dir, &wake(booking, AT), "successor must be after");
-    refuse(
-        &dir,
-        &one(ROOT, fired(booking, AT + 1)),
-        "posts exactly one wakeup",
-    );
+    refuse(&dir, &fire(booking, Some(AT), true), "must be after");
+    refuse(&dir, &fire(booking, Some(AT + 1), false), "field `wakeup`");
 
     let mut grand_state = states[&GRAND].clone();
-    let grand_close = Decision::Close {
-        target: GRAND,
-        taken: None,
-        owed: None,
-    };
     drop(
         root.seam()
             .run()
-            .decide(&grand_close, [(GRAND, &mut grand_state)], None, Some(AT))
+            .decide_by(
+                GRAND,
+                |pre| pre.close(GRAND, None, Cause::Ended, None),
+                [(GRAND, &mut grand_state)],
+                None,
+                Some(AT),
+            )
             .unwrap(),
     );
     assert_eq!(scanned(&dir).agents[&GRAND].control, grand_state);
     assert_sealed_refusal(
         &dir,
         AT,
-        &[(GRAND, Forensic::Cancelled.into())],
+        &local_line(GRAND, Authored::Present(Forensic::Cancelled.into())),
         "unknown or closed",
     );
 }
@@ -363,9 +373,9 @@ fn a_local_line_cannot_carry_what_only_a_decision_owns() {
     for (agent, id) in [(CHILD, task), (CHILD, report), (ROOT, seed)] {
         refuse(
             &dir,
-            &one(
+            &local_line(
                 agent,
-                Control::Withdrawn {
+                LocalControl::Withdrawn {
                     posts: NonEmpty::one(id),
                 },
             ),
@@ -376,57 +386,85 @@ fn a_local_line_cannot_carry_what_only_a_decision_owns() {
         );
     }
 
-    let import = Transcript::Import {
-        turn: 1,
-        message: ChatMessage::user("imported"),
-    };
-    refuse(
-        &dir,
-        &[(ROOT, import.into())],
-        "Transcript::Import is written only inside a decision",
+    // No typed local row spells an import, so forge the sealed bytes.
+    let body = format!(
+        r#"{{"at_unix_ms":{AT},"line":{{"kind":"local","agent":0,"rows":[{{"transcript":{{"kind":"import","turn":1}}}}]}}}}"#
     );
+    let image = fixture_dir("sealed-line");
+    let mut bytes = dir.read(RECORD).unwrap();
+    bytes.extend_from_slice(
+        format!(
+            "{{\"sum\":\"{}\",\"commit\":{body}}}\n",
+            Sum::of(body.as_bytes())
+        )
+        .as_bytes(),
+    );
+    drop(image.publish(RECORD, &bytes, Visibility::Private).unwrap());
+    let error = scan(image.open_update(RECORD).unwrap(), &image)
+        .err()
+        .expect("a local line spells no import");
+    assert!(error.to_string().contains("import"), "{error}");
 
     let booking = states[&ROOT].schedules().booked("once").unwrap();
-    let mut one_shot = one(ROOT, post(Sender::Wakeup { booking }));
-    one_shot.extend(one(
-        ROOT,
-        Control::Fired {
-            label: "once".into(),
-            booking,
-            next_unix_ms: Some(AT + 1),
-        },
-    ));
+    let one_shot = Line::Decision(Decision::Fire {
+        agent: ROOT,
+        label: "once".into(),
+        booking,
+        next_unix_ms: Some(AT + 1),
+        wakeup: Some((ScheduleOrigin::Agent, "input".into())),
+    });
     refuse(&dir, &one_shot, "only a recurring booking has a successor");
 }
 
 #[test]
 fn a_decision_line_has_one_physical_order() {
-    let (dir, _root) = world();
+    let (dir, root) = world();
     let tree = scanned(&dir);
     let unborn = AgentId::new(3);
+    let owners = |decision: &Decision| {
+        Line::Decision(decision.clone())
+            .project()
+            .into_iter()
+            .map(|(agent, _)| agent)
+            .collect::<Vec<_>>()
+    };
 
-    let close = written(
-        &tree,
-        &Decision::Close {
-            target: CHILD,
-            taken: None,
-            owed: Some((Cause::Ended, "closed".into())),
-        },
-        AT,
-        None,
+    let close = built(&tree, |pre| {
+        pre.close(CHILD, None, Cause::Ended, Some("closed".into()))
+    });
+    accepts(&dir, &Line::Decision(close.clone()));
+    let rows = Line::Decision(close).project();
+    assert!(matches!(
+        rows.first(),
+        Some((GRAND, Record::Control(Control::SessionClosed)))
+    ));
+    assert!(matches!(
+        rows.last(),
+        Some((ROOT, Record::Control(Control::Posted(_))))
+    ));
+    assert!(matches!(
+        rows.get(rows.len() - 2),
+        Some((CHILD, Record::Control(Control::SessionClosed)))
+    ));
+
+    let mut states = controls(&tree);
+    let clear_post = local(
+        root.seam().run(),
+        &mut states,
+        ROOT,
+        post(LocalSender::Command(Verb::Clear)),
     );
-    accepts(&dir, &close);
-    let mut interleaved = close;
-    let report = interleaved.pop().unwrap();
-    let closed = interleaved.pop().unwrap();
-    assert!(matches!(report.1, Record::Control(Control::Posted(_))));
-    assert!(matches!(closed.1, Record::Control(Control::SessionClosed)));
-    interleaved.extend([report, closed]);
-    refuse(
-        &dir,
-        &interleaved,
-        "the line is not what its close decision writes",
-    );
+    let tree = scanned(&dir);
+    let clear = built(&tree, |pre| pre.clear(ROOT, PostId::of(&clear_post)));
+    accepts(&dir, &Line::Decision(clear.clone()));
+    let reversed = forged(&clear, |decision| {
+        let Decision::Clear { closed, .. } = decision else {
+            unreachable!("a clear")
+        };
+        assert_eq!(closed.as_slice(), [GRAND, CHILD], "deepest first");
+        closed.reverse();
+    });
+    refuse(&dir, &reversed, "field `closed`");
 
     let message = Decision::Message {
         actor: ROOT,
@@ -434,28 +472,22 @@ fn a_decision_line_has_one_physical_order() {
         text: "hello".into(),
         rows: vec![display_as(EnquiryAction::Message)],
     };
-    let mut swapped = written(&tree, &message, AT, None);
-    accepts(&dir, &swapped);
-    swapped.reverse();
-    refuse(
-        &dir,
-        &swapped,
-        "the line is not what its message decision writes",
-    );
+    accepts(&dir, &Line::Decision(message.clone()));
+    assert_eq!(owners(&message), [ROOT, CHILD]);
 
+    let command = pending_post(&controls(&tree)[&ROOT], |sender| {
+        matches!(sender, Sender::Command(Verb::New { .. }))
+    });
     let hatch = Decision::Hatch {
         child: unborn,
         started: started_as(Lineage::New { actor: ROOT }, "requested"),
-        command: pending_post(&controls(&tree)[&ROOT], |sender| {
-            matches!(sender, Sender::Command(Verb::New { .. }))
-        }),
+        command,
         inherited: None,
         system: "system".into(),
-        rows: Vec::new(),
+        rows: vec![display_as(EnquiryAction::New)],
     };
-    let mut early = written(&tree, &hatch, AT, None);
-    early.insert(0, (ROOT, display_as(EnquiryAction::Spawn)));
-    refuse(&dir, &early, "a hatch opens by taking its pending command");
+    accepts(&dir, &Line::Decision(hatch.clone()));
+    assert_eq!(owners(&hatch), [ROOT, ROOT, unborn, unborn]);
 
     let spawn = Decision::Spawn {
         child: unborn,
@@ -465,24 +497,17 @@ fn a_decision_line_has_one_physical_order() {
         system: "system".into(),
         rows: vec![display_as(EnquiryAction::Spawn)],
     };
-    let mut third = written(&tree, &spawn, AT, None);
-    accepts(&dir, &third);
-    third.push((GRAND, Forensic::Cancelled.into()));
-    refuse(
-        &dir,
-        &third,
-        "the line is not what its spawn decision writes",
-    );
+    accepts(&dir, &Line::Decision(spawn.clone()));
+    assert_eq!(owners(&spawn), [ROOT, unborn, unborn, unborn]);
 }
 
 const STAMP: u64 = 1_000;
 
-/// A decision that `entries` writes is a line that `line` accepts: the
-/// reading rebuilds that very line.
-fn assert_reads_back(pre: &Pre<'_>, decision: &Decision) {
-    if let Err(why) = decision.line(pre) {
-        panic!("{decision:?} writes a line that is not accepted: {why}");
-    }
+/// A line `apply` accepts is one its bytes read back to.
+fn assert_reads_back(line: &Line) {
+    let bytes = commit_line(line);
+    let (_, back) = parse_line(&bytes).expect("a written line reads back");
+    assert_eq!(commit_line(&back), bytes, "{line:?}");
 }
 
 /// A root with a finished round and every kind of pending command, over
@@ -503,17 +528,19 @@ fn family() -> (TestDir, ValidatedTree) {
         let task = pending_post(&states[&id], agent_post);
         drop(local(run, &mut states, id, take(task)));
     }
-    let pay = Decision::Pay {
-        agent: AgentId::new(5),
-        status: Status::Stopped,
-        report: Some("done".into()),
-    };
-    decide(run, &mut states, &pay, None, AT);
-    let close = post(Sender::Command(Verb::Close));
-    drop(local(run, &mut states, AgentId::new(5), close));
+    let fifth = AgentId::new(5);
+    decide_by(
+        run,
+        &mut states,
+        fifth,
+        |pre| pre.pay(fifth, Status::Stopped, Some("done".into())),
+        AT,
+    );
+    let close = post(LocalSender::Command(Verb::Close));
+    drop(local(run, &mut states, fifth, close));
 
     let new = |name: Option<&str>| {
-        post(Sender::Command(Verb::New {
+        post(LocalSender::Command(Verb::New {
             name: name.map(Into::into),
         }))
     };
@@ -526,12 +553,12 @@ fn family() -> (TestDir, ValidatedTree) {
         system: "system".into(),
         rows: Vec::new(),
     };
-    decide(run, &mut states, &second_root, None, AT);
+    decide_by(run, &mut states, ROOT, |_| Ok(second_root), AT);
     let seeds = Decision::Stage(NonEmpty {
         first: (ROOT, SeedKind::Prompt, "go".into()),
         rest: vec![(AgentId::new(4), SeedKind::Prompt, "go".into())],
     });
-    decide(run, &mut states, &seeds, None, AT);
+    decide_by(run, &mut states, ROOT, |_| Ok(seeds), AT);
     let seed = pending_post(&states[&AgentId::new(4)], |sender| {
         matches!(sender, Sender::Seed(_))
     });
@@ -541,18 +568,23 @@ fn family() -> (TestDir, ValidatedTree) {
     let branch = Verb::Branch {
         name: Some("fork".into()),
     };
-    drop(local(run, &mut states, ROOT, post(Sender::Command(branch))));
     drop(local(
         run,
         &mut states,
         ROOT,
-        post(Sender::Command(Verb::Clear)),
+        post(LocalSender::Command(branch)),
     ));
     drop(local(
         run,
         &mut states,
         ROOT,
-        post(Sender::Human { preface: None }),
+        post(LocalSender::Command(Verb::Clear)),
+    ));
+    drop(local(
+        run,
+        &mut states,
+        ROOT,
+        post(LocalSender::Human { preface: None }),
     ));
     let tree = scanned(&dir);
     (dir, tree)
@@ -570,31 +602,28 @@ fn booked() -> (TestDir, ValidatedTree) {
         ("once", None),
         ("pending", Some("* * * * *")),
     ] {
-        let booking = Control::Scheduled {
+        let booking = LocalControl::Scheduled {
             label: label.into(),
             schedule: schedule_with(cron),
         };
         drop(local(run, &mut states, ROOT, booking));
     }
-    let earlier = Decision::fire(
+    decide_by(
+        run,
+        &mut states,
         ROOT,
-        &states[&ROOT],
-        "pending",
-        Some(STAMP),
-        "earlier".into(),
-    )
-    .expect("the booking exists");
-    decide(run, &mut states, &earlier, None, 10);
+        |pre| pre.fire(ROOT, "pending", Some(STAMP), "earlier".into()),
+        10,
+    );
     let tree = scanned(&dir);
     (dir, tree)
 }
 
-/// Every candidate decision over `tree`. For each agent and each ordered pair
-/// of agents, a variant takes every option it offers: presentation rows or
-/// none, each pending post (or none) as the command, close or reserved seed it
-/// names, an inherited snapshot or none, a report or none, each failure cause,
-/// each booking with and without a successor or a wakeup. `require` refuses
-/// most; the rest must read back.
+/// Every candidate decision over `tree`, built with the free choices each
+/// decision offers: presentation rows or none, each pending post (or none) as
+/// the command, close or reserved seed it names, an inherited snapshot or none,
+/// a report or none, each failure cause, each booking with and without a
+/// successor. `apply` refuses most; the rest must read back.
 fn candidates(tree: &ValidatedTree) -> Vec<Decision> {
     let states = controls(tree);
     let agents: Vec<_> = (0..=5).map(AgentId::new).collect();
@@ -621,11 +650,7 @@ fn candidates(tree: &ValidatedTree) -> Vec<Decision> {
     };
     let presentations = || [Vec::new(), vec![display_as(EnquiryAction::Message)]];
     let reports = [None, Some("report".to_owned())];
-    let owed = [
-        None,
-        Some((Cause::Ended, "report".to_owned())),
-        Some((Cause::Panicked("boom".into()), "report".to_owned())),
-    ];
+    let causes = [Cause::Ended, Cause::Panicked("boom".into())];
     let statuses = [
         Status::Stopped,
         Status::Failed(Cause::Panicked("boom".into())),
@@ -664,6 +689,7 @@ fn candidates(tree: &ValidatedTree) -> Vec<Decision> {
         }
     }
     for &actor in &agents {
+        let at = pre(tree, &states, STAMP, Some(actor));
         for &other in &agents {
             for rows in presentations() {
                 out.push(Decision::Message {
@@ -672,11 +698,7 @@ fn candidates(tree: &ValidatedTree) -> Vec<Decision> {
                     text: "hello".into(),
                     rows: rows.clone(),
                 });
-                out.push(Decision::Dismiss {
-                    actor,
-                    helper: other,
-                    rows,
-                });
+                out.extend(at.dismiss(actor, other, rows));
             }
             for (first, second) in iter::zip(kinds, kinds.into_iter().rev()) {
                 let seeds = NonEmpty {
@@ -688,32 +710,20 @@ fn candidates(tree: &ValidatedTree) -> Vec<Decision> {
         }
         for status in &statuses {
             for report in &reports {
-                out.push(Decision::Pay {
-                    agent: actor,
-                    status: status.clone(),
-                    report: report.clone(),
-                });
+                out.extend(at.pay(actor, status.clone(), report.clone()));
             }
         }
         for taken in optional(actor) {
-            for owed in &owed {
-                out.push(Decision::Close {
-                    target: actor,
-                    taken,
-                    owed: owed.clone(),
-                });
+            for cause in &causes {
+                for report in &reports {
+                    out.extend(at.close(actor, taken, cause.clone(), report.clone()));
+                }
             }
         }
         for command in pending(actor) {
-            out.push(Decision::Clear {
-                owner: actor,
-                command,
-            });
+            out.extend(at.clear(actor, command));
         }
-        out.push(Decision::Rebind {
-            owner: actor,
-            system: "rebound".into(),
-        });
+        out.extend(at.rebind(actor, "rebound".into()));
         for kind in kinds {
             out.push(Decision::Stage(NonEmpty::one((
                 actor,
@@ -723,26 +733,19 @@ fn candidates(tree: &ValidatedTree) -> Vec<Decision> {
         }
         for label in ["cron", "once", "pending"] {
             for next in [None, Some(STAMP + 1)] {
-                for wakeup in [None, Some("wake".to_owned())] {
-                    out.push(Decision::Fire {
-                        agent: actor,
-                        label: label.into(),
-                        next,
-                        wakeup,
-                    });
-                }
+                out.extend(at.fire(actor, label, next, "wake".into()));
             }
         }
         for reserved in optional(actor) {
             for rows in presentations() {
                 for report in &reports {
-                    out.push(Decision::Open {
-                        agent: actor,
+                    out.extend(at.open(
+                        actor,
                         reserved,
-                        note: ChatMessage::user("note"),
-                        rows: rows.clone(),
-                        report: report.clone(),
-                    });
+                        ChatMessage::user("note"),
+                        rows.clone(),
+                        report.clone(),
+                    ));
                 }
             }
         }
@@ -750,18 +753,23 @@ fn candidates(tree: &ValidatedTree) -> Vec<Decision> {
     out
 }
 
-/// Whichever of the candidates `require` accepts, `line` accepts: the reading
-/// of what `entries` writes rebuilds that very line. Every variant is reached.
+/// Whichever of the candidates `apply` accepts reads back from the bytes it
+/// is written as. Every variant is reached.
 #[test]
-fn every_decision_that_require_accepts_reads_back_from_the_line_it_writes() {
+fn every_decision_that_apply_accepts_reads_back_from_the_line_it_writes() {
     let mut reached = HashSet::new();
     for (_dir, tree) in [family(), booked()] {
         let states = controls(&tree);
         for decision in candidates(&tree) {
-            let at = pre(&tree, &states, STAMP, decision.context_agent());
-            if decision.entries(&at).is_ok() {
-                assert_reads_back(&at, &decision);
-                let _ = reached.insert(mem::discriminant(&decision));
+            let context = Line::Decision(decision.clone()).context_agent();
+            let at = pre(&tree, &states, STAMP, context);
+            let line = Line::Decision(decision);
+            if line.apply(&at).is_ok() {
+                assert_reads_back(&line);
+                let Line::Decision(decision) = &line else {
+                    unreachable!("a decision")
+                };
+                let _ = reached.insert(mem::discriminant(decision));
             }
         }
     }
@@ -778,7 +786,9 @@ fn every_decision_that_require_accepts_reads_back_from_the_line_it_writes() {
             started: started_as(Lineage::Found { resumable }, "main"),
             system: "system".into(),
         };
-        assert_reads_back(&empty, &found);
+        let line = Line::Decision(found.clone());
+        assert!(line.apply(&empty).is_ok(), "{found:?}");
+        assert_reads_back(&line);
         let _ = reached.insert(mem::discriminant(&found));
     }
     assert_eq!(reached.len(), 12, "a variant of Decision is never written");
@@ -799,6 +809,7 @@ fn authority_is_unchanged_when_presentation_rows_vary() {
             |sender| matches!(sender, Sender::Command(verb) if wanted(verb)),
         )
     };
+    let at = pre(&tree, &states, STAMP, Some(root));
     let spawn = |rows| Decision::Spawn {
         child: AgentId::new(10),
         started: started_as(Lineage::Helper { parent: root }, "helper"),
@@ -821,31 +832,23 @@ fn authority_is_unchanged_when_presentation_rows_vary() {
         text: "hello".into(),
         rows,
     };
-    let dismiss = |rows| Decision::Dismiss {
-        actor: root,
-        helper: fifth,
-        rows,
+    let dismiss = |rows| at.dismiss(root, fifth, rows).unwrap();
+    let open = |rows| {
+        at.open(root, Some(seed), ChatMessage::user("note"), rows, None)
+            .unwrap()
     };
-    let open = |rows| Decision::Open {
-        agent: root,
-        reserved: Some(seed),
-        note: ChatMessage::user("note"),
-        rows,
-        report: None,
-    };
-    let builders: [&dyn Fn(Vec<Record>) -> Decision; 5] =
+    let builders: [&dyn Fn(Vec<Presentation>) -> Decision; 5] =
         [&spawn, &hatch, &message, &dismiss, &open];
 
-    let pre = pre(&tree, &states, STAMP, Some(root));
-    let outcome = |build: &dyn Fn(Vec<Record>) -> Decision, rows: Vec<Record>| {
+    let outcome = |build: &dyn Fn(Vec<Presentation>) -> Decision, rows: Vec<Presentation>| {
         let extra = rows.len();
-        let decision = build(rows);
-        let (line, stepped) = decision
-            .line(&pre)
-            .unwrap_or_else(|why| panic!("{decision:?} writes a line that is not accepted: {why}"));
-        let facts = line.iter().count() - extra;
+        let line = Line::Decision(build(rows));
+        let stepped = line
+            .apply(&at)
+            .unwrap_or_else(|why| panic!("{line:?} is not accepted: {why}"));
+        let facts = line.project().len() - extra;
         let mut after = states.clone();
-        after.extend(stepped.states);
+        after.extend(stepped.touched);
         (facts, after)
     };
     for build in builders {

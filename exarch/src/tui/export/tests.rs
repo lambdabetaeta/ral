@@ -1,7 +1,8 @@
 use super::*;
 use crate::app::RunLock;
 use crate::record::{
-    Control, Display, Post, PostId, Record, Selected, Sender, Transcript, Verb, Voice, commit_line,
+    Authored, Decision, Display, Line, LocalControl, LocalPost, LocalRow, LocalSender,
+    LocalTranscript, NonEmpty, PostId, Presentation, Selected, Verb, Voice, commit_line,
 };
 use ral_core::own::{OwnDir, TestDir};
 
@@ -34,66 +35,70 @@ fn started(name: &str, lineage: Lineage) -> Started {
     }
 }
 
-fn head() -> [Record; 2] {
-    [
-        Record::Control(Control::SessionStarted(started(
-            "main",
-            Lineage::Found { resumable: false },
-        ))),
-        Transcript::System {
-            text: "system".into(),
-        }
-        .into(),
-    ]
+fn head() -> Line {
+    Line::Decision(Decision::Found {
+        started: started("main", Lineage::Found { resumable: false }),
+        system: "system".into(),
+    })
 }
 
-fn prompt(turn: u64, text: &str) -> Record {
-    Transcript::UserPrompt {
+fn local(first: LocalRow, rest: Vec<LocalRow>) -> Line {
+    Line::Local {
+        agent: AgentId::new(0),
+        rows: NonEmpty { first, rest },
+    }
+}
+
+fn prompt(turn: u64, text: &str) -> LocalRow {
+    Authored::Transcript(LocalTranscript::UserPrompt {
         turn,
         text: text.into(),
         voice: Voice::Human,
         preface: None,
-    }
+    })
     .into()
 }
 
-fn append(out: &mut impl Write, records: &[Record]) {
-    out.write_all(&commit_line(records)).unwrap();
+fn append(out: &mut impl Write, line: &Line) {
+    out.write_all(&commit_line(line)).unwrap();
     out.write_all(b"\n").unwrap();
 }
 
 fn conversation(run: &OwnDir) {
     let mut file = run.open_write(RECORD).unwrap();
     append(&mut file, &head());
+    let answer = Presentation::Display(Display::Answer {
+        text: "the answer\n".into(),
+    });
     append(
         &mut file,
-        &[
+        &local(
             prompt(1, "first prompt"),
-            Display::Answer {
-                text: "the answer\n".into(),
-            }
+            vec![Authored::Present(answer).into()],
+        ),
+    );
+    append(
+        &mut file,
+        &local(
+            LocalControl::Posted(LocalPost {
+                sender: LocalSender::Command(Verb::Clear),
+                text: "/clear".into(),
+            })
             .into(),
-        ],
+            Vec::new(),
+        ),
     );
+    let command: PostId = serde_json::from_value(serde_json::json!(3)).unwrap();
     append(
         &mut file,
-        &[Record::Control(Control::Posted(Post {
-            sender: Sender::Command(Verb::Clear),
-            text: "/clear".into(),
-        }))],
+        &Line::Decision(Decision::Clear {
+            owner: AgentId::new(0),
+            command,
+            closed: Vec::new(),
+            withdrawn: Vec::new(),
+        }),
     );
-    let clear: PostId = serde_json::from_value(serde_json::json!(3)).unwrap();
-    append(
-        &mut file,
-        &[
-            Record::Control(Control::Taken {
-                posts: crate::record::NonEmpty::one(clear),
-            }),
-            Record::Control(Control::Cleared),
-            Transcript::Cleared.into(),
-        ],
-    );
-    append(&mut file, &[prompt(2, "second prompt")]);
+    append(&mut file, &local(prompt(2, "second prompt"), Vec::new()));
 }
 
 #[test]
@@ -146,7 +151,7 @@ fn invalid_source_and_failed_sync_refuse_before_opening_the_destination() {
             let mut file = held.run.open_write(RECORD).unwrap();
             append(&mut file, &head());
             file.write_all(b"not JSON\n").unwrap();
-            append(&mut file, &[prompt(1, "past the damage")]);
+            append(&mut file, &local(prompt(1, "past the damage"), Vec::new()));
         } else {
             conversation(&held.run);
             BEFORE_EXPORT_SYNC

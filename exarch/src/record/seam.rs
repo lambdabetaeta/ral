@@ -1,10 +1,12 @@
 //! Handles on the run writer, fixed to an agent where appropriate.
 
 use super::context::Context;
+use super::decision::Pre;
 use super::log::{Log, ReadStep};
 use super::{
-    AgentId, Cause, Commit, Control, ControlState, Cursor, Decision, Failure, Forest, NonEmpty,
-    Publish, Record, Recorded, Resumed, Started, Transient, Unavailable,
+    AgentId, Authored, Cause, Commit, ControlState, Cursor, Decision, Failure, Forest,
+    LocalControl, LocalRow, NonEmpty, Presentation, Publish, Record, Recorded, Refusal, Resumed,
+    Started, Transient, Unavailable,
 };
 use crate::failure::RecordingStage;
 use ral_core::own::OwnDir;
@@ -38,7 +40,7 @@ impl RunLog {
         started: Started,
         system: String,
     ) -> Result<(Commit, ControlState), Unavailable> {
-        let mut slices = self.decide(&Decision::Found { started, system }, [], None, None)?;
+        let mut slices = self.decide(Decision::Found { started, system }, [], None, None)?;
         let (commit, state) = slices.pop().expect("a founding has one slice");
         Ok((commit, state.expect("founding opens a state")))
     }
@@ -120,20 +122,42 @@ impl RunLog {
         self.0.sync_through(target)
     }
 
-    /// Write `decision` as one line, stepping the `held` folds it touches.
+    /// Write `decision` as one line, stepping the `held` folds it touches, and
+    /// return one slice per agent it shows rows to, in the order it first does.
+    /// A newborn's slice carries its opened state. A fire without a wakeup
+    /// shows no rows. A `context` of the line's transcript agent admits and
+    /// then folds its rows.
     ///
     /// # Errors
     /// The writer failed or an agent ended, or the log refused the decision
     /// and cut the roots it touched.
     pub(crate) fn decide<'a>(
         &self,
-        decision: &Decision,
+        decision: Decision,
         held: impl IntoIterator<Item = (AgentId, &'a mut ControlState)>,
-        context: Option<&Context>,
+        context: Option<&mut Context>,
         at: Option<u64>,
     ) -> Result<Vec<(Commit, Option<ControlState>)>, Unavailable> {
         self.0
             .decide(decision, held.into_iter().collect(), context, at)
+    }
+
+    /// As [`Self::decide`], for a decision whose fields come from the state
+    /// before it: `build` reads it under the log's lock, through the builders
+    /// of [`Pre`]. `agent` is the one deciding.
+    ///
+    /// # Errors
+    /// As for [`Self::decide`].
+    pub(crate) fn decide_by<'a>(
+        &self,
+        agent: AgentId,
+        build: impl FnOnce(&Pre<'_>) -> Result<Decision, Refusal>,
+        held: impl IntoIterator<Item = (AgentId, &'a mut ControlState)>,
+        context: Option<&mut Context>,
+        at: Option<u64>,
+    ) -> Result<Vec<(Commit, Option<ControlState>)>, Unavailable> {
+        self.0
+            .decide_by(agent, build, held.into_iter().collect(), context, at)
     }
 }
 
@@ -240,28 +264,32 @@ impl Emitter {
         self.run.sync_through(self.run.0.last(self.agent)?)
     }
 
-    /// Append one agent's rows as a line that no decision owns. `state` is
-    /// stepped over the line's control rows; `context` checks its transcript
-    /// rows. The log refuses any line that reads as a decision.
+    /// Append one agent's rows as a line of its own. `state` is stepped over
+    /// the control rows; `context` admits and folds the transcript rows.
     ///
     /// # Errors
     /// The writer failed, the agent ended, or the log refused the line.
     pub(crate) fn local(
         &self,
-        records: NonEmpty<Record>,
+        rows: NonEmpty<LocalRow>,
         state: Option<&mut ControlState>,
-        context: Option<&Context>,
+        context: Option<&mut Context>,
         at: Option<u64>,
     ) -> Result<Commit, Unavailable> {
-        self.run.0.local(self.agent, records, state, context, at)
+        self.run.0.local(self.agent, rows, state, context, at)
     }
 
     /// Append rows that need neither a control fold nor a context witness.
     ///
     /// # Errors
     /// As for [`Self::local`].
-    pub fn commit(&self, records: NonEmpty<Record>) -> Result<Commit, Unavailable> {
-        self.local(records, None, None, None)
+    pub fn commit(&self, rows: NonEmpty<Presentation>) -> Result<Commit, Unavailable> {
+        self.local(
+            rows.map(|row| LocalRow::Authored(row.into())),
+            None,
+            None,
+            None,
+        )
     }
 
     /// Append `line` and then `tail` as a local line, stepping `state` over the
@@ -269,35 +297,32 @@ impl Emitter {
     pub(crate) fn commit_to(
         &self,
         state: &mut ControlState,
-        line: NonEmpty<Control>,
-        tail: Vec<Record>,
-        context: Option<&Context>,
+        line: NonEmpty<LocalControl>,
+        tail: Vec<Authored>,
+        context: Option<&mut Context>,
     ) -> Result<Commit, Unavailable> {
-        let records = NonEmpty {
-            first: Record::Control(line.first),
+        let rows = NonEmpty {
+            first: LocalRow::Control(line.first),
             rest: line
                 .rest
                 .into_iter()
-                .map(Record::Control)
-                .chain(tail)
+                .map(LocalRow::Control)
+                .chain(tail.into_iter().map(LocalRow::Authored))
                 .collect(),
         };
-        self.local(records, Some(state), context, None)
+        self.local(rows, Some(state), context, None)
     }
 
     /// Append one presentation or evidence row.
     ///
     /// # Errors
     /// As for [`Self::commit`].
-    pub fn emit(&self, record: impl Into<Record>) -> Result<Recorded<Record>, Unavailable> {
-        Ok(self
-            .commit(NonEmpty::one(record.into()))?
-            .into_records()
-            .first)
+    pub fn emit(&self, row: impl Into<Presentation>) -> Result<Recorded<Record>, Unavailable> {
+        Ok(self.commit(NonEmpty::one(row.into()))?.into_records().first)
     }
 
-    pub fn emit_or_end(&self, record: impl Into<Record>) {
-        drop(self.emit(record));
+    pub fn emit_or_end(&self, row: impl Into<Presentation>) {
+        drop(self.emit(row));
     }
 
     pub fn transient(&self, t: Transient) {
@@ -324,6 +349,11 @@ impl Emitter {
             .expect("fileless founding");
         run.ensure_synced(1).expect("fileless founding certifies");
         run.emitter(AgentId::new(0))
+    }
+
+    #[cfg(test)]
+    pub(super) fn replayed_for_test(&self) -> ControlState {
+        self.run.0.replayed(self.agent)
     }
 
     #[cfg(test)]

@@ -7,7 +7,8 @@ use crate::host::{Host, RebindMode, RebindOutcome, Stage};
 use crate::provider::scripted::{Reply, Script};
 use crate::provider::{Provider, Toolset};
 use crate::record::{
-    Cause, Control, Forensic, NonEmpty, RECORD, Record, ScheduleOrigin, Status, recover,
+    Cause, Control, Forensic, NonEmpty, Post, Presentation, RECORD, Record, ScheduleOrigin, Sender,
+    Status, recover,
 };
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::io::terminal::TerminalState;
@@ -320,7 +321,15 @@ pub(super) fn scripted_child() {
             host.port().submit(ROOT, POST.into(), None).unwrap();
             host.port().end(ROOT).unwrap();
         }
-        Action::Timer => await_control(&host, |control| matches!(control, Control::Fired { .. })),
+        Action::Timer => await_control(&host, |control| {
+            matches!(
+                control,
+                Control::Posted(Post {
+                    sender: Sender::Wakeup { .. },
+                    ..
+                })
+            )
+        }),
         Action::Fresh | Action::Rest | Action::Resume | Action::Tree => {}
     }
     assert_eq!(host.end(), Vec::<String>::new());
@@ -450,7 +459,7 @@ fn tree(run: &OwnDir) -> Host {
         .address()
         .deliver_report(Status::Replied(ral_core::data::FOValue::Unit))
         .unwrap();
-    let rows = NonEmpty::one(Record::Forensic(Forensic::SystemNote {
+    let rows = NonEmpty::one(Presentation::Forensic(Forensic::SystemNote {
         text: "test decision".into(),
     }));
     root.address()

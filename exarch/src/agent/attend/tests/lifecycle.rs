@@ -82,7 +82,7 @@ fn an_unread_parent_follow_up_remains_owed_after_the_current_reply() {
     handle
         .deliver_report(Status::Replied(FOValue::Unit))
         .unwrap();
-    assert!(handle.inspect(|view| view.mail().owes()).unwrap());
+    handle.inspect(|view| assert!(view.owes())).unwrap();
     assert_eq!(handle.queued_posts(), pending);
     assert!(
         matches!(drain_one(&mut parent.mailbox), Input::Child { id, status: Status::Replied(FOValue::Unit), .. } if id == helper.id())

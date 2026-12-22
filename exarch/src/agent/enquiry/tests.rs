@@ -16,7 +16,7 @@ use crate::record::EditAuthority;
 use crate::record::Status;
 use crate::record::{AgentLog, commits};
 use crate::record::{Cause, Memory, SeedKind, Voice};
-use crate::record::{Display, Record, Span, Transient};
+use crate::record::{Display, Line, Record, Span, Transient};
 use crate::schedule::{Asked, parse_duration};
 use ral_core::data::datum::tag;
 use ral_core::fact::{DecodeCause, DecodeFailure};
@@ -59,9 +59,12 @@ fn one_appended_line(dir: &ral_core::own::OwnDir, before: &[u8]) -> Vec<Record> 
         .and_then(|tail| tail.strip_suffix(b"\n"))
         .expect("the recorded prefix is followed by a terminated append");
     assert!(!line.contains(&b'\n'), "expected exactly one appended line");
-    crate::record::parse_line(line)
-        .expect("the appended line is sealed")
-        .1
+    let (_, Line::Local { rows, .. }) =
+        crate::record::parse_line(line).expect("the appended line is sealed")
+    else {
+        panic!("the appended line is one agent's own");
+    };
+    rows.into_iter().map(Record::from).collect()
 }
 
 fn agent_records(seam: &crate::record::Emitter) -> Vec<Record> {

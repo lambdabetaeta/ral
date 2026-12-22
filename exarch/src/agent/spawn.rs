@@ -10,8 +10,8 @@ use crate::failure::{AgentFailure, ExarchFailure};
 use crate::provider::Provider;
 use crate::record::{
     AgentId, AgentLog, Cause, Commit, ControlState, Display, EnquiryAction, Forensic,
-    InheritanceSeeds, Inherited, Lineage, Memory, NonEmpty, PostId, Record, Resumed, Transient,
-    Unavailable, act_line,
+    InheritanceSeeds, Inherited, Lineage, Memory, NonEmpty, PostId, Presentation, Resumed,
+    Transient, Unavailable, act_line,
 };
 use ral_core::error::Error;
 use ral_core::fact::Reason;
@@ -288,7 +288,7 @@ pub(crate) fn helper(
     actor: &AgentAddress,
     body: &mut Body,
     Start { spec, parent }: Start,
-    rows: impl FnOnce(AgentId) -> Vec<Record>,
+    rows: impl FnOnce(AgentId) -> Vec<Presentation>,
 ) -> Result<AgentAddress, BirthError> {
     let prep = (|| {
         if actor.fuel() == 0 {
@@ -303,10 +303,7 @@ pub(crate) fn helper(
             Selection::Inherit => body.client.clone(),
             Selection::Role(role) => fleet.launch.policy.roles.get(role).map_err(agent_failure)?,
         };
-        let inheritance = (spec.memory == Memory::Mnemon)
-            .then(|| body.log.prepare_inheritance())
-            .transpose()
-            .map_err(|why| unavailable(&why))?;
+        let inheritance = (spec.memory == Memory::Mnemon).then(|| body.log.prepare_inheritance());
         let recipe = fleet.launch.recipe();
         let engine = fleet
             .launch
@@ -369,10 +366,7 @@ pub(super) fn human_child(
                 .map_err(|why| agent_failure(why.failure()))?,
             None => fleet.registry.unnamed(),
         };
-        let inheritance = (memory == Memory::Mnemon)
-            .then(|| body.log.prepare_inheritance())
-            .transpose()
-            .map_err(|why| unavailable(&why))?;
+        let inheritance = (memory == Memory::Mnemon).then(|| body.log.prepare_inheritance());
         let recipe = fleet.launch.recipe();
         let engine = fleet
             .launch
@@ -437,15 +431,10 @@ pub(super) fn human_child(
         }
         Err(why) => why,
     };
-    let rows = vec![
-        Forensic::Error {
-            text: format!("could not open a session: {refused}"),
-        }
-        .into(),
-    ];
-    if let Some((commit, _)) = hand.take(Then::Nothing, rows)? {
-        body.log.advance(&commit);
-    }
+    let failure = Forensic::Error {
+        text: format!("could not open a session: {refused}"),
+    };
+    drop(hand.take(Then::Nothing, vec![Presentation::from(failure).into()])?);
     Ok(())
 }
 
@@ -461,7 +450,7 @@ fn birth(
     inherited: Option<(Inherited, InheritanceSeeds)>,
     task: Option<AgentMessage>,
     take: Option<PostId>,
-    rows: Vec<Record>,
+    rows: Vec<Presentation>,
 ) -> Result<Option<AgentAddress>, BirthError> {
     let id = child.id;
     let helper = task.is_some();
@@ -507,7 +496,7 @@ fn birth(
         id,
         task,
         take,
-        snapshot.as_ref().map(|rows| (rows, body.log.context())),
+        snapshot.as_ref().map(|rows| (rows, body.log.context_mut())),
         rows,
         system,
         adopt,
@@ -516,7 +505,6 @@ fn birth(
         Err(Unavailable::Ended) if take.is_some() => return Ok(None),
         Err(why) => return Err(BirthError::Refused(unavailable(&why))),
     };
-    body.log.advance(&commit);
     let owner = waiting
         .as_mut()
         .expect("the committed owner is adopted under the actor's cell");
@@ -540,7 +528,7 @@ pub(crate) fn dismiss(
     actor: &AgentAddress,
     body: &mut Body,
     helper: &AgentAddress,
-    rows: impl FnOnce(bool) -> NonEmpty<Record>,
+    rows: impl FnOnce(bool) -> NonEmpty<Presentation>,
     committed: impl FnOnce(),
 ) -> Result<(), Unavailable> {
     let id = helper.id();

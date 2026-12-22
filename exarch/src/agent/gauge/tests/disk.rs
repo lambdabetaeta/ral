@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::provider::Selected;
-use crate::record::{Control, NonEmpty, Voice};
+use crate::record::{LocalControl, NonEmpty, Voice};
 
 const CEILING: u64 = 512 * 1024;
 const MIB: usize = 1024 * 1024;
@@ -94,7 +94,10 @@ fn with_window(session: &Agent, window: Option<u64>) {
         session
             .mailbox
             .try_transact(|txn| {
-                txn.commit(NonEmpty::one(Control::ModelChanged { selected }), vec![])
+                txn.commit(
+                    NonEmpty::one(LocalControl::ModelChanged { selected }),
+                    vec![],
+                )
             })
             .expect("a fixture's model change records"),
     );

@@ -27,7 +27,6 @@ mod table;
 mod transcript;
 
 pub use span::Span;
-pub(super) use transcript::read_seeds;
 
 use super::{AgentId, EditAuthority, Locus, Recorded, Role, Transcript, TurnKind};
 use crate::failure::ContextFailure;

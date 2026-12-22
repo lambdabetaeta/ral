@@ -160,7 +160,7 @@ fn a_panicking_helper_closes_its_subtree_and_reports_on_one_line() {
     assert_eq!(next_join(&mut parent), helper.id());
     assert_eq!(
         helper
-            .inspect(|view| (view.report().cloned(), view.mail().owes()))
+            .inspect(|view| (view.report().cloned(), view.owes()))
             .unwrap(),
         (Some(Status::Failed(Cause::Panicked(text.clone()))), false)
     );
@@ -180,14 +180,14 @@ fn a_panicking_helper_closes_its_subtree_and_reports_on_one_line() {
     assert_eq!(descendant_close.agent(), grandchild.id());
     assert!(matches!(
         descendant_close.values().as_slice(),
-        [
-            Record::Control(Control::JobSettled { stopped: true, .. }),
-            Record::Control(Control::Status {
-                status: Status::Failed(Cause::Ended)
-            }),
-            Record::Control(Control::SessionClosed),
-        ]
+        [Record::Control(Control::SessionClosed)]
     ));
+    assert_eq!(
+        grandchild
+            .inspect(|view| (view.mail().job(), view.report().cloned()))
+            .unwrap(),
+        (None, Some(Status::Failed(Cause::Ended)))
+    );
     assert_eq!(helper_close.agent(), helper.id());
     assert!(matches!(helper_close.values().as_slice(), [
         Record::Control(Control::Status { status: Status::Failed(Cause::Panicked(error)) }),
@@ -246,9 +246,10 @@ fn a_panicked_helper_without_debt_keeps_its_reply_and_only_queues_join() {
     );
     assert_eq!(next_join(&mut parent), helper.id());
     assert!(parent.mailbox.drain().front().is_none());
+    assert!(parent.fleet.log.closed_at(helper.id()).is_some());
     assert!(
         helper
-            .inspect(|view| view.mail().life() == Life::Closed
+            .inspect(|view| view.mail().life() == Life::Idle
                 && matches!(view.report(), Some(Status::Replied(FOValue::Unit))))
             .unwrap()
     );
@@ -388,7 +389,7 @@ fn failed_close_certification_keeps_the_old_watermark_and_reaches_died_and_join(
         before + 1,
         "no appended teardown line"
     );
-    assert_eq!(saved.agents[&id].control.mail().life(), Life::Closed);
+    assert!(!saved.forest.get(id).unwrap().is_open());
 }
 
 #[test]
@@ -617,7 +618,11 @@ fn poisoning_a_working_helper_cuts_the_tree_without_a_report_or_settlement() {
         Life::Working(parent_job)
     );
     let mail = saved.agents[&helper.id()].control.mail();
-    assert!(matches!(mail.life(), Life::Working(_)) && mail.owes() && mail.status().is_none());
+    assert!(
+        matches!(mail.life(), Life::Working(_))
+            && mail.owes(Some(parent_id))
+            && mail.status().is_none()
+    );
     assert!(
         feed.rx()
             .drain_pending()

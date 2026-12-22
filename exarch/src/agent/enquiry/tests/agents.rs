@@ -34,7 +34,7 @@ fn set_enquiries_provider(enquiries: &mut Dispatch<'_>, provider: Arc<Provider>)
         .address
         .try_transact(|txn| {
             txn.commit(
-                crate::record::NonEmpty::one(crate::record::Control::ModelChanged {
+                crate::record::NonEmpty::one(crate::record::LocalControl::ModelChanged {
                     selected: provider.selected().clone(),
                 }),
                 vec![],

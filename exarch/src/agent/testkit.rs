@@ -13,7 +13,7 @@ use crate::provider::Toolset;
 use crate::provider::scripted::Script;
 use crate::provider::{Provider, ToolCall};
 use crate::record::{
-    AgentLog, Cause, Control, Forensic, Lineage, Memory, NonEmpty, PostId, Started, Voice,
+    AgentLog, Cause, Forensic, Lineage, LocalControl, Memory, NonEmpty, PostId, Started, Voice,
 };
 use ral_core::Runtime;
 use ral_core::Shell;
@@ -405,7 +405,7 @@ pub(crate) fn set_provider(session: &mut Agent, provider: Arc<Provider>) {
         .mailbox
         .try_transact(|txn| {
             txn.commit(
-                NonEmpty::one(Control::ModelChanged {
+                NonEmpty::one(LocalControl::ModelChanged {
                     selected: provider.selected().clone(),
                 }),
                 vec![],
@@ -589,10 +589,7 @@ pub(crate) fn human_child(
         Memory::Amnemon => Lineage::New { actor: actor.id() },
         Memory::Mnemon => Lineage::Branch { actor: actor.id() },
     };
-    let inheritance = (memory == Memory::Mnemon)
-        .then(|| session.body.log.prepare_inheritance())
-        .transpose()
-        .map_err(|why| why.to_string())?;
+    let inheritance = (memory == Memory::Mnemon).then(|| session.body.log.prepare_inheritance());
     let post = actor
         .command(crate::bus::Command::Read(crate::bus::Read::Hatch {
             memory,
@@ -611,7 +608,7 @@ pub(crate) fn human_child(
     )?;
     bind_fixture(
         &fleet,
-        (hand.address(), session.body.log.context()),
+        (hand.address(), session.body.log.context_mut()),
         owner,
         inheritance,
         None,
@@ -662,18 +659,17 @@ fn drive_birth(
         Parent::of(actor),
         parent.body.client.clone(),
     )?;
-    let inheritance = (memory == Memory::Mnemon)
-        .then(|| parent.body.log.prepare_inheritance())
-        .transpose()
-        .map_err(|why| why.to_string())?;
+    let inheritance = (memory == Memory::Mnemon).then(|| parent.body.log.prepare_inheritance());
     let task = crate::bus::AgentMessage {
         from: actor.id(),
         from_name: actor.name().to_owned(),
         text: "task".into(),
     };
+    // A birth only reads its actor's context, so a copy serves.
+    let mut context = parent.body.log.context().clone();
     bind_fixture(
         &parent.fleet,
-        (actor, parent.body.log.context()),
+        (actor, &mut context),
         child,
         inheritance,
         Some(task),
@@ -684,7 +680,7 @@ fn drive_birth(
 
 fn bind_fixture(
     fleet: &Arc<Fleet>,
-    (actor, context): (&AgentAddress, &crate::record::context::Context),
+    (actor, context): (&AgentAddress, &mut crate::record::context::Context),
     mut prepared: PreparedAgent,
     inheritance: Option<(crate::record::Inherited, crate::record::InheritanceSeeds)>,
     task: Option<crate::bus::AgentMessage>,

@@ -61,7 +61,7 @@ impl Mirror for RawSum {
     }
 }
 
-pub(super) fn nonempty(got: usize) -> Result<(), DecodeFailure> {
+fn nonempty(got: usize) -> Result<(), DecodeFailure> {
     if got == 0 {
         Err(length(CountRule::AtLeast(1u64.into()), got))
     } else {

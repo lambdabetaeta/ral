@@ -1,12 +1,13 @@
 //! Physical lines and the single writer of a run.
 
 use super::context::Context;
-use super::decision::{Entries, Pre, Stepped, local_line};
-use super::forest::{End, ForestDelta};
+use super::decision::Pre;
+use super::forest::End;
 use super::seam::Reader;
 use super::{
-    AgentId, Born, Cause, Commit, ControlState, Cursor, Decision, Forensic, Forest, Locus,
-    NonEmpty, Publish, RECORD, Record, Recorded, Refusal, Resumed, Seq, Sum, Transient,
+    AgentId, Born, Cause, Commit, ControlState, Cursor, Decision, Forensic, Forest, Line, LocalRow,
+    Locus, NonEmpty, Publish, RECORD, Record, Recorded, Refusal, Resumed, Seq, Sum, Transcript,
+    Transient,
 };
 use crate::app::now_unix_ms;
 use crate::failure::{
@@ -31,7 +32,6 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 mod raw;
 #[cfg(test)]
 use raw::seal;
-pub(super) use raw::shared_encoding;
 use raw::{enclose, encode, unseal};
 
 #[derive(Debug)]
@@ -64,37 +64,15 @@ impl From<Unsealed> for RecordLineFailure {
 
 /// A complete, sealed physical line. Projection never remints a locus.
 #[derive(Debug, Clone)]
-pub(super) struct Line(NonEmpty<Recorded<Record>>);
+pub(in crate::record) struct PhysicalLine {
+    number: u64,
+    bytes: Range<u64>,
+    sum: Sum,
+    at_unix_ms: u64,
+    line: Line,
+}
 
-impl Line {
-    fn new(
-        number: u64,
-        bytes: Range<u64>,
-        sum: Sum,
-        at_unix_ms: u64,
-        entries: NonEmpty<(AgentId, Record)>,
-    ) -> Self {
-        let stamp = |index, (agent, record)| {
-            Recorded::new(
-                agent,
-                Locus {
-                    seq: Seq::new(number, index),
-                    bytes: bytes.clone(),
-                    sum,
-                },
-                at_unix_ms,
-                record,
-            )
-        };
-        Self(NonEmpty {
-            first: stamp(0, entries.first),
-            rest: (1..)
-                .zip(entries.rest)
-                .map(|(index, entry)| stamp(index, entry))
-                .collect(),
-        })
-    }
-
+impl PhysicalLine {
     fn parse(number: u64, bytes: Range<u64>, text: &[u8]) -> Result<Self, Unsealed> {
         Self::decode(&unseal(text)?, number, bytes)
     }
@@ -104,64 +82,104 @@ impl Line {
         number: u64,
         bytes: Range<u64>,
     ) -> Result<Self, Unsealed> {
-        let (at, entries) = super::json::RawBody::read(sealed.body())
+        let (at_unix_ms, line) = super::json::RawBody::read(sealed.body())
             .and_then(|body| body.validate())
             .map_err(Unsealed::Records)?;
-        Ok(Self::new(number, bytes, sealed.sum, at, entries))
+        Ok(Self {
+            number,
+            bytes,
+            sum: sealed.sum,
+            at_unix_ms,
+            line,
+        })
     }
 
-    #[cfg(any(test, feature = "test-util"))]
-    pub(super) fn placeholder(number: u64, records: NonEmpty<Record>, agent: AgentId) -> Self {
-        let entries = NonEmpty {
-            first: (agent, records.first),
-            rest: records
-                .rest
-                .into_iter()
-                .map(|record| (agent, record))
-                .collect(),
-        };
-        Self::new(number, 0..0, Sum::of(&[]), 0, entries)
-    }
-
-    pub(super) fn cursor(&self) -> Cursor {
-        let locus = self.0.first.locus();
+    pub(in crate::record) fn cursor(&self) -> Cursor {
         Cursor {
-            commit: locus.seq().commit(),
-            end: locus.bytes().end,
+            commit: self.number,
+            end: self.bytes.end,
         }
     }
 
-    pub(super) fn records(&self) -> &NonEmpty<Recorded<Record>> {
-        &self.0
+    pub(in crate::record) fn bytes(&self) -> Range<u64> {
+        self.bytes.clone()
     }
 
-    #[cfg(any(test, feature = "test-util"))]
-    pub(super) fn into_records(self) -> NonEmpty<Recorded<Record>> {
-        self.0
+    pub(in crate::record) fn at_unix_ms(&self) -> u64 {
+        self.at_unix_ms
     }
 
-    pub(super) fn project(self, forest: &Forest) -> NonEmpty<Commit> {
-        let mut slots = BTreeMap::new();
-        let mut ordered: Vec<Commit> = Vec::new();
-        for record in self.0 {
-            let agent = record.agent();
-            if let Some(&slot) = slots.get(&agent) {
-                let slice: &mut Commit = &mut ordered[slot];
-                slice.records.rest.push(record);
-            } else {
-                let _ = slots.insert(agent, ordered.len());
-                ordered.push(Commit {
-                    prev: forest.get(agent).map_or(0, |node| node.last),
-                    records: NonEmpty::one(record),
-                });
-            }
+    pub(in crate::record) fn line(&self) -> &Line {
+        &self.line
+    }
+
+    /// The line's rows, each at its slot.
+    pub(in crate::record) fn records(&self) -> Vec<Recorded<Record>> {
+        self.line
+            .project()
+            .into_iter()
+            .enumerate()
+            .map(|(slot, (agent, record))| {
+                let locus = Locus {
+                    seq: Seq::new(self.number, slot),
+                    bytes: self.bytes(),
+                    sum: self.sum,
+                };
+                Recorded::new(agent, locus, self.at_unix_ms, record)
+            })
+            .collect()
+    }
+
+    /// `agent`'s slice, after its previous one at line `prev`.
+    pub(in crate::record) fn slice_for(&self, agent: AgentId, prev: u64) -> Option<Commit> {
+        NonEmpty::collect(
+            self.records()
+                .into_iter()
+                .filter(|record| record.agent() == agent),
+        )
+        .map(|records| Commit { prev, records })
+    }
+}
+
+/// `records` cut into one slice per agent, in order of first appearance.
+fn slices(records: Vec<Recorded<Record>>, forest: &Forest) -> Vec<Commit> {
+    let mut slots = BTreeMap::new();
+    let mut slices: Vec<Commit> = Vec::new();
+    for record in records {
+        let agent = record.agent();
+        if let Some(&slot) = slots.get(&agent) {
+            let slice: &mut Commit = &mut slices[slot];
+            slice.records.rest.push(record);
+        } else {
+            let _ = slots.insert(agent, slices.len());
+            slices.push(Commit {
+                prev: forest.get(agent).map_or(0, |node| node.last_slice),
+                records: NonEmpty::one(record),
+            });
         }
-        NonEmpty::collect(ordered).expect("a physical line is nonempty")
     }
+    slices
+}
 
-    pub(super) fn into_slice(self, agent: AgentId, prev: u64) -> Option<Commit> {
-        NonEmpty::collect(self.0.into_iter().filter(|row| row.agent() == agent))
-            .map(|records| Commit { prev, records })
+/// The transcript rows of an existing agent are admitted by its context.
+fn admit_transcripts(
+    rows: &[Recorded<Transcript>],
+    context: Option<&Context>,
+) -> Result<(), Refusal> {
+    let Some(first) = rows.first() else {
+        return Ok(());
+    };
+    match context {
+        Some(context) if context.agent() == first.agent() => {
+            context.validate_transcripts(rows.iter().cloned())
+        }
+        Some(_) | None => Err(Refusal::at(
+            first.locus().seq(),
+            format!(
+                "agent {}: this line writes its transcript, so its context must be given",
+                first.agent()
+            ),
+        )),
     }
 }
 
@@ -190,7 +208,7 @@ pub(super) fn read_lines<R: Read + Seek>(
     path: &Path,
     from: Cursor,
     end: u64,
-) -> io::Result<impl Iterator<Item = Result<Line, LineError>> + use<R>> {
+) -> io::Result<impl Iterator<Item = Result<PhysicalLine, LineError>> + use<R>> {
     let path = ral_core::path::shown(path);
     let len = end.checked_sub(from.end).ok_or_else(|| {
         io::Error::other(format!(
@@ -218,7 +236,7 @@ pub(super) fn read_lines<R: Read + Seek>(
             cursor.end += count as u64;
             if let Some(text) = bytes.strip_suffix(b"\n") {
                 cursor.commit = number;
-                Line::parse(number, start..cursor.end, text).map_err(|fault| {
+                PhysicalLine::parse(number, start..cursor.end, text).map_err(|fault| {
                     tear = fault.is_tear();
                     let cause = RecordLineFailure::from(fault);
                     io::Error::new(
@@ -246,17 +264,14 @@ pub(super) fn read_lines<R: Read + Seek>(
 }
 
 #[cfg(test)]
-pub(crate) fn commit_line(records: &[Record]) -> Vec<u8> {
-    seal(0, records.iter().map(|record| (AgentId::new(0), record)))
-        .expect("records serialise")
-        .1
+pub(crate) fn commit_line(line: &Line) -> Vec<u8> {
+    seal(0, line).expect("a line serialises").1
 }
 
 #[cfg(test)]
-pub(crate) fn parse_line(line: &[u8]) -> Option<(Sum, Vec<Record>)> {
-    let line = Line::parse(1, 0..line.len() as u64, line).ok()?;
-    let sum = line.0.first.locus().sum();
-    Some((sum, line.0.into_iter().map(Recorded::into_value).collect()))
+pub(crate) fn parse_line(bytes: &[u8]) -> Option<(Sum, Line)> {
+    let line = PhysicalLine::parse(1, 0..bytes.len() as u64, bytes).ok()?;
+    Some((line.sum, line.line))
 }
 
 #[derive(Clone, Debug)]
@@ -349,7 +364,7 @@ enum Storage {
     Unpublished,
     File(Arc<File>),
     #[cfg(test)]
-    Fileless(Vec<Line>),
+    Fileless(Vec<PhysicalLine>),
 }
 
 enum RootSeal {
@@ -386,13 +401,7 @@ impl Inner {
         }
     }
 
-    /// Publish a written line's slices; `place` hands each agent's stepped state back.
-    fn publish(
-        &mut self,
-        slices: NonEmpty<Commit>,
-        mut place: impl FnMut(AgentId) -> Option<ControlState>,
-    ) -> Vec<(Commit, Option<ControlState>)> {
-        let mut projected = Vec::new();
+    fn publish(&mut self, slices: &[Commit]) {
         let mut published = Vec::new();
         let mut usage = Usage::default();
         for slice in slices {
@@ -403,7 +412,6 @@ impl Inner {
                     usage += *delta;
                 }
             }
-            let newborn = place(agent);
             if self.attached.contains(&agent) {
                 published.push(slice.clone());
                 if self.forest.get(agent).is_some_and(|node| !node.is_open()) {
@@ -413,7 +421,6 @@ impl Inner {
                     }
                 }
             }
-            projected.push((slice, newborn));
         }
         if let Some(sink) = &self.sink {
             sink.usage(usage);
@@ -421,7 +428,17 @@ impl Inner {
                 sink.commit(published);
             }
         }
-        projected
+    }
+
+    /// An agent that exists takes no line once it is closed, cut or the run sealed.
+    fn admit(&self, agents: &[AgentId]) -> Result<(), Unavailable> {
+        if agents
+            .iter()
+            .any(|&id| self.forest.get(id).is_some() && !self.writable(id))
+        {
+            return Err(Unavailable::Ended);
+        }
+        Ok(())
     }
 
     fn seal_root(&mut self, root: AgentId, failure: Arc<Failure>) -> Option<ScopeNode> {
@@ -804,28 +821,39 @@ impl Log {
 
     pub(super) fn decide(
         &self,
-        decision: &Decision,
+        decision: Decision,
         held: BTreeMap<AgentId, &mut ControlState>,
-        context: Option<&Context>,
+        context: Option<&mut Context>,
         at: Option<u64>,
     ) -> Result<Vec<(Commit, Option<ControlState>)>, Unavailable> {
-        self.woken(self.write(held, decision.agents(), context, at, |pre| {
-            decision.line(pre)
+        let line = Line::Decision(decision);
+        self.woken(self.write(held, line.agents(), context, at, |_| Ok(line)))
+    }
+
+    pub(super) fn decide_by(
+        &self,
+        agent: AgentId,
+        build: impl FnOnce(&Pre<'_>) -> Result<Decision, Refusal>,
+        held: BTreeMap<AgentId, &mut ControlState>,
+        context: Option<&mut Context>,
+        at: Option<u64>,
+    ) -> Result<Vec<(Commit, Option<ControlState>)>, Unavailable> {
+        self.woken(self.write(held, vec![agent], context, at, |pre| {
+            build(pre).map(Line::Decision)
         }))
     }
 
     pub(super) fn local(
         &self,
         agent: AgentId,
-        records: NonEmpty<Record>,
+        rows: NonEmpty<LocalRow>,
         state: Option<&mut ControlState>,
-        context: Option<&Context>,
+        context: Option<&mut Context>,
         at: Option<u64>,
     ) -> Result<Commit, Unavailable> {
         let held = state.map(|state| (agent, state)).into_iter().collect();
-        let mut slices = self.woken(self.write(held, vec![agent], context, at, |pre| {
-            local_line(agent, records, pre)
-        }))?;
+        let line = Line::Local { agent, rows };
+        let mut slices = self.woken(self.write(held, vec![agent], context, at, |_| Ok(line)))?;
         Ok(slices.pop().expect("a local line has one participant").0)
     }
 
@@ -846,67 +874,116 @@ impl Log {
         })
     }
 
-    /// Build, accept, seal and write one line under the lock. A refusal cuts the
-    /// roots of the `named` agents. Each held agent's state steps in place; an
-    /// agent born on the line returns its opened state.
+    /// Build, apply, seal and write one line under the lock. A refusal cuts the
+    /// roots of the `named` agents and of those the line names. Each held
+    /// agent's state steps in place; an agent born on the line returns its
+    /// opened state beside its slice.
     fn write(
         &self,
         mut held: BTreeMap<AgentId, &mut ControlState>,
-        named: Vec<AgentId>,
-        context: Option<&Context>,
+        mut named: Vec<AgentId>,
+        context: Option<&mut Context>,
         at: Option<u64>,
-        build: impl FnOnce(&Pre<'_>) -> Result<(Entries, Stepped), Refusal>,
+        build: impl FnOnce(&Pre<'_>) -> Result<Line, Refusal>,
     ) -> Result<Vec<(Commit, Option<ControlState>)>, Unavailable> {
         let mut inner = self.lock()?;
         self.health()?;
         if inner.sealed {
             return Err(Unavailable::Ended);
         }
+        inner.admit(&named)?;
         let at = at.unwrap_or_else(now_unix_ms);
         let number = self.next_number(&inner)?;
-        let touched: BTreeSet<_> = named.into_iter().collect();
-        if touched
-            .iter()
-            .any(|&id| inner.forest.get(id).is_some() && !inner.writable(id))
-        {
-            return Err(Unavailable::Ended);
-        }
         let states: BTreeMap<_, _> = held
             .iter()
             .map(|(&id, state)| (id, (**state).clone()))
             .collect();
-        let built = build(&Pre {
+        let pre = Pre {
             number,
             stamp: at,
             forest: &inner.forest,
             states: &states,
-            context,
-        });
-        let (entries, mut stepped) = match built {
-            Ok(built) => built,
-            Err(reason) => return Err(self.cut(inner, &touched, &reason)),
+            context: context.as_deref(),
         };
-        let body = stepped.body.take();
-        let slices = self.write_line(&mut inner, number, at, entries, body, stepped.delta)?;
-        let projected = inner.publish(slices, |agent| match held.get_mut(&agent) {
-            Some(state) => {
-                **state = stepped.states.remove(&agent).expect("a held agent steps");
-                None
+        let line = match build(&pre) {
+            Ok(line) => line,
+            Err(reason) => return Err(self.cut(inner, &named, &reason)),
+        };
+        inner.admit(&line.agents())?;
+        named.extend(line.agents());
+        let stepped = match line.apply(&pre) {
+            Ok(stepped) => stepped,
+            Err(reason) => return Err(self.cut(inner, &named, &reason)),
+        };
+        let body = encode(at, &line)
+            .map_err(|error| self.latch(RecordingStage::Append, io::Error::other(error)))?;
+        let (sum, mut bytes) = enclose(&body);
+        bytes.push(b'\n');
+        let start = inner.written.end;
+        let end = start.checked_add(bytes.len() as u64).ok_or_else(|| {
+            self.latch(
+                RecordingStage::Append,
+                io::Error::other("run log byte offset overflow"),
+            )
+        })?;
+        let line = PhysicalLine {
+            number,
+            bytes: start..end,
+            sum,
+            at_unix_ms: at,
+            line,
+        };
+        let records = line.records();
+        let newborn = line.line.newborn();
+        let transcripts: Vec<_> = records
+            .iter()
+            .filter(|record| Some(record.agent()) != newborn)
+            .filter_map(|record| match record.value() {
+                Record::Transcript(row) => Some(record.with_value(row.clone())),
+                Record::Control(_) | Record::Display(_) | Record::Forensic(_) => None,
+            })
+            .collect();
+        if let Err(reason) = admit_transcripts(&transcripts, context.as_deref()) {
+            return Err(self.cut(inner, &named, &reason));
+        }
+        self.store(&mut inner, &bytes, &line)?;
+        if let Some(context) = context {
+            for row in transcripts {
+                context
+                    .step_transcript(row, None)
+                    .expect("the context admitted its rows");
             }
-            None => stepped.states.remove(&agent),
-        });
+        }
+        inner.written = line.cursor();
+        let slices = slices(records, &inner.forest);
+        inner.forest.install(stepped.delta);
+        let mut born = BTreeMap::new();
+        for (agent, state) in stepped.touched {
+            if let Some(held) = held.get_mut(&agent) {
+                **held = state;
+            } else {
+                let _ = born.insert(agent, state);
+            }
+        }
+        inner.publish(&slices);
         drop(inner);
-        Ok(projected)
+        Ok(slices
+            .into_iter()
+            .map(|slice| {
+                let state = born.remove(&slice.agent());
+                (slice, state)
+            })
+            .collect())
     }
 
     /// A refused line cuts every root it touched, and cancels their work.
     fn cut(
         &self,
         mut inner: MutexGuard<'_, Inner>,
-        touched: &BTreeSet<AgentId>,
+        named: &[AgentId],
         reason: &Refusal,
     ) -> Unavailable {
-        let roots: BTreeSet<_> = touched
+        let roots: BTreeSet<_> = named
             .iter()
             .filter_map(|&id| inner.forest.get(id).map(|node| node.root))
             .collect();
@@ -931,33 +1008,13 @@ impl Log {
         Unavailable::Ended
     }
 
-    /// Seal and write one accepted line, then install its forest delta. `body`
-    /// is the line's encoding if acceptance already computed it.
-    fn write_line(
+    /// Put a sealed line where the run keeps its lines.
+    fn store(
         &self,
         inner: &mut Inner,
-        number: u64,
-        at: u64,
-        entries: Entries,
-        body: Option<Vec<u8>>,
-        delta: ForestDelta,
-    ) -> Result<NonEmpty<Commit>, Unavailable> {
-        let start = inner.written.end;
-        let body = body
-            .map_or_else(
-                || encode(at, entries.iter().map(|(agent, record)| (*agent, record))),
-                Ok,
-            )
-            .map_err(|error| self.latch(RecordingStage::Append, io::Error::other(error)))?;
-        let (sum, mut bytes) = enclose(&body);
-        bytes.push(b'\n');
-        let end = start.checked_add(bytes.len() as u64).ok_or_else(|| {
-            self.latch(
-                RecordingStage::Append,
-                io::Error::other("run log byte offset overflow"),
-            )
-        })?;
-        let line = Line::new(number, start..end, sum, at, entries);
+        bytes: &[u8],
+        line: &PhysicalLine,
+    ) -> Result<(), Unavailable> {
         #[cfg(test)]
         let partial = inner.fail_after.as_mut().map_or(bytes.len(), |remaining| {
             let limit = bytes.len().min(*remaining);
@@ -970,19 +1027,19 @@ impl Log {
             Storage::Unpublished => {
                 let dir = self.dir.as_ref().expect("founding has a held directory");
                 #[cfg(not(any(test, feature = "test-util")))]
-                let publication = dir.publish(RECORD, &bytes, Visibility::Private);
+                let publication = dir.publish(RECORD, bytes, Visibility::Private);
                 #[cfg(any(test, feature = "test-util"))]
                 let publication = ral_core::own::on_publish(
                     || crate::crash::hit(crate::crash::Point::FoundStaged),
                     || crate::crash::hit(crate::crash::Point::FoundPublished),
-                    || dir.publish(RECORD, &bytes, Visibility::Private),
+                    || dir.publish(RECORD, bytes, Visibility::Private),
                 );
                 let file = publication
                     .map_err(|error| self.latch(RecordingStage::Append, error.into()))?;
                 inner.storage = Storage::File(Arc::new(file));
                 inner.certified = line.cursor();
                 #[cfg(any(test, feature = "test-util"))]
-                crate::crash::certified(dir, number, end);
+                crate::crash::certified(dir, line.number, line.bytes.end);
                 #[cfg(test)]
                 let _ = self.sync_count.fetch_add(1, Ordering::Relaxed);
             }
@@ -1005,10 +1062,48 @@ impl Log {
             #[cfg(test)]
             Storage::Fileless(lines) => lines.push(line.clone()),
         }
-        inner.written = line.cursor();
-        let slices = line.project(&inner.forest);
-        inner.forest.install(delta);
-        Ok(slices)
+        Ok(())
+    }
+
+    /// `agent`'s state as replaying the run's lines gives it.
+    #[cfg(test)]
+    pub(super) fn replayed(&self, agent: AgentId) -> ControlState {
+        let (end, memory) = {
+            let inner = self.lock().expect("append lock intact");
+            let memory = match &inner.storage {
+                Storage::Fileless(lines) => lines.clone(),
+                Storage::Unpublished | Storage::File(_) => Vec::new(),
+            };
+            (inner.written.end, memory)
+        };
+        let lines = self.dir.as_ref().map_or(memory, |dir| {
+            read_lines(
+                dir.open(RECORD).expect("the run log opens"),
+                &dir.path().join(RECORD),
+                Cursor::start(),
+                end,
+            )
+            .expect("the run log reads")
+            .map(|line| line.map_err(io::Error::from).expect("a sealed line"))
+            .collect()
+        });
+        let mut forest = Forest::default();
+        let mut states = BTreeMap::<AgentId, ControlState>::new();
+        for line in &lines {
+            let stepped = line
+                .line
+                .apply(&Pre {
+                    number: line.number,
+                    stamp: line.at_unix_ms,
+                    forest: &forest,
+                    states: &states,
+                    context: None,
+                })
+                .expect("the run holds lines that apply");
+            forest.install(stepped.delta);
+            states.extend(stepped.touched);
+        }
+        states.remove(&agent).expect("the run births the agent")
     }
 
     pub(super) fn since(
@@ -1059,7 +1154,7 @@ impl Log {
                 let line = line?;
                 let cursor = line.cursor();
                 let slice = (cursor.commit > prev)
-                    .then(|| line.into_slice(agent, prev))
+                    .then(|| line.slice_for(agent, prev))
                     .flatten();
                 if slice.is_some() {
                     prev = cursor.commit;
@@ -1157,7 +1252,7 @@ impl Snapshot {
         )?;
         let mut prev = 0;
         Ok(lines.flat_map(move |line| match line {
-            Ok(line) => match line.into_slice(agent, prev) {
+            Ok(line) => match line.slice_for(agent, prev) {
                 Some(slice) => {
                     prev = slice.number();
                     slice.into_records().into_iter().map(Ok).collect()
@@ -1169,42 +1264,27 @@ impl Snapshot {
     }
 }
 
-/// One physical-line cache per evidence pass.
+/// Reads one recorded transcript row back by its locus.
 pub(super) struct LocusReader {
     file: File,
-    line: Option<Line>,
 }
 
 impl LocusReader {
     pub(super) fn new(file: File) -> Self {
-        Self { file, line: None }
+        Self { file }
     }
 
     pub(super) fn record(
         &mut self,
         source: AgentId,
         locus: &Locus,
-    ) -> Result<&Recorded<Record>, RecordReadFailure> {
-        let line = match self.line.take() {
-            Some(line)
-                if {
-                    let found = line.records().first.locus();
-                    found.seq().commit() == locus.seq().commit()
-                        && found.bytes() == locus.bytes()
-                        && found.sum() == locus.sum()
-                } =>
-            {
-                line
-            }
-            _ => self.line_at(locus)?,
-        };
+    ) -> Result<Recorded<Transcript>, RecordReadFailure> {
         let number = locus.seq().commit();
         let index = locus.seq().index();
         let record = self
-            .line
-            .insert(line)
+            .line_at(locus)?
             .records()
-            .iter()
+            .into_iter()
             .nth(index)
             .ok_or_else(|| RecordReadFailure::MissingLocusRecord {
                 commit: number.into(),
@@ -1216,13 +1296,15 @@ impl LocusReader {
                 found: record.agent().get().into(),
             });
         }
-        if !matches!(record.value(), Record::Transcript(_)) {
-            return Err(RecordReadFailure::NonTranscriptRecord);
+        match record.value() {
+            Record::Transcript(row) => Ok(record.with_value(row.clone())),
+            Record::Control(_) | Record::Display(_) | Record::Forensic(_) => {
+                Err(RecordReadFailure::NonTranscriptRecord)
+            }
         }
-        Ok(record)
     }
 
-    fn line_at(&mut self, locus: &Locus) -> Result<Line, RecordReadFailure> {
+    fn line_at(&mut self, locus: &Locus) -> Result<PhysicalLine, RecordReadFailure> {
         let number = locus.seq().commit();
         let bytes = locus.bytes();
         let mismatch = || RecordReadFailure::LocusSealMismatch(number.into());
@@ -1245,7 +1327,7 @@ impl LocusReader {
         if sealed.sum != locus.sum() {
             return Err(mismatch());
         }
-        Line::decode(&sealed, number, bytes).map_err(|error| RecordReadFailure::Line {
+        PhysicalLine::decode(&sealed, number, bytes).map_err(|error| RecordReadFailure::Line {
             commit: number.into(),
             cause: error.into(),
         })

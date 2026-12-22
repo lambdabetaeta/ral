@@ -11,28 +11,13 @@ use crate::bus::{AgentAddress, BusReceiver, Ended, FleetBus};
 pub use crate::bus::{Gate, Hold};
 use crate::port::Port;
 use crate::provider::Provider;
+pub use crate::record::Stage;
 use crate::record::{AgentId, AgentLog, PostId, RunLog, SeedKind, recover};
 use ral_core::own::OwnDir;
 use ral_core::process::{AmbientForward, RootCause};
 use ral_core::protocol::RecordedGrants;
 use ral_core::sync::LockExt;
 use std::{io, sync::Arc};
-
-/// Input to stage durably before any owner attends.
-#[derive(Debug)]
-pub enum Stage {
-    Continue,
-    Prompt(String),
-}
-
-impl Stage {
-    pub(crate) fn seed(&self) -> (SeedKind, &str) {
-        match self {
-            Self::Continue => (SeedKind::Continue, "Carry on where you left off."),
-            Self::Prompt(text) => (SeedKind::Prompt, text),
-        }
-    }
-}
 
 /// Owns a fleet and joins the human's children.
 pub struct Host {

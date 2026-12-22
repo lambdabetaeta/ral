@@ -3,18 +3,17 @@
 //! lock gone — each record checked against its [`Locus`] sum before it
 //! is parsed.
 
-use super::state::admissible_prefix;
 use super::table::Item;
 use super::{
-    Body, Context, ItemKind, Linked, Location, Pointer, Span, Turn, chat_messages,
-    not_recorded_refusal_turn, resident_messages,
+    Body, Context, ItemKind, Pointer, Span, Turn, chat_messages, not_recorded_refusal_turn,
+    resident_messages,
 };
 use crate::failure::{ContextFailure, RecordReadFailure};
 use crate::provider::tools::{COMMAND, RAL_TOOL};
 use crate::record::log::LocusReader;
 use crate::record::{
-    AgentId, GrepAnswer, GrepHit, Locus, RECORD, Record, Recorded, Role, Transcript,
-    TranscriptMessage, TranscriptPart, TranscriptTurn, TurnKind,
+    AgentId, GrepAnswer, GrepHit, RECORD, Recorded, Role, Transcript, TranscriptMessage,
+    TranscriptPart, TranscriptTurn, TurnKind,
 };
 use genai::chat::{Binary, BinarySource, ChatMessage, ContentPart, CustomPart, ToolCall};
 use ral_core::own::OwnDir;
@@ -31,20 +30,6 @@ fn open_log(run_dir: &OwnDir) -> Result<LocusReader, RecordReadFailure> {
 
 fn record_name(run_dir: &OwnDir) -> PathBuf {
     run_dir.path().join(RECORD)
-}
-
-fn read_at(
-    reader: &mut LocusReader,
-    source: AgentId,
-    locus: &Locus,
-) -> Result<Recorded<Transcript>, RecordReadFailure> {
-    let record = reader.record(source, locus)?;
-    match record.value() {
-        Record::Transcript(p) => Ok(record.with_value(p.clone())),
-        Record::Control(_) | Record::Display(_) | Record::Forensic(_) => {
-            Err(RecordReadFailure::NonTranscriptRecord)
-        }
-    }
 }
 
 /// Where one turn's records are: in hand, or at the address to read them
@@ -197,44 +182,7 @@ fn read_pointer(
     pointer
         .loci
         .iter()
-        .map(|locus| read_at(reader, pointer.source, locus))
-        .collect()
-}
-
-/// Validate each resident turn before cutting it to the prefix that owes no results.
-pub(in crate::record) fn read_seeds(
-    run_dir: &OwnDir,
-    turns: &[Linked],
-) -> Result<super::Seeds, ContextFailure> {
-    let mut open = None;
-    turns
-        .iter()
-        .filter(|linked| linked.row.location == Location::Resident)
-        .map(|Linked { row, at }| {
-            let mut records = read_pointer(&mut open, run_dir, at).map_err(|cause| {
-                read_back_refusal(row.id, at.source, &record_name(run_dir), cause)
-            })?;
-            let record = || ral_core::text::quote_native(record_name(run_dir).as_os_str());
-            if records.is_empty() {
-                return Err(ContextFailure::EmptyInheritedPointer {
-                    turn: row.id.into(),
-                    source: at.source.get().into(),
-                    record: record(),
-                });
-            }
-            let end = admissible_prefix(&records, (row.id, row.role)).map_err(|recorded| {
-                let seq = recorded.locus().seq();
-                ContextFailure::InadmissibleInheritedRecord {
-                    turn: row.id.into(),
-                    source: at.source.get().into(),
-                    record: record(),
-                    commit: seq.commit().into(),
-                    index: seq.index().into(),
-                }
-            })?;
-            records.truncate(end);
-            Ok(records)
-        })
+        .map(|locus| reader.record(pointer.source, locus))
         .collect()
 }
 
