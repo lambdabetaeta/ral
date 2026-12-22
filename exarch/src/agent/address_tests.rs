@@ -262,7 +262,7 @@ fn orderly_helper_close_withdraws_unread_mail_and_pays_on_the_same_line() {
     helper.close(Cause::Ended, None).unwrap();
     assert_eq!(helper.queued_posts(), []);
     let reader = fleet.log.emitter(helper.id()).reader();
-    let (_, commits) = reader.since(None, 0, None).unwrap();
+    let commits = reader.since(None, 0, None).unwrap();
     let last = commits
         .filter_map(|commit| commit.unwrap().1)
         .last()
@@ -288,7 +288,7 @@ fn recalling_a_roots_unread_human_post_does_not_create_a_reply() {
     let reader = owner.seam().reader();
     let _fleet = owner.fleet.clone();
     drop(owner);
-    let (_, lines) = reader.since(None, 0, None).unwrap();
+    let lines = reader.since(None, 0, None).unwrap();
     assert!(!lines.filter_map(|line| line.unwrap().1).any(|commit| {
         commit
             .records()

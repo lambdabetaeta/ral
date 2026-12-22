@@ -37,7 +37,6 @@ pub(super) fn rows_of(
 #[derive(Debug, Clone)]
 pub struct Born {
     pub cursor: Cursor,
-    pub through: u64,
     pub name: String,
     /// `None` for a root, which opens a session of its own.
     pub parent: Option<AgentId>,
@@ -61,7 +60,6 @@ mod testkit {
         pub(crate) fn for_test(name: &str, parent: Option<AgentId>) -> Self {
             Self {
                 cursor: Cursor::start(),
-                through: 0,
                 name: name.into(),
                 parent,
                 resumed: None,
@@ -80,7 +78,6 @@ mod testkit {
         emit.reader()
             .since(after, 0, None)
             .unwrap()
-            .1
             .filter_map(|step| step.map(|(_, slice)| slice).transpose())
             .collect::<io::Result<_>>()
             .unwrap()
@@ -108,7 +105,7 @@ impl Reader {
         after: Option<Cursor>,
         last_agent: u64,
         until: Option<u64>,
-    ) -> io::Result<(u64, impl Iterator<Item = ReadStep> + use<>)> {
+    ) -> io::Result<impl Iterator<Item = ReadStep> + use<>> {
         self.run.since(self.agent, after, last_agent, until)
     }
 }
@@ -275,6 +272,17 @@ impl Emitter {
     #[cfg(test)]
     pub(crate) fn assert_synced_through(&self, commit: u64) {
         self.run.assert_synced_through(commit);
+    }
+
+    #[cfg(test)]
+    /// The line each sync set out to certify, in order.
+    pub(crate) fn sync_targets(&self) -> Vec<u64> {
+        self.run.sync_targets()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn certified(&self) -> u64 {
+        self.run.certified()
     }
 
     #[cfg(test)]

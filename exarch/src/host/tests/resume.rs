@@ -114,8 +114,14 @@ fn the_host_resumes_a_crashed_run_and_stages_the_interrupted_root() {
     assert_eq!(host.children().len(), 2);
     assert!(born.parent.is_none());
     assert!(born.resumed.unwrap().bytes > 0);
-    assert!(born.through >= seed.get(), "Born certifies the staged seed");
-    assert_eq!(born.through, born.cursor.commit);
+    assert!(
+        born.cursor.commit >= seed.get(),
+        "Born covers the staged seed"
+    );
+    host.fleet
+        .log
+        .emitter(root)
+        .assert_synced_through(born.cursor.commit);
     let crate::port::Signal::Born(second, second_born) = host.feed().recv_timeout(WAIT).unwrap()
     else {
         panic!("the second root attaches before any owner attends");
@@ -123,7 +129,6 @@ fn the_host_resumes_a_crashed_run_and_stages_the_interrupted_root() {
     assert_eq!(second, host.children()[1]);
     assert_eq!(second_born.name, "agent-1");
     assert_eq!(second_born.cursor, born.cursor);
-    assert_eq!(second_born.through, born.through);
     let live = until_settled(&host);
     assert!(live.iter().any(|row| matches!(row, Record::Control(Control::Taken { posts }) if posts.first == seed && posts.rest.is_empty())));
     assert!(live.iter().any(|row| matches!(row, Record::Transcript(Transcript::UserPrompt { voice: record::Voice::Harness, text, .. }) if text == "Carry on where you left off.")));

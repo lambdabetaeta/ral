@@ -174,7 +174,7 @@ fn an_uncertified_payment_and_its_notice_precede_a_racing_follow_up() {
         (*posted, paid)
     });
     let reader = parent.seam().reader();
-    let (_, commits) = reader.since(None, 0, Some(paid)).unwrap();
+    let commits = reader.since(None, 0, Some(paid)).unwrap();
     let commit = commits
         .filter_map(|commit| commit.unwrap().1)
         .last()

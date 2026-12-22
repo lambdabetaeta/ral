@@ -36,7 +36,7 @@ pub(crate) struct Run {
     /// The log's directory, readable without the lock.
     dir: Option<OwnDir>,
     #[cfg(test)]
-    syncs: AtomicU64,
+    syncs: Mutex<Vec<u64>>,
     #[cfg(test)]
     notifications: AtomicU64,
 }
@@ -395,7 +395,7 @@ impl Run {
             publisher,
             dir,
             #[cfg(test)]
-            syncs: AtomicU64::new(0),
+            syncs: Mutex::default(),
             #[cfg(test)]
             notifications: AtomicU64::new(0),
         };
@@ -425,8 +425,8 @@ impl Run {
             )))
         })?;
         let run = Self::new(recovered.log, scope, publisher);
-        let _ = run.syncs.fetch_add(1, Ordering::Relaxed);
         let commit = commits.pop().expect("a founding has one slice");
+        run.syncs.lock_ignore_poison().push(commit.number());
         Ok((run, commit))
     }
 
@@ -535,7 +535,7 @@ impl Run {
         let _syncer = Syncer(self);
         #[cfg(test)]
         {
-            let _ = self.syncs.fetch_add(1, Ordering::Relaxed);
+            self.syncs.lock_ignore_poison().push(reached.commit);
             if let Some(before) = before {
                 before().map_err(|error| self.fail(RecordingStage::Sync, error))?;
             }
@@ -544,7 +544,6 @@ impl Run {
         let mut guard = self.lock()?;
         self.health()?;
         guard.certified = reached;
-        self.publisher.synced(reached.commit);
         drop(guard);
         #[cfg(any(test, feature = "test-util"))]
         if let Some(dir) = &self.dir {
@@ -669,7 +668,6 @@ impl Run {
             agent,
             Born {
                 cursor: guard.log.written(),
-                through: guard.certified.commit,
                 name,
                 parent,
                 resumed,
@@ -722,21 +720,22 @@ impl Run {
         })
     }
 
-    /// The certified line, and `agent`'s slices past `after` up to `until`.
+    /// `agent`'s slices past `after` up to `until`.
     pub(super) fn since(
         &self,
         agent: AgentId,
         after: Option<Cursor>,
         last_agent: u64,
         until: Option<u64>,
-    ) -> io::Result<(u64, impl Iterator<Item = ReadStep> + use<>)> {
+    ) -> io::Result<impl Iterator<Item = ReadStep> + use<>> {
         let guard = self.lock()?;
         self.health()?;
-        let steps = guard.log.since(agent, after, last_agent, until)?;
-        Ok((guard.certified.commit, steps))
+        guard.log.since(agent, after, last_agent, until)
     }
 
+    /// `agent`'s records through a certified line no earlier than its latest.
     pub(super) fn snapshot(&self, agent: AgentId) -> io::Result<Snapshot> {
+        self.certify(self.last(agent)?)?;
         let guard = self.lock()?;
         self.health()?;
         guard.log.snapshot(agent, guard.certified)
@@ -798,7 +797,15 @@ impl Run {
     }
 
     pub(super) fn sync_count(&self) -> u64 {
-        self.syncs.load(Ordering::Relaxed)
+        self.sync_targets().len() as u64
+    }
+
+    pub(super) fn sync_targets(&self) -> Vec<u64> {
+        self.syncs.lock_ignore_poison().clone()
+    }
+
+    pub(super) fn certified(&self) -> u64 {
+        self.lock().expect("run lock intact").certified.commit
     }
 
     pub(super) fn before_sync(&self, before: impl FnOnce() -> io::Result<()> + Send + 'static) {

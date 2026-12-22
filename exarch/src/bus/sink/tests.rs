@@ -4,32 +4,28 @@ use crate::record::{AgentId, Commit, Forensic, NonEmpty, Record, Recorded, Trans
 use ral_core::protocol::RecordedGrants;
 
 #[derive(Default)]
-struct Trace(Vec<(Option<AgentId>, String)>);
+struct Trace(Vec<(AgentId, String)>);
 
 impl Sink for Trace {
     fn born(&mut self, id: AgentId, born: &Born) {
-        self.0.push((Some(id), format!("born {}", born.name)));
+        self.0.push((id, format!("born {}", born.name)));
     }
 
     fn fact(&mut self, id: AgentId, record: &Recorded<Record>) {
         let Record::Forensic(Forensic::SystemNote { text }) = record.value() else {
             panic!("the test commits only system notes")
         };
-        self.0.push((Some(id), text.clone()));
-    }
-
-    fn synced(&mut self, through: u64) {
-        self.0.push((None, format!("synced {through}")));
+        self.0.push((id, text.clone()));
     }
 
     fn transient(&mut self, id: AgentId, transient: &Transient) {
         assert!(matches!(transient, Transient::Boundary));
-        self.0.push((Some(id), "boundary".into()));
+        self.0.push((id, "boundary".into()));
     }
 }
 
 #[test]
-fn accept_routes_birth_sync_commit_records_and_transient_in_feed_order() {
+fn accept_routes_birth_commit_records_and_transient_in_feed_order() {
     let (publisher, feed) = FleetBus::session();
     let id = AgentId::new(0);
     let dir = ral_core::own::OwnDir::for_test("bus-sink").unwrap();
@@ -91,11 +87,10 @@ fn accept_routes_birth_sync_commit_records_and_transient_in_feed_order() {
     assert_eq!(
         trace.0,
         [
-            (Some(id), "born root".into()),
-            (Some(id), "first".into()),
-            (Some(id), "second".into()),
-            (None, format!("synced {}", committed.number())),
-            (Some(id), "boundary".into()),
+            (id, "born root".into()),
+            (id, "first".into()),
+            (id, "second".into()),
+            (id, "boundary".into()),
         ]
     );
 }

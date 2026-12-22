@@ -148,7 +148,7 @@ impl Host {
             .map_err(|error| failed(&mut assembled, error))?;
         check_stop(&fleet.registry).map_err(|error| failed(&mut assembled, error))?;
         let bus = claim_feed(&fleet).map_err(|error| failed(&mut assembled, error))?;
-        // Born carries the watermark covering startup, before any owner can write.
+        // Born carries the cursor covering startup, so nothing before it need stay queued.
         drop(bus.rx().drain_pending());
         assembled
             .activate()

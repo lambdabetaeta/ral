@@ -315,10 +315,9 @@ fn a_failed_s3_reports_the_sync_failure_without_repeating_or_undoing_eviction() 
         append_prompt_and_answer(&mut enquiries.body.log, "one", "answer");
         let dir = enquiries.fleet.launch.run_dir().clone();
         let before = dir.read(crate::record::RECORD).unwrap();
-        let feed = enquiries.observe();
-        drop(feed.rx().drain_pending());
         let recorder = enquiries.body.log.seam();
         let syncs = recorder.sync_count();
+        let certified = recorder.certified();
         recorder.before_sync(|| Err(std::io::Error::other("injected S3 failure")));
 
         let error = enquiries
@@ -344,13 +343,7 @@ fn a_failed_s3_reports_the_sync_failure_without_repeating_or_undoing_eviction() 
             Record::Display(Display::HarnessCall { verb, failed: false, .. }),
             Record::Forensic(Forensic::HarnessResult { .. }),
         ] if eviction.note.as_deref() == Some("kept despite S3") && *verb == EnquiryAction::ContextEvict));
-        assert!(
-            !feed
-                .rx()
-                .drain_pending()
-                .iter()
-                .any(|signal| matches!(signal, Signal::Synced { .. }))
-        );
+        assert_eq!(recorder.certified(), certified);
         let survey = enquiries.ask(Request::Context(Context::Survey)).unwrap();
         assert_eq!(
             str_field(&survey_rows(&survey)[0], "label"),

@@ -13,8 +13,6 @@ use crate::record::{AgentId, Commit, NonEmpty, Transient};
 pub enum Signal {
     /// The attached participants of one line, in publication order.
     Commit(NonEmpty<Commit>),
-    /// Every line of the run through this number has reached stable storage.
-    Synced { through: u64 },
     /// An agent's birth, queued before its attachment.
     Born(AgentId, Born),
     /// A live-only delta — a token, a state, a terminal fault — with no

@@ -8,7 +8,7 @@ use crate::agent::nursery::{Joined, Nursery, Teardown};
 use crate::bus::{AgentAddress, FleetBus, Publisher, Run};
 use crate::enquiry::check_name;
 use crate::failure::{AgentFailure, describe_invalid_agent_name};
-use crate::record::{AgentId, Cause};
+use crate::record::{AgentId, Cause, Unavailable};
 use ral_core::carrier::Disconnect;
 use ral_core::own::OwnDir;
 use ral_core::process::{CancelCause, RootCause, SessionScope};
@@ -413,6 +413,11 @@ impl Registry {
             .into_iter()
             .filter(|address| address.parent().is_none())
             .collect()
+    }
+
+    /// Return once every line through `line` is durable.
+    pub(crate) fn certify(&self, line: u64) -> Result<(), Unavailable> {
+        self.log.get().ok_or(Unavailable::Ended)?.certify(line)
     }
 
     pub(crate) fn exit_root(&self, root: AgentId, cause: Cause) {

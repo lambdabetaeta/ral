@@ -185,11 +185,9 @@ fn a_launched_root_announces_birth_input_and_death_on_the_original_feed() {
     assert_eq!(agent, id);
     assert_eq!(born.parent, None);
     assert_eq!(born.cursor, cursor);
-    assert_eq!(born.through, cursor.commit);
-    assert!(
-        rx.drain_pending().is_empty(),
-        "Born carries the initial watermark"
-    );
+    let recorder = fleet.log.emitter(id);
+    recorder.assert_synced_through(cursor.commit);
+    assert!(rx.drain_pending().is_empty(), "nothing follows the birth");
     let post = handle.steer("first input".into(), None).unwrap();
     let Signal::Commit(slices) = rx.try_recv().unwrap() else {
         panic!("the first input is posted after birth");
@@ -202,29 +200,34 @@ fn a_launched_root_announces_birth_input_and_death_on_the_original_feed() {
     assert!(matches!(posted.values().as_slice(),
         [Record::Control(Control::Posted(post))] if post.text == "first input"
     ));
-    assert!(
-        matches!(rx.try_recv().unwrap(), Signal::Synced { through } if through == posted.number())
-    );
+    recorder.assert_synced_through(posted.number());
     crate::agent::spawn::launch_test(root).unwrap();
     handle.command(Command::Rewrite(Rewrite::Close)).unwrap();
-    assert_eq!(fleet.join_children(), Vec::<String>::new());
-    assert!(fleet.registry.is_empty());
-    assert!(fleet.registry.resolve(handle.name()).is_none());
-    assert!(fleet.registry.name(handle.name()).is_ok());
-    let close = fleet.log.closed_at(id).unwrap();
-    let mut certified = false;
-    let mut deaths = 0;
-    for signal in rx.drain_pending() {
-        match signal {
+    loop {
+        match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
             Signal::Born(agent, _) if agent == id => panic!("the root attaches only once"),
-            Signal::Synced { through } if through == close => certified = true,
             Signal::Transient(agent, Transient::Died { failures, .. }) if agent == id => {
-                assert!(certified, "the close certifies before death is announced");
+                recorder.assert_synced_through(
+                    recorder
+                        .closed_at()
+                        .expect("the close lands before death is announced"),
+                );
                 assert_eq!(failures, [] as [std::string::String; 0]);
-                deaths += 1;
+                break;
             }
             _ => {}
         }
     }
-    assert_eq!(deaths, 1);
+    assert_eq!(fleet.join_children(), Vec::<String>::new());
+    assert!(fleet.registry.is_empty());
+    assert!(fleet.registry.resolve(handle.name()).is_none());
+    assert!(fleet.registry.name(handle.name()).is_ok());
+    assert!(
+        !rx.drain_pending().iter().any(|signal| matches!(
+            signal,
+            Signal::Born(agent, _) | Signal::Transient(agent, Transient::Died { .. })
+                if *agent == id
+        )),
+        "one birth and one death"
+    );
 }

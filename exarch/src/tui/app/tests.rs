@@ -3,7 +3,7 @@ use crate::agent::fleet::Fleet;
 use crate::agent::testkit::{TestAgent, TestAgentSpec, single_input, take_job, test_agent};
 use crate::bus::{FleetBus, Next, Signal, Then, Unit, UsageMeter};
 use crate::record::AgentState;
-use crate::record::Control;
+use crate::record::{Control, Record};
 use crate::tui::palette::READ_W;
 use crate::tui::row::Row;
 use crate::tui::status::StateSpan;
@@ -92,7 +92,6 @@ fn open_exchange(app: &mut App, root: &mut TestAgent) -> crate::bus::Lease {
 
 pub(in crate::tui) fn apply_signal(app: &mut App, rx: &BusReceiver, signal: Signal) {
     match signal {
-        Signal::Synced { through } => app.synced(through),
         Signal::Born(id, born) => app.born(id, &born),
         Signal::Commit(commits) => {
             for commit in &commits {
@@ -128,7 +127,7 @@ fn born(app: &mut App, id: AgentId, name: &str, parent: AgentId) {
     app.born(id, &Born::for_test(name, Some(parent)));
 }
 
-fn text(app: &mut App, id: AgentId) -> String {
+pub(in crate::tui) fn text(app: &mut App, id: AgentId) -> String {
     let w = app
         .tabs
         .scrollback_mut(id)
@@ -335,7 +334,7 @@ fn recording_failure_with_independent_root(poison: bool) {
                 assert!(faults.contains(agent), "the fault precedes Died");
                 assert!(died.insert(*agent));
             }
-            Signal::Commit(_) | Signal::Synced { .. } | Signal::Born(..) => {
+            Signal::Commit(_) | Signal::Born(..) => {
                 panic!("the failed writer published another durable event");
             }
             Signal::Transient(..) => {}
@@ -833,19 +832,24 @@ fn external_editor_chords_return_to_the_loop_without_submitting() {
     assert_eq!(app.prompt_state.prompt_text(), "draft");
 }
 
-#[test]
-fn transcript_clipboard_refuses_provisional_records_and_unrecorded_streams() {
-    let (mut app, _, _root) = app();
-    let id = app.tabs.focused();
+/// Put a recorded answer on the focused tab, and collect what gets copied.
+fn answered(app: &mut App, root: &TestAgent) -> (u64, Arc<std::sync::Mutex<Vec<String>>>) {
+    use crate::record::Display;
+    let answer = Display::Answer {
+        text: "recorded\n".into(),
+    };
+    let line = root
+        .seam()
+        .emit(answer.clone())
+        .unwrap()
+        .locus()
+        .seq()
+        .commit();
     app.commit(&Commit::placeholder(
-        id,
+        app.tabs.focused(),
         0,
-        1,
-        crate::record::NonEmpty::one(crate::record::Record::Display(
-            crate::record::Display::Answer {
-                text: "recorded\\n".into(),
-            },
-        )),
+        line,
+        crate::record::NonEmpty::one(Record::Display(answer)),
     ));
     let copied = Arc::new(std::sync::Mutex::new(Vec::new()));
     let output = copied.clone();
@@ -853,15 +857,34 @@ fn transcript_clipboard_refuses_provisional_records_and_unrecorded_streams() {
         output.lock().unwrap().push(text.to_string());
         Ok(clipboard::Copied::Whole)
     }));
-    app.apply(Effect::Copy("recorded".into()));
-    assert!(copied.lock().unwrap().is_empty());
-    app.synced(1);
+    (line, copied)
+}
+
+#[test]
+fn transcript_clipboard_certifies_records_and_refuses_unrecorded_streams() {
+    let (mut app, _, root) = app();
+    let (line, copied) = answered(&mut app, &root);
     app.apply(Effect::Copy("recorded".into()));
     assert_eq!(*copied.lock().unwrap(), ["recorded"]);
+    root.seam().assert_synced_through(line);
+    let id = app.tabs.focused();
     app.with_scrollback(id, |sb| sb.push_token("unrecorded"));
     app.apply(Effect::Copy("unrecorded".into()));
     assert_eq!(*copied.lock().unwrap(), ["recorded"]);
-    assert!(!app.copy_ready(), "/copy shares the same gate");
+    let refusal = app.copy_ready().expect_err("/copy shares the same gate");
+    assert!(refusal.contains("still streaming"), "{refusal}");
+}
+
+#[test]
+fn transcript_clipboard_refuses_records_that_cannot_be_certified() {
+    let (mut app, _, root) = app();
+    root.seam()
+        .before_sync(|| Err(std::io::Error::other("injected sync failure")));
+    let (_, copied) = answered(&mut app, &root);
+    app.apply(Effect::Copy("recorded".into()));
+    assert!(copied.lock().unwrap().is_empty());
+    let refusal = app.copy_ready().expect_err("/copy shares the same gate");
+    assert!(refusal.contains("could not be certified"), "{refusal}");
 }
 
 fn copy_chords() -> Vec<KeyEvent> {

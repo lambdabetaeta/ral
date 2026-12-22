@@ -276,7 +276,8 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
         ],
     };
     drop(emitter.commit(worker.clone()).unwrap());
-    let (synced, lines) = emitter
+    let synced = emitter.certified();
+    let lines = emitter
         .reader()
         .since(Some(Cursor::before(seen.locus())), 0, None)
         .unwrap();

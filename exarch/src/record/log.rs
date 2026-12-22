@@ -809,16 +809,8 @@ impl Log {
             }))
     }
 
-    /// `agent`'s records through `certified`, once its latest line is among them.
+    /// `agent`'s records through `certified`.
     pub(crate) fn snapshot(&self, agent: AgentId, certified: Cursor) -> io::Result<Snapshot> {
-        if self
-            .node(agent)
-            .is_none_or(|node| node.last > certified.commit)
-        {
-            return Err(io::Error::other(
-                "this agent's transcript is not synced yet; wait for its next boundary, then retry /export",
-            ));
-        }
         let dir = self
             .dir()
             .ok_or_else(|| io::Error::other("no record file is available"))?;

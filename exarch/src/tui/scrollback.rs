@@ -71,7 +71,6 @@ pub(super) struct Scrollback {
     /// Physical position and last slice applied are different across sibling lines.
     cursor: Cursor,
     last_agent: u64,
-    synced: u64,
     job: Option<JobId>,
     /// The chrome a clear, and the first read, open under: a root's session card.
     opening: Option<Card>,
@@ -148,7 +147,6 @@ impl Scrollback {
             log,
             cursor: Cursor::start(),
             last_agent: 0,
-            synced: 0,
             job: None,
             opening,
             offset: 0,
@@ -184,7 +182,7 @@ impl Scrollback {
         let read = self
             .log
             .since(Some(self.cursor), self.last_agent, until)
-            .and_then(|(_, mut lines)| {
+            .and_then(|mut lines| {
                 while self.cursor.end < end {
                     let (cursor, slice) = lines.next().ok_or_else(|| {
                         std::io::Error::other("the record ended before the view's cutoff")
@@ -209,10 +207,6 @@ impl Scrollback {
         update
     }
 
-    pub(super) fn synced(&mut self, through: u64) {
-        self.synced = self.synced.max(through);
-    }
-
     pub(super) fn last_agent(&self) -> u64 {
         self.last_agent
     }
@@ -221,8 +215,9 @@ impl Scrollback {
         self.job
     }
 
-    pub(super) fn copy_ready(&self) -> bool {
-        self.answer.is_empty() && self.thinking_line.is_empty() && self.last_agent <= self.synced
+    /// Whether an open line is on screen that no record holds yet.
+    pub(super) fn streaming(&self) -> bool {
+        !self.answer.is_empty() || !self.thinking_line.is_empty()
     }
 
     pub(super) fn reader(&self) -> &Reader {

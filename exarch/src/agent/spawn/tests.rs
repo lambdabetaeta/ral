@@ -346,7 +346,7 @@ fn queued_resources_runs_before_a_failed_rest_sync() {
 }
 
 #[test]
-fn failed_close_certification_keeps_the_old_watermark_and_reaches_died_and_join() {
+fn failed_close_certification_certifies_nothing_new_and_reaches_died_and_join() {
     let agent = trunk(false);
     let feed = observe(&agent);
     let recorder = agent.seam().clone();
@@ -355,7 +355,7 @@ fn failed_close_certification_keeps_the_old_watermark_and_reaches_died_and_join(
         .address()
         .command(Command::Rewrite(Rewrite::Close))
         .unwrap();
-    let (before, _) = recorder.reader().since(None, 0, None).unwrap();
+    let before = recorder.certified();
     assert_eq!(before, post.get());
     let fleet = agent.fleet.clone();
     let paid = recorder.sync_count();
@@ -376,11 +376,7 @@ fn failed_close_certification_keeps_the_old_watermark_and_reaches_died_and_join(
         Signal::Transient(died_id, Transient::Died { reason: Cause::Recording(_), failures: reported }),
     ] if slices.rest.is_empty() && slices.first.agent() == id && slices.first.number() == before + 1
         && *fault_id == id && *died_id == id && text.contains("close sync failed") && *reported == failures));
-    assert!(
-        !signals
-            .iter()
-            .any(|signal| matches!(signal, Signal::Synced { .. }))
-    );
+    assert_eq!(recorder.certified(), before);
     let dir = fleet.launch.run_dir();
     let saved = recover::scan(dir.open(RECORD).unwrap(), dir).unwrap();
     assert_eq!(
@@ -397,7 +393,7 @@ fn dropping_an_open_owner_neither_closes_nor_flushes_its_dirty_tail() {
     let fleet = agent.fleet.clone();
     let recorder = agent.seam().clone();
     let id = agent.id();
-    let (before, _) = recorder.reader().since(None, 0, None).unwrap();
+    let before = recorder.certified();
     let dirty = recorder
         .emit(Forensic::SystemNote {
             text: "unsynced".into(),
@@ -413,7 +409,7 @@ fn dropping_an_open_owner_neither_closes_nor_flushes_its_dirty_tail() {
     assert!(!address.is_live());
     assert_eq!(fleet.log.closed_at(id), None);
     assert_eq!(fleet.log.written().unwrap(), cursor);
-    assert_eq!(recorder.reader().since(None, 0, None).unwrap().0, before);
+    assert_eq!(recorder.certified(), before);
     assert_eq!(recorder.sync_count(), paid);
 }
 
@@ -481,7 +477,7 @@ fn a_panicking_root_cuts_without_certifying_its_error_row() {
     let agent = trunk(false);
     panic_on_run(&agent);
     let recorder = agent.seam().clone();
-    let (before, _) = recorder.reader().since(None, 0, None).unwrap();
+    let before = recorder.certified();
     let host = host(agent);
     let id = host.children()[0];
     let deadline = Instant::now() + WAIT;
@@ -490,20 +486,17 @@ fn a_panicking_root_cuts_without_certifying_its_error_row() {
             .feed()
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .expect("root publishes its failure");
-        match signal {
-            Signal::Transient(
-                agent,
-                Transient::Died {
-                    reason: Cause::Panicked(text),
-                    failures,
-                },
-            ) => {
-                assert_eq!(agent, id);
-                assert!(text.starts_with(WORKER_PANIC_PREFIX));
-                break failures;
-            }
-            Signal::Synced { .. } => panic!("a cut must not certify a new line"),
-            _ => (),
+        if let Signal::Transient(
+            agent,
+            Transient::Died {
+                reason: Cause::Panicked(text),
+                failures,
+            },
+        ) = signal
+        {
+            assert_eq!(agent, id);
+            assert!(text.starts_with(WORKER_PANIC_PREFIX));
+            break failures;
         }
     };
     assert!(
@@ -511,7 +504,7 @@ fn a_panicking_root_cuts_without_certifying_its_error_row() {
             .iter()
             .any(|failure| failure.contains(WORKER_PANIC_PREFIX))
     );
-    assert_eq!(recorder.reader().since(None, 0, None).unwrap().0, before);
+    assert_eq!(recorder.certified(), before);
     let commits = commits_after(&recorder, None);
     let last = commits.last().unwrap();
     assert_eq!(last.number(), before + 1);

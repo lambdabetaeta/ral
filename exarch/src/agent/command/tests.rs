@@ -59,7 +59,7 @@ fn take(session: &mut Agent, command: Command) -> (PostId, u64, Vec<Commit>) {
             .is_none()
     );
     drop(hand);
-    let (_, tail) = reader.since(Some(posted), post.get(), None).unwrap();
+    let tail = reader.since(Some(posted), post.get(), None).unwrap();
     (
         post,
         session.seam().sync_count() - before,
@@ -69,7 +69,7 @@ fn take(session: &mut Agent, command: Command) -> (PostId, u64, Vec<Commit>) {
     )
 }
 
-/// Checks the two successive command lines and returns the clear outcome and watermarks.
+/// Checks the two successive command lines and returns the clear outcome and the lines synced to.
 fn clear_then_close(session: Agent) -> (Commit, Vec<u64>) {
     let handle = session.address();
     let clear = handle.command(Command::Rewrite(Rewrite::Clear)).unwrap();
@@ -108,26 +108,24 @@ fn clear_then_close(session: Agent) -> (Commit, Vec<u64>) {
     assert!(matches!(closed.values().as_slice(), [
         Record::Control(Control::Taken { posts }), Record::Control(Control::SessionClosed),
     ] if posts.iter().copied().eq([close])));
-    let watermarks: Vec<_> = signals
-        .iter()
-        .filter_map(|signal| match signal {
-            Signal::Synced { through } => Some(*through),
-            _ => None,
-        })
+    let syncs: Vec<_> = recorder
+        .sync_targets()
+        .into_iter()
+        .skip(usize::try_from(before).unwrap())
         .collect();
-    assert_eq!(watermarks.last(), Some(&closed.number()));
-    assert_eq!(recorder.sync_count() - before, watermarks.len() as u64);
+    assert_eq!(syncs.last(), Some(&closed.number()));
+    recorder.assert_synced_through(closed.number());
     assert_eq!(
         recorder.run().written().unwrap(),
         Cursor::start().past(closed)
     );
     assert!(recorder.reader().snapshot().is_ok());
-    (cleared.clone(), watermarks)
+    (cleared.clone(), syncs)
 }
 
 #[test]
 fn clear_and_close_commit_each_take_with_its_effect() {
-    let (cleared, watermarks) = clear_then_close(Agent::for_test("system").unwrap());
+    let (cleared, syncs) = clear_then_close(Agent::for_test("system").unwrap());
     assert!(matches!(
         &cleared.values()[1..],
         [
@@ -135,11 +133,7 @@ fn clear_and_close_commit_each_take_with_its_effect() {
             Record::Transcript(Transcript::Cleared)
         ]
     ));
-    assert_eq!(
-        watermarks,
-        [cleared.number(), cleared.number() + 1],
-        "S7 and S6"
-    );
+    assert_eq!(syncs, [cleared.number(), cleared.number() + 1], "S7 and S6");
 }
 
 #[test]
@@ -323,8 +317,9 @@ fn a_model_command_records_its_outcome_on_the_take_line_and_syncs_only_success()
         let rx = feed.rx();
         let founded = session.seam().run().written().unwrap();
         assert!(matches!(rx.try_recv().unwrap(), Signal::Born(id, born)
-            if id == session.id() && born.cursor == founded && born.through == founded.commit));
-        assert!(rx.try_recv().is_err(), "no initial Synced beside Born");
+            if id == session.id() && born.cursor == founded));
+        session.seam().assert_synced_through(founded.commit);
+        assert!(rx.try_recv().is_err(), "nothing follows Born");
         let pick = routed_pick();
         let old = session.body.client.selected().clone();
         let (post, syncs, commits) = take(&mut session, Command::Model(pick.clone()));
@@ -341,10 +336,11 @@ fn a_model_command_records_its_outcome_on_the_take_line_and_syncs_only_success()
             assert!(
                 matches!(outcome, Record::Control(Control::ModelChanged { selected }) if is_pick(selected, &pick))
             );
-            assert!(
-                matches!(signals.as_slice(), [Signal::Commit(..), Signal::Synced { .. }, Signal::Commit(..), Signal::Synced { through, .. }]
-                if *through == commit.number())
-            );
+            assert!(matches!(
+                signals.as_slice(),
+                [Signal::Commit(..), Signal::Commit(..)]
+            ));
+            assert_eq!(session.seam().sync_targets().last(), Some(&commit.number()));
             assert_eq!(syncs, 1, "S4");
             assert!(is_pick(session.body.client.selected(), &pick));
         } else {
@@ -353,12 +349,10 @@ fn a_model_command_records_its_outcome_on_the_take_line_and_syncs_only_success()
             );
             assert!(matches!(
                 signals.as_slice(),
-                [
-                    Signal::Commit(..),
-                    Signal::Synced { .. },
-                    Signal::Commit(..)
-                ]
+                [Signal::Commit(..), Signal::Commit(..)]
             ));
+            session.seam().assert_synced_through(post.get());
+            assert!(session.seam().certified() < commit.number());
             assert_eq!(syncs, 0);
             assert_eq!(session.body.client.selected(), &old);
         }

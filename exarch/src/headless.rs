@@ -9,7 +9,7 @@ use crate::provider::{Provider, Usage};
 use crate::record::fault::Remedy;
 use crate::record::{
     self, AgentId, Blocks, Cause, Control, Delta, Member, PostId, Record, Recorded, Status,
-    Transient,
+    Transient, Unavailable,
 };
 use crate::shell_eval::user_json;
 use ral_core::{data::FOValue, own::OwnDir};
@@ -47,7 +47,6 @@ pub struct Headless<'a> {
     ended_with_newline: bool,
     fold: Blocks,
     seed: Option<Seed>,
-    synced: u64,
     death: Option<(Cause, Vec<String>)>,
 }
 
@@ -79,7 +78,6 @@ impl<'a> Headless<'a> {
             ended_with_newline: false,
             fold: Blocks::default(),
             seed: None,
-            synced: 0,
             death: None,
         }
     }
@@ -114,7 +112,7 @@ impl<'a> Headless<'a> {
             p.model(),
             info.profile
         );
-        let mut r = self.attend(feed);
+        let mut r = self.attend(feed, port);
         self.usage = port.usage();
         let elapsed = self.started.elapsed();
         // A write failure here (e.g. a closed pipe) must not report as the clean
@@ -150,14 +148,12 @@ impl<'a> Headless<'a> {
         r
     }
 
-    fn attend(&mut self, feed: &BusReceiver) -> Result<(), String> {
+    fn attend(&mut self, feed: &BusReceiver, port: &Port) -> Result<(), String> {
         let first = feed
             .recv()
             .map_err(|_| "the event feed closed before the root's birth")?;
         match first {
-            Signal::Born(id, born) if id == self.root_id && born.parent.is_none() => {
-                self.synced(born.through);
-            }
+            Signal::Born(id, born) if id == self.root_id && born.parent.is_none() => {}
             _ => return Err("the first signal of a run was not its root's birth".into()),
         }
         while !self.finished() {
@@ -166,25 +162,28 @@ impl<'a> Headless<'a> {
                 .map_err(|_| "the event feed closed before a certified reply")?;
             self.accept(signal);
         }
-        self.verdict()
+        self.verdict(|line| port.certify(line))
     }
 
     fn finished(&self) -> bool {
-        matches!(&self.seed, Some(Seed::Settled(commit, _)) if *commit <= self.synced)
-            || matches!(self.seed, Some(Seed::Withdrawn))
-            || self.death.is_some()
+        matches!(self.seed, Some(Seed::Settled(..) | Seed::Withdrawn)) || self.death.is_some()
     }
 
-    fn verdict(&mut self) -> Result<(), String> {
+    fn verdict(
+        &mut self,
+        certify: impl FnOnce(u64) -> Result<(), Unavailable>,
+    ) -> Result<(), String> {
         let result = match self.seed.take() {
-            Some(Seed::Settled(commit, status)) if commit <= self.synced => match status {
-                Status::Replied(value) => {
-                    self.reply = Some(value);
-                    Ok(())
-                }
-                Status::Failed(reason) => Err(reason.to_string()),
-                Status::Stopped => Err("the agent was stopped".into()),
-            },
+            Some(Seed::Settled(line, status)) => certify(line)
+                .map_err(|why| format!("the reply was recorded but could not be certified: {why}"))
+                .and_then(|()| match status {
+                    Status::Replied(value) => {
+                        self.reply = Some(value);
+                        Ok(())
+                    }
+                    Status::Failed(reason) => Err(reason.to_string()),
+                    Status::Stopped => Err("the agent was stopped".into()),
+                }),
             Some(Seed::Withdrawn) => {
                 Err("the staged prompt was withdrawn before it was taken".into())
             }
@@ -352,10 +351,6 @@ impl Sink for Headless<'_> {
             }
             _ => {}
         }
-    }
-
-    fn synced(&mut self, through: u64) {
-        self.synced = self.synced.max(through);
     }
 
     fn transient(&mut self, id: AgentId, t: &Transient) {

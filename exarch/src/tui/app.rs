@@ -19,14 +19,14 @@ use crate::SessionInfo;
 use crate::card::Card;
 use crate::port::{Born, BusReceiver, Command, Port, Read, Rewrite};
 use crate::provider::{Bureau, Usage};
-use crate::record::{AgentId, Commit, Control, Record, Resumed, Transient};
+use crate::record::{AgentId, Commit, Resumed, Transient};
 use clipboard::Clipboard;
 use ral_core::own::OwnDir;
 
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use std::{collections::VecDeque, sync::mpsc, time::Duration};
+use std::{sync::mpsc, time::Duration};
 
 /// Rows one wheel notch, or one edge-drag step, scrolls; paging keys instead
 /// move a frame height, measured per-keystroke off the last drawn content.
@@ -155,8 +155,6 @@ pub(crate) struct App {
     opening: Card,
     /// Where a landed model switch is saved.
     pub(super) project: Result<OwnDir, String>,
-    synced: u64,
-    pending_models: VecDeque<Commit>,
     /// Modal in behaviour — [`Self::key`] hands it every key — and in
     /// rendering: drawn last, over the dimmed session.
     pub(super) overlay: Option<Overlay>,
@@ -201,8 +199,6 @@ impl App {
         let mut app = Self {
             tabs: Tabs::new(first, born, port, Some(opening.clone())),
             project,
-            synced: born.through,
-            pending_models: VecDeque::new(),
             prompt_state: prompt,
             opening,
             overlay: None,
@@ -356,43 +352,23 @@ impl App {
                 self.gesture.clear();
             }
         }
-        if landed
-            && commit.records().iter().any(|record| {
-                matches!(
-                    record.value(),
-                    Record::Control(Control::ModelChanged { .. })
-                )
-            })
-        {
-            self.pending_models.push_back(commit.clone());
-        }
-        self.persist_synced_models();
-    }
-
-    pub(super) fn synced(&mut self, through: u64) {
-        self.synced = self.synced.max(through);
-        self.tabs.synced(self.synced);
-        self.persist_synced_models();
-    }
-
-    fn persist_synced_models(&mut self) {
-        while self
-            .pending_models
-            .front()
-            .is_some_and(|commit| commit.number() <= self.synced)
-        {
-            let commit = self
-                .pending_models
-                .pop_front()
-                .expect("the front was covered");
-            model_picker::persist_landed(self, &commit);
+        if landed {
+            model_picker::persist_landed(self, commit);
         }
     }
 
-    pub(super) fn copy_ready(&self) -> bool {
-        self.tabs
+    /// Certify the focused pane's records, so that a copy releases nothing provisional.
+    pub(super) fn copy_ready(&self) -> Result<(), String> {
+        let pane = self
+            .tabs
             .focused_scrollback()
-            .is_some_and(Scrollback::copy_ready)
+            .ok_or("this tab has no transcript to copy from")?;
+        if pane.streaming() {
+            return Err("the answer is still streaming; copy it once it has finished".into());
+        }
+        self.tabs.port().certify(pane.last_agent()).map_err(|why| {
+            format!("nothing was copied, as the transcript could not be certified: {why}")
+        })
     }
 
     /// Open the newborn's tab — a root's under the session card — and mirror
@@ -405,7 +381,6 @@ impl App {
     }
 
     fn welcome(&mut self, id: AgentId, born: &Born) {
-        self.synced(born.through);
         if let Some(Resumed { turn, bytes }) = born.resumed {
             self.with_scrollback(id, |sb| sb.recall(bytes));
             self.push_note(
@@ -860,8 +835,8 @@ impl App {
                 }
             }
             Effect::Copy(text) => {
-                if !self.copy_ready() {
-                    self.push_error(f, "transcript is not synced yet; wait for the agent's next boundary before copying");
+                if let Err(why) = self.copy_ready() {
+                    self.push_error(f, &why);
                     return;
                 }
                 let sent = match self.copy_text(&text) {

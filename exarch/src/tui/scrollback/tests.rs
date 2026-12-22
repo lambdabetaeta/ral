@@ -444,7 +444,7 @@ fn a_late_mirror_catches_up_across_multi_record_commits() {
 }
 
 #[test]
-fn recall_crosses_sibling_only_lines_without_waiting_for_their_watermark() {
+fn recall_crosses_sibling_only_lines() {
     use crate::agent::testkit::{human_child, trunk};
     use crate::record::Memory;
 
@@ -460,9 +460,6 @@ fn recall_crosses_sibling_only_lines_without_waiting_for_their_watermark() {
     assert_eq!(sb.cursor, at(&sibling_tail));
     assert_eq!(sb.last_agent(), root_slice.number());
     assert!(!text(&mut sb).contains("sibling-only"));
-    assert!(!sb.copy_ready());
-    sb.synced(root_slice.number());
-    assert!(sb.copy_ready());
 }
 
 /// A `/clear` drops what the mirror held, draws the opening again, and

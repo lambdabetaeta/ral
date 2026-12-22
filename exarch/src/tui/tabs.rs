@@ -408,12 +408,6 @@ impl Tabs {
         self.scrollback(self.focused())
     }
 
-    pub(super) fn synced(&mut self, through: u64) {
-        for sb in self.tabs.iter_mut().filter_map(Tab::scrollback_mut) {
-            sb.synced(through);
-        }
-    }
-
     /// Rows in the bar — not the tab count, which outlives them.
     pub(super) fn len(&self) -> usize {
         self.tabs.iter().filter(|t| t.in_bar()).count()

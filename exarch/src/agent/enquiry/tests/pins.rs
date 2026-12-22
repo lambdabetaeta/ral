@@ -228,7 +228,7 @@ fn live_surfaces_record_their_seam_twins() {
                     Transient::Unpin { key } if key == "tasks" => "unpin",
                     _ => continue,
                 }),
-                Signal::Born(..) | Signal::Synced { .. } => {}
+                Signal::Born(..) => {}
             }
         }
         assert_eq!(

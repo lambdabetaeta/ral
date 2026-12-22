@@ -185,16 +185,18 @@ fn apply_model_switch(app: &mut App, tab: AgentId, pick: Pick) {
     }
 }
 
-/// A switch that landed is the selection the next launch opens on.
+/// A switch that landed is the selection the next launch opens on, once certified.
 pub(super) fn persist_landed(app: &mut App, commit: &Commit) {
     for saved in commit.records().iter().filter_map(|r| match r.value() {
         Record::Control(control) => control.switched_to(),
         _ => None,
     }) {
         let persisted = app
-            .project
-            .as_ref()
-            .map_err(Clone::clone)
+            .tabs
+            .port()
+            .certify(commit.number())
+            .map_err(|why| why.to_string())
+            .and_then(|()| app.project.as_ref().map_err(Clone::clone))
             .and_then(|project| state::save(project, &saved));
         if let Err(e) = persisted {
             app.push_error(

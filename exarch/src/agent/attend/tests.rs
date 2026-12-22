@@ -314,9 +314,7 @@ fn resume_rebooks_on_one_line_and_one_sync_per_booking() {
         assert!(matches!(commit.values().as_slice(), [
             Record::Control(Control::Scheduled { label, schedule }), Record::Forensic(Forensic::SystemNote { .. }),
         ] if label == RESUME_LABEL && schedule.origin == ScheduleOrigin::ProviderReset && schedule.next_unix_ms == u64::try_from(at.as_millisecond()).unwrap()));
-        assert!(
-            matches!(rx.try_recv().unwrap(), Signal::Synced { through } if through == commit.number())
-        );
+        assert_eq!(agent.seam().sync_targets().last(), Some(&commit.number()));
         let booked = *booking.get_or_insert_with(|| commit.number());
         assert_eq!(
             agent

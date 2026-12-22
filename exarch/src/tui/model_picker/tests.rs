@@ -101,7 +101,6 @@ fn persistence_tracks_each_delivered_record_including_via() {
     assert!(!project.path().join("state.json").exists());
 
     app.commit(&first_commit);
-    app.synced(first_commit.number());
     assert_eq!(
         state::load(&project),
         Some(state::State {
@@ -114,7 +113,6 @@ fn persistence_tracks_each_delivered_record_including_via() {
     );
 
     app.commit(&second_commit);
-    app.synced(second_commit.number());
     assert_eq!(
         state::load(&project),
         Some(state::State {
@@ -128,27 +126,42 @@ fn persistence_tracks_each_delivered_record_including_via() {
 }
 
 #[test]
-fn live_model_persistence_waits_for_the_exact_record_watermark() {
-    let (mut app, _, _) = crate::tui::app::tests::app();
-    let project = OwnDir::for_test("model-watermark").unwrap();
-    app.project = Ok((*project).clone());
-    let id = app.tabs.focused();
-    let selected = crate::provider::Selected::for_test("exact-live-selection");
-    let commit = Commit::placeholder(
-        id,
-        0,
-        2,
-        crate::record::NonEmpty::one(Record::Control(Control::ModelChanged { selected })),
-    );
-    app.commit(&commit);
-    app.synced(1);
-    assert_eq!(state::load(&project), None);
-    app.synced(2);
-    assert_eq!(state::load(&project).unwrap().model, "exact-live-selection");
+fn a_model_choice_is_saved_only_after_its_line_is_certified() {
+    for fails in [true, false] {
+        let (mut app, _feed, root) = crate::tui::app::tests::app();
+        let project = OwnDir::for_test("model-certified").unwrap();
+        app.project = Ok((*project).clone());
+        let id = app.tabs.focused();
+        let recorder = root.seam();
+        if fails {
+            recorder.before_sync(|| Err(std::io::Error::other("injected sync failure")));
+        }
+        let line = recorder
+            .emit(Forensic::Cancelled)
+            .unwrap()
+            .locus()
+            .seq()
+            .commit();
+        let selected = crate::provider::Selected::for_test("exact-live-selection");
+        app.commit(&Commit::placeholder(
+            id,
+            0,
+            line,
+            crate::record::NonEmpty::one(Record::Control(Control::ModelChanged { selected })),
+        ));
+        if fails {
+            assert_eq!(state::load(&project), None);
+            let shown = crate::tui::app::tests::text(&mut app, id);
+            assert!(shown.contains("could not persist selection"), "{shown}");
+        } else {
+            assert_eq!(state::load(&project).unwrap().model, "exact-live-selection");
+            recorder.assert_synced_through(line);
+        }
+    }
 }
 
 #[test]
-fn catching_up_a_synced_model_change_never_persists_it_as_a_live_choice() {
+fn catching_up_a_recorded_model_change_never_persists_it_as_a_live_choice() {
     use crate::port::Born;
     use crate::record::{Cursor, Resumed};
     let project = OwnDir::for_test("model-catchup-no-save").unwrap();
@@ -181,7 +194,6 @@ fn catching_up_a_synced_model_change_never_persists_it_as_a_live_choice() {
         let later = Born {
             cursor,
             resumed,
-            through: cursor.commit,
             ..born.clone()
         };
         let (mut view, _, _) = crate::tui::app::tests::app_born(&later);

@@ -289,7 +289,7 @@ fn a_queued_report_survives_its_join_and_shares_the_payment_line() {
     join(&mut parent.body, handle.id());
     assert!(!parent.body.nursery.holds(handle.id()));
     assert!(parent.body.nursery.contains(handle.id()));
-    let (_, commits) = reader.since(None, 0, Some(line)).unwrap();
+    let commits = reader.since(None, 0, Some(line)).unwrap();
     let projected = commits
         .filter_map(|commit| commit.unwrap().1)
         .last()

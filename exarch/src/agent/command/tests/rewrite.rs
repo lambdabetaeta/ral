@@ -25,11 +25,11 @@ fn owe_a_tool_result(session: &mut Agent) {
 fn a_refused_clear_reports_on_its_take_line_without_its_own_sync() {
     let mut session = Agent::for_test("system").unwrap();
     owe_a_tool_result(&mut session);
-    let (refusal, watermarks) = clear_then_close(session);
+    let (refusal, syncs) = clear_then_close(session);
     assert!(
         matches!(&refusal.values()[1..], [Record::Forensic(Forensic::Error { text })] if text.starts_with("cannot clear:"))
     );
-    assert_eq!(watermarks, [refusal.number() + 1], "only the close pays S6");
+    assert_eq!(syncs, [refusal.number() + 1], "only the close pays S6");
 }
 
 /// Returns /evict's single, unsynced take-and-outcome line.

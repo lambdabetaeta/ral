@@ -190,15 +190,15 @@ fn inactive_export_refuses_record_links_and_special_files() {
 }
 
 #[test]
-fn live_snapshot_requires_the_agent_watermark_and_excludes_later_rows() {
+fn live_snapshot_certifies_what_it_reads_and_excludes_later_rows() {
     use crate::agent::testkit::{close_exchange, trunk};
     let mut agent = trunk(false);
     close_exchange(&mut agent, "first", "reply");
     let recorder = agent.seam();
     let reader = recorder.reader();
-    assert!(reader.snapshot().is_err());
-    recorder.certify().unwrap();
+    assert!(!recorder.is_synced());
     let snapshot = reader.snapshot().unwrap();
+    assert!(recorder.is_synced());
     let _later = recorder
         .emit(Display::Answer {
             text: "not in snapshot\n".into(),
@@ -208,7 +208,9 @@ fn live_snapshot_requires_the_agent_watermark_and_excludes_later_rows() {
     export(&snapshot, &mut out).unwrap();
     let text = String::from_utf8(out).unwrap();
     assert!(text.contains("first") && !text.contains("not in snapshot"));
-    assert!(reader.snapshot().is_err());
+    let mut out = Vec::new();
+    export(&reader.snapshot().unwrap(), &mut out).unwrap();
+    assert!(String::from_utf8(out).unwrap().contains("not in snapshot"));
 }
 
 #[test]

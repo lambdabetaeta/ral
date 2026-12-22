@@ -171,6 +171,15 @@ impl Port {
         Ok(())
     }
 
+    /// Return once record line `line` is durable, whether or not its agent lives. A front
+    /// end asks this before it releases a result that rests on the line.
+    ///
+    /// # Errors
+    /// The line could not be certified.
+    pub fn certify(&self, line: u64) -> Result<(), Unavailable> {
+        self.registry.certify(line)
+    }
+
     /// This run's spend, metered at the seam.
     pub fn usage(&self) -> Usage {
         self.meter.total()

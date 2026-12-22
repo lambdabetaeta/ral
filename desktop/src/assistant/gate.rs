@@ -23,6 +23,8 @@ pub(crate) trait Seat {
     fn feed(&self) -> &BusReceiver;
     /// The window's sentence for a lost engine.
     fn engine_lost(&self, cause: &Disconnect) -> String;
+    /// Return once record line `line` is durable.
+    fn certify(&self, line: u64) -> Result<(), String>;
     /// Admit the next job.
     fn release(&self) -> Result<(), String>;
     /// Withdraw an unused release; `None` once the root has ended.
@@ -178,8 +180,6 @@ pub(crate) fn run<S: Seat>(
     sink: &mut impl Sink,
 ) -> Result<(), bool> {
     let root = seat.root();
-    let mut synced = 0;
-    let mut pending = None;
     let mut release = Release::Shut;
     let mut told = Some(UNTOLD);
     let mut shell = Shell::Original;
@@ -187,8 +187,7 @@ pub(crate) fn run<S: Seat>(
     let mut ready = None;
     let mut rewinding = None;
     loop {
-        if pending.is_none()
-            && rewinding.is_none()
+        if rewinding.is_none()
             && let Err(failure) = tend(
                 seat,
                 stage,
@@ -230,13 +229,13 @@ pub(crate) fn run<S: Seat>(
         }
         let root_died =
             matches!(&sig, Signal::Transient(id, Transient::Died { .. }) if *id == root);
-        observe_watermark(&sig, &mut synced);
         if let Signal::Transient(id, Transient::ExchangeEnded) = &sig
             && *id == root
             && note == Note::Heard
         {
             note = Note::Read;
         }
+        let mut settlement = None;
         if let Signal::Commit(commits) = &sig
             && let Some(commit) = commits.iter().find(|commit| commit.agent() == root)
         {
@@ -249,7 +248,7 @@ pub(crate) fn run<S: Seat>(
                         }
                     }
                     Record::Control(Control::JobSettled { job, stopped }) => {
-                        pending = Some((commit.number(), *job, *stopped));
+                        settlement = Some((commit.number(), *job, *stopped));
                     }
                     Record::Control(Control::ModelChanged { selected }) => {
                         stage.model_changed(selected.clone());
@@ -300,11 +299,16 @@ pub(crate) fn run<S: Seat>(
             void(seat, stage, ENDED);
             return Err(false);
         }
-        if let Some((commit, job, stopped)) = pending
-            && commit <= synced
-        {
-            pending = None;
-            if let Some(message) = drain_failures(seat, root, sink, &mut synced) {
+        if let Some((line, job, stopped)) = settlement {
+            if let Err(why) = seat.certify(line) {
+                stage.failure(format!(
+                    "The job was recorded but could not be certified, so its changes were not \
+                     reviewed: {why}"
+                ));
+                void(seat, stage, ENDED);
+                return Err(true);
+            }
+            if let Some(message) = drain_failures(seat, root, sink) {
                 stage.failure(message);
                 void(seat, stage, ENDED);
                 return Err(true);
@@ -317,7 +321,7 @@ pub(crate) fn run<S: Seat>(
                 note = Note::Unheard;
             }
             seat.settled();
-            if let Some(message) = drain_failures(seat, root, sink, &mut synced) {
+            if let Some(message) = drain_failures(seat, root, sink) {
                 stage.failure(message);
                 void(seat, stage, ENDED);
                 return Err(true);
@@ -423,22 +427,8 @@ fn terminal_failure(
     }
 }
 
-fn observe_watermark(signal: &Signal, synced: &mut u64) {
-    let through = match signal {
-        Signal::Synced { through } => *through,
-        Signal::Born(_, born) => born.through,
-        Signal::Commit(_) | Signal::Transient(..) => return,
-    };
-    *synced = (*synced).max(through);
-}
-
-fn drain_failures(
-    seat: &impl Seat,
-    root: AgentId,
-    sink: &mut impl Sink,
-    synced: &mut u64,
-) -> Option<String> {
-    snapshot_failure(seat.feed().drain_pending(), root, sink, synced, |cause| {
+fn drain_failures(seat: &impl Seat, root: AgentId, sink: &mut impl Sink) -> Option<String> {
+    snapshot_failure(seat.feed().drain_pending(), root, sink, |cause| {
         seat.engine_lost(cause)
     })
 }
@@ -447,12 +437,10 @@ fn snapshot_failure(
     signals: Vec<Signal>,
     root: AgentId,
     sink: &mut impl Sink,
-    synced: &mut u64,
     engine_lost: impl Fn(&Disconnect) -> String,
 ) -> Option<String> {
     let mut failure = None;
     for signal in signals {
-        observe_watermark(&signal, synced);
         if failure.is_none() {
             failure = terminal_failure(&signal, root, &engine_lost);
             if failure.is_none()
@@ -509,6 +497,7 @@ mod tests {
         gate: Gate,
         waiting: Cell<bool>,
         hold: Box<dyn Fn() -> Option<Hold> + 'a>,
+        certify: Box<dyn Fn(u64) -> Result<(), String> + 'a>,
         /// Whether the next change restarts the shell.
         restarts: bool,
     }
@@ -523,6 +512,7 @@ mod tests {
                 gate: Gate::Revoked,
                 waiting: Cell::new(false),
                 hold: Box::new(|| None),
+                certify: Box::new(|_| Ok(())),
                 restarts: false,
             }
         }
@@ -537,6 +527,9 @@ mod tests {
         }
         fn engine_lost(&self, _: &Disconnect) -> String {
             "engine".into()
+        }
+        fn certify(&self, line: u64) -> Result<(), String> {
+            (self.certify)(line)
         }
         fn release(&self) -> Result<(), String> {
             self.log.borrow_mut().push("release".into());
@@ -983,7 +976,7 @@ mod tests {
     }
 
     fn settlement() -> (AgentId, exarch::record::Commit) {
-        let dir = ral_core::own::OwnDir::for_test("gate-watermark-source").unwrap();
+        let dir = ral_core::own::OwnDir::for_test("gate-settlement-source").unwrap();
         let host = scripted_host(&dir, Script::new().then(Reply::text("one")));
         let root = host.children()[0];
         host.port().submit(root, "work".into(), None).unwrap();
@@ -1009,13 +1002,19 @@ mod tests {
     }
 
     #[test]
-    fn settlement_waits_for_the_run_watermark_and_failed_sync_never_walks_or_releases() {
+    fn a_settled_job_is_walked_only_after_its_line_is_certified() {
         let (root, settled) = settlement();
-        for certify in [None, Some(false), Some(true)] {
+        for certified in [Ok(()), Err("sync failed".to_owned())] {
             let (tx, rx) = exarch::port::channel();
             let log = Log::default();
             let mut seat = FakeSeat::new(&rx, &log, || true);
             seat.root = root;
+            let (asked, line, answer) = (log.clone(), settled.number(), certified.clone());
+            seat.certify = Box::new(move |asked_for| {
+                assert_eq!(asked_for, line);
+                asked.borrow_mut().push("certify".into());
+                answer.clone()
+            });
             let mut stage = FakeStage::new(&log);
             let current = stage.current.clone();
             stage.after_done = Box::new(move |_| current.set(false));
@@ -1023,67 +1022,35 @@ mod tests {
                 settled.clone(),
             )))
             .unwrap();
-            tx.send_signal(Signal::Synced {
-                through: settled.number() - 1,
-            })
-            .unwrap();
-            match certify {
-                Some(true) => tx
-                    .send_signal(Signal::Synced {
-                        through: settled.number(),
-                    })
-                    .unwrap(),
-                Some(false) => tx.send_signal(died(root, &["sync failed"])).unwrap(),
-                None => {}
-            }
             drop(tx);
             let result = run(&mut seat, &stage, &mut Ignore);
-            match certify {
-                Some(true) => {
-                    assert_eq!(result, Ok(()));
-                    assert_eq!(
-                        *log.borrow(),
-                        ["release", "walk", "done stopped=false", "release"]
-                    );
-                }
-                Some(false) => {
-                    assert_eq!(result, Err(true));
-                    assert_eq!(
-                        *log.borrow(),
-                        ["release", "failure: sync failed", "invalidate", "folders"]
-                    );
-                }
-                None => {
-                    assert_eq!(result, Err(true));
-                    assert_eq!(
-                        *log.borrow(),
-                        [
-                            "release",
-                            "failure: The assistant's event feed disconnected.",
-                            "invalidate",
-                            "folders",
-                        ]
-                    );
-                }
+            if certified.is_ok() {
+                assert_eq!(result, Ok(()));
+                assert_eq!(
+                    *log.borrow(),
+                    [
+                        "release",
+                        "certify",
+                        "walk",
+                        "done stopped=false",
+                        "release"
+                    ]
+                );
+            } else {
+                assert_eq!(result, Err(true));
+                assert_eq!(
+                    *log.borrow(),
+                    [
+                        "release",
+                        "certify",
+                        "failure: The job was recorded but could not be certified, so its \
+                         changes were not reviewed: sync failed",
+                        "invalidate",
+                        "folders",
+                    ]
+                );
             }
         }
-    }
-
-    #[test]
-    fn failure_drains_advance_the_run_watermark_monotonically() {
-        let root = AgentId::new(1);
-        let mut synced = 3;
-        assert!(
-            snapshot_failure(
-                vec![Signal::Synced { through: 9 }, Signal::Synced { through: 4 },],
-                root,
-                &mut Ignore,
-                &mut synced,
-                |_| unreachable!(),
-            )
-            .is_none()
-        );
-        assert_eq!(synced, 9);
     }
 
     #[test]
@@ -1129,7 +1096,6 @@ mod tests {
             rx.drain_pending(),
             AgentId::new(1),
             &mut Ignore,
-            &mut 0,
             |_| unreachable!(),
         );
         assert_eq!(found.as_deref(), Some("uncertified"));
@@ -1151,8 +1117,7 @@ mod tests {
     #[test]
     fn the_root_dying_invalidates_a_snapshot() {
         let root = AgentId::new(1);
-        let snapshot =
-            |signals| snapshot_failure(signals, root, &mut Ignore, &mut 0, |_| unreachable!());
+        let snapshot = |signals| snapshot_failure(signals, root, &mut Ignore, |_| unreachable!());
         assert!(snapshot(vec![died(root, &[])]).is_some());
         assert_eq!(
             snapshot(vec![died(root, &["boom"])]).as_deref(),
@@ -1218,8 +1183,6 @@ mod tests {
             ),
             died(helper, &[]),
         ];
-        assert!(
-            snapshot_failure(signals, root, &mut Ignore, &mut 0, |_| "engine".into()).is_none()
-        );
+        assert!(snapshot_failure(signals, root, &mut Ignore, |_| "engine".into()).is_none());
     }
 }

@@ -200,7 +200,6 @@ fn drain_observes_the_queued_second_resumed_root_before_idle_and_settlement() {
             && *id == second
         {
             assert!(born.resumed.is_some(), "this is an actual resumed root");
-            assert!(born.through >= born.cursor.commit);
             saw_second = true;
         }
         saw_death |= died(&signal, first);
@@ -221,12 +220,12 @@ fn drain_observes_the_queued_second_resumed_root_before_idle_and_settlement() {
         until(&mut app, &host, |_, signal| died(signal, first));
     }
     let sb = app.tabs.scrollback(second).unwrap();
-    assert!(
-        sb.copy_ready(),
-        "resumed history is copyable without a prompt"
-    );
+    assert!(!sb.streaming());
+    host.port()
+        .certify(sb.last_agent())
+        .expect("resumed history is copyable without a prompt");
     assert!(sb.reader().snapshot().is_ok());
-    let (_, lines) = sb.reader().since(None, 0, None).unwrap();
+    let lines = sb.reader().since(None, 0, None).unwrap();
     assert!(
         lines
             .filter_map(|line| line.unwrap().1)
@@ -243,10 +242,12 @@ fn drain_observes_the_queued_second_resumed_root_before_idle_and_settlement() {
 fn idle_context_and_terminal_suffix_are_certified_before_copy_or_death() {
     use crate::record::{Control, Forensic, Record};
 
-    let host = testkit::host(testkit::trunk(false));
+    let trunk = testkit::trunk(false);
+    let recorder = trunk.seam().clone();
+    let host = testkit::host(trunk);
     let mut app = app_for_host(&host);
     let root = app.tabs.focused();
-    assert!(app.copy_ready(), "Born carries the initial watermark");
+    assert_eq!(app.copy_ready(), Ok(()), "an idle root is copyable at once");
     submit(&mut app, "/context");
     let mut context = None;
     until(&mut app, &host, |_, signal| match signal {
@@ -268,21 +269,21 @@ fn idle_context_and_terminal_suffix_are_certified_before_copy_or_death() {
                     }
                 }
             }
-            false
+            context.is_some()
         }
-        Signal::Synced { through } => context.is_some_and(|commit| *through >= commit),
         _ => false,
     });
-    let sb = app.tabs.focused_scrollback().unwrap();
-    assert!(
-        sb.copy_ready(),
-        "the idle command is certified before termination or a prompt"
+    assert_eq!(
+        app.copy_ready(),
+        Ok(()),
+        "the idle command is copyable before termination or a prompt"
     );
+    let sb = app.tabs.focused_scrollback().unwrap();
     assert!(sb.reader().snapshot().is_ok());
     assert!(host.port().is_live(root));
 
     submit(&mut app, "/close");
-    let (mut closed, mut synced) = (None, 0);
+    let mut closed = None;
     until(&mut app, &host, |app, signal| {
         match signal {
             Signal::Commit(commits) => {
@@ -295,13 +296,9 @@ fn idle_context_and_terminal_suffix_are_certified_before_copy_or_death() {
                     }
                 }
             }
-            Signal::Synced { through } => synced = *through,
             signal if died(signal, root) => {
                 assert!(app.tabs.lingering(root), "commit freezes before Died");
-                assert!(
-                    closed.is_some_and(|commit| synced >= commit),
-                    "SessionClosed is certified before Died"
-                );
+                recorder.assert_synced_through(closed.expect("SessionClosed precedes Died"));
                 return true;
             }
             _ => {}
@@ -392,17 +389,16 @@ fn parent_prose_is_copyable_while_its_helper_still_owes_a_report() {
                     }
                 }
             }
-            false
+            answer.is_some()
         }
-        Signal::Synced { through } => answer.is_some_and(|commit| *through >= commit),
         _ => false,
     });
     helper
         .inspect(|view| assert!(view.owes(), "helper is still held, not reported"))
         .unwrap();
     assert!(host.port().is_live(root));
+    assert_eq!(app.copy_ready(), Ok(()));
     let sb = app.tabs.focused_scrollback().unwrap();
-    assert!(sb.copy_ready());
     assert!(sb.reader().snapshot().is_ok());
     release.send(()).unwrap();
     assert_eq!(host.end(), [] as [String; 0]);

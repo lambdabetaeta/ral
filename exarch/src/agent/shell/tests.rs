@@ -71,7 +71,6 @@ fn dispatch_certifies_the_tool_call_and_refuses_on_sync_failure() {
         .reader()
         .since(None, 0, None)
         .unwrap()
-        .1
         .find_map(|slice| {
             let (_, commit) = slice.unwrap();
             let commit = commit?;

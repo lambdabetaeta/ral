@@ -12,9 +12,8 @@ const ROOT: AgentId = AgentId::new(0);
 
 #[derive(Debug)]
 enum Event {
-    Born(AgentId, Cursor, u64),
+    Born(AgentId, Cursor),
     Commit(Box<NonEmpty<Commit>>),
-    Synced(u64),
     State(AgentId),
 }
 
@@ -33,9 +32,8 @@ impl Capture {
     fn drain(&self) -> Vec<Event> {
         std::iter::from_fn(|| self.feed.rx().try_recv().ok())
             .map(|signal| match signal {
-                Signal::Born(agent, born) => Event::Born(agent, born.cursor, born.through),
+                Signal::Born(agent, born) => Event::Born(agent, born.cursor),
                 Signal::Commit(commits) => Event::Commit(Box::new(commits)),
-                Signal::Synced { through } => Event::Synced(through),
                 Signal::Transient(agent, _) => Event::State(agent),
             })
             .collect()
@@ -104,7 +102,7 @@ fn a_writer_fault_announces_the_run_cut() {
 }
 
 #[test]
-fn attachment_is_ordered_with_its_cursor_and_certificate_and_no_initial_synced_event() {
+fn attachment_is_ordered_with_its_cursor_and_certificate() {
     let (_dir, scope, capture, run, first) = found("attachment");
     let root = run.emitter(ROOT);
     let home = scope.child();
@@ -118,17 +116,18 @@ fn attachment_is_ordered_with_its_cursor_and_certificate_and_no_initial_synced_e
     assert!(capture.drain().is_empty());
     root.attach("root".into(), None, None, &home).unwrap();
     assert!(
-        matches!(capture.drain().as_slice(), [Event::Born(id, cursor, through)]
-        if *id == ROOT && cursor.commit == born.number() && cursor.end == born.bytes().end && *through == first.number())
+        matches!(capture.drain().as_slice(), [Event::Born(id, cursor)]
+        if *id == ROOT && cursor.commit == born.number() && cursor.end == born.bytes().end)
     );
+    root.assert_synced_through(first.number());
     run.certify(born.number()).unwrap();
     child_emit
         .attach("helper".into(), Some(ROOT), None, &child_home)
         .unwrap();
     child_emit.transient(Transient::Boundary);
     assert!(matches!(capture.drain().as_slice(),
-        [Event::Synced(first), Event::Born(id, cursor, through), Event::State(source)]
-        if *first == born.number() && *id == child && *source == child && cursor.commit == *through && *through == born.number()));
+        [Event::Born(id, cursor), Event::State(source)]
+        if *id == child && *source == child && cursor.commit == born.number()));
 }
 
 #[test]
@@ -192,7 +191,7 @@ fn bounded_catch_up_reports_sibling_tails_without_certifying_them() {
             provider: None,
         })
         .unwrap();
-    let (through, lines) = root
+    let lines = root
         .reader()
         .since(
             Some(Cursor {
@@ -204,13 +203,13 @@ fn bounded_catch_up_reports_sibling_tails_without_certifying_them() {
         )
         .unwrap();
     let steps = lines.collect::<io::Result<Vec<_>>>().unwrap();
-    assert_eq!(through, born.number());
+    assert_eq!(root.certified(), born.number());
     assert!(matches!(steps.as_slice(), [(cursor, None)] if cursor.end == row.locus().bytes().end));
     assert_eq!(capture.usage().input, 7);
     assert!(root.is_synced());
     assert!(!child.is_synced());
-    assert!(root.reader().snapshot().is_ok());
-    assert!(child.reader().snapshot().is_err());
+    assert!(child.reader().snapshot().is_ok());
+    assert!(child.is_synced(), "a snapshot certifies what it reads");
 }
 
 #[test]
@@ -297,7 +296,7 @@ fn reopening_uses_the_scanned_handles_cursor_and_previous_touch() {
 }
 
 #[test]
-fn a_close_detaches_but_a_boundary_still_publishes_its_watermark() {
+fn a_close_detaches_but_its_line_still_certifies() {
     let (_dir, scope, capture, run, _) = found("detach-at-close");
     let root = run.emitter(ROOT);
     let home = scope.child();
@@ -318,15 +317,13 @@ fn a_close_detaches_but_a_boundary_still_publishes_its_watermark() {
     root.transient(Transient::Boundary);
     run.certify(close.number()).unwrap();
     assert!(run.name_releasable(ROOT));
-    assert!(
-        matches!(capture.drain().as_slice(), [Event::Commit(slices), Event::Synced(line)]
-        if slices.first.number() == close.number() && *line == close.number())
-    );
+    assert!(matches!(capture.drain().as_slice(), [Event::Commit(slices)]
+        if slices.first.number() == close.number()));
 }
 
 #[test]
 fn certification_ignores_appends_during_a_flush_and_covered_joins_add_no_boundary() {
-    let (_dir, _scope, capture, run, _) = found("flush-append");
+    let (_dir, _scope, _capture, run, _) = found("flush-append");
     let root = run.emitter(ROOT);
     let first = root
         .emit(Forensic::Cancelled)
@@ -357,11 +354,11 @@ fn certification_ignores_appends_during_a_flush_and_covered_joins_add_no_boundar
     });
     assert!(later > first);
     assert!(!root.is_synced());
-    assert!(root.reader().snapshot().is_err());
-    assert!(matches!(capture.drain().as_slice(), [Event::Synced(line)] if *line == first));
+    assert_eq!(root.certified(), first);
     run.certify(first).unwrap();
     assert_eq!(root.sync_count(), count + 1);
-    root.certify().unwrap();
+    assert!(root.reader().snapshot().is_ok());
+    assert_eq!(root.sync_count(), count + 2);
     root.assert_synced_through(later);
 }
 

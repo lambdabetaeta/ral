@@ -40,10 +40,6 @@ impl Publisher {
         self.send(Signal::Commit(commits));
     }
 
-    pub(super) fn synced(&self, through: u64) {
-        self.send(Signal::Synced { through });
-    }
-
     pub(crate) fn transient(&self, id: AgentId, t: Transient) {
         self.send(Signal::Transient(id, t));
     }
@@ -96,10 +92,10 @@ mod tests {
             ..Usage::default()
         };
         publisher.meter().add(paid);
-        publisher.synced(9);
+        publisher.transient(AgentId::new(0), Transient::Boundary);
         assert!(matches!(
             feed.rx().try_recv(),
-            Ok(Signal::Synced { through: 9 })
+            Ok(Signal::Transient(_, Transient::Boundary))
         ));
         drop(feed);
         publisher.meter().add(subscription);

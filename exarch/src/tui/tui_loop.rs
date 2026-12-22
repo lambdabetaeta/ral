@@ -94,7 +94,6 @@ pub(crate) fn report(run_dir: &ral_core::own::OwnDir, spent: Usage) {
 /// Route one `Signal` to its `App` entry point.
 fn dispatch(tui: &mut Tui, rx: &BusReceiver, sig: Signal) {
     match sig {
-        Signal::Synced { through } => tui.app.synced(through),
         Signal::Commit(commits) => {
             for commit in &commits {
                 tui.app.commit(commit);

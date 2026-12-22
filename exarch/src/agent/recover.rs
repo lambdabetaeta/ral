@@ -423,7 +423,7 @@ impl Assembled {
     /// Attach parents first, then start children first.
     pub(crate) fn activate(&mut self) -> Result<(), Unavailable> {
         self.fleet.log.check_available()?;
-        // Born carries the watermark covering startup.
+        // Startup is durable before any owner runs.
         if !self
             .owners
             .values()

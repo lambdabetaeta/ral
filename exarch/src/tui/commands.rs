@@ -332,11 +332,8 @@ pub(super) fn cmd_thinking(app: &mut App) {
 /// not an event in it.
 pub(super) fn cmd_copy(app: &mut App) {
     let id = app.tabs.focused();
-    if !app.copy_ready() {
-        app.push_error(
-            id,
-            "transcript is not synced yet; wait for the agent's next boundary before copying",
-        );
+    if let Err(why) = app.copy_ready() {
+        app.push_error(id, &why);
         return;
     }
     let reply = app.latest_reply();

@@ -153,9 +153,8 @@ fn worker_delivery_groups_visible_records_without_syncing() {
     let recorder = agent.seam();
     let feed = crate::agent::testkit::observe(&agent);
     let rx = feed.rx();
-    assert!(
-        matches!(rx.try_recv().unwrap(), Signal::Born(id, born) if id == agent.id() && born.through == 1)
-    );
+    assert!(matches!(rx.try_recv().unwrap(), Signal::Born(id, _) if id == agent.id()));
+    recorder.assert_synced_through(1);
     let before = recorder.sync_count();
     let read = Observation::instant(
         ral_core::test_helper::site(),
@@ -204,7 +203,6 @@ fn worker_delivery_groups_visible_records_without_syncing() {
 
 #[test]
 fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
-    use crate::bus::Signal;
     use crate::card::testkit::card_value;
     use ral_core::carrier::Disconnect;
 
@@ -324,9 +322,7 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
             ]
         ));
         assert_eq!(fresh.number(), cut.number() + 1);
-        assert!(
-            matches!(rx.try_recv().unwrap(), Signal::Synced { through, .. } if through == cut.number())
-        );
+        assert_eq!(agent.seam().sync_targets().last(), Some(&cut.number()));
         assert_eq!(agent.generation(), 1);
         old.deliver(vec![card_value(vec![])]);
         assert_eq!(

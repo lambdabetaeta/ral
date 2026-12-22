@@ -588,6 +588,10 @@ impl Seat for Conversation {
         self.runtime.engine_lost(cause)
     }
 
+    fn certify(&self, line: u64) -> Result<(), String> {
+        (self.runtime.port().certify(line)).map_err(|why| why.to_string())
+    }
+
     fn release(&self) -> Result<(), String> {
         if self.runtime.release() {
             Ok(())

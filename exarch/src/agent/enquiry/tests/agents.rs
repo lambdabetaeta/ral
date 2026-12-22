@@ -1197,7 +1197,6 @@ fn a_helper_started_with_inherit_after_a_model_switch_runs_on_the_switched_provi
         match signal {
             Signal::Born(id, born) if born.name == "switched-helper" => {
                 assert_eq!(born.parent, Some(root));
-                assert!((1..=born.cursor.commit).contains(&born.through));
                 let selected = port.row(id).unwrap().selected;
                 assert_eq!(selected.model, pick.choice.model);
                 assert_eq!(selected.account, pick.choice.account.id.as_str());

@@ -3,7 +3,7 @@ use crate::agent::Agent;
 use crate::agent::testkit::{self, ral_call, scripted, set_provider};
 use crate::host::Host;
 use crate::provider::scripted::{Reply, Script};
-use crate::record::{Commit, Display, Forensic, NonEmpty, Transcript};
+use crate::record::{Commit, Display, Forensic, NonEmpty, Transcript, Unavailable};
 use ral_core::data::FOValue;
 use std::time::Duration;
 
@@ -104,18 +104,27 @@ fn status_signal(id: AgentId, number: u64, status: Status<FOValue>) -> Signal {
     fact_signal(id, number, Record::Control(Control::Status { status }))
 }
 
-fn track_seed(h: &mut Headless<'_>) -> PostId {
-    let seed = PostId::of(&Commit::placeholder(
-        h.root_id,
+fn seed_post(root: AgentId) -> PostId {
+    PostId::of(&Commit::placeholder(
+        root,
         1,
         2,
         NonEmpty::one(Record::Control(Control::Posted(crate::record::Post {
             sender: crate::record::Sender::Seed(crate::record::SeedKind::Prompt),
             text: "work".into(),
         }))),
-    ));
+    ))
+}
+
+fn track_seed(h: &mut Headless<'_>) -> PostId {
+    let seed = seed_post(h.root_id);
     h.seed = Some(Seed::Pending(seed));
     seed
+}
+
+#[allow(clippy::unnecessary_wraps, reason = "a certifier that never fails")]
+fn certifies(_: u64) -> Result<(), Unavailable> {
+    Ok(())
 }
 
 fn take_seed(h: &mut Headless<'_>, seed: PostId) {
@@ -335,7 +344,6 @@ fn only_the_first_root_status_after_the_exact_take_can_finish_the_frontend() {
     let mut h = Headless::new(root, &mut out, &mut err);
     let seed = track_seed(&mut h);
     h.accept(status_signal(root, 3, Status::Failed(Cause::Restarted)));
-    h.accept(Signal::Synced { through: 3 });
     assert!(!h.finished());
     h.accept(fact_signal(
         helper,
@@ -345,7 +353,6 @@ fn only_the_first_root_status_after_the_exact_take_can_finish_the_frontend() {
         }),
     ));
     h.accept(status_signal(root, 4, Status::Stopped));
-    h.accept(Signal::Synced { through: 4 });
     assert!(!h.finished());
     take_seed(&mut h, seed);
     h.accept(status_signal(helper, 5, Status::Stopped));
@@ -365,9 +372,15 @@ fn only_the_first_root_status_after_the_exact_take_can_finish_the_frontend() {
     assert!(!h.finished());
     h.accept(status_signal(root, 6, Status::Replied(FOValue::Unit)));
     h.accept(status_signal(root, 7, Status::Stopped));
-    h.accept(Signal::Synced { through: 6 });
     assert!(h.finished());
-    assert_eq!(h.verdict(), Ok(()));
+    let verdict = h.verdict(|line| {
+        assert_eq!(
+            line, 6,
+            "the first status after the take is the one certified"
+        );
+        Ok(())
+    });
+    assert_eq!(verdict, Ok(()));
     assert_eq!(h.reply, Some(FOValue::Unit));
 }
 
@@ -384,11 +397,11 @@ fn withdrawal_of_the_staged_seed_ends_the_wait() {
         }),
     ));
     assert!(h.finished());
-    assert!(h.verdict().unwrap_err().contains("withdrawn"));
+    assert!(h.verdict(certifies).unwrap_err().contains("withdrawn"));
 }
 
 #[test]
-fn a_status_waits_for_its_watermark_and_death_never_promotes_buffered_success() {
+fn an_uncertified_status_is_refused_and_death_never_promotes_it() {
     let root = AgentId::new(1);
     for died in [false, true] {
         let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -402,8 +415,6 @@ fn a_status_waits_for_its_watermark_and_death_never_promotes_buffered_success() 
                 value: "not durable".into(),
             }),
         ));
-        headless.accept(Signal::Synced { through: 4 });
-        assert!(!headless.finished());
         if died {
             headless.accept(Signal::Transient(
                 root,
@@ -413,20 +424,87 @@ fn a_status_waits_for_its_watermark_and_death_never_promotes_buffered_success() 
                 },
             ));
         }
+        assert!(headless.finished());
+        let why = headless
+            .verdict(|line| {
+                assert_eq!(line, 5);
+                Err(Unavailable::Ended)
+            })
+            .unwrap_err();
         assert!(
-            headless.verdict().is_err(),
-            "death or disconnection cannot certify the buffered reply"
+            why.starts_with("the reply was recorded but could not be certified: "),
+            "{why}"
         );
         assert!(headless.reply.is_none());
     }
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let mut late = Headless::new(root, &mut out, &mut err);
-    let seed = track_seed(&mut late);
-    take_seed(&mut late, seed);
-    late.accept(Signal::Synced { through: 5 });
-    late.accept(status_signal(root, 5, Status::Replied(FOValue::Unit)));
-    assert!(late.finished(), "a late attach's watermark suffices");
-    assert_eq!(late.verdict(), Ok(()));
+}
+
+#[test]
+fn a_headless_reply_is_not_printed_when_its_line_cannot_be_certified() {
+    let root = frontend_root(Script::new(), true);
+    let root_id = root.id();
+    let recorder = root.seam().clone();
+    let host = testkit::host(root);
+    recorder.before_sync(|| Err(io::Error::other("injected sync failure")));
+    let line = recorder
+        .emit(Display::Answer {
+            text: "settled".into(),
+        })
+        .unwrap()
+        .locus()
+        .seq()
+        .commit();
+    let seed = seed_post(root_id);
+    for format in [OutputFormat::Text, OutputFormat::Json] {
+        let (tx, rx) = crate::port::channel();
+        for signal in [
+            Signal::Born(root_id, crate::port::Born::for_test("main", None)),
+            fact_signal(
+                root_id,
+                4,
+                Record::Control(Control::Taken {
+                    posts: NonEmpty::one(seed),
+                }),
+            ),
+            status_signal(
+                root_id,
+                line,
+                Status::Replied(FOValue::String {
+                    value: "not durable".into(),
+                }),
+            ),
+        ] {
+            tx.send_signal(signal).unwrap();
+        }
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let why = Headless::new(root_id, &mut out, &mut err)
+            .run(
+                &host.port(),
+                &rx,
+                &SessionInfo {
+                    system_size: 0,
+                    system_files: &[],
+                    profile: "dangerous",
+                    extend: None,
+                    restrict_files: &[],
+                    cwd: &ral_core::host::cwd().unwrap(),
+                },
+                &Provider::scripted("test-model", Script::new()),
+                host.run_dir(),
+                seed,
+                format,
+            )
+            .unwrap_err();
+        assert!(
+            why.starts_with("the reply was recorded but could not be certified: "),
+            "{why}"
+        );
+        assert!(!String::from_utf8(out).unwrap().contains("not durable"));
+    }
+    assert_eq!(
+        host.end(),
+        [recorder.check_available().unwrap_err().to_string()]
+    );
 }
 
 #[test]
@@ -444,7 +522,7 @@ fn root_terminal_panic_is_the_verdict_and_json_panic_reason() {
             failures: vec![],
         },
     ));
-    let verdict = headless.verdict();
+    let verdict = headless.verdict(|_| unreachable!("nothing settled"));
     assert_eq!(verdict, Err(failure.clone()));
     let json: serde_json::Value =
         serde_json::from_str(&result_json(&headless, &verdict, Duration::ZERO)).unwrap();
@@ -467,8 +545,7 @@ fn bus_elision_is_visible_but_never_a_headless_failure() {
     let seed = track_seed(&mut headless);
     take_seed(&mut headless, seed);
     headless.accept(status_signal(root, 5, Status::Replied(FOValue::Unit)));
-    headless.accept(Signal::Synced { through: 5 });
-    assert_eq!(headless.verdict(), Ok(()));
+    assert_eq!(headless.verdict(certifies), Ok(()));
     assert!(!headless.panicked);
     drop(headless);
     assert!(String::from_utf8(err).unwrap().contains("elided"));

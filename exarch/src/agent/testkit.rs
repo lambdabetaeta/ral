@@ -165,6 +165,12 @@ pub(crate) struct TestAgent {
     _name: Name,
 }
 
+impl TestAgent {
+    pub(crate) fn seam(&self) -> crate::bus::Emitter {
+        self.fleet.log.emitter(self.id())
+    }
+}
+
 impl Drop for TestAgent {
     fn drop(&mut self) {
         if self.fleet.log.closed_at(self.id()).is_none() {

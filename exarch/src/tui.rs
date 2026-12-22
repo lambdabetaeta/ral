@@ -66,7 +66,6 @@ fn test_born(
         name: name.into(),
         parent,
         resumed,
-        through: reader.since(None, 0, Some(0)).unwrap().0,
         cursor: emitter.run().written().unwrap(),
         reader,
     }

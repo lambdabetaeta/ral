@@ -79,12 +79,7 @@ fn a_late_recording_fault_keeps_the_already_published_report() {
             panic!("the taken seed settled")
         };
         let (through, report) = (*through, report.clone());
-        for signal in receive_until(
-            &host,
-            |signal| matches!(signal, Signal::Synced { through: synced } if *synced >= through),
-        ) {
-            headless.accept(signal);
-        }
+        host.port().certify(through).unwrap();
         assert!(headless.finished());
         recorder.fail_after(0);
         let failure = recorder

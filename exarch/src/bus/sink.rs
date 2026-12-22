@@ -26,16 +26,12 @@ pub trait Sink {
     /// has a use for one.
     fn transient(&mut self, _id: AgentId, _t: &Transient) {}
 
-    /// A stable-storage watermark for the run.
-    fn synced(&mut self, _through: u64) {}
-
     /// Route one signal to its handler.
     fn accept(&mut self, sig: Signal) {
         match sig {
             Signal::Commit(commits) => commits
                 .iter()
                 .for_each(|commit| self.commit(commit.agent(), commit)),
-            Signal::Synced { through } => self.synced(through),
             Signal::Born(id, born) => self.born(id, &born),
             Signal::Transient(id, t) => self.transient(id, &t),
         }
@@ -49,7 +45,7 @@ pub(crate) fn drain_records(rx: &BusReceiver) -> Vec<Record> {
     std::iter::from_fn(|| rx.try_recv().ok())
         .filter_map(|sig| match sig {
             Signal::Commit(commits) => Some(commits),
-            Signal::Born(..) | Signal::Transient(..) | Signal::Synced { .. } => None,
+            Signal::Born(..) | Signal::Transient(..) => None,
         })
         .flatten()
         .flat_map(Commit::into_records)
