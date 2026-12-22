@@ -5,15 +5,15 @@
 //! caused it, so planning again from a prefix converges on the same facts.
 
 use super::context::Context;
-use super::decision::{self, Pre};
+use super::decision;
 use super::inflight::evidence;
-use super::log::{read_lines, write_through};
+use super::log::{Ledger, read_lines, write_through};
 use super::{
     AgentId, Cause, Commit, Control, ControlState, Cursor, Decision, Draft, Failure, Forensic,
     Forest, Life, Line, Lineage, LocalControl, LocalRow, LocalTranscript, Log, NonEmpty, Post,
-    PostId, Presentation, QuiesceReason, RECORD, Record, Recorded, Resumed, ScheduleOrigin,
-    SeedKind, Selected, Sender, Snapshot, Started, Status, Transcript, Unavailable,
-    fold_transcripts, notice, quiesce_rows,
+    PostId, Presentation, QuiesceReason, RECORD, Record, Resumed, ScheduleOrigin, SeedKind,
+    Selected, Sender, Snapshot, Started, Status, Transcript, Unavailable, fold_transcripts, notice,
+    quiesce_rows,
 };
 use crate::failure::RecordingStage;
 use crate::provider::Usage;
@@ -51,6 +51,13 @@ impl SavedAgent {
     }
 }
 
+/// What a scan keeps of an agent beside the ledger's folds.
+struct Kept {
+    started: Started,
+    context: Option<Context>,
+    last_activity: u64,
+}
+
 pub(crate) struct ValidatedTree {
     pub(crate) file: File,
     pub(crate) measured_len: u64,
@@ -65,77 +72,54 @@ pub(crate) struct ValidatedTree {
 pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree> {
     let path = run_dir.path().join(RECORD);
     let measured_len = file.metadata()?.len();
-    let mut written = Cursor::start();
-    let mut forest = Forest::default();
-    let mut agents = BTreeMap::<AgentId, SavedAgent>::new();
+    let mut ledger = Ledger::empty();
+    let mut kept = BTreeMap::<AgentId, Kept>::new();
     let mut usage = Usage::default();
     let mut tear = None;
-    for line in read_lines(&mut file, &path, written, measured_len)? {
+    for line in read_lines(&mut file, &path, ledger.written, measured_len)? {
         let line = match line {
             Ok(line) => line,
             Err(error)
-                if error.is_tear() && error.bytes.end == measured_len && written.commit != 0 =>
+                if error.is_tear()
+                    && error.bytes.end == measured_len
+                    && ledger.written.commit != 0 =>
             {
                 tear = Some((error.bytes.start, error.bytes.end));
                 break;
             }
             Err(error) => return Err(error.into()),
         };
-        let cursor = line.cursor();
         let at = line.at_unix_ms();
         let records = line.records();
         let act = line.line();
-        let states: BTreeMap<_, _> = act
-            .agents()
-            .into_iter()
-            .chain(records.iter().map(Recorded::agent))
-            .filter_map(|id| agents.get(&id).map(|a| (id, &a.control)))
-            .collect();
         let context = act
             .context_agent()
-            .and_then(|id| agents.get(&id))
+            .and_then(|id| kept.get(&id))
             .and_then(|agent| agent.context.as_ref());
-        let pre = Pre {
-            number: cursor.commit,
-            stamp: at,
-            forest: &forest,
-            states,
-            context,
-        };
-        let mut stepped = act.apply(&pre).map_err(invalid)?;
+        let stepped = act.apply(&ledger.pre(at, context)).map_err(invalid)?;
         // A birth that needs its actor's transcript is one that inherits.
         let newborn = act.newborn();
         let seeds = newborn.and(context).map(Context::fork_seeds);
         if let Some((id, started)) = birth(act) {
-            let _ = agents.insert(
+            let _ = kept.insert(
                 id,
-                SavedAgent {
+                Kept {
                     started: started.clone(),
-                    control: stepped
-                        .touched
-                        .remove(&id)
-                        .expect("an applied birth opens its state"),
                     context: Some(Context::new(id, run_dir.clone())),
                     last_activity: at,
                 },
             );
         }
-        for (id, control) in stepped.touched {
-            agents
-                .get_mut(&id)
-                .expect("an applied line touches known agents")
-                .control = control;
-        }
         // A birth's rows open its context in one fold, which hands the seeds to
         // the row that inherits.
         if let Some(id) = newborn
-            && let Some(context) = agents.get_mut(&id).and_then(|a| a.context.as_mut())
+            && let Some(context) = kept.get_mut(&id).and_then(|a| a.context.as_mut())
         {
             let rows = records.iter().filter(|row| row.agent() == id);
             fold_transcripts(context, rows, seeds).map_err(invalid)?;
         }
         for row in &records {
-            let agent = agents
+            let agent = kept
                 .get_mut(&row.agent())
                 .expect("an applied line shows rows to known agents");
             if newborn != Some(row.agent())
@@ -156,23 +140,47 @@ pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree
                 usage += *delta;
             }
         }
-        forest.install(stepped.delta);
+        ledger.step(line.cursor(), stepped);
         for row in &records {
-            if forest.get(row.agent()).is_some_and(|node| !node.is_open()) {
-                agents
-                    .get_mut(&row.agent())
+            if ledger
+                .forest
+                .get(row.agent())
+                .is_some_and(|node| !node.is_open())
+            {
+                kept.get_mut(&row.agent())
                     .expect("a closed agent is known")
                     .context = None;
             }
         }
-        written = cursor;
     }
-    if written.commit == 0 {
+    if ledger.written.commit == 0 {
         return Err(invalid(format!(
             "{} has no published founding line",
             ral_core::path::shown(&path)
         )));
     }
+    let Ledger {
+        written,
+        forest,
+        agents: states,
+    } = ledger;
+    let agents = states
+        .into_iter()
+        .map(|(id, control)| {
+            let Kept {
+                started,
+                context,
+                last_activity,
+            } = kept.remove(&id).expect("every born agent is kept");
+            let agent = SavedAgent {
+                started,
+                control,
+                context,
+                last_activity,
+            };
+            (id, agent)
+        })
+        .collect();
     Ok(ValidatedTree {
         file,
         measured_len,
@@ -470,7 +478,7 @@ pub(crate) fn plan(
 /// A failed commit, by what it may have left in the file.
 #[derive(Debug)]
 pub(crate) enum Unwritten {
-    /// The file is as it was.
+    /// None of the new lines is in the file.
     Untouched(io::Error),
     /// The file may hold the new lines, or part of them.
     Uncertain(io::Error),
@@ -515,17 +523,18 @@ impl Recovery {
                  something else is writing it"
             ))));
         }
+        let untouched =
+            |error: io::Error| Unwritten::Untouched(failed(dir, RecordingStage::Sync, &error));
         let uncertain = |stage, error: io::Error| Unwritten::Uncertain(failed(dir, stage, &error));
         if torn {
             file.set_len(scanned.end)
                 .and_then(|()| file.sync_data())
-                .map_err(|error| uncertain(RecordingStage::Sync, error))?;
+                .map_err(untouched)?;
             #[cfg(any(test, feature = "test-util"))]
             crate::crash::hit(crate::crash::Point::ResumeTruncated);
         }
         // No line may follow a file whose name power loss could still take.
-        dir.sync()
-            .map_err(|error| uncertain(RecordingStage::Sync, error.into()))?;
+        dir.sync().map_err(|error| untouched(error.into()))?;
         let _ = file
             .seek(SeekFrom::Start(scanned.end))
             .map_err(Unwritten::Untouched)?;

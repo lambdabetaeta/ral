@@ -180,6 +180,7 @@ impl Emitter {
             .fail(RecordingStage::InterruptedCallEvidenceRead, cause)
     }
 
+    #[cfg(test)]
     pub(crate) fn is_synced(&self) -> bool {
         self.run.is_synced(self.agent)
     }

@@ -1,11 +1,10 @@
 use super::*;
 use crate::bus::{InheritanceSeeds, Publisher};
 use crate::provider::Usage;
-use crate::record::tests::pending_post;
+use crate::record::tests::{pending_post, sealed};
 use crate::record::{
     Authored, BlockKind, Blocks, Burst, Delta, End, Forest, Line, LocalControl, LocalPost,
     LocalRow, LocalSender, LocalTranscript, Pre, Presentation, Refusal, Schedule, ScheduleOrigin,
-    Sum,
 };
 use genai::chat::Binary;
 use std::sync::Arc;
@@ -187,10 +186,7 @@ fn scan_distinguishes_a_final_tear_from_foreign_or_interior_damage() {
 #[test]
 fn an_empty_or_torn_published_head_and_an_old_sealed_body_refuse_read_only() {
     let old = r#"{"at_unix_ms":0,"records":[{"Control":"job_opened"}]}"#;
-    let sealed = format!(
-        "{{\"sum\":\"{}\",\"commit\":{old}}}\n",
-        Sum::of(old.as_bytes())
-    );
+    let sealed = sealed(old);
     for bytes in [b"".as_slice(), b"{head".as_slice(), sealed.as_bytes()] {
         let dir = fixture_dir("damaged-head");
         drop(

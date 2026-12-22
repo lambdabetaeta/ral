@@ -21,9 +21,9 @@ use std::sync::Arc;
 /// Why a dismissal did not complete.
 #[derive(Debug)]
 pub(crate) enum DismissError {
-    /// Nothing was written.
-    Unwritten(Unavailable),
-    /// The dismissal is written, but stable storage failed.
+    /// This call dismissed nothing; its rows may have been written.
+    NotDismissed(Unavailable),
+    /// The helper was dismissed, but stable storage failed.
     Uncertified(Unavailable),
 }
 
@@ -192,8 +192,6 @@ impl AgentAddress {
             guard.seat(&child, initial);
             birth
         };
-        #[cfg(any(test, feature = "test-util"))]
-        crate::crash::hit(crate::crash::Point::BirthBound);
         Ok((AgentMailbox(Self::new(child)), birth))
     }
 
@@ -354,7 +352,7 @@ impl AgentAddress {
                 .number;
             Ok(Some((line, guard.homes(&closed))))
         })()
-        .map_err(DismissError::Unwritten)?;
+        .map_err(DismissError::NotDismissed)?;
         let Some((line, homes)) = written else {
             return Ok(false);
         };

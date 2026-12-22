@@ -526,7 +526,18 @@ impl Run {
             guard = guard.wait(None)?;
         }
         let reached = guard.log.written();
-        assert!(line <= reached.commit, "cannot certify an unwritten line");
+        if line > reached.commit {
+            drop(guard);
+            let error = io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "cannot certify line {line}: the run ends at line {}",
+                    reached.commit
+                ),
+            );
+            let failure = Failure::recording(self.dir.as_ref(), RecordingStage::Sync, &error);
+            return Err(Unavailable::Failed(Arc::new(failure)));
+        }
         let sync = guard.log.syncer();
         #[cfg(test)]
         let before = guard.before_sync.take();
@@ -620,6 +631,20 @@ impl Run {
         }
     }
 
+    /// Cut `root` if `agent`, whose owner is going, is still open under it.
+    pub(super) fn cut_abandoned(&self, agent: AgentId, root: AgentId) -> bool {
+        let Ok(mut guard) = self.lock() else {
+            return false;
+        };
+        let open = guard.writable(agent);
+        if open {
+            let cut = Failure::new(Cause::Ended, io::ErrorKind::BrokenPipe);
+            drop(guard.seal_root(root, Arc::new(cut)));
+        }
+        drop(guard);
+        open
+    }
+
     pub(crate) fn seal_run(&self) {
         if let Ok(mut guard) = self.lock() {
             guard.ended = true;
@@ -710,6 +735,7 @@ impl Run {
             .ok_or(Unavailable::Ended)
     }
 
+    #[cfg(test)]
     pub(super) fn is_synced(&self, agent: AgentId) -> bool {
         self.lock().is_ok_and(|guard| {
             self.health().is_ok()

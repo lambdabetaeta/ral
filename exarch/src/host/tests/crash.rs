@@ -520,7 +520,12 @@ fn cross_agent_decisions_survive_uncertified_cuts_as_whole_lines() {
     ] {
         let name = point.as_ref();
         let run = fixture.make_run(name);
-        cut(&fixture, name, Action::Tree, point, true);
+        let action = if point == Point::BirthBound {
+            Action::Spawn
+        } else {
+            Action::Tree
+        };
+        cut(&fixture, name, action, point, true);
         let tree = scan(&run);
         assert_eq!(tree.written.commit, certified(&run).commit + 1, "{point:?}");
         let line = last_line(&run);

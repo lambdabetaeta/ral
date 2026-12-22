@@ -358,10 +358,10 @@ pub(crate) type ReadStep = io::Result<(Cursor, Option<Commit>)>;
 type Lines = Box<dyn Iterator<Item = Result<PhysicalLine, LineError>> + Send>;
 
 /// The folds of every accepted line. Closed agents keep their state.
-struct Ledger {
-    written: Cursor,
-    forest: Forest,
-    agents: BTreeMap<AgentId, ControlState>,
+pub(super) struct Ledger {
+    pub(super) written: Cursor,
+    pub(super) forest: Forest,
+    pub(super) agents: BTreeMap<AgentId, ControlState>,
 }
 
 enum Storage {
@@ -380,7 +380,7 @@ struct Sealed {
 }
 
 impl Ledger {
-    fn empty() -> Self {
+    pub(super) fn empty() -> Self {
         Self {
             written: Cursor::start(),
             forest: Forest::default(),
@@ -388,12 +388,13 @@ impl Ledger {
         }
     }
 
-    fn pre<'a>(&'a self, at: u64, context: Option<&'a Context>) -> Pre<'a> {
+    /// The state the next line is applied to.
+    pub(super) fn pre<'a>(&'a self, at: u64, context: Option<&'a Context>) -> Pre<'a> {
         Pre {
             number: self.written.commit.saturating_add(1),
             stamp: at,
             forest: &self.forest,
-            states: self.agents.iter().map(|(&id, state)| (id, state)).collect(),
+            states: &self.agents,
             context,
         }
     }
@@ -452,11 +453,16 @@ impl Ledger {
                     .expect("the context admitted its rows");
             }
         }
-        self.written = sealed.written;
         let commits = slices(sealed.records, &self.forest);
-        self.forest.install(sealed.stepped.delta);
-        self.agents.extend(sealed.stepped.touched);
+        self.step(sealed.written, sealed.stepped);
         commits
+    }
+
+    /// Step the folds over an accepted line that ends at `written`.
+    pub(super) fn step(&mut self, written: Cursor, stepped: Stepped) {
+        self.written = written;
+        self.forest.install(stepped.delta);
+        self.agents.extend(stepped.touched);
     }
 }
 
@@ -825,24 +831,19 @@ impl Log {
     /// `agent`'s state as replaying the run's lines gives it.
     #[cfg(test)]
     pub(crate) fn replayed(&self, agent: AgentId) -> ControlState {
-        let mut forest = Forest::default();
-        let mut states = BTreeMap::<AgentId, ControlState>::new();
+        let mut ledger = Ledger::empty();
         for line in self.lines(Cursor::start()).expect("the run log reads") {
             let line = line.map_err(io::Error::from).expect("a sealed line");
             let stepped = line
                 .line
-                .apply(&Pre {
-                    number: line.number,
-                    stamp: line.at_unix_ms,
-                    forest: &forest,
-                    states: states.iter().map(|(&id, state)| (id, state)).collect(),
-                    context: None,
-                })
+                .apply(&ledger.pre(line.at_unix_ms, None))
                 .expect("the run holds lines that apply");
-            forest.install(stepped.delta);
-            states.extend(stepped.touched);
+            ledger.step(line.cursor(), stepped);
         }
-        states.remove(&agent).expect("the run births the agent")
+        ledger
+            .agents
+            .remove(&agent)
+            .expect("the run births the agent")
     }
 
     /// Let only `bytes` more reach the file.

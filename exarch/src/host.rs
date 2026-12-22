@@ -42,58 +42,7 @@ impl Host {
         recorded: RecordedGrants,
         stage: Option<Stage>,
     ) -> io::Result<(Self, Vec<(AgentId, PostId)>)> {
-        let prompt = match stage {
-            Some(Stage::Continue) => {
-                return Err(io::Error::other(
-                    "submission not staged: --continue requires a recorded run",
-                ));
-            }
-            Some(Stage::Prompt(text)) if text.trim().is_empty() => {
-                return Err(io::Error::other(
-                    "submission not staged: the opening prompt is blank",
-                ));
-            }
-            Some(Stage::Prompt(text)) => Some(text),
-            None => None,
-        };
-        let before = before_commit(prompt.is_some(), false);
-        let dir = cfg.run_dir.clone();
-        let prepare = || {
-            let (fleet, engine) =
-                Fleet::prepare(cfg, system, engine, &crate::ENGINE_DEFINITIONS, recorded)?;
-            let prepared = fleet.found(engine, provider)?;
-            let signals = crate::signals::face(prepared.registry());
-            let founder = AgentId::new(0);
-            let (started, system) = prepared.founding();
-            let mut draft = Draft::founding(&dir, crate::app::now_unix_ms());
-            let _ = draft
-                .push(Line::Decision(Decision::Found {
-                    started: started.clone(),
-                    system: system.to_owned(),
-                }))
-                .map_err(io::Error::other)?;
-            let mut seeds = Vec::new();
-            if let Some(text) = prompt {
-                let commits = draft
-                    .push(Line::Decision(Decision::Stage(NonEmpty::one((
-                        founder,
-                        SeedKind::Prompt,
-                        text,
-                    )))))
-                    .map_err(io::Error::other)?;
-                seeds.push((founder, PostId::of(&commits[0])));
-            }
-            check_stop(prepared.registry())?;
-            Ok((prepared, signals, draft, seeds))
-        };
-        let (prepared, signals, draft, seeds) =
-            prepare().map_err(|error| launch_error(error, before, Vec::new()))?;
-        let Recovered { log, contexts } = draft
-            .publish(&dir)
-            .map_err(|error| unwritten(error, before))?;
-        let run = Run::new(log, prepared.root_scope(), prepared.publisher().clone());
-        let assembled = prepared.assemble(run, contexts, &seeds);
-        Self::activate(assembled, signals, seeds)
+        Launch::founding(cfg, system, engine, provider, recorded, stage)?.activate()
     }
 
     /// Reopen and launch the human's open children in a recorded run.
@@ -109,59 +58,7 @@ impl Host {
         admitted: recover::Admitted,
         options: &recover::ResumeOptions,
     ) -> io::Result<(Self, Vec<(AgentId, PostId)>)> {
-        let before = before_commit(options.seed.is_some(), admitted.reserved());
-        let dir = cfg.run_dir.clone();
-        let prepare = || {
-            let (prepared, outcomes) =
-                owners::preflight(cfg, system, engine, provider, &tree, options)?;
-            let signals = crate::signals::face(prepared.registry());
-            prepared.publisher().meter().add(tree.usage);
-            let recovery = recover::plan(tree, admitted, options, &outcomes)?;
-            check_stop(prepared.registry())?;
-            Ok((prepared, signals, recovery))
-        };
-        let (prepared, signals, recovery) =
-            prepare().map_err(|error| launch_error(error, before, Vec::new()))?;
-        let seeds = recovery.seeds().to_vec();
-        let Recovered { log, contexts } = recovery
-            .commit(&dir)
-            .map_err(|error| unwritten(error, before))?;
-        #[cfg(any(test, feature = "test-util"))]
-        crate::crash::hit(crate::crash::Point::ResumeSynced);
-        let run = Run::new(log, prepared.root_scope(), prepared.publisher().clone());
-        let assembled = prepared.assemble(run, contexts, &seeds);
-        Self::activate(assembled, signals, seeds)
-    }
-
-    /// Start the owners of a committed run; `staged` are its recorded submissions.
-    fn activate(
-        mut assembled: Assembled,
-        signals: AmbientForward,
-        mut staged: Vec<(AgentId, PostId)>,
-    ) -> io::Result<(Self, Vec<(AgentId, PostId)>)> {
-        let fleet = Arc::clone(assembled.fleet());
-        let fate = (!staged.is_empty()).then_some(Fate::NotActivated);
-        let failed =
-            |assembled: &mut Assembled, error| launch_error(error, fate, assembled.abort());
-        assembled
-            .restore_timers()
-            .map_err(|error| failed(&mut assembled, error))?;
-        check_stop(&fleet.registry).map_err(|error| failed(&mut assembled, error))?;
-        let bus = claim_feed(&fleet).map_err(|error| failed(&mut assembled, error))?;
-        // Born carries the cursor covering startup, so nothing before it need stay queued.
-        drop(bus.rx().drain_pending());
-        assembled
-            .activate()
-            .map_err(|error| failed(&mut assembled, error.into()))?;
-        staged.sort_unstable();
-        Ok((
-            Self {
-                bus,
-                signals: Some(signals),
-                fleet,
-            },
-            staged,
-        ))
+        Launch::resumption(cfg, system, engine, provider, tree, admitted, options)?.activate()
     }
 
     #[cfg(test)]
@@ -290,6 +187,156 @@ impl Host {
 impl Drop for Host {
     fn drop(&mut self) {
         let _ = self.finish();
+    }
+}
+
+/// A run written and assembled, none of whose owners has started.
+struct Launch {
+    assembled: Assembled,
+    signals: AmbientForward,
+    /// The submissions the run records.
+    staged: Vec<(AgentId, PostId)>,
+}
+
+impl Launch {
+    fn founding(
+        cfg: LaunchConfig,
+        system: String,
+        engine: LaunchEngine,
+        provider: Arc<Provider>,
+        recorded: RecordedGrants,
+        stage: Option<Stage>,
+    ) -> io::Result<Self> {
+        let prompt = match stage {
+            Some(Stage::Continue) => {
+                return Err(io::Error::other(
+                    "submission not staged: --continue requires a recorded run",
+                ));
+            }
+            Some(Stage::Prompt(text)) if text.trim().is_empty() => {
+                return Err(io::Error::other(
+                    "submission not staged: the opening prompt is blank",
+                ));
+            }
+            Some(Stage::Prompt(text)) => Some(text),
+            None => None,
+        };
+        let before = before_commit(prompt.is_some(), false);
+        let dir = cfg.run_dir.clone();
+        let prepare = || {
+            let (fleet, engine) =
+                Fleet::prepare(cfg, system, engine, &crate::ENGINE_DEFINITIONS, recorded)?;
+            let prepared = fleet.found(engine, provider)?;
+            let signals = crate::signals::face(prepared.registry());
+            let founder = AgentId::new(0);
+            let (started, system) = prepared.founding();
+            let mut draft = Draft::founding(&dir, crate::app::now_unix_ms());
+            let _ = draft
+                .push(Line::Decision(Decision::Found {
+                    started: started.clone(),
+                    system: system.to_owned(),
+                }))
+                .map_err(io::Error::other)?;
+            let mut seeds = Vec::new();
+            if let Some(text) = prompt {
+                let commits = draft
+                    .push(Line::Decision(Decision::Stage(NonEmpty::one((
+                        founder,
+                        SeedKind::Prompt,
+                        text,
+                    )))))
+                    .map_err(io::Error::other)?;
+                seeds.push((founder, PostId::of(&commits[0])));
+            }
+            check_stop(prepared.registry())?;
+            Ok((prepared, signals, draft, seeds))
+        };
+        let (prepared, signals, draft, seeds) =
+            prepare().map_err(|error| launch_error(error, before, Vec::new()))?;
+        let Recovered { log, contexts } = draft
+            .publish(&dir)
+            .map_err(|error| unwritten(error, before))?;
+        let run = Run::new(log, prepared.root_scope(), prepared.publisher().clone());
+        let assembled = prepared.assemble(run, contexts, &seeds);
+        Ok(Self {
+            assembled,
+            signals,
+            staged: seeds,
+        })
+    }
+
+    fn resumption(
+        cfg: LaunchConfig,
+        system: String,
+        engine: LaunchEngine,
+        provider: &Arc<Provider>,
+        tree: recover::ValidatedTree,
+        admitted: recover::Admitted,
+        options: &recover::ResumeOptions,
+    ) -> io::Result<Self> {
+        let before = before_commit(options.seed.is_some(), admitted.reserved());
+        let dir = cfg.run_dir.clone();
+        let prepare = || {
+            let (prepared, outcomes) =
+                owners::preflight(cfg, system, engine, provider, &tree, options)?;
+            let signals = crate::signals::face(prepared.registry());
+            prepared.publisher().meter().add(tree.usage);
+            let recovery = recover::plan(tree, admitted, options, &outcomes)?;
+            check_stop(prepared.registry())?;
+            Ok((prepared, signals, recovery))
+        };
+        let (prepared, signals, recovery) =
+            prepare().map_err(|error| launch_error(error, before, Vec::new()))?;
+        let seeds = recovery.seeds().to_vec();
+        let Recovered { log, contexts } = recovery
+            .commit(&dir)
+            .map_err(|error| unwritten(error, before))?;
+        #[cfg(any(test, feature = "test-util"))]
+        crate::crash::hit(crate::crash::Point::ResumeSynced);
+        let run = Run::new(log, prepared.root_scope(), prepared.publisher().clone());
+        let assembled = prepared.assemble(run, contexts, &seeds);
+        Ok(Self {
+            assembled,
+            signals,
+            staged: seeds,
+        })
+    }
+
+    #[cfg(test)]
+    fn try_hold(&self) -> Option<Hold> {
+        self.assembled.fleet().log.try_hold()
+    }
+
+    /// Start the owners.
+    fn activate(self) -> io::Result<(Host, Vec<(AgentId, PostId)>)> {
+        let Self {
+            mut assembled,
+            signals,
+            mut staged,
+        } = self;
+        let fleet = Arc::clone(assembled.fleet());
+        let fate = (!staged.is_empty()).then_some(Fate::NotActivated);
+        let failed =
+            |assembled: &mut Assembled, error| launch_error(error, fate, assembled.abort());
+        assembled
+            .restore_timers()
+            .map_err(|error| failed(&mut assembled, error))?;
+        check_stop(&fleet.registry).map_err(|error| failed(&mut assembled, error))?;
+        let bus = claim_feed(&fleet).map_err(|error| failed(&mut assembled, error))?;
+        // Born carries the cursor covering startup, so nothing before it need stay queued.
+        drop(bus.rx().drain_pending());
+        assembled
+            .activate()
+            .map_err(|error| failed(&mut assembled, error.into()))?;
+        staged.sort_unstable();
+        Ok((
+            Host {
+                bus,
+                signals: Some(signals),
+                fleet,
+            },
+            staged,
+        ))
     }
 }
 

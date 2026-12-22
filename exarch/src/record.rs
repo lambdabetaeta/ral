@@ -314,7 +314,7 @@ pub enum Life {
 
 /// The commit that posted an item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct PostId(pub(crate) u64);
+pub struct PostId(u64);
 
 impl PostId {
     pub const fn get(self) -> u64 {
@@ -1129,7 +1129,7 @@ impl Cursor {
 pub struct Sum(u64);
 
 impl Sum {
-    pub(crate) fn of(bytes: &[u8]) -> Self {
+    fn of(bytes: &[u8]) -> Self {
         let &[a, b, c, d, e, f, g, h, ..] = blake3::hash(bytes).as_bytes();
         Self(u64::from_be_bytes([a, b, c, d, e, f, g, h]))
     }

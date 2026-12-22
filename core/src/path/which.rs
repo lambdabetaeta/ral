@@ -404,6 +404,13 @@ mod memo_tests {
         remember(key, Some(spelling.into()), now);
         let hit = locate_at("cmd", Some("/nonexistent"), None, now);
         assert_eq!(hit.as_deref().map(Path::as_os_str), Some(spelling));
+
+        // A walk would find this one.
+        let tmp = tempfile::tempdir().unwrap();
+        plant(tmp.path(), "runme");
+        let path_value = as_path_value(tmp.path());
+        remember(LocateKey::new("runme", &path_value, None), None, now);
+        assert_eq!(locate_at("runme", Some(&path_value), None, now), None);
     }
 
     #[test]

@@ -128,14 +128,14 @@ fn rows_in(dir: &OwnDir, agent: AgentId) -> Vec<Recorded<Record>> {
 }
 
 /// The lines that posted `child`'s reports to `parent`.
-fn reports(dir: &OwnDir, parent: AgentId, child: AgentId) -> Vec<(PostId, String)> {
+fn reports(dir: &OwnDir, parent: AgentId, child: AgentId) -> Vec<(u64, String)> {
     rows_in(dir, parent)
         .iter()
         .filter_map(|row| match row.value() {
             Record::Control(Control::Posted(Post {
                 sender: Sender::Report { child: from },
                 text,
-            })) if *from == child => Some((PostId(row.locus().seq().commit()), text.clone())),
+            })) if *from == child => Some((row.locus().seq().commit(), text.clone())),
             _ => None,
         })
         .collect()
@@ -299,7 +299,10 @@ fn every_prefix_of_the_recovery_batch_converges() {
     assert!(rows_in(&dir, root_id).iter().any(|row| {
         matches!(row.value(), Record::Control(Control::SessionResumed {
             interrupted: true, imported
-        }) if imported == &[pending_cron, lost_report, child_report])
+        }) if imported
+            .iter()
+            .map(|post| post.get())
+            .eq([pending_cron.get(), lost_report, child_report]))
     }));
     let text = opening_text(root.context.as_ref().unwrap());
     assert!(text.contains("child-1 (agent 1)") && !text.contains("child-2 (agent 2)"));
@@ -387,7 +390,7 @@ fn a_lost_helper_pays_its_debt_and_its_parent_imports_the_report() {
     let state = run.control(lost_id);
     assert_eq!(
         state.mail().status(),
-        Some(&(report.get(), Status::Failed(Cause::Restarted))),
+        Some(&(*report, Status::Failed(Cause::Restarted))),
         "the debt is paid on the line that reports it"
     );
     assert_eq!(
@@ -397,7 +400,7 @@ fn a_lost_helper_pays_its_debt_and_its_parent_imports_the_report() {
             .count(),
         1
     );
-    assert!(run.control(root_id).mail().post(*report).is_none());
+    assert!(run.control(root_id).mail().pending().next().is_none());
     let tree = scanned(&dir);
     let imported = opening_text(tree.agents[&root_id].context.as_ref().unwrap());
     assert!(imported.contains("its account is gone"), "{imported}");

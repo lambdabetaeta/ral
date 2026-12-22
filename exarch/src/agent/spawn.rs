@@ -463,6 +463,8 @@ fn birth(
     } else {
         fleet.adopt(address.clone(), thread);
     }
+    #[cfg(any(test, feature = "test-util"))]
+    crate::crash::hit(crate::crash::Point::BirthBound);
     let activated = match fleet
         .log
         .certify(commit.number())
@@ -495,12 +497,15 @@ pub(crate) fn dismiss(
             body.log
                 .seam()
                 .commit(rows(false))
-                .map_err(DismissError::Unwritten)?,
+                .map_err(DismissError::NotDismissed)?,
         );
         false
     };
     if !dismissed && let Some(close) = fleet.log.closed_at(id) {
-        fleet.log.certify(close).map_err(DismissError::Unwritten)?;
+        fleet
+            .log
+            .certify(close)
+            .map_err(DismissError::NotDismissed)?;
         helper.scope_node().cancel(CancelCause::Cancelled);
         helper.wake();
     }

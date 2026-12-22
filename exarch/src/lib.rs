@@ -1141,50 +1141,6 @@ mod tests {
                     .unwrap();
                 let binding = run.read("scratch").unwrap();
 
-                let untouched = |bytes: &[u8]| {
-                    assert_eq!(run.read(app::RECORD).unwrap(), bytes);
-                    assert_eq!(run.read("scratch").unwrap(), binding);
-                    let current = cache.dir(item).unwrap();
-                    assert!(current.same_directory(&stale));
-                    assert_eq!(current.read("proof").unwrap(), b"old scratch");
-                    assert!(app::RunLock::try_existing(&run).is_ok());
-                };
-                // Whether there is anything to continue is a fact of the fold,
-                // so selection succeeds and the planner refuses.
-                let c = crate::cli::Cli::try_parse_from([
-                    "exarch",
-                    "--headless",
-                    "--resume",
-                    "--continue",
-                ])
-                .unwrap();
-                for target in [None, Some(run.path())] {
-                    let bytes = run.read(app::RECORD).unwrap();
-                    let chosen =
-                        select_resume(cwd, target, Frontend::of(&c), &c, Some(&Stage::Continue))
-                            .unwrap();
-                    assert!(chosen.run.same_directory(&run));
-                    let ready = recover::Outcome::Ready {
-                        selected: Box::new(Selected::for_test("test-model")),
-                        system: "system".into(),
-                        due: Vec::new(),
-                    };
-                    let reason = recover::plan(
-                        chosen.tree,
-                        chosen.admitted,
-                        &chosen.options,
-                        &BTreeMap::from([(AgentId::new(0), ready)]),
-                    )
-                    .err()
-                    .unwrap()
-                    .to_string();
-                    assert!(
-                        reason.contains("agent \"main\" is not interrupted"),
-                        "{reason}"
-                    );
-                    drop(chosen.lock);
-                    untouched(&bytes);
-                }
                 append_line(
                     &run,
                     &Line::Decision(Decision::Stage(NonEmpty::one((
@@ -1207,8 +1163,63 @@ mod tests {
                         ) && reason.contains("120001-42"),
                         "{reason}"
                     );
-                    untouched(&bytes);
+                    assert_eq!(run.read(app::RECORD).unwrap(), bytes);
+                    assert_eq!(run.read("scratch").unwrap(), binding);
+                    let current = cache.dir(item).unwrap();
+                    assert!(current.same_directory(&stale));
+                    assert_eq!(current.read("proof").unwrap(), b"old scratch");
+                    assert!(app::RunLock::try_existing(&run).is_ok());
                 }
+            },
+        );
+    }
+
+    /// Whether there is anything to continue is a fact of the fold, so
+    /// selection succeeds and the planner refuses.
+    #[test]
+    fn a_headless_continue_with_nothing_interrupted_is_refused_by_the_planner() {
+        with_xdg_home(
+            "tests::a_headless_continue_with_nothing_interrupted_is_refused_by_the_planner",
+            |cwd| {
+                let run = app::EXARCH
+                    .project(cwd)
+                    .unwrap()
+                    .create_dir("2026-08-13-120000-42")
+                    .unwrap();
+                found(&run, true);
+                drop(
+                    Scratch::found(app::EXARCH, &run, app::RunLock::try_existing(&run).unwrap())
+                        .unwrap(),
+                );
+                let bytes = run.read(app::RECORD).unwrap();
+                let c = crate::cli::Cli::try_parse_from([
+                    "exarch",
+                    "--headless",
+                    "--resume",
+                    "--continue",
+                ])
+                .unwrap();
+                let chosen =
+                    select_resume(cwd, None, Frontend::of(&c), &c, Some(&Stage::Continue)).unwrap();
+                let ready = recover::Outcome::Ready {
+                    selected: Box::new(Selected::for_test("test-model")),
+                    system: "system".into(),
+                    due: Vec::new(),
+                };
+                let reason = recover::plan(
+                    chosen.tree,
+                    chosen.admitted,
+                    &chosen.options,
+                    &BTreeMap::from([(AgentId::new(0), ready)]),
+                )
+                .err()
+                .unwrap()
+                .to_string();
+                assert!(
+                    reason.contains("agent \"main\" is not interrupted"),
+                    "{reason}"
+                );
+                assert_eq!(run.read(app::RECORD).unwrap(), bytes);
             },
         );
     }

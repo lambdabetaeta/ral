@@ -64,7 +64,7 @@ fn admits(me: &AgentIdentity, mail: &Mail, released: bool, post: PostId, item: &
             Admission::Free => true,
             Admission::Gated => released,
             Admission::Parent { .. } => {
-                matches!(input, Input::Human { .. })
+                matches!(input, Input::Human { .. } | Input::Wakeup { .. })
                     || Mail::by_parent(
                         me.parent.as_ref().map(super::AgentAddress::id),
                         mail.post(post).expect("a queued post is pending"),
@@ -236,11 +236,8 @@ impl AgentMailbox {
                     let desk = guard.desks.get_mut(&me.id).expect("polled");
                     desk.since = Instant::now();
                     desk.waiting_for_input = false;
-                    let mail = guard.log.control(me.id).expect("polled").mail();
-                    return Next::Settled {
-                        stopped,
-                        owes: mail.owes(address.parent_id()),
-                    };
+                    let owes = guard.view(me).map_or(true, |view| view.owes());
+                    return Next::Settled { stopped, owes };
                 }
                 Step::Expire => {
                     if let Ok((line, homes)) = guard.write_close(&address, Cause::Ended, None) {

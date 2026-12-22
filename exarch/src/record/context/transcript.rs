@@ -1,6 +1,6 @@
 //! The transcript reader: locate the items a read or grep names under the
 //! session lock, then read turns back through their [`Pointer`]s with the
-//! lock gone — each record checked against its [`Locus`] sum before it
+//! lock gone — each record checked against its [`Locus`](crate::record::Locus) sum before it
 //! is parsed.
 
 use super::table::Item;

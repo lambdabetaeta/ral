@@ -1,8 +1,9 @@
 use super::*;
+use crate::record::tests::sealed;
 use crate::record::tests::{assert_sealed_acceptance, assert_sealed_refusal, pending_post};
 use crate::record::{
     Authored, Display, EnquiryAction, Forest, Line, LocalControl, LocalPost, LocalRow, LocalSender,
-    Pre, Presentation, Refusal, Schedule, ScheduleOrigin, Sum, parse_line,
+    Pre, Presentation, Refusal, Schedule, ScheduleOrigin, parse_line,
 };
 use ral_core::path::Visibility;
 use std::collections::HashSet;
@@ -83,7 +84,7 @@ fn pre<'a>(
         number: tree.written.commit + 1,
         stamp,
         forest: &tree.forest,
-        states: states.iter().map(|(&id, state)| (id, state)).collect(),
+        states,
         context: context.and_then(|id| tree.agents.get(&id)?.context.as_ref()),
     }
 }
@@ -365,13 +366,7 @@ fn a_local_line_cannot_carry_what_only_a_decision_owns() {
     );
     let image = fixture_dir("sealed-line");
     let mut bytes = dir.read(RECORD).unwrap();
-    bytes.extend_from_slice(
-        format!(
-            "{{\"sum\":\"{}\",\"commit\":{body}}}\n",
-            Sum::of(body.as_bytes())
-        )
-        .as_bytes(),
-    );
+    bytes.extend_from_slice(sealed(&body).as_bytes());
     drop(image.publish(RECORD, &bytes, Visibility::Private).unwrap());
     let error = scan(image.open_update(RECORD).unwrap(), &image)
         .err()
@@ -730,7 +725,7 @@ fn every_decision_that_apply_accepts_reads_back_from_the_line_it_writes() {
         number: 1,
         stamp: STAMP,
         forest: &forest,
-        states: BTreeMap::new(),
+        states: &BTreeMap::new(),
         context: None,
     };
     for resumable in [false, true] {

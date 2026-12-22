@@ -79,9 +79,7 @@ impl Guard<'_> {
 
     /// Give back the payloads of the lent posts still pending.
     fn restore(&mut self, owner: AgentId, units: &mut VecDeque<Unit>) {
-        let state = &mut **self;
-        let (Some(desk), Some(control)) = (state.desks.get_mut(&owner), state.log.control(owner))
-        else {
+        let (Some(desk), Some(control)) = (self.desks.get(&owner), self.log.control(owner)) else {
             units.clear();
             return;
         };
@@ -98,8 +96,14 @@ impl Guard<'_> {
             })
             .filter(|&(id, _)| mail.post(id).is_some())
             .collect();
+        let over = desk.exchange.is_some() && mail.job().is_none();
+        // Writing nothing wakes nobody.
+        if lent.is_empty() && !over {
+            return;
+        }
+        let desk = self.desks.get_mut(&owner).expect("read above");
         desk.payloads.extend(lent);
-        if mail.job().is_none() {
+        if over {
             desk.exchange = None;
         }
     }

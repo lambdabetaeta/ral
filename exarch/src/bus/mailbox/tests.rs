@@ -126,13 +126,16 @@ fn helper_of(parent: &AgentAddress, text: &str, idle: Duration) -> AgentMailbox 
     helper
 }
 
-fn peer_message(target: &AgentAddress, text: &str) {
+/// Post `text` from a peer of `target`'s, which the caller keeps alive.
+#[must_use]
+fn peer_message(target: &AgentAddress, text: &str) -> AgentMailbox {
     let peer = helper_of(target, "fixture task", WAIT);
     peer.address()
         .message(target, text.into(), |accepted| {
             rows(if accepted { "posted" } else { "refused" })
         })
         .unwrap();
+    peer
 }
 
 fn cut(address: &AgentAddress) {

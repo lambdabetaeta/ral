@@ -423,14 +423,6 @@ impl Assembled {
     /// Attach parents first, then start children first.
     pub(crate) fn activate(&mut self) -> Result<(), Unavailable> {
         self.fleet.log.check_available()?;
-        // Startup is durable before any owner runs.
-        if !self
-            .owners
-            .values()
-            .all(|owner| owner.agent().seam().is_synced())
-        {
-            return Err(Unavailable::Ended);
-        }
         self.owners.values().try_for_each(PendingOwner::attach)?;
         while let Some((id, owner)) = self.owners.pop_last() {
             if let Err((owner, why)) = owner.activate() {

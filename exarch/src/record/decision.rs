@@ -502,7 +502,7 @@ pub(crate) struct Pre<'a> {
     pub(crate) number: u64,
     pub(crate) stamp: u64,
     pub(crate) forest: &'a Forest,
-    pub(crate) states: BTreeMap<AgentId, &'a ControlState>,
+    pub(crate) states: &'a BTreeMap<AgentId, ControlState>,
     /// The transcript of [`Line::context_agent`], when the line has one.
     pub(crate) context: Option<&'a Context>,
 }
@@ -667,7 +667,7 @@ impl Pre<'_> {
     }
 
     fn state(&self, id: AgentId) -> Result<&ControlState, Refusal> {
-        self.states.get(&id).copied().ok_or_else(|| {
+        self.states.get(&id).ok_or_else(|| {
             self.refuse(format!(
                 "agent {id} has no control state: no line of this run founded or born it"
             ))

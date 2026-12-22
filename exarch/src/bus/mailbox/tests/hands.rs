@@ -23,7 +23,7 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
     log.append_user("start".into(), None, Voice::Human, None)
         .unwrap();
     address.steer("A".into(), None).unwrap();
-    peer_message(&address, "B");
+    let _peer1 = peer_message(&address, "B");
     address.steer("C".into(), None).unwrap();
     let [a, b, c]: [_; 3] = address.queued_posts().try_into().unwrap();
     let before = commits(&journal).len();
@@ -90,7 +90,7 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
     log.append_user("start".into(), None, Voice::Human, None)
         .unwrap();
     let job = address.inspect(|view| view.mail().job()).unwrap().unwrap();
-    peer_message(&address, "peer");
+    let _peer2 = peer_message(&address, "peer");
     let pending = address.queued_posts();
     let before = commits(&journal).len();
     let syncs = journal.sync_count();
@@ -141,7 +141,7 @@ fn dropping_or_unwinding_a_partial_hand_restores_only_pending_payloads_in_place(
         address.queue_join(join);
         let command = address.command(Command::Read(Read::Context)).unwrap();
         address.steer("withdrawn".into(), None).unwrap();
-        peer_message(&address, "keep");
+        let _peer3 = peer_message(&address, "keep");
         let rewrite = address.command(Command::Rewrite(Rewrite::Clear)).unwrap();
         let [taken, _, withdrawn, kept, _]: [_; 5] = address.queued_posts().try_into().unwrap();
         let before = commits(&journal).len();

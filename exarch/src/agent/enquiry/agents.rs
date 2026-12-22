@@ -113,7 +113,7 @@ impl Dispatch<'_> {
                 self.stood(act, subject, None);
                 return Err(recording(&why));
             }
-            Err(DismissError::Unwritten(why)) => return Err(recording(&why)),
+            Err(DismissError::NotDismissed(why)) => return Err(recording(&why)),
         }
         Ok(self.summary())
     }

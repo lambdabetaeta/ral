@@ -163,3 +163,36 @@ fn a_cut_mailbox_neither_rings_nor_fires() {
         Err(Unavailable::Ended)
     ));
 }
+
+#[test]
+fn a_resting_helper_takes_its_wakeup_and_expires_once_the_booking_is_spent() {
+    let parent = mailbox(Admission::Free);
+    let mut helper = helper_of(parent.address(), "owed", Duration::ZERO);
+    let address = helper.address().clone();
+    drop(take_with(&mut helper, Then::Job));
+    address
+        .deliver_report(Status::Replied(FOValue::Unit))
+        .unwrap();
+    settled(&mut helper, false);
+    let booking = book(&address, "tick");
+    assert!(
+        address
+            .fire_schedule("tick", booking, 20, None, "tick".into())
+            .unwrap()
+    );
+    assert!(matches!(
+        take_with(&mut helper, Then::Job).0,
+        Input::Wakeup { text } if text == "tick"
+    ));
+    assert!(matches!(
+        next(&mut helper, false),
+        Next::Settled {
+            stopped: false,
+            owes: false
+        }
+    ));
+    assert!(matches!(next(&mut helper, false), Next::Ended));
+    assert_eq!(address.home().cause(), Some(CancelCause::TimedOut));
+    assert!(address.0.journal.closed_at().is_some());
+    assert_eq!(parent.address().queued_posts().len(), 1, "only the report");
+}

@@ -12,7 +12,7 @@ use crate::record::{
 use ral_core::authority::policy::GrantStack;
 use ral_core::data::FOValue;
 use ral_core::path::CwdPath;
-use ral_core::process::{Scope, ScopeNode};
+use ral_core::process::{CancelCause, Scope, ScopeNode};
 use ral_core::shell::runtime::DoneEvent;
 use std::fmt;
 use std::sync::{Arc, Weak};
@@ -336,8 +336,15 @@ impl AgentMailbox {
     }
 }
 
+/// An open agent has an owner: dropping the end of one cuts its root.
 impl Drop for AgentMailbox {
     fn drop(&mut self) {
+        let address = self.address();
+        let root = address.root();
+        if address.run().cut_abandoned(address.id(), root.id()) {
+            root.scope_node().cancel(CancelCause::Cancelled);
+            address.wake();
+        }
         self.retire();
     }
 }
@@ -440,8 +447,10 @@ impl AgentAddress {
     }
 
     pub(crate) fn owes(&self) -> bool {
-        self.inspect(|view| view.mail().owes(self.parent_id()))
-            .unwrap_or(true)
+        let Ok(guard) = self.run().lock() else {
+            return true;
+        };
+        guard.view(&self.0).map_or(true, |view| view.owes())
     }
 
     #[cfg(test)]

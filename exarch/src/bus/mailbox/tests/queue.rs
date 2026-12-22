@@ -7,7 +7,7 @@ fn recall_preserves_peer_and_command_posts_in_order() {
     let address = root.address().clone();
     address.steer("one".into(), None).unwrap();
     address.steer("two".into(), None).unwrap();
-    peer_message(&address, "peer");
+    let _peer = peer_message(&address, "peer");
     address.steer("three".into(), None).unwrap();
     address.command(Command::Read(Read::Resources)).unwrap();
     assert_eq!(address.queued(), ["one\ntwo", "three", "/resources"]);

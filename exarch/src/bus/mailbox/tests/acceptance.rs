@@ -274,3 +274,27 @@ fn a_newborn_is_closed_by_its_parents_close_clear_or_rebind() {
         assert!(matches!(next(&mut child, false), Next::Ended), "{label}");
     }
 }
+
+#[test]
+fn a_panic_before_a_newborn_finds_its_owner_cuts_the_root() {
+    let (_dir, journal, mut root) = journaled(Admission::Free, "abandoned-birth");
+    let address = root.address().clone();
+    let mut born = None;
+    let mut before = None;
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| {
+            let newborn = helper_of(&address, "task", WAIT);
+            born = Some(newborn.address().clone());
+            before = Some(journal.run().written().unwrap());
+            panic!("before the newborn has its owner");
+        }))
+        .is_err()
+    );
+    let born = born.unwrap();
+    assert!(!born.is_live());
+    assert!(!address.is_live(), "no open agent is left unowned");
+    assert!(address.home().is_cancelled());
+    assert!(born.home().is_cancelled());
+    assert!(matches!(next(&mut root, true), Next::Ended));
+    assert_eq!(Some(journal.run().written().unwrap()), before);
+}

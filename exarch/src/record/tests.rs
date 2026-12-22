@@ -16,6 +16,14 @@ pub(crate) fn pending_post(state: &ControlState, wanted: impl Fn(&Sender) -> boo
         .expect("the fixture holds such a post")
 }
 
+/// A physical line sealing `body`, which need not be one a run would write.
+pub(crate) fn sealed(body: &str) -> String {
+    format!(
+        "{{\"sum\":\"{}\",\"commit\":{body}}}\n",
+        Sum::of(body.as_bytes())
+    )
+}
+
 /// Seal `line` at `stamp` and append it to the run in `dir`; return the new
 /// image and the line's number.
 fn append_sealed(dir: &OwnDir, stamp: u64, line: &Line) -> (Vec<u8>, u64) {
@@ -25,10 +33,7 @@ fn append_sealed(dir: &OwnDir, stamp: u64, line: &Line) -> (Vec<u8>, u64) {
     let body = std::str::from_utf8(&body).unwrap();
     let mut image = dir.read(RECORD).unwrap();
     let number = image.split_inclusive(|b| *b == b'\n').count() as u64 + 1;
-    let sealed = format!(
-        "{{\"sum\":\"{}\",\"commit\":{body}}}\n",
-        Sum::of(body.as_bytes())
-    );
+    let sealed = sealed(body);
     dir.append(RECORD)
         .unwrap()
         .write_all(sealed.as_bytes())

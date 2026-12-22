@@ -3,7 +3,7 @@ use crate::agent::testkit::{self, ral_call};
 use crate::agent::{Agent, LaunchConfig, LaunchEngine, TestLaunch};
 use crate::app::{EXARCH, RunLock, Scratch};
 use crate::crash::{self, AT, POWER_LOSS, Point, RELEASE, WAIT};
-use crate::host::{Host, RebindMode, RebindOutcome, Stage};
+use crate::host::{Hold, Host, Launch, RebindMode, RebindOutcome, Stage};
 use crate::provider::scripted::{Reply, Script};
 use crate::provider::{Provider, Toolset};
 use crate::record::{
@@ -51,6 +51,7 @@ pub(super) enum Action {
     Rest,
     Resume,
     Tree,
+    Spawn,
     Clear,
     Rebind,
     RootCut,
@@ -246,20 +247,19 @@ pub(super) fn scripted_child() {
         .dir(&name)
         .unwrap();
     crate::boot::face_process_signals(&TerminalState::default());
-    let host = match action {
-        Action::Rest | Action::Resume => resume(&run, matches!(action, Action::Resume)),
-        Action::DressedBatch => dressed_batch(&run),
-        Action::Tree => tree(&run),
-        Action::Timer => timer(&run),
-        _ => found(&run, action),
+    // Held, a root takes no seed; taken before any owner starts, the hold is
+    // there first. It lasts until the child ends.
+    let (host, _hold) = match action {
+        Action::Rest | Action::Resume => held(resume(&run, matches!(action, Action::Resume))),
+        Action::Post | Action::RetrySource => held(found(&run, action)),
+        Action::DressedBatch => (dressed_batch(&run), None),
+        Action::Tree => (tree(&run), None),
+        Action::Timer => (timer(&run), None),
+        _ => (released(found(&run, action)), None),
     };
-    // A resumed root takes a pending seed as soon as it runs; held, it leaves it pending.
-    let _hold = matches!(action, Action::Rest | Action::Resume)
-        .then(|| host.try_hold().expect("the root is resting without input"));
     match action {
         Action::Post | Action::RetrySource => {
-            // Held, the root takes no seed; withheld, nothing certifies the post.
-            let _hold = host.try_hold().expect("the root is resting without input");
+            // Withheld, nothing certifies the post.
             withhold_certification(&host);
             let text = if matches!(action, Action::RetrySource) {
                 LATER
@@ -277,7 +277,7 @@ pub(super) fn scripted_child() {
             });
             host.port().submit(ROOT, POST.into(), None).unwrap();
         }
-        Action::Batch | Action::DressedBatch | Action::Term => {
+        Action::Batch | Action::DressedBatch | Action::Term | Action::Spawn => {
             assert!(host.release(ROOT));
             if matches!(action, Action::Term) {
                 let deadline = Instant::now() + WAIT;
@@ -375,7 +375,28 @@ fn batch(second: &str) -> Arc<Provider> {
     )
 }
 
-fn found(run: &OwnDir, action: Action) -> Host {
+/// One `start` call, so the birth is the real spawn's.
+fn spawn() -> Arc<Provider> {
+    testkit::scripted(
+        "test-model",
+        Script::new().then(Reply::tool_calls(vec![ral_call(
+            "start",
+            "exarch-agents `start [prompt: #'go'#, name: 'first', type: `amnemon, \
+             grant: `inherit, model: `inherit]",
+        )])),
+    )
+}
+
+fn released(launch: Launch) -> Host {
+    launch.activate().unwrap().0
+}
+
+fn held(launch: Launch) -> (Host, Option<Hold>) {
+    let hold = launch.try_hold().expect("no owner has started");
+    (released(launch), Some(hold))
+}
+
+fn found(run: &OwnDir, action: Action) -> Launch {
     let scratch = Scratch::found(EXARCH, run, RunLock::try_acquire(run).unwrap()).unwrap();
     let idle = || testkit::scripted("test-model", Script::new());
     let (provider, stage) = match action {
@@ -384,10 +405,19 @@ fn found(run: &OwnDir, action: Action) -> Host {
             Some(Stage::Prompt(BATCH_PROMPT.into())),
         ),
         Action::RetrySource => (idle(), Some(Stage::Prompt(POST.into()))),
+        Action::Spawn => (spawn(), Some(Stage::Prompt("start a helper".into()))),
         _ => (idle(), None),
     };
-    Host::start(
-        config(run),
+    let policy = match action {
+        // The root's one `start` needs fuel.
+        Action::Spawn => LaunchConfig {
+            fuel: 1,
+            ..config(run)
+        },
+        _ => config(run),
+    };
+    Launch::founding(
+        policy,
         SYSTEM.into(),
         engine(scratch),
         provider,
@@ -395,10 +425,9 @@ fn found(run: &OwnDir, action: Action) -> Host {
         stage,
     )
     .unwrap()
-    .0
 }
 
-fn resume(run: &OwnDir, seed: bool) -> Host {
+fn resume(run: &OwnDir, seed: bool) -> Launch {
     let lock = RunLock::try_existing(run).unwrap();
     let mut tree = recover::scan(run.open_update(RECORD).unwrap(), run).unwrap();
     let stage = Stage::Prompt(SEED.into());
@@ -413,7 +442,7 @@ fn resume(run: &OwnDir, seed: bool) -> Host {
     };
     let admitted = crate::admit_resume(&mut tree, &options).unwrap();
     let scratch = Scratch::resumed(EXARCH, run, lock).unwrap();
-    Host::resume(
+    Launch::resumption(
         config(run),
         SYSTEM.into(),
         engine(scratch),
@@ -423,7 +452,6 @@ fn resume(run: &OwnDir, seed: bool) -> Host {
         &options,
     )
     .unwrap()
-    .0
 }
 
 const MARKER: &str = "crash-shell-entry";
