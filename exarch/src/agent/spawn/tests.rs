@@ -380,11 +380,11 @@ fn failed_close_certification_certifies_nothing_new_and_reaches_died_and_join() 
     let dir = fleet.launch.run_dir();
     let saved = recover::scan(dir.open(RECORD).unwrap(), dir).unwrap();
     assert_eq!(
-        saved.written.commit,
+        saved.replay.written().commit,
         before + 1,
         "no appended teardown line"
     );
-    assert!(!saved.forest.get(id).unwrap().is_open());
+    assert!(!saved.replay.forest().get(id).unwrap().is_open());
 }
 
 #[test]
@@ -612,10 +612,10 @@ fn a_panic_under_the_run_lock_stops_a_working_helper_without_a_report_or_settlem
     let dir = parent.run_dir();
     let saved = recover::scan(dir.open(RECORD).unwrap(), dir).unwrap();
     assert_eq!(
-        saved.agents[&parent_id].control.mail().life(),
+        saved.replay.control(parent_id).mail().life(),
         Life::Working(parent_job)
     );
-    let mail = saved.agents[&helper.id()].control.mail();
+    let mail = saved.replay.control(helper.id()).mail();
     assert!(
         matches!(mail.life(), Life::Working(_))
             && mail.owes(Some(parent_id))

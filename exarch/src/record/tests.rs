@@ -65,7 +65,7 @@ pub(crate) fn assert_sealed_acceptance(dir: &OwnDir, stamp: u64, line: &Line) {
     let (image, number) = append_sealed(dir, stamp, line);
     let tree = recover::scan(dir.open_update(RECORD).unwrap(), dir)
         .unwrap_or_else(|error| panic!("an allowed line must be accepted: {error}"));
-    assert_eq!(tree.written.commit, number);
+    assert_eq!(tree.replay.written().commit, number);
     assert_eq!(dir.read(RECORD).unwrap(), image);
 }
 

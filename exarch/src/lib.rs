@@ -706,8 +706,8 @@ fn admit_resume(
     tree: &mut recover::ValidatedTree,
     options: &recover::ResumeOptions,
 ) -> io::Result<recover::Admitted> {
-    recover::admit(tree, options, |id, agent| {
-        agent::recover::reopenable(id, agent, options).map(drop)
+    recover::admit(tree, options, |id, replay| {
+        agent::recover::reopenable(id, replay, options).map(drop)
     })
 }
 
@@ -741,13 +741,17 @@ fn resumable(run: &OwnDir) -> Result<ScanSelection, String> {
     };
     let tree = &scanned.1;
     if !matches!(
-        tree.forest.get(AgentId::new(0)).map(|node| node.lineage),
+        tree.replay
+            .forest()
+            .get(AgentId::new(0))
+            .map(|node| node.lineage),
         Some(record::Lineage::Found { resumable: true })
     ) {
         return Ok(Err(RunDeclined::NonResumable));
     }
     if !tree
-        .forest
+        .replay
+        .forest()
         .iter()
         .any(|(_, node)| node.is_open() && node.lineage.parent().is_none())
     {

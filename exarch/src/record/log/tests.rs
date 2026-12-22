@@ -89,7 +89,7 @@ fn projection_keeps_first_appearance_global_loci_and_the_previous_touch() {
     let end = second.cursor().end;
     let mut records = second.records();
     records.swap(1, 2);
-    let slices = slices(records, &forest);
+    let slices = slices(records, &mut forest);
     assert_eq!((slices[0].agent(), slices[0].prev()), (child, 0));
     assert_eq!((slices[1].agent(), slices[1].prev()), (root, 1));
     assert_eq!(slices[0].records().rest[0].locus().seq(), Seq::new(2, 1));

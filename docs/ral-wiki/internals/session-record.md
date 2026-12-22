@@ -21,12 +21,12 @@ Its *projection* is a function of the line alone: the rows each agent's readers 
 
 ## The log and its lock
 
-- The log is a plain value: the written cursor, the forest, every agent's control state, and the file. The forest records each lineage, human root, current epoch, last line and any close, and allocates identities even when births leave gaps.
+- The log is a plain value: the written cursor, the forest, every agent's control state, and the file. The forest records each lineage, human root, current epoch, last line that touched it, last line that gave it a slice and any close, and allocates identities even when births leave gaps.
 - One lock holds the log, the volatile desk of every living agent, and the volatile marks: cut roots, attachments, the certified cursor, the hold and the run's end. The file never states them ([[invariants/one-lock-surrounds-the-run|one lock surrounds the run]]).
 - `Log::append` applies the line to the folds, encodes it, checks its transcript rows against the writer's context, writes, then installs the folds and the context. A refusal at any step before the write changes nothing. Live decisions take their fields from the builders that recovery's planner also uses ([[invariants/a-line-is-a-checked-decision-or-local-batch|a line is checked]]).
-- A failed run returns its failure. A line naming a closed or cut agent returns `Ended` and cuts nothing, since a thread may still write before its scope is cancelled. A refused line is an authorship bug and cuts the human-root trees it names. A failed encode, write, sync or interrupted-call evidence read latches the run's failure and cuts the run, as does a panic under the lock ([[internals/cancellation|cancellation]]).
+- A failed run returns its failure. A line naming a closed or cut agent returns `Ended` and cuts nothing, since a thread may still write before its scope is cancelled. A refused line is an authorship bug and cuts the human-root trees it names. A failed encode, write, sync or interrupted-call evidence read latches the run's failure and cuts the run, as does a panic under the lock ([[internals/cancellation|cancellation]]). The latch is set under the run lock and checked before every append, so no line follows a partial one.
 - A birth that inherits is checked against its actor's context ([[internals/context-fold|context fold]]). A message, report or subtree close cannot leave half its durable effects on another line.
-- A recovery scan applies each line through the same `Line::apply` into the same folds as the writer; it runs no effects.
+- A recovery scan folds each line with `Replay::accept`, through the same `Line::apply` and ledger step as the writer; it runs no effects.
 
 ## Publication and certification
 

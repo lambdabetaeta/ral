@@ -686,11 +686,10 @@ fn refuses_link(source: &Session, turns: Vec<Linked>) {
 fn scanned(dir: &OwnDir, id: AgentId) -> Context {
     scan(dir.open_update(RECORD).unwrap(), dir)
         .unwrap()
-        .agents
-        .remove(&id)
+        .replay
+        .context(id)
         .unwrap()
-        .context
-        .unwrap()
+        .clone()
 }
 
 #[test]

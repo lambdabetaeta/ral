@@ -85,8 +85,8 @@ fn releases_a_staged_founder_and_recovers_a_published_founder_after_sigkill() {
     child.release();
     child.finish();
     let founded = scan(&run);
-    assert_eq!(founded.written.commit, 1);
-    assert_eq!(certified(&run), founded.written);
+    assert_eq!(founded.replay.written().commit, 1);
+    assert_eq!(certified(&run), founded.replay.written());
 
     let run = fixture.make_run("published");
     cut(
@@ -97,16 +97,19 @@ fn releases_a_staged_founder_and_recovers_a_published_founder_after_sigkill() {
         true,
     );
     let published = scan(&run);
-    assert_eq!(published.written.commit, 1);
+    assert_eq!(published.replay.written().commit, 1);
     assert!(run.try_stat(SIDECAR).unwrap().is_none());
     finish(&fixture, "published", Action::Rest);
     let resumed = scan(&run);
-    assert_eq!(resumed.written.commit, published.written.commit + 1);
-    assert_eq!(resumed.agents[&ROOT].control.mail().life(), Life::Idle);
+    assert_eq!(
+        resumed.replay.written().commit,
+        published.replay.written().commit + 1
+    );
+    assert_eq!(resumed.replay.control(ROOT).mail().life(), Life::Idle);
     finish(&fixture, "published", Action::Rest);
     assert_eq!(
-        scan(&run).written,
-        resumed.written,
+        scan(&run).replay.written(),
+        resumed.replay.written(),
         "the opening is not repeated"
     );
 }
@@ -133,10 +136,10 @@ fn a_founding_prompt_is_published_with_its_founding_line_or_not_at_all() {
         false,
     );
     let tree = scan(&run);
-    assert_eq!(tree.written.commit, 2);
+    assert_eq!(tree.replay.written().commit, 2);
     assert_eq!(
-        tree.agents[&ROOT]
-            .control
+        tree.replay
+            .control(ROOT)
             .mail()
             .pending()
             .map(|(_, post)| (&post.sender, post.text.as_str()))
@@ -164,10 +167,10 @@ fn power_loss_drops_or_tears_only_an_uncertified_post() {
     let full = scan(&run);
     let end = certified(&run);
     let bytes = run.read(RECORD).unwrap();
-    assert_eq!(full.written.commit, end.commit + 1);
+    assert_eq!(full.replay.written().commit, end.commit + 1);
     assert_eq!(
-        full.agents[&ROOT]
-            .control
+        full.replay
+            .control(ROOT)
             .mail()
             .pending()
             .next()
@@ -182,9 +185,9 @@ fn power_loss_drops_or_tears_only_an_uncertified_post() {
     assert!(torn > kept && bytes[torn] == b'\n');
     let prefix = copy_run(&fixture, "prefix", &run, &bytes[..kept]);
     let tear = copy_run(&fixture, "tear", &run, &bytes[..torn]);
-    assert_eq!(scan(&prefix).written, end);
+    assert_eq!(scan(&prefix).replay.written(), end);
     assert_eq!(scan(&tear).tear, Some((end.end, torn as u64)));
-    assert_eq!(scan(&tear).written, end);
+    assert_eq!(scan(&tear).replay.written(), end);
     let mut held = tear.open(RECORD).unwrap();
     for name in ["prefix", "tear"] {
         finish(&fixture, name, Action::Rest);
@@ -199,12 +202,17 @@ fn power_loss_drops_or_tears_only_an_uncertified_post() {
     assert!(tear.try_stat("record.jsonl.crash").unwrap().is_none());
     let clean = scan(&prefix);
     let recovered = scan(&tear);
-    assert_eq!(clean.written.commit, end.commit + 1, "one recovery opening");
-    assert_eq!(recovered.written, clean.written);
+    assert_eq!(
+        clean.replay.written().commit,
+        end.commit + 1,
+        "one recovery opening"
+    );
+    assert_eq!(recovered.replay.written(), clean.replay.written());
     assert_eq!(facts(&recovered), facts(&clean));
     assert!(
-        recovered.agents[&ROOT]
-            .control
+        recovered
+            .replay
+            .control(ROOT)
             .mail()
             .pending()
             .next()
@@ -229,8 +237,8 @@ fn sidecar_marks_the_capture_not_the_bytes_appended_during_sync() {
         .into_iter()
         .find(|cursor| cursor.commit == 2)
         .expect("the sync marked its capture: founding and the interactive post");
-    assert_eq!(full.written.commit, 3);
-    assert!(full.written.end > capture.end);
+    assert_eq!(full.replay.written().commit, 3);
+    assert!(full.replay.written().end > capture.end);
     assert!(
         matches!(records(&full).last(), Some(Record::Forensic(Forensic::SystemNote { text })) if text == LATER)
     );
@@ -242,12 +250,12 @@ fn a_lent_but_untaken_seed_is_imported_not_dispatched_on_unseeded_resume() {
     let run = fixture.make_run(FRESH);
     cut(&fixture, FRESH, Action::Batch, Point::TakeLent, true);
     let crashed = scan(&run);
-    let mail = crashed.agents[&ROOT].control.mail();
+    let mail = crashed.replay.control(ROOT).mail();
     let [(seed, post)] = mail.pending().collect::<Vec<_>>()[..] else {
         panic!("the certified seed must still be pending")
     };
     assert_eq!(post.sender, Sender::Seed(SeedKind::Prompt));
-    assert_eq!(crashed.written, certified(&run));
+    assert_eq!(crashed.replay.written(), certified(&run));
     assert!(
         !records(&crashed)
             .iter()
@@ -282,7 +290,7 @@ fn sigterm_forwarded_while_dispatch_is_parked_and_sigkill_recover_the_same_debt(
     child.terminate_and_release();
     child.finish();
     for (name, run) in [(FRESH, &kill), ("terminated", &term)] {
-        assert_eq!(scan(run).written, certified(run));
+        assert_eq!(scan(run).replay.written(), certified(run));
         finish(&fixture, name, Action::Rest);
     }
     let killed = scan(&kill);
@@ -313,7 +321,7 @@ fn sigterm_forwarded_while_dispatch_is_parked_and_sigkill_recover_the_same_debt(
         );
     }
     for tree in [&killed, &terminated] {
-        assert_eq!(tree.agents[&ROOT].control.mail().life(), Life::Interrupted);
+        assert_eq!(tree.replay.control(ROOT).mail().life(), Life::Interrupted);
         assert_eq!(dispatches(tree), ["first"]);
         assert!(
             !records(tree)
@@ -391,7 +399,7 @@ fn retries_at_truncation_and_after_the_sync_preserve_recovered_facts() {
     finish(&fixture, "baseline", Action::Resume);
     let expected = scan(&baseline);
     let expected_facts = facts(&expected);
-    let expected_mail = expected.agents[&ROOT].control.mail();
+    let expected_mail = expected.replay.control(ROOT).mail();
     let [(seed, post)] = expected_mail.pending().collect::<Vec<_>>()[..] else {
         panic!("one untaken seed")
     };
@@ -413,8 +421,9 @@ fn retries_at_truncation_and_after_the_sync_preserve_recovered_facts() {
             "{point:?}"
         );
         assert_eq!(
-            recovered.agents[&ROOT]
-                .control
+            recovered
+                .replay
+                .control(ROOT)
                 .mail()
                 .pending()
                 .collect::<Vec<_>>(),
@@ -428,8 +437,8 @@ fn retries_at_truncation_and_after_the_sync_preserve_recovered_facts() {
         );
         finish(&fixture, name, Action::Resume);
         assert_eq!(
-            scan(&run).written,
-            recovered.written,
+            scan(&run).replay.written(),
+            recovered.replay.written(),
             "a further resume must not write: {point:?}"
         );
     }
@@ -484,8 +493,9 @@ fn scratch_rotation_retries_after_rename_and_make_without_reusing_the_old_direct
     assert_eq!(run.read("scratch").unwrap(), binding);
     let recovered = scan(&run);
     assert_eq!(
-        recovered.agents[&ROOT]
-            .control
+        recovered
+            .replay
+            .control(ROOT)
             .mail()
             .pending()
             .map(|(_, post)| post.text.as_str())
@@ -527,14 +537,18 @@ fn cross_agent_decisions_survive_uncertified_cuts_as_whole_lines() {
         };
         cut(&fixture, name, action, point, true);
         let tree = scan(&run);
-        assert_eq!(tree.written.commit, certified(&run).commit + 1, "{point:?}");
+        assert_eq!(
+            tree.replay.written().commit,
+            certified(&run).commit + 1,
+            "{point:?}"
+        );
         let line = last_line(&run);
         let reaches_root = |report: &Option<(AgentId, String)>| {
             report.as_ref().is_some_and(|(parent, _)| *parent == ROOT)
         };
         let holds = match (point, &line) {
             (Point::BirthCommitted | Point::BirthBound, Line::Decision(Decision::Birth(birth))) => {
-                assert_eq!(tree.agents[&first].control.mail().pending().count(), 1);
+                assert_eq!(tree.replay.control(first).mail().pending().count(), 1);
                 birth.child == first && birth.lineage().parent() == Some(ROOT)
             }
             (
@@ -587,22 +601,22 @@ fn epochs_and_fires_are_single_written_decisions_but_a_root_cut_is_not() {
         let tree = scan(&run);
         let through = certified(&run);
         if point == Point::RootCut {
-            assert_eq!(tree.written, through);
+            assert_eq!(tree.replay.written(), through);
             assert_eq!(
-                tree.agents[&ROOT]
-                    .control
+                tree.replay
+                    .control(ROOT)
                     .mail()
                     .pending()
                     .map(|(_, post)| post.text.as_str())
                     .collect::<Vec<_>>(),
                 [POST]
             );
-            assert_eq!(tree.agents[&ROOT].control.mail().life(), Life::Idle);
+            assert_eq!(tree.replay.control(ROOT).mail().life(), Life::Idle);
         } else {
             // A fire posts a wakeup, and the woken root certifies its own
             // line before it acts or parks.
             if point != Point::FireCommitted {
-                assert!(tree.written.commit > through.commit, "{point:?}");
+                assert!(tree.replay.written().commit > through.commit, "{point:?}");
             }
             let line = last_line(&run);
             let holds = match (point, &line) {

@@ -153,7 +153,7 @@ fn a_helper_that_cannot_reopen_is_closed_and_the_resume_succeeds() {
         drop((helper, parent));
         let (mut tree, admitted, _) = planned(&dir);
         if matches!(fault, Fault::Grant) {
-            tree.agents.get_mut(&id).unwrap().started.grants = malformed_grants();
+            tree.replay.head_mut(id).started.grants = malformed_grants();
         }
         let cfg = LaunchConfig {
             bureau: Arc::new(Bureau::offline_for_test(CredentialStore::default())),
@@ -166,8 +166,8 @@ fn a_helper_that_cannot_reopen_is_closed_and_the_resume_succeeds() {
         assert!(assembled.fleet().registry.resolve("main").is_some());
         drop(assembled);
         let tree = scan_run(&dir);
-        assert!(!tree.forest.get(id).unwrap().is_open());
-        assert!(tree.forest.get(AgentId::new(0)).unwrap().is_open());
+        assert!(!tree.replay.forest().get(id).unwrap().is_open());
+        assert!(tree.replay.forest().get(AgentId::new(0)).unwrap().is_open());
     }
 }
 
@@ -180,7 +180,7 @@ fn a_lost_helpers_descendants_are_closed_and_never_booted() {
     let ids = [child.id(), grandchild.id()];
     drop((grandchild, child, parent));
     let (mut tree, admitted, _) = planned(&dir);
-    tree.agents.get_mut(&ids[0]).unwrap().started.grants = malformed_grants();
+    tree.replay.head_mut(ids[0]).started.grants = malformed_grants();
     let (outcomes, assembled) = recover(&dir, "lost-subtree", resume_config(&dir), tree, admitted);
     let _ = lost(&outcomes, ids[0]);
     assert!(
@@ -195,7 +195,7 @@ fn a_lost_helpers_descendants_are_closed_and_never_booted() {
     let tree = scan_run(&dir);
     assert!(
         ids.iter()
-            .all(|&id| !tree.forest.get(id).unwrap().is_open())
+            .all(|&id| !tree.replay.forest().get(id).unwrap().is_open())
     );
 }
 
@@ -225,10 +225,7 @@ fn a_reopened_helper_keeps_its_recorded_model_without_a_listing() {
     ));
     bureau.with_catalog(|catalog| assert_eq!(catalog.cached_listing(&account.id), None));
     drop(assembled);
-    assert_eq!(
-        scan_run(&dir).agents[&id].control.model().selected(),
-        &saved
-    );
+    assert_eq!(scan_run(&dir).replay.control(id).model().selected(), &saved);
 }
 
 #[test]
@@ -254,8 +251,7 @@ fn resumed_agent_keeps_completed_turns_and_adds_an_opening_note() {
     assert_eq!(born.bytes, bytes);
     assert_eq!(host.end(), [] as [String; 0]);
     let tree = scan_run(&dir);
-    let root = &tree.agents[&AgentId::new(0)];
-    let after = root.context.as_ref().unwrap().rendered();
+    let after = tree.replay.context(AgentId::new(0)).unwrap().rendered();
     assert_eq!(
         serde_json::to_vec(&after[..before.len()]).unwrap(),
         serde_json::to_vec(&before).unwrap()

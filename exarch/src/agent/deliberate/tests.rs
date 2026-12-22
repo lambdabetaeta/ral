@@ -160,7 +160,7 @@ fn a_completion_append_failure_stops_the_batch_and_the_next_model_request() {
         "the failed completion left a torn tail"
     );
     let bytes = dir.read(crate::record::RECORD).unwrap();
-    let end = usize::try_from(saved.written.end).unwrap();
+    let end = usize::try_from(saved.replay.written().end).unwrap();
     let prefix = bytes[..end]
         .strip_suffix(b"\n")
         .expect("the surviving prefix ends on a line");

@@ -13,7 +13,7 @@
 
 ## Where
 
-- `Line::{apply, project}`, `Decision`, `Pre`'s builders and `Stepped` (`exarch/src/record/decision.rs`); `LocalRow` (`exarch/src/record.rs`); `Log::append` and `Draft::push` (`exarch/src/record/log.rs`); `Emitter::{transcribe, commit, emit}` (`exarch/src/bus/seam.rs`); `Guard::append` (`exarch/src/bus/run.rs`), where a live refusal cuts the roots the line names.
+- `Line::{apply, project}`, `Decision`, `Pre`'s builders and `Stepped` (`exarch/src/record/decision.rs`); `LocalRow` (`exarch/src/record.rs`); `Log::append`, `Replay::accept` and `Draft::push` (`exarch/src/record/log.rs`); `Emitter::{transcribe, commit, emit}` (`exarch/src/bus/seam.rs`); `Guard::append` (`exarch/src/bus/run.rs`), where a live refusal cuts the roots the line names.
 - Tests: `sealed_decisions_cannot_omit_pairings_or_smuggle_other_authority`, `a_local_line_cannot_carry_what_only_a_decision_owns`, `authority_is_unchanged_when_presentation_rows_vary`, `every_decision_that_apply_accepts_reads_back_from_the_line_it_writes` (`exarch/src/bus/session/tests/decision.rs`); `every_field_that_restates_the_pre_state_is_checked_and_nothing_is_written`, `a_refusal_after_encoding_leaves_the_context_ledger_and_file_unchanged` (`exarch/src/record/log/tests.rs`); `a_refused_control_does_not_touch_the_file_or_the_fold_and_cuts_only_its_tree` (`exarch/src/bus/seam/tests.rs`).
 
 ## See also

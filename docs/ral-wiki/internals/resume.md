@@ -1,7 +1,7 @@
 ---
 verified_at_commit: c4651e40e
 verified_at_date: 2026-12-22
-anchors: [RunLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, Bureau::reopen, recover::plan, Recovery::commit, Draft, PendingOwner::activate, Headless::run]
+anchors: [RunLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, Bureau::reopen, recover::plan, Recovery::commit, Replay::accept, Draft, PendingOwner::activate, Headless::run]
 ---
 
 # Resume
@@ -13,7 +13,7 @@ The order is scan, admit, preflight, plan, stop check, commit, assemble, activat
 ## Select and admit
 
 - A target names a managed run or its `record.jsonl`. Without a target, discovery visits the current project's candidates newest first, skipping unpublished, locked, non-resumable and all-closed runs. Damage, I/O failure and admission refusal stop the search rather than selecting an older run.
-- With the existing run lock held, scan the measured extent on the handle that will become the writer. The scan applies each line to its pre-state and folds the forest, control state, open contexts, usage and last live activity without buffering the log. Only a final unterminated fragment or a final syntax or sum failure after the founding line is a tear. Foreign shape or records, damage inside the prefix, a refused line and short reads are errors, not tears.
+- With the existing run lock held, scan the measured extent on the handle that will become the writer. The scan accepts each line into a `Replay` (forest, control state, open contexts, each agent's start and last live activity) and sums usage, without buffering the log; recovery's planner drafts its lines onto that same replay. Only a final unterminated fragment or a final syntax or sum failure after the founding line is a tear. Foreign shape or records, damage inside the prefix, a refused line and short reads are errors, not tears.
 - An admissible run was founded locally with harness tools and has an open human root. Admission checks open names, that every open root is reopenable (recorded grants open, a complete model selection, parsable bookings) and the scratch binding. Headless requires exactly one open root and a nonblank prompt or an eligible `--continue` ([[invariants/resume-admission-is-read-only|read-only admission]]). One bounded read obtains the [[internals/context-fold|interrupted-call evidence]].
 
 ## Reopen or close

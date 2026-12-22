@@ -38,13 +38,13 @@ pub use context::{
     Eviction, GrepAnswer, GrepHit, ItemKind, Linked, Location, Pointer, Span, SpanRow,
     TranscriptMessage, TranscriptPart, TranscriptTurn, TurnRow,
 };
-pub(crate) use context::{Seeds, completion, fold_transcripts, quiesce_rows};
+pub(crate) use context::{Seeds, completion, fold_transcripts, quiesce_rows, transcript_witness};
 pub(crate) use control::ControlState;
 pub use decision::Refusal;
 pub(crate) use decision::{Birth, BirthKind, Decision, Line, Pre};
 pub(crate) use forest::{End, Forest, Node};
 pub(crate) use inflight::{act_line, evidence};
-pub(crate) use log::{AppendError, Appended, Draft, Log, ReadStep, Snapshot};
+pub(crate) use log::{AppendError, Appended, Draft, Head, Log, ReadStep, Replay, Snapshot};
 pub use log::{Failure, Unavailable};
 #[cfg(test)]
 pub(crate) use log::{commit_line, parse_line};
@@ -1248,6 +1248,16 @@ impl Commit {
     }
     pub fn records(&self) -> &NonEmpty<Recorded<Record>> {
         &self.records
+    }
+    /// What the slice's rows spent.
+    pub(crate) fn usage(&self) -> Usage {
+        let mut total = Usage::default();
+        for record in &self.records {
+            if let Record::Forensic(Forensic::UsageDelta { usage, .. }) = record.value() {
+                total += *usage;
+            }
+        }
+        total
     }
     #[cfg(test)]
     pub(crate) fn values(&self) -> Vec<&Record> {

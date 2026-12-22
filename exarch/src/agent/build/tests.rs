@@ -137,11 +137,11 @@ fn branch_is_an_independent_root_whose_inherited_context_survives_resume() {
     let host = resume::resume(&dir, "resume-branch");
     assert_eq!(host.end(), [] as [String; 0]);
     let tree = resume::scan_run(&dir);
-    let node = tree.forest.get(id).unwrap();
+    let node = tree.replay.forest().get(id).unwrap();
     assert_eq!(node.lineage, Lineage::Branch { actor });
     assert_eq!(node.root, id);
     assert!(node.is_open());
-    let after = tree.agents[&id].context.as_ref().unwrap().rendered();
+    let after = tree.replay.context(id).unwrap().rendered();
     assert_eq!(
         serde_json::to_vec(&after[..before.len()]).unwrap(),
         serde_json::to_vec(&before).unwrap()
@@ -166,8 +166,8 @@ fn close_command_durably_closes_the_root_before_it_retires() {
         Record::Control(Control::SessionClosed),
     ] if posts.iter().copied().eq([command])));
     let tree = resume::scan_run(session.run_dir());
-    assert!(!tree.forest.get(id).unwrap().is_open());
-    assert!(tree.agents[&id].context.is_none());
+    assert!(!tree.replay.forest().get(id).unwrap().is_open());
+    assert!(tree.replay.context(id).is_none());
     assert_eq!(session.teardown().failures, [] as [String; 0]);
 }
 
@@ -416,16 +416,10 @@ fn a_fork_inherits_from_memory_without_reading_the_record() {
     let after = run.read(RECORD).unwrap();
     assert!(after.len() > before.len() && after.starts_with(&before));
     let tree = resume::scan_run(&run);
-    assert!(
-        tree.agents[&parent.id()]
-            .control
-            .mail()
-            .post(post)
-            .is_none()
-    );
-    let inherited = tree.agents[&child]
-        .context
-        .as_ref()
+    assert!(tree.replay.control(parent.id()).mail().post(post).is_none());
+    let inherited = tree
+        .replay
+        .context(child)
         .expect("an open newborn has a context")
         .rendered();
     let texts: Vec<_> = inherited

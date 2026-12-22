@@ -894,17 +894,6 @@ impl Stepped {
         ))
     }
 
-    /// [`Self::touch`], for an agent the line projects a row to.
-    fn slice(
-        &mut self,
-        pre: &Pre<'_>,
-        agent: AgentId,
-    ) -> Result<(&mut Node, &mut ControlState), Refusal> {
-        let (node, state) = self.touch(pre, agent)?;
-        node.last_slice = pre.number;
-        Ok((node, state))
-    }
-
     fn post(
         &mut self,
         pre: &Pre<'_>,
@@ -912,7 +901,7 @@ impl Stepped {
         sender: Sender,
         text: String,
     ) -> Result<(), Refusal> {
-        let (_, state) = self.slice(pre, agent)?;
+        let (_, state) = self.touch(pre, agent)?;
         state
             .mail
             .enqueue(pre.number, Post { sender, text })
@@ -932,7 +921,7 @@ impl Stepped {
 
     /// Close `agent`, which fails with `why` when it owed a reply.
     fn seal(&mut self, pre: &Pre<'_>, agent: AgentId, why: Option<Cause>) -> Result<(), Refusal> {
-        let (node, state) = self.slice(pre, agent)?;
+        let (node, state) = self.touch(pre, agent)?;
         state.mail.close(pre.number, why);
         state.schedules.clear();
         node.end = End::Closed(pre.number);
@@ -970,7 +959,7 @@ impl Stepped {
                 root,
                 birth: pre.number,
                 last: pre.number,
-                last_slice: pre.number,
+                last_slice: 0,
                 epoch: pre.number,
                 end: End::Open,
             },
@@ -988,7 +977,6 @@ impl Stepped {
             actor,
             started,
             kind,
-            rows,
             ..
         } = birth;
         let (child, actor) = (*child, *actor);
@@ -1011,9 +999,7 @@ impl Stepped {
         self.newborn(pre, child, birth.lineage(), started, root)?;
         match kind {
             BirthKind::Helper { task, .. } => {
-                if !rows.is_empty() {
-                    let _ = self.slice(pre, actor)?;
-                }
+                let _ = self.touch(pre, actor)?;
                 self.post(pre, child, Sender::Agent { from: actor }, task.clone())
             }
             BirthKind::New { command } | BirthKind::Branch { command, .. } => {
@@ -1035,7 +1021,7 @@ impl Stepped {
                     return Err(pre.refuse("the birth name differs from the requested name"));
                 }
                 let parent = pre.node(actor)?.lineage.parent();
-                let (_, state) = self.slice(pre, actor)?;
+                let (_, state) = self.touch(pre, actor)?;
                 state
                     .mail
                     .take_one(*command, parent)
@@ -1053,7 +1039,6 @@ impl Stepped {
         rows: &NonEmpty<LocalRow>,
     ) -> Result<(), Refusal> {
         let node = stepped_node(&mut self.delta, pre, agent)?;
-        node.last_slice = pre.number;
         let parent = node.lineage.parent();
         let mut controls = rows
             .iter()
@@ -1092,16 +1077,12 @@ impl Stepped {
                 actor,
                 target,
                 text,
-                rows,
+                rows: _,
             } => {
-                let _ = pre.node(*actor)?;
-                let _ = pre.node(*target)?;
                 if actor == target {
                     return Err(pre.refuse("a message needs two distinct endpoints"));
                 }
-                if !rows.is_empty() {
-                    let _ = self.slice(pre, *actor)?;
-                }
+                let _ = self.touch(pre, *actor)?;
                 self.post(pre, *target, Sender::Agent { from: *actor }, text.clone())
             }
             Decision::Pay {
@@ -1120,7 +1101,7 @@ impl Stepped {
                     &report.as_ref().map(|(to, _)| *to),
                     &parent.filter(|_| mail.owes(parent)),
                 )?;
-                let (_, state) = self.slice(pre, *agent)?;
+                let (_, state) = self.touch(pre, *agent)?;
                 state.mail.pay(pre.number, parent, status.clone());
                 if parent.is_some() {
                     state.schedules.clear();
@@ -1172,7 +1153,7 @@ impl Stepped {
                 actor,
                 helper,
                 closed,
-                rows,
+                rows: _,
             } => {
                 let epoch = pre.node(*actor)?.epoch;
                 let child = pre.node(*helper)?;
@@ -1184,9 +1165,7 @@ impl Stepped {
                 pre.expect("dismissal", "closed", closed, &pre.below(*helper))?;
                 self.seal_ended(pre, closed)?;
                 self.seal_ended(pre, &[*helper])?;
-                if !rows.is_empty() {
-                    let _ = self.slice(pre, *actor)?;
-                }
+                let _ = self.touch(pre, *actor)?;
                 Ok(())
             }
             Decision::Clear {
@@ -1217,7 +1196,7 @@ impl Stepped {
                     &pre.superseded(*owner, true)?,
                 )?;
                 self.seal_ended(pre, closed)?;
-                let (node, state) = self.slice(pre, *owner)?;
+                let (node, state) = self.touch(pre, *owner)?;
                 node.epoch = pre.number;
                 state.schedules.clear();
                 state
@@ -1242,7 +1221,7 @@ impl Stepped {
                     &pre.superseded(*owner, false)?,
                 )?;
                 self.seal_ended(pre, closed)?;
-                let (node, state) = self.slice(pre, *owner)?;
+                let (node, state) = self.touch(pre, *owner)?;
                 node.epoch = pre.number;
                 state
                     .mail
@@ -1342,7 +1321,7 @@ impl Stepped {
                     &report.as_ref().map(|(to, _)| *to),
                     &parent.filter(|_| mail.owes(parent)),
                 )?;
-                let (_, state) = self.slice(pre, *agent)?;
+                let (_, state) = self.touch(pre, *agent)?;
                 state
                     .mail
                     .reopen(pre.number, parent, *interrupted, imported, discarded)

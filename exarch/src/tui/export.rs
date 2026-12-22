@@ -78,8 +78,8 @@ fn export_validated(
     agent: Option<&str>,
     dest: Option<&Path>,
 ) -> io::Result<()> {
-    let heads = tree.forest.iter().map(|(id, node)| {
-        let name = tree.agents[&id].started.name.as_str();
+    let heads = tree.replay.forest().iter().map(|(id, node)| {
+        let name = tree.replay.head(id).started.name.as_str();
         (id, node.lineage, name)
     });
     let id = select_agent(agent, heads)?;

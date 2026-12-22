@@ -26,11 +26,11 @@ mod state;
 mod table;
 mod transcript;
 
-pub(crate) use fold::{completion, fold_transcripts, quiesce_rows};
+pub(crate) use fold::{completion, fold_transcripts, quiesce_rows, transcript_witness};
 pub use span::Span;
 pub use transcript::{GrepAnswer, GrepHit, TranscriptMessage, TranscriptPart, TranscriptTurn};
 
-use super::{AgentId, EditAuthority, Locus, Recorded, Role, Transcript, TurnKind};
+use super::{AgentId, EditAuthority, Locus, Record, Recorded, Refusal, Role, Transcript, TurnKind};
 use crate::failure::ContextFailure;
 use genai::chat::{ChatMessage, ChatRole, ContentPart, ToolResponse};
 use ral_core::own::OwnDir;
@@ -249,8 +249,7 @@ fn resident_messages(records: &[Recorded<Transcript>]) -> Vec<ChatMessage> {
 }
 
 impl Context {
-    #[must_use]
-    pub fn new(source: AgentId, run_dir: OwnDir) -> Self {
+    fn new(source: AgentId, run_dir: OwnDir) -> Self {
         Self {
             table: Table::new(source, run_dir),
             state: State::default(),
@@ -258,6 +257,22 @@ impl Context {
             len: 0,
             newest_edit: None,
         }
+    }
+
+    /// The context a newborn's own `rows` open; `seeds` are what its actor
+    /// witnessed for it.
+    ///
+    /// # Errors
+    /// Names the first row no live session could have written there.
+    pub(crate) fn born<'a>(
+        source: AgentId,
+        run_dir: OwnDir,
+        rows: impl IntoIterator<Item = &'a Recorded<Record>>,
+        seeds: Option<Seeds>,
+    ) -> Result<Self, Refusal> {
+        let mut context = Self::new(source, run_dir);
+        fold_transcripts(&mut context, rows, seeds)?;
+        Ok(context)
     }
 
     pub(crate) fn run_dir(&self) -> &OwnDir {

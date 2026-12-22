@@ -130,7 +130,7 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
         Some(Record::Transcript(Transcript::Cleared))
     ));
     let tree = super::resume::scan_run(parent.run_dir());
-    let mail = tree.agents[&parent.id()].control.mail();
+    let mail = tree.replay.control(parent.id()).mail();
     let pending: Vec<_> = mail.pending().map(|(_, post)| &post.sender).collect();
     assert!(
         matches!(pending.as_slice(), [Sender::Human { .. }, Sender::Agent { from }] if *from == peer.id())
@@ -594,7 +594,14 @@ fn a_failed_clear_sync_advances_the_committed_cut_but_keeps_the_outgoing_engine(
     assert!(!seeded.agent.address().is_live());
     assert!(!seam.is_synced());
     let tree = super::resume::scan_run(seeded.agent.run_dir());
-    assert!(!tree.forest.get(seeded.helper.id()).unwrap().is_open());
+    assert!(
+        !tree
+            .replay
+            .forest()
+            .get(seeded.helper.id())
+            .unwrap()
+            .is_open()
+    );
 }
 
 #[test]

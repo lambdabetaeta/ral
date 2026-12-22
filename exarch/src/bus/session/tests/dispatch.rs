@@ -218,7 +218,7 @@ fn batch_crash_cuts_repair_only_owed_answers_and_second_reopen_adds_no_tool_reco
         }
         let path = record_path(&log);
         let before = fs::read(&path).unwrap();
-        let written = scanned(log.context().run_dir()).written;
+        let written = scanned(log.context().run_dir()).replay.written();
         let sealed_end = usize::try_from(written.end).unwrap();
         let (sealed, tail) = before.split_at(sealed_end);
         assert_eq!(tail.len(), if torn { TEAR_AT } else { 0 });
@@ -420,7 +420,7 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
         dir.publish(RECORD, &cut, ral_core::path::Visibility::Private)
             .unwrap(),
     );
-    let started = scanned(&dir).agents[&live.id()].started.clone();
+    let started = scanned(&dir).replay.head(live.id()).started.clone();
     let (run, mut contexts, _) = recover(&dir, &options(None));
     let context = contexts.remove(&live.id()).unwrap();
     let restarted = AgentLog::recovered(run.emitter(live.id()), &started, context);

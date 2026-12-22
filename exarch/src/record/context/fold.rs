@@ -347,7 +347,7 @@ pub(crate) fn fold_transcripts<'a>(
     Ok(())
 }
 
-fn transcript_witness(record: &Recorded<Record>) -> Option<Recorded<Transcript>> {
+pub(crate) fn transcript_witness(record: &Recorded<Record>) -> Option<Recorded<Transcript>> {
     let Record::Transcript(value) = record.value() else {
         return None;
     };

@@ -31,11 +31,10 @@ fn scanned(dir: &OwnDir) -> ValidatedTree {
 
 fn read_context(log: &AgentLog) -> Context {
     scanned(log.context().run_dir())
-        .agents
-        .remove(&log.id())
+        .replay
+        .context(log.id())
         .unwrap()
-        .context
-        .unwrap()
+        .clone()
 }
 
 fn founding(dir: &OwnDir, system: &str, grants: RecordedGrants) -> AgentLog {
@@ -71,13 +70,13 @@ fn options(seed: Option<(SeedKind, String)>) -> ResumeOptions {
 /// Preflight's answer when every open agent reopens as recorded, a recurring
 /// booking moving one past the resume time.
 fn ready(tree: &ValidatedTree, options: &ResumeOptions) -> BTreeMap<AgentId, Outcome> {
-    tree.forest
+    tree.replay
+        .forest()
         .iter()
         .filter(|(_, node)| node.is_open())
         .map(|(id, _)| {
-            let agent = &tree.agents[&id];
-            let due = agent
-                .control
+            let control = tree.replay.control(id);
+            let due = control
                 .schedules()
                 .iter()
                 .filter(|(_, schedule)| {
@@ -91,8 +90,8 @@ fn ready(tree: &ValidatedTree, options: &ResumeOptions) -> BTreeMap<AgentId, Out
                 })
                 .collect();
             let outcome = Outcome::Ready {
-                selected: Box::new(agent.control.model().selected().clone()),
-                system: agent.context.as_ref().unwrap().system().to_string(),
+                selected: Box::new(control.model().selected().clone()),
+                system: tree.replay.context(id).unwrap().system().to_string(),
                 due,
             };
             (id, outcome)
@@ -130,7 +129,7 @@ fn recover(dir: &OwnDir, options: &ResumeOptions) -> Recovery {
 
 fn recover_root(log: &AgentLog) -> AgentLog {
     let dir = log.context().run_dir();
-    let started = scanned(dir).agents[&log.id()].started.clone();
+    let started = scanned(dir).replay.head(log.id()).started.clone();
     let (run, mut contexts, _) = recover(dir, &options(None));
     let context = contexts.remove(&log.id()).unwrap();
     AgentLog::recovered(run.emitter(log.id()), &started, context)
@@ -1192,10 +1191,10 @@ fn a_forked_log_records_the_selection_it_was_handed() {
     let child = fork_selected(&parent, AgentId::new(2), selection.clone());
     let scanned = scanned(parent.context().run_dir());
     assert_eq!(
-        scanned.agents[&child.id()].control.model().selected(),
+        scanned.replay.control(child.id()).model().selected(),
         &selection
     );
-    assert_eq!(scanned.agents[&parent.id()].control.model().name(), "model");
+    assert_eq!(scanned.replay.control(parent.id()).model().name(), "model");
 }
 
 #[test]
@@ -1648,7 +1647,7 @@ fn a_moved_run_resumes_and_reads_its_inherited_turns_back() {
     fs::rename(owner.path().join("original"), owner.path().join("moved")).unwrap();
     let moved = owner.dir("moved").unwrap();
     let back = scanned(&moved);
-    let context = back.agents[&id].context.as_ref().unwrap();
+    let context = back.replay.context(id).unwrap();
     assert_eq!(
         openings(&context.read_transcript(&[1, 2]).unwrap()),
         ["one", "answer one"]
@@ -2033,9 +2032,8 @@ fn recorded_grants_persist_across_founding_and_scan() {
         if started.grants == grants && text == "sys")
     );
     let back = scanned(&run);
-    let agent = &back.agents[&log.id()];
-    assert_eq!(agent.started.grants, grants);
-    assert_eq!(&**agent.context.as_ref().unwrap().system(), "sys");
+    assert_eq!(back.replay.head(log.id()).started.grants, grants);
+    assert_eq!(&**back.replay.context(log.id()).unwrap().system(), "sys");
 }
 
 #[test]

@@ -7,13 +7,12 @@
 use super::context::Context;
 use super::decision;
 use super::inflight::evidence;
-use super::log::{Ledger, read_lines, write_through};
+use super::log::{read_lines, write_through};
 use super::{
-    AgentId, Birth, Cause, Commit, Control, ControlState, Cursor, Decision, Draft, Failure,
-    Forensic, Forest, Life, Line, Lineage, LocalControl, LocalRow, LocalTranscript, Log, NonEmpty,
-    Post, PostId, Presentation, QuiesceReason, RECORD, Record, Resumed, ScheduleOrigin, SeedKind,
-    Selected, Sender, Snapshot, Started, Status, Transcript, Unavailable, fold_transcripts, notice,
-    quiesce_rows,
+    AgentId, Cause, Commit, Cursor, Decision, Draft, Failure, Forensic, Head, Life, Line, Lineage,
+    LocalControl, LocalRow, LocalTranscript, Log, NonEmpty, Post, PostId, Presentation,
+    QuiesceReason, RECORD, Replay, ScheduleOrigin, SeedKind, Selected, Sender, Snapshot, Status,
+    Unavailable, notice, quiesce_rows,
 };
 use crate::failure::RecordingStage;
 use crate::provider::Usage;
@@ -26,192 +25,63 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-#[derive(Clone)]
-pub(crate) struct SavedAgent {
-    pub(crate) started: Started,
-    pub(crate) control: ControlState,
-    pub(crate) context: Option<Context>,
-    pub(crate) last_activity: u64,
-}
-
-impl SavedAgent {
-    pub(crate) fn resumed(&self, written: Cursor) -> Resumed {
-        Resumed {
-            turn: self
-                .context
-                .as_ref()
-                .and_then(Context::current_turn)
-                .unwrap_or(0),
-            bytes: written.end,
-        }
-    }
-
-    fn context(&self) -> &Context {
-        self.context.as_ref().expect("an open agent has a context")
-    }
-}
-
-/// What a scan keeps of an agent beside the ledger's folds.
-struct Kept {
-    started: Started,
-    context: Option<Context>,
-    last_activity: u64,
-}
-
 pub(crate) struct ValidatedTree {
     pub(crate) file: File,
     pub(crate) measured_len: u64,
-    pub(crate) written: Cursor,
     pub(crate) tear: Option<(u64, u64)>,
     pub(crate) usage: Usage,
-    pub(crate) forest: Forest,
-    pub(crate) agents: BTreeMap<AgentId, SavedAgent>,
-    path: PathBuf,
+    pub(crate) replay: Replay,
 }
 
 pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree> {
     let path = run_dir.path().join(RECORD);
     let measured_len = file.metadata()?.len();
-    let mut ledger = Ledger::empty();
-    let mut kept = BTreeMap::<AgentId, Kept>::new();
+    let mut replay = Replay::new(run_dir.clone());
     let mut usage = Usage::default();
     let mut tear = None;
-    for line in read_lines(&mut file, &path, ledger.written, measured_len)? {
+    for line in read_lines(&mut file, &path, replay.written(), measured_len)? {
         let line = match line {
             Ok(line) => line,
             Err(error)
                 if error.is_tear()
                     && error.bytes.end == measured_len
-                    && ledger.written.commit != 0 =>
+                    && replay.written().commit != 0 =>
             {
                 tear = Some((error.bytes.start, error.bytes.end));
                 break;
             }
             Err(error) => return Err(error.into()),
         };
-        let at = line.at_unix_ms();
-        let records = line.records();
-        let act = line.line();
-        let context = act
-            .context_agent()
-            .and_then(|id| kept.get(&id))
-            .and_then(|agent| agent.context.as_ref());
-        let stepped = act.apply(&ledger.pre(at, context)).map_err(invalid)?;
-        // A birth that needs its actor's transcript is one that inherits.
-        let newborn = act.newborn();
-        let seeds = newborn.and(context).map(Context::fork_seeds);
-        if let Some((id, started)) = birth(act) {
-            let _ = kept.insert(
-                id,
-                Kept {
-                    started: started.clone(),
-                    context: Some(Context::new(id, run_dir.clone())),
-                    last_activity: at,
-                },
-            );
-        }
-        // A birth's rows open its context in one fold, which hands the seeds to
-        // the row that inherits.
-        if let Some(id) = newborn
-            && let Some(context) = kept.get_mut(&id).and_then(|a| a.context.as_mut())
-        {
-            let rows = records.iter().filter(|row| row.agent() == id);
-            fold_transcripts(context, rows, seeds).map_err(invalid)?;
-        }
-        for row in &records {
-            let agent = kept
-                .get_mut(&row.agent())
-                .expect("an applied line shows rows to known agents");
-            if newborn != Some(row.agent())
-                && let Some(context) = &mut agent.context
-            {
-                fold_transcripts(context, [row], None).map_err(invalid)?;
-            }
-            if matches!(
-                row.value(),
-                Record::Control(Control::JobOpened | Control::Taken { .. })
-                    | Record::Transcript(
-                        Transcript::AssistantMessage { .. } | Transcript::ToolDispatched { .. }
-                    )
-            ) {
-                agent.last_activity = at;
-            }
-            if let Record::Forensic(Forensic::UsageDelta { usage: delta, .. }) = row.value() {
-                usage += *delta;
-            }
-        }
-        ledger.step(line.cursor(), stepped);
-        for row in &records {
-            if ledger
-                .forest
-                .get(row.agent())
-                .is_some_and(|node| !node.is_open())
-            {
-                kept.get_mut(&row.agent())
-                    .expect("a closed agent is known")
-                    .context = None;
-            }
+        for commit in replay.accept(&line).map_err(invalid)? {
+            usage += commit.usage();
         }
     }
-    if ledger.written.commit == 0 {
+    if replay.written().commit == 0 {
         return Err(invalid(format!(
             "{} has no published founding line",
             ral_core::path::shown(&path)
         )));
     }
-    let Ledger {
-        written,
-        forest,
-        agents: states,
-    } = ledger;
-    let agents = states
-        .into_iter()
-        .map(|(id, control)| {
-            let Kept {
-                started,
-                context,
-                last_activity,
-            } = kept.remove(&id).expect("every born agent is kept");
-            let agent = SavedAgent {
-                started,
-                control,
-                context,
-                last_activity,
-            };
-            (id, agent)
-        })
-        .collect();
     Ok(ValidatedTree {
         file,
         measured_len,
-        written,
         tear,
         usage,
-        forest,
-        agents,
-        path,
+        replay,
     })
 }
 
-/// The agent `line` births, as it was started.
-fn birth(line: &Line) -> Option<(AgentId, &Started)> {
-    if let Line::Decision(
-        Decision::Found { started, .. } | Decision::Birth(Birth { started, .. }),
-    ) = line
-    {
-        line.newborn().map(|id| (id, started))
-    } else {
-        None
-    }
-}
-
 impl ValidatedTree {
+    fn path(&self) -> PathBuf {
+        self.replay.run_dir().path().join(RECORD)
+    }
+
     pub(crate) fn snapshot(&self, agent: AgentId) -> io::Result<Snapshot> {
         Ok(Snapshot::bounded(
             self.file.try_clone()?,
-            self.path.clone(),
+            self.path(),
             agent,
-            self.written,
+            self.replay.written(),
         ))
     }
 }
@@ -243,25 +113,22 @@ impl Admitted {
 pub(crate) fn admit(
     tree: &mut ValidatedTree,
     options: &ResumeOptions,
-    root: impl Fn(AgentId, &SavedAgent) -> io::Result<()>,
+    root: impl Fn(AgentId, &Replay) -> io::Result<()>,
 ) -> io::Result<Admitted> {
-    let founded = tree.forest.get(AgentId::new(0)).map(|node| node.lineage);
+    let replay = &tree.replay;
+    let founded = replay
+        .forest()
+        .get(AgentId::new(0))
+        .map(|node| node.lineage);
     if founded != Some(Lineage::Found { resumable: true }) {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "the founding engine was not a resumable local engine with tools",
         ));
     }
-    let open: Vec<_> = tree
-        .forest
-        .iter()
-        .filter(|(_, node)| node.is_open())
-        .map(|(id, node)| (id, node.lineage.parent(), &tree.agents[&id]))
-        .collect();
-    let roots: Vec<_> = open
-        .iter()
-        .copied()
-        .filter_map(|(id, parent, agent)| parent.is_none().then_some((id, agent)))
+    let roots: Vec<_> = replay
+        .open()
+        .filter(|&id| parent_of(replay, id).is_none())
         .collect();
     if roots.is_empty() {
         return Err(io::Error::new(
@@ -287,17 +154,17 @@ pub(crate) fn admit(
     }
     let mut names = BTreeMap::new();
     let mut dispatches = BTreeMap::new();
-    for &(id, parent, agent) in &open {
-        let name = &agent.started.name;
+    for id in replay.open() {
+        let name = &replay.head(id).started.name;
         if let Some(previous) = names.insert(name, id) {
             return Err(invalid(format!(
                 "agents {previous} and {id} both hold the open name {name:?}"
             )));
         }
-        if parent.is_none() {
-            root(id, agent)?;
+        if parent_of(replay, id).is_none() {
+            root(id, replay)?;
         }
-        if let Some(dispatch) = agent.context().in_flight() {
+        if let Some(dispatch) = context(replay, id).in_flight() {
             let _ = dispatches.insert(id, dispatch.clone());
         }
     }
@@ -310,15 +177,21 @@ pub(crate) fn admit(
                 SeedKind::Prompt => 1,
                 SeedKind::Continue => roots.len(),
             };
-            roots.iter().take(addressed).filter_map(|&(id, agent)| {
-                agent.control.mail().pending().find_map(|(post_id, post)| {
-                    (post.sender == Sender::Seed(*kind) && post.text == *text)
-                        .then_some((id, post_id))
-                })
+            roots.iter().take(addressed).filter_map(|&id| {
+                replay
+                    .control(id)
+                    .mail()
+                    .pending()
+                    .find_map(|(post_id, post)| {
+                        (post.sender == Sender::Seed(*kind) && post.text == *text)
+                            .then_some((id, post_id))
+                    })
             })
         })
         .collect();
-    let evidence = evidence(&mut tree.file, &tree.path, tree.written, &dispatches, true)?;
+    let path = tree.path();
+    let written = tree.replay.written();
+    let evidence = evidence(&mut tree.file, &path, written, &dispatches, true)?;
     Ok(Admitted { evidence, reserved })
 }
 
@@ -350,12 +223,6 @@ pub(crate) struct Recovery {
     fail_after: Option<usize>,
 }
 
-/// What recovery keeps of an agent beside its folds.
-struct Facts {
-    name: String,
-    last_activity: u64,
-}
-
 /// Plan the lines that close each lost helper, settle every other open agent and
 /// stage the submission. No I/O.
 pub(crate) fn plan(
@@ -367,45 +234,32 @@ pub(crate) fn plan(
     let ValidatedTree {
         file,
         measured_len,
-        written,
         tear,
-        forest,
-        agents,
+        replay,
         ..
     } = tree;
     let Admitted {
         mut evidence,
         reserved: pending,
     } = admitted;
-    let mut facts = BTreeMap::new();
-    let mut states = BTreeMap::new();
-    let mut contexts = BTreeMap::new();
-    for (id, agent) in agents {
-        let _ = facts.insert(
-            id,
-            Facts {
-                name: agent.started.name,
-                last_activity: agent.last_activity,
-            },
-        );
-        let _ = states.insert(id, agent.control);
-        if let Some(context) = agent.context {
-            let _ = contexts.insert(id, context);
-        }
-    }
-    let mut draft = Draft::resume(written, forest, states, contexts, options.now);
+    let written = replay.written();
+    let mut draft = Draft::new(replay, options.now);
 
     for (&id, outcome) in outcomes.iter().rev() {
         if let Outcome::Lost(why) = outcome
-            && draft.node(id).is_some_and(|node| node.is_open())
+            && draft
+                .replay
+                .forest()
+                .get(id)
+                .is_some_and(|node| node.is_open())
         {
-            let line = closing(&draft, id, &facts[&id], options.now, why)?;
+            let line = closing(&draft, id, options.now, why)?;
             let _ = push(&mut draft, line)?;
         }
     }
 
     // A parent's opening imports what its helpers' lines post, so they go first.
-    let survivors: Vec<_> = draft.open().collect();
+    let survivors: Vec<_> = draft.replay.open().collect();
     for &id in survivors.iter().rev() {
         let Some(Outcome::Ready {
             selected,
@@ -421,7 +275,7 @@ pub(crate) fn plan(
         repair(&mut draft, evidence.remove(&id), id)?;
         fire_due(&mut draft, options.now, id, due)?;
         let reserved = pending.get(&id).copied();
-        if let Some(open) = opening(&draft, &facts, id, reserved, options.now)? {
+        if let Some(open) = opening(&draft, id, reserved, options.now)? {
             let _ = push(&mut draft, Line::Decision(open))?;
         }
         configure(&mut draft, id, selected, system)?;
@@ -430,12 +284,13 @@ pub(crate) fn plan(
     let mut seeds = Vec::new();
     if let Some((kind, text)) = &options.seed {
         let roots: Vec<_> = draft
+            .replay
             .open()
-            .filter(|&id| parent_of(&draft, id).is_none())
+            .filter(|&id| parent_of(&draft.replay, id).is_none())
             .collect();
         let wanted = roots.iter().copied().filter(|&id| match kind {
             SeedKind::Prompt => roots.first() == Some(&id),
-            SeedKind::Continue => control(&draft, id).mail().life() == Life::Interrupted,
+            SeedKind::Continue => draft.replay.control(id).mail().life() == Life::Interrupted,
         });
         let mut unstaged = Vec::new();
         for id in wanted {
@@ -453,7 +308,7 @@ pub(crate) fn plan(
             );
         }
         if options.headless && seeds.is_empty() {
-            let root = &facts[&roots[0]].name;
+            let root = &draft.replay.head(roots[0]).started.name;
             return Err(invalid(format!(
                 "agent {root:?} is not interrupted; resume headless with --prompt or --file instead"
             )));
@@ -555,26 +410,22 @@ fn push(draft: &mut Draft, line: Line) -> io::Result<Vec<Commit>> {
     draft.push(line).map_err(invalid)
 }
 
-fn control(draft: &Draft, id: AgentId) -> &ControlState {
-    draft.control(id).expect("a scanned agent has a state")
+fn context(replay: &Replay, id: AgentId) -> &Context {
+    replay.context(id).expect("an open agent has a context")
 }
 
-fn context(draft: &Draft, id: AgentId) -> &Context {
-    draft.context(id).expect("an open agent has a context")
-}
-
-fn parent_of(draft: &Draft, id: AgentId) -> Option<AgentId> {
-    draft.node(id)?.lineage.parent()
+fn parent_of(replay: &Replay, id: AgentId) -> Option<AgentId> {
+    replay.forest().get(id)?.lineage.parent()
 }
 
 /// The close of a helper that cannot be reopened, telling a parent it owed why.
-fn closing(draft: &Draft, id: AgentId, facts: &Facts, now: u64, why: &str) -> io::Result<Line> {
-    let parent = parent_of(draft, id)
+fn closing(draft: &Draft, id: AgentId, now: u64, why: &str) -> io::Result<Line> {
+    let parent = parent_of(&draft.replay, id)
         .ok_or_else(|| invalid(format!("cannot resume the human root {id}: {why}")))?;
-    let report = control(draft, id).mail().owes(Some(parent)).then(|| {
+    let report = draft.replay.control(id).mail().owes(Some(parent)).then(|| {
         format!(
             "{}\n[EXARCH // It could not be reopened after a restart, and is closed: {why}]",
-            restarted_notice(facts, now)
+            restarted_notice(draft.replay.head(id), now)
         )
     });
     draft
@@ -584,11 +435,11 @@ fn closing(draft: &Draft, id: AgentId, facts: &Facts, now: u64, why: &str) -> io
         .map_err(invalid)
 }
 
-fn restarted_notice(facts: &Facts, now: u64) -> String {
+fn restarted_notice(head: &Head, now: u64) -> String {
     notice(
-        &facts.name,
+        &head.started.name,
         &Status::<()>::Failed(Cause::Restarted),
-        Duration::from_millis(now.saturating_sub(facts.last_activity)),
+        Duration::from_millis(now.saturating_sub(head.last_activity)),
     )
 }
 
@@ -598,7 +449,7 @@ fn retire_resets(draft: &mut Draft, options: &ResumeOptions, id: AgentId) -> io:
     if options.resume_on_reset {
         return Ok(());
     }
-    let state = control(draft, id);
+    let state = draft.replay.control(id);
     let unschedule = state
         .schedules()
         .iter()
@@ -625,7 +476,7 @@ fn retire_resets(draft: &mut Draft, options: &ResumeOptions, id: AgentId) -> io:
 
 /// Answer what the restart left of `id`'s turn unanswered.
 fn repair(draft: &mut Draft, evidence: Option<String>, id: AgentId) -> io::Result<()> {
-    let history = context(draft, id);
+    let history = context(&draft.replay, id);
     let rows = (!history.is_ready())
         .then(|| quiesce_rows(history, QuiesceReason::Restarted, evidence))
         .flatten();
@@ -638,7 +489,9 @@ fn repair(draft: &mut Draft, evidence: Option<String>, id: AgentId) -> io::Resul
 /// Fire each booking of `due` that no earlier line has fired or retired.
 fn fire_due(draft: &mut Draft, now: u64, id: AgentId, due: &Due) -> io::Result<()> {
     for (label, next) in due {
-        let Some(schedule) = control(draft, id)
+        let Some(schedule) = draft
+            .replay
+            .control(id)
             .schedules()
             .get(label)
             .filter(|schedule| schedule.next_unix_ms <= now)
@@ -662,14 +515,14 @@ fn fire_due(draft: &mut Draft, now: u64, id: AgentId, due: &Due) -> io::Result<(
 /// Record a changed system prompt, and a root's changed model: a helper keeps
 /// the model it was recorded with.
 fn configure(draft: &mut Draft, id: AgentId, selected: &Selected, system: &str) -> io::Result<()> {
-    let model = (parent_of(draft, id).is_none()
-        && control(draft, id).model().selected() != selected)
+    let model = (parent_of(&draft.replay, id).is_none()
+        && draft.replay.control(id).model().selected() != selected)
         .then(|| {
             LocalRow::Control(LocalControl::ModelChanged {
                 selected: selected.clone(),
             })
         });
-    let system = (&**context(draft, id).system() != system).then(|| {
+    let system = (&**context(&draft.replay, id).system() != system).then(|| {
         LocalRow::Authored(
             LocalTranscript::System {
                 text: system.to_owned(),
@@ -686,14 +539,14 @@ fn configure(draft: &mut Draft, id: AgentId, selected: &Selected, system: &str) 
 /// The opening `id` is due, if any.
 fn opening(
     draft: &Draft,
-    facts: &BTreeMap<AgentId, Facts>,
     id: AgentId,
     reserved: Option<PostId>,
     now: u64,
 ) -> io::Result<Option<Decision>> {
-    let state = control(draft, id);
+    let replay = &draft.replay;
+    let state = replay.control(id);
     let mail = state.mail();
-    let parent = parent_of(draft, id);
+    let parent = parent_of(replay, id);
     let (_, imported, discarded) = decision::opening_mail(state, reserved);
     if !decision::opens(state, parent, &imported, &discarded) {
         return Ok(None);
@@ -714,10 +567,10 @@ fn opening(
         }
     };
     let helpers = shown(
-        draft
+        replay
             .open()
-            .filter(|&child| parent_of(draft, child) == Some(id))
-            .map(|child| format!("{} (agent {child})", facts[&child].name))
+            .filter(|&child| parent_of(replay, child) == Some(id))
+            .map(|child| format!("{} (agent {child})", replay.head(child).started.name))
             .collect(),
     );
     let bookings = shown(
@@ -730,7 +583,7 @@ fn opening(
     let mut text = format!(
         "[EXARCH // Resumed at {}; last active at {}.\nSurviving helpers: {helpers}. Armed wakeups: {bookings}.\nShell bindings, cwd, background workers and pins were not restored. $EXARCH_SCRATCH is a fresh directory at the same path. Surviving host processes may still run. Old descriptors still refer to the retired objects, even after sweeping; reopening the path reaches the new directory.]\n",
         timestamp(now),
-        timestamp(facts[&id].last_activity),
+        timestamp(replay.head(id).last_activity),
     );
     if !arrived.is_empty() {
         text.push_str("\nInput received before restart:\n");
@@ -746,7 +599,7 @@ fn opening(
         .collect();
     let report = mail
         .owes(parent)
-        .then(|| restarted_notice(&facts[&id], now));
+        .then(|| restarted_notice(replay.head(id), now));
     draft
         .pre(id)
         .open(id, reserved, ChatMessage::user(text), rows, report)
@@ -778,11 +631,12 @@ fn describe(post: &Post) -> String {
     }
 }
 
+pub(crate) fn instant(ms: u64) -> Option<jiff::Timestamp> {
+    jiff::Timestamp::from_millisecond(i64::try_from(ms).ok()?).ok()
+}
+
 fn timestamp(ms: u64) -> String {
-    i64::try_from(ms)
-        .ok()
-        .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
-        .map_or_else(|| format!("Unix {ms}ms"), |t| t.to_string())
+    instant(ms).map_or_else(|| format!("Unix {ms}ms"), |t| t.to_string())
 }
 
 fn invalid(reason: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {

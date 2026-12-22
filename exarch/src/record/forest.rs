@@ -59,6 +59,13 @@ impl Forest {
         self.nodes.extend(delta);
     }
 
+    /// Note that line `line` gave `agent` a slice; returns the one before it did.
+    pub(super) fn slice(&mut self, agent: AgentId, line: u64) -> u64 {
+        self.nodes
+            .get_mut(&agent)
+            .map_or(0, |node| std::mem::replace(&mut node.last_slice, line))
+    }
+
     /// Closed helpers of an open parent's current epoch.
     pub(crate) fn retained_helpers(&self) -> impl Iterator<Item = AgentId> {
         self.iter().filter_map(|(id, node)| {

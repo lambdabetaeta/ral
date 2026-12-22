@@ -4,8 +4,9 @@ use super::context::Context;
 use super::decision::{Pre, Stepped};
 use super::recover::{Recovered, Unwritten, failed};
 use super::{
-    AgentId, Cause, Commit, ControlState, Cursor, Forest, Line, Locus, Node, NonEmpty, Post,
-    PostId, RECORD, Record, Recorded, Refusal, Seq, Sum, Transcript, fold_transcripts,
+    AgentId, Birth, Cause, Commit, Control, ControlState, Cursor, Decision, Forest, Line, Locus,
+    Node, NonEmpty, Post, PostId, RECORD, Record, Recorded, Refusal, Seq, Started, Sum, Transcript,
+    fold_transcripts, transcript_witness,
 };
 use crate::failure::{RecordLineFailure, RecordReadFailure, RecordingFailure, RecordingStage};
 use ral_core::fact::{DecodeFailure, JsonEncodeFailure, JsonSyntaxFailure};
@@ -131,8 +132,9 @@ impl PhysicalLine {
     }
 }
 
-/// `records` cut into one slice per agent, in order of first appearance.
-fn slices(records: Vec<Recorded<Record>>, forest: &Forest) -> Vec<Commit> {
+/// `records`, one line's, cut into one slice per agent in order of first
+/// appearance; `forest` learns that each was given one.
+fn slices(records: Vec<Recorded<Record>>, forest: &mut Forest) -> Vec<Commit> {
     let mut slots = BTreeMap::new();
     let mut slices: Vec<Commit> = Vec::new();
     for record in records {
@@ -143,7 +145,7 @@ fn slices(records: Vec<Recorded<Record>>, forest: &Forest) -> Vec<Commit> {
         } else {
             let _ = slots.insert(agent, slices.len());
             slices.push(Commit {
-                prev: forest.get(agent).map_or(0, |node| node.last_slice),
+                prev: forest.slice(agent, record.locus().seq().commit()),
                 records: NonEmpty::one(record),
             });
         }
@@ -358,10 +360,10 @@ pub(crate) type ReadStep = io::Result<(Cursor, Option<Commit>)>;
 type Lines = Box<dyn Iterator<Item = Result<PhysicalLine, LineError>> + Send>;
 
 /// The folds of every accepted line. Closed agents keep their state.
-pub(super) struct Ledger {
-    pub(super) written: Cursor,
-    pub(super) forest: Forest,
-    pub(super) agents: BTreeMap<AgentId, ControlState>,
+struct Ledger {
+    written: Cursor,
+    forest: Forest,
+    agents: BTreeMap<AgentId, ControlState>,
 }
 
 enum Storage {
@@ -370,17 +372,31 @@ enum Storage {
     Fileless(Vec<u8>),
 }
 
-/// A line applied to a ledger and sealed, but in neither file nor folds.
-struct Sealed {
-    bytes: Vec<u8>,
-    written: Cursor,
-    records: Vec<Recorded<Record>>,
-    transcripts: Vec<Recorded<Transcript>>,
-    stepped: Stepped,
+/// Encode `line` as the one after `written`.
+fn seal_next(written: Cursor, line: Line, at: u64) -> io::Result<(Vec<u8>, PhysicalLine)> {
+    let number = written
+        .commit
+        .checked_add(1)
+        .ok_or_else(|| io::Error::other("run line number overflow"))?;
+    let body = encode(at, &line).map_err(io::Error::other)?;
+    let (sum, mut bytes) = enclose(&body);
+    bytes.push(b'\n');
+    let start = written.end;
+    let end = start
+        .checked_add(bytes.len() as u64)
+        .ok_or_else(|| io::Error::other("run log byte offset overflow"))?;
+    let line = PhysicalLine {
+        number,
+        bytes: start..end,
+        sum,
+        at_unix_ms: at,
+        line,
+    };
+    Ok((bytes, line))
 }
 
 impl Ledger {
-    pub(super) fn empty() -> Self {
+    fn empty() -> Self {
         Self {
             written: Cursor::start(),
             forest: Forest::default(),
@@ -389,7 +405,7 @@ impl Ledger {
     }
 
     /// The state the next line is applied to.
-    pub(super) fn pre<'a>(&'a self, at: u64, context: Option<&'a Context>) -> Pre<'a> {
+    fn pre<'a>(&'a self, at: u64, context: Option<&'a Context>) -> Pre<'a> {
         Pre {
             number: self.written.commit.saturating_add(1),
             stamp: at,
@@ -399,139 +415,95 @@ impl Ledger {
         }
     }
 
-    /// Apply, seal and check `line`; `context` admits its transcript rows.
-    /// Nothing changes.
-    fn seal(&self, line: Line, context: Option<&Context>, at: u64) -> Result<Sealed, AppendError> {
-        let failed = |why: &str| AppendError::Failed(io::Error::other(why.to_owned()));
-        let number = self
-            .written
-            .commit
-            .checked_add(1)
-            .ok_or_else(|| failed("run line number overflow"))?;
-        let stepped = line.apply(&self.pre(at, context))?;
-        let body =
-            encode(at, &line).map_err(|error| AppendError::Failed(io::Error::other(error)))?;
-        let (sum, mut bytes) = enclose(&body);
-        bytes.push(b'\n');
-        let start = self.written.end;
-        let end = start
-            .checked_add(bytes.len() as u64)
-            .ok_or_else(|| failed("run log byte offset overflow"))?;
-        let line = PhysicalLine {
-            number,
-            bytes: start..end,
-            sum,
-            at_unix_ms: at,
-            line,
-        };
-        let records = line.records();
-        let newborn = line.line.newborn();
-        let transcripts: Vec<_> = records
-            .iter()
-            .filter(|record| Some(record.agent()) != newborn)
-            .filter_map(|record| match record.value() {
-                Record::Transcript(row) => Some(record.with_value(row.clone())),
-                Record::Control(_) | Record::Display(_) | Record::Forensic(_) => None,
-            })
-            .collect();
-        admit_transcripts(&transcripts, context)?;
-        Ok(Sealed {
-            bytes,
-            written: line.cursor(),
-            records,
-            transcripts,
-            stepped,
-        })
-    }
-
-    /// Step the folds and `context`, which admitted the line's transcript rows.
-    fn install(&mut self, sealed: Sealed, context: Option<&mut Context>) -> Vec<Commit> {
-        if let Some(context) = context {
-            for row in sealed.transcripts {
-                context
-                    .step_transcript(row, None)
-                    .expect("the context admitted its rows");
-            }
-        }
-        let commits = slices(sealed.records, &self.forest);
-        self.step(sealed.written, sealed.stepped);
-        commits
-    }
-
-    /// Step the folds over an accepted line that ends at `written`.
-    pub(super) fn step(&mut self, written: Cursor, stepped: Stepped) {
+    /// Step the folds over an applied line that ends at `written` and shows
+    /// `records`: its slices.
+    fn step(
+        &mut self,
+        written: Cursor,
+        records: Vec<Recorded<Record>>,
+        stepped: Stepped,
+    ) -> Vec<Commit> {
         self.written = written;
         self.forest.install(stepped.delta);
         self.agents.extend(stepped.touched);
+        slices(records, &mut self.forest)
     }
 }
 
-/// Lines accepted and sealed in memory, with real loci.
-pub(crate) struct Draft {
+/// What the folds do not say of a born agent.
+pub(crate) struct Head {
+    pub(crate) started: Started,
+    /// The stamp of its birth, then of its latest job, input, reply or dispatch.
+    pub(crate) last_activity: u64,
+}
+
+/// The folds of an accepted prefix of a run.
+pub(crate) struct Replay {
     ledger: Ledger,
     /// The transcripts of the open agents.
     contexts: BTreeMap<AgentId, Context>,
-    /// The stamp of every line.
-    at: u64,
-    bytes: Vec<u8>,
+    heads: BTreeMap<AgentId, Head>,
+    run_dir: OwnDir,
 }
 
-impl Draft {
-    /// The draft of a run in `dir` that does not yet exist.
-    pub(crate) fn founding(dir: &OwnDir, at: u64) -> Self {
-        let founder = AgentId::new(0);
-        let contexts = BTreeMap::from([(founder, Context::new(founder, dir.clone()))]);
+impl Replay {
+    /// The replay of no line, of the run in `run_dir`.
+    pub(crate) fn new(run_dir: OwnDir) -> Self {
         Self {
             ledger: Ledger::empty(),
-            contexts,
-            at,
-            bytes: Vec::new(),
+            contexts: BTreeMap::new(),
+            heads: BTreeMap::new(),
+            run_dir,
         }
     }
 
-    /// A draft of the lines that follow an accepted prefix.
-    pub(crate) fn resume(
-        written: Cursor,
-        forest: Forest,
-        agents: BTreeMap<AgentId, ControlState>,
-        contexts: BTreeMap<AgentId, Context>,
-        at: u64,
-    ) -> Self {
-        Self {
-            ledger: Ledger {
-                written,
-                forest,
-                agents,
-            },
-            contexts,
-            at,
-            bytes: Vec::new(),
-        }
-    }
-
-    /// Accept `line` as [`Log::append`] would, without writing it.
-    pub(crate) fn push(&mut self, line: Line) -> Result<Vec<Commit>, Refusal> {
-        let number = self.ledger.written.commit.saturating_add(1);
-        let newborn = line.newborn();
-        let writer = line.context_agent();
-        let context = writer.and_then(|id| self.contexts.get(&id));
-        let sealed = self
-            .ledger
-            .seal(line, context, self.at)
-            .map_err(|error| match error {
-                AppendError::Refused(refusal) => refusal,
-                AppendError::Failed(error) => Refusal::at(Seq::new(number, 0), error.to_string()),
-                AppendError::Broken => unreachable!("sealing writes nothing"),
-            })?;
-        self.bytes.extend_from_slice(&sealed.bytes);
-        let commits = self
-            .ledger
-            .install(sealed, writer.and_then(|id| self.contexts.get_mut(&id)));
-        if let Some(id) = newborn
-            && let Some(context) = self.contexts.get_mut(&id)
+    /// Fold `line` in: its slices. A refusal leaves the folds part-stepped, so
+    /// the replay must then be given up.
+    pub(super) fn accept(&mut self, line: &PhysicalLine) -> Result<Vec<Commit>, Refusal> {
+        let (act, at) = (line.line(), line.at_unix_ms());
+        let writer = act.context_agent().and_then(|id| self.contexts.get(&id));
+        let stepped = act.apply(&self.ledger.pre(at, writer))?;
+        let newborn = act.newborn();
+        // A birth that needs its actor's transcript is one that inherits, and
+        // its seeds are that transcript as it stood before the line.
+        let seeds = newborn.and(writer).map(Context::fork_seeds);
+        let commits = self.ledger.step(line.cursor(), line.records(), stepped);
+        if let Line::Decision(
+            Decision::Found { started, .. } | Decision::Birth(Birth { started, .. }),
+        ) = act
+            && let Some(id) = newborn
         {
             let rows = commits.iter().filter(|commit| commit.agent() == id);
-            fold_transcripts(context, rows.flat_map(Commit::records), None)?;
+            let rows = rows.flat_map(Commit::records);
+            let context = Context::born(id, self.run_dir.clone(), rows, seeds)?;
+            let _ = self.contexts.insert(id, context);
+            let head = Head {
+                started: started.clone(),
+                last_activity: at,
+            };
+            let _ = self.heads.insert(id, head);
+        }
+        for commit in &commits {
+            let id = commit.agent();
+            if newborn != Some(id)
+                && let Some(context) = self.contexts.get_mut(&id)
+            {
+                fold_transcripts(context, commit.records(), None)?;
+            }
+            if commit.records().iter().any(|row| {
+                matches!(
+                    row.value(),
+                    Record::Control(Control::JobOpened | Control::Taken { .. })
+                        | Record::Transcript(
+                            Transcript::AssistantMessage { .. } | Transcript::ToolDispatched { .. }
+                        )
+                )
+            }) {
+                self.heads
+                    .get_mut(&id)
+                    .expect("an applied line shows rows to born agents")
+                    .last_activity = at;
+            }
         }
         let forest = &self.ledger.forest;
         self.contexts
@@ -539,29 +511,86 @@ impl Draft {
         Ok(commits)
     }
 
-    pub(super) fn node(&self, agent: AgentId) -> Option<&Node> {
-        self.ledger.forest.get(agent)
+    pub(crate) fn written(&self) -> Cursor {
+        self.ledger.written
     }
 
-    pub(super) fn control(&self, agent: AgentId) -> Option<&ControlState> {
-        self.ledger.agents.get(&agent)
+    pub(crate) fn run_dir(&self) -> &OwnDir {
+        &self.run_dir
     }
 
-    pub(super) fn context(&self, agent: AgentId) -> Option<&Context> {
-        self.contexts.get(&agent)
+    pub(crate) fn forest(&self) -> &Forest {
+        &self.ledger.forest
     }
 
     /// The open agents, parents before their children.
-    pub(super) fn open(&self) -> impl DoubleEndedIterator<Item = AgentId> {
+    pub(crate) fn open(&self) -> impl DoubleEndedIterator<Item = AgentId> {
         self.ledger
             .forest
             .iter()
             .filter_map(|(id, node)| node.is_open().then_some(id))
     }
 
+    /// The state of the born agent `id`.
+    pub(crate) fn control(&self, id: AgentId) -> &ControlState {
+        &self.ledger.agents[&id]
+    }
+
+    /// The head of the born agent `id`.
+    pub(crate) fn head(&self, id: AgentId) -> &Head {
+        &self.heads[&id]
+    }
+
+    #[cfg(test)]
+    pub(crate) fn head_mut(&mut self, id: AgentId) -> &mut Head {
+        self.heads.get_mut(&id).expect("a born agent")
+    }
+
+    /// The transcript of `id`, while it is open.
+    pub(crate) fn context(&self, id: AgentId) -> Option<&Context> {
+        self.contexts.get(&id)
+    }
+}
+
+/// Lines accepted and sealed in memory, with real loci.
+pub(crate) struct Draft {
+    pub(super) replay: Replay,
+    /// The stamp of every line.
+    at: u64,
+    bytes: Vec<u8>,
+}
+
+impl Draft {
+    /// A draft of the lines that follow `replay`'s.
+    pub(crate) fn new(replay: Replay, at: u64) -> Self {
+        Self {
+            replay,
+            at,
+            bytes: Vec::new(),
+        }
+    }
+
+    /// The draft of a run in `dir` that does not yet exist.
+    pub(crate) fn founding(dir: &OwnDir, at: u64) -> Self {
+        Self::new(Replay::new(dir.clone()), at)
+    }
+
+    /// Accept `line` as [`Log::append`] would, without writing it. A refused
+    /// draft must be given up.
+    pub(crate) fn push(&mut self, line: Line) -> Result<Vec<Commit>, Refusal> {
+        let written = self.replay.written();
+        let (bytes, sealed) = seal_next(written, line, self.at).map_err(|error| {
+            let number = written.commit.saturating_add(1);
+            Refusal::at(Seq::new(number, 0), error.to_string())
+        })?;
+        let commits = self.replay.accept(&sealed)?;
+        self.bytes.extend_from_slice(&bytes);
+        Ok(commits)
+    }
+
     /// The state the next line is applied to, with `agent`'s transcript.
     pub(super) fn pre(&self, agent: AgentId) -> Pre<'_> {
-        self.ledger.pre(self.at, self.context(agent))
+        self.replay.ledger.pre(self.at, self.replay.context(agent))
     }
 
     pub(super) fn bytes(&self) -> &[u8] {
@@ -572,11 +601,14 @@ impl Draft {
     /// positioned at its end.
     pub(crate) fn install(self, dir: &OwnDir, file: File) -> Recovered {
         #[cfg(any(test, feature = "test-util"))]
-        crate::crash::certified(dir, self.ledger.written.commit, self.ledger.written.end);
+        {
+            let written = self.replay.written();
+            crate::crash::certified(dir, written.commit, written.end);
+        }
         let storage = Storage::File(Arc::new(file));
         Recovered {
-            log: Log::new(Some(dir.clone()), storage, self.ledger),
-            contexts: self.contexts,
+            log: Log::new(Some(dir.clone()), storage, self.replay.ledger),
+            contexts: self.replay.contexts,
         }
     }
 
@@ -609,8 +641,6 @@ pub(crate) struct Log {
     /// Absent only for a log kept in memory.
     dir: Option<OwnDir>,
     storage: Storage,
-    /// A write failed, so the file may end in a partial line.
-    broken: bool,
     #[cfg(test)]
     fail_after: Option<usize>,
 }
@@ -626,9 +656,8 @@ pub(crate) struct Appended {
 pub(crate) enum AppendError {
     /// Nothing was written.
     Refused(Refusal),
-    /// The file may hold a partial line; every later append is `Broken`.
+    /// The file may hold a partial line, so nothing more may be appended.
     Failed(io::Error),
-    Broken,
 }
 
 impl From<Refusal> for AppendError {
@@ -643,7 +672,6 @@ impl Log {
             ledger,
             dir,
             storage,
-            broken: false,
             #[cfg(test)]
             fail_after: None,
         }
@@ -668,24 +696,30 @@ impl Log {
         context: Option<&mut Context>,
         at: u64,
     ) -> Result<Appended, AppendError> {
-        if self.broken {
-            return Err(AppendError::Broken);
+        let stepped = line.apply(&self.pre(at, context.as_deref()))?;
+        let (bytes, sealed) =
+            seal_next(self.ledger.written, line, at).map_err(AppendError::Failed)?;
+        let records = sealed.records();
+        let newborn = sealed.line.newborn();
+        let transcripts: Vec<_> = records
+            .iter()
+            .filter(|record| Some(record.agent()) != newborn)
+            .filter_map(transcript_witness)
+            .collect();
+        admit_transcripts(&transcripts, context.as_deref())?;
+        self.store(&bytes).map_err(AppendError::Failed)?;
+        if let Some(context) = context {
+            for row in transcripts {
+                context
+                    .step_transcript(row, None)
+                    .expect("the context admitted its rows");
+            }
         }
-        self.try_append(line, context, at)
-            .inspect_err(|error| self.broken = matches!(error, AppendError::Failed(_)))
-    }
-
-    fn try_append(
-        &mut self,
-        line: Line,
-        context: Option<&mut Context>,
-        at: u64,
-    ) -> Result<Appended, AppendError> {
-        let sealed = self.ledger.seal(line, context.as_deref(), at)?;
-        self.store(&sealed.bytes).map_err(AppendError::Failed)?;
-        let number = sealed.written.commit;
-        let commits = self.ledger.install(sealed, context);
-        Ok(Appended { number, commits })
+        let commits = self.ledger.step(sealed.cursor(), records, stepped);
+        Ok(Appended {
+            number: sealed.number,
+            commits,
+        })
     }
 
     /// Put a sealed line where the run keeps its lines.
@@ -838,7 +872,7 @@ impl Log {
                 .line
                 .apply(&ledger.pre(line.at_unix_ms, None))
                 .expect("the run holds lines that apply");
-            ledger.step(line.cursor(), stepped);
+            drop(ledger.step(line.cursor(), line.records(), stepped));
         }
         ledger
             .agents

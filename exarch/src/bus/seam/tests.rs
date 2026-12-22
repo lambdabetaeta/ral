@@ -7,7 +7,6 @@ use crate::record::{
 };
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::protocol::RecordedGrants;
-use std::collections::BTreeMap;
 use std::sync::mpsc;
 
 const ROOT: AgentId = AgentId::new(0);
@@ -254,7 +253,7 @@ fn a_refused_control_does_not_touch_the_file_or_the_fold_and_cuts_only_its_tree(
 fn a_transcript_needs_its_owners_context_before_writing() {
     let (dir, _scope, _capture, run, head) = found("context-witness");
     let root = run.emitter(ROOT);
-    let mut context = Context::new(ROOT, (*dir).clone());
+    let mut context = Context::born(ROOT, (*dir).clone(), [], None).expect("no row to refuse");
     let records = || {
         NonEmpty::one(LocalRow::Authored(
             LocalTranscript::System {
@@ -282,13 +281,8 @@ fn reopening_uses_the_scanned_handles_cursor_and_previous_touch() {
     drop(run);
     let tree = crate::record::recover::scan(dir.open_update(crate::record::RECORD).unwrap(), &dir)
         .unwrap();
-    let cursor = tree.written;
-    let agents = tree
-        .agents
-        .into_iter()
-        .map(|(id, agent)| (id, agent.control))
-        .collect();
-    let draft = Draft::resume(cursor, tree.forest, agents, BTreeMap::new(), 0);
+    let cursor = tree.replay.written();
+    let draft = Draft::new(tree.replay, 0);
     let log = draft.install(&dir, tree.file).log;
     let run = Run::new(log, &scope, capture.publisher);
     run.certify(cursor.commit).unwrap();
@@ -404,6 +398,20 @@ fn a_partial_write_sets_the_run_fault_and_poison_does_not_replace_it() {
         head.bytes().end + 3
     );
     assert!(scope.child().is_cancelled());
+    // A write now would succeed, so it is the run that refuses it.
+    run.fail_after(usize::MAX);
+    let Err(Unavailable::Failed(again)) = root.emit(Forensic::Cancelled) else {
+        panic!("a failed run takes no line");
+    };
+    assert!(Arc::ptr_eq(&first, &again));
+    assert_eq!(
+        dir.open(crate::record::RECORD)
+            .unwrap()
+            .metadata()
+            .unwrap()
+            .len(),
+        head.bytes().end + 3
+    );
     root.poison_append();
     let fault = root.fault().unwrap();
     assert!(Arc::ptr_eq(&first, &fault));

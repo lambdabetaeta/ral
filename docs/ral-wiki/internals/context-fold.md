@@ -20,7 +20,7 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Context::res
 
 ## 2. One step admits, then applies
 
-- `Context::step_transcript` admits a record before applying it. One partial `transition` both admits a transcript record and supplies its next sequencing state, live and during scan. `Log::append` checks a line's transcript rows against the context it is given before writing, and folds them into it after.
+- `Context::step_transcript` admits a record before applying it. One partial `transition` both admits a transcript record and supplies its next sequencing state, live and during replay. `Log::append` checks a line's transcript rows against the context it is given before writing, and folds them into it after.
 - An assistant message supplies distinct, nonempty call ids in order. The state holds the unanswered suffix and at most one dispatch locus. Only the front call can dispatch or receive a result; a result pops it and clears the dispatch. The last result unblocks the next turn ([[invariants/an-exchange-ends-ready|an-exchange-ends-ready]]).
 - The context refuses a record the sequencing automaton does not admit, a prompt, import or assistant message under an id the log has passed, a steering line with no turn, a record extending a turn that has left, a `Rewound` anchor that is unknown, withdrawn or inside an eviction, and an `Evicted` that `resolve_cut` refuses.
 - Inheritance is not an ordinary transcript transition. It installs seeds only on a witnessed birth (below).
@@ -66,7 +66,7 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Context::res
 ## 7. Forks and withdrawal
 
 - `Inherited` is the first transcript row of a fork's birth. `Line::apply` compares the entire table of links and evictions with the actor's folded context, including evicted and withdrawn rows. A pointer cannot prove its own line number on read-back; exact equality at each birth proves ancestry inductively from the original rows. A transitive ancestor's turn can be inherited, an unrelated agent's cannot.
-- `AgentLog::prepare_inheritance` takes the linked turns and evictions from the context in memory, with `Context::fork_seeds` as the records: each resident turn cut to the prefix that owes no results. It reads no file and cannot fail. A recovery scan derives the same seeds from the actor's folded context. The seeds keep their original timestamps; a dangling batch and its partial results never enter the child's request.
+- `AgentLog::prepare_inheritance` takes the linked turns and evictions from the context in memory, with `Context::fork_seeds` as the records: each resident turn cut to the prefix that owes no results. It reads no file and cannot fail. `Replay::accept` derives the same seeds from the actor's folded context, and `Context::born` opens a newborn's from its own rows and them, live and replayed alike. The seeds keep their original timestamps; a dangling batch and its partial results never enter the child's request.
 - `Rewound { anchor }` is `withdraw(anchor)` and `Cleared` is `withdraw(0)`. `rewindable` refuses an anchor inside an eviction; the state automaton then rests where the newest resident turn leaves it.
 
 ## 8. Interrupted calls

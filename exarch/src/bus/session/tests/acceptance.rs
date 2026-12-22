@@ -97,17 +97,13 @@ fn live_slices_and_blocks_match_the_scanned_prefix() {
         folded.prompts().collect::<Vec<_>>(),
         live.prompts().collect::<Vec<_>>()
     );
-    assert_eq!(tree.agents[&id].control, root.seam().run().control(id));
+    assert_eq!(*tree.replay.control(id), root.seam().run().control(id));
     assert_eq!(
-        tree.agents[&id].last_activity,
+        tree.replay.head(id).last_activity,
         disk.last().unwrap().at_unix_ms()
     );
     assert_eq!(
-        tree.agents[&id]
-            .context
-            .as_ref()
-            .unwrap()
-            .transcript_index(),
+        tree.replay.context(id).unwrap().transcript_index(),
         root.context().transcript_index()
     );
 }
@@ -205,7 +201,7 @@ fn recovery_pays_a_helper_once_and_imports_its_report_in_the_parent() {
     let child = mnemon(&root, AgentId::new(1));
     let dir = root.context().run_dir();
     let tree = scanned(dir);
-    let control = &tree.agents[&child.id()].control;
+    let control = &tree.replay.control(child.id());
     let task = control.mail().pending().next().unwrap().0;
     drop(control_line(
         &child,
@@ -213,7 +209,7 @@ fn recovery_pays_a_helper_once_and_imports_its_report_in_the_parent() {
             posts: NonEmpty::one(task),
         },
     ));
-    let activity = scanned(dir).agents[&child.id()].last_activity;
+    let activity = scanned(dir).replay.head(child.id()).last_activity;
     let mut request = options(Some((
         SeedKind::Continue,
         "Carry on where you left off.".into(),
@@ -246,7 +242,7 @@ fn recovery_pays_a_helper_once_and_imports_its_report_in_the_parent() {
             .is_some_and(|t| t.contains("report from agent 1"))
     }));
     let written = run.written().unwrap();
-    assert_eq!(scanned(dir).agents[&child.id()].last_activity, activity);
+    assert_eq!(scanned(dir).replay.head(child.id()).last_activity, activity);
     let (run, _, reserved) = recover(dir, &request);
     assert_eq!(reserved, seeds);
     assert_eq!(
@@ -425,8 +421,8 @@ fn closing_a_helper_in_flight_patches_its_resident_call_without_a_result() {
     );
 
     let prefix = scanned(dir);
-    assert!(!prefix.forest.get(child.id()).unwrap().is_open());
-    assert!(prefix.agents[&child.id()].context.is_none());
+    assert!(!prefix.replay.forest().get(child.id()).unwrap().is_open());
+    assert!(prefix.replay.context(child.id()).is_none());
     let snapshot = prefix.snapshot(child.id()).unwrap();
     let mut blocks = Blocks::<()>::new();
     let mut patched = None;
@@ -656,10 +652,14 @@ impl Live {
     fn check(&mut self) {
         let tree = scanned(&self.dir);
         self.lines += 1;
-        assert_eq!(tree.written.commit, self.lines, "a step writes one line");
+        assert_eq!(
+            tree.replay.written().commit,
+            self.lines,
+            "a step writes one line"
+        );
         assert!(tree.tear.is_none());
-        assert_eq!(self.run.written().unwrap(), tree.written);
-        for (id, node) in tree.forest.iter() {
+        assert_eq!(self.run.written().unwrap(), tree.replay.written());
+        for (id, node) in tree.replay.forest().iter() {
             let ended = match node.end {
                 End::Open => None,
                 End::Closed(line) => Some(line),
@@ -668,20 +668,20 @@ impl Live {
             assert_eq!(self.run.closed_at(id), ended, "end of agent {id}");
             assert_eq!(
                 self.run.subtree(id),
-                tree.forest.subtree(id),
+                tree.replay.forest().subtree(id),
                 "subtree of agent {id}"
             );
         }
-        for (id, saved) in &tree.agents {
+        for (id, _) in tree.replay.forest().iter() {
             assert_eq!(
-                self.run.control(*id),
-                saved.control,
+                self.run.control(id),
+                *tree.replay.control(id),
                 "control state of agent {id} after line {}",
                 self.lines
             );
-            match &saved.context {
-                Some(scanned) => assert_same_context(*id, self.logs[id].context(), scanned),
-                None => assert!(!tree.forest.get(*id).unwrap().is_open()),
+            match tree.replay.context(id) {
+                Some(scanned) => assert_same_context(id, self.logs[&id].context(), scanned),
+                None => assert!(!tree.replay.forest().get(id).unwrap().is_open()),
             }
         }
         assert_eq!(
@@ -690,7 +690,7 @@ impl Live {
             "usage after line {}",
             self.lines
         );
-        self.forest = tree.forest;
+        self.forest = tree.replay.forest().clone();
     }
 
     /// The slice names the agent's previous slice as the scan does.

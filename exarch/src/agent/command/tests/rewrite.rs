@@ -133,6 +133,13 @@ fn a_hatch_that_cannot_open_a_session_reports_and_opens_nothing() {
     ] if posts.iter().copied().eq([post]) && text.contains("could not open a session")));
     let dir = session.run_dir();
     let saved = recover::scan(dir.open(RECORD).unwrap(), dir).unwrap();
-    assert!(saved.agents.keys().copied().eq([session.id()]));
+    assert!(
+        saved
+            .replay
+            .forest()
+            .iter()
+            .map(|(id, _)| id)
+            .eq([session.id()])
+    );
     assert_eq!(session.fleet.registry.live().len(), 1);
 }

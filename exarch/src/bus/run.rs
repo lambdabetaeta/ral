@@ -10,8 +10,8 @@ use crate::provider::Usage;
 use crate::record::context::Context;
 use crate::record::{
     AgentId, AppendError, Appended, Cause, Commit, ControlState, Cursor, Decision, End, Failure,
-    Forensic, Line, LocalRow, Log, NonEmpty, Post, PostId, Pre, ReadStep, Record, Refusal, Resumed,
-    Snapshot, Transient, Unavailable,
+    Line, LocalRow, Log, NonEmpty, Post, PostId, Pre, ReadStep, Refusal, Resumed, Snapshot,
+    Transient, Unavailable,
 };
 #[cfg(test)]
 use crate::record::{Draft, recover::Unwritten};
@@ -125,12 +125,7 @@ impl State {
         let mut usage = Usage::default();
         for slice in commits {
             let agent = slice.agent();
-            for record in slice.records() {
-                if let Record::Forensic(Forensic::UsageDelta { usage: delta, .. }) = record.value()
-                {
-                    usage += *delta;
-                }
-            }
+            usage += slice.usage();
             if self.attached.contains(&agent) {
                 published.push(slice.clone());
                 if self.log.node(agent).is_some_and(|node| !node.is_open()) {
@@ -270,11 +265,8 @@ impl Guard<'_> {
                 Ok(appended)
             }
             Err(AppendError::Refused(refusal)) => Err(self.cut(&named, &refusal)),
+            // Latched under this lock, so `health` refuses every later append.
             Err(AppendError::Failed(error)) => Err(self.latch(RecordingStage::Append, error)),
-            Err(AppendError::Broken) => Err(self.latch(
-                RecordingStage::Append,
-                io::Error::other("an earlier write to the run log failed"),
-            )),
         }
     }
 

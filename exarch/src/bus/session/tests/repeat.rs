@@ -68,11 +68,8 @@ fn resume(
     );
     let disk = scanned(dir);
     for (id, context) in recovered.contexts {
-        assert_eq!(disk.agents[&id].control, run.control(id));
-        assert_eq!(
-            disk.agents[&id].context.as_ref().unwrap().linked(),
-            context.linked(),
-        );
+        assert_eq!(*disk.replay.control(id), run.control(id));
+        assert_eq!(disk.replay.context(id).unwrap().linked(), context.linked(),);
     }
     (run, seeds)
 }
@@ -221,7 +218,7 @@ fn every_prefix_of_the_recovery_batch_converges() {
     );
 
     let tree = scanned(&dir);
-    let activity = tree.agents[&child_id].last_activity;
+    let activity = tree.replay.head(child_id).last_activity;
     let offset = usize::try_from(tree.measured_len).unwrap();
     let options = ResumeOptions {
         now: activity + 60_000,
@@ -247,7 +244,7 @@ fn every_prefix_of_the_recovery_batch_converges() {
         (tree.usage.input, tree.usage.output),
         (usage.input, usage.output)
     );
-    assert_eq!(tree.agents[&child_id].last_activity, activity);
+    assert_eq!(tree.replay.head(child_id).last_activity, activity);
     for (id, cause) in [
         (child_id, Cause::Restarted),
         (lost_id, Cause::Restarted),
@@ -255,41 +252,40 @@ fn every_prefix_of_the_recovery_batch_converges() {
     ] {
         assert!(
             matches!(
-                tree.agents[&id].control.mail().status(),
+                tree.replay.control(id).mail().status(),
                 Some((_, Status::Failed(found))) if *found == cause
             ),
             "status of agent {id}"
         );
-        assert_eq!(tree.forest.get(id).unwrap().is_open(), id == child_id);
+        assert_eq!(
+            tree.replay.forest().get(id).unwrap().is_open(),
+            id == child_id
+        );
     }
-    let child = &tree.agents[&child_id];
-    assert!(child.control.schedules().is_empty());
-    assert!(child.control.mail().pending().next().is_none());
-    let root = &tree.agents[&root_id];
-    assert_eq!(root.control.mail().life(), Life::Interrupted);
+    let child = tree.replay.control(child_id);
+    assert!(child.schedules().is_empty());
+    assert!(child.mail().pending().next().is_none());
+    let root = tree.replay.control(root_id);
+    assert_eq!(root.mail().life(), Life::Interrupted);
     assert_eq!(
-        root.control.model().selected(),
+        root.model().selected(),
         &Selected::for_test("another model")
     );
     assert_eq!(
-        &**root.context.as_ref().unwrap().system(),
+        &**tree.replay.context(root_id).unwrap().system(),
         "configured system"
     );
     assert_eq!(
-        root.control
-            .mail()
-            .pending()
-            .map(|(id, _)| id)
-            .collect::<Vec<_>>(),
+        root.mail().pending().map(|(id, _)| id).collect::<Vec<_>>(),
         [seed]
     );
-    assert_eq!(root.control.schedules().booked("cron"), Some(cron));
-    let schedule = root.control.schedules().get("cron").unwrap();
+    assert_eq!(root.schedules().booked("cron"), Some(cron));
+    let schedule = root.schedules().get("cron").unwrap();
     assert_eq!(
         (schedule.next_unix_ms, schedule.fires),
         (options.now + 1, 2)
     );
-    assert_eq!(root.control.schedules().iter().count(), 1);
+    assert_eq!(root.schedules().iter().count(), 1);
     let [(lost_report, _)] = reports(&dir, root_id, lost_id)[..] else {
         panic!("one report of the lost helper")
     };
@@ -304,12 +300,12 @@ fn every_prefix_of_the_recovery_batch_converges() {
             .map(|post| post.get())
             .eq([pending_cron.get(), lost_report, child_report]))
     }));
-    let text = opening_text(root.context.as_ref().unwrap());
+    let text = opening_text(tree.replay.context(root_id).unwrap());
     assert!(text.contains("child-1 (agent 1)") && !text.contains("child-2 (agent 2)"));
     assert_eq!(text.matches("already pending cron input").count(), 1);
     assert!(!text.contains("[scheduled 'cron'"));
     assert!(!text.contains("obsolete reset input"));
-    let text = opening_text(child.context.as_ref().unwrap());
+    let text = opening_text(tree.replay.context(child_id).unwrap());
     assert_eq!(text.matches("once input").count(), 1);
     assert!(text.contains("missed at"));
 
@@ -402,7 +398,7 @@ fn a_lost_helper_pays_its_debt_and_its_parent_imports_the_report() {
     );
     assert!(run.control(root_id).mail().pending().next().is_none());
     let tree = scanned(&dir);
-    let imported = opening_text(tree.agents[&root_id].context.as_ref().unwrap());
+    let imported = opening_text(tree.replay.context(root_id).unwrap());
     assert!(imported.contains("its account is gone"), "{imported}");
     let written = dir.read(RECORD).unwrap();
     drop(resume(&dir, &options, &outcomes));

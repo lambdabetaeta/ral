@@ -9,9 +9,9 @@ use super::{LaunchConfig, LaunchEngine};
 use crate::bus::{AgentAddress, AgentIdentity, AgentLog, AgentMailbox, Input, Publisher, Run};
 use crate::provider::Provider;
 use crate::record::context::Context;
-use crate::record::recover::{Due, Outcome, ResumeOptions, SavedAgent, ValidatedTree};
+use crate::record::recover::{Due, Outcome, ResumeOptions, ValidatedTree, instant};
 use crate::record::{
-    AgentId, Cause, Decision, PostId, Resumed, ScheduleOrigin, Sender, Started, Unavailable,
+    AgentId, Cause, Decision, PostId, Replay, Resumed, ScheduleOrigin, Sender, Started, Unavailable,
 };
 use crate::schedule::{CronSchedule, Trigger};
 use ral_core::process::{RootCause, SessionScope};
@@ -30,28 +30,20 @@ pub(crate) struct PreparedRun {
 }
 
 /// Whether `agent` can be reopened, and which of its bookings are due.
-pub(crate) fn reopenable(
-    id: AgentId,
-    agent: &SavedAgent,
-    options: &ResumeOptions,
-) -> io::Result<Due> {
+pub(crate) fn reopenable(id: AgentId, replay: &Replay, options: &ResumeOptions) -> io::Result<Due> {
+    let started = &replay.head(id).started;
+    let control = replay.control(id);
     let unusable = |what: String| {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("agent {id} ({}) {what}", agent.started.name),
+            format!("agent {id} ({}) {what}", started.name),
         )
     };
-    let timestamp = |ms| {
-        i64::try_from(ms)
-            .ok()
-            .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
-    };
-    agent
-        .started
+    started
         .grants
         .open()
         .map_err(|why| unusable(format!("has unusable recorded grants: {}", why.plain())))?;
-    let selected = agent.control.model().selected();
+    let selected = control.model().selected();
     if [&selected.account, &selected.service, &selected.model]
         .into_iter()
         .any(|field| field.trim().is_empty())
@@ -61,10 +53,10 @@ pub(crate) fn reopenable(
         ));
     }
     let now =
-        timestamp(options.now).ok_or_else(|| io::Error::other("resume time is out of range"))?;
+        instant(options.now).ok_or_else(|| io::Error::other("resume time is out of range"))?;
     let mut due = Due::new();
-    for (label, schedule) in agent.control.schedules().iter() {
-        if timestamp(schedule.next_unix_ms).is_none() {
+    for (label, schedule) in control.schedules().iter() {
+        if instant(schedule.next_unix_ms).is_none() {
             return Err(unusable(format!(
                 "has booking {label:?} with an out-of-range due time"
             )));
@@ -125,7 +117,8 @@ pub(crate) fn preflight(
             "resume needs an in-process launch with harness tools",
         ));
     }
-    let open = || tree.forest.iter().filter(|(_, node)| node.is_open());
+    let replay = &tree.replay;
+    let open = || replay.forest().iter().filter(|(_, node)| node.is_open());
     let first_root = open()
         .find_map(|(id, node)| node.lineage.parent().is_none().then_some(id))
         .ok_or_else(|| io::Error::other("no open human root to resume"))?;
@@ -134,7 +127,7 @@ pub(crate) fn preflight(
         system,
         engine,
         &crate::ENGINE_DEFINITIONS,
-        tree.agents[&first_root].started.grants.clone(),
+        replay.head(first_root).started.grants.clone(),
     )?;
     let recipe = fleet.launch.recipe();
     let mut first_engine = Some(first_engine);
@@ -155,21 +148,21 @@ pub(crate) fn preflight(
             },
         };
         let terms = above.terms(&fleet.launch.policy, &fleet.registry.root);
-        let facts = &tree.agents[&id];
-        let opened = reopenable(id, facts, options)
+        let started = &replay.head(id).started;
+        let opened = reopenable(id, replay, options)
             .map_err(|why| why.to_string())
             .and_then(|due| {
                 let name = fleet
                     .registry
-                    .name(&facts.started.name)
+                    .name(&started.name)
                     .map_err(|why| why.to_string())?;
-                let saved = facts.control.model().selected();
+                let saved = replay.control(id).model().selected();
                 let chosen = if parent.is_none() || saved == provider.selected() {
                     provider.clone()
                 } else {
                     fleet.launch.policy.bureau.reopen(saved)?
                 };
-                let grants = facts.started.grants.clone();
+                let grants = started.grants.clone();
                 let engine = match first_engine.take_if(|_| id == first_root) {
                     Some(engine) => engine,
                     None => fleet
@@ -202,7 +195,14 @@ pub(crate) fn preflight(
                         due,
                     },
                 );
-                resumed.insert(id, facts.resumed(tree.written));
+                let turn = replay.context(id).and_then(Context::current_turn);
+                resumed.insert(
+                    id,
+                    Resumed {
+                        turn: turn.unwrap_or(0),
+                        bytes: replay.written().end,
+                    },
+                );
                 owners.insert(id, owner);
             }
             Err(why) if parent.is_some() => {
@@ -213,12 +213,12 @@ pub(crate) fn preflight(
             }
         }
     }
-    let helpers = tree
-        .forest
+    let helpers = replay
+        .forest()
         .iter()
         .filter_map(|(id, node)| {
             let parent = node.lineage.parent()?;
-            Some((id, (node.birth, parent, tree.agents[&id].started.clone())))
+            Some((id, (node.birth, parent, replay.head(id).started.clone())))
         })
         .collect();
     Ok((

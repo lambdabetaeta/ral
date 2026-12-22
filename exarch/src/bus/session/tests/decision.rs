@@ -66,9 +66,10 @@ fn schedule_with(cron: Option<&str>) -> Schedule {
 }
 
 fn controls(tree: &ValidatedTree) -> States {
-    tree.agents
+    tree.replay
+        .forest()
         .iter()
-        .map(|(id, agent)| (*id, agent.control.clone()))
+        .map(|(id, _)| (id, tree.replay.control(id).clone()))
         .collect()
 }
 
@@ -80,11 +81,11 @@ fn pre<'a>(
     context: Option<AgentId>,
 ) -> Pre<'a> {
     Pre {
-        number: tree.written.commit + 1,
+        number: tree.replay.written().commit + 1,
         stamp,
-        forest: &tree.forest,
+        forest: tree.replay.forest(),
         states,
-        context: context.and_then(|id| tree.agents.get(&id)?.context.as_ref()),
+        context: context.and_then(|id| tree.replay.context(id)),
     }
 }
 
@@ -318,7 +319,7 @@ fn sealed_decisions_cannot_omit_pairings_or_smuggle_other_authority() {
         |pre| pre.close(GRAND, None, Cause::Ended, None),
         AT,
     );
-    assert_eq!(scanned(&dir).agents[&GRAND].control, run.control(GRAND));
+    assert_eq!(*scanned(&dir).replay.control(GRAND), run.control(GRAND));
     assert_sealed_refusal(
         &dir,
         AT,
@@ -587,14 +588,10 @@ fn candidates(tree: &ValidatedTree) -> Vec<Decision> {
             .collect()
     };
     let inheritances = |agent: AgentId| -> [Option<Inherited>; 2] {
-        let linked = tree
-            .agents
-            .get(&agent)
-            .and_then(|saved| saved.context.as_ref())
-            .map(|context| Inherited {
-                turns: context.linked(),
-                evictions: context.evictions(),
-            });
+        let linked = tree.replay.context(agent).map(|context| Inherited {
+            turns: context.linked(),
+            evictions: context.evictions(),
+        });
         [None, linked]
     };
     let presentations = || [Vec::new(), vec![display_as(EnquiryAction::Message)]];
