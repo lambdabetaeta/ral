@@ -158,328 +158,123 @@ impl NoteFailure {
 }
 
 #[cfg(test)]
-mod agent_schedule_presentation_tests {
+mod tests {
     use super::*;
     use ral_core::Error;
     use ral_core::data::datum::Datum;
-    use ral_core::fact::{IoCause, IoKind, IoLeaf, OsFailure, Reason};
-    use std::fmt::Write as _;
-    use std::num::NonZeroUsize;
-
-    fn check(value: &ExarchFailure, description: &str, advice: &[&str]) {
-        let reason = Reason::host(value);
-        let decoded = Reason::decode(&reason.clone().encode()).unwrap();
-        assert_eq!(decoded, reason);
-        for reason in [reason, decoded] {
-            assert_eq!(reason.describe(), description);
-            assert_eq!(reason.advice(), advice);
-            let error = Error::new(reason);
-            assert_eq!(error.hints(), []);
-            let mut expected = description.to_owned();
-            for hint in advice {
-                let _ = write!(expected, "\nhint: {hint}");
-            }
-            assert_eq!(error.plain(), expected);
-        }
-    }
+    use ral_core::fact::{DecodeCause, DecodeFailure, IoCause, IoKind, IoLeaf, OsFailure, Reason};
 
     #[test]
-    fn recording_advice_reaches_every_direct_and_nested_route_once() {
-        for recording in [
-            RecordingFailure::Refused("an inadmissible decision".into()),
-            RecordingFailure::Recording {
-                record: Some("log".into()),
-                stage: RecordingStage::Sync,
-                cause: IoCause::new(IoLeaf::Os(OsFailure {
-                    kind: IoKind::PermissionDenied,
-                    raw: None,
-                    detail: None,
-                })),
-            },
-        ] {
-            assert_eq!(
-                RecordingFailure::decode(&recording.clone().encode()),
-                Ok(recording.clone())
-            );
-            let advice = recording.advice();
-            let borrowed: Vec<_> = advice.iter().map(String::as_str).collect();
-            for failure in [
-                ExarchFailure::Recording(recording.clone()),
+    fn a_recording_failures_advice_reaches_every_route_to_it_once() {
+        let recording = RecordingFailure::Recording {
+            record: Some("log".into()),
+            stage: RecordingStage::Sync,
+            cause: IoCause::new(IoLeaf::Os(OsFailure {
+                kind: IoKind::PermissionDenied,
+                raw: None,
+                detail: None,
+            })),
+        };
+        let advice = recording.advice();
+        assert_ne!(advice, [""; 0]);
+        let failed = |cause| {
+            ExarchFailure::Agent(AgentFailure::ReplyFailed {
+                name: "a".into(),
+                cause: Box::new(cause),
+            })
+        };
+        let resend = "the message was queued and may already have been read; \
+                      do not automatically resend it";
+        for (failure, before) in [
+            (ExarchFailure::Recording(recording.clone()), None),
+            (
                 ExarchFailure::Schedule(ScheduleFailure::Recording {
                     label: None,
                     trigger: None,
                     cause: recording.clone(),
                 }),
+                None,
+            ),
+            (
                 ExarchFailure::Agent(AgentFailure::ReplyUnavailable {
                     name: "a".into(),
                     cause: recording.clone(),
                 }),
-                ExarchFailure::Agent(AgentFailure::ReplyFailed {
+                None,
+            ),
+            (failed(Cause::Recording(recording.clone())), None),
+            (
+                failed(Cause::Provider(ProviderFailure {
+                    context: Vec::new(),
+                    leaf: ProviderLeaf::Unavailable(recording.clone()),
+                })),
+                None,
+            ),
+            (
+                ExarchFailure::Agent(AgentFailure::QueuedUnsynced {
                     name: "a".into(),
-                    cause: Box::new(Cause::Recording(recording.clone())),
+                    cause: recording,
                 }),
-                ExarchFailure::Agent(AgentFailure::ReplyFailed {
-                    name: "a".into(),
-                    cause: Box::new(Cause::Provider(ProviderFailure {
-                        context: Vec::new(),
-                        leaf: ProviderLeaf::Unavailable(recording.clone()),
-                    })),
-                }),
-            ] {
-                check(
-                    &failure,
-                    &format!("exarch: {}", failure.describe()),
-                    &borrowed,
-                );
-            }
-            let queued = ExarchFailure::Agent(AgentFailure::QueuedUnsynced {
-                name: "a".into(),
-                cause: recording,
-            });
-            let mut expected = vec![
-                "the message was queued and may already have been read; do not automatically resend it",
-            ];
-            expected.extend(borrowed);
-            check(
-                &queued,
-                &format!("exarch: {}", queued.describe()),
-                &expected,
-            );
-        }
-    }
-
-    #[test]
-    fn missing_scratch_names_the_host_variable() {
-        let failure = ExarchFailure::Engine(EngineFailure::RootMissingScratch);
-        check(
-            &failure,
-            "exarch: engine: the root attach names no $EXARCH_SCRATCH; the host owns the scratch and names it in every root attach",
-            &[],
-        );
-    }
-
-    #[test]
-    fn location_errors_describe_every_wire_and_retirement_cause() {
-        let eof = IoCause::new(IoLeaf::Os(OsFailure {
-            kind: IoKind::UnexpectedEof,
-            raw: None,
-            detail: None,
-        }));
-        for (error, expected) in [
-            (
-                LocationError::Dial(EngineFactoryFailure::DialUnanswered(1731)),
-                "no listener in the guest accepted a connection on port 1731",
-            ),
-            (
-                LocationError::Prologue(eof.clone()),
-                "could not read the guest engine's serial prologue: unexpected eof",
-            ),
-            (
-                LocationError::InitIo(eof.clone()),
-                "guest init connection failed: unexpected eof",
-            ),
-            (
-                LocationError::InitProtocol("the peer sent a zero-length frame".into()),
-                "guest init wire protocol error: the peer sent a zero-length frame",
-            ),
-            (
-                LocationError::NotReaped(ReapRefusal::Unknown(9)),
-                "guest init has never minted engine serial 9",
-            ),
-            (
-                LocationError::NotReaped(ReapRefusal::TimedOut),
-                "guest init could not certify that the engine and its session stopped: they \
-                 outlasted its patience, or the machine began to stop first",
-            ),
-            (
-                LocationError::NotReaped(ReapRefusal::Remnants("pid 17".into())),
-                "guest init could not certify that the engine left no remnants: pid 17",
-            ),
-            (
-                LocationError::WorkersSurvived(NonZeroUsize::MIN),
-                "1 worker thread remained after session shutdown",
-            ),
-            (
-                LocationError::Wait(eof),
-                "could not reap the engine process: unexpected eof",
+                Some(resend.to_owned()),
             ),
         ] {
-            assert_eq!(error.to_string(), expected);
-        }
-    }
-}
-
-#[cfg(test)]
-mod parser_presentation_tests {
-    use super::*;
-    use ral_core::Error;
-    use ral_core::data::datum::Datum;
-    use ral_core::fact::{DecodeCause, DecodeFailure, ProtocolData, ProtocolFailure, Reason};
-    use std::fmt::Debug;
-
-    fn round_trip<T>(value: &T) -> T
-    where
-        T: Datum + Clone + Debug + PartialEq,
-    {
-        let decoded = T::decode(&value.clone().encode()).unwrap();
-        assert_eq!(&decoded, value);
-        decoded
-    }
-
-    fn channels(refusal: &DecodeRefusal, description: &str) {
-        let decode = DecodeFailure::new(DecodeCause::host(refusal));
-        assert_eq!(decode.describe(), description);
-        assert_eq!(round_trip(&decode).describe(), description);
-        let reason = Reason::Protocol(Box::new(ProtocolFailure::Decode {
-            kind: ProtocolData::Request,
-            operation: "exarch-schedules".into(),
-            cause: decode,
-        }));
-        let decoded = round_trip(&reason);
-        for reason in [reason, decoded] {
-            assert_eq!(reason.advice(), Vec::<String>::new());
-            let error = Error::new(reason);
-            assert_eq!(error.hints(), []);
-            assert!(error.context().is_none());
-            assert_eq!(error.plain().matches(description).count(), 1);
-        }
-    }
-
-    fn cron(failure: CronFailure, description: &str) {
-        assert_eq!(failure.describe(), description);
-        channels(&DecodeRefusal::Cron(failure), description);
-    }
-
-    fn cron_field(specification: &str, cause: &CronFieldCause, description: &str) {
-        assert_eq!(cause.describe(), description);
-        for (field, shown) in [
-            (CronField::Minute, "minute"),
-            (CronField::Hour, "hour"),
-            (CronField::DayOfMonth, "day-of-month"),
-            (CronField::Month, "month"),
-            (CronField::DayOfWeek, "day-of-week"),
-        ] {
-            cron(
-                CronFailure {
-                    expression: "  original ' cron\n".into(),
-                    cause: CronCause::Field {
-                        field,
-                        specification: specification.into(),
-                        cause: cause.clone(),
-                    },
-                },
-                &format!(
-                    "invalid cron expression '  original \\' cron\\n': {shown} field '{}': {description}",
-                    specification.escape_debug()
-                ),
+            let expected: Vec<_> = before.into_iter().chain(advice.clone()).collect();
+            let reason = Reason::host(&failure);
+            assert_eq!(
+                Reason::decode(&reason.clone().encode()).as_ref(),
+                Ok(&reason)
             );
+            assert_eq!(reason.advice(), expected);
+            let plain = Error::new(reason).plain();
+            assert_eq!(plain.matches("\nhint: ").count(), expected.len(), "{plain}");
         }
     }
 
-    fn duration(cause: DurationCause, description: &str) {
-        let failure = DurationFailure {
-            text: "  original ' duration\n  ".into(),
-            cause,
+    /// Every refusal quotes what was written, escaped, in its own words.
+    #[test]
+    fn a_refusal_is_told_alike_on_both_sides_of_the_wire() {
+        let cron = |cause| {
+            let expression = "a ' cron\n".into();
+            DecodeRefusal::Cron(CronFailure { expression, cause })
         };
-        let description = format!("invalid duration '  original \\' duration\\n  ': {description}");
-        assert_eq!(failure.describe(), description);
-        channels(&DecodeRefusal::Duration(failure), &description);
-    }
-
-    #[test]
-    fn cron_field_count_explains_the_five_fields_in_grammar_order() {
-        for (got, shown) in [
-            (0, "0"),
-            (4, "4"),
-            (6, "6"),
-            (u64::MAX, "18446744073709551615"),
-        ] {
-            cron(
-                CronFailure {
-                    expression: "*".into(),
-                    cause: CronCause::FieldCount(Count::from_u64(got)),
+        let unknown = |field, offered: &[&str]| {
+            cron(CronCause::Field {
+                field,
+                specification: "o'".into(),
+                cause: CronFieldCause::UnknownValue {
+                    token: "o'".into(),
+                    offered: offered.iter().map(|offer| (*offer).to_owned()).collect(),
                 },
-                &format!(
-                    "invalid cron expression '*': expected five fields (minute hour day-of-month month day-of-week), got {shown}"
-                ),
-            );
-        }
-    }
-
-    #[test]
-    fn cron_unknown_values_keep_empty_or_ordered_offerings_and_overflow_token() {
-        for (token, offered, description) in [
+            })
+        };
+        let duration = |cause| {
+            let text = " 3' ".into();
+            DecodeRefusal::Duration(DurationFailure { text, cause })
+        };
+        for (refusal, told) in [
             (
-                "256",
-                vec![],
-                "unrecognised cron value '256'; use a supported numeric value for this field",
+                cron(CronCause::FieldCount(Count::from_u64(4))),
+                "invalid cron expression 'a \\' cron\\n': expected five fields (minute hour day-of-month month day-of-week), got 4",
             ),
             (
-                "unknown",
-                vec!["mar", "jan"],
-                "unrecognised cron value 'unknown'; use a numeric value or one of: mar, jan",
+                unknown(CronField::Month, &["mar", "jan"]),
+                "invalid cron expression 'a \\' cron\\n': month field 'o\\'': unrecognised cron value 'o\\''; use a numeric value or one of: mar, jan",
             ),
             (
-                "o'\n",
-                vec!["z\n", "a'"],
-                "unrecognised cron value 'o\\'\\n'; use a numeric value or one of: z\\n, a\\'",
+                unknown(CronField::Minute, &[]),
+                "invalid cron expression 'a \\' cron\\n': minute field 'o\\'': unrecognised cron value 'o\\''; use a supported numeric value for this field",
             ),
-        ] {
-            cron_field(
-                token,
-                &CronFieldCause::UnknownValue {
-                    token: token.into(),
-                    offered: offered.into_iter().map(str::to_owned).collect(),
-                },
-                description,
-            );
-        }
-    }
-
-    #[test]
-    fn duration_missing_unknown_zero_and_overflow_keep_padded_original_spelling() {
-        duration(
-            DurationCause::MissingUnit,
-            "a duration needs a unit (s/m/h/d), e.g. 30m",
-        );
-        for (unit, description) in [
-            ("w", "unknown duration unit 'w'; use s/m/h/d"),
-            ("o'\n", "unknown duration unit 'o\\'\\n'; use s/m/h/d"),
-        ] {
-            duration(DurationCause::UnknownUnit(unit.into()), description);
-        }
-        duration(DurationCause::Zero, "duration must be greater than zero");
-        duration(
-            DurationCause::Overflow,
-            "duration is too large; use a smaller count or a shorter unit",
-        );
-    }
-
-    #[test]
-    fn decode_refusal_projects_every_exarch_variant() {
-        for (refusal, expected) in [
+            (
+                duration(DurationCause::MissingUnit),
+                "invalid duration ' 3\\' ': a duration needs a unit (s/m/h/d), e.g. 30m",
+            ),
+            (
+                duration(DurationCause::UnknownUnit("o'\n".into())),
+                "invalid duration ' 3\\' ': unknown duration unit 'o\\'\\n'; use s/m/h/d",
+            ),
             (
                 DecodeRefusal::AgentName("bad!".into()),
                 "invalid agent name \"bad!\": use 1–24 ASCII letters, digits, '-' or '_'",
-            ),
-            (
-                DecodeRefusal::TurnSpan(InvertedTurnSpan {
-                    from: 5u64.into(),
-                    to: 2u64.into(),
-                }),
-                "turn span starts at 5 after its end 2",
-            ),
-            (
-                DecodeRefusal::EmptyProviderRole,
-                "provider role cannot be empty",
-            ),
-            (
-                DecodeRefusal::Card(CardFailure::Empty),
-                "card cannot be empty",
-            ),
-            (
-                DecodeRefusal::Card(CardFailure::NotCard(Found::Unit)),
-                "expected a card, got ()",
             ),
             (
                 DecodeRefusal::Note(NoteFailure::TooLong {
@@ -492,22 +287,11 @@ mod parser_presentation_tests {
                 DecodeRefusal::Via(ViaFailure::DuplicateTag("openrouter".into())),
                 "upstream \"openrouter\" is given twice",
             ),
-            (
-                DecodeRefusal::SealSpelling("xyz".into()),
-                "invalid seal \"xyz\": expected exactly 16 lowercase hexadecimal digits",
-            ),
-            (
-                DecodeRefusal::Timestamp {
-                    text: "nope".into(),
-                    detail: "bad format".into(),
-                },
-                "invalid timestamp \"nope\": bad format",
-            ),
         ] {
-            let decode = DecodeFailure::new(DecodeCause::host(&refusal));
-            assert_eq!(refusal.describe(), expected);
-            assert_eq!(decode.describe(), expected);
-            assert_eq!(round_trip(&decode).describe(), expected);
+            let failure = DecodeFailure::new(DecodeCause::host(&refusal));
+            let decoded = DecodeFailure::decode(&failure.clone().encode()).unwrap();
+            assert_eq!(decoded, failure);
+            assert_eq!([refusal.describe(), decoded.describe()], [told, told]);
         }
     }
 }

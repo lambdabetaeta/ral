@@ -74,18 +74,6 @@ impl Shown {
     fn face(&self) -> &Face {
         self.0.blocks()[0].slot()
     }
-
-    fn shape(&self) -> Shape<'_> {
-        Shape::of(self.kind(), &self.face().gloss)
-    }
-
-    fn body(&self, width: u16, at: Detail, open: &str) -> Vec<Line<'static>> {
-        self.shape().body(width, at, open)
-    }
-
-    fn dialable(&self, part: Part) -> bool {
-        self.face().dialable(self.kind(), part)
-    }
 }
 
 /// A payload cut to its column stays reachable whole through the dial.
@@ -102,23 +90,13 @@ fn a_long_payload_returns_whole_on_the_dial() {
         }],
         Gloss::Bare,
     );
-    assert!(
-        block.dialable(Part::Run),
-        "the dial is what keeps the rest reachable"
-    );
-
-    let full: String = block
-        .body(READ_W, Detail::Full, "")
-        .iter()
-        .map(|l| text::text(l).trim_start().to_string())
-        .collect::<Vec<_>>()
-        .join(" ");
-    for word in ["one-sentence", "argument", "for", "each"] {
-        assert!(
-            full.contains(word),
-            "the whole payload returns on the dial: {full:?}"
-        );
-    }
+    assert!(block.face().dialable(block.kind(), Part::Run));
+    let shape = Shape::of(block.kind(), &block.face().gloss);
+    let full: String = (shape.body(READ_W, Detail::Full, "").iter())
+        .map(text::text)
+        .collect();
+    let words: Vec<_> = full.split_whitespace().collect();
+    assert!(words.ends_with(&["argument", "for", "each"]), "{full:?}");
 }
 
 /// An open line reads inside the part that will absorb it, and never
@@ -142,13 +120,6 @@ fn an_open_line_reads_inside_the_part_it_joins() {
     let (live, _) = group
         .face()
         .live(group.kind(), READ_W, AgentSlot(0), "and a second");
-    assert_eq!(
-        group.face().rendered().len(),
-        committed,
-        "drawing the open line left the memo alone"
-    );
-    assert!(
-        live.iter().any(|r| r.plain().contains("and a second")),
-        "the open line reads where its part will hold it"
-    );
+    assert_eq!(group.face().rendered().len(), committed);
+    assert!(live.iter().any(|row| row.plain().contains("and a second")));
 }

@@ -110,45 +110,31 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_resolves_to_its_canonical_path() {
+    fn a_folder_resolves_to_its_canonical_path_or_says_what_is_wrong() {
         let dir = tempfile::tempdir().unwrap();
         let work = dir.path().join("work");
         std::fs::create_dir(&work).unwrap();
-        let roundabout = work.join("..").join("work");
-        assert_eq!(
-            folder(roundabout).resolve().unwrap(),
-            work.canonicalize().unwrap()
-        );
-    }
+        let resolved = folder(work.join("..").join("work")).resolve();
+        assert_eq!(resolved.unwrap(), work.canonicalize().unwrap());
 
-    #[test]
-    fn a_missing_folder_is_named_as_given() {
-        let missing = tempfile::tempdir().unwrap().path().join("nowhere");
+        let missing = dir.path().join("nowhere");
         assert!(matches!(
             folder(missing.clone()).resolve(),
             Err(Error::NoSuchFolder(path)) if path == missing
         ));
-    }
-
-    #[test]
-    fn a_file_is_not_a_folder() {
-        let dir = tempfile::tempdir().unwrap();
         let file = file_in(&dir, "notes.txt");
         assert!(matches!(
             folder(file.clone()).resolve(),
             Err(Error::NotAFolder(path)) if path == file.canonicalize().unwrap()
         ));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_path_through_a_file_is_unreadable_not_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        let inside = file_in(&dir, "notes.txt").join("inside");
-        assert!(matches!(
-            folder(inside.clone()).resolve(),
-            Err(Error::FolderUnreadable { path, .. }) if path == inside
-        ));
+        #[cfg(unix)]
+        {
+            let inside = file.join("inside");
+            assert!(matches!(
+                folder(inside.clone()).resolve(),
+                Err(Error::FolderUnreadable { path, .. }) if path == inside
+            ));
+        }
     }
 
     #[test]

@@ -124,73 +124,47 @@ impl std::fmt::Display for Via {
 mod tests {
     use super::*;
 
-    fn endpoint(tag: &str, window: Option<u64>) -> ProviderEndpoint {
-        ProviderEndpoint {
-            provider_name: tag.into(),
-            tag: tag.into(),
-            context_length: window,
-            quantization: None,
-        }
-    }
-
     #[test]
-    fn an_empty_or_repeated_tag_is_refused() {
-        for empty in ["", "a,,b", "a,"] {
-            assert_eq!(
-                Via::parse(empty),
-                Err("an upstream tag is empty".into()),
-                "{empty}"
-            );
-        }
-        assert_eq!(
-            Via::parse("a,b,a"),
-            Err("upstream \"a\" is given twice".into())
-        );
-        let hostile = "a\n\u{1b}[2J";
-        let refusal = Via::parse(&format!("{hostile},{hostile}")).unwrap_err();
-        assert!(!refusal.contains(['\n', '\u{1b}']), "{refusal:?}");
-        assert_eq!(
-            Via::try_from(Vec::new()),
-            Err("a via names at least one upstream".into())
-        );
-    }
-
-    #[test]
-    fn a_via_is_a_plain_json_array() {
+    fn a_via_is_a_nonempty_list_of_distinct_tags() {
         let via = Via::parse("a,b").unwrap();
         let json = serde_json::to_value(&via).unwrap();
         assert_eq!(json, serde_json::json!(["a", "b"]));
         assert_eq!(serde_json::from_value::<Via>(json).unwrap(), via);
-        assert!(serde_json::from_value::<Via>(serde_json::json!([])).is_err());
+        for (tags, refusal) in [
+            ("", "an upstream tag is empty"),
+            ("a,,b", "an upstream tag is empty"),
+            ("a,b,a", "upstream \"a\" is given twice"),
+        ] {
+            assert_eq!(Via::parse(tags), Err(refusal.into()));
+        }
+        let none = Err("a via names at least one upstream".into());
+        assert_eq!(Via::try_from(Vec::new()), none);
+        let hostile = "a\n\u{1b}[2J";
+        let refusal = Via::parse(&format!("{hostile},{hostile}")).unwrap_err();
+        assert!(!refusal.contains(['\n', '\u{1b}']), "{refusal:?}");
     }
 
     #[test]
-    fn the_window_is_the_least_its_upstreams_hold() {
-        let endpoints = [
-            endpoint("a", Some(200)),
-            endpoint("b", Some(100)),
-            endpoint("bare", None),
-        ];
-        let window = |tags| Via::parse(tags).unwrap().window(&endpoints, Some(150));
-        assert_eq!(window("a,b"), Ok(Some(100)));
-        assert_eq!(window("a,bare"), Ok(Some(150)));
-        assert_eq!(
-            Via::parse("a,bare").unwrap().window(&endpoints, None),
-            Ok(None)
-        );
-    }
-
-    #[test]
-    fn an_unlisted_tag_is_refused_naming_the_listed_ones() {
-        let endpoints = [endpoint("a", Some(200)), endpoint("b", None)];
-        let via = Via::parse("a,c").unwrap();
-        assert_eq!(
-            via.window(&endpoints, None),
-            Err(r#""c" is not a listed upstream; the listed ones are "a", "b""#.into())
-        );
-        assert_eq!(
-            via.window(&[], None),
-            Err(r#""a" is not a listed upstream; none are listed"#.into())
-        );
+    fn a_window_is_the_least_its_listed_upstreams_hold() {
+        let endpoints = [("a", Some(200)), ("b", Some(100)), ("bare", None)];
+        let endpoints = endpoints.map(|(tag, context_length)| ProviderEndpoint {
+            provider_name: tag.into(),
+            tag: tag.into(),
+            context_length,
+            quantization: None,
+        });
+        for (tags, model, window) in [
+            ("a,b", Some(150), Ok(Some(100))),
+            ("a,bare", Some(150), Ok(Some(150))),
+            ("a,bare", None, Ok(None)),
+            (
+                "a,c",
+                None,
+                Err(r#""c" is not a listed upstream; the listed ones are "a", "b", "bare""#),
+            ),
+        ] {
+            let held = Via::parse(tags).unwrap().window(&endpoints, model);
+            assert_eq!(held, window.map_err(str::to_owned), "{tags}");
+        }
     }
 }

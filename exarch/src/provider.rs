@@ -11,6 +11,9 @@ pub mod allowance;
 pub mod bureau;
 pub mod credential;
 mod error;
+#[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test code")]
+pub(crate) mod fixture;
 pub mod identity;
 pub mod keychain;
 pub mod listing;

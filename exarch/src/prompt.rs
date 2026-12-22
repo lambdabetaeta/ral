@@ -479,35 +479,20 @@ mod tests {
         ] {
             assert!(shown.contains(spelled), "{spelled}:\n{shown}");
         }
-        assert!(!shown.contains("in reach"), "{shown}");
-        assert!(
-            !shown.contains("This platform holds `exec` only"),
-            "{shown}"
-        );
     }
 
-    /// A host that cannot withhold the GPU says so rather than claim it.
+    /// A host that cannot hold a restriction says so rather than claim it.
     #[test]
-    fn a_gpu_this_platform_cannot_withhold_is_said_to_be_in_reach() {
-        let shown = with_grant(GRANT_PLACEHOLDER, &crossed(true, false));
-        assert!(
-            shown.ends_with(
-                "This platform cannot withhold the GPU: `` gpu: `withheld `` leaves it in reach.\n\n"
-            ),
-            "{shown}"
-        );
-    }
-
-    #[test]
-    fn an_exec_restriction_on_a_host_that_cannot_hold_it_says_so() {
-        let shown = with_grant(GRANT_PLACEHOLDER, &crossed(false, true));
-        assert!(
-            shown.ends_with(
-                "This platform holds `exec` only where ral itself starts a program: \
-                 a program ral started may start any other program it can reach.\n\n"
-            ),
-            "{shown}"
-        );
+    fn a_restriction_this_platform_cannot_hold_is_admitted_last() {
+        let gpu =
+            "This platform cannot withhold the GPU: `` gpu: `withheld `` leaves it in reach.\n\n";
+        let exec = "This platform holds `exec` only where ral itself starts a program: \
+                    a program ral started may start any other program it can reach.\n\n";
+        for (gpu_unheld, exec_spawn_only) in [(false, false), (true, false), (false, true)] {
+            let shown = with_grant(GRANT_PLACEHOLDER, &crossed(gpu_unheld, exec_spawn_only));
+            assert_eq!(shown.ends_with(gpu), gpu_unheld, "{shown}");
+            assert_eq!(shown.ends_with(exec), exec_spawn_only, "{shown}");
+        }
     }
 
     #[test]

@@ -580,7 +580,7 @@ mod tests {
         drop(scratch);
         assert!(root.try_stat(&item).unwrap().is_none());
         assert!(root.try_stat(&lock_name(&item)).unwrap().is_none());
-        assert!(RunLock::try_existing(&run).is_ok());
+        crate::app::tests::relock(&run);
         let _ns = lock_namespace(&root).unwrap();
         sweep(&root, "");
         assert_eq!(root.list().unwrap().len(), 1);

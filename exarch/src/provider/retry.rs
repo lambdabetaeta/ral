@@ -150,126 +150,67 @@ pub(super) async fn wait_for_cancel(cancel: &Scope) {
 mod tests {
     use super::*;
     use crate::provider::Limit;
-    use ral_core::process::SessionScope;
+    use ral_core::process::{CancelCause, SessionScope};
 
-    fn runtime() -> tokio::runtime::Runtime {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .expect("build retry test runtime")
+    /// Fails every attempt with `error`, giving what each was told it replaces.
+    async fn attempts(error: &ProviderError) -> (Vec<Option<ProviderError>>, ProviderError) {
+        let mut replaced = Vec::new();
+        let scope = SessionScope::default().child();
+        let failed: Result<(), _> =
+            retry_with_backoff(CancelSite::BeforeRequest, &scope, async |previous| {
+                replaced.push(previous.cloned());
+                Attempt::Failed(error.clone())
+            })
+            .await;
+        (replaced, failed.unwrap_err())
     }
 
-    fn header_timeout() -> ProviderError {
-        use crate::failure::{
-            RetryableProviderCause, ServiceCause, ServiceFailure, ServiceOperation,
-            StreamTimeoutKind,
-        };
-        ProviderError::Transient {
-            cause: RetryableProviderCause::Service(ServiceFailure {
-                service: "fixture".into(),
-                operation: ServiceOperation::Chat,
-                context: Vec::new(),
-                cause: Box::new(ServiceCause::StreamTimeout(StreamTimeoutKind::Headers)),
-            }),
-            attempts: 1,
+    #[tokio::test(start_paused = true)]
+    async fn a_transient_failure_is_retried_then_surfaced_with_its_attempts() {
+        let error = ProviderError::stream_ended_without_end("fixture", "m");
+        let (replaced, surfaced) = attempts(&error).await;
+        assert_eq!(replaced.len(), MAX_ATTEMPTS as usize);
+        assert!(replaced[0].is_none());
+        for previous in &replaced[1..] {
+            assert_eq!(previous.as_ref().unwrap().failure(), error.failure());
         }
-    }
-
-    #[test]
-    fn a_timeout_before_any_token_is_retried_then_surfaced() {
-        let calls = std::cell::Cell::new(0u32);
-        let out: Result<(), ProviderError> = runtime().block_on(retry_with_backoff(
-            CancelSite::BeforeRequest,
-            &SessionScope::default().child(),
-            async |_attempt| {
-                calls.set(calls.get() + 1);
-                Attempt::Failed(header_timeout())
-            },
-        ));
-        assert_eq!(calls.get(), MAX_ATTEMPTS);
         assert!(matches!(
-            out,
-            Err(ProviderError::Transient {
+            surfaced,
+            ProviderError::Transient {
                 attempts: MAX_ATTEMPTS,
                 ..
-            })
+            }
         ));
     }
 
-    /// A refusal naming a distant reset is not retried.
-    #[test]
-    fn a_429_naming_a_distant_reset_surfaces_on_its_first_attempt() {
-        let error = ProviderError::Refused(Refusal::for_test(
-            Limit::Rate,
-            Some(Duration::from_mins(10)),
-        ));
-        let calls = std::cell::Cell::new(0u32);
-        let out: Result<(), ProviderError> = runtime().block_on(retry_with_backoff(
-            CancelSite::BeforeRequest,
-            &SessionScope::default().child(),
-            async |_attempt| {
-                calls.set(calls.get() + 1);
-                Attempt::Failed(error.clone())
-            },
-        ));
-        assert_eq!(calls.get(), 1);
-        assert!(matches!(out, Err(ProviderError::Refused(_))));
+    #[tokio::test(start_paused = true)]
+    async fn a_refusal_is_waited_in_place_only_up_to_the_patient_ceiling() {
+        for (secs, tries) in [(30, RATE_LIMIT_MAX_ATTEMPTS), (31, 1)] {
+            let refusal = Refusal::for_test(Limit::Rate, Some(Duration::from_secs(secs)));
+            let start = tokio::time::Instant::now();
+            let (replaced, surfaced) = attempts(&ProviderError::Refused(refusal)).await;
+            assert_eq!(replaced.len(), tries as usize);
+            let waited = Duration::from_secs(secs) * (tries - 1);
+            assert_eq!(start.elapsed().as_secs(), waited.as_secs());
+            assert!(matches!(surfaced, ProviderError::Refused(_)));
+        }
+        let unnamed = Refusal::for_test(Limit::Rate, None);
+        assert_eq!(unnamed.recovery(), Recovery::InPlace(None));
     }
 
-    #[test]
-    fn recovery_waits_in_place_up_to_the_patient_ceiling() {
-        let after =
-            |secs: Option<u64>| Refusal::for_test(Limit::Rate, secs.map(Duration::from_secs));
-        assert_eq!(
-            after(Some(30)).recovery(),
-            Recovery::InPlace(Wait::patient(Duration::from_secs(30)))
-        );
-        let late = after(Some(31));
-        assert_eq!(late.recovery(), Recovery::Deferred(late.resets_at.unwrap()));
-        assert_eq!(after(None).recovery(), Recovery::InPlace(None));
-    }
-
-    #[test]
-    fn each_attempt_sees_the_failure_it_replaces() {
-        let seen = std::cell::RefCell::new(Vec::new());
-        let _: Result<(), ProviderError> = runtime().block_on(retry_with_backoff(
-            CancelSite::BeforeRequest,
-            &SessionScope::default().child(),
-            async |replaced: Option<&ProviderError>| {
-                seen.borrow_mut().push(replaced.map(ProviderError::failure));
-                Attempt::Failed(ProviderError::stream_ended_without_end(
-                    "fixture",
-                    &seen.borrow().len().to_string(),
-                ))
-            },
-        ));
-        let seen = seen.into_inner();
-        assert_eq!(seen[0], None);
-        assert_eq!(
-            seen[1],
-            Some(ProviderError::stream_ended_without_end("fixture", "1").failure())
-        );
-        assert_eq!(seen.len(), MAX_ATTEMPTS as usize);
-    }
-
-    #[test]
-    fn cancellation_interrupts_backoff() {
-        runtime().block_on(async {
-            let cancel = SessionScope::default().child();
-            let cancel_during_wait = cancel.clone();
-            tokio::spawn(async move {
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_interrupts_a_backoff() {
+        let cancel = SessionScope::default().child();
+        let error = ProviderError::stream_ended_without_end("fixture", "m");
+        let failing = async |_: Option<&_>| Attempt::<()>::Failed(error.clone());
+        let (ended, ()) = tokio::join!(
+            retry_with_backoff(CancelSite::Backoff, &cancel, failing),
+            async {
                 tokio::time::sleep(Duration::from_millis(20)).await;
-                cancel_during_wait.cancel(ral_core::process::CancelCause::Interrupted);
-            });
-            let out: Result<(), ProviderError> =
-                retry_with_backoff(CancelSite::Backoff, &cancel, async |_| {
-                    Attempt::Failed(ProviderError::stream_ended_without_end("fixture", "m"))
-                })
-                .await;
-            assert!(matches!(
-                out,
-                Err(ProviderError::Cancelled(CancelSite::Backoff))
-            ));
-        });
+                cancel.cancel(CancelCause::Interrupted);
+            }
+        );
+        let site = CancelSite::Backoff;
+        assert!(matches!(ended, Err(ProviderError::Cancelled(at)) if at == site));
     }
 }

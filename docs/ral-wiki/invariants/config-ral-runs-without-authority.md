@@ -9,7 +9,7 @@ A provider declaration decides where the agent's requests and key go, so a redir
 ## Where
 
 - `evaluate_no_authority` in `exarch/src/config.rs` freezes `Grant::deny_all()` (every axis at its least) and runs the source under that layer in a shell made for the purpose. The network policy file shares it (`exarch/src/net_policy.rs`).
-- Pinned by `no_authority_grant_denies_exec` and `no_authority_grant_denies_the_current_executable` in `exarch/src/config.rs`.
+- Pinned by `a_config_runs_no_program` in `exarch/src/config.rs`.
 
 ## See also
 

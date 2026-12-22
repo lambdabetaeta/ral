@@ -52,24 +52,15 @@ fn bytes_of(bytes: FOValue) -> Vec<u8> {
     }
 }
 
-#[test]
-fn raw_bytes_read_from_bytes_a_string_or_a_list_of_bytes() {
-    assert_eq!(
-        bytes_of(FOValue::Bytes {
-            value: vec![0xff, 1]
-        }),
-        [0xff, 1]
-    );
-    assert_eq!(bytes_of(s("hi")), b"hi");
-    assert_eq!(bytes_of(list(vec![int(1), int(255)])), [1, 255]);
-    assert_eq!(bytes_of(int(7)), b"");
-}
-
 /// A list entry that is no byte is dropped, not wrapped.
 #[test]
-fn a_list_entry_that_is_no_byte_is_dropped() {
-    let items = vec![int(1), int(256), int(-1), s("x"), int(2)];
-    assert_eq!(bytes_of(list(items)), [1, 2]);
+fn raw_bytes_read_from_bytes_a_string_or_a_list_of_bytes() {
+    let value = vec![0xff, 1];
+    assert_eq!(bytes_of(FOValue::Bytes { value }), [0xff, 1]);
+    assert_eq!(bytes_of(s("hi")), b"hi");
+    let items = vec![int(1), int(256), int(-1), s("x"), int(255)];
+    assert_eq!(bytes_of(list(items)), [1, 255]);
+    assert_eq!(bytes_of(int(7)), b"");
 }
 
 fn measure_of(fields: Vec<(&str, FOValue)>) -> Mark {
@@ -103,26 +94,14 @@ fn row_value(fields: Vec<(&str, FOValue)>) -> FieldVal {
 }
 
 #[test]
-fn a_nested_measure_reads_as_the_rows_readout() {
-    let nested = variant(
-        "measure",
-        map_value(vec![
-            ("label", s("dropped")),
-            ("value", int(3)),
-            ("max", int(5)),
-        ]),
-    );
-    let FieldVal::Readout(r) = row_value(vec![("label", s("cov")), ("value", nested)]) else {
+fn a_nested_measure_is_a_readout_only_with_its_value() {
+    let nested = |fields| row_value(vec![("value", variant("measure", map_value(fields)))]);
+    let FieldVal::Readout(readout) = nested(vec![("value", int(3)), ("max", int(5))]) else {
         panic!("a nested measure is a readout");
     };
-    assert_eq!((r.value, r.max), (3, Some(5)));
-}
-
-#[test]
-fn a_nested_measure_without_a_value_is_an_empty_row() {
-    let nested = variant("measure", map_value(vec![("max", int(5))]));
-    let val = row_value(vec![("label", s("cov")), ("value", nested)]);
-    assert!(matches!(val, FieldVal::Inline(spans) if spans.is_empty()));
+    assert_eq!((readout.value, readout.max), (3, Some(5)));
+    let bare = nested(vec![("max", int(5))]);
+    assert!(matches!(bare, FieldVal::Inline(spans) if spans.is_empty()));
 }
 
 #[test]
@@ -134,14 +113,8 @@ fn a_string_span_is_plain_and_an_unknown_role_is_dropped() {
     let Mark::Text { spans } = only(mark("text", vec![("spans", spans)])) else {
         panic!("a text mark");
     };
-    assert!(spans.iter().all(|span| span.role.is_none()));
-    assert_eq!(
-        spans
-            .iter()
-            .map(|span| span.text.as_str())
-            .collect::<Vec<_>>(),
-        ["bare", "odd"]
-    );
+    let read: Vec<_> = spans.iter().map(|span| (span.role, &*span.text)).collect();
+    assert_eq!(read, [(None, "bare"), (None, "odd")]);
 }
 
 #[test]

@@ -13,7 +13,7 @@
 
 - `secure_host_stack_with` in `exarch/src/policy.rs` pushes `deny_layer(restricts)` and `deny_layer(credentials)` unless the stack's fs is unrestricted, then `self_layer(own)` unless its exec is unrestricted. `provider::credential_files` names the credential files of every product.
 - `PolicyFailure::OwnBinaryUnpinned` refuses to compose when exec is restricted and the binary is not pinned at boot.
-- Pinned in `exarch/src/policy.rs` by `an_fs_restricting_restrict_file_denies_writes_to_itself`, `the_self_layer_excludes_only_the_supplied_binary` and `an_unpinned_reasonable_session_refuses_to_compose`; in `exarch/tests/integration/policy.rs` by `the_credential_layer_follows_an_fs_restriction`, `no_attenuated_profile_can_read_a_credential_file` and `a_restrict_file_is_refused_by_the_fs_guard_under_either_spelling`.
+- Pinned in `exarch/src/policy.rs` by `the_self_layer_excludes_only_the_supplied_binary` and `an_unpinned_reasonable_session_refuses_to_compose`; in `exarch/tests/integration/policy.rs` by `dangerous_stays_ambient_until_something_restricts_it`, `no_attenuated_profile_can_read_a_credential_file` and `only_a_restriction_of_fs_puts_its_own_file_out_of_reach`.
 
 ## See also
 

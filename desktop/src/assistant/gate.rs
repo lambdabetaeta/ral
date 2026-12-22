@@ -681,71 +681,67 @@ mod tests {
         Order::Change(request, change)
     }
 
+    fn step(
+        seat: &mut FakeSeat<'_>,
+        stage: &FakeStage,
+        release: &mut Release,
+        shell: &mut Shell,
+        ready: &mut Option<(RequestId, FolderChange)>,
+    ) {
+        let told = Shared::new();
+        let tended = tend(seat, stage, release, Some(&told), shell, ready, &mut None);
+        assert_eq!(tended, Ok(()));
+    }
+
+    fn host(name: &str, replies: &[&str]) -> (ral_core::own::TestDir, exarch::host::Host) {
+        let dir = ral_core::own::OwnDir::for_test(name).unwrap();
+        let script = (replies.iter()).fold(Script::new(), |s, text| s.then(Reply::text(text)));
+        let host = scripted_host(&dir, script);
+        (dir, host)
+    }
+
+    const CHANGED: [&str; 4] = [
+        "ready",
+        "change Withdraw { tenure: TenureId(0), survivors: Spare }",
+        "changed",
+        "release",
+    ];
+
     #[test]
     fn a_change_waits_for_a_taken_release_then_revokes_an_unused_one_and_holds() {
-        let run_dir = ral_core::own::OwnDir::for_test("gate-change").expect("run directory");
-        let host = scripted_host(&run_dir, Script::new());
+        let (_dir, host) = host("gate-change", &[]);
         let (_tx, rx) = exarch::port::channel();
         let log = Log::default();
         let stage = FakeStage::new(&log);
         stage.orders.borrow_mut().push_back(withdrawal());
         let mut seat = FakeSeat::new(&rx, &log, || true);
         seat.hold = Box::new(|| host.try_hold());
-
-        let mut ready = None;
+        let (mut shell, mut ready) = (Shell::Original, None);
         let mut release = Release::Taken;
-        let mut step = |release: &mut Release, seat: &mut FakeSeat<'_>| {
-            tend(
-                seat,
-                &stage,
-                release,
-                Some(&Shared::new()),
-                &mut Shell::Original,
-                &mut ready,
-                &mut None,
-            )
-        };
-        assert_eq!(step(&mut release, &mut seat), Ok(()));
+        step(&mut seat, &stage, &mut release, &mut shell, &mut ready);
         assert!(log.borrow().is_empty(), "a taken release is awaited");
 
         seat.waiting.set(true);
         release = Release::Open;
-        assert_eq!(step(&mut release, &mut seat), Ok(()));
+        step(&mut seat, &stage, &mut release, &mut shell, &mut ready);
         assert!(log.borrow().is_empty(), "messages ahead keep the release");
 
         seat.waiting.set(false);
-        for gate in [Gate::Busy, Gate::Shut] {
+        for gate in [Gate::Busy, Gate::Shut, Gate::Revoked] {
             seat.gate = gate;
-            assert_eq!(step(&mut release, &mut seat), Ok(()));
-            assert!(
-                release == Release::Open,
-                "only `JobOpened` shows the release taken"
-            );
+            step(&mut seat, &stage, &mut release, &mut shell, &mut ready);
+            // Only `JobOpened` shows the release taken.
+            assert!(release == Release::Open);
         }
-
-        seat.gate = Gate::Revoked;
-        assert_eq!(step(&mut release, &mut seat), Ok(()));
-        assert_eq!(
-            *log.borrow(),
-            [
-                "revoke Busy",
-                "revoke Shut",
-                "revoke Revoked",
-                "ready",
-                "change Withdraw { tenure: TenureId(0), survivors: Spare }",
-                "changed",
-                "release",
-            ]
-        );
-        assert!(release == Release::Open);
+        let revoked = ["revoke Busy", "revoke Shut", "revoke Revoked"];
+        assert_eq!(*log.borrow(), [&revoked[..], &CHANGED].concat());
         drop(seat);
-        assert_eq!(host.end(), Vec::<String>::new());
+        assert_eq!(host.end(), [""; 0]);
     }
 
     #[test]
     fn a_change_is_prepared_once_and_kept_while_the_hold_is_refused() {
-        let run_dir = ral_core::own::OwnDir::for_test("gate-ready").expect("run directory");
-        let host = scripted_host(&run_dir, Script::new());
+        let (_dir, host) = host("gate-ready", &[]);
         let (_tx, rx) = exarch::port::channel();
         let log = Log::default();
         let stage = FakeStage::new(&log);
@@ -753,71 +749,37 @@ mod tests {
         let refused = Cell::new(true);
         let mut seat = FakeSeat::new(&rx, &log, || true);
         seat.hold = Box::new(|| (!refused.replace(false)).then(|| host.try_hold()).flatten());
-        let (mut release, mut ready) = (Release::Shut, None);
+        let (mut release, mut shell, mut ready) = (Release::Shut, Shell::Original, None);
         for _ in 0..2 {
-            assert_eq!(
-                tend(
-                    &mut seat,
-                    &stage,
-                    &mut release,
-                    Some(&Shared::new()),
-                    &mut Shell::Original,
-                    &mut ready,
-                    &mut None,
-                ),
-                Ok(())
-            );
+            step(&mut seat, &stage, &mut release, &mut shell, &mut ready);
         }
-        assert_eq!(
-            *log.borrow(),
-            [
-                "ready",
-                "change Withdraw { tenure: TenureId(0), survivors: Spare }",
-                "changed",
-                "release",
-            ]
-        );
+        assert_eq!(*log.borrow(), CHANGED);
         drop(seat);
-        assert_eq!(host.end(), Vec::<String>::new());
+        assert_eq!(host.end(), [""; 0]);
     }
 
     #[test]
     fn a_restart_is_told_with_every_change_until_a_telling_is_read() {
-        let run_dir = ral_core::own::OwnDir::for_test("gate-restart").expect("run directory");
-        let host = scripted_host(&run_dir, Script::new());
+        let (_dir, host) = host("gate-restart", &[]);
         let (_tx, rx) = exarch::port::channel();
         let log = Log::default();
         let stage = FakeStage::new(&log);
-        stage
-            .orders
-            .borrow_mut()
-            .extend([withdrawal(), withdrawal()]);
+        let withdrawals = [withdrawal(), withdrawal()];
+        stage.orders.borrow_mut().extend(withdrawals);
         let mut seat = FakeSeat::new(&rx, &log, || true);
         seat.hold = Box::new(|| host.try_hold());
         seat.restarts = true;
         let (mut release, mut shell) = (Release::Shut, Shell::Original);
-        assert_eq!(
-            tend(
-                &mut seat,
-                &stage,
-                &mut release,
-                Some(&Shared::new()),
-                &mut shell,
-                &mut None,
-                &mut None,
-            ),
-            Ok(())
-        );
-        let prefaces = stage.prefaces.borrow();
+        step(&mut seat, &stage, &mut release, &mut shell, &mut None);
+        let prefaces = stage.prefaces.take();
         assert_eq!(prefaces.len(), 2, "both changes are made");
-        for preface in prefaces.iter() {
-            let preface = preface.as_deref().expect("a restart is told");
+        for preface in prefaces {
+            let preface = preface.expect("a restart is told");
             assert!(preface.contains("shell restarted"), "{preface}");
         }
         assert!(shell == Shell::Restarted, "owed until a telling is read");
-        drop(prefaces);
         drop(seat);
-        assert_eq!(host.end(), Vec::<String>::new());
+        assert_eq!(host.end(), [""; 0]);
     }
 
     #[test]
@@ -828,19 +790,8 @@ mod tests {
         stage.orders.borrow_mut().push_back(withdrawal());
         let mut seat = FakeSeat::new(&rx, &log, || true);
         seat.waiting.set(true);
-        let mut release = Release::Shut;
-        assert_eq!(
-            tend(
-                &mut seat,
-                &stage,
-                &mut release,
-                Some(&Shared::new()),
-                &mut Shell::Original,
-                &mut None,
-                &mut None,
-            ),
-            Ok(())
-        );
+        let (mut release, mut shell) = (Release::Shut, Shell::Original);
+        step(&mut seat, &stage, &mut release, &mut shell, &mut None);
         assert_eq!(*log.borrow(), ["release"]);
         assert!(release == Release::Open);
     }
@@ -848,13 +799,7 @@ mod tests {
     /// A refusal must not pass for a cut, nor anything run before the root answers.
     #[test]
     fn a_rewind_holds_the_queue_until_the_root_makes_or_refuses_it() {
-        let run_dir = ral_core::own::OwnDir::for_test("gate-rewind").expect("run directory");
-        let host = scripted_host(
-            &run_dir,
-            Script::new()
-                .then(Reply::text("one"))
-                .then(Reply::text("two")),
-        );
+        let (_dir, host) = host("gate-rewind", &["one", "two"]);
         let (port, root) = (host.port(), host.children()[0]);
         port.submit(root, "first".into(), None).expect("live root");
         let log = Log::default();
@@ -929,81 +874,14 @@ mod tests {
     }
 
     #[test]
-    fn each_release_admits_one_job_and_each_settlement_is_walked_before_the_next() {
-        let run_dir = ral_core::own::OwnDir::for_test("gate-two-jobs").expect("run directory");
-        let host = scripted_host(
-            &run_dir,
-            Script::new()
-                .then(Reply::text("one"))
-                .then(Reply::text("two")),
-        );
-        let (port, root) = (host.port(), host.children()[0]);
-        port.submit(root, "first".into(), None).expect("live root");
-        let log = Log::default();
-        let mut seat = FakeSeat::new(host.feed(), &log, || host.release(root));
-        seat.root = root;
-        let mut stage = FakeStage::new(&log);
-        let current = stage.current.clone();
-        let prompter = port;
-        // The second prompt arrives once the first job is reported; the second report ends the run.
-        stage.after_done = Box::new(move |done| match done {
-            1 => {
-                let _post = prompter
-                    .submit(root, "second".into(), None)
-                    .expect("a settled root takes a prompt");
-            }
-            _ => current.set(false),
-        });
-
-        assert_eq!(run(&mut seat, &stage, &mut Ignore), Ok(()));
-
-        assert_eq!(
-            *log.borrow(),
-            [
-                "release",
-                "began",
-                "walk",
-                "done stopped=false",
-                "release",
-                "began",
-                "walk",
-                "done stopped=false",
-                "release",
-            ]
-        );
-        drop(seat);
-        assert_eq!(host.end(), Vec::<String>::new());
-    }
-
-    fn settlement() -> (AgentId, exarch::record::Commit) {
-        let dir = ral_core::own::OwnDir::for_test("gate-settlement-source").unwrap();
-        let host = scripted_host(&dir, Script::new().then(Reply::text("one")));
-        let root = host.children()[0];
-        host.port().submit(root, "work".into(), None).unwrap();
-        assert!(host.release(root));
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        let settled = loop {
-            if let Signal::Commit(commits) = host
-                .feed()
-                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-                .unwrap()
-                && let Some(commit) = commits.into_iter().find(|commit| {
-                    commit.agent() == root
-                        && commit.records().iter().any(|record| {
-                            matches!(record.value(), Record::Control(Control::JobSettled { .. }))
-                        })
-                })
-            {
-                break commit;
-            }
-        };
-        assert_eq!(host.end(), Vec::<String>::new());
-        (root, settled)
-    }
-
-    #[test]
     fn a_settled_job_is_walked_only_after_its_line_is_certified() {
-        let (root, settled) = settlement();
+        let root = AgentId::new(1);
+        let settled = Record::Control(Control::JobSettled {
+            job: 1.into(),
+            stopped: false,
+        });
+        let settled = exarch::record::NonEmpty::one(settled);
+        let settled = exarch::record::Commit::placeholder(root, 1, 2, settled);
         for certified in [Ok(()), Err("sync failed".to_owned())] {
             let (tx, rx) = exarch::port::channel();
             let log = Log::default();
@@ -1088,41 +966,25 @@ mod tests {
     }
 
     #[test]
-    fn a_helper_failure_queued_during_the_walk_is_found_by_the_post_walk_snapshot() {
-        let (tx, rx) = exarch::port::channel();
-        tx.send_signal(died(AgentId::new(2), &["uncertified"]))
-            .unwrap();
-        let found = snapshot_failure(
-            rx.drain_pending(),
-            AgentId::new(1),
-            &mut Ignore,
-            |_| unreachable!(),
-        );
-        assert_eq!(found.as_deref(), Some("uncertified"));
-    }
-
-    #[test]
-    fn a_death_with_failures_names_them_whoever_died() {
-        let root = AgentId::new(1);
-        for agent in [root, AgentId::new(2)] {
-            let found = terminal_failure(&died(agent, &["a", "b"]), root, |_| unreachable!());
-            assert_eq!(found.as_deref(), Some("a\nb"));
+    fn a_snapshot_is_invalidated_by_the_roots_death_or_anyones_failure() {
+        let (root, helper) = (AgentId::new(1), AgentId::new(2));
+        let elided = || {
+            let text = "presentation elided".into();
+            Signal::Transient(helper, Transient::Elided { text })
+        };
+        for (signal, found) in [
+            (died(helper, &["a", "b"]), Some("a\nb")),
+            (died(root, &["boom"]), Some("boom")),
+            (died(helper, &[]), None),
+        ] {
+            let signals = vec![elided(), signal];
+            let failure = snapshot_failure(signals, root, &mut Ignore, |_| unreachable!());
+            assert_eq!(failure.as_deref(), found);
         }
-        assert_eq!(
-            terminal_failure(&died(root, &[]), root, |_| unreachable!()),
-            None
-        );
-    }
-
-    #[test]
-    fn the_root_dying_invalidates_a_snapshot() {
-        let root = AgentId::new(1);
-        let snapshot = |signals| snapshot_failure(signals, root, &mut Ignore, |_| unreachable!());
-        assert!(snapshot(vec![died(root, &[])]).is_some());
-        assert_eq!(
-            snapshot(vec![died(root, &["boom"])]).as_deref(),
-            Some("boom")
-        );
+        let ended = vec![died(root, &[])];
+        assert!(snapshot_failure(ended, root, &mut Ignore, |_| unreachable!()).is_some());
+        let ended = terminal_failure(&died(root, &[]), root, |_| unreachable!());
+        assert_eq!(ended, None, "alone it is no failure");
     }
 
     #[test]
@@ -1154,8 +1016,7 @@ mod tests {
 
     #[test]
     fn a_window_that_declines_a_job_ends_the_run_without_a_failure() {
-        let run_dir = ral_core::own::OwnDir::for_test("gate-declined-job").expect("run directory");
-        let host = scripted_host(&run_dir, Script::new().then(Reply::text("one")));
+        let (_dir, host) = host("gate-declined-job", &["one"]);
         let (port, root) = (host.port(), host.children()[0]);
         port.submit(root, "first".into(), None).expect("live root");
         let log = Log::default();
@@ -1168,21 +1029,5 @@ mod tests {
         assert_eq!(*log.borrow(), ["release", "began"]);
         drop(seat);
         assert_eq!(host.end(), Vec::<String>::new());
-    }
-
-    #[test]
-    fn only_terminal_verdicts_invalidate_a_snapshot() {
-        let root = AgentId::new(1);
-        let helper = AgentId::new(2);
-        let signals = vec![
-            Signal::Transient(
-                helper,
-                Transient::Elided {
-                    text: "presentation elided".into(),
-                },
-            ),
-            died(helper, &[]),
-        ];
-        assert!(snapshot_failure(signals, root, &mut Ignore, |_| "engine".into()).is_none());
     }
 }

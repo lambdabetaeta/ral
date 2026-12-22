@@ -1,184 +1,149 @@
 use super::*;
-use crate::failure::RefreshOutcome;
+use crate::failure::{RefreshOutcome, ReqwestClass};
+use crate::provider::fixture::{Peer, client, token};
 use ral_core::fact::JsonInputFailure;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 
 fn current() -> OAuthToken {
     OAuthToken {
         access_token: "access-secret".into(),
         refresh_token: "refresh-secret".into(),
-        issued: "account".into(),
-        email: None,
-        expires_at: 0,
-        grant: Grant::Grok,
+        ..token(Login::Grok, "account", None)
     }
 }
 
-async fn reply(
-    status: u16,
-    body: &'static str,
-    extra_length: usize,
-) -> Result<RefreshResponse, RefreshError> {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/token", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        let mut request = [0; 4096];
-        assert!(stream.read(&mut request).await.unwrap() > 0);
-        let response = format!(
-            "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len() + extra_length
-        );
-        stream.write_all(response.as_bytes()).await.unwrap();
-    });
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let result = submit_refresh(client.post(url).body("fixture"), &current()).await;
-    server.await.unwrap();
-    result
-}
-
-fn outcome(error: &RefreshError) -> RefreshOutcome {
-    match error {
-        RefreshError::NotSubmitted(_) => RefreshOutcome::NotSubmitted,
-        RefreshError::Rejected(_) => RefreshOutcome::Rejected,
-        RefreshError::Ambiguous(_) => RefreshOutcome::Ambiguous,
+async fn submit(url: &str) -> (RefreshOutcome, RefreshFailure) {
+    let submitted = submit_refresh::<RefreshResponse>(client().post(url), &current()).await;
+    match submitted.err().expect("a failed refresh") {
+        RefreshError::NotSubmitted(cause) => (RefreshOutcome::NotSubmitted, cause),
+        RefreshError::Rejected(cause) => (RefreshOutcome::Rejected, cause),
+        RefreshError::Ambiguous(cause) => (RefreshOutcome::Ambiguous, cause),
     }
 }
 
+/// Submits to a peer that says `status` and `body`, less its `missing` bytes.
+async fn replied(status: u16, body: &str, missing: usize) -> (RefreshOutcome, RefreshFailure) {
+    let peer = Peer::start().await;
+    let length = body.len() + missing;
+    peer.say(&format!(
+        "HTTP/1.1 {status} x\r\nContent-Length: {length}\r\n\r\n{body}"
+    ));
+    peer.hang_up();
+    submit(&peer.url).await
+}
+
+fn service(failure: RefreshFailure) -> (ServiceOperation, ServiceCause) {
+    let RefreshFailure::Service(failure) = failure else {
+        panic!("{failure:?} is not the service's")
+    };
+    assert_eq!(failure.service, "xai-grok");
+    (failure.operation, *failure.cause)
+}
+
+/// A refused connection carried nothing.
 #[tokio::test]
-async fn refresh_non_success_retains_status_based_outcome_even_when_body_read_fails() {
+async fn a_request_that_never_left_is_not_submitted() {
+    let unbound = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    };
+    for (url, class) in [
+        (":invalid-url", ReqwestClass::Builder),
+        (&*unbound, ReqwestClass::Request),
+    ] {
+        let (outcome, failure) = submit(url).await;
+        assert_eq!(outcome, RefreshOutcome::NotSubmitted);
+        let (operation, ServiceCause::Reqwest(cause)) = service(failure) else {
+            panic!("a transport cause")
+        };
+        assert_eq!(operation, ServiceOperation::RefreshRequest);
+        assert_eq!(cause.summary.class, class);
+    }
+}
+
+/// A server error may follow a committed rotation; another refusal did not
+/// rotate, whether or not its body can be read.
+#[tokio::test]
+async fn a_refusals_status_alone_settles_whether_it_may_have_rotated() {
     for (status, expected) in [
         (304, RefreshOutcome::Rejected),
         (400, RefreshOutcome::Rejected),
-        (401, RefreshOutcome::Rejected),
         (503, RefreshOutcome::Ambiguous),
     ] {
-        let error = reply(status, "", 0).await.err().unwrap();
-        assert_eq!(outcome(&error), expected);
-        let cause = match error {
-            RefreshError::Rejected(cause) | RefreshError::Ambiguous(cause) => cause,
-            RefreshError::NotSubmitted(_) => panic!("response was received"),
-        };
-        let RefreshFailure::Service(service) = cause else {
-            panic!("service response")
-        };
-        assert_eq!(service.operation, ServiceOperation::RefreshResponse);
-        assert_eq!(service.service, current().login().service().name.as_str());
-        let ServiceCause::RefreshResponse(response) = service.cause.as_ref() else {
-            panic!("response evidence")
-        };
-        assert_eq!(response.status, u32::from(status));
-        assert!(matches!(response.body, RefreshResponseBody::Detail { .. }));
-    }
-    for status in [400, 503] {
-        let error = reply(status, "incomplete", 20).await.err().unwrap();
-        assert_eq!(
-            outcome(&error),
-            if status == 503 {
-                RefreshOutcome::Ambiguous
-            } else {
-                RefreshOutcome::Rejected
+        for missing in [0, 20] {
+            if (status, missing) == (304, 20) {
+                continue; // It has no body to cut short.
             }
-        );
-        let cause = match error {
-            RefreshError::Rejected(cause) | RefreshError::Ambiguous(cause) => cause,
-            RefreshError::NotSubmitted(_) => panic!("response was received"),
-        };
-        assert!(matches!(
-            cause,
-            RefreshFailure::Service(ServiceFailure {
-                cause,
-                ..
-            }) if matches!(cause.as_ref(), ServiceCause::RefreshResponse(RefreshServiceResponse {
-                body: RefreshResponseBody::ReadFailed(_),
-                ..
-            }))
-        ));
+            let (outcome, failure) = replied(status, "", missing).await;
+            assert_eq!(outcome, expected, "{status}");
+            let (operation, ServiceCause::RefreshResponse(response)) = service(failure) else {
+                panic!("a response")
+            };
+            assert_eq!(operation, ServiceOperation::RefreshResponse);
+            assert_eq!(response.status, u32::from(status));
+            let unread = matches!(response.body, RefreshResponseBody::ReadFailed(_));
+            assert_eq!(unread, missing > 0, "{status}");
+        }
     }
 }
 
 #[tokio::test]
-async fn refresh_success_transport_syntax_and_local_shape_failures_remain_ambiguous_and_distinct() {
-    assert!(matches!(
-        reply(200, "incomplete", 20).await,
-        Err(RefreshError::Ambiguous(RefreshFailure::Service(
-            ServiceFailure {
-                operation: ServiceOperation::RefreshResponse,
-                cause,
-                ..
-            }
-        ))) if matches!(cause.as_ref(), ServiceCause::Reqwest(_))
-    ));
-    assert!(matches!(
-        reply(200, "{", 0).await,
-        Err(RefreshError::Ambiguous(RefreshFailure::Response {
-            status: 200,
-            cause: JsonInputFailure::Syntax(_),
-        }))
-    ));
-    let error = reply(200, r#"{"access_token":false}"#, 0)
-        .await
-        .err()
-        .unwrap();
-    let RefreshError::Ambiguous(RefreshFailure::Response { cause, .. }) = error else {
-        panic!("local decode failure")
+async fn an_invalid_grant_is_an_expired_or_revoked_sign_in() {
+    let (_, failure) = replied(400, r#"{"error":"invalid_grant"}"#, 0).await;
+    let (_, ServiceCause::RefreshResponse(response)) = service(failure) else {
+        panic!("a response")
     };
-    let JsonInputFailure::Decode(failure) = cause else {
-        panic!("shape, not syntax")
-    };
-    assert_eq!(
-        failure.path,
-        [ral_core::fact::Projection::Field("access_token".into())]
-    );
-    assert!(matches!(
-        *failure.cause,
-        ral_core::fact::DecodeCause::JsonShape { .. }
-    ));
+    assert!(response.expired_or_revoked());
+}
+
+#[tokio::test]
+async fn an_unreadable_success_is_ambiguous_and_keeps_its_cause() {
+    let (outcome, failure) = replied(200, "incomplete", 20).await;
+    assert_eq!(outcome, RefreshOutcome::Ambiguous);
+    let (operation, cause) = service(failure);
+    assert_eq!(operation, ServiceOperation::RefreshResponse);
+    assert!(matches!(cause, ServiceCause::Reqwest(_)));
+
+    for (body, is_syntax) in [("{", true), (r#"{"access_token":false}"#, false)] {
+        let (outcome, failure) = replied(200, body, 0).await;
+        assert_eq!(outcome, RefreshOutcome::Ambiguous);
+        let RefreshFailure::Response { status: 200, cause } = failure else {
+            panic!("{failure:?} is not a decode failure")
+        };
+        assert_eq!(matches!(cause, JsonInputFailure::Syntax(_)), is_syntax);
+    }
 }
 
 #[test]
-fn refresh_reply_detail_is_sanitized_bounded_and_not_local_prose() {
-    let current = current();
-    let body = format!(
-        r#"{{"error":{{"code":"nested","message":"{} access-secret refresh-secret"}},"error_code":"later"}}"#,
-        "x".repeat(201)
-    );
-    let response = refresh_failure(reqwest::StatusCode::BAD_REQUEST, &body, &current);
-    let RefreshResponseBody::Detail { code, detail } = response.body else {
-        panic!("detail")
+fn a_refusals_detail_is_bounded_and_redacted() {
+    let current = OAuthToken {
+        grant: Grant::Chatgpt {
+            id_token: "id-secret".into(),
+            client_id: "client".into(),
+        },
+        ..current()
     };
-    assert_eq!(code.as_deref(), Some("nested"));
-    let RefreshResponseDetail::Text { preview, truncated } = detail else {
-        panic!("text")
-    };
-    assert_eq!(preview.chars().count(), 200);
-    assert!(truncated);
-    for (body, expected) in [
-        (" <html>secret", RefreshResponseDetail::Html),
-        ("  ", RefreshResponseDetail::Empty),
-    ] {
+    let refused = |body: &str| {
         let response = refresh_failure(reqwest::StatusCode::BAD_REQUEST, body, &current);
-        let RefreshResponseBody::Detail { detail, .. } = response.body else {
-            panic!("detail")
-        };
-        assert_eq!(detail, expected);
-    }
-}
-
-#[tokio::test]
-async fn refresh_builder_failure_is_not_submitted_and_preserves_the_request_operation() {
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let result = submit_refresh::<RefreshResponse>(client.post(":invalid-url"), &current()).await;
-    let Err(RefreshError::NotSubmitted(RefreshFailure::Service(service))) = result else {
-        panic!("builder failure was not submitted")
+        let rendered = response.describe();
+        assert!(
+            !rendered.contains("secret") && !rendered.contains('\n'),
+            "{rendered}"
+        );
+        match response.body {
+            RefreshResponseBody::Detail { code, detail } => (code, detail),
+            RefreshResponseBody::ReadFailed(_) => panic!("the body was read"),
+        }
     };
-    assert_eq!(service.operation, ServiceOperation::RefreshRequest);
-    let ServiceCause::Reqwest(cause) = service.cause.as_ref() else {
-        panic!("reqwest builder cause")
-    };
-    assert!(matches!(
-        cause.summary.class,
-        crate::failure::ReqwestClass::Builder
+    refused(r#"{"error":"access-secret refresh-secret id-secret"}"#);
+    refused(r#"{"error":"\u0061ccess-secret refresh-secret id-secret"}"#);
+    let long = "x".repeat(201);
+    let (code, detail) = refused(&format!(
+        r#"{{"error":{{"code":"nested","message":"{long}"}},"error_code":"later"}}"#
     ));
+    assert_eq!(code.as_deref(), Some("nested"));
+    let preview = "x".repeat(200);
+    let truncated = true;
+    assert_eq!(detail, RefreshResponseDetail::Text { preview, truncated });
+    assert_eq!(refused(" <html>").1, RefreshResponseDetail::Html);
+    assert_eq!(refused("  ").1, RefreshResponseDetail::Empty);
 }

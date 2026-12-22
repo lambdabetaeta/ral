@@ -249,155 +249,133 @@ pub(super) async fn revoke(token: &OAuthToken, client_id: &str) -> Result<Revoca
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::fixture::{jwt, token};
     use crate::provider::identity::Login;
     use crate::provider::oauth::Method;
-    use base64::Engine;
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use serde_json::json;
     use std::collections::BTreeMap;
 
-    fn token() -> OAuthToken {
-        OAuthToken {
-            access_token: "at".into(),
-            refresh_token: "rt".into(),
-            issued: "acct-1".into(),
-            email: Some("old@work".into()),
-            expires_at: 0,
-            grant: Grant::Chatgpt {
-                id_token: "retained-id".into(),
-                client_id: "oaiapp_test".into(),
-            },
-        }
+    fn current() -> OAuthToken {
+        token(Login::Chatgpt, "subject", Some("old@work"))
     }
 
-    fn fake_id_token(payload: &serde_json::Value) -> String {
-        format!(
-            "header.{}.signature",
-            URL_SAFE_NO_PAD.encode(payload.to_string())
-        )
-    }
-
-    fn response(id_token: Option<&str>, refresh_token: Option<&str>) -> RefreshResponse {
-        RefreshResponse {
-            access_token: "fresh-at".into(),
-            refresh_token: refresh_token.map(str::to_string),
-            id_token: id_token.map(str::to_string),
-            expires_in: Some(3600),
-        }
-    }
-
+    /// Unlike the other issuers', an empty token here is taken as sent.
     #[test]
-    fn refresh_keeps_chatgpts_permissive_empty_token_behavior() {
-        let current = token();
-        let response = ral_core::data::json::from_slice::<RefreshResponse>(
-            br#"{"access_token":"","refresh_token":"","id_token":""}"#,
-        )
-        .unwrap();
-        let fresh = renewed(&current, "previous-id", response);
-        assert_eq!(fresh.access_token, "");
-        assert_eq!(fresh.refresh_token, "");
-        assert_eq!(fresh.metadata, "");
-    }
-
-    #[test]
-    fn a_refresh_updates_the_name_and_id_token() {
-        let current = token();
-        let id_token = fake_id_token(&json!({"sub": "other", "email": "new@work"}));
-        let fresh = renewed(&current, "retained-id", response(Some(&id_token), None));
-        assert_eq!(fresh.email.as_deref(), Some("new@work"));
-        assert_eq!(fresh.refresh_token, "rt");
-        assert_eq!(fresh.metadata, id_token);
-    }
-
-    #[test]
-    fn a_refresh_without_claims_keeps_the_name_and_id_token() {
-        let current = token();
-        let fresh = renewed(&current, "retained-id", response(None, Some("fresh-rt")));
-        assert_eq!(fresh.email, current.email);
-        assert_eq!(fresh.metadata, "retained-id");
-        assert_eq!(fresh.refresh_token, "fresh-rt");
-    }
-
-    fn granted(scope: &str, claims: &serde_json::Value) -> Granted {
-        Granted {
-            raw: RawTokens {
-                id_token: fake_id_token(claims),
-                access_token: "at".into(),
-                refresh_token: "rt".into(),
-                expires_in: 3600,
-                scope: scope.into(),
-            },
-            client_id: "oaiapp_test".into(),
-            nonce: "n1".into(),
-        }
-    }
-
-    const FULL_SCOPE: &str = "openid email chatgpt.tokens.use.direct";
-
-    #[test]
-    fn a_grant_without_plan_scope_is_refused() {
-        let error = finalize(granted("openid email", &json!({"sub": "a", "nonce": "n1"})))
-            .expect_err("no plan scope");
-        assert!(error.contains("plan"), "{error}");
-    }
-
-    #[test]
-    fn a_mismatched_nonce_is_refused() {
-        let error = finalize(granted(FULL_SCOPE, &json!({"sub": "a", "nonce": "other"})))
-            .expect_err("wrong attempt");
-        assert!(error.contains("different attempt"), "{error}");
-    }
-
-    #[test]
-    fn missing_or_empty_subject_is_refused() {
-        for claims in [json!({"nonce": "n1"}), json!({"sub": "", "nonce": "n1"})] {
-            assert!(finalize(granted(FULL_SCOPE, &claims)).is_err());
-        }
-    }
-
-    #[test]
-    fn initial_registration_requires_an_issued_client() {
-        let new = SignIn::New(Login::Chatgpt, Method::Browser);
-        assert!(callback_client(&new, None).is_err());
-        assert_eq!(
-            callback_client(&new, Some("issued".into())).unwrap(),
-            "issued"
-        );
-    }
-
-    #[test]
-    fn renewal_pins_the_issued_client() {
-        let renew = SignIn::Renew(token(), Method::Browser);
-        assert!(callback_client(&renew, Some("other".into())).is_err());
-        assert_eq!(callback_client(&renew, None).unwrap(), "oaiapp_test");
-        assert_eq!(
-            callback_client(&renew, Some("oaiapp_test".into())).unwrap(),
-            "oaiapp_test"
-        );
-    }
-
-    #[test]
-    fn authorize_urls_preserve_registration_and_renewal_protocol() {
-        for sign_in in [
-            SignIn::New(Login::Chatgpt, Method::Browser),
-            SignIn::Renew(token(), Method::Browser),
+    fn a_refresh_keeps_what_the_reply_omits() {
+        let renamed = jwt(&json!({"sub": "other", "email": "new@work"}));
+        for (reply, refresh, email, id) in [
+            (json!({"access_token": "new"}), "rt", "old@work", "id"),
+            (
+                json!({"access_token": "new", "refresh_token": "fresh", "id_token": renamed}),
+                "fresh",
+                "new@work",
+                &*renamed,
+            ),
+            (
+                json!({"access_token": "new", "refresh_token": "", "id_token": ""}),
+                "",
+                "old@work",
+                "",
+            ),
         ] {
-            let url = reqwest::Url::parse(
-                &authorize_url(
-                    "http://127.0.0.1:1455/auth/callback",
-                    "challenge",
-                    "state",
-                    "nonce",
-                    "host",
-                    &sign_in,
-                )
-                .unwrap(),
-            )
-            .unwrap();
+            let fresh = renewed(&current(), "id", serde_json::from_value(reply).unwrap());
+            assert_eq!(fresh.access_token, "new");
+            assert_eq!(fresh.refresh_token, refresh);
+            assert_eq!(fresh.email.as_deref(), Some(email));
+            assert_eq!(fresh.metadata, id);
+        }
+    }
+
+    #[test]
+    fn a_grant_needs_the_plan_scope_this_attempts_nonce_and_a_subject() {
+        const FULL: &str = "openid email chatgpt.tokens.use.direct";
+        for (scope, claims, refusal) in [
+            (FULL, json!({"sub": "a", "nonce": "n1"}), None),
+            (
+                "openid email",
+                json!({"sub": "a", "nonce": "n1"}),
+                Some("plan usage"),
+            ),
+            (
+                FULL,
+                json!({"sub": "a", "nonce": "other"}),
+                Some("different attempt"),
+            ),
+            (FULL, json!({"nonce": "n1"}), Some("sub")),
+            (
+                FULL,
+                json!({"sub": "", "nonce": "n1"}),
+                Some("no account subject"),
+            ),
+        ] {
+            let finalized = finalize(Granted {
+                raw: RawTokens {
+                    id_token: jwt(&claims),
+                    access_token: "at".into(),
+                    refresh_token: "rt".into(),
+                    expires_in: 3600,
+                    scope: scope.into(),
+                },
+                client_id: "client".into(),
+                nonce: "n1".into(),
+            });
+            match (finalized, refusal) {
+                (Ok(token), None) => assert_eq!(token.issued, "a"),
+                (Err(error), Some(refusal)) => assert!(error.contains(refusal), "{error}"),
+                (finalized, _) => panic!("{claims}: {finalized:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_registration_needs_an_issued_client_and_a_renewal_pins_its_own() {
+        let new = SignIn::New(Login::Chatgpt, Method::Browser);
+        let renew = SignIn::Renew(current(), Method::Browser);
+        for (sign_in, issued, expected) in [
+            (&new, None, None),
+            (&new, Some("issued"), Some("issued")),
+            (&renew, None, Some("client")),
+            (&renew, Some("client"), Some("client")),
+            (&renew, Some("other"), None),
+        ] {
+            let named = callback_client(sign_in, issued.map(str::to_owned));
+            assert_eq!(named.ok().as_deref(), expected, "{issued:?}");
+        }
+    }
+
+    #[test]
+    fn an_authorize_url_registers_a_new_client_or_hints_at_the_renewed_account() {
+        for (sign_in, own) in [
+            (
+                SignIn::New(Login::Chatgpt, Method::Browser),
+                [
+                    ("client_id", DYNAMIC_CLIENT),
+                    ("agent_name_hint", AGENT_NAME),
+                ]
+                .as_slice(),
+            ),
+            (
+                SignIn::Renew(current(), Method::Browser),
+                &[
+                    ("client_id", "client"),
+                    ("id_token_hint", "id"),
+                    ("login_hint", "old@work"),
+                ],
+            ),
+        ] {
+            let url = authorize_url(
+                "http://back",
+                "challenge",
+                "state",
+                "nonce",
+                "host",
+                &sign_in,
+            );
+            let url = reqwest::Url::parse(&url.unwrap()).unwrap();
             assert_eq!(url.path(), "/api/accounts/authorize");
-            let pairs: BTreeMap<_, _> = url.query_pairs().into_owned().collect();
-            for (key, value) in [
+            let shared = [
                 ("response_type", "code"),
+                ("redirect_uri", "http://back"),
                 ("scope", SCOPE),
                 ("resource", RESOURCE),
                 ("state", "state"),
@@ -405,23 +383,11 @@ mod tests {
                 ("code_challenge", "challenge"),
                 ("code_challenge_method", "S256"),
                 ("ext_agent_host_id", "host"),
-            ] {
-                assert_eq!(pairs[key], value);
-            }
-            match sign_in {
-                SignIn::New(_, _) => {
-                    assert_eq!(pairs["client_id"], DYNAMIC_CLIENT);
-                    assert_eq!(pairs["agent_name_hint"], AGENT_NAME);
-                    assert!(!pairs.contains_key("id_token_hint"));
-                    assert!(!pairs.contains_key("login_hint"));
-                }
-                SignIn::Renew(_, _) => {
-                    assert_eq!(pairs["client_id"], "oaiapp_test");
-                    assert_eq!(pairs["id_token_hint"], "retained-id");
-                    assert_eq!(pairs["login_hint"], "old@work");
-                    assert!(!pairs.contains_key("agent_name_hint"));
-                }
-            }
+            ];
+            let expected = shared.iter().chain(own).copied().collect();
+            let pairs: Vec<_> = url.query_pairs().into_owned().collect();
+            let pairs: BTreeMap<&str, &str> = pairs.iter().map(|(k, v)| (&**k, &**v)).collect();
+            assert_eq!(pairs, expected);
         }
     }
 }

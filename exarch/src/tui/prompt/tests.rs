@@ -73,39 +73,28 @@ fn queued_recall_preserves_coalesced_text() {
 }
 
 #[test]
-fn search_cancel_restores_the_draft() {
-    let mut prompt = with_history(false, &["old match", "new match"]);
-    prompt.set_prompt("draft");
-    search_key(&mut prompt, KeyCode::Char('r'), KeyModifiers::CONTROL);
-    prompt.paste("match");
-    search_key(&mut prompt, KeyCode::Char('r'), KeyModifiers::CONTROL);
-    search_key(&mut prompt, KeyCode::Char('c'), KeyModifiers::CONTROL);
-    assert_eq!(prompt.prompt_text(), "draft");
-}
-
-#[test]
-fn search_acceptance_never_submits() {
-    let mut prompt = with_history(false, &["first\nsecond"]);
-    prompt.set_prompt("draft");
-    search_key(&mut prompt, KeyCode::Char('r'), KeyModifiers::CONTROL);
-    prompt.paste("first\r\nsecond");
-    search_key(&mut prompt, KeyCode::Enter, KeyModifiers::NONE);
-    assert!(!prompt.is_searching());
-    assert_eq!(prompt.prompt_text(), "first\nsecond");
-    assert_eq!(prompt.history.entries().len(), 1);
-}
-
-#[test]
-fn failed_search_and_escape_leave_original_draft() {
-    let mut prompt = with_history(false, &["old"]);
-    prompt.set_prompt("draft");
-    search_key(&mut prompt, KeyCode::Char('r'), KeyModifiers::CONTROL);
-    prompt.paste("missing");
-    search_key(&mut prompt, KeyCode::Enter, KeyModifiers::NONE);
-    assert_eq!(prompt.prompt_text(), "draft");
-    search_key(&mut prompt, KeyCode::Char('r'), KeyModifiers::CONTROL);
-    search_key(&mut prompt, KeyCode::Esc, KeyModifiers::NONE);
-    assert_eq!(prompt.prompt_text(), "draft");
+fn a_search_accepts_a_match_and_else_restores_the_draft() {
+    let none = KeyModifiers::NONE;
+    for (query, finish, expected) in [
+        ("first\r\nsecond", (KeyCode::Enter, none), "first\nsecond"),
+        ("missing", (KeyCode::Enter, none), "draft"),
+        ("first", (KeyCode::Esc, none), "draft"),
+        (
+            "first",
+            (KeyCode::Char('c'), KeyModifiers::CONTROL),
+            "draft",
+        ),
+    ] {
+        let mut prompt = with_history(false, &["first\nsecond", "first other"]);
+        prompt.set_prompt("draft");
+        search_key(&mut prompt, KeyCode::Char('r'), KeyModifiers::CONTROL);
+        prompt.paste(query);
+        search_key(&mut prompt, KeyCode::Char('r'), KeyModifiers::CONTROL);
+        search_key(&mut prompt, finish.0, finish.1);
+        assert!(!prompt.is_searching());
+        assert_eq!(prompt.prompt_text(), expected, "{query}");
+        assert_eq!(prompt.history.entries().len(), 2, "nothing was submitted");
+    }
 }
 
 #[test]
@@ -146,7 +135,9 @@ fn paste_into_vi_search_leaves_the_draft() {
     key(&mut prompt, KeyCode::Esc, KeyModifiers::NONE);
     key(&mut prompt, KeyCode::Char('/'), KeyModifiers::NONE);
     assert!(prompt.editor_is_searching());
-    prompt.paste(&"a".repeat(LARGE_PASTE_BYTES));
+    for text in ["b", &"a".repeat(LARGE_PASTE_BYTES)] {
+        prompt.paste(text);
+    }
     assert_eq!(prompt.prompt_text(), "draft");
 }
 

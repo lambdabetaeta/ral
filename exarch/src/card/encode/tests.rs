@@ -60,24 +60,6 @@ fn round_trips_every_mark_with_optionals() {
             bytes: b"hi".to_vec(),
         },
     ]);
-    let got = round_trip(&full);
-    assert_eq!(got.marks().len(), full.marks().len());
-    assert!(matches!(&got.marks()[0],
-        Mark::Text { spans } if spans[0].role == Some(Role::Strong) && spans[1].role.is_none()));
-    assert!(matches!(&got.marks()[1],
-        Mark::Measure(m) if m.readout.value == 7 && m.readout.max == Some(12)
-            && m.readout.unit.as_deref() == Some("kb")));
-    assert!(matches!(&got.marks()[2], Mark::Fields { rows }
-        if rows.len() == 2
-            && matches!(&rows[0].value, FieldVal::Inline(spans) if spans[0].text == "42 passed")
-            && matches!(&rows[1].value, FieldVal::Readout(r) if r.value == 3 && r.max.is_none())));
-    assert!(matches!(&got.marks()[3], Mark::Diff { path, diff }
-        if path == "a.rs" && (diff.added, diff.removed) == (5, 3)
-            && (diff.hunks[0].old, diff.hunks[0].new) == (7, 9)
-            && matches!(diff.hunks[0].rows.as_slice(), [Row::Del(_), Row::Add(_), Row::Context(_)])
-            && matches!(diff.hunks[0].rows[0].segs(), [Seg { emph: true, .. }])));
-    assert!(matches!(&got.marks()[4], Mark::Raw { bytes } if bytes == b"hi"));
-
     let bare = Card(vec![
         Mark::Text {
             spans: vec![Span::plain("plain")],
@@ -101,13 +83,10 @@ fn round_trips_every_mark_with_optionals() {
         },
         Mark::Raw { bytes: Vec::new() },
     ]);
-    let got_bare = round_trip(&bare);
-    assert!(matches!(&got_bare.marks()[0],
-        Mark::Text { spans } if spans[0].role.is_none()));
-    assert!(matches!(&got_bare.marks()[1],
-        Mark::Measure(m) if m.readout.max.is_none() && m.readout.unit.is_none()));
-    assert!(matches!(&got_bare.marks()[3], Mark::Diff { diff, .. } if diff.hunks.is_empty()));
-    assert!(matches!(&got_bare.marks()[4], Mark::Raw { bytes } if bytes.is_empty()));
+    let value = |card: &Card| serde_json::to_value(card).unwrap();
+    for card in [full, bare] {
+        assert_eq!(value(&round_trip(&card)), value(&card));
+    }
 }
 
 /// Sugar the decoder lifts — a bare string span, a `` `card `` whose

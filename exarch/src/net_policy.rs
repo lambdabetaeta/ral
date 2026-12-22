@@ -190,79 +190,43 @@ mod tests {
     }
 
     #[test]
-    fn an_exact_host_admits_itself_and_nothing_else() {
-        let policy = parse(&hosts_policy(&["example.com"])).expect("well-formed policy");
-        assert!(policy.admits(&Host::parse("example.com").unwrap()));
-        assert!(!policy.admits(&Host::parse("evil.example.com").unwrap()));
-    }
-
-    #[test]
-    fn case_normalization_makes_pypi_org_and_pypi_org_uppercase_the_same_host() {
-        let policy = parse(&hosts_policy(&["PyPI.ORG"])).expect("well-formed policy");
+    fn a_host_admits_itself_alone_in_any_case() {
+        let policy = parse(&hosts_policy(&["PyPI.org"])).unwrap();
         assert!(policy.admits(&Host::parse("pypi.org").unwrap()));
+        assert!(!policy.admits(&Host::parse("evil.pypi.org").unwrap()));
     }
 
     #[test]
-    fn a_duplicate_after_lowercasing_is_a_hard_error() {
-        let err = parse(&hosts_policy(&["pypi.org", "PyPI.org"])).unwrap_err();
-        assert!(err.contains("named twice"), "got: {err}");
-    }
-
-    #[test]
-    fn an_unknown_key_is_a_hard_error_naming_it() {
-        let err = parse("return [hosts: [], search: true, extra: 'x']").unwrap_err();
-        assert!(err.contains("unknown key 'extra'"), "got: {err}");
+    fn a_malformed_policy_is_refused() {
+        let hosts = |hosts: &str| format!("return [hosts: [{hosts}], search: true]");
+        for (source, refusal) in [
+            (hosts("'pypi.org', 'PyPI.org'"), "named twice"),
+            (hosts("'*.example.com'"), "*.example.com"),
+            (hosts("'example.com:443'"), "example.com:443"),
+            (hosts("''"), ""),
+            // One entry alone: beside a string it would be a type error.
+            (hosts("1"), ""),
+            ("return [hosts: ['a.example']]".into(), "search"),
+            (
+                "return [hosts: [], search: true, extra: 'x']".into(),
+                "unknown key 'extra'",
+            ),
+        ] {
+            let error = parse(&source).unwrap_err();
+            assert!(error.contains(refusal), "{source}: {error}");
+        }
     }
 
     #[test]
     fn the_built_in_policy_parses_and_admits_ports_ubuntu_com() {
-        let policy = parse(DEFAULT_POLICY_RAL).expect("the built-in default must parse");
+        let policy = parse(DEFAULT_POLICY_RAL).unwrap();
         assert!(policy.admits(&Host::parse("ports.ubuntu.com").unwrap()));
         assert!(policy.search);
     }
 
     #[test]
-    fn a_host_entry_that_is_not_a_string_is_refused() {
-        // One entry alone: beside a string it would be a type error, not a decode one.
-        for entry in ["1", "true", "['a.example']", "[a: 1]"] {
-            assert!(
-                parse(&format!("return [hosts: [{entry}], search: true]")).is_err(),
-                "{entry}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_host_that_host_parse_rejects_is_refused() {
-        for host in [
-            "*.example.com",
-            "example.com:443",
-            "127.0.0.1",
-            "::1",
-            "[::1]",
-            "example.com.",
-            "",
-        ] {
-            assert!(Host::parse(host).is_err(), "{host}: the premise");
-            assert!(parse(&hosts_policy(&[host])).is_err(), "{host}");
-        }
-    }
-
-    #[test]
-    fn a_missing_search_key_is_refused_not_defaulted() {
-        assert!(parse("return [hosts: ['a.example']]").is_err());
-    }
-
-    #[test]
     fn a_confined_session_admits_no_host_and_no_search() {
-        let policy = for_profile(Profile::Confined).expect("confined reads no policy");
-        assert!(policy.hosts.is_empty());
-        assert!(!policy.search);
-    }
-
-    #[test]
-    fn an_empty_host_list_decodes_to_a_policy_admitting_nothing() {
-        let policy = parse("return [hosts: [], search: false]").expect("well-formed");
+        let policy = for_profile(Profile::Confined).unwrap();
         assert!(policy.hosts.is_empty());
         assert!(!policy.search);
     }

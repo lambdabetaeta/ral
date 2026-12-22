@@ -1272,6 +1272,7 @@ mod tests {
         .unwrap();
         assert!(matches!(locked_scan(&run), Ok(Err(RunDeclined::Held))));
         drop(lock);
+        app::tests::relock(&run);
         assert!(
             locked_scan(&run).is_err(),
             "a torn published head is damage"

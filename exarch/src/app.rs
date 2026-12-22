@@ -284,8 +284,16 @@ pub(crate) fn now_unix_ms() -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Takes `run`'s released lock. A process another test forks shares its
+    /// descriptor until it execs, and may so hold it a moment longer.
+    pub(crate) fn relock(run: &OwnDir) -> RunLock {
+        let free = || RunLock::try_existing(run).ok();
+        ral_core::test_helper::eventually(std::time::Duration::from_secs(10), free)
+            .expect("the lock was released")
+    }
 
     #[test]
     fn run_names_round_trip_and_sort_a_same_second_suffix_numerically() {
@@ -325,6 +333,6 @@ mod tests {
         let first = RunLock::try_acquire(&run).unwrap();
         assert_eq!(lock_error(), io::ErrorKind::WouldBlock);
         drop(first);
-        RunLock::try_existing(&run).unwrap();
+        relock(&run);
     }
 }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::RunLock;
+use crate::app::{RunLock, tests::relock};
 use crate::record::{
     Authored, Decision, Display, Line, LocalControl, LocalPost, LocalRow, LocalSender,
     LocalTranscript, NonEmpty, PostId, Presentation, Selected, Started, Verb, Voice, commit_line,
@@ -104,7 +104,7 @@ fn conversation(run: &OwnDir) {
 #[test]
 fn inactive_export_keeps_the_preclear_transcript_and_ignores_a_torn_tail_without_mutation() {
     let (held, _state) = managed("export");
-    drop(RunLock::try_acquire(&held.run).unwrap());
+    drop(held.run.open_write("run.lock").unwrap());
     conversation(&held.run);
     let mut file = held.run.append(RECORD).unwrap();
     file.write_all(br#"{"sum":"0123456789abcdef","commit":{"records":["#)
@@ -119,7 +119,7 @@ fn inactive_export_keeps_the_preclear_transcript_and_ignores_a_torn_tail_without
         "{text:?}"
     );
     assert_eq!(held.run.read(RECORD).unwrap(), before);
-    assert!(RunLock::try_existing(&held.run).is_ok());
+    relock(&held.run);
 }
 
 #[test]
@@ -133,6 +133,7 @@ fn inactive_export_never_creates_a_lock_or_destination_on_refusal() {
     let locked = export_held(&held, None, Some(&dest)).unwrap_err();
     assert!(locked.contains("lock"), "{locked}");
     drop(lock);
+    relock(&held.run);
     assert!(export_held(&held, None, Some(&dest)).is_err());
     assert!(held.run.stat(RECORD).is_none());
     assert!(!dest.exists());
@@ -145,7 +146,7 @@ fn inactive_export_never_creates_a_lock_or_destination_on_refusal() {
 fn invalid_source_and_failed_sync_refuse_before_opening_the_destination() {
     for invalid in [false, true] {
         let (held, _state) = managed("export-fails");
-        drop(RunLock::try_acquire(&held.run).unwrap());
+        drop(held.run.open_write("run.lock").unwrap());
         if invalid {
             let mut file = held.run.open_write(RECORD).unwrap();
             append(&mut file, &head());
@@ -161,7 +162,7 @@ fn invalid_source_and_failed_sync_refuse_before_opening_the_destination() {
         assert!(export_held(&held, None, Some(&dest)).is_err());
         assert!(!dest.exists());
         assert_eq!(held.run.read(RECORD).unwrap(), before);
-        assert!(RunLock::try_existing(&held.run).is_ok());
+        relock(&held.run);
     }
 }
 
@@ -171,14 +172,14 @@ fn inactive_export_refuses_record_links_and_special_files() {
     use std::ffi::CString;
     use std::os::unix::{ffi::OsStrExt as _, fs::symlink};
     let (held, _state) = managed("export-source-kinds");
-    drop(RunLock::try_acquire(&held.run).unwrap());
+    drop(held.run.open_write("run.lock").unwrap());
     conversation(&held.run);
     held.run.rename(RECORD, "original.jsonl").unwrap();
     symlink("original.jsonl", held.run.path().join(RECORD)).unwrap();
     let error = export_held(&held, None, None).unwrap_err();
     assert!(error.contains("is a link"), "{error}");
     let (held, _state) = managed("export-fifo");
-    drop(RunLock::try_acquire(&held.run).unwrap());
+    drop(held.run.open_write("run.lock").unwrap());
     let fifo = CString::new(held.run.path().join(RECORD).as_os_str().as_bytes()).unwrap();
     // SAFETY: mkfifo reads this NUL-terminated path without retaining it.
     assert_eq!(

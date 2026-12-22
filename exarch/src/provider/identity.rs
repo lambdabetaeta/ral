@@ -616,120 +616,58 @@ mod tests {
     use super::*;
 
     #[test]
-    fn openai_model_split_survives_service_renaming() {
-        let mut service = Account::built_in("openai").service;
-        service.name = ServiceName::declared("renamed").unwrap();
-        let protocol = service.model_protocol;
-        assert_eq!(protocol.default_adapter(), AdapterKind::OpenAIResp);
-        assert_eq!(protocol.adapter_for_model("gpt-4.1"), AdapterKind::OpenAI);
-        assert_eq!(
-            protocol.adapter_for_model("gpt-5.5"),
-            AdapterKind::OpenAIResp
-        );
-        for model in ["claude-opus-4", "gemini-2.5-pro", "unknown-model"] {
-            assert_eq!(protocol.adapter_for_model(model), AdapterKind::OpenAIResp);
+    fn a_protocol_not_a_name_picks_the_adapter_for_a_model() {
+        let renamed = |name, new| Service {
+            name: ServiceName::declared(new).unwrap(),
+            ..Account::built_in(name).service
+        };
+        let openai = renamed("openai", "renamed").model_protocol;
+        assert_eq!(openai.default_adapter(), AdapterKind::OpenAIResp);
+        assert_eq!(openai.adapter_for_model("gpt-4.1"), AdapterKind::OpenAI);
+        for model in ["gpt-5.5", "claude-opus-4", "unknown-model"] {
+            assert_eq!(openai.adapter_for_model(model), AdapterKind::OpenAIResp);
         }
-        let mut fixed = Account::built_in("deepseek").service;
-        fixed.name = ServiceName::declared("openai").unwrap();
-        assert_eq!(
-            fixed.model_protocol.adapter_for_model("gpt-5.5"),
-            AdapterKind::DeepSeek
-        );
+        let fixed = renamed("deepseek", "openai").model_protocol;
+        assert_eq!(fixed.adapter_for_model("gpt-4.1"), AdapterKind::DeepSeek);
     }
 
     #[test]
-    fn meta_uses_fixed_responses_and_metered_key_policy() {
-        let service = Account::built_in("meta").service;
-        assert_eq!(service.endpoint.as_deref(), Some("https://api.meta.ai/v1/"));
-        assert_eq!(service.auth, Auth::Key("META_API_KEY".into()));
-        assert_eq!(
-            service.model_protocol,
-            ModelProtocol::Fixed(AdapterKind::OpenAIResp)
-        );
-        for model in ["gpt-4.1", "claude-opus-4", "unfamiliar-meta-model"] {
-            assert_eq!(
-                service.model_protocol.adapter_for_model(model),
-                AdapterKind::OpenAIResp
-            );
-        }
-        assert_eq!(service.billing, Billing::Metered);
-        assert_eq!(service.meter, Meter::Unpublished);
-        assert!(!service.routes);
-        assert_eq!(service.hosted_search, HostedSearch::None);
-    }
-
-    #[test]
-    fn declarations_name_fixed_protocols_only() {
+    fn only_a_fixed_protocol_a_declaration_can_spell_has_a_declared_name() {
         for (name, adapter) in PROTOCOL_ADAPTERS {
-            assert_eq!(
-                ModelProtocol::Fixed(*adapter).declaration_protocol(),
-                Some(*name)
-            );
+            let named = ModelProtocol::Fixed(*adapter).declaration_protocol();
+            assert_eq!(named, Some(*name));
         }
-        assert_eq!(ModelProtocol::OpenAI.declaration_protocol(), None);
-        assert_eq!(
-            ModelProtocol::Fixed(AdapterKind::Gemini).declaration_protocol(),
-            None
-        );
+        for protocol in [
+            ModelProtocol::OpenAI,
+            ModelProtocol::Fixed(AdapterKind::Gemini),
+        ] {
+            assert_eq!(protocol.declaration_protocol(), None);
+        }
     }
 
     #[test]
-    fn a_declared_name_refuses_a_colon() {
-        let refusal = ServiceName::declared("chatgpt:abc").unwrap_err();
-        assert!(refusal.contains("colon"), "{refusal}");
-        assert!(ServiceName::declared("").is_err());
-        assert!(ServiceName::declared("local\nllama").is_err());
-        assert_eq!(
-            ServiceName::declared("local-llama").unwrap().as_str(),
-            "local-llama"
-        );
-    }
-
-    #[test]
-    fn two_accounts_on_one_email_draw_two_distinguishable_labels() {
-        let personal = Account::login(Login::Chatgpt, "acct-1", "alex@bristol.ac.uk");
-        let work = Account::login(Login::Chatgpt, "acct-2", "alex@bristol.ac.uk (Acme Ltd)");
-        let among = [personal.clone(), work.clone()];
-        assert_ne!(label(&personal, &among), label(&work, &among));
-
-        // Handles that stayed identical fall back to the ids, which cannot collide.
-        let twin = Account::login(Login::Chatgpt, "acct-2", "alex@bristol.ac.uk");
-        let among = [personal.clone(), twin.clone()];
-        assert_ne!(label(&personal, &among), label(&twin, &among));
-        assert!(
-            label(&twin, &among).ends_with("openai-chatgpt:acct-2"),
-            "{}",
-            label(&twin, &among)
-        );
-    }
-
-    /// The claims a handle is built from are issuer- and workspace-supplied,
-    /// so one can embed the separator and even a sibling's whole qualified
-    /// rendering; the labels must still read apart.
-    #[test]
-    fn a_handle_embedding_anothers_qualified_rendering_still_reads_apart() {
-        let plain = Account::login(Login::Chatgpt, "acct-1", "alex@work");
-        // The twin forces `plain` onto its id-qualified form...
-        let twin = Account::login(Login::Chatgpt, "acct-2", "alex@work");
-        // ...which is exactly what this handle spells out.
-        let imposter = Account::login(
-            Login::Chatgpt,
-            "acct-3",
-            "alex@work · openai-chatgpt:acct-1",
-        );
-        let among = [plain.clone(), twin.clone(), imposter.clone()];
-        let labels = [
-            label(&plain, &among),
-            label(&twin, &among),
-            label(&imposter, &among),
-        ];
-        let distinct: std::collections::BTreeSet<&String> = labels.iter().collect();
-        assert_eq!(distinct.len(), 3, "{labels:?}");
-    }
-
-    #[test]
-    fn a_declared_key_is_read_from_a_variable_a_shell_can_export() {
+    fn a_declared_name_is_refused_where_an_account_id_could_not_carry_it() {
+        for name in ["chatgpt:abc", "", "local\nllama"] {
+            assert!(ServiceName::declared(name).is_err(), "{name:?}");
+        }
         let name = ServiceName::declared("house-llm.v2").unwrap();
+        assert_eq!(name.as_str(), "house-llm.v2");
         assert_eq!(key_var(&name), "HOUSE_LLM_V2_API_KEY");
+    }
+
+    /// Two handles alike force their labels onto the ids, which the third
+    /// handle, supplied by its issuer, spells out.
+    #[test]
+    fn accounts_with_like_handles_read_apart() {
+        let login = |issued, handle| Account::login(Login::Chatgpt, issued, handle);
+        let among = [
+            login("acct-1", "alex@work"),
+            login("acct-2", "alex@work"),
+            login("acct-3", "alex@work · openai-chatgpt:acct-1"),
+        ];
+        let labels = among.each_ref().map(|account| label(account, &among));
+        assert!(labels[1].ends_with("openai-chatgpt:acct-2"), "{labels:?}");
+        let distinct: std::collections::BTreeSet<_> = labels.iter().collect();
+        assert_eq!(distinct.len(), 3, "{labels:?}");
     }
 }

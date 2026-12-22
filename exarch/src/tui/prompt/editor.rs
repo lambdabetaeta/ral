@@ -355,42 +355,33 @@ mod tests {
         editor.state.mode = mode;
     }
 
-    #[test]
-    fn completion_replaces_only_the_first_row() {
-        for normal in [false, true] {
-            let mut editor = PromptEditor::new(EditMode::Vi);
-            editor.adopt("/thi\n界 e\u{301} 👩‍💻\n");
-            editor.state.cursor = Index2::new(0, 4);
-            if normal {
-                key(&mut editor, KeyCode::Esc, KeyModifiers::NONE);
-            }
-            assert!(editor.replace_first_row("/thinking"));
-            assert_eq!(editor.text(), "/thinking\n界 e\u{301} 👩‍💻\n");
-        }
+    fn press(editor: &mut PromptEditor, code: KeyCode) {
+        key(editor, code, KeyModifiers::NONE);
     }
 
     #[test]
-    fn emptying_the_first_row_leaves_no_phantom_cells() {
-        for (text, expected) in [("ab\ncd", "\ncd"), ("ab", "")] {
+    fn completion_replaces_only_the_first_row() {
+        for (text, replacement, expected) in [
+            (
+                "/thi\n界 e\u{301}\n",
+                "/thinking",
+                Some("/thinking\n界 e\u{301}\n"),
+            ),
+            ("ab\ncd", "", Some("\ncd")),
+            ("ab", "", Some("")),
+            ("b界", "b界", None),
+            ("b界", "x\ny", None),
+            ("b界", "x\r", None),
+        ] {
             for normal in [false, true] {
                 let mut editor = PromptEditor::new(EditMode::Vi);
                 editor.adopt(text);
                 if normal {
-                    key(&mut editor, KeyCode::Esc, KeyModifiers::NONE);
+                    press(&mut editor, KeyCode::Esc);
                 }
-                assert!(editor.replace_first_row(""));
-                assert_eq!(editor.text(), expected);
+                assert_eq!(editor.replace_first_row(replacement), expected.is_some());
+                assert_eq!(editor.text(), expected.unwrap_or(text));
             }
-        }
-    }
-
-    #[test]
-    fn refused_replacements_leave_the_draft_alone() {
-        let mut editor = PromptEditor::new(EditMode::Vi);
-        editor.adopt("b界");
-        for replacement in ["b界", "x\ny", "x\r"] {
-            assert!(!editor.replace_first_row(replacement));
-            assert_eq!(editor.text(), "b界");
         }
         assert!(!PromptEditor::new(EditMode::Vi).replace_first_row("x"));
     }
@@ -399,42 +390,39 @@ mod tests {
     fn adoption_discards_pending_keys_and_repeat() {
         let mut editor = PromptEditor::new(EditMode::Vi);
         editor.adopt("before");
-        key(&mut editor, KeyCode::Esc, KeyModifiers::NONE);
-        key(&mut editor, KeyCode::Char('x'), KeyModifiers::NONE);
-        key(&mut editor, KeyCode::Char('d'), KeyModifiers::NONE);
+        press(&mut editor, KeyCode::Esc);
+        press(&mut editor, KeyCode::Char('x'));
+        press(&mut editor, KeyCode::Char('d'));
         editor.adopt("fresh\n界\n");
-        key(&mut editor, KeyCode::Esc, KeyModifiers::NONE);
-        key(&mut editor, KeyCode::Char('.'), KeyModifiers::NONE);
-        key(&mut editor, KeyCode::Char('u'), KeyModifiers::NONE);
+        press(&mut editor, KeyCode::Esc);
+        press(&mut editor, KeyCode::Char('.'));
+        press(&mut editor, KeyCode::Char('u'));
         key(&mut editor, KeyCode::Char('r'), KeyModifiers::CONTROL);
         assert_eq!(editor.text(), "fresh\n界\n");
     }
 
     #[test]
     fn unsupported_keys_are_dropped_not_panicked() {
-        // edtui's `From<crossterm::KeyCode>` panics on codes it doesn't model;
-        // these must leave the buffer untouched.
+        // edtui's `From<crossterm::KeyCode>` panics on codes it doesn't model.
         let mut editor = PromptEditor::new(EditMode::Emacs);
         editor.insert_str("abc");
         for code in [KeyCode::F(1), KeyCode::Insert, KeyCode::BackTab] {
-            key(&mut editor, code, KeyModifiers::NONE);
+            press(&mut editor, code);
         }
         assert_eq!(editor.lines(), ["abc"]);
     }
 
     #[test]
     fn shift_and_alt_enter_insert_a_line_break() {
-        // edtui's insert-mode register binds only a bare Enter to the
-        // line-break action; Shift/Alt+Enter must fold down to it rather than
-        // miss the binding and do nothing.
+        // edtui binds only a bare Enter to the line break.
         for modifiers in [KeyModifiers::SHIFT, KeyModifiers::ALT] {
             let mut editor = PromptEditor::new(EditMode::Emacs);
             for c in "ab".chars() {
-                key(&mut editor, KeyCode::Char(c), KeyModifiers::NONE);
+                press(&mut editor, KeyCode::Char(c));
             }
             key(&mut editor, KeyCode::Enter, modifiers);
             for c in "cd".chars() {
-                key(&mut editor, KeyCode::Char(c), KeyModifiers::NONE);
+                press(&mut editor, KeyCode::Char(c));
             }
             assert_eq!(editor.lines(), ["ab", "cd"], "modifiers: {modifiers:?}");
         }
@@ -445,12 +433,12 @@ mod tests {
         for grapheme in ["e\u{301}", "👩‍💻", "🇬🇧", "क्ष", "界"] {
             let mut editor = PromptEditor::new(EditMode::Emacs);
             editor.adopt(&format!("a{grapheme}b"));
-            key(&mut editor, KeyCode::Left, KeyModifiers::NONE);
-            key(&mut editor, KeyCode::Backspace, KeyModifiers::NONE);
+            press(&mut editor, KeyCode::Left);
+            press(&mut editor, KeyCode::Backspace);
             assert_eq!(editor.text(), "ab");
             undo(&mut editor);
             key(&mut editor, KeyCode::Char('b'), KeyModifiers::CONTROL);
-            key(&mut editor, KeyCode::Delete, KeyModifiers::NONE);
+            press(&mut editor, KeyCode::Delete);
             assert_eq!(editor.text(), "ab");
         }
     }
@@ -465,45 +453,21 @@ mod tests {
     }
 
     #[test]
-    fn text_paste_and_delete_replace_selection_once() {
-        for code in [Some(KeyCode::Char('x')), Some(KeyCode::Backspace), None] {
+    fn typing_deleting_and_pasting_replace_the_selection_once() {
+        type Edit = fn(&mut PromptEditor);
+        let edits: [(Edit, &str); 4] = [
+            (|editor| press(editor, KeyCode::Char('x')), "axf"),
+            (|editor| press(editor, KeyCode::Backspace), "af"),
+            (|editor| assert!(editor.insert_str("x\ny")), "ax\nyf"),
+            (|editor| assert!(editor.insert_str("")), "abc\ndef"),
+        ];
+        for (edit, expected) in edits {
             let mut editor = PromptEditor::new(EditMode::Emacs);
             editor.adopt("abc\ndef");
             select(&mut editor, Index2::new(0, 1), Index2::new(1, 1));
-            match code {
-                Some(code) => key(&mut editor, code, KeyModifiers::NONE),
-                None => assert!(editor.insert_str("x\ny")),
-            }
-            assert_eq!(
-                editor.text(),
-                match code {
-                    Some(KeyCode::Char(_)) => "axf",
-                    Some(_) => "af",
-                    None => "ax\nyf",
-                }
-            );
+            edit(&mut editor);
+            assert_eq!(editor.text(), expected);
         }
-    }
-
-    #[test]
-    fn empty_paste_does_not_delete_selection() {
-        let mut editor = PromptEditor::new(EditMode::Emacs);
-        editor.adopt("abc");
-        select(&mut editor, Index2::new(0, 0), Index2::new(0, 1));
-        editor.insert_str("");
-        assert_eq!(editor.text(), "abc");
-    }
-
-    #[test]
-    fn paste_into_search_leaves_the_draft() {
-        let mut editor = PromptEditor::new(EditMode::Vi);
-        editor.adopt("abc");
-        key(&mut editor, KeyCode::Esc, KeyModifiers::NONE);
-        key(&mut editor, KeyCode::Char('/'), KeyModifiers::NONE);
-        assert!(editor.is_searching());
-        key(&mut editor, KeyCode::Char('b'), KeyModifiers::NONE);
-        editor.insert_str("not draft text");
-        assert_eq!(editor.text(), "abc");
     }
 
     #[test]
@@ -542,7 +506,7 @@ mod tests {
                 .draw(|frame| editor.render(frame, frame.area()))
                 .unwrap();
             for code in keys {
-                key(&mut editor, code, KeyModifiers::NONE);
+                press(&mut editor, code);
             }
             assert_eq!(editor.text(), text);
         }

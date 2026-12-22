@@ -122,82 +122,39 @@ fn window_to_allowance(window: &Window) -> Allowance {
 mod tests {
     use super::*;
 
-    fn parse(body: &str) -> Option<Vec<Allowance>> {
-        let wire: UsageResponse = serde_json::from_str(body).expect("valid fixture");
-        usage_to_allowances(&wire)
+    fn window(hours: Option<u64>, fraction: f64, resets_at: Option<i64>) -> Allowance {
+        Allowance {
+            scope: Scope::Window(hours.map(Duration::from_hours)),
+            used: Consumption::Fraction(fraction),
+            resets_at: resets_at.map(|at| Timestamp::from_second(at).unwrap()),
+        }
     }
 
-    /// Byte-for-byte the shape upstream sends: two windows, seconds
-    /// throughout, an absolute `reset_at`.
+    /// A payload with no window discloses nothing, which is not an empty
+    /// ration: only the service table says an account is unmetered.
     #[test]
-    fn a_real_shaped_payload_yields_both_windows() {
-        let allowances = parse(
-            r#"{
-                "rate_limit": {
-                    "primary_window":   { "used_percent": 42, "limit_window_seconds": 18000,  "reset_after_seconds": 7200,   "reset_at": 1780000000 },
-                    "secondary_window": { "used_percent": 11, "limit_window_seconds": 604800, "reset_after_seconds": 300000, "reset_at": 1780500000 }
-                }
-            }"#,
-        );
-        assert_eq!(
-            allowances.expect("a payload carrying both windows discloses them"),
-            vec![
-                Allowance {
-                    scope: Scope::Window(Some(Duration::from_hours(5))),
-                    used: Consumption::Fraction(0.42),
-                    resets_at: Timestamp::from_second(1_780_000_000).ok(),
-                },
-                Allowance {
-                    scope: Scope::Window(Some(Duration::from_hours(168))),
-                    used: Consumption::Fraction(0.11),
-                    resets_at: Timestamp::from_second(1_780_500_000).ok(),
-                },
-            ]
-        );
-    }
-
-    /// A metered login that disclosed nothing this time is not an unmetered
-    /// one: only the table decides that, so the reading refuses rather than
-    /// reporting an empty ration.
-    #[test]
-    fn a_payload_with_no_windows_discloses_nothing() {
-        assert_eq!(parse(r#"{"rate_limit": null}"#), None);
-        assert_eq!(parse("{}"), None);
-        assert_eq!(parse(r#"{"rate_limit": {}}"#), None);
-    }
-    #[test]
-    fn a_weekly_only_reading_does_not_invent_a_five_hour_window() {
-        let allowances = parse(
-            r#"{"rate_limit": {
-            "primary_window": null,
-            "secondary_window": {"used_percent": 0, "limit_window_seconds": 604800}
-        }}"#,
-        )
-        .unwrap();
-        assert_eq!(allowances.len(), 1);
-        assert_eq!(allowances[0].label(), "7 days");
-        assert_eq!(allowances[0].figure_text(), "0% used");
-    }
-
-    #[test]
-    fn windows_remain_server_defined_and_optional() {
-        assert_eq!(
-            parse(
-                r#"{"rate_limit":{"primary_window":{"used_percent":125,"limit_window_seconds":123}}}"#
+    fn a_payload_yields_the_windows_it_discloses() {
+        for (body, windows) in [
+            (
+                r#"{"rate_limit": {
+                    "primary_window":   {"used_percent": 42, "limit_window_seconds": 18000,  "reset_after_seconds": 7200,   "reset_at": 1780000000},
+                    "secondary_window": {"used_percent": 11, "limit_window_seconds": 604800, "reset_after_seconds": 300000, "reset_at": 1780500000}
+                }}"#,
+                Some(vec![
+                    window(Some(5), 0.42, Some(1_780_000_000)),
+                    window(Some(168), 0.11, Some(1_780_500_000)),
+                ]),
             ),
-            Some(vec![Allowance {
-                scope: Scope::Window(Some(Duration::from_secs(123))),
-                used: Consumption::Fraction(1.25),
-                resets_at: None,
-            }]),
-        );
-        assert_eq!(
-            parse(r#"{"rate_limit":{"secondary_window":{"used_percent":0}}}"#),
-            Some(vec![Allowance {
-                scope: Scope::Window(None),
-                used: Consumption::Fraction(0.0),
-                resets_at: None
-            }]),
-        );
+            (
+                r#"{"rate_limit": {"primary_window": null, "secondary_window": {"used_percent": 125}}}"#,
+                Some(vec![window(None, 1.25, None)]),
+            ),
+            (r#"{"rate_limit": null}"#, None),
+            (r#"{"rate_limit": {}}"#, None),
+            ("{}", None),
+        ] {
+            let wire: UsageResponse = serde_json::from_str(body).unwrap();
+            assert_eq!(usage_to_allowances(&wire), windows, "{body}");
+        }
     }
 }

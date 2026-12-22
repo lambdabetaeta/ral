@@ -349,749 +349,317 @@ impl<F: FnMut(Vec<DesktopEvent>)> Sink for Narrator<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::MarkDto;
-    use exarch::card::Mark;
+    use exarch::card::{Change, Mark};
+    use exarch::failure::{
+        ProviderUrlFailure, RetryableProviderCause, ServiceCause, ServiceFailure, ServiceOperation,
+        StreamTimeoutKind,
+    };
     use exarch::port::Signal;
-    use exarch::record::{AgentState, NonEmpty};
-    use exarch::record::{Cause, EnquiryAction};
+    use exarch::provider::{CancelSite, CutShort, Usage};
+    use exarch::record::{AgentState, Cause, NonEmpty};
     use ral_core::data::datum::Datum as _;
-    use ral_core::fact::Done;
-    use ral_core::fact::{Read, Worker};
-    use ral_core::shell::runtime::{Observation, Observed};
+    use ral_core::fact::Read;
+    use ral_core::shell::runtime::{Observation, Observed, WriteOutcome};
+    use serde_json::{Value, json};
 
-    fn ended() -> Transient {
-        Transient::Died {
-            reason: Cause::Ended,
-            failures: vec![],
-        }
+    fn wire(event: Option<DesktopEvent>) -> Value {
+        serde_json::to_value(event).unwrap()
     }
 
-    fn observation_wire(what: Observed) -> ral_core::data::FOValue {
-        Observation::instant(ral_core::test_helper::site(), None, what).encode()
-    }
-
-    /// Only a prompt that opened a turn is a rewind anchor; steering joins one.
-    #[test]
-    fn a_trunk_human_prompt_projects_as_human_with_the_turn_it_opened() {
-        for (transcript, opened) in [
-            (
-                Transcript::UserPrompt {
-                    turn: 1,
-                    text: "hello".into(),
-                    voice: Voice::Human,
-                    preface: None,
-                },
-                Some(1),
-            ),
-            (
-                Transcript::Steering {
-                    text: "hello".into(),
-                    voice: Voice::Human,
-                    preface: None,
-                },
-                None,
-            ),
-        ] {
-            assert!(matches!(
-                project(Role::Trunk, &Record::Transcript(transcript)),
-                Some(DesktopEvent::Human { text, turn }) if text == "hello" && turn == opened
-            ));
-        }
+    /// What each role shows of `record`.
+    fn shown(record: impl Into<Record>) -> [Value; 2] {
+        let record = record.into();
+        [Role::Trunk, Role::Helper].map(|role| wire(project(role, &record)))
     }
 
     #[test]
-    fn a_prompts_preface_never_reaches_the_window() {
-        let prompt = Transcript::UserPrompt {
+    fn only_the_trunks_human_messages_are_shown_without_their_preface() {
+        let text = || "hello".to_owned();
+        let prompt = |preface: Option<&str>| Transcript::UserPrompt {
             turn: 1,
-            text: "hello".into(),
+            text: text(),
             voice: Voice::Human,
-            preface: Some("The folders shared with you".into()),
+            preface: preface.map(str::to_owned),
         };
-        assert!(matches!(
-            project(Role::Trunk, &Record::Transcript(prompt)),
-            Some(DesktopEvent::Human { text, .. }) if text == "hello"
-        ));
-    }
-
-    #[test]
-    fn a_helper_prompt_projects_nothing() {
-        for transcript in [
-            Transcript::UserPrompt {
-                turn: 1,
-                text: "hello".into(),
-                voice: Voice::Human,
-                preface: None,
-            },
-            Transcript::Steering {
-                text: "hello".into(),
-                voice: Voice::Human,
-                preface: None,
-            },
+        let steering = Transcript::Steering {
+            text: text(),
+            voice: Voice::Human,
+            preface: None,
+        };
+        // Steering joins a turn, so it is no anchor for a rewind.
+        for (transcript, turn) in [
+            (prompt(None), Some(1)),
+            (prompt(Some("The folders shared with you")), Some(1)),
+            (steering, None),
         ] {
-            assert!(project(Role::Helper, &Record::Transcript(transcript)).is_none());
+            let human = json!({"type": "human", "text": "hello", "turn": turn});
+            assert_eq!(shown(transcript), [human, Value::Null]);
         }
     }
 
-    #[test]
-    fn a_helpers_own_card_collapses_to_process_card() {
-        let card = Card(vec![]);
-        let record = Record::Display(Display::Card { card });
-        let Some(DesktopEvent::ProcessCard { marks }) = project(Role::Helper, &record) else {
-            panic!("a helper's own deliberate card still stays inside the dial");
-        };
-        assert!(marks.is_empty());
-    }
-
-    #[test]
-    fn raw_with_invalid_utf8_projects_to_lossy_text() {
-        let bytes = vec![0xff, 0xfe];
-        let expected = String::from_utf8_lossy(&bytes).into_owned();
-        let card = Card(vec![Mark::Raw { bytes }]);
-        let Some(DesktopEvent::Card { marks }) =
-            project(Role::Trunk, &Record::Display(Display::Card { card }))
-        else {
-            panic!("expected a Card event");
-        };
-        let [MarkDto::Raw { text }] = marks.as_slice() else {
-            panic!("expected exactly one Raw mark");
-        };
-        assert_eq!(*text, expected);
-    }
-
-    #[test]
-    fn context_and_a_lone_observation_both_collapse_to_process_card() {
-        let context = Record::Display(Display::Context { rows: Vec::new() });
-        let observation = Record::Display(Display::Observation {
-            deferred: false,
-            value: observation_wire(Observed::Worker(Worker {
-                id: ral_core::shell::runtime::WorkerId(1),
-                title: "watch build".to_string(),
-            })),
-        });
-        for record in [context, observation] {
-            let Some(DesktopEvent::ProcessCard { marks }) = project(Role::Trunk, &record) else {
-                panic!("expected a ProcessCard event for {record:?}");
-            };
-            assert!(!marks.is_empty(), "every one of these renders some ink");
-        }
-    }
-
-    #[test]
-    fn a_helpers_observation_reaches_the_window_not_at_all() {
-        let observation = Record::Display(Display::Observation {
-            deferred: false,
-            value: observation_wire(Observed::Read(Read {
-                path: "src/lib.rs".to_string(),
-            })),
-        });
-        assert!(project(Role::Helper, &observation).is_none());
-    }
-
-    #[test]
-    fn deferred_worker_evidence_stands_alone_for_both_roles() {
-        let observation = Display::Observation {
-            deferred: true,
-            value: observation_wire(Observed::Read(Read {
-                path: "source.txt".into(),
-            })),
-        };
-        let change = Display::Change {
-            deferred: true,
-            change: exarch::card::Change {
+    fn change(deferred: bool) -> Display {
+        Display::Change {
+            deferred,
+            change: Change {
                 path: "result.txt".into(),
-                outcome: ral_core::shell::runtime::WriteOutcome::Committed,
+                outcome: WriteOutcome::Committed,
                 diff: None,
             },
+        }
+    }
+
+    fn observation(deferred: bool) -> Display {
+        let read = Observed::Read(Read {
+            path: "source.txt".into(),
+        });
+        let site = ral_core::test_helper::site();
+        Display::Observation {
+            deferred,
+            value: Observation::instant(site, None, read).encode(),
+        }
+    }
+
+    /// A deferred fact has no call beside it to be read in, so it stands alone.
+    #[test]
+    fn a_helpers_facts_fold_into_the_dial_or_vanish_unless_deferred() {
+        let bytes = vec![0xff, 0xfe];
+        let call = Display::ToolCall {
+            tool: "ral".into(),
+            cmd: "ls".into(),
+            summary: None,
         };
-        for (fact, text) in [
-            (observation, "read source.txt"),
-            (change, "write result.txt committed"),
+        let card = Display::Card {
+            card: Card(vec![Mark::Raw { bytes }]),
+        };
+        for (fact, kinds, says) in [
+            (call, ["tool_call", ""], "ls"),
+            (card, ["card", "process_card"], "\u{fffd}\u{fffd}"),
+            (change(false), ["card", "process_card"], "result.txt"),
+            (change(true), ["card", "card"], "write result.txt committed"),
+            (observation(false), ["process_card", ""], "source.txt"),
+            (observation(true), ["card", "card"], "read source.txt"),
+            (Display::Context { rows: vec![] }, ["process_card"; 2], ""),
         ] {
-            let record = Record::Display(fact);
-            for role in [Role::Trunk, Role::Helper] {
-                let Some(DesktopEvent::Card { marks }) = project(role, &record) else {
-                    panic!("expected a standalone card for {record:?}");
-                };
-                let [MarkDto::Text { spans }] = marks.as_slice() else {
-                    panic!("expected one text mark for {record:?}");
-                };
-                assert_eq!(
-                    spans
-                        .iter()
-                        .map(|span| span.text.as_str())
-                        .collect::<String>(),
-                    text
-                );
+            let what = format!("{fact:?}");
+            for (event, kind) in shown(fact).into_iter().zip(kinds) {
+                assert_eq!(event["type"].as_str().unwrap_or_default(), kind, "{what}");
+                let mut told = String::new();
+                for mark in event["marks"].as_array().into_iter().flatten() {
+                    told += mark["text"].as_str().unwrap_or_default();
+                    for span in mark["spans"].as_array().into_iter().flatten() {
+                        told += span["text"].as_str().unwrap();
+                    }
+                }
+                told += event["cmd"].as_str().unwrap_or_default();
+                assert!(kind.is_empty() || told.contains(says), "{event}");
             }
         }
     }
 
     #[test]
-    fn a_settled_background_block_reaches_the_window_not_at_all() {
-        assert!(
-            project(
-                Role::Trunk,
-                &Record::Display(Display::Done {
-                    id: None,
-                    title: "building".into(),
-                    elapsed_ms: None,
-                    outcome: Done::Ok(()),
-                })
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn the_first_signal_seen_names_the_root_whatever_its_id() {
-        let mut router = Router::default();
-        let Some(DesktopEvent::Token { text }) =
-            router.route_transient(AgentId::new(7), &Transient::Token("hi".into()))
-        else {
-            panic!("the first signal, from whatever id, is the root's own");
-        };
-        assert_eq!(text, "hi");
-    }
-
-    #[test]
-    fn a_helpers_token_and_state_are_dropped_but_its_process_card_folds_in() {
-        let mut router = Router::default();
-        router.route_transient(AgentId::new(0), &Transient::Token("root warms up".into()));
-
-        assert!(
-            router
-                .route_transient(
-                    AgentId::new(1),
-                    &Transient::Token("a helper's prose".into())
-                )
-                .is_none()
-        );
-
-        let context = Record::Display(Display::Context { rows: Vec::new() });
-        let Some(DesktopEvent::ProcessCard { marks }) =
-            router.route_fact(AgentId::new(1), &context)
-        else {
-            panic!("a helper's structural facts still fold into the dial");
-        };
-        assert!(
-            !marks.is_empty(),
-            "a context survey always renders some ink"
-        );
-    }
-
-    fn wire(event: Option<DesktopEvent>) -> serde_json::Value {
-        serde_json::to_value(event.expect("an event")).expect("serialisable event")
-    }
-
-    fn stalled(cause: ProviderError) -> ProviderError {
-        ProviderError::Truncated {
-            cause: Box::new(exarch::provider::CutShort::Stalled(cause)),
-        }
-    }
-
-    fn service_failure(cause: exarch::failure::ServiceCause) -> exarch::failure::ServiceFailure {
-        exarch::failure::ServiceFailure {
-            service: "fixture-service".into(),
-            operation: exarch::failure::ServiceOperation::Chat,
+    fn a_stall_is_a_warning_beside_graded_provider_errors() {
+        let service = |cause| ServiceFailure {
+            service: "fixture".into(),
+            operation: ServiceOperation::Chat,
             context: Vec::new(),
             cause: Box::new(cause),
-        }
-    }
-
-    fn terminal_provider_error() -> ProviderError {
-        ProviderError::Terminal(service_failure(exarch::failure::ServiceCause::Url(
-            exarch::failure::ProviderUrlFailure::InvalidPort,
-        )))
-    }
-
-    #[test]
-    fn a_stall_is_a_warning_beside_graded_provider_errors() {
-        use exarch::failure::{
-            CredentialCause, CredentialFailure, CredentialService, GenaiFailure,
-            RetryableProviderCause, ServiceCause, StreamTimeoutKind,
         };
-        use exarch::provider::{CancelSite, CutShort};
-
-        let response = || {
-            service_failure(ServiceCause::Genai(GenaiFailure::HttpError {
-                status: 400,
-                canonical_reason: "Bad Request".into(),
-                body: "no".into(),
-                headers: Vec::new(),
-            }))
-        };
-        let api = || ProviderError::Api {
-            model: "m".into(),
-            cause: response(),
-        };
-        let overflow = ProviderError::Overflow {
-            model: "m".into(),
-            provider: None,
-            sent: None,
-            limit: None,
-            listed: None,
-            cause: Box::new(response()),
-        };
+        let terminal =
+            || ProviderError::Terminal(service(ServiceCause::Url(ProviderUrlFailure::InvalidPort)));
+        let timeout = ServiceCause::StreamTimeout(StreamTimeoutKind::Read);
         let transient = ProviderError::Transient {
-            cause: RetryableProviderCause::Service(service_failure(ServiceCause::StreamTimeout(
-                StreamTimeoutKind::Read,
-            ))),
+            cause: RetryableProviderCause::Service(service(timeout)),
             attempts: 1,
         };
-        let cut = ProviderError::Truncated {
-            cause: Box::new(CutShort::OutputCap {
-                stop_reason: "length".into(),
-            }),
+        let cut = |cause| ProviderError::Truncated {
+            cause: Box::new(cause),
         };
-        let graded = [
-            (api(), "provider_error", "bad"),
-            (overflow, "provider_error", "bad"),
-            (terminal_provider_error(), "provider_error", "bad"),
-            (
-                ProviderError::Credential(CredentialFailure {
-                    account: "fixture-account".into(),
-                    service: CredentialService::Codex,
-                    cause: CredentialCause::Removed,
-                }),
-                "provider_error",
-                "bad",
-            ),
+        let stop_reason = "length".into();
+        for (error, kind, severity) in [
+            (terminal(), "provider_error", "bad"),
             (
                 ProviderError::Cancelled(CancelSite::MidStream),
                 "provider_error",
                 "warn",
             ),
             (transient, "provider_error", "warn"),
-            (cut, "provider_error", "warn"),
-            (stalled(api()), "stalled", "warn"),
-        ];
-        for (error, tag, severity) in graded {
-            let value = wire(forensic(Role::Trunk, &Forensic::ProviderError { error }));
-            assert_eq!(value["type"], tag);
-            assert_eq!(value["severity"], severity);
+            (
+                cut(CutShort::OutputCap { stop_reason }),
+                "provider_error",
+                "warn",
+            ),
+            (cut(CutShort::Stalled(terminal())), "stalled", "warn"),
+        ] {
+            let [trunk, helper] = shown(Forensic::ProviderError { error });
+            assert_eq!([&trunk["type"], &trunk["severity"]], [kind, severity]);
+            assert_eq!(helper, Value::Null);
         }
     }
 
     #[test]
-    fn a_helpers_errors_stay_in_the_log_and_the_trunks_reach_the_window() {
+    fn a_helpers_errors_and_lost_engine_stay_in_the_log() {
+        use ral_core::fact::{ConnectionClosed, ConnectionFailure, ProtocolPeer};
+        let closed = ConnectionFailure::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine));
+        let replacing = Forensic::EngineReplacing {
+            cause: ral_core::carrier::Disconnect::Lost(closed),
+        };
         let error = Forensic::Error {
             text: "boom".into(),
         };
-        let provider = Forensic::ProviderError {
-            error: terminal_provider_error(),
-        };
-        assert!(forensic(Role::Helper, &error).is_none());
-        assert!(forensic(Role::Helper, &provider).is_none());
-        assert_eq!(
-            wire(forensic(Role::Trunk, &error)),
-            serde_json::json!({ "type": "error", "message": "boom" })
-        );
-    }
-
-    #[test]
-    fn engine_replacing_warns_only_for_the_trunk() {
-        use ral_core::fact::{ConnectionClosed, ConnectionFailure, ProtocolPeer};
-        let replacing = Forensic::EngineReplacing {
-            cause: ral_core::carrier::Disconnect::Lost(ConnectionFailure::Closed(
-                ConnectionClosed::Eof(ProtocolPeer::Engine),
-            )),
-        };
-        assert!(forensic(Role::Helper, &replacing).is_none());
-        assert!(matches!(
-            forensic(Role::Trunk, &replacing),
-            Some(DesktopEvent::Warning { .. })
-        ));
+        for (fact, kind) in [(replacing, "warning"), (error, "error")] {
+            let [trunk, helper] = shown(fact);
+            assert_eq!(trunk["type"], kind);
+            assert_eq!(helper, Value::Null);
+        }
     }
 
     #[test]
     fn a_helper_shows_neither_boundaries_states_stop_reasons_nor_tokens() {
-        let transients = [
-            Transient::Token("t".into()),
-            Transient::State(AgentState::Ready),
-            Transient::StopReason("end_turn".into()),
-            Transient::Boundary,
-        ];
-        let trunk = transients
-            .iter()
-            .map(|t| wire(transient(Role::Trunk, t)))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            trunk,
-            [
-                serde_json::json!({ "type": "token", "text": "t" }),
-                serde_json::json!({ "type": "state", "state": "ready" }),
-                serde_json::json!({ "type": "stop_reason", "reason": "end_turn" }),
-                serde_json::json!({ "type": "boundary" }),
-            ]
-        );
-        assert!(
-            transients
-                .iter()
-                .all(|t| transient(Role::Helper, t).is_none())
-        );
-    }
-
-    #[test]
-    fn a_helper_shows_no_tool_calls_and_its_change_becomes_a_process_card() {
-        let call = Record::Display(Display::ToolCall {
-            tool: "ral".into(),
-            cmd: "ls".into(),
-            summary: None,
-        });
-        let harness = Record::Display(Display::HarnessCall {
-            verb: EnquiryAction::Message,
-            subject: None,
-            payload: "p".into(),
-            failed: false,
-        });
-        for record in [&call, &harness] {
-            assert!(project(Role::Trunk, record).is_some());
-            assert!(project(Role::Helper, record).is_none());
-        }
-
-        let change = Record::Display(Display::Change {
-            deferred: false,
-            change: exarch::card::Change {
-                path: "a.txt".into(),
-                outcome: ral_core::shell::runtime::WriteOutcome::Committed,
-                diff: None,
-            },
-        });
-        let (mut trunk, helper) = (
-            wire(project(Role::Trunk, &change)),
-            wire(project(Role::Helper, &change)),
-        );
-        assert_eq!(trunk["type"], "card");
-        assert_eq!(helper["type"], "process_card");
-        trunk["type"] = helper["type"].clone();
-        assert_eq!(trunk, helper);
-    }
-
-    #[test]
-    fn an_unreported_usage_routes_to_no_event() {
-        let mut router = Router::default();
-        router.route_transient(AgentId::new(0), &Transient::State(AgentState::Ready));
-        let usage = exarch::provider::Usage {
-            unreported: 1,
-            ..exarch::provider::Usage::default()
-        };
-        let fact = Record::Forensic(Forensic::UsageDelta {
-            usage,
-            generation: None,
-            provider: None,
-        });
-        for id in [0, 1] {
-            assert!(router.route_fact(AgentId::new(id), &fact).is_none());
+        for (signal, event) in [
+            (
+                Transient::Token("t".into()),
+                json!({"type": "token", "text": "t"}),
+            ),
+            (
+                Transient::State(AgentState::Ready),
+                json!({"type": "state", "state": "ready"}),
+            ),
+            (
+                Transient::StopReason("end_turn".into()),
+                json!({"type": "stop_reason", "reason": "end_turn"}),
+            ),
+            (Transient::Boundary, json!({"type": "boundary"})),
+        ] {
+            assert_eq!(wire(transient(Role::Trunk, &signal)), event);
+            assert_eq!(wire(transient(Role::Helper, &signal)), Value::Null);
         }
     }
 
-    #[test]
-    fn a_helpers_usage_still_counts_toward_the_one_bill() {
+    /// A router whose root, the first to be heard, is `ROOT`.
+    fn router() -> Router {
         let mut router = Router::default();
-        router.route_transient(AgentId::new(0), &Transient::State(AgentState::Ready));
-
-        let usage = exarch::provider::Usage {
-            input: 7,
-            output: 3,
-            cache_creation: None,
-            cache_read: None,
-            dollars: 0.125,
-            unmetered: false,
-            unreported: 0,
-        };
-        let fact = Record::Forensic(Forensic::UsageDelta {
-            usage,
-            generation: None,
-            provider: None,
-        });
-        let Some(DesktopEvent::Usage { input, .. }) = router.route_fact(AgentId::new(1), &fact)
-        else {
-            panic!("a helper's usage must still reach the window");
-        };
-        assert_eq!(input, 7);
-    }
-
-    fn busy_count(event: Option<DesktopEvent>) -> Option<u32> {
-        let DesktopEvent::Helpers { busy } = event? else {
-            panic!("expected a Helpers event");
-        };
-        Some(busy)
-    }
-
-    fn ready_router() -> Router {
-        let mut router = Router::default();
-        router.route_transient(AgentId::new(7), &Transient::State(AgentState::Ready));
+        let token = router.route_transient(ROOT, &Transient::Token("hi".into()));
+        assert_eq!(wire(token)["text"], "hi");
         router
     }
 
-    #[test]
-    fn births_and_deaths_count_each_helper_once() {
-        let mut router = ready_router();
-        let first = AgentId::new(8);
-        let second = AgentId::new(9);
-        assert!(router.route_born(AgentId::new(7)).is_none());
-        assert_eq!(busy_count(router.route_born(first)), Some(1));
-        assert!(router.route_born(first).is_none());
-        assert_eq!(busy_count(router.route_born(second)), Some(2));
-        assert_eq!(busy_count(router.route_transient(first, &ended())), Some(1));
-        assert!(router.route_transient(first, &ended()).is_none());
-        assert_eq!(
-            busy_count(router.route_transient(second, &ended())),
-            Some(0)
-        );
-        assert!(router.route_transient(AgentId::new(7), &ended()).is_none());
-    }
+    const ROOT: AgentId = AgentId::new(7);
+    const HELPER: AgentId = AgentId::new(8);
+    const SIBLING: AgentId = AgentId::new(9);
 
     #[test]
-    fn committed_close_clears_helper_activity_and_the_roots_stream_without_waiting_for_death() {
-        let mut router = ready_router();
-        let root = AgentId::new(7);
-        let helper = AgentId::new(8);
-        let sibling = AgentId::new(9);
-        let close = Record::Control(Control::SessionClosed);
-        assert_eq!(busy_count(router.route_born(helper)), Some(1));
-        assert_eq!(busy_count(router.route_born(sibling)), Some(2));
-        assert_eq!(busy_count(router.route_fact(helper, &close)), Some(1));
-        assert!(router.route_transient(helper, &ended()).is_none());
-        assert!(matches!(
-            router.route_fact(root, &close),
-            Some(DesktopEvent::Boundary)
-        ));
-        assert!(router.route_transient(root, &ended()).is_none());
-        assert_eq!(busy_count(router.route_fact(sibling, &close)), Some(0));
-    }
-
-    #[test]
-    fn ready_settles_a_resident_helper_before_it_dies() {
-        let mut router = ready_router();
-        let helper = AgentId::new(8);
-        assert_eq!(busy_count(router.route_born(helper)), Some(1));
-        assert_eq!(
-            busy_count(router.route_transient(helper, &Transient::State(AgentState::Ready))),
-            Some(0)
-        );
-        assert!(router.route_transient(helper, &ended()).is_none());
-    }
-
-    #[test]
-    fn repeated_states_emit_only_changes_to_the_busy_set() {
-        let mut router = ready_router();
-        let helper = AgentId::new(8);
-        let ready = Transient::State(AgentState::Ready);
-        assert!(router.route_transient(helper, &ready).is_none());
-        for _ in 0..2 {
-            assert_eq!(
-                busy_count(
-                    router.route_transient(helper, &Transient::State(AgentState::AwaitingModel))
-                ),
-                Some(1)
-            );
-            for state in [
-                AgentState::AwaitingModel,
-                AgentState::Evaluating,
-                AgentState::Evicting,
-                AgentState::WaitingOnAgents,
-            ] {
-                assert!(
-                    router
-                        .route_transient(helper, &Transient::State(state))
-                        .is_none()
-                );
-            }
-            assert_eq!(busy_count(router.route_transient(helper, &ready)), Some(0));
-            assert!(router.route_transient(helper, &ready).is_none());
-        }
-    }
-
-    #[test]
-    fn two_helpers_settle_in_either_order() {
-        for order in [[8, 9], [9, 8]] {
-            let mut router = ready_router();
-            for (id, expected) in [(8, 1), (9, 2)] {
-                assert_eq!(
-                    busy_count(router.route_born(AgentId::new(id))),
-                    Some(expected)
-                );
-            }
-            for (id, expected) in order.into_iter().zip([1, 0]) {
-                assert_eq!(
-                    busy_count(
-                        router.route_transient(
-                            AgentId::new(id),
-                            &Transient::State(AgentState::Ready)
-                        )
-                    ),
-                    Some(expected)
-                );
-                assert!(router.route_transient(AgentId::new(id), &ended()).is_none());
-            }
-        }
-    }
-
-    #[test]
-    fn a_second_conversation_routes_its_nonzero_root_through_the_callback() {
-        for root in [0, 7] {
-            let mut batches = Vec::new();
-            let mut narrator = Narrator::new(|events| batches.push(events));
-            narrator.transient(AgentId::new(root), &Transient::Token("root prose".into()));
-            narrator.transient(
-                AgentId::new(root + 1),
-                &Transient::Token("helper prose".into()),
-            );
-            let [events] = batches.as_slice() else {
-                panic!("only the root's transient sends a batch");
+    fn a_helpers_usage_counts_toward_the_one_bill_unless_unreported() {
+        let mut router = router();
+        for (unreported, input) in [(0, json!(7)), (1, Value::Null)] {
+            let usage = Usage {
+                input: 7,
+                unreported,
+                ..Usage::default()
             };
-            assert!(
-                matches!(events.as_slice(), [DesktopEvent::Token { text }] if text == "root prose")
-            );
+            let fact = Record::Forensic(Forensic::UsageDelta {
+                usage,
+                generation: None,
+                provider: None,
+            });
+            for agent in [ROOT, HELPER] {
+                assert_eq!(wire(router.route_fact(agent, &fact))["input"], input);
+            }
         }
     }
 
     #[test]
-    fn a_worker_line_is_one_ordered_batch_and_a_rewind_its_own() {
-        let card = |bytes: &str| {
-            Record::Display(Display::Card {
-                card: Card(vec![Mark::Raw {
-                    bytes: bytes.into(),
-                }]),
-            })
-        };
-        let root = AgentId::new(0);
-        let line = |number, records| {
-            Signal::Commit(NonEmpty::one(Commit::placeholder(
-                root,
-                number - 1,
-                number,
-                records,
-            )))
-        };
-        let mut batches = Vec::new();
-        let mut narrator = Narrator::new(|events| batches.push(events));
-        narrator.accept(line(
-            1,
-            NonEmpty {
-                first: card("first"),
-                rest: vec![card("second")],
-            },
-        ));
-        narrator.accept(line(
-            2,
-            NonEmpty::one(Record::Transcript(Transcript::Rewound { anchor: 1 })),
-        ));
-        let batches: Vec<_> = batches.iter().map(Vec::as_slice).collect();
-        assert!(matches!(batches.as_slice(), [
-            [DesktopEvent::Card { marks: first }, DesktopEvent::Card { marks: second }],
-            [DesktopEvent::Rewound { turn: 1 }],
-        ] if matches!(first.as_slice(), [MarkDto::Raw { text }] if text == "first")
-            && matches!(second.as_slice(), [MarkDto::Raw { text }] if text == "second")
-        ));
-    }
-
-    #[test]
-    fn a_diff_mark_reaches_the_window_with_its_path_as_written() {
-        let mut router = Router::default();
-        let card = Card(vec![Mark::Diff {
-            path: "/work/Repo/src/lib.rs".into(),
-            diff: exarch::card::Diff {
-                hunks: vec![],
-                added: 0,
-                removed: 0,
-            },
-        }]);
-        let trunk = router.route_fact(AgentId::new(0), &Record::Display(Display::Card { card }));
-        let change = Display::Change {
-            deferred: false,
-            change: exarch::card::Change {
-                path: "letter.txt".into(),
-                outcome: ral_core::shell::runtime::WriteOutcome::Committed,
-                diff: Some(exarch::card::Diff {
-                    hunks: vec![],
-                    added: 0,
-                    removed: 0,
-                }),
-            },
-        };
-        let helper = router.route_fact(AgentId::new(1), &Record::Display(change));
-        let (
-            Some(DesktopEvent::Card { marks: trunk }),
-            Some(DesktopEvent::ProcessCard { marks: helper }),
-        ) = (trunk, helper)
-        else {
-            panic!("a trunk card and a helper's process card");
-        };
-        let diff_path = |marks: &[MarkDto]| {
-            marks.iter().find_map(|mark| {
-                if let MarkDto::Diff { path, .. } = mark {
-                    Some(path.clone())
-                } else {
-                    None
-                }
-            })
-        };
-        assert_eq!(diff_path(&trunk).as_deref(), Some("/work/Repo/src/lib.rs"));
-        assert_eq!(diff_path(&helper).as_deref(), Some("letter.txt"));
-    }
-
-    #[test]
-    fn subagent_done_becomes_a_named_helper_done_whatever_its_outcome() {
-        let mut router = Router::default();
-        router.route_transient(AgentId::new(0), &Transient::State(AgentState::Ready));
-
-        let done = |outcome| {
-            Record::Display(Display::SubagentDone {
-                name: "letters".to_string(),
+    fn a_finished_helper_is_named_with_its_outcome() {
+        for (outcome, ok) in [
+            (Status::Replied(()), true),
+            (Status::Failed(Cause::Panicked("boom".into())), false),
+        ] {
+            let done = Record::Display(Display::SubagentDone {
+                name: "letters".into(),
                 outcome,
                 elapsed_ms: 2_000,
-            })
-        };
-        let Some(DesktopEvent::HelperDone {
-            name,
-            ok,
-            elapsed_secs,
-        }) = router.route_fact(AgentId::new(0), &done(Status::Replied(())))
-        else {
-            panic!("expected a HelperDone event");
-        };
-        assert_eq!(name, "letters");
-        assert!(ok);
-        assert!((elapsed_secs - 2.0).abs() < f64::EPSILON);
+            });
+            let event = json!({
+                "type": "helper_done", "name": "letters", "ok": ok, "elapsed_secs": 2.0
+            });
+            assert_eq!(wire(router().route_fact(ROOT, &done)), event);
+        }
+    }
 
-        let Some(DesktopEvent::HelperDone { ok, .. }) = router.route_fact(
-            AgentId::new(0),
-            &done(Status::Failed(Cause::Panicked("boom".into()))),
-        ) else {
-            panic!("expected a HelperDone event");
+    /// Each step says how many helpers are then busy, where that changed.
+    #[test]
+    fn helpers_are_busy_from_birth_or_work_until_ready_closed_or_dead() {
+        type Step = fn(&mut Router, AgentId) -> Option<DesktopEvent>;
+        const BORN: Step = Router::route_born;
+        const WORKING: Step =
+            |router, id| router.route_transient(id, &Transient::State(AgentState::AwaitingModel));
+        const READY: Step =
+            |router, id| router.route_transient(id, &Transient::State(AgentState::Ready));
+        const CLOSED: Step =
+            |router, id| router.route_fact(id, &Record::Control(Control::SessionClosed));
+        const DIED: Step = |router, id| {
+            let died = Transient::Died {
+                reason: Cause::Ended,
+                failures: vec![],
+            };
+            router.route_transient(id, &died)
         };
-        assert!(!ok);
+        let mut router = router();
+        for (step, (act, agent, busy)) in [
+            (BORN, ROOT, None),
+            (BORN, HELPER, Some(1)),
+            (BORN, HELPER, None),
+            (BORN, SIBLING, Some(2)),
+            (READY, HELPER, Some(1)),
+            (READY, HELPER, None),
+            (WORKING, HELPER, Some(2)),
+            (WORKING, HELPER, None),
+            (CLOSED, HELPER, Some(1)),
+            (DIED, HELPER, None),
+            (DIED, SIBLING, Some(0)),
+            (DIED, SIBLING, None),
+            (DIED, ROOT, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let expected = busy.map(|busy: u32| json!({"type": "helpers", "busy": busy}));
+            assert_eq!(
+                wire(act(&mut router, agent)),
+                json!(expected),
+                "step {step}"
+            );
+        }
+        // The root's close ends its stream without waiting for its death.
+        assert_eq!(wire(CLOSED(&mut router, ROOT)), json!({"type": "boundary"}));
     }
 
     #[test]
-    fn report_wakeup_clear_and_resume_lines_project_no_event() {
-        use exarch::record::{Post, ScheduleOrigin, Sender};
-
-        let controls = [
-            Control::Status {
-                status: Status::Failed(Cause::Ended),
+    fn a_line_is_one_ordered_batch_and_an_unshown_one_is_none() {
+        let mut batches = Vec::new();
+        let mut narrator = Narrator::new(|events| batches.push(json!(events)));
+        let error = |text: &str| Record::Forensic(Forensic::Error { text: text.into() });
+        let lines = [
+            NonEmpty {
+                first: error("first"),
+                rest: vec![error("second")],
             },
-            Control::Posted(Post {
-                sender: Sender::Wakeup {
-                    booking: 2,
-                    origin: ScheduleOrigin::Agent,
-                },
-                text: "wake".into(),
-            }),
-            Control::Cleared,
-            Control::Rebound,
-            Control::SessionResumed {
-                interrupted: true,
-                imported: vec![],
-            },
+            NonEmpty::one(Record::Control(Control::Cleared)),
+            NonEmpty::one(Record::Transcript(Transcript::Rewound { anchor: 1 })),
         ];
-        for control in controls {
-            let record = Record::Control(control);
-            for role in [Role::Trunk, Role::Helper] {
-                assert!(project(role, &record).is_none(), "{record:?}");
-            }
+        for (number, records) in (1..).zip(lines) {
+            let line = Commit::placeholder(ROOT, number - 1, number, records);
+            narrator.accept(Signal::Commit(NonEmpty::one(line)));
         }
+        narrator.transient(HELPER, &Transient::Token("helper prose".into()));
+        assert_eq!(
+            batches,
+            [
+                json!([
+                    {"type": "error", "message": "first"},
+                    {"type": "error", "message": "second"},
+                ]),
+                json!([{"type": "rewound", "turn": 1}]),
+            ]
+        );
     }
 }

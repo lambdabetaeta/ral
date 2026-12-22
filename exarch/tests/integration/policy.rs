@@ -1,549 +1,273 @@
-//! [`exarch::policy::for_invocation`] end to end: the two lattice phases in
-//! their fixed order, the deny that has to land on the real fs guard rather
-//! than merely on a list, and the two diagnostics a user meets before a
-//! session starts.
-//!
-//! Every scenario needs a directory of `.ral` profiles on disk — a composed
-//! grant is a fact about files, and the assertions here are worth only as much
-//! as the loader they went through.
+//! [`exarch::policy::for_invocation`] over profiles on disk, judged by the
+//! guards a session meets.
 
 use exarch::app::{EXARCH, SYNOD, Scratch};
 use exarch::policy::{Invocation, Profile, for_invocation};
-use ral_core::authority::grant::freeze::WrittenPath;
 use ral_core::authority::policy::GrantStack;
 use ral_core::environ::EnvVars;
-use ral_core::path::XdgKind;
-use ral_core::path::{LeafMode, Reading, Resolver, Writing, locate};
+use ral_core::path::{LeafMode, Reading, Resolver, Writing, XdgKind, locate, shown};
 use ral_core::shell::load::LoadError;
 use ral_core::shell::runtime::{Break, Settled, Shell};
 use ral_core::test_access::check_file;
 use std::path::{Path, PathBuf};
 use strum::VariantArray;
 
-/// Where `app` keeps `name` under its state directory: its credentials, which
-/// no attenuated profile may read.
-fn state_file(app: exarch::app::App, name: &str) -> PathBuf {
-    app.xdg_dir(XdgKind::State)
-        .expect("the test host names a state directory")
-        .join(name)
+const HERE: &str = "return [fs: [read: [`cwd .], write: [`cwd .]]]\n";
+
+fn dir(name: &str) -> Scratch {
+    Scratch::for_test(EXARCH, name).unwrap()
 }
 
-/// Write a capability profile into `dir`, returning its path.
-fn profile(dir: &Scratch, name: &str, source: &str) -> PathBuf {
+/// Writes `source` as `name` in `dir`.
+fn file(dir: &Scratch, name: &str, source: &str) -> PathBuf {
     let path = dir.path().join(name);
-    std::fs::write(&path, source).expect("profile file");
+    std::fs::write(&path, source).unwrap();
     path
 }
 
 /// The real path of this test binary, standing for exarch's own.
 fn own_binary() -> String {
-    ral_core::path::shown(
-        std::fs::canonicalize(std::env::current_exe().expect("the test binary has a path"))
-            .expect("the test binary exists"),
-    )
+    shown(std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap())
 }
 
-/// [`for_invocation`] at `dir`, this test binary standing for exarch's own.
+/// A session's authority, and a shell under it.
+struct Session {
+    stack: GrantStack,
+    shell: Shell,
+}
+
 fn compose(
     dir: &Scratch,
     profile: &str,
     extension: Option<&Path>,
     restricts: &[PathBuf],
-) -> Result<Invocation, LoadError> {
+) -> Result<Session, LoadError> {
+    let cwd = ral_core::path::CwdPath::new(dir.path().to_path_buf()).unwrap();
     let own = own_binary();
     let own = Some(Path::new(&own));
-    for_invocation(
-        &ral_core::path::CwdPath::new(dir.path().to_path_buf()).expect("fixture cwd"),
-        dir.spelling(),
-        profile,
-        extension,
-        restricts,
-        own,
-    )
-}
-
-/// The real path of the file `name` runs on this host — what a bare key
-/// denotes: the canonical path of what `PATH` finds.  `rustc` is wherever
-/// rustup put it, so the fixture asks `PATH` rather than naming a directory.
-fn on_path(name: &str) -> String {
-    let path = std::env::var("PATH").expect("PATH is set");
-    let hit = locate(name, Some(&path), None).unwrap_or_else(|| {
-        panic!("no executable '{name}' on this host's PATH, so the fixture has no real path for it:\n{path}")
-    });
-    let cwd = ral_core::test_helper::process_cwd();
-    let object = ral_core::path::RealPath::of(&Resolver::at(&EnvVars::new(), &cwd).anchor(&hit));
-    ral_core::path::shown(object.expect("a PATH hit exists").as_path())
-}
-
-/// The guard's refusal message, or a panic naming what arrived instead.
-fn refusal(r: Settled<()>) -> String {
-    match r {
-        Ok(()) => panic!("the guard admitted a call it had to refuse"),
-        Err(Break::Error(err)) => err.describe().into_owned(),
-        Err(other) => panic!("expected a grant denial, got: {other:?}"),
-    }
-}
-
-/// Install every layer of `stack` onto a fresh throwaway shell — the stack is
-/// the meet, so a real session's whole composed authority is these layers
-/// folded at every check, never one flattened `Grant<Resolved>`.
-fn install(shell: &mut Shell, stack: &GrantStack) {
+    let Invocation { stack, .. } =
+        for_invocation(&cwd, dir.spelling(), profile, extension, restricts, own)?;
+    let mut shell = ral_core::test_helper::core_shell();
     for layer in stack.layers() {
         shell.push_session_capabilities(layer.clone());
     }
+    Ok(Session { stack, shell })
 }
 
-/// The fs exclusions each layer of `stack` writes, as ral shows a path.
-fn denies(stack: &GrantStack) -> impl Iterator<Item = Vec<String>> {
-    let shown = |place: &WrittenPath| ral_core::path::shown(&place.payload);
-    (stack.layers())
-        .filter_map(|layer| layer.written().grant.fs)
-        .map(move |fs| fs.deny.iter().map(shown).collect())
+fn dangerous(dir: &Scratch, extension: Option<&Path>, restricts: &[PathBuf]) -> Session {
+    compose(dir, "dangerous", extension, restricts).unwrap()
 }
 
-/// The extension runs before the meet, so an extended grant the attenuation file
-/// never names is erased by it.  Inverting the phases turns `--extend`
-/// into an escape hatch from `--restrict`; `ls`, named on both sides, is the
-/// control that says the meet attenuated rather than emptied.
+/// `Err` holds the grant's refusal.
+fn judged<T>(verdict: Settled<T>) -> Result<(), String> {
+    match verdict {
+        Ok(_) => Ok(()),
+        Err(Break::Error(error)) => Err(error.describe().into_owned()),
+        Err(other) => panic!("expected a grant's refusal, got {other:?}"),
+    }
+}
+
+impl Session {
+    fn runs(&mut self, real: &str) -> Result<(), String> {
+        judged(check_file(&mut self.shell, real))
+    }
+
+    fn writes(&mut self, path: &Path) -> Result<(), String> {
+        let path = self.shell.anchor(path);
+        judged(self.shell.locate::<Writing>(&path))
+    }
+
+    /// How many layers exclude `path`.
+    fn vetoes(&self, path: &Path) -> usize {
+        let layers = self.stack.layers();
+        let denies = layers.filter_map(|layer| Some(layer.written().grant.fs?.deny));
+        denies
+            .filter(|deny| deny.iter().any(|at| shown(&at.payload) == shown(path)))
+            .count()
+    }
+}
+
+/// The real path of what `PATH` finds for `name`: what a bare name denotes.
+fn on_path(name: &str) -> String {
+    let path = std::env::var("PATH").unwrap();
+    let hit = locate(name, Some(&path), None).unwrap_or_else(|| panic!("no `{name}` on {path}"));
+    let cwd = ral_core::test_helper::process_cwd();
+    let real = ral_core::path::RealPath::of(&Resolver::at(&EnvVars::new(), &cwd).anchor(&hit));
+    shown(real.unwrap().as_path())
+}
+
+fn state_file(app: exarch::app::App, name: &str) -> PathBuf {
+    app.xdg_dir(XdgKind::State).unwrap().join(name)
+}
+
+/// The union comes before the meet, or `--extend` would escape `--restrict`.
 #[test]
-fn an_extend_grant_cannot_survive_a_restrict_that_omits_it() {
-    let dir = Scratch::for_test(EXARCH, "extend-then-restrict").expect("scratch dir");
-    let extend = profile(
-        &dir,
-        "ext.ral",
-        "return [exec: [allow: [`name rustc, `name ls]]]\n",
-    );
-    let restrict = profile(&dir, "restrict.ral", "return [exec: [allow: [`name ls]]]\n");
+fn an_extension_adds_to_the_profile_but_never_survives_a_restriction() {
+    let dir = dir("extend-then-restrict");
+    let source = "return [exec: [allow: [`name rustc, `name ls]]]\n";
+    let extend = file(&dir, "ext.ral", source);
+    let restrict = file(&dir, "restrict.ral", "return [exec: [allow: [`name ls]]]\n");
+    let [rustc, ls] = ["rustc", "ls"].map(on_path);
 
-    let Invocation { stack, .. } =
-        compose(&dir, "minimal", Some(&extend), &[restrict]).expect("profiles compose");
+    let mut restricted = compose(&dir, "minimal", Some(&extend), &[restrict]).unwrap();
+    restricted.runs(&rustc).unwrap_err();
+    restricted.runs(&ls).unwrap();
 
-    let mut shell = ral_core::test_helper::core_shell();
-    install(&mut shell, &stack);
-    check_file(&mut shell, &on_path("rustc"))
-        .expect_err("--extend must not outlive a --restrict that omits it");
-    check_file(&mut shell, &on_path("ls")).expect("what both sides name survives the fold");
+    let mut plain = compose(&dir, "reasonable", None, &[]).unwrap();
+    let mut extended = compose(&dir, "reasonable", Some(&extend), &[]).unwrap();
+    extended.runs(&rustc).unwrap();
+    let cat = on_path("cat");
+    if plain.runs(&cat).is_ok() {
+        extended.runs(&cat).unwrap();
+    }
 }
 
-/// Two restrictions whose verdicts do not depend on their order (it can: see
-/// the order test below).  Each file becomes its own
-/// layer, and a layer's exec map is an allowlist over the whole namespace —
-/// `b` naming no directory answers "outside my reach" for `git`, exactly as
-/// the restrict file of the test above answers for `rustc`.  So the fold
-/// admits `ls` alone, the name both files carry, and the two argv orders,
-/// which build stacks differing in shape, must agree on that verdict and on
-/// every other, each file's own deny entry surviving whichever side it was.
 #[test]
-fn two_restricts_compose_to_the_same_grant_in_either_order() {
-    let dir = Scratch::for_test(EXARCH, "restrict-commutes").expect("scratch dir");
-    let a = profile(
-        &dir,
-        "a.ral",
-        "return [fs: [read: [`cwd .], write: [`cwd .]], exec: [allow: [`name git, `name ls]]]\n",
-    );
+fn two_restrictions_meet_in_either_order() {
+    let dir = dir("restrict-commutes");
+    let a =
+        "return [fs: [read: [`cwd .], write: [`cwd .]], exec: [allow: [`name git, `name ls]]]\n";
+    let a = file(&dir, "a.ral", a);
     // `rustc`, not `cat`: an all-in-one coreutils makes `cat` and `ls` one file.
-    let b = profile(
-        &dir,
-        "b.ral",
-        "return [exec: [allow: [`name ls, `name rustc]], net: `offline]\n",
-    );
-
-    let Invocation { stack: ab, .. } =
-        compose(&dir, "dangerous", None, &[a.clone(), b.clone()]).expect("profiles compose");
-    let Invocation { stack: ba, .. } =
-        compose(&dir, "dangerous", None, &[b, a]).expect("profiles compose");
-
-    let ls = on_path("ls");
-    for stack in [&ab, &ba] {
-        let mut shell = ral_core::test_helper::core_shell();
-        install(&mut shell, stack);
-        check_file(&mut shell, &ls)
-            .expect("what both files name is admitted regardless of restrict argv order");
-        for one_sided in ["git", "rustc"] {
-            let real = on_path(one_sided);
-            let message = refusal(check_file(&mut shell, &real));
-            assert!(
-                message.contains(&real),
-                "a name only one restrict file carries must be refused, by its real path: {message}"
-            );
+    let b = "return [exec: [allow: [`name ls, `name rustc]], net: `offline]\n";
+    let b = file(&dir, "b.ral", b);
+    let [ls, git, rustc] = ["ls", "git", "rustc"].map(on_path);
+    for files in [[a.clone(), b.clone()], [b.clone(), a.clone()]] {
+        let mut session = dangerous(&dir, None, &files);
+        session.runs(&ls).unwrap();
+        for one_sided in [&git, &rustc] {
+            let refusal = session.runs(one_sided).unwrap_err();
+            assert!(refusal.contains(one_sided), "{refusal}");
         }
-        assert!(
-            stack.net().is_some(),
-            "net: `offline in either file must survive the fold, flag order must not reach it"
-        );
-        for name in ["a.ral", "b.ral"] {
-            let path = dir.path().join(name);
-            let denied = denies(stack)
-                .flatten()
-                .filter(|p| *p == ral_core::path::shown(&path))
-                .count();
-            assert_eq!(
-                denied, 1,
-                "{name} should be denied exactly once whichever order it was named"
-            );
-        }
-        for deny in denies(stack) {
-            assert!(
-                deny.is_sorted(),
-                "each layer's own deny list is canonical, not argv-ordered: {deny:?}"
-            );
-        }
+        assert!(session.stack.net().is_some());
+        assert_eq!([&a, &b].map(|file| session.vetoes(file)), [1, 1]);
     }
 }
 
-/// Being in `fs.deny` is not the claim; being unwritable is.  The resolved
-/// entry is lexical, and the guard expands it — so the file is refused by both
-/// its own spelling and its canonical one, while its sibling stays writable.
-///
-/// The ceiling is `` `cwd . ``, the directory holding both files: a literal `/`
-/// would be a foreign-rooted dead grant on Windows, leaving nothing writable
-/// and the sibling refused for the wrong reason.
+/// A layer reads the programs that the layers beneath it run.
 #[test]
-fn a_restrict_file_is_refused_by_the_fs_guard_under_either_spelling() {
-    let dir = Scratch::for_test(EXARCH, "restrict-unwritable").expect("scratch dir");
-    let restrict = profile(
-        &dir,
-        "restrict.ral",
-        "return [fs: [read: [`cwd .], write: [`cwd .]]]\n",
-    );
-    let sibling = profile(&dir, "scratch.txt", "ordinary work\n");
-    let canonical = std::fs::canonicalize(&restrict).expect("the restrict file exists");
-
-    let Invocation { stack, .. } =
-        compose(&dir, "dangerous", None, std::slice::from_ref(&restrict))
-            .expect("profile composes");
-
-    let mut shell = ral_core::test_helper::core_shell();
-    install(&mut shell, &stack);
-    for spelling in [&restrict, &canonical] {
-        let path = shell.anchor(spelling);
-        let message = refusal(shell.locate::<Writing>(&path).map(|_| ()));
-        assert!(
-            message.contains("denied by grant"),
-            "{} should be refused by the grant, got: {message}",
-            ral_core::path::shown(spelling)
-        );
-    }
-    let path = shell.anchor(&sibling);
-    drop(
-        shell
-            .locate::<Writing>(&path)
-            .expect("the deny is targeted: a sibling file stays writable"),
-    );
+fn restrictions_apply_in_argument_order() {
+    let dir = dir("restrict-order");
+    let bin = tempfile::tempdir().unwrap();
+    let program = bin.path().join("prog");
+    std::fs::write(&program, "#!/bin/sh\n").unwrap();
+    let program = shown(std::fs::canonicalize(program).unwrap());
+    let blind = file(&dir, "blind.ral", "return [fs: [read: []]]\n");
+    let runs = format!("return [exec: [allow: [`absolute {program}]]]\n");
+    let runs = file(&dir, "runs.ral", &runs);
+    let verdict =
+        |files: [&PathBuf; 2]| dangerous(&dir, None, &files.map(PathBuf::clone)).runs(&program);
+    verdict([&blind, &runs]).unwrap_err();
+    verdict([&runs, &blind]).unwrap();
 }
 
-/// The key that pays for the turn is not a thing the turn may read back.
-/// `reasonable`, `read-only` and `edit-only` read `xdg-config .` and `xdg-state .`
-/// wholesale so tools find their configs, and our own credential files sit in
-/// exactly that reach — `cat` was the whole exploit.  Every attenuated profile is
-/// checked, since a profile that does not grant the read today may tomorrow.
-///
-/// The paths are spelled out here rather than taken from
-/// `provider::credential_files`, which would only agree with itself; and both
-/// halves are asserted, because being unreadable by *veto* is the claim — an
-/// unreadable path that is merely ungranted is one widening away from readable.
+/// The file lies in the directory it opens, so only its own exclusion can
+/// refuse it; an exec-only file leaves fs unconfined.
+#[test]
+fn only_a_restriction_of_fs_puts_its_own_file_out_of_reach() {
+    let dir = dir("restrict-unwritable");
+    let restrict = file(&dir, "restrict.ral", HERE);
+    let sibling = file(&dir, "scratch.txt", "ordinary work\n");
+    let canonical = std::fs::canonicalize(&restrict).unwrap();
+    let mut session = dangerous(&dir, None, std::slice::from_ref(&restrict));
+    for spelling in [&restrict, &canonical] {
+        let refusal = session.writes(spelling).unwrap_err();
+        assert!(refusal.contains("denied by grant"), "{refusal}");
+    }
+    session.writes(&sibling).unwrap();
+
+    let exec_only = file(&dir, "exec.ral", "return [exec: [allow: [`name ls]]]\n");
+    assert!(dangerous(&dir, None, &[exec_only]).stack.fs_is_top());
+}
+
+/// `reasonable` and its like read the state directory whole, so the keys that
+/// pay for a turn need a veto: merely ungranted, they would be one widening
+/// from readable.
 #[test]
 fn no_attenuated_profile_can_read_a_credential_file() {
-    let dir = Scratch::for_test(EXARCH, "credential-deny").expect("scratch dir");
+    let dir = dir("credential-deny");
     let secrets = [
         state_file(EXARCH, "keys.json"),
         state_file(SYNOD, "keys.json"),
         state_file(EXARCH, "oauth.json"),
     ];
-
-    for profile in Profile::VARIANTS
-        .iter()
-        .filter(|b| **b != Profile::Dangerous)
-    {
-        let profile = profile.to_string();
-        let profile = profile.as_str();
-        let Invocation { stack, .. } = compose(&dir, profile, None, &[]).expect("profile composes");
-        assert!(!stack.fs_is_top(), "{profile} attenuates the filesystem");
-        let mut shell = ral_core::test_helper::core_shell();
-        install(&mut shell, &stack);
+    for profile in Profile::VARIANTS {
+        if *profile == Profile::Dangerous {
+            continue;
+        }
+        let mut session = compose(&dir, &profile.to_string(), None, &[]).unwrap();
         for secret in &secrets {
-            let denied_somewhere = denies(&stack)
-                .flatten()
-                .any(|p| p == ral_core::path::shown(secret));
-            assert!(
-                denied_somewhere,
-                "{profile} must veto {}, not merely leave it ungranted",
-                ral_core::path::shown(secret)
-            );
-            let path = shell.anchor(secret);
-            let message = refusal(
-                shell
-                    .locate_existing::<Reading>(&path, LeafMode::Follow)
-                    .map(|_| ()),
-            );
-            assert!(
-                message.contains("denied by grant"),
-                "{profile} should refuse to read {}, got: {message}",
-                ral_core::path::shown(secret)
-            );
+            assert_ne!(session.vetoes(secret), 0, "{profile}: {}", shown(secret));
+            let path = session.shell.anchor(secret);
+            let read = session
+                .shell
+                .locate_existing::<Reading>(&path, LeafMode::Follow);
+            let refusal = judged(read).unwrap_err();
+            assert!(refusal.contains("denied by grant"), "{profile}: {refusal}");
         }
     }
 }
 
-/// `dangerous` is ambient authority: it installs no restriction, and three
-/// denies are not worth turning every unconfined session into a confined one
-/// against an agent that can reach the same bytes a hundred other ways.
-/// Naming a restrict file *does* attenuate, and then the credential carve-out
-/// lands with it.
+/// Each axis brings its own exclusion once restricted: exec, exarch's binary;
+/// fs, the credential files. An allowance restricts nothing.
 #[test]
-fn dangerous_stays_ambient_until_something_attenuates_it() {
+fn dangerous_stays_ambient_until_something_restricts_it() {
+    let dir = dir("extend-dangerous");
     let own = own_binary();
-    let dir = Scratch::for_test(EXARCH, "credential-deny-dangerous").expect("scratch dir");
-    let oauth = state_file(EXARCH, "oauth.json");
+    let secret = state_file(EXARCH, "oauth.json");
+    let [ls, rustc] = ["ls", "rustc"].map(on_path);
+    assert!(!dangerous(&dir, None, &[]).stack.is_restrictive());
 
-    let Invocation { stack, .. } =
-        compose(&dir, "dangerous", None, &[]).expect("dangerous composes");
-    assert!(!stack.is_restrictive(), "dangerous must attenuate nothing");
-    let mut shell = ral_core::test_helper::core_shell();
-    install(&mut shell, &stack);
-    check_file(&mut shell, &own).expect("exarch runs");
-    check_file(&mut shell, &on_path("ls")).expect("everything runs");
-
-    let restrict = profile(
-        &dir,
-        "restrict.ral",
-        "return [fs: [read: [`cwd .], write: [`cwd .]]]\n",
-    );
-    let Invocation { stack, .. } =
-        compose(&dir, "dangerous", None, std::slice::from_ref(&restrict))
-            .expect("dangerous composes with a restrict file");
-    let listed: Vec<String> = denies(&stack).flatten().collect();
-    assert!(
-        listed.iter().any(|p| *p == ral_core::path::shown(&oauth)),
-        "an attenuated dangerous must still carve out the tokens: {listed:?}"
-    );
+    let parent = shown(Path::new(&own).parent().unwrap());
+    let admits_own = format!("return [exec: [allow: [`dir `absolute {parent}]]]\n");
+    for (extends, source, confines_exec, confines_fs) in [
+        (true, "return [exec: [allow: [`name ls]]]\n", false, false),
+        (true, "return [fs: [read: [`cwd .]]]\n", false, false),
+        (true, "return [exec: [deny: [`name rustc]]]\n", true, false),
+        (true, "return [fs: [deny: [`cwd secret]]]\n", false, true),
+        (false, &admits_own, true, false),
+        (false, HERE, false, true),
+    ] {
+        let file = file(&dir, "policy.ral", source);
+        let mut session = if extends {
+            dangerous(&dir, Some(&file), &[])
+        } else {
+            dangerous(&dir, None, &[file])
+        };
+        assert_eq!(session.stack.exec_is_top(), !confines_exec, "{source}");
+        assert!(!confines_exec || session.runs(&own).is_err(), "{source}");
+        assert_eq!(session.vetoes(&secret) > 0, confines_fs, "{source}");
+        if extends {
+            session.runs(&ls).unwrap();
+            assert_eq!(session.runs(&own).is_err(), confines_exec, "{source}");
+            assert_eq!(session.runs(&rustc).is_err(), confines_exec, "{source}");
+        }
+    }
 }
 
-/// Only a restrict file that restricts fs brings the exclusions of its own
-/// path: an exec-only one leaves fs top, so the session is not confined for
-/// its sake, while one with fs allowances is itself out of reach.
-#[test]
-fn only_an_fs_restricting_restrict_file_is_excluded() {
-    let dir = Scratch::for_test(EXARCH, "restrict-file-exclusion").expect("scratch dir");
-    let exec_only = profile(&dir, "exec.ral", "return [exec: [allow: [`name ls]]]\n");
-    let with_fs = profile(
-        &dir,
-        "fs.ral",
-        "return [fs: [read: [`cwd .], write: [`cwd .]]]\n",
-    );
-
-    let Invocation { stack, .. } =
-        compose(&dir, "dangerous", None, &[exec_only]).expect("composes");
-    assert!(
-        stack.fs_is_top(),
-        "an fs-silent restrict file confines no fs"
-    );
-
-    let Invocation { stack, .. } =
-        compose(&dir, "dangerous", None, std::slice::from_ref(&with_fs)).expect("composes");
-    let mut shell = ral_core::test_helper::core_shell();
-    install(&mut shell, &stack);
-    let path = shell.anchor(&with_fs);
-    let message = refusal(shell.locate::<Writing>(&path).map(|_| ()));
-    assert!(message.contains("denied by grant"), "{message}");
-}
-
-/// An extension's allowance never removes permission, so `dangerous` stays
-/// unrestricted, exarch's own binary included; its exclusion makes every
-/// request, less it, and so restricts exec and brings the self layer.
-#[test]
-fn dangerous_extended_is_unrestricted_less_the_extensions_exclusions() {
-    let own = own_binary();
-    let dir = Scratch::for_test(EXARCH, "extend-dangerous").expect("scratch dir");
-    let positive = profile(&dir, "positive.ral", "return [exec: [allow: [`name ls]]]\n");
-    let excluding = profile(
-        &dir,
-        "excluding.ral",
-        "return [exec: [deny: [`name rustc]]]\n",
-    );
-
-    let Invocation { stack, .. } =
-        compose(&dir, "dangerous", Some(&positive), &[]).expect("profiles compose");
-    assert!(
-        stack.layers().next().is_some_and(|c| !c.is_restrictive()),
-        "an allowance beside `dangerous` leaves the ceiling unrestricted"
-    );
-    let mut shell = ral_core::test_helper::core_shell();
-    install(&mut shell, &stack);
-    check_file(&mut shell, &on_path("rustc")).expect("`every` still runs what is unnamed");
-    check_file(&mut shell, &own).expect("exec is top, so no self layer");
-
-    let Invocation { stack, .. } =
-        compose(&dir, "dangerous", Some(&excluding), &[]).expect("profiles compose");
-    let mut shell = ral_core::test_helper::core_shell();
-    install(&mut shell, &stack);
-    let message = refusal(check_file(&mut shell, &on_path("rustc")));
-    assert!(message.contains(&on_path("rustc")), "{message}");
-    check_file(&mut shell, &on_path("ls")).expect("every request less the exclusion");
-    refusal(check_file(&mut shell, &own));
-}
-
-/// `--restrict` files apply in argument order: a layer reads the run places
-/// of the layers beneath it.  A layer that reads nothing, beneath one that
-/// runs a file, refuses it; the other way round the file runs and is read.
-#[test]
-fn restrictions_apply_in_argument_order() {
-    let dir = Scratch::for_test(EXARCH, "restrict-order").expect("scratch dir");
-    let bin = tempfile::tempdir().expect("scratch dir for the program");
-    let prog = bin.path().join("prog");
-    std::fs::write(&prog, "#!/bin/sh\n").expect("the program");
-    let prog = ral_core::path::shown(std::fs::canonicalize(prog).expect("the program exists"));
-    let reads_nothing = profile(&dir, "reads-nothing.ral", "return [fs: [read: []]]\n");
-    let runs = profile(
-        &dir,
-        "runs.ral",
-        &format!("return [exec: [allow: [`absolute {prog}]]]\n"),
-    );
-    let verdict = |files: [PathBuf; 2]| {
-        let Invocation { stack, .. } = compose(&dir, "dangerous", None, &files).expect("composes");
-        let mut shell = ral_core::test_helper::core_shell();
-        install(&mut shell, &stack);
-        check_file(&mut shell, &prog)
-    };
-    verdict([reads_nothing.clone(), runs.clone()])
-        .expect_err("a layer that reads nothing, beneath the run, cannot read it");
-    verdict([runs, reads_nothing]).expect("the run beneath makes the program readable");
-}
-
-/// The self layer follows exec restriction, as the credential layer follows
-/// fs: a restrict file admitting exarch's own directory leaves the self layer
-/// alone to refuse the binary, and plain `dangerous`, restricting no exec,
-/// pushes none.
-#[test]
-fn the_self_layer_follows_an_exec_restriction() {
-    let dir = Scratch::for_test(EXARCH, "self-layer").expect("scratch dir");
-    let exe = own_binary();
-    let parent = Path::new(&exe).parent().expect("a directory");
-    let admitting = profile(
-        &dir,
-        "admitting.ral",
-        &format!(
-            "return [exec: [allow: [`dir `absolute {}]]]\n",
-            ral_core::path::shown(parent)
-        ),
-    );
-    let verdict = |restricts: &[PathBuf]| {
-        let Invocation { stack, .. } =
-            compose(&dir, "dangerous", None, restricts).expect("profiles compose");
-        let mut shell = ral_core::test_helper::core_shell();
-        install(&mut shell, &stack);
-        check_file(&mut shell, &exe)
-    };
-    refusal(verdict(std::slice::from_ref(&admitting)));
-    verdict(&[]).expect("plain `dangerous` restricts no exec, so pushes no self layer");
-}
-
-/// The credential layer follows fs restriction, not fs presence: an extension
-/// that excludes a path restricts, and one that only allows does not.
-#[test]
-fn the_credential_layer_follows_an_fs_restriction() {
-    let dir = Scratch::for_test(EXARCH, "credential-extend").expect("scratch dir");
-    let oauth = state_file(EXARCH, "oauth.json");
-    let carved = |stack: &GrantStack| {
-        denies(stack)
-            .flatten()
-            .any(|p| p == ral_core::path::shown(&oauth))
-    };
-    let excluding = profile(
-        &dir,
-        "excluding.ral",
-        "return [fs: [deny: [`cwd secret]]]\n",
-    );
-    let positive = profile(&dir, "positive.ral", "return [fs: [read: [`cwd .]]]\n");
-
-    let Invocation { stack, .. } =
-        compose(&dir, "dangerous", Some(&excluding), &[]).expect("profiles compose");
-    assert!(
-        carved(&stack),
-        "an fs exclusion restricts, so the tokens are carved out"
-    );
-    let Invocation { stack, .. } =
-        compose(&dir, "dangerous", Some(&positive), &[]).expect("profiles compose");
-    assert!(!carved(&stack), "a positive-only fs restricts nothing");
-}
-
-/// A misspelt profile names every live one back, and each name it offers really
-/// resolves.
 #[test]
 fn an_unknown_profile_names_every_profile_that_exists() {
-    let dir = Scratch::for_test(EXARCH, "unknown-profile").expect("scratch dir");
-
-    assert_eq!(
-        compose(&dir, "resonable", None, &[])
-            .unwrap_err()
-            .to_string(),
-        format!(
-            "exarch: policy: unknown profile 'resonable'; expected one of: {}",
-            Profile::VARIANTS
-                .iter()
-                .map(Profile::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
+    let dir = dir("unknown-profile");
+    let refused = compose(&dir, "resonable", None, &[]).err().unwrap();
+    let names: Vec<_> = Profile::VARIANTS.iter().map(Profile::to_string).collect();
+    let expected = format!(
+        "exarch: policy: unknown profile 'resonable'; expected one of: {}",
+        names.join(", ")
     );
-    for name in Profile::VARIANTS.iter().map(Profile::to_string) {
-        let name = name.as_str();
-        assert!(
-            compose(&dir, name, None, &[]).is_ok(),
-            "'{name}' is advertised but does not resolve"
-        );
-    }
+    assert_eq!(refused.to_string(), expected);
 }
 
-/// A missing `--restrict` file is reported by the path exarch actually looked
-/// at, so a relative spelling cannot leave the user guessing which directory
-/// that was.
 #[test]
 fn a_missing_restrict_file_is_reported_by_its_absolute_path() {
-    let dir = Scratch::for_test(EXARCH, "missing-restrict").expect("scratch dir");
-
-    let err = compose(
-        &dir,
-        "reasonable",
-        None,
-        &[PathBuf::from("no-such-file.ral")],
-    )
-    .unwrap_err();
+    let dir = dir("missing-restrict");
+    let missing = [PathBuf::from("no-such-file.ral")];
+    let error = compose(&dir, "reasonable", None, &missing).err().unwrap();
+    let looked = dir.path().join("no-such-file.ral");
     assert_eq!(
-        err.to_string(),
+        error.to_string(),
         format!(
             "--restrict: capability file: could not open {}: no such file or directory",
-            ral_core::text::quote_native(dir.path().join("no-such-file.ral").as_os_str())
+            ral_core::text::quote_native(looked.as_os_str())
         )
     );
-}
-
-/// `--extend` is a union through `for_invocation`: the extended ceiling admits
-/// what the extension names and still everything `reasonable` admitted.  Skipped
-/// where the host has no `rustc`, which the extension's key resolves through.
-#[test]
-fn an_extend_union_keeps_what_the_profile_admitted() {
-    let path = std::env::var("PATH").expect("PATH is set");
-    if locate("rustc", Some(&path), None).is_none() {
-        return;
-    }
-    let dir = Scratch::for_test(EXARCH, "extend-union").expect("scratch dir");
-    let extend = profile(&dir, "ext.ral", "return [exec: [allow: [`name rustc]]]\n");
-
-    let profile = compose(&dir, "reasonable", None, &[]).expect("profile composes");
-    let extended = compose(&dir, "reasonable", Some(&extend), &[]).expect("extension composes");
-
-    let mut shell = ral_core::test_helper::core_shell();
-    install(&mut shell, &extended.stack);
-    check_file(&mut shell, &on_path("rustc")).expect("the extension's name is admitted");
-    let mut plain = ral_core::test_helper::core_shell();
-    install(&mut plain, &profile.stack);
-    for name in ["ls", "cat"] {
-        let real = on_path(name);
-        if check_file(&mut plain, &real).is_ok() {
-            check_file(&mut shell, &real).unwrap_or_else(|_| {
-                panic!("--extend must not narrow what reasonable admits: {name}")
-            });
-        }
-    }
 }

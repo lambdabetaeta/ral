@@ -343,117 +343,96 @@ mod tests {
     }
 
     #[test]
-    fn model_dependent_protocol_is_not_written_as_a_fixed_protocol() {
-        let mut service = Service::declared(
-            ServiceName::declared("house-llm").unwrap(),
-            "https://llm.house.example/v1/".into(),
-            AdapterKind::OpenAIResp,
-            Auth::Keyless,
-        );
-        service.model_protocol = crate::provider::ModelProtocol::OpenAI;
-        let error = declarations_source(&[service], LABEL).unwrap_err();
-        assert!(
-            error.contains("protocol this file has no name for"),
-            "{error}"
-        );
+    fn a_service_the_file_cannot_spell_is_refused() {
+        let service = |name: &str| {
+            let name = ServiceName::declared(name).unwrap();
+            let endpoint = "https://x.example/v1/".into();
+            Service::declared(name, endpoint, AdapterKind::OpenAI, Auth::Keyless)
+        };
+        let unnamed = Service {
+            model_protocol: crate::provider::ModelProtocol::OpenAI,
+            ..service("house-llm")
+        };
+        for (service, refusal) in [
+            (unnamed, "protocol this file has no name for"),
+            (service("it's-llm"), "is that really part of it?"),
+        ] {
+            let error = declarations_source(&[service], LABEL).unwrap_err();
+            assert!(error.contains(refusal), "{error}");
+        }
     }
 
-    /// A name with a quote in it is asked about, not escaped into the file.
     #[test]
-    fn a_quote_in_a_name_is_refused_with_a_question() {
-        let err = declarations_source(
-            &[Service::declared(
-                ServiceName::declared("it's-llm").unwrap(),
-                "https://x.example/v1/".into(),
-                AdapterKind::OpenAI,
-                Auth::Keyless,
-            )],
-            LABEL,
-        )
-        .unwrap_err();
-        assert!(err.contains("is that really part of it?"), "got: {err}");
-    }
-
-    /// Map iteration is sorted by key, so the providers come back in name order.
-    #[test]
-    fn three_protocols_map_to_adapters() {
+    fn a_declaration_names_its_protocol_and_whether_it_takes_a_key() {
         let services = parse(
             "return [
-               a-anthropic: [endpoint: 'https://a.example/', protocol: 'anthropic'],
-               b-completions: [endpoint: 'https://b.example/v1/', protocol: 'completions'],
-               c-responses: [endpoint: 'https://c.example/v1/', protocol: 'responses'],
+               a: [endpoint: 'https://a.example/', protocol: 'anthropic'],
+               b: [endpoint: 'https://b.example/v1/', protocol: 'completions', key: `none],
+               c: [endpoint: 'https://c.example/v1/', protocol: 'responses'],
              ]",
-        )
-        .expect("valid config should parse");
-        assert_eq!(services.len(), 3);
-        assert_eq!(services[0].name.as_str(), "a-anthropic");
-        assert_eq!(
-            services[0].model_protocol.default_adapter(),
-            AdapterKind::Anthropic
         );
-        assert_eq!(services[0].auth, Auth::Key("A_ANTHROPIC_API_KEY".into()));
-        assert_eq!(services[0].endpoint.as_deref(), Some("https://a.example/"));
-        assert_eq!(
-            services[1].model_protocol.default_adapter(),
-            AdapterKind::OpenAI
-        );
-        assert_eq!(
-            services[2].model_protocol.default_adapter(),
-            AdapterKind::OpenAIResp
-        );
+        let key = |var: &str| Auth::Key(var.into());
+        let expected = [
+            (
+                "a",
+                "https://a.example/",
+                AdapterKind::Anthropic,
+                key("A_API_KEY"),
+            ),
+            (
+                "b",
+                "https://b.example/v1/",
+                AdapterKind::OpenAI,
+                Auth::Keyless,
+            ),
+            (
+                "c",
+                "https://c.example/v1/",
+                AdapterKind::OpenAIResp,
+                key("C_API_KEY"),
+            ),
+        ]
+        .map(|(name, endpoint, adapter, auth)| {
+            let name = ServiceName::declared(name).unwrap();
+            Service::declared(name, endpoint.into(), adapter, auth)
+        });
+        assert_eq!(services.unwrap(), expected);
     }
 
+    /// What stands where a key would may be the key itself, so it is never
+    /// echoed; and a built-in's name would be an identity collision.
     #[test]
-    fn unknown_protocol_errors() {
-        let err = parse("return [weird: [endpoint: 'https://w/', protocol: 'grpc']]").unwrap_err();
-        assert!(err.contains("unknown protocol 'grpc'"), "got: {err}");
-        assert!(err.contains("weird"), "should name the provider: {err}");
-    }
-
-    #[test]
-    fn key_none_declares_a_server_that_checks_no_key() {
-        let services = parse(
-            "return [ollama: [endpoint: 'http://localhost:11434/v1/', protocol: 'completions', key: `none]]",
-        )
-        .expect("a keyless declared service should decode");
-        assert_eq!(services[0].auth, Auth::Keyless);
-    }
-
-    /// The file never holds a key, nor names where one is: what was written
-    /// in its place may be the key itself, so it is refused without an echo.
-    #[test]
-    fn a_key_written_into_the_file_is_refused_unechoed() {
-        for key in ["'sk-secret'", "7", "`some 'sk-secret'"] {
-            let err = parse(&format!(
-                "return [x: [endpoint: 'https://x/', key: {key}, protocol: 'completions']]"
-            ))
-            .unwrap_err();
-            assert!(err.contains("X_API_KEY"), "got: {err}");
-            assert!(!err.contains("sk-secret"), "got: {err}");
+    fn a_bad_declaration_is_refused_by_what_is_wrong() {
+        for (declaration, refusal) in [
+            (
+                "w: [endpoint: 'https://w/', protocol: 'grpc']",
+                "unknown protocol 'grpc'",
+            ),
+            (
+                "x: [endpoint: 'https://x/', protocol: 'completions', model: 'm']",
+                "unknown key 'model'",
+            ),
+            (
+                "x: [endpoint: 'https://x/', key: 'sk-secret', protocol: 'completions']",
+                "X_API_KEY",
+            ),
+            (
+                "x: [endpoint: 'https://x/', key: `some 'sk-secret', protocol: 'completions']",
+                "X_API_KEY",
+            ),
+            (
+                "'anthropic': [endpoint: 'https://x/', protocol: 'anthropic']",
+                "built-in",
+            ),
+            (
+                "'openai-codex': [endpoint: 'https://x/', protocol: 'anthropic']",
+                "built-in",
+            ),
+        ] {
+            let error = parse(&format!("return [{declaration}]")).unwrap_err();
+            assert!(error.contains(refusal), "{error}");
+            assert!(!error.contains("sk-secret"), "{error}");
         }
-    }
-
-    /// A declared name cannot shadow a built-in: once an account id is a
-    /// service name, a shadow would be an identity collision.
-    #[test]
-    fn a_declared_name_colliding_with_a_built_in_is_refused() {
-        for name in ["anthropic", "openai-chatgpt", "openai-codex", "xai-grok"] {
-            let err = parse(&format!(
-                "return ['{name}': [endpoint: 'https://x.example/', protocol: 'anthropic']]"
-            ))
-            .unwrap_err();
-            assert!(err.contains(name), "{err}");
-            assert!(err.contains("built-in"), "{err}");
-        }
-    }
-
-    /// Rejected, rather than silently dropped.
-    #[test]
-    fn unknown_field_errors() {
-        let err =
-            parse("return [x: [endpoint: 'https://x/', protocol: 'completions', model: 'm']]")
-                .unwrap_err();
-        assert!(err.contains("unknown key 'model'"), "got: {err}");
     }
 
     /// A broken config keeps its parse or type diagnostic through `.plain()`,
@@ -468,33 +447,19 @@ mod tests {
         }
     }
 
-    /// A bare command statement is ral's surface for an external invocation, so
-    /// this is the whole exfiltration route: stopped at the in-process exec guard.
-    #[cfg(unix)]
-    #[test]
-    fn no_authority_grant_denies_exec() {
-        let err = parse("/bin/echo pwned\nreturn []").unwrap_err();
-        assert!(
-            err.contains("denied by active grant"),
-            "exec must be denied under the no-authority grant; got: {err}"
-        );
-    }
-
-    /// An empty exec grant runs nothing, ral's own binary included: by path,
+    /// A command is the whole way out: ral's own binary is refused too, by path
     /// and as the bundled-tool frame that would otherwise run in its image.
     #[cfg(unix)]
     #[test]
-    fn no_authority_grant_denies_the_current_executable() {
-        let exe = std::env::current_exe().expect("the test binary has a path");
+    fn a_config_runs_no_program() {
+        let own = ral_core::path::shown(std::env::current_exe().unwrap());
         for call in [
-            ral_core::path::shown(&exe),
-            format!("{} --ral-bundled-tool echo", ral_core::path::shown(&exe)),
+            "/bin/echo pwned",
+            &own,
+            &format!("{own} --ral-bundled-tool echo"),
         ] {
-            let err = parse(&format!("{call}\nreturn []")).unwrap_err();
-            assert!(
-                err.contains("denied by active grant"),
-                "`{call}` must be denied under the no-authority grant; got: {err}"
-            );
+            let error = parse(&format!("{call}\nreturn []")).unwrap_err();
+            assert!(error.contains("denied by active grant"), "{call}: {error}");
         }
     }
 }

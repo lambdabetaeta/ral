@@ -185,7 +185,17 @@ mod tests {
     use std::time::Duration;
 
     fn walked(root: &Path) -> Manifest {
-        Manifest::of_folder(root).expect("the folder reads")
+        Manifest::of_folder(root).unwrap()
+    }
+
+    /// Writes each file, then keeps the texts as sharing does.
+    fn shared(root: &Path, files: &[(&str, &[u8])]) -> (Manifest, Texts) {
+        for (name, text) in files {
+            std::fs::write(root.join(name), text).unwrap();
+        }
+        let before = walked(root);
+        let texts = keep(root, &before, &Stop::default(), "Exarch").unwrap();
+        (before, texts)
     }
 
     /// The report's diffs since `before`, reusing `last`, as of a walk begun long after any write.
@@ -205,11 +215,12 @@ mod tests {
     fn a_changed_text_file_is_diffed_from_sharing_to_now() {
         let dir = workshop("diff-text");
         let root = dir.path();
-        std::fs::write(root.join("kept.txt"), "same\n").expect("fixture");
-        std::fs::write(root.join("edited.txt"), "one\ntwo\n").expect("fixture");
-        std::fs::write(root.join("gone.txt"), "bye\n").expect("fixture");
-        let before = walked(root);
-        let texts = keep(root, &before, &Stop::default(), "Exarch").expect("texts kept");
+        let files = [
+            ("kept.txt", b"same\n".as_slice()),
+            ("edited.txt", b"one\ntwo\n"),
+            ("gone.txt", b"bye\n"),
+        ];
+        let (before, texts) = shared(root, &files);
 
         std::fs::write(root.join("edited.txt"), "one\nthree\nfour\n").expect("edit");
         std::fs::remove_file(root.join("gone.txt")).expect("delete");
@@ -229,11 +240,9 @@ mod tests {
     fn a_binary_or_oversized_file_says_why_it_shows_no_diff() {
         let dir = workshop("diff-markers");
         let root = dir.path();
-        std::fs::write(root.join("image.bin"), [0xff, 0xfe, 0x00]).expect("fixture");
-        let huge = usize::try_from(FILE_CAP).expect("the cap fits") + 1;
-        std::fs::write(root.join("huge.txt"), "x".repeat(huge)).expect("fixture");
-        let before = walked(root);
-        let texts = keep(root, &before, &Stop::default(), "Exarch").expect("texts kept");
+        let huge = vec![b'x'; usize::try_from(FILE_CAP).unwrap() + 1];
+        let files = [("image.bin", &[0xff, 0xfe, 0x00][..]), ("huge.txt", &huge)];
+        let (before, texts) = shared(root, &files);
         assert_eq!(texts["image.bin"], Err(Undiffed::Binary));
         assert_eq!(texts["huge.txt"], Err(Undiffed::TooLarge));
 
@@ -253,21 +262,15 @@ mod tests {
         let root = dir.path();
         std::fs::write(root.join("a.txt"), "12345").expect("fixture");
         let mut room = 4;
-        assert_eq!(
-            take(root, "a.txt", 5, &mut room, Undiffed::Overflow),
-            Err(Undiffed::Overflow)
-        );
-        assert_eq!(room, 4, "a withheld text costs nothing");
-        // Listed within the room, but grown past it since.
-        assert_eq!(
-            take(root, "a.txt", 3, &mut room, Undiffed::Overflow),
-            Err(Undiffed::Overflow)
-        );
-        let mut room = 5;
-        assert_eq!(
-            take(root, "a.txt", 5, &mut room, Undiffed::Overflow).as_deref(),
-            Ok("12345")
-        );
+        // The second was listed within the room, but has grown past it since.
+        for listed in [5, 3] {
+            let taken = take(root, "a.txt", listed, &mut room, Undiffed::Overflow);
+            assert_eq!(taken, Err(Undiffed::Overflow));
+            assert_eq!(room, 4, "a withheld text costs nothing");
+        }
+        room = 5;
+        let taken = take(root, "a.txt", 5, &mut room, Undiffed::Overflow);
+        assert_eq!(taken.as_deref(), Ok("12345"));
         assert_eq!(room, 0);
     }
 
@@ -276,9 +279,7 @@ mod tests {
         let dir = workshop("diff-reuse");
         let root = dir.path();
         let path = root.join("notes.txt");
-        std::fs::write(&path, "one\n").expect("fixture");
-        let before = walked(root);
-        let texts = keep(root, &before, &Stop::default(), "Exarch").expect("texts kept");
+        let (before, texts) = shared(root, &[("notes.txt", b"one\n")]);
         std::fs::write(&path, "two\n").expect("edit");
         let first = reviewed(root, &before, &texts, Diffs::new());
         assert_eq!(counts(&first, "notes.txt"), (1, 1));
@@ -305,20 +306,12 @@ mod tests {
     fn a_file_modified_within_a_grain_of_the_walk_is_not_reused() {
         let dir = workshop("diff-racy");
         let root = dir.path();
-        std::fs::write(root.join("notes.txt"), "one\n").expect("fixture");
-        let before = walked(root);
-        let texts = keep(root, &before, &Stop::default(), "Exarch").expect("texts kept");
+        let (before, texts) = shared(root, &[("notes.txt", b"one\n")]);
         std::fs::write(root.join("notes.txt"), "two\n").expect("edit");
         let after = walked(root);
         let report = job_report(&before, &after);
-        let diffs = diffs(
-            &report,
-            &texts,
-            &after,
-            SystemTime::now(),
-            root,
-            Diffs::new(),
-        );
+        let now = SystemTime::now();
+        let diffs = diffs(&report, &texts, &after, now, root, Diffs::new());
         assert_eq!(diffs["notes.txt"].0, None);
     }
 

@@ -50,43 +50,19 @@ fn openrouter_picker() -> Picker {
     p
 }
 
-/// The `model · provider` labels of every listed row, in order.
-fn row_labels(p: &Picker) -> Vec<String> {
-    p.rows
-        .iter()
-        .map(|(account, m)| format!("{m} · {}", p.label(account)))
-        .collect()
-}
-
-/// Two `ChatGPT` accounts signed in under the same email are two rows, not
-/// one collapsed into the other — the bug this plan exists to kill.
 #[test]
-fn two_accounts_on_one_email_draw_two_distinguishable_rows() {
-    let personal = Account::login(
-        crate::provider::Login::Chatgpt,
-        "acct-1",
-        "alex@bristol.ac.uk",
-    );
-    let work = Account::login(
-        crate::provider::Login::Chatgpt,
-        "acct-2",
-        "alex@bristol.ac.uk (Acme Ltd)",
-    );
-    let mut p = Picker::new(
-        vec![personal.clone(), work.clone()],
-        &Tuning::default(),
-        caps_unknown,
-    );
-    // A model name the fuzzy `acme` cannot spell its way through.
-    p.set_models(&personal.id, ModelsState::Loaded(vec!["x-1".into()]));
-    p.set_models(&work.id, ModelsState::Loaded(vec!["x-1".into()]));
-
-    let rows = row_labels(&p);
+fn accounts_with_like_handles_draw_distinguishable_rows() {
+    let login = |id| Account::login(crate::provider::Login::Chatgpt, id, "alex@work");
+    let accounts = ["acct-1", "acct-2"].map(login);
+    let mut p = Picker::new(accounts.to_vec(), &Tuning::default(), caps_unknown);
+    for account in &accounts {
+        p.set_models(&account.id, ModelsState::Loaded(vec!["x-1".into()]));
+    }
+    let rows: Vec<_> = (p.rows.iter())
+        .map(|(account, model)| format!("{model} · {}", p.label(account)))
+        .collect();
     assert_eq!(rows.len(), 2);
-    assert_ne!(
-        rows[0], rows[1],
-        "two accounts on one email draw distinguishable rows"
-    );
+    assert_ne!(rows[0], rows[1]);
 }
 
 /// A query nothing lists leaves nothing to pick: no free-text model rides
@@ -114,27 +90,20 @@ fn enter_selects_highlighted_model() {
 #[test]
 fn selection_carries_the_live_tuning() {
     let mut p = loaded_picker();
-    p.key(KeyCode::Tab); // Effort
-    p.key(KeyCode::Right); // auto → zero
-    p.key(KeyCode::Right); // zero → low
-    p.key(KeyCode::Right); // low → med
-    p.key(KeyCode::Right); // med → high
-    p.key(KeyCode::Tab); // Temperature
-    p.key(KeyCode::Right); // auto → 0.0
-    p.key(KeyCode::Right); // 0.0 → 0.1
-    p.key(KeyCode::Tab); // TopP
-    p.key(KeyCode::Right); // auto → 0.0
-    p.key(KeyCode::Right); // 0.0 → 0.05
-    let tuning = p
-        .key(KeyCode::Enter)
-        .expect("a listed row is picked")
-        .tuning;
-    assert_eq!(
-        tuning.effort.as_ref().map(ReasoningEffort::variant_name),
-        Some("high")
-    );
-    assert_eq!(tuning.temperature, Some(0.1));
-    assert_eq!(tuning.top_p, Some(0.05));
+    // Effort: auto, zero, low, medium, high; then temperature and top-p: auto, 0, one step.
+    for steps in [4, 2, 2] {
+        p.key(KeyCode::Tab);
+        for _ in 0..steps {
+            p.key(KeyCode::Right);
+        }
+    }
+    let tuning = p.key(KeyCode::Enter).unwrap().tuning;
+    let expected = Tuning {
+        effort: Some(ReasoningEffort::High),
+        temperature: Some(0.1),
+        top_p: Some(0.05),
+    };
+    assert_eq!(tuning, expected);
 }
 
 /// Moving the highlight off a via's model deactivates it, and coming back

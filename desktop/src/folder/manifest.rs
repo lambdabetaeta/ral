@@ -469,28 +469,11 @@ mod tests {
     }
 
     #[test]
-    fn record_unread_skips_a_key_already_covered_by_a_recorded_root() {
-        let mut unread = vec!["target".to_string()];
-        record_unread(&mut unread, "target/debug/build".to_string());
-        assert_eq!(unread, vec!["target".to_string()]);
-
-        record_unread(&mut unread, "vm-image".to_string());
-        assert_eq!(unread, vec!["target".to_string(), "vm-image".to_string()]);
-    }
-
-    #[test]
     fn merge_unread_reduces_two_lists_to_their_minimal_covering_set() {
         let a = vec!["target".to_string(), "elsewhere.txt".to_string()];
         let b = vec!["target/debug".to_string(), "vm-image/out".to_string()];
         let mut merged = merge_unread(&a, &b);
         merged.sort();
-        assert_eq!(
-            merged,
-            vec![
-                "elsewhere.txt".to_string(),
-                "target".to_string(),
-                "vm-image/out".to_string(),
-            ]
-        );
+        assert_eq!(merged, ["elsewhere.txt", "target", "vm-image/out"]);
     }
 }

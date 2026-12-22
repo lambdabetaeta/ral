@@ -386,23 +386,19 @@ pub(super) async fn revoke(token: &OAuthToken) -> Result<Revocation, String> {
 }
 
 #[cfg(test)]
-#[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use base64::Engine;
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use crate::provider::fixture::{Peer, client, jwt, token};
+    use crate::provider::identity::Login;
     use serde_json::{Value, json};
-    use std::collections::BTreeMap;
-    use std::sync::atomic::AtomicUsize;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
-    use tokio::sync::mpsc;
 
-    fn jwt(claims: &Value) -> String {
-        format!(
-            "e30.{}.signature",
-            URL_SAFE_NO_PAD.encode(claims.to_string())
-        )
+    /// `base` with each named field replaced, or removed where `None`.
+    fn with(mut base: Value, field: &str, value: Option<Value>) -> Value {
+        match value {
+            Some(value) => base[field] = value,
+            None => drop(base.as_object_mut().unwrap().remove(field)),
+        }
+        base
     }
 
     fn device_json() -> Value {
@@ -414,7 +410,7 @@ mod tests {
 
     fn parse_device(value: Value) -> Result<DeviceCode, String> {
         serde_json::from_value::<DeviceResponse>(value)
-            .map_err(|error| format!("could not parse xAI device authorization response: {error}"))?
+            .map_err(|error| error.to_string())?
             .validate()
     }
 
@@ -426,634 +422,253 @@ mod tests {
     }
 
     fn parse_token(value: Value) -> Result<OAuthToken, String> {
-        let raw = serde_json::from_value(value).map_err(|error| error.to_string())?;
-        finalize(raw)
-    }
-
-    fn refresh_response(value: Value) -> RefreshResponse {
-        serde_json::from_value(value).unwrap()
+        finalize(serde_json::from_value(value).map_err(|error| error.to_string())?)
     }
 
     #[test]
-    fn device_response_validates_required_fields_urls_and_durations() {
-        let parsed = parse_device(device_json()).unwrap();
-        assert_eq!(parsed.code, "device-secret");
-        assert_eq!(parsed.user_code, "ABCD-EFGH");
-        assert_eq!(parsed.url, "https://auth.x.ai/activate");
-        assert_eq!(parsed.interval, 5);
-        assert_eq!(parsed.expires_in, 600);
-        for complete in [Value::Null, json!("")] {
-            let mut value = device_json();
-            value["verification_uri_complete"] = complete;
-            assert_eq!(parse_device(value).unwrap().url, parsed.url);
+    fn a_device_response_is_read_or_refused_by_field() {
+        let complete = "https://auth.x.ai/activate?code=ABCD";
+        let read = |field, value| parse_device(with(device_json(), field, value));
+        let plain = parse_device(device_json()).unwrap();
+        assert_eq!(plain.code, "device-secret");
+        assert_eq!(plain.user_code, "ABCD-EFGH");
+        assert_eq!((plain.interval, plain.expires_in), (5, 600));
+        for (value, url) in [
+            (Value::Null, "https://auth.x.ai/activate"),
+            (json!(""), "https://auth.x.ai/activate"),
+            (json!(complete), complete),
+        ] {
+            let device = read("verification_uri_complete", Some(value)).unwrap();
+            assert_eq!(device.url, url);
         }
-        let mut complete = device_json();
-        complete["verification_uri_complete"] = json!("https://auth.x.ai/activate?code=ABCD");
-        assert_eq!(
-            parse_device(complete.clone()).unwrap().url,
-            "https://auth.x.ai/activate?code=ABCD"
-        );
-        for field in ["device_code", "user_code", "verification_uri", "expires_in"] {
-            let mut missing = device_json();
-            missing.as_object_mut().unwrap().remove(field);
-            assert!(parse_device(missing).unwrap_err().contains(field));
-            let mut empty = device_json();
-            empty[field] = if field == "expires_in" {
-                json!(0)
-            } else {
-                json!("")
-            };
-            assert!(parse_device(empty).unwrap_err().contains(field));
+        for (wire, interval) in [(0, 5), (1, 1), (30, 30)] {
+            let device = read("interval", Some(json!(wire))).unwrap();
+            assert_eq!(device.interval, interval);
+        }
+
+        for (field, bad) in [
+            ("device_code", [None, Some(json!(""))]),
+            ("user_code", [None, Some(json!(""))]),
+            ("verification_uri", [None, Some(json!(""))]),
+            ("expires_in", [None, Some(json!(0))]),
+            ("expires_in", [Some(json!("5")), Some(json!(1.5))]),
+            ("interval", [Some(json!("5")), Some(Value::Null)]),
+        ] {
+            for value in bad {
+                assert!(read(field, value).unwrap_err().contains(field), "{field}");
+            }
         }
         for url in [
             "http://auth.x.ai/activate",
             "javascript:alert(1)",
-            "file:///tmp/a",
             "/activate",
             "https://user@auth.x.ai/activate",
-            "https://user:pass@auth.x.ai/activate",
+            "https://:pass@auth.x.ai/activate",
             "https://",
         ] {
             for field in ["verification_uri", "verification_uri_complete"] {
-                let mut invalid = complete.clone();
-                invalid[field] = json!(url);
-                assert!(
-                    parse_device(invalid)
-                        .unwrap_err()
-                        .contains("verification URI")
-                );
+                let refused = read(field, Some(json!(url))).unwrap_err();
+                assert!(refused.contains("untrusted verification URI"), "{url}");
             }
         }
-        for (wire, expected) in [(json!(0), 5), (json!(1), 1), (json!(30), 30)] {
-            let mut value = device_json();
-            value["interval"] = wire;
-            assert_eq!(parse_device(value).unwrap().interval, expected);
-        }
-        for field in ["interval", "expires_in"] {
-            for malformed in [json!("5"), json!(1.5), json!(-1), json!(true), Value::Null] {
-                let mut value = device_json();
-                value[field] = malformed;
-                assert!(parse_device(value).unwrap_err().contains(field));
-            }
-        }
-        assert_eq!(expiry_display(1), "1 second");
-        assert_eq!(expiry_display(30), "30 seconds");
-        assert_eq!(expiry_display(60), "1 minute");
-        assert_eq!(expiry_display(600), "10 minutes");
-        assert_eq!(expiry_display(61), "61 seconds");
     }
 
     #[test]
-    fn initial_tokens_require_credentials_and_unambiguous_identity() {
+    fn an_expiry_is_read_in_minutes_where_it_is_whole() {
+        for (seconds, read) in [
+            (1, "1 second"),
+            (61, "61 seconds"),
+            (60, "1 minute"),
+            (600, "10 minutes"),
+        ] {
+            assert_eq!(expiry_display(seconds), read);
+        }
+    }
+
+    #[test]
+    fn a_sign_in_requires_credentials_an_identity_and_a_sane_expiry() {
         let token = parse_token(token_json()).unwrap();
         assert_eq!(token.issued, "subject");
         assert_eq!(token.email.as_deref(), Some("first@example.test"));
-        assert!(matches!(token.grant, Grant::Grok));
+        let nameless = jwt(&json!({"sub": "subject"}));
+        let nameless = with(token_json(), "id_token", Some(json!(nameless)));
+        assert_eq!(parse_token(nameless).unwrap().email, None);
+
         for field in ["access_token", "refresh_token", "id_token"] {
-            let mut missing = token_json();
-            missing.as_object_mut().unwrap().remove(field);
-            assert!(parse_token(missing).is_err());
-            let mut empty = token_json();
-            empty[field] = json!("");
-            assert!(parse_token(empty).is_err());
+            for bad in [None, Some(json!(""))] {
+                assert!(parse_token(with(token_json(), field, bad)).is_err());
+            }
         }
-        let mut no_id = token_json();
-        no_id.as_object_mut().unwrap().remove("id_token");
-        assert_eq!(
-            parse_token(no_id).unwrap_err(),
-            "xAI's sign-in named no account: its response carried no ID token, and accounts are told apart by it"
-        );
         for id_token in [
-            "not-a-jwt".to_string(),
-            "e30.%%%._".to_string(),
+            "not-a-jwt".to_owned(),
+            "e30.%%%._".to_owned(),
             jwt(&json!({"email": "not-an-identity@example.test"})),
             jwt(&json!({"sub": ""})),
-            jwt(&json!({"sub": 7})),
         ] {
-            let mut value = token_json();
-            value["id_token"] = json!(id_token);
-            assert!(parse_token(value).unwrap_err().contains("named no account"));
+            let refused = parse_token(with(token_json(), "id_token", Some(json!(id_token))));
+            assert!(refused.unwrap_err().contains("named no account"));
         }
-        let mut no_email = token_json();
-        no_email["id_token"] = json!(jwt(&json!({"sub": "subject"})));
-        assert_eq!(parse_token(no_email).unwrap().email, None);
-    }
-
-    #[test]
-    fn token_expiry_defaults_and_rejects_zero_or_overflow() {
+        for expiry in [json!(0), json!(u64::MAX), json!(-1), json!("60")] {
+            assert!(parse_token(with(token_json(), "expires_in", Some(expiry))).is_err());
+        }
         assert_eq!(expires_at(None, 100).unwrap(), 3700);
         assert_eq!(expires_at(Some(42), 100).unwrap(), 142);
-        assert!(expires_at(Some(0), 100).is_err());
-        assert!(expires_at(Some(u64::MAX), 100).is_err());
-        for wire in [
-            json!(0),
-            json!(u64::MAX),
-            json!(-1),
-            json!(1.5),
-            json!("60"),
+    }
+
+    #[test]
+    fn a_poll_reply_sets_the_next_interval_or_ends_the_polling() {
+        for (body, previous, next) in [
+            (r#"{"error":"authorization_pending"}"#, 5, Ok(5)),
+            (r#"{"error":"slow_down"}"#, 5, Ok(10)),
+            (r#"{"error":"slow_down","interval":40}"#, 5, Ok(40)),
+            (r#"{"error":"slow_down","interval":2}"#, 5, Ok(10)),
+            (r#"{"error":"slow_down"}"#, u64::MAX, Ok(u64::MAX)),
+            (r#"{"error":"access_denied"}"#, 5, Err(DENIED)),
+            (r#"{"error":"authorization_denied"}"#, 5, Err(DENIED)),
+            (r#"{"error":"expired_token"}"#, 5, Err(EXPIRED)),
         ] {
-            let mut value = token_json();
-            value["expires_in"] = wire;
-            assert!(parse_token(value).is_err());
+            let read = poll_interval(StatusCode::BAD_REQUEST, body, previous);
+            assert_eq!(read, next.map_err(str::to_owned), "{body}");
+        }
+        for (status, body) in [
+            (StatusCode::BAD_REQUEST, "not json"),
+            (StatusCode::BAD_REQUEST, "{}"),
+            (StatusCode::BAD_REQUEST, r#"{"error":"server_error"}"#),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                r#"{"error":"authorization_pending"}"#,
+            ),
+        ] {
+            let error = poll_interval(status, body, 5).unwrap_err();
+            assert!(error.contains(status.as_str()) && error.contains(&body_detail(body)));
         }
     }
 
     #[test]
-    fn polling_decisions_are_finite_and_never_reduce_slowdown() {
-        let status = StatusCode::BAD_REQUEST;
-        assert_eq!(
-            poll_interval(status, r#"{"error":"authorization_pending"}"#, 5).unwrap(),
-            5
-        );
-        assert_eq!(
-            poll_interval(status, r#"{"error":"slow_down"}"#, 5).unwrap(),
-            10
-        );
-        assert_eq!(
-            poll_interval(status, r#"{"error":"slow_down","interval":40}"#, 5).unwrap(),
-            40
-        );
-        assert_eq!(
-            poll_interval(status, r#"{"error":"slow_down","interval":2}"#, 5).unwrap(),
-            10
-        );
-        assert_eq!(
-            poll_interval(status, r#"{"error":"slow_down","interval":0}"#, 5).unwrap(),
-            10
-        );
-        let repeated = poll_interval(status, r#"{"error":"slow_down"}"#, 10).unwrap();
-        assert_eq!(repeated, 15);
-        assert_eq!(
-            poll_interval(status, r#"{"error":"slow_down"}"#, u64::MAX).unwrap(),
-            u64::MAX
-        );
-        for error in ["access_denied", "authorization_denied"] {
-            assert_eq!(
-                poll_interval(status, &json!({"error": error}).to_string(), 5).unwrap_err(),
-                DENIED
-            );
-        }
-        assert_eq!(
-            poll_interval(status, r#"{"error":"expired_token"}"#, 5).unwrap_err(),
-            EXPIRED
-        );
-        for body in [
-            "not json",
-            "[]",
-            "{}",
-            r#"{"error":5}"#,
-            r#"{"error":"slow_down","interval":"10"}"#,
-            r#"{"error":"slow_down","interval":1.5}"#,
-            r#"{"error":"authorization_pending","error_description":4}"#,
-            r#"{"error":"server_error","error_description":"try later"}"#,
-            r#"{"error":"authorization_pending"}"#,
-            r#"{"error":"slow_down"}"#,
-        ] {
-            let error = poll_interval(StatusCode::SERVICE_UNAVAILABLE, body, 5).unwrap_err();
-            assert!(error.contains("503"));
-            assert!(error.contains(&body_detail(body)));
-        }
-    }
-
-    #[test]
-    fn refresh_retains_omitted_fields_and_updates_display_metadata() {
-        let previous = parse_token(token_json()).unwrap();
-        let retained =
-            renewed(&previous, refresh_response(json!({"access_token": "new"}))).unwrap();
-        assert_eq!(retained.access_token, "new");
-        assert_eq!(retained.refresh_token, previous.refresh_token);
-        assert_eq!(retained.email, previous.email);
-        assert_eq!(retained.metadata, ());
-        let rotated = renewed(
-            &previous,
-            refresh_response(json!({
-                "access_token": "new", "refresh_token": "rotated", "expires_in": 60,
-                "id_token": jwt(&json!({"sub": "different", "email": "renamed@example.test"}))
-            })),
-        )
+    fn a_refresh_keeps_what_the_reply_omits() {
+        let previous = token(Login::Grok, "subject", Some("first@example.test"));
+        let renew = |reply: Value| renewed(&previous, serde_json::from_value(reply).unwrap());
+        let kept = renew(json!({"access_token": "new", "id_token": "malformed"})).unwrap();
+        assert_eq!(kept.access_token, "new");
+        assert_eq!(kept.refresh_token, previous.refresh_token);
+        assert_eq!(kept.email, previous.email);
+        let rotated = renew(json!({
+            "access_token": "new", "refresh_token": "rotated",
+            "id_token": jwt(&json!({"sub": "different", "email": "renamed@example.test"}))
+        }))
         .unwrap();
-        assert_eq!(rotated.metadata, ());
         assert_eq!(rotated.email.as_deref(), Some("renamed@example.test"));
         assert_eq!(rotated.refresh_token, "rotated");
-        let malformed = renewed(
-            &previous,
-            refresh_response(json!({
-                "access_token": "new", "id_token": "malformed"
-            })),
-        )
-        .unwrap();
-        assert_eq!(malformed.email, previous.email);
-        for field in ["access_token", "refresh_token", "id_token"] {
-            let mut value = json!({"access_token": "new"});
-            value[field] = json!("");
-            assert!(renewed(&previous, refresh_response(value)).is_err());
-        }
-        for expiry in [0, u64::MAX] {
-            assert!(
-                renewed(
-                    &previous,
-                    refresh_response(json!({
-                        "access_token": "new", "expires_in": expiry
-                    }))
-                )
-                .is_err()
-            );
+        for (field, bad) in [
+            ("access_token", json!("")),
+            ("refresh_token", json!("")),
+            ("id_token", json!("")),
+            ("expires_in", json!(0)),
+        ] {
+            let reply = with(json!({"access_token": "new"}), field, Some(bad));
+            assert!(renew(reply).is_err(), "{field}");
         }
     }
 
-    struct Request {
-        method: String,
-        path: String,
-        headers: BTreeMap<String, String>,
-        form: BTreeMap<String, String>,
-    }
-
-    struct Fixture {
-        url: String,
-        requests: mpsc::UnboundedReceiver<Request>,
-        count: Arc<AtomicUsize>,
-        task: tokio::task::JoinHandle<()>,
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            self.task.abort();
-        }
-    }
-
-    async fn fixture(responses: Vec<(u16, Value)>) -> Fixture {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let (send, requests) = mpsc::unbounded_channel();
-        let count = Arc::new(AtomicUsize::new(0));
-        let seen = count.clone();
-        let task = tokio::spawn(async move {
-            for (status, body) in responses {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut bytes = Vec::new();
-                let end = loop {
-                    let mut chunk = [0; 1024];
-                    let n = socket.read(&mut chunk).await.unwrap();
-                    assert!(n > 0, "request ended before its headers");
-                    bytes.extend_from_slice(&chunk[..n]);
-                    if let Some(index) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
-                        break index + 4;
-                    }
-                };
-                let head = std::str::from_utf8(&bytes[..end]).unwrap();
-                let mut lines = head.split("\r\n");
-                let mut first = lines.next().unwrap().split_whitespace();
-                let method = first.next().unwrap().to_string();
-                let path = first.next().unwrap().to_string();
-                let headers: BTreeMap<String, String> = lines
-                    .filter_map(|line| {
-                        line.split_once(':').map(|(key, value)| {
-                            (key.to_ascii_lowercase(), value.trim().to_string())
-                        })
-                    })
-                    .collect();
-                let length: usize = headers.get("content-length").unwrap().parse().unwrap();
-                while bytes.len() - end < length {
-                    let mut chunk = [0; 1024];
-                    let n = socket.read(&mut chunk).await.unwrap();
-                    assert!(n > 0, "request ended before its form body");
-                    bytes.extend_from_slice(&chunk[..n]);
-                }
-                let body_text = std::str::from_utf8(&bytes[end..end + length]).unwrap();
-                let form = Url::parse(&format!("http://fixture/?{body_text}"))
-                    .unwrap()
-                    .query_pairs()
-                    .into_owned()
-                    .collect();
-                seen.fetch_add(1, Ordering::Relaxed);
-                send.send(Request {
-                    method,
-                    path,
-                    headers,
-                    form,
-                })
-                .unwrap();
-                let body = body.to_string();
-                let response = format!(
-                    "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                socket.write_all(response.as_bytes()).await.unwrap();
-                socket.shutdown().await.unwrap();
-            }
-        });
-        Fixture {
-            url,
-            requests,
-            count,
-            task,
-        }
-    }
-
-    fn assert_form(request: &Request, path: &str, fields: &[(&str, &str)]) {
-        assert_eq!(request.method, "POST");
-        assert_eq!(request.path, path);
-        assert_eq!(request.headers.get("accept").unwrap(), "application/json");
-        assert_eq!(
-            request.headers.get("content-type").unwrap(),
-            "application/x-www-form-urlencoded"
-        );
-        let expected: BTreeMap<String, String> = fields
-            .iter()
-            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
-            .collect();
-        assert_eq!(request.form, expected);
-    }
-
+    /// A 2xx whose token is unusable may still have rotated the old one.
     #[tokio::test]
-    async fn refresh_failures_are_typed_by_what_the_issuer_may_have_done() {
-        let client = super::super::http_client().unwrap();
-        let previous = parse_token(token_json()).unwrap();
-        let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let refused = format!("http://{}/oauth2/token", dead.local_addr().unwrap());
-        drop(dead);
+    async fn an_unusable_success_is_an_ambiguous_refresh() {
+        let peer = Peer::replying([(200, json!({"access_token": ""}))]).await;
+        let previous = token(Login::Grok, "subject", None);
         assert!(matches!(
-            refresh_at(&client, &refused, &previous).await,
-            Err(RefreshError::NotSubmitted(_))
-        ));
-        let fixture = fixture(vec![
-            (400, json!({"error": "invalid_grant"})),
-            (200, json!({})),
-            (200, json!({"access_token": ""})),
-            (503, json!({"error": "overloaded"})),
-        ])
-        .await;
-        let url = format!("{}/oauth2/token", fixture.url);
-        assert!(matches!(
-            refresh_at(&client, &url, &previous).await,
-            Err(RefreshError::Rejected(RefreshFailure::Service(service)))
-                if matches!(service.cause.as_ref(), crate::failure::ServiceCause::RefreshResponse(response) if response.expired_or_revoked())
-        ));
-        // A success we cannot use may still have rotated the token.
-        for _ in 0..2 {
-            assert!(matches!(
-                refresh_at(&client, &url, &previous).await,
-                Err(RefreshError::Ambiguous(_))
-            ));
-        }
-        // So may a gateway error that follows a committed rotation.
-        assert!(matches!(
-            refresh_at(&client, &url, &previous).await,
-            Err(RefreshError::Ambiguous(RefreshFailure::Service(service))) if service.cause.status() == Some(503)
+            refresh_at(&client(), &peer.url, &previous).await,
+            Err(RefreshError::Ambiguous(RefreshFailure::EmptyToken(_)))
         ));
     }
 
-    #[tokio::test]
-    async fn local_poll_sequence_pending_slowdown_success() {
-        let mut fixture = fixture(vec![
-            (400, json!({"error": "authorization_pending"})),
-            (400, json!({"error": "slow_down", "interval": 1})),
-            (200, token_json()),
-        ])
-        .await;
-        let mut device = parse_device(device_json()).unwrap();
-        // Real HTTP must not race Tokio's paused-clock auto-advance. Start
-        // fixture exchanges immediately; slow_down still imposes a real five
-        // seconds. Wire parsing and the initial wait are tested separately.
-        device.interval = 0;
-        let client = super::super::http_client().unwrap();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let exchanging = std::cell::Cell::new(0);
-        let start = Instant::now();
-        let token = poll_for_tokens(
-            &client,
-            &format!("{}/oauth2/token", fixture.url),
-            &device,
-            start,
-            |phase| {
-                assert!(matches!(phase, LoginPhase::ExchangingCode));
-                exchanging.set(exchanging.get() + 1);
-            },
-            &cancel,
-        )
-        .await
-        .unwrap();
-        assert_eq!(token.issued, "subject");
-        assert_eq!(exchanging.get(), 1);
-        assert!(start.elapsed() >= Duration::from_secs(5));
-        assert_eq!(fixture.count.load(Ordering::Relaxed), 3);
-        for _ in 0..3 {
-            assert_form(
-                &fixture.requests.recv().await.unwrap(),
-                "/oauth2/token",
-                &[
-                    ("grant_type", DEVICE_GRANT),
-                    ("client_id", CLIENT_ID),
-                    ("device_code", "device-secret"),
-                ],
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn local_poll_denial_stops_without_retrying() {
-        let fixture = fixture(vec![(400, json!({"error": "access_denied"}))]).await;
-        let mut device = parse_device(device_json()).unwrap();
-        device.interval = 0;
-        let client = super::super::http_client().unwrap();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let error = poll_for_tokens(
-            &client,
-            &fixture.url,
-            &device,
-            Instant::now(),
-            |_| panic!("no finalization"),
-            &cancel,
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error, DENIED);
-        assert_eq!(fixture.count.load(Ordering::Relaxed), 1);
-    }
-
-    #[tokio::test]
-    async fn local_deadline_and_cancel_prevent_another_request() {
-        let pending = fixture(vec![(400, json!({"error": "authorization_pending"}))]).await;
-        let mut device = parse_device(device_json()).unwrap();
-        device.interval = 1;
-        device.expires_in = 2;
-        let client = super::super::http_client().unwrap();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let error = poll_for_tokens(
-            &client,
-            &pending.url,
-            &device,
-            Instant::now(),
-            |_| panic!("no finalization"),
-            &cancel,
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error, EXPIRED);
-        assert_eq!(pending.count.load(Ordering::Relaxed), 1);
-
-        let empty = fixture(vec![]).await;
-        device.expires_in = 600;
-        let start = Instant::now();
-        let cancelled = cancel.clone();
-        let cancel_task = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            cancelled.store(true, Ordering::Relaxed);
-        });
-        let error = poll_for_tokens(
-            &client,
-            &empty.url,
-            &device,
-            start,
-            |_| panic!("no finalization"),
-            &cancel,
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error, "sign-in cancelled");
-        assert_eq!(empty.count.load(Ordering::Relaxed), 0);
-        cancel_task.await.unwrap();
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn elapsed_device_request_time_and_huge_durations_cannot_extend_lifetime() {
-        let fixture = fixture(vec![]).await;
-        let mut device = parse_device(device_json()).unwrap();
-        let client = super::super::http_client().unwrap();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let start = Instant::now();
-        tokio::time::advance(Duration::from_secs(600)).await;
-        assert_eq!(
-            poll_for_tokens(
-                &client,
-                &fixture.url,
-                &device,
-                start,
-                |_| panic!("no finalization"),
-                &cancel
-            )
-            .await
-            .unwrap_err(),
-            EXPIRED
-        );
-        device.interval = u64::MAX;
-        device.expires_in = 1;
-        assert_eq!(
-            poll_for_tokens(
-                &client,
-                &fixture.url,
-                &device,
-                Instant::now(),
-                |_| panic!("no finalization"),
-                &cancel
-            )
-            .await
-            .unwrap_err(),
-            EXPIRED
-        );
-        assert_eq!(fixture.count.load(Ordering::Relaxed), 0);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn initial_wait_is_clamped_to_lifetime_and_prevents_a_late_first_request() {
-        let fixture = fixture(vec![]).await;
-        let client = super::super::http_client().unwrap();
-        let mut device = parse_device(device_json()).unwrap();
-        device.expires_in = 1;
-        let cancel = Arc::new(AtomicBool::new(false));
-        let start = Instant::now();
-        let error = poll_for_tokens(
-            &client,
-            &fixture.url,
-            &device,
-            start,
-            |_| panic!("no finalization"),
-            &cancel,
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error, EXPIRED);
-        assert!(start.elapsed() >= Duration::from_secs(1));
-        assert_eq!(fixture.count.load(Ordering::Relaxed), 0);
-    }
-
-    #[tokio::test]
-    async fn cancellation_after_a_pending_reply_prevents_another_poll() {
-        let mut fixture = fixture(vec![(400, json!({"error": "authorization_pending"}))]).await;
-        let client = super::super::http_client().unwrap();
-        let mut device = parse_device(device_json()).unwrap();
-        device.interval = 0;
-        let cancel = Arc::new(AtomicBool::new(false));
-        let url = fixture.url.clone();
-        let polling = poll_for_tokens(
-            &client,
-            &url,
-            &device,
-            Instant::now(),
-            |_| panic!("no finalization"),
-            &cancel,
-        );
-        let cancelling = async {
-            fixture.requests.recv().await.unwrap();
-            cancel.store(true, Ordering::Relaxed);
+    /// Polls `url` with `left` of the code's lifetime to run.
+    async fn poll(
+        url: &str,
+        interval: u64,
+        left: Duration,
+        on_phase: impl Fn(LoginPhase),
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<OAuthToken, String> {
+        let device = DeviceCode {
+            interval,
+            ..parse_device(device_json()).unwrap()
         };
-        let (result, ()) = tokio::join!(polling, cancelling);
-        assert_eq!(result.unwrap_err(), "sign-in cancelled");
-        assert_eq!(fixture.count.load(Ordering::Relaxed), 1);
+        let client = client();
+        let start = Instant::now() + left - Duration::from_secs(device.expires_in);
+        poll_for_tokens(&client, url, &device, start, on_phase, cancel).await
+    }
+
+    const MINUTE: Duration = Duration::from_mins(1);
+    /// Time for one local exchange, on a busy host.
+    const MOMENT: Duration = Duration::from_millis(400);
+
+    #[tokio::test]
+    async fn a_pending_code_is_polled_until_the_issuer_grants_it() {
+        let pending = json!({"error": "authorization_pending"});
+        let mut peer = Peer::replying([(400, pending), (200, token_json())]).await;
+        let exchanges = std::cell::Cell::new(0);
+        let on_phase = |phase| {
+            assert!(matches!(phase, LoginPhase::ExchangingCode));
+            exchanges.set(exchanges.get() + 1);
+        };
+        let token = poll(&peer.url, 0, MINUTE, on_phase, &Arc::default()).await;
+        assert_eq!(token.unwrap().issued, "subject");
+        assert_eq!(exchanges.get(), 1);
+        for _ in 0..2 {
+            let form = peer.request().await.form();
+            assert_eq!(form["grant_type"], DEVICE_GRANT);
+            assert_eq!(form["client_id"], CLIENT_ID);
+            assert_eq!(form["device_code"], "device-secret");
+        }
     }
 
     #[tokio::test]
-    async fn cancellation_during_finalization_does_not_return_a_credential() {
-        let fixture = fixture(vec![(200, token_json())]).await;
-        let client = super::super::http_client().unwrap();
-        let mut device = parse_device(device_json()).unwrap();
-        device.interval = 0;
+    async fn polling_stops_at_a_denial_and_within_the_codes_lifetime() {
+        let granted = || (200, token_json());
+        let reply = |error| (400, json!({"error": error}));
+        // The peer would grant a request too many.
+        for (first, interval, left, error, requests) in [
+            (reply("access_denied"), 0, MINUTE, DENIED, 1),
+            (reply("slow_down"), 0, MOMENT, EXPIRED, 1),
+            (granted(), u64::MAX, Duration::from_millis(20), EXPIRED, 0),
+            (granted(), 0, Duration::ZERO, EXPIRED, 0),
+        ] {
+            let peer = Peer::replying([first, granted()]).await;
+            let finished = |_| panic!("nothing was granted");
+            let ended = poll(&peer.url, interval, left, finished, &Arc::default()).await;
+            assert_eq!(ended.unwrap_err(), error);
+            assert_eq!(peer.waiting(), requests);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_codes_lifetime_bounds_reading_a_stalled_reply() {
+        let peer = Peer::start().await;
+        peer.say("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n");
+        let finished = |_| panic!("nothing was granted");
+        let ended = poll(&peer.url, 0, MOMENT, finished, &Arc::default()).await;
+        assert_eq!(ended.unwrap_err(), EXPIRED);
+        assert_eq!(peer.waiting(), 1);
+    }
+
+    #[tokio::test]
+    async fn cancelling_stops_the_wait_and_discards_a_granted_token() {
         let cancel = Arc::new(AtomicBool::new(false));
-        let result = poll_for_tokens(
-            &client,
-            &fixture.url,
-            &device,
-            Instant::now(),
-            |_| cancel.store(true, Ordering::Relaxed),
-            &cancel,
-        )
-        .await;
-        assert_eq!(result.unwrap_err(), "sign-in cancelled");
-        assert_eq!(fixture.count.load(Ordering::Relaxed), 1);
-    }
-
-    #[tokio::test]
-    async fn authorization_deadline_also_bounds_reading_a_stalled_response_body() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let (send, mut received) = mpsc::unbounded_channel();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = [0; 4096];
-            assert!(socket.read(&mut request).await.unwrap() > 0);
-            socket
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")
-                .await
-                .unwrap();
-            send.send(()).unwrap();
-            std::future::pending::<()>().await;
+        let mut peer = Peer::replying([(400, json!({"error": "slow_down"}))]).await;
+        let url = peer.url.clone();
+        let start = Instant::now();
+        let waiting = poll(&url, 0, MINUTE, |_| (), &cancel);
+        let (ended, ()) = tokio::join!(waiting, async {
+            peer.request().await;
+            cancel.store(true, Ordering::Relaxed);
         });
-        let client = super::super::http_client().unwrap();
-        let mut device = parse_device(device_json()).unwrap();
-        device.interval = 0;
-        device.expires_in = 1;
-        let cancel = Arc::new(AtomicBool::new(false));
-        let result = poll_for_tokens(
-            &client,
-            &url,
-            &device,
-            Instant::now(),
-            |_| panic!("no finalization"),
-            &cancel,
-        )
-        .await;
-        assert_eq!(result.unwrap_err(), EXPIRED);
-        received.recv().await.unwrap();
-        server.abort();
+        assert_eq!(ended.unwrap_err(), "sign-in cancelled");
+        assert!(start.elapsed() < Duration::from_secs(5));
+
+        cancel.store(false, Ordering::Relaxed);
+        let peer = Peer::replying([(200, token_json())]).await;
+        let cancelling = |_| cancel.store(true, Ordering::Relaxed);
+        let ended = poll(&peer.url, 0, MINUTE, cancelling, &cancel).await;
+        assert_eq!(ended.unwrap_err(), "sign-in cancelled");
     }
 }

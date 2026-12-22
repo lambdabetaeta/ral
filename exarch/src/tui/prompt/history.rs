@@ -173,15 +173,10 @@ mod tests {
         assert_eq!(h.newer().as_deref(), Some("two"));
         assert_eq!(h.newer().as_deref(), Some(""));
         assert!(!h.is_browsing());
-        assert_eq!(History::default().older(), None);
-    }
-
-    #[test]
-    fn recording_ends_the_browse() {
-        let mut h = history(&["one"]);
         h.older();
-        h.record("one").unwrap();
-        assert!(!h.is_browsing());
+        h.record("two").unwrap();
+        assert!(!h.is_browsing(), "recording ends the browse");
+        assert_eq!(History::default().older(), None);
     }
 
     #[test]
@@ -199,26 +194,26 @@ mod tests {
     }
 
     #[test]
-    fn persistence_round_trip_is_private_and_bounded() {
+    fn a_saved_history_is_private_and_bounded() {
         let dir = OwnDir::for_test("prompt-history").unwrap();
         let persistence = Persistence(OwnDir::clone(&dir));
-        let mut entries: Vec<_> = (0..600).map(|i| format!("prompt {i}\n界")).collect();
+        let entries = (0..=MAX_ENTRIES).map(|i| format!("prompt {i}\n界"));
+        let mut entries: Vec<_> = entries.collect();
         bound(&mut entries);
+        assert_eq!(entries.len(), MAX_ENTRIES);
         persistence.save(&entries).unwrap();
         assert_eq!(persistence.load().unwrap(), entries);
-        assert_eq!(entries.len(), MAX_ENTRIES);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(dir.path().join(FILE))
-                    .unwrap()
-                    .permissions()
-                    .mode()
-                    & 0o777,
-                0o600
-            );
+            let file = std::fs::metadata(dir.path().join(FILE)).unwrap();
+            assert_eq!(file.permissions().mode() & 0o777, 0o600);
         }
+
+        let half = |text: &str| text.repeat(MAX_BYTES / 2);
+        let mut large = vec![half("a"), half("b"), "new".into()];
+        bound(&mut large);
+        assert_eq!(large, [half("b"), "new".into()]);
     }
 
     #[test]
@@ -232,10 +227,13 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_history_is_reported() {
+    fn a_corrupt_or_oversized_history_is_reported() {
         let dir = OwnDir::for_test("prompt-history-corrupt").unwrap();
         dir.store(FILE, &Structural(42), Visibility::Secret)
             .unwrap();
+        assert!(History::at(OwnDir::clone(&dir)).is_err());
+        let oversized = (MAX_BYTES * 8 + 1) as u64;
+        dir.open_write(FILE).unwrap().set_len(oversized).unwrap();
         assert!(History::at(OwnDir::clone(&dir)).is_err());
     }
 
@@ -248,28 +246,5 @@ mod tests {
         assert!(persistence.record("retry me").is_err());
         drop(lock);
         assert_eq!(persistence.record("retry me").unwrap(), ["retry me"]);
-    }
-
-    #[test]
-    fn oversized_history_is_rejected_before_deserializing() {
-        let dir = OwnDir::for_test("prompt-history-oversized").unwrap();
-        dir.open_write(FILE)
-            .unwrap()
-            .set_len((MAX_BYTES * 8 + 1) as u64)
-            .unwrap();
-        let persistence = Persistence(OwnDir::clone(&dir));
-        assert!(persistence.load().is_err());
-    }
-
-    #[test]
-    fn byte_budget_keeps_a_recent_suffix() {
-        let mut entries = vec![
-            "a".repeat(MAX_BYTES / 2),
-            "b".repeat(MAX_BYTES / 2),
-            "new".into(),
-        ];
-        bound(&mut entries);
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[1], "new");
     }
 }

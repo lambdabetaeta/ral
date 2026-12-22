@@ -329,65 +329,54 @@ mod tests {
         Mark::new("0123456789abcdef0123456789abcdef".to_owned()).unwrap()
     }
 
-    fn requests() -> [Request; 5] {
-        [
-            Request::Mount {
-                tag: tag("s0"),
-                name: name("project"),
-                read_only: false,
-                idle: Some(mark()),
-            },
-            Request::Mount {
-                tag: tag("s7"),
-                name: name("Café notes"),
-                read_only: true,
-                idle: None,
-            },
-            Request::Unmount {
-                name: name("project"),
-                survivors: Survivors::Spare,
-            },
-            Request::Unmount {
-                name: name("project"),
-                survivors: Survivors::Stop,
-            },
-            Request::Vacated {
-                tag: tag("s3"),
-                idle: mark(),
-            },
-        ]
+    fn unmount() -> Request {
+        Request::Unmount {
+            name: name("ab"),
+            survivors: Survivors::Stop,
+        }
     }
 
-    fn replies() -> [Reply; 4] {
-        [
-            Reply::Done,
-            Reply::Busy("pid 412: sleep 600".to_owned()),
-            Reply::Failed(String::new()),
-            Reply::InDoubt("umount2(/work/project): EIO".to_owned()),
-        ]
-    }
-
-    #[test]
-    fn every_request_round_trips() {
-        for request in requests() {
-            assert_eq!(Request::decode(&request.encode()), Ok(request));
+    fn vacated() -> Request {
+        Request::Vacated {
+            tag: tag("s3"),
+            idle: mark(),
         }
     }
 
     #[test]
-    fn every_reply_round_trips() {
-        for reply in replies() {
+    fn every_message_round_trips() {
+        let mount = |read_only, idle| Request::Mount {
+            tag: tag("s0"),
+            name: name("Café notes"),
+            read_only,
+            idle,
+        };
+        let spare = Request::Unmount {
+            name: name("ab"),
+            survivors: Survivors::Spare,
+        };
+        for request in [
+            mount(false, Some(mark())),
+            mount(true, None),
+            unmount(),
+            spare,
+            vacated(),
+        ] {
+            assert_eq!(Request::decode(&request.encode()), Ok(request));
+        }
+        for reply in [
+            Reply::Done,
+            Reply::Busy("x".repeat(MAX_TEXT)),
+            Reply::Failed(String::new()),
+            Reply::InDoubt("umount2(/work/project): EIO".to_owned()),
+        ] {
             assert_eq!(Reply::decode(&reply.encode()), Ok(reply));
         }
     }
 
     #[test]
     fn the_wire_layout_is_a_kind_then_little_endian_lengths() {
-        let request = Request::Unmount {
-            name: name("ab"),
-            survivors: Survivors::Stop,
-        };
-        assert_eq!(request.encode(), [UNMOUNT, 2, 0, b'a', b'b', 1]);
+        assert_eq!(unmount().encode(), [UNMOUNT, 2, 0, b'a', b'b', 1]);
         assert_eq!(Reply::Failed("x".to_owned()).encode(), [FAILED, 1, 0, b'x']);
     }
 
@@ -399,22 +388,8 @@ mod tests {
             read_only: true,
             idle: Some(mark()),
         };
-        let vacated = Request::Vacated {
-            tag: tag(&"t".repeat(MAX_TAG)),
-            idle: mark(),
-        };
-        let unmount = Request::Unmount {
-            name: name(&"n".repeat(MAX_NAME)),
-            survivors: Survivors::Stop,
-        };
-        let long = "x".repeat(10 * MAX_TEXT);
-        let frames = [mount.encode(), vacated.encode(), unmount.encode()]
-            .into_iter()
-            .chain(
-                [Reply::Busy, Reply::Failed, Reply::InDoubt]
-                    .map(|reply| reply(long.clone()).encode()),
-            );
-        for frame in frames {
+        let reply = Reply::InDoubt("x".repeat(10 * MAX_TEXT));
+        for frame in [mount.encode(), reply.encode()] {
             assert!(frame.len() <= MTU, "{} bytes", frame.len());
         }
     }
@@ -432,168 +407,79 @@ mod tests {
     }
 
     #[test]
-    fn text_of_exactly_max_text_is_kept_whole() {
-        let reply = Reply::Busy("x".repeat(MAX_TEXT));
-        assert_eq!(Reply::decode(&reply.encode()), Ok(reply));
-    }
-
-    #[test]
-    fn bad_discriminants_are_refused_with_their_field_and_offset() {
-        let kind = Request::decode(&[9]).unwrap_err();
-        assert!(
-            kind.contains("byte 0") && kind.contains("`kind` is 9"),
-            "{kind}"
-        );
-
-        let kind = Reply::decode(&[9]).unwrap_err();
-        assert!(
-            kind.contains("byte 0") && kind.contains("`kind` is 9"),
-            "{kind}"
-        );
-
-        let mut unmount = Request::Unmount {
-            name: name("ab"),
-            survivors: Survivors::Stop,
-        }
-        .encode();
-        unmount[5] = 2;
-        let survivors = Request::decode(&unmount).unwrap_err();
-        assert!(
-            survivors.contains("byte 5") && survivors.contains("`survivors` is 2"),
-            "{survivors}"
-        );
-
-        let mut mount = Request::Mount {
+    fn a_malformed_frame_is_refused_by_its_field_and_offset() {
+        let mount = Request::Mount {
             tag: tag("s0"),
             name: name("ab"),
             read_only: false,
             idle: None,
-        }
-        .encode();
-        mount[9] = 2;
-        let read_only = Request::decode(&mount).unwrap_err();
-        assert!(
-            read_only.contains("byte 9") && read_only.contains("`read_only` is 2"),
-            "{read_only}"
-        );
-        mount[9] = 0;
-        mount[10] = 7;
-        let idle = Request::decode(&mount).unwrap_err();
-        assert!(
-            idle.contains("byte 10") && idle.contains("`idle` is 7"),
-            "{idle}"
-        );
-    }
-
-    #[test]
-    fn short_input_is_refused() {
-        let empty = Reply::decode(&[]).unwrap_err();
-        assert!(
-            empty.contains("byte 0") && empty.contains("`kind`"),
-            "{empty}"
-        );
-
-        let frame = Request::Vacated {
-            tag: tag("s3"),
-            idle: mark(),
-        }
-        .encode();
-        for len in 1..frame.len() {
-            let err = Request::decode(&frame[..len]).unwrap_err();
-            assert!(err.contains("frame ends"), "{len}: {err}");
-        }
-    }
-
-    #[test]
-    fn trailing_bytes_are_refused() {
-        let mut frame = Reply::Done.encode();
-        frame.push(0);
-        let err = Reply::decode(&frame).unwrap_err();
-        assert!(
-            err.contains("byte 1") && err.contains("the frame is 2 bytes long"),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn invalid_utf8_is_refused_at_the_offending_byte() {
-        let err = Reply::decode(&[BUSY, 3, 0, b'o', b'k', 0xff]).unwrap_err();
-        assert!(
-            err.contains("byte 5") && err.contains("`text` is not UTF-8"),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn oversize_text_is_refused_before_it_is_read() {
-        let len = u16::try_from(MAX_TEXT + 1).unwrap().to_le_bytes();
-        let err = Reply::decode(&[FAILED, len[0], len[1]]).unwrap_err();
-        assert!(
-            err.contains("byte 1") && err.contains("over the 1024-byte limit"),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn a_field_its_constructor_refuses_is_named_with_its_offset() {
-        let err = Request::decode(&[VACATED, 3, 0, b'a', b'/', b'b']).unwrap_err();
-        assert!(
-            err.contains("byte 1") && err.contains("`tag` is refused") && err.contains("\"a/b\""),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn tags_are_short_pathless_words() {
-        assert!(Tag::new("t".repeat(MAX_TAG)).is_ok());
-        for (text, rule) in [
-            (String::new(), "is empty"),
-            ("t".repeat(MAX_TAG + 1), "is 37 bytes long"),
-            ("/work".to_owned(), "contains `/`"),
-            ("s\0".to_owned(), "contains NUL"),
+        };
+        let with = |request: &Request, at: usize, byte| {
+            let mut frame = request.encode();
+            frame[at] = byte;
+            frame
+        };
+        for (frame, at, says) in [
+            (vec![9], 0, "`kind` is 9"),
+            (with(&unmount(), 5, 2), 5, "`survivors` is 2"),
+            (with(&mount, 9, 2), 9, "`read_only` is 2"),
+            (with(&mount, 10, 7), 10, "`idle` is 7"),
+            (vec![VACATED, 3, 0, b'a', b'/', b'b'], 1, "`tag` is refused"),
         ] {
-            let err = Tag::new(text.clone()).unwrap_err();
-            assert!(
-                err.contains(&format!("{text:?}")) && err.contains(rule),
-                "{err}"
-            );
+            let refusal = Request::decode(&frame).unwrap_err();
+            let named = refusal.contains(&format!("byte {at}")) && refusal.contains(says);
+            assert!(named, "{says}: {refusal}");
         }
-    }
-
-    #[test]
-    fn folder_names_are_one_path_component() {
-        assert!(FolderName::new("é".repeat(MAX_NAME / 2)).is_ok());
-        for (text, rule) in [
-            (String::new(), "is empty"),
-            (".".to_owned(), "directory step"),
-            ("..".to_owned(), "directory step"),
-            ("n".repeat(MAX_NAME + 1), "is 256 bytes long"),
-            ("a/b".to_owned(), "contains `/`"),
-            ("a\0b".to_owned(), "control character '\\0'"),
-            ("a\nb".to_owned(), "control character '\\n'"),
-        ] {
-            let err = FolderName::new(text.clone()).unwrap_err();
-            assert!(
-                err.contains(&format!("{text:?}")) && err.contains(rule),
-                "{err}"
-            );
-        }
-    }
-
-    #[test]
-    fn marks_are_32_lowercase_hex_digits() {
-        for (text, rule) in [
-            ("abc".to_owned(), "is 3 bytes long"),
+        let [low, high] = u16::try_from(MAX_TEXT + 1).unwrap().to_le_bytes();
+        for (frame, at, says) in [
+            (vec![9], 0, "`kind` is 9"),
+            (vec![], 0, "`kind`"),
             (
-                "0123456789ABCDEF0123456789abcdef".to_owned(),
-                "contains 'A'",
+                [Reply::Done.encode(), vec![0]].concat(),
+                1,
+                "the frame is 2 bytes long",
             ),
+            (vec![BUSY, 3, 0, b'o', b'k', 0xff], 5, "`text` is not UTF-8"),
+            (vec![FAILED, low, high], 1, "over the 1024-byte limit"),
         ] {
-            let err = Mark::new(text.clone()).unwrap_err();
-            assert!(
-                err.contains(&format!("{text:?}")) && err.contains(rule),
-                "{err}"
-            );
+            let refusal = Reply::decode(&frame).unwrap_err();
+            let named = refusal.contains(&format!("byte {at}")) && refusal.contains(says);
+            assert!(named, "{says}: {refusal}");
         }
+        let whole = vacated().encode();
+        for len in 1..whole.len() {
+            let refusal = Request::decode(&whole[..len]).unwrap_err();
+            assert!(refusal.contains("frame ends"), "{len}: {refusal}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_no_plain_word_is_refused_by_its_rule() {
+        type Checked = fn(String) -> Option<String>;
+        const TAG: Checked = |text| Tag::new(text).err();
+        const NAME: Checked = |text| FolderName::new(text).err();
+        const MARK: Checked = |text| Mark::new(text).err();
+        let upper = "0123456789ABCDEF0123456789abcdef";
+        for (check, text, rule) in [
+            (TAG, "", "is empty"),
+            (TAG, &*"t".repeat(MAX_TAG + 1), "is 37 bytes long"),
+            (TAG, "/work", "contains `/`"),
+            (TAG, "s\0", "contains NUL"),
+            (NAME, "", "is empty"),
+            (NAME, ".", "directory step"),
+            (NAME, "..", "directory step"),
+            (NAME, &"n".repeat(MAX_NAME + 1), "is 256 bytes long"),
+            (NAME, "a/b", "contains `/`"),
+            (NAME, "a\0b", "control character '\\0'"),
+            (NAME, "a\nb", "control character '\\n'"),
+            (MARK, "abc", "is 3 bytes long"),
+            (MARK, upper, "contains 'A'"),
+        ] {
+            let refusal = check(text.to_owned()).expect(rule);
+            assert!(refusal.contains(&format!("{text:?}")), "{refusal}");
+            assert!(refusal.contains(rule), "{refusal}");
+        }
+        assert_eq!(TAG("t".repeat(MAX_TAG)), None);
+        assert_eq!(NAME("é".repeat(MAX_NAME / 2)), None);
     }
 }

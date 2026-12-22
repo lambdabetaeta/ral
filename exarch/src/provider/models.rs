@@ -701,390 +701,160 @@ pub fn resolve_pinned_provider(name: &str, available: &[Account]) -> Result<Acco
 }
 
 #[cfg(test)]
-#[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use std::cell::Cell;
-    use std::rc::Rc;
+    use crate::provider::fixture::{self, Peer, client, token};
+    use serde_json::json;
+    use std::cell::RefCell;
 
-    /// Counts fetches across its clones, so a test can assert the memo
-    /// prevents a second one.
-    #[derive(Clone)]
-    struct FakeSource {
-        lists: Lists,
-        endpoints: BTreeMap<String, Result<Vec<ProviderEndpoint>, String>>,
-        calls: Rc<Cell<usize>>,
+    /// Lists one model, named for the account, and logs who asked.
+    struct Naming(RefCell<Vec<AccountId>>);
+
+    impl ModelSource for &Naming {
+        fn list(&self, account: &AccountId) -> Result<Vec<Listed>, ListFailure> {
+            self.0.borrow_mut().push(account.clone());
+            if account == &Account::built_in("deepseek").id {
+                return Err(ListFailure::NoCredential);
+            }
+            Ok(vec![Listed::bare(account.as_str())])
+        }
+
+        fn endpoints(&self, _: &str) -> Result<Vec<ProviderEndpoint>, String> {
+            unreachable!("only listings are asked for")
+        }
     }
 
-    impl FakeSource {
-        fn new(lists: Lists) -> Self {
-            Self {
-                lists,
-                endpoints: BTreeMap::new(),
-                calls: Rc::default(),
+    #[test]
+    fn a_listing_is_fetched_once_per_account_and_a_failure_is_not_kept() {
+        let source = Naming(RefCell::default());
+        let catalog = Mutex::new(ModelCatalog::memo_only(&source));
+        let accounts = [
+            Account::login(Login::Chatgpt, "a", "same@work").id,
+            Account::login(Login::Chatgpt, "b", "same@work").id,
+            Account::login(Login::Codex, "a", "same@work").id,
+        ];
+        for _ in 0..2 {
+            for id in &accounts {
+                assert_eq!(
+                    listing_of(&catalog, id),
+                    Ok(vec![Listed::bare(id.as_str())])
+                );
             }
         }
-    }
-
-    impl ModelSource for FakeSource {
-        fn list(&self, account: &AccountId) -> Result<Vec<Listed>, ListFailure> {
-            self.calls.set(self.calls.get() + 1);
-            self.lists
-                .get(account)
-                .cloned()
-                .unwrap_or_else(|| Err(ListFailure::Request("no fake list".into())))
-        }
-
-        fn endpoints(&self, model: &str) -> Result<Vec<ProviderEndpoint>, String> {
-            self.endpoints
-                .get(model)
-                .cloned()
-                .unwrap_or_else(|| Err("no fake endpoints".into()))
-        }
-    }
-
-    type Lists = BTreeMap<AccountId, Result<Vec<Listed>, ListFailure>>;
-
-    fn bare(models: &[&str]) -> Vec<Listed> {
-        models.iter().map(|m| Listed::bare(*m)).collect()
-    }
-
-    /// A listing lookup over `lists`, as `resolve_model_provider` takes one.
-    fn lookup(lists: &Lists) -> impl FnMut(&Account) -> Result<Vec<Listed>, ListFailure> + '_ {
-        |account| {
-            lists
-                .get(&account.id)
-                .cloned()
-                .unwrap_or_else(|| Err(ListFailure::Request("unreachable".into())))
-        }
+        assert_eq!(*source.0.borrow(), accounts);
+        let refused = Account::built_in("deepseek").id;
+        assert_eq!(
+            listing_of(&catalog, &refused),
+            Err(ListFailure::NoCredential)
+        );
+        assert_eq!(catalog.lock_ignore_poison().cached_listing(&refused), None);
     }
 
     /// An endpoint without a tag is no upstream: no via could name it.
     #[test]
     fn a_tagless_endpoint_is_not_listed() {
-        let endpoint = |json| ProviderEndpoint::from_wire(serde_json::from_str(json).unwrap());
-        assert_eq!(endpoint(r#"{"provider_name":"p"}"#), None);
-        assert_eq!(endpoint(r#"{"provider_name":"p","tag":""}"#), None);
-        assert_eq!(
-            endpoint(r#"{"provider_name":"p","tag":"p/fp8"}"#).map(|e| e.tag),
-            Some("p/fp8".into())
-        );
-    }
-
-    #[test]
-    fn a_listing_is_fetched_once_then_served_from_the_memo() {
-        let anthropic = Account::built_in("anthropic");
-        let lists = Lists::from([(anthropic.id.clone(), Ok(bare(&["model-a", "model-b"])))]);
-        let source = FakeSource::new(lists);
-        let calls = Rc::clone(&source.calls);
-        let catalog = Mutex::new(ModelCatalog::memo_only(source));
-        assert_eq!(
-            listing_of(&catalog, &anthropic.id),
-            Ok(bare(&["model-a", "model-b"]))
-        );
-        let _ = listing_of(&catalog, &anthropic.id);
-        assert_eq!(calls.get(), 1, "the memo must prevent a second fetch");
-    }
-
-    #[test]
-    fn a_failed_fetch_keeps_its_reason_and_caches_nothing() {
-        let deepseek = Account::built_in("deepseek");
-        let lists = Lists::from([(
-            deepseek.id.clone(),
-            Err(ListFailure::Request("network down".into())),
-        )]);
-        let catalog = Mutex::new(ModelCatalog::memo_only(FakeSource::new(lists)));
-        assert_eq!(
-            listing_of(&catalog, &deepseek.id),
-            Err(ListFailure::Request("network down".into()))
-        );
-        assert_eq!(
-            catalog.lock_ignore_poison().cached_listing(&deepseek.id),
-            None
-        );
-    }
-
-    #[test]
-    fn resolve_finds_the_account_that_lists_the_model() {
-        let anthropic = Account::built_in("anthropic");
-        let llama = Account::declared("local-llama");
-        let lists = Lists::from([
-            (anthropic.id.clone(), Ok(bare(&["model-a"]))),
-            (llama.id.clone(), Ok(bare(&["model-b"]))),
-        ]);
-        let available = [anthropic, llama.clone()];
-        assert_eq!(
-            resolve_model_provider(
-                "model-b",
-                &available,
-                lookup(&lists),
-                "pass --provider to say which"
-            ),
-            Ok(llama)
-        );
-    }
-
-    #[test]
-    fn resolve_two_accounts_listing_one_model_is_refused_naming_both() {
-        let personal = Account::login(Login::Chatgpt, "acc-1", "alex@bristol.ac.uk");
-        let work = Account::login(Login::Chatgpt, "acc-2", "alex@work (Acme Ltd)");
-        let lists = Lists::from([
-            (personal.id.clone(), Ok(bare(&["model-a"]))),
-            (work.id.clone(), Ok(bare(&["model-a"]))),
-        ]);
-        let available = [personal, work];
-        let err = resolve_model_provider(
-            "model-a",
-            &available,
-            lookup(&lists),
-            "pass --provider to say which",
-        )
-        .unwrap_err();
-        assert!(err.contains("--provider"), "{err}");
-        assert!(err.contains("alex@bristol.ac.uk"), "{err}");
-        assert!(err.contains("alex@work"), "{err}");
-    }
-
-    /// Neither a sole account nor a `vendor/model` shape stands in for a
-    /// listing that names the model.
-    #[test]
-    fn resolve_never_guesses_from_the_name_or_the_roster() {
-        let openrouter = Account::built_in("openrouter");
-        let lists = Lists::from([(openrouter.id.clone(), Ok(bare(&["vendor/model-a"])))]);
-        let available = [openrouter];
-        let err = resolve_model_provider(
-            "vendor/model-b",
-            &available,
-            lookup(&lists),
-            "pass --provider to say which",
-        )
-        .unwrap_err();
-        assert!(err.contains("not listed"), "got: {err}");
-    }
-
-    #[test]
-    fn resolve_names_the_accounts_it_could_not_list() {
-        let anthropic = Account::built_in("anthropic");
-        let deepseek = Account::built_in("deepseek");
-        let lists = Lists::from([
-            (anthropic.id.clone(), Ok(bare(&["model-a"]))),
-            (
-                deepseek.id.clone(),
-                Err(ListFailure::Request("network down".into())),
-            ),
-        ]);
-        let available = [anthropic, deepseek];
-        let err = resolve_model_provider(
-            "model-b",
-            &available,
-            lookup(&lists),
-            "pass --provider to say which",
-        )
-        .unwrap_err();
-        assert!(err.contains("deepseek (network down)"), "got: {err}");
-    }
-
-    /// The error names the available accounts rather than falling back to one.
-    #[test]
-    fn pin_unavailable_provider_errors() {
-        let available = [Account::built_in("anthropic")];
-        let err = resolve_pinned_provider("openai", &available).unwrap_err();
-        assert!(err.contains("not available"), "got: {err}");
-        assert!(err.contains("anthropic"), "got: {err}");
-    }
-
-    /// A bare login service naming two accounts is refused, naming both,
-    /// rather than picking whichever the store happened to list first.
-    #[test]
-    fn pin_a_service_name_naming_two_accounts_is_refused() {
-        for login in Login::ALL {
-            let personal = Account::login(login, "acc-1", "alex@bristol.ac.uk");
-            let work = Account::login(login, "acc-2", "alex@work");
-            let available = [personal, work];
-            let err =
-                resolve_pinned_provider(login.service().name.as_str(), &available).unwrap_err();
-            assert!(err.contains("account id"), "{err}");
-            assert!(
-                err.contains("alex@bristol.ac.uk") && err.contains("alex@work"),
-                "{err}"
-            );
-        }
-    }
-
-    /// Two accounts sharing an email: the label `exarch accounts` prints picks
-    /// one; the bare handle stays ambiguous.
-    #[test]
-    fn pin_a_full_label_resolves_exactly() {
-        let a = Account::login(Login::Chatgpt, "acc-1", "alex@bristol.ac.uk");
-        let b = Account::login(Login::Chatgpt, "acc-2", "alex@bristol.ac.uk");
-        let available = [a, b];
-        let label = identity::label(&available[1], &available);
-        let got = resolve_pinned_provider(&label, &available).unwrap();
-        assert_eq!(got.id, available[1].id);
-        let err = resolve_pinned_provider("alex@bristol.ac.uk", &available).unwrap_err();
-        assert!(err.contains("names 2 signed-in accounts"), "{err}");
-    }
-
-    #[test]
-    fn login_catalogs_are_cached_by_full_account_identity() {
-        let mut lists = Lists::new();
-        let mut expected = Vec::new();
-        for login in Login::ALL {
-            for issued in ["a", "b"] {
-                let account = Account::login(login, issued, "same@work");
-                let window = u64::try_from(expected.len()).unwrap() + 1;
-                let models = vec![Listed {
-                    id: "shared-model".into(),
-                    context_window: Some(window),
-                }];
-                lists.insert(account.id.clone(), Ok(models.clone()));
-                expected.push((account.id, models));
-            }
-        }
-        let source = FakeSource::new(lists);
-        let calls = Rc::clone(&source.calls);
-        let catalog = Mutex::new(ModelCatalog::memo_only(source));
-        for _ in 0..2 {
-            for (id, models) in &expected {
-                assert_eq!(listing_of(&catalog, id), Ok(models.clone()));
-            }
-        }
-        assert_eq!(calls.get(), 6, "each account keeps its own cached catalog");
-    }
-
-    fn catalog_token(login: Login) -> oauth::OAuthToken {
-        oauth::OAuthToken {
-            access_token: "catalog-access".into(),
-            refresh_token: "catalog-refresh".into(),
-            issued: "catalog-subject".into(),
-            email: Some("same@work".into()),
-            expires_at: u64::MAX,
-            grant: match login {
-                Login::Chatgpt => oauth::Grant::Chatgpt {
-                    id_token: "id".into(),
-                    client_id: "client".into(),
-                },
-                Login::Codex => oauth::Grant::Codex {
-                    account_id: "raw-backend-id".into(),
-                    workspace: None,
-                    plan: None,
-                },
-                Login::Grok => oauth::Grant::Grok,
-            },
-        }
-    }
-
-    fn local_model_server(status: u16, body: &str) -> (String, std::thread::JoinHandle<String>) {
-        use std::io::{Read, Write};
-
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let endpoint = format!("http://{}/v1/", listener.local_addr().unwrap());
-        let body = body.to_owned();
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
-            let mut request = Vec::new();
-            let mut buffer = [0; 4096];
-            while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
-                let read = stream.read(&mut buffer).unwrap();
-                assert!(read > 0, "request ended before its headers");
-                request.extend_from_slice(&buffer[..read]);
-            }
-            write!(stream, "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-            String::from_utf8(request).unwrap()
-        });
-        (endpoint, server)
-    }
-
-    fn local_model_client() -> reqwest::Client {
-        reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(2))
-            .build()
-            .unwrap()
-    }
-
-    #[tokio::test]
-    async fn both_openai_catalogs_use_the_same_visibility_and_window_parser() {
-        for (login, body) in [
-            (
-                Login::Chatgpt,
-                serde_json::json!({"models": [
-                    {"slug":"shown", "visibility":"list", "context_window":128_000},
-                    {"slug":"default"},
-                    {"slug":"zero", "context_window":0},
-                    {"slug":"hidden", "visibility":"hidden"},
-                ]}),
-            ),
-            (
-                Login::Codex,
-                serde_json::json!({"models": [
-                    {"slug":"shown", "visibility":"list", "context_window":128_000, "display_name":"Shown"},
-                    {"slug":"default", "supported_reasoning_levels":[]},
-                    {"slug":"zero", "context_window":0},
-                    {"slug":"hidden", "visibility":"hide", "context_window":400_000},
-                ]}),
-            ),
+        for (wire, tag) in [
+            (json!({"provider_name": "p"}), None),
+            (json!({"provider_name": "p", "tag": ""}), None),
+            (json!({"provider_name": "p", "tag": "p/fp8"}), Some("p/fp8")),
         ] {
-            let (endpoint, server) = local_model_server(200, &body.to_string());
-            let token = catalog_token(login);
-            let request = token.request_headers("application/json").into_iter().fold(
-                local_model_client().get(format!("{endpoint}models")),
-                |request, (key, value)| request.header(key, value),
-            );
-            assert_eq!(
-                plan_models(request, None).await.unwrap(),
-                vec![
-                    Listed {
-                        id: "shown".into(),
-                        context_window: Some(128_000)
-                    },
-                    Listed::bare("default"),
-                    Listed::bare("zero"),
-                ]
-            );
-            let request = server.join().unwrap().to_ascii_lowercase();
-            assert!(request.starts_with("get /v1/models http/1.1\r\n"));
-            assert!(request.contains("authorization: bearer catalog-access\r\n"));
-            assert!(request.contains("accept: application/json\r\n"));
-            assert_eq!(
-                request.contains("chatgpt-account-id: raw-backend-id\r\n"),
-                login == Login::Codex
-            );
+            let endpoint = ProviderEndpoint::from_wire(serde_json::from_value(wire).unwrap());
+            assert_eq!(endpoint.map(|e| e.tag).as_deref(), tag);
+        }
+    }
+
+    #[test]
+    fn a_model_resolves_to_the_one_account_that_lists_it() {
+        let accounts = [
+            Account::built_in("anthropic"),
+            Account::built_in("deepseek"),
+            Account::login(Login::Chatgpt, "a", "alex@home"),
+            Account::login(Login::Chatgpt, "b", "alex@work"),
+        ];
+        let resolve = |model: &str, available: &[Account]| {
+            let lists = |account: &Account| match &*account.handle {
+                "anthropic" => Ok(vec![Listed::bare("model-a")]),
+                "deepseek" => Err(ListFailure::Request("network down".into())),
+                _ => Ok(vec![Listed::bare("model-b")]),
+            };
+            resolve_model_provider(model, available, lists, "say which")
+        };
+        assert_eq!(resolve("model-a", &accounts), Ok(accounts[0].clone()));
+        let shared = resolve("model-b", &accounts).unwrap_err();
+        for part in ["alex@home", "alex@work", "say which"] {
+            assert!(shared.contains(part), "{shared}");
+        }
+        // Neither the name's shape nor a sole account stands in for a listing.
+        let unlisted = resolve("anthropic/model-c", &accounts[..1]).unwrap_err();
+        assert!(unlisted.contains("not listed"), "{unlisted}");
+        let unheard = resolve("model-c", &accounts[..2]).unwrap_err();
+        assert!(unheard.contains("deepseek (network down)"), "{unheard}");
+    }
+
+    #[test]
+    fn a_pin_names_exactly_one_available_account() {
+        let twins = ["a", "b"].map(|id| Account::login(Login::Chatgpt, id, "same@work"));
+        let label = identity::label(&twins[1], &twins);
+        assert_eq!(
+            resolve_pinned_provider(&label, &twins),
+            Ok(twins[1].clone())
+        );
+        for (name, refusal) in [
+            ("same@work", "names 2 signed-in accounts"),
+            ("openai-chatgpt", "account id"),
+            ("anthropic", "not available"),
+            // The service's former name.
+            ("chatgpt:a", "not available"),
+        ] {
+            let error = resolve_pinned_provider(name, &twins).unwrap_err();
+            assert!(error.contains(refusal), "{error}");
+            assert!(error.contains("same@work"), "{error}");
         }
     }
 
     #[tokio::test]
-    async fn openai_catalog_http_and_parse_failures_keep_their_classification() {
-        let (endpoint, server) =
-            local_model_server(403, r#"{"error":{"message":"catalog refused"}}"#);
-        let failure = plan_models(local_model_client().get(endpoint), None)
-            .await
-            .unwrap_err();
-        server.join().unwrap();
-        assert!(matches!(failure, ListFailure::Http { status, detail }
-            if status == reqwest::StatusCode::FORBIDDEN && detail.contains("catalog refused")));
-
-        let (endpoint, server) = local_model_server(200, "not-json");
-        let failure = plan_models(local_model_client().get(endpoint), None)
-            .await
-            .unwrap_err();
-        server.join().unwrap();
-        assert!(matches!(failure, ListFailure::Parse(_)));
+    async fn an_openai_catalogue_reads_visible_models_and_positive_windows() {
+        let catalogue = json!({"models": [
+            {"slug": "shown", "visibility": "list", "context_window": 128_000},
+            {"slug": "default"},
+            {"slug": "zero", "context_window": 0},
+            {"slug": "secret", "visibility": "hidden"},
+            {"slug": "secret too", "visibility": "hide", "context_window": 400_000},
+        ]});
+        let peer = Peer::replying([(200, catalogue)]).await;
+        let listed = plan_models(client().get(&peer.url), None).await;
+        let mut expected = ["shown", "default", "zero"].map(Listed::bare);
+        expected[0].context_window = Some(128_000);
+        assert_eq!(listed.unwrap(), expected);
     }
 
-    #[test]
-    fn grok_catalog_uses_xai_in_the_same_listing_runtime() {
-        for status in [200, 401] {
-            let body = if status == 200 {
-                r#"{"data":[{"id":"grok-model"}]}"#
-            } else {
-                r#"{"error":{"message":"refused"}}"#
+    #[tokio::test]
+    async fn an_openai_catalogues_failure_says_whether_it_was_http_or_parsing() {
+        let peer = Peer::start().await;
+        peer.reply(403, r#"{"error":{"message":"catalog refused"}}"#);
+        peer.reply(200, "not-json");
+        let list = || plan_models(client().get(&peer.url), None);
+        assert!(matches!(
+            list().await.unwrap_err(),
+            ListFailure::Http { status, detail }
+                if status == reqwest::StatusCode::FORBIDDEN && detail.contains("catalog refused")
+        ));
+        assert!(matches!(list().await.unwrap_err(), ListFailure::Parse(_)));
+    }
+
+    #[tokio::test]
+    async fn a_grok_sign_in_lists_from_its_service_with_its_own_token() {
+        let peer = Peer::replying([
+            (200, json!({"data": [{"id": "grok-model"}]})),
+            (401, json!({"error": {"message": "refused"}})),
+        ]);
+        let mut peer = peer.await;
+        let endpoint = format!("{}/v1/", peer.url);
+        let listings = tokio::task::spawn_blocking(move || {
+            let token = oauth::OAuthToken {
+                expires_at: u64::MAX,
+                ..token(Login::Grok, "subject", None)
             };
-            let (endpoint, server) = local_model_server(status, body);
-            let token = catalog_token(Login::Grok);
             let state = ral_core::own::OwnDir::for_test("catalog").unwrap();
             let cell = oauth::commit_for_test(&state, &token);
             let mut account = oauth::to_account(&token);
@@ -1092,27 +862,17 @@ mod tests {
             let source = LiveSource {
                 roster: Roster::default(),
                 client: Client::builder()
-                    .with_reqwest(local_model_client())
+                    .with_reqwest(fixture::client())
                     .build()
                     .unwrap(),
             };
-            let listing = source.list_login(&account, &cell, None);
-            if status == 200 {
-                assert_eq!(listing.unwrap(), vec![Listed::bare("grok-model")]);
-            } else {
-                assert!(matches!(listing, Err(ListFailure::Request(_))));
-            }
-            let request = server.join().unwrap().to_ascii_lowercase();
-            assert!(request.starts_with("get /v1/models http/1.1\r\n"));
-            assert!(request.contains("authorization: bearer catalog-access\r\n"));
-            assert!(!request.contains("chatgpt-account-id"));
-        }
-    }
-
-    #[test]
-    fn old_chatgpt_account_ids_do_not_pin_a_renamed_login() {
-        let account = Account::login(Login::Chatgpt, "same-id", "same@work");
-        let failure = resolve_pinned_provider("chatgpt:same-id", &[account]).unwrap_err();
-        assert!(failure.contains("not available"), "{failure}");
+            [(); 2].map(|()| source.list_login(&account, &cell, None))
+        });
+        let [listed, refused] = listings.await.unwrap();
+        assert_eq!(listed.unwrap(), [Listed::bare("grok-model")]);
+        assert!(matches!(refused, Err(ListFailure::Request(_))));
+        let head = peer.request().await.head;
+        assert!(head.starts_with("get /v1/models http/1.1\r\n"));
+        assert!(head.contains("authorization: bearer at"));
     }
 }

@@ -69,25 +69,14 @@ fn the_record_that_completes_a_line_does_not_change_the_picture() {
     // line is still open.
     sb.push_token("```ral\nlet x = 1");
     log.say(&mut sb, "```ral\n");
-    let live = format!("{:?}", sb.render_window(READ_W, 24).lines);
-    assert!(
-        sb.render_window(READ_W, 24)
-            .lines
-            .last()
-            .expect("a row")
-            .plain()
-            .contains("let x = 1"),
-        "the open line reads where its block will hold it"
-    );
+    let live = sb.render_window(READ_W, 24).lines;
+    assert!(live.last().unwrap().plain().contains("let x = 1"));
 
     // Its record lands and the printer's own newline rule closes it.
     sb.push_token("\n");
     log.say(&mut sb, "let x = 1\n");
-    assert_eq!(
-        format!("{:?}", sb.render_window(READ_W, 24).lines),
-        live,
-        "the record changed the text and not the picture"
-    );
+    let recorded = sb.render_window(READ_W, 24).lines;
+    assert_eq!(format!("{recorded:?}"), format!("{live:?}"));
 }
 
 /// `n` system notes, one block each.
@@ -115,16 +104,10 @@ fn a_hit_survives_the_head_being_trimmed() {
     let head = sb.block_head(hit);
     fill(&mut sb, &mut log, 3);
     let _ = sb.render_window(READ_W, 10);
-    assert!(
-        sb.block_at(row) == Some(hit),
-        "the same row names the same block"
-    );
-    assert_eq!(sb.block_head(hit), head, "and the block keeps its head row");
-    assert!(sb.block_at(0).is_none(), "a retired row names nothing");
-    assert!(
-        sb.block_head(Hit { block: 0, ..hit }).is_none(),
-        "nor does a retired block"
-    );
+    assert!(sb.block_at(row) == Some(hit));
+    assert_eq!(sb.block_head(hit), head);
+    assert!(sb.block_at(0).is_none(), "a retired row");
+    assert_eq!(sb.block_head(Hit { block: 0, ..hit }), None);
 }
 
 /// A drag whose start has left the head still copies the interior that
@@ -208,18 +191,9 @@ fn committed_thinking_stays_visible_in_sticky_scrollback() {
             text: "considering the shape\n".into(),
         }),
     );
-    let committed: Vec<String> = sb
-        .render_window(READ_W, 8)
-        .lines
-        .iter()
-        .map(Row::plain)
-        .collect();
-    assert!(
-        committed
-            .iter()
-            .any(|row| row.contains("considering the shape")),
-        "committed thinking stays visible in a sticky scrollback: {committed:?}"
-    );
+    let shown = sb.render_window(READ_W, 8).lines;
+    let thinking = |row: &Row| row.plain().contains("considering the shape");
+    assert!(shown.iter().any(thinking), "{shown:?}");
 }
 
 /// A session's worth of records touching blocks behind the tail as well as
@@ -320,14 +294,10 @@ fn a_record_unlays_only_what_it_changed() {
     let _ = sb.render_window(READ_W, 10);
     assert_eq!(sb.laid.len(), 51);
     log.say(&mut sb, "more\n");
-    assert_eq!(
-        sb.laid.len(),
-        51,
-        "a block opened at the tail unlays nothing"
-    );
+    assert_eq!(sb.laid.len(), 51, "a block opened at the tail");
     let _ = sb.render_window(READ_W, 10);
     log.say(&mut sb, "and more\n");
-    assert_eq!(sb.laid.len(), 51, "prose grown unlays itself alone");
+    assert_eq!(sb.laid.len(), 51, "prose grown");
     let _ = sb.render_window(READ_W, 10);
     let _ = log.land(
         &mut sb,
@@ -336,14 +306,8 @@ fn a_record_unlays_only_what_it_changed() {
             verdict: Verdict::of("a line\n", false),
         }),
     );
-    assert_eq!(
-        sb.laid.len(),
-        0,
-        "a verdict unlays from its call's block on"
-    );
+    assert_eq!(sb.laid.len(), 0, "a verdict, from its call's block on");
 }
-
-// ── the log ─────────────────────────────────────────────────────────────
 
 fn prompt(text: &str) -> Transcript {
     Transcript::UserPrompt {
@@ -367,80 +331,48 @@ fn at(commit: &Commit) -> Cursor {
     Cursor::start().past(commit)
 }
 
-/// A mirror born after its log began reads what it missed, folds what it
-/// then hears again only once, and reads past a gap rather than skip it.
+/// A mirror born after its log began reads what it missed, folds what it then
+/// hears again only once, and reads past a gap up to the commit that told it.
 #[test]
 fn a_late_mirror_catches_up_hears_nothing_twice_and_reads_past_a_gap() {
     let recorder = Recorder::none();
-    let emit = |text| recorder.commit(NonEmpty::one(answer(text))).unwrap();
-    let _alpha = emit("alpha");
-    let bravo = emit("bravo");
-    let _charlie = emit("charlie");
-    let delta = emit("delta");
-    let later = emit("later");
-    let mut sb = Scrollback::new(AgentSlot(0), Detail::Full, recorder.reader(), None);
-    sb.catch_up(at(&bravo));
-    assert!(
-        !text(&mut sb).contains("charlie"),
-        "welcome stops at attachment"
-    );
-    sb.commit(&bravo);
-    sb.commit(&delta);
-    assert!(
-        !text(&mut sb).contains("later"),
-        "gap repair stops at its trigger"
-    );
-    sb.commit(&later);
-
-    let all = text(&mut sb);
-    for word in ["alpha", "bravo", "charlie", "delta"] {
-        assert_eq!(all.matches(word).count(), 1, "{word} once: {all:?}");
-    }
-}
-
-#[test]
-fn a_late_mirror_catches_up_across_multi_record_commits() {
-    let recorder = Recorder::none();
-    let emit = |first, rest: &[&str]| {
-        recorder
-            .commit(NonEmpty {
-                first: answer(first),
-                rest: rest.iter().map(|text| answer(text)).collect(),
-            })
-            .expect("the log appends")
-    };
-    let first = emit("alpha", &["bravo"]);
-    let second = emit("charlie", &["delta", "echo"]);
-    let mut sb = Scrollback::new(AgentSlot(0), Detail::Full, recorder.reader(), None);
-    sb.catch_up(at(&second));
-    sb.commit(&first);
-    sb.commit(&second);
-    let _third = emit("foxtrot", &["golf"]);
-    let fourth = emit("hotel", &["india"]);
-    sb.commit(&fourth);
-
-    let all = text(&mut sb);
     let words = [
-        "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india",
+        ["alpha", "bravo"],
+        ["charlie", "delta"],
+        ["echo", "foxtrot"],
+        ["golf", "hotel"],
+        ["india", "juliet"],
     ];
-    let positions = words.map(|word| {
-        assert_eq!(all.matches(word).count(), 1, "{word} once: {all:?}");
-        all.find(word).expect("the word is drawn")
+    let commits = words.map(|[first, second]| {
+        let rows = NonEmpty {
+            first: answer(first),
+            rest: vec![answer(second)],
+        };
+        recorder.commit(rows).unwrap()
     });
-    assert!(
-        positions.windows(2).all(|pair| pair[0] < pair[1]),
-        "{all:?}"
-    );
-    assert_eq!(sb.cursor, at(&fourth));
+    let mirror = || Scrollback::new(AgentSlot(0), Detail::Full, recorder.reader(), None);
+    let mut sb = mirror();
+    sb.catch_up(at(&commits[1]));
+    assert!(!text(&mut sb).contains("echo"), "past its attachment");
+    sb.commit(&commits[1]);
+    sb.commit(&commits[3]);
+    assert!(!text(&mut sb).contains("india"), "past its trigger");
+    sb.commit(&commits[4]);
+    assert_eq!(sb.cursor, at(&commits[4]));
+    let all = text(&mut sb);
+    let positions = words.concat().into_iter().map(|word| {
+        assert_eq!(all.matches(word).count(), 1, "{word} once: {all:?}");
+        all.find(word)
+    });
+    assert!(positions.is_sorted(), "{all:?}");
 
-    let mut recalled = Scrollback::new(AgentSlot(0), Detail::Full, recorder.reader(), None);
-    recalled.recall(first.bytes().end);
+    let mut recalled = mirror();
+    recalled.recall(commits[0].bytes().end);
     let prefix = text(&mut recalled);
     assert!(
-        prefix.contains("alpha") && prefix.contains("bravo"),
+        prefix.contains("bravo") && !prefix.contains("charlie"),
         "{prefix:?}"
     );
-    assert!(!prefix.contains("charlie"), "{prefix:?}");
 }
 
 #[test]
@@ -494,9 +426,8 @@ fn a_cleared_record_starts_the_mirror_over_and_keeps_the_cursor() {
     assert_eq!(sb.commit(&after), Update::Quiet);
 
     let all = text(&mut sb);
-    assert!(all.contains("the session card"), "{all:?}");
-    assert!(all.contains("after"), "{all:?}");
-    assert!(!all.contains("before"), "{all:?}");
-    assert!(!all.contains("provisional"), "{all:?}");
-    assert_eq!(sb.cursor, at(&after), "the cursor stayed on the log");
+    let drawn =
+        ["the session card", "after", "before", "provisional"].map(|part| all.contains(part));
+    assert_eq!(drawn, [true, true, false, false], "{all:?}");
+    assert_eq!(sb.cursor, at(&after));
 }

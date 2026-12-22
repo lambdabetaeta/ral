@@ -9,7 +9,7 @@ An extension says "also permit this"; an allowance that withdrew authority would
 ## Where
 
 - `Grant<Resolved>::extend` is the sole consumer of `Extension` (`core/src/authority/policy/lattice.rs`); `Extension::of` is `pub(crate)`, called by `Grant::resolve_extension` (`core/src/authority/grant/resolve.rs`); exarch extends its ceiling in `compose` before the first push (`exarch/src/policy.rs`).
-- Pinned by `an_extension_joins_the_evidence_of_every_judgment`, `an_extension_unions_verbs_and_keeps_either_veto` (`core/src/authority/policy/lattice_tests.rs`) and `an_extend_grant_cannot_survive_a_restrict_that_omits_it` (`exarch/tests/integration/policy.rs`).
+- Pinned by `an_extension_joins_the_evidence_of_every_judgment`, `an_extension_unions_verbs_and_keeps_either_veto` (`core/src/authority/policy/lattice_tests.rs`) and `an_extension_adds_to_the_profile_but_never_survives_a_restriction` (`exarch/tests/integration/policy.rs`).
 
 ## See also
 

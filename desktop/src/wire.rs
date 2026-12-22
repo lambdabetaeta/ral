@@ -1036,78 +1036,80 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_card_opens_only_where_a_plain_file_now_stands() {
+    fn a_card_shows_where_its_file_now_is_and_opens_only_a_plain_one() {
         use crate::folder::manifest::EntryKind;
 
-        let created = |path: &str, now| Change::Created {
-            path: path.into(),
-            now,
+        let plain = EntryKind::File {
+            size: 1,
+            mtime_ns: 1,
+            mode: 0o644,
         };
-        let report = JobReport {
-            changes: vec![
-                created(
-                    "file.pdf",
-                    EntryKind::File {
-                        size: 1,
-                        mtime_ns: 1,
-                        mode: 0o644,
-                    },
-                ),
-                created(
-                    "link.pdf",
-                    EntryKind::Link {
-                        target: "elsewhere".into(),
-                    },
-                ),
+        let link = EntryKind::Link {
+            target: "elsewhere".into(),
+        };
+        let path = || "at.pdf".into();
+        let open = Some(OpenAs::Open);
+        for (change, from, kind, opens) in [
+            (
+                Change::Created {
+                    path: path(),
+                    now: plain,
+                },
+                None,
+                "created",
+                open,
+            ),
+            (
+                Change::Created {
+                    path: path(),
+                    now: link,
+                },
+                None,
+                "created",
+                None,
+            ),
+            (
                 Change::Modified {
-                    path: "became-a-folder.pdf".into(),
+                    path: path(),
                     now: EntryKind::Folder,
                 },
+                None,
+                "modified",
+                None,
+            ),
+            (Change::Touched { path: path() }, None, "touched", open),
+            (
                 Change::Deleted {
-                    path: "gone.pdf".into(),
+                    path: path(),
                     folder: false,
                 },
-            ],
-            unreadable: Vec::new(),
-            diffs: crate::folder::diff::Diffs::new(),
-        };
-        let opens: Vec<_> = WindowReport::of(&report)
-            .files
-            .iter()
-            .map(|file| file.open)
-            .collect();
-        assert_eq!(opens, [Some(OpenAs::Open), None, None, None]);
-    }
-
-    #[test]
-    fn a_rename_shows_its_destination_and_a_touch_keeps_its_path() {
-        let report = JobReport {
-            changes: vec![
+                None,
+                "deleted",
+                None,
+            ),
+            (
                 Change::Renamed {
-                    from: "old.txt".into(),
-                    to: "new.pdf".into(),
+                    from: "old".into(),
+                    to: path(),
                 },
-                Change::Touched {
-                    path: "stamp.csv".into(),
-                },
-            ],
-            unreadable: Vec::new(),
-            diffs: crate::folder::diff::Diffs::new(),
-        };
-        let files = WindowReport::of(&report).files;
-        let shown: Vec<_> = files
-            .iter()
-            .map(|f| (f.path.as_str(), f.rename_from.as_deref(), f.open))
-            .collect();
-        assert_eq!(
-            shown,
-            [
-                ("new.pdf", Some("old.txt"), Some(OpenAs::Open)),
-                ("stamp.csv", None, Some(OpenAs::Open)),
-            ]
-        );
-        assert!(matches!(files[0].kind, ChangeKind::Renamed));
-        assert!(matches!(files[1].kind, ChangeKind::Touched));
+                Some("old"),
+                "renamed",
+                open,
+            ),
+        ] {
+            let withheld = [("at.pdf".to_owned(), (None, Err(Undiffed::Binary)))];
+            let report = JobReport {
+                changes: vec![change],
+                unreadable: Vec::new(),
+                diffs: withheld.into(),
+            };
+            let file = &WindowReport::of(&report).files[0];
+            assert_eq!((&*file.path, file.rename_from.as_deref()), ("at.pdf", from));
+            assert_eq!(file.open, opens, "{kind}");
+            let wire = serde_json::to_value(file).unwrap();
+            assert_eq!(wire["kind"], kind);
+            assert_eq!(wire["diff"]["why"], "binary");
+        }
     }
 
     #[test]
@@ -1140,25 +1142,19 @@ mod tests {
         assert_eq!(dto["severity"], "bad");
     }
 
-    #[test]
-    fn a_job_id_beyond_the_f64_integers_round_trips_as_a_number() {
-        for number in [(1_u64 << 53) - 1, u64::MAX] {
-            let id = exarch::record::JobId::from(number);
-            let json = serde_json::to_string(&JobId::from(id)).expect("serializable job id");
-            assert_eq!(json, number.to_string());
-            let decoded: JobId = serde_json::from_str(&json).expect("deserializable job id");
-            assert_eq!(exarch::record::JobId::from(decoded), id);
-        }
-    }
-
+    /// The window reads a number exactly only below 2^53.
     #[test]
     fn a_request_number_the_window_cannot_hold_exactly_is_refused() {
-        let largest: RequestId = serde_json::from_str("9007199254740991").expect("2^53 - 1");
+        let largest: RequestId = serde_json::from_str("9007199254740991").unwrap();
         assert_eq!(serde_json::to_string(&largest).unwrap(), "9007199254740991");
-        let why = serde_json::from_str::<RequestId>("9007199254740992")
-            .expect_err("2^53 is refused")
-            .to_string();
+        let refused = serde_json::from_str::<RequestId>("9007199254740992");
+        let why = refused.unwrap_err().to_string();
         assert!(why.contains("9007199254740992"), "{why}");
+        let job = JobId::from(exarch::record::JobId::from(u64::MAX));
+        let json = serde_json::to_string(&job).unwrap();
+        assert_eq!(json, u64::MAX.to_string());
+        let decoded: JobId = serde_json::from_str(&json).unwrap();
+        assert_eq!(exarch::record::JobId::from(decoded).get(), u64::MAX);
     }
 
     #[test]
@@ -1210,27 +1206,6 @@ mod tests {
             <ProfileId as TS>::inline(&ts_rs::Config::default()),
             spelled.join(" | ")
         );
-    }
-
-    #[test]
-    fn a_diff_is_carried_only_where_the_report_has_one() {
-        use crate::folder::manifest::EntryKind;
-        let edited = Change::Modified {
-            path: "notes.txt".into(),
-            now: EntryKind::File {
-                size: 4,
-                mtime_ns: 2,
-                mode: 0o644,
-            },
-        };
-        let report = JobReport {
-            changes: vec![edited],
-            unreadable: Vec::new(),
-            diffs: [("notes.txt".to_owned(), (None, Err(Undiffed::Binary)))].into(),
-        };
-        let file = serde_json::to_value(&WindowReport::of(&report).files[0]).unwrap();
-        assert_eq!(file["diff"]["diff"], "withheld");
-        assert_eq!(file["diff"]["why"], "binary");
     }
 
     #[test]

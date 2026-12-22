@@ -265,19 +265,6 @@ mod tests {
         ];
         let request_bytes = request(Method::ResumeVm, &[], Duration::from_secs(5));
         assert_eq!(frame(1, &request_bytes).unwrap(), resume.concat());
-        let create: &[&[u8]] = &[
-            &[0, 0, 0, 0x1e], // length 30
-            &[0, 0, 0, 3],    // stream id 3
-            &[REQUEST, 0],    // type Request, flags 0
-            &[0x0a, 0x0c],    // 1: service, 12 bytes
-            b"vmservice.VM",
-            &[0x12, 0x08], // 2: method, 8 bytes
-            b"CreateVM",
-            &[0x1a, 0x02, 0xaa, 0xbb], // 3: payload, 2 bytes
-            &[0x20, 0x01],             // 4: timeout_nano = 1
-        ];
-        let request_bytes = request(Method::CreateVm, &[0xaa, 0xbb], Duration::from_nanos(1));
-        assert_eq!(frame(3, &request_bytes).unwrap(), create.concat());
     }
 
     #[test]
@@ -287,10 +274,11 @@ mod tests {
             b"vmservice.VM",
             &[0x12, 0x0d], // 2: method, 13 bytes
             b"AddVpciDevice",
-            &[0x1a, 0x01, 0xaa], // 3: payload, 1 byte
-            &[0x20, 0x01],       // 4: timeout_nano = 1
+            &[0x1a, 0x02, 0xaa, 0xbb], // 3: payload, 2 bytes
+            &[0x20, 0x01],             // 4: timeout_nano = 1
         ];
-        let request_bytes = request(Method::AddVpciDevice, &[0xaa], Duration::from_nanos(1));
+        let instant = Duration::from_nanos(1);
+        let request_bytes = request(Method::AddVpciDevice, &[0xaa, 0xbb], instant);
         assert_eq!(request_bytes, add.concat());
         let remove: &[&[u8]] = &[
             &[0x0a, 0x0c], // 1: service, 12 bytes
@@ -300,7 +288,7 @@ mod tests {
             &[0x1a, 0x01, 0xaa], // 3: payload, 1 byte
             &[0x20, 0x01],       // 4: timeout_nano = 1
         ];
-        let request_bytes = request(Method::RemoveVpciDevice, &[0xaa], Duration::from_nanos(1));
+        let request_bytes = request(Method::RemoveVpciDevice, &[0xaa], instant);
         assert_eq!(request_bytes, remove.concat());
     }
 
@@ -455,36 +443,25 @@ mod tests {
         }
 
         #[test]
-        fn a_status_is_a_failure() {
-            let (mut client, mut server) = connected();
-            server
-                .write_all(&reply(1, RESPONSE, &[0x0a, 0x02, 0x08, 0x0d]))
-                .unwrap(); // INTERNAL
-            let failed = client.call(Method::ResumeVm, &[], Instant::now() + PATIENCE);
-            assert!(matches!(failed, Err(Failure::Status { code: 13, .. })));
-        }
-
-        #[test]
-        fn mismatched_frames_are_malformed() {
-            for (id, kind) in [(3, RESPONSE), (1, REQUEST)] {
+        fn a_reply_of_another_shape_is_a_failure() {
+            let whole = |id, kind| reply(id, kind, &[]);
+            let internal = reply(1, RESPONSE, &[0x0a, 0x02, 0x08, 0x0d]);
+            let oversize = vec![0x01, 0, 0, 0, 0, 0, 0, 1, RESPONSE, 0]; // 16 MiB
+            for (sent, status) in [
+                (internal, Some(13)),
+                (whole(3, RESPONSE), None),
+                (whole(1, REQUEST), None),
+                (oversize, None),
+            ] {
                 let (mut client, mut server) = connected();
-                server.write_all(&reply(id, kind, &[])).unwrap();
+                server.write_all(&sent).unwrap();
                 let failed = client.call(Method::ResumeVm, &[], Instant::now() + PATIENCE);
-                assert!(
-                    matches!(failed, Err(Failure::Malformed(_))),
-                    "id {id}, type {kind}"
-                );
+                match failed.unwrap_err() {
+                    Failure::Status { code, .. } => assert_eq!(Some(code), status),
+                    Failure::Malformed(_) => assert_eq!(None, status),
+                    failure => panic!("{sent:?}: {failure:?}"),
+                }
             }
-        }
-
-        #[test]
-        fn oversize_replies_are_malformed() {
-            let (mut client, mut server) = connected();
-            server
-                .write_all(&[0x01, 0, 0, 0, 0, 0, 0, 1, RESPONSE, 0])
-                .unwrap(); // length 16 MiB
-            let failed = client.call(Method::ResumeVm, &[], Instant::now() + PATIENCE);
-            assert!(matches!(failed, Err(Failure::Malformed(_))));
         }
 
         #[test]

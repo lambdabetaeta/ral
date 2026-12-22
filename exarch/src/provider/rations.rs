@@ -163,7 +163,7 @@ mod tests {
     use super::*;
     use crate::provider::allowance::Consumption;
     use ral_core::test_helper::eventually;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::{self, TryRecvError};
 
     fn reading(fraction: f64) -> Vec<Allowance> {
         vec![Allowance {
@@ -173,47 +173,11 @@ mod tests {
         }]
     }
 
-    #[derive(Clone)]
-    struct FakeSource {
-        answer: Result<Vec<Allowance>, String>,
-        calls: Arc<AtomicUsize>,
-    }
-
-    impl FakeSource {
-        fn answering(answer: Result<Vec<Allowance>, String>) -> Self {
-            Self {
-                answer,
-                calls: Arc::default(),
-            }
-        }
-
-        fn calls(&self) -> usize {
-            self.calls.load(Ordering::SeqCst)
-        }
-    }
-
-    impl FakeSource {
-        fn read(self) -> Result<Vec<Allowance>, String> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            self.answer
-        }
-    }
-
     fn refused(limit: Limit, resets_at: jiff::Timestamp) -> Result<StepOut, ProviderError> {
         Err(ProviderError::Refused(Refusal {
             resets_at: Some(resets_at),
             ..Refusal::for_test(limit, None)
         }))
-    }
-
-    fn rate_until(rations: &Rations, account: &Account, model: &str) -> Option<jiff::Timestamp> {
-        rations.with(&account.id, |standing| {
-            standing.rate_until.get(model).copied()
-        })
-    }
-
-    fn allowance_until(rations: &Rations, account: &Account) -> Option<jiff::Timestamp> {
-        rations.with(&account.id, |standing| standing.allowance_until)
     }
 
     /// An allowance holds every model, a rate its own alone; a hold the loop
@@ -246,68 +210,57 @@ mod tests {
     fn settle_keeps_the_later_of_two_instants_per_scope() {
         let rations = Rations::default();
         let account = Account::built_in("anthropic");
-        let now = jiff::Timestamp::now();
-        let (soon, late) = (now + Duration::from_mins(1), now + Duration::from_hours(1));
-        let later = late + Duration::from_mins(1);
-        for limit in [Limit::Allowance, Limit::Rate] {
-            rations.settle(&account.id, "a", &refused(limit, late));
-            rations.settle(&account.id, "a", &refused(limit, soon));
+        let hour = |n| jiff::Timestamp::UNIX_EPOCH + Duration::from_hours(n);
+        for (limit, at) in [
+            (Limit::Allowance, 2),
+            (Limit::Allowance, 1),
+            (Limit::Rate, 2),
+            (Limit::Rate, 1),
+            (Limit::Rate, 3),
+        ] {
+            rations.settle(&account.id, "a", &refused(limit, hour(at)));
         }
-        assert_eq!(allowance_until(&rations, &account), Some(late));
-        assert_eq!(rate_until(&rations, &account, "a"), Some(late));
-        rations.settle(&account.id, "a", &refused(Limit::Rate, later));
-        assert_eq!(rate_until(&rations, &account, "a"), Some(later));
-        assert_eq!(allowance_until(&rations, &account), Some(late));
-        assert_eq!(rate_until(&rations, &account, "b"), None);
+        rations.with(&account.id, |standing| {
+            assert_eq!(standing.allowance_until, Some(hour(2)));
+            assert_eq!(standing.rate_until.get("a"), Some(&hour(3)));
+            assert_eq!(standing.rate_until.get("b"), None);
+        });
     }
 
     #[test]
     fn a_rung_is_climbed_once_per_account() {
         let rations = Rations::default();
-        let account = Account::built_in("openrouter");
-        rations.land(&account.id, reading(0.80));
+        let account = Account::built_in("openrouter").id;
         let ladder = [50, 75, 90, 95];
-        assert_eq!(rations.climb(&account.id, &ladder), reading(0.80));
-        assert_eq!(rations.climb(&account.id, &ladder), Vec::<Allowance>::new());
+        for (used, climbed) in [(0.2, false), (0.8, true), (0.8, false), (0.95, true)] {
+            rations.land(&account, reading(used));
+            let expected = if climbed { reading(used) } else { vec![] };
+            assert_eq!(rations.climb(&account, &ladder), expected);
+        }
     }
 
     #[test]
-    fn a_published_account_is_read_once_per_interval() {
-        let rations = Arc::new(Rations::default());
+    fn an_account_is_read_once_per_interval_and_a_failure_changes_nothing() {
         let account = Account::built_in("openrouter");
-        let source = FakeSource::answering(Ok(reading(0.5)));
-        rations.meter(&account, {
-            let source = source.clone();
-            move || source.read()
-        });
-        // A read lands on a thread of its own.
-        eventually(Duration::from_secs(5), || {
-            (!rations.reading(&account.id).is_empty()).then_some(())
-        })
-        .expect("the read landed");
-        assert_eq!(rations.reading(&account.id), reading(0.5));
-        rations.meter(&account, {
-            let source = source.clone();
-            move || source.read()
-        });
-        assert_eq!(source.calls(), 1, "the second read is inside INTERVAL");
-    }
+        let rations = Arc::new(Rations::default());
+        rations.meter(&account, || Ok(reading(0.5)));
+        let within = Duration::from_secs(5);
+        let landed = || (rations.reading(&account.id) == reading(0.5)).then_some(());
+        eventually(within, landed).expect("the reading lands");
+        let (ask, asked) = mpsc::channel();
+        let read = move || {
+            ask.send(()).unwrap();
+            Err("network is down".into())
+        };
+        rations.meter(&account, read.clone());
+        assert!(matches!(asked.try_recv(), Err(TryRecvError::Empty)));
 
-    #[test]
-    fn a_failed_read_leaves_the_last_reading_standing() {
         let rations = Arc::new(Rations::default());
-        let account = Account::built_in("openrouter");
         rations.land(&account.id, reading(0.5));
-        let source = FakeSource::answering(Err("network is down".into()));
-        rations.meter(&account, {
-            let source = source.clone();
-            move || source.read()
-        });
-        eventually(Duration::from_secs(5), || {
-            (source.calls() == 1).then_some(())
-        })
-        .expect("the read was asked for");
-        assert_eq!(source.calls(), 1);
+        rations.meter(&account, read);
+        asked.recv_timeout(within).expect("a read is due");
+        let returned = || (Arc::strong_count(&rations) == 1).then_some(());
+        eventually(within, returned).expect("the read returns");
         assert_eq!(rations.reading(&account.id), reading(0.5));
     }
 }

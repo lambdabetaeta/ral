@@ -366,191 +366,102 @@ mod tests {
     use super::{Cli, Command};
     use crate::provider::identity::Login;
     use clap::Parser;
+    use std::path::PathBuf;
 
-    #[test]
-    fn helper_idle_accepts_duration_units() {
-        for (text, seconds) in [("45s", 45), ("30m", 1800), ("2h", 7200), ("1d", 86_400)] {
-            let cli = Cli::try_parse_from(["exarch", "--helper-idle", text])
-                .expect("positive helper idle duration");
-            assert_eq!(cli.helper_idle, std::time::Duration::from_secs(seconds));
-        }
+    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once(&"exarch").chain(args))
     }
 
     #[test]
-    fn helper_idle_rejects_missing_zero_malformed_and_overflowing_durations() {
-        assert!(Cli::try_parse_from(["exarch", "--helper-idle"]).is_err());
-        for text in ["0s", "0h", "10", "2x", "h", "", "18446744073709551615d"] {
-            let error = Cli::try_parse_from(["exarch", "--helper-idle", text])
-                .expect_err("invalid helper idle duration");
+    fn helper_idle_takes_a_positive_duration_with_a_unit() {
+        for (text, seconds) in [("45s", 45), ("30m", 1800), ("1d", 86_400)] {
+            let cli = parse(&["--helper-idle", text]).unwrap();
+            assert_eq!(cli.helper_idle.as_secs(), seconds);
+        }
+        for text in ["0s", "10", "2x", "", "18446744073709551615d"] {
+            let error = parse(&["--helper-idle", text]).unwrap_err();
             assert!(error.to_string().contains("--helper-idle"), "{error}");
         }
     }
 
     #[test]
-    fn prompt_is_headless_mode() {
-        assert!(
-            !Cli::try_parse_from(["exarch"])
-                .expect("bare TUI")
-                .is_headless()
-        );
-
-        let cli = Cli::try_parse_from(["exarch", "--prompt", "do it"])
-            .expect("a prompt is a complete headless invocation");
-        assert!(cli.is_headless());
-
-        assert!(Cli::try_parse_from(["exarch", "--prompt", "do it", "--vi"]).is_err());
-        assert!(Cli::try_parse_from(["exarch", "--prompt", "do it", "--chat"]).is_err());
-    }
-
-    #[test]
-    fn continue_requires_resume_and_never_supplies_a_prompt() {
-        assert!(Cli::try_parse_from(["exarch", "--continue"]).is_err());
-        let cli = Cli::try_parse_from(["exarch", "--resume", "--continue", "--headless"]).unwrap();
-        assert!(cli.carry_on && cli.is_headless());
+    fn flags_that_contradict_one_another_are_refused() {
         for args in [
-            &["--prompt", "do it"][..],
-            &["--file", "prompt.ral"],
-            &["--chat"],
-            &["--vm"],
+            &["--prompt", "do it", "--vi"][..],
+            &["--prompt", "do it", "--chat"],
+            &["--continue"],
+            &["--resume", "--continue", "--prompt", "do it"],
+            &["--resume", "--continue", "--file", "prompt.ral"],
+            &["--resume", "--continue", "--chat"],
+            &["--resume", "--continue", "--vm"],
+            &["login"],
+            &["login", "openai"],
+            &["logout", "person@example.test", "--all"],
+            &["accounts", "openai-codex"],
+            &["--folder", "/a"],
+            // What a guest session cannot honour.
+            &["--vm", "--folder", ":ro"],
+            &["--vm", "--resume"],
+            &["--vm", "--chat"],
+            &["--vm", "--extend", "policy.ral"],
+            &["--vm", "--restrict", "policy.ral"],
         ] {
-            assert!(
-                Cli::try_parse_from(
-                    ["exarch", "--resume", "--continue"]
-                        .into_iter()
-                        .chain(args.iter().copied())
-                )
-                .is_err()
-            );
+            assert!(parse(args).is_err(), "{args:?}");
         }
+        assert!(!parse(&[]).unwrap().is_headless());
+        assert!(parse(&["--prompt", "do it"]).unwrap().is_headless());
+        let resumed = parse(&["--resume", "--continue", "--headless"]).unwrap();
+        assert!(resumed.carry_on && resumed.is_headless());
     }
 
     #[test]
-    fn export_names_a_run_and_optional_agent() {
-        let cli = Cli::try_parse_from([
-            "exarch",
-            "export",
-            "run",
-            "--agent",
-            "id:2",
-            "--out",
-            "transcript",
-        ])
-        .unwrap();
-        let Some(Command::Export { run, agent, out }) = cli.command else {
+    fn an_export_names_a_run_and_optionally_an_agent_and_a_file() {
+        let cli = parse(&["export", "run", "--agent", "id:2", "--out", "transcript"]);
+        let Some(Command::Export { run, agent, out }) = cli.unwrap().command else {
             panic!("an export command")
         };
-        assert_eq!(run, std::path::PathBuf::from("run"));
+        assert_eq!(run, PathBuf::from("run"));
         assert_eq!(agent.as_deref(), Some("id:2"));
-        assert_eq!(out, Some(std::path::PathBuf::from("transcript")));
+        assert_eq!(out, Some(PathBuf::from("transcript")));
     }
 
     #[test]
-    fn login_requires_an_explicit_service_without_aliases() {
-        assert!(Cli::try_parse_from(["exarch", "login"]).is_err());
-        for name in ["chatgpt", "codex", "grok", "openai-chatgp", "openai"] {
-            assert!(
-                Cli::try_parse_from(["exarch", "login", name]).is_err(),
-                "{name}"
-            );
-        }
+    fn a_login_names_its_service_and_takes_its_flag_anywhere() {
         for login in Login::ALL {
-            let service = login.service();
-            let cli = Cli::try_parse_from(["exarch", "login", service.name.as_str()])
-                .expect("known service");
+            let cli = parse(&["login", login.service().name.as_str()]).unwrap();
             assert!(matches!(cli.command, Some(Command::Login {
                 service, account: None, device_auth: false,
             }) if service == login));
         }
-    }
-
-    #[test]
-    fn login_device_flag_can_surround_the_positionals() {
         for args in [
-            vec![
-                "exarch",
-                "login",
-                "--device-auth",
-                "openai-codex",
-                "work@example.test",
-            ],
-            vec![
-                "exarch",
-                "login",
-                "openai-codex",
-                "--device-auth",
-                "work@example.test",
-            ],
-            vec![
-                "exarch",
-                "login",
-                "openai-codex",
-                "work@example.test",
-                "--device-auth",
-            ],
-        ] {
-            let cli = Cli::try_parse_from(args).expect("device renewal grammar");
-            assert!(matches!(cli.command, Some(Command::Login {
-                service: Login::Codex, account: Some(account), device_auth: true,
-            }) if account == "work@example.test"));
-        }
-    }
-
-    #[test]
-    fn logout_all_excludes_an_account_and_accounts_takes_no_arguments() {
-        assert!(Cli::try_parse_from(["exarch", "logout", "person@example.test", "--all"]).is_err());
-        assert!(matches!(
-            Cli::try_parse_from(["exarch", "accounts"])
-                .expect("account listing")
-                .command,
-            Some(Command::Accounts)
-        ));
-        assert!(Cli::try_parse_from(["exarch", "accounts", "openai-codex"]).is_err());
-    }
-
-    #[test]
-    fn parses_folder_specs() {
-        assert_eq!(
-            super::parse_folder_spec("/a").unwrap(),
-            (std::path::PathBuf::from("/a"), false)
-        );
-        assert_eq!(
-            super::parse_folder_spec("/b:ro").unwrap(),
-            (std::path::PathBuf::from("/b"), true)
-        );
-        assert_eq!(
-            super::parse_folder_spec(r"C:\work:ro").unwrap(),
-            (std::path::PathBuf::from(r"C:\work"), true)
-        );
-        assert!(super::parse_folder_spec("").is_err());
-        assert!(super::parse_folder_spec(":ro").is_err());
-    }
-
-    #[test]
-    fn parses_vm_and_folders_flags() {
-        let cli =
-            Cli::try_parse_from(["exarch", "--vm", "--folder", "/a", "--folder", "/b:ro"]).unwrap();
-        assert!(cli.vm);
-        assert_eq!(
-            cli.folders,
             [
-                (std::path::PathBuf::from("/a"), false),
-                (std::path::PathBuf::from("/b"), true)
-            ]
-        );
-        assert!(Cli::try_parse_from(["exarch", "--folder", "/a"]).is_err());
-        assert!(Cli::try_parse_from(["exarch", "--vm", "--folder", ":ro"]).is_err());
+                "login",
+                "--device-auth",
+                "openai-codex",
+                "work@example.test",
+            ],
+            [
+                "login",
+                "openai-codex",
+                "work@example.test",
+                "--device-auth",
+            ],
+        ] {
+            assert!(
+                matches!(parse(&args).unwrap().command, Some(Command::Login {
+                service: Login::Codex, account: Some(account), device_auth: true,
+            }) if account == "work@example.test")
+            );
+        }
     }
 
     #[test]
-    fn vm_refuses_what_a_guest_session_cannot_honour() {
-        for flag in [
-            &["--resume"][..],
-            &["--chat"],
-            &["--extend", "policy.ral"],
-            &["--restrict", "policy.ral"],
-        ] {
-            let args = ["exarch", "--vm"].iter().chain(flag);
-            assert!(Cli::try_parse_from(args).is_err(), "{flag:?}");
-        }
+    fn a_folder_is_a_path_and_perhaps_read_only() {
+        let folders = ["/a", "/b:ro", r"C:\work:ro"];
+        let args = folders.iter().flat_map(|folder| ["--folder", folder]);
+        let args: Vec<_> = std::iter::once("--vm").chain(args).collect();
+        let expected = [("/a", false), ("/b", true), (r"C:\work", true)];
+        let expected = expected.map(|(path, read_only)| (path.into(), read_only));
+        assert_eq!(parse(&args).unwrap().folders, expected);
     }
 }

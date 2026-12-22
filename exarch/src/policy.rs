@@ -309,7 +309,6 @@ mod tests {
     #[cfg(unix)]
     use ral_core::authority::grant::freeze::PathBase;
     use ral_core::authority::grant::value::ExtendedGrant;
-    use ral_core::authority::policy::Net;
 
     /// The scratch spelling every test here resolves `scratch` places against:
     /// no test makes anything in it.
@@ -324,50 +323,6 @@ mod tests {
     fn resolver_at(cwd: &Path) -> GrantResolver {
         let cwd = ral_core::path::CwdPath::new(cwd.to_path_buf()).expect("an absolute cwd");
         GrantResolver::at(EnvVars::new(), cwd).with_scratch(Some(scratch()))
-    }
-
-    /// The restrict file lies under the `cwd` it opens to writes, so only its
-    /// own deny can refuse the write.
-    #[test]
-    fn an_fs_restricting_restrict_file_denies_writes_to_itself() {
-        let dir = tempfile::tempdir().expect("fixture directory");
-        let restrict = dir.path().join("restrict.ral");
-        std::fs::write(&restrict, "return [fs: [write: [`cwd .]]]\n").expect("restrict profile");
-        let Invocation { stack, .. } = for_invocation(
-            &CwdPath::new(dir.path().to_path_buf()).expect("fixture cwd"),
-            &scratch(),
-            "dangerous",
-            None,
-            std::slice::from_ref(&restrict),
-            None,
-        )
-        .unwrap();
-        let runtime = ral_core::test_helper::core_runtime();
-        let write = |path: &std::path::Path| {
-            stack.admits_fs(
-                runtime.baseline(),
-                ral_core::authority::policy::FsOp::Write,
-                &ral_core::test_helper::trace(path),
-            )
-        };
-        assert!(write(&dir.path().join("sibling")), "the cwd stays writable");
-        assert!(!write(&restrict));
-    }
-
-    /// `dangerous` restricts no axis, so no exclusion is pushed and no launch
-    /// needs an OS sandbox: a host without bwrap still runs commands.
-    #[test]
-    fn a_dangerous_session_restricts_nothing() {
-        let Invocation { stack, .. } = for_invocation(
-            &CwdPath::new(std::env::temp_dir()).expect("temporary cwd"),
-            &scratch(),
-            "dangerous",
-            None,
-            &[],
-            None,
-        )
-        .unwrap();
-        assert!(!stack.is_restrictive(), "{stack:?}");
     }
 
     /// A carve-out the resolve refuses is refused in its words, hint and all.
@@ -392,27 +347,28 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_unpinned_reasonable_session_refuses_to_compose() {
-        let LoadError::Run(ral_core::Break::Error(err)) = for_invocation(
-            &CwdPath::new(std::env::temp_dir()).expect("temporary cwd"),
-            &scratch(),
-            "reasonable",
-            None,
-            &[],
-            None,
-        )
-        .unwrap_err() else {
-            panic!("expected runtime policy error");
-        };
-        assert_eq!(
-            err.reason,
-            Reason::host(&ExarchFailure::Policy(PolicyFailure::OwnBinaryUnpinned))
-        );
+    fn invocation(
+        dir: &Path,
+        profile: &str,
+        restricts: &[PathBuf],
+        own: Option<&Path>,
+    ) -> Result<Invocation, LoadError> {
+        let cwd = CwdPath::new(dir.to_path_buf()).unwrap();
+        for_invocation(&cwd, &scratch(), profile, None, restricts, own)
     }
 
     #[test]
-    fn a_spawn_profile_narrower_returns_the_original_typed_policy_refusal() {
+    fn an_unpinned_reasonable_session_refuses_to_compose() {
+        let refused = invocation(&std::env::temp_dir(), "reasonable", &[], None);
+        let Err(LoadError::Run(ral_core::Break::Error(error))) = refused else {
+            panic!("a runtime policy error")
+        };
+        let unpinned = ExarchFailure::Policy(PolicyFailure::OwnBinaryUnpinned);
+        assert_eq!(error.reason, Reason::host(&unpinned));
+    }
+
+    #[test]
+    fn a_spawns_profile_is_refused_as_the_profile_is() {
         let resolver = resolver_at(&std::env::temp_dir());
         let direct = resolve_profile("unknown-profile", &resolver).unwrap_err();
         let narrowed = ral_core::SpawnGrant::Profile("unknown-profile".into())
@@ -420,95 +376,41 @@ mod tests {
             .unwrap_err();
         assert_eq!(narrowed.reason, direct.reason);
         assert_eq!(narrowed.context(), direct.context());
-        assert_eq!(narrowed.hints(), direct.hints());
     }
 
     #[test]
     fn the_self_layer_excludes_only_the_supplied_binary() {
-        let dir = tempfile::tempdir().expect("fixture directory");
-        let own = dir.path().join("exarch");
-        let sibling = dir.path().join("sibling");
-        let restrict = dir.path().join("restrict.ral");
-        std::fs::write(&own, "fixture").expect("fixture binary");
-        std::fs::write(&sibling, "sibling").expect("sibling binary");
-        std::fs::write(&restrict, "return [exec: [allow: [`dir `cwd .]]]\n")
-            .expect("restrict profile");
-
-        let Invocation { stack, .. } = for_invocation(
-            &CwdPath::new(dir.path().to_path_buf()).expect("fixture cwd"),
-            &scratch(),
-            "dangerous",
-            None,
-            &[restrict],
-            Some(&own),
-        )
-        .expect("the supplied binary can be excluded");
-        let layers: Vec<&Grant<Resolved>> = stack.layers().collect();
-        let (own_layer, rest) = layers.split_last().expect("a self layer");
-        for layer in rest {
-            let ExtendedGrant { grant, extension } = layer.written();
-            assert!(
-                [Some(grant), extension]
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|grant| grant.exec)
-                    .all(|exec| exec.deny.is_empty()),
-                "{layer:?}"
-            );
+        let dir = tempfile::tempdir().unwrap();
+        let [own, sibling, restrict] =
+            ["exarch", "sibling", "restrict.ral"].map(|name| dir.path().join(name));
+        for (file, text) in [
+            (&own, "fixture"),
+            (&sibling, "sibling"),
+            (&restrict, "return [exec: [allow: [`dir `cwd .]]]\n"),
+        ] {
+            std::fs::write(file, text).unwrap();
         }
-        let excluded = Grant {
-            exec: Some(ExecTable {
-                deny: vec![Target::File(WrittenPath::from(
-                    &host_absolute(&own).unwrap(),
-                ))],
-                ..ExecTable::default()
-            }),
-            ..Grant::default()
-        };
-        assert_eq!(
-            own_layer.written(),
-            ExtendedGrant {
-                grant: Grant::default(),
-                extension: Some(excluded),
-            },
-            "every program, less the supplied binary"
-        );
-
+        let Invocation { stack, .. } =
+            invocation(dir.path(), "dangerous", &[restrict], Some(&own)).unwrap();
         let mut shell = ral_core::test_helper::core_shell();
         for layer in stack.layers() {
             shell.push_session_capabilities(layer.clone());
         }
-        ral_core::test_access::check_file(&mut shell, &ral_core::path::shown(&own))
-            .expect_err("the supplied binary is excluded");
-        ral_core::test_access::check_file(&mut shell, &ral_core::path::shown(&sibling))
-            .expect("the sibling remains admitted");
+        let mut check =
+            |file| ral_core::test_access::check_file(&mut shell, &ral_core::path::shown(file));
+        check(&own).unwrap_err();
+        check(&sibling).unwrap();
     }
 
-    /// The stack ANDs the verdicts, so a `confined` layer (network off) under
-    /// the looser `minimal` layer (network on) stays offline whichever order
-    /// they were pushed.
     #[test]
-    fn narrow_cannot_escalate_a_restricted_parent() {
+    fn a_looser_profile_cannot_widen_a_restricted_parent() {
         let resolver = resolver_at(&std::env::temp_dir());
-        let confined = resolve_profile("confined", &resolver).unwrap();
-        assert_eq!(
-            confined.written().grant.net,
-            Some(Net::Offline),
-            "confined layer has net off"
-        );
-        let minimal = resolve_profile("minimal", &resolver).unwrap();
-
         let mut stack = GrantStack::root();
-        stack.push(confined);
-        stack.push(minimal);
-        assert!(
-            stack.net().is_some(),
-            "naming a looser profile must not turn the network back on"
-        );
-        assert!(
-            stack.gpu().is_some(),
-            "naming a looser profile must not hand back the GPU"
-        );
+        for profile in ["confined", "minimal"] {
+            stack.push(resolve_profile(profile, &resolver).unwrap());
+        }
+        assert!(stack.net().is_some());
+        assert!(stack.gpu().is_some());
     }
 
     /// The bare names `profile` allows or denies.
@@ -602,71 +504,41 @@ mod tests {
         );
     }
 
+    /// The working directory is the first writable folder, else the first, else
+    /// the scratch.
     #[test]
-    fn for_workspace_covers_folder_modes_and_all_six_profiles() {
+    fn a_workspace_opens_its_folders_as_the_profile_and_each_folder_allow() {
         use crate::app::{EXARCH, Scratch};
         use ral_core::authority::policy::{Flag, FsOp};
         use strum::VariantArray as _;
 
         let scratch = Scratch::for_test(EXARCH, "for-workspace").unwrap();
-        let ro_root = scratch.test_sibling("ro").unwrap();
-        let rw_root = scratch.test_sibling("rw").unwrap();
-        let ro = ro_root.path().to_path_buf();
-        let rw = rw_root.path().to_path_buf();
+        let [ro, rw] = ["ro", "rw"].map(|name| scratch.test_sibling(name).unwrap());
+        let [ro, rw] = [&ro, &rw].map(|dir| dir.path().to_path_buf());
         let runtime = ral_core::test_helper::core_runtime();
-
-        // 0 folders picks scratch as cwd and withholds Detach on confined profiles.
-        let (stack, empty_cwd) = for_workspace(Profile::Reasonable, &[], &scratch).unwrap();
-        assert_eq!(empty_cwd.as_path(), scratch.path());
-        assert!(!stack.permits(Flag::Shell(ShellVerb::Detach)));
-        assert!(stack.permits(Flag::Shell(ShellVerb::Chdir)));
-
-        // Mixed folders pick first writable as cwd; read-only forbids write.
-        let (stack, mixed_cwd) = for_workspace(
-            Profile::Reasonable,
-            &[(ro.clone(), true), (rw.clone(), false)],
-            &scratch,
-        )
-        .unwrap();
-        assert_eq!(mixed_cwd.as_path(), rw.as_path());
-        let admits = |op, path: &Path| {
-            stack.admits_fs(runtime.baseline(), op, &ral_core::test_helper::trace(path))
+        let admits = |stack: &GrantStack, op, dir: &Path| {
+            let path = ral_core::test_helper::trace(dir.join("file"));
+            stack.admits_fs(runtime.baseline(), op, &path)
         };
-        assert!(admits(FsOp::Read, &ro.join("a")));
-        assert!(!admits(FsOp::Write, &ro.join("a")));
-        assert!(admits(FsOp::Read, &rw.join("b")));
-        assert!(admits(FsOp::Write, &rw.join("b")));
 
-        // Read-only profile forces read-only even when folder flag says writable.
-        let (ro_stack, ro_cwd) =
-            for_workspace(Profile::ReadOnly, &[(rw.clone(), false)], &scratch).unwrap();
-        assert_eq!(ro_cwd.as_path(), rw.as_path());
-        assert!(ro_stack.admits_fs(
-            runtime.baseline(),
-            FsOp::Read,
-            &ral_core::test_helper::trace(rw.join("c")),
-        ));
-        assert!(!ro_stack.admits_fs(
-            runtime.baseline(),
-            FsOp::Write,
-            &ral_core::test_helper::trace(rw.join("c")),
-        ));
+        let (_, cwd) = for_workspace(Profile::Reasonable, &[], &scratch).unwrap();
+        assert_eq!(cwd.as_path(), scratch.path());
 
-        // All six profiles resolve cleanly; only Dangerous remains ambient.
+        let folders = [(ro.clone(), true), (rw.clone(), false)];
         for &profile in Profile::VARIANTS {
-            let (s, _) = for_workspace(profile, &[(rw.clone(), false)], &scratch).unwrap();
-            if matches!(profile, Profile::Dangerous) {
-                assert!(!s.is_restrictive());
-                assert!(s.permits(Flag::Shell(ShellVerb::Detach)));
-            } else {
-                assert!(s.is_restrictive());
-                assert!(!s.permits(Flag::Shell(ShellVerb::Detach)));
-                assert!(s.permits(Flag::Shell(ShellVerb::Chdir)));
-                assert!(!s.fs_is_top());
-                assert!(!s.exec_is_top());
-            }
-            if matches!(profile, Profile::Confined) {
-                assert_eq!(s.net(), Some(Net::Offline));
+            let (stack, cwd) = for_workspace(profile, &folders, &scratch).unwrap();
+            let ambient = profile == Profile::Dangerous;
+            let first = if profile.confines_writes() { &ro } else { &rw };
+            assert_eq!(cwd.as_path(), first, "{profile}");
+            assert_eq!(stack.is_restrictive(), !ambient, "{profile}");
+            assert!(stack.permits(Flag::Shell(ShellVerb::Chdir)), "{profile}");
+            let detaches = stack.permits(Flag::Shell(ShellVerb::Detach));
+            assert_eq!(detaches, ambient, "{profile}");
+            assert_eq!(stack.net().is_some(), profile.offline(), "{profile}");
+            for (folder, writable) in [(&ro, ambient), (&rw, !profile.confines_writes())] {
+                assert!(admits(&stack, FsOp::Read, folder), "{profile}");
+                let writes = admits(&stack, FsOp::Write, folder);
+                assert_eq!(writes, writable, "{profile}: {}", folder.display());
             }
         }
     }

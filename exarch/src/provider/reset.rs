@@ -197,8 +197,8 @@ mod tests {
         Timestamp::from_second(NOW).unwrap()
     }
 
-    fn secs_after_now(secs: i64) -> Timestamp {
-        Timestamp::from_second(NOW + secs).unwrap()
+    fn millis_after_now(millis: i64) -> Option<Timestamp> {
+        Timestamp::from_millisecond(NOW * 1000 + millis).ok()
     }
 
     fn header(name: &'static str, value: &str) -> HeaderMap {
@@ -207,115 +207,64 @@ mod tests {
         headers
     }
 
-    fn from_header(name: &'static str, value: &str) -> Option<Timestamp> {
-        at(Some(&header(name, value)), None, "", now())
-    }
-
-    fn from_body(body: &Value) -> Option<Timestamp> {
-        at(None, Some(body), "", now())
-    }
-
     #[test]
-    fn retry_after_ms_is_a_fractional_delta() {
-        assert_eq!(
-            from_header("retry-after-ms", "1500.5"),
-            Some(now().checked_add(Duration::from_micros(1_500_500)).unwrap())
-        );
-    }
-
-    #[test]
-    fn retry_after_is_seconds_or_an_http_date() {
-        assert_eq!(from_header("retry-after", "7"), Some(secs_after_now(7)));
-        assert_eq!(
-            from_header("retry-after", "Sun, 06 Nov 1994 08:49:37 GMT"),
-            Some(Timestamp::from_second(784_111_777).unwrap()),
-            "a date already past is read as that instant, not floored here"
-        );
-    }
-
-    #[test]
-    fn ratelimit_reset_headers_are_epoch_or_delta() {
-        assert_eq!(
-            from_header("x-ratelimit-reset", &(NOW + 90).to_string()),
-            Some(secs_after_now(90))
-        );
-        assert_eq!(
-            from_header("ratelimit-reset", "45"),
-            Some(secs_after_now(45))
-        );
-    }
-
-    #[test]
-    fn body_resets_at_is_epoch_seconds() {
-        let body = json!({"error": {"type": "usage_limit_reached", "resets_at": NOW + 18_000}});
-        assert_eq!(from_body(&body), Some(secs_after_now(18_000)));
-    }
-
-    #[test]
-    fn body_waits_are_delta_seconds_as_numbers_or_strings() {
-        for key in &BODY_KEYS[1..] {
-            assert_eq!(
-                from_body(&json!({"error": {(*key): 120}})),
-                Some(secs_after_now(120)),
-                "{key}"
-            );
+    fn a_header_names_an_instant_or_a_wait() {
+        let epoch = (NOW + 90).to_string();
+        for (name, value, millis) in [
+            ("retry-after-ms", "1500.5", None),
+            ("retry-after", "7", Some(7_000)),
+            ("x-ratelimit-reset", &epoch, Some(90_000)),
+            ("ratelimit-reset", "45", Some(45_000)),
+        ] {
+            let read = at(Some(&header(name, value)), None, "", now());
+            let expected = match millis {
+                Some(millis) => millis_after_now(millis),
+                None => now().checked_add(Duration::from_micros(1_500_500)).ok(),
+            };
+            assert_eq!(read, expected, "{name}");
         }
-        assert_eq!(
-            from_body(&json!({"retry_after": "30"})),
-            Some(secs_after_now(30)),
-            "a flat body with a numeric string"
-        );
+        // A date already past is read as that instant, not floored here.
+        let past = header("retry-after", "Sun, 06 Nov 1994 08:49:37 GMT");
+        let read = at(Some(&past), None, "", now());
+        assert_eq!(read, Timestamp::from_second(784_111_777).ok());
     }
 
     #[test]
-    fn gemini_retry_info_reads_its_delay() {
-        let body = json!({"error": {"code": 429, "details": [
-            {"@type": "type.googleapis.com/google.rpc.Help"},
-            {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "38s"},
-        ]}});
-        assert_eq!(from_body(&body), Some(secs_after_now(38)));
-        let fractional = json!({"error": {"details": [
-            {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "0.5s"},
-        ]}});
-        assert_eq!(
-            from_body(&fractional),
-            Some(now().checked_add(Duration::from_millis(500)).unwrap())
-        );
+    fn a_body_names_an_instant_or_a_wait() {
+        let relayed = ((NOW + 60) * 1000).to_string();
+        let delay = |delay| {
+            json!({"error": {"details": [
+                {"@type": "type.googleapis.com/google.rpc.Help"},
+                {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay},
+            ]}})
+        };
+        let waits = BODY_KEYS[1..].iter();
+        let waits = waits.map(|key| (json!({"error": {(*key): 120}}), 120_000));
+        for (body, millis) in waits.chain([
+            (json!({"error": {"resets_at": NOW + 18_000}}), 18_000_000),
+            (json!({"retry_after": "30"}), 30_000),
+            (delay("38s"), 38_000),
+            (delay("0.5s"), 500),
+            (
+                json!({"error": {"metadata": {"headers": {"X-RateLimit-Reset": relayed}}}}),
+                60_000,
+            ),
+        ]) {
+            let read = at(None, Some(&body), "", now());
+            assert_eq!(read, millis_after_now(millis), "{body}");
+        }
     }
 
     #[test]
-    fn a_relayed_limit_header_matches_case_insensitively() {
-        let epoch_ms = (NOW + 60) * 1000;
-        let body = json!({"error": {"metadata": {"headers": {"X-RateLimit-Reset": epoch_ms.to_string()}}}});
-        assert_eq!(from_body(&body), Some(secs_after_now(60)));
-    }
-
-    #[test]
-    fn the_latest_named_instant_wins() {
+    fn the_latest_structural_instant_wins_and_text_answers_only_alone() {
         let headers = header("retry-after", "10");
         let body = json!({"error": {"resets_at": NOW + 3600, "retry_after": 5}});
-        assert_eq!(
-            at(Some(&headers), Some(&body), "retry-after: 99999", now()),
-            Some(secs_after_now(3600))
-        );
-    }
-
-    #[test]
-    fn the_text_scrape_answers_only_when_nothing_structural_does() {
-        assert_eq!(
-            at(None, None, "429 retry-after: 12", now()),
-            Some(secs_after_now(12))
-        );
-        assert_eq!(at(None, None, "429 too many", now()), None);
-    }
-
-    /// `İ` → `i̇` is one byte longer, so a slice taken from the shorter original
-    /// would land mid-character and panic.
-    #[test]
-    fn parse_retry_after_survives_length_changing_lowercase() {
-        assert_eq!(
-            parse_retry_after("İ retry-after: 9 seconds"),
-            Some(Duration::from_secs(9))
-        );
+        let read = at(Some(&headers), Some(&body), "retry-after: 99999", now());
+        assert_eq!(read, millis_after_now(3_600_000));
+        let text = |text| at(None, None, text, now());
+        assert_eq!(text("429 retry-after: 12"), millis_after_now(12_000));
+        assert_eq!(text("429 too many"), None);
+        // Lowercasing `İ` lengthens it, so an offset found there misses here.
+        assert_eq!(text("İ retry-after: 9 seconds"), millis_after_now(9_000));
     }
 }

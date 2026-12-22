@@ -193,81 +193,40 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_inside_the_settings_trees_is_refused() {
+    fn a_folder_of_settings_or_the_home_itself_is_refused_saying_why() {
         let fake = Fake::new();
-        let roaming = fake.home.join("AppData").join("Roaming");
-        let startup = roaming
-            .join("Microsoft")
-            .join("Windows")
-            .join("Start Menu")
-            .join("Programs")
-            .join("Startup");
-        for root in [&startup, &roaming] {
-            let message = fake
-                .judged(root)
-                .expect_err("a settings folder must be refused");
-            assert!(
-                message.contains("keep their own settings")
-                    && message.contains("runs by itself the next time you sign in")
-                    && message.contains("Documents"),
-                "the refusal should say why and what to pick instead: {message}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_folder_holding_a_settings_tree_is_refused() {
-        let fake = Fake::new();
-        let message = fake
-            .judged(&fake.home.join("AppData"))
-            .expect_err("a folder over AppData must be refused");
-        assert!(
-            message.contains("holds") && message.contains("Roaming"),
-            "the refusal should name the settings folder it holds: {message}"
-        );
-    }
-
-    #[test]
-    fn a_hidden_folder_under_home_is_refused() {
-        let fake = Fake::new();
-        let home = fake.home.clone();
-        for root in [
-            home.join(".config").join("autostart"),
-            home.join(".ssh"),
-            home.join(".local").join("share"),
+        let settings = "keep their own settings";
+        let startup = "AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup";
+        for (folder, says) in [
+            (
+                startup,
+                &[
+                    settings,
+                    "runs by itself the next time you sign in",
+                    "Documents",
+                ][..],
+            ),
+            ("AppData/Roaming", &[settings]),
+            ("AppData", &["holds", "Roaming"]),
+            ("AppData/Local/Temp", &[settings]),
+            (".config/autostart", &[settings]),
+            (".ssh", &[settings]),
         ] {
-            let message = fake
-                .judged(&root)
-                .expect_err("a hidden home folder must be refused");
-            assert!(
-                message.contains("keep their own settings"),
-                "{} should be refused as settings: {message}",
-                shown(&root)
-            );
+            let refused = fake.judged(&fake.home.join(folder)).unwrap_err();
+            for part in says {
+                assert!(refused.contains(part), "{folder}: {refused}");
+            }
         }
-        fake.judged(&home.join("Documents").join(".drafts"))
-            .expect("a hidden folder inside an ordinary one is an ordinary grant");
-        fake.judged(&home.join("Documents").join("Admissions"))
-            .expect("an ordinary folder inside home is an ordinary grant");
-    }
-
-    #[test]
-    fn the_home_folder_and_whatever_contains_it_are_refused_for_different_reasons() {
-        let fake = Fake::new();
-        let parent = fake.home.parent().expect("the fixture home has a parent");
-        let home = fake.judged(&fake.home).expect_err("home is refused");
-        let above = fake.judged(parent).expect_err("what holds home is refused");
+        let home = fake.judged(&fake.home).unwrap_err();
+        let above = fake.judged(fake.home.parent().unwrap()).unwrap_err();
         assert_ne!(home, above);
-    }
-
-    #[test]
-    fn a_folder_inside_the_temp_folder_is_allowed() {
-        let fake = Fake::new();
-        let temp = fake.home.join("AppData").join("Local").join("Temp");
-        fake.judged(&temp.join("Admissions"))
-            .expect("a folder inside temp must open");
-        fake.judged(&temp)
-            .expect_err("the whole temp folder is still a settings tree's");
+        for folder in [
+            "Documents/Admissions",
+            "Documents/.drafts",
+            "AppData/Local/Temp/Admissions",
+        ] {
+            fake.judged(&fake.home.join(folder)).unwrap();
+        }
     }
 
     #[cfg(windows)]

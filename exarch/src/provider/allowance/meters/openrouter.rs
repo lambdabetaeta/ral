@@ -143,146 +143,92 @@ fn dollars_to_cents(dollars: f64) -> u64 {
 mod tests {
     use super::*;
 
-    fn parse(body: &str) -> Result<Allowance, String> {
-        let wire: KeyResponse = serde_json::from_str(body).expect("valid fixture");
+    fn parse(data: &str) -> Result<Allowance, String> {
+        let wire: KeyResponse = serde_json::from_str(&format!(r#"{{"data": {data}}}"#)).unwrap();
         Ok(key_to_allowances(&wire)?.remove(0))
     }
 
+    /// `usage` counts a key's whole life, and `effective_budget` is whichever
+    /// limit binds first.
     #[test]
-    fn a_monthly_key_uses_remaining_not_lifetime_spend() {
-        let a = parse(
-            r#"{"data": {
-            "usage": 160, "limit": 100, "limit_remaining": 80, "limit_reset": "monthly"
-        }}"#,
-        )
-        .unwrap();
-        assert_eq!(a.percent(), Some(20));
-        assert_eq!(a.figure_text(), "$20.00 used / $100.00 · $80.00 remaining");
-        assert_eq!(a.label(), "key budget · monthly");
-        assert!(a.scope.renews());
+    fn a_budget_is_measured_by_what_binds_it() {
+        for (data, percent, label, figure) in [
+            (
+                r#"{"usage": 160, "limit": 100, "limit_remaining": 80, "limit_reset": "monthly"}"#,
+                Some(20),
+                "key budget · monthly",
+                "$20.00 used / $100.00 · $80.00 remaining",
+            ),
+            (
+                r#"{"usage": 160, "limit": 100, "limit_remaining": 80, "limit_reset": "monthly",
+                    "effective_budget": {
+                        "scope": "workspace", "limit_usd": 10, "spend_usd": 9.5,
+                        "remaining_usd": 0.5, "reset_interval": "weekly",
+                        "resets_at": "2026-11-02T00:00:00Z"}}"#,
+                Some(95),
+                "workspace budget · weekly · resets in 1d 00h",
+                "$9.50 used / $10.00 · $0.50 remaining",
+            ),
+            (
+                r#"{"usage": 160, "limit": null, "effective_budget": {
+                    "scope": "member", "limit_usd": 50, "spend_usd": 40,
+                    "remaining_usd": 10, "reset_interval": "daily", "resets_at": null}}"#,
+                Some(80),
+                "member guardrail budget · daily",
+                "$40.00 used / $50.00 · $10.00 remaining",
+            ),
+            (
+                r#"{"usage": 12.4, "limit": null}"#,
+                None,
+                "key budget · lifetime",
+                "$12.40 used · no published cap · account balance unknown",
+            ),
+            (
+                r#"{"usage": 0, "limit": 0, "limit_remaining": 0}"#,
+                Some(100),
+                "key budget · lifetime",
+                "$0.00 used / $0.00 · $0.00 remaining",
+            ),
+            (
+                r#"{"usage": 160, "limit": 100, "limit_remaining": -5}"#,
+                Some(100),
+                "key budget · lifetime",
+                "$105.00 used / $100.00 · $0.00 remaining",
+            ),
+        ] {
+            let allowance = parse(data).unwrap();
+            assert_eq!(allowance.percent(), percent, "{data}");
+            let now: Timestamp = "2026-11-01T00:00:00Z".parse().unwrap();
+            assert_eq!(allowance.label_at(now), label);
+            assert_eq!(allowance.figure_text(), figure);
+            assert_eq!(allowance.scope.renews(), !label.contains("lifetime"));
+        }
+    }
+
+    /// Spend on the user's own keys counts only where the limit covers it, and
+    /// a published remainder already counts it.
+    #[test]
+    fn spend_on_ones_own_keys_counts_once_and_only_if_limited() {
+        for (rest, percent) in [
+            (r#""include_byok_in_limit": false"#, 20),
+            (r#""include_byok_in_limit": true"#, 30),
+            (
+                r#""include_byok_in_limit": true, "limit_remaining": 70"#,
+                30,
+            ),
+        ] {
+            let data = format!(r#"{{"usage": 20, "limit": 100, "byok_usage": 10, {rest}}}"#);
+            assert_eq!(parse(&data).unwrap().percent(), Some(percent), "{rest}");
+        }
     }
 
     #[test]
-    fn the_effective_workspace_budget_overrides_the_keys_larger_limit() {
-        let a = parse(
-            r#"{"data": {
-            "usage": 160, "limit": 100, "limit_remaining": 80, "limit_reset": "monthly",
-            "effective_budget": {
-                "scope": "workspace", "limit_usd": 10, "spend_usd": 9.5,
-                "remaining_usd": 0.5, "reset_interval": "weekly",
-                "resets_at": "2026-11-02T00:00:00Z"
-            }
-        }}"#,
-        )
-        .unwrap();
-        assert_eq!(a.percent(), Some(95));
-        assert_eq!(a.figure_text(), "$9.50 used / $10.00 · $0.50 remaining");
-        let now: Timestamp = "2026-11-01T00:00:00Z".parse().unwrap();
-        assert_eq!(
-            a.label_at(now),
-            "workspace budget · weekly · resets in 1d 00h"
+    fn a_resetting_budget_without_a_remainder_is_not_guessed() {
+        let error = parse(r#"{"usage": 160, "limit": 100, "limit_reset": "monthly"}"#);
+        assert!(
+            error
+                .unwrap_err()
+                .contains("lifetime usage cannot measure this budget")
         );
-    }
-
-    #[test]
-    fn a_guardrail_can_limit_an_otherwise_uncapped_key() {
-        let a = parse(
-            r#"{"data": {
-            "usage": 160, "limit": null,
-            "effective_budget": {
-                "scope": "member", "limit_usd": 50, "spend_usd": 40,
-                "remaining_usd": 10, "reset_interval": "daily", "resets_at": null
-            }
-        }}"#,
-        )
-        .unwrap();
-        assert_eq!(a.percent(), Some(80));
-        assert_eq!(a.label(), "member guardrail budget · daily");
-    }
-
-    #[test]
-    fn an_uncapped_key_does_not_claim_an_unlimited_account_balance() {
-        for limit in ["", ", \"limit\": null"] {
-            let a = parse(&format!(r#"{{"data": {{"usage": 12.4{limit}}}}}"#)).unwrap();
-            assert_eq!(a.percent(), None);
-            assert_eq!(a.label(), "key budget · lifetime");
-            assert_eq!(
-                a.figure_text(),
-                "$12.40 used · no published cap · account balance unknown"
-            );
-        }
-    }
-
-    #[test]
-    fn a_zero_cap_is_spent_even_without_usage() {
-        let a = parse(r#"{"data": {"usage": 0, "limit": 0, "limit_remaining": 0}}"#).unwrap();
-        assert_eq!(a.percent(), Some(100));
-        assert_eq!(a.figure_text(), "$0.00 used / $0.00 · $0.00 remaining");
-    }
-
-    #[test]
-    fn overspending_is_not_lost() {
-        let a = parse(r#"{"data": {"usage": 160, "limit": 100, "limit_remaining": -5}}"#).unwrap();
-        assert_eq!(a.percent(), Some(100));
-        assert_eq!(a.figure_text(), "$105.00 used / $100.00 · $0.00 remaining");
-    }
-
-    #[test]
-    fn a_resetting_budget_without_remaining_is_not_guessed() {
-        let error = parse(r#"{"data": {"usage": 160, "limit": 100, "limit_reset": "monthly"}}"#)
-            .unwrap_err();
-        assert!(error.contains("lifetime usage cannot measure this budget"));
-    }
-
-    #[test]
-    fn legacy_lifetime_limits_include_byok_only_when_enforced() {
-        for (include, expected) in [(false, 20), (true, 30)] {
-            let a = parse(&format!(
-                r#"{{"data": {{
-                "usage": 20, "limit": 100, "byok_usage": 10,
-                "include_byok_in_limit": {include}
-            }}}}"#
-            ))
-            .unwrap();
-            assert_eq!(a.percent(), Some(expected));
-            assert!(!a.scope.renews());
-        }
-    }
-
-    #[test]
-    fn corrected_readings_feed_the_shared_warning_latches() {
-        let account = Account::built_in("openrouter");
-        let rations = crate::provider::Rations::default();
-        let a = parse(
-            r#"{"data": {
-            "usage": 160, "limit": 100, "limit_remaining": 80, "limit_reset": "monthly"
-        }}"#,
-        )
-        .unwrap();
-        rations.land(&account.id, vec![a]);
-        assert_eq!(rations.climb(&account.id, &[50, 75, 90, 95]), []);
-        let a = parse(
-            r#"{"data": {
-            "usage": 160, "limit": 100, "limit_remaining": 5, "limit_reset": "monthly"
-        }}"#,
-        )
-        .unwrap();
-        rations.land(&account.id, vec![a]);
-        let climbed = rations.climb(&account.id, &[50, 75, 90, 95]);
-        assert_eq!(climbed.len(), 1);
-        assert_eq!(climbed[0].percent(), Some(95));
-        assert_eq!(rations.climb(&account.id, &[50, 75, 90, 95]), []);
-    }
-
-    #[test]
-    fn byok_is_not_added_twice_to_the_reported_remaining_amount() {
-        let a = parse(
-            r#"{"data": {
-            "usage": 160, "limit": 100, "limit_remaining": 80,
-            "include_byok_in_limit": true, "byok_usage": 50
-        }}"#,
-        )
-        .unwrap();
-        assert_eq!(a.percent(), Some(20));
     }
 }

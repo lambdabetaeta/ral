@@ -370,155 +370,89 @@ impl Survey {
 mod tests {
     use super::*;
 
-    fn counted(used: u64, limit: Option<u64>, unit: Unit) -> Allowance {
+    fn windowed(used: Consumption, resets_at: Option<Timestamp>) -> Allowance {
         Allowance {
             scope: Scope::Window(Some(Duration::from_hours(5))),
-            used: Consumption::Counted { used, limit, unit },
-            resets_at: None,
+            used,
+            resets_at,
         }
     }
 
     #[test]
-    fn fraction_reads_both_consumption_arms() {
-        let by_fraction = Allowance {
-            scope: Scope::Window(None),
-            used: Consumption::Fraction(0.42),
-            resets_at: None,
+    fn a_reading_is_a_fraction_of_its_cap_and_never_rounds_use_to_nothing() {
+        let counted = |used, limit| Consumption::Counted {
+            used,
+            limit,
+            unit: Unit::Requests,
         };
-        assert_eq!(by_fraction.fraction(), Some(0.42));
-
-        let capped = counted(30, Some(100), Unit::Requests);
-        assert_eq!(capped.fraction(), Some(0.3));
-
-        let uncapped = counted(30, None, Unit::Requests);
-        assert_eq!(uncapped.fraction(), None);
-
-        let zero_cap = counted(30, Some(0), Unit::Requests);
-        assert_eq!(zero_cap.fraction(), Some(1.0));
-        assert_eq!(counted(0, Some(0), Unit::Dollars).percent(), Some(100));
+        for (used, fraction, percent) in [
+            (Consumption::Fraction(0.42), Some(0.42), Some(42)),
+            (Consumption::Fraction(0.004), Some(0.004), Some(1)),
+            (Consumption::Fraction(0.0), Some(0.0), Some(0)),
+            (counted(30, Some(100)), Some(0.3), Some(30)),
+            (counted(30, None), None, None),
+            (counted(0, Some(0)), Some(1.0), Some(100)),
+        ] {
+            let allowance = windowed(used, None);
+            assert_eq!(allowance.fraction(), fraction);
+            assert_eq!(allowance.percent(), percent);
+        }
     }
 
     #[test]
-    fn percent_never_rounds_a_nonzero_fraction_to_zero() {
-        let barely_started = Allowance {
-            scope: Scope::Window(None),
-            used: Consumption::Fraction(0.004),
-            resets_at: None,
-        };
-        assert_eq!(barely_started.percent(), Some(1));
-
-        let untouched = Allowance {
-            scope: Scope::Window(None),
-            used: Consumption::Fraction(0.0),
-            resets_at: None,
-        };
-        assert_eq!(untouched.percent(), Some(0));
-    }
-
-    #[test]
-    fn label_states_window_and_reset() {
+    fn a_label_states_the_window_and_a_reset_still_to_come() {
         let now = Timestamp::from_second(1_000_000).unwrap();
-        let five_hours = Allowance {
-            scope: Scope::Window(Some(Duration::from_hours(5))),
-            used: Consumption::Fraction(0.1),
-            resets_at: Some(now + Duration::from_mins(62)),
-        };
-        let label = five_hours.label_at(now);
-        assert!(label.contains("5 hours"));
-        assert!(label.contains("resets in"));
-
-        let no_window = Allowance {
+        let used = || Consumption::Fraction(0.1);
+        for (resets_at, label) in [
+            (
+                Some(now + Duration::from_mins(62)),
+                "5 hours · resets in 1h 02m",
+            ),
+            (Some(now - Duration::from_secs(10)), "5 hours"),
+            (None, "5 hours"),
+        ] {
+            assert_eq!(windowed(used(), resets_at).label_at(now), label);
+        }
+        let unnamed = Allowance {
             scope: Scope::Window(None),
-            used: Consumption::Fraction(0.1),
-            resets_at: None,
+            ..windowed(used(), None)
         };
-        assert_eq!(no_window.label_at(now), "usage window");
-
-        let already_past = Allowance {
-            scope: Scope::Window(Some(Duration::from_hours(1))),
-            used: Consumption::Fraction(0.1),
-            resets_at: Some(now - Duration::from_secs(10)),
-        };
-        let label = already_past.label_at(now);
-        assert!(
-            !label.contains("resets in"),
-            "a past reset yields no clause"
-        );
-        assert!(label.contains("1 hour"));
+        assert_eq!(unnamed.label_at(now), "usage window");
     }
 
-    fn roster_of(accounts: &[Account]) -> Roster {
+    #[derive(Clone)]
+    struct ByName;
+
+    impl MeterSource for ByName {
+        fn read(&self, account: &Account) -> Result<Vec<Allowance>, String> {
+            match &*account.handle {
+                "loaded" => Ok(vec![windowed(Consumption::Fraction(0.5), None)]),
+                "unmetered" => Ok(vec![]),
+                _ => Err("network is down".into()),
+            }
+        }
+    }
+
+    #[test]
+    fn a_survey_reads_every_account_in_order_and_records_what_it_read() {
+        let accounts = ["loaded", "unmetered", "failing"].map(Account::declared);
         let mut store = crate::provider::credential::CredentialStore::default();
-        for account in accounts {
+        for account in &accounts {
             store.declare(account.clone());
             store.save_key(&account.id, "test-key".into());
         }
-        store.roster()
-    }
-
-    /// Follows `listing.rs`'s own `FakeSource` pattern, so a survey is
-    /// testable with no network at all.
-    #[derive(Clone)]
-    struct FakeSource {
-        readings: std::sync::Arc<BTreeMap<AccountId, Result<Vec<Allowance>, String>>>,
-    }
-
-    impl MeterSource for FakeSource {
-        fn read(&self, account: &Account) -> Result<Vec<Allowance>, String> {
-            self.readings
-                .get(&account.id)
-                .cloned()
-                .unwrap_or_else(|| Err("no fake reading".into()))
-        }
-    }
-
-    #[test]
-    fn a_survey_draws_only_the_accounts_with_something_to_report() {
-        let loaded = Account::declared("loaded");
-        let unmetered = Account::declared("unmetered");
-        let failing = Account::declared("failing");
-        let roster = roster_of(&[loaded.clone(), unmetered.clone(), failing.clone()]);
-
-        let allowance = Allowance {
-            scope: Scope::Window(None),
-            used: Consumption::Fraction(0.5),
-            resets_at: None,
-        };
-        let mut readings = BTreeMap::new();
-        readings.insert(loaded.id.clone(), Ok(vec![allowance.clone()]));
-        readings.insert(unmetered.id.clone(), Ok(Vec::new()));
-        readings.insert(failing.id.clone(), Err("network is down".to_string()));
-        let source = FakeSource {
-            readings: std::sync::Arc::new(readings),
-        };
-
+        let roster = store.roster();
         let rations = Arc::new(Rations::default());
-        let readings = Survey::open(&roster, &source, Arc::clone(&rations)).settle();
-        assert_eq!(
-            rations.reading(&loaded.id),
-            vec![allowance.clone()],
-            "a survey lands what it read in the record"
-        );
-
-        assert_eq!(
-            readings.len(),
-            3,
-            "one reading per account, in the roster's order"
-        );
-        let (label, Reading::Allowances(rows)) = &readings[0] else {
-            panic!("the loaded account reads its allowances");
+        let readings = Survey::open(&roster, &ByName, Arc::clone(&rations)).settle();
+        let expected = vec![windowed(Consumption::Fraction(0.5), None)];
+        assert_eq!(rations.reading(&accounts[0].id), expected);
+        let labels: Vec<_> = readings.iter().map(|(label, _)| label.clone()).collect();
+        assert_eq!(labels, accounts.map(|account| roster.label(&account)));
+        let [(_, loaded), (_, unmetered), (_, failing)] = &readings[..] else {
+            panic!("one reading for each account")
         };
-        assert_eq!(label, &roster.label(&loaded));
-        assert_eq!(rows, &vec![allowance]);
-
-        let (label, reading) = &readings[1];
-        assert_eq!(label, &roster.label(&unmetered));
-        assert!(matches!(reading, Reading::Unmetered));
-
-        let (label, Reading::Failed(reason)) = &readings[2] else {
-            panic!("the failing account reads its failure");
-        };
-        assert_eq!(label, &roster.label(&failing));
-        assert_eq!(reason, "network is down");
+        assert!(matches!(loaded, Reading::Allowances(rows) if *rows == expected));
+        assert!(matches!(unmetered, Reading::Unmetered));
+        assert!(matches!(failing, Reading::Failed(why) if why == "network is down"));
     }
 }

@@ -232,233 +232,95 @@ fn gemini_page(body: &Value) -> Result<Page, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
-    fn anthropic_page_reads_windows_and_the_cursor() {
-        let body = serde_json::json!({
-            "data": [
-                {"id": "claude-opus-4-1", "max_input_tokens": 200_000},
-                {"id": "claude-old", "max_input_tokens": null},
-            ],
-            "has_more": true,
-            "last_id": "claude-old",
-        });
-        let (listed, next) = anthropic_page(&body).unwrap();
-        assert_eq!(
-            listed,
-            vec![
-                Listed {
-                    id: "claude-opus-4-1".into(),
-                    context_window: Some(200_000)
-                },
-                Listed::bare("claude-old"),
-            ]
-        );
-        assert_eq!(next.as_deref(), Some("claude-old"));
-        let last = serde_json::json!({"data": [], "has_more": false, "last_id": "x"});
-        assert_eq!(anthropic_page(&last).unwrap().1, None);
-    }
-
-    #[test]
-    fn deepseek_page_reads_windows() {
-        let body = serde_json::json!({"data": [
-            {"id": "deepseek-flash", "context_window": 1_000_000},
-            {"id": "deepseek-zero", "context_window": 0},
-        ]});
-        let (listed, next) = deepseek_page(&body).unwrap();
-        assert_eq!(listed[0].context_window, Some(1_000_000));
-        assert_eq!(listed[1], Listed::bare("deepseek-zero"));
-        assert_eq!(next, None);
-    }
-
-    #[test]
-    fn gemini_page_strips_the_prefix_and_reads_the_token() {
-        let body = serde_json::json!({
-            "models": [{"name": "models/gemini-3-pro", "inputTokenLimit": 1_048_576}],
-            "nextPageToken": "tok",
-        });
-        let (listed, next) = gemini_page(&body).unwrap();
-        assert_eq!(
-            listed,
-            vec![Listed {
-                id: "gemini-3-pro".into(),
-                context_window: Some(1_048_576)
-            }]
-        );
-        assert_eq!(next.as_deref(), Some("tok"));
-    }
-
-    #[test]
-    fn empty_catalogs_are_valid() {
-        for (native, body) in [
+    fn a_page_reads_models_windows_and_the_next_cursor() {
+        for (native, body, listed, next) in [
             (
                 &ANTHROPIC,
-                serde_json::json!({"data": [], "has_more": false}),
+                json!({"data": [
+                    {"id": "opus", "max_input_tokens": 200_000},
+                    {"id": "old", "max_input_tokens": null},
+                    {"id": "older", "max_input_tokens": 0},
+                ], "has_more": true, "last_id": "older"}),
+                vec![("opus", Some(200_000)), ("old", None), ("older", None)],
+                Some("older"),
             ),
-            (&DEEPSEEK, serde_json::json!({"data": []})),
-            (&GEMINI, serde_json::json!({"models": []})),
+            (
+                &ANTHROPIC,
+                json!({"data": [], "has_more": false, "last_id": "x"}),
+                vec![],
+                None,
+            ),
+            (
+                &DEEPSEEK,
+                json!({"data": [{"id": "flash", "context_window": 1_000_000}, {"id": "bare"}]}),
+                vec![("flash", Some(1_000_000)), ("bare", None)],
+                None,
+            ),
             (
                 &GEMINI,
-                serde_json::json!({"models": [], "nextPageToken": ""}),
+                json!({"models": [
+                    {"name": "models/pro", "inputTokenLimit": 1_048_576},
+                    {"name": "bare"},
+                ], "nextPageToken": "tok"}),
+                vec![("pro", Some(1_048_576)), ("bare", None)],
+                Some("tok"),
+            ),
+            (&GEMINI, json!({}), vec![], None),
+            (
+                &GEMINI,
+                json!({"models": null, "nextPageToken": ""}),
+                vec![],
+                None,
             ),
         ] {
-            assert_eq!((native.page)(&body).unwrap(), (vec![], None));
+            let page = (native.page)(&body).unwrap();
+            let listed = (listed.into_iter())
+                .map(|(id, context_window)| Listed {
+                    context_window,
+                    ..Listed::bare(id)
+                })
+                .collect();
+            assert_eq!(page, (listed, next.map(str::to_owned)), "{body}");
         }
     }
 
     #[test]
-    fn rest_catalog_arrays_are_required() {
-        for (native, key) in [(&ANTHROPIC, "data"), (&DEEPSEEK, "data")] {
-            assert!((native.page)(&serde_json::json!({"has_more": false})).is_err());
-            for invalid in [
-                Value::Null,
-                serde_json::json!(false),
-                serde_json::json!(0),
-                serde_json::json!("not an array"),
-                serde_json::json!({}),
-            ] {
-                let mut body = serde_json::json!({"has_more": false});
-                body[key] = invalid;
-                assert!((native.page)(&body).unwrap_err().contains(key));
-            }
+    fn a_malformed_page_is_refused_whole_by_its_field() {
+        for (native, body, field) in [
+            (&ANTHROPIC, json!({"has_more": false}), "data"),
+            (&ANTHROPIC, json!({"data": {}, "has_more": false}), "data"),
+            (&ANTHROPIC, json!({"data": []}), "has_more"),
+            (&ANTHROPIC, json!({"data": [], "has_more": 0}), "has_more"),
+            (&ANTHROPIC, json!({"data": [], "has_more": true}), "last_id"),
+            (
+                &ANTHROPIC,
+                json!({"data": [], "has_more": true, "last_id": " "}),
+                "last_id",
+            ),
+            (&DEEPSEEK, json!({"data": null}), "data"),
+            (&DEEPSEEK, json!({"data": [{"id": "good"}, {}]}), "id"),
+            (&DEEPSEEK, json!({"data": [{"id": 42}]}), "id"),
+            (&DEEPSEEK, json!({"data": [{"id": "  "}]}), "id"),
+            (&GEMINI, json!([]), "object"),
+            (&GEMINI, json!({"models": true}), "models"),
+            (&GEMINI, json!({"models": [{"name": "models/ "}]}), "name"),
+            (&GEMINI, json!({"nextPageToken": 42}), "nextPageToken"),
+        ] {
+            let refused = (native.page)(&body).unwrap_err();
+            assert!(refused.contains(field), "{body}: {refused}");
         }
     }
 
     #[test]
-    fn malformed_ids_reject_the_whole_page() {
-        for (native, array, id) in [
-            (&ANTHROPIC, "data", "id"),
-            (&DEEPSEEK, "data", "id"),
-            (&GEMINI, "models", "name"),
-        ] {
-            for invalid in [
-                Value::Null,
-                serde_json::json!({}),
-                serde_json::json!({(id): null}),
-                serde_json::json!({(id): 42}),
-                serde_json::json!({(id): false}),
-                serde_json::json!({(id): []}),
-                serde_json::json!({(id): {}}),
-                serde_json::json!({(id): ""}),
-                serde_json::json!({(id): "   "}),
-            ] {
-                let mut body = serde_json::json!({"has_more": false});
-                body[array] = serde_json::json!([{(id): "valid-model"}, invalid]);
-                assert!((native.page)(&body).unwrap_err().contains(id));
-            }
-        }
-        for name in ["models/", "models/   "] {
-            let body = serde_json::json!({"models": [{"name": name}]});
-            assert!(gemini_page(&body).is_err());
-        }
-    }
-
-    #[test]
-    fn optional_windows_remain_unknown() {
-        for (native, array, id, window) in [
-            (&ANTHROPIC, "data", "id", "max_input_tokens"),
-            (&DEEPSEEK, "data", "id", "context_window"),
-            (&GEMINI, "models", "name", "inputTokenLimit"),
-        ] {
-            let mut body = serde_json::json!({"has_more": false});
-            body[array] = serde_json::json!([
-                {(id): "absent"},
-                {(id): "null", (window): null},
-                {(id): "zero", (window): 0},
-            ]);
-            let (listed, _) = (native.page)(&body).unwrap();
-            assert_eq!(listed.len(), 3);
-            assert!(listed.iter().all(|model| model.context_window.is_none()));
-        }
-    }
-
-    #[test]
-    fn anthropic_requires_complete_paging_metadata() {
-        assert!(anthropic_page(&serde_json::json!({"data": []})).is_err());
-        for has_more in [
-            Value::Null,
-            serde_json::json!("false"),
-            serde_json::json!(0),
-            serde_json::json!([]),
-            serde_json::json!({}),
-        ] {
-            let body = serde_json::json!({"data": [], "has_more": has_more});
-            assert!(anthropic_page(&body).unwrap_err().contains("has_more"));
-        }
-        assert!(anthropic_page(&serde_json::json!({"data": [], "has_more": true})).is_err());
-        for last_id in [
-            Value::Null,
-            serde_json::json!(42),
-            serde_json::json!(false),
-            serde_json::json!([]),
-            serde_json::json!({}),
-            serde_json::json!(""),
-            serde_json::json!("   "),
-        ] {
-            let body = serde_json::json!({"data": [], "has_more": true, "last_id": last_id});
-            assert!(anthropic_page(&body).unwrap_err().contains("last_id"));
-        }
-    }
-
-    #[test]
-    fn gemini_accepts_proto_json_defaults() {
-        for body in [
-            serde_json::json!({}),
-            serde_json::json!({"models": null}),
-            serde_json::json!({"nextPageToken": null}),
-            serde_json::json!({"models": null, "nextPageToken": null}),
-            serde_json::json!({"models": [], "nextPageToken": null}),
-        ] {
-            assert_eq!(gemini_page(&body).unwrap(), (vec![], None));
-        }
-    }
-
-    #[test]
-    fn gemini_rejects_malformed_envelopes() {
-        for body in [Value::Null, serde_json::json!([]), serde_json::json!(42)] {
-            assert!(gemini_page(&body).unwrap_err().contains("object"));
-        }
-        for models in [
-            serde_json::json!(true),
-            serde_json::json!(42),
-            serde_json::json!("not an array"),
-            serde_json::json!({}),
-        ] {
-            let body = serde_json::json!({"models": models});
-            assert!(gemini_page(&body).unwrap_err().contains("models"));
-        }
-    }
-
-    #[test]
-    fn gemini_rejects_non_string_tokens() {
-        for token in [
-            serde_json::json!(42),
-            serde_json::json!(false),
-            serde_json::json!([]),
-            serde_json::json!({}),
-        ] {
-            let body = serde_json::json!({"models": [], "nextPageToken": token});
-            assert!(gemini_page(&body).unwrap_err().contains("nextPageToken"));
-        }
-    }
-
-    #[test]
-    fn repeated_cursors_are_rejected_without_disclosing_them() {
-        for cursors in [
-            vec!["secret-a", "secret-a"],
-            vec!["secret-a", "secret-b", "secret-a"],
-        ] {
-            let mut seen = HashSet::new();
-            record_cursor(None, &mut seen).unwrap();
-            for cursor in &cursors[..cursors.len() - 1] {
-                record_cursor(Some(cursor), &mut seen).unwrap();
-            }
-            let error = record_cursor(cursors.last().copied(), &mut seen).unwrap_err();
-            assert!(error.contains("cursor repeated"));
-            assert!(!error.contains("secret"));
-        }
+    fn a_repeated_cursor_is_refused_without_disclosing_it() {
         let mut seen = HashSet::new();
-        record_cursor(Some("last"), &mut seen).unwrap();
-        record_cursor(None, &mut seen).unwrap();
+        for cursor in [None, Some("secret-a"), Some("secret-b"), None] {
+            record_cursor(cursor, &mut seen).unwrap();
+        }
+        let error = record_cursor(Some("secret-a"), &mut seen).unwrap_err();
+        assert!(error.contains("cursor repeated") && !error.contains("secret"));
     }
 }

@@ -84,57 +84,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_wire_layout_is_a_little_endian_length_then_the_packet() {
+    fn a_frame_is_a_little_endian_length_then_the_packet() {
         let mut wire = Vec::new();
         write_frame(&mut wire, &[0xAA, 0xBB, 0xCC]).unwrap();
         assert_eq!(wire, [3, 0, 0, 0, 0xAA, 0xBB, 0xCC]);
-    }
-
-    #[test]
-    fn a_frame_of_exactly_the_mtu_is_accepted() {
-        let packet = vec![7u8; MTU];
+        let largest = vec![7u8; MTU];
         let mut wire = Vec::new();
-        write_frame(&mut wire, &packet).unwrap();
-        assert_eq!(read_frame(&mut wire.as_slice()).unwrap(), packet);
+        write_frame(&mut wire, &largest).unwrap();
+        assert_eq!(read_frame(&mut wire.as_slice()).unwrap(), largest);
     }
 
     #[test]
-    fn a_frame_declaring_zero_length_is_refused() {
-        let wire = 0u32.to_le_bytes();
-        let mut cursor = wire.as_slice();
-        assert!(matches!(read_frame(&mut cursor), Err(Error::Empty)));
-    }
+    fn an_empty_oversize_or_short_frame_is_refused() {
+        let wire = &mut Vec::new();
+        assert!(matches!(write_frame(wire, &[]), Err(Error::Empty)));
+        let oversize = write_frame(wire, &vec![0; MTU + 1]);
+        assert!(matches!(oversize, Err(Error::Oversize { .. })));
 
-    #[test]
-    fn writing_an_empty_packet_is_refused() {
-        let mut wire = Vec::new();
-        assert!(matches!(write_frame(&mut wire, &[]), Err(Error::Empty)));
-    }
-
-    #[test]
-    fn a_frame_over_the_mtu_is_refused_without_allocating() {
-        let wire = (u32::try_from(MTU).unwrap() + 1).to_le_bytes();
-        let mut cursor = wire.as_slice();
-        assert!(
-            matches!(read_frame(&mut cursor), Err(Error::Oversize { len, .. }) if len as usize == MTU + 1)
-        );
-    }
-
-    #[test]
-    fn writing_an_oversize_packet_is_refused() {
-        let packet = vec![0u8; MTU + 1];
-        let mut wire = Vec::new();
-        assert!(matches!(
-            write_frame(&mut wire, &packet),
-            Err(Error::Oversize { .. })
-        ));
-    }
-
-    #[test]
-    fn a_short_read_mid_frame_is_an_io_error() {
-        let mut wire = 10u32.to_le_bytes().to_vec();
-        wire.extend_from_slice(&[1, 2, 3]);
-        let mut cursor = wire.as_slice();
-        assert!(matches!(read_frame(&mut cursor), Err(Error::Io(_))));
+        let read = |length: usize, packet: &[u8]| {
+            let length = u32::try_from(length).unwrap().to_le_bytes();
+            read_frame(&mut [&length, packet].concat().as_slice())
+        };
+        assert!(matches!(read(0, &[]), Err(Error::Empty)));
+        // Nothing follows the length, so it is refused by that alone.
+        assert!(matches!(read(MTU + 1, &[]), Err(Error::Oversize { .. })));
+        assert!(matches!(read(10, &[1, 2, 3]), Err(Error::Io(_))));
     }
 }

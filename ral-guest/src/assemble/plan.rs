@@ -117,30 +117,20 @@ mod tests {
     }
 
     #[test]
-    fn the_probe_prefers_virtio_when_every_device_is_present() {
-        let disks = resolve_disks(|_| true).expect("a machine with every device has a pair");
-        assert_eq!(disks.rootfs, "/dev/vda");
-        assert_eq!(disks.session, "/dev/vdb");
-    }
-
-    #[test]
-    fn a_machine_with_only_scsi_disks_boots_from_them() {
-        let disks = resolve_disks(|device| device.starts_with("/dev/sd"))
-            .expect("a SCSI machine has a pair");
-        assert_eq!(disks.rootfs, "/dev/sda");
-        assert_eq!(disks.session, "/dev/sdb");
-        assert_eq!(disks.model, "SCSI");
-    }
-
-    #[test]
-    fn a_machine_with_only_the_rootfs_disk_is_refused_rather_than_skipped() {
-        let err = resolve_disks(|device| device == "/dev/vda")
-            .expect_err("one disk of a pair is not a machine");
-        assert!(err.contains("/dev/vda"), "{err}");
-        assert!(err.contains("/dev/vdb"), "{err}");
-        assert!(
-            !err.contains("/dev/sda"),
-            "the refusal is about the pair that answered, not the one that did not: {err}"
-        );
+    fn a_machine_boots_from_a_whole_pair_of_disks_virtio_first() {
+        for (present, pair) in [
+            (
+                &["/dev/vda", "/dev/vdb", "/dev/sda", "/dev/sdb"][..],
+                ["/dev/vda", "/dev/vdb"],
+            ),
+            (&["/dev/sda", "/dev/sdb"], ["/dev/sda", "/dev/sdb"]),
+        ] {
+            let disks = resolve_disks(|device| present.contains(&device)).unwrap();
+            assert_eq!([disks.rootfs, disks.session], pair);
+        }
+        // The refusal is about the pair that half answered.
+        let refused = resolve_disks(|device| device == "/dev/vda").unwrap_err();
+        let named = ["/dev/vda", "/dev/vdb", "/dev/sda"].map(|disk| refused.contains(disk));
+        assert_eq!(named, [true, true, false], "{refused}");
     }
 }

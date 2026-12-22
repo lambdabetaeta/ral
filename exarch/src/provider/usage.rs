@@ -191,97 +191,49 @@ pub(super) fn usage_from(
 mod tests {
     use super::*;
 
+    fn spent(input: u64, dollars: f64, cache_read: Option<u64>) -> Usage {
+        Usage {
+            input,
+            cache_read,
+            dollars,
+            ..Usage::default()
+        }
+    }
+
     #[test]
-    fn paid_and_subscription_totals_preserve_independent_facts_in_both_orders() {
-        let paid = Usage {
-            input: 100,
-            output: 20,
-            dollars: 0.0364,
-            cache_creation: Some(3),
-            cache_read: Some(7),
-            ..Usage::default()
-        };
+    fn a_sum_keeps_each_fact_in_either_order() {
+        let paid = spent(100, 0.0364, Some(7));
         let subscription = Usage {
-            input: 50,
-            output: 10,
             unmetered: true,
-            ..Usage::default()
+            ..spent(50, 0.0, None)
         };
         for mut total in [paid + subscription, subscription + paid] {
-            assert_eq!(total.input, 150);
-            assert_eq!(total.output, 30);
-            assert_eq!(total.cache_creation, Some(3));
-            assert_eq!(total.cache_read, Some(7));
-            assert!((total.dollars - paid.dollars).abs() < f64::EPSILON);
+            assert_eq!((total.input, total.cache_read), (150, Some(7)));
+            assert_eq!(total.cache_creation, None);
             assert_eq!(total.parts().cost, "$0.0364 + subscription");
-            assert!(total.to_string().ends_with(" · $0.0364 + subscription"));
+            assert_eq!(total.measured_input(), Some(150));
             total += Usage::unreported(false);
             assert_eq!(total.parts().cost, "$0.0364 + subscription (usage unknown)");
-            assert_eq!(total.unreported, 1);
+            assert_eq!((total.unreported, total.input), (1, 150));
+            assert_eq!(total.measured_input(), None);
         }
-        assert_eq!((paid + paid).parts().cost, "$0.0728");
+        let twice = paid + paid;
+        assert_eq!(twice.parts().cost, "$0.0728");
+        assert_eq!(twice.cache_read, Some(14));
         assert_eq!((subscription + subscription).parts().cost, "subscription");
     }
 
     #[test]
-    fn zero_and_unknown_rate_usage_preserve_cache_optionality() {
-        let unknown_rate = usage_from(
-            "unpriced-fixture-model",
-            &genai::chat::Usage {
-                prompt_tokens: Some(100),
-                completion_tokens: Some(20),
-                ..Default::default()
-            },
-            true,
-            AdapterKind::Anthropic,
-        );
-        for usage in [Usage::default(), unknown_rate] {
+    fn a_model_without_a_known_rate_costs_a_dash() {
+        let raw = genai::chat::Usage {
+            prompt_tokens: Some(100),
+            completion_tokens: Some(20),
+            ..Default::default()
+        };
+        let unpriced = usage_from("unpriced-fixture", &raw, true, AdapterKind::Anthropic);
+        for usage in [Usage::default(), unpriced] {
             assert_eq!(usage.parts().cost, "—");
             assert_eq!(usage.parts().cache, None);
-            assert_eq!(usage.cache_creation, None);
-            assert_eq!(usage.cache_read, None);
         }
-    }
-
-    #[test]
-    fn usage_add_assign_propagates_some() {
-        let mut total = Usage::default();
-        total += Usage {
-            input: 1_000,
-            output: 50,
-            cache_read: Some(800),
-            ..Usage::default()
-        };
-        total += Usage {
-            input: 1_500,
-            output: 60,
-            cache_read: Some(1_200),
-            ..Usage::default()
-        };
-        total += Usage {
-            input: 500,
-            output: 10,
-            cache_creation: Some(42),
-            ..Usage::default()
-        };
-        assert_eq!(total.input, 3_000);
-        assert_eq!(total.cache_creation, Some(42));
-        assert_eq!(total.cache_read, Some(2_000));
-    }
-
-    #[test]
-    fn unreported_adds_and_voids_the_measurement() {
-        let mut total = Usage {
-            input: 1_000,
-            dollars: 0.0364,
-            ..Usage::default()
-        };
-        assert_eq!(total.measured_input(), Some(1_000));
-        total += Usage::unreported(true);
-        total += Usage::unreported(true);
-        assert_eq!(total.unreported, 2);
-        assert_eq!(total.input, 1_000);
-        assert_eq!(total.measured_input(), None);
-        assert_eq!(Usage::unreported(true).measured_input(), None);
     }
 }

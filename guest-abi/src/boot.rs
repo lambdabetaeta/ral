@@ -285,194 +285,115 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_slash_32_masks_nothing() {
+    fn a_netmask_covers_its_prefix_across_octets() {
+        assert_eq!(netmask(0), Ipv4Addr::UNSPECIFIED);
+        assert_eq!(netmask(17), Ipv4Addr::new(255, 255, 128, 0));
         assert_eq!(netmask(32), Ipv4Addr::BROADCAST);
     }
 
     #[test]
-    fn a_slash_0_masks_everything() {
-        assert_eq!(netmask(0), Ipv4Addr::UNSPECIFIED);
-    }
-
-    #[test]
-    fn a_slash_17_masks_across_the_octet_boundary() {
-        assert_eq!(netmask(17), Ipv4Addr::new(255, 255, 128, 0));
-    }
-
-    #[test]
-    fn a_slash_32_link_has_no_room_for_a_gateway() {
+    fn a_gateway_is_another_address_in_the_links_subnet() {
         let address = Ipv4Addr::new(10, 0, 2, 15);
-        assert_eq!(
-            Net::new(
-                1730,
-                Link {
-                    address,
-                    prefix: 32,
-                    gateway: address,
-                },
-            ),
-            Err(NetError::GatewayIsAddress)
-        );
-        let gateway = Ipv4Addr::new(10, 0, 2, 16);
-        assert_eq!(
-            Net::new(
-                1730,
-                Link {
-                    address,
-                    prefix: 32,
-                    gateway,
-                },
-            ),
-            Err(NetError::GatewayOutside {
-                gateway,
+        let net = |prefix, gateway| {
+            let link = Link {
                 address,
-                prefix: 32,
-            })
-        );
-    }
-
-    #[test]
-    fn a_minimal_command_line_takes_the_default_engine() {
-        let boot = Boot::read("console=ttyS0 ral.port=1729 ral.epoch=1771200000")
-            .expect("a minimal command line must parse");
-        assert_eq!(
-            boot,
-            Boot {
-                port: 1729,
-                epoch: 1_771_200_000,
-                engine: DEFAULT_ENGINE.into(),
-                net: None,
-            }
-        );
-    }
-
-    #[test]
-    fn a_command_line_without_ral_settings_is_not_a_ral_guest() {
-        let err = Boot::read("console=ttyAMA0 root=/dev/vda").expect_err("not our kernel");
-        assert!(
-            err.contains("not booted by a ral virtual-machine manager"),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn an_unknown_ral_setting_is_refused() {
-        let err = Boot::read("ral.port=1 ral.epoch=0 ral.netowrk=on")
-            .expect_err("a misspelled setting must be refused");
-        assert!(err.contains("does not understand"), "{err}");
-        for known in ["ral.port", "ral.epoch", "ral.engine", "ral.net"] {
-            assert!(
-                err.contains(known),
-                "the refusal lists every known key, and not {known}: {err}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_valueless_ral_word_is_refused() {
-        let err = Boot::read("ral.quiet").expect_err("a valueless setting must be refused");
-        assert!(err.contains("names no value"), "{err}");
-    }
-
-    #[test]
-    fn a_repeated_setting_takes_its_last_value() {
-        let boot =
-            Boot::read("ral.port=1 ral.epoch=0 ral.port=2").expect("a repeated setting must parse");
-        assert_eq!(boot.port, 2);
-    }
-
-    #[test]
-    fn a_vsock_port_of_zero_is_refused_whichever_setting_carries_it() {
-        let control = Boot::read("ral.port=0 ral.epoch=0").expect_err("port 0");
-        assert!(control.contains("wildcard"), "{control}");
-        assert!(control.contains("ral.port=0"), "{control}");
-
-        let net = Boot::read("ral.port=1 ral.epoch=0 ral.net=0,10.0.2.15/24,10.0.2.2")
-            .expect_err("net port 0");
-        assert!(net.contains("wildcard"), "{net}");
-        assert!(
-            net.contains("ral.net=0,"),
-            "the refusal names the setting the host wrote: {net}"
-        );
-    }
-
-    #[test]
-    fn a_negative_epoch_is_refused() {
-        let err = Boot::read("ral.port=1 ral.epoch=-1").expect_err("before 1970");
-        assert!(err.contains("before 1970"), "{err}");
-    }
-
-    #[test]
-    fn a_relative_engine_path_is_refused() {
-        let err = Boot::read("ral.port=1 ral.epoch=0 ral.engine=engine")
-            .expect_err("a relative engine path must be refused");
-        assert!(err.contains("absolute path"), "{err}");
-    }
-
-    #[test]
-    fn a_gateway_outside_the_subnet_is_refused() {
-        let address = Ipv4Addr::new(10, 0, 2, 15);
-        let gateway = Ipv4Addr::new(10, 0, 3, 2);
-        let link = Link {
-            address,
-            prefix: 24,
-            gateway,
+                prefix,
+                gateway,
+            };
+            Net::new(1730, link).err()
         };
-        assert_eq!(
-            Net::new(1730, link),
-            Err(NetError::GatewayOutside {
+        let next = Ipv4Addr::new(10, 0, 2, 16);
+        let beyond = Ipv4Addr::new(10, 0, 3, 2);
+        let outside = |prefix, gateway| {
+            Some(NetError::GatewayOutside {
                 gateway,
                 address,
-                prefix: 24,
+                prefix,
             })
-        );
-        Boot::read("ral.port=1 ral.epoch=0 ral.net=1730,10.0.2.15/24,10.0.3.2")
-            .expect_err("a gateway outside the subnet must be refused");
+        };
+        assert_eq!(net(24, next), None);
+        assert_eq!(net(24, beyond), outside(24, beyond));
+        assert_eq!(net(32, address), Some(NetError::GatewayIsAddress));
+        assert_eq!(net(32, next), outside(32, next));
     }
 
     #[test]
-    fn a_malformed_net_key_is_refused() {
-        for value in [
-            "ral.net=1730,10.0.2.15/24",
-            "ral.net=1730,not-an-address/24,10.0.2.2",
-            "ral.net=1730,10.0.2.15/99,10.0.2.2",
-            "ral.net=1730,10.0.2.15/24,not-a-gateway",
-            "ral.net=0,10.0.2.15/24,10.0.2.2",
-        ] {
-            let err = Boot::read(&format!("ral.port=1 ral.epoch=0 {value}")).expect_err(value);
-            assert!(!err.is_empty(), "{value}");
+    fn a_command_line_reads_back_and_takes_the_default_engine() {
+        let bare = Boot {
+            port: 1729,
+            epoch: 1_771_200_000,
+            engine: DEFAULT_ENGINE.into(),
+            net: None,
+        };
+        let minimal = "console=ttyS0 ral.port=1 ral.epoch=1771200000 ral.port=1729";
+        assert_eq!(Boot::read(minimal), Ok(bare.clone()), "the last value wins");
+        let link = Link {
+            address: Ipv4Addr::new(10, 0, 2, 15),
+            prefix: 24,
+            gateway: Ipv4Addr::new(10, 0, 2, 2),
+        };
+        let networked = Boot {
+            port: bare.port,
+            epoch: bare.epoch,
+            engine: "/opt/ral/engine".into(),
+            net: Some(Net::new(1730, link).unwrap()),
+        };
+        for boot in [bare, networked] {
+            let rendered = command_line(&boot, "hvc0");
+            assert_eq!(Boot::read(&rendered), Ok(boot), "{rendered}");
         }
     }
 
     #[test]
-    fn command_line_round_trips_through_read() {
-        for boot in [
-            Boot {
-                port: 1729,
-                epoch: 1_771_200_000,
-                engine: DEFAULT_ENGINE.into(),
-                net: None,
-            },
-            Boot {
-                port: 1729,
-                epoch: 1_771_200_000,
-                engine: "/opt/ral/engine".into(),
-                net: Some(
-                    Net::new(
-                        1730,
-                        Link {
-                            address: Ipv4Addr::new(10, 0, 2, 15),
-                            prefix: 24,
-                            gateway: Ipv4Addr::new(10, 0, 2, 2),
-                        },
-                    )
-                    .unwrap(),
-                ),
-            },
+    fn a_command_line_it_cannot_take_is_refused_saying_why() {
+        for (line, why) in [
+            (
+                "console=ttyAMA0 root=/dev/vda",
+                &["not booted by a ral virtual-machine manager"][..],
+            ),
+            (
+                "ral.port=1 ral.epoch=0 ral.netowrk=on",
+                &[
+                    "does not understand",
+                    "ral.port",
+                    "ral.epoch",
+                    "ral.engine",
+                    "ral.net",
+                ],
+            ),
+            ("ral.quiet", &["names no value"]),
+            ("ral.port=0 ral.epoch=0", &["wildcard", "ral.port=0"]),
+            (
+                "ral.port=1 ral.epoch=0 ral.net=0,10.0.2.15/24,10.0.2.2",
+                &["wildcard", "ral.net=0,"],
+            ),
+            ("ral.port=1 ral.epoch=-1", &["before 1970"]),
+            (
+                "ral.port=1 ral.epoch=0 ral.engine=engine",
+                &["absolute path"],
+            ),
+            ("ral.port=1 ral.epoch=0 ral.net=1730,10.0.2.15/24", &[]),
+            (
+                "ral.port=1 ral.epoch=0 ral.net=1730,no-address/24,10.0.2.2",
+                &[],
+            ),
+            (
+                "ral.port=1 ral.epoch=0 ral.net=1730,10.0.2.15/99,10.0.2.2",
+                &[],
+            ),
+            (
+                "ral.port=1 ral.epoch=0 ral.net=1730,10.0.2.15/24,no-gateway",
+                &[],
+            ),
+            (
+                "ral.port=1 ral.epoch=0 ral.net=1730,10.0.2.15/24,10.0.3.2",
+                &[],
+            ),
         ] {
-            let rendered = command_line(&boot, "hvc0");
-            let read_back = Boot::read(&rendered).expect("a rendered command line must parse");
-            assert_eq!(read_back, boot, "{rendered}");
+            let refusal = Boot::read(line).unwrap_err();
+            for part in why {
+                assert!(refusal.contains(part), "{line}: {refusal}");
+            }
         }
     }
 }

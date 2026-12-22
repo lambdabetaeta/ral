@@ -29,27 +29,21 @@ mod tests {
     const LADDER: &[u32] = &[50, 90];
 
     #[test]
-    fn a_latch_tells_each_rung_once_and_skips_one_already_passed() {
-        let mut latch = Latch::default();
-        assert_eq!(latch.climb(LADDER, 49), None);
-        assert_eq!(latch.climb(LADDER, 50), Some(50));
-        assert_eq!(latch.climb(LADDER, 70), None);
-        assert_eq!(latch.climb(LADDER, 95), Some(90));
-        assert_eq!(latch.climb(LADDER, 96), None);
-        assert_eq!(
-            Latch::default().climb(LADDER, 95),
-            Some(90),
-            "a first reading past two rungs tells the higher alone"
-        );
-    }
-
-    #[test]
-    fn a_fall_below_a_rung_rearms_it() {
-        let mut latch = Latch::default();
-        assert_eq!(latch.climb(LADDER, 95), Some(90));
-        assert_eq!(latch.climb(LADDER, 60), None);
-        assert_eq!(latch.climb(LADDER, 91), Some(90));
-        assert_eq!(latch.climb(LADDER, 10), None);
-        assert_eq!(latch.climb(LADDER, 55), Some(50));
+    fn a_rung_is_told_once_until_a_fall_below_it_rearms_it() {
+        // A first reading past two rungs tells the higher alone.
+        for (readings, told) in [
+            (
+                &[49, 50, 70, 95, 96][..],
+                &[None, Some(50), None, Some(90), None][..],
+            ),
+            (
+                &[95, 60, 91, 10, 55],
+                &[Some(90), None, Some(90), None, Some(50)],
+            ),
+        ] {
+            let mut latch = Latch::default();
+            let climbed: Vec<_> = readings.iter().map(|&at| latch.climb(LADDER, at)).collect();
+            assert_eq!(climbed, told);
+        }
     }
 }

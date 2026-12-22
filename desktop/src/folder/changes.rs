@@ -192,265 +192,137 @@ mod tests {
         }
     }
 
-    #[test]
-    fn created_modified_and_deleted_are_told_apart() {
-        let before = manifest(&[
-            ("kept.txt", file(4, 100)),
-            ("edited.txt", file(3, 100)),
-            ("gone.txt", file(12, 100)),
-        ]);
-        let after = manifest(&[
-            ("kept.txt", file(4, 100)),
-            ("edited.txt", file(9, 200)),
-            ("fresh", EntryKind::Folder),
-        ]);
+    fn created(path: &str, now: EntryKind) -> Change {
+        let path = path.into();
+        Change::Created { path, now }
+    }
 
-        let report = job_report(&before, &after);
-        assert_eq!(
-            report.changes,
-            vec![
-                Change::Modified {
-                    path: "edited.txt".into(),
-                    now: file(9, 200),
-                },
-                Change::Created {
-                    path: "fresh".into(),
-                    now: EntryKind::Folder,
-                },
-                Change::Deleted {
-                    path: "gone.txt".into(),
-                    folder: false,
-                },
-            ]
-        );
+    fn modified(path: &str, now: EntryKind) -> Change {
+        let path = path.into();
+        Change::Modified { path, now }
+    }
+
+    fn deleted(path: &str) -> Change {
+        Change::Deleted {
+            path: path.into(),
+            folder: false,
+        }
+    }
+
+    fn renamed(from: &str, to: &str) -> Change {
+        Change::Renamed {
+            from: from.into(),
+            to: to.into(),
+        }
     }
 
     #[test]
-    fn a_change_says_whether_a_file_now_stands_at_its_path() {
+    fn every_kind_of_change_is_told_apart() {
         let link = EntryKind::Link {
             target: "elsewhere".into(),
         };
-        let before = manifest(&[("was-a-file", file(3, 100))]);
-        let after = manifest(&[
-            ("was-a-file", EntryKind::Folder),
-            ("shortcut", link.clone()),
-        ]);
-
-        let report = job_report(&before, &after);
-        assert_eq!(
-            report.changes,
-            vec![
-                Change::Created {
-                    path: "shortcut".into(),
-                    now: link,
-                },
-                Change::Modified {
-                    path: "was-a-file".into(),
-                    now: EntryKind::Folder,
-                },
-            ]
-        );
-        assert!(report.changes.iter().all(|change| !change.leaves_file()));
-    }
-
-    #[test]
-    fn a_file_whose_timestamp_alone_moved_is_touched_not_modified() {
-        let before = manifest(&[("notes.txt", file(4, 100))]);
-        let after = manifest(&[("notes.txt", file(4, 1_700_000_000_000_000_000))]);
-
-        let report = job_report(&before, &after);
-        assert_eq!(
-            report.changes,
-            vec![Change::Touched {
-                path: "notes.txt".into(),
-            }]
-        );
-    }
-
-    #[test]
-    fn a_file_moved_elsewhere_reads_as_a_rename() {
-        let before = manifest(&[("drafts/offer.docx", file(9, 1_234))]);
-        let after = manifest(&[("sent/offer.docx", file(9, 1_234))]);
-
-        let report = job_report(&before, &after);
-        assert_eq!(
-            report.changes,
-            vec![Change::Renamed {
-                from: "drafts/offer.docx".into(),
-                to: "sent/offer.docx".into(),
-            }]
-        );
-    }
-
-    #[test]
-    fn a_same_sized_file_written_fresh_is_not_a_rename() {
-        let before = manifest(&[("old/a.txt", file(9, 1_234))]);
-        let after = manifest(&[("new/b.txt", file(9, 9_999))]);
-
-        let report = job_report(&before, &after);
-        assert_eq!(
-            report.changes,
-            vec![
-                Change::Created {
-                    path: "new/b.txt".into(),
-                    now: file(9, 9_999),
-                },
-                Change::Deleted {
-                    path: "old/a.txt".into(),
-                    folder: false,
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn a_subtree_unread_in_before_is_not_reported_created_in_after() {
-        let mut before = manifest(&[("kept.txt", file(4, 100))]);
-        before.unread = vec!["scans".to_string()];
-        let after = manifest(&[
-            ("kept.txt", file(4, 100)),
-            ("scans", EntryKind::Folder),
-            ("scans/photo.jpg", file(7, 100)),
-        ]);
-
-        let report = job_report(&before, &after);
-        assert!(
-            report.changes.is_empty(),
-            "an unread subtree must not manufacture creations: {:?}",
-            report.changes
-        );
-    }
-
-    #[test]
-    fn a_subtree_unread_in_after_is_not_reported_deleted_in_before() {
-        let before = manifest(&[
-            ("kept.txt", file(4, 100)),
-            ("scans", EntryKind::Folder),
-            ("scans/photo.jpg", file(7, 100)),
-        ]);
-        let mut after = manifest(&[("kept.txt", file(4, 100))]);
-        after.unread = vec!["scans".to_string()];
-
-        let report = job_report(&before, &after);
-        assert!(
-            report.changes.is_empty(),
-            "an unread subtree must not manufacture deletions: {:?}",
-            report.changes
-        );
-    }
-
-    #[test]
-    fn mass_duplicated_files_are_not_paired_into_renames() {
-        let before = manifest(&[
-            ("a/boilerplate.txt", file(8, 500)),
-            ("b/boilerplate.txt", file(8, 500)),
-        ]);
-        let after = manifest(&[
-            ("c/boilerplate.txt", file(8, 500)),
-            ("d/boilerplate.txt", file(8, 500)),
-        ]);
-
-        let report = job_report(&before, &after);
-        assert_eq!(
-            report.changes,
-            vec![
-                Change::Deleted {
-                    path: "a/boilerplate.txt".into(),
-                    folder: false,
-                },
-                Change::Deleted {
-                    path: "b/boilerplate.txt".into(),
-                    folder: false,
-                },
-                Change::Created {
-                    path: "c/boilerplate.txt".into(),
-                    now: file(8, 500),
-                },
-                Change::Created {
-                    path: "d/boilerplate.txt".into(),
-                    now: file(8, 500),
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn suppression_is_scoped_to_the_unread_key() {
-        let mut before = manifest(&[
-            ("edited.txt", file(3, 100)),
-            ("scans/photo.jpg", file(7, 100)),
-        ]);
-        before.unread = vec!["scans".to_string()];
-        let after = manifest(&[
-            ("edited.txt", file(9, 200)),
-            ("scans/photo.jpg", file(8, 200)),
-        ]);
-
-        let report = job_report(&before, &after);
-        assert_eq!(
-            report.changes,
-            vec![Change::Modified {
-                path: "edited.txt".into(),
-                now: file(9, 200),
-            }]
-        );
-    }
-
-    #[test]
-    fn a_mode_change_alone_is_a_modification() {
-        let with_mode = |mode| EntryKind::File {
+        let run = |mode| EntryKind::File {
             size: 4,
             mtime_ns: 100,
             mode,
         };
-        let report = job_report(
-            &manifest(&[("run.sh", with_mode(0o644))]),
-            &manifest(&[("run.sh", with_mode(0o755))]),
-        );
-        assert_eq!(
-            report.changes,
-            vec![Change::Modified {
-                path: "run.sh".into(),
-                now: with_mode(0o755),
-            }]
-        );
+        let folder = EntryKind::Folder;
+        let before = manifest(&[
+            ("edited", file(3, 100)),
+            ("gone", file(12, 100)),
+            ("kept", file(4, 100)),
+            ("run.sh", run(0o644)),
+            ("stamped", file(4, 100)),
+            ("was-a-file", file(3, 100)),
+        ]);
+        let after = manifest(&[
+            ("edited", file(9, 200)),
+            ("fresh", folder.clone()),
+            ("kept", file(4, 100)),
+            ("run.sh", run(0o755)),
+            ("shortcut", link.clone()),
+            ("stamped", file(4, 200)),
+            ("was-a-file", folder.clone()),
+        ]);
+        let report = job_report(&before, &after);
+        let stamped = Change::Touched {
+            path: "stamped".into(),
+        };
+        let leaves_file = [true, false, false, true, false, true, false];
+        let changes = [
+            modified("edited", file(9, 200)),
+            created("fresh", folder.clone()),
+            deleted("gone"),
+            modified("run.sh", run(0o755)),
+            created("shortcut", link),
+            stamped,
+            modified("was-a-file", folder),
+        ];
+        assert_eq!(report.changes, changes);
+        assert_eq!(changes.map(|change| change.leaves_file()), leaves_file);
+    }
+
+    /// A deletion pairs with the first creation of its size and time, unless
+    /// several of each match and nothing says which went where.
+    #[test]
+    fn a_file_moved_elsewhere_reads_as_a_rename() {
+        let entry = file(8, 500);
+        for (before, after, changes) in [
+            (&["a/x"][..], &["b/x"][..], vec![renamed("a/x", "b/x")]),
+            (
+                &["a/x"],
+                &["b/x", "c/x"],
+                vec![renamed("a/x", "b/x"), created("c/x", entry.clone())],
+            ),
+            (
+                &["a/x", "b/x"],
+                &["c/x"],
+                vec![renamed("a/x", "c/x"), deleted("b/x")],
+            ),
+            (
+                &["a/x", "b/x"],
+                &["c/x", "d/x"],
+                vec![
+                    deleted("a/x"),
+                    deleted("b/x"),
+                    created("c/x", entry.clone()),
+                    created("d/x", entry.clone()),
+                ],
+            ),
+        ] {
+            let held = |paths: &[&'static str]| {
+                let entries: Vec<_> = paths.iter().map(|path| (*path, entry.clone())).collect();
+                manifest(&entries)
+            };
+            assert_eq!(job_report(&held(before), &held(after)).changes, changes);
+        }
+        let old = manifest(&[("old/a", file(9, 1_234))]);
+        let new = manifest(&[("new/a", file(9, 9_999))]);
+        let rewritten = [created("new/a", file(9, 9_999)), deleted("old/a")];
+        assert_eq!(job_report(&old, &new).changes, rewritten);
     }
 
     #[test]
-    fn one_deleted_file_pairs_with_the_first_of_several_matching_creations_and_vice_versa() {
-        let renamed = |from: &str, to: &str| Change::Renamed {
-            from: from.into(),
-            to: to.into(),
+    fn what_one_walk_could_not_read_makes_no_change() {
+        let blind = |kept| Manifest {
+            unread: vec!["scans".into()],
+            ..manifest(&[("kept", kept)])
         };
-        let one_to_many = job_report(
-            &manifest(&[("a/x", file(8, 500))]),
-            &manifest(&[("b/x", file(8, 500)), ("c/x", file(8, 500))]),
-        );
-        assert_eq!(
-            one_to_many.changes,
-            vec![
-                renamed("a/x", "b/x"),
-                Change::Created {
-                    path: "c/x".into(),
-                    now: file(8, 500),
-                },
-            ]
-        );
-
-        let many_to_one = job_report(
-            &manifest(&[("a/x", file(8, 500)), ("b/x", file(8, 500))]),
-            &manifest(&[("c/x", file(8, 500))]),
-        );
-        assert_eq!(
-            many_to_one.changes,
-            vec![
-                renamed("a/x", "c/x"),
-                Change::Deleted {
-                    path: "b/x".into(),
-                    folder: false,
-                },
-            ]
-        );
+        let sighted = |kept| {
+            manifest(&[
+                ("kept", kept),
+                ("scans", EntryKind::Folder),
+                ("scans/photo.jpg", file(7, 100)),
+            ])
+        };
+        let (old, new) = (file(4, 100), file(9, 200));
+        for (before, after) in [
+            (blind(old.clone()), sighted(new.clone())),
+            (sighted(old), blind(new.clone())),
+        ] {
+            let changes = job_report(&before, &after).changes;
+            assert_eq!(changes, [modified("kept", new.clone())]);
+        }
     }
 
     #[test]

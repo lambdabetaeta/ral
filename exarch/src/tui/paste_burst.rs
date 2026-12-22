@@ -152,138 +152,88 @@ mod tests {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
-    #[test]
-    fn solitary_character_is_delivered_as_its_key() {
+    /// Feeds each code at its offset from one start.
+    fn fed(codes: &[(KeyCode, Duration)]) -> (PasteBurst, Instant, Vec<Input>) {
         let now = Instant::now();
         let mut burst = PasteBurst::default();
-        let k = KeyEvent::new(KeyCode::Char('λ'), KeyModifiers::SHIFT);
-        assert_eq!(burst.key(k, now), []);
-        assert_eq!(burst.flush_due(now + CHAR_GAP), vec![Input::Key(k)]);
-    }
-
-    #[test]
-    fn rapid_controls_are_text_and_later_enter_is_one_key() {
-        let now = Instant::now();
-        let mut burst = PasteBurst::default();
-        for (i, code) in [
-            KeyCode::Char('x'),
-            KeyCode::Enter,
-            KeyCode::Tab,
-            KeyCode::Char('λ'),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            assert_eq!(
-                burst.key(key(code), now + Duration::from_millis(i as u64)),
-                []
-            );
+        let mut out = Vec::new();
+        for (code, after) in codes {
+            out.extend(burst.key(key(*code), now + *after));
         }
-        assert_eq!(
-            burst.flush_due(now + IDLE + Duration::from_millis(3)),
-            vec![Input::Paste("x\n\tλ".into())]
-        );
-        let enter = key(KeyCode::Enter);
-        assert_eq!(
-            burst.key(enter, now + SUPPRESS + Duration::from_millis(3)),
-            vec![Input::Key(enter)]
-        );
+        (burst, now, out)
+    }
+
+    const AT_ONCE: Duration = Duration::ZERO;
+    const A: KeyCode = KeyCode::Char('a');
+    const B: KeyCode = KeyCode::Char('b');
+
+    #[test]
+    fn a_solitary_character_is_delivered_as_its_key() {
+        let now = Instant::now();
+        let mut burst = PasteBurst::default();
+        let shifted = KeyEvent::new(KeyCode::Char('λ'), KeyModifiers::SHIFT);
+        assert_eq!(burst.key(shifted, now), []);
+        assert_eq!(burst.flush_due(now + CHAR_GAP), [Input::Key(shifted)]);
+
+        // A later key sees that the gap has passed without a tick.
+        let (mut burst, _, out) = fed(&[(A, AT_ONCE), (KeyCode::Enter, CHAR_GAP)]);
+        assert_eq!(out, [A, KeyCode::Enter].map(|code| Input::Key(key(code))));
         assert_eq!(burst.finish(), []);
     }
 
     #[test]
-    fn controls_stay_suppressed_after_an_idle_flush() {
-        let now = Instant::now();
-        let mut burst = PasteBurst::default();
-        burst.key(key(KeyCode::Char('a')), now);
-        burst.key(key(KeyCode::Char('b')), now);
-        assert_eq!(burst.flush_due(now + IDLE), vec![Input::Paste("ab".into())]);
-        assert_eq!(burst.key(key(KeyCode::Enter), now + IDLE), []);
-        assert_eq!(burst.finish(), vec![Input::Paste("\n".into())]);
-    }
-
-    #[test]
-    fn incoming_key_observes_expiration_without_a_scheduler_tick() {
-        let now = Instant::now();
-        let mut burst = PasteBurst::default();
-        let a = key(KeyCode::Char('a'));
+    fn rapid_controls_are_text_until_their_suppression_ends() {
+        let codes = [KeyCode::Char('x'), KeyCode::Enter, KeyCode::Tab, B];
+        let (mut burst, now, out) = fed(&codes.map(|code| (code, AT_ONCE)));
+        assert_eq!(out, []);
+        assert_eq!(burst.flush_due(now + IDLE), [Input::Paste("x\n\tb".into())]);
         let enter = key(KeyCode::Enter);
-        burst.key(a, now);
-        assert_eq!(
-            burst.key(enter, now + CHAR_GAP),
-            vec![Input::Key(a), Input::Key(enter)]
-        );
+        assert_eq!(burst.key(enter, now + IDLE), []);
+        assert_eq!(burst.flush_pending(), [Input::Paste("\n".into())]);
+        assert_eq!(burst.key(enter, now + 2 * SUPPRESS), [Input::Key(enter)]);
         assert_eq!(burst.finish(), []);
     }
 
+    /// A focus change only flushes; an explicit paste or a shortcut also ends
+    /// the suppression.
     #[test]
-    fn explicit_boundary_orders_text_and_cancels_control_suppression() {
-        let now = Instant::now();
-        let mut burst = PasteBurst::default();
-        burst.key(key(KeyCode::Char('a')), now);
-        burst.key(key(KeyCode::Char('b')), now);
-        let mut delivered = burst.finish();
-        delivered.push(Input::Paste("explicit".into()));
-        assert_eq!(
-            delivered,
-            vec![Input::Paste("ab".into()), Input::Paste("explicit".into())]
-        );
+    fn a_boundary_delivers_what_is_pending_first() {
         let enter = key(KeyCode::Enter);
-        assert_eq!(burst.key(enter, now), vec![Input::Key(enter)]);
-    }
+        let (mut burst, now, _) = fed(&[(A, AT_ONCE), (B, AT_ONCE)]);
+        assert_eq!(burst.finish(), [Input::Paste("ab".into())]);
+        assert_eq!(burst.key(enter, now), [Input::Key(enter)]);
 
-    #[test]
-    fn possible_owner_change_flush_preserves_the_classifier() {
-        let now = Instant::now();
-        let mut burst = PasteBurst::default();
-        let a = key(KeyCode::Char('a'));
-        burst.key(a, now);
-        assert_eq!(burst.flush_pending(), vec![Input::Key(a)]);
-        assert_eq!(burst.flush_pending(), []);
-        assert_eq!(burst.key(key(KeyCode::Enter), now), []);
-        assert_eq!(burst.flush_pending(), vec![Input::Paste("\n".into())]);
-        assert_eq!(burst.key(key(KeyCode::Tab), now), []);
-        assert_eq!(burst.finish(), vec![Input::Paste("\t".into())]);
-    }
-
-    #[test]
-    fn modifiers_flush_before_the_shortcut_and_reset_classification() {
-        let now = Instant::now();
-        let mut burst = PasteBurst::default();
-        let a = key(KeyCode::Char('a'));
-        burst.key(a, now);
+        let (mut burst, now, _) = fed(&[(A, AT_ONCE)]);
         let shortcut = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL);
-        assert_eq!(
-            burst.key(shortcut, now),
-            vec![Input::Key(a), Input::Key(shortcut)]
-        );
-        assert_eq!(
-            burst.key(key(KeyCode::Enter), now),
-            vec![Input::Key(key(KeyCode::Enter))]
-        );
+        let delivered = [key(A), shortcut].map(Input::Key);
+        assert_eq!(burst.key(shortcut, now), delivered);
+        assert_eq!(burst.key(enter, now), [Input::Key(enter)]);
+
+        let (mut burst, now, _) = fed(&[(A, AT_ONCE)]);
+        assert_eq!(burst.flush_pending(), [Input::Key(key(A))]);
+        assert_eq!(burst.flush_pending(), []);
+        assert_eq!(burst.key(enter, now), []);
+        assert_eq!(burst.finish(), [Input::Paste("\n".into())]);
     }
 
     #[test]
     fn chunks_are_bounded_without_ending_control_suppression() {
-        let now = Instant::now();
-        let mut burst = PasteBurst::default();
+        let count = CHUNK_BYTES;
+        let codes = [KeyCode::Char('λ')].repeat(count);
+        let codes: Vec<_> = (codes.into_iter().chain([KeyCode::Tab]))
+            .map(|code| (code, AT_ONCE))
+            .collect();
+        let (mut burst, _, mut out) = fed(&codes);
+        out.extend(burst.finish());
+        assert!(out.len() > 1);
         let mut text = String::new();
-        for _ in 0..10_000 {
-            for input in burst.key(key(KeyCode::Char('λ')), now) {
-                let Input::Paste(chunk) = input else {
-                    panic!("burst emitted a key")
-                };
-                assert!(chunk.len() <= CHUNK_BYTES + 3);
-                text.push_str(&chunk);
-            }
-        }
-        assert_eq!(burst.key(key(KeyCode::Tab), now), []);
-        for input in burst.finish() {
+        for input in out {
             let Input::Paste(chunk) = input else {
-                panic!("burst emitted a key")
+                panic!("{input:?} is a key")
             };
+            assert!(chunk.len() <= CHUNK_BYTES + 3);
             text.push_str(&chunk);
         }
-        assert_eq!(text, format!("{}\t", "λ".repeat(10_000)));
+        assert_eq!(text, format!("{}\t", "λ".repeat(count)));
     }
 }

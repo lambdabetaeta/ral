@@ -378,154 +378,79 @@ struct Pricing {
 mod tests {
     use super::*;
 
-    /// Pins the wire shape, so a change at OR fails here rather than silently
-    /// emptying the cache at runtime.
     #[test]
-    fn deserialises_minimal_models_payload() {
-        let raw = r#"{
-            "data": [
-                {
-                    "id": "openai/gpt-5.2",
-                    "pricing": {
-                        "prompt": "0.0000005",
-                        "completion": "0.0000015"
-                    }
-                },
-                {
-                    "id": "anthropic/claude-opus-4",
-                    "pricing": {
-                        "prompt": "0.000015",
-                        "completion": "0.000075",
-                        "input_cache_read": "0.0000015",
-                        "input_cache_write": "0.00001875"
-                    }
-                }
-            ]
-        }"#;
-        let resp: ModelsResponse = serde_json::from_str(raw).unwrap();
-        assert_eq!(resp.data.len(), 2);
-        assert_eq!(resp.data[0].id, "openai/gpt-5.2");
-        assert!(resp.data[1].pricing.input_cache_read.is_some());
+    fn a_listing_yields_each_models_rates() {
+        let listing = serde_json::json!({"data": [
+            {"id": "openai/gpt", "pricing": {"prompt": "0.0000005", "completion": "0.0000015"}},
+            {"id": "anthropic/opus", "pricing": {
+                "prompt": "0.000015", "completion": "0.000075",
+                "input_cache_read": "0.0000015", "input_cache_write": "0.00001875"
+            }},
+        ]});
+        let listing: ModelsResponse = serde_json::from_value(listing).unwrap();
+        assert_eq!(listing.data[0].id, "openai/gpt");
+        assert!(listing.data[0].pricing.input_cache_read.is_none());
+        assert!(listing.data[1].pricing.input_cache_read.is_some());
     }
 
-    /// Without the alias, `--model mercury-2` makes a successful call that
-    /// costs $0 on the banner.
+    /// 1000 input tokens, of which 300 wrote the cache and 500 read it; a cache
+    /// rate the listing omits is the input rate, never nothing.
     #[test]
-    fn bare_alias_resolves_unique_suffix() {
-        let mut m: HashMap<String, u32> = HashMap::new();
-        m.insert("inception/mercury-2".into(), 42);
-        m.insert("anthropic/claude-opus-4".into(), 99);
-        add_bare_aliases(&mut m);
-        assert_eq!(m.get("mercury-2"), Some(&42));
-        assert_eq!(m.get("claude-opus-4"), Some(&99));
-        assert_eq!(m.get("inception/mercury-2"), Some(&42));
+    fn cache_tokens_bill_at_their_own_rate_or_as_input() {
+        for (cache_write, cache_read, expected) in [
+            (18.75e-6, 1.5e-6, 0.003 + 0.005_625 + 0.000_75 + 0.0075),
+            (0.0, 0.0, 0.015 + 0.0075),
+        ] {
+            let pricing = ModelPricing {
+                input: 15e-6,
+                output: 75e-6,
+                cache_read,
+                cache_write,
+            };
+            let dollars = pricing.dollars(1000, 100, 300, 500);
+            assert!((dollars - expected).abs() < 1e-12, "{dollars}");
+        }
     }
 
-    /// Anthropic claude-opus-4 rates as OR publishes them: $15/M in, $75/M
-    /// out, cache write 1.25× and cache read 0.10× the input rate.
+    /// A model is also priced under its bare name, and that with dashes for
+    /// dots, where nothing else claims the name.
     #[test]
-    fn dollars_anthropic_cache_split() {
-        let p = ModelPricing {
-            input: 15e-6,
-            output: 75e-6,
-            cache_read: 1.5e-6,
-            cache_write: 18.75e-6,
-        };
-        // 1000 prompt = 200 uncached + 300 write + 500 read; 100 output.
-        let d = p.dollars(1000, 100, 300, 500);
-        #[allow(
-            clippy::suboptimal_flops,
-            reason = "hand-computed reference value in a test; keep the readable literal form"
-        )]
-        let expected = 200.0 * 15e-6 + 300.0 * 18.75e-6 + 500.0 * 1.5e-6 + 100.0 * 75e-6;
-        assert!((d - expected).abs() < 1e-12, "got {d}, expected {expected}");
-    }
-
-    /// The fallback must not bill cache tokens at $0, which would underreport
-    /// every OpenAI-family turn that hits the prompt cache.
-    #[test]
-    fn dollars_falls_back_to_input_when_cache_rates_absent() {
-        let p = ModelPricing {
-            input: 2e-6,
-            output: 8e-6,
-            cache_read: 0.0,
-            cache_write: 0.0,
-        };
-        let d = p.dollars(1000, 100, 0, 400);
-        // The split collapses: 600 uncached and 400 read both bill at `input`.
-        #[allow(
-            clippy::suboptimal_flops,
-            reason = "hand-computed reference value in a test; keep the readable literal form"
-        )]
-        let expected = 1000.0 * 2e-6 + 100.0 * 8e-6;
-        assert!((d - expected).abs() < 1e-12, "got {d}, expected {expected}");
-    }
-
-    /// All three spellings must resolve, or every native-Anthropic launch
-    /// bills at $0.
-    #[test]
-    fn dash_alias_resolves_unique_dotted_suffix() {
-        let mut m: HashMap<String, u32> = HashMap::new();
-        m.insert("anthropic/claude-opus-4.8".into(), 7);
-        add_bare_aliases(&mut m);
-        assert_eq!(m.get("claude-opus-4.8"), Some(&7));
-        assert_eq!(m.get("claude-opus-4-8"), Some(&7));
-        assert_eq!(m.get("anthropic/claude-opus-4.8"), Some(&7));
-    }
-
-    #[test]
-    fn dash_alias_skips_ambiguous_suffix() {
-        let mut m: HashMap<String, u32> = HashMap::new();
-        m.insert("vendor-a/model-4.5".into(), 1);
-        m.insert("vendor-b/model-4.5".into(), 2);
-        add_bare_aliases(&mut m);
-        assert!(!m.contains_key("model-4.5"));
-        assert!(!m.contains_key("model-4-5"));
-        assert_eq!(m.get("vendor-a/model-4.5"), Some(&1));
-        assert_eq!(m.get("vendor-b/model-4.5"), Some(&2));
-    }
-
-    #[test]
-    fn dash_alias_does_not_overwrite_existing_literal_key() {
-        let mut m: HashMap<String, u32> = HashMap::new();
-        m.insert("claude-opus-4-8".into(), 10);
-        m.insert("anthropic/claude-opus-4.8".into(), 20);
-        add_bare_aliases(&mut m);
-        assert_eq!(m.get("claude-opus-4-8"), Some(&10));
-        assert_eq!(m.get("claude-opus-4.8"), Some(&20));
-    }
-
-    /// A dash alias can land on another vendor's plain bare suffix.  The plain
-    /// suffix keeps its own key deterministically; without the guard the rate
-    /// would follow `HashMap` iteration order.
-    #[test]
-    fn dash_alias_yields_to_plain_bare_suffix_collision() {
-        let mut m: HashMap<String, u32> = HashMap::new();
-        m.insert("anthropic/claude-opus-4.8".into(), 7);
-        m.insert("vendor/claude-opus-4-8".into(), 42);
-        add_bare_aliases(&mut m);
-        assert_eq!(
-            m.get("claude-opus-4-8"),
-            Some(&42),
-            "the plain bare suffix wins its own key"
-        );
-        assert_eq!(
-            m.get("claude-opus-4.8"),
-            Some(&7),
-            "the dotted bare alias still resolves to the dotted entry"
-        );
-    }
-
-    /// Two dotted suffixes can normalize onto one dash key, so neither may
-    /// claim it — each still keeps its own dotted bare alias.
-    #[test]
-    fn dash_alias_skips_colliding_normalized_key() {
-        let mut m: HashMap<String, u32> = HashMap::new();
-        m.insert("vendor/model-1.0".into(), 1);
-        m.insert("vendor/model.1-0".into(), 2);
-        add_bare_aliases(&mut m);
-        assert!(!m.contains_key("model-1-0"));
-        assert_eq!(m.get("model-1.0"), Some(&1));
-        assert_eq!(m.get("model.1-0"), Some(&2));
+    fn an_alias_names_a_model_only_where_it_is_unambiguous() {
+        for (listed, aliases) in [
+            (
+                &["a/opus-4.8"][..],
+                &[
+                    ("a/opus-4.8", Some(0)),
+                    ("opus-4.8", Some(0)),
+                    ("opus-4-8", Some(0)),
+                ][..],
+            ),
+            (
+                &["a/m-4.5", "b/m-4.5"],
+                &[("m-4.5", None), ("m-4-5", None), ("b/m-4.5", Some(1))],
+            ),
+            (
+                &["opus-4-8", "a/opus-4.8"],
+                &[("opus-4-8", Some(0)), ("opus-4.8", Some(1))],
+            ),
+            (
+                &["a/opus-4.8", "b/opus-4-8"],
+                &[("opus-4-8", Some(1)), ("opus-4.8", Some(0))],
+            ),
+            (
+                &["v/m-1.0", "v/m.1-0"],
+                &[("m-1-0", None), ("m-1.0", Some(0)), ("m.1-0", Some(1))],
+            ),
+        ] {
+            let rates = listed
+                .iter()
+                .zip(0..)
+                .map(|(id, rate)| ((*id).to_owned(), rate));
+            let mut rates: HashMap<String, u32> = rates.collect();
+            add_bare_aliases(&mut rates);
+            for (alias, rate) in aliases {
+                assert_eq!(rates.get(*alias).copied(), *rate, "{alias} of {listed:?}");
+            }
+        }
     }
 }

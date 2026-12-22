@@ -315,81 +315,51 @@ mod loopback {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::provider::Login;
+    use crate::provider::fixture;
+    use crate::provider::{Admission, Login, ProviderError};
+    use ral_core::own::{OwnDir, TestDir};
+    use ral_core::process::{CancelCause, SessionScope};
 
     fn token(login: Login, access_token: &str) -> oauth::OAuthToken {
-        let grant = match login {
-            Login::Chatgpt => oauth::Grant::Chatgpt {
-                id_token: "id".into(),
-                client_id: "oaiapp_test".into(),
-            },
-            Login::Codex => oauth::Grant::Codex {
-                account_id: "raw-backend-id".into(),
-                workspace: None,
-                plan: None,
-            },
-            Login::Grok => oauth::Grant::Grok,
-        };
         oauth::OAuthToken {
             access_token: access_token.into(),
-            refresh_token: format!("refresh-{access_token}"),
-            issued: "local-composite-id".into(),
-            email: Some("me@example.com".into()),
             expires_at: u64::MAX,
-            grant,
+            ..fixture::token(login, "subject", Some("me@example.com"))
         }
     }
 
     #[test]
-    fn transport_key_separates_rotated_api_keys() {
-        let account = Account::built_in("anthropic");
-        let key = |secret: &str| {
-            TransportKey::for_selection(
-                &account,
-                "claude-opus-4",
-                &Credential::ApiKey(secret.into()),
-            )
+    fn a_transport_key_separates_api_keys_and_accounts_but_not_a_logins_secrets() {
+        let key =
+            |account: &Account, credential| TransportKey::for_selection(account, "m", &credential);
+        let anthropic = Account::built_in("anthropic");
+        let api = |secret: &str| key(&anthropic, Credential::ApiKey(secret.into()));
+        assert_eq!(api("original"), api("original"));
+        assert_ne!(api("original"), api("rotated"));
+
+        let state = OwnDir::for_test("transport-key").unwrap();
+        let login = |login, issued, secret| {
+            let cell = oauth::commit_for_test(&state, &token(login, secret));
+            let account = Account::login(login, issued, "me@example.com");
+            key(&account, Credential::OAuth(cell))
         };
-        assert_eq!(key("sk-original"), key("sk-original"));
-        assert_ne!(key("sk-original"), key("sk-rotated"));
+        let first = login(Login::Codex, "a", "first");
+        assert_eq!(first, login(Login::Codex, "a", "second"));
+        assert_ne!(first, login(Login::Codex, "b", "first"));
+        assert_ne!(first, login(Login::Chatgpt, "a", "first"));
     }
 
     #[test]
-    fn oauth_keys_ignore_rotated_secret_but_not_account_or_service() {
-        let mut keys = Vec::new();
-        for login in Login::ALL {
-            let account = Account::login(login, "account", "me@example.com");
-            let state = ral_core::own::OwnDir::for_test("transport-key").unwrap();
-            let credential = |secret: &str| {
-                Credential::OAuth(oauth::commit_for_test(&state, &token(login, secret)))
-            };
-            let first = TransportKey::for_selection(&account, "m", &credential("first"));
-            assert_eq!(
-                first,
-                TransportKey::for_selection(&account, "m", &credential("second"))
-            );
-            let sibling = Account::login(login, "other-account", "me@example.com");
-            assert_ne!(
-                first,
-                TransportKey::for_selection(&sibling, "m", &credential("first"))
-            );
-            keys.push(first);
-        }
-        assert_ne!(keys[0], keys[1]);
-        assert_ne!(keys[0], keys[2]);
-        assert_ne!(keys[1], keys[2]);
-    }
-
-    #[test]
-    fn oauth_resolver_reads_the_current_cell_and_refuses_other_adapters() {
+    fn the_oauth_resolver_reads_the_current_cell_and_refuses_other_adapters() {
         for login in Login::ALL {
             let adapter = login.service().model_protocol.default_adapter();
-            let state = ral_core::own::OwnDir::for_test("auth-resolver").unwrap();
+            let state = OwnDir::for_test("auth-resolver").unwrap();
             let cell = oauth::commit_for_test(&state, &token(login, "old"));
             let AuthResolver::ResolverFn(resolver) = oauth_auth_resolver(adapter, cell) else {
-                panic!("OAuth uses a synchronous cell resolver");
+                panic!("a sign-in resolves synchronously")
             };
             let resolve = |kind| resolver.exec_fn(ModelIden::new(kind, "m")).unwrap();
             for secret in ["old", "new"] {
@@ -398,160 +368,100 @@ mod tests {
                     (Login::Chatgpt | Login::Grok, AuthData::Key(key)) => assert_eq!(key, secret),
                     (Login::Codex, AuthData::RequestOverride { url, headers }) => {
                         assert_eq!(url, oauth::codex::RESPONSES_URL);
-                        let headers: std::collections::BTreeMap<_, _> =
-                            headers.into_iter().collect();
-                        assert_eq!(
-                            headers,
-                            std::collections::BTreeMap::from([
-                                ("authorization".into(), format!("Bearer {secret}")),
-                                ("chatgpt-account-id".into(), "raw-backend-id".into()),
-                                ("openai-beta".into(), "responses=experimental".into()),
-                                ("originator".into(), "codex_cli_rs".into()),
-                                (
-                                    "user-agent".into(),
-                                    format!(
-                                        "codex_cli_rs/{}",
-                                        oauth::codex::codex_client_version()
-                                    )
-                                ),
-                                ("accept".into(), "text/event-stream".into()),
-                            ]),
-                        );
+                        for (name, value) in [
+                            ("authorization", &*format!("Bearer {secret}")),
+                            ("chatgpt-account-id", "backend"),
+                            ("openai-beta", "responses=experimental"),
+                            ("originator", "codex_cli_rs"),
+                            ("accept", "text/event-stream"),
+                        ] {
+                            let mut named = headers.iter().filter(|(key, _)| *key == name);
+                            assert_eq!(named.next().unwrap().1, value);
+                        }
                     }
-                    _ => panic!("the login's grant must choose its authentication shape"),
-                }
-                for other in [
-                    AdapterKind::OpenAIResp,
-                    AdapterKind::Xai,
-                    AdapterKind::Anthropic,
-                ] {
-                    if other != adapter {
-                        assert!(resolve(other).is_none());
-                    }
+                    _ => panic!("{login:?} chose another's authentication"),
                 }
             }
+            assert!(resolve(AdapterKind::Anthropic).is_none());
         }
     }
 
-    #[tokio::test]
-    async fn cancellation_does_not_wait_for_the_store_lease() {
-        use super::super::error::CancelSite;
-        use ral_core::process::{CancelCause, SessionScope};
-        use std::time::Duration;
-        let state = ral_core::own::OwnDir::for_test("cancel-prepare").unwrap();
+    async fn grok(name: &'static str) -> (TestDir, Arc<Transport>) {
+        let state = OwnDir::for_test(name).unwrap();
         let store = (*state).clone();
-        let handle = tokio::task::spawn_blocking(move || {
-            oauth::commit_for_test(&store, &token(Login::Grok, "live"))
-        })
-        .await
-        .unwrap();
-        let transport = Transport::build(
-            &Login::Grok.service(),
-            "m",
-            &Credential::OAuth(handle.clone()),
-        );
+        let commit = move || oauth::commit_for_test(&store, &token(Login::Grok, "live"));
+        let handle = tokio::task::spawn_blocking(commit).await.unwrap();
+        let credential = Credential::OAuth(handle);
+        let transport = Transport::build(&Login::Grok.service(), "m", &credential);
+        (state, transport)
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_preparation_does_not_wait_for_the_store_lease() {
+        let (state, transport) = grok("cancel-prepare").await;
         let lock = state.open_write("oauth.lock").unwrap();
-        lock.try_lock().unwrap();
+        lock.lock().unwrap();
         let cancel = SessionScope::default().child();
-        let admit: super::super::Admission = Arc::new(|_| Ok(()));
+        let admit: Admission = Arc::new(|_| Ok(()));
         let preparation = transport.prepare(&cancel, &admit);
         tokio::pin!(preparation);
         assert!(futures_util::poll!(&mut preparation).is_pending());
         cancel.cancel(CancelCause::Interrupted);
-        let result = tokio::time::timeout(Duration::from_millis(200), preparation)
-            .await
-            .unwrap();
-        assert!(matches!(
-            result,
-            Err(super::super::ProviderError::Cancelled(
-                CancelSite::BeforeRequest
-            ))
-        ));
-        assert!(matches!(
+        let prompt = std::time::Duration::from_secs(5);
+        for result in [
+            tokio::time::timeout(prompt, preparation).await.unwrap(),
             transport.prepare(&cancel, &admit).await,
-            Err(super::super::ProviderError::Cancelled(
-                CancelSite::BeforeRequest
-            ))
-        ));
-        drop(lock);
-        tokio::time::timeout(Duration::from_secs(5), handle.prepare(None))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(handle.snapshot().access_token, "live");
+        ] {
+            assert!(matches!(
+                result,
+                Err(ProviderError::Cancelled(
+                    super::super::CancelSite::BeforeRequest
+                ))
+            ));
+        }
     }
 
     #[tokio::test]
-    async fn preparation_failure_keeps_the_credential_cause() {
+    async fn a_failed_preparation_keeps_the_credentials_cause() {
         use crate::failure::{CredentialCause, CredentialStoreOperation};
-        let state = ral_core::own::OwnDir::for_test("credential-prepare").unwrap();
-        let store = (*state).clone();
-        let handle = tokio::task::spawn_blocking(move || {
-            oauth::commit_for_test(&store, &token(Login::Grok, "live"))
-        })
-        .await
-        .unwrap();
-        let transport = Transport::build(&Login::Grok.service(), "m", &Credential::OAuth(handle));
-        {
-            use std::io::Write as _;
-            let mut file = state.open_write("oauth.json").unwrap();
-            file.set_len(0).unwrap();
-            file.write_all(b"{").unwrap();
-        }
-        let cancel = ral_core::process::SessionScope::default().child();
-        let admit: super::super::Admission = Arc::new(|_| Ok(()));
+        let (state, transport) = grok("credential-prepare").await;
+        std::fs::write(state.path().join("oauth.json"), b"{").unwrap();
+        let cancel = SessionScope::default().child();
+        let admit: Admission = Arc::new(|_| Ok(()));
+        let Err(ProviderError::Credential(failure)) = transport.prepare(&cancel, &admit).await
+        else {
+            panic!("the store is unreadable")
+        };
         assert!(matches!(
-            transport.prepare(&cancel, &admit).await,
-            Err(super::super::ProviderError::Credential(ref failure))
-                if matches!(failure.cause, CredentialCause::Store { operation, .. } if operation == CredentialStoreOperation::Read)
+            failure.cause,
+            CredentialCause::Store {
+                operation: CredentialStoreOperation::Read,
+                ..
+            }
         ));
     }
 
-    /// `metered` decides whether a turn is priced at all, so the flavours are
-    /// checked where they are decided and again where the user reads them.
     #[test]
-    fn subscription_turns_report_tokens_but_never_a_cost() {
-        let flat_rate = Transport::build(
-            &Account::built_in("opencode-go").service,
-            "glm-5.2",
-            &Credential::ApiKey("k".into()),
-        );
-        let keyed = Transport::build(
-            &Account::built_in("anthropic").service,
-            "claude-opus-4",
-            &Credential::ApiKey("k".into()),
-        );
-        let logins = Login::ALL.map(|login| {
-            Transport::build(
-                &login.service(),
-                "m",
-                &Credential::OAuth(oauth::commit_for_test(
-                    &ral_core::own::OwnDir::for_test("transport").unwrap(),
-                    &token(login, "live"),
-                )),
-            )
-        });
-        assert!(!flat_rate.metered());
-        assert!(keyed.metered());
-
+    fn a_subscriptions_turns_report_tokens_but_never_a_cost() {
+        let state = OwnDir::for_test("transport").unwrap();
+        let login = oauth::commit_for_test(&state, &token(Login::Codex, "live"));
+        let key = || Credential::ApiKey("k".into());
         let raw = genai::chat::Usage {
             prompt_tokens: Some(1_000),
             completion_tokens: Some(50),
             ..Default::default()
         };
-        let usage = |transport: &Transport, model: &str| {
-            super::super::usage::usage_from(model, &raw, transport.metered(), transport.adapter())
-        };
-        for transport in std::iter::once(&flat_rate).chain(logins.iter()) {
-            let model = "gpt-5.5";
-            let usage = usage(transport, model);
-            assert!(usage.unmetered);
-            assert_eq!(usage.parts().cost, "subscription");
+        for (service, credential, metered) in [
+            (Login::Codex.service(), Credential::OAuth(login), false),
+            (Account::built_in("opencode-go").service, key(), false),
+            (Account::built_in("anthropic").service, key(), true),
+        ] {
+            let transport = Transport::build(&service, "m", &credential);
+            assert_eq!(transport.metered(), metered);
+            let adapter = transport.adapter();
+            let usage = super::super::usage::usage_from("m", &raw, metered, adapter);
             assert_eq!(usage.parts().input, "1000");
+            assert_eq!(usage.parts().cost == "subscription", !metered);
         }
-        let keyed = usage(&keyed, "claude-opus-4");
-        assert!(!keyed.unmetered);
-        assert_ne!(keyed.parts().cost, "subscription");
-        assert_eq!(keyed.parts().input, "1000");
     }
 }

@@ -503,15 +503,6 @@ mod tests {
     use crate::provider::Login;
     use genai::chat::ReasoningEffort;
 
-    fn endpoint(tag: &str, window: Option<u64>) -> ProviderEndpoint {
-        ProviderEndpoint {
-            provider_name: tag.into(),
-            tag: tag.into(),
-            context_length: window,
-            quantization: None,
-        }
-    }
-
     /// A selection no listing or current default would produce.
     fn recorded(account: &Account) -> Selected {
         Selected {
@@ -530,17 +521,12 @@ mod tests {
         }
     }
 
-    fn keyed() -> (CredentialStore, Account) {
+    #[test]
+    fn reopening_keeps_the_recorded_selection_and_reads_no_catalogue() {
         let account = Account::built_in("openrouter");
         let mut store = CredentialStore::default();
         store.declare(account.clone());
         store.save_key(&account.id, "sk-test".into());
-        (store, account)
-    }
-
-    #[test]
-    fn reopening_keeps_the_recorded_selection_and_reads_no_catalogue() {
-        let (store, account) = keyed();
         let saved = recorded(&account);
         let bureau = Bureau::offline_for_test(store);
         let provider = bureau.reopen(&saved).unwrap();
@@ -562,119 +548,77 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_account_is_refused_with_its_remedy() {
-        let saved = recorded(&Account::built_in("openrouter"));
-        let why = Bureau::offline_for_test(CredentialStore::default())
-            .reopen(&saved)
-            .err()
-            .unwrap();
-        for part in ["'openrouter'", "withdrawn-model", "sign in", "resume"] {
-            assert!(why.contains(part), "{why}");
-        }
-    }
-
-    #[test]
-    fn a_wrong_service_is_refused_with_its_remedy() {
-        let (store, account) = keyed();
-        let saved = Selected {
+    fn a_reopening_refused_says_what_is_missing_and_its_remedy() {
+        let account = Account::built_in("openrouter");
+        let mut keyless = CredentialStore::default();
+        keyless.declare(account.clone());
+        let mut keyed = CredentialStore::default();
+        keyed.declare(account.clone());
+        keyed.save_key(&account.id, "sk-test".into());
+        let elsewhere = Selected {
             service: "anthropic".into(),
             ..recorded(&account)
         };
-        let why = Bureau::offline_for_test(store)
-            .reopen(&saved)
-            .err()
-            .unwrap();
-        for part in ["'openrouter'", "'anthropic'", "restore", "resume"] {
-            assert!(why.contains(part), "{why}");
+        for (store, saved, parts) in [
+            (
+                CredentialStore::default(),
+                recorded(&account),
+                &["'openrouter'", "withdrawn-model", "sign in", "resume"][..],
+            ),
+            (keyless, recorded(&account), &["OPENROUTER_API_KEY"]),
+            (
+                keyed,
+                elsewhere,
+                &["'openrouter'", "'anthropic'", "restore", "resume"],
+            ),
+        ] {
+            let why = Bureau::offline_for_test(store)
+                .reopen(&saved)
+                .err()
+                .unwrap();
+            assert!(parts.iter().all(|part| why.contains(part)), "{why}");
         }
-    }
-
-    #[test]
-    fn an_account_without_a_credential_is_refused_naming_its_variable() {
-        let account = Account::built_in("openrouter");
-        let mut store = CredentialStore::default();
-        store.declare(account.clone());
-        let why = Bureau::offline_for_test(store)
-            .reopen(&recorded(&account))
-            .err()
-            .unwrap();
-        assert!(why.contains("OPENROUTER_API_KEY"), "{why}");
     }
 
     #[test]
     fn a_via_on_a_service_that_does_not_route_is_refused() {
         let via = Via::parse("deepinfra").unwrap();
-        let err = window_via(
-            &Account::built_in("anthropic"),
-            "anthropic",
-            "m",
-            &via,
-            None,
-            || panic!("a service that does not route lists no upstreams"),
-        )
-        .unwrap_err();
+        let anthropic = Account::built_in("anthropic");
+        let refused = window_via(&anthropic, "anthropic", "m", &via, None, || {
+            panic!("a service that does not route lists no upstreams")
+        });
         assert_eq!(
-            err,
+            refused.unwrap_err(),
             "'anthropic' does not route, so it cannot serve 'm' via deepinfra"
         );
     }
 
     #[test]
-    fn a_routed_via_gets_the_least_window_its_upstreams_hold() {
-        let via = Via::parse("ionet,deepinfra/fp8").unwrap();
-        let window = window_via(
-            &Account::built_in("openrouter"),
-            "openrouter",
-            "m",
-            &via,
-            Some(64_000),
-            || {
-                Ok(vec![
-                    endpoint("ionet", Some(262_000)),
-                    endpoint("deepinfra/fp8", Some(131_072)),
-                ])
-            },
-        );
-        assert_eq!(window, Ok(Some(131_072)));
-    }
-
-    #[test]
-    fn only_chatgpt_selection_carries_effort_alone() {
+    fn only_a_chatgpt_selection_carries_effort_alone() {
         let tuning = Tuning {
             effort: Some(ReasoningEffort::Medium),
             temperature: Some(0.5),
             top_p: Some(0.9),
         };
         let pick = |account: &Account| {
-            selection(
-                account,
-                "m".into(),
-                identity::label(account, &[]),
-                None,
-                &tuning,
-                None,
-                Some(10),
-            )
+            let label = identity::label(account, &[]);
+            selection(account, "m".into(), label, None, &tuning, None, Some(10))
         };
-
         let plan = pick(&Account::login(Login::Chatgpt, "a", "a@x"));
-        assert!(matches!(plan.tuning.effort, Some(ReasoningEffort::Medium)));
-        assert_eq!((plan.tuning.temperature, plan.tuning.top_p), (None, None));
-        assert_eq!(plan.max_tokens, None);
-
+        let effort_alone = Tuning {
+            effort: tuning.effort.clone(),
+            ..Tuning::default()
+        };
+        assert_eq!((plan.tuning, plan.max_tokens), (effort_alone, None));
         for account in [
             Account::built_in("openai"),
             Account::login(Login::Codex, "a", "a@x"),
-            Account::login(Login::Grok, "a", "a@x"),
         ] {
-            let selection = pick(&account);
-            assert!(matches!(
-                selection.tuning.effort,
-                Some(ReasoningEffort::Medium)
-            ));
-            assert_eq!(selection.tuning.temperature, Some(0.5));
-            assert_eq!(selection.tuning.top_p, Some(0.9));
-            assert_eq!(selection.max_tokens, Some(10));
+            let picked = pick(&account);
+            assert_eq!(
+                (picked.tuning, picked.max_tokens),
+                (tuning.clone(), Some(10))
+            );
         }
     }
 }

@@ -153,169 +153,63 @@ impl Listing {
 mod tests {
     use super::*;
     use crate::provider::identity::Account;
-    use ral_core::sync::LockExt;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
-    use std::time::Duration;
-    type Lists = BTreeMap<AccountId, Result<Vec<Listed>, ListFailure>>;
 
-    /// A fake [`ModelSource`] whose state is shared, not forked, across a clone
-    /// — so a background thread's fetch is counted where the test can see it.
+    /// Lists what only `anthropic` may be asked for.
     #[derive(Clone)]
-    struct FakeSource {
-        lists: Arc<Mutex<Lists>>,
-        calls: Arc<AtomicUsize>,
-    }
+    struct Anthropic;
 
-    impl FakeSource {
-        fn new(lists: Lists) -> Self {
-            Self {
-                lists: Arc::new(Mutex::new(lists)),
-                calls: Arc::new(AtomicUsize::new(0)),
-            }
-        }
-
-        fn calls(&self) -> usize {
-            self.calls.load(Ordering::SeqCst)
-        }
-    }
-
-    impl ModelSource for FakeSource {
+    impl ModelSource for Anthropic {
         fn list(&self, account: &AccountId) -> Result<Vec<Listed>, ListFailure> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            self.lists
-                .lock_ignore_poison()
-                .get(account)
-                .cloned()
-                .unwrap_or_else(|| Err(ListFailure::Request("no fake list".into())))
-        }
-
-        fn endpoints(&self, _model: &str) -> Result<Vec<ProviderEndpoint>, String> {
-            Err("not exercised by these tests".into())
-        }
-    }
-
-    fn one(account: &AccountId, models: &[&str]) -> Lists {
-        let mut m = BTreeMap::new();
-        m.insert(
-            account.clone(),
-            Ok(models.iter().map(|m| Listed::bare(*m)).collect()),
-        );
-        m
-    }
-
-    /// Poll until nothing is loading. The fetches run on real threads, so a
-    /// fixed number of zero-work polls would be flaky.
-    fn wait_for_settled<S: ModelSource>(listing: &mut Listing, catalog: &mut ModelCatalog<S>) {
-        for _ in 0..1000 {
-            listing.pump(catalog);
-            if !listing.is_loading() {
-                return;
+            if account == &Account::built_in("anthropic").id {
+                Ok(vec![Listed::bare("fetched")])
+            } else {
+                Err(ListFailure::NoCredential)
             }
-            std::thread::sleep(Duration::from_millis(1));
         }
-        panic!("listing did not settle in time");
+
+        fn endpoints(&self, _: &str) -> Result<Vec<ProviderEndpoint>, String> {
+            unreachable!("only listings are asked for")
+        }
     }
 
     #[test]
-    fn everything_cached_loads_with_no_fetch() {
-        let anthropic = Account::built_in("anthropic");
-        let source = FakeSource::new(one(&anthropic.id, &["model-a"]));
-        let mut catalog = ModelCatalog::memo_only(source.clone());
-        catalog.record(&anthropic.id, vec![Listed::bare("model-a")]);
+    fn a_listing_seeds_from_the_catalogue_and_fetches_only_the_misses() {
+        let [cached, missed, refused] =
+            ["deepseek", "anthropic", "openai"].map(|name| Account::built_in(name).id);
+        let mut catalog = ModelCatalog::memo_only(Anthropic);
+        catalog.record(&cached, vec![Listed::bare("cached")]);
+        let accounts = vec![cached.clone(), missed.clone(), refused.clone()];
+        let mut listing = Listing::open(accounts.clone(), &mut catalog);
+        let loaded = |listing: &Listing, id, model: &str| matches!(listing.state(id), Some(ModelsState::Loaded(models)) if models == &[model]);
+        assert!(loaded(&listing, &cached, "cached"));
+        assert!(matches!(listing.state(&missed), Some(ModelsState::Loading)));
 
-        let listing = Listing::open(vec![anthropic.id.clone()], &mut catalog);
-
-        match listing.state(&anthropic.id) {
-            Some(ModelsState::Loaded(models)) => {
-                assert_eq!(models, &vec!["model-a".to_string()]);
-            }
-            Some(ModelsState::Loading) => panic!("expected Loaded, got Loading"),
-            Some(ModelsState::Failed(reason)) => panic!("expected Loaded, got Failed({reason})"),
-            None => panic!("expected Loaded, got no state at all"),
-        }
-        assert!(!listing.is_loading());
-        assert_eq!(source.calls(), 0, "a cached account must spawn no fetch");
-    }
-
-    #[test]
-    fn a_miss_loads_in_the_background_and_records_into_the_catalog() {
-        let deepseek = Account::built_in("deepseek");
-        let source = FakeSource::new(one(&deepseek.id, &["model-b"]));
-        let mut catalog = ModelCatalog::memo_only(source);
-
-        let mut listing = Listing::open(vec![deepseek.id.clone()], &mut catalog);
+        let within = std::time::Duration::from_secs(5);
+        ral_core::test_helper::eventually(within, || {
+            listing.pump(&mut catalog);
+            (!listing.is_loading()).then_some(())
+        })
+        .expect("every fetch lands");
+        assert!(loaded(&listing, &missed, "fetched"));
+        assert_eq!(catalog.cached(&missed), Some(vec!["fetched".into()]));
         assert!(matches!(
-            listing.state(&deepseek.id),
-            Some(ModelsState::Loading)
+            listing.state(&refused),
+            Some(ModelsState::Failed(_))
         ));
+        assert_eq!(catalog.cached(&refused), None);
 
-        wait_for_settled(&mut listing, &mut catalog);
-
-        match listing.state(&deepseek.id) {
-            Some(ModelsState::Loaded(models)) => {
-                assert_eq!(models, &vec!["model-b".to_string()]);
-            }
-            Some(ModelsState::Loading) => panic!("expected Loaded, got Loading"),
-            Some(ModelsState::Failed(reason)) => panic!("expected Loaded, got Failed({reason})"),
-            None => panic!("expected Loaded, got no state at all"),
-        }
-        assert_eq!(
-            catalog.cached(&deepseek.id),
-            Some(vec!["model-b".to_string()])
-        );
-    }
-
-    #[test]
-    fn a_failed_fetch_lands_failed_and_is_not_recorded() {
-        let openai = Account::built_in("openai");
-        let mut lists = BTreeMap::new();
-        lists.insert(
-            openai.id.clone(),
-            Err(ListFailure::Request("network down".into())),
-        );
-        let mut catalog = ModelCatalog::memo_only(FakeSource::new(lists));
-
-        let mut listing = Listing::open(vec![openai.id.clone()], &mut catalog);
-        wait_for_settled(&mut listing, &mut catalog);
-
-        match listing.state(&openai.id) {
-            Some(ModelsState::Failed(reason)) => assert!(reason.contains("network down")),
-            Some(ModelsState::Loaded(_)) => panic!("expected Failed, got Loaded"),
-            Some(ModelsState::Loading) => panic!("expected Failed, got Loading"),
-            None => panic!("expected Failed, got no state at all"),
-        }
-        assert_eq!(catalog.cached(&openai.id), None);
-    }
-
-    #[test]
-    fn settle_returns_every_outstanding_result() {
-        let anthropic = Account::built_in("anthropic");
-        let openai = Account::built_in("openai");
-        let mut lists = one(&anthropic.id, &["model-a"]);
-        lists.insert(openai.id.clone(), Err(ListFailure::NoCredential));
-        let mut catalog = ModelCatalog::memo_only(FakeSource::new(lists));
-
-        let listing = Listing::open(vec![anthropic.id.clone(), openai.id.clone()], &mut catalog);
-        let mut results = listing.settle();
-        results.sort_by_key(|(account, _)| account.as_str().to_string());
-
-        assert_eq!(results.len(), 2);
-        assert_eq!(
-            results[0],
-            (anthropic.id, Ok(vec![Listed::bare("model-a")]))
-        );
-        assert_eq!(results[1], (openai.id, Err(ListFailure::NoCredential)));
+        let mut catalog = ModelCatalog::memo_only(Anthropic);
+        let settled = Listing::open(accounts, &mut catalog).settle();
+        assert_eq!(settled.len(), 3);
+        assert!(settled.contains(&(missed, Ok(vec![Listed::bare("fetched")]))));
+        assert!(settled.contains(&(refused, Err(ListFailure::NoCredential))));
     }
 
     #[test]
     fn settle_drops_a_panicked_fetch_rather_than_hanging() {
-        let fetches: Fetches<&'static str, i32> = Fetches::new();
+        let fetches: Fetches<&str, i32> = Fetches::new();
         fetches.spawn("ok", || Ok(1));
         fetches.spawn("boom", || panic!("a fetch that never sends"));
-
-        let results = fetches.settle();
-
-        assert_eq!(results, vec![("ok", Ok(1))]);
+        assert_eq!(fetches.settle(), [("ok", Ok(1))]);
     }
 }

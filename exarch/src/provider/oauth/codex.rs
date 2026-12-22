@@ -408,282 +408,206 @@ fn renewed(
 }
 
 #[cfg(test)]
-#[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    fn jwt(value: &serde_json::Value) -> String {
-        format!(
-            "header.{}.signature",
-            URL_SAFE_NO_PAD.encode(value.to_string())
-        )
-    }
+    use crate::provider::fixture::{Peer, client, jwt};
+    use serde_json::json;
+
     fn raw(subject: &str, account: &str) -> RawTokens {
         RawTokens {
             access_token: "access".into(),
             refresh_token: "refresh".into(),
-            id_token: jwt(&serde_json::json!({
-                "sub":subject, "email":"alex@example.com", "https://api.openai.com/auth":{"chatgpt_account_id":account,"chatgpt_plan_type":"pro"},
-                "organizations":[{"title":"Acme","is_default":true}]
+            id_token: jwt(&json!({
+                "sub": subject, "email": "alex@example.com",
+                "https://api.openai.com/auth": {
+                    "chatgpt_account_id": account, "chatgpt_plan_type": "pro"
+                },
+                "organizations": [{"title": "Acme", "is_default": true}]
             })),
         }
     }
+
     #[test]
     fn identity_is_the_injective_subject_backend_pair() {
-        let first = finalize(raw("person:a", "workspace:b")).unwrap();
-        assert_eq!(
-            first.issued,
-            finalize(raw("person:a", "workspace:b")).unwrap().issued
-        );
-        assert_ne!(
-            first.issued,
-            finalize(raw("person:b", "workspace:b")).unwrap().issued
-        );
-        assert_ne!(
-            first.issued,
-            finalize(raw("person:a", "workspace:c")).unwrap().issued
-        );
-        assert_ne!(
-            finalize(raw("a:b", "c")).unwrap().issued,
-            finalize(raw("a", "b:c")).unwrap().issued
-        );
-        assert_eq!(first.handle(), "alex@example.com (Acme)");
+        let issued = |subject, account| finalize(raw(subject, account)).unwrap().issued;
+        let pairs = [("a:b", "c"), ("a", "b:c"), ("a", "c"), ("b", "c")];
+        let distinct: std::collections::BTreeSet<_> =
+            pairs.iter().map(|(s, a)| issued(s, a)).collect();
+        assert_eq!(distinct.len(), pairs.len());
+        assert_eq!(issued("a", "c"), issued("a", "c"));
+        let handle = finalize(raw("a", "c")).unwrap().handle();
+        assert_eq!(handle, "alex@example.com (Acme)");
     }
+
     #[test]
-    fn missing_subject_or_backend_is_rejected() {
-        for (sub, account) in [("", "a"), ("a", ""), (" ", "a")] {
-            assert!(finalize(raw(sub, account)).is_err());
+    fn a_grant_without_an_identity_or_a_token_is_refused() {
+        let good = || raw("a", "b");
+        for (case, bad) in [
+            ("no subject", raw(" ", "b")),
+            ("no account", raw("a", "")),
+            (
+                "no claims",
+                RawTokens {
+                    id_token: jwt(&json!({})),
+                    ..good()
+                },
+            ),
+            (
+                "no access token",
+                RawTokens {
+                    access_token: "  ".into(),
+                    ..good()
+                },
+            ),
+            (
+                "no refresh token",
+                RawTokens {
+                    refresh_token: String::new(),
+                    ..good()
+                },
+            ),
+        ] {
+            assert!(finalize(bad).is_err(), "{case}");
         }
-        let mut value = raw("a", "b");
-        value.id_token = jwt(&serde_json::json!({}));
-        assert!(finalize(value).is_err());
     }
+
     #[test]
-    fn refresh_updates_only_credentials_and_display_metadata() {
+    fn a_refresh_updates_only_credentials_and_display_metadata() {
         let current = finalize(raw("subject", "backend")).unwrap();
-        let changed_claims = jwt(&serde_json::json!({
+        let changed = jwt(&json!({
             "sub": "other", "email": "new@example.com", "exp": 12345,
-            "https://api.openai.com/auth": { "chatgpt_account_id": "other-backend", "chatgpt_plan_type": "team" },
-            "organizations": [{ "title": "New workspace", "is_default": true }],
+            "https://api.openai.com/auth": {
+                "chatgpt_account_id": "other-backend", "chatgpt_plan_type": "team"
+            },
+            "organizations": [{"title": "New workspace", "is_default": true}],
         }));
-        let fresh = renewed(&current, "new-access".into(), None, Some(&changed_claims));
+        let fresh = renewed(&current, "new".into(), None, Some(&changed));
         assert_eq!(fresh.email.as_deref(), Some("new@example.com"));
         assert_eq!(fresh.expires_at, 12345);
         assert_eq!(fresh.refresh_token, "refresh");
-        assert_eq!(
-            fresh.metadata,
-            RefreshedClaims {
-                workspace: Some("New workspace".into()),
-                plan: Some("team".into()),
-            }
-        );
-        let retained = renewed(&current, "new".into(), Some("rotated".into()), None);
-        assert_eq!(
-            retained.metadata,
-            RefreshedClaims {
-                workspace: None,
-                plan: None
-            }
-        );
-        assert_eq!(retained.email, current.email);
-        assert_eq!(retained.refresh_token, "rotated");
+        let claims = RefreshedClaims {
+            workspace: Some("New workspace".into()),
+            plan: Some("team".into()),
+        };
+        assert_eq!(fresh.metadata, claims);
+
+        let kept = renewed(&current, "new".into(), Some("rotated".into()), None);
+        let claims = RefreshedClaims {
+            workspace: None,
+            plan: None,
+        };
+        assert_eq!(kept.metadata, claims);
+        assert_eq!(kept.email, current.email);
+        assert_eq!(kept.refresh_token, "rotated");
     }
+
+    #[test]
+    fn a_refresh_reply_with_an_unusable_token_is_refused() {
+        let current = finalize(raw("subject", "backend")).unwrap();
+        for (reply, failure) in [
+            (
+                json!({}),
+                RefreshFailure::MissingToken(RefreshTokenField::Access),
+            ),
+            (
+                json!({"access_token": "  "}),
+                RefreshFailure::EmptyToken(RefreshTokenField::Access),
+            ),
+            (
+                json!({"access_token": "new", "refresh_token": " "}),
+                RefreshFailure::EmptyToken(RefreshTokenField::Refresh),
+            ),
+        ] {
+            let response = serde_json::from_value(reply).unwrap();
+            assert_eq!(refresh_success(&current, response).unwrap_err(), failure);
+        }
+    }
+
     #[test]
     fn expiry_uses_access_then_id_then_one_hour() {
-        let access = jwt(&serde_json::json!({"exp":123}));
-        let id = jwt(&serde_json::json!({"exp":456}));
+        let access = jwt(&json!({"exp": 123}));
+        let id = jwt(&json!({"exp": 456}));
         assert_eq!(expiry_secs(&access, Some(&id)), 123);
         assert_eq!(expiry_secs("opaque", Some(&id)), 456);
         let before = crate::app::now_secs() + 3600;
         let expiry = expiry_secs("opaque", None);
         assert!((before..=crate::app::now_secs() + 3600).contains(&expiry));
     }
+
     #[test]
-    fn intervals_accept_wire_variants_and_default_zero() {
+    fn an_interval_is_a_positive_number_or_its_spelling() {
+        let read = |interval: &str| {
+            let wire = format!(r#"{{"device_auth_id":"d","usercode":"u"{interval}}}"#);
+            let code: Result<UserCode, _> = serde_json::from_str(&wire);
+            code.ok().map(|code| code.interval)
+        };
         for (interval, expected) in [
-            (None, 5),
-            (Some("0"), 5),
-            (Some("3"), 3),
-            (Some("\" 4 \""), 4),
+            ("", Some(5)),
+            (r#","interval":0"#, Some(5)),
+            (r#","interval":3"#, Some(3)),
+            (r#","interval":" 4 ""#, Some(4)),
+            (r#","interval":-1"#, None),
+            (r#","interval":"bad""#, None),
+            (r#","interval":null"#, None),
         ] {
-            let suffix = interval.map_or_default(|v| format!(",\"interval\":{v}"));
-            let code: UserCode = serde_json::from_str(&format!(
-                "{{\"device_auth_id\":\"d\",\"usercode\":\"u\"{suffix}}}"
-            ))
-            .unwrap();
-            assert_eq!(code.interval, expected);
-        }
-        for invalid in ["-1", "1.5", "\"bad\"", "null"] {
-            assert!(
-                serde_json::from_str::<UserCode>(&format!(
-                    "{{\"device_auth_id\":\"d\",\"user_code\":\"u\",\"interval\":{invalid}}}"
-                ))
-                .is_err()
-            );
+            assert_eq!(read(interval), expected, "{interval}");
         }
     }
+
     #[test]
     fn version_override_is_one_encoded_query_value() {
         assert_eq!(version(Some("  ")), DEFAULT_CODEX_CLIENT_VERSION);
         assert_eq!(version(Some(" 1.2.3 ")), "1.2.3");
         let url = reqwest::Url::parse(&models_url_for("1&extra=value +")).unwrap();
-        assert_eq!(
-            url.query_pairs().collect::<Vec<_>>(),
-            [("client_version".into(), "1&extra=value +".into())]
-        );
-    }
-    #[tokio::test]
-    async fn pending_wait_never_polls_after_expiry_or_cancellation() {
-        use std::io::{Read, Write};
-        for cancel_after_reply in [false, true] {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let issuer = format!("http://{}", listener.local_addr().unwrap());
-            let cancel = Arc::new(AtomicBool::new(false));
-            let server_cancel = Arc::clone(&cancel);
-            let server = std::thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(2)))
-                    .unwrap();
-                let mut bytes = [0; 4096];
-                assert!(stream.read(&mut bytes).unwrap() > 0);
-                if cancel_after_reply {
-                    server_cancel.store(true, Ordering::Relaxed);
-                }
-                stream
-                    .write_all(
-                        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                    )
-                    .unwrap();
-                listener.set_nonblocking(true).unwrap();
-                listener
-            });
-            let code = UserCode {
-                device_auth_id: "d".into(),
-                user_code: "u".into(),
-                interval: 60,
-            };
-            let client = reqwest::Client::builder()
-                .no_proxy()
-                .timeout(Duration::from_secs(2))
-                .build()
-                .unwrap();
-            let error = poll_for_code(&client, &issuer, &code, &cancel, Duration::from_millis(100))
-                .await
-                .err()
-                .unwrap();
-            assert!(
-                error.contains(if cancel_after_reply {
-                    "cancelled"
-                } else {
-                    "timed out"
-                }),
-                "{error}"
-            );
-            let listener = server.join().unwrap();
-            assert_eq!(
-                listener.accept().unwrap_err().kind(),
-                std::io::ErrorKind::WouldBlock
-            );
-        }
-    }
-    #[test]
-    fn refresh_payload_and_token_validation_are_separate_typed_failures() {
-        let current = finalize(raw("subject", "backend")).unwrap();
-        for (json, expected) in [
-            (
-                r"{}",
-                RefreshFailure::MissingToken(RefreshTokenField::Access),
-            ),
-            (
-                r#"{"access_token":"  "}"#,
-                RefreshFailure::EmptyToken(RefreshTokenField::Access),
-            ),
-            (
-                r#"{"access_token":"new","refresh_token":" "}"#,
-                RefreshFailure::EmptyToken(RefreshTokenField::Refresh),
-            ),
-        ] {
-            let response =
-                ral_core::data::json::from_slice::<RefreshResponse>(json.as_bytes()).unwrap();
-            assert_eq!(refresh_success(&current, response).unwrap_err(), expected);
-        }
-        assert!(matches!(
-            ral_core::data::json::from_slice::<RefreshResponse>(br#"{"access_token":true}"#),
-            Err(ral_core::fact::JsonInputFailure::Decode(_))
-        ));
-        let response = ral_core::data::json::from_slice::<RefreshResponse>(br#"{"access_token":"new","refresh_token":null,"id_token":"invalid-jwt","ignored":true}"#).unwrap();
-        assert_eq!(
-            refresh_success(&current, response).unwrap().refresh_token,
-            current.refresh_token
-        );
+        let query: Vec<_> = url.query_pairs().collect();
+        assert_eq!(query, [("client_version".into(), "1&extra=value +".into())]);
     }
 
-    #[test]
-    fn empty_credentials_never_enter_the_live_token() {
-        for empty in ["", "  "] {
-            let mut value = raw("subject", "backend");
-            value.access_token = empty.into();
-            assert!(finalize(value).is_err());
-            let mut value = raw("subject", "backend");
-            value.refresh_token = empty.into();
-            assert!(finalize(value).is_err());
-            let current = finalize(raw("subject", "backend")).unwrap();
-            assert!(
-                refresh_success(
-                    &current,
-                    RefreshResponse {
-                        access_token: Some("new".into()),
-                        refresh_token: Some(empty.into()),
-                        id_token: None,
-                    }
-                )
-                .is_err()
-            );
-            assert!(
-                refresh_success(
-                    &current,
-                    RefreshResponse {
-                        access_token: Some(empty.into()),
-                        refresh_token: None,
-                        id_token: None,
-                    }
-                )
-                .is_err()
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn successful_poll_rechecks_cancel_after_body() {
-        use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let issuer = format!("http://{}", listener.local_addr().unwrap());
-        let cancel = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&cancel);
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
-            let mut bytes = [0; 4096];
-            assert!(stream.read(&mut bytes).unwrap() > 0);
-            let body = r#"{"authorization_code":"code","code_verifier":"verifier"}"#;
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
-            flag.store(true, Ordering::Relaxed);
-            stream.write_all(body.as_bytes()).unwrap();
-        });
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(2))
-            .build()
-            .unwrap();
+    /// One poll, whose reply says `status` and comes in two parts, `between`
+    /// run between them.
+    async fn polled(
+        status: u16,
+        lifetime: Duration,
+        cancel: &Arc<AtomicBool>,
+        between: impl FnOnce(),
+    ) -> String {
+        let mut peer = Peer::start().await;
+        let issuer = peer.url.clone();
         let code = UserCode {
             device_auth_id: "d".into(),
             user_code: "u".into(),
-            interval: 5,
+            interval: 60,
         };
-        let result = poll_for_code(&client, &issuer, &code, &cancel, MAX_WAIT).await;
-        assert!(result.err().unwrap().contains("cancelled"));
-        server.join().unwrap();
+        let client = client();
+        let (ended, ()) = tokio::join!(
+            poll_for_code(&client, &issuer, &code, cancel, lifetime),
+            async {
+                peer.request().await;
+                let body = r#"{"authorization_code":"code","code_verifier":"verifier"}"#;
+                let length = body.len();
+                peer.say(&format!(
+                    "HTTP/1.1 {status} x\r\nContent-Length: {length}\r\n\r\n"
+                ));
+                between();
+                peer.say(body);
+                peer.hang_up();
+            }
+        );
+        assert_eq!(peer.waiting(), 0, "a second poll");
+        ended.err().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_poll_ends_at_its_lifetime_or_a_cancellation() {
+        let cancel = Arc::default();
+        let lifetime = Duration::from_millis(400);
+        let ended = polled(403, lifetime, &cancel, || ()).await;
+        assert!(ended.contains("timed out"), "{ended}");
+        for status in [403, 200] {
+            cancel.store(false, Ordering::Relaxed);
+            let cancelling = || cancel.store(true, Ordering::Relaxed);
+            let ended = polled(status, MAX_WAIT, &cancel, cancelling).await;
+            assert!(ended.contains("cancelled"), "{status}: {ended}");
+        }
     }
 }

@@ -12,7 +12,7 @@
 ## Where
 
 - `CredentialStore::resolve_and_scrub` calls `seal` (the `prctl`) and then `erase` for every variable it found, in `exarch/src/provider/credential.rs`. `Wallet::prepare` in `exarch/src/wallet.rs` calls it once, and both state that it must run while the process is single-threaded.
-- Pinned in `exarch/tests/integration/credentials.rs` by `available_service_resolves_trimmed_and_scrubs`, `meta_key_is_captured_and_scrubbed`, `malformed_key_is_scrubbed_and_unavailable` and, on Linux, `resolution_seals_proc_environ`.
+- Pinned in `exarch/tests/integration/credentials.rs` by `every_key_is_captured_trimmed_and_scrubbed` and, on Linux, `resolution_seals_proc_environ`.
 
 ## See also
 

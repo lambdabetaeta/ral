@@ -1070,77 +1070,42 @@ pub(crate) fn token_path() -> Option<PathBuf> {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
+    use crate::provider::fixture::{Peer, token};
     use ral_core::own::TestDir;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     fn store() -> TestDir {
-        OwnDir::for_test("oauth").expect("test state directory")
-    }
-
-    fn token(login: Login, issued: &str, email: Option<&str>) -> OAuthToken {
-        OAuthToken {
-            access_token: format!("at-{login:?}-{issued}"),
-            refresh_token: "rt".into(),
-            issued: issued.into(),
-            email: email.map(str::to_string),
-            expires_at: 0,
-            grant: match login {
-                Login::Chatgpt => Grant::Chatgpt {
-                    id_token: "id".into(),
-                    client_id: "oaiapp_test".into(),
-                },
-                Login::Codex => Grant::Codex {
-                    account_id: "raw-backend-id".into(),
-                    workspace: None,
-                    plan: None,
-                },
-                Login::Grok => Grant::Grok,
-            },
-        }
+        OwnDir::for_test("oauth").unwrap()
     }
 
     #[test]
     fn unsupported_or_cancelled_flows_fail_before_runtime_or_state_access() {
-        // Calling from inside a runtime would panic if login_flow reached block_on.
+        let cancel = Arc::new(AtomicBool::new(false));
+        let refused = |login, method| {
+            let sign_in = SignIn::New(login, method);
+            login_flow(&sign_in, |_| panic!("no phase"), &cancel).unwrap_err()
+        };
+        // Inside a runtime, a flow that reached `block_on` would panic.
         runtime().unwrap().block_on(async {
-            let cancel = Arc::new(AtomicBool::new(false));
-            let error = login_flow(
-                &SignIn::New(Login::Chatgpt, Method::Device),
-                |_| panic!("no phase"),
-                &cancel,
-            )
-            .unwrap_err();
             assert_eq!(
-                error,
+                refused(Login::Chatgpt, Method::Device),
                 "ChatGPT signs in through a browser, not a device code"
             );
-            let error = login_flow(
-                &SignIn::New(Login::Grok, Method::Browser),
-                |_| panic!("no phase"),
-                &cancel,
-            )
-            .unwrap_err();
             assert_eq!(
-                error,
+                refused(Login::Grok, Method::Browser),
                 "xAI Grok signs in through a device code, not a browser"
             );
             cancel.store(true, Ordering::Relaxed);
-            for login in Login::ALL {
-                let error = login_flow(
-                    &SignIn::New(login, methods(login)[0]),
-                    |_| panic!("no phase"),
-                    &cancel,
-                )
-                .unwrap_err();
-                assert_eq!(error, "sign-in cancelled");
-            }
+            assert_eq!(refused(Login::Codex, Method::Device), "sign-in cancelled");
         });
     }
 
     #[test]
-    fn six_accounts_share_issued_ids_without_overwriting_other_services() {
+    fn accounts_that_share_an_issued_id_never_overwrite_one_another() {
         let state = store();
+        assert_eq!(host_id_at(&state), host_id_at(&state));
         let host = host_id_at(&state).unwrap();
+        assert!(host.starts_with("urn:uuid:"));
         let mut expected = Vec::new();
         for login in Login::ALL {
             for issued in ["same-1", "same-2"] {
@@ -1149,500 +1114,245 @@ mod tests {
                 expected.push(token);
             }
         }
-        assert_eq!(load_all_at(&state).len(), 6);
-        for index in 0..expected.len() {
-            let original = &expected[index];
-            let fresh = OAuthToken {
-                access_token: format!("fresh-{:?}-{}", original.login(), original.issued),
-                email: Some("renamed@work".into()),
-                ..original.clone()
-            };
-            assert!(save_one_at(&state, &fresh).unwrap());
-            expected[index] = fresh;
-            let loaded = load_all_at(&state);
-            assert_eq!(loaded.len(), expected.len());
-            for other in &expected {
-                let found = loaded
-                    .iter()
-                    .find(|token| account_id(token) == account_id(other))
-                    .unwrap();
-                assert_eq!(
-                    found, other,
-                    "updating one full identity preserves every sibling exactly"
-                );
-            }
-        }
-        assert_eq!(read_at(&state).unwrap().0.as_deref(), Some(host.as_str()));
-        for original in &expected {
-            let removed = remove_at(&state, account_id(original).as_str())
-                .unwrap()
-                .unwrap();
-            assert_eq!(account_id(&removed), account_id(original));
+        expected[2].grant = Grant::Codex {
+            account_id: "backend".into(),
+            workspace: Some("Acme".into()),
+            plan: Some("pro".into()),
+        };
+        assert!(save_one_at(&state, &expected[2]).unwrap());
+        expected.sort_by_key(|token| account_id(token).to_string());
+        assert_eq!(read_at(&state).unwrap(), (Some(host), expected.clone()));
+        for token in &expected {
+            let removed = remove_at(&state, account_id(token).as_str()).unwrap();
+            assert_eq!(removed.as_ref(), Some(token));
         }
         assert!(
             !state.path().join(TOKEN_FILE).exists(),
-            "last removal clears host too"
+            "the host goes last"
         );
     }
 
     #[test]
-    fn shared_names_are_ambiguous_and_full_ids_win() {
+    fn a_name_two_accounts_share_is_ambiguous_and_a_full_id_wins() {
         let state = store();
+        let grok = token(Login::Grok, "other", Some("openai-chatgpt:same"));
+        save_one_at(&state, &grok).unwrap();
         for login in Login::ALL {
             save_one_at(&state, &token(login, "same", Some("same@work"))).unwrap();
         }
         for name in ["same", "same@work"] {
             let error = remove_at(&state, name).unwrap_err();
             assert!(error.contains("ambiguous"), "{error}");
-            for login in Login::ALL {
-                assert!(error.contains(login.service().name.as_str()));
-            }
-            assert_eq!(load_all_at(&state).len(), 3);
+            assert!(
+                Login::ALL
+                    .iter()
+                    .all(|login| error.contains(login.service().name.as_str()))
+            );
         }
-        let collision = token(Login::Grok, "other", Some("openai-chatgpt:same"));
-        save_one_at(&state, &collision).unwrap();
+        assert_eq!(load_all_at(&state).len(), 4);
         let removed = remove_at(&state, "openai-chatgpt:same").unwrap().unwrap();
         assert_eq!(removed.login(), Login::Chatgpt);
-        assert_eq!(load_all_at(&state).len(), 3);
-        assert!(load_all_at(&state).contains(&collision));
+        assert!(load_all_at(&state).contains(&grok));
     }
 
     #[test]
-    fn renewal_by_id_never_falls_back_to_a_handle() {
-        let other = token(Login::Chatgpt, "b", Some("openai-chatgpt:a"));
-        let tokens = vec![other.clone()];
-        assert!(renewal_by_id(&tokens, Login::Chatgpt, "openai-chatgpt:a").is_err());
-        assert_eq!(
-            renewal_by_id(&tokens, Login::Chatgpt, account_id(&other).as_str()),
-            Ok(other)
-        );
-    }
-
-    #[test]
-    fn renewal_filters_service_before_matching_and_prefers_exact_ids() {
-        let tokens = vec![
+    fn a_renewal_names_an_account_of_its_service_and_an_id_names_only_itself() {
+        let tokens = [
             token(Login::Chatgpt, "same", Some("same@work")),
             token(Login::Chatgpt, "other", Some("openai-chatgpt:same")),
-            token(Login::Codex, "same", Some("same@work")),
             token(Login::Grok, "same", Some("same@work")),
+            token(Login::Codex, "one", Some("same@work")),
+            token(Login::Codex, "two", Some("same@work")),
         ];
-        for login in Login::ALL {
-            let selected = renewal_target(&tokens, login, "same@work").unwrap();
-            assert_eq!(selected.login(), login);
-        }
-        assert_eq!(
-            renewal_target(&tokens, Login::Chatgpt, "openai-chatgpt:same")
-                .unwrap()
-                .issued,
-            "same"
-        );
-        assert!(renewal_target(&tokens, Login::Grok, "openai-chatgpt:same").is_err());
-        let mut ambiguous = tokens;
-        ambiguous.push(token(Login::Grok, "second", Some("same@work")));
-        assert!(
-            renewal_target(&ambiguous, Login::Grok, "same@work")
-                .unwrap_err()
-                .contains("ambiguous")
-        );
-    }
-
-    #[test]
-    fn pure_renewal_checks_the_full_identity_for_every_method() {
-        for login in Login::ALL {
-            let previous = token(login, "subject:workspace", Some("previous@work"));
-            for &method in methods(login) {
-                let sign_in = SignIn::Renew(previous.clone(), method);
-                let renamed = OAuthToken {
-                    email: Some("renamed@work".into()),
-                    ..previous.clone()
-                };
-                check_renewal(&sign_in, &renamed).unwrap();
-                let different = OAuthToken {
-                    issued: "other-subject:workspace".into(),
-                    ..renamed.clone()
-                };
-                let error = check_renewal(&sign_in, &different).unwrap_err();
-                assert!(error.contains("previous@work") && error.contains("renamed@work"));
-                let different_workspace = OAuthToken {
-                    issued: "subject:other-workspace".into(),
-                    ..renamed
-                };
-                assert!(check_renewal(&sign_in, &different_workspace).is_err());
-                for other in Login::ALL.into_iter().filter(|other| *other != login) {
-                    assert!(
-                        check_renewal(&sign_in, &token(other, &previous.issued, None)).is_err()
-                    );
-                }
-            }
-        }
-    }
-
-    fn write_json(state: &OwnDir, value: &serde_json::Value) {
-        std::fs::write(state.path().join(TOKEN_FILE), value.to_string()).unwrap();
-    }
-
-    #[test]
-    fn semantic_rejections_drop_only_invalid_entries_and_queries_do_not_rewrite() {
-        let state = store();
-        let valid = token(Login::Grok, "valid", Some("same@work"));
-        let base = serde_json::to_value(RawStoredToken::from(&token(
-            Login::Chatgpt,
-            "subject",
-            None,
-        )))
-        .unwrap();
-        let mut entries = serde_json::Map::new();
-        entries.insert(
-            account_id(&valid).to_string(),
-            serde_json::to_value(RawStoredToken::from(&valid)).unwrap(),
-        );
-        let mut cases = Vec::new();
-        for service in ["unknown", "chatgpt"] {
-            let mut entry = base.clone();
-            entry["service"] = json!(service);
-            cases.push(entry);
-        }
-        for field in [
-            "issued",
-            "access_token",
-            "refresh_token",
-            "id_token",
-            "client_id",
+        for (login, name, found) in [
+            (Login::Chatgpt, "same@work", Ok(0)),
+            (Login::Chatgpt, "openai-chatgpt:same", Ok(0)),
+            (Login::Grok, "same@work", Ok(2)),
+            (
+                Login::Grok,
+                "openai-chatgpt:same",
+                Err("no xai-grok account"),
+            ),
+            (Login::Codex, "same@work", Err("ambiguous")),
         ] {
-            let mut entry = base.clone();
-            entry[field] = json!("");
-            cases.push(entry);
-        }
-        for field in ["id_token", "client_id"] {
-            let mut entry = base.clone();
-            entry.as_object_mut().unwrap().remove(field);
-            cases.push(entry);
-        }
-        let codex =
-            serde_json::to_value(RawStoredToken::from(&token(Login::Codex, "subject", None)))
-                .unwrap();
-        for value in [None, Some("")] {
-            let mut entry = codex.clone();
-            match value {
-                Some(value) => {
-                    entry["account_id"] = json!(value);
-                }
-                None => {
-                    entry.as_object_mut().unwrap().remove("account_id");
-                }
+            match (renewal_target(&tokens, login, name), found) {
+                (Ok(token), Ok(index)) => assert_eq!(token, tokens[index]),
+                (Err(error), Err(why)) => assert!(error.contains(why), "{error}"),
+                (target, _) => panic!("{name}: {target:?}"),
             }
-            cases.push(entry);
         }
-        for (i, entry) in cases.into_iter().enumerate() {
-            entries.insert(format!("invalid:{i}"), entry);
-        }
-        entries.insert("openai-chatgpt:wrong-key".into(), base.clone());
-        entries.insert("chatgpt:subject".into(), base);
-        write_json(&state, &json!({"host":"retained-host", "accounts":entries}));
-        let file = state.path().join(TOKEN_FILE);
-        let before = std::fs::read(&file).unwrap();
-        assert_eq!(load_all_at(&state), std::slice::from_ref(&valid));
-        assert_eq!(std::fs::read(&file).unwrap(), before);
-        assert!(save_one_at(&state, &valid).unwrap());
-        let persisted: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
-        assert_eq!(persisted["accounts"].as_object().unwrap().len(), 1);
-        assert_eq!(persisted["host"], "retained-host");
+        let by_id = |tokens, id| renewal_by_id(tokens, Login::Chatgpt, id);
+        assert_eq!(by_id(&tokens, "openai-chatgpt:same"), Ok(tokens[0].clone()));
+        assert!(by_id(&tokens[1..], "openai-chatgpt:same").is_err());
     }
 
     #[test]
-    fn canonical_serialization_omits_irrelevant_grant_fields() {
-        for login in Login::ALL {
-            let original = token(login, "same", None);
-            let mut wire = serde_json::to_value(RawStoredToken::from(&original)).unwrap();
-            let expected: &[&str] = match login {
-                Login::Chatgpt => &["id_token", "client_id"],
-                Login::Codex => &["account_id"],
-                Login::Grok => &[],
-            };
-            for field in ["id_token", "client_id", "account_id", "workspace", "plan"] {
-                assert_eq!(wire.get(field).is_some(), expected.contains(&field));
-                if !expected.contains(&field) {
-                    wire[field] = json!("irrelevant");
-                }
-            }
-            let stored: RawStoredToken = serde_json::from_value(wire).unwrap();
-            let loaded = OAuthToken::try_from(stored).unwrap();
-            // Codex workspace and plan are relevant metadata, unlike foreign grant fields.
-            if login == Login::Codex {
-                assert!(matches!(
-                    &loaded.grant,
-                    Grant::Codex {
-                        workspace: Some(_),
-                        plan: Some(_),
-                        ..
-                    }
-                ));
-            } else {
-                assert_eq!(loaded, original);
-            }
-            let canonical = serde_json::to_value(RawStoredToken::from(&loaded)).unwrap();
-            if login != Login::Chatgpt {
-                assert!(canonical.get("id_token").is_none());
-                assert!(canonical.get("client_id").is_none());
-            }
-            if login != Login::Codex {
-                assert!(canonical.get("account_id").is_none());
-                assert!(canonical.get("workspace").is_none());
-                assert!(canonical.get("plan").is_none());
-            }
+    fn a_renewal_may_rename_its_account_but_not_change_it() {
+        let previous = token(Login::Codex, "subject:workspace", Some("previous@work"));
+        let sign_in = SignIn::Renew(previous, Method::Browser);
+        let renewed =
+            |login, issued| check_renewal(&sign_in, &token(login, issued, Some("renamed@work")));
+        renewed(Login::Codex, "subject:workspace").unwrap();
+        for (login, issued) in [
+            (Login::Codex, "other:workspace"),
+            (Login::Codex, "subject:other"),
+            (Login::Grok, "subject:workspace"),
+        ] {
+            let error = renewed(login, issued).unwrap_err();
+            assert!(error.contains("previous@work") && error.contains("renamed@work"));
+        }
+    }
+
+    fn stored(token: &OAuthToken) -> Value {
+        serde_json::to_value(RawStoredToken::from(token)).unwrap()
+    }
+
+    #[test]
+    fn an_invalid_entry_is_dropped_alone_and_only_by_a_write() {
+        let state = store();
+        let valid = token(Login::Grok, "valid", None);
+        let mut entries = serde_json::Map::new();
+        entries.insert(account_id(&valid).to_string(), stored(&valid));
+        for (login, field, bad) in [
+            (Login::Grok, "service", json!("unknown")),
+            (Login::Grok, "issued", json!("")),
+            (Login::Grok, "access_token", json!("")),
+            (Login::Grok, "refresh_token", json!("")),
+            (Login::Chatgpt, "id_token", json!("")),
+            (Login::Chatgpt, "client_id", Value::Null),
+            (Login::Codex, "account_id", json!("")),
+        ] {
+            let token = token(login, field, None);
+            let mut entry = stored(&token);
+            entry[field] = bad;
+            entries.insert(account_id(&token).to_string(), entry);
+        }
+        entries.insert("xai-grok:wrong-key".into(), stored(&valid));
+        let file = state.path().join(TOKEN_FILE);
+        let written = json!({"host": "kept", "accounts": entries}).to_string();
+        std::fs::write(&file, &written).unwrap();
+        assert_eq!(load_all_at(&state), std::slice::from_ref(&valid));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), written);
+
+        assert!(save_one_at(&state, &valid).unwrap());
+        let bytes = std::fs::read(file).unwrap();
+        let persisted: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(persisted["accounts"].as_object().unwrap().len(), 1);
+        assert_eq!(persisted["host"], "kept");
+    }
+
+    #[test]
+    fn a_stored_entry_carries_only_its_own_grants_fields() {
+        let own = ["id_token", "client_id", "account_id", "workspace", "plan"];
+        for (login, expected) in [
+            (Login::Chatgpt, &["id_token", "client_id"][..]),
+            (Login::Codex, &["account_id"]),
+            (Login::Grok, &[]),
+        ] {
+            let wire = stored(&token(login, "same", None));
+            let carried: Vec<_> = own
+                .into_iter()
+                .filter(|key| wire.get(key).is_some())
+                .collect();
+            assert_eq!(carried, expected);
         }
     }
 
     #[test]
     fn structurally_unreadable_stores_are_never_replaced() {
-        for text in [
-            "{ not json".to_string(),
-            "[]".to_string(),
-            json!({"host":null, "accounts": {"xai-grok:bad": {"service":"xai-grok", "issued":"bad", "access_token":123, "refresh_token":"rt", "expires_at":0}}}).to_string(),
-            json!({"host":null, "accounts": {"xai-grok:bad": {"service":"xai-grok", "issued":"bad", "refresh_token":"rt", "expires_at":0}}}).to_string(),
-        ] {
+        let torn = json!({"host": null, "accounts": {"xai-grok:bad": {
+            "service": "xai-grok", "issued": "bad", "refresh_token": "rt", "expires_at": 0
+        }}});
+        for text in ["{ not json", &torn.to_string()] {
             let state = store();
             let file = state.path().join(TOKEN_FILE);
-            std::fs::write(&file, &text).unwrap();
+            std::fs::write(&file, text).unwrap();
             assert!(save_one_at(&state, &token(Login::Grok, "new", None)).is_err());
             assert!(remove_at(&state, "bad").is_err());
             assert!(host_id_at(&state).is_err());
-            assert!(clear_all_at(&state).is_err());
-            assert_eq!(load_all_at(&state), Vec::<OAuthToken>::new());
+            for all in [false, true] {
+                let revoke = |_: &[_]| panic!("revoked an account still stored");
+                assert!(logout_at(&state, Some("bad".into()), all, revoke).is_err());
+            }
+            assert_eq!(load_all_at(&state), []);
             assert_eq!(std::fs::read_to_string(file).unwrap(), text);
         }
     }
 
     #[test]
-    fn host_is_minted_once_and_preserves_every_account() {
-        let state = store();
-        for login in Login::ALL {
-            save_one_at(&state, &token(login, "same", None)).unwrap();
-        }
-        assert_eq!(
-            read_at(&state).unwrap().0,
-            None,
-            "ordinary writes do not mint a host"
-        );
-        let host = host_id_at(&state).unwrap();
-        assert!(host.starts_with("urn:uuid:"));
-        assert_eq!(host_id_at(&state).unwrap(), host);
-        assert_eq!(load_all_at(&state).len(), 3);
-        let snapshot = clear_all_at(&state).unwrap();
-        assert_eq!(snapshot.len(), 3);
-        assert!(!state.path().join(TOKEN_FILE).exists());
-    }
-
-    #[test]
-    fn refresh_diagnostics_do_not_echo_credential_fields() {
-        let mut current = token(Login::Chatgpt, "subject", Some("name\nnext line"));
-        current.access_token = "access-secret".into();
-        current.refresh_token = "refresh-secret".into();
-        current.grant = Grant::Chatgpt {
-            id_token: "id-secret".into(),
-            client_id: "client".into(),
-        };
-        for body in [
-            r#"{"error":"access-secret refresh-secret id-secret"}"#,
-            r#"{"error":"\u0061ccess-secret refresh-secret id-secret"}"#,
-        ] {
-            let error = refresh_failure(reqwest::StatusCode::SERVICE_UNAVAILABLE, body, &current)
-                .describe();
-            for secret in ["access-secret", "refresh-secret", "id-secret"] {
-                assert!(!error.contains(secret));
-            }
-            assert!(!error.contains('\n'));
-        }
-    }
-
-    #[test]
-    fn codex_revocation_is_local_only_without_a_runtime_or_network() {
-        let current = token(Login::Codex, "same", None);
-        assert_eq!(revoke_blocking(&current).unwrap(), Revocation::LocalOnly);
-        assert_eq!(
-            runtime().unwrap().block_on(revoke(&current)).unwrap(),
-            Revocation::LocalOnly
-        );
-    }
-
-    #[test]
-    fn logout_removes_locally_before_revocation_and_retains_the_snapshot() {
+    fn logout_revokes_what_it_has_already_removed_and_nothing_unresolved() {
         for all in [false, true] {
             let state = store();
-            host_id_at(&state).unwrap();
             let original = token(Login::Codex, "subject", None);
             save_one_at(&state, &original).unwrap();
             let called = std::cell::Cell::new(false);
-            let result = logout_at(&state, None, all, |snapshot| {
+            let revoke = |removed: &[_]| {
                 called.set(true);
-                assert_eq!(snapshot, std::slice::from_ref(&original));
+                assert_eq!(removed, std::slice::from_ref(&original));
                 assert!(!state.path().join(TOKEN_FILE).exists());
-                assert_eq!(load_all_at(&state), Vec::<OAuthToken>::new());
-            });
-            assert!(result.is_ok());
+            };
+            logout_at(&state, None, all, revoke).unwrap();
             assert!(called.get());
         }
-    }
-
-    #[test]
-    fn failed_or_unresolved_local_logout_never_attempts_revocation() {
         let state = store();
-        let file = state.path().join(TOKEN_FILE);
-        std::fs::write(&file, "not json").unwrap();
-        for all in [false, true] {
-            assert!(
-                logout_at(&state, Some("subject".into()), all, |_| panic!(
-                    "no revocation on local failure"
-                ))
-                .is_err()
-            );
-            assert_eq!(std::fs::read_to_string(&file).unwrap(), "not json");
-        }
-        std::fs::remove_file(file).unwrap();
         for login in Login::ALL {
-            save_one_at(&state, &token(login, "shared", Some("same@work"))).unwrap();
+            save_one_at(&state, &token(login, "shared", None)).unwrap();
         }
-        for target in [
-            None,
-            Some("missing".into()),
-            Some("shared".into()),
-            Some("same@work".into()),
-        ] {
-            assert!(
-                logout_at(&state, target, false, |_| panic!(
-                    "no revocation without a unique target"
-                ))
-                .is_err()
-            );
-            assert_eq!(load_all_at(&state).len(), 3);
+        for target in [None, Some("missing"), Some("shared")] {
+            let revoke = |_: &[_]| panic!("revoked an unresolved target");
+            assert!(logout_at(&state, target.map(str::to_owned), false, revoke).is_err());
         }
-    }
-
-    /// A finite local discovery/revocation server records method, path and form.
-    async fn revocation_fixture(status: u16) -> (String, tokio::task::JoinHandle<Vec<String>>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let endpoint = format!("{base}/revoke");
-        let worker = tokio::spawn(async move {
-            let mut requests = Vec::new();
-            for (status, body) in [
-                (200, json!({"revocation_endpoint": endpoint}).to_string()),
-                (status, "{}".to_string()),
-            ] {
-                let (mut socket, _) =
-                    tokio::time::timeout(Duration::from_secs(5), listener.accept())
-                        .await
-                        .expect("local revocation request")
-                        .unwrap();
-                let mut bytes = Vec::new();
-                let end = loop {
-                    let mut chunk = [0u8; 1024];
-                    let count = socket.read(&mut chunk).await.unwrap();
-                    assert!(count > 0);
-                    bytes.extend_from_slice(&chunk[..count]);
-                    if let Some(end) = bytes.windows(4).position(|chunk| chunk == b"\r\n\r\n") {
-                        break end + 4;
-                    }
-                };
-                let head = std::str::from_utf8(&bytes[..end]).unwrap();
-                let length = head
-                    .lines()
-                    .filter_map(|line| line.split_once(':'))
-                    .find(|(key, _)| key.eq_ignore_ascii_case("content-length"))
-                    .map_or(0, |(_, value)| value.trim().parse::<usize>().unwrap());
-                while bytes.len() - end < length {
-                    let mut chunk = [0u8; 1024];
-                    let count = socket.read(&mut chunk).await.unwrap();
-                    assert!(count > 0);
-                    bytes.extend_from_slice(&chunk[..count]);
-                }
-                requests.push(String::from_utf8(bytes).unwrap());
-                socket.write_all(format!("HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
-                socket.shutdown().await.unwrap();
-            }
-            requests
-        });
-        (format!("{base}/discovery"), worker)
+        assert_eq!(load_all_at(&state).len(), 3);
     }
 
     #[test]
-    fn revocation_uses_discovery_and_refresh_token_forms_after_local_success() {
-        for login in [Login::Chatgpt, Login::Grok] {
-            for status in [200, 503] {
-                let state = store();
-                let original = token(login, "subject", None);
-                save_one_at(&state, &original).unwrap();
-                let rt = runtime().unwrap();
-                let (discovery, worker) = rt.block_on(revocation_fixture(status));
-                let client_id = if login == Login::Chatgpt {
-                    "oaiapp_test"
-                } else {
-                    "grok-public-client"
-                };
-                let result = logout_at(&state, None, false, |snapshot| {
-                    assert!(
-                        !state.path().join(TOKEN_FILE).exists(),
-                        "local removal precedes HTTP"
-                    );
-                    let revoked = rt.block_on(revoke_at(&discovery, &snapshot[0], client_id));
-                    if status == 200 {
-                        assert_eq!(revoked.unwrap(), Revocation::AtIssuer);
-                    } else {
-                        assert!(revoked.unwrap_err().contains("503"));
-                    }
-                });
-                assert!(result.is_ok(), "remote failure cannot undo local success");
-                let requests = rt.block_on(worker).unwrap();
-                assert!(requests[0].starts_with("GET /discovery HTTP/1.1\r\n"));
-                assert!(requests[1].starts_with("POST /revoke HTTP/1.1\r\n"));
-                assert!(requests[1].contains("application/x-www-form-urlencoded"));
-                let body = requests[1].split_once("\r\n\r\n").unwrap().1;
-                let form: BTreeMap<_, _> = reqwest::Url::parse(&format!("http://fixture/?{body}"))
-                    .unwrap()
-                    .query_pairs()
-                    .into_owned()
-                    .collect();
-                assert_eq!(
-                    form,
-                    BTreeMap::from([
-                        ("token".to_string(), "rt".to_string()),
-                        ("token_type_hint".to_string(), "refresh_token".to_string()),
-                        ("client_id".to_string(), client_id.to_string())
-                    ])
-                );
-            }
+    fn codex_revocation_is_local_only() {
+        let revoked = revoke_blocking(&token(Login::Codex, "same", None));
+        assert_eq!(revoked, Ok(Revocation::LocalOnly));
+    }
+
+    #[tokio::test]
+    async fn revocation_posts_the_refresh_token_to_the_discovered_endpoint() {
+        for (status, expected) in [
+            (200, Ok(Revocation::AtIssuer)),
+            (
+                503,
+                Err("issuer answered 503 Service Unavailable".to_owned()),
+            ),
+        ] {
+            let mut peer = Peer::start().await;
+            let endpoint = format!("{}/revoke", peer.url);
+            peer.reply(200, &json!({"revocation_endpoint": endpoint}).to_string());
+            peer.reply(status, "{}");
+            let token = token(Login::Grok, "subject", None);
+            let revoked = revoke_at(&format!("{}/discovery", peer.url), &token, "client").await;
+            assert_eq!(revoked, expected);
+            let discovery = peer.request().await;
+            assert!(discovery.head.starts_with("get /discovery "));
+            let revocation = peer.request().await;
+            assert!(revocation.head.starts_with("post /revoke "));
+            let form = [
+                ("token", "rt"),
+                ("token_type_hint", "refresh_token"),
+                ("client_id", "client"),
+            ];
+            let form = form.map(|(key, value)| (key.to_owned(), value.to_owned()));
+            assert_eq!(revocation.form(), BTreeMap::from(form));
         }
     }
 
     #[tokio::test(start_paused = true)]
-    async fn wait_observes_cancellation_between_ticks_and_zero_duration() {
+    async fn a_wait_runs_its_whole_length_unless_cancelled() {
         let cancel = Arc::new(AtomicBool::new(false));
-        wait(Duration::ZERO, &cancel).await.unwrap();
-        let flag = Arc::clone(&cancel);
-        let trigger = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(150)).await;
-            flag.store(true, Ordering::Relaxed);
-        });
-        let error = wait(Duration::from_mins(15), &cancel).await.unwrap_err();
-        assert_eq!(error, "sign-in cancelled");
-        trigger.await.unwrap();
-        assert_eq!(
-            wait(Duration::ZERO, &cancel).await.unwrap_err(),
-            "sign-in cancelled"
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn wait_preserves_the_requested_elapsed_duration() {
         let start = tokio::time::Instant::now();
-        wait(
-            Duration::from_millis(250),
-            &Arc::new(AtomicBool::new(false)),
-        )
-        .await
-        .unwrap();
+        wait(Duration::from_millis(250), &cancel).await.unwrap();
         assert_eq!(start.elapsed(), Duration::from_millis(250));
+        let (waited, ()) = tokio::join!(wait(Duration::from_mins(15), &cancel), async {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            cancel.store(true, Ordering::Relaxed);
+        });
+        assert_eq!(waited.unwrap_err(), "sign-in cancelled");
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(wait(Duration::ZERO, &cancel).await.is_err());
     }
 }

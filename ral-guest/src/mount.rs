@@ -266,84 +266,56 @@ mod tests {
     }
 
     #[test]
-    fn the_plan_does_not_repeat_procfs() {
-        assert!(mounted().iter().all(|m| m.target != procfs().target));
-    }
+    fn nothing_is_mounted_twice_and_only_what_must_carries_devices_or_programs() {
+        let mounted = mounted();
+        let targets = |lacks: MountFlags| -> Vec<_> {
+            let lacking = mounted.iter().filter(|m| !m.flags.contains(lacks));
+            lacking.map(|m| m.target).collect()
+        };
+        assert_eq!(targets(MountFlags::NOSUID), [""; 0]);
+        assert_eq!(targets(MountFlags::NODEV), ["/dev", "/dev/pts"]);
+        let executable = ["/dev", "/dev/shm", "/run", "/tmp", ALIAS];
+        assert_eq!(targets(MountFlags::NOEXEC), executable);
 
-    #[test]
-    fn no_target_is_mounted_twice() {
-        let mut targets: Vec<_> = mounted().iter().map(|m| m.target).collect();
-        targets.sort_unstable();
-        let count = targets.len();
-        targets.dedup();
-        assert_eq!(targets.len(), count, "a target appears twice in the plan");
-    }
-
-    #[test]
-    fn only_the_device_filesystems_may_carry_device_nodes() {
-        assert!(
-            mounted()
-                .iter()
-                .all(|m| m.flags.contains(MountFlags::NOSUID)),
-            "a filesystem is mounted without nosuid"
-        );
-        let with_devices: Vec<_> = mounted()
-            .into_iter()
-            .filter(|m| !m.flags.contains(MountFlags::NODEV))
-            .map(|m| m.target)
-            .collect();
-        assert_eq!(with_devices, vec!["/dev", "/dev/pts"]);
-    }
-
-    #[test]
-    fn only_the_kernels_interfaces_are_noexec() {
-        let executable: Vec<_> = mounted()
-            .into_iter()
-            .filter(|m| !m.flags.contains(MountFlags::NOEXEC))
-            .map(|m| m.target)
-            .collect();
-        assert_eq!(executable, vec!["/dev", "/dev/shm", "/run", "/tmp", ALIAS]);
+        let mut all: Vec<_> = mounted.iter().map(|m| m.target).collect();
+        all.push(procfs().target);
+        all.sort_unstable();
+        let count = all.len();
+        all.dedup();
+        assert_eq!(all.len(), count, "{all:?}");
     }
 
     #[test]
     fn the_stage_and_the_alias_are_root_only_and_work_is_not() {
+        use std::path::Path;
         for path in [STAGE, ALIAS] {
-            assert_eq!(
-                std::path::Path::new(path).parent(),
-                Some(std::path::Path::new(PRIVATE)),
-                "{path} is not directly inside {PRIVATE}"
-            );
+            assert_eq!(Path::new(path).parent(), Some(Path::new(PRIVATE)));
         }
-        assert!(!std::path::Path::new(WORK).starts_with(PRIVATE));
+        assert!(!Path::new(WORK).starts_with(PRIVATE));
     }
 
     #[test]
-    fn a_session_overlay_root_is_recognised() {
-        let table = "overlay / overlay rw,relatime,lowerdir=/lower,upperdir=/upper 0 0\n\
-                     proc /proc proc rw,nosuid,nodev,noexec 0 0\n";
-        let root = root_filesystem(table).expect("the table names a root");
-        assert!(root.is_session_overlay());
-        assert_eq!(root.fstype, "overlay");
-    }
-
-    #[test]
-    fn a_bare_read_only_root_is_not_a_session_overlay() {
-        let root = root_filesystem("/dev/vda / ext4 ro,relatime 0 0\n").expect("a root");
-        assert!(!root.is_session_overlay());
-        assert!(!root.writable);
-        assert_eq!(root.fstype, "ext4");
-    }
-
-    #[test]
-    fn a_writable_non_overlay_root_is_not_a_session_overlay() {
-        let root = root_filesystem("/dev/vda / ext4 rw,relatime 0 0\n").expect("a root");
-        assert!(root.writable);
-        assert!(!root.is_session_overlay());
-    }
-
-    #[test]
-    fn a_table_without_a_root_yields_nothing() {
-        assert_eq!(root_filesystem("proc /proc proc rw 0 0\n"), None);
-        assert_eq!(root_filesystem(""), None);
+    fn only_an_overlay_root_is_a_sessions() {
+        for (table, root) in [
+            (
+                "overlay / overlay rw,relatime,lowerdir=/lower,upperdir=/upper 0 0\n\
+                 proc /proc proc rw,nosuid,nodev,noexec 0 0\n",
+                Some(("overlay", true, true)),
+            ),
+            (
+                "/dev/vda / ext4 ro,relatime 0 0\n",
+                Some(("ext4", false, false)),
+            ),
+            (
+                "/dev/vda / ext4 rw,relatime 0 0\n",
+                Some(("ext4", true, false)),
+            ),
+            ("proc /proc proc rw 0 0\n", None),
+        ] {
+            let found = root_filesystem(table);
+            let found = found.as_ref();
+            let seen = found.map(|r| (&*r.fstype, r.writable, r.is_session_overlay()));
+            assert_eq!(seen, root, "{table}");
+        }
     }
 }

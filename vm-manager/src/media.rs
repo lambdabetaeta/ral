@@ -242,86 +242,79 @@ mod tests {
         }
     }
 
-    fn packed(boot: &Path, checksum: &str) {
-        installed(boot);
-        // A zstd frame containing b"rootfs\n".
-        let frame = b"\x28\xb5\x2f\xfd\x04\x58\x39\x00\x00rootfs\n\xf4\xd4\xd4\x5c";
-        std::fs::write(boot.join("rootfs.img.zst"), frame).unwrap();
-        std::fs::write(boot.join("rootfs.img.sha256"), checksum).unwrap();
+    /// An installation holding the image of b"rootfs\n" packed, and its cache.
+    struct Packed {
+        _dir: tempfile::TempDir,
+        exe: PathBuf,
+        boot: PathBuf,
+        cache: PathBuf,
+    }
+
+    impl Packed {
+        fn new(checksum: &str) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let boot = dir.path().join("boot");
+            installed(&boot);
+            let frame = b"\x28\xb5\x2f\xfd\x04\x58\x39\x00\x00rootfs\n\xf4\xd4\xd4\x5c";
+            std::fs::write(boot.join("rootfs.img.zst"), frame).unwrap();
+            std::fs::write(boot.join("rootfs.img.sha256"), checksum).unwrap();
+            Self {
+                exe: dir.path().join("synod"),
+                cache: dir.path().join("cache"),
+                boot,
+                _dir: dir,
+            }
+        }
+
+        fn ready(&self) -> Result<BootArtifact, Error> {
+            locate(&self.exe, RootfsFlavor::Office)
+                .unwrap()
+                .ready(&self.cache)
+        }
     }
 
     #[test]
     fn invalid_checksum_tokens_are_refused_before_publication() {
-        for token in [
-            String::new(),
-            "a".repeat(63),
-            "a".repeat(65),
-            "g".repeat(64),
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            let boot = dir.path().join("boot");
-            let cache = dir.path().join("cache");
-            packed(&boot, &token);
-            let result = locate(&dir.path().join("synod"), RootfsFlavor::Office)
-                .unwrap()
-                .ready(&cache);
+        for token in ["", &"a".repeat(63), &"a".repeat(65), &"g".repeat(64)] {
+            let packed = Packed::new(token);
             assert!(matches!(
-                result,
+                packed.ready(),
                 Err(Error::HostFile {
                     file: HostFile::ImageChecksum,
                     act: Act::Read,
                     path,
                     ..
-                }) if path == boot.join("rootfs.img.sha256")
+                }) if path == packed.boot.join("rootfs.img.sha256")
             ));
-            assert!(!cache.exists());
+            assert!(!packed.cache.exists());
         }
     }
 
     #[test]
     fn a_mismatched_checksum_publishes_no_image() {
-        let dir = tempfile::tempdir().unwrap();
-        let boot = dir.path().join("boot");
-        let cache = dir.path().join("cache");
         let checksum = "0".repeat(64);
-        packed(&boot, &checksum);
-        let result = locate(&dir.path().join("synod"), RootfsFlavor::Office)
-            .unwrap()
-            .ready(&cache);
+        let packed = Packed::new(&checksum);
         assert!(matches!(
-            result,
-            Err(Error::CorruptGuestImage { archive }) if archive == boot.join("rootfs.img.zst")
+            packed.ready(),
+            Err(Error::CorruptGuestImage { archive })
+                if archive == packed.boot.join("rootfs.img.zst")
         ));
-        assert!(!cache.join(format!("rootfs-{checksum}.img")).exists());
-        let entries: Vec<_> = std::fs::read_dir(&cache)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect();
-        assert_eq!(entries, [cache.join(format!("rootfs-{checksum}.img.lock"))]);
+        let entries = std::fs::read_dir(&packed.cache).unwrap();
+        let entries: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(entries, [&*format!("rootfs-{checksum}.img.lock")]);
     }
 
     #[test]
     fn uppercase_checksums_publish_and_ready_reuses_the_image() {
-        let dir = tempfile::tempdir().unwrap();
-        let boot = dir.path().join("boot");
-        let cache = dir.path().join("cache");
         let checksum = hex(&Sha256::digest(b"rootfs\n"));
-        packed(
-            &boot,
-            &format!("{}  rootfs.img\n", checksum.to_ascii_uppercase()),
-        );
-        let ready = || {
-            locate(&dir.path().join("synod"), RootfsFlavor::Office)
-                .unwrap()
-                .ready(&cache)
-                .unwrap()
-        };
-        let first = ready();
-        assert_eq!(first.rootfs, cache.join(format!("rootfs-{checksum}.img")));
-        assert_eq!(std::fs::read(&first.rootfs).unwrap(), b"rootfs\n");
-        std::fs::write(boot.join("rootfs.img.zst"), b"an unreadable archive").unwrap();
-        assert_eq!(ready(), first);
-        assert_eq!(std::fs::read(&first.rootfs).unwrap(), b"rootfs\n");
+        let upper = checksum.to_ascii_uppercase();
+        let packed = Packed::new(&format!("{upper}  rootfs.img\n"));
+        let first = packed.ready().unwrap();
+        let image = packed.cache.join(format!("rootfs-{checksum}.img"));
+        assert_eq!(first.rootfs, image);
+        std::fs::write(packed.boot.join("rootfs.img.zst"), b"unreadable").unwrap();
+        assert_eq!(packed.ready().unwrap(), first);
+        assert_eq!(std::fs::read(image).unwrap(), b"rootfs\n");
     }
 
     #[test]
@@ -359,25 +352,25 @@ mod tests {
     fn a_checkout_uses_the_rootfs_subdirectory() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("vm-image").join("out");
-        std::fs::create_dir_all(out.join("boot")).unwrap();
-        std::fs::create_dir_all(out.join("rootfs-office")).unwrap();
-        std::fs::create_dir_all(out.join("rootfs-dev")).unwrap();
-        std::fs::write(out.join("boot").join("kernel"), b"kernel").unwrap();
-        std::fs::write(out.join("boot").join("initramfs.img"), b"init").unwrap();
-        let rootfs_office = out.join("rootfs-office").join("rootfs.img");
-        let rootfs_dev = out.join("rootfs-dev").join("rootfs.img");
-        std::fs::write(&rootfs_office, b"rootfs-office").unwrap();
-        std::fs::write(&rootfs_dev, b"rootfs-dev").unwrap();
-        let exe = dir
-            .path()
-            .join("target")
-            .join("debug")
-            .join("deps")
-            .join("synod");
-        let layout_office = locate(&exe, RootfsFlavor::Office).unwrap();
-        assert!(matches!(layout_office.rootfs, Rootfs::Plain(found) if found == rootfs_office));
-        let layout_dev = locate(&exe, RootfsFlavor::Dev).unwrap();
-        assert!(matches!(layout_dev.rootfs, Rootfs::Plain(found) if found == rootfs_dev));
+        for file in [
+            "boot/kernel",
+            "boot/initramfs.img",
+            "rootfs-office/rootfs.img",
+            "rootfs-dev/rootfs.img",
+        ] {
+            let path = out.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"media").unwrap();
+        }
+        let exe = dir.path().join("target/debug/deps/synod");
+        for (flavor, sub) in [
+            (RootfsFlavor::Office, "rootfs-office"),
+            (RootfsFlavor::Dev, "rootfs-dev"),
+        ] {
+            let image = out.join(sub).join("rootfs.img");
+            let layout = locate(&exe, flavor).unwrap();
+            assert!(matches!(layout.rootfs, Rootfs::Plain(found) if found == image));
+        }
     }
 
     #[test]

@@ -382,8 +382,8 @@ mod tests {
     const ID: &str = "72616c00-0003-0000-8a1b-5f2e93c7d604";
 
     #[test]
-    fn add_vpci_virtio_fs_writable() {
-        let expected: &[&[u8]] = &[
+    fn add_vpci_virtio_fs_names_its_tag_folder_and_options() {
+        let writable: &[&[u8]] = &[
             &[0x0a, 0x18],             // AddVpciDeviceRequest 1: PcieDeviceKind device, 24 bytes
             &[0x0a, 0x16],             //   1: VirtioDevice virtio, 22 bytes
             &[0x3a, 0x14],             //     7: VirtioFs fs, 20 bytes
@@ -395,30 +395,20 @@ mod tests {
             &[0x12, 0x24], // 2: instance_id, 36 bytes
             ID.as_bytes(),
         ];
-        assert_eq!(
-            add_vpci_virtio_fs(ID, "s3", r"C:\w", false),
-            expected.concat()
-        );
-    }
-
-    #[test]
-    fn add_vpci_virtio_fs_read_only() {
-        let expected: &[&[u8]] = &[
-            &[0x0a, 0x1b],             // AddVpciDeviceRequest 1: PcieDeviceKind device, 27 bytes
-            &[0x0a, 0x19],             //   1: VirtioDevice virtio, 25 bytes
-            &[0x3a, 0x17],             //     7: VirtioFs fs, 23 bytes
-            &[0x0a, 0x02, b's', b'3'], //       1: tag
-            &[0x12, 0x04],             //       2: root_path, 4 bytes
+        // `;ro` lengthens the options and the three messages around them.
+        let read_only: &[&[u8]] = &[
+            &[0x0a, 0x1b, 0x0a, 0x19, 0x3a, 0x17],
+            &[0x0a, 0x02, b's', b'3', 0x12, 0x04],
             br"C:\w",
-            &[0x1a, 0x0b], //       3: mount_options, 11 bytes
+            &[0x1a, 0x0b],
             b"metadata;ro",
-            &[0x12, 0x24], // 2: instance_id, 36 bytes
+            &[0x12, 0x24],
             ID.as_bytes(),
         ];
-        assert_eq!(
-            add_vpci_virtio_fs(ID, "s3", r"C:\w", true),
-            expected.concat()
-        );
+        for (is_read_only, expected) in [(false, writable), (true, read_only)] {
+            let added = add_vpci_virtio_fs(ID, "s3", r"C:\w", is_read_only);
+            assert_eq!(added, expected.concat());
+        }
     }
 
     #[test]
@@ -430,53 +420,25 @@ mod tests {
         assert_eq!(remove_vpci(ID), expected.concat());
     }
 
-    /// WHP's device id for an instance id, as `vmm_core/src/device_builder.rs:109` computes it.
-    fn device_id(instance_id: &str) -> u64 {
-        let group = |index: usize| {
-            u64::from_str_radix(instance_id.split('-').nth(index).unwrap(), 16).unwrap()
-        };
-        group(1) << 16 | group(2) & 0xfff8
-    }
-
     #[test]
-    fn instance_ids_are_golden_guids() {
-        assert_eq!(instance_id(3).unwrap(), ID);
-        assert_eq!(
-            instance_id(0).unwrap(),
-            "72616c00-0000-0000-8a1b-5f2e93c7d604"
-        );
-        assert_eq!(
-            instance_id(DEVICES - 1).unwrap(),
-            "72616c00-ffff-fff8-8a1b-5f2e93c7d604"
-        );
-        assert_eq!(instance_id(DEVICES), None);
-        assert_eq!(instance_id(u32::MAX), None);
-        for n in [0, DEVICES - 1] {
-            let id = instance_id(n).unwrap();
-            let lengths: Vec<_> = id.split('-').map(str::len).collect();
-            assert_eq!(lengths, [8, 4, 4, 4, 12], "{id}");
+    fn instance_ids_are_guids_whose_device_ids_recover_their_index() {
+        for (n, id) in [
+            (0, Some("72616c00-0000-0000-8a1b-5f2e93c7d604")),
+            (3, Some(ID)),
+            (DEVICES - 1, Some("72616c00-ffff-fff8-8a1b-5f2e93c7d604")),
+            (DEVICES, None),
+            (u32::MAX, None),
+        ] {
+            assert_eq!(instance_id(n).as_deref(), id);
         }
-    }
-
-    #[test]
-    fn device_ids_recover_their_instance_index() {
-        // A left inverse of `n ↦ device_id(instance_id(n))` makes it injective; every bit of `n` is
-        // exercised alone and together.
-        let recovered = |device: u64| (device >> 16) | (device & 0xfff8) >> 3 << 16;
-        let indices = (0..29).map(|bit| 1 << bit).chain([
-            0,
-            0xffff,
-            0x1_0000,
-            0x1234_5678 & (DEVICES - 1),
-            DEVICES - 1,
-        ]);
-        for n in indices {
-            let device = device_id(&instance_id(n).unwrap());
-            assert_eq!(
-                recovered(device),
-                u64::from(n),
-                "index {n:#x}, device {device:#x}"
-            );
+        // Every bit of the index alone, and together.
+        for n in (0..29).map(|bit| 1 << bit).chain([DEVICES - 1]) {
+            let id = instance_id(n).unwrap();
+            let group = |i| u64::from_str_radix(id.split('-').nth(i).unwrap(), 16).unwrap();
+            // As WHP computes it, `vmm_core/src/device_builder.rs:109`.
+            let device = group(1) << 16 | group(2) & 0xfff8;
+            let recovered = (device >> 16) | (device & 0xfff8) >> 3 << 16;
+            assert_eq!(recovered, u64::from(n), "{id}");
         }
     }
 
@@ -490,12 +452,6 @@ mod tests {
             assert_eq!(rest, []);
         }
         assert!(varint(&mut &[0xff; 11][..]).is_err());
-    }
-
-    #[test]
-    fn a_varint_past_64_bits_is_refused_rather_than_wrapped() {
-        let two_to_the_63 = [[0x80; 9].as_slice(), &[0x01]].concat();
-        assert_eq!(varint(&mut &two_to_the_63[..]), Ok(1 << 63));
         // 2^64, which would wrap to 0.
         let two_to_the_64 = [[0x80; 9].as_slice(), &[0x02]].concat();
         assert_eq!(

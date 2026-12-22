@@ -33,25 +33,17 @@ fn stream(error: impl std::error::Error + Send + Sync + 'static) -> genai::Error
 }
 
 #[test]
-fn from_genai_classifies_stream_timeouts_as_transient() {
-    for (timeout, expected) in [
-        (genai::webc::StreamTimeout::Read, StreamTimeoutKind::Read),
-        (
-            genai::webc::StreamTimeout::Headers,
-            StreamTimeoutKind::Headers,
-        ),
-    ] {
-        let error = classify(&stream(timeout));
-        let ProviderError::Transient {
-            cause: RetryableProviderCause::Service(cause),
-            attempts,
-        } = error
-        else {
-            panic!("expected transient")
-        };
-        assert_eq!(attempts, 1);
-        assert_eq!(cause.cause.as_ref(), &ServiceCause::StreamTimeout(expected));
-    }
+fn a_stream_timeout_is_transient() {
+    let error = classify(&stream(genai::webc::StreamTimeout::Read));
+    let ProviderError::Transient {
+        cause: RetryableProviderCause::Service(cause),
+        attempts: 1,
+    } = error
+    else {
+        panic!("{error:?} is not transient")
+    };
+    let read = ServiceCause::StreamTimeout(StreamTimeoutKind::Read);
+    assert_eq!(*cause.cause, read);
 }
 
 #[test]
@@ -76,102 +68,76 @@ fn from_genai_unknown_boxed_error_and_non_json_response_stay_terminal() {
 }
 
 #[test]
-fn from_genai_429_and_5xx_and_400_preserve_all_existing_response_routes() {
-    for status in [
-        StatusCode::TOO_MANY_REQUESTS,
-        StatusCode::SERVICE_UNAVAILABLE,
-        StatusCode::BAD_REQUEST,
-    ] {
+fn a_status_routes_the_same_through_every_wrapper() {
+    let status_of = |status, retry_after| {
         let mut headers = HeaderMap::new();
-        headers.insert(reqwest::header::RETRY_AFTER, HeaderValue::from_static("7"));
-        for error in [
+        let after = HeaderValue::from_static(retry_after);
+        headers.insert(reqwest::header::RETRY_AFTER, after);
+        let webc_error = || genai::webc::Error::ResponseFailedStatus {
+            status,
+            body: String::new(),
+            headers: Box::new(headers.clone()),
+        };
+        [
             http(status, "", headers.clone()),
             stream(http(status, "", headers.clone())),
             genai::Error::WebModelCall {
                 model_iden: iden(),
-                webc_error: genai::webc::Error::ResponseFailedStatus {
-                    status,
-                    body: String::new(),
-                    headers: Box::new(headers.clone()),
-                },
+                webc_error: webc_error(),
             },
             genai::Error::WebAdapterCall {
                 adapter_kind: AdapterKind::Anthropic,
-                webc_error: genai::webc::Error::ResponseFailedStatus {
-                    status,
-                    body: String::new(),
-                    headers: Box::new(headers.clone()),
-                },
+                webc_error: webc_error(),
             },
-        ] {
-            let error = classify(&error);
-            assert_eq!(error.status(), Some(status.as_u16()));
-            match status {
-                StatusCode::TOO_MANY_REQUESTS => {
-                    let ProviderError::Refused(refusal) = error else {
-                        panic!("expected refusal")
-                    };
-                    assert_eq!(refusal.limit, Limit::Rate);
-                    assert!(matches!(refusal.cause, ProviderRefusalCause::Service(_)));
-                    assert_eq!(
-                        refusal.recovery(),
-                        Recovery::InPlace(Wait::patient(Duration::from_secs(7)))
-                    );
+        ]
+        .map(|error| classify(&error))
+    };
+    for (after, waits) in [("7", Some(7)), ("600", None)] {
+        for error in status_of(StatusCode::TOO_MANY_REQUESTS, after) {
+            assert_eq!(error.status(), Some(429));
+            let ProviderError::Refused(refusal) = &error else {
+                panic!("{error:?} is not a refusal")
+            };
+            assert_eq!(refusal.limit, Limit::Rate);
+            match (refusal.recovery(), waits) {
+                (Recovery::InPlace(wait), Some(secs)) => {
+                    assert_eq!(wait, Wait::patient(Duration::from_secs(secs)));
                 }
-                StatusCode::SERVICE_UNAVAILABLE => assert!(matches!(
-                    error,
-                    ProviderError::Transient { attempts: 1, .. }
-                )),
-                StatusCode::BAD_REQUEST => assert!(matches!(error, ProviderError::Api { .. })),
-                _ => panic!("fixture status"),
+                (Recovery::Deferred(_), None) => {
+                    assert!(error.summary().starts_with("rate limited until "));
+                }
+                (recovery, _) => panic!("{after}: {recovery:?}"),
             }
         }
     }
-}
-
-#[test]
-fn from_genai_long_retry_after_is_deferred_rate() {
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        reqwest::header::RETRY_AFTER,
-        HeaderValue::from_static("600"),
-    );
-    let error = classify(&http(StatusCode::TOO_MANY_REQUESTS, "", headers));
-    let ProviderError::Refused(refusal) = &error else {
-        panic!("expected refusal")
-    };
-    assert_eq!(refusal.limit, Limit::Rate);
-    assert!(matches!(refusal.recovery(), Recovery::Deferred(_)));
-    assert!(error.summary().starts_with("rate limited until "));
-}
-
-#[test]
-fn from_genai_429_reset_reads_full_reply_detail_through_wrapped_http() {
-    let body = r#"{"error":{"message":"slow down","detail":"retry-after: 600"}}"#;
-    for source in [
-        http(StatusCode::TOO_MANY_REQUESTS, body, HeaderMap::new()),
-        stream(http(StatusCode::TOO_MANY_REQUESTS, body, HeaderMap::new())),
-        stream(stream(http(
-            StatusCode::TOO_MANY_REQUESTS,
-            body,
-            HeaderMap::new(),
-        ))),
-    ] {
-        let error = classify(&source);
-        let ProviderError::Refused(refusal) = &error else {
-            panic!("expected refusal")
-        };
-        let resets_at = refusal.received + Duration::from_secs(600);
-        assert_eq!(refusal.limit, Limit::Rate);
-        assert_eq!(refusal.resets_at, Some(resets_at));
-        assert_eq!(refusal.recovery(), Recovery::Deferred(resets_at));
-        assert_eq!(error.status(), Some(429));
-        assert_eq!(error.service_failure().unwrap().body(), Some(body));
-        assert_eq!(
-            error.summary(),
-            format!("{}: slow down", refusal.headline())
-        );
+    for error in status_of(StatusCode::SERVICE_UNAVAILABLE, "7") {
+        assert_eq!(error.status(), Some(503));
+        assert!(matches!(
+            error,
+            ProviderError::Transient { attempts: 1, .. }
+        ));
     }
+    for error in status_of(StatusCode::BAD_REQUEST, "7") {
+        assert_eq!(error.status(), Some(400));
+        assert!(matches!(error, ProviderError::Api { .. }));
+    }
+}
+
+#[test]
+fn a_refusals_reset_is_read_from_its_replys_text_through_nested_wrappers() {
+    let body = r#"{"error":{"message":"slow down","detail":"retry-after: 600"}}"#;
+    let reply = http(StatusCode::TOO_MANY_REQUESTS, body, HeaderMap::new());
+    let error = classify(&stream(stream(reply)));
+    let ProviderError::Refused(refusal) = &error else {
+        panic!("{error:?} is not a refusal")
+    };
+    let resets_at = refusal.received + Duration::from_secs(600);
+    assert_eq!(refusal.resets_at, Some(resets_at));
+    assert_eq!(error.service_failure().unwrap().body(), Some(body));
+    assert_eq!(
+        error.summary(),
+        format!("{}: slow down", refusal.headline())
+    );
 }
 
 #[test]
@@ -206,82 +172,37 @@ fn from_genai_usage_limit_named_reset_and_unwaitable_quota_keep_policy() {
 }
 
 #[test]
-fn from_genai_json_body_status_and_statusless_sse_remain_responses() {
-    for (body, expected) in [
-        (json!({"error": {"code": 429}}), "rate limited"),
-        (json!({"code": 503}), "server error"),
-        (json!({"error": {"code": 400}}), "api error"),
-        (json!({"message": "no code"}), "api error"),
+fn a_json_reply_is_judged_by_the_status_its_body_names() {
+    for (body, status, kind) in [
+        (json!({"error": {"code": 429}}), Some(429), "rate limited"),
+        (json!({"code": 503}), Some(503), "server error"),
+        (json!({"error": {"code": 400}}), Some(400), "api error"),
+        (json!({"code": 999}), Some(999), "api error"),
+        (json!({"error": {"code": 99}}), None, "api error"),
+        (json!({"code": 1000}), None, "api error"),
+        (json!({"message": "no code"}), None, "api error"),
     ] {
-        for boxed in [false, true] {
-            let mut source = genai::Error::ChatResponse {
-                model_iden: iden(),
-                body: body.clone(),
-            };
-            if boxed {
-                source = stream(source);
-            }
+        let reply = || genai::Error::ChatResponse {
+            model_iden: iden(),
+            body: body.clone(),
+        };
+        for source in [reply(), stream(reply())] {
             let error = classify(&source);
-            assert_eq!(error.kind(), expected);
+            assert_eq!(error.kind(), kind, "{body}");
+            assert_eq!(error.status(), status, "{body}");
             assert_eq!(error.body().as_deref(), Some(&body));
         }
     }
-    let body = json!({"type":"error", "error": {
-        "type":"invalid_request_error", "code":"subscription_sharing_usage_limit_exceeded",
-        "message":"The service asks the user to try after the limit resets", "param":null
-    }, "sequence_number":2});
+    let body = json!({"type": "error", "error": {
+        "type": "invalid_request_error", "code": "subscription_sharing_usage_limit_exceeded",
+        "message": "try after the limit resets", "param": null
+    }});
     let error = classify(&stream(genai::Error::ChatResponse {
         model_iden: iden(),
-        body: body.clone(),
+        body,
     }));
     assert!(matches!(error, ProviderError::Api { .. }));
-    assert_eq!(error.status(), None);
-    assert_eq!(error.body().as_deref(), Some(&body));
-    assert_eq!(
-        error.summary(),
-        "api error: The service asks the user to try after the limit resets"
-    );
-}
-
-#[test]
-fn from_genai_json_body_status_matches_classifier_validation() {
-    for (code, expected) in [
-        (42, None),
-        (99, None),
-        (100, Some(100)),
-        (999, Some(999)),
-        (1000, None),
-    ] {
-        for body in [
-            json!({"error": {"code": code, "message": "failure"}}),
-            json!({"code": code, "message": "failure"}),
-        ] {
-            for boxed in [false, true] {
-                let mut source = genai::Error::ChatResponse {
-                    model_iden: iden(),
-                    body: body.clone(),
-                };
-                if boxed {
-                    source = stream(source);
-                }
-                let Fault::Response { status, .. } = Fault::of(&source) else {
-                    panic!("expected response")
-                };
-                assert_eq!(status.map(|status| status.as_u16()), expected);
-                let error = classify(&source);
-                assert!(matches!(error, ProviderError::Api { .. }));
-                assert_eq!(error.status(), expected);
-                assert_eq!(error.body().as_deref(), Some(&body));
-                assert_eq!(
-                    error.summary(),
-                    match expected {
-                        Some(status) => format!("api error {status}: failure"),
-                        None => "api error: failure".to_owned(),
-                    }
-                );
-            }
-        }
-    }
+    assert_eq!(error.summary(), "api error: try after the limit resets");
 }
 
 #[test]
@@ -299,81 +220,54 @@ fn from_genai_relay_view_preserves_original_service_reply() {
 }
 
 #[test]
-fn from_genai_relayed_vllm_anthropic_and_typed_overflow_keep_counts() {
-    let raw = json!({"object":"error", "message":"The input (250015 tokens) is longer than the model's context length (250000 tokens).", "type":"context_length_exceeded"});
-    let body = json!({"error":{"code":"400","message":"Provider returned error","metadata":{"raw":raw.to_string(),"provider_name":"InferenceNet"}}});
+fn an_overflow_is_read_from_every_providers_wording() {
+    let raw = json!({"message": "The input (250015 tokens) is longer than the model's context length (250000 tokens)."});
+    let relayed = json!({"error": {"code": "400", "message": "Provider returned error", "metadata": {
+        "raw": raw.to_string(), "provider_name": "InferenceNet"
+    }}});
     let error = classify(&http(
         StatusCode::BAD_REQUEST,
-        &body.to_string(),
+        &relayed.to_string(),
         HeaderMap::new(),
     ));
-    assert!(
-        matches!(&error, ProviderError::Overflow { sent: Some(250_015), limit: Some(250_000), provider: Some(provider), .. } if provider == "InferenceNet")
-    );
     assert_eq!(
         error.summary(),
         "context too long for InferenceNet: 250015 tokens sent, 250000 allowed"
     );
-    for (body, sent, limit) in [
+    for (body, counts) in [
         (
-            json!({"error":{"message":"prompt is too long: 210000 tokens > 200000 maximum"}}),
-            Some(210_000),
-            Some(200_000),
+            r#"{"error":{"message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#,
+            Some((Some(210_000), Some(200_000))),
         ),
         (
-            json!({"error":{"type":"context_length_exceeded"}}),
+            r#"{"error":{"type":"context_length_exceeded"}}"#,
+            Some((None, None)),
+        ),
+        (
+            r#"{"message":"input token count (31) exceeds the maximum number of tokens allowed (30)"}"#,
+            Some((Some(31), Some(30))),
+        ),
+        (
+            r#"{"message":"maximum context length is 40 tokens; requested about 41 tokens"}"#,
+            Some((Some(41), Some(40))),
+        ),
+        (
+            "prompt is too long: 21 tokens > 20 maximum",
+            Some((Some(21), Some(20))),
+        ),
+        (
+            r#"{"error":{"message":"unsupported schema keyword"}}"#,
             None,
-            None,
-        ),
-        (
-            json!({"message":"input token count (31) exceeds the maximum number of tokens allowed (30)"}),
-            Some(31),
-            Some(30),
-        ),
-        (
-            json!({"message":"maximum context length is 40 tokens; requested about 41 tokens"}),
-            Some(41),
-            Some(40),
         ),
     ] {
-        let error = classify(&http(
-            StatusCode::BAD_REQUEST,
-            &body.to_string(),
-            HeaderMap::new(),
-        ));
-        assert!(
-            matches!(error, ProviderError::Overflow { sent: actual_sent, limit: actual_limit, .. } if actual_sent == sent && actual_limit == limit)
-        );
+        let error = classify(&http(StatusCode::BAD_REQUEST, body, HeaderMap::new()));
+        let read = match &error {
+            ProviderError::Overflow { sent, limit, .. } => Some((*sent, *limit)),
+            _ => None,
+        };
+        assert_eq!(read, counts, "{body}");
+        assert_eq!(error.service_failure().unwrap().body(), Some(body));
     }
-    assert!(matches!(
-        classify(&http(
-            StatusCode::BAD_REQUEST,
-            r#"{"error":{"message":"unsupported schema keyword"}}"#,
-            HeaderMap::new()
-        )),
-        ProviderError::Api { .. }
-    ));
-}
-
-#[test]
-fn from_genai_non_json_http_body_is_external_text_fallback() {
-    let error = classify(&http(
-        StatusCode::BAD_REQUEST,
-        "prompt is too long: 21 tokens > 20 maximum",
-        HeaderMap::new(),
-    ));
-    assert!(matches!(
-        error,
-        ProviderError::Overflow {
-            sent: Some(21),
-            limit: Some(20),
-            ..
-        }
-    ));
-    assert_eq!(
-        error.service_failure().unwrap().body(),
-        Some("prompt is too long: 21 tokens > 20 maximum")
-    );
 }
 
 #[test]

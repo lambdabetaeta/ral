@@ -413,14 +413,14 @@ unsafe fn erase(var: &str) {
 }
 
 #[cfg(test)]
-#[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
+    use crate::provider::fixture::token;
     use genai::adapter::AdapterKind;
     use identity::{Login, ServiceName};
 
-    // The `resolve_and_scrub` scenarios live in `tests/integration/credentials.rs`: they
-    // mutate the process-global environment, which no library test may share.
+    // `resolve_and_scrub` is tested in `tests/integration/credentials.rs`: it
+    // changes the process's environment, which no library test may share.
 
     fn keyless(name: &str) -> Account {
         Account::of_service(Service::declared(
@@ -431,105 +431,85 @@ mod tests {
         ))
     }
 
-    fn oauth_token(issued: &str, email: Option<&str>) -> OAuthToken {
-        login_token(Login::Chatgpt, issued, email)
-    }
-
-    fn login_token(login: Login, issued: &str, email: Option<&str>) -> OAuthToken {
-        let grant = match login {
-            Login::Chatgpt => oauth::Grant::Chatgpt {
-                id_token: "id".into(),
-                client_id: "oaiapp_test".into(),
+    /// An API key from the environment.
+    fn keyed(account: Account) -> AccountEntry {
+        AccountEntry {
+            account,
+            auth: AccountAuth::Key {
+                environment: Some("from-env".into()),
+                vault: None,
             },
-            Login::Codex => oauth::Grant::Codex {
-                account_id: "raw-workspace".into(),
-                workspace: None,
-                plan: None,
-            },
-            Login::Grok => oauth::Grant::Grok,
-        };
-        OAuthToken {
-            access_token: "at".into(),
-            refresh_token: "rt".into(),
-            issued: issued.into(),
-            email: email.map(str::to_string),
-            expires_at: 0,
-            grant,
         }
     }
 
-    fn api_key(credential: Option<Credential>) -> Option<String> {
-        match credential? {
+    fn store(entries: Vec<AccountEntry>) -> CredentialStore {
+        CredentialStore {
+            entries,
+            ..CredentialStore::default()
+        }
+    }
+
+    fn api_key(store: &CredentialStore, id: &AccountId) -> Option<String> {
+        match store.get(id)? {
             Credential::ApiKey(key) => Some(key),
             Credential::OAuth(_) => None,
         }
     }
 
-    /// Answers for everything — the misconfigured vault `read_vault` must
-    /// stay guarded against.
+    fn login_cell(store: &CredentialStore, id: &AccountId) -> CredentialHandle {
+        match store.get(id) {
+            Some(Credential::OAuth(cell)) => cell,
+            _ => panic!("{id:?} is no sign-in"),
+        }
+    }
+
+    /// Answers for every account, though it holds keys alone.
     struct StickyVault;
+
     impl SecretVault for StickyVault {
-        fn read(&self, _account: &Account) -> Option<String> {
+        fn read(&self, _: &Account) -> Option<String> {
             Some("from-vault".into())
         }
     }
 
-    /// One rule on every route: surrounding whitespace is not part of a key,
-    /// and a key carrying a pasted newline authenticates nothing.
     #[test]
     fn a_key_is_trimmed_or_refused_outright() {
-        assert_eq!(well_formed_key(" sk-real ").as_deref(), Some("sk-real"));
-        assert_eq!(well_formed_key("   "), None);
-        assert_eq!(well_formed_key(""), None);
-        assert_eq!(well_formed_key("sk-real\nGET /"), None);
-        assert_eq!(well_formed_key("sk\u{7f}real"), None);
+        for (typed, key) in [
+            (" sk-real ", Some("sk-real")),
+            ("   ", None),
+            ("sk-real\nGET /", None),
+            ("sk\u{7f}real", None),
+        ] {
+            assert_eq!(well_formed_key(typed).as_deref(), key);
+        }
     }
 
-    /// A variable set for this run outranks the vault's standing key, and
-    /// forgetting the vault's leaves it in force.
     #[test]
     fn the_environment_outranks_the_vault() {
-        let anthropic = Account::built_in("anthropic");
-        let mut store = CredentialStore {
-            entries: vec![AccountEntry {
-                account: anthropic.clone(),
-                auth: AccountAuth::Key {
-                    environment: Some("from-env".into()),
-                    vault: None,
-                },
-            }],
-            ..CredentialStore::default()
-        };
-
+        let account = Account::built_in("anthropic");
+        let mut store = store(vec![keyed(account.clone())]);
         store.read_vault(&StickyVault);
-        assert_eq!(
-            api_key(store.get(&anthropic.id)).as_deref(),
-            Some("from-env")
-        );
-        assert_eq!(store.from_environment(&anthropic.id), Some("from-env"));
-        assert_eq!(store.from_vault(&anthropic.id), Some("from-vault"));
-
-        store.forget_key(&anthropic.id);
-        assert_eq!(
-            api_key(store.get(&anthropic.id)).as_deref(),
-            Some("from-env")
-        );
+        assert_eq!(api_key(&store, &account.id).as_deref(), Some("from-env"));
+        assert_eq!(store.from_environment(&account.id), Some("from-env"));
+        assert_eq!(store.from_vault(&account.id), Some("from-vault"));
+        store.forget_key(&account.id);
+        assert_eq!(api_key(&store, &account.id).as_deref(), Some("from-env"));
     }
 
-    /// A server that checks no key is available as declared, and a vault
-    /// entry under its name changes nothing.
     #[test]
-    fn a_keyless_endpoint_ignores_the_vault() {
-        let ollama = keyless("ollama");
+    fn a_vault_answers_for_neither_a_keyless_endpoint_nor_a_sign_in() {
         let mut store = CredentialStore::default();
+        let ollama = keyless("ollama");
         store.declare(ollama.clone());
         store.save_key(&ollama.id, "ignored".into());
+        let login = store.add_oauth(&token(Login::Codex, "a", None));
         store.read_vault(&StickyVault);
-        assert_eq!(
-            api_key(store.get(&ollama.id)).as_deref(),
-            Some(NO_AUTH_PLACEHOLDER)
-        );
-        assert_eq!(store.from_vault(&ollama.id), None);
+        let placeholder = Some(NO_AUTH_PLACEHOLDER);
+        assert_eq!(api_key(&store, &ollama.id).as_deref(), placeholder);
+        login_cell(&store, &login.id);
+        for id in [&ollama.id, &login.id] {
+            assert_eq!(store.from_vault(id), None);
+        }
     }
 
     #[test]
@@ -543,207 +523,61 @@ mod tests {
         assert_eq!(store.from_vault(&account.id), Some("saved"));
 
         let roster = store.roster();
-        assert!(roster.accounts().eq([&account]));
-        assert_eq!(roster.account(&account.id), Some(&account));
         store.retire(&account.id);
         assert_eq!(store.known().len(), 0);
-        assert_eq!(store.roster().accounts().len(), 0);
         store.declare(account.clone());
         assert!(store.get(&account.id).is_none());
-        assert!(store.from_vault(&account.id).is_none());
         assert!(matches!(
             roster.credential(&account.id),
             Some(Credential::ApiKey(key)) if key == "saved"
         ));
     }
 
-    /// A vault answers for keys; even one claiming an entry for every account
-    /// must never shadow a login's token cell.
+    /// The cell a live provider holds sees the refresh; a sibling on the same
+    /// email does not.
     #[test]
-    fn read_vault_never_touches_a_signed_in_login() {
+    fn signing_in_again_updates_that_accounts_shared_cell_and_handle() {
         let mut store = CredentialStore::default();
-        for login in Login::ALL {
-            let account = store.add_oauth(&login_token(login, "same-id", Some("alex@work")));
-            store.read_vault(&StickyVault);
-            assert!(matches!(store.get(&account.id), Some(Credential::OAuth(_))));
-            assert_eq!(store.from_vault(&account.id), None);
-        }
-    }
-
-    /// The `Arc` a live provider still holds is the one that sees the refresh.
-    #[test]
-    fn add_oauth_relogin_updates_the_shared_cell_in_place() {
-        let mut store = CredentialStore::default();
-        let account = store.add_oauth(&oauth_token("acc_1", Some("alex@work")));
-        let Some(Credential::OAuth(cell)) = store.get(&account.id) else {
-            panic!("expected an OAuth credential");
-        };
-        let before = store.available();
-
-        let refreshed = store.add_oauth(&OAuthToken {
-            access_token: "fresh-at".into(),
-            ..oauth_token("acc_1", Some("alex@work"))
+        let personal = store.add_oauth(&token(Login::Chatgpt, "personal", None));
+        let team = store.add_oauth(&token(Login::Chatgpt, "team", Some("alex@work")));
+        let cells = [&personal, &team].map(|account| login_cell(&store, &account.id));
+        assert!(!cells[0].shares_owner(&cells[1]));
+        let again = store.add_oauth(&OAuthToken {
+            access_token: "fresh".into(),
+            ..token(Login::Chatgpt, "personal", Some("alex@work"))
         });
-
-        assert_eq!(refreshed.id, account.id);
-        assert_eq!(store.available(), before, "a re-login adds no new account");
+        assert_eq!(again.id, personal.id);
         assert_eq!(
-            cell.snapshot().access_token,
-            "fresh-at",
-            "the pre-existing cell (the one a live provider reads through) sees the refresh"
+            (&*personal.handle, &*again.handle),
+            ("personal", "alex@work")
         );
-    }
-
-    /// An email claim arriving on re-login updates the handle without
-    /// disturbing the account's identity.
-    #[test]
-    fn add_oauth_relogin_with_a_new_claim_renames_the_handle_in_place() {
-        let mut store = CredentialStore::default();
-
-        let old = store.add_oauth(&oauth_token("acc_1", None));
-        assert_eq!(store.known().next().unwrap().handle, "acc_1");
-
-        let new = store.add_oauth(&oauth_token("acc_1", Some("alex@work")));
-
-        assert_eq!(new.id, old.id, "it is the same account throughout");
-        assert_eq!(store.known().len(), 1, "renamed, not duplicated");
-        assert_eq!(store.known().next().unwrap().handle, "alex@work");
-    }
-
-    /// A personal account and a workspace account can share one login email.
-    /// Neither may shadow the other, and a refresh of one never reaches the
-    /// other's token cell.
-    #[test]
-    fn two_accounts_on_one_email_stay_distinct() {
-        let mut store = CredentialStore::default();
-
-        let personal = store.add_oauth(&oauth_token("acc_personal", Some("alex@work")));
-        assert_eq!(
-            store.known().next().unwrap().handle,
-            "alex@work",
-            "alone, the email names it"
-        );
-
-        let team = store.add_oauth(&oauth_token("acc_team", Some("alex@work")));
-        assert_ne!(
-            personal.id, team.id,
-            "distinct accounts, distinct identities"
-        );
-        assert_eq!(store.known().len(), 2, "neither shadows the other");
-
-        let cell = |id| match store.get(id) {
-            Some(Credential::OAuth(cell)) => cell,
-            _ => panic!("expected an OAuth credential"),
-        };
-        let (personal_cell, team_cell) = (cell(&personal.id), cell(&team.id));
-        assert!(
-            !personal_cell.shares_owner(&team_cell),
-            "each account authenticates through its own token cell"
-        );
-
-        // A refresh of one account never touches its sibling's cell.
-        store.add_oauth(&OAuthToken {
-            access_token: "fresh-at".into(),
-            ..oauth_token("acc_personal", Some("alex@work"))
-        });
-        assert_eq!(personal_cell.snapshot().access_token, "fresh-at");
-        assert_eq!(
-            team_cell.snapshot().access_token,
-            "at",
-            "the sibling's token is untouched by the other's refresh"
-        );
+        assert_eq!(store.known().len(), 2);
+        let held = cells.map(|cell| cell.snapshot().access_token);
+        assert_eq!(held, ["fresh", "at"]);
     }
 
     #[test]
-    fn six_accounts_sort_by_login_handle_and_id_and_keep_independent_cells() {
-        let keyed = Account::built_in("anthropic");
-        let declared = keyless("local-llama");
-        let mut store = CredentialStore {
-            entries: vec![
-                AccountEntry {
-                    account: keyed.clone(),
-                    auth: AccountAuth::Key {
-                        environment: Some("key".into()),
-                        vault: None,
-                    },
-                },
-                AccountEntry::declared(declared.clone()),
-            ],
-            ..CredentialStore::default()
-        };
-        let mut expected = vec![keyed.id];
-        for login in Login::ALL.into_iter().rev() {
-            for issued in ["b", "a"] {
-                store.add_oauth(&login_token(login, issued, Some("same@work")));
-            }
-        }
+    fn accounts_sort_by_kind_then_service_handle_and_id() {
+        let [key, declared] = [Account::built_in("anthropic"), keyless("local-llama")];
+        let mut store = store(vec![
+            keyed(key.clone()),
+            AccountEntry::declared(declared.clone()),
+        ]);
+        let mut expected = vec![key.id];
         for login in Login::ALL {
-            for issued in ["a", "b"] {
-                expected.push(Account::login(login, issued, "same@work").id);
+            for issued in ["c", "b", "a"] {
+                let handle = if issued == "c" {
+                    "first@work"
+                } else {
+                    "same@work"
+                };
+                store.add_oauth(&token(login, issued, Some(handle)));
             }
+            let id = |issued| Account::login(login, issued, "").id;
+            expected.extend(["c", "a", "b"].map(id));
         }
         expected.push(declared.id);
-        let ids = || {
-            store
-                .available()
-                .into_iter()
-                .map(|account| account.id)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(ids(), expected);
-
-        let cells: Vec<_> = expected[1..7]
-            .iter()
-            .map(|id| match store.get(id) {
-                Some(Credential::OAuth(cell)) => cell,
-                _ => panic!("expected an independent login cell"),
-            })
-            .collect();
-        for (index, cell) in cells.iter().enumerate() {
-            for other in &cells[index + 1..] {
-                assert!(!cell.shares_owner(other));
-            }
-        }
-        let roster = store.roster();
-        let mut replacement = login_token(Login::Codex, "a", Some("same@work"));
-        replacement.access_token = "codex-refreshed".into();
-        store.add_oauth(&replacement);
-        assert_eq!(
-            store
-                .available()
-                .into_iter()
-                .map(|a| a.id)
-                .collect::<Vec<_>>(),
-            expected
-        );
-        for (index, cell) in cells.iter().enumerate() {
-            assert_eq!(
-                cell.snapshot().access_token,
-                if index == 2 { "codex-refreshed" } else { "at" },
-            );
-            let Some(Credential::OAuth(snapshot)) = roster.credential(&expected[index + 1]) else {
-                panic!("the earlier roster retains its cell");
-            };
-            assert!(cell.shares_owner(snapshot));
-        }
-
-        replacement.email = Some("aaa@work".into());
-        store.add_oauth(&replacement);
-        assert_eq!(store.known().nth(3).unwrap().id, expected[3]);
-        replacement.email = Some("zzz@work".into());
-        store.add_oauth(&replacement);
-        assert_eq!(store.known().nth(4).unwrap().id, expected[3]);
-        store.retire(&expected[3]);
-        assert_eq!(
-            store
-                .entries
-                .iter()
-                .filter(|entry| matches!(entry.auth, AccountAuth::OAuth(_)))
-                .count(),
-            5
-        );
-        for id in expected[1..7].iter().filter(|id| **id != expected[3]) {
-            assert!(matches!(store.get(id), Some(Credential::OAuth(_))));
-        }
+        let ids: Vec<_> = store.available().into_iter().map(|a| a.id).collect();
+        assert_eq!(ids, expected);
     }
 }

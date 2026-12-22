@@ -129,56 +129,29 @@ where
 mod tests {
     use super::*;
     use exarch::provider::models::{ListFailure, Listed, ProviderEndpoint};
-    use std::sync::Arc;
 
-    fn fam(name: &str) -> Account {
-        let service = identity::built_in_services()
-            .into_iter()
-            .find(|service| service.name.as_str() == name)
-            .unwrap_or_else(|| panic!("no built-in service named {name}"));
-        Account::of_service(service)
-    }
-
-    type Lists = BTreeMap<AccountId, Result<Vec<Listed>, ListFailure>>;
-
+    /// Lists a model for `anthropic` alone.
     #[derive(Clone)]
-    struct FakeSource {
-        lists: Arc<Mutex<Lists>>,
-    }
+    struct Anthropic;
 
-    impl FakeSource {
-        fn new(lists: Lists) -> Self {
-            Self {
-                lists: Arc::new(Mutex::new(lists)),
+    impl ModelSource for Anthropic {
+        fn list(&self, id: &AccountId) -> Result<Vec<Listed>, ListFailure> {
+            if id.as_str() == "anthropic" {
+                Ok(vec![Listed::bare("model-a")])
+            } else {
+                Err(ListFailure::Request("network down".into()))
             }
         }
-    }
 
-    impl ModelSource for FakeSource {
-        fn list(&self, id: &AccountId) -> Result<Vec<Listed>, ListFailure> {
-            self.lists
-                .lock_ignore_poison()
-                .get(id)
-                .cloned()
-                .unwrap_or_else(|| Err(ListFailure::Request("no fake list".into())))
-        }
-
-        fn endpoints(&self, _model: &str) -> Result<Vec<ProviderEndpoint>, String> {
-            Err("not exercised by these tests".into())
+        fn endpoints(&self, _: &str) -> Result<Vec<ProviderEndpoint>, String> {
+            unreachable!("only listings are asked for")
         }
     }
 
-    fn one(id: AccountId, models: &[&str]) -> Lists {
-        let mut m = BTreeMap::new();
-        m.insert(id, Ok(models.iter().map(|m| Listed::bare(*m)).collect()));
-        m
-    }
-
-    fn model_names(choice: &ProviderChoice) -> Option<Vec<String>> {
-        match &choice.models {
-            Models::Listed { choices } => Some(choices.iter().map(|m| m.name.clone()).collect()),
-            Models::Loading | Models::Failed { .. } => None,
-        }
+    fn accounts() -> [Account; 2] {
+        let named = |name| identity::ServiceName::declared(name).unwrap();
+        ["anthropic", "deepseek"]
+            .map(|name| Account::of_service(identity::built_in(&named(name)).unwrap()))
     }
 
     #[test]
@@ -198,54 +171,28 @@ mod tests {
     }
 
     #[test]
-    fn menu_with_nothing_cached_is_loading() {
-        let mut catalog = ModelCatalog::memo_only(FakeSource::new(Lists::new()));
-        let available = [fam("anthropic")];
+    fn a_menu_loads_until_a_refresh_lists_or_says_why_not() {
+        let mut catalog = ModelCatalog::memo_only(Anthropic);
+        let menu = menu_from(&accounts(), &mut catalog, &BTreeMap::new());
+        let loading = |choice: &ProviderChoice| matches!(choice.models, Models::Loading);
+        assert_eq!(menu.providers.len(), 2);
+        assert!(menu.providers.iter().all(loading));
 
-        let menu = menu_from(&available, &mut catalog, &BTreeMap::new());
-
-        assert_eq!(menu.providers.len(), 1);
-        assert!(matches!(menu.providers[0].models, Models::Loading));
-    }
-
-    #[test]
-    fn refresh_menu_folds_fetched_lists_in_and_serves_them() {
-        let account = Account::login(
-            exarch::provider::identity::Login::Chatgpt,
-            "work-account",
-            "work-account",
-        );
-        let source = FakeSource::new(one(account.id.clone(), &["model-a"]));
-        let catalog = Mutex::new(ModelCatalog::memo_only(source));
-
-        let menu = refresh_menu_for(std::slice::from_ref(&account), &catalog);
-
-        assert_eq!(
-            model_names(&menu.providers[0]),
-            Some(vec!["model-a".to_string()])
-        );
-        assert_eq!(
-            catalog.lock_ignore_poison().cached(&account.id),
-            Some(vec!["model-a".to_string()])
-        );
-    }
-
-    #[test]
-    fn refresh_menu_leaves_a_failed_fetch_uncached_and_says_why() {
-        let deepseek = fam("deepseek");
-        let mut lists = Lists::new();
-        lists.insert(
-            deepseek.id.clone(),
-            Err(ListFailure::Request("network down".into())),
-        );
-        let catalog = Mutex::new(ModelCatalog::memo_only(FakeSource::new(lists)));
-
-        let menu = refresh_menu_for(std::slice::from_ref(&deepseek), &catalog);
-
+        let catalog = Mutex::new(catalog);
+        let menu = refresh_menu_for(&accounts(), &catalog);
+        let [listed, failed] = &menu.providers[..] else {
+            panic!("a choice for each account")
+        };
         assert!(matches!(
-            &menu.providers[0].models,
+            &listed.models,
+            Models::Listed { choices } if choices.len() == 1 && choices[0].name == "model-a"
+        ));
+        assert!(matches!(
+            &failed.models,
             Models::Failed { reason } if reason == "network down"
         ));
-        assert_eq!(catalog.lock_ignore_poison().cached(&deepseek.id), None);
+        let mut catalog = catalog.lock_ignore_poison();
+        let cached = accounts().map(|account| catalog.cached(&account.id));
+        assert_eq!(cached, [Some(vec!["model-a".to_owned()]), None]);
     }
 }

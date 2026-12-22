@@ -231,8 +231,7 @@ mod tests {
             }
             // A host folder a user could share: outside the guest's own prefixes.
             let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("letter.docx");
-            assert!(!admits(FsOp::Read, &host), "{host:?} must not be readable");
-            assert!(!admits(FsOp::Write, &host), "{host:?} must not be writable");
+            assert!(!admits(FsOp::Read, &host) && !admits(FsOp::Write, &host));
         });
     }
 
@@ -321,30 +320,18 @@ mod tests {
         use guest_abi::mounts::FolderName;
         use vm_manager::Share;
 
-        let dir = tempfile::tempdir().expect("workshop");
-        let writable = dir.path().join("Letters");
-        let readonly = dir.path().join("Archive");
-        std::fs::create_dir(&writable).expect("writable");
-        std::fs::create_dir(&readonly).expect("readonly");
-
-        let scratch = Scratch::for_test(exarch::app::SYNOD, "synod-host-stack").expect("scratch");
-        let mut shared = Shared::new();
-        shared.insert(
-            FolderName::new("Letters".into()).unwrap(),
-            Share {
-                folder: writable.clone(),
-                read_only: false,
-            },
-        );
-        shared.insert(
-            FolderName::new("Archive".into()).unwrap(),
-            Share {
-                folder: readonly.clone(),
-                read_only: true,
-            },
-        );
-
-        let (stack, _cwd) = host_stack(&shared, &scratch).expect("host stack resolves");
+        let dir = tempfile::tempdir().unwrap();
+        let folders = [("Letters", false), ("Archive", true)];
+        let shared: Shared = (folders.into_iter())
+            .map(|(name, read_only)| {
+                let folder = dir.path().join(name);
+                std::fs::create_dir(&folder).unwrap();
+                let name = FolderName::new(name.into()).unwrap();
+                (name, Share { folder, read_only })
+            })
+            .collect();
+        let scratch = Scratch::for_test(exarch::app::SYNOD, "synod-host-stack").unwrap();
+        let (stack, _cwd) = host_stack(&shared, &scratch).unwrap();
         assert_eq!(stack.gpu(), Some(Gpu::Withheld));
         assert_eq!(stack.net(), Some(Net::Offline));
         assert!(!stack.permits(Flag::Shell(ShellVerb::Detach)));
@@ -356,9 +343,10 @@ mod tests {
         let admits = |op, path: &Path| {
             stack.admits_fs(runtime.baseline(), op, &ral_core::test_helper::trace(path))
         };
-        assert!(admits(FsOp::Read, &writable.join("note.txt")));
-        assert!(admits(FsOp::Write, &writable.join("note.txt")));
-        assert!(admits(FsOp::Read, &readonly.join("old.txt")));
-        assert!(!admits(FsOp::Write, &readonly.join("old.txt")));
+        for share in shared.values() {
+            let file = share.folder.join("note.txt");
+            assert!(admits(FsOp::Read, &file));
+            assert_eq!(admits(FsOp::Write, &file), !share.read_only);
+        }
     }
 }

@@ -144,62 +144,23 @@ mod tests {
     const GATEWAY: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 2);
 
     #[test]
-    fn the_environment_names_each_variable_once() {
-        for gateway in [None, Some(GATEWAY)] {
+    fn an_environment_sets_each_variable_once_and_a_proxy_only_with_a_network() {
+        for (gateway, proxy) in [(None, None), (Some(GATEWAY), Some("http://10.0.2.2:3128"))] {
             let env = environment(gateway);
-            let mut names: Vec<_> = env.iter().map(|(name, _)| *name).collect();
-            names.sort_unstable();
-            let given = names.len();
-            names.dedup();
-            assert_eq!(names.len(), given, "a variable is set twice ({gateway:?})");
-            assert!(
-                env.iter().all(|(_, value)| !value.is_empty()),
-                "an empty value is not a setting ({gateway:?})"
-            );
+            let named: std::collections::BTreeMap<_, _> =
+                env.iter().map(|(name, value)| (*name, &**value)).collect();
+            assert_eq!(named.len(), env.len(), "a variable is set twice");
+            assert!(named.values().all(|value| !value.is_empty()));
+            assert!(named["PATH"].split(':').all(|dir| dir.starts_with('/')));
+            for name in ["HTTPS_PROXY", "https_proxy"] {
+                assert_eq!(named.get(name).copied(), proxy);
+            }
+            for name in ["NO_PROXY", "no_proxy"] {
+                assert_eq!(named.contains_key(name), gateway.is_some());
+            }
+            for name in ["HTTP_PROXY", "http_proxy"] {
+                assert!(!named.contains_key(name), "plain HTTP is never proxied");
+            }
         }
-    }
-
-    #[test]
-    fn every_path_entry_is_absolute() {
-        let path = environment(None)
-            .into_iter()
-            .find_map(|(name, value)| (name == "PATH").then_some(value))
-            .expect("the engine is given a PATH");
-        assert!(
-            path.split(':').all(|dir| dir.starts_with('/')),
-            "PATH carries a relative entry: {path}"
-        );
-    }
-
-    #[test]
-    fn proxy_variables_are_conditional_on_networked() {
-        let names = ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"];
-        let unnetworked = environment(None);
-        assert!(
-            names
-                .iter()
-                .all(|name| unnetworked.iter().all(|(n, _)| n != name)),
-            "an un-networked boot has no proxy to point at"
-        );
-
-        let networked = environment(Some(GATEWAY));
-        for name in names {
-            assert!(
-                networked.iter().any(|(n, _)| *n == name),
-                "a networked boot is missing {name}"
-            );
-        }
-        assert!(
-            networked
-                .iter()
-                .any(|(n, v)| *n == "HTTPS_PROXY" && v == "http://10.0.2.2:3128"),
-            "HTTPS_PROXY does not name the gateway's proxy"
-        );
-        assert!(
-            networked
-                .iter()
-                .all(|(n, _)| *n != "HTTP_PROXY" && *n != "http_proxy"),
-            "HTTP_PROXY is deliberately never set"
-        );
     }
 }

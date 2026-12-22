@@ -95,39 +95,29 @@ pub(super) fn tool_defs(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::Toolset;
-    use genai::chat::ChatRole;
-    use genai::chat::ToolName;
-
-    fn searching(search: bool) -> Request<'static> {
-        Request {
-            system: "",
-            transcript: &[],
-            tools: Toolset::default(),
-            search,
-        }
-    }
+    use crate::provider::{Account, Login, Toolset, scripted_service};
+    use genai::chat::{ChatRole, ToolName};
 
     #[test]
     fn anthropic_marks_the_system_prompt_and_the_last_two_messages() {
-        let transcript = vec![
-            ChatMessage::user("one"),
-            ChatMessage::user("two"),
-            ChatMessage::user("three"),
-        ];
-        let request = manufacture(AdapterKind::Anthropic, "SYS", &transcript, &[]).into_request();
-        assert!(request.system.is_none());
-        assert_eq!(request.messages[0].role, ChatRole::System);
-        let marked = |index: usize| {
-            request.messages[index]
-                .options
-                .as_ref()
-                .and_then(|options| options.cache_control.clone())
-        };
-        assert_eq!(marked(0), Some(CacheControl::Ephemeral));
-        assert_eq!(marked(1), None);
-        assert_eq!(marked(2), Some(CacheControl::Ephemeral));
-        assert_eq!(marked(3), Some(CacheControl::Ephemeral));
+        for (messages, marks) in [
+            (&["one", "two", "three"][..], &[true, false, true, true][..]),
+            (&["one"], &[true, true]),
+        ] {
+            let transcript: Vec<_> = messages.iter().map(|m| ChatMessage::user(*m)).collect();
+            let request = manufacture(AdapterKind::Anthropic, "SYS", &transcript, &[]);
+            let request = request.into_request();
+            assert!(request.system.is_none());
+            assert_eq!(request.messages[0].role, ChatRole::System);
+            let marked = |message: &ChatMessage| {
+                let options = message.options.as_ref()?;
+                options.cache_control.clone()
+            };
+            let ephemeral = |mark: &bool| mark.then_some(CacheControl::Ephemeral);
+            let expected: Vec<_> = marks.iter().map(ephemeral).collect();
+            let marked: Vec<_> = request.messages.iter().map(marked).collect();
+            assert_eq!(marked, expected);
+        }
     }
 
     #[test]
@@ -140,123 +130,60 @@ mod tests {
 
     #[test]
     fn manufacture_leaves_the_source_messages_untouched() {
-        let source = vec![ChatMessage::user("one"), ChatMessage::user("two")];
-        let transcript = source.clone();
+        let transcript = vec![ChatMessage::user("one"), ChatMessage::user("two")];
         let _ = manufacture(AdapterKind::Anthropic, "SYS", &transcript, &[]);
-        assert!(source.iter().all(|message| message.options.is_none()));
         assert!(transcript.iter().all(|message| message.options.is_none()));
     }
 
-    /// The degenerate last-two: a one-message transcript leaves the system
-    /// prompt and that message both marked, and no third breakpoint invented.
     #[test]
-    fn a_single_message_transcript_marks_the_system_prompt_and_itself() {
-        let transcript = vec![ChatMessage::user("one")];
-        let request = manufacture(AdapterKind::Anthropic, "SYS", &transcript, &[]).into_request();
-        assert_eq!(request.messages.len(), 2);
-        assert!(
-            request
-                .messages
-                .iter()
-                .all(|message| message.options.is_some())
-        );
-    }
-
-    #[test]
-    fn codex_enables_external_access_only_on_responses() {
-        let policy = crate::provider::Login::Codex.service().hosted_search;
-        assert_eq!(policy, HostedSearch::ExternalAccess);
-        let tools = tool_defs(AdapterKind::OpenAIResp, policy, searching(true));
-        assert_eq!(tools.len(), 1);
-        assert_eq!(tools[0].name, ToolName::WebSearch);
-        assert_eq!(
-            tools[0].config,
-            Some(ToolConfig::Custom(
-                serde_json::json!({"external_web_access": true})
-            )),
-        );
-        for adapter in [AdapterKind::Anthropic, AdapterKind::Gemini] {
-            let tools = tool_defs(adapter, policy, searching(true));
-            assert_eq!(tools.len(), 1);
-            assert_eq!(tools[0].name, ToolName::WebSearch);
-            assert_eq!(tools[0].config, None);
+    fn hosted_search_follows_the_service_and_the_adapter() {
+        use AdapterKind as A;
+        enum Offer {
+            Nothing,
+            Search,
+            External,
         }
-    }
-
-    #[test]
-    fn declared_protocols_and_scripted_service_grant_no_hosted_search() {
-        use crate::provider::{Auth, Service, ServiceName, scripted_service};
-
-        for adapter in [AdapterKind::OpenAIResp, AdapterKind::Anthropic] {
-            let service = Service::declared(
-                ServiceName::declared("local").unwrap(),
-                "https://local.example/v1/".into(),
-                adapter,
-                Auth::Keyless,
-            );
-            assert_eq!(service.hosted_search, HostedSearch::None);
-            assert!(tool_defs(adapter, service.hosted_search, searching(true)).is_empty());
-        }
-        let service = scripted_service();
-        assert!(
-            tool_defs(
-                service.model_protocol.default_adapter(),
-                service.hosted_search,
-                searching(true),
-            )
-            .is_empty()
-        );
-    }
-
-    #[test]
-    fn first_party_hosted_search_is_preserved() {
-        use crate::provider::Account;
-
-        for name in ["openai", "anthropic", "gemini", "openai-chatgpt"] {
-            let service = Account::built_in(name).service;
-            assert_eq!(service.hosted_search, HostedSearch::Native);
-            let adapter = service.model_protocol.default_adapter();
-            let tools = tool_defs(adapter, service.hosted_search, searching(true));
-            assert_eq!(tools.len(), 1, "{name}");
-            assert_eq!(tools[0].name, ToolName::WebSearch);
-            assert_eq!(tools[0].config, None);
-            assert!(tool_defs(adapter, service.hosted_search, searching(false)).is_empty());
-        }
-    }
-
-    #[test]
-    fn unavailable_services_never_send_hosted_search() {
-        for name in [
-            "openrouter",
-            "deepseek",
-            "opencode-zen",
-            "opencode-go",
-            "xai",
-            "qwen",
-            "xai-grok",
+        use Offer::{External, Nothing, Search};
+        let named = |name| Account::built_in(name).service;
+        for (service, adapter, offered) in [
+            (named("openai"), A::OpenAIResp, Search),
+            (named("openai"), A::OpenAI, Nothing),
+            (named("anthropic"), A::Anthropic, Search),
+            (named("gemini"), A::Gemini, Search),
+            (Login::Chatgpt.service(), A::OpenAIResp, Search),
+            (Login::Codex.service(), A::OpenAIResp, External),
+            (Login::Codex.service(), A::Anthropic, Search),
+            (Login::Codex.service(), A::Xai, Nothing),
+            (Login::Grok.service(), A::Xai, Nothing),
+            (named("openrouter"), A::OpenAIResp, Nothing),
+            (named("opencode-zen"), A::Anthropic, Nothing),
+            (named("opencode-go"), A::OpenAIResp, Nothing),
+            (named("deepseek"), A::Anthropic, Nothing),
+            (named("xai"), A::OpenAIResp, Nothing),
+            (named("qwen"), A::OpenAIResp, Nothing),
+            (Account::declared("local").service, A::Anthropic, Nothing),
+            (scripted_service(), A::OpenAIResp, Nothing),
         ] {
-            let service = crate::provider::Account::built_in(name).service;
-            assert_eq!(service.hosted_search, HostedSearch::None);
-            for adapter in [
-                AdapterKind::OpenAIResp,
-                AdapterKind::Anthropic,
-                AdapterKind::Gemini,
-            ] {
-                assert!(tool_defs(adapter, service.hosted_search, searching(true)).is_empty());
-            }
-        }
-    }
-
-    #[test]
-    fn unsupported_adapters_get_no_search_tool() {
-        for adapter in [AdapterKind::OpenAI, AdapterKind::Xai] {
-            for policy in [
-                HostedSearch::None,
-                HostedSearch::Native,
-                HostedSearch::ExternalAccess,
-            ] {
-                assert!(tool_defs(adapter, policy, searching(true)).is_empty());
-            }
+            let tools = |search| {
+                let request = Request {
+                    system: "",
+                    transcript: &[],
+                    tools: Toolset::default(),
+                    search,
+                };
+                tool_defs(adapter, service.hosted_search, request)
+            };
+            let external = serde_json::json!({ "external_web_access": true });
+            let expected = match offered {
+                Nothing => vec![],
+                Search => vec![(ToolName::WebSearch, None)],
+                External => vec![(ToolName::WebSearch, Some(ToolConfig::Custom(external)))],
+            };
+            let found: Vec<_> = (tools(true).into_iter())
+                .map(|tool| (tool.name, tool.config))
+                .collect();
+            assert_eq!(found, expected, "{:?} {adapter:?}", service.name);
+            assert!(tools(false).is_empty());
         }
     }
 }

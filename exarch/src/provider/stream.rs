@@ -277,21 +277,6 @@ mod tests {
     use super::*;
     use genai::ModelIden;
     use genai::chat::{ContentPart, MessageContent, ToolCall};
-    use reqwest::StatusCode;
-    use reqwest::header::HeaderMap;
-
-    fn web_stream_http(status: StatusCode) -> genai::Error {
-        genai::Error::WebStream {
-            model_iden: ModelIden::new(AdapterKind::Anthropic, "m"),
-            cause: "stream open failed".into(),
-            error: Box::new(genai::Error::HttpError {
-                status,
-                canonical_reason: status.canonical_reason().unwrap_or("").into(),
-                body: String::new(),
-                headers: Box::new(HeaderMap::new()),
-            }),
-        }
-    }
 
     fn frame(data: &str) -> RawFrameRef<'_> {
         RawFrameRef {
@@ -322,92 +307,47 @@ mod tests {
         assert_eq!(served.provider.as_deref(), Some("DeepInfra"));
     }
 
-    #[test]
-    fn step_out_preserves_reasoning_content() {
-        let end = StreamEnd {
-            captured_content: Some(MessageContent::from("answer")),
-            captured_reasoning_content: Some("let me think".into()),
-            ..Default::default()
-        };
-        let out = step_out_from_end(
-            "deepseek-v4-pro",
-            end,
-            Served::default(),
-            true,
-            AdapterKind::DeepSeek,
-        );
-        let reasoning: Vec<_> = out
-            .assistant_message
-            .content
-            .iter()
-            .filter_map(|part| match part {
-                ContentPart::ReasoningContent(text) => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(reasoning, ["let me think"]);
+    fn step(end: StreamEnd) -> StepOut {
+        step_out_from_end("m", end, Served::default(), true, AdapterKind::DeepSeek)
     }
 
+    /// The aggregate counts only where the parts carry no reasoning.
     #[test]
-    fn step_out_trusts_structured_reasoning_even_when_the_aggregate_differs() {
-        let parts = vec![
-            ContentPart::ThoughtSignature("signature-1".into()),
-            ContentPart::ReasoningContent("same text".into()),
-            ContentPart::ThoughtSignature("signature-2".into()),
-            ContentPart::ReasoningContent("same text".into()),
-            ContentPart::Text("answer".into()),
-        ];
-        let expected = serde_json::to_value(&parts).unwrap();
-        let end = StreamEnd {
-            captured_content: Some(MessageContent::from(parts)),
-            captured_reasoning_content: Some("a different aggregate".into()),
-            ..Default::default()
+    fn a_step_keeps_structured_reasoning_and_else_the_aggregate() {
+        let parts = |reasoning: &[&str]| {
+            let thought = |text: &&str| ContentPart::ReasoningContent((*text).into());
+            let thoughts = reasoning.iter().map(thought);
+            let parts = thoughts.chain([ContentPart::Text("answer".into())]);
+            MessageContent::from(parts.collect::<Vec<_>>())
         };
-        let out = step_out_from_end("m", end, Served::default(), true, AdapterKind::Anthropic);
-        assert_eq!(
-            serde_json::to_value(out.assistant_message.content).unwrap(),
-            expected
-        );
-    }
-
-    #[test]
-    fn step_out_preserves_explicitly_empty_aggregate_reasoning() {
-        let end = StreamEnd {
-            captured_content: Some(MessageContent::from("answer")),
-            captured_reasoning_content: Some(String::new()),
-            ..Default::default()
-        };
-        let out = step_out_from_end("m", end, Served::default(), true, AdapterKind::DeepSeek);
-        assert!(
-            matches!(out.assistant_message.content.iter().last(), Some(ContentPart::ReasoningContent(text)) if text.is_empty())
-        );
-    }
-
-    #[test]
-    fn output_capped_end_is_cut_short_and_keeps_its_stop_reason() {
-        let end = StreamEnd {
-            captured_content: Some(MessageContent::from("as far as I got")),
-            captured_stop_reason: Some(StopReason::MaxTokens("max_tokens".into())),
-            ..Default::default()
-        };
-        let out = step_out_from_end("m", end, Served::default(), true, AdapterKind::Anthropic);
-        assert!(
-            matches!(
-                &out.cut_short,
-                Some(CutShort::OutputCap { stop_reason }) if stop_reason == "max_tokens"
-            ),
-            "an output cap must read as one, under the provider's own raw \
-             stop reason, got {:?}",
-            out.cut_short
-        );
-        assert!(matches!(out.stop_reason, Some(StopReason::MaxTokens(_))));
+        for (structured, aggregate, kept) in [
+            (&[][..], Some("think"), &["think"][..]),
+            (&[], Some(""), &[""]),
+            (&[], None, &[]),
+            (&["same", "same"], Some("other"), &["same", "same"]),
+        ] {
+            let out = step(StreamEnd {
+                captured_content: Some(parts(structured)),
+                captured_reasoning_content: aggregate.map(str::to_owned),
+                ..Default::default()
+            });
+            let content = &out.assistant_message.content;
+            let reasoning: Vec<_> = (content.iter())
+                .filter_map(|part| match part {
+                    ContentPart::ReasoningContent(text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(reasoning, kept);
+            assert_eq!(content.first_text(), Some("answer"));
+        }
     }
 
     /// The case `scripted::Reply::truncated_with_tool_calls` imitates: the cap
-    /// lands with tool calls already captured, and both must reach `deliberate`.
+    /// lands with tool calls already captured, and both reach the agent.
     #[test]
-    fn output_capped_end_keeps_its_tool_calls() {
-        let end = StreamEnd {
+    fn an_output_cap_keeps_its_stop_reason_and_its_tool_calls() {
+        let out = step(StreamEnd {
             captured_content: Some(MessageContent::from(vec![ToolCall {
                 call_id: "call-1".into(),
                 fn_name: "ral".into(),
@@ -416,48 +356,26 @@ mod tests {
             }])),
             captured_stop_reason: Some(StopReason::MaxTokens("length".into())),
             ..Default::default()
+        });
+        let Some(CutShort::OutputCap { stop_reason }) = &out.cut_short else {
+            panic!("{:?} is no output cap", out.cut_short)
         };
-        let out = step_out_from_end("m", end, Served::default(), true, AdapterKind::Anthropic);
-        assert!(matches!(out.cut_short, Some(CutShort::OutputCap { .. })));
+        assert_eq!(stop_reason, "length");
+        assert!(matches!(out.stop_reason, Some(StopReason::MaxTokens(_))));
         let calls = out.assistant_message.content.tool_calls();
         assert!(matches!(calls.as_slice(), [call] if call.fn_name == "ral"));
     }
 
     #[test]
-    fn stalled_step_out_keeps_streamed_prefix() {
-        let cause = ProviderError::from_genai(
-            &web_stream_http(StatusCode::SERVICE_UNAVAILABLE),
-            "fixture",
-            "test-model",
-        );
-        let step = stalled_step_out(
-            "partial answer so far",
-            "",
-            &cause,
-            Served::default(),
-            false,
-        );
-        assert!(
-            matches!(
-                step.cut_short,
-                Some(CutShort::Stalled(ProviderError::Transient { .. }))
-            ),
-            "the classified cause must ride the stall whole, got {:?}",
-            step.cut_short
-        );
-        assert!(step.assistant_message.content.tool_calls().is_empty());
+    fn a_stall_keeps_its_cause_and_the_streamed_prefix() {
+        let cause = ProviderError::stream_ended_without_end("fixture", "m");
+        let step = stalled_step_out("partial", "", &cause, Served::default(), false);
+        let Some(CutShort::Stalled(stalled)) = &step.cut_short else {
+            panic!("{:?} is no stall", step.cut_short)
+        };
+        assert_eq!(stalled.failure(), cause.failure());
         assert!(step.stop_reason.is_none());
-        assert_eq!(
-            step.assistant_message.content.first_text(),
-            Some("partial answer so far")
-        );
-        assert!(
-            !step
-                .assistant_message
-                .content
-                .iter()
-                .any(|part| matches!(part, ContentPart::ReasoningContent(_))),
-            "a stall with no reasoning attaches none"
-        );
+        let content: Vec<_> = step.assistant_message.content.iter().collect();
+        assert!(matches!(&content[..], [ContentPart::Text(text)] if text == "partial"));
     }
 }

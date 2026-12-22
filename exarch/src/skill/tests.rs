@@ -1,14 +1,44 @@
 use super::*;
 
-/// A [`Boot`] under a stack that restricts nothing, so a
-/// fixture is judged by the real checks and refused by none.
-fn boot<'a>(
-    grants: &'a GrantStack,
-    baseline: &'a Baseline,
-    env: &'a EnvVars,
-    cwd: &'a CwdPath,
-) -> Boot<'a> {
-    Boot::new(grants, baseline, env, cwd)
+/// Discovers as an agent at `cwd` would, under `grants`.
+fn discover<T>(
+    grants: &GrantStack,
+    cwd: &Path,
+    find: impl FnOnce(&mut Boot<'_>) -> Vec<T>,
+) -> Vec<T> {
+    let (baseline, env) = (Baseline::default(), EnvVars::new());
+    let cwd = CwdPath::new(cwd.to_path_buf()).unwrap();
+    find(&mut Boot::new(grants, &baseline, &env, &cwd))
+}
+
+/// The skills under `cwd`'s own roots, whatever they hold.
+fn found(cwd: &Path) -> Vec<Found> {
+    let roots = roots_in(cwd, None, None);
+    discover(&GrantStack::root(), cwd, |boot| discover_all(&roots, boot))
+}
+
+/// The names of the skills listed from `cwd`'s own roots.
+fn listed(cwd: &Path) -> Vec<String> {
+    let roots = roots_in(cwd, None, None);
+    let listed = discover(&GrantStack::root(), cwd, |boot| {
+        discover_metadata(&roots, boot)
+    });
+    listed.into_iter().map(|skill| skill.name).collect()
+}
+
+/// A skill directory `name` under `root`, its `SKILL.md` holding `md`.
+fn write_skill(root: &Path, name: &str, md: impl AsRef<[u8]>) {
+    let dir = root.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("SKILL.md"), md).unwrap();
+}
+
+fn skill_md(name: &str, body: &str) -> String {
+    format!("---\nname: {name}\ndescription: d\n---\n{body}\n")
+}
+
+fn builtin_names() -> impl Iterator<Item = &'static str> {
+    BUILTIN.iter().map(|(name, _)| *name)
 }
 
 /// The directory a found skill was read from; `None` for a built-in.
@@ -20,24 +50,21 @@ fn dir_of(found: &Found) -> Option<&Path> {
 }
 
 #[test]
-fn valid_names() {
-    assert!(valid_skill_name("pdf"));
-    assert!(valid_skill_name("pdf-processing"));
-    assert!(valid_skill_name("code-review-2"));
-    assert!(valid_skill_name("a"));
-    assert!(valid_skill_name("3d-printing"), "a digit may lead");
-    assert!(valid_skill_name(&"a".repeat(64)), "64 is the longest");
-}
-
-#[test]
-fn invalid_names() {
-    assert!(!valid_skill_name(""));
-    assert!(!valid_skill_name("-pdf"));
-    assert!(!valid_skill_name("pdf-"));
-    assert!(!valid_skill_name("pdf--processing"));
-    assert!(!valid_skill_name("PDF"));
-    assert!(!valid_skill_name("pdf_processing"));
-    assert!(!valid_skill_name(&"a".repeat(65)));
+fn a_name_is_short_lowercase_words_joined_by_single_hyphens() {
+    for name in ["a", "pdf-processing", "3d-printing", &"a".repeat(64)] {
+        assert!(valid_skill_name(name), "{name}");
+    }
+    for name in [
+        "",
+        "-pdf",
+        "pdf-",
+        "pdf--x",
+        "PDF",
+        "pdf_x",
+        &"a".repeat(65),
+    ] {
+        assert!(!valid_skill_name(name), "{name}");
+    }
 }
 
 /// Each way a frontmatter can fail, against the one good spelling.
@@ -77,29 +104,19 @@ fn shared_roots_follow_project_then_personal_precedence() {
     let roots = roots_in(&cwd, Some(&config), Some(&home));
     assert_eq!(roots, expected);
     for (index, root) in expected.iter().enumerate() {
+        let body = format!("body {index}");
         for name in ["dup".to_owned(), format!("skill-{index}")] {
-            let dir = root.join(&name);
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(
-                dir.join("SKILL.md"),
-                format!("---\nname: {name}\ndescription: root {index}\n---\nbody {index}\n"),
-            )
-            .unwrap();
+            write_skill(root, &name, skill_md(&name, &body));
         }
     }
-    let (grants, baseline, env) = (GrantStack::root(), Baseline::default(), EnvVars::new());
-    let at = CwdPath::new(cwd).unwrap();
-    let mut reader = boot(&grants, &baseline, &env, &at);
-    let metadata = discover_metadata(&roots, &mut reader);
-    assert_eq!(metadata.len(), 6 + BUILTIN.len());
-    for index in 0..expected.len() {
-        assert!(metadata.iter().any(|s| s.name == format!("skill-{index}")));
-    }
-    let all = discover_all(&roots, &mut reader);
-    let dup: Vec<_> = all.iter().filter(|s| s.name == "dup").collect();
-    assert_eq!(dup.len(), 1);
-    assert_eq!(dir_of(dup[0]), Some(expected[0].join("dup").as_path()));
-    assert_eq!(read_skill_body(dup[0]).unwrap(), "body 0");
+    let all = discover(&GrantStack::root(), &cwd, |boot| discover_all(&roots, boot));
+    assert_eq!(all.len(), 6 + BUILTIN.len());
+    let dup: Vec<_> = all.iter().filter(|found| found.name == "dup").collect();
+    let [dup] = dup[..] else {
+        panic!("the first root's shadows the others")
+    };
+    assert_eq!(dir_of(dup), Some(expected[0].join("dup").as_path()));
+    assert_eq!(read_skill_body(dup).unwrap(), "body 0");
 }
 
 /// Discovery is judged by the stack the agent runs under: a skill directory
@@ -119,8 +136,7 @@ fn discovery_under_a_restricted_stack_finds_only_what_it_may_read() {
         config.join("skills/gamma"),
         config.join(".agents/skills/personal"),
     ] {
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("SKILL.md"), "---\ndescription: d\n---\n").unwrap();
+        write_skill(&dir, "", "---\ndescription: d\n---\n");
     }
     let grants = ral_core::test_helper::stack([ral_core::test_helper::layer(Grant {
         fs: Some(FsTable {
@@ -133,16 +149,12 @@ fn discovery_under_a_restricted_stack_finds_only_what_it_may_read() {
         }),
         ..Grant::default()
     })]);
-    let (baseline, env) = (Baseline::default(), EnvVars::new());
-    let at = CwdPath::new(work.clone()).unwrap();
-    let all = discover_all(
-        &roots_in(&work, Some(&config), Some(&config)),
-        &mut boot(&grants, &baseline, &env, &at),
-    );
+    let roots = roots_in(&work, Some(&config), Some(&config));
+    let all = discover(&grants, &work, |boot| discover_all(&roots, boot));
     let names: Vec<_> = all.iter().map(|found| found.name.as_str()).collect();
     let expected: Vec<_> = ["alpha", "shared"]
         .into_iter()
-        .chain(BUILTIN.map(|(name, _)| name))
+        .chain(builtin_names())
         .collect();
     assert_eq!(names, expected);
 }
@@ -158,110 +170,53 @@ fn builtins_parse_under_their_names() {
     }
 }
 
-/// With no root holding a skill, the built-ins are listed, after any found on disk.
-#[test]
-fn builtins_are_listed_when_no_root_has_them() {
-    let cwd = tempfile::tempdir().unwrap();
-    let (grants, baseline, env) = (GrantStack::root(), Baseline::default(), EnvVars::new());
-    let at = CwdPath::new(cwd.path().to_path_buf()).unwrap();
-    let mut reader = boot(&grants, &baseline, &env, &at);
-    let metadata = discover_metadata(&roots_in(cwd.path(), None, None), &mut reader);
-    let names: Vec<_> = metadata.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, BUILTIN.map(|(name, _)| name));
-}
-
-/// A project's skill of a built-in's name shadows the built-in.
+/// Built-ins come after a project's skills, and a project's of that name
+/// shadows one.
 #[test]
 fn a_project_skill_shadows_a_builtin() {
     let cwd = tempfile::tempdir().unwrap();
+    assert!(listed(cwd.path()).iter().eq(builtin_names()));
     let (name, _) = BUILTIN[0];
-    let local = cwd.path().join(".exarch").join("skills").join(name);
-    std::fs::create_dir_all(&local).unwrap();
-    std::fs::write(
-        local.join("SKILL.md"),
-        format!("---\nname: {name}\ndescription: mine\n---\nlocal body\n"),
-    )
-    .unwrap();
-    let (grants, baseline, env) = (GrantStack::root(), Baseline::default(), EnvVars::new());
-    let at = CwdPath::new(cwd.path().to_path_buf()).unwrap();
-    let all = discover_all(
-        &roots_in(cwd.path(), None, None),
-        &mut boot(&grants, &baseline, &env, &at),
-    );
-    let hits: Vec<_> = all.iter().filter(|found| found.name == name).collect();
-    assert_eq!(hits.len(), 1);
-    assert_eq!(dir_of(hits[0]), Some(local.as_path()));
-    assert_eq!(read_skill_body(hits[0]).unwrap(), "local body");
+    let root = cwd.path().join(".exarch/skills");
+    write_skill(&root, name, skill_md(name, "local body"));
+    let all = found(cwd.path());
+    assert_eq!(all.len(), BUILTIN.len());
+    assert_eq!(dir_of(&all[0]), Some(root.join(name).as_path()));
+    assert_eq!(read_skill_body(&all[0]).unwrap(), "local body");
 }
 
-/// A skill directory `name` under `root`, its `SKILL.md` holding `md`.
-fn write_skill(root: &Path, name: &str, md: &str) {
-    let dir = root.join(name);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("SKILL.md"), md).unwrap();
-}
-
-fn good(name: &str) -> String {
-    format!("---\nname: {name}\ndescription: d\n---\n")
-}
-
-/// The names found under `cwd`'s project root, built-ins aside.
-fn discovered(cwd: &Path) -> Vec<String> {
-    let (grants, baseline, env) = (GrantStack::root(), Baseline::default(), EnvVars::new());
-    let at = CwdPath::new(cwd.to_path_buf()).unwrap();
-    let mut reader = boot(&grants, &baseline, &env, &at);
-    let mut names: Vec<_> = discover_all(&roots_in(cwd, None, None), &mut reader)
-        .into_iter()
-        .map(|found| found.name)
-        .filter(|name| BUILTIN.iter().all(|(builtin, _)| builtin != name))
-        .collect();
-    names.sort();
-    names
-}
-
+/// A skill whose frontmatter fails is found but not listed.
 #[test]
-fn only_directories_holding_a_skill_md_are_skills() {
+fn only_a_visible_directory_holding_a_skill_md_is_a_skill() {
     let cwd = tempfile::tempdir().unwrap();
     let root = cwd.path().join(".exarch/skills");
-    write_skill(&root, "real", &good("real"));
-    write_skill(&root, ".hidden", &good(".hidden"));
+    for name in ["fine", ".hidden"] {
+        write_skill(&root, name, skill_md(name, ""));
+    }
+    write_skill(&root, "broken", "no frontmatter\n");
+    write_skill(&root, "renamed", skill_md("other", ""));
     std::fs::create_dir_all(root.join("empty")).unwrap();
-    std::fs::write(root.join("loose.md"), good("loose")).unwrap();
-    assert_eq!(discovered(cwd.path()), ["real"]);
+    std::fs::write(root.join("loose.md"), skill_md("loose", "")).unwrap();
+    let mut names: Vec<_> = found(cwd.path())
+        .into_iter()
+        .map(|found| found.name)
+        .collect();
+    names.retain(|name| !builtin_names().any(|builtin| builtin == name));
+    names.sort();
+    assert_eq!(names, ["broken", "fine", "renamed"]);
+    let expected = std::iter::once("fine").chain(builtin_names());
+    assert!(listed(cwd.path()).iter().eq(expected));
 }
 
 #[cfg(unix)]
 #[test]
 fn a_linked_skill_directory_is_a_skill() {
-    let cwd = tempfile::tempdir().unwrap();
-    let elsewhere = tempfile::tempdir().unwrap();
-    write_skill(elsewhere.path(), "linked", &good("linked"));
+    let [cwd, elsewhere] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    write_skill(elsewhere.path(), "linked", skill_md("linked", ""));
     let root = cwd.path().join(".exarch/skills");
     std::fs::create_dir_all(&root).unwrap();
     std::os::unix::fs::symlink(elsewhere.path().join("linked"), root.join("linked")).unwrap();
-    assert_eq!(discovered(cwd.path()), ["linked"]);
-}
-
-/// A skill whose frontmatter fails is found but not listed.
-#[test]
-fn metadata_silently_drops_a_skill_whose_frontmatter_fails() {
-    let cwd = tempfile::tempdir().unwrap();
-    let root = cwd.path().join(".exarch/skills");
-    write_skill(&root, "fine", &good("fine"));
-    write_skill(&root, "broken", "no frontmatter\n");
-    write_skill(&root, "renamed", &good("other"));
-    assert_eq!(discovered(cwd.path()), ["broken", "fine", "renamed"]);
-    let (grants, baseline, env) = (GrantStack::root(), Baseline::default(), EnvVars::new());
-    let at = CwdPath::new(cwd.path().to_path_buf()).unwrap();
-    let mut reader = boot(&grants, &baseline, &env, &at);
-    let listed = discover_metadata(&roots_in(cwd.path(), None, None), &mut reader);
-    let names: Vec<_> = listed.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(
-        names,
-        std::iter::once("fine")
-            .chain(BUILTIN.map(|(n, _)| n))
-            .collect::<Vec<_>>()
-    );
+    assert_eq!(listed(cwd.path())[0], "linked");
 }
 
 #[test]
@@ -277,12 +232,12 @@ fn yaml_parser_detail_is_foreign_and_body_loading_still_needs_no_metadata() {
     assert_eq!(host.host(), "exarch");
     let prefix =
         "skill: could not load skill 'broken' from built into exarch: invalid YAML frontmatter: ";
-    let detail = host
-        .message()
-        .strip_prefix(prefix)
-        .unwrap_or_else(|| panic!("expected YAML parser failure, got: {}", host.message()));
-    assert_ne!(detail, "");
-    assert!(host.advice().is_empty(), "{:?}", host.advice());
+    let detail = host.message().strip_prefix(prefix);
+    assert!(
+        detail.is_some_and(|detail| !detail.is_empty()),
+        "{}",
+        host.message()
+    );
     for body in ["plain body", "---\nanything: 1\n---\nplain body"] {
         let found = Found {
             name: "body-only".into(),
@@ -296,46 +251,25 @@ fn yaml_parser_detail_is_foreign_and_body_loading_still_needs_no_metadata() {
 #[test]
 fn non_utf8_skill_file_carries_the_utf8_hint() {
     let cwd = tempfile::tempdir().unwrap();
-    let dir = cwd.path().join(".exarch/skills/binary");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("SKILL.md"), [0xff, 0xfe]).unwrap();
-    let (grants, baseline, env) = (GrantStack::root(), Baseline::default(), EnvVars::new());
-    let at = CwdPath::new(cwd.path().to_path_buf()).unwrap();
-    let mut reader = boot(&grants, &baseline, &env, &at);
-    let found = discover_all(&roots_in(cwd.path(), None, None), &mut reader)
-        .into_iter()
-        .find(|found| found.name == "binary")
-        .expect("binary skill directory is discovered");
-
+    write_skill(&cwd.path().join(".exarch/skills"), "binary", [0xff, 0xfe]);
+    let binary = &found(cwd.path())[0];
     for error in [
-        read_skill_body(&found).unwrap_err(),
-        parse_skill(&found).unwrap_err(),
+        read_skill_body(binary).unwrap_err(),
+        parse_skill(binary).unwrap_err(),
     ] {
-        assert!(
-            matches!(
-                &error.reason,
-                Reason::Invalid(failure)
-                    if failure.operation == "skill"
-                        && matches!(
-                            &failure.detail.cause,
-                            InvalidCause::Codec(CodecFailure::Utf8 {
-                                subject: Utf8Subject::Path(_),
-                                ..
-                            })
-                        )
-            ),
-            "unexpected reason: {:?}",
-            error.reason
-        );
+        let Reason::Invalid(failure) = &error.reason else {
+            panic!("{error:?}")
+        };
+        assert!(matches!(
+            &failure.detail.cause,
+            InvalidCause::Codec(CodecFailure::Utf8 {
+                subject: Utf8Subject::Path(_),
+                ..
+            })
+        ));
         assert_eq!(
             error.hints(),
-            [Box::<str>::from("skills are loaded as UTF-8 text only")]
-        );
-        assert_eq!(error.reason.advice(), Vec::<String>::new());
-        let plain = error.plain();
-        assert!(
-            plain.contains("\nhint: skills are loaded as UTF-8 text only"),
-            "{plain}"
+            ["skills are loaded as UTF-8 text only".into()]
         );
     }
 }

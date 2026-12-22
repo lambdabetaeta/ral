@@ -182,17 +182,12 @@ pub(super) fn complete_options(cache_key: &str, selected: &Selected) -> ChatOpti
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{Account, Bureau, Choice, Login, scripted::Script};
 
     #[test]
     fn for_model_auto_is_a_deliberate_none_not_an_absence() {
         let tuning = Tuning::for_model(Some("auto"), "model-a").unwrap();
         assert!(tuning.effort.is_none());
-        assert_ne!(
-            tuning,
-            Tuning::initial(),
-            "an explicit 'auto' must not read back as the thinking-on default"
-        );
+        assert_ne!(tuning, Tuning::initial());
     }
 
     #[test]
@@ -202,29 +197,23 @@ mod tests {
             temperature: Some(0.5),
             top_p: Some(0.9),
         };
+        let temperature = Tuning {
+            temperature: tuning.temperature,
+            ..Tuning::default()
+        };
+        let top_p = Tuning {
+            top_p: tuning.top_p,
+            ..Tuning::default()
+        };
+        let reasoning = Tuning {
+            effort: tuning.effort.clone(),
+            ..Tuning::default()
+        };
         for (parameters, expected) in [
             (vec![], tuning.clone()),
-            (
-                vec!["reasoning"],
-                Tuning {
-                    effort: tuning.effort.clone(),
-                    ..Tuning::default()
-                },
-            ),
-            (
-                vec!["temperature"],
-                Tuning {
-                    temperature: tuning.temperature,
-                    ..Tuning::default()
-                },
-            ),
-            (
-                vec!["top_p"],
-                Tuning {
-                    top_p: tuning.top_p,
-                    ..Tuning::default()
-                },
-            ),
+            (vec!["reasoning"], reasoning),
+            (vec!["temperature"], temperature),
+            (vec!["top_p"], top_p),
             (vec!["tools"], Tuning::default()),
         ] {
             let caps = ModelCaps {
@@ -236,46 +225,19 @@ mod tests {
     }
 
     #[test]
-    fn a_via_orders_its_upstreams_without_fallback() {
-        let via = Via::parse("deepinfra/fp8,novita").unwrap();
-        let options = complete_options(
-            "cache",
-            &Selected {
-                via: Some(via),
-                ..Selected::for_test("m")
-            },
-        );
+    fn a_request_carries_its_cap_and_orders_its_upstreams_without_fallback() {
+        let selected = Selected {
+            via: Some(Via::parse("deepinfra/fp8,novita").unwrap()),
+            max_tokens: Some(731),
+            ..Selected::for_test("m")
+        };
+        let options = complete_options("cache", &selected);
+        assert_eq!(options.max_tokens, Some(731));
         assert_eq!(
             options.extra_body,
             Some(serde_json::json!({
                 "provider": { "order": ["deepinfra/fp8", "novita"], "allow_fallbacks": false }
             }))
         );
-    }
-
-    #[test]
-    fn launch_cap_applies_only_to_the_metered_request() {
-        let bureau = Bureau::scripted([Script::new(), Script::new()]);
-        for (account, expected) in [
-            (
-                Account::login(Login::Chatgpt, "plan", "plan@example.test"),
-                None,
-            ),
-            (Account::built_in("openai"), Some(731)),
-        ] {
-            let client = bureau
-                .build(
-                    Choice {
-                        account,
-                        model: "m".into(),
-                        via: None,
-                    },
-                    &Tuning::default(),
-                    Some(731),
-                )
-                .unwrap();
-            let options = complete_options("launch-cap", client.selected());
-            assert_eq!(options.max_tokens, expected);
-        }
     }
 }

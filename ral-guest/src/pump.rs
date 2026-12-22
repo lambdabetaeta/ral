@@ -93,41 +93,34 @@ mod tests {
     }
 
     #[test]
-    fn tun_packets_are_framed_onto_the_wire_until_the_tun_closes() {
+    fn packets_are_framed_onto_the_wire_and_back_until_their_source_closes() {
         let (tun, mut tun_in) = pipe();
         let (net_out, net) = pipe();
         tun_in.write_all(b"abc").unwrap();
         drop(tun_in);
         tun_to_net(tun, net).unwrap_err();
         assert_eq!(drained(net_out), [3, 0, 0, 0, b'a', b'b', b'c']);
-    }
 
-    #[test]
-    fn a_dead_net_wire_ends_the_tun_direction() {
-        let (tun, mut tun_in) = pipe();
-        let (net_out, net) = pipe();
-        drop(net_out);
-        tun_in.write_all(b"abc").unwrap();
-        tun_to_net(tun, net).unwrap_err();
-    }
-
-    #[test]
-    fn wire_frames_are_unframed_onto_the_tun_until_the_wire_closes() {
         let (net, mut net_in) = pipe();
         let (tun_out, tun) = pipe();
-        packet::write_frame(&mut net_in, b"abc").unwrap();
-        packet::write_frame(&mut net_in, b"de").unwrap();
+        for packet in [b"abc".as_slice(), b"de"] {
+            packet::write_frame(&mut net_in, packet).unwrap();
+        }
         drop(net_in);
         net_to_tun(net, tun).unwrap_err();
         assert_eq!(drained(tun_out), b"abcde");
     }
 
+    /// Each source stays open, so only the dead sink can end the pump.
     #[test]
-    fn a_dead_tun_ends_the_wire_direction() {
-        let (net, mut net_in) = pipe();
-        let (tun_out, tun) = pipe();
-        drop(tun_out);
-        packet::write_frame(&mut net_in, b"abc").unwrap();
-        net_to_tun(net, tun).unwrap_err();
+    fn a_dead_sink_ends_its_direction() {
+        type Pump = fn(File, File) -> Result<Infallible, String>;
+        for pump in [tun_to_net as Pump, net_to_tun] {
+            let (from, mut source) = pipe();
+            let (sink, to) = pipe();
+            drop(sink);
+            packet::write_frame(&mut source, b"abc").unwrap();
+            pump(from, to).unwrap_err();
+        }
     }
 }

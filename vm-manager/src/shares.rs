@@ -463,6 +463,51 @@ mod tests {
         }
     }
 
+    /// The host's side of a guest that answers `frames`, and a folder to share.
+    struct Session {
+        shares: Shares<UnixStream, Fake>,
+        seen: JoinHandle<Vec<Request>>,
+        share: Share,
+        a: FolderName,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Session {
+        fn new(fake: Fake, answers: &[Reply]) -> Self {
+            Self::framed(fake, replies(answers))
+        }
+
+        fn framed(fake: Fake, frames: Vec<Vec<u8>>) -> Self {
+            let (dir, share) = folder();
+            let (wire, seen) = guest(frames);
+            Self {
+                shares: Shares::new(wire, fake),
+                seen,
+                share,
+                a: name("A"),
+                _dir: dir,
+            }
+        }
+
+        fn mount(&mut self) -> Result<(), MountError> {
+            self.shares.mount(&self.a, &self.share)
+        }
+
+        fn unmount(&mut self, survivors: Survivors) -> Result<Withdrawn, UnmountError> {
+            self.shares.unmount(&self.a, survivors)
+        }
+
+        fn log(&self) -> &[String] {
+            &self.shares.exposure.log
+        }
+
+        fn requests(self) -> Vec<Request> {
+            drop(self.shares);
+            self.seen.join().unwrap()
+        }
+    }
+
+    /// Why the machine was ended, its stop confirmed.
     fn mount_ended(result: Result<(), MountError>) -> String {
         match result {
             Err(MountError::Ended {
@@ -485,179 +530,121 @@ mod tests {
 
     #[test]
     fn openvmm_exposes_before_mounting_and_unmounts_before_withdrawing() {
-        let (_dir, share) = folder();
-        let a = name("A");
-        let (wire, seen) = guest(replies(&[Reply::Done, Reply::Done]));
-        let mut shares = Shares::new(wire, Fake::default());
-        shares.mount(&a, &share).unwrap();
-        assert_eq!(shares.exposure.log, ["expose s0"]);
+        let mut session = Session::new(Fake::default(), &[Reply::Done, Reply::Done]);
+        session.mount().unwrap();
+        assert_eq!(session.log(), ["expose s0"]);
         assert_eq!(
-            shares.unmount(&a, Survivors::Spare).unwrap(),
+            session.unmount(Survivors::Spare).unwrap(),
             Withdrawn::Removed
         );
-        assert_eq!(shares.exposure.log, ["expose s0", "withdraw s0"]);
-        drop(shares);
-        assert_eq!(
-            seen.join().unwrap(),
-            [
-                mount(&a, tag("s0"), None),
-                Request::Unmount {
-                    name: a,
-                    survivors: Survivors::Spare
-                }
-            ]
-        );
+        assert_eq!(session.log(), ["expose s0", "withdraw s0"]);
+        let unmount = Request::Unmount {
+            name: name("A"),
+            survivors: Survivors::Spare,
+        };
+        let expected = [mount(&name("A"), tag("s0"), None), unmount];
+        assert_eq!(session.requests(), expected);
     }
 
     #[test]
     fn vz_sends_the_mark_and_confirms_every_withdrawal() {
-        let (_dir, share) = folder();
-        let a = name("A");
-        let (wire, seen) = guest(replies(&[Reply::Done, Reply::Done, Reply::Done]));
-        let mut shares = Shares::new(wire, vz());
-        shares.mount(&a, &share).unwrap();
+        let mut session = Session::new(vz(), &[Reply::Done, Reply::Done, Reply::Done]);
+        session.mount().unwrap();
         assert_eq!(
-            shares.unmount(&a, Survivors::Stop).unwrap(),
+            session.unmount(Survivors::Stop).unwrap(),
             Withdrawn::Vacated
         );
-        drop(shares);
-        assert_eq!(
-            seen.join().unwrap(),
-            [
-                mount(&a, tag("s0"), Some(MARK)),
-                Request::Unmount {
-                    name: a,
-                    survivors: Survivors::Stop
-                },
-                Request::Vacated {
-                    tag: tag("s0"),
-                    idle: Mark::new(MARK.to_owned()).unwrap()
-                }
-            ]
-        );
+        let unmount = Request::Unmount {
+            name: name("A"),
+            survivors: Survivors::Stop,
+        };
+        let vacated = Request::Vacated {
+            tag: tag("s0"),
+            idle: Mark::new(MARK.to_owned()).unwrap(),
+        };
+        let expected = [mount(&name("A"), tag("s0"), Some(MARK)), unmount, vacated];
+        assert_eq!(session.requests(), expected);
     }
 
     #[test]
     fn a_refused_mount_is_rolled_back_and_confirmed_before_it_is_reported() {
-        let (_dir, share) = folder();
-        let a = name("A");
-        let (wire, seen) = guest(replies(&[
-            Reply::Failed("the hypervisor did not apply the share".to_owned()),
-            Reply::Done,
-        ]));
-        let mut shares = Shares::new(wire, vz());
+        let refusal = "the hypervisor did not apply the share";
+        let mut session = Session::new(vz(), &[Reply::Failed(refusal.to_owned()), Reply::Done]);
         assert!(matches!(
-            shares.mount(&a, &share),
-            Err(MountError::Refused(Error::MountRefused { why, .. }))
-                if why == "the hypervisor did not apply the share"
+            session.mount(),
+            Err(MountError::Refused(Error::MountRefused { why, .. })) if why == refusal
         ));
-        assert_eq!(shares.exposure.log, ["expose s0", "withdraw s0"]);
-        assert!(shares.live.is_empty());
-        drop(shares);
+        assert_eq!(session.log(), ["expose s0", "withdraw s0"]);
+        assert!(session.shares.live.is_empty());
         assert!(matches!(
-            seen.join().unwrap().as_slice(),
+            session.requests().as_slice(),
             [Request::Mount { .. }, Request::Vacated { .. }]
         ));
     }
 
+    /// A guest told to stop the holders that answers `Busy` broke the contract.
     #[test]
-    fn busy_under_spare_changes_nothing() {
-        let (_dir, share) = folder();
-        let a = name("A");
-        let (wire, _seen) = guest(replies(&[
-            Reply::Done,
-            Reply::Busy("sleep (pid 7)".to_owned()),
-        ]));
-        let mut shares = Shares::new(wire, Fake::default());
-        shares.mount(&a, &share).unwrap();
+    fn a_folder_still_held_stays_shared_or_ends_the_machine_if_none_may_survive() {
+        let busy = || Reply::Busy("sleep (pid 7)".to_owned());
+        let mut session = Session::new(Fake::default(), &[Reply::Done, busy(), busy()]);
+        session.mount().unwrap();
         assert!(matches!(
-            shares.unmount(&a, Survivors::Spare),
+            session.unmount(Survivors::Spare),
             Err(UnmountError::Busy(holders)) if holders == "sleep (pid 7)"
         ));
-        assert_eq!(shares.exposure.log, ["expose s0"]);
-        assert!(shares.live.contains_key(&a));
-    }
-
-    #[test]
-    fn busy_under_stop_breaks_the_contract_and_ends_the_machine() {
-        let (_dir, share) = folder();
-        let a = name("A");
-        let (wire, _seen) = guest(replies(&[
-            Reply::Done,
-            Reply::Busy("sleep (pid 7)".to_owned()),
-        ]));
-        let mut shares = Shares::new(wire, Fake::default());
-        shares.mount(&a, &share).unwrap();
-        unmount_ended(shares.unmount(&a, Survivors::Stop));
-        assert_eq!(shares.exposure.log, ["expose s0", "end"]);
+        assert!(session.shares.live.contains_key(&name("A")));
+        assert_eq!(session.log(), ["expose s0"]);
+        unmount_ended(session.unmount(Survivors::Stop));
+        assert_eq!(session.log(), ["expose s0", "end"]);
     }
 
     #[test]
     fn a_failed_unmount_leaves_the_folder_shared() {
-        let (_dir, share) = folder();
-        let a = name("A");
-        let (wire, _seen) = guest(replies(&[
-            Reply::Done,
-            Reply::Failed("engine 12 holds it".to_owned()),
-        ]));
-        let mut shares = Shares::new(wire, Fake::default());
-        shares.mount(&a, &share).unwrap();
+        let failed = Reply::Failed("engine 12 holds it".to_owned());
+        let mut session = Session::new(Fake::default(), &[Reply::Done, failed]);
+        session.mount().unwrap();
         assert!(matches!(
-            shares.unmount(&a, Survivors::Stop),
+            session.unmount(Survivors::Stop),
             Err(UnmountError::Refused(Error::UnmountRefused { .. }))
         ));
-        assert!(shares.live.contains_key(&a));
-        assert_eq!(shares.exposure.log, ["expose s0"]);
+        assert!(session.shares.live.contains_key(&name("A")));
+        assert_eq!(session.log(), ["expose s0"]);
     }
 
     #[test]
     fn in_doubt_ends_the_machine_and_every_later_call_refuses_untouched() {
-        let (_dir, share) = folder();
-        let a = name("A");
-        let (wire, seen) = guest(replies(&[
-            Reply::Done,
-            Reply::InDoubt("thaw failed".to_owned()),
-        ]));
-        let mut shares = Shares::new(wire, Fake::default());
-        shares.mount(&a, &share).unwrap();
-        let why = unmount_ended(shares.unmount(&a, Survivors::Spare));
+        let doubt = Reply::InDoubt("thaw failed".to_owned());
+        let mut session = Session::new(Fake::default(), &[Reply::Done, doubt]);
+        session.mount().unwrap();
+        let why = unmount_ended(session.unmount(Survivors::Spare));
         assert!(why.contains("thaw failed"), "{why}");
-        assert_eq!(mount_ended(shares.mount(&name("B"), &share)), why);
-        assert_eq!(unmount_ended(shares.unmount(&a, Survivors::Stop)), why);
-        assert_eq!(shares.exposure.log, ["expose s0", "end"]);
-        drop(shares);
-        assert_eq!(seen.join().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn a_malformed_reply_ends_the_machine() {
-        let (_dir, share) = folder();
-        let (wire, _seen) = guest(vec![vec![9]]);
-        let mut shares = Shares::new(wire, Fake::default());
-        let why = mount_ended(shares.mount(&name("A"), &share));
-        assert!(why.contains("malformed"), "{why}");
-        assert_eq!(shares.exposure.log, ["expose s0", "end"]);
+        assert_eq!(
+            mount_ended(session.shares.mount(&name("B"), &session.share)),
+            why
+        );
+        assert_eq!(unmount_ended(session.unmount(Survivors::Stop)), why);
+        assert_eq!(session.log(), ["expose s0", "end"]);
+        assert_eq!(session.requests().len(), 2);
     }
 
     #[test]
     fn a_guest_that_hangs_up_ends_the_machine() {
-        let (_dir, share) = folder();
-        let (wire, _seen) = guest(Vec::new());
-        let mut shares = Shares::new(wire, vz());
-        mount_ended(shares.mount(&name("A"), &share));
-        assert_eq!(shares.exposure.log, ["expose s0", "end"]);
+        for frames in [vec![], vec![vec![9]]] {
+            let mut session = Session::framed(vz(), frames);
+            mount_ended(session.mount());
+            assert_eq!(session.log(), ["expose s0", "end"]);
+        }
     }
 
     #[test]
     fn a_slot_left_serving_a_folder_ends_the_machine() {
-        let (_dir, share) = folder();
-        let (wire, _seen) = guest(replies(&[
+        let answers = [
             Reply::Failed("no such tag".to_owned()),
             Reply::InDoubt("the mark is not there".to_owned()),
-        ]));
-        let mut shares = Shares::new(wire, vz());
-        mount_ended(shares.mount(&name("A"), &share));
-        assert_eq!(shares.exposure.log, ["expose s0", "withdraw s0", "end"]);
+        ];
+        let mut session = Session::new(vz(), &answers);
+        mount_ended(session.mount());
+        assert_eq!(session.log(), ["expose s0", "withdraw s0", "end"]);
     }
 
     #[test]
@@ -678,70 +665,52 @@ mod tests {
     }
 
     #[test]
-    fn names_are_checked_before_anything_changes() {
-        let (_dir, share) = folder();
-        let a = name("A");
-        let (wire, seen) = guest(replies(&[Reply::Done]));
-        let mut shares = Shares::new(wire, Fake::default());
+    fn a_name_and_its_folder_are_checked_before_anything_changes() {
+        let mut session = Session::new(Fake::default(), &[Reply::Done]);
         assert!(matches!(
-            shares.unmount(&a, Survivors::Spare),
+            session.unmount(Survivors::Spare),
             Err(UnmountError::Refused(Error::UnmountRefused { .. }))
         ));
-        shares.mount(&a, &share).unwrap();
-        assert!(matches!(
-            shares.mount(&a, &share),
-            Err(MountError::Refused(Error::MountRefused { .. }))
-        ));
-        assert_eq!(shares.exposure.log, ["expose s0"]);
-        drop(shares);
-        assert_eq!(seen.join().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn a_missing_folder_is_refused_before_it_is_exposed() {
-        let missing = tempfile::tempdir().unwrap().path().join("nowhere");
-        let (wire, _seen) = guest(Vec::new());
-        let mut shares = Shares::new(wire, Fake::default());
-        let share = Share {
-            folder: missing.clone(),
+        let missing = Share {
+            folder: session.share.folder.join("nowhere"),
             read_only: true,
         };
         assert!(matches!(
-            shares.mount(&name("A"), &share),
-            Err(MountError::Refused(Error::NoSuchFolder(path))) if path == missing
+            session.shares.mount(&name("B"), &missing),
+            Err(MountError::Refused(Error::NoSuchFolder(path))) if path == missing.folder
         ));
-        assert_eq!(shares.exposure.log, Vec::<String>::new());
+        session.mount().unwrap();
+        assert!(matches!(
+            session.mount(),
+            Err(MountError::Refused(Error::MountRefused { .. }))
+        ));
+        assert_eq!(session.log(), ["expose s0"]);
+        assert_eq!(session.requests().len(), 1);
     }
 
     #[test]
     fn a_refused_exposure_changes_nothing_and_an_unknown_one_ends_the_machine() {
-        let (_dir, share) = folder();
-        let (wire, _seen) = guest(Vec::new());
-        let mut shares = Shares::new(
-            wire,
-            Fake {
-                expose: Some(|| Outcome::Refused(Error::NotAFileUrl(PathBuf::new()))),
-                ..Fake::default()
-            },
-        );
+        let fake = Fake {
+            expose: Some(|| Outcome::Refused(Error::NotAFileUrl(PathBuf::new()))),
+            ..Fake::default()
+        };
+        let mut session = Session::new(fake, &[]);
         assert!(matches!(
-            shares.mount(&name("A"), &share),
+            session.mount(),
             Err(MountError::Refused(Error::NotAFileUrl(_)))
         ));
-        shares.exposure.expose = Some(|| Outcome::Unknown("the worker vanished".to_owned()));
-        let why = mount_ended(shares.mount(&name("A"), &share));
+        let vanished = || Outcome::Unknown("the worker vanished".to_owned());
+        session.shares.exposure.expose = Some(vanished);
+        let why = mount_ended(session.mount());
         assert!(why.contains("the worker vanished"), "{why}");
     }
 
     #[test]
     fn a_withdrawal_the_host_refuses_ends_the_machine() {
-        let (_dir, share) = folder();
-        let a = name("A");
-        let (wire, _seen) = guest(replies(&[Reply::Done, Reply::Done]));
-        let mut shares = Shares::new(wire, Fake::default());
-        shares.mount(&a, &share).unwrap();
-        shares.exposure.withdraw = Some(|| Outcome::Refused(Error::NoBackend));
-        let why = unmount_ended(shares.unmount(&a, Survivors::Spare));
+        let mut session = Session::new(Fake::default(), &[Reply::Done, Reply::Done]);
+        session.mount().unwrap();
+        session.shares.exposure.withdraw = Some(|| Outcome::Refused(Error::NoBackend));
+        let why = unmount_ended(session.unmount(Survivors::Spare));
         assert!(why.contains("withdrawing tag `s0`"), "{why}");
     }
 }

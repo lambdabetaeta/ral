@@ -611,40 +611,15 @@ fn note_login(app: &mut App, id: &identity::AccountId, label: &str, replaced: bo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oauth::Grant;
+    use crate::provider::fixture::token;
     use ratatui::{Terminal, backend::TestBackend};
 
-    fn token(login: Login, issued: &str, handle: &str) -> OAuthToken {
-        OAuthToken {
-            access_token: "synthetic-access".into(),
-            refresh_token: "synthetic-refresh".into(),
-            issued: issued.into(),
-            email: Some(handle.into()),
-            expires_at: u64::MAX,
-            grant: match login {
-                Login::Chatgpt => Grant::Chatgpt {
-                    id_token: "synthetic-id".into(),
-                    client_id: "synthetic-client".into(),
-                },
-                Login::Codex => Grant::Codex {
-                    account_id: "backend-id".into(),
-                    workspace: None,
-                    plan: None,
-                },
-                Login::Grok => Grant::Grok,
-            },
-        }
-    }
-
     fn roster(per_service: usize) -> Vec<OAuthToken> {
-        Login::ALL
-            .into_iter()
-            .flat_map(|login| {
-                (0..per_service)
-                    .rev()
-                    .map(move |i| token(login, &format!("id-{i}"), &format!("user-{i}")))
-            })
-            .collect()
+        let of = |login| {
+            let named = move |i| token(login, &format!("id-{i}"), Some(&format!("user-{i}")));
+            (0..per_service).rev().map(named)
+        };
+        Login::ALL.into_iter().flat_map(of).collect()
     }
 
     fn text(lines: &[Line<'_>]) -> String {
@@ -673,11 +648,7 @@ mod tests {
 
         note_login(&mut app, &admitted.id, &label, false);
 
-        assert_eq!(
-            run.read(RECORD).unwrap(),
-            before,
-            "login notes are not agent-authored history"
-        );
+        assert_eq!(run.read(RECORD).unwrap(), before);
         assert_eq!(host.end(), [] as [String; 0]);
     }
 
@@ -685,11 +656,9 @@ mod tests {
     fn the_overlay_survives_degenerate_sizes() {
         let draw = |overlay: &LoginOverlay| {
             for (width, height) in [(48, 12), (22, 8), (8, 3), (1, 1), (0, 0)] {
-                let mut terminal =
-                    Terminal::new(TestBackend::new(width, height)).expect("test terminal");
-                terminal
-                    .draw(|frame| overlay.render(frame, frame.area()))
-                    .expect("render overlay");
+                let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+                let drawn = terminal.draw(|frame| overlay.render(frame, frame.area()));
+                drawn.unwrap();
             }
         };
         let mut overlay = LoginOverlay::with_tokens(&roster(2), false);
@@ -720,22 +689,29 @@ mod tests {
     #[test]
     fn yank_copies_the_current_phases_value() {
         let mut overlay = LoginOverlay::with_tokens(&[], false);
-        overlay.set_phase(LoginPhase::AwaitingBrowser {
-            url: "https://example.test/browser".into(),
-        });
-        assert!(
-            matches!(overlay.key(KeyCode::Char('y')), LoginAction::Yank(value) if value == "https://example.test/browser")
-        );
-        overlay.set_phase(LoginPhase::AwaitingDevice {
+        let browser = "https://example.test/browser";
+        let device = LoginPhase::AwaitingDevice {
             user_code: "DEVICE-CODE".into(),
             url: "https://example.test/device".into(),
             expires_in: "5 minutes".into(),
-        });
-        assert!(
-            matches!(overlay.key(KeyCode::Char('y')), LoginAction::Yank(value) if value == "DEVICE-CODE")
-        );
-        overlay.set_phase(LoginPhase::ExchangingCode);
-        assert!(matches!(overlay.key(KeyCode::Char('y')), LoginAction::None));
+        };
+        for (phase, value) in [
+            (
+                LoginPhase::AwaitingBrowser {
+                    url: browser.into(),
+                },
+                Some(browser),
+            ),
+            (device, Some("DEVICE-CODE")),
+            (LoginPhase::ExchangingCode, None),
+        ] {
+            overlay.set_phase(phase);
+            let yanked = match overlay.key(KeyCode::Char('y')) {
+                LoginAction::Yank(value) => Some(value),
+                _ => None,
+            };
+            assert_eq!(yanked.as_deref(), value);
+        }
     }
 
     #[test]

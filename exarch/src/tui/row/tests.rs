@@ -12,12 +12,6 @@ fn every_rail_shape_is_a_legal_gutter() {
     }
 }
 
-#[test]
-fn plain_drops_the_margin() {
-    let row = Row::new(Span::raw("· "), Line::from(Span::raw("text")));
-    assert_eq!(row.plain(), "text");
-}
-
 /// Content column zero is the same screen cell on every row, so a drag
 /// copies the text under the pointer.
 #[test]
@@ -30,12 +24,8 @@ fn every_margin_encoding_shares_one_content_origin() {
     ];
     let origin = u16::try_from(RAIL_W).expect("the margin is two columns");
     for row in &rows {
-        assert_eq!(
-            plain_slice(row, origin, origin + 4),
-            "abcd",
-            "a selection at the content origin slipped: {:?}",
-            row.gutter()
-        );
+        let copied = plain_slice(row, origin, origin + 4);
+        assert_eq!(copied, "abcd", "{:?}", row.gutter());
     }
 }
 

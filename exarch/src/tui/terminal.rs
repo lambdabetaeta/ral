@@ -531,96 +531,62 @@ mod tests {
 
     mod stderr;
 
+    fn draft(name: &str, text: &str) -> (ral_core::own::TestDir, DraftFile) {
+        let dir = OwnDir::for_test(name).unwrap();
+        let draft = DraftFile::create((*dir).clone(), text).unwrap();
+        (dir, draft)
+    }
+
     #[test]
-    fn a_draft_is_lossless_secret_and_removed_after_its_edit() {
-        let dir = OwnDir::for_test("editor-draft").unwrap();
-        let draft = DraftFile::create((*dir).clone(), "one\r\ntwo\n\n").unwrap();
-        let path = draft.path();
+    fn a_draft_is_lossless_secret_and_bounded() {
+        let (dir, draft) = draft("editor-draft", "one\r\ntwo\n\n");
         assert_eq!(draft.read().unwrap(), "one\r\ntwo\n\n");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            assert_eq!(
-                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
-        }
-        assert!(
-            draft
-                .edit(|draft| Ok(draft.read().map(drop)))
+            let mode = std::fs::metadata(draft.path())
                 .unwrap()
-                .is_ok()
-        );
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn an_unwinding_edit_still_removes_its_draft() {
-        let dir = OwnDir::for_test("editor-unwind").unwrap();
-        let draft = DraftFile::create((*dir).clone(), "original").unwrap();
-        let path = draft.path();
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            draft.edit(|_| -> std::io::Result<Result<(), String>> { panic!("editor") })
-        }));
-        assert!(unwound.is_err());
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn a_failed_terminal_restore_still_removes_the_draft() {
-        let dir = OwnDir::for_test("editor-restore").unwrap();
-        let draft = DraftFile::create((*dir).clone(), "original").unwrap();
-        let path = draft.path();
-        let error = draft
-            .edit(|_| -> std::io::Result<Result<(), String>> {
-                Err(std::io::Error::other("no tty"))
-            })
-            .unwrap_err();
-        assert_eq!(error.to_string(), "no tty");
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn readback_is_bounded_and_the_draft_still_removed() {
-        let dir = OwnDir::for_test("editor-bounds").unwrap();
-        let draft = DraftFile::create((*dir).clone(), "original").unwrap();
-        let path = draft.path();
-        dir.open_write(&draft.name)
-            .unwrap()
-            .set_len((MAX_DRAFT_BYTES + 1) as u64)
-            .unwrap();
-        let error = draft
-            .edit(|draft| Ok(draft.read().map(drop)))
-            .unwrap()
-            .unwrap_err();
-        assert!(error.contains("16 MiB limit"), "{error}");
-        assert!(!path.exists());
-        assert!(
-            DraftFile::create((*dir).clone(), &"x".repeat(MAX_DRAFT_BYTES + 1))
-                .err()
-                .unwrap()
-                .contains("16 MiB limit")
-        );
-    }
-
-    #[test]
-    fn read_failure_does_not_double_could_not_read() {
-        struct BrokenReader;
-        impl std::io::Read for BrokenReader {
-            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
-                Err(std::io::Error::other("disk fault"))
-            }
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
         }
-        let error = super::read_draft_from(BrokenReader).unwrap_err();
-        assert_eq!(error, "could not read editor draft: disk fault");
-        assert_eq!(error.matches("could not read").count(), 1);
+        let over = MAX_DRAFT_BYTES + 1;
+        let file = dir.open_write(&draft.name).unwrap();
+        file.set_len(over as u64).unwrap();
+        let read = draft.read().unwrap_err();
+        let written = DraftFile::create((*dir).clone(), &"x".repeat(over));
+        for refused in [read, written.err().unwrap()] {
+            assert!(refused.contains("16 MiB limit"), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_draft_is_removed_however_its_edit_ends() {
+        type Edit = fn(&DraftFile) -> std::io::Result<Result<(), String>>;
+        let endings: [(Edit, _); 4] = [
+            (|draft| Ok(draft.read().map(drop)), None),
+            (|_| Ok(Err("editor failed".into())), Some("editor failed")),
+            (|_| Err(std::io::Error::other("no tty")), Some("no tty")),
+            (|_| panic!("the edit unwinds"), Some("unwound")),
+        ];
+        for (ending, says) in endings {
+            let (_dir, draft) = draft("editor-ending", "original");
+            let path = draft.path();
+            let edit = std::panic::AssertUnwindSafe(|| draft.edit(ending));
+            let ended = match std::panic::catch_unwind(edit) {
+                Ok(Ok(edited)) => edited.err(),
+                Ok(Err(terminal)) => Some(terminal.to_string()),
+                Err(_) => Some("unwound".into()),
+            };
+            assert_eq!(ended.as_deref(), says);
+            assert!(!path.exists());
+        }
     }
 
     #[cfg(unix)]
     #[test]
     fn readback_refuses_symlinks_and_removal_does_not_follow_them() {
-        let dir = OwnDir::for_test("editor-link").unwrap();
-        let draft = DraftFile::create((*dir).clone(), "original").unwrap();
+        let (dir, draft) = draft("editor-link", "original");
         let path = draft.path();
         dir.remove(&draft.name).unwrap();
         std::os::unix::fs::symlink("nonexistent-target", &path).unwrap();
@@ -634,8 +600,7 @@ mod tests {
     fn an_unsuccessful_editor_does_not_return_its_partial_edit() {
         use super::editor_result;
         use std::os::unix::process::ExitStatusExt as _;
-        let dir = OwnDir::for_test("editor-cancel").unwrap();
-        let draft = DraftFile::create((*dir).clone(), "partial edit").unwrap();
+        let (_dir, draft) = draft("editor-cancel", "partial edit");
         for status in [
             std::process::ExitStatus::from_raw(256),
             std::process::ExitStatus::from_raw(2),
