@@ -89,7 +89,6 @@ fn admission_refuses_an_orderly_closed_forest_without_appending() {
             now: crate::app::now_unix_ms(),
             headless: false,
             seed: None,
-            allow_schedule: false,
             resume_on_reset: false,
         },
         |_, _| Ok(()),

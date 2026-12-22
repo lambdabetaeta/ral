@@ -306,7 +306,6 @@ pub(crate) struct ResumeOptions {
     pub(crate) now: u64,
     pub(crate) headless: bool,
     pub(crate) seed: Option<(SeedKind, String)>,
-    pub(crate) allow_schedule: bool,
     pub(crate) resume_on_reset: bool,
 }
 
@@ -387,11 +386,6 @@ pub(crate) fn admit_resume(
         }
         eligibility(id, agent)?;
         for (label, schedule) in agent.control.schedules().iter() {
-            if schedule.origin == ScheduleOrigin::Agent && !options.allow_schedule {
-                return Err(invalid(format!(
-                    "agent {id} ({name}) has booking {label:?}; allow scheduling before resuming"
-                )));
-            }
             let next = successor(id, label, schedule, options.now)?;
             if schedule.next_unix_ms <= options.now
                 && (schedule.origin != ScheduleOrigin::ProviderReset || options.resume_on_reset)

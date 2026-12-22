@@ -12,16 +12,6 @@ use ral_core::error::Error;
 use super::{Dispatch, EnquiryAction, refuse, sync_answer};
 
 impl Dispatch<'_> {
-    /// The self-wakeup guard the whole schedule family runs first. It is
-    /// handed the tag the model typed, so the refusal names that and not a
-    /// vocabulary the model was never taught.
-    pub(super) fn require_schedule_grant(&self, verb: &str) -> Result<(), Error> {
-        if self.fleet.launch.policy.allow_schedule {
-            return Ok(());
-        }
-        Err(failure(ScheduleFailure::NoGrant(verb.into())))
-    }
-
     /// `` `add `` — arm a self-wakeup through
     /// [`ScheduleRegistry::schedule`](crate::schedule::ScheduleRegistry::schedule).
     /// The answer is the table it now appears in; its `next-s` column already
@@ -36,8 +26,6 @@ impl Dispatch<'_> {
     ) -> Result<FOValue, Error> {
         let act = EnquiryAction::Schedule;
         let subject = Some(label.as_str());
-        self.require_schedule_grant("exarch-schedules `add")
-            .map_err(|error| refuse(&mut self.body.log, act, subject, error))?;
         if label == RESUME_LABEL {
             let error = failure(ScheduleFailure::Reserved(label.clone()));
             return Err(refuse(&mut self.body.log, act, subject, error));
@@ -82,8 +70,6 @@ impl Dispatch<'_> {
     pub(super) fn unschedule(&mut self, label: &str) -> Result<FOValue, Error> {
         let act = EnquiryAction::Unschedule;
         let subject = Some(label);
-        self.require_schedule_grant("exarch-schedules `remove")
-            .map_err(|error| refuse(&mut self.body.log, act, subject, error))?;
         let reset = self
             .address
             .inspect(|view| {

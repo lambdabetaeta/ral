@@ -206,18 +206,12 @@ fn unknown_extra_spec_field_errors_statically_naming_the_field() {
     assert!(schedules(&session).is_empty());
 }
 
-fn granted_trunk() -> (FleetBus, Agent) {
-    let mut cfg = crate::agent::TestLaunch::new("system");
-    cfg.policy.allow_schedule = true;
-    drive(Agent::for_test_with(cfg).expect("a granted test trunk"))
-}
-
 const NIGHTLY: &str =
     "exarch-schedules `add [trigger: `after '10m', label: 'nightly', prompt: #'wake'#]";
 
 #[test]
 fn schedule_full_stack_round_trip_answers_the_table_and_posts_a_wakeup() {
-    let (_feed, mut session) = granted_trunk();
+    let (_feed, mut session) = trunk();
     let result = eval(
         &mut session,
         "exarch-schedules `add [trigger: `after '1s', label: 'nightly', prompt: #'wake'#]",
@@ -248,7 +242,7 @@ fn schedule_full_stack_round_trip_answers_the_table_and_posts_a_wakeup() {
 
 #[test]
 fn schedule_remove_full_stack_disarms_by_label() {
-    let (_feed, mut session) = granted_trunk();
+    let (_feed, mut session) = trunk();
     let result = eval(&mut session, NIGHTLY);
     assert!(result.contains("EXIT: 0"), "{result}");
     assert_eq!(schedules(&session).len(), 1);

@@ -402,7 +402,6 @@ fn resume(run: &OwnDir, seed: bool) -> Host {
                 let (kind, text) = stage.seed();
                 (kind, text.into())
             }),
-            allow_schedule: false,
             resume_on_reset: false,
         },
         crate::check_eligibility,
@@ -424,13 +423,10 @@ fn resume(run: &OwnDir, seed: bool) -> Host {
 
 const MARKER: &str = "crash-shell-entry";
 
-fn dressed_owner(run: &OwnDir, allow_schedule: bool) -> Agent {
+fn dressed_owner(run: &OwnDir) -> Agent {
     let scratch = Scratch::found(EXARCH, run, RunLock::try_acquire(run).unwrap()).unwrap();
     Agent::for_test_with(TestLaunch {
-        policy: LaunchConfig {
-            allow_schedule,
-            ..config(run)
-        },
+        policy: config(run),
         system: SYSTEM.into(),
         grants: ral_core::authority::policy::GrantStack::default(),
         definitions: testkit::dressed(|runtime| runtime.install_builtins(&MARKER_BUILTINS)),
@@ -440,14 +436,14 @@ fn dressed_owner(run: &OwnDir, allow_schedule: bool) -> Agent {
 }
 
 fn dressed_batch(run: &OwnDir) -> Host {
-    let mut owner = dressed_owner(run, false);
+    let mut owner = dressed_owner(run);
     testkit::set_provider(&mut owner, batch(MARKER));
     owner.seed(BATCH_PROMPT.into());
     testkit::host(owner)
 }
 
 fn tree(run: &OwnDir) -> Host {
-    let root = dressed_owner(run, false);
+    let root = dressed_owner(run);
     let registry = &root.fleet.registry;
     let first = testkit::marshalled_child(&root, "first", "`inherit");
     first
@@ -476,7 +472,7 @@ fn tree(run: &OwnDir) -> Host {
 }
 
 fn timer(run: &OwnDir) -> Host {
-    let mut owner = dressed_owner(run, true);
+    let mut owner = dressed_owner(run);
     let address = owner.address().clone();
     owner
         .body

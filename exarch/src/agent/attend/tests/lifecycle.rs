@@ -127,7 +127,6 @@ fn idle_expiry_follows_a_report_without_repeating_it() {
 fn an_armed_booking_prevents_idle_expiry() {
     let mut launch = TestLaunch::new("system");
     launch.policy.helper_idle = Duration::from_millis(50);
-    launch.policy.allow_schedule = true;
     let mut parent = Agent::for_test_with(launch).unwrap();
     let mut helper = parent.fresh_child_named("helper").unwrap();
     take_task(&mut helper.mailbox);

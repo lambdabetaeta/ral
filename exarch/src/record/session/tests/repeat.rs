@@ -58,7 +58,6 @@ fn request(now: u64, seeded: bool) -> ResumeOptions {
         now,
         headless: false,
         seed: seeded.then(|| (SeedKind::Continue, CONTINUE.into())),
-        allow_schedule: true,
         resume_on_reset: false,
     }
 }

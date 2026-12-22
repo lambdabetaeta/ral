@@ -366,11 +366,12 @@ impl Located<Writing> {
         host::rename(self.dir(), self.handle(), from, to, Rename::Replace)
     }
 
-    /// Rename a directory leaf without replacing an existing target.
-    pub(crate) fn rename_dir_vacant(self, to: &EntryName) -> io::Result<()> {
-        let (kind, from) = self.present()?;
-        if kind != Kind::Dir {
-            return Err(io::ErrorKind::NotADirectory.into());
+    /// Rename a leaf without replacing an existing target.
+    pub(crate) fn rename_vacant(self, to: &EntryName) -> io::Result<()> {
+        let (_, from) = self.present()?;
+        // Some hosts accept a self-rename even with replacement disabled.
+        if from == to {
+            return Err(io::ErrorKind::AlreadyExists.into());
         }
         host::rename(self.dir(), self.handle(), from, to, Rename::Vacant)
     }
@@ -455,7 +456,8 @@ impl Located<Writing> {
 }
 
 impl StagedWrite {
-    /// Written through before [`publish`](Self::publish).
+    /// Written through before [`publish`](Self::publish) or
+    /// [`install_vacant`](Self::install_vacant).
     pub(crate) fn file(&mut self) -> &mut File {
         self.file.as_mut().expect("the sibling has not landed")
     }
@@ -481,21 +483,32 @@ impl StagedWrite {
     /// # Errors
     /// The sync's, or the rename's.
     pub(crate) fn publish(mut self) -> io::Result<()> {
-        let _file = self.land(Rename::Replace, || {})?;
+        self.sync()?;
+        let _file = self.install(Rename::Replace)?;
         let _ = host::sync_dir(self.target.dir());
         Ok(())
     }
 
-    /// Sync the staged file and install it without replacing the target.
-    /// Returns the original read-write handle; the caller syncs the directory.
-    pub(crate) fn publish_vacant(mut self, before_rename: impl FnOnce()) -> io::Result<File> {
-        self.land(Rename::Vacant, before_rename)
+    /// Make the sibling's contents durable.
+    ///
+    /// # Errors
+    /// The sync's.
+    pub(crate) fn sync(&self) -> io::Result<()> {
+        self.pending().sync_all()
     }
 
-    fn land(&mut self, rename: Rename, before_rename: impl FnOnce()) -> io::Result<File> {
+    /// Install the sibling without replacing the target, returning the
+    /// original read-write handle. The caller has called
+    /// [`sync`](Self::sync) and syncs the directory afterwards.
+    ///
+    /// # Errors
+    /// The rename's; `AlreadyExists` where the name is taken.
+    pub(crate) fn install_vacant(mut self) -> io::Result<File> {
+        self.install(Rename::Vacant)
+    }
+
+    fn install(&mut self, rename: Rename) -> io::Result<File> {
         let file = self.pending();
-        file.sync_all()?;
-        before_rename();
         let to = self
             .target
             .leaf_name()

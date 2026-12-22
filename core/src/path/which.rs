@@ -69,18 +69,21 @@ fn locate_at(
     cwd: Option<&CwdPath>,
     now: Instant,
 ) -> Option<PathBuf> {
-    let query = query(name, path_value?, cwd);
-    recall(&query.key, now).or_probe(|| {
-        let candidates = query.candidate_paths();
-        fold(query.key, &candidates, None, now, |candidate| {
-            if candidate.holds_program() {
-                ControlFlow::Break(candidate.arg0)
-            } else {
-                ControlFlow::Continue(())
-            }
-        })
-        .ok()
-    })
+    let key = LocateKey::new(name, path_value?, cwd);
+    match recall(&key, now) {
+        Recalled::Remembered(answer) => answer,
+        Recalled::Cold => {
+            let candidates = key.candidate_paths(cwd);
+            fold(key, &candidates, None, now, |candidate| {
+                if candidate.holds_program() {
+                    ControlFlow::Break(candidate.arg0)
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .ok()
+        }
+    }
 }
 
 /// The first of bare `name`'s `PATH` candidates `judge` takes, each walked
@@ -98,13 +101,13 @@ pub(crate) fn search<T, C>(
         return Err(Vec::new());
     };
     let now = Instant::now();
-    let query = query(name, path_value, cwd);
-    let candidates = query.candidate_paths();
-    let first = match recall(&query.key, now) {
+    let key = LocateKey::new(name, path_value, cwd);
+    let candidates = key.candidate_paths(cwd);
+    let first = match recall(&key, now) {
         Recalled::Remembered(Some(hit)) => candidates.iter().position(|c| *c == hit),
         Recalled::Remembered(None) | Recalled::Cold => None,
     };
-    fold(query.key, &candidates, first, now, judge)
+    fold(key, &candidates, first, now, judge)
 }
 
 /// `candidates` walked and judged, `first` before the rest, each verdict
@@ -147,44 +150,6 @@ fn fold<T, C>(
     taken.ok_or_else(|| passed.into_iter().flatten().collect())
 }
 
-struct Query<'a> {
-    key: LocateKey,
-    cwd: Option<&'a CwdPath>,
-    #[cfg(windows)]
-    suffixes: Vec<String>,
-}
-
-impl Query<'_> {
-    fn candidate_paths(&self) -> Vec<PathBuf> {
-        let dirs = path_dirs(&self.key.path_value, self.cwd);
-        #[cfg(windows)]
-        let paths = dirs
-            .into_iter()
-            .flat_map(|dir| windows_command_candidates(&dir.join(&self.key.name), &self.suffixes));
-        #[cfg(not(windows))]
-        let paths = dirs.into_iter().map(|dir| dir.join(&self.key.name));
-        paths.collect()
-    }
-}
-
-fn query<'a>(name: &str, path_value: &str, cwd: Option<&'a CwdPath>) -> Query<'a> {
-    #[cfg(windows)]
-    let suffixes = windows_pathext_suffixes();
-    let key = LocateKey {
-        name: name.to_owned(),
-        path_value: path_value.to_owned(),
-        cwd: cwd.map(|c| c.as_path().to_path_buf()),
-        #[cfg(windows)]
-        pathext: suffixes.join(";"),
-    };
-    Query {
-        key,
-        cwd,
-        #[cfg(windows)]
-        suffixes,
-    }
-}
-
 /// The first program named `name` in `dirs`, without memoisation.
 #[cfg(target_os = "linux")]
 pub(crate) fn locate_in(name: &str, dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
@@ -210,14 +175,38 @@ struct Answer {
 }
 
 /// The key includes the effective `PATH`, the cwd for relative entries, and
-/// on Windows the process's `PATHEXT`.
+/// on Windows the process's `PATHEXT` suffixes.
 #[derive(PartialEq, Eq, Hash)]
 struct LocateKey {
     name: String,
     path_value: String,
     cwd: Option<PathBuf>,
     #[cfg(windows)]
-    pathext: String,
+    suffixes: Vec<String>,
+}
+
+impl LocateKey {
+    fn new(name: &str, path_value: &str, cwd: Option<&CwdPath>) -> Self {
+        Self {
+            name: name.to_owned(),
+            path_value: path_value.to_owned(),
+            cwd: cwd.map(|c| c.as_path().to_path_buf()),
+            #[cfg(windows)]
+            suffixes: windows_pathext_suffixes(),
+        }
+    }
+
+    /// `cwd` is the one this key was built from.
+    fn candidate_paths(&self, cwd: Option<&CwdPath>) -> Vec<PathBuf> {
+        let dirs = path_dirs(&self.path_value, cwd);
+        #[cfg(windows)]
+        let paths = dirs
+            .into_iter()
+            .flat_map(|dir| windows_command_candidates(&dir.join(&self.name), &self.suffixes));
+        #[cfg(not(windows))]
+        let paths = dirs.into_iter().map(|dir| dir.join(&self.name));
+        paths.collect()
+    }
 }
 
 struct LocateCache {
@@ -239,15 +228,6 @@ enum Recalled {
     Cold,
     /// The walk's own answer, `None` where it found nothing.
     Remembered(Option<PathBuf>),
-}
-
-impl Recalled {
-    fn or_probe(self, probe: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
-        match self {
-            Self::Remembered(answer) => answer,
-            Self::Cold => probe(),
-        }
-    }
 }
 
 /// What is remembered for `key`, as of `now`.
@@ -310,7 +290,7 @@ const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
 /// the resolver's own default when the variable is unset.  An entry that is
 /// not Unicode is dropped, since a suffix is appended as text.
 ///
-/// Captured once per [`Query`] for both the memo key and candidate paths.
+/// Captured once per [`LocateKey`] for both the memo key and candidate paths.
 #[cfg(windows)]
 fn windows_pathext_suffixes() -> Vec<String> {
     let pathext = site!(Silent::Pathext, std::env::var_os("PATHEXT"))
@@ -416,11 +396,14 @@ mod memo_tests {
 
     #[test]
     fn a_remembered_answer_does_not_probe() {
-        let no_probe = || panic!("a remembered answer must not probe");
+        let _guard = cache_guard();
+        let now = Instant::now();
+        // No walk of `/nonexistent` could answer with this spelling.
         let spelling = OsStr::new("bin/./tool");
-        let hit = Recalled::Remembered(Some(spelling.into())).or_probe(no_probe);
+        let key = LocateKey::new("cmd", "/nonexistent", None);
+        remember(key, Some(spelling.into()), now);
+        let hit = locate_at("cmd", Some("/nonexistent"), None, now);
         assert_eq!(hit.as_deref().map(Path::as_os_str), Some(spelling));
-        assert_eq!(Recalled::Remembered(None).or_probe(no_probe), None);
     }
 
     #[test]
@@ -579,8 +562,10 @@ mod windows_tests {
     #[test]
     fn candidate_paths_use_captured_pathext() {
         let _guard = super::memo_tests::cache_guard();
-        let query = with_var("PATHEXT", Some(".EXE"), || query("tool", r"C:\bin", None));
-        let candidates = with_var("PATHEXT", Some(".BAT"), || query.candidate_paths());
+        let key = with_var("PATHEXT", Some(".EXE"), || {
+            LocateKey::new("tool", r"C:\bin", None)
+        });
+        let candidates = with_var("PATHEXT", Some(".BAT"), || key.candidate_paths(None));
         assert_eq!(
             candidates.iter().map(|p| p.as_os_str()).collect::<Vec<_>>(),
             [OsStr::new(r"C:\bin\tool.EXE")],
@@ -733,19 +718,13 @@ mod tests {
     fn a_search_tries_the_remembered_program_first() {
         let (_tmp, dirs) = shadowed_tool();
         let path = std::env::join_paths(&dirs).unwrap();
-        let query = query("tool", path.to_str().unwrap(), None);
-        let candidates = query.candidate_paths();
+        let key = LocateKey::new("tool", path.to_str().unwrap(), None);
+        let candidates = key.candidate_paths(None);
         let mut walked = Vec::new();
-        let passed = fold(
-            query.key,
-            &candidates,
-            Some(2),
-            Instant::now(),
-            |candidate| {
-                walked.push(candidate.arg0.clone());
-                ControlFlow::<(), _>::Continue(candidate.arg0)
-            },
-        );
+        let passed = fold(key, &candidates, Some(2), Instant::now(), |candidate| {
+            walked.push(candidate.arg0.clone());
+            ControlFlow::<(), _>::Continue(candidate.arg0)
+        });
         assert_eq!(walked, [2, 0, 1, 3].map(|at| candidates[at].clone()));
         assert_eq!(passed, Err(candidates));
     }

@@ -47,6 +47,31 @@ thread_local! {
     static BEFORE_WITHIN_DESCENT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
+/// The `staged` and `renamed` hooks of [`on_publish`].
+#[cfg(any(test, feature = "test-util"))]
+type PublishHooks = (fn(), fn());
+
+#[cfg(any(test, feature = "test-util"))]
+thread_local! {
+    static ON_PUBLISH: std::cell::Cell<Option<PublishHooks>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `f` with this thread's [`OwnDir::publish`] calling `staged` once the
+/// file is synced, and `renamed` once it is installed, before the directory
+/// sync.
+#[cfg(any(test, feature = "test-util"))]
+#[doc(hidden)]
+pub fn on_publish<T>(staged: fn(), renamed: fn(), f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<PublishHooks>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ON_PUBLISH.set(self.0);
+        }
+    }
+    let _restore = Restore(ON_PUBLISH.replace(Some((staged, renamed))));
+    f()
+}
+
 // ── The minting points ────────────────────────────────────────────────
 
 /// `l`, vouched for as the user's own, for reading.
@@ -525,40 +550,6 @@ impl OwnDir {
         bytes: &[u8],
         visibility: Visibility,
     ) -> Result<File, OwnError> {
-        self.publish_with(name, bytes, visibility, || {}, || {})
-    }
-
-    /// Test rendezvous immediately before rename and immediately before directory sync.
-    ///
-    /// # Errors
-    /// As for [`Self::publish`].
-    #[cfg(any(test, feature = "test-util"))]
-    #[doc(hidden)]
-    pub fn publish_with_hooks(
-        &self,
-        name: &str,
-        bytes: &[u8],
-        visibility: Visibility,
-        before_rename: impl FnOnce(),
-        before_directory_sync: impl FnOnce(),
-    ) -> Result<File, OwnError> {
-        self.publish_with(
-            name,
-            bytes,
-            visibility,
-            before_rename,
-            before_directory_sync,
-        )
-    }
-
-    fn publish_with(
-        &self,
-        name: &str,
-        bytes: &[u8],
-        visibility: Visibility,
-        before_rename: impl FnOnce(),
-        before_directory_sync: impl FnOnce(),
-    ) -> Result<File, OwnError> {
         let name = self.entry(OwnAct::Make, name)?;
         let mut staged = self
             .find(OwnAct::Make, &name)?
@@ -566,14 +557,24 @@ impl OwnDir {
             .map_err(|error| self.failed(OwnAct::Make, &name, error))?;
         let failed = |error| self.failed(OwnAct::Write, &name, error);
         staged.file().write_all(bytes).map_err(failed)?;
-        let file = staged.publish_vacant(before_rename).map_err(|error| {
+        staged.sync().map_err(failed)?;
+        #[cfg(any(test, feature = "test-util"))]
+        let (on_staged, on_renamed) = ON_PUBLISH.get().unzip();
+        #[cfg(any(test, feature = "test-util"))]
+        if let Some(hook) = on_staged {
+            hook();
+        }
+        let file = staged.install_vacant().map_err(|error| {
             if error.kind() == io::ErrorKind::AlreadyExists {
                 self.failed(OwnAct::Make, &name, error)
             } else {
                 failed(error)
             }
         })?;
-        before_directory_sync();
+        #[cfg(any(test, feature = "test-util"))]
+        if let Some(hook) = on_renamed {
+            hook();
+        }
         self.sync()?;
         Ok(file)
     }
@@ -717,27 +718,24 @@ impl OwnDir {
             .map_err(|e| self.failed(OwnAct::Rename, &from, e))
     }
 
-    /// Rename the directory `from` to a vacant `to` in this held directory.
+    /// Rename `from` to a vacant `to` in this held directory.
     /// Does not follow links or sync. On Windows no handle may deny delete sharing.
     ///
     /// # Errors
-    /// `NotFound` for a missing source, `NotADirectory` for a nondirectory source,
-    /// `AlreadyExists` for a taken destination; the lookup's or the rename's.
-    pub fn rename_dir_vacant(&self, from: &str, to: &str) -> Result<(), OwnError> {
+    /// `NotFound` for a missing source, `AlreadyExists` for a taken
+    /// destination; the lookup's or the rename's.
+    pub fn rename_vacant(&self, from: &str, to: &str) -> Result<(), OwnError> {
         let from = self.entry(OwnAct::Rename, from)?;
         let to = self.entry(OwnAct::Rename, to)?;
-        let source = self.find(OwnAct::Rename, &from)?;
-        // Some hosts accept a self-rename even with replacement disabled.
-        if self.find(OwnAct::Rename, &to)?.stat().is_some() {
-            return Err(self.failed(OwnAct::Make, &to, io::ErrorKind::AlreadyExists.into()));
-        }
-        source.rename_dir_vacant(&to).map_err(|error| {
-            if error.kind() == io::ErrorKind::AlreadyExists {
-                self.failed(OwnAct::Make, &to, error)
-            } else {
-                self.failed(OwnAct::Rename, &from, error)
-            }
-        })
+        (self.find(OwnAct::Rename, &from)?)
+            .rename_vacant(&to)
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    self.failed(OwnAct::Make, &to, error)
+                } else {
+                    self.failed(OwnAct::Rename, &from, error)
+                }
+            })
     }
 
     /// Remove `name`, whatever it is: a directory with everything beneath it,

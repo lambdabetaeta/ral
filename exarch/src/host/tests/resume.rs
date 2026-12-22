@@ -85,7 +85,6 @@ fn the_host_resumes_a_crashed_run_and_stages_the_interrupted_root() {
         recover::ResumeOptions {
             now: crate::app::now_unix_ms(),
             headless: false,
-            allow_schedule: false,
             resume_on_reset: false,
             seed: Some((kind, text.into())),
         },

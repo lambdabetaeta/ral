@@ -1468,7 +1468,6 @@ fn an_old_models_late_overflow_after_switch_records_nothing() {
 #[test]
 fn a_ring_pending_through_a_shell_call_is_answered_once_after_its_results() {
     let mut launch = crate::agent::TestLaunch::new("system");
-    launch.policy.allow_schedule = true;
     launch.definitions = dressed(|runtime| runtime.install_builtins(T2_CANCEL_BUILTINS));
     let mut session = Agent::for_test_with(launch).unwrap();
     let address = session.address().clone();

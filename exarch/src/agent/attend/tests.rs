@@ -368,9 +368,7 @@ fn a_reading_worker_probe_never_replaces_or_ends_the_owner() {
 
 #[test]
 fn a_helper_payment_retires_its_timers_and_keeps_the_parent_notice() {
-    let mut launch = TestLaunch::new("system");
-    launch.policy.allow_schedule = true;
-    let mut root = Agent::for_test_with(launch).unwrap();
+    let mut root = Agent::for_test("system").unwrap();
     let mut helper = root.fresh_child_named("helper").unwrap();
     take_task(&mut helper.mailbox);
     schedule(

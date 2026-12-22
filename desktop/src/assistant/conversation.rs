@@ -235,7 +235,6 @@ impl Conversation {
 
         let config = LaunchConfig {
             run_dir,
-            allow_schedule: false,
             resume_on_reset: false,
             returns: false,
             admission: Admission::Gated,

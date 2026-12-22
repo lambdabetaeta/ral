@@ -3,7 +3,7 @@
 mod scratch;
 mod slug;
 
-pub(crate) use scratch::guest_scratch_env;
+pub(crate) use scratch::{CheckedScratch, guest_scratch_env};
 pub use scratch::{SCRATCH_VAR, Scratch};
 
 use ral_core::own::{Entry, OwnDir, OwnError};

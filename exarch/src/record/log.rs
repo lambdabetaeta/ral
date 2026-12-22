@@ -972,12 +972,10 @@ impl Log {
                 #[cfg(not(any(test, feature = "test-util")))]
                 let publication = dir.publish(RECORD, &bytes, Visibility::Private);
                 #[cfg(any(test, feature = "test-util"))]
-                let publication = dir.publish_with_hooks(
-                    RECORD,
-                    &bytes,
-                    Visibility::Private,
+                let publication = ral_core::own::on_publish(
                     || crate::crash::hit(crate::crash::Point::FoundStaged),
                     || crate::crash::hit(crate::crash::Point::FoundPublished),
+                    || dir.publish(RECORD, &bytes, Visibility::Private),
                 );
                 let file = publication
                     .map_err(|error| self.latch(RecordingStage::Append, error.into()))?;

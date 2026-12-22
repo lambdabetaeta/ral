@@ -62,7 +62,6 @@ fn options(seed: Option<(SeedKind, String)>) -> ResumeOptions {
         now: crate::app::now_unix_ms(),
         headless: false,
         seed,
-        allow_schedule: true,
         resume_on_reset: true,
     }
 }

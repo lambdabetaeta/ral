@@ -14,7 +14,6 @@ pub(super) fn planned(dir: &OwnDir) -> (ValidatedTree, ResumePlan) {
             now: crate::app::now_unix_ms(),
             headless: false,
             seed: None,
-            allow_schedule: false,
             resume_on_reset: false,
         },
         |_, _| Ok(()),

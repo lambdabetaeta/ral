@@ -282,7 +282,6 @@ fn job_opened(records: &[Record]) -> usize {
 fn a_scheduled_wakeup_opens_a_job_at_rest_through_the_host() {
     let mut launch = TestLaunch::new("system");
     launch.policy.returns = false;
-    launch.policy.allow_schedule = true;
     let mut root = Agent::for_test_with(launch).unwrap();
     set_provider(
         &mut root,
@@ -441,7 +440,6 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
         helper_idle: crate::agent::fleet::HELPER_IDLE,
         max_tokens: None,
         tools: crate::provider::Toolset::offered(false),
-        allow_schedule: false,
         resume_on_reset: false,
         disk_warn_bytes: None,
         fuel: 0,

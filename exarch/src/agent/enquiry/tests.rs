@@ -190,18 +190,6 @@ fn table(answer: FOValue) -> Vec<FOValue> {
     Vec::from(items)
 }
 
-fn with_granted_enquiries<R>(
-    f: impl FnOnce(&mut Dispatch<'_>, &crate::bus::AgentMailbox) -> R,
-) -> R {
-    let mut launch = crate::agent::TestLaunch::new("system");
-    launch.policy.allow_schedule = true;
-    let mut agent = crate::agent::Agent::for_test_with(launch).unwrap();
-    take_seed(&mut agent.mailbox, &agent.fleet);
-    let mailbox = &agent.mailbox;
-    let mut dispatch = Dispatch::new(&mut agent.body, mailbox.address(), &agent.fleet);
-    f(&mut dispatch, mailbox)
-}
-
 fn with_spawnable_enquiries<R>(
     fuel: u32,
     f: impl FnOnce(&mut Dispatch<'_>, Arc<Fleet>, &mut AgentMailbox) -> R,
@@ -343,7 +331,8 @@ fn unknown_family_tags_offer_the_written_labels_at_the_class() {
 
 #[test]
 fn the_fragment_keeps_committed_acts_in_the_order_they_landed() {
-    with_granted_enquiries(|enquiries, _agent| {
+    with_enquiries(|enquiries, mailbox| {
+        take_seed(mailbox, enquiries.fleet);
         enquiries
             .ask(add_req("2h", "nightly", "wake"))
             .expect("a valid schedule must succeed");
@@ -370,7 +359,7 @@ fn the_fragment_keeps_committed_acts_in_the_order_they_landed() {
 fn enquiry_reads_refusals_and_bookings_pay_only_their_class_budget() {
     use crate::record::{Control, Forensic};
 
-    with_granted_enquiries(|enquiries, _agent| {
+    with_enquiries(|enquiries, _agent| {
         let recorder = enquiries.body.log.seam();
         let _prerequisite = recorder
             .emit(Forensic::SystemNote {

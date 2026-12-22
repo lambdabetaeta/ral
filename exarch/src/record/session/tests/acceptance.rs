@@ -312,7 +312,7 @@ fn a_staged_prompt_is_reused_or_imported_once() {
 }
 
 #[test]
-fn read_only_admission_leaves_seed_and_unauthorized_booking_intact() {
+fn read_only_admission_leaves_seed_and_booking_intact() {
     let (log, mut state) = AgentLog::for_test(AgentId::new(0), "model").unwrap();
     let _ = stage_prompt(log.seam().run(), log.id(), &mut state, "do something");
     let first = Control::Scheduled {
@@ -337,9 +337,6 @@ fn read_only_admission_leaves_seed_and_unauthorized_booking_intact() {
     let mut no_seed = options(None);
     no_seed.headless = true;
     assert!(admit(&mut tree, no_seed).is_err());
-    let mut no_schedule = options(Some((SeedKind::Prompt, "do something".into())));
-    no_schedule.allow_schedule = false;
-    assert!(admit(&mut tree, no_schedule).is_err());
     assert_eq!(dir.read(RECORD).unwrap(), before);
     assert!(dir.stat("record.jsonl.crash").is_none());
 }

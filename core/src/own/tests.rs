@@ -119,7 +119,7 @@ fn vacant_publish_refuses_a_name_taken_after_staging() {
     staged.file().write_all(b"staged").unwrap();
     dir.append("record").unwrap().write_all(b"other").unwrap();
     assert_eq!(
-        staged.publish_vacant(|| {}).unwrap_err().kind(),
+        staged.install_vacant().unwrap_err().kind(),
         io::ErrorKind::AlreadyExists
     );
     assert_eq!(dir.read("record").unwrap(), b"other");
@@ -131,17 +131,17 @@ fn vacant_publish_refuses_a_name_taken_after_staging() {
 }
 
 #[test]
-fn rename_dir_vacant_retains_the_source_on_collision() {
-    let dir = scratch("rename-dir-vacant");
+fn rename_vacant_retains_the_source_on_collision() {
+    let dir = scratch("rename-vacant");
     dir.create_dir("run").unwrap().append("proof").unwrap();
     dir.create_dir("occupied").unwrap();
     for taken in ["occupied", "run"] {
         assert_eq!(
-            dir.rename_dir_vacant("run", taken).unwrap_err().kind(),
+            dir.rename_vacant("run", taken).unwrap_err().kind(),
             io::ErrorKind::AlreadyExists
         );
     }
-    dir.rename_dir_vacant("run", "retired").unwrap();
+    dir.rename_vacant("run", "retired").unwrap();
     assert!(dir.try_stat("run").unwrap().is_none());
     assert!(
         dir.dir("retired")
@@ -158,10 +158,10 @@ fn rename_dir_vacant_retains_the_source_on_collision() {
 fn retiring_a_directory_respects_windows_delete_sharing() {
     let dir = scratch("retire-held");
     let old = dir.create_dir("run").unwrap();
-    assert!(dir.rename_dir_vacant("run", "retired").is_err());
+    assert!(dir.rename_vacant("run", "retired").is_err());
     assert!(dir.try_stat("retired").unwrap().is_none());
     drop(old);
-    dir.rename_dir_vacant("run", "retired").unwrap();
+    dir.rename_vacant("run", "retired").unwrap();
 }
 
 #[cfg(unix)]
@@ -715,7 +715,7 @@ mod unix {
     fn retiring_a_directory_does_not_retarget_its_old_handle() {
         let dir = scratch("retire-held");
         let old = dir.create_dir("run").unwrap();
-        dir.rename_dir_vacant("run", "retired").unwrap();
+        dir.rename_vacant("run", "retired").unwrap();
         let fresh = dir.create_dir("run").unwrap();
         old.append("proof").unwrap();
         assert!(fresh.try_stat("proof").unwrap().is_none());

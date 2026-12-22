@@ -81,7 +81,6 @@ impl Launch {
                 &Grants {
                     spawned,
                     returns,
-                    allow_schedule: self.policy.allow_schedule,
                     spawns: fuel > 0,
                     roles: &self.policy.roles,
                 },

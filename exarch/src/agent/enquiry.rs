@@ -148,10 +148,7 @@ impl Host for Dispatch<'_> {
             Request::Agents(Agents::Dismiss(name)) => self.agent_dismiss(&name),
             Request::Agents(Agents::Reply(value)) => self.agent_reply(value),
             Request::Agents(Agents::Read(name)) => self.agent_read(name),
-            Request::Schedules(Schedules::List) => {
-                self.require_schedule_grant("exarch-schedules `list")?;
-                self.schedule_table()
-            }
+            Request::Schedules(Schedules::List) => self.schedule_table(),
             Request::Schedules(Schedules::Add(add)) => self.schedule(add),
             Request::Schedules(Schedules::Remove(label)) => self.unschedule(&label),
             Request::Pins(Pins::Set(pin)) => self.apply_pin(pin.key, Some(pin.body)),

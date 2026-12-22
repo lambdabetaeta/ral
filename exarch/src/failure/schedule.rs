@@ -7,7 +7,6 @@ use strum::IntoStaticStr;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ScheduleFailure {
-    NoGrant(String),
     NoFutureOccurrence(String),
     DuplicateLiveLabel(String),
     Reserved(String),
@@ -86,7 +85,6 @@ pub(crate) enum DurationCause {
 impl ScheduleFailure {
     pub(crate) fn describe(&self) -> String {
         match self {
-            Self::NoGrant(verb) => format!("{verb}: scheduling is not allowed in this session"),
             Self::NoFutureOccurrence(trigger) => format!(
                 "trigger '{}' has no next occurrence within the supported time/search horizon",
                 trigger.escape_debug()
@@ -120,9 +118,6 @@ impl ScheduleFailure {
 
     pub(super) fn advice(&self) -> Vec<String> {
         match self {
-            Self::NoGrant(_) => {
-                vec!["relaunch exarch with --allow-schedule to allow self-wakeups".into()]
-            }
             Self::DuplicateLiveLabel(_) => {
                 vec!["pick another label, or remove it first with exarch-schedules `remove".into()]
             }

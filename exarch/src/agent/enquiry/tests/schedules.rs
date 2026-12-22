@@ -2,44 +2,12 @@
 
 use super::*;
 
-/// Refused before anything is armed, naming the flag that grants — and
-/// naming the tag the model typed, not a wire word it never saw.
-#[test]
-fn every_schedule_tag_is_refused_in_the_models_own_vocabulary() {
-    for (request, verb) in [
-        (add_req("1s", "nightly", "wake"), "exarch-schedules `add"),
-        (
-            Request::Schedules(Schedules::List),
-            "exarch-schedules `list",
-        ),
-        (remove_req("sched-0"), "exarch-schedules `remove"),
-    ] {
-        with_enquiries(|enquiries, _agent| {
-            let err = enquiries
-                .ask(request)
-                .expect_err("every schedule tag is refused without the grant");
-            assert_eq!(
-                err.reason,
-                ral_core::fact::Reason::host(&crate::failure::ExarchFailure::Schedule(
-                    crate::failure::ScheduleFailure::NoGrant(verb.into())
-                ))
-            );
-            assert_eq!(err.hints(), []);
-            assert!(
-                err.plain().contains("--allow-schedule"),
-                "must name the grant flag, got: {}",
-                err.describe()
-            );
-        });
-    }
-}
-
 /// Arm one, see the answer already list it with the fields it was given,
 /// remove it by label, see the table empty again — every tag answers the
 /// table, so no tag needs a second call to learn what it did.
 #[test]
 fn schedules_lists_what_add_registered() {
-    with_granted_enquiries(|enquiries, _agent| {
+    with_enquiries(|enquiries, _agent| {
         let rows = table(
             enquiries
                 .ask(add_req("2h", "nightly", "wake"))
@@ -72,7 +40,7 @@ fn schedules_lists_what_add_registered() {
 /// A duplicate label is refused with its own row, not a second booking.
 #[test]
 fn a_duplicate_schedule_is_refused_and_tiers_its_act_row() {
-    with_granted_enquiries(|enquiries, _agent| {
+    with_enquiries(|enquiries, _agent| {
         let feed = enquiries.observe();
         enquiries
             .ask(add_req("1s", "nightly", "wake"))
@@ -119,7 +87,7 @@ fn a_duplicate_schedule_is_refused_and_tiers_its_act_row() {
 
 #[test]
 fn schedules_list_reads_the_cell_even_when_the_timer_resource_is_empty() {
-    with_granted_enquiries(|enquiries, mailbox| {
+    with_enquiries(|enquiries, mailbox| {
         enquiries.ask(add_req("2h", "fold-backed", "wake")).unwrap();
         // Dropping timers changes no recorded booking.
         enquiries.body.schedules.clear();
@@ -145,7 +113,7 @@ fn schedules_list_reads_the_cell_even_when_the_timer_resource_is_empty() {
 fn schedule_logical_refusal_is_not_a_recording_transaction_failure() {
     use crate::failure::{ExarchFailure, ScheduleFailure};
     use ral_core::fact::Reason;
-    with_granted_enquiries(|enquiries, _| {
+    with_enquiries(|enquiries, _| {
         enquiries.ask(add_req("1h", "same", "first")).unwrap();
         let error = enquiries.ask(add_req("1h", "same", "second")).unwrap_err();
         assert_eq!(
@@ -180,7 +148,7 @@ fn provider_reset_is_reserved_for_both_add_and_remove() {
     use crate::schedule::{RESUME_LABEL, Trigger};
     use jiff::Timestamp;
 
-    with_granted_enquiries(|enquiries, mailbox| {
+    with_enquiries(|enquiries, mailbox| {
         let assert_refused = |enquiries: &mut Dispatch<'_>,
                               request,
                               expected_verb,
@@ -263,7 +231,7 @@ fn a_failed_schedule_sync_keeps_the_effect_and_its_single_row() {
     use crate::record::{Control, Forensic};
 
     for remove in [false, true] {
-        with_granted_enquiries(|enquiries, mailbox| {
+        with_enquiries(|enquiries, mailbox| {
             let label = "tonight";
             let request = if remove {
                 enquiries.ask(add_req("2h", label, "wake")).unwrap();

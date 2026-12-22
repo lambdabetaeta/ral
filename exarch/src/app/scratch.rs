@@ -6,10 +6,7 @@ use ral_core::environ::EnvVars;
 #[cfg(any(test, feature = "test-util"))]
 use ral_core::own::TestDir;
 use ral_core::own::{Entry, OwnDir};
-use ral_core::path::{
-    GuestPath, Kind, LeafMode, NotUtf8, Visibility, XdgKind, join_slash, shown, spelled,
-    walk_lenient,
-};
+use ral_core::path::{GuestPath, Kind, NotUtf8, Visibility, XdgKind, join_slash, shown};
 use std::convert::Infallible;
 use std::fs::{File, TryLockError};
 use std::io;
@@ -28,49 +25,71 @@ pub const SCRATCH_VAR: &str = "EXARCH_SCRATCH";
 pub struct Scratch {
     spelling: String,
     env: EnvVars,
-    #[cfg_attr(
-        not(any(test, feature = "test-util")),
-        expect(dead_code, reason = "the guard retires scratch on drop")
-    )]
     hold: Hold,
 }
 
-#[expect(dead_code, reason = "the run variant's guard is used through Drop")]
 enum Hold {
-    Run(RunHold),
+    Run {
+        root: OwnDir,
+        item: String,
+        lock: Option<File>,
+        _run: RunLock,
+    },
     #[cfg(any(test, feature = "test-util"))]
     Test(TestDir),
 }
 
-struct RunHold {
-    root: OwnDir,
-    item: String,
-    lock: Option<File>,
-    _run: RunLock,
+// On `Scratch`, not `Hold`, so that `hold` is read in every build.
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        match &mut self.hold {
+            Hold::Run {
+                root,
+                item,
+                lock,
+                _run: _,
+            } => {
+                let Ok(_namespace) = lock_namespace(root) else {
+                    return;
+                };
+                // No directory handle owned by this scratch is open here, even on Windows.
+                if retire(root, item).is_ok() {
+                    drop(lock.take());
+                    let _ = root.remove(&lock_name(item));
+                }
+            }
+            #[cfg(any(test, feature = "test-util"))]
+            Hold::Test(_) => {}
+        }
+    }
 }
 
-impl Drop for RunHold {
-    fn drop(&mut self) {
-        let Ok(_namespace) = lock_namespace(&self.root) else {
-            return;
-        };
-        // No directory handle owned by this scratch is open here, even on Windows.
-        if retire(&self.root, &self.item).is_ok() {
-            drop(self.lock.take());
-            let _ = self.root.remove(&lock_name(&self.item));
-        }
+/// A validated scratch binding, not yet opened.
+pub(crate) struct CheckedScratch {
+    app: App,
+    stem: String,
+}
+
+impl CheckedScratch {
+    /// Retire the bound scratch and make a fresh directory at the same spelling.
+    ///
+    /// # Errors
+    /// If the scratch is in use, or the old directory cannot be retired
+    /// (including sharing refusals on Windows).
+    pub(crate) fn open(self, lock: RunLock) -> io::Result<Scratch> {
+        let root = cache(self.app)?.make_dir(BINDING)?;
+        let _namespace = lock_namespace(&root)?;
+        Scratch::bind(&root, lock, &self.stem, true)
     }
 }
 
 struct Binding {
     root: PathBuf,
-    position: PathBuf,
     stem: String,
 }
 
 ral_core::record!(Binding {
     root: "root",
-    position: "position",
     stem: "stem"
 });
 
@@ -89,7 +108,6 @@ impl Scratch {
         };
         let binding = Binding {
             root: root.path().to_owned(),
-            position: root.position().as_path().to_owned(),
             stem,
         };
         run.publish(BINDING, &to_datum_vec(binding), Visibility::Private)?;
@@ -98,26 +116,19 @@ impl Scratch {
         Ok(scratch)
     }
 
-    /// Retire the bound scratch and make a fresh directory at the same spelling.
+    /// Validate the bound scratch and make a fresh directory at the same spelling.
     ///
     /// # Errors
-    /// If the binding is invalid or has moved, the scratch is in use, or the old
-    /// directory cannot be retired (including sharing refusals on Windows).
+    /// If the binding is invalid, the scratch is in use, or the old directory
+    /// cannot be retired.
     pub fn resumed(app: App, run: &OwnDir, lock: RunLock) -> io::Result<Self> {
-        let binding = read_binding(app, run)?;
-        let root = cache(app)?.make_dir(BINDING)?;
-        if root.path().as_os_str() != binding.root.as_os_str()
-            || root.position().as_path() != binding.position
-        {
-            return Err(moved(&binding, root.position().as_path()));
-        }
-        let _namespace = lock_namespace(&root)?;
-        Self::bind(&root, lock, &binding.stem, true)
+        Self::check_resume(app, run)?.open(lock)
     }
 
     /// Validate the binding before provider setup, without creating anything.
-    pub(crate) fn check_resume(app: App, run: &OwnDir) -> io::Result<()> {
-        read_binding(app, run).map(drop)
+    pub(crate) fn check_resume(app: App, run: &OwnDir) -> io::Result<CheckedScratch> {
+        let Binding { stem, .. } = read_binding(app, run)?;
+        Ok(CheckedScratch { app, stem })
     }
 
     fn bind(root: &OwnDir, run: RunLock, stem: &str, replace: bool) -> io::Result<Self> {
@@ -167,12 +178,12 @@ impl Scratch {
         Ok(Self {
             spelling,
             env,
-            hold: Hold::Run(RunHold {
+            hold: Hold::Run {
                 root: root.clone(),
                 item,
                 lock: Some(lock),
                 _run: run,
-            }),
+            },
         })
     }
 
@@ -259,36 +270,7 @@ fn read_binding(app: App, run: &OwnDir) -> io::Result<Binding> {
             shown(&root)
         )));
     }
-    let held = OwnDir::xdg_existing(app.name(), XdgKind::Cache)?;
-    let position = if let Some(cache) = held {
-        match cache.dir(BINDING) {
-            Ok(root) => root.position().as_path().to_owned(),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                cache.position().as_path().join(BINDING)
-            }
-            Err(error) => return Err(error.into()),
-        }
-    } else {
-        // The strict walk already found absence. Compare where making it would land.
-        let spelling = spelled(&cache_path).map_err(|error| io::Error::other(error.describe()))?;
-        walk_lenient(&spelling, LeafMode::Follow)?
-            .real()
-            .as_path()
-            .join(BINDING)
-    };
-    if position != binding.position {
-        return Err(moved(&binding, &position));
-    }
     Ok(binding)
-}
-
-fn moved(binding: &Binding, position: &Path) -> io::Error {
-    io::Error::other(format!(
-        "scratch root {} now reaches {}, not {}; restore its original location before resuming",
-        shown(&binding.root),
-        shown(position),
-        shown(&binding.position)
-    ))
 }
 
 fn cache(app: App) -> io::Result<OwnDir> {
@@ -354,7 +336,7 @@ fn retire(root: &OwnDir, item: &str) -> io::Result<()> {
     }
     loop {
         let retired = format!("{RETIRED_PREFIX}{}", random_stem()?);
-        match root.rename_dir_vacant(item, &retired) {
+        match root.rename_vacant(item, &retired) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             result => {
                 result?;
@@ -538,7 +520,9 @@ mod tests {
                 #[cfg(windows)]
                 drop((marker, stale));
 
-                let changed = Scratch::check_resume(crate::app::SYNOD, &run).unwrap_err();
+                let changed = Scratch::check_resume(crate::app::SYNOD, &run)
+                    .err()
+                    .expect("another app's cache is not this binding's");
                 assert!(
                     changed
                         .to_string()
@@ -573,39 +557,6 @@ mod tests {
                     RunLock::try_existing(&run).err().unwrap().kind(),
                     io::ErrorKind::WouldBlock
                 );
-            },
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn resume_refuses_a_retargeted_cache_before_opening_its_namespace() {
-        crate::tests::with_xdg_home(
-            "app::scratch::tests::resume_refuses_a_retargeted_cache_before_opening_its_namespace",
-            |home| {
-                use std::os::unix::fs::symlink;
-
-                let cache = home.join("cache");
-                let original = home.join("original");
-                let replacement = home.join("replacement");
-                std::fs::create_dir(&original).unwrap();
-                std::fs::create_dir(&replacement).unwrap();
-                symlink(&original, &cache).unwrap();
-                let run = EXARCH.new_run(home).unwrap();
-                drop(Scratch::found(EXARCH, &run, RunLock::try_acquire(&run).unwrap()).unwrap());
-                let binding = run.read(BINDING).unwrap();
-                std::fs::rename(&cache, home.join("old-cache-link")).unwrap();
-                symlink(&replacement, &cache).unwrap();
-                let error = Scratch::resumed(EXARCH, &run, RunLock::try_existing(&run).unwrap())
-                    .err()
-                    .unwrap();
-                assert!(
-                    error.to_string().contains("restore its original location"),
-                    "{error}"
-                );
-                assert!(!replacement.join(EXARCH.name()).exists());
-                assert_eq!(run.read(BINDING).unwrap(), binding);
-                assert!(RunLock::try_existing(&run).is_ok());
             },
         );
     }

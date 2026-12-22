@@ -202,15 +202,6 @@ pub struct Cli {
     /// headless mode, selected by `--headless` or implied by `--prompt`.
     #[arg(long = "output-format", value_enum, default_value_t = OutputFormat::Text, requires = "headless_mode")]
     pub output_format: OutputFormat,
-    /// Allow the agent to schedule its own future wake-ups.
-    ///
-    /// This gives the agent access to one-off delays and recurring schedules.
-    /// A scheduled agent can keep a run alive and continue working without a
-    /// new prompt, so grant this permission deliberately. It is unavailable in
-    /// chat mode.
-    #[arg(long = "allow-schedule", conflicts_with = "chat")]
-    pub allow_schedule: bool,
-
     /// How long a helper agent rests, with nothing from its parent, before it ends.
     #[arg(
         long,
@@ -240,8 +231,8 @@ pub struct Cli {
     ///
     /// Chat mode gives the model no tools and none of Exarch's normal agent
     /// instructions. Exarch still records the conversation. You cannot combine
-    /// chat mode with `--headless`, `--prompt`, `--system`, `--resume`,
-    /// `--allow-schedule` or `--edit`.
+    /// chat mode with `--headless`, `--prompt`, `--system`, `--resume` or
+    /// `--edit`.
     #[arg(long = "chat", conflicts_with_all = ["headless_mode", "system_files"])]
     pub chat: bool,
 

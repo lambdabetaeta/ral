@@ -83,7 +83,6 @@ impl Parent<'_> {
     }
 }
 
-#[allow(clippy::struct_excessive_bools, reason = "independent launch policies")]
 pub struct LaunchConfig {
     pub run_dir: OwnDir,
     pub returns: bool,
@@ -91,7 +90,6 @@ pub struct LaunchConfig {
     pub helper_idle: Duration,
     pub tools: Toolset,
     pub max_tokens: Option<u32>,
-    pub allow_schedule: bool,
     pub resume_on_reset: bool,
     pub disk_warn_bytes: Option<u64>,
     pub fuel: u32,
@@ -112,7 +110,6 @@ impl LaunchConfig {
             helper_idle: crate::agent::fleet::HELPER_IDLE,
             tools: Toolset::default(),
             max_tokens: None,
-            allow_schedule: false,
             resume_on_reset: false,
             disk_warn_bytes: None,
             fuel: 0,

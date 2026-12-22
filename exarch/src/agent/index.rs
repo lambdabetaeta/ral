@@ -7,11 +7,9 @@ use std::borrow::Cow;
 
 /// One agent's construction-fixed authorities — the same facts the enquiries reads
 /// when refusing, so prompt and refusal cannot disagree.
-#[allow(clippy::struct_excessive_bools, reason = "independent prompt grants")]
 pub(crate) struct Grants<'a> {
     pub spawned: bool,
     pub returns: bool,
-    pub allow_schedule: bool,
     pub spawns: bool,
     pub roles: &'a Roles,
 }
@@ -20,8 +18,7 @@ pub(crate) struct Grants<'a> {
 /// one, a prompt section teaching it: `(held, verbs, section)`. In section
 /// order — the return contract last, where recency carries. Both filters are
 /// prompt-only; the enquiries remains the runtime authority, this spares the model
-/// a step finding out. The schedule family is still taught by the persona;
-/// moving that prose here is one `Some`.
+/// a step finding out.
 ///
 /// `exarch-agents` is one builtin covering two grants that do not coincide: `start`
 /// needs spawn fuel, but `reply`/`read` need only a returning role — a leaf
@@ -29,10 +26,9 @@ pub(crate) struct Grants<'a> {
 /// only when *neither* grant holds, while the sections that teach it each
 /// gate on their own grant alone.
 type Section = Option<(&'static str, Cow<'static, str>)>;
-fn families(g: &Grants) -> [(bool, &'static [&'static str], Section); 6] {
+fn families(g: &Grants) -> [(bool, &'static [&'static str], Section); 5] {
     let returns = g.returns;
     [
-        (g.allow_schedule, &["exarch-schedules"], None),
         (g.spawns || returns, &["exarch-agents"], None),
         (
             g.spawns,

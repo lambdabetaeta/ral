@@ -227,14 +227,15 @@ fn run_local(mut c: cli::Cli, mode: Frontend, stage: Option<Stage>) -> Result<()
     let prepared = prepare_provider(&c, state.as_ref())?;
     let (mut opened, roles) = prepared.open(mode, c.max_tokens)?;
     let (run, scratch, admitted) = if let Some(Resume {
-        app,
+        scratch,
         run,
         lock,
         tree,
         plan,
     }) = resume
     {
-        let scratch = app::Scratch::resumed(app, &run, lock)
+        let scratch = scratch
+            .open(lock)
             .map_err(|e| format!("scratch for {run}: {e}"))?;
         (run, scratch, Some((tree, plan)))
     } else {
@@ -601,7 +602,6 @@ fn launch_config(
         } else {
             provider::Toolset::offered(c.thinking_tool)
         },
-        allow_schedule: c.allow_schedule,
         resume_on_reset: !mode.is_headless(),
         disk_warn_bytes,
         fuel: agent::SPAWN_FUEL,
@@ -629,7 +629,7 @@ fn new_run(cwd: &Path) -> Result<(OwnDir, app::RunLock), String> {
 }
 
 struct Resume {
-    app: app::App,
+    scratch: app::CheckedScratch,
     run: OwnDir,
     lock: app::RunLock,
     tree: recover::ValidatedTree,
@@ -654,16 +654,16 @@ fn select_resume(
                     let (kind, text) = s.seed();
                     (kind, text.to_owned())
                 }),
-                allow_schedule: c.allow_schedule,
                 resume_on_reset: !mode.is_headless(),
             },
             check_eligibility,
             agent::recover::timer_successor,
         )
         .map_err(|e| format!("cannot resume {run}: {e}"))?;
-        app::Scratch::check_resume(app, &run).map_err(|e| format!("scratch for {run}: {e}"))?;
+        let scratch =
+            app::Scratch::check_resume(app, &run).map_err(|e| format!("scratch for {run}: {e}"))?;
         Ok(Resume {
-            app,
+            scratch,
             run,
             lock,
             tree,
