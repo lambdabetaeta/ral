@@ -591,7 +591,6 @@ impl ScheduleRegistry {
                     drop(self.by_label.remove(&label));
                     continue;
                 }
-                #[cfg(any(test, feature = "test-util"))]
                 crate::crash::hit(crate::crash::Point::FireCommitted);
                 next
             };

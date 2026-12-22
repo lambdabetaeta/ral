@@ -42,7 +42,7 @@ fn opening_and_taking_the_prompt_name_one_job_before_the_transcript() {
 
 #[test]
 fn a_stale_job_id_neither_stops_nor_withdraws_input() {
-    let mut mailbox = mailbox(Admission::Free);
+    let (_dir, mut mailbox) = mailbox(Admission::Free);
     let exchange = start(&mut mailbox);
     let address = mailbox.address();
     let post = address.steer("keep".into(), None).unwrap();
@@ -79,7 +79,7 @@ fn a_stop_before_or_after_a_take_preserves_the_recorded_race() {
 
 #[test]
 fn lending_a_prompt_does_not_open_a_stoppable_job() {
-    let mut root = mailbox(Admission::Free);
+    let (_dir, mut root) = mailbox(Admission::Free);
     let address = root.address().clone();
     address.steer("first".into(), None).unwrap();
     let Next::Take { hand, .. } = next(&mut root, false) else {

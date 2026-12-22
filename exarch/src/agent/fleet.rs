@@ -429,7 +429,6 @@ impl Registry {
         if let Some(run) = self.log.get() {
             run.wake();
         }
-        #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::RootCut);
     }
 

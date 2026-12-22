@@ -34,7 +34,7 @@ pub(crate) struct Run {
     failure: FirstFailure<Arc<Failure>>,
     publisher: Arc<Publisher>,
     /// The log's directory, readable without the lock.
-    dir: Option<OwnDir>,
+    dir: OwnDir,
     #[cfg(test)]
     syncs: Mutex<Vec<u64>>,
     #[cfg(test)]
@@ -183,8 +183,13 @@ impl Guard<'_> {
         self.run.latch(stage, error)
     }
 
-    /// Whether `agent`, living under `scope`, still takes work.
-    pub(super) fn live(&self, agent: AgentId, scope: &ScopeNode) -> Result<(), Unavailable> {
+    /// Whether `who` still takes work.
+    pub(super) fn live(&self, who: &AgentIdentity) -> Result<(), Unavailable> {
+        self.live_under(who.id, &who.home)
+    }
+
+    /// Whether `agent` still takes work under `scope`, which need not be its home.
+    fn live_under(&self, agent: AgentId, scope: &ScopeNode) -> Result<(), Unavailable> {
         self.run.health()?;
         if self.writable(agent) && !scope.is_cancelled() {
             Ok(())
@@ -193,10 +198,16 @@ impl Guard<'_> {
         }
     }
 
-    /// The desk of a live `agent`.
-    pub(super) fn owner(&self, agent: AgentId, scope: &ScopeNode) -> Result<&Desk, Unavailable> {
-        self.live(agent, scope)?;
-        self.desks.get(&agent).ok_or(Unavailable::Ended)
+    /// The desk of a live `who`.
+    pub(super) fn owner(&self, who: &AgentIdentity) -> Result<&Desk, Unavailable> {
+        self.live(who)?;
+        self.desks.get(&who.id).ok_or(Unavailable::Ended)
+    }
+
+    /// As [`Self::owner`], to change it.
+    pub(super) fn owner_mut(&mut self, who: &AgentIdentity) -> Result<&mut Desk, Unavailable> {
+        self.live(who)?;
+        self.desks.get_mut(&who.id).ok_or(Unavailable::Ended)
     }
 
     pub(super) fn view(&self, who: &AgentIdentity) -> Result<View<'_>, Unavailable> {
@@ -207,7 +218,7 @@ impl Guard<'_> {
             node,
             control,
             desk: self.desks.get(&who.id),
-            live: self.live(who.id, &who.home).is_ok(),
+            live: self.live(who).is_ok(),
         })
     }
 
@@ -377,7 +388,7 @@ impl Run {
     /// A run over `log`, whose lines so far are durable.
     pub(crate) fn new(log: Log, scope: &SessionScope, publisher: Arc<Publisher>) -> Arc<Self> {
         let certified = log.written();
-        let dir = log.dir().cloned();
+        let dir = log.dir().clone();
         let run = Self {
             state: Mutex::new(State {
                 log,
@@ -419,7 +430,7 @@ impl Run {
         let recovered = draft.publish(dir).map_err(|unwritten| {
             let (Unwritten::Untouched(error) | Unwritten::Uncertain(error)) = unwritten;
             Unavailable::Failed(Arc::new(Failure::recording(
-                Some(dir),
+                dir,
                 RecordingStage::Append,
                 &error,
             )))
@@ -428,15 +439,6 @@ impl Run {
         let commit = commits.pop().expect("a founding has one slice");
         run.syncs.lock_ignore_poison().push(commit.number());
         Ok((run, commit))
-    }
-
-    #[cfg(test)]
-    pub(super) fn found_head(&self, founding: Decision) -> Result<Commit, Unavailable> {
-        let mut guard = self.lock()?;
-        let mut appended = guard.append(Line::Decision(founding), None, None)?;
-        guard.certified = guard.log.written();
-        drop(guard);
-        Ok(appended.commits.pop().expect("a founding has one slice"))
     }
 
     pub(crate) fn emitter(self: &Arc<Self>, agent: AgentId) -> Emitter {
@@ -478,11 +480,9 @@ impl Run {
     }
 
     fn latch(&self, stage: RecordingStage, error: io::Error) -> Unavailable {
-        let failure = self.failure.latch(Arc::new(Failure::recording(
-            self.dir.as_ref(),
-            stage,
-            &error,
-        )));
+        let failure = self
+            .failure
+            .latch(Arc::new(Failure::recording(&self.dir, stage, &error)));
         drop(error);
         Unavailable::Failed(failure)
     }
@@ -527,7 +527,7 @@ impl Run {
                     reached.commit
                 ),
             );
-            let failure = Failure::recording(self.dir.as_ref(), RecordingStage::Sync, &error);
+            let failure = Failure::recording(&self.dir, RecordingStage::Sync, &error);
             return Err(Unavailable::Failed(Arc::new(failure)));
         }
         let sync = guard.log.syncer();
@@ -548,10 +548,7 @@ impl Run {
         self.health()?;
         guard.certified = reached;
         drop(guard);
-        #[cfg(any(test, feature = "test-util"))]
-        if let Some(dir) = &self.dir {
-            crate::crash::certified(dir, reached.commit, reached.end);
-        }
+        crate::crash::certified(&self.dir, reached.commit, reached.end);
         Ok(())
     }
 
@@ -646,7 +643,7 @@ impl Run {
         admit: impl FnOnce() -> T,
     ) -> Result<T, Unavailable> {
         let guard = self.lock()?;
-        guard.live(agent, scope)?;
+        guard.live_under(agent, scope)?;
         if guard.attached(agent) {
             Ok(admit())
         } else {

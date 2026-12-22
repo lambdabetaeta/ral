@@ -378,7 +378,6 @@ impl Agent {
             reason = "View::generation is not higher-ranked over the view lifetime"
         )]
         let generation = self.address().inspect(|view| view.generation())?;
-        #[cfg(any(test, feature = "test-util"))]
         let mut first = true;
         for call in tool_calls {
             let lost = match self.state.live(self.run_dir()) {
@@ -396,7 +395,6 @@ impl Agent {
                 break;
             }
             tools::dispatch(self, exchange, call)?;
-            #[cfg(any(test, feature = "test-util"))]
             if std::mem::take(&mut first) {
                 crate::crash::hit(crate::crash::Point::BatchResult1);
             }

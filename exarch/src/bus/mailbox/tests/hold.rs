@@ -4,7 +4,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 #[test]
 fn an_item_in_hand_bars_a_hold_and_a_hold_bars_the_next_item() {
-    let mut mailbox = mailbox(Admission::Free);
+    let (_dir, mut mailbox) = mailbox(Admission::Free);
     let address = mailbox.address().clone();
     let run = address.0.journal.run();
     let exchange = start(&mut mailbox);
@@ -65,7 +65,7 @@ fn a_cut_during_held_park_certification_refuses_the_first_lend() {
 
 #[test]
 fn revoking_a_release_reports_the_gate_as_it_stood() {
-    let mut root = mailbox(Admission::Gated);
+    let (_dir, mut root) = mailbox(Admission::Gated);
     let address = root.address().clone();
     assert_eq!(address.revoke(), Some(Gate::Shut));
     assert!(address.release());
@@ -92,7 +92,7 @@ fn revoking_a_release_reports_the_gate_as_it_stood() {
 
 #[test]
 fn only_an_input_in_hand_or_an_open_job_makes_a_gate_busy() {
-    let mut root = mailbox(Admission::Gated);
+    let (_dir, mut root) = mailbox(Admission::Gated);
     let address = root.address().clone();
     assert!(address.release());
     address.steer("declined".into(), None).unwrap();

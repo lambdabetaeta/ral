@@ -1,13 +1,14 @@
 use super::*;
 use crate::card::{Card, Mark};
-use crate::port::Emitter as Recorder;
+use crate::port::{Born, Emitter as Recorder};
 use crate::record::{
     AgentId, BlockId, Display, Forensic, Locus, NonEmpty, Presentation, Record, Recorded, Seq,
     Transcript, Verdict, Voice,
 };
 
 fn scrollback() -> Scrollback {
-    Scrollback::new(AgentSlot(0), Detail::Full, Recorder::none().reader(), None)
+    let log = Born::for_test("test", None).reader;
+    Scrollback::new(AgentSlot(0), Detail::Full, log, None)
 }
 
 /// A running counter's worth of facts, so a test can interleave chrome
@@ -335,7 +336,7 @@ fn at(commit: &Commit) -> Cursor {
 /// hears again only once, and reads past a gap up to the commit that told it.
 #[test]
 fn a_late_mirror_catches_up_hears_nothing_twice_and_reads_past_a_gap() {
-    let recorder = Recorder::none();
+    let (_dir, recorder) = Recorder::for_test();
     let words = [
         ["alpha", "bravo"],
         ["charlie", "delta"],
@@ -398,7 +399,7 @@ fn recall_crosses_sibling_only_lines() {
 /// reads on from where it was.
 #[test]
 fn a_cleared_record_starts_the_mirror_over_and_keeps_the_cursor() {
-    let recorder = Recorder::none();
+    let (_dir, recorder) = Recorder::for_test();
     let before = recorder.commit(NonEmpty::one(answer("before"))).unwrap();
     let opening = Card(vec![Mark::heading("the session card")]);
     let mut sb = Scrollback::new(AgentSlot(0), Detail::Full, recorder.reader(), Some(opening));

@@ -50,17 +50,13 @@ fn hand_off(sender: &SyncSender<Agent>, agent: Agent) {
     );
 }
 
-/// Assembled but not started.
+/// Assembled but not started. Dropped without [`Self::abort`], as by an unwind,
+/// its mailbox cuts the root and its sender ends the thread.
 pub(crate) struct PendingOwner {
-    /// Vacated once the agent is started or aborted.
-    held: Option<Box<Held>>,
-    resumed: Option<Resumed>,
-}
-
-struct Held {
     agent: Agent,
     engine: Engine,
     sender: SyncSender<Agent>,
+    resumed: Option<Resumed>,
 }
 
 impl PendingOwner {
@@ -71,37 +67,29 @@ impl PendingOwner {
         resumed: Option<Resumed>,
     ) -> Self {
         Self {
-            held: Some(Box::new(Held {
-                agent,
-                engine,
-                sender,
-            })),
+            agent,
+            engine,
+            sender,
             resumed,
         }
     }
 
     pub(super) fn agent(&self) -> &Agent {
-        &self.held.as_ref().expect("the owner is pending").agent
+        &self.agent
     }
 
     pub(super) fn agent_mut(&mut self) -> &mut Agent {
-        &mut self.held.as_mut().expect("the owner is pending").agent
-    }
-
-    fn take(&mut self) -> Held {
-        *self.held.take().expect("the owner is pending")
+        &mut self.agent
     }
 
     pub(crate) fn restore_timers(&mut self) -> io::Result<()> {
-        let agent = self.agent_mut();
-        let address = agent.address().clone();
-        agent.body.schedules.restore(&address)
+        let address = self.agent.address().clone();
+        self.agent.body.schedules.restore(&address)
     }
 
     pub(crate) fn attach(&self) -> Result<(), Unavailable> {
-        let agent = self.agent();
-        let address = agent.address();
-        agent.seam().attach(
+        let address = self.agent.address();
+        self.agent.seam().attach(
             address.name().to_owned(),
             address.parent().map(AgentAddress::id),
             self.resumed,
@@ -109,36 +97,31 @@ impl PendingOwner {
         )
     }
 
-    /// Admit once more, install the engine, hand the agent to its thread.
-    pub(crate) fn activate(mut self) -> Result<(), (Self, Unavailable)> {
-        let agent = self.agent();
-        if let Err(why) = agent.seam().admit(agent.address().scope_node()) {
-            return Err((self, why));
-        }
-        let Held {
+    /// Whether the agent may still start: asked just before [`Self::activate`].
+    pub(crate) fn admit(&self) -> Result<(), Unavailable> {
+        self.agent.seam().admit(self.agent.address().scope_node())
+    }
+
+    /// Install the engine and hand the agent to its thread.
+    pub(crate) fn activate(self) {
+        let Self {
             mut agent,
             engine,
             sender,
-        } = self.take();
+            resumed: _,
+        } = self;
         engine.install(agent.address(), 0);
         agent.state = EngineState::Live { engine };
         hand_off(&sender, agent);
-        Ok(())
     }
 
-    pub(crate) fn abort(mut self, cause: Cause) -> Vec<String> {
-        self.discard(cause)
-    }
-
-    fn discard(&mut self, cause: Cause) -> Vec<String> {
-        if self.held.is_none() {
-            return Vec::new();
-        }
-        let Held {
+    pub(crate) fn abort(self, cause: Cause) -> Vec<String> {
+        let Self {
             agent,
             engine,
             sender,
-        } = self.take();
+            resumed: _,
+        } = self;
         drop(sender);
         drop(engine);
         if agent.fleet.log.closed_at(agent.id()).is_none() && agent.seam().fault().is_none() {
@@ -152,15 +135,8 @@ impl PendingOwner {
 
     /// The agent and its uninstalled engine, for a test that drives them itself.
     #[cfg(test)]
-    pub(super) fn unlaunched(mut self) -> (Agent, Engine) {
-        let Held { agent, engine, .. } = self.take();
-        (agent, engine)
-    }
-}
-
-impl Drop for PendingOwner {
-    fn drop(&mut self) {
-        let _failures = self.discard(Cause::Ended);
+    pub(super) fn unlaunched(self) -> (Agent, Engine) {
+        (self.agent, self.engine)
     }
 }
 
@@ -433,20 +409,17 @@ fn birth(
     } else {
         fleet.adopt(address.clone(), thread);
     }
-    #[cfg(any(test, feature = "test-util"))]
     crate::crash::hit(crate::crash::Point::BirthBound);
-    let activated = match fleet
+    let ready = fleet
         .log
         .certify(commit.number())
         .and_then(|()| owner.attach())
-    {
-        Ok(()) => owner.activate(),
-        Err(why) => Err((owner, why)),
-    };
-    if let Err((owner, cause)) = activated {
+        .and_then(|()| owner.admit());
+    if let Err(cause) = ready {
         body.failures.extend(owner.abort(Cause::Ended));
         return Err(BirthError::Committed { id, cause });
     }
+    owner.activate();
     Ok(address)
 }
 

@@ -36,8 +36,9 @@ fn started(name: &str) -> Started {
     }
 }
 
-fn mailbox(admission: Admission) -> AgentMailbox {
-    attach(Recorder::none(), admission, SessionScope::default().child())
+fn mailbox(admission: Admission) -> (TestDir, AgentMailbox) {
+    let (dir, _, mailbox) = journaled(admission, "mailbox");
+    (dir, mailbox)
 }
 
 fn journaled(admission: Admission, label: &str) -> (TestDir, Recorder, AgentMailbox) {

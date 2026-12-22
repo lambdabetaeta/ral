@@ -1,7 +1,7 @@
 ---
-generated_at_commit: c4651e40e
+generated_at_commit: c592b19a6
 generated_at_date: 2026-12-22
-covers_paths: [exarch/src/lib.rs, exarch/src/main.rs, exarch/src/cli.rs, exarch/src/app.rs, exarch/src/app/, exarch/src/boot.rs, exarch/src/clock.rs, exarch/src/config.rs, exarch/src/crash.rs, exarch/src/failure.rs, exarch/src/failure/, exarch/src/latch.rs, exarch/src/signals.rs, exarch/src/site.rs, exarch/src/net_policy.rs, exarch/src/net_policy/, exarch/src/port.rs, exarch/src/port/, exarch/src/prompt.rs, exarch/src/prompt/, exarch/src/vm.rs, exarch/src/test_helper.rs, exarch/data/system.md, exarch/data/ral.md, exarch/data/context.md, exarch/data/tasks.md, exarch/data/surface.md, exarch/data/grant-legend.md, exarch/data/edit-hash.md, exarch/data/edit-replace.md, exarch/data/agents.md, exarch/data/spawned.md, exarch/data/reply.md, exarch/data/roles.md, exarch/data/skills/, exarch-gui/]
+covers_paths: [exarch/src/lib.rs, exarch/src/main.rs, exarch/src/cli.rs, exarch/src/app.rs, exarch/src/app/, exarch/src/boot.rs, exarch/src/clock.rs, exarch/src/config.rs, exarch/src/crash.rs, exarch/src/crash/, exarch/src/failure.rs, exarch/src/failure/, exarch/src/latch.rs, exarch/src/signals.rs, exarch/src/site.rs, exarch/src/net_policy.rs, exarch/src/net_policy/, exarch/src/port.rs, exarch/src/port/, exarch/src/prompt.rs, exarch/src/prompt/, exarch/src/vm.rs, exarch/src/test_helper.rs, exarch/data/system.md, exarch/data/ral.md, exarch/data/context.md, exarch/data/tasks.md, exarch/data/surface.md, exarch/data/grant-legend.md, exarch/data/edit-hash.md, exarch/data/edit-replace.md, exarch/data/agents.md, exarch/data/spawned.md, exarch/data/reply.md, exarch/data/roles.md, exarch/data/skills/, exarch-gui/]
 ---
 
 # Map: exarch
@@ -34,7 +34,7 @@ The module order is in `LAYERED` (`lint/tests/arch/exarch_layering.rs`); see [[i
 - `app/scratch.rs`: `Scratch::{found, resumed}` hold the `RunLock` and manage the run's `EXARCH_SCRATCH` directory; `TOOL_HOMES`, `scratch_env` and `guest_scratch_env` supply its environment. `Scratch::spelling` anchors the grant's `scratch` place.
 - `boot.rs`: `engine_runtime` builds the host surface; `boot_engine` resolves any host-authored ceiling and installs the agent library, environment, exit hints and session ledgers. `face_process_signals` installs signal handling.
 - `signals.rs`: `face` forwards ral's ambient stops and shutdown to the registry ([[internals/signals-and-gestures|signals-and-gestures]]).
-- `crash.rs` (test support): `Point`, `hit` and `certified`, the crash rendezvous and certification witness.
+- `crash.rs`: `Point`, `hit` and `certified`, which exist in every build and do nothing in production; `crash/harness.rs` (tests and `test-util`) gives them the crash rendezvous and the certification witness.
 - `config.rs`: `config.ral` loading, evaluated under a deny-all grant via `evaluate_closed` (preserving full `LoadError::plain()` compiler diagnostics on failure; [[invariants/config-ral-runs-without-authority|config-ral-runs-without-authority]]); `disk_warn_bytes`.
 - `net_policy.rs` and `net_policy/default-policy.ral`: the guest's destination allowlist ([[design/egress|egress]]); `for_profile` is offline under `confined`.
 - `site.rs`: the crate's `Silent` typed-site enum ([[invariants/a-banned-call-is-exempt-only-at-a-typed-site|a-banned-call-is-exempt-only-at-a-typed-site]]). `latch.rs`: `Latch`, a once-per-excursion rung counter. `clock.rs`: time as exarch words it. `test_helper.rs` (tests and `test-util`): `FakeFactory`, a wire location whose `Guest` spawns a real engine on a local socket, spawns one no reap certifies (`Lingers`), closes, or refuses, counting dials and reaps.

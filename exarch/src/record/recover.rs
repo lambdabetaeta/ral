@@ -381,7 +381,6 @@ impl Recovery {
             file.set_len(scanned.end)
                 .and_then(|()| file.sync_data())
                 .map_err(untouched)?;
-            #[cfg(any(test, feature = "test-util"))]
             crate::crash::hit(crate::crash::Point::ResumeTruncated);
         }
         // No line may follow a file whose name power loss could still take.
@@ -403,7 +402,7 @@ impl Recovery {
 }
 
 pub(super) fn failed(dir: &OwnDir, stage: RecordingStage, error: &io::Error) -> io::Error {
-    Unavailable::Failed(Arc::new(Failure::recording(Some(dir), stage, error))).into()
+    Unavailable::Failed(Arc::new(Failure::recording(dir, stage, error))).into()
 }
 
 fn push(draft: &mut Draft, line: Line) -> io::Result<Vec<Commit>> {

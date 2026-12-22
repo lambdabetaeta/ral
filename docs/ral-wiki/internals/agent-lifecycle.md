@@ -1,5 +1,5 @@
 ---
-verified_at_commit: c4651e40e
+verified_at_commit: c592b19a6
 verified_at_date: 2026-12-22
 anchors: [Fleet, Agent, AgentAddress, AgentMailbox::next, Run, Parent::terms, Dispatch, Agent::teardown, Agent::replace_engine, Host::try_hold, Registry::exit_root, AgentAddress::deliver_report]
 ---
@@ -22,7 +22,7 @@ anchors: [Fleet, Agent, AgentAddress, AgentMailbox::next, Run, Parent::terms, Di
 ## Birth and reports
 
 - Before committing a birth, reserve the name and prepare the selection, inheritance, fresh or marshalled engine, rendered prompt and parked thread. Failure here ends any engine already booted. A helper gets a nested home and one less spawn fuel; `/new` and `/branch` create human roots, not actor descendants. Only `/branch` inherits the actor's transcript among the hatch commands.
-- Write the head with the initial helper task or the hatch command take on one line, and give the newborn its desk in the same critical section: the log never knows an agent the desks do not. Then bind its address and transfer its join handle to the nursery. Certify the line, attach, admit, install the engine and release the owner. A failed preflight publishes no birth; abandoning an appended birth before handoff cuts its human-root tree unless an orderly close already decided its end. Births and resumes share this rollback.
+- Write the head with the initial helper task or the hatch command take on one line, and give the newborn its desk in the same critical section: the log never knows an agent the desks do not. Then bind its address and transfer its join handle to the nursery. Certify the line, attach, admit, install the engine and release the owner. A failed preflight publishes no birth; abandoning an appended birth before handoff cuts its human-root tree unless an orderly close already decided its end. Births and resumes share this rollback. A panic before the handoff needs none of its own: dropping the mailbox cuts the root and dropping the sender ends the parked thread, though no death is then announced.
 - A committed name remains reserved until both a certified close and local teardown. A cut or an ambiguous write is not a certified close. A retained closed helper on resume holds no reservation.
 - A helper owes if it is answering a parent request or still has a parent post pending. A payment appends its status and the owed parent notice together, retiring the helper's schedules and wakeups in the same fold, then certifies. A pending parent post is still debt after clearing the answer to an earlier take ([[invariants/a-report-accompanies-the-debt-it-settles|report conservation]]).
 - A parent's nursery keeps checking unjoined helpers for debt; reports from a helper joined in the meantime are still admitted within the current epoch. The `Join` notification itself carries no model input. A helper that finishes owing without a reply is nudged within a budget before being failed ([[invariants/a-returning-agent-returns-only-its-reply|reply by value]]).

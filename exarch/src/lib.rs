@@ -20,7 +20,6 @@ pub mod card;
 pub(crate) mod cli;
 pub mod clock;
 pub mod config;
-#[cfg(any(test, feature = "test-util"))]
 mod crash;
 pub(crate) mod enquiry;
 pub mod failure;

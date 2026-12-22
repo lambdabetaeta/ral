@@ -167,7 +167,7 @@ mod tests {
     #[test]
     fn a_recording_failures_advice_reaches_every_route_to_it_once() {
         let recording = RecordingFailure::Recording {
-            record: Some("log".into()),
+            record: "log".into(),
             stage: RecordingStage::Sync,
             cause: IoCause::new(IoLeaf::Os(OsFailure {
                 kind: IoKind::PermissionDenied,

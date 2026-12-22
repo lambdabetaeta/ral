@@ -67,7 +67,7 @@ impl Guard<'_> {
         take: Option<PostId>,
     ) -> Result<(u64, Vec<ScopeNode>), Unavailable> {
         let id = actor.id();
-        self.live(id, actor.scope_node())?;
+        self.live(&actor.0)?;
         if let Some(take) = take {
             self.lent_command(id, take)?;
         }
@@ -85,6 +85,30 @@ impl Guard<'_> {
         Ok((line, self.homes(&closed)))
     }
 
+    /// Write `actor`'s dismissal of `helper`, shown by `rows`: the line, and the
+    /// homes of those it closed. `None` if the helper had already ended.
+    fn write_dismiss(
+        &mut self,
+        actor: &AgentAddress,
+        helper: AgentId,
+        rows: impl FnOnce(bool) -> NonEmpty<Presentation>,
+    ) -> Result<Option<(u64, Vec<ScopeNode>)>, Unavailable> {
+        self.live(&actor.0)?;
+        let id = actor.id();
+        let closed = self.log.subtree(helper);
+        if closed.is_empty() {
+            let _ = self.local(id, presentation(rows(false)), None, None)?;
+            return Ok(None);
+        }
+        let shown = rows(true).into_iter().collect();
+        let line = self
+            .decide(id, None, None, now_unix_ms(), |pre| {
+                pre.dismiss(id, helper, shown)
+            })?
+            .number;
+        Ok(Some((line, self.homes(&closed))))
+    }
+
     /// Write a clear or rebind: the line, the owner's new generation, and the
     /// homes of those it closed.
     fn write_epoch(
@@ -94,7 +118,7 @@ impl Guard<'_> {
         context: &mut Context,
     ) -> Result<(u64, u64, Vec<ScopeNode>), Unavailable> {
         let id = owner.id();
-        let _ = self.owner(id, owner.scope_node())?;
+        let _ = self.owner(&owner.0)?;
         let mut closed = self.log.subtree(id);
         closed.retain(|&agent| agent != id);
         let line = self
@@ -123,7 +147,6 @@ impl AgentAddress {
         homes: &[ScopeNode],
         cancellation: CancelCause,
     ) -> Result<(), Unavailable> {
-        #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::CloseCommitted);
         self.run().certify(line)?;
         self.cancel(homes, cancellation);
@@ -152,7 +175,7 @@ impl AgentAddress {
         };
         let born = {
             let mut guard = self.run().lock()?;
-            guard.live(self.id(), self.scope_node())?;
+            guard.live(&self.0)?;
             if let Some(command) = birth.command() {
                 guard.lent_command(self.id(), command)?;
             }
@@ -162,7 +185,6 @@ impl AgentAddress {
                 .into_iter()
                 .find(|commit| commit.agent() == child.id)
                 .expect("the birth includes the newborn slice");
-            #[cfg(any(test, feature = "test-util"))]
             crate::crash::hit(crate::crash::Point::BirthCommitted);
             guard.seat(&child);
             born
@@ -179,7 +201,7 @@ impl AgentAddress {
     ) -> Result<PostId, Refused> {
         let (line, post) = {
             let mut guard = self.run().lock()?;
-            guard.live(self.id(), self.scope_node())?;
+            guard.live(&self.0)?;
             let decision = Decision::Stage(NonEmpty::one((self.id(), kind, text)));
             let appended = guard.append(Line::Decision(decision), None, None)?;
             drop(guard);
@@ -203,12 +225,12 @@ impl AgentAddress {
                 let _ = guard.local(self.id(), presentation(rows(false)), None, None)?;
                 return Err(Refused::SelfTarget);
             }
-            guard.live(self.id(), self.scope_node())?;
+            guard.live(&self.0)?;
             let at_work = guard
                 .log
                 .control(target.id())
                 .is_some_and(|control| control.mail().job().is_some());
-            let refused = match guard.live(target.id(), target.scope_node()) {
+            let refused = match guard.live(&target.0) {
                 Err(Unavailable::Ended) => Some(Refused::Ended),
                 Err(failure) => return Err(failure.into()),
                 Ok(())
@@ -236,7 +258,6 @@ impl AgentAddress {
             };
             guard.append(Line::Decision(decision), None, None)?.number
         };
-        #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::MessageCommitted);
         self.run().certify(line).map_err(Refused::Unsynced)
     }
@@ -256,14 +277,14 @@ impl AgentAddress {
     pub(crate) fn deliver_report(&self, status: Status<FOValue>) -> Result<(), Unavailable> {
         let line = {
             let mut guard = self.run().lock()?;
-            guard.live(self.id(), self.scope_node())?;
+            guard.live(&self.0)?;
             let view = guard.view(&self.0)?;
             if self.parent().is_none() && !view.mail().answering() {
                 return Ok(());
             }
             let (text, extra) = view.owes().then(|| self.report(status.clone())).unzip();
             if let Some(parent) = self.parent().filter(|_| extra.is_some()) {
-                guard.live(parent.id(), parent.scope_node())?;
+                guard.live(&parent.0)?;
             }
             let id = self.id();
             let arrival = self.parent_id().zip(extra);
@@ -273,7 +294,6 @@ impl AgentAddress {
                 })?
                 .number
         };
-        #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::ReportCommitted);
         self.run().certify(line)
     }
@@ -297,28 +317,14 @@ impl AgentAddress {
             Some(self.id()),
             "dismiss requires a direct helper"
         );
-        let written = (|| {
-            let mut guard = self.run().lock()?;
-            guard.live(self.id(), self.scope_node())?;
-            let closed = guard.log.subtree(helper.id());
-            if closed.is_empty() {
-                let _ = guard.local(self.id(), presentation(rows(false)), None, None)?;
-                return Ok(None);
-            }
-            let (actor, target) = (self.id(), helper.id());
-            let shown = rows(true).into_iter().collect();
-            let line = guard
-                .decide(actor, None, None, now_unix_ms(), |pre| {
-                    pre.dismiss(actor, target, shown)
-                })?
-                .number;
-            Ok(Some((line, guard.homes(&closed))))
-        })()
-        .map_err(DismissError::NotDismissed)?;
+        let written = self
+            .run()
+            .lock()
+            .and_then(|mut guard| guard.write_dismiss(self, helper.id(), rows))
+            .map_err(DismissError::NotDismissed)?;
         let Some((line, homes)) = written else {
             return Ok(false);
         };
-        #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::DismissCommitted);
         self.run()
             .certify(line)
@@ -337,7 +343,7 @@ impl AgentAddress {
         assert_eq!(log.id(), self.id(), "a clear requires its owner's context");
         let (line, generation, homes) = {
             let mut guard = self.run().lock()?;
-            guard.live(self.id(), self.scope_node())?;
+            guard.live(&self.0)?;
             guard.lent_command(self.id(), take)?;
             if self.parent().is_some() && guard.view(&self.0)?.mail().answering() {
                 let taken = LocalControl::Taken {
@@ -352,7 +358,6 @@ impl AgentAddress {
             }
             guard.write_epoch(self, |pre| pre.clear(self.id(), take), log.context_mut())?
         };
-        #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::ClearCommitted);
         self.run().certify(line)?;
         self.cancel(&homes, CancelCause::Cancelled);
@@ -367,7 +372,6 @@ impl AgentAddress {
             |pre| pre.rebind(self.id(), system),
             log.context_mut(),
         )?;
-        #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::RebindCommitted);
         self.run().certify(line)?;
         self.cancel(&homes, CancelCause::Cancelled);

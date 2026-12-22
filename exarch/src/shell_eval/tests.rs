@@ -81,7 +81,8 @@ fn run_shell_direct(
 }
 
 fn run_once(engine: &IdentityTransport, cmd: &str) -> ToolResult {
-    run_shell_direct(engine, cmd, 30, &Emitter::none())
+    let (_dir, emit) = Emitter::for_test();
+    run_shell_direct(engine, cmd, 30, &emit)
 }
 
 /// The value of a run that must succeed.
@@ -332,7 +333,8 @@ fn timeout_kills_external_subprocess_tree() {
         "guard {{ () }} {{ |_| {FORKS} }} {{ |_ _| /bin/sh -c 'echo released > \"$0\"' '{spelt}' }}"
     );
     let started = std::time::Instant::now();
-    let r = run_shell_direct(&fresh(), &guarded, 1, &Emitter::none());
+    let (_dir, emit) = Emitter::for_test();
+    let r = run_shell_direct(&fresh(), &guarded, 1, &emit);
     assert!(started.elapsed() < WAIT);
     assert_eq!(r.exit, 124);
     assert_reaped(&String::from_utf8_lossy(&r.stdout));
@@ -363,7 +365,8 @@ fn timeout_kills_sandboxed_subprocess_tree() {
     let marker = format!("sleep 30.{}", std::process::id());
     let started = std::time::Instant::now();
     let cmd = format!("/bin/sh -c '{marker} & wait'");
-    let r = run_shell_direct(&engine, &cmd, 1, &Emitter::none());
+    let (_dir, emit) = Emitter::for_test();
+    let r = run_shell_direct(&engine, &cmd, 1, &emit);
     assert!(started.elapsed() < WAIT);
     assert_eq!(r.exit, 124, "{}", stderr(&r));
     let gone = || {
@@ -851,11 +854,12 @@ mod self_layer {
     }
 
     fn run(stack: &GrantStack, cmd: &str) -> ToolResult {
+        let (_dir, emit) = Emitter::for_test();
         run_shell_direct(
             &crate::boot::test_transport_under(stack.clone()),
             cmd,
             20,
-            &Emitter::none(),
+            &emit,
         )
     }
 

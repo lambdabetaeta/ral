@@ -111,7 +111,6 @@ impl Scratch {
             stem,
         };
         run.publish(BINDING, &to_datum_vec(binding), Visibility::Private)?;
-        #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::ScratchBound);
         Ok(scratch)
     }
@@ -172,7 +171,6 @@ impl Scratch {
             return Err(error.into());
         }
         drop(tmp);
-        #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::ScratchMade);
         sweep(root, &item);
         Ok(Self {
@@ -340,7 +338,6 @@ fn retire(root: &OwnDir, item: &str) -> io::Result<()> {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             result => {
                 result?;
-                #[cfg(any(test, feature = "test-util"))]
                 crate::crash::hit(crate::crash::Point::ScratchRetired);
                 return Ok(());
             }

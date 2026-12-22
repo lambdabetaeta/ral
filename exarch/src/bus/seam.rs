@@ -14,7 +14,8 @@ use std::{io, sync::Arc};
 #[cfg(test)]
 use {
     super::emitter::FleetBus,
-    crate::record::{Log, Selected, Started},
+    crate::record::{Decision, Selected, Started},
+    ral_core::own::{OwnDir, TestDir},
 };
 
 /// `line`, then `tail`, as one line's rows.
@@ -56,14 +57,15 @@ mod testkit {
     use std::io;
 
     impl Born {
-        /// A birth with no log and no replay, for a test's tab.
+        /// A birth with no replay, for a test's tab. Its run's directory is
+        /// removed at once, so it has no log to read.
         pub(crate) fn for_test(name: &str, parent: Option<AgentId>) -> Self {
             Self {
                 cursor: Cursor::start(),
                 name: name.into(),
                 parent,
                 resumed: None,
-                reader: Emitter::none().reader(),
+                reader: Emitter::for_test().1.reader(),
             }
         }
     }
@@ -235,29 +237,30 @@ impl Emitter {
         self.run.transient(self.agent, t);
     }
 
-    /// Create a fileless emitter for tests.
+    /// The root of a new run, and the run's directory.
     ///
     /// # Panics
-    /// Panics if the writer refuses the fixture's founding rows.
+    /// Panics if the run cannot be founded.
     #[cfg(test)]
-    pub fn none() -> Self {
-        let run = Run::new(
-            Log::fileless(),
+    pub fn for_test() -> (TestDir, Self) {
+        let dir = OwnDir::for_test("emitter").expect("a test directory");
+        let founding = Decision::Found {
+            started: Started {
+                name: "test".into(),
+                selected: Selected::for_test("test"),
+                grants: ral_core::protocol::RecordedGrants::default(),
+            },
+            resumable: false,
+            system: String::new(),
+        };
+        let (run, _) = Run::found(
+            &dir,
             &SessionScope::default(),
             FleetBus::session().0,
-        );
-        let _founding = run
-            .found_head(crate::record::Decision::Found {
-                started: Started {
-                    name: "test".into(),
-                    selected: Selected::for_test("test"),
-                    grants: ral_core::protocol::RecordedGrants::default(),
-                },
-                resumable: false,
-                system: String::new(),
-            })
-            .expect("fileless founding");
-        run.emitter(AgentId::new(0))
+            founding,
+        )
+        .expect("a founding line");
+        (dir, run.emitter(AgentId::new(0)))
     }
 
     #[cfg(test)]

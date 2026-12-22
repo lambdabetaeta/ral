@@ -2,7 +2,7 @@
 
 pub use crate::agent::fleet::HELPER_IDLE;
 use crate::agent::fleet::{Fleet, Registry};
-use crate::agent::recover::{self as owners, Assembled};
+use crate::agent::recover::{self as owners, Assembled, PreparedRun};
 pub use crate::agent::{
     Admission, Dialled, EngineLost, Factory, LaunchConfig, LaunchEngine, LocationError,
     ReapRefusal, Reaper, RebindMode, RebindOutcome, SPAWN_FUEL, WireLaunch,
@@ -249,16 +249,10 @@ impl Launch {
         };
         let (prepared, signals, draft, seeds) =
             prepare().map_err(|error| launch_error(error, before, Vec::new()))?;
-        let Recovered { log, contexts } = draft
+        let recovered = draft
             .publish(&dir)
             .map_err(|error| unwritten(error, before))?;
-        let run = Run::new(log, prepared.root_scope(), prepared.publisher().clone());
-        let assembled = prepared.assemble(run, contexts);
-        Ok(Self {
-            assembled,
-            signals,
-            staged: seeds,
-        })
+        Ok(Self::assemble(prepared, signals, recovered, seeds))
     }
 
     fn resumption(
@@ -284,18 +278,27 @@ impl Launch {
         let (prepared, signals, recovery) =
             prepare().map_err(|error| launch_error(error, before, Vec::new()))?;
         let seeds = recovery.seeds().to_vec();
-        let Recovered { log, contexts } = recovery
+        let recovered = recovery
             .commit(&dir)
             .map_err(|error| unwritten(error, before))?;
-        #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::ResumeSynced);
+        Ok(Self::assemble(prepared, signals, recovered, seeds))
+    }
+
+    /// Start a run over the written log, and assemble its owners.
+    fn assemble(
+        prepared: PreparedRun,
+        signals: AmbientForward,
+        Recovered { log, contexts }: Recovered,
+        staged: Vec<(AgentId, PostId)>,
+    ) -> Self {
         let run = Run::new(log, prepared.root_scope(), prepared.publisher().clone());
         let assembled = prepared.assemble(run, contexts);
-        Ok(Self {
+        Self {
             assembled,
             signals,
-            staged: seeds,
-        })
+            staged,
+        }
     }
 
     #[cfg(test)]

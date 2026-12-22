@@ -257,7 +257,7 @@ impl Hand<'_> {
         address.0.journal.check_available()?;
         let owner = address.id();
         let mut guard = address.run().lock()?;
-        let decided = match guard.owner(owner, address.scope_node()) {
+        let decided = match guard.owner(&address.0) {
             Ok(desk) if !desk.exchange_cancelled() => decide(&mut self.units, &mut guard, owner),
             Ok(_) | Err(_) => {
                 guard.restore(owner, &mut self.units);

@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn a_preface_heads_a_run_of_its_own_and_no_human_projection_shows_it() {
-    let mut mailbox = mailbox(Admission::Free);
+    let (_dir, mut mailbox) = mailbox(Admission::Free);
     let address = mailbox.address();
     address.steer("first".into(), None).unwrap();
     address
@@ -24,7 +24,7 @@ fn a_preface_heads_a_run_of_its_own_and_no_human_projection_shows_it() {
 
 #[test]
 fn drain_never_coalesces_across_a_preface() {
-    let mut mailbox = mailbox(Admission::Free);
+    let (_dir, mut mailbox) = mailbox(Admission::Free);
     let _exchange = start(&mut mailbox);
     let address = mailbox.address();
     address.steer("a".into(), None).unwrap();
@@ -41,7 +41,7 @@ fn drain_never_coalesces_across_a_preface() {
 
 #[test]
 fn recall_takes_back_human_text_without_its_preface() {
-    let mailbox = mailbox(Admission::Free);
+    let (_dir, mailbox) = mailbox(Admission::Free);
     let address = mailbox.address();
     address.steer("a".into(), None).unwrap();
     address.steer("b".into(), Some("p".into())).unwrap();

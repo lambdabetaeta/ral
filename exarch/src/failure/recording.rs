@@ -7,7 +7,7 @@ use strum::{IntoStaticStr, VariantArray};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordingFailure {
     Recording {
-        record: Option<String>,
+        record: String,
         stage: RecordingStage,
         cause: IoCause,
     },
@@ -37,10 +37,7 @@ impl RecordingFailure {
                 stage,
                 cause,
             } => {
-                let subject = match record {
-                    Some(path) => format!("record '{}'", path.escape_debug()),
-                    None => "recording".into(),
-                };
+                let subject = format!("record '{}'", record.escape_debug());
                 format!(
                     "run ended because {subject} {} failed: {}",
                     <&str>::from(*stage),

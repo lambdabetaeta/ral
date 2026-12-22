@@ -412,11 +412,9 @@ impl Assembled {
     pub(crate) fn activate(&mut self) -> Result<(), Unavailable> {
         self.fleet.log.check_available()?;
         self.owners.values().try_for_each(PendingOwner::attach)?;
-        while let Some((id, owner)) = self.owners.pop_last() {
-            if let Err((owner, why)) = owner.activate() {
-                self.owners.insert(id, owner);
-                return Err(why);
-            }
+        while let Some(owner) = self.owners.last_entry() {
+            owner.get().admit()?;
+            owner.remove().activate();
         }
         Ok(())
     }

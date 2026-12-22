@@ -3,7 +3,7 @@ use crate::record::SeedKind;
 
 #[test]
 fn a_gated_root_holds_text_but_runs_commands_before_release() {
-    let mut root = mailbox(Admission::Gated);
+    let (_dir, mut root) = mailbox(Admission::Gated);
     let address = root.address().clone();
     address.steer("wait for release".into(), None).unwrap();
     address.command(Command::Read(Read::Resources)).unwrap();
@@ -25,7 +25,7 @@ fn a_gated_root_holds_text_but_runs_commands_before_release() {
 #[test]
 fn a_staged_seed_precedes_a_ring_but_a_hold_still_allows_draining_the_ring() {
     for held in [false, true] {
-        let mut root = mailbox(Admission::Gated);
+        let (_dir, mut root) = mailbox(Admission::Gated);
         let address = root.address().clone();
         address
             .stage_for_test(SeedKind::Continue, "continue".into())
@@ -55,7 +55,7 @@ fn a_staged_seed_precedes_a_ring_but_a_hold_still_allows_draining_the_ring() {
 
 #[test]
 fn resting_helpers_refuse_peers_but_take_a_parent_message() {
-    let root = mailbox(Admission::Free);
+    let (_dir, root) = mailbox(Admission::Free);
     let mut helper = helper_of(root.address(), "first", WAIT);
     let peer = helper_of(root.address(), "peer", WAIT);
     let address = helper.address().clone();
@@ -81,7 +81,7 @@ fn resting_helpers_refuse_peers_but_take_a_parent_message() {
 
 #[test]
 fn idle_expiry_decides_after_settlement_and_refuses_later_input() {
-    let parent = mailbox(Admission::Free);
+    let (_dir, parent) = mailbox(Admission::Free);
     let mut helper = helper_of(parent.address(), "owed", Duration::ZERO);
     let address = helper.address().clone();
     let _task = take_with(&mut helper, Then::Job);
@@ -99,7 +99,7 @@ fn idle_expiry_decides_after_settlement_and_refuses_later_input() {
 #[test]
 fn a_parent_message_racing_expiry_is_taken_or_refused() {
     for _ in 0..8 {
-        let root = mailbox(Admission::Free);
+        let (_dir, root) = mailbox(Admission::Free);
         let mut helper = helper_of(root.address(), "initial", Duration::ZERO);
         let address = helper.address().clone();
         let _task = take(&mut helper);

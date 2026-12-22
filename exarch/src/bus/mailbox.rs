@@ -251,7 +251,7 @@ impl AgentMailbox {
         let address = self.address();
         let id = address.id();
         let mut guard = address.run().lock()?;
-        match guard.owner(id, address.scope_node()) {
+        match guard.owner(&address.0) {
             Ok(_) => {}
             Err(Unavailable::Ended) => return Ok(None),
             Err(failure) => return Err(failure),

@@ -284,14 +284,10 @@ impl Failure {
     }
 
     /// The writer of the run in `dir` failed at `stage`.
-    pub(crate) fn recording(
-        dir: Option<&OwnDir>,
-        stage: RecordingStage,
-        error: &io::Error,
-    ) -> Self {
+    pub(crate) fn recording(dir: &OwnDir, stage: RecordingStage, error: &io::Error) -> Self {
         Self::new(
             Cause::Recording(RecordingFailure::Recording {
-                record: dir.map(|dir| ral_core::path::shown(dir.path().join(RECORD))),
+                record: ral_core::path::shown(dir.path().join(RECORD)),
                 stage,
                 cause: ral_core::io::failure(error),
             }),
@@ -357,19 +353,11 @@ impl From<Unavailable> for io::Error {
 /// it, if any.
 pub(crate) type ReadStep = io::Result<(Cursor, Option<Commit>)>;
 
-type Lines = Box<dyn Iterator<Item = Result<PhysicalLine, LineError>> + Send>;
-
 /// The folds of every accepted line. Closed agents keep their state.
 struct Ledger {
     written: Cursor,
     forest: Forest,
     agents: BTreeMap<AgentId, ControlState>,
-}
-
-enum Storage {
-    File(Arc<File>),
-    #[cfg(test)]
-    Fileless(Vec<u8>),
 }
 
 /// Encode `line` as the one after `written`.
@@ -600,14 +588,10 @@ impl Draft {
     /// The log of `file`, which holds every line of this draft durably and is
     /// positioned at its end.
     pub(crate) fn install(self, dir: &OwnDir, file: File) -> Recovered {
-        #[cfg(any(test, feature = "test-util"))]
-        {
-            let written = self.replay.written();
-            crate::crash::certified(dir, written.commit, written.end);
-        }
-        let storage = Storage::File(Arc::new(file));
+        let written = self.replay.written();
+        crate::crash::certified(dir, written.commit, written.end);
         Recovered {
-            log: Log::new(Some(dir.clone()), storage, self.replay.ledger),
+            log: Log::new(dir.clone(), file, self.replay.ledger),
             contexts: self.replay.contexts,
         }
     }
@@ -638,9 +622,8 @@ impl Draft {
 /// The single writer of a run.
 pub(crate) struct Log {
     ledger: Ledger,
-    /// Absent only for a log kept in memory.
-    dir: Option<OwnDir>,
-    storage: Storage,
+    dir: OwnDir,
+    file: Arc<File>,
     #[cfg(test)]
     fail_after: Option<usize>,
 }
@@ -667,19 +650,14 @@ impl From<Refusal> for AppendError {
 }
 
 impl Log {
-    fn new(dir: Option<OwnDir>, storage: Storage, ledger: Ledger) -> Self {
+    fn new(dir: OwnDir, file: File, ledger: Ledger) -> Self {
         Self {
             ledger,
             dir,
-            storage,
+            file: Arc::new(file),
             #[cfg(test)]
             fail_after: None,
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn fileless() -> Self {
-        Self::new(None, Storage::Fileless(Vec::new()), Ledger::empty())
     }
 
     /// The state the next line is applied to; `context` is the transcript it
@@ -707,7 +685,15 @@ impl Log {
             .filter_map(transcript_witness)
             .collect();
         admit_transcripts(&transcripts, context.as_deref())?;
-        self.store(&bytes).map_err(AppendError::Failed)?;
+        #[cfg(test)]
+        let reaching = self.fail_after.as_mut().map_or(bytes.len(), |remaining| {
+            let limit = bytes.len().min(*remaining);
+            *remaining -= limit;
+            limit
+        });
+        #[cfg(not(test))]
+        let reaching = bytes.len();
+        write_through(&self.file, &bytes, reaching).map_err(AppendError::Failed)?;
         if let Some(context) = context {
             for row in transcripts {
                 context
@@ -720,26 +706,6 @@ impl Log {
             number: sealed.number,
             commits,
         })
-    }
-
-    /// Put a sealed line where the run keeps its lines.
-    fn store(&mut self, bytes: &[u8]) -> io::Result<()> {
-        #[cfg(test)]
-        let partial = self.fail_after.as_mut().map_or(bytes.len(), |remaining| {
-            let limit = bytes.len().min(*remaining);
-            *remaining -= limit;
-            limit
-        });
-        #[cfg(not(test))]
-        let partial = bytes.len();
-        match &mut self.storage {
-            Storage::File(file) => write_through(file, bytes, partial),
-            #[cfg(test)]
-            Storage::Fileless(image) => {
-                image.extend_from_slice(bytes);
-                Ok(())
-            }
-        }
     }
 
     /// A fresh agent ID.
@@ -777,45 +743,28 @@ impl Log {
         self.ledger.forest.subtree(agent)
     }
 
-    /// Where the run is kept, unless it is kept in memory.
-    pub(crate) fn dir(&self) -> Option<&OwnDir> {
-        self.dir.as_ref()
+    /// Where the run is kept.
+    pub(crate) fn dir(&self) -> &OwnDir {
+        &self.dir
     }
 
     /// The sync of the lines written so far, to run without holding the log.
     pub(crate) fn syncer(&self) -> impl FnOnce() -> io::Result<()> + use<> {
-        let file = match &self.storage {
-            Storage::File(file) => Some(Arc::clone(file)),
-            #[cfg(test)]
-            Storage::Fileless(_) => None,
-        };
-        move || file.map_or(Ok(()), |file| file.sync_data())
+        let file = Arc::clone(&self.file);
+        move || file.sync_data()
     }
 
     /// The written lines past `from`.
-    fn lines(&self, from: Cursor) -> io::Result<Lines> {
-        let end = self.ledger.written.end;
-        Ok(match &self.storage {
-            Storage::File(_) => {
-                let dir = self
-                    .dir
-                    .as_ref()
-                    .expect("a log with a file has a directory");
-                Box::new(read_lines(
-                    dir.open(RECORD)?,
-                    &dir.path().join(RECORD),
-                    from,
-                    end,
-                )?)
-            }
-            #[cfg(test)]
-            Storage::Fileless(image) => Box::new(read_lines(
-                io::Cursor::new(image.clone()),
-                &PathBuf::from(RECORD),
-                from,
-                end,
-            )?),
-        })
+    fn lines(
+        &self,
+        from: Cursor,
+    ) -> io::Result<impl Iterator<Item = Result<PhysicalLine, LineError>> + use<>> {
+        read_lines(
+            self.dir.open(RECORD)?,
+            &self.dir.path().join(RECORD),
+            from,
+            self.ledger.written.end,
+        )
     }
 
     /// `agent`'s slices of the lines past `after`, up to line `until`;
@@ -851,12 +800,9 @@ impl Log {
 
     /// `agent`'s records through `certified`.
     pub(crate) fn snapshot(&self, agent: AgentId, certified: Cursor) -> io::Result<Snapshot> {
-        let dir = self
-            .dir()
-            .ok_or_else(|| io::Error::other("no record file is available"))?;
         Ok(Snapshot::bounded(
-            dir.open(RECORD)?,
-            dir.path().join(RECORD),
+            self.dir.open(RECORD)?,
+            self.dir.path().join(RECORD),
             agent,
             certified,
         ))

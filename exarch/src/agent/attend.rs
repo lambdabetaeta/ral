@@ -86,7 +86,6 @@ impl Agent {
             let work = match self.mailbox.next(owing) {
                 Next::Ended => break,
                 Next::Take { mut hand, exchange } => {
-                    #[cfg(any(test, feature = "test-util"))]
                     crate::crash::hit(crate::crash::Point::TakeLent);
                     match take_input(&mut hand, &mut self.body, &self.state) {
                         Ok(true) => Work::Exchange(exchange),
@@ -95,7 +94,6 @@ impl Agent {
                     }
                 }
                 Next::Hand(mut hand) => {
-                    #[cfg(any(test, feature = "test-util"))]
                     crate::crash::hit(crate::crash::Point::TakeLent);
                     match take_front(&mut hand, &mut self.body, &self.state, &self.fleet) {
                         Ok(Some(decision)) => Work::Command(decision),

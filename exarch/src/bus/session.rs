@@ -329,7 +329,6 @@ impl AgentLog {
             )],
         })?;
         self.seam.run().certify(line.number())?;
-        #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::DispatchSynced);
         self.seam.admit(scope).map_err(Uncommitted::from)
     }

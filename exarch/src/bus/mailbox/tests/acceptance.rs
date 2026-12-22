@@ -57,7 +57,7 @@ fn queue_restoration_matches_the_fold_after_takes_recalls_and_unwinds() {
 
 #[test]
 fn a_join_does_not_split_a_human_run() {
-    let mut root = mailbox(Admission::Free);
+    let (_dir, mut root) = mailbox(Admission::Free);
     let address = root.address().clone();
     address.steer("first".into(), None).unwrap();
     address.queue_join(AgentId::new(19));
@@ -170,7 +170,7 @@ fn dismissal_reports_the_written_decision_before_sync_failure() {
 
 #[test]
 fn inspection_does_not_notify_but_poison_does() {
-    let root = mailbox(Admission::Free);
+    let (_dir, root) = mailbox(Admission::Free);
     let address = root.address();
     let notifications = || address.0.journal.run().notifications();
     let before = notifications();
@@ -188,7 +188,7 @@ fn acquiring_and_releasing_during_an_existing_unwind_does_not_poison() {
             assert!(self.0.inspect(|_| ()).is_ok());
         }
     }
-    let root = mailbox(Admission::Free);
+    let (_dir, root) = mailbox(Admission::Free);
     let address = root.address();
     assert!(
         catch_unwind(AssertUnwindSafe(|| {

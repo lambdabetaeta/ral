@@ -181,7 +181,7 @@ impl AgentMailbox {
         };
         guard.rest(me.id, owing);
         loop {
-            let live = guard.live(me.id, &me.home).is_ok();
+            let live = guard.live(me).is_ok();
             match poll(&guard, me, live, owing) {
                 Step::Ended => {
                     // Dropping the request tells its sender the agent ended.
@@ -261,7 +261,7 @@ impl AgentMailbox {
         let address = self.address();
         let id = address.id();
         let units = address.run().lock().ok().and_then(|mut guard| {
-            guard.owner(id, address.scope_node()).ok()?;
+            guard.owner(&address.0).ok()?;
             guard.attached(id).then(|| guard.lend_prefix(id))
         });
         Hand {
