@@ -1,8 +1,9 @@
 //! What a surfaced value becomes in the record, whether a run drains it
 //! live or a worker delivers a deferred batch.
 
+use crate::bus::Emitter;
 use crate::card::{Change, Landed, value_to_card, value_to_edit};
-use crate::record::{Display, Emitter, Forensic, Presentation};
+use crate::record::{Display, Forensic, Presentation};
 use ral_core::carrier::Host;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;

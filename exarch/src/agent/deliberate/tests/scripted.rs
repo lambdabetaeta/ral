@@ -390,7 +390,7 @@ fn eviction_fires_at_the_turn_boundary_and_keeps_the_recent_exchange() {
     assert!(session.is_ready());
 
     // Reclamation is heap-only: the one seam's log keeps every byte.
-    let records: Vec<Record> = crate::record::commits(session.seam())
+    let records: Vec<Record> = crate::bus::commits(session.seam())
         .into_iter()
         .flat_map(|commit| commit.into_records().into_iter().map(Recorded::into_value))
         .collect();

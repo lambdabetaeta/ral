@@ -9,11 +9,10 @@ use crate::agent::command::take_command;
 use crate::agent::gauge::EVICT_THRESHOLD;
 use crate::agent::nursery::{Joined, Teardown};
 use crate::agent::testkit::*;
-use crate::bus::{Command, Input, Next};
+use crate::bus::{AgentLog, Command, Input, Next, commits};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{
-    AgentLog, Cause, Commit, Control, Decision, Display, EnquiryAction, Line, Record, Status,
-    Transcript, commits,
+    Cause, Commit, Control, Decision, Display, EnquiryAction, Line, Record, Status, Transcript,
 };
 use genai::chat::ChatRole;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};

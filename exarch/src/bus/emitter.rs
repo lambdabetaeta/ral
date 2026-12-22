@@ -1,9 +1,10 @@
 //! The fleet owns one publisher and hands its feed to the host.
 
 use super::channel::{BusReceiver, BusSender, WeakSender, channel};
+use super::seam::Born;
 use super::signal::Signal;
 use crate::provider::Usage;
-use crate::record::{AgentId, Born, Commit, NonEmpty, Publish, Transient};
+use crate::record::{AgentId, Commit, NonEmpty, Transient};
 use ral_core::sync::LockExt;
 use std::sync::{Arc, Mutex};
 
@@ -31,8 +32,16 @@ impl Publisher {
         drop(self.tx.send_signal(sig));
     }
 
-    pub(crate) fn sink(self: &Arc<Self>) -> Box<dyn Publish> {
-        Box::new(self.clone())
+    pub(super) fn born(&self, id: AgentId, born: Born) {
+        self.send(Signal::Born(id, born));
+    }
+
+    pub(super) fn commit(&self, commits: NonEmpty<Commit>) {
+        self.send(Signal::Commit(commits));
+    }
+
+    pub(super) fn synced(&self, through: u64) {
+        self.send(Signal::Synced { through });
     }
 
     pub(crate) fn transient(&self, id: AgentId, t: Transient) {
@@ -41,28 +50,6 @@ impl Publisher {
 
     pub(crate) fn meter(&self) -> UsageMeter {
         self.meter.clone()
-    }
-}
-
-impl Publish for Arc<Publisher> {
-    fn usage(&self, usage: Usage) {
-        self.meter.add(usage);
-    }
-
-    fn commit(&self, commits: NonEmpty<Commit>) {
-        self.send(Signal::Commit(commits));
-    }
-
-    fn born(&self, id: AgentId, born: Born) {
-        self.send(Signal::Born(id, born));
-    }
-
-    fn synced(&self, through: u64) {
-        self.send(Signal::Synced { through });
-    }
-
-    fn transient(&self, id: AgentId, t: Transient) {
-        Publisher::transient(self, id, t);
     }
 }
 
@@ -94,7 +81,6 @@ mod tests {
     #[test]
     fn usage_survives_feed_closure() {
         let (publisher, feed) = FleetBus::session();
-        let sink = publisher.sink();
         let paid = Usage {
             input: 100,
             output: 20,
@@ -109,15 +95,15 @@ mod tests {
             unmetered: true,
             ..Usage::default()
         };
-        sink.usage(paid);
-        sink.synced(9);
+        publisher.meter().add(paid);
+        publisher.synced(9);
         assert!(matches!(
             feed.rx().try_recv(),
             Ok(Signal::Synced { through: 9 })
         ));
         drop(feed);
-        sink.usage(subscription);
-        sink.usage(Usage::unreported(false));
+        publisher.meter().add(subscription);
+        publisher.meter().add(Usage::unreported(false));
         let live = publisher.meter().total();
         assert_eq!(live.input, 150);
         assert_eq!(live.output, 30);

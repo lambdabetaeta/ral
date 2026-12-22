@@ -63,7 +63,7 @@ impl Agent {
         let Some((commit, generation)) = self.mailbox.fence(NonEmpty::one(row))? else {
             return Ok(None);
         };
-        self.fleet.log.sync_through(commit.number())?;
+        self.fleet.log.certify(commit.number())?;
         Ok(Some(generation))
     }
 
@@ -292,7 +292,7 @@ impl Drop for Agent {
             return;
         }
         if let Some(close) = self.fleet.log.closed_at(self.id()) {
-            let _certified = self.fleet.log.ensure_synced(close);
+            let _certified = self.fleet.log.certify(close);
             self.address()
                 .scope_node()
                 .cancel(ral_core::process::CancelCause::Cancelled);

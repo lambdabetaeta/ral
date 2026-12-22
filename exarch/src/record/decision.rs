@@ -141,7 +141,7 @@ pub(crate) enum Decision {
 
 impl Line {
     /// The agents the line names; the rest of its participants follow from the pre-state.
-    pub(super) fn agents(&self) -> Vec<AgentId> {
+    pub(crate) fn agents(&self) -> Vec<AgentId> {
         match self {
             Self::Local { agent, .. } => vec![*agent],
             Self::Decision(decision) => decision.agents(),
@@ -149,7 +149,7 @@ impl Line {
     }
 
     /// The agent born on this line, whose transcript rows open its context.
-    pub(super) fn newborn(&self) -> Option<AgentId> {
+    pub(crate) fn newborn(&self) -> Option<AgentId> {
         let Self::Decision(decision) = self else {
             return None;
         };
@@ -169,7 +169,7 @@ impl Line {
     }
 
     /// The agent whose transcript pre-state the line needs, if any.
-    pub(super) fn context_agent(&self) -> Option<AgentId> {
+    pub(crate) fn context_agent(&self) -> Option<AgentId> {
         match self {
             Self::Local { agent, rows } => rows
                 .iter()
@@ -180,7 +180,7 @@ impl Line {
     }
 
     /// What each agent's readers see, in physical order: the `k`-th row takes slot `k`.
-    pub(super) fn project(&self) -> Vec<(AgentId, Record)> {
+    pub(crate) fn project(&self) -> Vec<(AgentId, Record)> {
         match self {
             Self::Local { agent, rows } => rows
                 .iter()
@@ -499,12 +499,12 @@ fn report_row(child: AgentId, (parent, text): &(AgentId, String)) -> (AgentId, R
 
 /// The state a line is applied to.
 pub(crate) struct Pre<'a> {
-    pub(super) number: u64,
-    pub(super) stamp: u64,
-    pub(super) forest: &'a Forest,
-    pub(super) states: &'a BTreeMap<AgentId, ControlState>,
+    pub(crate) number: u64,
+    pub(crate) stamp: u64,
+    pub(crate) forest: &'a Forest,
+    pub(crate) states: BTreeMap<AgentId, &'a ControlState>,
     /// The transcript of [`Line::context_agent`], when the line has one.
-    pub(super) context: Option<&'a Context>,
+    pub(crate) context: Option<&'a Context>,
 }
 
 /// The builders fill in every field a decision takes from the pre-state, so
@@ -667,7 +667,7 @@ impl Pre<'_> {
     }
 
     fn state(&self, id: AgentId) -> Result<&ControlState, Refusal> {
-        self.states.get(&id).ok_or_else(|| {
+        self.states.get(&id).copied().ok_or_else(|| {
             self.refuse(format!(
                 "agent {id} has no control pre-state here: the line must carry every agent its decision touches, and a live writer must hold their cells"
             ))
@@ -813,11 +813,36 @@ pub(super) fn opens(
         || mail.owes(parent)
 }
 
+fn stepped_node<'a>(
+    delta: &'a mut ForestDelta,
+    pre: &Pre<'_>,
+    agent: AgentId,
+) -> Result<&'a mut Node, Refusal> {
+    Ok(match delta.entry(agent) {
+        Entry::Occupied(node) => node.into_mut(),
+        Entry::Vacant(vacant) => vacant.insert(Node {
+            last: pre.number,
+            ..*pre.node(agent)?
+        }),
+    })
+}
+
+fn stepped_state<'a>(
+    touched: &'a mut BTreeMap<AgentId, ControlState>,
+    pre: &Pre<'_>,
+    agent: AgentId,
+) -> Result<&'a mut ControlState, Refusal> {
+    Ok(match touched.entry(agent) {
+        Entry::Occupied(state) => state.into_mut(),
+        Entry::Vacant(vacant) => vacant.insert(pre.state(agent)?.clone()),
+    })
+}
+
 /// What accepting a line does to the folds: the agents it touches, and no others.
 #[derive(Default)]
 pub(crate) struct Stepped {
     pub(super) delta: ForestDelta,
-    pub(super) touched: BTreeMap<AgentId, ControlState>,
+    pub(crate) touched: BTreeMap<AgentId, ControlState>,
 }
 
 impl Stepped {
@@ -827,18 +852,10 @@ impl Stepped {
         pre: &Pre<'_>,
         agent: AgentId,
     ) -> Result<(&mut Node, &mut ControlState), Refusal> {
-        let node = match self.delta.entry(agent) {
-            Entry::Occupied(node) => node.into_mut(),
-            Entry::Vacant(vacant) => vacant.insert(Node {
-                last: pre.number,
-                ..*pre.node(agent)?
-            }),
-        };
-        let state = match self.touched.entry(agent) {
-            Entry::Occupied(state) => state.into_mut(),
-            Entry::Vacant(vacant) => vacant.insert(pre.state(agent)?.clone()),
-        };
-        Ok((node, state))
+        Ok((
+            stepped_node(&mut self.delta, pre, agent)?,
+            stepped_state(&mut self.touched, pre, agent)?,
+        ))
     }
 
     /// [`Self::touch`], for an agent the line projects a row to.
@@ -954,18 +971,30 @@ impl Stepped {
         self.newborn(pre, child, started, root)
     }
 
+    /// Rows with no control among them leave the agent's state untouched, so
+    /// they need none.
     fn local(
         &mut self,
         pre: &Pre<'_>,
         agent: AgentId,
         rows: &NonEmpty<LocalRow>,
     ) -> Result<(), Refusal> {
-        let parent = pre.node(agent)?.lineage.parent();
-        let (_, state) = self.slice(pre, agent)?;
-        rows.iter().enumerate().try_for_each(|(slot, row)| {
-            let LocalRow::Control(control) = row else {
-                return Ok(());
-            };
+        let node = stepped_node(&mut self.delta, pre, agent)?;
+        node.last_slice = pre.number;
+        let parent = node.lineage.parent();
+        let mut controls = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, row)| match row {
+                LocalRow::Control(control) => Some((slot, control)),
+                LocalRow::Authored(_) => None,
+            })
+            .peekable();
+        if controls.peek().is_none() {
+            return Ok(());
+        }
+        let state = stepped_state(&mut self.touched, pre, agent)?;
+        controls.try_for_each(|(slot, control)| {
             state
                 .step_local(pre.number, parent, control)
                 .map_err(|why| {

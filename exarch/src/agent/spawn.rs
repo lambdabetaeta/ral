@@ -4,14 +4,16 @@ use super::build::{FIRST_ID, FIRST_NAME, Parent, PreparedAgent};
 use super::fleet::{Fleet, PreparedFleet};
 use super::nursery::{Joined, Teardown};
 use super::{Agent, Body, EngineState, engine::Engine};
-use crate::bus::{AgentAddress, AgentMessage, Hand, Input, Then, WORKER_PANIC_PREFIX, panic_msg};
+use crate::bus::{
+    AgentAddress, AgentLog, AgentMessage, Hand, InheritanceSeeds, Input, Then, WORKER_PANIC_PREFIX,
+    panic_msg,
+};
 use crate::enquiry::{Selection, Start};
 use crate::failure::{AgentFailure, ExarchFailure};
 use crate::provider::Provider;
 use crate::record::{
-    AgentId, AgentLog, Cause, Commit, ControlState, Display, EnquiryAction, Forensic,
-    InheritanceSeeds, Inherited, Lineage, Memory, NonEmpty, PostId, Presentation, Resumed,
-    Transient, Unavailable, act_line,
+    AgentId, Cause, Commit, ControlState, Display, EnquiryAction, Forensic, Inherited, Lineage,
+    Memory, NonEmpty, PostId, Presentation, Resumed, Transient, Unavailable, act_line,
 };
 use ral_core::error::Error;
 use ral_core::fact::Reason;
@@ -212,7 +214,7 @@ fn finish(mut agent: Agent, mut reason: Cause) -> Teardown {
     let writer = agent.seam().clone();
     let publisher = Arc::clone(&agent.fleet.bus);
     if let Some(close) = agent.fleet.log.closed_at(address.id()) {
-        let _certified = agent.fleet.log.ensure_synced(close);
+        let _certified = agent.fleet.log.certify(close);
     }
     address.scope_node().cancel(CancelCause::Cancelled);
     address.wake();
@@ -274,7 +276,7 @@ impl Drop for BirthGuard<'_> {
             return;
         }
         if let Some(close) = self.fleet.log.closed_at(self.id) {
-            let _certified = self.fleet.log.ensure_synced(close);
+            let _certified = self.fleet.log.certify(close);
         } else if self.fleet.log.has_head(self.id) {
             self.fleet.registry.exit_root(self.root, Cause::Ended);
         }
@@ -511,7 +513,7 @@ fn birth(
     let address = owner.agent().address().clone();
     let activated = fleet
         .log
-        .sync_through(commit.number())
+        .certify(commit.number())
         .and_then(|()| owner.attach())
         .and_then(|()| owner.activate());
     if let Err(cause) = activated {
@@ -539,7 +541,7 @@ pub(crate) fn dismiss(
         false
     };
     if !dismissed && let Some(close) = fleet.log.closed_at(id) {
-        fleet.log.ensure_synced(close)?;
+        fleet.log.certify(close)?;
         helper.scope_node().cancel(CancelCause::Cancelled);
         helper.wake();
     }

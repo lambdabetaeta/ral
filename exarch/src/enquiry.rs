@@ -939,7 +939,7 @@ impl From<crate::record::GrepAnswer> for Hits {
                     from: UnsignedInt(hit.span.from()),
                     to: UnsignedInt(hit.span.to()),
                     kind: hit.kind.as_str().into(),
-                    role: crate::record::role_label(&hit.role).into(),
+                    role: crate::bus::role_label(&hit.role).into(),
                     line: UnsignedInt(hit.line),
                     text: hit.text,
                 })
@@ -981,7 +981,7 @@ impl From<crate::record::TranscriptTurn> for Material {
                 .messages
                 .into_iter()
                 .map(|message| Said {
-                    role: Bare(crate::record::role_label(&message.role).into()),
+                    role: Bare(crate::bus::role_label(&message.role).into()),
                     parts: message.parts,
                 })
                 .collect(),
@@ -1600,7 +1600,8 @@ mod tests {
 
     #[test]
     fn transcript_index_matches_the_context_guide_example() {
-        use crate::record::{AgentId, AgentLog, EditAuthority, Voice};
+        use crate::bus::AgentLog;
+        use crate::record::{AgentId, EditAuthority, Voice};
         use genai::chat::ChatMessage;
 
         let mut log = AgentLog::for_test(AgentId::new(0), "m").unwrap().0;

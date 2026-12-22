@@ -1,8 +1,9 @@
 //! The context family of the enquiries.
 
+use crate::bus::AgentLog;
 use crate::enquiry::{Evict, Note, Survey};
 use crate::failure::{ContextFailure, ExarchFailure};
-use crate::record::{AgentLog, EditAuthority, Eviction, LocalTranscript};
+use crate::record::{EditAuthority, Eviction, LocalTranscript};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;

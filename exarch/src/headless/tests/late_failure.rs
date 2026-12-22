@@ -185,7 +185,7 @@ fn headless_reply_is_not_clean_when_its_helpers_engine_teardown_fails() {
         "a cut keeps names reserved without a certified close"
     );
     assert_eq!(failures.len(), 1, "{failures:?}");
-    let recorded = crate::record::commits(&child_recorder)
+    let recorded = crate::port::commits(&child_recorder)
         .into_iter()
         .flat_map(Commit::into_records)
         .find_map(|record| match record.into_value() {

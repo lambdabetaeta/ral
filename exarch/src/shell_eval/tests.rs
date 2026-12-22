@@ -9,10 +9,10 @@
 
 use super::surface::{Decoded, Surface, decode_surface};
 use super::*;
-use crate::bus::{FleetBus, Input, Then, Unit};
+use crate::bus::{Emitter, FleetBus, Input, Run, Then, Unit};
 use crate::card::Change;
 use crate::card::Row;
-use crate::record::{AgentId, Emitter, Lineage, RunLog, Started};
+use crate::record::{AgentId, Lineage, Started};
 use ral_core::authority::grant::value::{FsTable, Grant};
 use ral_core::carrier::IdentityTransport;
 use ral_core::data::datum::Datum as _;
@@ -70,7 +70,7 @@ fn run_shell_direct(
     transport: &IdentityTransport,
     cmd: &str,
     timeout_secs: u64,
-    recorder: &crate::record::Emitter,
+    recorder: &crate::bus::Emitter,
 ) -> ToolResult {
     let mut applier = super::surface::SurfaceApplier::new(recorder.clone());
     let outcome = run_shell(
@@ -105,7 +105,7 @@ fn run_shell_direct(
 /// default, so every source here runs without exercising the OS sandbox,
 /// which `core/tests/integration/api/session.rs` covers separately.
 fn run_once(engine: &IdentityTransport, cmd: &str) -> ToolResult {
-    run_shell_direct(engine, cmd, 30, &crate::record::Emitter::none())
+    run_shell_direct(engine, cmd, 30, &crate::bus::Emitter::none())
 }
 
 /// A restrictive exarch base: the body evaluates locally under an `fs`
@@ -692,7 +692,7 @@ fn timeout_kills_external_subprocess_tree() {
     // test can prove it was reaped.
     let cmd = "/bin/sh -c 'sleep 30 & echo $!; wait'";
     let t0 = std::time::Instant::now();
-    let r = run_shell_direct(&engine, cmd, 2, &crate::record::Emitter::none());
+    let r = run_shell_direct(&engine, cmd, 2, &crate::bus::Emitter::none());
     let elapsed = t0.elapsed();
 
     assert!(
@@ -738,7 +738,7 @@ fn a_timed_out_cleanup_returns_within_wall_plus_grace() {
         &engine,
         "guard { () } { |_| /bin/sh -c 'sleep 30' } { |_ _| /bin/sleep 30 }",
         1,
-        &crate::record::Emitter::none(),
+        &crate::bus::Emitter::none(),
     );
     let elapsed = t0.elapsed();
     assert_eq!(
@@ -760,7 +760,7 @@ fn a_timed_out_cleanup_returns_within_wall_plus_grace() {
 fn timeout_message_names_budget_and_knob() {
     let engine = fresh();
     let cmd = "/bin/sh -c 'sleep 30 & echo $!; wait'";
-    let r = run_shell_direct(&engine, cmd, 2, &crate::record::Emitter::none());
+    let r = run_shell_direct(&engine, cmd, 2, &crate::bus::Emitter::none());
     assert_eq!(
         r.exit, 124,
         "a timed-out call reports the timeout exit code"
@@ -787,7 +787,7 @@ fn command_exit_is_the_tool_exit() {
         &engine,
         "/bin/sh -c 'exit 3'",
         10,
-        &crate::record::Emitter::none(),
+        &crate::bus::Emitter::none(),
     );
     assert_eq!(r.exit, 3, "the command's true exit code is the tool exit");
 }
@@ -805,7 +805,7 @@ fn timeout_kills_sandboxed_subprocess_tree() {
         &engine,
         "/bin/sh -c 'echo ok'",
         20,
-        &crate::record::Emitter::none(),
+        &crate::bus::Emitter::none(),
     );
     admitted(&proof, &enforcement_output(&control), "ok");
     // Found by its argv: under `--unshare-pid` a pid it printed would be
@@ -813,7 +813,7 @@ fn timeout_kills_sandboxed_subprocess_tree() {
     let marker = format!("sleep 30.{}", std::process::id());
     let cmd = format!("/bin/sh -c '{marker} & wait'");
     let t0 = std::time::Instant::now();
-    let r = run_shell_direct(&engine, &cmd, 2, &crate::record::Emitter::none());
+    let r = run_shell_direct(&engine, &cmd, 2, &crate::bus::Emitter::none());
     let elapsed = t0.elapsed();
     let stderr = String::from_utf8_lossy(&r.stderr);
 
@@ -861,8 +861,7 @@ fn root_cancel_unwinds_inflight_run_shell() {
     let cmd = "/bin/sh -c 'sleep 30 & echo $!; wait'";
     let t0 = std::time::Instant::now();
     let r = std::thread::scope(|s| {
-        let worker =
-            s.spawn(|| run_shell_direct(&engine, cmd, 30, &crate::record::Emitter::none()));
+        let worker = s.spawn(|| run_shell_direct(&engine, cmd, 30, &crate::bus::Emitter::none()));
         // Let the eval reach the blocking external wait, then cancel from
         // outside — the registry cascade's move.
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -1294,7 +1293,7 @@ fn explore_dir_rejects_a_depth_that_is_not_a_natural() {
     let r = run_once(&engine, "explore-dir $[0 - 1] .");
     assert_ne!(r.exit, 0, "a negative depth must fail");
 
-    let mut applier = super::surface::SurfaceApplier::new(crate::record::Emitter::none());
+    let mut applier = super::surface::SurfaceApplier::new(crate::bus::Emitter::none());
     let outcome = run_shell(
         &engine,
         "turn 1",
@@ -1328,7 +1327,7 @@ fn explore_dir_refuses_a_denied_root() {
         &engine,
         &format!("explore-dir 2 '{root}'"),
         30,
-        &crate::record::Emitter::none(),
+        &crate::bus::Emitter::none(),
     );
     assert_ne!(r.exit, 0, "a denied root must be refused");
 }
@@ -1593,7 +1592,7 @@ fn an_absent_walk_root_is_not_found_unless_its_name_is_denied() {
         ..Grant::default()
     })]);
     let engine = crate::boot::test_transport_under(stack);
-    let r = run_shell_direct(&engine, &find, 30, &crate::record::Emitter::none());
+    let r = run_shell_direct(&engine, &find, 30, &crate::bus::Emitter::none());
     let err = String::from_utf8_lossy(&r.stderr);
     assert!(
         r.exit != 0 && !err.contains("does not exist"),
@@ -1625,7 +1624,7 @@ fn with_surface_feed<T>(observe: impl FnOnce(Emitter, &FleetBus) -> T) -> T {
         selected: crate::record::Selected::for_test("surface"),
         grants: ral_core::protocol::RecordedGrants::default(),
     };
-    let (run, _, _) = RunLog::found(&dir, &root, publisher.sink(), started, String::new()).unwrap();
+    let (run, _, _) = Run::found(&dir, &root, publisher, started, String::new()).unwrap();
     let recorder = run.emitter(AgentId::new(0));
     recorder
         .attach("surface".into(), None, None, &root.child())
@@ -2074,7 +2073,7 @@ mod self_layer {
             &crate::boot::test_transport_under(stack.clone()),
             cmd,
             20,
-            &crate::record::Emitter::none(),
+            &crate::bus::Emitter::none(),
         )
     }
 

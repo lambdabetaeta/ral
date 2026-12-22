@@ -1,9 +1,10 @@
 //! The consuming end of the bus: the [`Sink`] presentation surface.
 
+use super::Born;
 #[cfg(test)]
 use super::BusReceiver;
 use super::Signal;
-use crate::record::{AgentId, Born, Commit, Record, Recorded, Transient};
+use crate::record::{AgentId, Commit, Record, Recorded, Transient};
 
 /// A frontend fold over records and live signals.
 pub trait Sink {

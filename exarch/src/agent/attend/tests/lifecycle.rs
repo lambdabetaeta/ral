@@ -119,7 +119,7 @@ fn idle_expiry_follows_a_report_without_repeating_it() {
         .log
         .closed_at(handle.id())
         .expect("idle expiry closed the helper");
-    parent.fleet.log.ensure_synced(close).unwrap();
+    parent.fleet.log.certify(close).unwrap();
     assert_eq!(handle.home().cause(), Some(CancelCause::TimedOut));
 }
 

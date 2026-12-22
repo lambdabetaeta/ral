@@ -11,8 +11,9 @@
 //! paragraph.  The reasoning lane flushes where the prose after it begins, so
 //! a `∴` never lands mid-answer.
 
+use super::Emitter;
 use crate::provider::Delta;
-use crate::record::{Display, Emitter, Transient};
+use crate::record::{Display, Transient};
 
 /// Which lane's block a chopper's records grow.
 #[derive(Clone, Copy)]

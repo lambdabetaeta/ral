@@ -1,8 +1,12 @@
 //! A frontend's whole reach into a host's agents.
 
-pub use crate::bus::{BusReceiver, Command, Ended, Read, Refused, Rewrite, Signal, Sink};
+#[cfg(test)]
+pub(crate) use crate::bus::commits;
 #[cfg(any(test, feature = "test-util"))]
-pub use crate::bus::{BusSender, channel};
+pub use crate::bus::{AgentLog, BusSender, Emitter, channel};
+pub use crate::bus::{
+    Born, BusReceiver, Command, Ended, Read, Reader, Refused, Rewrite, Signal, Sink,
+};
 pub(crate) use crate::bus::{MERGE_TEXT_CAP, WORKER_PANIC_PREFIX};
 
 use crate::agent::fleet::Registry;

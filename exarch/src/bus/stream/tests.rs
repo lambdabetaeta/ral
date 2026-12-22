@@ -1,7 +1,7 @@
 use super::*;
-use crate::bus::FleetBus;
+use crate::bus::{FleetBus, Run};
 use crate::provider::{ProviderError, Selected};
-use crate::record::{AgentId, Lineage, Record, RunLog, Started};
+use crate::record::{AgentId, Lineage, Record, Started};
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::process::SessionScope;
 use ral_core::protocol::RecordedGrants;
@@ -12,10 +12,10 @@ fn emitter() -> (TestDir, Emitter, FleetBus) {
     let dir = OwnDir::for_test("stream").expect("a test directory");
     let scope = SessionScope::default();
     let (publisher, feed) = FleetBus::session();
-    let (run, _, _) = RunLog::found(
+    let (run, _, _) = Run::found(
         &dir,
         &scope,
-        publisher.sink(),
+        publisher,
         Started {
             lineage: Lineage::Found { resumable: false },
             name: "root".into(),

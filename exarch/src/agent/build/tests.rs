@@ -160,7 +160,7 @@ fn close_command_durably_closes_the_root_before_it_retires() {
         .unwrap();
     assert_eq!(session.run(), Cause::Ended);
     assert!(session.seam().is_synced());
-    let close = crate::record::commits(session.seam()).pop().unwrap();
+    let close = crate::bus::commits(session.seam()).pop().unwrap();
     assert!(matches!(close.values().as_slice(), [
         Record::Control(Control::Taken { posts }),
         Record::Control(Control::SessionClosed),
@@ -462,8 +462,8 @@ fn narrowed_helper(parent: &mut Agent, files: &[PathBuf; 2]) -> Agent {
     marshalled_child(parent, "helper", &grant)
 }
 
-fn forensics(seam: &crate::record::Emitter, test: impl Fn(&Forensic) -> bool) -> usize {
-    crate::record::commits(seam)
+fn forensics(seam: &crate::bus::Emitter, test: impl Fn(&Forensic) -> bool) -> usize {
+    crate::bus::commits(seam)
         .iter()
         .flat_map(|commit| commit.records().iter())
         .filter(|row| matches!(row.value(), Record::Forensic(forensic) if test(forensic)))

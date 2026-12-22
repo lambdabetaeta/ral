@@ -2,7 +2,7 @@ use super::*;
 use crate::agent::roster::summary;
 use crate::agent::testkit::{TestAgent, ral_call, single_input};
 use crate::agent::{Agent, TestLaunch};
-use crate::bus::{AgentMailbox, FleetBus, Input, Next, Signal, Then};
+use crate::bus::{AgentLog, AgentMailbox, FleetBus, Input, Next, Signal, Then, commits};
 use crate::card::Card;
 use crate::enquiry::AgentInfo;
 use crate::enquiry::{
@@ -14,7 +14,6 @@ use crate::provider::{
 };
 use crate::record::EditAuthority;
 use crate::record::Status;
-use crate::record::{AgentLog, commits};
 use crate::record::{Cause, Memory, SeedKind, Voice};
 use crate::record::{Display, Line, Record, Span, Transient};
 use crate::schedule::{Asked, parse_duration};
@@ -67,7 +66,7 @@ fn one_appended_line(dir: &ral_core::own::OwnDir, before: &[u8]) -> Vec<Record> 
     rows.into_iter().map(Record::from).collect()
 }
 
-fn agent_records(seam: &crate::record::Emitter) -> Vec<Record> {
+fn agent_records(seam: &crate::bus::Emitter) -> Vec<Record> {
     commits(seam)
         .into_iter()
         .flat_map(|commit| {

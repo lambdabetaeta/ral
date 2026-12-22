@@ -3,12 +3,16 @@ use super::table::holder;
 use super::*;
 use crate::failure::{ContextFailure, WithdrawalEvidence};
 use crate::record::{
-    AgentId, AgentLog, Decision, Forensic, GrepHit, Line, Lineage, LocalRow, LocalTranscript,
-    NonEmpty, RECORD, Record, Refusal, Selected, Seq, Started, ToolResult, Uncommitted, Voice,
-    commit_line, commits, fixture_dir, recover::scan, tests::assert_sealed_refusal,
+    AgentId, AppendError, Appended, Authored, Commit, ControlState, Decision, Forensic, GrepHit,
+    Line, Lineage, LocalRow, LocalTranscript, Log, NonEmpty, Presentation, RECORD, Record, Refusal,
+    Selected, Seq, Started, ToolResult, Voice, commit_line, completion, fixture_dir,
+    fold_transcripts, recover::scan, tests::assert_sealed_refusal,
 };
+use ral_core::own::TestDir;
 use ral_core::path::Visibility;
+use ral_core::protocol::RecordedGrants;
 use regex::Regex;
+use std::collections::BTreeMap;
 use std::io::Write as _;
 
 /// A turn in the context. Its records are elided: every fold under test
@@ -179,22 +183,182 @@ fn exchanges(n: u64) -> Context {
     context
 }
 
-/// A log on disk, for what reads records back through their pointers.
-fn log() -> AgentLog {
-    AgentLog::for_test(AgentId::new(0), "model").expect("log").0
+/// A log on disk and the folds of its agents.
+struct Run {
+    log: Log,
+    states: BTreeMap<AgentId, ControlState>,
+    dir: TestDir,
 }
 
-fn cut(log: &mut AgentLog, from: u64, to: u64, note: Option<&str>) {
-    log.evict(span(from, to), note.map(str::to_string), by(note))
-        .expect("a legal cut");
+/// The founding agent of a [`Run`], for what reads records back through their
+/// pointers.
+struct Session {
+    run: Run,
+    context: Context,
 }
 
-fn rounds(log: &mut AgentLog, n: u64) {
+impl Run {
+    fn append(
+        &mut self,
+        line: Line,
+        context: Option<&mut Context>,
+    ) -> Result<Appended, AppendError> {
+        let mut held: Vec<_> = self
+            .states
+            .iter_mut()
+            .map(|(&id, state)| (id, state))
+            .collect();
+        let mut appended = self.log.append(line, &mut held, context, 0)?;
+        if let Some(state) = appended.born.take() {
+            let born = appended.commits.last().expect("a birth shows rows").agent();
+            drop(self.states.insert(born, state));
+        }
+        Ok(appended)
+    }
+
+    /// A child of `actor`, inheriting its context.
+    fn fork(&mut self, actor: &Context, child: u64) -> Context {
+        let id = AgentId::new(child);
+        let started = Started {
+            lineage: Lineage::Helper {
+                parent: actor.agent(),
+            },
+            name: format!("child-{child}"),
+            selected: Selected::for_test("model"),
+            grants: RecordedGrants::default(),
+        };
+        let spawn = Decision::Spawn {
+            child: id,
+            started,
+            task: "task".into(),
+            inherited: Some(inherited(actor)),
+            system: String::new(),
+            rows: vec![
+                Forensic::HarnessResult {
+                    text: "spawned in test".into(),
+                }
+                .into(),
+            ],
+        };
+        let birth = self
+            .append(Line::Decision(spawn), Some(&mut actor.clone()))
+            .unwrap()
+            .commits
+            .into_iter()
+            .find(|commit| commit.agent() == id)
+            .expect("a birth slice");
+        let mut context = Context::new(id, actor.run_dir().clone());
+        fold_transcripts(&mut context, birth.records(), Some(actor.fork_seeds())).unwrap();
+        context
+    }
+}
+
+fn inherited(context: &Context) -> crate::record::Inherited {
+    crate::record::Inherited {
+        turns: context.linked(),
+        evictions: context.evictions(),
+    }
+}
+
+impl Session {
+    fn line(&mut self, rows: NonEmpty<Authored>) {
+        let line = Line::Local {
+            agent: self.context.agent(),
+            rows: rows.map(LocalRow::Authored),
+        };
+        drop(self.run.append(line, Some(&mut self.context)).unwrap());
+    }
+
+    fn write(&mut self, row: LocalTranscript) {
+        self.line(NonEmpty::one(row.into()));
+    }
+
+    fn last_commit(&self) -> Commit {
+        self.run
+            .log
+            .since(self.context.agent(), None, 0, None)
+            .unwrap()
+            .filter_map(|step| step.unwrap().1)
+            .last()
+            .expect("the agent has a slice")
+    }
+
+    fn append_user(&mut self, text: &str) {
+        self.write(LocalTranscript::UserPrompt {
+            turn: self.context.next_id(),
+            text: text.into(),
+            voice: Voice::Human,
+            preface: None,
+        });
+    }
+
+    fn append_steering(&mut self, text: &str) {
+        self.write(LocalTranscript::Steering {
+            text: text.into(),
+            voice: Voice::Human,
+            preface: None,
+        });
+    }
+
+    fn append_assistant(&mut self, message: ChatMessage) {
+        self.write(LocalTranscript::AssistantMessage {
+            turn: self.context.next_id(),
+            message,
+            stop_reason: None,
+        });
+    }
+
+    fn rewind(&mut self, anchor: u64) {
+        self.write(LocalTranscript::Rewound { anchor });
+    }
+
+    fn dispatch(&mut self, id: &str) {
+        self.write(dispatched(id));
+    }
+
+    fn complete_tool_call(&mut self, result: ToolResult) {
+        let dispatch = self.context.in_flight().expect("a dispatched call");
+        self.line(completion(dispatch, result, false));
+    }
+
+    fn answer_call(&mut self, shown: Presentation, result: ToolResult) {
+        self.line(NonEmpty {
+            first: shown.into(),
+            rest: vec![LocalTranscript::ToolResult(result).into()],
+        });
+    }
+}
+
+fn log() -> Session {
+    let dir = OwnDir::for_test("context-log").expect("a test directory");
+    let mut run = Run {
+        log: Log::founding(&dir),
+        states: BTreeMap::new(),
+        dir,
+    };
+    let found = Decision::Found {
+        started: Started {
+            lineage: Lineage::Found { resumable: true },
+            name: "test".into(),
+            selected: Selected::for_test("model"),
+            grants: RecordedGrants::default(),
+        },
+        system: String::new(),
+    };
+    let founding = run.append(Line::Decision(found), None).unwrap();
+    let mut context = Context::new(AgentId::new(0), OwnDir::clone(&run.dir));
+    fold_transcripts(&mut context, founding.commits[0].records(), None).unwrap();
+    Session { run, context }
+}
+
+fn cut(log: &mut Session, from: u64, to: u64, note: Option<&str>) {
+    log.write(LocalTranscript::Evicted(eviction(from, to, note)));
+}
+
+fn rounds(log: &mut Session, n: u64) {
     for k in 1..=n {
-        log.append_user(format!("prompt {k}"), None, Voice::Human, None)
-            .unwrap();
-        log.append_assistant(ChatMessage::assistant(format!("reply {k}")), None)
-            .unwrap();
+        log.append_user(&format!("prompt {k}"));
+        log.append_assistant(ChatMessage::assistant(format!("reply {k}")));
     }
 }
 
@@ -302,13 +466,6 @@ fn dispatched(id: &str) -> LocalTranscript {
     LocalTranscript::ToolDispatched { id: id.into() }
 }
 
-fn dispatch(log: &mut AgentLog, id: &str) {
-    drop(
-        log.record_line(NonEmpty::one(dispatched(id).into()))
-            .unwrap(),
-    );
-}
-
 fn result(id: &str) -> ToolResult {
     ToolResult {
         id: id.into(),
@@ -319,49 +476,45 @@ fn result(id: &str) -> ToolResult {
 #[test]
 fn dispatch_leaves_no_material_and_rewind_restores_the_completed_batch_state() {
     let mut log = log();
-    log.append_user("where?".into(), None, Voice::Human, None)
-        .unwrap();
-    let turn = log.context().next_id();
-    log.append_assistant(batch(&BATCH), None).unwrap();
-    let dir = log.context().run_dir().clone();
-    let id = log.id();
+    log.append_user("where?");
+    let turn = log.context.next_id();
+    log.append_assistant(batch(&BATCH));
+    let dir = log.context.run_dir().clone();
+    let id = log.context.agent();
     let assert_replay = |live: &Context| {
         let back = scanned(&dir, id);
         assert_eq!(back.state, live.state);
         assert_eq!(wire(&back), wire(live));
         assert_eq!(back.transcript_index(), live.transcript_index());
     };
-    let before_dispatch = wire(log.context());
-    let rows = log.context().transcript_index();
-    assert_eq!(log.context().pending_calls().collect::<Vec<_>>(), BATCH);
-    assert_eq!(log.context().in_flight(), None);
+    let before_dispatch = wire(&log.context);
+    let rows = log.context.transcript_index();
+    assert_eq!(log.context.pending_calls().collect::<Vec<_>>(), BATCH);
+    assert_eq!(log.context.in_flight(), None);
 
-    dispatch(&mut log, "a");
-    let commit = commits(log.seam()).pop().unwrap();
+    log.dispatch("a");
+    let commit = log.last_commit();
     assert!(
         matches!(commit.records().first.value(), Record::Transcript(Transcript::ToolDispatched { id }) if id == "a")
     );
     assert_eq!(
-        log.context().in_flight(),
+        log.context.in_flight(),
         Some(commit.records().first.locus())
     );
-    assert_eq!(log.context().pending_calls().collect::<Vec<_>>(), BATCH);
-    assert_eq!(wire(log.context()), before_dispatch);
-    assert_eq!(log.context().transcript_index(), rows);
-    assert_eq!(log.context().turn(turn).unwrap().records().len(), 1);
-    assert_replay(log.context());
+    assert_eq!(log.context.pending_calls().collect::<Vec<_>>(), BATCH);
+    assert_eq!(wire(&log.context), before_dispatch);
+    assert_eq!(log.context.transcript_index(), rows);
+    assert_eq!(log.context.turn(turn).unwrap().records().len(), 1);
+    assert_replay(&log.context);
     assert!(matches!(
-        log.rewind(turn),
-        Err(Uncommitted::Refused(ContextFailure::Mutation { .. }))
+        log.context.rewindable(turn),
+        Err(ContextFailure::Mutation { .. })
     ));
 
-    log.complete_tool_call(result("a"), false).unwrap();
-    assert_eq!(log.context().in_flight(), None);
-    assert_eq!(
-        log.context().pending_calls().collect::<Vec<_>>(),
-        BATCH[1..]
-    );
-    assert_replay(log.context());
+    log.complete_tool_call(result("a"));
+    assert_eq!(log.context.in_flight(), None);
+    assert_eq!(log.context.pending_calls().collect::<Vec<_>>(), BATCH[1..]);
+    assert_replay(&log.context);
     for id in &BATCH[1..] {
         log.answer_call(
             Forensic::Error {
@@ -369,34 +522,26 @@ fn dispatch_leaves_no_material_and_rewind_restores_the_completed_batch_state() {
             }
             .into(),
             result(id),
-        )
-        .unwrap();
+        );
     }
-    assert_eq!(
-        log.context().state,
-        State::AwaitingAssistantAfterToolResults
-    );
-    assert_eq!(log.context().pending_calls().next(), None);
-    assert_eq!(log.context().in_flight(), None);
-    let complete = wire(log.context());
-    let bytes = log.context().history_bytes();
+    assert_eq!(log.context.state, State::AwaitingAssistantAfterToolResults);
+    assert_eq!(log.context.pending_calls().next(), None);
+    assert_eq!(log.context.in_flight(), None);
+    let complete = wire(&log.context);
+    let bytes = log.context.history_bytes();
 
-    let reply = log.context().next_id();
-    log.append_assistant(ChatMessage::assistant("here"), None)
-        .unwrap();
-    assert_eq!(log.context().state, State::ReadyForUser);
-    log.rewind(reply).unwrap();
-    assert_eq!(
-        log.context().state,
-        State::AwaitingAssistantAfterToolResults
-    );
-    assert_eq!(wire(log.context()), complete);
-    assert_eq!(log.context().history_bytes(), bytes);
-    assert_replay(log.context());
-    log.rewind(turn).unwrap();
-    assert_eq!(log.context().state, State::AwaitingAssistantAfterUser);
-    assert_eq!(texts(log.context()), ["where?"]);
-    assert_replay(log.context());
+    let reply = log.context.next_id();
+    log.append_assistant(ChatMessage::assistant("here"));
+    assert_eq!(log.context.state, State::ReadyForUser);
+    log.rewind(reply);
+    assert_eq!(log.context.state, State::AwaitingAssistantAfterToolResults);
+    assert_eq!(wire(&log.context), complete);
+    assert_eq!(log.context.history_bytes(), bytes);
+    assert_replay(&log.context);
+    log.rewind(turn);
+    assert_eq!(log.context.state, State::AwaitingAssistantAfterUser);
+    assert_eq!(texts(&log.context), ["where?"]);
+    assert_replay(&log.context);
 }
 
 #[test]
@@ -448,13 +593,12 @@ fn replay_refuses_invalid_call_sequences_as_foreign_without_touching_the_file() 
         ),
     ] {
         let mut log = log();
-        log.append_user("where?".into(), None, Voice::Human, None)
-            .unwrap();
-        let dir = log.context().run_dir();
+        log.append_user("where?");
+        let dir = log.context.run_dir();
         for record in records {
             let mut file = dir.append(RECORD).unwrap();
             let line = Line::Local {
-                agent: log.id(),
+                agent: log.context.agent(),
                 rows: NonEmpty::one(LocalRow::Authored(record.into())),
             };
             file.write_all(&commit_line(&line)).unwrap();
@@ -479,19 +623,16 @@ fn replay_refuses_invalid_call_sequences_as_foreign_without_touching_the_file() 
 #[test]
 fn a_fork_drops_partial_batches_and_keeps_complete_results_in_order_with_their_times() {
     let mut source = log();
-    source
-        .append_user("where?".into(), None, Voice::Human, None)
-        .unwrap();
-    let expected_prompt = wire(source.context());
-    let prompt_bytes = source.context().history_bytes();
-    source.append_assistant(batch(&BATCH), None).unwrap();
-    dispatch(&mut source, "a");
-    source.complete_tool_call(result("a"), false).unwrap();
-    let child = fork(&source, 1);
-    let grandchild = fork(&child, 3);
-    let original = &source.context().linked()[1].at;
-    for fork in [&child, &grandchild] {
-        let context = fork.context();
+    source.append_user("where?");
+    let expected_prompt = wire(&source.context);
+    let prompt_bytes = source.context.history_bytes();
+    source.append_assistant(batch(&BATCH));
+    source.dispatch("a");
+    source.complete_tool_call(result("a"));
+    let child = source.run.fork(&source.context, 1);
+    let grandchild = source.run.fork(&child, 3);
+    let original = &source.context.linked()[1].at;
+    for context in [&child, &grandchild] {
         assert_eq!(wire(context), expected_prompt);
         assert_eq!(context.history_bytes(), prompt_bytes);
         assert_eq!(context.turn(2).unwrap().bytes, 0);
@@ -500,14 +641,12 @@ fn a_fork_drops_partial_batches_and_keeps_complete_results_in_order_with_their_t
     }
 
     for id in &BATCH[1..] {
-        source
-            .answer_call(Forensic::Cancelled.into(), result(id))
-            .unwrap();
+        source.answer_call(Forensic::Cancelled.into(), result(id));
     }
-    let complete = source.context();
-    let child = fork(&source, 2);
-    assert_eq!(wire(child.context()), wire(complete));
-    assert_eq!(child.context().history_bytes(), complete.history_bytes());
+    let child = source.run.fork(&source.context, 2);
+    let complete = &source.context;
+    assert_eq!(wire(&child), wire(complete));
+    assert_eq!(child.history_bytes(), complete.history_bytes());
     let times = |ctx: &Context| {
         ctx.turn(2)
             .unwrap()
@@ -516,70 +655,30 @@ fn a_fork_drops_partial_batches_and_keeps_complete_results_in_order_with_their_t
             .map(Recorded::at_unix_ms)
             .collect::<Vec<_>>()
     };
-    assert_eq!(times(child.context()), times(complete));
+    assert_eq!(times(&child), times(complete));
 
     let mut turns = complete.linked();
     turns[1].at.loci.swap(2, 3);
     refuses_link(&source, turns);
 }
 
-fn fork(parent: &AgentLog, child: u64) -> AgentLog {
-    let id = AgentId::new(child);
-    let started = Started {
-        lineage: Lineage::Helper {
-            parent: parent.id(),
-        },
-        name: format!("child-{child}"),
-        selected: Selected::for_test("model"),
-        grants: parent.grants().clone(),
-    };
-    let (link, seeds) = parent.prepare_inheritance();
-    let spawn = Decision::Spawn {
-        child: id,
-        started: started.clone(),
-        task: "task".into(),
-        inherited: Some(link),
-        system: String::new(),
-        rows: vec![
-            Forensic::HarnessResult {
-                text: "spawned in test".into(),
-            }
-            .into(),
-        ],
-    };
-    let run = parent.seam().run();
-    let mut actor = parent.context().clone();
-    let (birth, _) = run
-        .decide(spawn, [], Some(&mut actor), None)
-        .unwrap()
-        .pop()
-        .unwrap();
-    AgentLog::born(
-        run.emitter(id),
-        parent.context().run_dir(),
-        &started,
-        &birth,
-        Some(seeds),
-    )
-}
-
 /// The run of `source`, extended by a spawn that inherits `turns` in place of
 /// the actor's own linked rows, is refused.
-fn refuses_link(source: &AgentLog, turns: Vec<Linked>) {
+fn refuses_link(source: &Session, turns: Vec<Linked>) {
     let line = Line::Decision(Decision::Spawn {
         child: AgentId::new(9),
         started: Started {
             lineage: Lineage::Helper {
-                parent: source.id(),
+                parent: source.context.agent(),
             },
             name: "forger".into(),
             selected: Selected::for_test("model"),
-            grants: source.grants().clone(),
+            grants: RecordedGrants::default(),
         },
         task: "task".into(),
         inherited: Some(crate::record::Inherited {
             turns,
-            evictions: source.context().evictions(),
+            evictions: source.context.evictions(),
         }),
         system: String::new(),
         rows: Vec::new(),
@@ -589,7 +688,7 @@ fn refuses_link(source: &AgentLog, turns: Vec<Linked>) {
         image
             .publish(
                 RECORD,
-                &source.context().run_dir().read(RECORD).unwrap(),
+                &source.run.dir.read(RECORD).unwrap(),
                 Visibility::Private,
             )
             .unwrap(),
@@ -610,19 +709,13 @@ fn scanned(dir: &OwnDir, id: AgentId) -> Context {
 #[test]
 fn an_inherited_resident_pointer_must_open_as_its_row() {
     let mut source = log();
-    source
-        .append_user("first prompt".into(), None, Voice::Human, None)
-        .unwrap();
+    source.append_user("first prompt");
     for text in ["first addition", "second addition"] {
-        source
-            .append_steering(text.into(), Voice::Human, None)
-            .unwrap();
+        source.append_steering(text);
     }
-    source
-        .append_assistant(ChatMessage::assistant("first reply"), None)
-        .unwrap();
+    source.append_assistant(ChatMessage::assistant("first reply"));
     rounds(&mut source, 1);
-    let turns = source.context().linked();
+    let turns = source.context.linked();
     let mut headless = turns.clone();
     drop(headless[0].at.loci.remove(0));
     let mut permuted = turns.clone();
@@ -638,7 +731,7 @@ fn an_inherited_resident_pointer_must_open_as_its_row() {
         refuses_link(&source, turns);
     }
 
-    let mut wrong_source = source.context().linked();
+    let mut wrong_source = source.context.linked();
     wrong_source[0].at.source = AgentId::new(42);
     refuses_link(&source, wrong_source.clone());
     let mut departed = there(1, span(1, 1), Role::User, "one", 10);
@@ -649,16 +742,16 @@ fn an_inherited_resident_pointer_must_open_as_its_row() {
     let reader = Context {
         table: Table::seeded(
             AgentId::new(0),
-            source.context().run_dir().clone(),
+            source.context.run_dir().clone(),
             vec![departed],
             vec![eviction(1, 1, None)],
         ),
-        ..Context::new(AgentId::new(0), source.context().run_dir().clone())
+        ..Context::new(AgentId::new(0), source.context.run_dir().clone())
     };
     let refusal = reader.read_transcript(&[1]).unwrap_err();
     assert!(matches!(refusal, ContextFailure::ReadBack {
         cause: crate::failure::RecordReadFailure::LocusAgentMismatch { expected, found }, ..
-    } if expected == 42u64.into() && found == source.id().get().into()));
+    } if expected == 42u64.into() && found == source.context.agent().get().into()));
 }
 
 /// A span is never inverted: neither constructed nor read back so.
@@ -983,8 +1076,8 @@ fn an_inherited_table_keeps_evictions() {
     rounds(&mut parent, 3);
     cut(&mut parent, 3, 4, Some("inner"));
     cut(&mut parent, 2, 5, Some("outer"));
-    let inherited = fork(&parent, 1);
-    assert_eq!(wire(inherited.context()), wire(parent.context()));
+    let child = parent.run.fork(&parent.context, 1);
+    assert_eq!(wire(&child), wire(&parent.context));
     let located = |context: &Context| {
         context
             .transcript_index()
@@ -992,10 +1085,10 @@ fn an_inherited_table_keeps_evictions() {
             .map(|row| (row.span, row.location))
             .collect::<Vec<_>>()
     };
-    assert_eq!(located(inherited.context()), located(parent.context()));
-    let back = scanned(parent.context().run_dir(), inherited.id());
-    assert_eq!(back.linked(), inherited.context().linked());
-    assert_eq!(back.evictions(), inherited.context().evictions());
+    assert_eq!(located(&child), located(&parent.context));
+    let back = scanned(&parent.run.dir, child.agent());
+    assert_eq!(back.linked(), child.linked());
+    assert_eq!(back.evictions(), child.evictions());
 }
 
 #[test]
@@ -1013,8 +1106,8 @@ fn live_and_scan_refuse_forged_inheritance_of_departed_turns() {
         rounds(&mut parent, 4);
         cut(&mut parent, 3, 4, Some("inner"));
         cut(&mut parent, 2, 5, Some("outer"));
-        parent.rewind(7).unwrap();
-        let (actor, _) = parent.prepare_inheritance();
+        parent.rewind(7);
+        let actor = inherited(&parent.context);
         assert_eq!(actor.turns[2].row.location, under(3, 4));
         assert_eq!(actor.turns[6].row.location, Location::Withdrawn);
         let mut forged = actor.clone();
@@ -1023,11 +1116,11 @@ fn live_and_scan_refuse_forged_inheritance_of_departed_turns() {
         let id = AgentId::new(1);
         let started = Started {
             lineage: Lineage::Helper {
-                parent: parent.id(),
+                parent: parent.context.agent(),
             },
             name: "invalid".into(),
             selected: Selected::for_test("model"),
-            grants: parent.grants().clone(),
+            grants: RecordedGrants::default(),
         };
         let spawn = Decision::Spawn {
             child: id,
@@ -1042,19 +1135,15 @@ fn live_and_scan_refuse_forged_inheritance_of_departed_turns() {
                 .into(),
             ],
         };
-        let dir = parent.context().run_dir();
-        let before = dir.read(RECORD).unwrap();
-        let run = parent.seam().run();
-        let mut actor_context = parent.context().clone();
-        let result = run.decide(spawn.clone(), [], Some(&mut actor_context), None);
-        assert!(matches!(result, Err(crate::record::Unavailable::Ended)));
-        assert_eq!(dir.read(RECORD).unwrap(), before);
-        assert!(!run.has_head(id));
-        assert!(matches!(
-            parent.seam().fault().unwrap().cause(),
-            crate::record::Cause::Refused(_)
-        ));
-        assert_sealed_refusal(dir, 0, &Line::Decision(spawn), "exact snapshot");
+        let before = parent.run.dir.read(RECORD).unwrap();
+        let mut actor_context = parent.context.clone();
+        let result = parent
+            .run
+            .append(Line::Decision(spawn.clone()), Some(&mut actor_context));
+        assert!(matches!(result, Err(AppendError::Refused(_))));
+        assert_eq!(parent.run.dir.read(RECORD).unwrap(), before);
+        assert!(parent.run.log.node(id).is_none());
+        assert_sealed_refusal(&parent.run.dir, 0, &Line::Decision(spawn), "exact snapshot");
     }
 }
 
@@ -1066,10 +1155,10 @@ fn fold_equals_memo_across_nested_evictions() {
     cut(&mut live, 2, 5, Some("outer"));
     cut(&mut live, 1, 6, None);
     rounds(&mut live, 1);
-    let memo = scanned(live.context().run_dir(), live.id());
-    assert_eq!(wire(&memo), wire(live.context()));
-    assert_eq!(memo.history_bytes(), live.context().history_bytes());
-    assert_eq!(memo.transcript_index(), live.context().transcript_index());
+    let memo = scanned(&live.run.dir, live.context.agent());
+    assert_eq!(wire(&memo), wire(&live.context));
+    assert_eq!(memo.history_bytes(), live.context.history_bytes());
+    assert_eq!(memo.transcript_index(), live.context.transcript_index());
 }
 
 #[test]
@@ -1095,7 +1184,7 @@ fn grep_finds_a_note_and_names_its_span() {
     cut(&mut log, 3, 4, Some("the parser holds the duplicate flag"));
     cut(&mut log, 5, 6, None);
     let hits = |pattern: &str, turns: Option<&[u64]>| {
-        log.context()
+        log.context
             .grep_transcript(&regex(pattern), turns)
             .expect("a legal search")
             .hits

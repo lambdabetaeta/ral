@@ -7,12 +7,12 @@ pub use crate::agent::{
     Admission, Dialled, EngineLost, Factory, LaunchConfig, LaunchEngine, LocationError,
     ReapRefusal, Reaper, RebindMode, RebindOutcome, SPAWN_FUEL, WireLaunch,
 };
-use crate::bus::{AgentAddress, BusReceiver, Ended, FleetBus};
+use crate::bus::{AgentAddress, AgentLog, BusReceiver, Ended, FleetBus, Run};
 pub use crate::bus::{Gate, Hold};
 use crate::port::Port;
 use crate::provider::Provider;
 pub use crate::record::Stage;
-use crate::record::{AgentId, AgentLog, PostId, RunLog, SeedKind, recover};
+use crate::record::{AgentId, PostId, SeedKind, recover};
 use ral_core::own::OwnDir;
 use ral_core::process::{AmbientForward, RootCause};
 use ral_core::protocol::RecordedGrants;
@@ -64,19 +64,19 @@ impl Host {
             let prepared = fleet.found(engine, provider)?;
             check_startup_stop()?;
             let (started, system) = prepared.founding();
-            let (log, state, commit) = RunLog::found(
+            let (run, state, commit) = Run::found(
                 &dir,
                 prepared.root_scope(),
-                prepared.publisher().sink(),
+                prepared.publisher().clone(),
                 started.clone(),
                 system.to_owned(),
             )
             .map_err(io::Error::from)?;
-            let context = AgentLog::born(log.emitter(founder), &dir, started, &commit, None)
+            let context = AgentLog::born(run.emitter(founder), &dir, started, &commit, None)
                 .context()
                 .clone();
             let mut folded = Some((state, Some(context)));
-            Ok(prepared.assemble(log, |_| folded.take().expect("founding assembles one root")))
+            Ok(prepared.assemble(run, |_| folded.take().expect("founding assembles one root")))
         };
         let assembled = assemble().map_err(|error| {
             launch_error(
@@ -111,25 +111,19 @@ impl Host {
             check_startup_stop()?;
             tree.quarantine(&dir)?;
             prepared.publisher().meter().add(tree.usage);
-            let log = RunLog::reopen(
-                &dir,
-                tree.file,
-                tree.written,
-                tree.forest,
-                prepared.root_scope(),
-                prepared.publisher().sink(),
-            )?;
-            log.sync_through(tree.written.commit)?;
+            let (log, mut agents) =
+                recover::reconcile(&dir, tree, &plan, &prepared.configure(), || {
+                    prepared.root_scope().is_cancelled() || ral_core::process::escalation_pending()
+                })?;
+            // The reserved posts lie in the prefix `reconcile` has synced.
             if !plan.reserved.is_empty() {
                 fate = Some(Fate::NotActivated);
             }
-            recover::reconcile(&log, &mut tree.agents, &plan, &prepared.configure(), || {
-                prepared.root_scope().is_cancelled() || ral_core::process::escalation_pending()
-            })?;
-            log.sync_through(log.written()?.commit)?;
-            Ok(prepared.assemble(log, |id| {
-                let agent = tree
-                    .agents
+            let line = log.written().commit;
+            let run = Run::new(log, prepared.root_scope(), prepared.publisher().clone());
+            run.certify(line)?;
+            Ok(prepared.assemble(run, |id| {
+                let agent = agents
                     .remove(&id)
                     .expect("every assembled life was validated");
                 (agent.control, agent.context)

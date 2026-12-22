@@ -31,7 +31,7 @@ fn queue_restoration_matches_the_fold_after_takes_recalls_and_unwinds() {
         drop(hand);
         drop(drain(&mut root));
         queue_is_mail(&address);
-        let replayed = ControlState::replay_for_test(&journal);
+        let replayed = journal.replayed_for_test();
         address
             .inspect(|view| assert_eq!(view.cell.control, replayed))
             .unwrap();

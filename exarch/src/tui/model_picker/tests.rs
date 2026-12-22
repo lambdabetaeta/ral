@@ -149,7 +149,8 @@ fn live_model_persistence_waits_for_the_exact_record_watermark() {
 
 #[test]
 fn catching_up_a_synced_model_change_never_persists_it_as_a_live_choice() {
-    use crate::record::{Born, Cursor, Resumed};
+    use crate::port::Born;
+    use crate::record::{Cursor, Resumed};
     let project = OwnDir::for_test("model-catchup-no-save").unwrap();
     let host = host(vec![Script::new()]);
     let Signal::Born(id, born) = host.feed().recv().unwrap() else {

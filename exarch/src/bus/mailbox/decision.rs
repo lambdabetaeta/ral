@@ -2,11 +2,12 @@
 
 use super::guard::Guards;
 use super::{Admission, AgentAddress, AgentMessage, Cell, Input, Item, Queued, Refused, Txn};
+use crate::bus::AgentLog;
 use crate::failure::notice;
 use crate::record::context::Context;
 use crate::record::{
-    AgentId, AgentLog, Cause, Commit, ControlState, Decision, Forensic, Inherited, LocalControl,
-    NonEmpty, PostId, Presentation, SeedKind, Started, Status, Unavailable,
+    AgentId, Cause, Commit, ControlState, Decision, Forensic, Inherited, LocalControl, NonEmpty,
+    PostId, Presentation, SeedKind, Started, Status, Unavailable,
 };
 use ral_core::data::FOValue;
 use ral_core::process::CancelCause;
@@ -132,20 +133,23 @@ impl AgentAddress {
                     rows: actor_rows,
                 }
             };
-            let (birth, state) = txn
-                .shared
-                .journal
-                .run()
-                .decide(decision, [(actor, &mut txn.cell.control)], context, None)?
+            let appended = txn.shared.journal.run().decide(
+                decision,
+                [(actor, &mut txn.cell.control)],
+                context,
+                None,
+            )?;
+            let birth = appended
+                .commits
                 .into_iter()
-                .find(|(commit, _)| commit.agent() == child)
+                .find(|commit| commit.agent() == child)
                 .expect("the birth includes the newborn slice");
             #[cfg(any(test, feature = "test-util"))]
             crate::crash::hit(crate::crash::Point::BirthCommitted);
             let initial = task.map(|task| (PostId::of(&birth), Input::Task(task)));
             let written = birth.clone();
             bind(
-                state.expect("the birth installs the newborn fold"),
+                appended.born.expect("the birth installs the newborn fold"),
                 birth,
                 initial,
             );
@@ -211,11 +215,11 @@ impl AgentAddress {
             rows: rows(true).into_iter().collect(),
         };
         let item = Queued::Input(Input::Message(message));
-        let mut commits = journal
+        let commit = journal
             .run()
             .decide(decision, held(&mut guards), None, None)?
-            .into_iter();
-        let (commit, _) = commits
+            .commits
+            .into_iter()
             .nth(1)
             .expect("the message includes the target slice");
         guards[destination].enqueue(PostId::of(&commit), item);
@@ -224,7 +228,7 @@ impl AgentAddress {
         crate::crash::hit(crate::crash::Point::MessageCommitted);
         journal
             .run()
-            .sync_through(commit.number())
+            .certify(commit.number())
             .map_err(Refused::Unsynced)
     }
 
@@ -268,20 +272,21 @@ impl AgentAddress {
                 None,
                 None,
             )?
+            .commits
             .into_iter();
-        let (commit, _) = commits.next().expect("the payment includes its author");
+        let commit = commits.next().expect("the payment includes its author");
         guards
             .last_mut()
             .expect("the author follows its parent")
             .prune();
         if let Some(item) = item {
-            let (post, _) = commits.next().expect("owed payment posts to the parent");
+            let post = commits.next().expect("owed payment posts to the parent");
             guards[0].enqueue(PostId::of(&post), item);
         }
         drop(guards);
         #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::ReportCommitted);
-        self.0.journal.run().sync_through(commit.number())
+        self.0.journal.run().certify(commit.number())
     }
 
     pub(crate) fn close(
@@ -338,16 +343,16 @@ impl AgentAddress {
                 .owes(self.0.parent_id())
                 .then(|| self.report(Status::Failed(cause.clone())))
                 .unzip();
-            let mut commits = journal.run().decide_by(
+            let mut appended = journal.run().decide_by(
                 self.id(),
                 |pre| pre.close(self.id(), take, cause, text),
                 held(guards),
                 None,
                 None,
             )?;
-            let line = commits[0].0.number();
+            let line = appended.number;
             if let Some(item) = item {
-                let (post, _) = commits.pop().expect("close reports last");
+                let post = appended.commits.pop().expect("close reports last");
                 guards[0].enqueue(PostId::of(&post), item);
             }
             for cell in guards
@@ -361,7 +366,7 @@ impl AgentAddress {
         let Some(line) = line else { return Ok(false) };
         #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::CloseCommitted);
-        journal.run().sync_through(line)?;
+        journal.run().certify(line)?;
         cancel(&subtree, cancellation);
         Ok(true)
     }
@@ -385,7 +390,7 @@ impl AgentAddress {
                 return Ok(None);
             }
             let rows = rows(true).into_iter().collect();
-            let commits = journal.run().decide_by(
+            let appended = journal.run().decide_by(
                 self.id(),
                 |pre| pre.dismiss(self.id(), helper.id(), rows),
                 held(guards),
@@ -396,13 +401,13 @@ impl AgentAddress {
                 .iter_mut()
                 .filter(|cell| cell.shared.id != self.id())
                 .for_each(|cell| cell.prune());
-            Ok(Some(commits[0].0.number()))
+            Ok(Some(appended.number))
         })?;
         let Some(line) = line else { return Ok(false) };
         committed();
         #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::DismissCommitted);
-        journal.run().sync_through(line)?;
+        journal.run().certify(line)?;
         cancel(&subtree, CancelCause::Cancelled);
         Ok(true)
     }
@@ -453,7 +458,7 @@ impl AgentAddress {
                     return Ok(None);
                 }
             }
-            let mut commits = shared.journal.run().decide_by(
+            let mut appended = shared.journal.run().decide_by(
                 self.id(),
                 |pre| match take {
                     Some(command) => pre.clear(self.id(), command),
@@ -463,7 +468,7 @@ impl AgentAddress {
                 Some(log.context_mut()),
                 None,
             )?;
-            let (commit, _) = commits.pop().expect("the epoch publishes its owner last");
+            let commit = appended.commits.pop().expect("the epoch publishes its owner last");
             for cell in guards.iter_mut().filter(|cell| ids.contains(&cell.shared.id)) {
                 cell.prune();
             }
@@ -481,7 +486,7 @@ impl AgentAddress {
         } else {
             crate::crash::Point::RebindCommitted
         });
-        shared.journal.run().sync_through(commit.number())?;
+        shared.journal.run().certify(commit.number())?;
         cancel(&subtree[1..], CancelCause::Cancelled);
         Ok(Some(generation))
     }
@@ -514,19 +519,19 @@ pub(crate) fn stage(
     }))
     .expect("stage has a target");
     let run = first.0.journal.run();
-    let commits = run.decide(Decision::Stage(planned), held(&mut guards), None, None)?;
-    let line = commits[0].0.number();
+    let appended = run.decide(Decision::Stage(planned), held(&mut guards), None, None)?;
+    let line = appended.number;
     let posted = guards
         .iter_mut()
         .zip(payloads)
-        .zip(commits)
-        .map(|((cell, item), (commit, _))| {
+        .zip(appended.commits)
+        .map(|((cell, item), commit)| {
             let post = PostId::of(&commit);
             cell.enqueue(post, item);
             (commit.agent(), post)
         })
         .collect();
     drop(guards);
-    run.sync_through(line).map_err(Refused::Unsynced)?;
+    run.certify(line).map_err(Refused::Unsynced)?;
     Ok(posted)
 }

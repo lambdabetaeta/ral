@@ -705,12 +705,13 @@ mod tests {
         drain_one, host, ral_call, scripted, set_provider, take_job, take_task, trunk,
     };
     use crate::bus::{
-        Admission, AgentIdentity, AgentMailbox, Command, Input, Next, Rewrite, Signal, Unit, stage,
+        Admission, AgentIdentity, AgentLog, AgentMailbox, Command, Input, Next, Rewrite, Signal,
+        Unit, commits, stage,
     };
     use crate::provider::scripted::{Reply, Script};
     use crate::record::{
-        AgentId, AgentLog, AgentState, Cause, Commit, Control, Forensic, JobId, Record, SeedKind,
-        Sender, Status, Transcript, Transient, Voice,
+        AgentId, AgentState, Cause, Commit, Control, Forensic, JobId, Record, SeedKind, Sender,
+        Status, Transcript, Transient, Voice,
     };
     use jiff::civil::date;
     use ral_core::process::SessionScope;
@@ -1732,7 +1733,7 @@ mod tests {
                     ..
                 }
             ));
-            let commits = crate::record::commits(log.seam());
+            let commits = commits(log.seam());
             let last = commits.last().unwrap();
             assert!(matches!(
                 last.records().first.value(),

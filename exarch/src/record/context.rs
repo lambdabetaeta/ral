@@ -26,7 +26,9 @@ mod state;
 mod table;
 mod transcript;
 
+pub(crate) use fold::{completion, fold_transcripts, quiesce_rows};
 pub use span::Span;
+pub use transcript::{GrepAnswer, GrepHit, TranscriptMessage, TranscriptPart, TranscriptTurn};
 
 use super::{AgentId, EditAuthority, Locus, Recorded, Role, Transcript, TurnKind};
 use crate::failure::ContextFailure;
@@ -39,7 +41,7 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use table::{Item, Table};
 
-pub(super) type Seeds = Vec<Vec<Recorded<Transcript>>>;
+pub(crate) type Seeds = Vec<Vec<Recorded<Transcript>>>;
 
 /// `` exarch-context `survey ``'s answer: one row per frontier item, beside
 /// the truth about what is sent.
@@ -258,7 +260,7 @@ impl Context {
         }
     }
 
-    pub(super) fn run_dir(&self) -> &OwnDir {
+    pub(crate) fn run_dir(&self) -> &OwnDir {
         self.table.run_dir()
     }
 

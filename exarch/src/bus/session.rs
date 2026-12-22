@@ -1,97 +1,20 @@
 //! One agent's authoring handle and its owner-local transcript fold.
 
-use super::context::{Context, Eviction, ItemKind, Linked, Seeds, Span, checked_call_ids};
-use super::inflight::{UNRUN_TOOL_CALL, evidence};
-use super::{
-    AgentId, Authored, BlockId, Commit, Display, EditAuthority, Emitter, Forensic, LocalRow,
-    LocalTranscript, Locus, NonEmpty, Presentation, QuiesceReason, RECORD, Record, Recorded, Role,
-    Seq, Started, ToolResult, Transcript, Unavailable, Verdict, Voice,
-};
+use super::Emitter;
 use crate::failure::{ContextFailure, ContextOperation, ProviderMessageRole};
 use crate::provider::tools::RAL_TOOL;
+use crate::record::context::{Context, Eviction, Span, checked_call_ids};
+use crate::record::{
+    AgentId, Authored, Commit, Display, EditAuthority, Inherited, LocalRow, LocalTranscript, Locus,
+    NonEmpty, Presentation, QuiesceReason, RECORD, Seeds, Started, ToolResult, Unavailable, Voice,
+    completion, evidence, fold_transcripts, quiesce_rows,
+};
 use genai::chat::{ChatMessage, ChatRole};
 use ral_core::own::OwnDir;
 use ral_core::process::ScopeNode;
 use ral_core::protocol::RecordedGrants;
 use std::collections::BTreeMap;
 use std::{fmt, io};
-
-/// One line of one message that matched `` exarch-transcript `grep ``'s pattern.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GrepHit {
-    /// The item the line lies in, by `(span, kind)` — the search walks item
-    /// by item, so a hit names one outright.
-    pub span: Span,
-    pub kind: ItemKind,
-    pub role: ChatRole,
-    /// 1-based, within that message's searched text; a note is one line.
-    pub line: usize,
-    pub text: String,
-}
-
-/// `hits` is capped; `total` is the true count, so a model reading a large
-/// one knows to narrow rather than to page.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GrepAnswer {
-    pub hits: Vec<GrepHit>,
-    pub total: usize,
-}
-
-/// `` exarch-transcript `read ``'s answer: one element per turn, in transcript
-/// order, each naming whose turn it was.
-#[derive(Clone, Debug)]
-pub struct TranscriptTurn {
-    pub turn: u64,
-    pub role: Role,
-    pub messages: Vec<TranscriptMessage>,
-}
-
-/// One [`genai::chat::ChatMessage`] as the model actually saw it, narrowed
-/// to [`TranscriptPart`]s rather than the provider's raw content parts.
-#[derive(Clone, Debug)]
-pub struct TranscriptMessage {
-    pub role: ChatRole,
-    pub parts: Vec<TranscriptPart>,
-}
-
-/// One arm per [`genai::chat::ContentPart`] variant.
-///
-/// Holds only what a reader may usefully narrow into — never a serialization
-/// of the provider's own struct. `ThoughtSignature` has no arm here: it
-/// produces no part.
-#[derive(Clone, Debug)]
-pub enum TranscriptPart {
-    Text(String),
-    /// The ral tool call itself: `tool` is always `"ral"` and `source` the
-    /// script that ran, when the call is exarch's one tool; for any other
-    /// tool, `source` is empty and `keys` names its arguments instead of
-    /// their values.
-    Program {
-        tool: String,
-        source: String,
-        keys: Vec<String>,
-    },
-    Result(String),
-    Reasoning(String),
-    /// Metadata only — a base64 payload is never something a reader can
-    /// narrow into, so it never crosses this boundary.
-    Binary {
-        content_type: String,
-        name: String,
-        bytes: usize,
-    },
-    Custom {
-        provider: String,
-        model: String,
-    },
-}
-
-/// What a resumed session picked up: its newest turn and the record's size.
-#[derive(Clone, Copy, Debug)]
-pub struct Resumed {
-    pub turn: u64,
-    pub bytes: u64,
-}
 
 pub struct AgentLog {
     grants: RecordedGrants,
@@ -127,20 +50,6 @@ impl From<Unavailable> for Uncommitted {
     }
 }
 
-/// What a `mnemon` child is forked with: its parent's turn table and evictions.
-///
-/// The table is turn by turn under the parent's own ids, each row carrying
-/// the address that makes it readable whoever recorded it first.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Inherited {
-    /// The parent's table at the fork, each row beside the address its
-    /// transcript copy lies at.
-    pub turns: Vec<Linked>,
-    /// The parent's evictions: the child folds them in, so its context is
-    /// the same projection the parent's was.
-    pub evictions: Vec<Eviction>,
-}
-
 pub(crate) type InheritanceSeeds = Seeds;
 
 impl AgentLog {
@@ -170,9 +79,13 @@ impl AgentLog {
     }
 
     #[cfg(test)]
-    pub(crate) fn for_test(id: AgentId, model: &str) -> io::Result<(Self, super::ControlState)> {
-        use super::{
-            Decision, Lineage, LocalControl, LocalPost, LocalSender, RunLog, Selected, Verb,
+    pub(crate) fn for_test(
+        id: AgentId,
+        model: &str,
+    ) -> io::Result<(Self, crate::record::ControlState)> {
+        use super::{FleetBus, Run};
+        use crate::record::{
+            Decision, Lineage, LocalControl, LocalPost, LocalSender, PostId, Selected, Verb,
         };
         let dir = OwnDir::for_test("agent-log")?;
         let root = ral_core::process::SessionScope::default();
@@ -183,10 +96,10 @@ impl AgentLog {
             selected: Selected::for_test(model),
             grants: RecordedGrants::default(),
         };
-        let (run, mut state, mut commit) = RunLog::found(
+        let (run, mut state, mut commit) = Run::found(
             &dir,
             &root,
-            Box::new(TestSink),
+            FleetBus::session().0,
             started.clone(),
             String::new(),
         )?;
@@ -194,29 +107,27 @@ impl AgentLog {
         if id != owner {
             started.lineage = Lineage::New { actor: owner };
             started.name = format!("test-{id}");
-            let actor = run.emitter(owner);
-            let command = actor.commit_to(
-                &mut state,
-                NonEmpty::one(LocalControl::Posted(LocalPost {
+            let command = run.emitter(owner).local(
+                NonEmpty::one(LocalRow::Control(LocalControl::Posted(LocalPost {
                     sender: LocalSender::Command(Verb::New { name: None }),
                     text: "/new".into(),
-                })),
-                Vec::new(),
+                }))),
+                Some(&mut state),
+                None,
                 None,
             )?;
             let hatch = Decision::Hatch {
                 child: id,
                 started: started.clone(),
-                command: super::PostId::of(&command),
+                command: PostId::of(&command),
                 inherited: None,
                 system: String::new(),
                 rows: Vec::new(),
             };
             let mut born = run.decide(hatch, [(owner, &mut state)], None, None)?;
-            let (child, control) = born.pop().expect("newborn slice");
-            state = control.expect("newborn state");
-            commit = child;
-            run.sync_through(commit.number())?;
+            commit = born.commits.pop().expect("newborn slice");
+            state = born.born.expect("newborn state");
+            run.certify(commit.number())?;
         }
         let seam = run.emitter(id);
         seam.attach(started.name.clone(), None, None, &home)?;
@@ -416,7 +327,7 @@ impl AgentLog {
                 .into(),
             )],
         })?;
-        self.seam.run().sync_through(line.number())?;
+        self.seam.run().certify(line.number())?;
         #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::DispatchSynced);
         self.seam.admit(scope).map_err(Uncommitted::from)
@@ -527,6 +438,24 @@ impl AgentLog {
             .unwrap_or_else(|why| panic!("model fold refused a recorded slice: {why}"));
     }
 
+    /// An opening that imports `note`, over the control state a scan of the run gives.
+    #[cfg(test)]
+    pub(crate) fn import_note(&mut self, note: ChatMessage) -> Result<(), Unavailable> {
+        let id = self.id();
+        let dir = self.context.run_dir();
+        let mut tree = crate::record::recover::scan(dir.open_update(RECORD).unwrap(), dir).unwrap();
+        let held = [(id, &mut tree.agents.get_mut(&id).unwrap().control)];
+        let run = self.seam.run().clone();
+        drop(run.decide_by(
+            id,
+            |pre| pre.open(id, None, note, Vec::new(), None),
+            held,
+            Some(&mut self.context),
+            None,
+        )?);
+        Ok(())
+    }
+
     // ── Internal helpers ──────────────────────────────────────────────────
 
     /// Refuse unless `id` is the next call to answer and its dispatch is
@@ -586,88 +515,6 @@ impl AgentLog {
     }
 }
 
-pub(super) fn fold_transcripts<'a>(
-    context: &mut Context,
-    records: impl IntoIterator<Item = &'a Recorded<Record>>,
-    mut seeds: Option<InheritanceSeeds>,
-) -> Result<(), super::Refusal> {
-    for record in records.into_iter().filter_map(transcript_witness) {
-        let seq = record.locus().seq();
-        let seeds = matches!(record.value(), Transcript::Inherited { .. })
-            .then(|| seeds.take())
-            .flatten();
-        context
-            .step_transcript(record, seeds)
-            .map_err(|reason| super::Refusal::at(seq, reason))?;
-    }
-    Ok(())
-}
-
-fn transcript_witness(record: &Recorded<Record>) -> Option<Recorded<Transcript>> {
-    let Record::Transcript(value) = record.value() else {
-        return None;
-    };
-    Some(record.with_value(value.clone()))
-}
-
-fn completion(dispatch: &Locus, result: ToolResult, failed: bool) -> NonEmpty<Authored> {
-    let seq = dispatch.seq();
-    let call = BlockId::new(Seq::new(seq.commit(), seq.index() + 1));
-    let verdict = Verdict::of(&result.content, failed);
-    NonEmpty {
-        first: LocalTranscript::ToolResult(result).into(),
-        rest: vec![Authored::Present(Display::Verdict { call, verdict }.into())],
-    }
-}
-
-pub(super) fn quiesce_rows(
-    context: &Context,
-    reason: QuiesceReason,
-    answer: Option<String>,
-) -> Option<NonEmpty<Authored>> {
-    let mut pending = context.pending_calls();
-    let dispatched = context.in_flight().map(|dispatch| {
-        let id = pending
-            .next()
-            .expect("the front call was dispatched")
-            .into();
-        let content = answer.expect("a dispatched call has an evidence answer");
-        completion(dispatch, ToolResult { id, content }, true)
-    });
-    let (unrun, marker) = match reason {
-        QuiesceReason::Cancelled => (None, Some(Authored::Present(Forensic::Cancelled.into()))),
-        QuiesceReason::Replied if context.is_mid_turn() => (
-            None,
-            Some(
-                LocalTranscript::AssistantMessage {
-                    turn: context.next_id(),
-                    message: ChatMessage::assistant(
-                        "[EXARCH // Deliberation ended: replied to parent.]",
-                    ),
-                    stop_reason: Some("replied".into()),
-                }
-                .into(),
-            ),
-        ),
-        QuiesceReason::Engine(text) => (Some(text), None),
-        QuiesceReason::Aborted | QuiesceReason::Replied | QuiesceReason::Restarted => (None, None),
-    };
-    let unrun = unrun.as_deref().unwrap_or(UNRUN_TOOL_CALL);
-    NonEmpty::collect(
-        dispatched
-            .into_iter()
-            .flatten()
-            .chain(pending.map(|id| {
-                LocalTranscript::ToolResult(ToolResult {
-                    id: id.into(),
-                    content: unrun.into(),
-                })
-                .into()
-            }))
-            .chain(marker),
-    )
-}
-
 /// The four spellings a role crosses under, whether as a message's tag, a
 /// grep hit's `Str`, or the subject of a refusal.
 pub(crate) fn role_label(role: &ChatRole) -> &'static str {
@@ -677,18 +524,6 @@ pub(crate) fn role_label(role: &ChatRole) -> &'static str {
         ChatRole::Assistant => "assistant",
         ChatRole::Tool => "tool",
     }
-}
-
-#[cfg(test)]
-pub(super) struct TestSink;
-
-#[cfg(test)]
-impl super::Publish for TestSink {
-    fn usage(&self, _: crate::provider::Usage) {}
-    fn born(&self, _: AgentId, _: super::Born) {}
-    fn commit(&self, _: NonEmpty<Commit>) {}
-    fn synced(&self, _: u64) {}
-    fn transient(&self, _: AgentId, _: super::Transient) {}
 }
 
 #[cfg(test)]

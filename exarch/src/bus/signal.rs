@@ -2,7 +2,8 @@
 //! [`Signal`] — a durable fact witnessed at append, an agent's birth, or a
 //! transient that never touches the log.  The inbound dual is `post`.
 
-use crate::record::{AgentId, Born, Commit, NonEmpty, Transient};
+use super::seam::Born;
+use crate::record::{AgentId, Commit, NonEmpty, Transient};
 
 /// The ordered presentation feed of one run.
 #[allow(

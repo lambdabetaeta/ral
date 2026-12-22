@@ -1,5 +1,5 @@
 use super::*;
-use crate::record::AgentLog;
+use crate::bus::AgentLog;
 
 #[test]
 fn recall_preserves_peer_and_command_posts_in_order() {

@@ -1,9 +1,8 @@
 use super::*;
-use crate::record::decision::Pre;
 use crate::record::tests::{assert_sealed_acceptance, assert_sealed_refusal, pending_post};
 use crate::record::{
     Authored, Display, EnquiryAction, Forest, Line, LocalControl, LocalPost, LocalRow, LocalSender,
-    Presentation, Refusal, Schedule, ScheduleOrigin, Sum, parse_line,
+    Pre, Presentation, Refusal, Schedule, ScheduleOrigin, Sum, parse_line,
 };
 use ral_core::path::Visibility;
 use std::collections::HashSet;
@@ -84,7 +83,7 @@ fn pre<'a>(
         number: tree.written.commit + 1,
         stamp,
         forest: &tree.forest,
-        states,
+        states: states.iter().map(|(&id, state)| (id, state)).collect(),
         context: context.and_then(|id| tree.agents.get(&id)?.context.as_ref()),
     }
 }
@@ -98,12 +97,12 @@ fn built(
     build(&pre(tree, &states, AT, None)).unwrap()
 }
 
-fn local(run: &RunLog, states: &mut States, agent: AgentId, control: LocalControl) -> Commit {
+fn local(run: &Arc<Run>, states: &mut States, agent: AgentId, control: LocalControl) -> Commit {
     run.emitter(agent)
-        .commit_to(
-            states.get_mut(&agent).unwrap(),
-            NonEmpty::one(control),
-            Vec::new(),
+        .local(
+            rows_of(NonEmpty::one(control), []),
+            Some(states.get_mut(&agent).unwrap()),
+            None,
             None,
         )
         .unwrap()
@@ -112,17 +111,22 @@ fn local(run: &RunLog, states: &mut States, agent: AgentId, control: LocalContro
 /// Write what `build` makes of the state before over every held state, and
 /// hold the states it births.
 fn decide_by(
-    run: &RunLog,
+    run: &Arc<Run>,
     states: &mut States,
     agent: AgentId,
     build: impl FnOnce(&Pre<'_>) -> Result<Decision, Refusal>,
     at: u64,
 ) {
     let held = states.iter_mut().map(|(id, state)| (*id, state));
-    for (commit, born) in run.decide_by(agent, build, held, None, Some(at)).unwrap() {
-        if let Some(state) = born {
-            drop(states.insert(commit.agent(), state));
-        }
+    let appended = run.decide_by(agent, build, held, None, Some(at)).unwrap();
+    if let Some(state) = appended.born {
+        let child = appended
+            .commits
+            .iter()
+            .map(Commit::agent)
+            .find(|id| !states.contains_key(id))
+            .expect("a newborn shows a slice");
+        drop(states.insert(child, state));
     }
 }
 
@@ -773,12 +777,12 @@ fn every_decision_that_apply_accepts_reads_back_from_the_line_it_writes() {
             }
         }
     }
-    let (forest, states) = (Forest::default(), States::new());
+    let forest = Forest::default();
     let empty = Pre {
         number: 1,
         stamp: STAMP,
         forest: &forest,
-        states: &states,
+        states: BTreeMap::new(),
         context: None,
     };
     for resumable in [false, true] {

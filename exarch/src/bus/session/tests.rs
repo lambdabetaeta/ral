@@ -1,11 +1,15 @@
 use super::*;
+use crate::bus::seam::rows_of;
+use crate::bus::{FleetBus, Run, commits};
 use crate::failure::{ContextFailure, RecordReadFailure};
 use crate::provider::Tuning;
 use crate::record::context::{ItemKind, Location};
+use crate::record::inflight::UNRUN_TOOL_CALL;
 use crate::record::{
-    Cause, Control, ControlState, Decision, Life, Lineage, LocalControl, LocalPost, LocalSender,
-    Post, PostId, RunLog, SeedKind, Selected, Sender, Spent, Status, TurnKind, Verb, commit_line,
-    commits,
+    BlockId, Cause, Control, ControlState, Decision, Display, EditAuthority, Forensic, Life,
+    Lineage, LocalControl, LocalPost, LocalSender, Post, PostId, QuiesceReason, Record, Recorded,
+    Role, SeedKind, Selected, Sender, Spent, Status, ToolResult, Transcript, TranscriptPart,
+    TranscriptTurn, TurnKind, Verb, Verdict, Voice, commit_line,
     recover::{
         Prepared, ResumeOptions, ResumePlan, SavedAgent, ValidatedTree, admit_resume, reconcile,
         scan,
@@ -18,6 +22,7 @@ use regex::Regex;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 fn fixture_dir(tag: &str) -> TestDir {
     OwnDir::for_test(&format!("record-{tag}")).expect("run directory")
@@ -44,10 +49,10 @@ fn founding(dir: &OwnDir, system: &str, grants: RecordedGrants) -> (AgentLog, Co
         selected: Selected::for_test("model"),
         grants,
     };
-    let (run, state, birth) = RunLog::found(
+    let (run, state, birth) = Run::found(
         dir,
         &scope,
-        Box::new(TestSink),
+        FleetBus::session().0,
         started.clone(),
         system.into(),
     )
@@ -87,21 +92,13 @@ fn reconcile_tree(
     mut tree: ValidatedTree,
     plan: &ResumePlan,
     prepared: &BTreeMap<AgentId, Prepared>,
-) -> (RunLog, BTreeMap<AgentId, SavedAgent>) {
+) -> (Arc<Run>, BTreeMap<AgentId, SavedAgent>) {
     tree.quarantine(dir).unwrap();
-    let run = RunLog::reopen(
-        dir,
-        tree.file,
-        tree.written,
-        tree.forest,
-        &SessionScope::default(),
-        Box::new(TestSink),
-    )
-    .unwrap();
-    run.sync_through(tree.written.commit).unwrap();
-    reconcile(&run, &mut tree.agents, plan, prepared, || false).unwrap();
-    run.sync_through(run.written().unwrap().commit).unwrap();
-    (run, tree.agents)
+    let (log, agents) = reconcile(dir, tree, plan, prepared, || false).unwrap();
+    let line = log.written().commit;
+    let run = Run::new(log, &SessionScope::default(), FleetBus::session().0);
+    run.certify(line).unwrap();
+    (run, agents)
 }
 
 fn recover_root(log: &AgentLog) -> AgentLog {
@@ -118,13 +115,16 @@ fn clear_root(log: &mut AgentLog) {
     let mut scan = scanned(log.context().run_dir());
     let posted = log
         .seam()
-        .commit_to(
-            &mut scan.agents.get_mut(&id).unwrap().control,
-            NonEmpty::one(LocalControl::Posted(LocalPost {
-                sender: LocalSender::Command(Verb::Clear),
-                text: "/clear".into(),
-            })),
-            Vec::new(),
+        .local(
+            rows_of(
+                NonEmpty::one(LocalControl::Posted(LocalPost {
+                    sender: LocalSender::Command(Verb::Clear),
+                    text: "/clear".into(),
+                })),
+                [],
+            ),
+            Some(&mut scan.agents.get_mut(&id).unwrap().control),
+            None,
             None,
         )
         .unwrap();
@@ -1316,9 +1316,10 @@ fn fork_selected(parent: &AgentLog, child: AgentId, selected: Selected) -> Agent
     };
     let run = parent.seam().run();
     let mut actor = parent.context().clone();
-    let (birth, _) = run
+    let birth = run
         .decide(spawn, [], Some(&mut actor), None)
         .unwrap()
+        .commits
         .pop()
         .unwrap();
     AgentLog::born(
@@ -2017,4 +2018,75 @@ fn recorded_grants_persist_across_founding_and_scan() {
     let agent = &back.agents[&log.id()];
     assert_eq!(agent.started.grants, grants);
     assert_eq!(&**agent.context.as_ref().unwrap().system(), "sys");
+}
+
+#[test]
+fn a_live_forged_inheritance_of_departed_turns_is_refused_and_cuts_the_root() {
+    let forgeries: [fn(&mut Inherited); 3] = [
+        |link| {
+            link.evictions.push(Eviction {
+                span: span(4, 6),
+                note: Some("forged eviction".into()),
+                by: EditAuthority::Model,
+            });
+        },
+        |link| link.turns[2].row.location = under(2, 5),
+        |link| {
+            link.turns
+                .retain(|row| row.row.location != Location::Withdrawn);
+        },
+    ];
+    for forge in forgeries {
+        let mut parent = fresh_root();
+        for k in 1..=4 {
+            complete_round(&mut parent, &format!("prompt {k}"), &format!("reply {k}"));
+        }
+        for (from, to, note) in [(3, 4, "inner"), (2, 5, "outer")] {
+            parent
+                .evict(span(from, to), Some(note.into()), EditAuthority::Model)
+                .unwrap();
+        }
+        parent.rewind(7).unwrap();
+        let (actor, _) = parent.prepare_inheritance();
+        assert_eq!(actor.turns[2].row.location, under(3, 4));
+        assert_eq!(actor.turns[6].row.location, Location::Withdrawn);
+        let mut forged = actor.clone();
+        forge(&mut forged);
+        assert_ne!(actor, forged);
+        let id = AgentId::new(1);
+        let spawn = Decision::Spawn {
+            child: id,
+            started: Started {
+                lineage: Lineage::Helper {
+                    parent: parent.id(),
+                },
+                name: "invalid".into(),
+                selected: Selected::for_test("model"),
+                grants: parent.grants().clone(),
+            },
+            task: "task".into(),
+            inherited: Some(forged),
+            system: String::new(),
+            rows: vec![
+                Forensic::HarnessResult {
+                    text: "attempted spawn".into(),
+                }
+                .into(),
+            ],
+        };
+        let dir = parent.context().run_dir();
+        let before = dir.read(RECORD).unwrap();
+        let run = parent.seam().run();
+        let mut actor_context = parent.context().clone();
+        assert!(matches!(
+            run.decide(spawn, [], Some(&mut actor_context), None),
+            Err(Unavailable::Ended)
+        ));
+        assert_eq!(dir.read(RECORD).unwrap(), before);
+        assert!(!run.has_head(id));
+        assert!(matches!(
+            parent.seam().fault().unwrap().cause(),
+            Cause::Refused(_)
+        ));
+    }
 }

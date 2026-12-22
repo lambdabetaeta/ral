@@ -11,8 +11,12 @@ mod emitter;
 mod lease;
 mod mailbox;
 mod post;
+mod run;
+mod seam;
+mod session;
 mod signal;
 mod sink;
+pub(crate) mod stream;
 mod transaction;
 
 pub use barrier::Hold;
@@ -24,6 +28,8 @@ pub use mailbox::{
 };
 pub use post::{AgentOutcome, ScheduleId};
 pub use post::{Read, Rewrite};
+pub use seam::{Born, Emitter, Reader};
+pub use session::{AgentLog, Uncommitted};
 pub use signal::Signal;
 pub use sink::Sink;
 
@@ -36,6 +42,10 @@ pub(crate) use mailbox::{
     stage,
 };
 pub(crate) use post::{AgentMessage, surface_notice};
+pub(crate) use run::Run;
+#[cfg(test)]
+pub(crate) use seam::{commits, commits_after};
+pub(crate) use session::{InheritanceSeeds, role_label};
 pub(crate) use signal::WORKER_PANIC_PREFIX;
 #[cfg(test)]
 pub(crate) use sink::drain_records;

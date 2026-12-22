@@ -45,11 +45,4 @@ impl ControlState {
     pub(crate) fn model(&self) -> &Model {
         &self.model
     }
-
-    /// `emit`'s agent's state, as replaying its run's lines gives it. The run
-    /// may hold no opening, whose transcript a replay does not rebuild.
-    #[cfg(test)]
-    pub(crate) fn replay_for_test(emit: &super::Emitter) -> Self {
-        emit.replayed_for_test()
-    }
 }

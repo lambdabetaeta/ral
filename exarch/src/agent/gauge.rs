@@ -8,9 +8,10 @@ pub(crate) mod ration;
 
 use crate::agent::engine::Engine;
 use crate::agent::{Agent, Body};
+use crate::bus::AgentLog;
 use crate::latch::Latch;
 use crate::provider::{Served, Usage};
-use crate::record::{AgentLog, Forensic, Span, Unavailable};
+use crate::record::{Forensic, Span, Unavailable};
 use ral_core::carrier::Disconnect;
 use std::time::{Duration, Instant};
 

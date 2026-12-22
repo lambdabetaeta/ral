@@ -1,5 +1,6 @@
 use super::*;
-use crate::record::{AgentLog, LocalTranscript, Transcript, Voice};
+use crate::bus::AgentLog;
+use crate::record::{LocalTranscript, Transcript, Voice};
 
 fn owner_log(dir: &OwnDir, journal: &Recorder) -> AgentLog {
     let slices = commits(journal);

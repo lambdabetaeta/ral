@@ -120,8 +120,8 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
         parent.fleet.registry.name("helper").is_ok(),
         "the joined helper releases its name"
     );
-    let cut = crate::record::commits(parent.seam()).pop().unwrap();
-    let closed = crate::record::commits(&helper_seam).pop().unwrap();
+    let cut = crate::bus::commits(parent.seam()).pop().unwrap();
+    let closed = crate::bus::commits(&helper_seam).pop().unwrap();
     assert_eq!(cut.number(), closed.number());
     assert_eq!(cut.bytes(), closed.bytes());
     assert!(matches!(
@@ -513,7 +513,7 @@ fn clear_refuses_taken_parent_debt_without_retiring_the_shell() {
     let outgoing = identity(&helper);
     let command = post_clear(&helper);
     assert!(drive_clear(&mut helper, |_, _| {}).is_err());
-    let refusal = crate::record::commits(helper.seam()).pop().unwrap();
+    let refusal = crate::bus::commits(helper.seam()).pop().unwrap();
     assert!(matches!(refusal.values().as_slice(), [
         Record::Control(Control::Taken { posts }),
         Record::Forensic(Forensic::Error { text }),
@@ -618,7 +618,7 @@ fn a_ring_answered_after_clear_posts_no_wakeup() {
         body.schedules.ring("old", address);
     })
     .unwrap();
-    let commits = |agent: &Agent| crate::record::commits(agent.body.log.seam()).len();
+    let commits = |agent: &Agent| crate::bus::commits(agent.body.log.seam()).len();
     let before = commits(&agent);
     agent.fire_schedules().unwrap();
     assert!(agent.mailbox.drain().front().is_none());
@@ -771,7 +771,7 @@ fn clear_cancels_workers_and_ends_the_agent_when_outgoing_retirement_is_uncertif
         agent.teardown().failures.is_empty(),
         "teardown does not retire an engine twice"
     );
-    let commits = crate::record::commits(&seam);
+    let commits = crate::bus::commits(&seam);
     let recorded = commits
         .iter()
         .flat_map(|commit| commit.records().iter())
@@ -960,8 +960,8 @@ fn clear_in_one_root_leaves_another_roots_queued_report_alone() {
         .address()
         .deliver_report(Status::Replied(FOValue::Unit))
         .unwrap();
-    let payment = crate::record::commits(helper.seam()).pop().unwrap();
-    let notice = crate::record::commits(parent.seam()).pop().unwrap();
+    let payment = crate::bus::commits(helper.seam()).pop().unwrap();
+    let notice = crate::bus::commits(parent.seam()).pop().unwrap();
     assert_eq!(payment.number(), notice.number());
     assert_eq!(payment.bytes(), notice.bytes());
     branch.clear().unwrap();

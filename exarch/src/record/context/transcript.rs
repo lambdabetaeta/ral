@@ -11,11 +11,8 @@ use super::{
 use crate::failure::{ContextFailure, RecordReadFailure};
 use crate::provider::tools::{COMMAND, RAL_TOOL};
 use crate::record::log::LocusReader;
-use crate::record::{
-    AgentId, GrepAnswer, GrepHit, RECORD, Recorded, Role, Transcript, TranscriptMessage,
-    TranscriptPart, TranscriptTurn, TurnKind,
-};
-use genai::chat::{Binary, BinarySource, ChatMessage, ContentPart, CustomPart, ToolCall};
+use crate::record::{AgentId, RECORD, Recorded, Role, Transcript, TurnKind};
+use genai::chat::{Binary, BinarySource, ChatMessage, ChatRole, ContentPart, CustomPart, ToolCall};
 use ral_core::own::OwnDir;
 use regex::Regex;
 use std::collections::BTreeSet;
@@ -30,6 +27,76 @@ fn open_log(run_dir: &OwnDir) -> Result<LocusReader, RecordReadFailure> {
 
 fn record_name(run_dir: &OwnDir) -> PathBuf {
     run_dir.path().join(RECORD)
+}
+
+/// One line of one message that matched `` exarch-transcript `grep ``'s pattern.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrepHit {
+    /// The item the line lies in, by `(span, kind)` — the search walks item
+    /// by item, so a hit names one outright.
+    pub span: Span,
+    pub kind: ItemKind,
+    pub role: ChatRole,
+    /// 1-based, within that message's searched text; a note is one line.
+    pub line: usize,
+    pub text: String,
+}
+
+/// `hits` is capped; `total` is the true count, so a model reading a large
+/// one knows to narrow rather than to page.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GrepAnswer {
+    pub hits: Vec<GrepHit>,
+    pub total: usize,
+}
+
+/// `` exarch-transcript `read ``'s answer: one element per turn, in transcript
+/// order, each naming whose turn it was.
+#[derive(Clone, Debug)]
+pub struct TranscriptTurn {
+    pub turn: u64,
+    pub role: Role,
+    pub messages: Vec<TranscriptMessage>,
+}
+
+/// One [`genai::chat::ChatMessage`] as the model actually saw it, narrowed
+/// to [`TranscriptPart`]s rather than the provider's raw content parts.
+#[derive(Clone, Debug)]
+pub struct TranscriptMessage {
+    pub role: ChatRole,
+    pub parts: Vec<TranscriptPart>,
+}
+
+/// One arm per [`genai::chat::ContentPart`] variant.
+///
+/// Holds only what a reader may usefully narrow into — never a serialization
+/// of the provider's own struct. `ThoughtSignature` has no arm here: it
+/// produces no part.
+#[derive(Clone, Debug)]
+pub enum TranscriptPart {
+    Text(String),
+    /// The ral tool call itself: `tool` is always `"ral"` and `source` the
+    /// script that ran, when the call is exarch's one tool; for any other
+    /// tool, `source` is empty and `keys` names its arguments instead of
+    /// their values.
+    Program {
+        tool: String,
+        source: String,
+        keys: Vec<String>,
+    },
+    Result(String),
+    Reasoning(String),
+    /// Metadata only — a base64 payload is never something a reader can
+    /// narrow into, so it never crosses this boundary.
+    Binary {
+        content_type: String,
+        name: String,
+        bytes: usize,
+    },
+    Custom {
+        provider: String,
+        model: String,
+    },
 }
 
 /// Where one turn's records are: in hand, or at the address to read them

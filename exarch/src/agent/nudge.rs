@@ -26,10 +26,11 @@
 
 use crate::agent::gauge::{Load, Reminder, Unit};
 use crate::agent::outcome::Outcome;
+use crate::bus::AgentLog;
 use crate::failure::ProviderStop;
 use crate::provider::{CutShort, ProviderError};
 use crate::record::context::wrap_reminder;
-use crate::record::{AgentLog, Forensic, Spent};
+use crate::record::{Forensic, Spent};
 
 /// Consecutive model-visible repairs, distinct from the provider's transport
 /// retries.

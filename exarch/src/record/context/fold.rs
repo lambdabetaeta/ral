@@ -7,7 +7,12 @@ use super::{
     message_role, not_recorded_refusal_turn, opening_line, turn_identity,
 };
 use crate::failure::{ContextFailure, ContextOperation, WithdrawalEvidence};
-use crate::record::{Recorded, Refusal, Role, Transcript, TurnKind};
+use crate::record::inflight::UNRUN_TOOL_CALL;
+use crate::record::{
+    Authored, BlockId, Display, Forensic, LocalTranscript, Locus, NonEmpty, QuiesceReason, Record,
+    Recorded, Refusal, Role, Seq, ToolResult, Transcript, TurnKind, Verdict,
+};
+use genai::chat::ChatMessage;
 
 impl Context {
     /// Whether an eviction may take the run `span`: the one place its rules
@@ -115,7 +120,7 @@ impl Context {
         Some(candidates[0].span().hull(candidates[through].span()))
     }
 
-    pub(in crate::record) fn fork_seeds(&self) -> Seeds {
+    pub(crate) fn fork_seeds(&self) -> Seeds {
         self.resident()
             .map(|turn| {
                 let records = turn.records();
@@ -126,7 +131,7 @@ impl Context {
             .collect()
     }
 
-    pub(in crate::record) fn validate_transcripts(
+    pub(crate) fn validate_transcripts(
         &self,
         rows: impl IntoIterator<Item = Recorded<Transcript>>,
     ) -> Result<(), Refusal> {
@@ -150,7 +155,7 @@ impl Context {
         Ok(())
     }
 
-    pub(in crate::record) fn step_transcript(
+    pub(crate) fn step_transcript(
         &mut self,
         record: Recorded<Transcript>,
         seeds: Option<Seeds>,
@@ -318,4 +323,94 @@ impl Context {
             | Transcript::Inherited { .. } => None,
         }
     }
+}
+
+/// Step `context` over the transcript rows of `records`; `seeds` are what an
+/// inheriting birth witnessed.
+///
+/// # Errors
+/// Names the first row no live session could have written there.
+pub(crate) fn fold_transcripts<'a>(
+    context: &mut Context,
+    records: impl IntoIterator<Item = &'a Recorded<Record>>,
+    mut seeds: Option<Seeds>,
+) -> Result<(), Refusal> {
+    for record in records.into_iter().filter_map(transcript_witness) {
+        let seq = record.locus().seq();
+        let seeds = matches!(record.value(), Transcript::Inherited { .. })
+            .then(|| seeds.take())
+            .flatten();
+        context
+            .step_transcript(record, seeds)
+            .map_err(|reason| Refusal::at(seq, reason))?;
+    }
+    Ok(())
+}
+
+fn transcript_witness(record: &Recorded<Record>) -> Option<Recorded<Transcript>> {
+    let Record::Transcript(value) = record.value() else {
+        return None;
+    };
+    Some(record.with_value(value.clone()))
+}
+
+/// The rows that answer the call dispatched at `dispatch`.
+pub(crate) fn completion(dispatch: &Locus, result: ToolResult, failed: bool) -> NonEmpty<Authored> {
+    let seq = dispatch.seq();
+    let call = BlockId::new(Seq::new(seq.commit(), seq.index() + 1));
+    let verdict = Verdict::of(&result.content, failed);
+    NonEmpty {
+        first: LocalTranscript::ToolResult(result).into(),
+        rest: vec![Authored::Present(Display::Verdict { call, verdict }.into())],
+    }
+}
+
+/// The rows `context` owes when its work ends for `reason`; `answer` is what a
+/// dispatched call is told.
+pub(crate) fn quiesce_rows(
+    context: &Context,
+    reason: QuiesceReason,
+    answer: Option<String>,
+) -> Option<NonEmpty<Authored>> {
+    let mut pending = context.pending_calls();
+    let dispatched = context.in_flight().map(|dispatch| {
+        let id = pending
+            .next()
+            .expect("the front call was dispatched")
+            .into();
+        let content = answer.expect("a dispatched call has an evidence answer");
+        completion(dispatch, ToolResult { id, content }, true)
+    });
+    let (unrun, marker) = match reason {
+        QuiesceReason::Cancelled => (None, Some(Authored::Present(Forensic::Cancelled.into()))),
+        QuiesceReason::Replied if context.is_mid_turn() => (
+            None,
+            Some(
+                LocalTranscript::AssistantMessage {
+                    turn: context.next_id(),
+                    message: ChatMessage::assistant(
+                        "[EXARCH // Deliberation ended: replied to parent.]",
+                    ),
+                    stop_reason: Some("replied".into()),
+                }
+                .into(),
+            ),
+        ),
+        QuiesceReason::Engine(text) => (Some(text), None),
+        QuiesceReason::Aborted | QuiesceReason::Replied | QuiesceReason::Restarted => (None, None),
+    };
+    let unrun = unrun.as_deref().unwrap_or(UNRUN_TOOL_CALL);
+    NonEmpty::collect(
+        dispatched
+            .into_iter()
+            .flatten()
+            .chain(pending.map(|id| {
+                LocalTranscript::ToolResult(ToolResult {
+                    id: id.into(),
+                    content: unrun.into(),
+                })
+                .into()
+            }))
+            .chain(marker),
+    )
 }

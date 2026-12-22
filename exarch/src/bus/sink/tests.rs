@@ -1,6 +1,6 @@
 use super::Sink;
-use crate::bus::{FleetBus, Signal};
-use crate::record::{AgentId, Born, Commit, Forensic, NonEmpty, Record, Recorded, Transient};
+use crate::bus::{Born, FleetBus, Run, Signal};
+use crate::record::{AgentId, Commit, Forensic, NonEmpty, Record, Recorded, Transient};
 use ral_core::protocol::RecordedGrants;
 
 #[derive(Default)]
@@ -34,10 +34,10 @@ fn accept_routes_birth_sync_commit_records_and_transient_in_feed_order() {
     let id = AgentId::new(0);
     let dir = ral_core::own::OwnDir::for_test("bus-sink").unwrap();
     let scope = ral_core::process::SessionScope::default();
-    let (run, _, _) = crate::record::RunLog::found(
+    let (run, _, _) = Run::found(
         &dir,
         &scope,
-        publisher.sink(),
+        publisher,
         crate::record::Started {
             lineage: crate::record::Lineage::Found { resumable: false },
             name: "root".into(),

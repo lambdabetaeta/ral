@@ -5,10 +5,10 @@ use crate::agent::engine::Engine;
 use crate::agent::index::{BuiltinIndex, Grants};
 use crate::agent::location::Location;
 use crate::agent::nursery::{Joined, Nursery, Teardown};
-use crate::bus::{AgentAddress, Barrier, FleetBus, Publisher};
+use crate::bus::{AgentAddress, Barrier, FleetBus, Publisher, Run};
 use crate::enquiry::check_name;
 use crate::failure::{AgentFailure, describe_invalid_agent_name};
-use crate::record::{AgentId, Cause, RunLog};
+use crate::record::{AgentId, Cause};
 use ral_core::carrier::Disconnect;
 use ral_core::own::OwnDir;
 use ral_core::process::{CancelCause, RootCause, SessionScope};
@@ -113,7 +113,7 @@ impl PreparedFleet {
         }
     }
 
-    pub(super) fn install(self, log: RunLog) -> Arc<Fleet> {
+    pub(super) fn install(self, log: Arc<Run>) -> Arc<Fleet> {
         let registry = Arc::downgrade(&self.registry);
         log.bind_cut_wake(move |root| {
             if let Some(registry) = registry.upgrade() {
@@ -141,7 +141,7 @@ impl PreparedFleet {
 pub(crate) struct Registry {
     pub(crate) root: SessionScope,
     directory: Mutex<Directory>,
-    log: OnceLock<RunLog>,
+    log: OnceLock<Arc<Run>>,
 }
 
 #[derive(Default)]
@@ -159,7 +159,7 @@ struct Reservation {
 pub(crate) struct Fleet {
     pub(crate) registry: Arc<Registry>,
     pub(crate) launch: Launch,
-    pub(crate) log: RunLog,
+    pub(crate) log: Arc<Run>,
     pub(crate) human: Mutex<Nursery>,
     pub(crate) barrier: Arc<Barrier>,
     pub(crate) bus: Arc<Publisher>,
@@ -240,10 +240,10 @@ impl Fleet {
         });
         let founder = super::build::FIRST_ID;
         let name = "fixture".to_owned();
-        let (log, control, _) = RunLog::found(
+        let (log, control, _) = Run::found(
             prepared.launch.run_dir(),
             &prepared.registry.root,
-            prepared.bus.sink(),
+            prepared.bus.clone(),
             Started {
                 lineage: Lineage::Found { resumable: false },
                 name: name.clone(),

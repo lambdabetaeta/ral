@@ -12,7 +12,7 @@ fn publish(dir: &OwnDir, name: &str, bytes: &[u8]) {
 }
 
 fn step(
-    run: &RunLog,
+    run: &Arc<Run>,
     agent: AgentId,
     state: &mut ControlState,
     decision: Decision,
@@ -20,14 +20,14 @@ fn step(
 ) -> Commit {
     run.decide(decision, [(agent, state)], None, Some(at))
         .unwrap()
+        .commits
         .pop()
         .unwrap()
-        .0
 }
 
 /// Fire `label`'s current booking, returning the line that posts its wakeup.
 fn fire(
-    run: &RunLog,
+    run: &Arc<Run>,
     agent: AgentId,
     state: &mut ControlState,
     label: &str,
@@ -43,9 +43,9 @@ fn fire(
         Some(at),
     )
     .unwrap()
+    .commits
     .pop()
     .unwrap()
-    .0
 }
 
 fn book(
@@ -56,20 +56,23 @@ fn book(
     origin: ScheduleOrigin,
 ) -> u64 {
     log.seam()
-        .commit_to(
-            state,
-            NonEmpty::one(LocalControl::Scheduled {
-                label: label.into(),
-                schedule: Schedule {
-                    prompt: format!("{label} input"),
-                    trigger: "test trigger".into(),
-                    cron: cron.then(|| "* * * * *".into()),
-                    next_unix_ms: 10,
-                    fires: 0,
-                    origin,
-                },
-            }),
-            Vec::new(),
+        .local(
+            rows_of(
+                NonEmpty::one(LocalControl::Scheduled {
+                    label: label.into(),
+                    schedule: Schedule {
+                        prompt: format!("{label} input"),
+                        trigger: "test trigger".into(),
+                        cron: cron.then(|| "* * * * *".into()),
+                        next_unix_ms: 10,
+                        fires: 0,
+                        origin,
+                    },
+                }),
+                [],
+            ),
+            Some(state),
+            None,
             None,
         )
         .unwrap()
@@ -116,7 +119,7 @@ fn resume(
             Decision::Stage(NonEmpty::collect(plan.stage).unwrap()),
             now,
         );
-        run.sync_through(stage.number()).unwrap();
+        run.certify(stage.number()).unwrap();
         PostId::of(&stage)
     };
     let disk = scanned(dir);
@@ -141,15 +144,18 @@ fn fixed_clock_retry_converges_at_each_maintenance_configuration_and_stage_cut()
     drop(
         child
             .seam()
-            .commit_to(
-                &mut child_state,
-                NonEmpty {
-                    first: LocalControl::Taken {
-                        posts: NonEmpty::one(task),
+            .local(
+                rows_of(
+                    NonEmpty {
+                        first: LocalControl::Taken {
+                            posts: NonEmpty::one(task),
+                        },
+                        rest: vec![LocalControl::JobOpened],
                     },
-                    rest: vec![LocalControl::JobOpened],
-                },
-                Vec::new(),
+                    [],
+                ),
+                Some(&mut child_state),
+                None,
                 None,
             )
             .unwrap(),

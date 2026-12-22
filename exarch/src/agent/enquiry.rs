@@ -3,14 +3,14 @@
 use crate::agent::Body;
 use crate::agent::fleet::Fleet;
 use crate::agent::roster::listing;
-use crate::bus::AgentAddress;
+use crate::bus::{AgentAddress, AgentLog};
 use crate::enquiry::{
     Agents, Context, Hits, Indexed, Material, Pins, Request, Schedules, Transcript,
 };
 use crate::failure::ExarchFailure;
 use crate::record::{
-    AgentId, AgentLog, Authored, Display, EnquiryAction, Forensic, NonEmpty, Presentation,
-    Unavailable, act_line,
+    AgentId, Authored, Display, EnquiryAction, Forensic, NonEmpty, Presentation, Unavailable,
+    act_line,
 };
 use crate::shell_eval::surface::SurfaceApplier;
 use ral_core::carrier::Host;

@@ -17,9 +17,9 @@ use super::scrollback::{Scrollback, Update};
 use super::tabs::{Status, TabRow, Tabs};
 use crate::SessionInfo;
 use crate::card::Card;
-use crate::port::{BusReceiver, Command, Port, Read, Rewrite};
+use crate::port::{Born, BusReceiver, Command, Port, Read, Rewrite};
 use crate::provider::{Bureau, Usage};
-use crate::record::{AgentId, Born, Commit, Control, Record, Resumed, Transient};
+use crate::record::{AgentId, Commit, Control, Record, Resumed, Transient};
 use clipboard::Clipboard;
 use ral_core::own::OwnDir;
 

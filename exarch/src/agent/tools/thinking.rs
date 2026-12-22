@@ -4,7 +4,8 @@
 
 use super::{input_error, reject, required_str};
 use crate::agent::Agent;
-use crate::record::{Display, ToolResult, Uncommitted};
+use crate::bus::Uncommitted;
+use crate::record::{Display, ToolResult};
 use serde_json::Value;
 
 const ACK: &str = "relayed";

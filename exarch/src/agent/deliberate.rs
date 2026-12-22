@@ -13,10 +13,9 @@ use crate::agent::gauge::Warning;
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::tools;
 use crate::agent::{Agent, EngineLost, EngineState, Loss};
-use crate::bus::Unit;
+use crate::bus::{Unit, stream::Stream};
 use crate::failure::RecordingFailure;
 use crate::provider::{Admission, Delta, ProviderError, StepOut, StopReason, Submission, ToolCall};
-use crate::record::stream::Stream;
 use crate::record::{
     AgentState, EditAuthority, Forensic, LocalTranscript, QuiesceReason, Transient, Unavailable,
     Voice,

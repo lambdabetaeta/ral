@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use super::palette::{AGENT_HUES, AgentSlot};
 use super::resources::ViewFigures;
 use crate::card::Card;
-use crate::port::{AgentRow, Port};
-use crate::record::{AgentId, AgentState, Born, JobId};
+use crate::port::{AgentRow, Born, Port};
+use crate::record::{AgentId, AgentState, JobId};
 
 use super::dial::Detail;
 use super::scrollback::Scrollback;

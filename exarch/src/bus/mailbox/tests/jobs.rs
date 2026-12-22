@@ -1,5 +1,6 @@
 use super::*;
-use crate::record::{AgentLog, LocalTranscript, Transcript, Voice};
+use crate::bus::AgentLog;
+use crate::record::{LocalTranscript, Transcript, Voice};
 
 #[test]
 fn opening_and_taking_the_prompt_name_one_job_before_the_transcript() {

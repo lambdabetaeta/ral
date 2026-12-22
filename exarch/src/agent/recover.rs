@@ -4,13 +4,12 @@ use super::build::{FIRST_ID, Parent, PreparedAgent, unstarted};
 use super::fleet::{Fleet, PreparedFleet};
 use super::spawn::Waiting;
 use super::{LaunchConfig, LaunchEngine};
-use crate::bus::{AgentAddress, AgentIdentity, AgentMailbox, Input, Publisher};
+use crate::bus::{AgentAddress, AgentIdentity, AgentLog, AgentMailbox, Input, Publisher, Run};
 use crate::provider::{Choice, Provider};
 use crate::record::context::Context;
 use crate::record::recover::{Prepared, ValidatedTree};
 use crate::record::{
-    AgentId, AgentLog, Cause, ControlState, PostId, Resumed, RunLog, Schedule, Selected, Sender,
-    Started, Unavailable,
+    AgentId, Cause, ControlState, PostId, Resumed, Schedule, Selected, Sender, Started, Unavailable,
 };
 use crate::schedule::{CronSchedule, Trigger};
 use ral_core::process::{RootCause, SessionScope};
@@ -277,10 +276,10 @@ impl PreparedRun {
             .remove(&FIRST_ID)
             .expect("founding has its root");
         let dir = self.fleet.launch.run_dir();
-        let (log, control, commit) = RunLog::found(
+        let (log, control, commit) = Run::found(
             dir,
             self.root_scope(),
-            self.publisher().sink(),
+            self.publisher().clone(),
             owner.started.clone(),
             owner.system.clone(),
         )?;
@@ -296,7 +295,7 @@ impl PreparedRun {
 
     pub(crate) fn assemble(
         self,
-        log: RunLog,
+        log: Arc<Run>,
         mut folded: impl FnMut(AgentId) -> (ControlState, Option<Context>),
     ) -> AssembledRun {
         let Self {

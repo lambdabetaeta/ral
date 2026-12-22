@@ -1,6 +1,6 @@
 //! Session boot: the shell every exarch engine starts from.
 //! Nothing here runs per exchange — per-session disk state is
-//! [`crate::record::AgentLog`].
+//! [`crate::bus::AgentLog`].
 
 use crate::app::SCRATCH_VAR;
 use crate::failure::{EngineFailure, ExarchFailure};

@@ -56,13 +56,13 @@ pub(crate) use tui_loop::{report, run};
 
 #[cfg(test)]
 fn test_born(
-    emitter: &crate::record::Emitter,
+    emitter: &crate::port::Emitter,
     name: &str,
     parent: Option<crate::record::AgentId>,
     resumed: Option<crate::record::Resumed>,
-) -> crate::record::Born {
+) -> crate::port::Born {
     let reader = emitter.reader();
-    crate::record::Born {
+    crate::port::Born {
         name: name.into(),
         parent,
         resumed,

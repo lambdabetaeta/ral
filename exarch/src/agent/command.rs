@@ -4,11 +4,11 @@ use crate::agent::arrival::join;
 use crate::agent::engine::Engine;
 use crate::agent::fleet::Fleet;
 use crate::agent::{Body, EngineState, resources, spawn};
-use crate::bus::{Command, Hand, Read, Rewrite, Then, Unit};
+use crate::bus::{AgentLog, Command, Hand, Read, Rewrite, Then, Unit};
 use crate::provider::Pick;
 use crate::record::{
-    AgentLog, AgentState, Authored, Cause, Display, EditAuthority, Eviction, Forensic,
-    LocalTranscript, Transient, Unavailable,
+    AgentState, Authored, Cause, Display, EditAuthority, Eviction, Forensic, LocalTranscript,
+    Transient, Unavailable,
 };
 use std::sync::Arc;
 

@@ -77,7 +77,7 @@ fn bus_queue_lifecycle_events_survive_a_flood_uncrossed() {
     let (tx, rx) = channel();
     tx.send_signal(Signal::Born(
         AgentId::new(1),
-        crate::record::Born::for_test("a", Some(AgentId::new(0))),
+        crate::bus::Born::for_test("a", Some(AgentId::new(0))),
     ))
     .unwrap();
     for _ in 0..50 {
@@ -242,20 +242,13 @@ fn dropping_the_receiver_releases_pending_signals_and_rejects_both_senders() {
 
 #[test]
 fn closing_the_receiver_drops_pending_births_outside_the_queue_lock() {
-    use crate::provider::{Selected, Usage};
-    use crate::record::{Born, Commit, Lineage, NonEmpty, Publish, RunLog, Started};
+    use crate::bus::{Born, FleetBus, Run};
+    use crate::provider::Selected;
+    use crate::record::{Lineage, Started};
     use ral_core::{own::OwnDir, process::SessionScope};
     use std::sync::{Arc, Weak};
 
     struct Probe(Weak<super::BusShared>);
-
-    impl Publish for Probe {
-        fn usage(&self, _: Usage) {}
-        fn commit(&self, _: NonEmpty<Commit>) {}
-        fn born(&self, _: AgentId, _: Born) {}
-        fn synced(&self, _: u64) {}
-        fn transient(&self, _: AgentId, _: Transient) {}
-    }
 
     impl Drop for Probe {
         fn drop(&mut self) {
@@ -273,10 +266,11 @@ fn closing_the_receiver_drops_pending_births_outside_the_queue_lock() {
     let (tx, rx) = channel();
     let dir = OwnDir::for_test("channel-drop").unwrap();
     let scope = SessionScope::default();
-    let (run, _, _) = RunLog::found(
+    let (publisher, _feed) = FleetBus::session();
+    let (run, _, _) = Run::found(
         &dir,
         &scope,
-        Box::new(Probe(Arc::downgrade(&tx.0))),
+        publisher,
         Started {
             lineage: Lineage::Found { resumable: false },
             name: "main".into(),
@@ -286,6 +280,11 @@ fn closing_the_receiver_drops_pending_births_outside_the_queue_lock() {
         String::new(),
     )
     .unwrap();
+    // The run drops its cut wake, and the probe with it, when the birth does.
+    let probe = Probe(Arc::downgrade(&tx.0));
+    run.bind_cut_wake(move |_| {
+        let _ = &probe;
+    });
     tx.send_signal(Signal::Born(
         ONE,
         Born {

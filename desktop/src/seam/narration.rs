@@ -3,12 +3,12 @@
 
 use crate::wire::{DesktopEvent, ReadoutDto, Severity, marks_dto};
 use exarch::card::{Card, change_card, observation_display_card};
-use exarch::port::Sink;
+use exarch::port::{Born, Sink};
 use exarch::provider::ProviderError;
 use exarch::record::fault::Readout;
 use exarch::record::{
-    AgentId, Born, Commit, Control, Display, Forensic, Record, Status, Transcript, Transient,
-    Voice, context_rows_card,
+    AgentId, Commit, Control, Display, Forensic, Record, Status, Transcript, Transient, Voice,
+    context_rows_card,
 };
 use std::collections::BTreeSet;
 

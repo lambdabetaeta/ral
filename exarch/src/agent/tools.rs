@@ -6,9 +6,10 @@
 //! `shell_eval/builtins/harness.rs`, answered by [`crate::agent::enquiry`].
 
 use crate::agent::Agent;
+use crate::bus::Uncommitted;
 use crate::provider::ToolCall;
 use crate::provider::tools::{RAL, THINKING};
-use crate::record::{Forensic, ToolResult, Uncommitted};
+use crate::record::{Forensic, ToolResult};
 use ral_core::process::Scope;
 use serde_json::Value;
 

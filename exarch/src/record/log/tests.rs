@@ -1,6 +1,7 @@
 use super::*;
 use crate::record::{
-    Control, Display, Lineage, LocalTranscript, Presentation, Selected, Started, Status,
+    Control, Decision, Display, End, Forensic, Lineage, LocalRow, LocalTranscript, Presentation,
+    Selected, Started, Status,
 };
 use ral_core::protocol::RecordedGrants;
 use ral_core::test_helper::deep::{DEPTH, deep_list, on_a_small_stack};

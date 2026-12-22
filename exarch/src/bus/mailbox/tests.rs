@@ -1,6 +1,6 @@
 use super::*;
-use crate::bus::FleetBus;
-use crate::record::{Control, Forensic, Lineage, Record, RunLog, Started, commits};
+use crate::bus::{FleetBus, Run, commits};
+use crate::record::{Control, Forensic, Lineage, Record, Started};
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::process::SessionScope;
 use ral_core::protocol::RecordedGrants;
@@ -33,7 +33,7 @@ fn started(name: &str, lineage: Lineage) -> Started {
 
 fn mailbox(admission: Admission) -> AgentMailbox {
     let journal = Recorder::none();
-    let state = ControlState::replay_for_test(&journal);
+    let state = journal.replayed_for_test();
     attach(journal, admission, SessionScope::default().child(), state)
 }
 
@@ -41,10 +41,10 @@ fn journaled(admission: Admission, label: &str) -> (TestDir, Recorder, AgentMail
     let (publisher, _feed) = FleetBus::session();
     let dir = OwnDir::for_test(label).unwrap();
     let scope = SessionScope::default();
-    let (run, state, _) = RunLog::found(
+    let (run, state, _) = Run::found(
         &dir,
         &scope,
-        publisher.sink(),
+        publisher,
         started("root", Lineage::Found { resumable: false }),
         "system".into(),
     )
@@ -125,7 +125,7 @@ fn helper_of(parent: &AgentAddress, text: &str, idle: Duration) -> AgentMailbox 
         )
         .unwrap();
     let helper = helper.unwrap();
-    run.sync_through(commit.number()).unwrap();
+    run.certify(commit.number()).unwrap();
     journal
         .attach(
             "helper".into(),

@@ -2,14 +2,15 @@
 
 use super::barrier::{Activity, Barrier};
 use super::post::Source;
-use super::{AgentMessage, Lease, Read, Rewrite, ScheduleId, surface_notice};
+use super::seam::rows_of;
+use super::{AgentMessage, Emitter as Recorder, Lease, Read, Rewrite, ScheduleId, surface_notice};
 use crate::failure::RecordingFailure;
 use crate::provider::{Pick, Selected};
 use crate::record::context::Context;
 use crate::record::{
-    AgentId, Authored, Cause, Commit, ControlState, Emitter as Recorder, JobId, LocalControl,
-    LocalPost, LocalSender, Mail, Memory, Model, NonEmpty, Post, PostId, Presentation, Schedules,
-    SeedKind, Sender, Status, Unavailable, Verb,
+    AgentId, Authored, Cause, Commit, ControlState, JobId, LocalControl, LocalPost, LocalSender,
+    Mail, Memory, Model, NonEmpty, Post, PostId, Presentation, Schedules, SeedKind, Sender, Status,
+    Unavailable, Verb,
 };
 use ral_core::authority::policy::GrantStack;
 use ral_core::data::FOValue;
@@ -648,10 +649,13 @@ impl Txn<'_> {
         tail: Vec<Presentation>,
     ) -> Result<(PostId, u64), Unavailable> {
         self.shared.writable()?;
-        let commit = self.shared.journal.commit_to(
-            &mut self.cell.control,
-            NonEmpty::one(LocalControl::Posted(post)),
-            tail.into_iter().map(Authored::from).collect(),
+        let commit = self.shared.journal.local(
+            rows_of(
+                NonEmpty::one(LocalControl::Posted(post)),
+                tail.into_iter().map(Authored::from),
+            ),
+            Some(&mut self.cell.control),
+            None,
             None,
         )?;
         let id = PostId::of(&commit);
@@ -681,10 +685,12 @@ impl Txn<'_> {
             "only post may append Posted with its payload"
         );
         self.shared.writable()?;
-        let commit = self
-            .shared
-            .journal
-            .commit_to(&mut self.cell.control, line, tail, context)?;
+        let commit = self.shared.journal.local(
+            rows_of(line, tail),
+            Some(&mut self.cell.control),
+            context,
+            None,
+        )?;
         self.cell.prune();
         Ok(commit)
     }
@@ -712,7 +718,7 @@ impl Txn<'_> {
             return Ok(false);
         }
         let agent = self.shared.id;
-        let mut commits = self.shared.journal.run().decide_by(
+        let mut appended = self.shared.journal.run().decide_by(
             agent,
             |pre| pre.fire(agent, label, next, text.clone()),
             [(agent, &mut self.cell.control)],
@@ -720,7 +726,7 @@ impl Txn<'_> {
             Some(now),
         )?;
         // Only a fire that posts its wakeup shows a slice.
-        if let Some((commit, _)) = commits.pop() {
+        if let Some(commit) = appended.commits.pop() {
             self.cell
                 .enqueue(PostId::of(&commit), Queued::Input(Input::Wakeup { text }));
         }
@@ -1456,7 +1462,7 @@ impl AgentAddress {
         self.0
             .journal
             .run()
-            .sync_through(line)
+            .certify(line)
             .map_err(Refused::Unsynced)?;
         Ok(post)
     }
@@ -1499,7 +1505,7 @@ impl AgentAddress {
     }
 
     pub(crate) fn ensure_synced(&self, line: u64) -> Result<(), Unavailable> {
-        self.0.journal.run().ensure_synced(line)
+        self.0.journal.run().certify(line)
     }
 
     pub(crate) fn queued(&self) -> Vec<String> {
@@ -1542,7 +1548,7 @@ impl AgentAddress {
             Err(failure) => Err(failure),
         })?;
         if let Some(line) = line {
-            self.0.journal.run().sync_through(line)?;
+            self.0.journal.run().certify(line)?;
         }
         Ok(texts)
     }
@@ -1560,7 +1566,7 @@ impl AgentAddress {
             return Ok(None);
         };
         if let Some(line) = line {
-            self.0.journal.run().sync_through(line)?;
+            self.0.journal.run().certify(line)?;
         }
         Ok(Some(texts))
     }

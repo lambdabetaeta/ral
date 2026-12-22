@@ -15,7 +15,7 @@ pub(crate) const UNRUN_TOOL_CALL: &str =
 
 const WITNESS_LIMIT: usize = 40;
 
-pub(super) fn evidence(
+pub(crate) fn evidence(
     file: &mut File,
     path: &Path,
     end: Cursor,

@@ -7,35 +7,13 @@ use ral_core::protocol::WireError;
 use std::io::{self, Write as _};
 
 /// The pending post of `state` whose sender `wanted` accepts.
-pub(super) fn pending_post(state: &ControlState, wanted: impl Fn(&Sender) -> bool) -> PostId {
+pub(crate) fn pending_post(state: &ControlState, wanted: impl Fn(&Sender) -> bool) -> PostId {
     state
         .mail()
         .pending()
         .find(|(_, post)| wanted(&post.sender))
         .map(|(id, _)| id)
         .expect("the fixture holds such a post")
-}
-
-impl AgentLog {
-    /// An opening that imports `note`, over the control state a scan of the run gives.
-    pub(crate) fn import_note(
-        &mut self,
-        note: genai::chat::ChatMessage,
-    ) -> Result<(), Unavailable> {
-        let id = self.id();
-        let dir = self.context().run_dir();
-        let mut tree = recover::scan(dir.open_update(RECORD).unwrap(), dir).unwrap();
-        let held = [(id, &mut tree.agents.get_mut(&id).unwrap().control)];
-        let run = self.seam().run().clone();
-        drop(run.decide_by(
-            id,
-            |pre| pre.open(id, None, note, Vec::new(), None),
-            held,
-            Some(self.context_mut()),
-            None,
-        )?);
-        Ok(())
-    }
 }
 
 /// Seal `line` at `stamp` and append it to the run in `dir`; return the new
@@ -59,7 +37,7 @@ fn append_sealed(dir: &OwnDir, stamp: u64, line: &Line) -> (Vec<u8>, u64) {
     (image, number)
 }
 
-pub(super) fn assert_sealed_refusal(dir: &OwnDir, stamp: u64, line: &Line, reason: &str) {
+pub(crate) fn assert_sealed_refusal(dir: &OwnDir, stamp: u64, line: &Line, reason: &str) {
     let (image, number) = append_sealed(dir, stamp, line);
     let error = recover::scan(dir.open_update(RECORD).unwrap(), dir)
         .err()
@@ -79,7 +57,7 @@ pub(super) fn assert_sealed_refusal(dir: &OwnDir, stamp: u64, line: &Line, reaso
 }
 
 /// The converse: a sealed line the state allows is accepted.
-pub(super) fn assert_sealed_acceptance(dir: &OwnDir, stamp: u64, line: &Line) {
+pub(crate) fn assert_sealed_acceptance(dir: &OwnDir, stamp: u64, line: &Line) {
     let (image, number) = append_sealed(dir, stamp, line);
     let tree = recover::scan(dir.open_update(RECORD).unwrap(), dir)
         .unwrap_or_else(|error| panic!("an allowed line must be accepted: {error}"));

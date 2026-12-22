@@ -1,8 +1,9 @@
 use super::*;
 use crate::card::{Card, Mark};
+use crate::port::Emitter as Recorder;
 use crate::record::{
-    AgentId, BlockId, Display, Emitter as Recorder, Forensic, Locus, NonEmpty, Presentation,
-    Record, Recorded, Seq, Transcript, Verdict, Voice,
+    AgentId, BlockId, Display, Forensic, Locus, NonEmpty, Presentation, Record, Recorded, Seq,
+    Transcript, Verdict, Voice,
 };
 
 fn scrollback() -> Scrollback {

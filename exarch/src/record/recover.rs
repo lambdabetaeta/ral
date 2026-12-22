@@ -5,13 +5,14 @@ use super::decision::{self, Pre};
 use super::forest::End;
 use super::inflight::evidence;
 use super::log::read_lines;
-use super::session::{fold_transcripts, quiesce_rows};
 use super::{
-    AgentId, Cause, Control, ControlState, Cursor, Decision, Forensic, Forest, Life, Line, Lineage,
-    LocalControl, LocalRow, LocalTranscript, Locus, NonEmpty, Post, PostId, Presentation,
-    QuiesceReason, RECORD, Record, Recorded, Refusal, Resumed, RunLog, Schedule, ScheduleOrigin,
-    SeedKind, Selected, Sender, Seq, Snapshot, Started, Status, Sum, Transcript, notice,
+    AgentId, AppendError, Cause, Control, ControlState, Cursor, Decision, Failure, Forensic,
+    Forest, Life, Line, Lineage, LocalControl, LocalRow, LocalTranscript, Locus, Log, NonEmpty,
+    Post, PostId, Presentation, QuiesceReason, RECORD, Record, Recorded, Refusal, Resumed,
+    Schedule, ScheduleOrigin, SeedKind, Selected, Sender, Seq, Snapshot, Started, Status, Sum,
+    Transcript, Unavailable, fold_transcripts, notice, quiesce_rows,
 };
+use crate::failure::RecordingStage;
 use crate::provider::Usage;
 use genai::chat::ChatMessage;
 use ral_core::own::OwnDir;
@@ -20,6 +21,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 const CRASH: &str = "record.jsonl.crash";
@@ -87,7 +89,7 @@ pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree
             .agents()
             .into_iter()
             .chain(records.iter().map(Recorded::agent))
-            .filter_map(|id| agents.get(&id).map(|a| (id, a.control.clone())))
+            .filter_map(|id| agents.get(&id).map(|a| (id, &a.control)))
             .collect();
         let context = act
             .context_agent()
@@ -97,7 +99,7 @@ pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree
             number: cursor.commit,
             stamp: at,
             forest: &forest,
-            states: &states,
+            states,
             context,
         };
         let mut stepped = act.apply(&pre).map_err(invalid)?;
@@ -438,23 +440,35 @@ pub(crate) fn admit_resume(
     Ok(plan)
 }
 
+/// Reopen the scanned file and write what `plan` owes it. What is written here
+/// is the caller's to certify.
 pub(crate) fn reconcile(
-    run: &RunLog,
-    agents: &mut BTreeMap<AgentId, SavedAgent>,
+    dir: &OwnDir,
+    tree: ValidatedTree,
     plan: &ResumePlan,
     prepared: &BTreeMap<AgentId, Prepared>,
     stopped: impl Fn() -> bool,
-) -> io::Result<()> {
-    let write = |agents: &mut BTreeMap<AgentId, SavedAgent>, step| {
+) -> io::Result<(Log, BTreeMap<AgentId, SavedAgent>)> {
+    let ValidatedTree {
+        file,
+        written,
+        forest,
+        mut agents,
+        ..
+    } = tree;
+    let mut log = Log::reopen(dir, file, written, forest)?;
+    // No line may follow a prefix that power loss could still take.
+    sync(dir, &log)?;
+    let mut write = |agents: &mut BTreeMap<AgentId, SavedAgent>, step| {
         if stopped() {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
                 "recovery was stopped between decisions",
             ));
         }
-        real_step(agents, run, plan.options.now, step)
+        real_step(agents, &mut log, plan.options.now, step)
     };
-    maintenance(agents, plan, prepared, &write)?;
+    maintenance(&mut agents, plan, prepared, &mut write)?;
     for &id in &plan.open {
         let agent = &agents[&id];
         let Some(configuration) = prepared.get(&id) else {
@@ -466,14 +480,28 @@ pub(crate) fn reconcile(
             .then(|| configuration.system.clone());
         if let Some(selected) = model {
             let row = LocalRow::Control(LocalControl::ModelChanged { selected });
-            write(agents, Step::Local(id, NonEmpty::one(row)))?;
+            write(&mut agents, Step::Local(id, NonEmpty::one(row)))?;
         }
         if let Some(text) = system {
             let row = LocalRow::Authored(LocalTranscript::System { text }.into());
-            write(agents, Step::Local(id, NonEmpty::one(row)))?;
+            write(&mut agents, Step::Local(id, NonEmpty::one(row)))?;
         }
     }
+    Ok((log, agents))
+}
+
+fn sync(dir: &OwnDir, log: &Log) -> io::Result<()> {
+    if let Some(file) = log.sync_handle() {
+        file.sync_data()
+            .map_err(|error| failed(dir, RecordingStage::Sync, &error))?;
+    }
+    #[cfg(any(test, feature = "test-util"))]
+    crate::crash::certified(dir, log.written().commit, log.written().end);
     Ok(())
+}
+
+fn failed(dir: &OwnDir, stage: RecordingStage, error: &io::Error) -> io::Error {
+    Unavailable::Failed(Arc::new(Failure::recording(Some(dir), stage, error))).into()
 }
 
 fn maintenance(
@@ -696,14 +724,6 @@ enum Act {
 }
 
 impl Act {
-    /// The agent deciding.
-    fn agent(&self) -> AgentId {
-        match self {
-            Self::Fire { agent, .. } | Self::Open { agent, .. } => *agent,
-            Self::Stage(seeds) => seeds.first.0,
-        }
-    }
-
     fn decision(self, pre: &Pre<'_>) -> Result<Decision, Refusal> {
         match self {
             Self::Fire {
@@ -747,13 +767,13 @@ fn dry_step(
         .ok_or_else(|| invalid("run line number overflow"))?;
     let states: BTreeMap<_, _> = agents
         .iter()
-        .map(|(id, agent)| (*id, agent.control.clone()))
+        .map(|(id, agent)| (*id, &agent.control))
         .collect();
     let pre = Pre {
         number,
         stamp,
         forest,
-        states: &states,
+        states,
         context: step.owner().and_then(|id| agents[&id].context.as_ref()),
     };
     let line = match step {
@@ -785,7 +805,7 @@ fn dry_step(
 
 fn real_step(
     agents: &mut BTreeMap<AgentId, SavedAgent>,
-    run: &RunLog,
+    log: &mut Log,
     stamp: u64,
     step: Step,
 ) -> io::Result<()> {
@@ -796,15 +816,13 @@ fn real_step(
         Step::Decide(Act::Fire { .. }) => Some(crate::crash::Point::FireCommitted),
         Step::Local(..) | Step::Decide(Act::Stage(_)) => None,
     };
-    match step {
+    let appended = match step {
         Step::Local(id, rows) => {
             let SavedAgent {
                 control, context, ..
             } = agents.get_mut(&id).expect("recovery touches a known agent");
-            drop(
-                run.emitter(id)
-                    .local(rows, Some(control), context.as_mut(), Some(stamp))?,
-            );
+            let line = Line::Local { agent: id, rows };
+            log.append(line, &mut [(id, control)], context.as_mut(), stamp)
         }
         Step::Decide(act) => {
             let mut context = None;
@@ -820,15 +838,20 @@ fn real_step(
                 }
                 held.push((*id, control));
             }
-            drop(run.decide_by(
-                act.agent(),
-                |pre| act.decision(pre),
-                held,
-                context,
-                Some(stamp),
-            )?);
+            let decision = act
+                .decision(&log.pre(stamp, &held, context.as_deref()))
+                .map_err(invalid)?;
+            log.append(Line::Decision(decision), &mut held, context, stamp)
         }
-    }
+    };
+    let _ = appended.map_err(|error| match error {
+        AppendError::Refused(refusal) => invalid(refusal),
+        AppendError::Failed(error) => {
+            let dir = log.dir().expect("a reopened log has a directory");
+            failed(dir, RecordingStage::Append, &error)
+        }
+        AppendError::Broken => io::Error::other("the run log is broken by an earlier failed write"),
+    })?;
     #[cfg(any(test, feature = "test-util"))]
     if let Some(cut) = cut {
         crate::crash::hit(cut);

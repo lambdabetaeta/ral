@@ -17,7 +17,7 @@ mod control;
 mod decision;
 pub mod fault;
 mod forest;
-mod inflight;
+pub(crate) mod inflight;
 pub(crate) mod json;
 mod log;
 mod mail;
@@ -25,25 +25,26 @@ mod model;
 mod non_empty;
 pub(crate) mod recover;
 mod schedules;
-mod seam;
-mod session;
-pub(crate) mod stream;
 mod view;
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use crate::failure::notice;
 pub use crate::failure::{Cause, Status};
 pub use crate::provider::Selected;
-pub use context::{Eviction, ItemKind, Linked, Location, Pointer, Span, SpanRow, TurnRow};
+pub use context::{
+    Eviction, GrepAnswer, GrepHit, ItemKind, Linked, Location, Pointer, Span, SpanRow,
+    TranscriptMessage, TranscriptPart, TranscriptTurn, TurnRow,
+};
+pub(crate) use context::{Seeds, completion, fold_transcripts, quiesce_rows};
 pub(crate) use control::ControlState;
 pub use decision::Refusal;
-pub(crate) use decision::{Decision, Line};
-pub(crate) use forest::Forest;
-pub(crate) use inflight::act_line;
-pub(crate) use log::Snapshot;
+pub(crate) use decision::{Decision, Line, Pre};
+pub(crate) use forest::{End, Forest, Node};
+pub(crate) use inflight::{act_line, evidence};
+pub(crate) use log::{AppendError, Appended, Log, ReadStep, Snapshot};
 pub use log::{Failure, Unavailable};
 #[cfg(test)]
 pub(crate) use log::{commit_line, parse_line};
@@ -51,14 +52,6 @@ pub use mail::Mail;
 pub use model::Model;
 pub use non_empty::NonEmpty;
 pub use schedules::Schedules;
-pub use seam::Emitter;
-pub use seam::Reader;
-pub(crate) use seam::RunLog;
-pub use session::{
-    AgentLog, GrepAnswer, GrepHit, Inherited, Resumed, TranscriptMessage, TranscriptPart,
-    TranscriptTurn, Uncommitted,
-};
-pub(crate) use session::{InheritanceSeeds, role_label};
 pub(crate) use view::{BLOCKS_WINDOW, Block, BlockKind, Blocks, Burst, Call, Delta, Member};
 pub use view::{Verdict, context_rows_card};
 
@@ -176,16 +169,6 @@ impl AgentState {
     pub fn pending(self) -> bool {
         self != Self::Ready
     }
-}
-
-/// Where the seam publishes a commit it has just appended, whole, and the
-/// transients that ride beside it.
-pub(crate) trait Publish: Send {
-    fn born(&self, agent: AgentId, born: Born);
-    fn commit(&self, commits: NonEmpty<Commit>);
-    fn synced(&self, through: u64);
-    fn transient(&self, agent: AgentId, t: Transient);
-    fn usage(&self, usage: Usage);
 }
 
 /// One fact a session recorded, in one of four classes.
@@ -331,7 +314,7 @@ pub enum Life {
 
 /// The commit that posted an item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct PostId(u64);
+pub struct PostId(pub(crate) u64);
 
 impl PostId {
     pub const fn get(self) -> u64 {
@@ -788,7 +771,7 @@ pub enum LocalTranscript {
     },
 }
 
-/// What an [`Emitter`] may write.
+/// What an emitter may write.
 #[derive(Clone, Debug)]
 pub enum Authored {
     Transcript(LocalTranscript),
@@ -930,18 +913,25 @@ impl From<LocalRow> for Record {
     }
 }
 
-/// An agent's attachment to the feed, with its catch-up bounds.
-#[derive(Debug, Clone)]
-pub struct Born {
-    pub cursor: Cursor,
-    pub through: u64,
-    pub name: String,
-    /// `None` for a root, which opens a session of its own.
-    pub parent: Option<AgentId>,
-    /// What a resumed root picked up, for the frontend to note.
-    pub resumed: Option<Resumed>,
-    /// The born agent's log, for a frontend to catch up from.
-    pub reader: Reader,
+/// What a resumed session picked up: its newest turn and the record's size.
+#[derive(Clone, Copy, Debug)]
+pub struct Resumed {
+    pub turn: u64,
+    pub bytes: u64,
+}
+
+/// What a `mnemon` child is forked with: its parent's turn table and evictions.
+///
+/// The table is turn by turn under the parent's own ids, each row carrying
+/// the address that makes it readable whoever recorded it first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Inherited {
+    /// The parent's table at the fork, each row beside the address its
+    /// transcript copy lies at.
+    pub turns: Vec<Linked>,
+    /// The parent's evictions: the child folds them in, so its context is
+    /// the same projection the parent's was.
+    pub evictions: Vec<Eviction>,
 }
 
 /// The channel's other passenger: content that dies with the channel and
@@ -1139,7 +1129,7 @@ impl Cursor {
 pub struct Sum(u64);
 
 impl Sum {
-    fn of(bytes: &[u8]) -> Self {
+    pub(crate) fn of(bytes: &[u8]) -> Self {
         let &[a, b, c, d, e, f, g, h, ..] = blake3::hash(bytes).as_bytes();
         Self(u64::from_be_bytes([a, b, c, d, e, f, g, h]))
     }
@@ -1334,13 +1324,13 @@ impl BlockId {
 }
 
 #[cfg(test)]
-pub(crate) use testkit::{commits, commits_after, fixture_dir, read_last_line, read_records};
+pub(crate) use testkit::{fixture_dir, read_last_line, read_records};
 
 /// What a test of the record needs that touches the host's directories.
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod testkit {
-    use super::{AgentId, Born, Commit, Cursor, Emitter, Line, Record, Recorded, log};
+    use super::{Cursor, Line, Record, Recorded, log};
     use ral_core::own::OwnDir;
     use std::fs::File;
     use std::path::Path;
@@ -1350,36 +1340,6 @@ mod testkit {
     /// temp directory, held.
     pub(crate) fn fixture_dir() -> OwnDir {
         OwnDir::temp_for_test().expect("the temp directory is held")
-    }
-
-    impl Born {
-        /// A birth with no log and no replay, for a test's tab.
-        pub(crate) fn for_test(name: &str, parent: Option<AgentId>) -> Self {
-            Self {
-                cursor: Cursor::start(),
-                through: 0,
-                name: name.into(),
-                parent,
-                resumed: None,
-                reader: Emitter::none().reader(),
-            }
-        }
-    }
-
-    /// Every commit of `emit`.
-    pub(crate) fn commits(emit: &Emitter) -> Vec<Commit> {
-        commits_after(emit, None)
-    }
-
-    /// The commits of `emit` past `after`.
-    pub(crate) fn commits_after(emit: &Emitter, after: Option<Cursor>) -> Vec<Commit> {
-        emit.reader()
-            .since(after, 0, None)
-            .unwrap()
-            .1
-            .filter_map(|step| step.map(|(_, slice)| slice).transpose())
-            .collect::<std::io::Result<_>>()
-            .unwrap()
     }
 
     pub(crate) fn read_records(path: &Path) -> std::io::Result<Vec<Record>> {

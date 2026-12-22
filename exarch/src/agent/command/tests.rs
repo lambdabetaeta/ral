@@ -1,14 +1,13 @@
 use crate::agent::spawn::attend_test;
 use crate::agent::testkit::{self, ral_call, scripted, set_provider};
 use crate::agent::{Admission, Agent, TestLaunch};
-use crate::bus::{Command, Next, Read, Rewrite};
+use crate::bus::{Command, Next, Read, Rewrite, commits_after};
 use crate::host::Host;
 use crate::port::{Port, Signal};
 use crate::provider::scripted::{Reply, Script};
 use crate::provider::{Account, Bureau, Choice, Login, Pick, Tuning, Via};
 use crate::record::{
     AgentId, Commit, Control, Cursor, Forensic, PostId, RECORD, Record, Status, Transcript,
-    commits_after,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};

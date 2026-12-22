@@ -24,9 +24,10 @@ use super::palette::{AgentSlot, READ_W};
 use super::row::Row;
 use super::select::{Cell, plain_slice};
 use crate::card::Card;
+use crate::port::Reader;
 use crate::provider::Usage;
 use crate::record::{
-    self, Block, BlockKind, Commit, Control, Cursor, Delta, JobId, Member, Reader, Record, Recorded,
+    self, Block, BlockKind, Commit, Control, Cursor, Delta, JobId, Member, Record, Recorded,
 };
 use std::collections::VecDeque;
 

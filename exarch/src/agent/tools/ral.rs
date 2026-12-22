@@ -3,8 +3,9 @@
 
 use super::{input_error, required_str};
 use crate::agent::Agent;
+use crate::bus::Uncommitted;
 use crate::provider::tools::{CALL_TIMEOUT_SECS, COMMAND, DESCRIPTION_MAX, RAL_TOOL};
-use crate::record::{Display, INVALID_INPUT, ToolResult, Uncommitted};
+use crate::record::{Display, INVALID_INPUT, ToolResult};
 use ral_core::process::Scope;
 use serde_json::Value;
 

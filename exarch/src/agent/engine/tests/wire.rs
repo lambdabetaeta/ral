@@ -146,7 +146,7 @@ fn wire_engine_install_deferred_installs_the_sink_for_a_settled_spawn_worker() {
         std::thread::sleep(Duration::from_millis(20));
     };
 
-    assert!(crate::record::commits(owner.seam()).iter().any(|slice| {
+    assert!(crate::bus::commits(owner.seam()).iter().any(|slice| {
         matches!(slice.records().first.value(), Record::Control(Control::Posted(post))
             if post.sender == Sender::Surface && PostId::of(slice) == completed)
     }));

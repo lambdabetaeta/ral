@@ -2,11 +2,11 @@ use super::{WORKER_PANIC_PREFIX, attend_test};
 use crate::agent::attend::hooks::panic_on_run;
 use crate::agent::testkit::*;
 use crate::agent::{Agent, TestLaunch};
-use crate::bus::{Command, Input, Next, Read, Rewrite, Signal, Then, Unit};
+use crate::bus::{Command, Input, Next, Read, Rewrite, Signal, Then, Unit, commits_after};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{
     AgentId, Cause, Control, Forensic, Life, Post, PostId, RECORD, Record, Sender, Status,
-    Transcript, Transient, Unavailable, commits_after, recover,
+    Transcript, Transient, Unavailable, recover,
 };
 use ral_core::carrier::{Disconnect, Transport as _};
 use ral_core::data::FOValue;

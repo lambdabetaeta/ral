@@ -1,33 +1,22 @@
-//! Physical lines and the single writer of a run.
+//! Physical lines, and the run log as a value.
 
 use super::context::Context;
 use super::decision::Pre;
-use super::forest::End;
-use super::seam::Reader;
 use super::{
-    AgentId, Born, Cause, Commit, ControlState, Cursor, Decision, Forensic, Forest, Line, LocalRow,
-    Locus, NonEmpty, Publish, RECORD, Record, Recorded, Refusal, Resumed, Seq, Sum, Transcript,
-    Transient,
+    AgentId, Cause, Commit, ControlState, Cursor, Forest, Line, Locus, Node, NonEmpty, RECORD,
+    Record, Recorded, Refusal, Seq, Sum, Transcript,
 };
-use crate::app::now_unix_ms;
-use crate::failure::{
-    ExarchFailure, RecordLineFailure, RecordReadFailure, RecordingFailure, RecordingStage,
-};
-use crate::provider::Usage;
-use ral_core::fact::{DecodeFailure, JsonEncodeFailure, JsonSyntaxFailure, Reason};
+use crate::failure::{RecordLineFailure, RecordReadFailure, RecordingFailure, RecordingStage};
+use ral_core::fact::{DecodeFailure, JsonEncodeFailure, JsonSyntaxFailure};
 use ral_core::own::OwnDir;
 use ral_core::path::Visibility;
-use ral_core::process::{CancelCause, FirstFailure, ScopeNode, SessionScope};
-use ral_core::sync::LockExt as _;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-#[cfg(test)]
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::Arc;
 
 mod raw;
 #[cfg(test)]
@@ -287,6 +276,26 @@ pub struct Failure {
 }
 
 impl Failure {
+    pub(crate) fn new(cause: Cause, kind: io::ErrorKind) -> Self {
+        Self { cause, kind }
+    }
+
+    /// The writer of the run in `dir` failed at `stage`.
+    pub(crate) fn recording(
+        dir: Option<&OwnDir>,
+        stage: RecordingStage,
+        error: &io::Error,
+    ) -> Self {
+        Self::new(
+            Cause::Recording(RecordingFailure::Recording {
+                record: dir.map(|dir| ral_core::path::shown(dir.path().join(RECORD))),
+                stage,
+                cause: ral_core::io::failure(error),
+            }),
+            error.kind(),
+        )
+    }
+
     pub fn cause(&self) -> &Cause {
         &self.cause
     }
@@ -341,591 +350,164 @@ impl From<Unavailable> for io::Error {
     }
 }
 
-type CutWake = Box<dyn Fn(Option<AgentId>) + Send + Sync>;
-pub(super) type ReadStep = io::Result<(Cursor, Option<Commit>)>;
+/// One step of a bounded read: the cursor past a line, and the agent's slice of
+/// it, if any.
+pub(crate) type ReadStep = io::Result<(Cursor, Option<Commit>)>;
 
-pub(super) struct Log {
-    dir: Option<OwnDir>,
-    inner: Mutex<Inner>,
-    syncing: Mutex<Syncing>,
-    failure: FirstFailure<Arc<Failure>>,
-    cut_wake: OnceLock<CutWake>,
-    #[cfg(test)]
-    sync_count: AtomicU64,
-}
+type Lines = Box<dyn Iterator<Item = Result<PhysicalLine, LineError>> + Send>;
 
-#[derive(Default)]
-struct Syncing {
-    #[cfg(test)]
-    before: Option<Box<dyn FnOnce() -> io::Result<()> + Send>>,
+/// The folds of every accepted line.
+struct Ledger {
+    written: Cursor,
+    forest: Forest,
 }
 
 enum Storage {
+    /// The founding line publishes the file.
     Unpublished,
     File(Arc<File>),
     #[cfg(test)]
-    Fileless(Vec<PhysicalLine>),
+    Fileless(Vec<u8>),
 }
 
-enum RootSeal {
-    Live(ScopeNode),
-    Cut(Arc<Failure>),
-}
-
-struct Inner {
+/// The single writer of a run.
+pub(crate) struct Log {
+    ledger: Ledger,
+    /// Absent only for a log kept in memory.
+    dir: Option<OwnDir>,
     storage: Storage,
-    sink: Option<Box<dyn Publish>>,
-    written: Cursor,
-    certified: Cursor,
-    forest: Forest,
-    attached: BTreeSet<AgentId>,
-    roots: BTreeMap<AgentId, RootSeal>,
-    sealed: bool,
+    /// A write failed, so the file may end in a partial line.
+    broken: bool,
     #[cfg(test)]
     fail_after: Option<usize>,
 }
 
-impl Inner {
-    fn writable(&self, agent: AgentId) -> bool {
-        !self.sealed
-            && self.forest.get(agent).is_some_and(|node| {
-                node.is_open() && !matches!(self.roots.get(&node.root), Some(RootSeal::Cut(_)))
-            })
-    }
+/// One accepted and written line.
+pub(crate) struct Appended {
+    pub(crate) number: u64,
+    /// One slice per agent the line shows rows to, in the order it first does.
+    pub(crate) commits: Vec<Commit>,
+    /// The opened state of the agent born on the line.
+    pub(crate) born: Option<ControlState>,
+}
 
-    fn cut(&self, agent: AgentId) -> Option<&Arc<Failure>> {
-        let root = self.forest.get(agent)?.root;
-        match self.roots.get(&root)? {
-            RootSeal::Cut(cut) => Some(cut),
-            RootSeal::Live(_) => None,
-        }
-    }
+#[derive(Debug)]
+pub(crate) enum AppendError {
+    /// Nothing was written.
+    Refused(Refusal),
+    /// The file may hold a partial line; every later append is `Broken`.
+    Failed(io::Error),
+    Broken,
+}
 
-    fn publish(&mut self, slices: &[Commit]) {
-        let mut published = Vec::new();
-        let mut usage = Usage::default();
-        for slice in slices {
-            let agent = slice.agent();
-            for record in slice.records() {
-                if let Record::Forensic(Forensic::UsageDelta { usage: delta, .. }) = record.value()
-                {
-                    usage += *delta;
-                }
-            }
-            if self.attached.contains(&agent) {
-                published.push(slice.clone());
-                if self.forest.get(agent).is_some_and(|node| !node.is_open()) {
-                    let _ = self.attached.remove(&agent);
-                    if matches!(self.roots.get(&agent), Some(RootSeal::Live(_))) {
-                        drop(self.roots.remove(&agent));
-                    }
-                }
-            }
-        }
-        if let Some(sink) = &self.sink {
-            sink.usage(usage);
-            if let Some(published) = NonEmpty::collect(published) {
-                sink.commit(published);
-            }
-        }
-    }
-
-    /// An agent that exists takes no line once it is closed, cut or the run sealed.
-    fn admit(&self, agents: &[AgentId]) -> Result<(), Unavailable> {
-        if agents
-            .iter()
-            .any(|&id| self.forest.get(id).is_some() && !self.writable(id))
-        {
-            return Err(Unavailable::Ended);
-        }
-        Ok(())
-    }
-
-    fn seal_root(&mut self, root: AgentId, failure: Arc<Failure>) -> Option<ScopeNode> {
-        if matches!(self.roots.get(&root), Some(RootSeal::Cut(_))) {
-            return None;
-        }
-        self.attached
-            .retain(|&id| self.forest.get(id).is_some_and(|node| node.root != root));
-        match self.roots.insert(root, RootSeal::Cut(failure)) {
-            Some(RootSeal::Live(scope)) => Some(scope),
-            Some(RootSeal::Cut(_)) | None => None,
-        }
+impl From<Refusal> for AppendError {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refused(refusal)
     }
 }
 
 impl Log {
-    fn new(
-        dir: Option<OwnDir>,
-        storage: Storage,
-        written: Cursor,
-        forest: Forest,
-        sink: Option<Box<dyn Publish>>,
-    ) -> Self {
+    fn new(dir: Option<OwnDir>, storage: Storage, written: Cursor, forest: Forest) -> Self {
         Self {
+            ledger: Ledger { written, forest },
             dir,
-            inner: Mutex::new(Inner {
-                storage,
-                sink,
-                written,
-                forest,
-                certified: Cursor::start(),
-                attached: BTreeSet::new(),
-                roots: BTreeMap::new(),
-                sealed: false,
-                #[cfg(test)]
-                fail_after: None,
-            }),
-            syncing: Mutex::default(),
-            failure: FirstFailure::default(),
-            cut_wake: OnceLock::new(),
+            storage,
+            broken: false,
             #[cfg(test)]
-            sync_count: AtomicU64::new(0),
+            fail_after: None,
         }
     }
 
-    pub(super) fn founding(dir: &OwnDir, scope: &SessionScope, sink: Box<dyn Publish>) -> Self {
-        let log = Self::new(
+    pub(crate) fn founding(dir: &OwnDir) -> Self {
+        Self::new(
             Some(dir.clone()),
             Storage::Unpublished,
             Cursor::start(),
             Forest::default(),
-            Some(sink),
-        );
-        log.failure.bind_root(scope);
-        log
+        )
     }
 
-    pub(super) fn reopen(
+    /// Continue the run in `file`, whose accepted prefix ends at `written`.
+    pub(crate) fn reopen(
         dir: &OwnDir,
         mut file: File,
         written: Cursor,
         forest: Forest,
-        scope: &SessionScope,
-        sink: Box<dyn Publish>,
     ) -> io::Result<Self> {
         let _ = file.seek(SeekFrom::Start(written.end))?;
-        let log = Self::new(
-            Some(dir.clone()),
-            Storage::File(Arc::new(file)),
-            written,
-            forest,
-            Some(sink),
-        );
-        log.failure.bind_root(scope);
-        Ok(log)
+        let storage = Storage::File(Arc::new(file));
+        Ok(Self::new(Some(dir.clone()), storage, written, forest))
     }
 
     #[cfg(test)]
-    pub(super) fn fileless() -> Self {
+    pub(crate) fn fileless() -> Self {
         Self::new(
             None,
             Storage::Fileless(Vec::new()),
             Cursor::start(),
             Forest::default(),
-            None,
         )
     }
 
-    pub(super) fn bind_cut_wake(&self, wake: impl Fn(Option<AgentId>) + Send + Sync + 'static) {
-        assert!(
-            self.cut_wake.set(Box::new(wake)).is_ok(),
-            "one cut wake per run"
-        );
-    }
-
-    pub(super) fn wake_cut(&self, root: Option<AgentId>) {
-        if let Some(wake) = self.cut_wake.get() {
-            wake(root);
-        }
-    }
-
-    fn lock(&self) -> Result<MutexGuard<'_, Inner>, Unavailable> {
-        self.inner.lock_strict().map_err(|_| self.poisoned())
-    }
-
-    fn poisoned(&self) -> Unavailable {
-        let failure = self.latch(RecordingStage::Append, ral_core::sync::Torn.into());
-        self.wake_cut(None);
-        failure
-    }
-
-    fn latch(&self, stage: RecordingStage, error: io::Error) -> Unavailable {
-        let failure = self.failure.latch(Arc::new(Failure {
-            kind: error.kind(),
-            cause: Cause::Recording(RecordingFailure::Recording {
-                record: self
-                    .dir
-                    .as_ref()
-                    .map(|dir| ral_core::path::shown(dir.path().join(RECORD))),
-                stage,
-                cause: ral_core::io::failure(&error),
-            }),
-        }));
-        drop(error);
-        Unavailable::Failed(failure)
-    }
-
-    pub(super) fn fail(&self, stage: RecordingStage, error: io::Error) -> Unavailable {
-        let inner = match self.lock() {
-            Ok(inner) => inner,
-            Err(failure) => return failure,
-        };
-        let failure = self.latch(stage, error);
-        drop(inner);
-        self.wake_cut(None);
-        failure
-    }
-
-    pub(super) fn health(&self) -> Result<(), Unavailable> {
-        if self.inner.is_poisoned() {
-            return Err(self.poisoned());
-        }
-        self.failure
-            .cause()
-            .map_or(Ok(()), |failure| Err(Unavailable::Failed(failure)))
-    }
-
-    pub(super) fn fault(&self, agent: AgentId) -> Option<Arc<Failure>> {
-        match self.lock() {
-            Ok(inner) => self.failure.cause().or_else(|| inner.cut(agent).cloned()),
-            Err(Unavailable::Failed(failure)) => Some(failure),
-            Err(Unavailable::Ended) => None,
-        }
-    }
-
-    pub(super) fn allocate(&self) -> Result<AgentId, Unavailable> {
-        let mut inner = self.lock()?;
-        self.health()?;
-        if inner.sealed {
-            return Err(Unavailable::Ended);
-        }
-        if let Some(id) = inner.forest.allocate() {
-            return Ok(id);
-        }
-        let failure = self.latch(
-            RecordingStage::Append,
-            io::Error::other("run agent ID space exhausted"),
-        );
-        drop(inner);
-        self.wake_cut(None);
-        Err(failure)
-    }
-
-    pub(super) fn subtree(&self, target: AgentId) -> Result<Vec<AgentId>, Unavailable> {
-        let inner = self.lock()?;
-        self.health()?;
-        Ok(inner.forest.subtree(target))
-    }
-
-    pub(super) fn has_head(&self, agent: AgentId) -> bool {
-        self.lock()
-            .is_ok_and(|inner| inner.forest.get(agent).is_some())
-    }
-
-    pub(super) fn closed_at(&self, agent: AgentId) -> Option<u64> {
-        let inner = self.lock().ok()?;
-        match inner.forest.get(agent)?.end {
-            End::Closed(line) => Some(line),
-            End::Open => None,
-        }
-    }
-
-    pub(super) fn name_releasable(&self, agent: AgentId) -> bool {
-        self.lock().is_ok_and(|inner| {
-            self.health().is_ok()
-                && inner.forest.get(agent).is_some_and(
-                    |node| matches!(node.end, End::Closed(line) if line <= inner.certified.commit),
-                )
-        })
-    }
-
-    pub(super) fn seal_roots(&self, cuts: impl IntoIterator<Item = (AgentId, Cause)>) {
-        if let Ok(mut inner) = self.lock() {
-            for (root, cause) in cuts {
-                drop(inner.seal_root(
-                    root,
-                    Arc::new(Failure {
-                        cause,
-                        kind: io::ErrorKind::BrokenPipe,
-                    }),
-                ));
-            }
-        }
-    }
-
-    pub(super) fn seal_run(&self) {
-        if let Ok(mut inner) = self.lock() {
-            inner.sealed = true;
-            inner.attached.clear();
-        }
-    }
-
-    pub(super) fn written(&self) -> Result<Cursor, Unavailable> {
-        let inner = self.lock()?;
-        self.health()?;
-        Ok(inner.written)
-    }
-
-    pub(super) fn with_admission<T>(
-        &self,
-        agent: AgentId,
-        scope: &ScopeNode,
-        attached: bool,
-        admit: impl FnOnce() -> T,
-    ) -> Result<T, Unavailable> {
-        let inner = self.lock()?;
-        self.health()?;
-        if inner.writable(agent)
-            && !scope.is_cancelled()
-            && (!attached || inner.attached.contains(&agent))
-        {
-            Ok(admit())
-        } else {
-            Err(Unavailable::Ended)
-        }
-    }
-
-    pub(super) fn attach(
-        &self,
-        scope: &ScopeNode,
-        reader: Reader,
-        name: String,
-        parent: Option<AgentId>,
-        resumed: Option<Resumed>,
-    ) -> Result<(), Unavailable> {
-        let agent = reader.agent();
-        let mut inner = self.lock()?;
-        self.health()?;
-        if !inner.writable(agent) || scope.is_cancelled() || inner.attached.contains(&agent) {
-            return Err(Unavailable::Ended);
-        }
-        let node = inner.forest.get(agent).expect("writable agent exists");
-        if node.birth > inner.certified.commit {
-            return Err(Unavailable::Ended);
-        }
-        if agent == node.root {
-            let _ = inner.roots.insert(agent, RootSeal::Live(scope.clone()));
-        }
-        if let Some(sink) = &inner.sink {
-            sink.born(
-                agent,
-                Born {
-                    cursor: inner.written,
-                    through: inner.certified.commit,
-                    name,
-                    parent,
-                    resumed,
-                    reader,
-                },
-            );
-        }
-        let _ = inner.attached.insert(agent);
-        drop(inner);
-        Ok(())
-    }
-
-    pub(super) fn transient(&self, agent: AgentId, event: Transient) {
-        if let Ok(inner) = self.lock()
-            && self.health().is_ok()
-            && inner.attached.contains(&agent)
-            && let Some(sink) = &inner.sink
-        {
-            sink.transient(agent, event);
-        }
-    }
-
-    pub(super) fn last(&self, agent: AgentId) -> Result<u64, Unavailable> {
-        let inner = self.lock()?;
-        self.health()?;
-        inner
-            .forest
-            .get(agent)
-            .map(|node| node.last)
-            .ok_or(Unavailable::Ended)
-    }
-
-    pub(super) fn is_synced(&self, agent: AgentId) -> bool {
-        self.lock().is_ok_and(|inner| {
-            self.health().is_ok()
-                && inner
-                    .forest
-                    .get(agent)
-                    .is_some_and(|node| node.last <= inner.certified.commit)
-        })
-    }
-
-    pub(super) fn sync_through(&self, target: u64) -> Result<(), Unavailable> {
-        #[cfg(test)]
-        let _ = self.sync_count.fetch_add(1, Ordering::Relaxed);
-        self.ensure_synced(target)
-    }
-
-    pub(super) fn ensure_synced(&self, target: u64) -> Result<(), Unavailable> {
-        {
-            let inner = self.lock()?;
-            self.health()?;
-            if target <= inner.certified.commit {
-                return Ok(());
-            }
-        }
-        let lock_syncing = || {
-            self.syncing
-                .lock_strict()
-                .map_err(|torn| self.fail(RecordingStage::Sync, torn.into()))
-        };
-        #[cfg(test)]
-        let mut syncing = lock_syncing()?;
-        #[cfg(not(test))]
-        let syncing = lock_syncing()?;
-        let (captured, file) = {
-            let inner = self.lock()?;
-            self.health()?;
-            if target <= inner.certified.commit {
-                return Ok(());
-            }
-            assert!(
-                target <= inner.written.commit,
-                "cannot certify an unwritten line"
-            );
-            let file = match &inner.storage {
-                Storage::File(file) => Some(file.clone()),
-                Storage::Unpublished => unreachable!("no unpublished lines"),
-                #[cfg(test)]
-                Storage::Fileless(_) => None,
-            };
-            (inner.written, file)
-        };
-        #[cfg(test)]
-        if let Some(before) = syncing.before.take() {
-            before().map_err(|error| self.fail(RecordingStage::Sync, error))?;
-        }
-        if let Some(file) = file {
-            file.sync_data()
-                .map_err(|error| self.fail(RecordingStage::Sync, error))?;
-        }
-        let mut inner = self.lock()?;
-        self.health()?;
-        inner.certified = captured;
-        if let Some(sink) = &inner.sink {
-            sink.synced(captured.commit);
-        }
-        drop(inner);
-        #[cfg(any(test, feature = "test-util"))]
-        if let Some(dir) = &self.dir {
-            crate::crash::certified(dir, captured.commit, captured.end);
-        }
-        drop(syncing);
-        Ok(())
-    }
-
-    pub(super) fn decide(
-        &self,
-        decision: Decision,
-        held: BTreeMap<AgentId, &mut ControlState>,
-        context: Option<&mut Context>,
-        at: Option<u64>,
-    ) -> Result<Vec<(Commit, Option<ControlState>)>, Unavailable> {
-        let line = Line::Decision(decision);
-        self.woken(self.write(held, line.agents(), context, at, |_| Ok(line)))
-    }
-
-    pub(super) fn decide_by(
-        &self,
-        agent: AgentId,
-        build: impl FnOnce(&Pre<'_>) -> Result<Decision, Refusal>,
-        held: BTreeMap<AgentId, &mut ControlState>,
-        context: Option<&mut Context>,
-        at: Option<u64>,
-    ) -> Result<Vec<(Commit, Option<ControlState>)>, Unavailable> {
-        self.woken(self.write(held, vec![agent], context, at, |pre| {
-            build(pre).map(Line::Decision)
-        }))
-    }
-
-    pub(super) fn local(
-        &self,
-        agent: AgentId,
-        rows: NonEmpty<LocalRow>,
-        state: Option<&mut ControlState>,
-        context: Option<&mut Context>,
-        at: Option<u64>,
-    ) -> Result<Commit, Unavailable> {
-        let held = state.map(|state| (agent, state)).into_iter().collect();
-        let line = Line::Local { agent, rows };
-        let mut slices = self.woken(self.write(held, vec![agent], context, at, |_| Ok(line)))?;
-        Ok(slices.pop().expect("a local line has one participant").0)
-    }
-
-    fn woken<T>(&self, result: Result<T, Unavailable>) -> Result<T, Unavailable> {
-        result.inspect_err(|error| {
-            if matches!(error, Unavailable::Failed(_)) {
-                self.wake_cut(None);
-            }
-        })
-    }
-
-    fn next_number(&self, inner: &Inner) -> Result<u64, Unavailable> {
-        inner.written.commit.checked_add(1).ok_or_else(|| {
-            self.latch(
-                RecordingStage::Append,
-                io::Error::other("run line number overflow"),
-            )
-        })
-    }
-
-    /// Build, apply, seal and write one line under the lock. A refusal cuts the
-    /// roots of the `named` agents and of those the line names. Each held
-    /// agent's state steps in place; an agent born on the line returns its
-    /// opened state beside its slice.
-    fn write(
-        &self,
-        mut held: BTreeMap<AgentId, &mut ControlState>,
-        mut named: Vec<AgentId>,
-        context: Option<&mut Context>,
-        at: Option<u64>,
-        build: impl FnOnce(&Pre<'_>) -> Result<Line, Refusal>,
-    ) -> Result<Vec<(Commit, Option<ControlState>)>, Unavailable> {
-        let mut inner = self.lock()?;
-        self.health()?;
-        if inner.sealed {
-            return Err(Unavailable::Ended);
-        }
-        inner.admit(&named)?;
-        let at = at.unwrap_or_else(now_unix_ms);
-        let number = self.next_number(&inner)?;
-        let states: BTreeMap<_, _> = held
-            .iter()
-            .map(|(&id, state)| (id, (**state).clone()))
-            .collect();
-        let pre = Pre {
-            number,
+    /// The state the next line is applied to. `held` are the folds of the
+    /// agents it may touch, `context` the transcript it may read.
+    pub(crate) fn pre<'a>(
+        &'a self,
+        at: u64,
+        held: &'a [(AgentId, &mut ControlState)],
+        context: Option<&'a Context>,
+    ) -> Pre<'a> {
+        Pre {
+            number: self.ledger.written.commit.saturating_add(1),
             stamp: at,
-            forest: &inner.forest,
-            states: &states,
-            context: context.as_deref(),
-        };
-        let line = match build(&pre) {
-            Ok(line) => line,
-            Err(reason) => return Err(self.cut(inner, &named, &reason)),
-        };
-        inner.admit(&line.agents())?;
-        named.extend(line.agents());
-        let stepped = match line.apply(&pre) {
-            Ok(stepped) => stepped,
-            Err(reason) => return Err(self.cut(inner, &named, &reason)),
-        };
-        let body = encode(at, &line)
-            .map_err(|error| self.latch(RecordingStage::Append, io::Error::other(error)))?;
+            forest: &self.ledger.forest,
+            states: held.iter().map(|(id, state)| (*id, &**state)).collect(),
+            context,
+        }
+    }
+
+    /// Apply, seal, check and write `line`, then step the `held` folds and
+    /// `context`, which admits the line's transcript rows. A refusal changes
+    /// nothing.
+    ///
+    /// The founding line publishes the file, so it is durable on return.
+    pub(crate) fn append(
+        &mut self,
+        line: Line,
+        held: &mut [(AgentId, &mut ControlState)],
+        context: Option<&mut Context>,
+        at: u64,
+    ) -> Result<Appended, AppendError> {
+        if self.broken {
+            return Err(AppendError::Broken);
+        }
+        self.try_append(line, held, context, at)
+            .inspect_err(|error| self.broken = matches!(error, AppendError::Failed(_)))
+    }
+
+    fn try_append(
+        &mut self,
+        line: Line,
+        held: &mut [(AgentId, &mut ControlState)],
+        context: Option<&mut Context>,
+        at: u64,
+    ) -> Result<Appended, AppendError> {
+        let failed = |why: &str| AppendError::Failed(io::Error::other(why.to_owned()));
+        let number = self
+            .ledger
+            .written
+            .commit
+            .checked_add(1)
+            .ok_or_else(|| failed("run line number overflow"))?;
+        let mut stepped = line.apply(&self.pre(at, held, context.as_deref()))?;
+        let body =
+            encode(at, &line).map_err(|error| AppendError::Failed(io::Error::other(error)))?;
         let (sum, mut bytes) = enclose(&body);
         bytes.push(b'\n');
-        let start = inner.written.end;
-        let end = start.checked_add(bytes.len() as u64).ok_or_else(|| {
-            self.latch(
-                RecordingStage::Append,
-                io::Error::other("run log byte offset overflow"),
-            )
-        })?;
+        let start = self.ledger.written.end;
+        let end = start
+            .checked_add(bytes.len() as u64)
+            .ok_or_else(|| failed("run log byte offset overflow"))?;
         let line = PhysicalLine {
             number,
             bytes: start..end,
@@ -943,10 +525,8 @@ impl Log {
                 Record::Control(_) | Record::Display(_) | Record::Forensic(_) => None,
             })
             .collect();
-        if let Err(reason) = admit_transcripts(&transcripts, context.as_deref()) {
-            return Err(self.cut(inner, &named, &reason));
-        }
-        self.store(&mut inner, &bytes, &line)?;
+        admit_transcripts(&transcripts, context.as_deref())?;
+        self.store(&bytes).map_err(AppendError::Failed)?;
         if let Some(context) = context {
             for row in transcripts {
                 context
@@ -954,78 +534,35 @@ impl Log {
                     .expect("the context admitted its rows");
             }
         }
-        inner.written = line.cursor();
-        let slices = slices(records, &inner.forest);
-        inner.forest.install(stepped.delta);
-        let mut born = BTreeMap::new();
-        for (agent, state) in stepped.touched {
-            if let Some(held) = held.get_mut(&agent) {
-                **held = state;
-            } else {
-                let _ = born.insert(agent, state);
+        self.ledger.written = line.cursor();
+        let commits = slices(records, &self.ledger.forest);
+        self.ledger.forest.install(stepped.delta);
+        let born = newborn.and_then(|id| stepped.touched.remove(&id));
+        for (agent, state) in held {
+            if let Some(next) = stepped.touched.remove(agent) {
+                **state = next;
             }
         }
-        inner.publish(&slices);
-        drop(inner);
-        Ok(slices
-            .into_iter()
-            .map(|slice| {
-                let state = born.remove(&slice.agent());
-                (slice, state)
-            })
-            .collect())
-    }
-
-    /// A refused line cuts every root it touched, and cancels their work.
-    fn cut(
-        &self,
-        mut inner: MutexGuard<'_, Inner>,
-        named: &[AgentId],
-        reason: &Refusal,
-    ) -> Unavailable {
-        let roots: BTreeSet<_> = named
-            .iter()
-            .filter_map(|&id| inner.forest.get(id).map(|node| node.root))
-            .collect();
-        let refusal = ExarchFailure::Recording(RecordingFailure::Refused(reason.to_string()));
-        let error = ral_core::error::Error::new(Reason::host(&refusal));
-        let failure = Arc::new(Failure {
-            cause: Cause::Refused(error.into()),
-            kind: io::ErrorKind::InvalidData,
-        });
-        let scopes: Vec<_> = roots
-            .iter()
-            .copied()
-            .filter_map(|root| inner.seal_root(root, failure.clone()))
-            .collect();
-        drop(inner);
-        for scope in scopes {
-            scope.cancel(CancelCause::Cancelled);
-        }
-        for root in roots {
-            self.wake_cut(Some(root));
-        }
-        Unavailable::Ended
+        Ok(Appended {
+            number,
+            commits,
+            born,
+        })
     }
 
     /// Put a sealed line where the run keeps its lines.
-    fn store(
-        &self,
-        inner: &mut Inner,
-        bytes: &[u8],
-        line: &PhysicalLine,
-    ) -> Result<(), Unavailable> {
+    fn store(&mut self, bytes: &[u8]) -> io::Result<()> {
         #[cfg(test)]
-        let partial = inner.fail_after.as_mut().map_or(bytes.len(), |remaining| {
+        let partial = self.fail_after.as_mut().map_or(bytes.len(), |remaining| {
             let limit = bytes.len().min(*remaining);
             *remaining -= limit;
             limit
         });
         #[cfg(not(test))]
         let partial = bytes.len();
-        match &mut inner.storage {
+        match &mut self.storage {
             Storage::Unpublished => {
-                let dir = self.dir.as_ref().expect("founding has a held directory");
+                let dir = self.dir.as_ref().expect("a founding log has a directory");
                 #[cfg(not(any(test, feature = "test-util")))]
                 let publication = dir.publish(RECORD, bytes, Visibility::Private);
                 #[cfg(any(test, feature = "test-util"))]
@@ -1034,123 +571,112 @@ impl Log {
                     || crate::crash::hit(crate::crash::Point::FoundPublished),
                     || dir.publish(RECORD, bytes, Visibility::Private),
                 );
-                let file = publication
-                    .map_err(|error| self.latch(RecordingStage::Append, error.into()))?;
-                inner.storage = Storage::File(Arc::new(file));
-                inner.certified = line.cursor();
-                #[cfg(any(test, feature = "test-util"))]
-                crate::crash::certified(dir, line.number, line.bytes.end);
-                #[cfg(test)]
-                let _ = self.sync_count.fetch_add(1, Ordering::Relaxed);
+                self.storage = Storage::File(Arc::new(publication?));
+                Ok(())
             }
             Storage::File(file) => {
                 let mut writer = &**file;
-                writer
-                    .write_all(&bytes[..partial])
-                    .and_then(|()| {
-                        if partial == bytes.len() {
-                            Ok(())
-                        } else {
-                            Err(io::Error::new(
-                                io::ErrorKind::StorageFull,
-                                "injected record write failure",
-                            ))
-                        }
-                    })
-                    .map_err(|error| self.latch(RecordingStage::Append, error))?;
+                writer.write_all(&bytes[..partial])?;
+                if partial == bytes.len() {
+                    Ok(())
+                } else {
+                    Err(io::Error::new(
+                        io::ErrorKind::StorageFull,
+                        "injected record write failure",
+                    ))
+                }
             }
             #[cfg(test)]
-            Storage::Fileless(lines) => lines.push(line.clone()),
+            Storage::Fileless(image) => {
+                image.extend_from_slice(bytes);
+                Ok(())
+            }
         }
-        Ok(())
     }
 
-    /// `agent`'s state as replaying the run's lines gives it.
-    #[cfg(test)]
-    pub(super) fn replayed(&self, agent: AgentId) -> ControlState {
-        let (end, memory) = {
-            let inner = self.lock().expect("append lock intact");
-            let memory = match &inner.storage {
-                Storage::Fileless(lines) => lines.clone(),
-                Storage::Unpublished | Storage::File(_) => Vec::new(),
-            };
-            (inner.written.end, memory)
-        };
-        let lines = self.dir.as_ref().map_or(memory, |dir| {
-            read_lines(
-                dir.open(RECORD).expect("the run log opens"),
-                &dir.path().join(RECORD),
-                Cursor::start(),
+    /// A fresh agent ID.
+    pub(crate) fn allocate(&mut self) -> Result<AgentId, Refusal> {
+        let number = self.ledger.written.commit.saturating_add(1);
+        self.ledger
+            .forest
+            .allocate()
+            .ok_or_else(|| Refusal::at(Seq::new(number, 0), "run agent ID space exhausted"))
+    }
+
+    pub(crate) fn written(&self) -> Cursor {
+        self.ledger.written
+    }
+
+    pub(crate) fn node(&self, agent: AgentId) -> Option<&Node> {
+        self.ledger.forest.get(agent)
+    }
+
+    /// `agent` and its open descendants.
+    pub(crate) fn subtree(&self, agent: AgentId) -> Vec<AgentId> {
+        self.ledger.forest.subtree(agent)
+    }
+
+    /// Where the run is kept, unless it is kept in memory.
+    pub(crate) fn dir(&self) -> Option<&OwnDir> {
+        self.dir.as_ref()
+    }
+
+    /// The file to sync, so that a sync need not hold the log. A log that has
+    /// published nothing, or is kept in memory, has none.
+    pub(crate) fn sync_handle(&self) -> Option<Arc<File>> {
+        if let Storage::File(file) = &self.storage {
+            Some(Arc::clone(file))
+        } else {
+            None
+        }
+    }
+
+    /// The written lines past `from`.
+    fn lines(&self, from: Cursor) -> io::Result<Lines> {
+        let end = self.ledger.written.end;
+        Ok(match &self.storage {
+            Storage::Unpublished => Box::new(std::iter::empty()),
+            Storage::File(_) => {
+                let dir = self
+                    .dir
+                    .as_ref()
+                    .expect("a log with a file has a directory");
+                Box::new(read_lines(
+                    dir.open(RECORD)?,
+                    &dir.path().join(RECORD),
+                    from,
+                    end,
+                )?)
+            }
+            #[cfg(test)]
+            Storage::Fileless(image) => Box::new(read_lines(
+                io::Cursor::new(image.clone()),
+                &PathBuf::from(RECORD),
+                from,
                 end,
-            )
-            .expect("the run log reads")
-            .map(|line| line.map_err(io::Error::from).expect("a sealed line"))
-            .collect()
-        });
-        let mut forest = Forest::default();
-        let mut states = BTreeMap::<AgentId, ControlState>::new();
-        for line in &lines {
-            let stepped = line
-                .line
-                .apply(&Pre {
-                    number: line.number,
-                    stamp: line.at_unix_ms,
-                    forest: &forest,
-                    states: &states,
-                    context: None,
-                })
-                .expect("the run holds lines that apply");
-            forest.install(stepped.delta);
-            states.extend(stepped.touched);
-        }
-        states.remove(&agent).expect("the run births the agent")
+            )?),
+        })
     }
 
-    pub(super) fn since(
+    /// `agent`'s slices of the lines past `after`, up to line `until`;
+    /// `last_agent` is the line of its latest slice before them.
+    pub(crate) fn since(
         &self,
         agent: AgentId,
         after: Option<Cursor>,
         last_agent: u64,
         until: Option<u64>,
-    ) -> io::Result<(u64, impl Iterator<Item = ReadStep> + use<>)> {
+    ) -> io::Result<impl Iterator<Item = ReadStep> + use<>> {
         let from = after.unwrap_or_else(Cursor::start);
-        let inner = self.lock()?;
-        self.health()?;
-        let through = inner.certified.commit;
-        let end = inner.written.end;
-        let limit = until.map_or(inner.written.commit, |line| line.min(inner.written.commit));
-        #[cfg(test)]
-        let memory = match &inner.storage {
-            Storage::Fileless(lines) => lines
-                .iter()
-                .filter(|line| {
-                    let c = line.cursor().commit;
-                    from.commit < c && c <= limit
-                })
-                .cloned()
-                .map(Ok)
-                .collect::<Vec<_>>(),
-            Storage::Unpublished | Storage::File(_) => Vec::new(),
-        };
-        #[cfg(not(test))]
-        let memory = std::iter::empty();
-        drop(inner);
-        let disk = self
-            .dir
-            .as_ref()
-            .filter(|_| from.commit < limit)
-            .map(|dir| {
-                read_lines(dir.open(RECORD)?, &dir.path().join(RECORD), from, end).map(|lines| {
-                    (from.commit..limit)
-                        .zip(lines)
-                        .map(|(_, r)| r.map_err(io::Error::from))
-                })
-            })
+        let written = self.ledger.written.commit;
+        let limit = until.map_or(written, |line| line.min(written));
+        let lines = (from.commit < limit)
+            .then(|| self.lines(from))
             .transpose()?;
         let mut prev = last_agent;
-        Ok((
-            through,
-            disk.into_iter().flatten().chain(memory).map(move |line| {
+        Ok((from.commit..limit)
+            .zip(lines.into_iter().flatten())
+            .map(move |(_, line)| {
                 let line = line?;
                 let cursor = line.cursor();
                 let slice = (cursor.commit > prev)
@@ -1160,27 +686,21 @@ impl Log {
                     prev = cursor.commit;
                 }
                 Ok((cursor, slice))
-            }),
-        ))
+            }))
     }
 
-    pub(super) fn snapshot(&self, agent: AgentId) -> io::Result<Snapshot> {
-        let inner = self.lock()?;
-        self.health()?;
-        let certified = inner.certified;
-        if inner
-            .forest
-            .get(agent)
+    /// `agent`'s records through `certified`, once its latest line is among them.
+    pub(crate) fn snapshot(&self, agent: AgentId, certified: Cursor) -> io::Result<Snapshot> {
+        if self
+            .node(agent)
             .is_none_or(|node| node.last > certified.commit)
         {
             return Err(io::Error::other(
                 "this agent's transcript is not synced yet; wait for its next boundary, then retry /export",
             ));
         }
-        drop(inner);
         let dir = self
-            .dir
-            .as_ref()
+            .dir()
             .ok_or_else(|| io::Error::other("no record file is available"))?;
         Ok(Snapshot::bounded(
             dir.open(RECORD)?,
@@ -1190,35 +710,33 @@ impl Log {
         ))
     }
 
+    /// `agent`'s state as replaying the run's lines gives it.
     #[cfg(test)]
-    pub(super) fn sync_count(&self) -> u64 {
-        self.sync_count.load(Ordering::Relaxed)
+    pub(crate) fn replayed(&self, agent: AgentId) -> ControlState {
+        let mut forest = Forest::default();
+        let mut states = BTreeMap::<AgentId, ControlState>::new();
+        for line in self.lines(Cursor::start()).expect("the run log reads") {
+            let line = line.map_err(io::Error::from).expect("a sealed line");
+            let stepped = line
+                .line
+                .apply(&Pre {
+                    number: line.number,
+                    stamp: line.at_unix_ms,
+                    forest: &forest,
+                    states: states.iter().map(|(&id, state)| (id, state)).collect(),
+                    context: None,
+                })
+                .expect("the run holds lines that apply");
+            forest.install(stepped.delta);
+            states.extend(stepped.touched);
+        }
+        states.remove(&agent).expect("the run births the agent")
     }
 
+    /// Let only `bytes` more reach the file.
     #[cfg(test)]
-    pub(super) fn before_sync(&self, before: impl FnOnce() -> io::Result<()> + Send + 'static) {
-        self.syncing.lock_strict().expect("sync lock intact").before = Some(Box::new(before));
-    }
-
-    #[cfg(test)]
-    pub(super) fn assert_synced_through(&self, commit: u64) {
-        assert!(self.lock().expect("append lock intact").certified.commit >= commit);
-    }
-
-    #[cfg(test)]
-    pub(super) fn fail_after(&self, bytes: usize) {
-        self.lock().expect("append lock intact").fail_after = Some(bytes);
-    }
-
-    #[cfg(test)]
-    pub(super) fn poison_append(&self) {
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _guard = self.lock().expect("append lock intact");
-                panic!("injected append-lock poison");
-            }))
-            .is_err()
-        );
+    pub(crate) fn fail_after(&mut self, bytes: usize) {
+        self.fail_after = Some(bytes);
     }
 }
 

@@ -6,14 +6,14 @@ use crate::agent::fleet::{Fleet, Name, Unborn};
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{Admission, Agent, LaunchConfig, LaunchEngine, Prompt, TestLaunch, WireLaunch};
 use crate::bus::{
-    AgentAddress, AgentIdentity, AgentMailbox, FleetBus, Input, Lease, Next, Then, Unit,
+    AgentAddress, AgentIdentity, AgentLog, AgentMailbox, FleetBus, Input, Lease, Next, Then, Unit,
 };
 use crate::host::Host;
 use crate::provider::Toolset;
 use crate::provider::scripted::Script;
 use crate::provider::{Provider, ToolCall};
 use crate::record::{
-    AgentLog, Cause, Forensic, Lineage, LocalControl, Memory, NonEmpty, PostId, Started, Voice,
+    Cause, Forensic, Lineage, LocalControl, Memory, NonEmpty, PostId, Started, Voice,
 };
 use ral_core::Runtime;
 use ral_core::Shell;
@@ -294,7 +294,7 @@ pub(crate) fn test_agent(fleet: &Arc<Fleet>, spec: TestAgentSpec) -> Result<Test
     .expect("a synthetic agent's head records");
     fleet
         .log
-        .sync_through(commit.number())
+        .certify(commit.number())
         .expect("fixture head certifies");
     let mailbox = mailbox.expect("fixture was bound");
     let address = mailbox.address();
@@ -682,7 +682,7 @@ fn bind_fixture(
     fleet: &Arc<Fleet>,
     (actor, context): (&AgentAddress, &mut crate::record::context::Context),
     mut prepared: PreparedAgent,
-    inheritance: Option<(crate::record::Inherited, crate::record::InheritanceSeeds)>,
+    inheritance: Option<(crate::record::Inherited, crate::bus::InheritanceSeeds)>,
     task: Option<crate::bus::AgentMessage>,
     take: Option<PostId>,
 ) -> Result<Agent, crate::record::Unavailable> {
@@ -717,7 +717,7 @@ fn bind_fixture(
             owner = Some(prepared.assemble(fleet.clone(), parent, log, state, initial));
         },
     )?;
-    fleet.log.sync_through(commit.number())?;
+    fleet.log.certify(commit.number())?;
     let mut owner = owner.expect("test fixture binds");
     attach(&owner);
     prepared.engine.install(owner.address(), 0);

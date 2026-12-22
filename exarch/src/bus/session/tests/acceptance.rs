@@ -1,15 +1,14 @@
 use super::*;
+use crate::bus::{InheritanceSeeds, Publisher};
 use crate::provider::Usage;
-use crate::record::decision::Pre;
-use crate::record::forest::End;
 use crate::record::tests::pending_post;
 use crate::record::{
-    Authored, BlockKind, Blocks, Born, Burst, Delta, Forest, InheritanceSeeds, Line, LocalControl,
-    LocalPost, LocalRow, LocalSender, LocalTranscript, Presentation, Publish, Refusal, Schedule,
-    ScheduleOrigin, Sum, Transient,
+    Authored, BlockKind, Blocks, Burst, Delta, End, Forest, Line, LocalControl, LocalPost,
+    LocalRow, LocalSender, LocalTranscript, Pre, Presentation, Refusal, Schedule, ScheduleOrigin,
+    Sum,
 };
 use genai::chat::Binary;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 fn raw_append(dir: &OwnDir, bytes: &[u8]) {
     dir.append(RECORD).unwrap().write_all(bytes).unwrap();
@@ -24,23 +23,26 @@ fn raw_record(dir: &OwnDir, line: &Line) {
 fn post_for(log: &AgentLog, state: &mut ControlState, sender: LocalSender, text: &str) -> PostId {
     let line = log
         .seam()
-        .commit_to(
-            state,
-            NonEmpty::one(LocalControl::Posted(LocalPost {
-                sender,
-                text: text.into(),
-            })),
-            Vec::new(),
+        .local(
+            rows_of(
+                NonEmpty::one(LocalControl::Posted(LocalPost {
+                    sender,
+                    text: text.into(),
+                })),
+                [],
+            ),
+            Some(state),
+            None,
             None,
         )
         .unwrap();
     PostId::of(&line)
 }
 
-fn stage_prompt(run: &RunLog, id: AgentId, state: &mut ControlState, text: &str) -> PostId {
+fn stage_prompt(run: &Arc<Run>, id: AgentId, state: &mut ControlState, text: &str) -> PostId {
     let stage = Decision::Stage(NonEmpty::one((id, SeedKind::Prompt, text.into())));
-    let mut slices = run.decide(stage, [(id, state)], None, None).unwrap();
-    PostId::of(&slices.pop().unwrap().0)
+    let mut appended = run.decide(stage, [(id, state)], None, None).unwrap();
+    PostId::of(&appended.commits.pop().unwrap())
 }
 
 #[test]
@@ -64,12 +66,15 @@ fn live_slices_and_blocks_match_the_scanned_prefix() {
     );
     drop(
         root.seam()
-            .commit_to(
-                &mut state,
-                NonEmpty::one(LocalControl::Taken {
-                    posts: NonEmpty::one(post),
-                }),
-                Vec::new(),
+            .local(
+                rows_of(
+                    NonEmpty::one(LocalControl::Taken {
+                        posts: NonEmpty::one(post),
+                    }),
+                    [],
+                ),
+                Some(&mut state),
+                None,
                 None,
             )
             .unwrap(),
@@ -232,12 +237,15 @@ fn recovery_pays_a_helper_once_and_imports_its_report_in_the_parent() {
     drop(
         child
             .seam()
-            .commit_to(
-                control,
-                NonEmpty::one(LocalControl::Taken {
-                    posts: NonEmpty::one(task),
-                }),
-                Vec::new(),
+            .local(
+                rows_of(
+                    NonEmpty::one(LocalControl::Taken {
+                        posts: NonEmpty::one(task),
+                    }),
+                    [],
+                ),
+                Some(control),
+                None,
                 None,
             )
             .unwrap(),
@@ -341,7 +349,12 @@ fn read_only_admission_leaves_seed_and_booking_intact() {
     };
     drop(
         log.seam()
-            .commit_to(&mut state, NonEmpty::one(first), Vec::new(), None)
+            .local(
+                rows_of(NonEmpty::one(first), []),
+                Some(&mut state),
+                None,
+                None,
+            )
             .unwrap(),
     );
     let dir = log.context().run_dir();
@@ -374,13 +387,16 @@ fn recovery_discards_a_spent_reset_wakeup_but_imports_one_missed_booking() {
     ] {
         drop(
             root.seam()
-                .commit_to(
-                    &mut state,
-                    NonEmpty::one(LocalControl::Scheduled {
-                        label: label.into(),
-                        schedule: booking,
-                    }),
-                    Vec::new(),
+                .local(
+                    rows_of(
+                        NonEmpty::one(LocalControl::Scheduled {
+                            label: label.into(),
+                            schedule: booking,
+                        }),
+                        [],
+                    ),
+                    Some(&mut state),
+                    None,
                     None,
                 )
                 .unwrap(),
@@ -469,7 +485,7 @@ fn closing_a_helper_in_flight_patches_its_resident_call_without_a_result() {
             None,
         )
         .unwrap();
-    let [(child_slice, _), (root_slice, _)] = slices.as_slice() else {
+    let [child_slice, root_slice] = slices.commits.as_slice() else {
         panic!("two slices")
     };
     assert_eq!(
@@ -522,13 +538,16 @@ fn recovery_preserves_narrowing_and_only_records_a_changed_system() {
     let (log, mut state) = founding(&dir, "same", RecordedGrants::default());
     drop(
         log.seam()
-            .commit_to(
-                &mut state,
-                NonEmpty::one(LocalControl::WindowNarrowed {
-                    model: "model".into(),
-                    context_window: 100,
-                }),
-                Vec::new(),
+            .local(
+                rows_of(
+                    NonEmpty::one(LocalControl::WindowNarrowed {
+                        model: "model".into(),
+                        context_window: 100,
+                    }),
+                    [],
+                ),
+                Some(&mut state),
+                None,
                 None,
             )
             .unwrap(),
@@ -625,26 +644,13 @@ fn imported_binary_reads_are_total_metadata_and_grep_never_reads_payloads() {
     check(&read_context(&log));
 }
 
-/// Totals the usage the writer publishes.
-struct Meter(Arc<Mutex<Usage>>);
-
-impl Publish for Meter {
-    fn born(&self, _: AgentId, _: Born) {}
-    fn commit(&self, _: NonEmpty<Commit>) {}
-    fn synced(&self, _: u64) {}
-    fn transient(&self, _: AgentId, _: Transient) {}
-    fn usage(&self, usage: Usage) {
-        *self.0.lock().unwrap() += usage;
-    }
-}
-
 /// A run being written, beside everything its writer keeps in memory.
 struct Live {
     dir: TestDir,
-    run: RunLog,
+    run: Arc<Run>,
     states: BTreeMap<AgentId, ControlState>,
     logs: BTreeMap<AgentId, AgentLog>,
-    meter: Arc<Mutex<Usage>>,
+    publisher: Arc<Publisher>,
     lines: u64,
     /// The scanned forest after the last line.
     forest: Forest,
@@ -704,12 +710,12 @@ fn assert_same_context(who: AgentId, live: &Context, scanned: &Context) {
 impl Live {
     fn found() -> Self {
         let dir = fixture_dir("scan-parity-every-variant");
-        let meter = Arc::new(Mutex::new(Usage::default()));
+        let publisher = FleetBus::session().0;
         let started = started_as(Lineage::Found { resumable: true }, "main");
-        let (run, state, birth) = RunLog::found(
+        let (run, state, birth) = Run::found(
             &dir,
             &SessionScope::default(),
-            Box::new(Meter(Arc::clone(&meter))),
+            Arc::clone(&publisher),
             started.clone(),
             "sys".into(),
         )
@@ -720,7 +726,7 @@ impl Live {
             logs: BTreeMap::from([(root.id(), root)]),
             dir,
             run,
-            meter,
+            publisher,
             lines: 0,
             forest: Forest::default(),
         };
@@ -769,7 +775,7 @@ impl Live {
         }
         assert_eq!(
             format!("{:?}", tree.usage),
-            format!("{:?}", *self.meter.lock().unwrap()),
+            format!("{:?}", self.publisher.meter().total()),
             "usage after line {}",
             self.lines
         );
@@ -821,9 +827,10 @@ impl Live {
             .run
             .decide_by(agent, build, held, context, Some(AT))
             .unwrap();
-        for (commit, born) in written {
+        let mut born = written.born;
+        for commit in written.commits {
             self.assert_prev(&commit);
-            if let Some(state) = born {
+            if let Some(state) = born.take_if(|_| !self.states.contains_key(&commit.agent())) {
                 let agent = commit.agent();
                 let Record::Control(Control::SessionStarted(started)) =
                     commit.records().first.value()
@@ -848,10 +855,10 @@ impl Live {
         let commit = self
             .run
             .emitter(agent)
-            .commit_to(
-                self.states.get_mut(&agent).unwrap(),
-                NonEmpty::one(control),
-                Vec::new(),
+            .local(
+                rows_of(NonEmpty::one(control), []),
+                Some(self.states.get_mut(&agent).unwrap()),
+                None,
                 None,
             )
             .unwrap();

@@ -43,10 +43,10 @@ pub(crate) use shell::Evaluated;
 use crate::agent::engine::Engine;
 use crate::agent::fleet::{Fleet, Name};
 use crate::agent::nursery::Nursery;
-use crate::bus::{AgentAddress, AgentMailbox};
+use crate::bus::{AgentAddress, AgentLog, AgentMailbox};
 use crate::card::Card;
 use crate::provider::Provider;
-use crate::record::{AgentId, AgentLog};
+use crate::record::AgentId;
 use crate::schedule::ScheduleRegistry;
 use ral_core::carrier::Disconnect;
 use ral_core::data::FOValue;
@@ -129,7 +129,7 @@ impl Agent {
     pub fn run_dir(&self) -> &OwnDir {
         self.fleet.launch.run_dir()
     }
-    pub(crate) fn seam(&self) -> &crate::record::Emitter {
+    pub(crate) fn seam(&self) -> &crate::bus::Emitter {
         self.body.log.seam()
     }
     pub(crate) fn live_engine(&self) -> Option<&Engine> {

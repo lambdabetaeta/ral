@@ -4,8 +4,9 @@ use super::*;
 use crate::agent::Prompt;
 use crate::agent::outcome::Outcome;
 use crate::agent::testkit::*;
+use crate::bus::Uncommitted;
 use crate::provider::scripted::{Reply, Script};
-use crate::record::{Record, Transcript, Uncommitted, Voice};
+use crate::record::{Record, Transcript, Voice};
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::process::SessionScope;
 use ral_core::shell::runtime::{Mooring, Settled};
@@ -118,7 +119,8 @@ fn dispatch_certifies_the_tool_call_and_refuses_on_sync_failure() {
 
 #[test]
 fn a_cut_during_dispatch_certification_does_not_admit_the_shell_effect() {
-    use crate::record::{Cause, Unavailable, commits_after};
+    use crate::bus::commits_after;
+    use crate::record::{Cause, Unavailable};
 
     let mut session = Agent::for_test("system").unwrap();
     let dir = ral_core::own::OwnDir::for_test("sealed-dispatch").unwrap();
