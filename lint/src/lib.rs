@@ -387,38 +387,44 @@ impl VisitMut for StripDocs {
     }
 }
 
-/// Parses Rust source text and drops every node gated by a test-only `#[cfg]`.
+/// Parses Rust source text, dropping its docs and every node gated by a
+/// test-only `#[cfg]`. Spans keep their lines.
+///
+/// # Errors
+/// If `src` does not parse as valid Rust.
+pub fn parse_production(src: &str) -> syn::Result<syn::File> {
+    let mut file = syn::parse_file(src)?;
+    PruneTestCfg.visit_file_mut(&mut file);
+    StripDocs.visit_file_mut(&mut file);
+    Ok(file)
+}
+
+/// The production tokens of the source text `src`.
 ///
 /// # Panics
 /// If `src` does not parse as valid Rust.
-pub fn parse_production_str(src: &str) -> syn::File {
-    let mut file = syn::parse_file(src).unwrap_or_else(|e| panic!("parse source: {e}"));
-    PruneTestCfg.visit_file_mut(&mut file);
-    file
+pub fn production_tokens(src: &str) -> TokenStream {
+    parse_production(src)
+        .unwrap_or_else(|e| panic!("parse source: {e}"))
+        .into_token_stream()
 }
 
-/// Reads and parses `path`, dropping every node gated by a test-only `#[cfg]`.
-///
-/// # Panics
-/// If `path` cannot be read or does not parse as valid Rust.
-pub fn parse_production(path: &Path) -> syn::File {
+fn read_production(path: &Path) -> syn::File {
     let text =
         std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    let mut file =
-        syn::parse_file(&text).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()));
-    PruneTestCfg.visit_file_mut(&mut file);
-    file
-}
-
-/// Real Rust tokens of `file` with `#[doc = ...]` attributes stripped and
-/// 1-based line spans preserved (zero comments, intact string literals).
-pub fn production_tokens(file: &syn::File) -> TokenStream {
-    let mut stripped = file.clone();
-    StripDocs.visit_file_mut(&mut stripped);
-    stripped.to_token_stream()
+    parse_production(&text).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()))
 }
 
 // ── Crate module tree & dependency graph ──────────────────────────────
+
+/// A source file reached through a crate's `mod` tree.
+pub struct ProductionFile {
+    /// Its top-level module; `lib` for the crate root.
+    pub module: String,
+    pub path: PathBuf,
+    /// As [`parse_production`] leaves it.
+    pub ast: syn::File,
+}
 
 struct LoadedUnit {
     top_module: String,
@@ -437,7 +443,7 @@ struct CrateWalk {
     modules: BTreeSet<String>,
     root_names: BTreeMap<String, String>,
     root_faults: Vec<RootRef>,
-    files: Vec<(String, PathBuf)>,
+    files: Vec<ProductionFile>,
     seen_files: BTreeSet<PathBuf>,
     units: Vec<LoadedUnit>,
 }
@@ -581,14 +587,13 @@ impl CrateWalk {
             .parent()
             .unwrap_or_else(|| panic!("crate root {} has no parent", crate_root.display()))
             .to_path_buf();
-        let mut root_ast = parse_production(crate_root);
-        StripDocs.visit_file_mut(&mut root_ast);
+        let root_ast = read_production(crate_root);
 
         let mut walk = Self {
             modules: BTreeSet::from(["lib".to_owned()]),
             root_names: BTreeMap::new(),
             root_faults: Vec::new(),
-            files: vec![("lib".to_owned(), crate_root.to_path_buf())],
+            files: Vec::new(),
             seen_files: BTreeSet::from([crate_root.to_path_buf()]),
             units: Vec::new(),
         };
@@ -610,6 +615,11 @@ impl CrateWalk {
             }
         }
         walk.root_names.extend(reexports);
+        walk.files.push(ProductionFile {
+            module: "lib".to_owned(),
+            path: crate_root.to_path_buf(),
+            ast: root_ast,
+        });
         walk
     }
 
@@ -654,11 +664,7 @@ impl CrateWalk {
                     } else {
                         let (next_file, next_child_dir, next_path_dir) =
                             resolve_external_mod(file, &mod_name, &m.attrs, child_dir, path_dir);
-                        if self.seen_files.insert(next_file.clone()) {
-                            self.files.push((child_top.to_owned(), next_file.clone()));
-                        }
-                        let mut child_ast = parse_production(&next_file);
-                        StripDocs.visit_file_mut(&mut child_ast);
+                        let child_ast = read_production(&next_file);
                         self.walk_items(
                             &child_ast.items,
                             child_top,
@@ -667,6 +673,13 @@ impl CrateWalk {
                             &next_child_dir,
                             &next_path_dir,
                         );
+                        if self.seen_files.insert(next_file.clone()) {
+                            self.files.push(ProductionFile {
+                                module: child_top.to_owned(),
+                                path: next_file,
+                                ast: child_ast,
+                            });
+                        }
                     }
                 }
                 syn::Item::Macro(m) => {
@@ -916,14 +929,14 @@ fn record_root_ref(
 }
 
 /// Every production source file reached through the `mod` tree of `crate_root`
-/// (`lib.rs` or `main.rs`), paired with its top-level module name.
+/// (`lib.rs` or `main.rs`).
 ///
-/// The crate root is named `lib`. Test-only modules are skipped without opening
+/// Test-only modules are skipped without opening
 /// them, and `include!` invocations are ignored.
 ///
 /// # Panics
 /// If any reachable source file is missing, unreadable, or fails to parse.
-pub fn production_files(crate_root: &Path) -> Vec<(String, PathBuf)> {
+pub fn production_files(crate_root: &Path) -> Vec<ProductionFile> {
     CrateWalk::load(crate_root).files
 }
 
@@ -1064,6 +1077,10 @@ mod tests {
         dir
     }
 
+    fn graph_of(tmp: &TempDir) -> Graph {
+        crate_graph(&tmp.path().join("src/lib.rs"))
+    }
+
     fn idents_of(tokens: TokenStream) -> Vec<(usize, String)> {
         fn go(tokens: TokenStream, out: &mut Vec<(usize, String)>) {
             for tt in tokens {
@@ -1172,7 +1189,7 @@ mod tests {
                 fn drop_impl(&self) {}
             }
         "#;
-        let tokens = production_tokens(&parse_production_str(src));
+        let tokens = production_tokens(src);
         let names: Vec<String> = idents_of(tokens).into_iter().map(|(_, n)| n).collect();
         for kept in ["keep_field", "Keep", "keep_trait", "keep_impl"] {
             assert!(names.iter().any(|n| n == kept), "missing `{kept}`");
@@ -1194,29 +1211,6 @@ mod tests {
     }
 
     #[test]
-    fn production_items_after_inline_cfg_test_mod_are_preserved() {
-        let tmp = temp_crate(&[
-            ("src/lib.rs", "pub mod a;\npub mod b;\n"),
-            ("src/b.rs", "pub fn target() {}\n"),
-            (
-                "src/a.rs",
-                r"
-                #[cfg(test)]
-                mod tests {
-                    use crate::nope_in_test;
-                }
-
-                pub fn after_tests() {
-                    crate::b::target();
-                }
-                ",
-            ),
-        ]);
-        let g = crate_graph(&tmp.path().join("src/lib.rs"));
-        assert!(g["a"].contains_key("b"), "graph: {g:?}");
-    }
-
-    #[test]
     fn url_in_string_literal_and_comments_are_handled_by_lexer() {
         let src = r#"
             /// Doc comment mentioning `crate::nope` and `Shell`
@@ -1226,7 +1220,7 @@ mod tests {
                 url
             }
         "#;
-        let tokens = production_tokens(&parse_production_str(src));
+        let tokens = production_tokens(src);
         let rendered = tokens.to_string();
         assert!(
             rendered.contains("\"https://example.com/a/b\""),
@@ -1242,13 +1236,16 @@ mod tests {
             "line span wrong: {idents:?}"
         );
 
-        // Old `split_once("//")` truncated code after `"https://..."` on the same line.
         let tmp = temp_crate(&[
             ("src/lib.rs", "pub mod a;\npub mod b;\n"),
             ("src/b.rs", "pub fn target() {}\n"),
             (
                 "src/a.rs",
                 r#"
+                #[cfg(test)]
+                mod tests {
+                    use crate::nope_in_test;
+                }
                 pub fn f() {
                     let _ = "https://example.com"; crate::b::target(); // crate::nope
                     /* crate::nope */
@@ -1257,7 +1254,7 @@ mod tests {
                 "#,
             ),
         ]);
-        let g = crate_graph(&tmp.path().join("src/lib.rs"));
+        let g = graph_of(&tmp);
         assert!(g["a"].contains_key("b"), "graph: {g:?}");
     }
 
@@ -1289,7 +1286,7 @@ mod tests {
                 ",
             ),
         ]);
-        let g = crate_graph(&tmp.path().join("src/lib.rs"));
+        let g = graph_of(&tmp);
         assert!(g["a"].contains_key("b"), "graph: {g:?}");
         assert!(g["a"].contains_key("c"), "graph: {g:?}");
         assert!(!g["a"].contains_key("a"), "self-edge in graph: {g:?}");
@@ -1318,7 +1315,7 @@ mod tests {
                 ",
             ),
         ]);
-        let g = crate_graph(&tmp.path().join("src/lib.rs"));
+        let g = graph_of(&tmp);
         assert!(g["lower"].contains_key("upper"), "graph: {g:?}");
     }
 
@@ -1344,7 +1341,7 @@ mod tests {
                 "pub fn f() { crate::exported!(helper); }\n",
             ),
         ]);
-        let g = crate_graph(&tmp.path().join("src/lib.rs"));
+        let g = graph_of(&tmp);
         assert!(g["caller"].contains_key("macros"), "graph: {g:?}");
         assert!(g["macros"].is_empty(), "graph: {g:?}");
     }
@@ -1374,145 +1371,57 @@ mod tests {
             ),
             ("src/custom_sub.rs", "use crate::b::f;\n"),
         ]);
-        let g = crate_graph(&tmp.path().join("src/lib.rs"));
+        let g = graph_of(&tmp);
         assert!(g["a"].contains_key("b"), "graph: {g:?}");
         assert!(g.contains_key("generated"), "graph: {g:?}");
         assert!(!g.contains_key("nonexistent_test_mod"), "graph: {g:?}");
     }
 
     #[test]
-    #[should_panic(expected = "unresolvable root path `crate::nope`")]
-    fn unresolvable_crate_path_panics() {
-        let tmp = temp_crate(&[
-            ("src/lib.rs", "pub mod a;\n"),
-            ("src/a.rs", "use crate::nope::Missing;\n"),
-        ]);
-        let _ = crate_graph(&tmp.path().join("src/lib.rs"));
-    }
-
-    #[test]
-    #[should_panic(expected = "root-reaching glob import at a.rs:1")]
-    fn crate_glob_panics() {
-        let tmp = temp_crate(&[
-            ("src/lib.rs", "pub mod a;\npub mod b;\n"),
-            ("src/b.rs", ""),
-            ("src/a.rs", "use crate::*;\n"),
-        ]);
-        let _ = crate_graph(&tmp.path().join("src/lib.rs"));
-    }
-
-    #[test]
-    #[should_panic(expected = "crate root alias at a.rs:1")]
-    fn crate_alias_panics() {
-        let tmp = temp_crate(&[
-            ("src/lib.rs", "pub mod a;\npub mod b;\n"),
-            ("src/b.rs", ""),
-            ("src/a.rs", "use crate as root;\n"),
-        ]);
-        let _ = crate_graph(&tmp.path().join("src/lib.rs"));
-    }
-
-    #[test]
-    #[should_panic(expected = "root-reaching glob import at a.rs:1")]
-    fn root_reaching_super_glob_panics() {
-        let tmp = temp_crate(&[
-            ("src/lib.rs", "pub mod a;\npub mod b;\n"),
-            ("src/b.rs", ""),
-            ("src/a.rs", "use super::*;\n"),
-        ]);
-        let _ = crate_graph(&tmp.path().join("src/lib.rs"));
-    }
-
-    #[test]
-    #[should_panic(expected = "crate root alias at a.rs:1")]
-    fn root_reaching_super_alias_panics() {
-        let tmp = temp_crate(&[
-            ("src/lib.rs", "pub mod a;\npub mod b;\n"),
-            ("src/b.rs", ""),
-            ("src/a.rs", "use super as root;\n"),
-        ]);
-        let _ = crate_graph(&tmp.path().join("src/lib.rs"));
-    }
-
-    #[test]
-    fn nested_root_globs_and_aliases_panic_while_non_root_super_is_allowed() {
-        let rejected = [
-            (
-                "src/lib.rs",
-                "pub mod a;\npub mod b;\n",
-                "use crate::{b, *};\n",
-                "root-reaching glob import at a.rs:1",
-            ),
-            (
-                "src/lib.rs",
-                "pub mod a;\npub mod b;\n",
-                "use crate::{self as root};\n",
-                "crate root alias at a.rs:1",
-            ),
-            (
-                "src/lib.rs",
-                "pub mod a;\npub mod b;\n",
-                "mod child {\n    use super::super::*;\n}\n",
-                "root-reaching glob import at a.rs:2",
-            ),
-            (
-                "src/lib.rs",
-                "pub mod a;\npub mod b;\n",
-                "mod child {\n    use super::super as root;\n}\n",
-                "crate root alias at a.rs:2",
-            ),
-            (
-                "src/lib.rs",
-                "pub mod a;\npub mod b;\n",
-                "mod child {\n    use super::{super::*};\n}\n",
-                "root-reaching glob import at a.rs:2",
-            ),
-            (
-                "src/lib.rs",
-                "pub mod a;\npub mod b;\n",
-                "mod child {\n    use super::{super as root};\n}\n",
-                "crate root alias at a.rs:2",
-            ),
-            (
-                "src/lib.rs",
-                "pub mod a;\npub mod b;\n",
-                "extern crate self as root;\n",
-                "crate root alias at a.rs:1",
-            ),
-            (
-                "src/lib.rs",
-                "pub mod a;\npub mod b;\npub use self as root;\n",
-                "",
-                "crate root alias at lib.rs:3",
-            ),
-            (
-                "src/lib.rs",
-                "pub mod a;\npub mod b;\npub use self::*;\n",
-                "",
-                "root-reaching glob import at lib.rs:3",
-            ),
+    fn what_hides_an_edge_is_refused_and_a_super_within_the_module_is_not() {
+        const LIB: &str = "pub mod a;\npub mod b;\n";
+        let refusal = |reexport: &str, a: &str| {
+            let lib = format!("{LIB}{reexport}\n");
+            let tmp = temp_crate(&[("src/lib.rs", &lib), ("src/b.rs", ""), ("src/a.rs", a)]);
+            let panic = std::panic::catch_unwind(|| graph_of(&tmp)).expect_err(a);
+            panic.downcast_ref::<String>().expect("a message").clone()
+        };
+        let unknown = refusal("", "use crate::nope::Missing;");
+        assert!(
+            unknown.contains("unresolvable root path `crate::nope`"),
+            "{unknown}"
+        );
+        let globs = [
+            ("", "use crate::*;", "a.rs:1"),
+            ("", "use super::*;", "a.rs:1"),
+            ("", "use crate::{b, *};", "a.rs:1"),
+            ("", "mod c {\nuse super::super::*;\n}", "a.rs:2"),
+            ("", "mod c {\nuse super::{super::*};\n}", "a.rs:2"),
+            ("pub use self::*;", "", "lib.rs:3"),
         ];
-
-        for (root_rel, lib_src, a_src, expected) in rejected {
-            let tmp = temp_crate(&[(root_rel, lib_src), ("src/b.rs", ""), ("src/a.rs", a_src)]);
-            let root = tmp.path().join(root_rel);
-            let err = std::panic::catch_unwind(|| crate_graph(&root))
-                .expect_err("expected crate_graph to fail closed");
-            let msg = err
-                .downcast_ref::<String>()
-                .map(String::as_str)
-                .or_else(|| err.downcast_ref::<&str>().copied())
-                .unwrap_or("<non-string panic>");
-            assert!(
-                msg.contains(expected),
-                "expected panic containing `{expected}`, got `{msg}`"
-            );
+        let aliases = [
+            ("", "use crate as root;", "a.rs:1"),
+            ("", "use super as root;", "a.rs:1"),
+            ("", "use crate::{self as root};", "a.rs:1"),
+            ("", "extern crate self as root;", "a.rs:1"),
+            ("", "mod c {\nuse super::super as root;\n}", "a.rs:2"),
+            ("", "mod c {\nuse super::{super as root};\n}", "a.rs:2"),
+            ("pub use self as root;", "", "lib.rs:3"),
+        ];
+        for (rows, kind) in [(&globs[..], "glob import"), (&aliases[..], "root alias")] {
+            for (reexport, a, place) in rows {
+                let message = refusal(reexport, a);
+                assert!(
+                    message.contains(&format!("{kind} at {place}")),
+                    "{a}: {message}"
+                );
+            }
         }
 
         // Single-hop `super::*` and `super as` inside depth-2 submodules stay
         // within top-level module `a` and must not trip the root-reaching guard.
         let ok = temp_crate(&[
-            ("src/lib.rs", "pub mod a;\npub mod b;\n"),
+            ("src/lib.rs", LIB),
             ("src/b.rs", "pub fn f() {}\n"),
             (
                 "src/a.rs",
@@ -1526,7 +1435,7 @@ mod tests {
                 ",
             ),
         ]);
-        let g = crate_graph(&ok.path().join("src/lib.rs"));
+        let g = graph_of(&ok);
         assert!(g["a"].contains_key("b"), "graph: {g:?}");
     }
 }

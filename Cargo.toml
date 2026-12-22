@@ -132,6 +132,13 @@ private_intra_doc_links = "allow"
 split-debuginfo = "packed"
 debug = "line-tables-only"
 
+# The structural lint parses the whole workspace several times.
+[profile.dev.package]
+proc-macro2.opt-level = 3
+quote.opt-level = 3
+ral-lint.opt-level = 3
+syn.opt-level = 3
+
 [profile.release]
 lto = true
 codegen-units = 1

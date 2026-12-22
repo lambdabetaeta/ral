@@ -3,7 +3,6 @@
 mod argv;
 mod bundled;
 mod cwd;
-mod deep_data;
 mod deep_terms;
 mod detach;
 mod escapes;

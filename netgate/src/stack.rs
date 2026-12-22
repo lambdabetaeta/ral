@@ -298,9 +298,10 @@ impl Core {
         let origin = Arc::new(Mutex::new(None));
         let worker_origin = origin.clone();
         let config = self.config.clone();
+        let deadline = StdInstant::now() + HANDSHAKE_DEADLINE;
         if let Ok(worker) = thread::Builder::new()
             .name("netgate-worker".to_string())
-            .spawn(move || worker(worker_pipe, &config, &worker_origin))
+            .spawn(move || worker(worker_pipe, deadline, &config, &worker_origin))
         {
             self.connections.lock_ignore_poison().push(Connection {
                 handle,
@@ -432,9 +433,14 @@ fn refuse(pipe: &mut ProxyPipe, audit: &AuditLog, host: &str, r: &Refusal) {
     let _ = write!(pipe, "HTTP/1.1 {} {}\r\n\r\n", r.status, r.reason);
 }
 
-/// Audit admission before 200; tunnel bytes remain opaque.
-fn worker(mut pipe: ProxyPipe, config: &Config, origin_slot: &Mutex<Option<TcpStream>>) {
-    let deadline = StdInstant::now() + HANDSHAKE_DEADLINE;
+/// Audit admission before 200; tunnel bytes remain opaque. A request must be
+/// whole by `deadline`.
+fn worker(
+    mut pipe: ProxyPipe,
+    deadline: StdInstant,
+    config: &Config,
+    origin_slot: &Mutex<Option<TcpStream>>,
+) {
     let mut buf = [0u8; connect::HEAD_MAX];
     let mut len = 0usize;
     let connect = loop {
@@ -546,14 +552,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_half_closed_connection_is_reaped_only_after_the_grace() {
-        assert!(!reap_now(true, true, Some(FIN_GRACE / 2)));
-        assert!(!reap_now(true, true, Some(FIN_GRACE)));
-        assert!(reap_now(
-            true,
-            true,
-            Some(FIN_GRACE + Duration::from_nanos(1))
-        ));
+    fn a_request_unfinished_at_the_deadline_is_refused() {
+        let config = Config {
+            policy: Arc::new(NetPolicy::for_test(&["a.example"])),
+            audit: AuditLog::in_scratch(),
+            dialer: Arc::new(vet::System),
+        };
+        let (core, pipe) = pipe::new_pipe(Arc::new(|| {}));
+        worker(pipe, StdInstant::now(), &config, &Mutex::new(None));
+        let mut head = [0; 12];
+        core.pull_for_guest(&mut head);
+        assert_eq!(&head, b"HTTP/1.1 408");
+        assert!(!core.output_finished(), "the reason follows");
     }
 
     #[cfg(unix)]
@@ -771,42 +781,27 @@ mod tests {
         }
 
         #[test]
-        fn output_fin_does_not_age_a_live_worker() {
+        fn a_connection_ages_only_once_its_worker_ends_and_is_reaped_after_the_grace() {
             let mut h = Harness::new();
             let tunnel = h.tunnel(42000, b"upload after FIN");
+            h.now += FIN_GRACE + Duration::from_secs(1);
+            h.step();
             {
                 let connections = h.core.connections.lock_ignore_poison();
                 assert!(connections[0].core.output_finished());
                 assert!(!connections[0].worker.is_finished());
                 assert_eq!(connections[0].finished_at, None);
             }
-
-            h.now += FIN_GRACE + Duration::from_secs(1);
-            h.step();
-            let connections = h.core.connections.lock_ignore_poison();
-            assert_eq!(connections.len(), 1);
-            assert_eq!(connections[0].finished_at, None);
-            drop(connections);
             h.upload(&tunnel, b"upload after FIN");
-        }
 
-        #[test]
-        fn completion_starts_a_fresh_grace_before_reaping() {
-            let mut h = Harness::new();
-            let tunnel = h.tunnel(42000, b"upload");
-            h.upload(&tunnel, b"upload");
             tunnel.finish.send(()).unwrap();
             let completed = h.now;
             h.until(|h| h.core.connections.lock_ignore_poison()[0].finished_at == Some(completed));
-
-            for elapsed in [Duration::ZERO, FIN_GRACE / 2, FIN_GRACE] {
-                h.now = completed + elapsed;
-                h.core.pump_connections_at(h.now);
-                assert_eq!(h.core.connections.lock_ignore_poison().len(), 1);
-                assert_eq!(h.core.pending_removal, []);
-            }
-            h.now = completed + FIN_GRACE + Duration::from_nanos(1);
-            h.core.pump_connections_at(h.now);
+            h.core.pump_connections_at(completed + FIN_GRACE);
+            assert_eq!(h.core.connections.lock_ignore_poison().len(), 1);
+            assert_eq!(h.core.pending_removal, []);
+            h.core
+                .pump_connections_at(completed + FIN_GRACE + Duration::from_nanos(1));
             assert!(h.core.connections.lock_ignore_poison().is_empty());
             assert_eq!(h.core.pending_removal, [tunnel.host]);
             assert_eq!(

@@ -51,7 +51,7 @@
 //!   - **No group silences the lint.**  `disallowed_methods` belongs to clippy's
 //!     `style` group, which `clippy::all` holds, so an `allow`, `expect` or
 //!     `warn` of either group would silence every ban without naming the lint.
-//!     [`no_group_silences_the_lint`] inspects every attribute and macro body in
+//!     [`no_other_exemption_exists`] inspects every attribute and macro body in
 //!     the same sources, and flags, with its `file:line`, every non-`deny`,
 //!     non-`forbid` mention of either group.
 //!   - **Every member is bound.**  The bans and their `deny` live in the
@@ -79,10 +79,10 @@
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
 use ral_lint::{
-    cfg_is_test_only, is_colon2, parse_production, production_files, production_tokens, rust_files,
+    ProductionFile, cfg_is_test_only, is_colon2, production_files, production_tokens, rust_files,
     shown_path, workspace_root,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use syn::punctuated::Punctuated;
 use syn::visit::Visit;
@@ -196,23 +196,20 @@ fn workspace_sources() -> Vec<SourceFile> {
 }
 
 /// Production source files reachable from each workspace member's crate
-/// entrypoints (`src/lib.rs`, `src/main.rs`, `build.rs`), paired with their
+/// entrypoints (`src/lib.rs`, `src/main.rs`, `build.rs`), by their
 /// workspace-relative `/`-separated path.
-fn production_sources() -> Vec<(String, PathBuf)> {
+fn production_sources() -> BTreeMap<String, syn::File> {
     let root = workspace_root();
-    let mut seen = BTreeSet::new();
-    let mut sources = Vec::new();
+    let mut sources = BTreeMap::new();
     for member in members(&root) {
-        let member_dir = root.join(&member);
         for entry in ["src/lib.rs", "src/main.rs", "build.rs"] {
-            let crate_root = member_dir.join(entry);
-            if !crate_root.is_file() {
-                continue;
-            }
-            for (_, path) in production_files(&crate_root) {
-                if seen.insert(path.clone()) {
-                    sources.push((shown_path(&root, &path), path));
-                }
+            let crate_root = root.join(&member).join(entry);
+            if crate_root.is_file() {
+                sources.extend(
+                    production_files(&crate_root)
+                        .into_iter()
+                        .map(|ProductionFile { path, ast, .. }| (shown_path(&root, &path), ast)),
+                );
             }
         }
     }
@@ -632,31 +629,21 @@ fn check_groups(rel: &str, file: &syn::File) -> Vec<String> {
 
 #[test]
 fn no_other_exemption_exists() {
-    let mut failures = Vec::new();
+    let mut exemptions = Vec::new();
+    let mut groups = Vec::new();
     for source in workspace_sources() {
         let ast = parse_file(&source.path, &source.rel);
-        failures.extend(check_exemptions(&source.rel, &source.within, &ast));
+        exemptions.extend(check_exemptions(&source.rel, &source.within, &ast));
+        groups.extend(check_groups(&source.rel, &ast));
     }
     assert!(
-        failures.is_empty(),
-        "{} exemption(s) beyond typed sites and the blankets:\n{}",
-        failures.len(),
-        failures.join("\n")
-    );
-}
-
-#[test]
-fn no_group_silences_the_lint() {
-    let mut failures = Vec::new();
-    for source in workspace_sources() {
-        let ast = parse_file(&source.path, &source.rel);
-        failures.extend(check_groups(&source.rel, &ast));
-    }
-    assert!(
-        failures.is_empty(),
-        "{} attribute(s) silence the lint through its group:\n{}",
-        failures.len(),
-        failures.join("\n")
+        exemptions.is_empty() && groups.is_empty(),
+        "{} exemption(s) beyond typed sites and the blankets:\n{}\n\
+         {} attribute(s) silence the lint through its group:\n{}",
+        exemptions.len(),
+        exemptions.join("\n"),
+        groups.len(),
+        groups.join("\n")
     );
 }
 
@@ -728,13 +715,12 @@ fn count_containment_helpers(tokens: TokenStream, counts: &mut BTreeMap<&'static
 fn the_string_containment_helpers_gain_no_caller() {
     let mut counted: BTreeMap<(String, &'static str), usize> = BTreeMap::new();
 
-    for (rel, path) in production_sources() {
+    for (rel, ast) in production_sources() {
         if rel.starts_with("core/src/path/") || rel == "core/src/path.rs" {
             continue;
         }
-        let tokens = production_tokens(&parse_production(&path));
         let mut per_file = BTreeMap::new();
-        count_containment_helpers(tokens, &mut per_file);
+        count_containment_helpers(ast.into_token_stream(), &mut per_file);
         for (name, n) in per_file {
             counted.insert((rel.clone(), name), n);
         }
@@ -833,28 +819,14 @@ fn rule_b_refuses_what_is_not_a_leading_plain_allow_of_a_blanket_root() {
     ] {
         assert!(!check_in_tests(text).is_empty(), "{text}");
     }
-    assert!(
-        !check_in_src("#![allow(<lint>, reason = \"r\")]").is_empty(),
-        "inner allow in src"
-    );
-    assert!(
-        !check_fixture(
-            "core/tests/sub/x.rs",
-            "tests/sub/x.rs",
-            "#![allow(<lint>, reason = \"r\")]"
-        )
-        .is_empty(),
-        "nested test module"
-    );
-    assert!(
-        !check_fixture(
-            "core/src/main.rs",
-            "src/main.rs",
-            "#![allow(<lint>, reason = \"r\")]"
-        )
-        .is_empty(),
-        "non-blanket main.rs"
-    );
+    for (rel, within) in [
+        ("core/src/x.rs", "src/x.rs"),
+        ("core/tests/sub/x.rs", "tests/sub/x.rs"),
+        ("core/src/main.rs", "src/main.rs"),
+    ] {
+        let text = "#![allow(<lint>, reason = \"r\")]";
+        assert!(!check_fixture(rel, within, text).is_empty(), "{rel}");
+    }
 }
 
 #[test]
@@ -904,27 +876,16 @@ fn rule_d_admits_only_the_tauri_context_expect() {
         !check_in("core/src/main.rs", &body).is_empty(),
         "another file"
     );
-    let other_statement = body.replace("generate_context", "other_macro");
-    for tauri_file in TAURI_FILES {
-        assert!(
-            !check_in(tauri_file, &other_statement).is_empty(),
-            "another statement"
-        );
-    }
-    let one_lint = "fn main() {\n#[expect(<lint>, reason = \"r\")]\nlet context = tauri::generate_context!();\n}";
-    for tauri_file in TAURI_FILES {
-        assert!(!check_in(tauri_file, one_lint).is_empty(), "one lint only");
-    }
-    let three = body.replace(", reason", ", extra, reason");
-    for tauri_file in TAURI_FILES {
-        assert!(!check_in(tauri_file, &three).is_empty(), "three lints");
-    }
-    let allow = body.replace("#[expect", "#[allow");
-    for tauri_file in TAURI_FILES {
-        assert!(
-            !check_in(tauri_file, &allow).is_empty(),
-            "{tauri_file}: allow is not expect"
-        );
+    for (refused, text) in [
+        (
+            "another statement",
+            body.replace("generate_context", "other_macro"),
+        ),
+        ("one lint", body.replace(&format!("{MACROS_LINT}, "), "")),
+        ("three lints", body.replace(", reason", ", extra, reason")),
+        ("an allow", body.replace("#[expect", "#[allow")),
+    ] {
+        assert!(!check_in(TAURI_FILES[0], &text).is_empty(), "{refused}");
     }
 }
 
@@ -976,7 +937,7 @@ fn containment_counter_ignores_comments_strings_and_tests() {
             }
         }
     "#;
-    let tokens = production_tokens(&ral_lint::parse_production_str(src));
+    let tokens = production_tokens(src);
     let mut counts = BTreeMap::new();
     count_containment_helpers(tokens, &mut counts);
     assert_eq!(

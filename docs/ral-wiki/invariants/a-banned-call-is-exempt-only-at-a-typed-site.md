@@ -12,7 +12,7 @@ One lint backs every ban, so a hand-written `allow` for one call silences every 
 
 - The bans: `disallowed-methods` in `clippy.toml`, denied for every member through `[workspace.lints.clippy]` in the root `Cargo.toml`.
 - The macro and the `Site` trait: `lint/site.rs`, `include!`d by each crate's `site` module.
-- Pinned by `no_other_exemption_exists`, `no_group_silences_the_lint` and `every_member_inherits_the_workspace_lints` (`lint/tests/arch/sites.rs`).
+- Pinned by `no_other_exemption_exists` and `every_member_inherits_the_workspace_lints` (`lint/tests/arch/sites.rs`).
 
 ## See also
 

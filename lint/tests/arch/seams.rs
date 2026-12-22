@@ -21,72 +21,59 @@
 //! tree, so it never matches itself.
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use quote::ToTokens as _;
 use ral_lint::{
-    is_colon2, parse_production, parse_production_str, production_files, production_tokens,
-    shown_path, workspace_root,
+    ProductionFile, is_colon2, parse_production, production_files, production_tokens, shown_path,
+    workspace_root,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use syn::visit::Visit;
 
-/// Every 1-based line in `tokens` carrying an identifier equal to `needle`.
-fn ident_lines(tokens: TokenStream, needle: &str) -> Vec<usize> {
-    fn go(tokens: TokenStream, needle: &str, out: &mut Vec<usize>) {
-        for tt in tokens {
-            match tt {
-                TokenTree::Ident(id) if id == needle => out.push(id.span().start().line),
-                TokenTree::Group(g) => go(g.stream(), needle, out),
-                _ => {}
+/// The 1-based line of every identifier in `tokens` that is one of `banned`.
+fn ident_lines(tokens: TokenStream, banned: &[&str], out: &mut Vec<usize>) {
+    for tt in tokens {
+        match tt {
+            TokenTree::Ident(id) if banned.iter().any(|b| id == b) => {
+                out.push(id.span().start().line);
             }
+            TokenTree::Group(g) => ident_lines(g.stream(), banned, out),
+            _ => {}
         }
     }
-    let mut out = Vec::new();
-    go(tokens, needle, &mut out);
-    out
 }
 
 /// Production source files reachable from `<crate_dir>/src/lib.rs` and/or
 /// `<crate_dir>/src/main.rs`.
-fn crate_production_files(crate_dir: &Path) -> BTreeSet<PathBuf> {
-    let mut files = BTreeSet::new();
-    let mut found_root = false;
-    for entry in ["src/lib.rs", "src/main.rs"] {
-        let crate_root = crate_dir.join(entry);
-        if crate_root.is_file() {
-            found_root = true;
-            files.extend(production_files(&crate_root).into_iter().map(|(_, f)| f));
-        }
-    }
+fn crate_production_files(crate_dir: &Path) -> Vec<ProductionFile> {
+    let files: Vec<_> = ["src/lib.rs", "src/main.rs"]
+        .map(|entry| crate_dir.join(entry))
+        .iter()
+        .filter(|root| root.is_file())
+        .flat_map(|root| production_files(root))
+        .collect();
     assert!(
-        found_root,
+        !files.is_empty(),
         "no crate root (`src/lib.rs` or `src/main.rs`) under {}",
         crate_dir.display()
     );
     files
 }
 
-/// Collect `path:line` for every production identifier equal to `needle` in
-/// crate `<root>/<crate_name>`.
-fn scan(crate_name: &str, needle: &str) -> Vec<String> {
+/// Assert that no production code of crate `<root>/<crate_name>` holds an
+/// identifier in `banned`; on failure, list the offending sites.
+fn assert_absent(crate_name: &str, banned: &[&str]) {
     let root = workspace_root();
     let mut sites = Vec::new();
-    for file in crate_production_files(&root.join(crate_name)) {
-        let shown = shown_path(&root, &file);
-        let tokens = production_tokens(&parse_production(&file));
-        for line in ident_lines(tokens, needle) {
-            sites.push(format!("  {shown}:{line}"));
-        }
+    for ProductionFile { path, ast, .. } in crate_production_files(&root.join(crate_name)) {
+        let mut lines = Vec::new();
+        ident_lines(ast.into_token_stream(), banned, &mut lines);
+        let shown = shown_path(&root, &path);
+        sites.extend(lines.iter().map(|line| format!("  {shown}:{line}")));
     }
-    sites
-}
-
-/// Assert no production `.rs` file in crate `<root>/<crate_name>` contains an
-/// identifier equal to `needle`; on failure, list the offending sites.
-fn assert_absent(crate_name: &str, needle: &str) {
-    let sites = scan(crate_name, needle);
     assert!(
         sites.is_empty(),
-        "`{needle}` must not appear in `{crate_name}` (run-turn-is-host-api cutover):\n{}",
+        "{banned:?} must not appear in `{crate_name}` (run-turn-is-host-api cutover):\n{}",
         sites.join("\n"),
     );
 }
@@ -100,8 +87,7 @@ fn assert_absent(crate_name: &str, needle: &str) {
 /// occurs in sandbox path names — neither is the async runtime.
 #[test]
 fn ral_core_names_no_async_runtime() {
-    assert_absent("core", "tokio");
-    assert_absent("core", "spawn_blocking");
+    assert_absent("core", &["tokio", "spawn_blocking"]);
 }
 
 /// Hosts are request suppliers: they build a `RunRequest`, call the run entry,
@@ -111,7 +97,7 @@ fn ral_core_names_no_async_runtime() {
 #[test]
 fn hosts_do_not_arm_process_lifetimes() {
     for host in ["ral", "exarch", "desktop", "synod", "exarch-gui"] {
-        assert_absent(host, "arm_lifetime");
+        assert_absent(host, &["arm_lifetime"]);
     }
 }
 
@@ -373,14 +359,13 @@ fn string_literals(tokens: TokenStream) -> Vec<(usize, String)> {
     out
 }
 
-/// Every `(1-based line, value)` for a production string literal in `file`
-/// (doc comments stripped) that equals a host builtin name or contains
+/// Every `(1-based line, value)` for a string literal in `tokens` that equals a host builtin name or contains
 /// `$EXARCH_`.
 fn forbidden_core_literals(
-    file: &syn::File,
+    tokens: TokenStream,
     host_builtins: &BTreeSet<String>,
 ) -> Vec<(usize, String)> {
-    string_literals(production_tokens(file))
+    string_literals(tokens)
         .into_iter()
         .filter(|(_, value)| host_builtins.contains(value) || value.contains(EXARCH_ENV_PREFIX))
         .collect()
@@ -396,9 +381,9 @@ fn ral_core_names_no_host_builtin() {
     let mut unresolved = Vec::new();
     for host in HOST_BUILTIN_CRATES {
         for file in crate_production_files(&root.join(host)) {
-            let (names, lines) = host_builtins_in_file(&parse_production(&file));
+            let (names, lines) = host_builtins_in_file(&file.ast);
             host_builtins.extend(names);
-            let shown = shown_path(&root, &file);
+            let shown = shown_path(&root, &file.path);
             unresolved.extend(lines.into_iter().map(|line| format!("  {shown}:{line}")));
         }
     }
@@ -419,9 +404,9 @@ fn ral_core_names_no_host_builtin() {
     let mut violations = Vec::new();
     for file in crate_production_files(&root.join("core")) {
         scanned += 1;
-        let shown = shown_path(&root, &file);
+        let shown = shown_path(&root, &file.path);
         violations.extend(
-            forbidden_core_literals(&parse_production(&file), &host_builtins)
+            forbidden_core_literals(file.ast.into_token_stream(), &host_builtins)
                 .into_iter()
                 .map(|(line, value)| format!("  {shown}:{line}: {value:?}")),
         );
@@ -433,6 +418,10 @@ fn ral_core_names_no_host_builtin() {
          (attach host hints via `Error::with_hint` in the host crate):\n{}",
         violations.join("\n"),
     );
+}
+
+fn host_builtins(src: &str) -> (BTreeSet<String>, Vec<usize>) {
+    host_builtins_in_file(&parse_production(src).expect("valid fixture"))
 }
 
 #[test]
@@ -468,7 +457,7 @@ fn host_builtin_extractor_resolves_literals_cow_and_consts() {
             static IGNORED: BuiltinEntry = BuiltinEntry::new(Cow::Borrowed("test-only"), s, "", b);
         }
     "#;
-    let (names, unresolved) = host_builtins_in_file(&parse_production_str(src));
+    let (names, unresolved) = host_builtins(src);
     assert!(
         unresolved.is_empty(),
         "unexpected unresolved: {unresolved:?}"
@@ -493,7 +482,7 @@ fn host_builtin_extractor_resolves_literals_cow_and_consts() {
     let dynamic = r#"fn f(name: &'static str) -> BuiltinEntry {
     BuiltinEntry::new(Cow::Borrowed(name), s, "", b)
 }"#;
-    let (dyn_names, dyn_unresolved) = host_builtins_in_file(&parse_production_str(dynamic));
+    let (dyn_names, dyn_unresolved) = host_builtins(dynamic);
     assert!(dyn_names.is_empty());
     assert_eq!(dyn_unresolved, [2]);
 }
@@ -519,7 +508,7 @@ fn host_builtin_extractor_inspects_macro_bodies_and_fails_closed() {
             vec![BuiltinEntry::new(Cow::Borrowed(name), s, "", b)]
         }
     "#;
-    let (names, unresolved) = host_builtins_in_file(&parse_production_str(src));
+    let (names, unresolved) = host_builtins(src);
     assert!(
         unresolved.is_empty(),
         "unexpected unresolved: {unresolved:?}"
@@ -541,7 +530,7 @@ macro_rules! mk {
         BuiltinEntry::new($n, s, "", b)
     };
 }"#;
-    let (u_names, u_unresolved) = host_builtins_in_file(&parse_production_str(unresolvable));
+    let (u_names, u_unresolved) = host_builtins(unresolvable);
     assert_eq!(u_names, BTreeSet::from(["vec-ok".to_owned()]));
     assert_eq!(u_unresolved, [4, 9]);
 }
@@ -576,7 +565,7 @@ mod tests {
     const OK_ENV: &str = "$EXARCH_SCRATCH";
 }
 "#;
-    let hits = forbidden_core_literals(&parse_production_str(src), &host_builtins);
+    let hits = forbidden_core_literals(production_tokens(src), &host_builtins);
     assert_eq!(
         hits,
         [

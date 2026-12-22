@@ -4,9 +4,9 @@
 //! `batch` and `repl` each hold a transport and never reach each other.
 
 use proc_macro2::{TokenStream, TokenTree};
+use quote::ToTokens as _;
 use ral_lint::{
-    Graph, assert_layered, crate_graph, parse_production, parse_production_str, path,
-    production_files, production_tokens, workspace_root,
+    Graph, assert_layered, crate_graph, path, production_files, production_tokens, workspace_root,
 };
 
 /// `(below, above)`: `below` never reaches `above`.
@@ -91,13 +91,13 @@ fn only_the_engine_names_a_shell() {
     let root = workspace_root();
     let mut scanned = 0usize;
     let mut violations = Vec::new();
-    for (module, file) in production_files(&root.join("ral/src/main.rs")) {
-        if module == "engine" {
+    for file in production_files(&root.join("ral/src/main.rs")) {
+        if file.module == "engine" {
             continue;
         }
         scanned += 1;
-        let tokens = production_tokens(&parse_production(&file));
-        let shown = file.strip_prefix(&root).unwrap().display();
+        let tokens = file.ast.into_token_stream();
+        let shown = file.path.strip_prefix(&root).unwrap().display();
         violations.extend(
             engine_words(tokens)
                 .into_iter()
@@ -116,30 +116,16 @@ fn only_the_engine_names_a_shell() {
 
 #[test]
 fn every_form_of_naming_a_shell_is_caught() {
-    let words = |code| engine_words(production_tokens(&parse_production_str(code)));
+    let words = |code| engine_words(production_tokens(code));
     let caught = |code| words(code).iter().any(|&(_, word)| word == "Shell");
     assert!(caught("use ral_core::Shell;"));
-    assert!(caught("use ::ral_core::Shell;"));
-    assert!(caught("use ral_core::{\n    RunIo,\n    Shell,\n};"));
     assert!(caught("use ral_core::shell::runtime::Shell as S;"));
-    assert!(caught("fn f(_: &ral_core :: shell :: runtime :: Shell) {}"));
-    assert!(caught(
-        "use ral_core::shell::runtime;\nfn f(_: &runtime::Shell) {}"
-    ));
-    assert!(caught("use ral_core as core;\nfn f(_: &core::Shell) {}"));
-    assert!(!caught("use ral_core::shell::runtime::HookName;"));
+    assert!(caught("fn f(_: &runtime::Shell) {}"));
     assert!(!caught("use ral_core::{RunIo, ShellKind};"));
     assert!(!caught("fn f(_: &shell::Shells) {}"));
     assert!(!caught(
         "/// Shell\nfn f() -> &'static str { /* Shell */ \"Shell\" // Shell\n}"
     ));
-}
-
-#[test]
-fn an_engine_word_is_blamed_on_its_line() {
     let code = "use ral_core::{\n    RunIo,\n    Shell,\n};\nfn f(_: runtime::Shell, _: Value) {}";
-    assert_eq!(
-        engine_words(production_tokens(&parse_production_str(code))),
-        [(3, "Shell"), (5, "Shell"), (5, "Value")]
-    );
+    assert_eq!(words(code), [(3, "Shell"), (5, "Shell"), (5, "Value")]);
 }

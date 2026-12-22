@@ -408,6 +408,7 @@ fn serve(
 /// Returns [`Error::ForcedStop`] or [`Error::Backend`] if a graceful stop fails.
 fn stop_gracefully(queue: &DispatchQueue, machine: &VZVirtualMachine) -> Result<(), Error> {
     stop_within(
+        STOP_GRACE,
         HYPERVISOR,
         || {
             if let Ok(init) = dial_within(queue, machine, ports::INIT, HALT_DIAL_PATIENCE) {

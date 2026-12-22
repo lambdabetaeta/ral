@@ -25,8 +25,8 @@ use super::{relay, ttrpc};
 use crate::dial::DialError;
 use crate::error::{Act, Error, GuestConsole, HostFile, MachineFiles, PowerEvent, Wire};
 use crate::lifecycle::{
-    BOOT_TIMEOUT, GUEST_DIAL_PATIENCE, Missed, PULSE, RPC_SOCKET, SESSION_BYTES, SessionDisk,
-    VSOCK, aside_spelling, await_dials, stop_within, sweep, unix_seconds,
+    BOOT_TIMEOUT, GUEST_DIAL_PATIENCE, Missed, PULSE, RPC_SOCKET, SESSION_BYTES, STOP_GRACE,
+    SessionDisk, VSOCK, aside_spelling, await_dials, stop_within, sweep, unix_seconds,
 };
 use crate::machine::{
     Booted, HALT_DIAL_PATIENCE, Hypervisor, Machine, MountError, Socket, StopEvidence,
@@ -444,6 +444,7 @@ impl Guest {
         };
         let vsock = self.vsock.clone();
         let outcome = stop_within(
+            STOP_GRACE,
             HYPERVISOR,
             move || {
                 // `afunix::connect_to` blocks before socket timeouts apply; bound `request` by

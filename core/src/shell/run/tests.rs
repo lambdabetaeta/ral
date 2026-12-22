@@ -1229,17 +1229,24 @@ fn visible_tail_calls_keep_a_bounded_stack_and_restore_the_register() {
     let mut shell = crate::test_helper::core_shell();
     shell.set_stack_limit(8);
     let before = shell.local.audit.call_site().clone();
-    let ending = shell
-        .run(Run::captured(
-            "let loop = { |n| if $[$n == 0] { return 0 } else { loop $[$n - 1] } }\nloop 1000",
-            test_origin(),
-        ))
-        .expect_ran();
-    assert!(
-        matches!(&ending, End::Ok(value) if matches!(value.view(), View::Int(0))),
-        "{ending:?}"
-    );
-    assert_eq!(shell.local.audit.call_site(), &before);
+    for step in [
+        "loop $[$n - 1]",
+        "fail x ? loop $[$n - 1]",
+        "case `go $[$n - 1] [`go: { |m| loop $m }]",
+        "let m = $[$n - 1]; loop $m",
+    ] {
+        let source = format!(
+            "let loop = {{ |n| if $[$n == 0] {{ return 0 }} else {{ {step} }} }}\nloop 1000"
+        );
+        let ending = shell
+            .run(Run::captured(source.as_str(), test_origin()))
+            .expect_ran();
+        assert!(
+            matches!(&ending, End::Ok(value) if matches!(value.view(), View::Int(0))),
+            "{step}: {ending:?}"
+        );
+        assert_eq!(shell.local.audit.call_site(), &before);
+    }
 }
 
 #[test]

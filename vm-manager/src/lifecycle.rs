@@ -90,13 +90,14 @@ pub(crate) fn await_dials(
 /// # Errors
 /// Returns the state or force refusal, or [`Error::ForcedStop`] once a forced stop succeeds.
 pub(crate) fn stop_within(
+    grace: Duration,
     hypervisor: &'static str,
     request: impl FnOnce(),
     mut stopped: impl FnMut() -> Result<bool, Error>,
     force: impl FnOnce() -> Result<(), Error>,
 ) -> Result<(), Error> {
     request();
-    let deadline = Instant::now() + STOP_GRACE;
+    let deadline = Instant::now() + grace;
     loop {
         if stopped()? {
             return Ok(());
@@ -106,7 +107,7 @@ pub(crate) fn stop_within(
             force()?;
             return Err(Error::ForcedStop {
                 hypervisor,
-                grace_secs: STOP_GRACE.as_secs(),
+                grace_secs: grace.as_secs(),
             });
         }
         thread::sleep(PULSE.min(left));
@@ -524,24 +525,15 @@ mod tests {
     }
 
     #[test]
-    fn a_young_directory_is_kept() {
-        let parent = tempfile::tempdir().unwrap();
-        let dir = abandoned(
-            parent.path(),
-            &format!("ral-vm-session-{}-123-young", unix_seconds()),
-        );
-        sweep(parent.path());
-        assert!(dir.join(DISK).exists());
-    }
-
-    #[test]
-    fn unknown_contents_and_malformed_names_are_kept() {
+    fn unknown_contents_malformed_names_and_the_young_are_kept() {
         let parent = tempfile::tempdir().unwrap();
         let dir = abandoned(parent.path(), "ral-vm-session-0-123-unknown");
         fs::write(dir.join("unknown"), b"keep").unwrap();
         let malformed = abandoned(parent.path(), "ral-vm-session-0-abc-malformed");
+        let young = format!("ral-vm-session-{}-123-young", unix_seconds());
+        let young = abandoned(parent.path(), &young);
         sweep(parent.path());
-        for dir in [&dir, &malformed] {
+        for dir in [&dir, &malformed, &young] {
             assert!(dir.join(DISK).exists());
             assert!(dir.join(LEASE).exists());
         }
@@ -629,16 +621,6 @@ mod tests {
     const MARK: &str = "0123456789abcdef0123456789abcdef";
 
     #[test]
-    fn a_dropped_session_takes_its_idle_share_with_it() {
-        let parent = tempfile::tempdir().unwrap();
-        let session = SessionDisk::create(parent.path(), |disk| disk.set_len(8)).unwrap();
-        let idle = session.idle(&Mark::new(MARK.to_owned()).unwrap()).unwrap();
-        assert_eq!(fs::read(idle.join(MARK)).unwrap(), b"");
-        drop(session);
-        assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 0);
-    }
-
-    #[test]
     fn an_abandoned_idle_share_is_reclaimed_and_one_holding_more_is_kept() {
         let parent = tempfile::tempdir().unwrap();
         let ours = abandoned(parent.path(), "ral-vm-session-0-123-ours");
@@ -658,12 +640,14 @@ mod tests {
     }
 
     #[test]
-    fn two_creates_have_distinct_directories_and_release_them() {
+    fn two_sessions_have_distinct_directories_and_each_takes_its_idle_share_with_it() {
         let parent = tempfile::tempdir().unwrap();
         let first = SessionDisk::create(parent.path(), |disk| disk.set_len(8)).unwrap();
         let second = SessionDisk::create(parent.path(), |disk| disk.set_len(8)).unwrap();
         assert_ne!(first.path().parent(), second.path().parent());
         assert_eq!(first.path().metadata().unwrap().len(), 8);
+        let idle = first.idle(&Mark::new(MARK.to_owned()).unwrap()).unwrap();
+        assert_eq!(fs::read(idle.join(MARK)).unwrap(), b"");
         drop((first, second));
         assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 0);
     }
@@ -748,6 +732,7 @@ mod tests {
     fn stopping_requests_before_polling_and_never_forces_a_stopped_machine() {
         let requested = Cell::new(false);
         stop_within(
+            STOP_GRACE,
             "test",
             || requested.set(true),
             || {
@@ -758,6 +743,7 @@ mod tests {
         )
         .unwrap();
         let result = stop_within(
+            STOP_GRACE,
             "test",
             || {},
             || Err(Error::NoBackend),
@@ -787,9 +773,10 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_deadline_forces_once_and_reports_the_grace() {
+    fn a_stop_deadline_forces_once_and_reports_the_grace_or_the_refusal() {
         let forced = Cell::new(0);
         let result = stop_within(
+            Duration::ZERO,
             "test",
             || {},
             || Ok(false),
@@ -802,15 +789,12 @@ mod tests {
         assert!(matches!(
             result,
             Err(Error::ForcedStop {
-                hypervisor,
-                grace_secs: 5,
-            }) if hypervisor == "test"
+                hypervisor: "test",
+                grace_secs: 0,
+            })
         ));
-    }
-
-    #[test]
-    fn a_failed_force_is_reported_rather_than_a_forced_stop() {
-        let result = stop_within("test", || {}, || Ok(false), || Err(Error::NoBackend));
+        let refuse = || Err(Error::NoBackend);
+        let result = stop_within(Duration::ZERO, "test", || {}, || Ok(false), refuse);
         assert!(matches!(result, Err(Error::NoBackend)));
     }
 

@@ -2,8 +2,9 @@
 
 use crate::data::{Entries, FOValue, Finite, Items};
 
-/// Deeper than any recursion over a value survives on [`on_a_small_stack`].
-pub const DEPTH: usize = 200_000;
+/// Deeper than any recursion over a value survives on [`on_a_small_stack`],
+/// which leaves each level 41 bytes.
+pub const DEPTH: usize = 50_000;
 
 /// `f` on a thread of Rust's default spawned stack, 2 MiB.
 ///

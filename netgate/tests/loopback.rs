@@ -8,8 +8,9 @@
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -19,6 +20,7 @@ use smoltcp::time::Instant;
 use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr};
 
 use ral_core::egress::{Host, NetPolicy};
+use ral_core::own::{OwnDir, TestDir};
 
 use guest_abi::link::{LINK, PROXY_PORT};
 use netgate::{AuditLog, Config, Dialer, LEDGER, refusal};
@@ -26,11 +28,13 @@ use netgate::{AuditLog, Config, Dialer, LEDGER, refusal};
 const SOCKET_BUF: usize = 8 * 1024;
 /// Must match the private `stack::TUNNEL_CAP`.
 const TUNNEL_CAP: usize = 32;
+const WAIT: Duration = Duration::from_secs(5);
 
 struct GuestSide {
     device: netgate::TunDevice,
     iface: Interface,
     sockets: SocketSet<'static>,
+    next_port: u16,
 }
 
 impl GuestSide {
@@ -49,6 +53,7 @@ impl GuestSide {
             device,
             iface,
             sockets: SocketSet::new(Vec::new()),
+            next_port: 40000,
         }
     }
 
@@ -67,20 +72,21 @@ impl GuestSide {
             if std::time::Instant::now() > deadline {
                 return false;
             }
-            thread::sleep(Duration::from_millis(5));
+            thread::sleep(Duration::from_millis(1));
         }
     }
 
-    fn tcp_connect(&mut self, addr: Ipv4Addr, port: u16, local_port: u16) -> SocketHandle {
+    fn tcp_connect(&mut self, addr: Ipv4Addr, port: u16) -> SocketHandle {
         let socket = tcp::Socket::new(
             tcp::SocketBuffer::new(vec![0u8; SOCKET_BUF]),
             tcp::SocketBuffer::new(vec![0u8; SOCKET_BUF]),
         );
         let handle = self.sockets.add(socket);
         let ctx = self.iface.context();
+        self.next_port += 1;
         self.sockets
             .get_mut::<tcp::Socket>(handle)
-            .connect(ctx, (IpAddress::Ipv4(addr), port), local_port)
+            .connect(ctx, (IpAddress::Ipv4(addr), port), self.next_port)
             .expect("a fresh socket can always start connecting");
         handle
     }
@@ -112,32 +118,47 @@ impl GuestSide {
         self.sockets.get_mut::<tcp::Socket>(handle).close();
     }
 
-    fn tcp_tunnel(&mut self, local_port: u16) -> (SocketHandle, Vec<u8>) {
-        let handle = self.tcp_connect(LINK.gateway, PROXY_PORT, local_port);
-        assert!(self.poll_until(Duration::from_secs(5), |g| {
-            g.tcp_state(handle) == tcp::State::Established
-        }));
-        self.tcp_send(handle, &connect_request("a.example"));
+    fn proxied(&mut self) -> SocketHandle {
+        let handle = self.tcp_connect(LINK.gateway, PROXY_PORT);
+        assert!(self.poll_until(WAIT, |g| g.tcp_state(handle) == tcp::State::Established));
+        handle
+    }
+
+    /// The response head, and what came after it.
+    fn answer(&mut self, handle: SocketHandle) -> (String, Vec<u8>) {
         let mut response = Vec::new();
-        assert!(self.poll_until(Duration::from_secs(5), |g| {
+        let mut end = None;
+        assert!(self.poll_until(WAIT, |g| {
             response.extend(g.tcp_recv(handle));
-            response.windows(4).any(|w| w == b"\r\n\r\n")
+            end = response.windows(4).position(|w| w == b"\r\n\r\n");
+            end.is_some()
         }));
-        assert!(response.starts_with(b"HTTP/1.1 200"), "{response:?}");
-        let end = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
-        (handle, response.split_off(end))
+        let rest = response.split_off(end.unwrap() + 4);
+        (String::from_utf8(response).unwrap(), rest)
+    }
+
+    fn tunnel(&mut self) -> (SocketHandle, Vec<u8>) {
+        let handle = self.proxied();
+        self.tcp_send(handle, &connect_request("a.example"));
+        let (head, rest) = self.answer(handle);
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        (handle, rest)
     }
 
     /// Peer FIN leaves the guest free to send; a refusal closes only the host half.
     fn tcp_peer_closed(&self, handle: SocketHandle) -> bool {
-        matches!(
-            self.tcp_state(handle),
-            tcp::State::CloseWait
-                | tcp::State::LastAck
-                | tcp::State::Closing
-                | tcp::State::Closed
-                | tcp::State::TimeWait
-        )
+        self.tcp_done(handle)
+            || matches!(
+                self.tcp_state(handle),
+                tcp::State::CloseWait | tcp::State::LastAck | tcp::State::Closing
+            )
+    }
+
+    /// Leave `handle`'s receive buffer full.
+    fn fill(&mut self, handle: SocketHandle) {
+        assert!(self.poll_until(WAIT, |g| {
+            g.sockets.get::<tcp::Socket>(handle).recv_queue() == SOCKET_BUF
+        }));
     }
 
     /// Count TIME-WAIT as done instead of waiting 2MSL.
@@ -151,76 +172,65 @@ impl GuestSide {
 
 struct TestDialer {
     fixture: SocketAddr,
-    resolve_to: Vec<SocketAddr>,
-    dial_delay: Duration,
+    resolve_to: Option<SocketAddr>,
+    /// Told of each dial, which waits for the answer.
+    gate: Option<(Sender<()>, Mutex<Receiver<()>>)>,
     panic_on_resolve: bool,
-    resolve_calls: AtomicUsize,
-    dial_calls: AtomicUsize,
+    resolves: AtomicUsize,
+    dials: AtomicUsize,
 }
 
 /// The default fixture has no listener, so an unexpected dial fails loudly.
 impl Default for TestDialer {
     fn default() -> Self {
+        Self::to("127.0.0.1:1".parse().unwrap())
+    }
+}
+
+impl TestDialer {
+    fn to(fixture: SocketAddr) -> Self {
         Self {
-            fixture: "127.0.0.1:1".parse().unwrap(),
-            resolve_to: vec!["93.184.216.34:443".parse().unwrap()],
-            dial_delay: Duration::ZERO,
+            fixture,
+            resolve_to: Some("93.184.216.34:443".parse().unwrap()),
+            gate: None,
             panic_on_resolve: false,
-            resolve_calls: AtomicUsize::new(0),
-            dial_calls: AtomicUsize::new(0),
+            resolves: AtomicUsize::new(0),
+            dials: AtomicUsize::new(0),
         }
     }
 }
 
 impl Dialer for TestDialer {
     fn resolve(&self, _host: &Host) -> std::io::Result<Vec<SocketAddr>> {
-        self.resolve_calls.fetch_add(1, Ordering::SeqCst);
-        assert!(
-            !self.panic_on_resolve,
-            "injected worker panic for the panic-reporting test"
-        );
-        Ok(self.resolve_to.clone())
+        self.resolves.fetch_add(1, Ordering::SeqCst);
+        assert!(!self.panic_on_resolve, "injected");
+        Ok(self.resolve_to.into_iter().collect())
     }
 
     fn dial(&self, _addr: SocketAddr, timeout: Duration) -> std::io::Result<TcpStream> {
-        self.dial_calls.fetch_add(1, Ordering::SeqCst);
-        if !self.dial_delay.is_zero() {
-            thread::sleep(self.dial_delay);
+        self.dials.fetch_add(1, Ordering::SeqCst);
+        if let Some((dialling, resume)) = &self.gate {
+            dialling.send(()).unwrap();
+            resume.lock().unwrap().recv().unwrap();
         }
         TcpStream::connect_timeout(&self.fixture, timeout)
     }
 }
 
+/// Serves each connection by echoing it.
 fn spawn_echo_fixture() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            thread::spawn(move || {
-                let mut stream = stream;
-                let mut buf = [0u8; 4096];
-                loop {
-                    match stream.read(&mut buf) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => {
-                            if stream.write_all(&buf[..n]).is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
-            });
+            thread::spawn(move || std::io::copy(&mut &stream, &mut &stream));
         }
     });
     addr
 }
 
-fn spawn_flood_fixture() -> (
-    SocketAddr,
-    std::sync::mpsc::Receiver<()>,
-    std::sync::mpsc::Receiver<std::io::Result<()>>,
-) {
-    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+fn spawn_flood_fixture() -> (SocketAddr, Receiver<()>, Receiver<std::io::Result<()>>) {
+    let (ready_tx, ready_rx) = channel();
     let (addr, done) = spawn_bounded_fixture(move |mut stream| {
         let chunk = [0u8; 8192];
         for _ in 0..32 {
@@ -245,36 +255,17 @@ fn spawn_flood_fixture() -> (
 
 fn spawn_bounded_fixture<T: Send + 'static>(
     serve: impl FnOnce(TcpStream) -> std::io::Result<T> + Send + 'static,
-) -> (SocketAddr, std::sync::mpsc::Receiver<std::io::Result<T>>) {
+) -> (SocketAddr, Receiver<std::io::Result<T>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = channel();
     thread::spawn(move || {
-        let result = (|| {
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            let stream = loop {
-                match listener.accept() {
-                    Ok((stream, _)) => break stream,
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        if std::time::Instant::now() >= deadline {
-                            return Err(std::io::Error::new(
-                                std::io::ErrorKind::TimedOut,
-                                "fixture was never dialled",
-                            ));
-                        }
-                        thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(e) => return Err(e),
-                }
-            };
-            // On macOS an accepted socket inherits the listener's O_NONBLOCK.
-            stream.set_nonblocking(false)?;
-            stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-            stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+        let served = listener.accept().and_then(|(stream, _)| {
+            stream.set_read_timeout(Some(WAIT))?;
+            stream.set_write_timeout(Some(WAIT))?;
             serve(stream)
-        })();
-        let _ = tx.send(result);
+        });
+        tx.send(served)
     });
     (addr, rx)
 }
@@ -284,223 +275,82 @@ fn connect_request(host: &str) -> Vec<u8> {
         .into_bytes()
 }
 
-fn harness(dialer: Arc<dyn Dialer>) -> (GuestSide, netgate::Session) {
-    harness_with(Config {
-        policy: Arc::new(NetPolicy::for_test(&["example.com", "a.example"])),
-        audit: AuditLog::in_scratch(),
+/// A running session, stopped and joined when dropped.
+struct Gate {
+    session: Option<netgate::Session>,
+    state: TestDir,
+    dialer: Arc<TestDialer>,
+}
+
+fn harness(dialer: TestDialer) -> (GuestSide, Gate) {
+    let state = OwnDir::for_test("netgate").unwrap();
+    let audit = AuditLog::for_test(&state);
+    harness_with(dialer, state, audit)
+}
+
+fn harness_with(dialer: TestDialer, state: TestDir, audit: AuditLog) -> (GuestSide, Gate) {
+    let (host_end, guest_end) = UnixStream::pair().unwrap();
+    let dialer = Arc::new(dialer);
+    let config = Config {
+        policy: Arc::new(NetPolicy::for_test(&["a.example"])),
+        audit,
+        dialer: dialer.clone(),
+    };
+    let host = Gate {
+        session: Some(netgate::run(host_end, config).unwrap()),
+        state,
         dialer,
-    })
+    };
+    (GuestSide::new(guest_end), host)
 }
 
-fn harness_with(config: Config) -> (GuestSide, netgate::Session) {
-    let (host_end, guest_end) = UnixStream::pair().expect("a socket pair");
-    let session = netgate::run(host_end, config).expect("the host stack starts");
-    (GuestSide::new(guest_end), session)
-}
+impl Gate {
+    fn calls(&self) -> (usize, usize) {
+        let count = |calls: &AtomicUsize| calls.load(Ordering::SeqCst);
+        (count(&self.dialer.resolves), count(&self.dialer.dials))
+    }
 
-fn join_within(session: netgate::Session, timeout: Duration) -> Option<Result<(), String>> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    thread::spawn(move || {
-        let _ = tx.send(session.join());
-    });
-    rx.recv_timeout(timeout).ok()
-}
-
-fn ledger_records(state: &ral_core::own::OwnDir) -> Vec<serde_json::Value> {
-    let text = String::from_utf8(state.read(LEDGER).expect("the ledger is written"))
-        .expect("the ledger is text");
-    text.lines()
-        .map(|line| serde_json::from_str(line).expect("each line is JSON on its own"))
-        .collect()
-}
-
-/// New lifecycle regressions must also clean up when an assertion fails.
-struct StopOnDrop(Option<netgate::Session>);
-
-impl Drop for StopOnDrop {
-    fn drop(&mut self) {
-        let session = self.0.take().unwrap();
+    /// Stop the session and join it, within `WAIT`.
+    fn stop(&mut self) -> Option<Result<(), String>> {
+        let session = self.session.take()?;
         session.stop();
-        let result = join_within(session, Duration::from_secs(5));
+        let (tx, rx) = channel();
+        thread::spawn(move || tx.send(session.join()));
+        Some(
+            rx.recv_timeout(WAIT)
+                .expect("a stopped session must end promptly"),
+        )
+    }
+
+    /// The ledger, once the session has ended.
+    fn ledger(mut self) -> Vec<serde_json::Value> {
+        assert_eq!(self.stop(), Some(Ok(())));
+        let text = String::from_utf8(self.state.read(LEDGER).unwrap()).unwrap();
+        text.lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+}
+
+impl Drop for Gate {
+    fn drop(&mut self) {
         if !thread::panicking() {
-            assert_eq!(result, Some(Ok(())), "session teardown must finish");
+            assert!(!matches!(self.stop(), Some(Err(_))));
         }
     }
 }
 
 #[test]
 #[serial_test::serial]
-fn direct_traffic_to_an_arbitrary_address_never_reaches_a_worker() {
-    let dialer = Arc::new(TestDialer::default());
-    let (mut guest, session) = harness(dialer.clone());
-    let handle = guest.tcp_connect(Ipv4Addr::new(93, 184, 216, 34), 443, 40000);
-    let established = guest.poll_until(Duration::from_secs(2), |g| {
-        g.tcp_state(handle) == tcp::State::Established
-    });
-    assert!(!established, "a direct address must never establish");
-    assert_eq!(dialer.resolve_calls.load(Ordering::SeqCst), 0);
-    assert_eq!(dialer.dial_calls.load(Ordering::SeqCst), 0);
-    session.stop();
-    join_within(session, Duration::from_secs(5))
-        .unwrap()
-        .unwrap();
-}
-
-#[test]
-#[serial_test::serial]
-fn a_port_other_than_3128_has_no_listener() {
-    let (mut guest, session) = harness(Arc::new(TestDialer::default()));
-    let handle = guest.tcp_connect(LINK.gateway, 9999, 40001);
-    let closed = guest.poll_until(Duration::from_secs(5), |g| {
-        matches!(
-            g.tcp_state(handle),
-            tcp::State::Closed | tcp::State::TimeWait
-        )
-    });
-    assert!(closed, "a port with no listener must reset, not hang");
-    session.stop();
-    join_within(session, Duration::from_secs(5))
-        .unwrap()
-        .unwrap();
-}
-
-#[test]
-#[serial_test::serial]
-fn a_denied_connect_never_dials() {
-    let dialer = Arc::new(TestDialer::default());
-    let (mut guest, session) = harness(dialer.clone());
-    let handle = guest.tcp_connect(LINK.gateway, PROXY_PORT, 40002);
-    let established = guest.poll_until(Duration::from_secs(5), |g| {
-        g.tcp_state(handle) == tcp::State::Established
-    });
-    assert!(established, "the proxy port must accept the handshake");
-    guest.tcp_send(handle, &connect_request("off-list.example"));
-    assert!(guest.poll_until(Duration::from_secs(5), |g| g.tcp_can_recv(handle)));
-    let refused = String::from_utf8(guest.tcp_recv(handle)).expect("the status line is UTF-8");
-    assert!(refused.starts_with("HTTP/1.1 403"), "got: {refused}");
-    assert!(
-        refused.contains(&refusal("off-list.example")),
-        "the guest must be handed the policy's own wording, not a second copy: {refused}"
-    );
-    let closed = guest.poll_until(Duration::from_secs(5), |g| g.tcp_peer_closed(handle));
-    assert!(closed, "a denied host must close the connection");
-    assert_eq!(
-        dialer.resolve_calls.load(Ordering::SeqCst),
-        0,
-        "a denied host must never be resolved"
-    );
-    assert_eq!(
-        dialer.dial_calls.load(Ordering::SeqCst),
-        0,
-        "a denied host must never dial"
-    );
-    session.stop();
-    join_within(session, Duration::from_secs(5))
-        .unwrap()
-        .unwrap();
-}
-
-#[test]
-#[serial_test::serial]
-fn the_authority_confusion_regression_is_refused_before_any_dial() {
-    let dialer = Arc::new(TestDialer::default());
-    let (mut guest, session) = harness(dialer.clone());
-    let handle = guest.tcp_connect(LINK.gateway, PROXY_PORT, 40003);
-    let established = guest.poll_until(Duration::from_secs(5), |g| {
-        g.tcp_state(handle) == tcp::State::Established
-    });
-    assert!(established);
-    guest.tcp_send(
-        handle,
-        b"CONNECT archive.ubuntu.com@169.254.169.254:443 HTTP/1.1\r\nHost: archive.ubuntu.com@169.254.169.254:443\r\n\r\n",
-    );
-    assert!(guest.poll_until(Duration::from_secs(5), |g| g.tcp_can_recv(handle)));
-    assert!(guest.tcp_recv(handle).starts_with(b"HTTP/1.1 403"));
-    let closed = guest.poll_until(Duration::from_secs(5), |g| g.tcp_peer_closed(handle));
-    assert!(closed, "the userinfo-confusion target must be refused");
-    assert_eq!(dialer.resolve_calls.load(Ordering::SeqCst), 0);
-    assert_eq!(dialer.dial_calls.load(Ordering::SeqCst), 0);
-    session.stop();
-    join_within(session, Duration::from_secs(5))
-        .unwrap()
-        .unwrap();
-}
-
-#[test]
-#[serial_test::serial]
-fn an_allowed_host_that_resolves_to_a_link_local_address_never_dials() {
-    let dialer = Arc::new(TestDialer {
-        fixture: spawn_echo_fixture(),
-        resolve_to: vec!["169.254.169.254:443".parse().unwrap()],
-        ..TestDialer::default()
-    });
-    let (mut guest, session) = harness(dialer.clone());
-    let handle = guest.tcp_connect(LINK.gateway, PROXY_PORT, 40010);
-    assert!(
-        guest.poll_until(Duration::from_secs(5), |g| g.tcp_state(handle)
-            == tcp::State::Established)
-    );
-    guest.tcp_send(handle, &connect_request("a.example"));
-
-    assert!(guest.poll_until(Duration::from_secs(5), |g| g.tcp_can_recv(handle)));
-    let refused = String::from_utf8(guest.tcp_recv(handle)).expect("the status line is UTF-8");
-    assert!(refused.starts_with("HTTP/1.1 403"), "got: {refused}");
-    assert!(refused.contains("no public address"), "got: {refused}");
-    assert_eq!(
-        dialer.resolve_calls.load(Ordering::SeqCst),
-        1,
-        "policy admitted the name, so it really was resolved"
-    );
-    assert_eq!(
-        dialer.dial_calls.load(Ordering::SeqCst),
-        0,
-        "a non-public answer must never be dialled"
-    );
-    let closed = guest.poll_until(Duration::from_secs(5), |g| g.tcp_peer_closed(handle));
-    assert!(closed, "a refused host must close the connection");
-    session.stop();
-    join_within(session, Duration::from_secs(5))
-        .unwrap()
-        .unwrap();
-}
-
-#[test]
-#[serial_test::serial]
-fn an_allowed_connect_completes_a_duplex_echo_exchange() {
-    let fixture = spawn_echo_fixture();
-    let dialer = Arc::new(TestDialer {
-        fixture,
-        ..TestDialer::default()
-    });
-    let (mut guest, session) = harness(dialer.clone());
-    let handle = guest.tcp_connect(LINK.gateway, PROXY_PORT, 40004);
-    let established = guest.poll_until(Duration::from_secs(5), |g| {
-        g.tcp_state(handle) == tcp::State::Established
-    });
-    assert!(established);
-    guest.tcp_send(handle, &connect_request("a.example"));
-
-    let got_response = guest.poll_until(Duration::from_secs(5), |g| g.tcp_can_recv(handle));
-    assert!(got_response, "an allowed CONNECT must get a response");
-    let resp = guest.tcp_recv(handle);
-    assert!(resp.starts_with(b"HTTP/1.1 200"), "got {resp:?}");
-    assert_eq!(dialer.dial_calls.load(Ordering::SeqCst), 1);
-
-    guest.tcp_send(handle, b"ping");
-    let echoed = guest.poll_until(Duration::from_secs(5), |g| g.tcp_can_recv(handle));
-    assert!(
-        echoed,
-        "the fixture's echo must come back through the tunnel"
-    );
-    assert_eq!(guest.tcp_recv(handle), b"ping");
-
-    guest.tcp_close(handle);
-    let closed = guest.poll_until(Duration::from_secs(5), |g| g.tcp_done(handle));
-    assert!(closed, "the completed echo exchange must close both halves");
-    session.stop();
-    join_within(session, Duration::from_secs(5))
-        .unwrap()
-        .unwrap();
+fn only_the_proxy_port_of_the_gateway_answers() {
+    let (mut guest, host) = harness(TestDialer::default());
+    let direct = guest.tcp_connect(Ipv4Addr::new(93, 184, 216, 34), 443);
+    let other_port = guest.tcp_connect(LINK.gateway, 9999);
+    // Frames are served in order: once this one is, the two before it were judged.
+    guest.proxied();
+    assert_eq!(guest.tcp_state(direct), tcp::State::SynSent);
+    assert!(guest.tcp_done(other_port), "a port with no listener resets");
+    assert_eq!(host.calls(), (0, 0));
 }
 
 #[test]
@@ -517,24 +367,11 @@ fn origin_fin_preserves_the_guest_upload_until_its_own_fin() {
         stream.read_to_end(&mut prefix)?;
         Ok(prefix)
     });
-    let state = ral_core::own::OwnDir::for_test("netgate-half-close").unwrap();
-    let config = Config {
-        policy: Arc::new(NetPolicy {
-            hosts: std::iter::once(Host::parse("a.example").unwrap()).collect(),
-            search: true,
-        }),
-        audit: AuditLog::for_test(&state),
-        dialer: Arc::new(TestDialer {
-            fixture,
-            ..TestDialer::default()
-        }),
-    };
-    let (mut guest, session) = harness_with(config);
-    let session = StopOnDrop(Some(session));
-    let (handle, mut output) = guest.tcp_tunnel(43000);
+    let (mut guest, host) = harness(TestDialer::to(fixture));
+    let (handle, mut output) = guest.tunnel();
     guest.tcp_send(handle, PREFIX);
     assert!(
-        guest.poll_until(Duration::from_secs(5), |g| {
+        guest.poll_until(WAIT, |g| {
             output.extend(g.tcp_recv(handle));
             g.tcp_peer_closed(handle) && !g.tcp_can_recv(handle)
         }),
@@ -544,20 +381,21 @@ fn origin_fin_preserves_the_guest_upload_until_its_own_fin() {
     assert_eq!(guest.tcp_state(handle), tcp::State::CloseWait);
     guest.tcp_send(handle, SUFFIX);
     guest.tcp_close(handle);
-    assert!(guest.poll_until(Duration::from_secs(5), |g| g.tcp_done(handle)));
+    assert!(guest.poll_until(WAIT, |g| g.tcp_done(handle)));
     assert_eq!(
-        received
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap()
-            .unwrap(),
+        received.recv_timeout(WAIT).unwrap().unwrap(),
         [PREFIX, SUFFIX].concat(),
         "origin must receive the suffix sent after its own FIN"
     );
-    drop(session);
 
-    let records = ledger_records(&state);
+    let records = host.ledger();
     assert_eq!(records.len(), 2, "one allow and one close: {records:?}");
+    assert_eq!(records[0]["host"], "a.example");
     assert_eq!(records[0]["allowed"], true);
+    // The vetted address, not the one the test double dialled.
+    assert_eq!(records[0]["addr"], "93.184.216.34:443");
+    assert!(records[0]["note"].is_null());
+    assert_eq!(records[1]["host"], "a.example");
     assert_eq!(records[1]["note"], "closed");
     assert_eq!(records[1]["up"], PREFIX.len() + SUFFIX.len());
     assert_eq!(records[1]["down"], RESPONSE.len());
@@ -576,12 +414,8 @@ fn guest_fin_delivers_a_response_larger_than_the_tunnel_buffers() {
         stream.shutdown(Shutdown::Write)?;
         Ok(request)
     });
-    let (mut guest, session) = harness(Arc::new(TestDialer {
-        fixture,
-        ..TestDialer::default()
-    }));
-    let _session = StopOnDrop(Some(session));
-    let (handle, mut output) = guest.tcp_tunnel(43001);
+    let (mut guest, _host) = harness(TestDialer::to(fixture));
+    let (handle, mut output) = guest.tunnel();
     assert!(output.is_empty(), "origin must wait for request EOF");
     guest.tcp_send(handle, REQUEST);
     guest.tcp_close(handle);
@@ -593,439 +427,199 @@ fn guest_fin_delivers_a_response_larger_than_the_tunnel_buffers() {
         "guest FIN must leave the download alive through its final bytes and FIN"
     );
     assert_eq!(output, expected, "the entire response must arrive in order");
-    assert_eq!(
-        received
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap()
-            .unwrap(),
-        REQUEST
-    );
+    assert_eq!(received.recv_timeout(WAIT).unwrap().unwrap(), REQUEST);
 }
 
 #[test]
 #[serial_test::serial]
-fn guest_reset_wakes_blocked_output_and_releases_its_slot() {
+fn a_full_table_refuses_the_next_connection_until_a_reset_frees_a_slot() {
     let (fixture, ready, finished) = spawn_flood_fixture();
-    let (mut guest, session) = harness(Arc::new(TestDialer {
-        fixture,
-        ..TestDialer::default()
-    }));
-    let _session = StopOnDrop(Some(session));
-    let (flood, _) = guest.tcp_tunnel(43002);
-    assert!(guest.poll_until(Duration::from_secs(5), |g| {
-        g.sockets.get::<tcp::Socket>(flood).recv_queue() == SOCKET_BUF
-    }));
-    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (mut guest, _host) = harness(TestDialer::to(fixture));
+    let (flood, _) = guest.tunnel();
+    guest.fill(flood);
+    ready.recv_timeout(WAIT).unwrap();
 
-    // Incomplete CONNECTs hold every other slot without dialing the fixture.
-    for i in 1..TUNNEL_CAP {
-        let handle = guest.tcp_connect(LINK.gateway, PROXY_PORT, 43100 + u16::try_from(i).unwrap());
-        assert!(guest.poll_until(Duration::from_secs(5), |g| {
-            g.tcp_state(handle) == tcp::State::Established
-        }));
+    // Incomplete CONNECTs hold every other slot without dialling the fixture.
+    for _ in 1..TUNNEL_CAP {
+        guest.proxied();
     }
-    let rejected = guest.tcp_connect(LINK.gateway, PROXY_PORT, 43200);
-    assert!(guest.poll_until(Duration::from_secs(5), |g| g.tcp_done(rejected)));
+    let rejected = guest.tcp_connect(LINK.gateway, PROXY_PORT);
+    assert!(guest.poll_until(WAIT, |g| g.tcp_done(rejected)));
     guest.sockets.get_mut::<tcp::Socket>(flood).abort();
-    guest.poll();
 
-    // Retry admission: the reset worker may need a few polls to finish.
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    let mut port = 43201;
-    loop {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "RST must release its slot and the host must keep serving connections"
-        );
-        let handle = guest.tcp_connect(LINK.gateway, PROXY_PORT, port);
-        assert!(guest.poll_until(Duration::from_secs(1), |g| {
+    // The reset worker may need a few polls to finish.
+    let deadline = std::time::Instant::now() + WAIT;
+    let admitted = |guest: &mut GuestSide| {
+        let handle = guest.tcp_connect(LINK.gateway, PROXY_PORT);
+        assert!(guest.poll_until(WAIT, |g| {
             g.tcp_state(handle) == tcp::State::Established || g.tcp_done(handle)
         }));
         if guest.tcp_state(handle) == tcp::State::Established {
             guest.tcp_send(handle, &connect_request("off-list.example"));
-            let mut response = Vec::new();
-            assert!(guest.poll_until(Duration::from_secs(1), |g| {
-                response.extend(g.tcp_recv(handle));
-                response.windows(4).any(|w| w == b"\r\n\r\n") || g.tcp_done(handle)
-            }));
-            if !response.is_empty() {
-                assert!(response.starts_with(b"HTTP/1.1 403"));
-                break;
-            }
         }
-        port += 1;
-    }
-    finished
-        .recv_timeout(Duration::from_secs(5))
-        .unwrap()
-        .unwrap();
-}
-
-#[test]
-#[serial_test::serial]
-fn the_ledger_records_the_refusal_the_tunnel_and_its_byte_counts() {
-    let state = ral_core::own::OwnDir::for_test("netgate-ledger").expect("a ledger directory");
-    let config = Config {
-        policy: Arc::new(NetPolicy {
-            hosts: std::iter::once(Host::parse("a.example").expect("a valid fixture host"))
-                .collect(),
-            search: true,
-        }),
-        audit: AuditLog::for_test(&state),
-        dialer: Arc::new(TestDialer {
-            fixture: spawn_echo_fixture(),
-            ..TestDialer::default()
-        }),
+        guest.poll_until(WAIT, |g| g.tcp_can_recv(handle) || g.tcp_done(handle));
+        guest.tcp_recv(handle).starts_with(b"HTTP/1.1 403")
     };
-    let (mut guest, session) = harness_with(config);
-
-    let denied = guest.tcp_connect(LINK.gateway, PROXY_PORT, 40011);
-    assert!(
-        guest.poll_until(Duration::from_secs(5), |g| g.tcp_state(denied)
-            == tcp::State::Established)
-    );
-    guest.tcp_send(denied, &connect_request("off-list.example"));
-    assert!(guest.poll_until(Duration::from_secs(5), |g| g.tcp_can_recv(denied)));
-    assert!(guest.tcp_recv(denied).starts_with(b"HTTP/1.1 403"));
-
-    let allowed = guest.tcp_connect(LINK.gateway, PROXY_PORT, 40012);
-    assert!(
-        guest.poll_until(Duration::from_secs(5), |g| g.tcp_state(allowed)
-            == tcp::State::Established)
-    );
-    guest.tcp_send(allowed, &connect_request("a.example"));
-    assert!(guest.poll_until(Duration::from_secs(5), |g| g.tcp_can_recv(allowed)));
-    assert!(guest.tcp_recv(allowed).starts_with(b"HTTP/1.1 200"));
-    guest.tcp_send(allowed, b"ping");
-    assert!(guest.poll_until(Duration::from_secs(5), |g| g.tcp_can_recv(allowed)));
-    assert_eq!(guest.tcp_recv(allowed), b"ping");
-    guest.tcp_close(allowed);
-    assert!(guest.poll_until(Duration::from_secs(5), |g| g.tcp_done(allowed)));
-
-    session.stop();
-    join_within(session, Duration::from_secs(5))
-        .unwrap()
-        .unwrap();
-
-    let lines = ledger_records(&state);
-    assert_eq!(
-        lines.len(),
-        3,
-        "one refusal, one tunnel, one close: {lines:?}"
-    );
-
-    assert_eq!(lines[0]["host"], "off-list.example");
-    assert_eq!(lines[0]["allowed"], false);
-    assert_eq!(
-        lines[0]["note"],
-        serde_json::json!(refusal("off-list.example"))
-    );
-
-    assert_eq!(lines[1]["host"], "a.example");
-    assert_eq!(lines[1]["allowed"], true);
-    // Record the vetted address, not the fixture the test double actually dialled.
-    assert_eq!(lines[1]["addr"], "93.184.216.34:443");
-    assert!(lines[1]["note"].is_null());
-
-    assert_eq!(lines[2]["host"], "a.example");
-    assert_eq!(lines[2]["note"], "closed");
-    assert_eq!(lines[2]["up"], 4);
-    assert_eq!(lines[2]["down"], 4);
+    while !admitted(&mut guest) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "RST must release its slot"
+        );
+    }
+    finished.recv_timeout(WAIT).unwrap().unwrap();
 }
 
 #[test]
 #[serial_test::serial]
-fn gate_refusals_reach_the_guest_and_the_ledger() {
+fn a_refusal_reaches_the_guest_and_the_ledger() {
     let prefix = b"CONNECT a.example:443 HTTP/1.1\r\nX-Pad: ";
     let overlong = [
         prefix.as_slice(),
         &vec![b'a'; netgate::connect::HEAD_MAX - prefix.len()],
     ]
     .concat();
-    let unreachable = || Arc::new(TestDialer::default());
-    // (status, ledger host, request, then FIN, dialer)
+    let confused = "archive.ubuntu.com@169.254.169.254";
+    let unlisted = refusal("off-list.example");
+    let resolving_to = |resolve_to| TestDialer {
+        resolve_to,
+        ..TestDialer::default()
+    };
+    let public = || resolving_to(TestDialer::default().resolve_to);
+    let link_local = resolving_to(Some("169.254.169.254:443".parse().unwrap()));
+    // status, its reason, ledger host, request, dialer, (resolutions, dials)
     let cases = [
-        (408, "", Vec::new(), false, unreachable()),
-        (400, "", b"CONNECT a.ex".to_vec(), true, unreachable()),
-        (431, "", overlong, false, unreachable()),
+        (400, "", "", b"CONNECT a.ex".to_vec(), public(), (0, 0)),
+        (431, "", "", overlong, public(), (0, 0)),
+        (403, "", "", connect_request(confused), public(), (0, 0)),
         (
-            502,
+            403,
+            unlisted.as_str(),
+            "off-list.example",
+            connect_request("off-list.example"),
+            public(),
+            (0, 0),
+        ),
+        (
+            403,
+            "no public address",
             "a.example",
             connect_request("a.example"),
-            false,
-            Arc::new(TestDialer {
-                resolve_to: Vec::new(),
-                ..TestDialer::default()
-            }),
+            link_local,
+            (1, 0),
         ),
         (
             502,
+            "",
             "a.example",
             connect_request("a.example"),
-            false,
-            unreachable(),
+            resolving_to(None),
+            (1, 0),
+        ),
+        (
+            502,
+            "",
+            "a.example",
+            connect_request("a.example"),
+            public(),
+            (1, 1),
         ),
     ];
-    for (i, (status, host, request, fin, dialer)) in cases.into_iter().enumerate() {
-        let state = ral_core::own::OwnDir::for_test("netgate-gate-refusal").unwrap();
-        let (mut guest, session) = harness_with(Config {
-            policy: Arc::new(NetPolicy::for_test(&["a.example"])),
-            audit: AuditLog::for_test(&state),
-            dialer,
-        });
-        let session = StopOnDrop(Some(session));
-        let handle = guest.tcp_connect(LINK.gateway, PROXY_PORT, 44000 + u16::try_from(i).unwrap());
-        assert!(guest.poll_until(Duration::from_secs(5), |g| {
-            g.tcp_state(handle) == tcp::State::Established
-        }));
+    for (status, reason, name, request, dialer, calls) in cases {
+        let (mut guest, host) = harness(dialer);
+        let handle = guest.proxied();
         guest.tcp_send(handle, &request);
-        if fin {
+        if status == 400 {
             guest.tcp_close(handle);
         }
-        let mut response = Vec::new();
-        // The 408 case waits out the worker's real handshake deadline.
+        let (head, _) = guest.answer(handle);
+        assert!(head.starts_with(&format!("HTTP/1.1 {status} ")), "{head}");
+        assert!(head.contains(reason), "{head}");
         assert!(
-            guest.poll_until(Duration::from_secs(15), |g| {
-                response.extend(g.tcp_recv(handle));
-                g.tcp_peer_closed(handle) && !g.tcp_can_recv(handle)
-            }),
-            "case {i}: the refusal must close the connection"
+            guest.poll_until(WAIT, |g| g.tcp_peer_closed(handle)),
+            "{head}"
         );
-        assert!(
-            response.starts_with(format!("HTTP/1.1 {status} ").as_bytes()),
-            "case {i}: {response:?}"
-        );
-        drop(session);
+        assert_eq!(host.calls(), calls, "{head}");
 
-        let records = ledger_records(&state);
-        assert_eq!(records.len(), 1, "case {i}: {records:?}");
-        assert_eq!(records[0]["host"], host, "case {i}");
-        assert_eq!(records[0]["allowed"], false, "case {i}");
-        assert!(records[0]["addr"].is_null(), "case {i}");
-        assert!(records[0]["note"].is_string(), "case {i}");
+        let records = host.ledger();
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(records[0]["host"], name, "{records:?}");
+        assert_eq!(records[0]["allowed"], false, "{records:?}");
+        assert!(records[0]["addr"].is_null(), "{records:?}");
+        assert!(
+            head.contains(records[0]["note"].as_str().unwrap()),
+            "{records:?}"
+        );
     }
 }
 
 #[test]
 #[serial_test::serial]
 fn an_unauditable_proxy_does_not_proxy() {
-    let dialer = Arc::new(TestDialer {
-        fixture: spawn_echo_fixture(),
-        ..TestDialer::default()
-    });
-    let (mut guest, session) = harness_with(Config {
-        policy: Arc::new(NetPolicy::for_test(&["a.example"])),
-        audit: AuditLog::poisoned(),
-        dialer: dialer.clone(),
-    });
-    let _session = StopOnDrop(Some(session));
-    let handle = guest.tcp_connect(LINK.gateway, PROXY_PORT, 44100);
-    assert!(guest.poll_until(Duration::from_secs(5), |g| {
-        g.tcp_state(handle) == tcp::State::Established
-    }));
+    let state = OwnDir::for_test("netgate-poisoned").unwrap();
+    let dialer = TestDialer::to(spawn_echo_fixture());
+    let (mut guest, host) = harness_with(dialer, state, AuditLog::poisoned());
+    let handle = guest.proxied();
     guest.tcp_send(handle, &connect_request("a.example"));
-    let mut response = Vec::new();
-    assert!(guest.poll_until(Duration::from_secs(5), |g| {
-        response.extend(g.tcp_recv(handle));
-        g.tcp_peer_closed(handle) && !g.tcp_can_recv(handle)
-    }));
+    assert!(guest.poll_until(WAIT, |g| g.tcp_peer_closed(handle)));
     assert!(
-        response.is_empty(),
-        "no 200 without an audit record: {response:?}"
+        !guest.tcp_can_recv(handle),
+        "no 200 without an audit record"
     );
-    assert_eq!(dialer.dial_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(host.calls(), (1, 1));
 }
 
 #[test]
 #[serial_test::serial]
-fn capacity_rejects_the_next_connection_and_frees_after_one_tunnel_ends() {
-    let fixture = spawn_echo_fixture();
-    let dialer = Arc::new(TestDialer {
-        fixture,
-        ..TestDialer::default()
-    });
-    let (mut guest, session) = harness(dialer);
-
-    let mut handles = Vec::new();
-    for i in 0..TUNNEL_CAP {
-        let local_port = 41000 + u16::try_from(i).unwrap();
-        let handle = guest.tcp_connect(LINK.gateway, PROXY_PORT, local_port);
-        assert!(
-            guest.poll_until(Duration::from_secs(5), |g| g.tcp_state(handle)
-                == tcp::State::Established),
-            "connection {i} must be accepted"
-        );
-        guest.tcp_send(handle, &connect_request("a.example"));
-        assert!(
-            guest.poll_until(Duration::from_secs(5), |g| g.tcp_can_recv(handle)),
-            "connection {i} must get a response"
-        );
-        assert!(guest.tcp_recv(handle).starts_with(b"HTTP/1.1 200"));
-        handles.push(handle);
-    }
-
-    let over_cap = guest.tcp_connect(LINK.gateway, PROXY_PORT, 42000);
-    let refused = guest.poll_until(Duration::from_secs(5), |g| {
-        matches!(
-            g.tcp_state(over_cap),
-            tcp::State::Closed | tcp::State::TimeWait
-        )
-    });
-    assert!(
-        refused,
-        "a connection past the cap must be refused at accept, before any worker runs"
-    );
-
-    guest.tcp_close(handles[0]);
-    assert!(guest.poll_until(Duration::from_secs(5), |g| g.tcp_done(handles[0])));
-
-    let freed = guest.tcp_connect(LINK.gateway, PROXY_PORT, 42001);
-    let accepted = guest.poll_until(Duration::from_secs(5), |g| {
-        g.tcp_state(freed) == tcp::State::Established
-    });
-    assert!(accepted, "ending one tunnel must free a slot for the next");
-    guest.tcp_send(freed, &connect_request("a.example"));
-    assert!(guest.poll_until(Duration::from_secs(5), |g| g.tcp_can_recv(freed)));
-    assert!(guest.tcp_recv(freed).starts_with(b"HTTP/1.1 200"));
-
-    session.stop();
-    join_within(session, Duration::from_secs(5))
-        .unwrap()
-        .unwrap();
-}
-
-#[test]
-#[serial_test::serial]
-fn stop_during_an_incomplete_connect_ends_the_session_promptly() {
-    let (mut guest, session) = harness(Arc::new(TestDialer::default()));
-    let handle = guest.tcp_connect(LINK.gateway, PROXY_PORT, 40005);
-    assert!(
-        guest.poll_until(Duration::from_secs(5), |g| g.tcp_state(handle)
-            == tcp::State::Established)
-    );
-    guest.tcp_send(handle, b"CONNECT a.example:443 HTTP/1.1\r\n"); // no terminating blank line
+fn stop_ends_the_session_promptly_whatever_its_worker_waits_for() {
+    // An incomplete request.
+    let (mut guest, host) = harness(TestDialer::default());
+    let handle = guest.proxied();
+    guest.tcp_send(handle, b"CONNECT a.example:443 HTTP/1.1\r\n");
     guest.poll();
-    session.stop();
-    let result = join_within(session, Duration::from_secs(5));
-    assert!(
-        result.is_some(),
-        "join must return promptly, not wait out the handshake deadline"
-    );
-    assert!(result.unwrap().is_ok());
-}
+    drop(host);
 
-#[test]
-#[serial_test::serial]
-fn stop_while_a_worker_is_dialling_ends_the_session_once_the_dial_returns() {
-    let fixture = spawn_echo_fixture();
-    let dialer = Arc::new(TestDialer {
-        fixture,
-        dial_delay: Duration::from_millis(300),
-        ..TestDialer::default()
-    });
-    let (mut guest, session) = harness(dialer);
-    let handle = guest.tcp_connect(LINK.gateway, PROXY_PORT, 40006);
-    assert!(
-        guest.poll_until(Duration::from_secs(5), |g| g.tcp_state(handle)
-            == tcp::State::Established)
-    );
-    guest.tcp_send(handle, &connect_request("a.example"));
-    guest.poll();
-    thread::sleep(Duration::from_millis(50)); // let the worker get into the dial
-    session.stop();
-    let result = join_within(session, Duration::from_secs(5));
-    assert!(
-        result.is_some(),
-        "a bounded dial must not hold join up indefinitely"
-    );
-    assert!(result.unwrap().is_ok());
-}
+    // An idle tunnel.
+    let (mut guest, host) = harness(TestDialer::to(spawn_echo_fixture()));
+    guest.tunnel();
+    drop(host);
 
-#[test]
-#[serial_test::serial]
-fn stop_during_an_idle_established_tunnel_ends_the_session_promptly() {
-    let fixture = spawn_echo_fixture();
-    let dialer = Arc::new(TestDialer {
-        fixture,
-        ..TestDialer::default()
-    });
-    let (mut guest, session) = harness(dialer);
-    let handle = guest.tcp_connect(LINK.gateway, PROXY_PORT, 40007);
-    assert!(
-        guest.poll_until(Duration::from_secs(5), |g| g.tcp_state(handle)
-            == tcp::State::Established)
-    );
-    guest.tcp_send(handle, &connect_request("a.example"));
-    assert!(guest.poll_until(Duration::from_secs(5), |g| g.tcp_can_recv(handle)));
-    assert!(guest.tcp_recv(handle).starts_with(b"HTTP/1.1 200"));
-
-    session.stop();
-    let result = join_within(session, Duration::from_secs(5));
-    assert!(
-        result.is_some(),
-        "an idle tunnel must not hold join up — the worker is blocked reading the pipe"
-    );
-    assert!(result.unwrap().is_ok());
-}
-
-#[test]
-#[serial_test::serial]
-fn stop_while_the_worker_to_guest_direction_is_blocked_ends_the_session_promptly() {
+    // Room in a full ring.
     let (fixture, ready, finished) = spawn_flood_fixture();
-    let dialer = Arc::new(TestDialer {
-        fixture,
-        ..TestDialer::default()
+    let (mut guest, host) = harness(TestDialer::to(fixture));
+    let (handle, _) = guest.tunnel();
+    guest.fill(handle);
+    ready.recv_timeout(WAIT).unwrap();
+    drop(host);
+    finished.recv_timeout(WAIT).unwrap().unwrap();
+
+    // A dial, which it must see out.
+    let (dialling, dialled) = channel();
+    let (resume, resumed) = channel();
+    let (mut guest, host) = harness(TestDialer {
+        gate: Some((dialling, Mutex::new(resumed))),
+        ..TestDialer::to(spawn_echo_fixture())
     });
-    let (mut guest, session) = harness(dialer);
-    let handle = guest.tcp_connect(LINK.gateway, PROXY_PORT, 40008);
-    assert!(
-        guest.poll_until(Duration::from_secs(5), |g| g.tcp_state(handle)
-            == tcp::State::Established)
-    );
+    let handle = guest.proxied();
     guest.tcp_send(handle, &connect_request("a.example"));
-    assert!(guest.poll_until(Duration::from_secs(5), |g| g.tcp_can_recv(handle)));
-    assert!(guest.tcp_recv(handle).starts_with(b"HTTP/1.1 200"));
-
-    assert!(guest.poll_until(Duration::from_secs(5), |g| {
-        g.sockets.get::<tcp::Socket>(handle).recv_queue() == SOCKET_BUF
-    }));
-    ready.recv_timeout(Duration::from_secs(5)).unwrap();
-
-    session.stop();
-    let result = join_within(session, Duration::from_secs(5));
-    assert!(
-        result.is_some(),
-        "a worker blocked writing to a full ring must wake on stop, not hang join"
-    );
-    assert!(result.unwrap().is_ok());
-    finished
-        .recv_timeout(Duration::from_secs(5))
-        .unwrap()
-        .unwrap();
+    guest.poll();
+    dialled.recv_timeout(WAIT).unwrap();
+    host.session.as_ref().unwrap().stop();
+    resume.send(()).unwrap();
+    drop(host);
 }
 
 #[test]
 #[serial_test::serial]
 fn a_worker_panic_becomes_a_named_session_failure() {
-    let dialer = Arc::new(TestDialer {
+    let (mut guest, mut host) = harness(TestDialer {
         panic_on_resolve: true,
         ..TestDialer::default()
     });
-    let (mut guest, session) = harness(dialer);
-    let handle = guest.tcp_connect(LINK.gateway, PROXY_PORT, 40009);
-    assert!(
-        guest.poll_until(Duration::from_secs(5), |g| g.tcp_state(handle)
-            == tcp::State::Established)
-    );
+    let handle = guest.proxied();
     guest.tcp_send(handle, &connect_request("a.example"));
-    let closed = guest.poll_until(Duration::from_secs(5), |g| g.tcp_peer_closed(handle));
-    assert!(closed, "a panicked worker must still tear its socket down");
-
-    session.stop();
-    let result = join_within(session, Duration::from_secs(5)).expect("join must return");
-    let err =
-        result.expect_err("a worker panic must surface as a named failure, not a detached panic");
-    assert!(err.contains("panicked"), "got {err:?}");
+    assert!(guest.poll_until(WAIT, |g| g.tcp_peer_closed(handle)));
+    let failure = host.stop().unwrap().unwrap_err();
+    assert!(failure.contains("panicked"), "{failure}");
 }
 
 #[test]
@@ -1046,12 +640,7 @@ fn repeated_start_stop_leaves_thread_count_stable() {
 
     let before = thread_count();
     for _ in 0..5 {
-        let (guest, session) = harness(Arc::new(TestDialer::default()));
-        drop(guest);
-        session.stop();
-        join_within(session, Duration::from_secs(5))
-            .unwrap()
-            .unwrap();
+        drop(harness(TestDialer::default()));
     }
     let after = thread_count();
     assert!(

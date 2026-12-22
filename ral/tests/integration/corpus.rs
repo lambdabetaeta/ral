@@ -36,7 +36,11 @@ use std::fs::File;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Mutex;
 use std::time::Duration;
+
+/// Programs judged at once: each is a process of its own.
+const WORKERS: usize = 4;
 
 /// A script that outlives this is hung, not slow.
 const RUN_TIMEOUT: Duration = Duration::from_secs(120);
@@ -356,14 +360,21 @@ fn run_corpus(corpus: &str, faults: fn(&Path) -> Vec<String>) {
         base.display()
     );
 
-    let failures: Vec<String> = programs
-        .iter()
-        .filter_map(|program| {
-            let faults = faults(program);
-            let name = program.strip_prefix(&base).unwrap().display();
-            (!faults.is_empty()).then(|| format!("{corpus}/{name}:\n  {}", faults.join("\n  ")))
-        })
-        .collect();
+    let judge = |program: &PathBuf| {
+        let faults = faults(program);
+        let name = program.strip_prefix(&base).unwrap().display();
+        (!faults.is_empty()).then(|| format!("{corpus}/{name}:\n  {}", faults.join("\n  ")))
+    };
+    let queue = Mutex::new(programs.iter());
+    let next = || queue.lock().unwrap().next();
+    let mut failures: Vec<String> = std::thread::scope(|scope| {
+        [(); WORKERS]
+            .map(|()| scope.spawn(|| std::iter::from_fn(next).filter_map(judge).collect()))
+            .into_iter()
+            .flat_map(|worker| -> Vec<String> { worker.join().unwrap() })
+            .collect()
+    });
+    failures.sort();
 
     eprintln!(
         "{} of {} {corpus} programs ok",

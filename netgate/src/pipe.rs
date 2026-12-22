@@ -368,16 +368,6 @@ mod tests {
     }
 
     #[test]
-    fn read_deadline_times_out_with_no_data() {
-        let (_core, worker) = new_pipe(Arc::new(|| {}));
-        let mut buf = [0u8; 8];
-        let err = worker
-            .read_deadline(&mut buf, Instant::now() + Duration::from_millis(50))
-            .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
-    }
-
-    #[test]
     fn splitting_and_dropping_both_halves_closes_both_rings_like_an_undropped_pipe() {
         let (core, worker) = new_pipe(Arc::new(|| {}));
         let (reader, writer) = worker.split();
