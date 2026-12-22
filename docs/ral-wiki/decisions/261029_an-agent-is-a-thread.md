@@ -1,7 +1,7 @@
 ---
 status: active
 amended_by: [decisions/261029_a-frontend-holds-a-port, decisions/261218_a-location-makes-and-reaps, decisions/261221_one-log-per-run]
-verified_at_commit: 1a800c9be
+verified_at_commit: c4651e40e
 verified_at_date: 2026-12-22
 anchors: [Agent, AgentMailbox, AgentAddress, Hand, Nursery, Joined, Dispatch, Run, AgentAddress::deliver_report, Agent::teardown, signals::face]
 ---

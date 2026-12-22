@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 1a800c9be
+generated_at_commit: c4651e40e
 generated_at_date: 2026-12-22
 covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/authority/policy/, core/src/authority/grant.rs, core/src/authority/grant/, core/src/authority/guard.rs, core/src/authority/guard/, core/src/authority/remedy.rs, core/src/shell/grant.rs, core/src/shell/grant/decode.rs, core/src/shell/load/profile.rs, core/src/own.rs, core/src/own/]
 ---

@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 1a800c9be
+verified_at_commit: c4651e40e
 verified_at_date: 2026-12-22
 anchors: [Context::step_transcript, transition, Context::in_flight, Context::resolve_cut, Context::plan_forced_eviction, Table::frontier, Context::linked, AgentLog::prepare_inheritance, Context::fork_seeds, LocusReader, inflight::evidence]
 ---

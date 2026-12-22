@@ -1,7 +1,7 @@
 ---
 status: active
 amended_by: [decisions/261221_one-log-per-run]
-verified_at_commit: 1a800c9be
+verified_at_commit: c4651e40e
 verified_at_date: 2026-12-22
 anchors: [AgentLog::seam, Log::append, Emitter::transcribe, ControlState::step_local, fold_transcripts, Blocks::try_step, Stream, Transient]
 ---

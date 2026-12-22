@@ -1,7 +1,7 @@
 ---
 status: active
 amended_by: [decisions/261221_one-log-per-run]
-verified_at_commit: 1a800c9be
+verified_at_commit: c4651e40e
 verified_at_date: 2026-12-22
 anchors: [Port, Port::end, Port::certify, AgentRow, Registry, Host::end, Selected, take_command, Tabs::settled, tui_loop::run, tui_loop::report]
 ---

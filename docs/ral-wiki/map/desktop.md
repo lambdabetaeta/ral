@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 1a800c9be
+generated_at_commit: c4651e40e
 generated_at_date: 2026-12-22
 covers_paths: [desktop/]
 ---

@@ -1,6 +1,6 @@
 ---
 status: active
-verified_at_commit: 1a800c9be
+verified_at_commit: c4651e40e
 verified_at_date: 2026-12-22
 anchors: [AgentMailbox::drain, AgentMailbox::next, Hand::take_steering, Agent::answer, AgentLog::append_steering, run_batch]
 ---

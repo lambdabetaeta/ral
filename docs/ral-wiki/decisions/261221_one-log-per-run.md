@@ -1,6 +1,6 @@
 ---
 status: active
-verified_at_commit: 1a800c9be
+verified_at_commit: c4651e40e
 verified_at_date: 2026-12-22
 anchors: [Run, Line, Decision, Line::apply, Forest, AgentAddress::close, Registry::exit_root, recover::scan, recover::admit, recover::plan]
 ---

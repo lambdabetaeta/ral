@@ -18,7 +18,7 @@ anchors: [Seat::ready, Seat::change, Stage, Release, Rewinding, Shell, Note, Inl
 
 `gate::run` is the job loop. It tracks the root's release as `Shut`, `Open` or `Taken`; only the root's `JobOpened` marks it `Taken`.
 
-- A job's settlement is acted on only once the root's `Synced` watermark covers its commit, so a job is certified only when its records are durable.
+- A job's settlement is acted on only after the gate has certified its line ([[internals/session-record|session record]]); if that fails, the job's changes are not reviewed and the gate ends.
 - An order at the head of the queue lets the messages already in the mailbox go first, waits for a taken release's job to be certified, and revokes an open release, asking again at each poll until the answer is `Revoked`.
 - After each certified settlement the loop walks every shared writable tenure (`Seat::settled`), then publishes the folders and `JobDone`.
 

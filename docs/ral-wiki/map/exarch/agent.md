@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 1a800c9be
+generated_at_commit: c4651e40e
 generated_at_date: 2026-12-22
 covers_paths: [exarch/src/agent.rs, exarch/src/agent/address_tests.rs, exarch/src/agent/arrival.rs, exarch/src/agent/arrival/, exarch/src/agent/attend.rs, exarch/src/agent/attend/, exarch/src/agent/build.rs, exarch/src/agent/build/, exarch/src/agent/command.rs, exarch/src/agent/command/, exarch/src/agent/deliberate.rs, exarch/src/agent/deliberate/, exarch/src/agent/digest.rs, exarch/src/agent/digest/, exarch/src/agent/engine.rs, exarch/src/agent/engine/, exarch/src/agent/engine_lost.rs, exarch/src/agent/engine_lost/, exarch/src/agent/factory.rs, exarch/src/agent/fleet.rs, exarch/src/agent/fleet/, exarch/src/agent/gauge.rs, exarch/src/agent/gauge/, exarch/src/agent/index.rs, exarch/src/agent/index/, exarch/src/agent/location.rs, exarch/src/agent/location/, exarch/src/agent/nudge.rs, exarch/src/agent/nudge/, exarch/src/agent/nursery.rs, exarch/src/agent/nursery/, exarch/src/agent/outcome.rs, exarch/src/agent/recover.rs, exarch/src/agent/resources.rs, exarch/src/agent/resources/, exarch/src/agent/roster.rs, exarch/src/agent/shell.rs, exarch/src/agent/shell/, exarch/src/agent/testkit.rs, exarch/src/bus/mailbox.rs, exarch/src/bus/mailbox/, exarch/src/bus/desk.rs, exarch/src/bus/hold.rs, exarch/src/bus/lease.rs, exarch/src/host.rs, exarch/src/host/, exarch/src/schedule.rs]
 ---
@@ -18,7 +18,7 @@ covers_paths: [exarch/src/agent.rs, exarch/src/agent/address_tests.rs, exarch/sr
 The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 
 - `bus/desk.rs`: `Desk`, the volatile part of one living agent, its `Queued` payloads, and `View`, a borrow of one agent's node, folds and desk.
-- `bus/mailbox.rs`: `AgentAddress`, `AgentIdentity`, `AgentMailbox` (the owner's end; dropping it takes the desk away), `Input`, `Command`, `Admission`, `Gate`, `Refused` and the `Rebind{Request, Mode, Outcome}` types; `AgentAddress::inspect` lends a `View`.
+- `bus/mailbox.rs`: `AgentAddress`, `AgentIdentity`, `AgentMailbox` (the owner's end; dropping it takes the desk away, and cuts the root if the agent is still open), `Input`, `Command`, `Admission`, `Gate`, `Refused` and the `Rebind{Request, Mode, Outcome}` types; `AgentAddress::inspect` lends a `View`.
 - `bus/mailbox/next.rs`: `AgentMailbox::{next, drain}` and `Next`, what the owner does next.
 - `bus/mailbox/hand.rs`: `Hand`, `Unit` and `Then`, items lent from a desk. `bus/mailbox/queue.rs`: pending posts grouped into items, a run of human posts being one.
 - `bus/mailbox/ops.rs`: one agent's operations on itself and its descendants, each locking once: `command`, `steer`, `recall`, `stop`, `release`, `revoke`, `rebind`, `schedule`, `fire_schedule`.

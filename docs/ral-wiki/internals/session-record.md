@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 1a800c9be
+verified_at_commit: c4651e40e
 verified_at_date: 2026-12-22
 anchors: [Run, Run::certify, Log::append, Line, Decision, Line::apply, Line::project, Forest, Emitter::attach, Emitter::with_admission, Reader::since, Reader::snapshot]
 ---
@@ -26,13 +26,13 @@ Its *projection* is a function of the line alone: the rows each agent's readers 
 - `Log::append` applies the line to the folds, encodes it, checks its transcript rows against the writer's context, writes, then installs the folds and the context. A refusal at any step before the write changes nothing. Live decisions take their fields from the builders that recovery's planner also uses ([[invariants/a-line-is-a-checked-decision-or-local-batch|a line is checked]]).
 - A failed run returns its failure. A line naming a closed or cut agent returns `Ended` and cuts nothing, since a thread may still write before its scope is cancelled. A refused line is an authorship bug and cuts the human-root trees it names. A failed encode, write, sync or interrupted-call evidence read latches the run's failure and cuts the run, as does a panic under the lock ([[internals/cancellation|cancellation]]).
 - A birth that inherits is checked against its actor's context ([[internals/context-fold|context fold]]). A message, report or subtree close cannot leave half its durable effects on another line.
-- A recovery scan applies each line through the same `Line::apply`; it runs no effects.
+- A recovery scan applies each line through the same `Line::apply` into the same folds as the writer; it runs no effects.
 
 ## Publication and certification
 
 - The append meters usage once and enqueues at most one event with the slices of the attached agents, without waiting for the consumer. A closing agent is included in that line's publication before it is detached. The publisher's sender is weak, so a retained reader cannot keep the feed alive ([[invariants/a-commit-is-published-under-its-append|commit publication]]).
 - Attachment checks health, scope, cuts and that the birth line is certified. `Born` carries the written cursor for catch-up. Transients require attachment; terminal `Died` and `Fault` use the publisher directly.
-- The written cursor is provisional. `Run::certify(line)` returns at once for a covered line, even after the run has failed. Otherwise one sync at a time samples the written cursor, flushes outside the lock and advances the certified cursor to that sample, never to a racing append. Appends proceed during a sync; a failed or panicked sync latches the failure and wakes every waiter.
+- The written cursor is provisional. `Run::certify(line)` returns at once for a covered line, even after the run has failed. Otherwise one sync at a time samples the written cursor, flushes outside the lock and advances the certified cursor to that sample, never to a racing append. Appends proceed during a sync; a failed or panicked sync latches the failure and wakes every waiter. Asking for a line not yet written is an error that latches nothing.
 - Certify before each model attempt or shell dispatch and before returning a durable acknowledgement. An owner about to park certifies its own last line, not a streaming sibling's.
 - A front end asks for the line it is about to release, through the port: a headless reply, a saved model choice, a copy, an export, the walk of a settled Synod job. A failure is reported and nothing is released. Drawing may show provisional lines.
 - Failed certification after append means written but uncertain, not permission to resend.

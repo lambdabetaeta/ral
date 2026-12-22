@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 1a800c9be
+verified_at_commit: c4651e40e
 verified_at_date: 2026-12-22
 anchors: [Fleet, Agent, AgentAddress, AgentMailbox::next, Run, Parent::terms, Dispatch, Agent::teardown, Agent::replace_engine, Host::try_hold, Registry::exit_root, AgentAddress::deliver_report]
 ---
@@ -16,8 +16,8 @@ anchors: [Fleet, Agent, AgentAddress, AgentMailbox::next, Run, Parent::terms, Di
 - Each operation is one critical section of the run lock, so a decision over a subtree reads the forest and writes its line without discovering or rechecking anything. No lock spans a sync, engine or provider call, or join ([[internals/session-record|session record]]).
 - The owner's loop polls the run state and performs one act: lend an item, fire timers, settle a job, answer a rebind, expire, or park. It parks on the run's one condition variable, with no timeout except a resting helper's remaining idle limit, after certifying its own last line. It writes its marks only when they change, so parked owners do not wake each other for ever. Every append wakes every parked owner; a run has few and each poll is short.
 - A lent item leaves its pending post in place and takes the payload off the desk. The desk is active until the owner asks for the next item, and dropping the hand returns the payloads of posts still pending. A take commits the consumed posts with their effect; lending alone consumes nothing. A recalled post cannot be taken.
-- Taking admissible input at rest opens a job; a gated root consumes a release on that transition, not on loan. Parent admission refuses a peer message to a resting helper. Commands and reports can reach a resting mailbox without a gate release. A reserved seed has priority over rung timers at startup ([[internals/resume|resume]]).
-- At a tool-batch boundary, due schedules are handled and admissible steering is taken before the next request. When no input may be taken, no helper owes, and no returning-agent schedule holds the job open, the mailbox settles it. A resting helper with no booking closes on idle expiry, deciding and writing under the one lock.
+- Taking admissible input at rest opens a job; a gated root consumes a release on that transition, not on loan. Parent admission refuses a peer message to a resting helper. Commands and reports can reach a resting mailbox without a gate release. A resting helper takes its own wakeups. A reserved seed has priority over rung timers at startup ([[internals/resume|resume]]).
+- At a tool-batch boundary, due schedules are handled and admissible steering is taken before the next request. When no input may be taken, no helper owes, and no returning-agent schedule holds the job open, the mailbox settles it. An armed booking holds a helper's job open; once its bookings are spent it rests, and closes on idle expiry, deciding and writing under the one lock.
 
 ## Birth and reports
 
@@ -39,5 +39,5 @@ anchors: [Fleet, Agent, AgentAddress, AgentMailbox::next, Run, Parent::terms, Di
 ## Stop, end and teardown
 
 - Stop addresses a job, not the life. It interrupts the exchange without ending helpers, armed bookings or loose shell workers; the frontend's job-scoped stop can also recall queued human input. A stopped job settles with `Stopped` if it owes an answer.
-- `/close`, idle expiry and dismissal decide an orderly close. A self-close pays the closing agent's owed report; dismissal and supersession do not post descendant reports. A root or run cut is a distinct volatile seal. See [[internals/cancellation|cancellation]] for the order of certification, cancellation and joining.
+- `/close`, idle expiry and dismissal decide an orderly close. A self-close pays the closing agent's owed report; dismissal and supersession do not post descendant reports. A root or run cut is a distinct volatile seal. An open agent has an owner: dropping the mailbox of one whose root is uncut cuts that root. See [[internals/cancellation|cancellation]] for the order of certification, cancellation and joining.
 - Teardown retires the mailbox and timers, joins helpers, then retires a live engine once. It does not append a report or flush the writer. Uncertified retirement after the seal is a teardown failure, not a durable status. The terminal path publishes `Died` with failures before queuing the parent's `Join`; the host joins the human roots and collects their failures.

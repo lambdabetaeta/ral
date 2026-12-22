@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 1a800c9be
+verified_at_commit: c4651e40e
 verified_at_date: 2026-12-22
 anchors: [RunLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, Bureau::reopen, recover::plan, Recovery::commit, Draft, PendingOwner::activate, Headless::run]
 ---
@@ -25,7 +25,7 @@ The order is scan, admit, preflight, plan, stop check, commit, assemble, activat
 - **Roots are strict**: if one cannot reopen, the resume fails and the file is unchanged.
 - **One failed helper never fails the resume.** Its failure is an outcome that the planner turns into a close. Its descendants are never booted, and an engine booted for a helper that then fails is ended.
 - A reopened helper keeps its identity, name, transcript, schedules and **recorded model**: it never changes model silently. The provider is built from the recorded selection alone (account, model, upstreams, window, tuning and output cap), reading no catalogue and making no request, so a resume works offline. A withdrawn model fails at its first request, as in a live agent. Human roots take the launch provider.
-- A helper that owes a reply pays `Failed(Restarted)`, reporting to its parent on the line that opens or closes it; a close's report also gives the reason. A reopened helper then waits, since a restart is not input.
+- A helper that owes a reply pays `Failed(Restarted)`, reporting to its parent on the line that opens or closes it; a close's report also gives the reason. A reopened helper then waits, since a restart is not input; its bookings are armed, and it takes their wakeups.
 - **A parent is not told that a helper owing it nothing was closed.** It can still `read` that helper's last status: its nursery keeps the address of every direct helper closed in its current epoch. An opening note lists only the helpers that survive.
 
 ## Plan obligations, not execution
@@ -52,8 +52,8 @@ A launch that fails says what became of its submission:
 
 | Failure | Fate | Told to the submitter |
 |---|---|---|
-| before commit, or commit left the file untouched | not staged | `submission not staged: send it again once the failure is fixed` |
-| the same, with a matching seed already in the file; or a write or sync that may have landed | uncertain | `submission may already be in the run's record: check there before sending it again (a resume with the same text reuses a recorded one)` |
+| before commit, or in commit before the batch write (the length check, a tear's truncation or its sync, the directory sync) | not staged | `submission not staged: send it again once the failure is fixed` |
+| the same, with a matching seed already in the file; or a failed write or sync of the batch | uncertain | `submission may already be in the run's record: check there before sending it again (a resume with the same text reuses a recorded one)` |
 | after commit | recorded, not run | `submission recorded but not run: do not send it as new (a resume with the same text runs it)` |
 
 A founding write is uncertain exactly when `record.jsonl` exists afterwards.
