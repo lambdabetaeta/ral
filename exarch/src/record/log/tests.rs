@@ -1,4 +1,5 @@
 use super::*;
+use crate::record::decision::build::{opening_mail, opens};
 use crate::record::recover::{Outcome, Recovery, ResumeOptions, Unwritten, admit, plan, scan};
 use crate::record::tests::{DEEP, on_a_tiny_stack};
 use crate::record::{
@@ -563,21 +564,23 @@ fn every_field_that_restates_the_pre_state_is_checked_and_nothing_is_written() {
         forged!(close, Close.closed => |closed| closed.clear()),
         forged!(close, Close.taken => |taken| *taken = Some(surface)),
         forged!(close, Close.withdrawn => |withdrawn| withdrawn.clear()),
+        forged!(close, Close.withdrawn => |withdrawn| withdrawn.push(withdrawn[0])),
         forged!(close, Close.failed => |failed| *failed = None),
         forged!(close, Close.report => |report| *report = None),
         forged!(dismiss, Dismiss.closed => |closed| closed.clear()),
         forged!(clear, Clear.command => |command| *command = surface),
         forged!(clear, Clear.closed => |closed| closed.reverse()),
-        forged!(clear, Clear.withdrawn => |withdrawn| withdrawn.clear()),
+        forged!(clear, Clear.withdrawn => |withdrawn| withdrawn.push(withdrawn[0])),
         forged!(rebind, Rebind.closed => |closed| closed.clear()),
-        forged!(rebind, Rebind.withdrawn => |withdrawn| withdrawn.push(human)),
+        forged!(rebind, Rebind.withdrawn => |withdrawn| withdrawn.push(withdrawn[0])),
         forged!(fire, Fire.booking => |booking| *booking -= 1),
         forged!(fire, Fire.next_unix_ms => |next| *next = Some(AT)),
-        forged!(fire, Fire.wakeup => |wakeup| *wakeup = None),
         forged!(open, Open.turn => |turn| *turn += 1),
-        forged!(open, Open.interrupted => |interrupted| *interrupted = false),
         forged!(open, Open.imported => |imported| imported.clear()),
+        forged!(open, Open.imported => |imported| imported.push(imported[0])),
         forged!(open, Open.discarded => |discarded| discarded.clear()),
+        forged!(open, Open.discarded => |discarded| discarded.push(run.seed)),
+        forged!(open, Open.reserved => |reserved| *reserved = None),
         forged!(open, Open.reserved => |reserved| *reserved = Some(human)),
         forged!(open, Open.report => |report| *report = Some((CHILD, "lost".into()))),
     ];
@@ -763,10 +766,16 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
         let row = LocalControl::Posted(LocalPost { sender, text });
         local(agent, LocalRow::Control(row))
     };
+    let command = PostId::of(&append(&mut run, clear(CHILD)).commits[0]);
+    let mut unpaid = run.log.pre(AT, None).clear(CHILD, command).unwrap();
+    let Decision::Clear { withdrawn, .. } = &mut unpaid else {
+        unreachable!("a clear was built")
+    };
+    withdrawn.push(owed);
+    run.assert_refused(Line::Decision(unpaid), "a request of the owner's parent");
     let posts = NonEmpty::one(owed);
     let take = LocalRow::Control(LocalControl::Taken { posts });
     drop(append(&mut run, local(CHILD, take)));
-    let command = PostId::of(&append(&mut run, clear(CHILD)).commits[0]);
     let clear = run.log.pre(AT, None).clear(CHILD, command).unwrap();
     run.assert_refused(Line::Decision(clear), "no taken parent request");
     let report = task(&run, CHILD, |sender| {
@@ -781,6 +790,180 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
     drop(append(&mut run, Line::Decision(closed)));
     let late = Presentation::Forensic(Forensic::Cancelled);
     run.assert_refused(local(GRAND, LocalRow::Authored(late.into())), "or closed");
+}
+
+/// A builder of `decision` that chose otherwise than today's.
+type Choose = fn(&mut Seeded) -> Decision;
+
+/// The root's opening as built today, then changed by `edit`.
+fn opening(run: &Seeded, edit: impl FnOnce(&mut Decision)) -> Decision {
+    let note = ChatMessage::user("note");
+    let pre = run.log.pre(AT, Some(&run.context));
+    let mut open = pre
+        .open(ROOT, Some(run.seed), note, Vec::new(), None)
+        .unwrap();
+    edit(&mut open);
+    open
+}
+
+/// The root's cron fire as built today, its wakeup then changed by `edit`.
+fn firing(run: &Seeded, edit: impl FnOnce(&mut Option<(ScheduleOrigin, String)>)) -> Decision {
+    let pre = run.log.pre(AT, None);
+    let mut fire = pre.fire(ROOT, "cron", Some(AT + 1), "wake".into()).unwrap();
+    let Decision::Fire { wakeup, .. } = &mut fire else {
+        unreachable!("a fire was built")
+    };
+    edit(wakeup);
+    fire
+}
+
+#[test]
+fn a_line_that_chose_otherwise_than_today_is_accepted_and_read_back() {
+    let rows: [(&str, Choose); 8] = [
+        ("Clear.withdrawn", |run| {
+            let mut clear = run.log.pre(AT, None).clear(ROOT, run.clear).unwrap();
+            let Decision::Clear { withdrawn, .. } = &mut clear else {
+                unreachable!("a clear was built")
+            };
+            *withdrawn = vec![run.human];
+            clear
+        }),
+        ("Rebind.withdrawn", |run| {
+            let pre = run.log.pre(AT, None);
+            let mut rebind = pre.rebind(ROOT, "rebound".into()).unwrap();
+            let Decision::Rebind { withdrawn, .. } = &mut rebind else {
+                unreachable!("a rebind was built")
+            };
+            *withdrawn = vec![run.human];
+            rebind
+        }),
+        ("Open.imported and Open.discarded", |run| {
+            opening(run, |open| {
+                let Decision::Open {
+                    imported,
+                    discarded,
+                    ..
+                } = open
+                else {
+                    unreachable!("an opening was built")
+                };
+                std::mem::swap(imported, discarded);
+            })
+        }),
+        ("Open.interrupted", |run| {
+            opening(run, |open| {
+                let Decision::Open { interrupted, .. } = open else {
+                    unreachable!("an opening was built")
+                };
+                *interrupted = false;
+            })
+        }),
+        ("an opening with nothing to settle", |run| {
+            let first = Line::Decision(opening(run, |_| {}));
+            let _ = run.log.append(first, Some(&mut run.context), AT).unwrap();
+            opening(run, |_| {})
+        }),
+        ("Fire.wakeup, none though none is pending", |run| {
+            firing(run, |wakeup| *wakeup = None)
+        }),
+        ("Fire.wakeup, a second one", |run| {
+            let first = Line::Decision(firing(run, |_| {}));
+            let _ = run.log.append(first, None, AT).unwrap();
+            firing(run, |wakeup| {
+                *wakeup = Some((ScheduleOrigin::Agent, "again".into()));
+            })
+        }),
+        ("Fire.wakeup's origin", |run| {
+            firing(run, |wakeup| {
+                *wakeup = Some((ScheduleOrigin::ProviderReset, "wake".into()));
+            })
+        }),
+    ];
+    for (field, choose) in rows {
+        let mut run = Seeded::new();
+        let line = Line::Decision(choose(&mut run));
+        let written = run.log.append(line, Some(&mut run.context), AT);
+        let written = written.expect(field).commits;
+        let tree = scan(run.dir.open_update(RECORD).unwrap(), &run.dir).expect(field);
+        assert_eq!(tree.replay.written(), run.log.written(), "{field}");
+        for id in [ROOT, CHILD, GRAND] {
+            assert_eq!(tree.replay.forest().get(id), run.log.node(id), "{field}");
+            assert_eq!(
+                Some(tree.replay.control(id)),
+                run.log.control(id),
+                "{field}"
+            );
+        }
+        let scanned = tree.replay.context(ROOT).expect("an open root");
+        assert_eq!(scanned.transcript_index(), run.context.transcript_index());
+        for commit in written {
+            let snapshot = tree.snapshot(commit.agent()).unwrap();
+            let read: Vec<_> = snapshot
+                .records()
+                .unwrap()
+                .map(|row| row.unwrap().locus().clone())
+                .collect();
+            for row in commit.records() {
+                assert!(read.contains(row.locus()), "{field}");
+            }
+        }
+    }
+}
+
+#[test]
+fn what_an_opening_makes_of_each_pending_post_and_job() {
+    let id = AgentId::new(1);
+    let posts = [
+        (Sender::Human { preface: None }, true, true),
+        (Sender::Agent { from: id }, true, true),
+        (Sender::Report { child: id }, true, true),
+        (Sender::Seed(SeedKind::Prompt), true, true),
+        (
+            Sender::Wakeup {
+                booking: 1,
+                origin: ScheduleOrigin::Agent,
+            },
+            false,
+            true,
+        ),
+        (Sender::Command(Verb::Close), false, false),
+        (Sender::Surface, false, false),
+        (Sender::Seed(SeedKind::Continue), false, false),
+    ];
+    let idle = || ControlState::open(born().selected);
+    for (sender, interrupts, imports) in posts {
+        let mut state = idle();
+        let post = Post {
+            sender: sender.clone(),
+            text: "input".into(),
+        };
+        state.mail.enqueue(1, post).unwrap();
+        let (interrupted, imported, discarded) = opening_mail(&state, None);
+        assert_eq!(
+            (interrupted, imported.len(), discarded.len()),
+            (interrupts, usize::from(imports), usize::from(!imports)),
+            "{sender:?}"
+        );
+    }
+    let mut working = idle();
+    working
+        .step_local(1, None, &LocalControl::JobOpened)
+        .unwrap();
+    assert_eq!(opening_mail(&working, None), (true, Vec::new(), Vec::new()));
+
+    // A request taken with no job open is still owed a reply.
+    let mut reopened = idle();
+    let mail = &mut reopened.mail;
+    mail.reopen(1, Some(id), false, &[], &[]).unwrap();
+    assert!(!opens(&reopened, Some(id), &[], &[]));
+    let request = Post {
+        sender: Sender::Agent { from: id },
+        text: "task".into(),
+    };
+    reopened.mail.enqueue(2, request).unwrap();
+    let request = reopened.mail.pending().next().unwrap().0;
+    reopened.mail.take_one(request, Some(id)).unwrap();
+    assert!(opens(&reopened, Some(id), &[], &[]));
 }
 
 /// Which posts and bookings outlive an epoch, a payment and a close.
@@ -821,6 +1004,9 @@ fn what_an_epoch_a_payment_or_a_close_leaves_of_mail_and_bookings() {
         let taken = control(agent, LocalControl::Taken { posts });
         drop(run.log.append(taken, None, AT).unwrap());
     }
+    let next = (ROOT, SeedKind::Prompt, "next".to_owned());
+    let next = Line::Decision(Decision::Stage(NonEmpty::one(next)));
+    let staged = PostId::of(&run.log.append(next, None, AT).unwrap().commits[0]);
 
     let pre = run.log.pre(AT, Some(&run.context));
     let after = |decision, agent| -> (Vec<PostId>, bool) {
@@ -837,14 +1023,18 @@ fn what_an_epoch_a_payment_or_a_close_leaves_of_mail_and_bookings() {
         run.new,
         from_child,
         root_wakeup,
+        staged,
     ];
     assert_eq!(
         after(pre.rebind(ROOT, "again".into()).unwrap(), ROOT),
-        (vec![run.human, run.clear, run.new, root_wakeup], false)
+        (
+            vec![run.human, run.clear, run.new, root_wakeup, staged],
+            false
+        )
     );
     assert_eq!(
         after(pre.clear(ROOT, run.clear).unwrap(), ROOT),
-        (vec![run.human, run.new], true)
+        (vec![run.human, run.new, staged], true)
     );
     let paid = pre.pay(ROOT, Status::Stopped, None).unwrap();
     assert_eq!(after(paid, ROOT), (everything, false));

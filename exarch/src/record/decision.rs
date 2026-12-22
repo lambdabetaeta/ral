@@ -1,14 +1,17 @@
 //! The lines of a run log: a [`Decision`], which may cross agents, and one
 //! agent's own rows. [`Line::apply`] checks a line against the state before it
-//! and steps the folds; [`Line::project`] is what a reader sees. No I/O, and no
-//! mutation of the pre-state.
+//! for what the folds and readers rely on, and steps the folds; [`Line::project`]
+//! is what a reader sees. What a decision chooses is its builder's, in
+//! [`build`]. No I/O, and no mutation of the pre-state.
+
+pub(super) mod build;
 
 use super::context::Context;
 use super::forest::{End, ForestDelta, Node};
 use super::{
-    AgentId, Cause, Control, ControlState, EnquiryAction, Forest, Inherited, Life, Lineage,
-    LocalRow, Mail, NonEmpty, Post, PostId, Presentation, Record, Schedule, ScheduleOrigin,
-    SeedKind, Sender, Seq, Started, Status, Transcript, Verb,
+    AgentId, Cause, Control, ControlState, EnquiryAction, Forest, Inherited, Lineage, LocalRow,
+    Mail, NonEmpty, Post, PostId, Presentation, Record, Schedule, ScheduleOrigin, SeedKind, Sender,
+    Seq, Started, Status, Transcript, Verb,
 };
 use genai::chat::{ChatMessage, ChatRole};
 use ral_core::data::FOValue;
@@ -543,138 +546,7 @@ pub(crate) struct Pre<'a> {
     pub(crate) context: Option<&'a Context>,
 }
 
-/// The builders fill in every field a decision takes from the pre-state, so
-/// that [`Line::apply`] accepts it.
 impl Pre<'_> {
-    /// A payment by `agent`; `report` is what a parent owed a reply is told.
-    ///
-    /// # Errors
-    /// The agent is closed, or a report is given and it has no parent.
-    pub(crate) fn pay(
-        &self,
-        agent: AgentId,
-        status: Status<FOValue>,
-        report: Option<String>,
-    ) -> Result<Decision, Refusal> {
-        let report = self.addressed(agent, report)?;
-        Ok(Decision::Pay {
-            agent,
-            status,
-            report,
-        })
-    }
-
-    /// The close of `target` and all below it, failing it with `cause` if it owes a reply.
-    ///
-    /// # Errors
-    /// The agent is closed, or a report is given and it has no parent.
-    pub(crate) fn close(
-        &self,
-        target: AgentId,
-        taken: Option<PostId>,
-        cause: Cause,
-        report: Option<String>,
-    ) -> Result<Decision, Refusal> {
-        let parent = self.node(target)?.lineage.parent();
-        let mail = self.state(target)?.mail();
-        Ok(Decision::Close {
-            target,
-            closed: self.below(target),
-            taken,
-            withdrawn: withdrawn_at_close(mail, taken),
-            failed: mail.owes(parent).then_some(cause),
-            report: self.addressed(target, report)?,
-        })
-    }
-
-    /// # Errors
-    /// The actor or helper is closed.
-    pub(crate) fn dismiss(
-        &self,
-        actor: AgentId,
-        helper: AgentId,
-        rows: Vec<Presentation>,
-    ) -> Result<Decision, Refusal> {
-        let _ = self.node(actor)?;
-        let _ = self.node(helper)?;
-        Ok(Decision::Dismiss {
-            actor,
-            helper,
-            closed: self.below(helper),
-            rows,
-        })
-    }
-
-    /// # Errors
-    /// The owner is closed.
-    pub(crate) fn clear(&self, owner: AgentId, command: PostId) -> Result<Decision, Refusal> {
-        Ok(Decision::Clear {
-            owner,
-            command,
-            closed: self.below(owner),
-            withdrawn: self.superseded(owner, true)?,
-        })
-    }
-
-    /// # Errors
-    /// The owner is closed.
-    pub(crate) fn rebind(&self, owner: AgentId, system: String) -> Result<Decision, Refusal> {
-        Ok(Decision::Rebind {
-            owner,
-            system,
-            closed: self.below(owner),
-            withdrawn: self.superseded(owner, false)?,
-        })
-    }
-
-    /// A fire of `label`'s current booking, posting `text` unless a wakeup is pending.
-    ///
-    /// # Errors
-    /// The agent holds no booking under `label`.
-    pub(crate) fn fire(
-        &self,
-        agent: AgentId,
-        label: &str,
-        next_unix_ms: Option<u64>,
-        text: String,
-    ) -> Result<Decision, Refusal> {
-        let (state, booking, schedule) = self.booking(agent, label)?;
-        Ok(Decision::Fire {
-            agent,
-            label: label.into(),
-            booking,
-            next_unix_ms,
-            wakeup: (!wakeup_pending(state, booking)).then_some((schedule.origin, text)),
-        })
-    }
-
-    /// The opening of a reopened `agent`, leaving `reserved` pending.
-    ///
-    /// # Errors
-    /// The agent is closed, its context is not given, or a report is given and
-    /// it has no parent.
-    pub(crate) fn open(
-        &self,
-        agent: AgentId,
-        reserved: Option<PostId>,
-        note: ChatMessage,
-        rows: Vec<Presentation>,
-        report: Option<String>,
-    ) -> Result<Decision, Refusal> {
-        let (interrupted, imported, discarded) = opening_mail(self.state(agent)?, reserved);
-        Ok(Decision::Open {
-            agent,
-            turn: self.context_of(agent)?.next_id(),
-            interrupted,
-            imported,
-            discarded,
-            reserved,
-            note,
-            rows,
-            report: self.addressed(agent, report)?,
-        })
-    }
-
     fn refuse(&self, why: impl Into<String>) -> Refusal {
         Refusal::at(Seq::new(self.number, 0), why)
     }
@@ -738,6 +610,25 @@ impl Pre<'_> {
         }
     }
 
+    /// `fields` of `act` name each pending post of `mail` exactly once.
+    fn accounts_for(
+        &self,
+        act: &str,
+        fields: &str,
+        mail: &Mail,
+        named: impl IntoIterator<Item = PostId>,
+    ) -> Result<(), Refusal> {
+        let mut named: Vec<_> = named.into_iter().collect();
+        named.sort_unstable();
+        let pending: Vec<_> = mail.pending().map(|(id, _)| id).collect();
+        if named == pending {
+            return Ok(());
+        }
+        Err(self.refuse(format!(
+            "{act}: {fields} must name each pending post exactly once between them; they name {named:?}, and {pending:?} are pending"
+        )))
+    }
+
     /// Every open agent below `root`, deepest first.
     fn below(&self, root: AgentId) -> Vec<AgentId> {
         self.forest
@@ -747,106 +638,6 @@ impl Pre<'_> {
             .filter(|id| *id != root)
             .collect()
     }
-
-    /// `text` addressed to `agent`'s parent.
-    fn addressed(
-        &self,
-        agent: AgentId,
-        text: Option<String>,
-    ) -> Result<Option<(AgentId, String)>, Refusal> {
-        let parent = self.node(agent)?.lineage.parent();
-        text.map(|text| {
-            parent
-                .map(|parent| (parent, text))
-                .ok_or_else(|| self.refuse(format!("agent {agent} has no parent to report to")))
-        })
-        .transpose()
-    }
-
-    /// The pending posts a clear, or else a rebind, of `owner` withdraws: what
-    /// the epoch it ends can no longer answer.
-    fn superseded(&self, owner: AgentId, clearing: bool) -> Result<Vec<PostId>, Refusal> {
-        let epoch = self.node(owner)?.epoch;
-        let ended = |mut from| {
-            while let Some(node) = self.forest.get(from) {
-                let Lineage::Helper { parent } = node.lineage else {
-                    return false;
-                };
-                if parent == owner {
-                    return node.birth > epoch;
-                }
-                from = parent;
-            }
-            false
-        };
-        Ok(self
-            .state(owner)?
-            .mail()
-            .pending()
-            .filter(|(_, post)| match post.sender {
-                Sender::Report { .. } | Sender::Surface => true,
-                Sender::Wakeup { .. } => clearing,
-                Sender::Agent { from } => ended(from),
-                Sender::Human { .. } | Sender::Command(_) | Sender::Seed(_) => false,
-            })
-            .map(|(id, _)| id)
-            .collect())
-    }
-}
-
-fn withdrawn_at_close(mail: &Mail, taken: Option<PostId>) -> Vec<PostId> {
-    mail.pending()
-        .map(|(id, _)| id)
-        .filter(|id| Some(*id) != taken)
-        .collect()
-}
-
-fn wakeup_pending(state: &ControlState, booking: u64) -> bool {
-    state.mail().pending().any(|(_, post)| {
-        matches!(post.sender, Sender::Wakeup { booking: pending, .. } if pending == booking)
-    })
-}
-
-/// What a pending post becomes when its agent reopens: interrupted, imported, discarded.
-pub(super) fn opening_mail(
-    state: &ControlState,
-    reserved: Option<PostId>,
-) -> (bool, Vec<PostId>, Vec<PostId>) {
-    let mail = state.mail();
-    let mut interrupted = matches!(mail.life(), Life::Working(_) | Life::Interrupted);
-    let mut imported = Vec::new();
-    let mut discarded = Vec::new();
-    for (id, post) in mail.pending().filter(|(id, _)| Some(*id) != reserved) {
-        match &post.sender {
-            Sender::Human { .. }
-            | Sender::Agent { .. }
-            | Sender::Report { .. }
-            | Sender::Seed(SeedKind::Prompt) => {
-                interrupted = true;
-                imported.push(id);
-            }
-            Sender::Wakeup { .. } => imported.push(id),
-            Sender::Command(_) | Sender::Surface | Sender::Seed(SeedKind::Continue) => {
-                discarded.push(id);
-            }
-        }
-    }
-    (interrupted, imported, discarded)
-}
-
-/// Whether an opening has anything to settle, resolve or announce.
-pub(super) fn opens(
-    state: &ControlState,
-    parent: Option<AgentId>,
-    imported: &[PostId],
-    discarded: &[PostId],
-) -> bool {
-    let mail = state.mail();
-    mail.opening_due()
-        || !imported.is_empty()
-        || !discarded.is_empty()
-        || mail.job().is_some()
-        || mail.owes(parent)
 }
 
 fn stepped_node<'a>(
@@ -1132,11 +923,11 @@ impl Stepped {
                         "close: field `taken` names no pending /close; only a self-close takes one",
                     ));
                 }
-                pre.expect(
+                pre.accounts_for(
                     "close",
-                    "withdrawn",
-                    withdrawn,
-                    &withdrawn_at_close(mail, *taken),
+                    "field `taken` and field `withdrawn`",
+                    mail,
+                    taken.iter().chain(withdrawn).copied(),
                 )?;
                 pre.expect("close", "failed", &failed.is_some(), &mail.owes(parent))?;
                 pre.expect(
@@ -1189,20 +980,21 @@ impl Stepped {
                     return Err(pre.refuse("a clear requires no taken parent request"));
                 }
                 pre.expect("clear", "closed", closed, &pre.below(*owner))?;
-                pre.expect(
-                    "clear",
-                    "withdrawn",
-                    withdrawn,
-                    &pre.superseded(*owner, true)?,
-                )?;
+                if withdrawn.iter().any(|&id| {
+                    mail.post(id)
+                        .is_some_and(|post| Mail::by_parent(parent, post))
+                }) {
+                    return Err(pre.refuse(
+                        "clear: field `withdrawn` names a request of the owner's parent, which is owed a reply that a clear does not pay",
+                    ));
+                }
                 self.seal_ended(pre, closed)?;
                 let (node, state) = self.touch(pre, *owner)?;
                 node.epoch = pre.number;
                 state.schedules.clear();
-                state
-                    .mail
-                    .clear_epoch(*command, withdrawn)
-                    .map_err(|why| pre.refuse(format!("agent {owner}: {why}")))
+                state.mail.clear_epoch(*command, withdrawn).map_err(|why| {
+                    pre.refuse(format!("clear: field `withdrawn`: agent {owner}: {why}"))
+                })
             }
             Decision::Rebind {
                 owner,
@@ -1214,19 +1006,12 @@ impl Stepped {
                     return Err(pre.refuse("only a human root can rebind"));
                 }
                 pre.expect("rebind", "closed", closed, &pre.below(*owner))?;
-                pre.expect(
-                    "rebind",
-                    "withdrawn",
-                    withdrawn,
-                    &pre.superseded(*owner, false)?,
-                )?;
                 self.seal_ended(pre, closed)?;
                 let (node, state) = self.touch(pre, *owner)?;
                 node.epoch = pre.number;
-                state
-                    .mail
-                    .rebind_epoch(withdrawn)
-                    .map_err(|why| pre.refuse(format!("agent {owner}: {why}")))
+                state.mail.rebind_epoch(withdrawn).map_err(|why| {
+                    pre.refuse(format!("rebind: field `withdrawn`: agent {owner}: {why}"))
+                })
             }
             Decision::Fire {
                 agent,
@@ -1236,7 +1021,7 @@ impl Stepped {
                 wakeup,
             } => {
                 let _ = pre.node(*agent)?;
-                let (state, current, schedule) = pre.booking(*agent, label)?;
+                let (_, current, schedule) = pre.booking(*agent, label)?;
                 pre.expect("fire", "booking", booking, &current)?;
                 if next_unix_ms.is_some() && schedule.cron.is_none() {
                     return Err(pre.refuse(
@@ -1248,14 +1033,6 @@ impl Stepped {
                         "fire: field `next_unix_ms` must be after the line's time, {}",
                         pre.stamp
                     )));
-                }
-                if wakeup.is_some() == wakeup_pending(state, current) {
-                    return Err(pre.refuse(
-                        "fire: field `wakeup` is set exactly when that booking has no wakeup pending",
-                    ));
-                }
-                if let Some((origin, _)) = wakeup {
-                    pre.expect("fire", "wakeup.origin", origin, &schedule.origin)?;
                 }
                 let refuse = |why: String| pre.refuse(format!("agent {agent}: {why}"));
                 let (_, state) = self.touch(pre, *agent)?;
@@ -1291,8 +1068,7 @@ impl Stepped {
                 report,
             } => {
                 let parent = pre.node(*agent)?.lineage.parent();
-                let state = pre.state(*agent)?;
-                let mail = state.mail();
+                let mail = pre.state(*agent)?.mail();
                 if reserved.is_some_and(|id| {
                     !matches!(
                         mail.post(id),
@@ -1307,14 +1083,13 @@ impl Stepped {
                 if note.role != ChatRole::User {
                     return Err(pre.refuse("opening: field `note` must be a user message"));
                 }
-                let (stopped, arrived, dropped) = opening_mail(state, *reserved);
-                if !opens(state, parent, &arrived, &dropped) {
-                    return Err(pre.refuse("an opening must settle or import something"));
-                }
+                pre.accounts_for(
+                    "opening",
+                    "field `imported`, field `discarded` and field `reserved`",
+                    mail,
+                    imported.iter().chain(discarded).chain(reserved).copied(),
+                )?;
                 pre.expect("opening", "turn", turn, &pre.context_of(*agent)?.next_id())?;
-                pre.expect("opening", "interrupted", interrupted, &stopped)?;
-                pre.expect("opening", "imported", imported, &arrived)?;
-                pre.expect("opening", "discarded", discarded, &dropped)?;
                 pre.expect(
                     "opening",
                     "report",

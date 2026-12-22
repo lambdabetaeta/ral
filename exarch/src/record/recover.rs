@@ -5,7 +5,7 @@
 //! caused it, so planning again from a prefix converges on the same facts.
 
 use super::context::Context;
-use super::decision;
+use super::decision::build::{opening_mail, opens};
 use super::inflight::evidence;
 use super::log::{read_lines, write_through};
 use super::{
@@ -546,8 +546,8 @@ fn opening(
     let state = replay.control(id);
     let mail = state.mail();
     let parent = parent_of(replay, id);
-    let (_, imported, discarded) = decision::opening_mail(state, reserved);
-    if !decision::opens(state, parent, &imported, &discarded) {
+    let (_, imported, discarded) = opening_mail(state, reserved);
+    if !opens(state, parent, &imported, &discarded) {
         return Ok(None);
     }
     let describe = |ids: &[PostId]| -> Vec<String> {
