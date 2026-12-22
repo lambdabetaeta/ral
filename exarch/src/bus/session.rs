@@ -406,7 +406,8 @@ impl AgentLog {
     ///
     /// # Errors
     /// Refused as an invalid anchor (`Refused`), or the writer failed (`Unavailable`).
-    pub fn rewind(&mut self, anchor: u64) -> Result<(), Uncommitted> {
+    #[cfg(test)]
+    pub(crate) fn rewind(&mut self, anchor: u64) -> Result<(), Uncommitted> {
         self.context
             .rewindable(anchor)
             .map_err(Uncommitted::Refused)?;

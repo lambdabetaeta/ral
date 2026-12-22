@@ -226,18 +226,19 @@ fn run_local(mut c: cli::Cli, mode: Frontend, stage: Option<Stage>) -> Result<()
     boot::face_process_signals(&terminal);
     let prepared = prepare_provider(&c, state.as_ref())?;
     let (mut opened, roles) = prepared.open(mode, c.max_tokens)?;
-    let (run, scratch, admitted) = if let Some(Resume {
+    let (run, scratch, resumed) = if let Some(Resume {
         scratch,
         run,
         lock,
         tree,
-        plan,
+        admitted,
+        options,
     }) = resume
     {
         let scratch = scratch
             .open(lock)
             .map_err(|e| format!("scratch for {run}: {e}"))?;
-        (run, scratch, Some((tree, plan)))
+        (run, scratch, Some((tree, admitted, options)))
     } else {
         let (run, lock) = new_run(launch_cwd.as_path())?;
         let scratch = app::Scratch::found(app::EXARCH, &run, lock)
@@ -286,8 +287,16 @@ fn run_local(mut c: cli::Cli, mode: Frontend, stage: Option<Stage>) -> Result<()
         terminal,
     };
     opened.enter(mode, &run)?;
-    let (host, staged) = match admitted {
-        Some((tree, plan)) => Host::resume(config, system, engine, &opened.provider, tree, plan),
+    let (host, staged) = match resumed {
+        Some((tree, admitted, options)) => Host::resume(
+            config,
+            system,
+            engine,
+            &opened.provider,
+            tree,
+            admitted,
+            &options,
+        ),
         None => Host::start(
             config,
             system,
@@ -633,7 +642,8 @@ struct Resume {
     run: OwnDir,
     lock: app::RunLock,
     tree: recover::ValidatedTree,
-    plan: recover::ResumePlan,
+    admitted: recover::Admitted,
+    options: recover::ResumeOptions,
 }
 
 fn select_resume(
@@ -645,21 +655,17 @@ fn select_resume(
 ) -> Result<Resume, String> {
     let admit = |app, run: OwnDir, (lock, mut tree)| {
         policy::parse_profile(&c.profile).map_err(|e| e.plain())?;
-        let plan = recover::admit_resume(
-            &mut tree,
-            recover::ResumeOptions {
-                now: app::now_unix_ms(),
-                headless: mode.is_headless(),
-                seed: stage.map(|s| {
-                    let (kind, text) = s.seed();
-                    (kind, text.to_owned())
-                }),
-                resume_on_reset: !mode.is_headless(),
-            },
-            check_eligibility,
-            agent::recover::timer_successor,
-        )
-        .map_err(|e| format!("cannot resume {run}: {e}"))?;
+        let options = recover::ResumeOptions {
+            now: app::now_unix_ms(),
+            headless: mode.is_headless(),
+            seed: stage.map(|s| {
+                let (kind, text) = s.seed();
+                (kind, text.to_owned())
+            }),
+            resume_on_reset: !mode.is_headless(),
+        };
+        let admitted =
+            admit_resume(&mut tree, &options).map_err(|e| format!("cannot resume {run}: {e}"))?;
         let scratch =
             app::Scratch::check_resume(app, &run).map_err(|e| format!("scratch for {run}: {e}"))?;
         Ok(Resume {
@@ -667,7 +673,8 @@ fn select_resume(
             run,
             lock,
             tree,
-            plan,
+            admitted,
+            options,
         })
     };
     if let Some(target) = target {
@@ -694,30 +701,14 @@ fn select_resume(
     ))
 }
 
-fn check_eligibility(id: AgentId, agent: &recover::SavedAgent) -> io::Result<()> {
-    let name = &agent.started.name;
-    agent.started.grants.open().map_err(|error| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "agent {id} ({name}) has unusable recorded grants: {}",
-                error.plain()
-            ),
-        )
-    })?;
-    let selected = agent.control.model().selected();
-    if [&selected.account, &selected.service, &selected.model]
-        .into_iter()
-        .any(|field| field.trim().is_empty())
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "agent {id} ({name}) has a recorded selection without an account, service or model"
-            ),
-        ));
-    }
-    Ok(())
+/// Admit `tree` for a resume: every open root must be reopenable.
+fn admit_resume(
+    tree: &mut recover::ValidatedTree,
+    options: &recover::ResumeOptions,
+) -> io::Result<recover::Admitted> {
+    recover::admit(tree, options, |id, agent| {
+        agent::recover::reopenable(id, agent, options).map(drop)
+    })
 }
 
 #[derive(Debug)]
@@ -908,6 +899,10 @@ mod tests {
     }
 
     fn found(run: &OwnDir, resumable: bool) {
+        found_as(run, resumable, Selected::for_test("test-model"));
+    }
+
+    fn found_as(run: &OwnDir, resumable: bool, selected: Selected) {
         drop(app::RunLock::try_acquire(run).unwrap());
         append_line(
             run,
@@ -915,7 +910,7 @@ mod tests {
                 started: Started {
                     lineage: Lineage::Found { resumable },
                     name: "main".into(),
-                    selected: Selected::for_test("test-model"),
+                    selected,
                     grants: ral_core::protocol::RecordedGrants::default(),
                 },
                 system: "system".into(),
@@ -1090,16 +1085,15 @@ mod tests {
                     "{reason}"
                 );
                 assert_eq!(held.read(app::RECORD).unwrap(), b"torn head");
-                assert!(held.try_stat("record.jsonl.crash").unwrap().is_none());
                 assert!(app::RunLock::try_existing(&held).is_ok());
             },
         );
     }
 
     #[test]
-    fn headless_admission_refusals_leave_the_run_archive_and_scratch_alone() {
+    fn headless_admission_refusals_leave_the_run_and_scratch_alone() {
         with_xdg_home(
-            "tests::headless_admission_refusals_leave_the_run_archive_and_scratch_alone",
+            "tests::headless_admission_refusals_leave_the_run_and_scratch_alone",
             |cwd| {
                 let project = app::EXARCH.project(cwd).unwrap();
                 let older = project.create_dir("2026-08-13-120000-42").unwrap();
@@ -1142,10 +1136,6 @@ mod tests {
                 stale
                     .publish("proof", b"old scratch", Visibility::Private)
                     .unwrap();
-                let archive = run.create_dir("record.jsonl.crash").unwrap();
-                archive
-                    .publish("previous", b"previous tear", Visibility::Private)
-                    .unwrap();
                 let binding = run.read("scratch").unwrap();
 
                 let refuse = |args: &[&str], stage, message| {
@@ -1166,8 +1156,6 @@ mod tests {
                         );
                         assert_eq!(run.read(app::RECORD).unwrap(), bytes);
                         assert_eq!(run.read("scratch").unwrap(), binding);
-                        assert_eq!(archive.read("previous").unwrap(), b"previous tear");
-                        assert_eq!(archive.list().unwrap().len(), 1);
                         let current = cache.dir(item).unwrap();
                         assert!(current.same_directory(&stale));
                         assert_eq!(current.read("proof").unwrap(), b"old scratch");
@@ -1193,6 +1181,33 @@ mod tests {
                     None,
                     "headless resume requires --prompt, --file, or an eligible --continue",
                 );
+            },
+        );
+    }
+
+    #[test]
+    fn a_root_that_cannot_reopen_leaves_the_file_unchanged() {
+        with_xdg_home(
+            "tests::a_root_that_cannot_reopen_leaves_the_file_unchanged",
+            |cwd| {
+                let project = app::EXARCH.project(cwd).unwrap();
+                let run = project.create_dir("2026-08-13-120000-42").unwrap();
+                found_as(&run, true, Selected::for_test(""));
+                run.append(app::RECORD).unwrap().write_all(b"{").unwrap();
+                let bytes = run.read(app::RECORD).unwrap();
+                let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
+                for target in [None, Some(run.path())] {
+                    let reason = select_resume(cwd, target, Frontend::of(&c), &c, None)
+                        .err()
+                        .unwrap();
+                    assert!(
+                        reason.contains("without an account, service or model"),
+                        "{reason}"
+                    );
+                    assert_eq!(run.read(app::RECORD).unwrap(), bytes);
+                    assert!(run.try_stat("scratch").unwrap().is_none());
+                    assert!(app::RunLock::try_existing(&run).is_ok());
+                }
             },
         );
     }

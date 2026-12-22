@@ -228,14 +228,8 @@ fn batch_crash_cuts_repair_only_owed_answers_and_second_reopen_adds_no_tool_reco
             after.starts_with(sealed),
             "cut {steps:?} changed its sealed prefix"
         );
-        let quarantine = path.with_extension("jsonl.crash");
         if torn {
-            assert_eq!(
-                fs::read(quarantine.join(sealed_end.to_string())).unwrap(),
-                tail
-            );
-        } else {
-            assert!(!quarantine.exists());
+            assert!(!after[sealed_end..].starts_with(tail), "the tear is cut");
         }
         let resumed = commits(resumed_log.seam());
         let [repair, resume] = &resumed[usize::try_from(written.commit).unwrap()..] else {
@@ -425,12 +419,10 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
         dir.publish(RECORD, &cut, ral_core::path::Visibility::Private)
             .unwrap(),
     );
-    let mut tree = scanned(&dir);
-    let plan = admit(&mut tree, options(None)).unwrap();
-    let (run, mut agents) = reconcile_tree(&dir, tree, &plan, &BTreeMap::new());
-    let root = agents.remove(&live.id()).unwrap();
-    let restarted =
-        AgentLog::recovered(run.emitter(live.id()), &root.started, root.context.unwrap());
+    let started = scanned(&dir).agents[&live.id()].started.clone();
+    let (run, mut contexts, _) = recover(&dir, &options(None));
+    let context = contexts.remove(&live.id()).unwrap();
+    let restarted = AgentLog::recovered(run.emitter(live.id()), &started, context);
     let stopped = interrupted("exarch stopped", &witnesses);
     assert_settled(&restarted, [FIRST_RESULT, &stopped, UNRUN_TOOL_CALL]);
     assert_display(&fold(&scanned(&dir), restarted.id()), &stopped);

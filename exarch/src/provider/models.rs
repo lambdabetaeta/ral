@@ -533,19 +533,13 @@ pub fn listing_of<S: ModelSource + Clone>(
     catalog: &Mutex<ModelCatalog<S>>,
     account: &AccountId,
 ) -> Result<Vec<Listed>, ListFailure> {
-    listing_with(catalog, account, ListingCache::Persist, ModelSource::list)
+    listing_with(catalog, account, ModelSource::list)
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum ListingCache {
-    Persist,
-    Memo,
-}
-
+/// [`listing_of`] with the fetch given.
 pub(super) fn listing_with<S: ModelSource + Clone>(
     catalog: &Mutex<ModelCatalog<S>>,
     account: &AccountId,
-    cache: ListingCache,
     fetch: impl FnOnce(&S, &AccountId) -> Result<Vec<Listed>, ListFailure>,
 ) -> Result<Vec<Listed>, ListFailure> {
     let source = {
@@ -556,12 +550,7 @@ pub(super) fn listing_with<S: ModelSource + Clone>(
         catalog.source().clone()
     };
     let listed = fetch(&source, account)?;
-    let mut catalog = catalog.lock_ignore_poison();
-    match cache {
-        ListingCache::Persist => catalog.record(account, listed.clone()),
-        ListingCache::Memo => drop(catalog.memo.insert(account.clone(), listed.clone())),
-    }
-    drop(catalog);
+    catalog.lock_ignore_poison().record(account, listed.clone());
     Ok(listed)
 }
 
@@ -795,26 +784,6 @@ mod tests {
         );
         let _ = listing_of(&catalog, &anthropic.id);
         assert_eq!(calls.get(), 1, "the memo must prevent a second fetch");
-    }
-
-    #[test]
-    fn a_recovery_listing_fills_only_the_memo() {
-        let account = Account::built_in("anthropic");
-        let models = bare(&["model-a"]);
-        let source = FakeSource::new(Lists::from([(account.id.clone(), Ok(models.clone()))]));
-        let cache = OwnDir::for_test("recovery-catalog").unwrap();
-        let mut catalog = ModelCatalog::memo_only(source);
-        catalog.cache = Some((*cache).clone());
-        let catalog = Mutex::new(catalog);
-        assert_eq!(
-            listing_with(&catalog, &account.id, ListingCache::Memo, ModelSource::list),
-            Ok(models.clone())
-        );
-        assert_eq!(
-            catalog.lock_ignore_poison().cached_listing(&account.id),
-            Some(models)
-        );
-        assert!(cache.try_stat(CACHE_FILE).unwrap().is_none());
     }
 
     #[test]

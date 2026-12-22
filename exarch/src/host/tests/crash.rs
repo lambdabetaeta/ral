@@ -15,7 +15,6 @@ use ral_core::own::OwnDir;
 use ral_core::path::{Kind, Visibility};
 
 const ROOT: AgentId = AgentId::new(0);
-const ARCHIVE: &str = "record.jsonl.crash";
 const FRESH: &str = "run";
 const POST: &str = "remember this pending post";
 const SEED: &str = "resume this run";
@@ -167,7 +166,8 @@ fn power_loss_drops_or_tears_only_an_uncertified_post() {
             .next()
             .is_none()
     );
-    assert_eq!(archived_tail(&tear, end.end), bytes[kept..torn]);
+    assert_eq!(recovered.tear, None);
+    assert!(tear.read(RECORD).unwrap().starts_with(&bytes[..kept]));
     assert_eq!(
         run.read(RECORD).unwrap(),
         bytes,
@@ -327,7 +327,7 @@ fn a_mid_batch_cut_keeps_the_complete_call_and_distinguishes_the_dispatched_one(
 }
 
 #[test]
-fn retries_at_quarantine_opening_and_staging_preserve_recovered_facts() {
+fn retries_at_truncation_and_after_the_sync_preserve_recovered_facts() {
     let fixture = Fixture::new();
     let source = fixture.make_run(FRESH);
     cut(
@@ -342,7 +342,7 @@ fn retries_at_quarantine_opening_and_staging_preserve_recovered_facts() {
     let end = full.len() - 1;
     let start = usize::try_from(offset).unwrap();
     assert!(start < end && full[end] == b'\n');
-    let (bytes, tail) = (&full[..end], &full[start..end]);
+    let bytes = &full[..end];
     let baseline = copy_run(&fixture, "baseline", &source, bytes);
     finish(&fixture, "baseline", Action::Resume);
     let expected = scan(&baseline);
@@ -356,12 +356,7 @@ fn retries_at_quarantine_opening_and_staging_preserve_recovered_facts() {
     assert!(records(&expected).iter().any(|row| matches!(row,
         Record::Transcript(Transcript::Import { message, .. }) if message.content.first_text().is_some_and(|text| text.contains(POST))
     )));
-    for point in [
-        Point::ResumeArchived,
-        Point::ResumeTruncated,
-        Point::ResumeOpenedOne,
-        Point::ResumeStaged,
-    ] {
+    for point in [Point::ResumeTruncated, Point::ResumeSynced] {
         let name = point.as_ref();
         let run = copy_run(&fixture, name, &source, bytes);
         cut(&fixture, name, Action::Resume, point, false);
@@ -382,7 +377,11 @@ fn retries_at_quarantine_opening_and_staging_preserve_recovered_facts() {
             [(seed, post)],
             "{point:?}"
         );
-        assert_eq!(archived_tail(&run, offset), tail, "{point:?}");
+        assert_eq!(recovered.tear, None, "{point:?}");
+        assert!(
+            run.read(RECORD).unwrap().starts_with(&bytes[..start]),
+            "{point:?}"
+        );
         finish(&fixture, name, Action::Resume);
         assert_eq!(
             scan(&run).written,
@@ -644,19 +643,6 @@ fn copy_run(fixture: &Fixture, name: &str, source: &OwnDir, bytes: &[u8]) -> Own
     .unwrap();
     run.publish(RECORD, bytes, Visibility::Private).unwrap();
     run
-}
-
-fn archived_tail(run: &OwnDir, offset: u64) -> Vec<u8> {
-    let archive = run.dir(ARCHIVE).unwrap();
-    let names = archive
-        .list()
-        .unwrap()
-        .into_iter()
-        .map(|entry| entry.name)
-        .collect::<Vec<_>>();
-    let name = offset.to_string();
-    assert_eq!(names, [name.as_str()], "one artifact in {run}");
-    archive.read(&name).unwrap()
 }
 
 fn facts(tree: &recover::ValidatedTree) -> Vec<serde_json::Value> {

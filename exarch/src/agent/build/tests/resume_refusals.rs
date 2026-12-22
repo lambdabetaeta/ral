@@ -1,13 +1,13 @@
 //! Engine preflight must not alter the admitted crash prefix.
 
-use super::resume::{founded, planned, scan_run};
+use super::resume::{founded, options, planned, scan_run};
 use super::*;
 #[cfg(unix)]
 use crate::agent::recover::preflight;
-use crate::record::recover::{ResumeOptions, admit_resume};
+use crate::record::recover::admit;
 
 #[test]
-fn chat_preflight_refuses_before_quarantining_the_torn_tail() {
+fn chat_preflight_refuses_before_truncating_the_torn_tail() {
     use std::io::{Seek, SeekFrom, Write};
 
     let dir = tmp("resume-chat");
@@ -18,7 +18,7 @@ fn chat_preflight_refuses_before_quarantining_the_torn_tail() {
         file.write_all(b"{").unwrap();
     }
     let before = dir.read(RECORD).unwrap();
-    let (tree, plan) = planned(&dir);
+    let (tree, admitted, options) = planned(&dir);
     assert!(tree.tear.is_some());
     let cfg = LaunchConfig {
         tools: Toolset::default(),
@@ -30,7 +30,8 @@ fn chat_preflight_refuses_before_quarantining_the_torn_tail() {
         identity_engine("resume-chat"),
         &scripted("new-model", Script::new()),
         tree,
-        plan,
+        admitted,
+        &options,
     )
     .err()
     .expect("chat lacks the tools needed to resume");
@@ -39,7 +40,6 @@ fn chat_preflight_refuses_before_quarantining_the_torn_tail() {
         "{refused}"
     );
     assert_eq!(dir.read(RECORD).unwrap(), before);
-    assert!(dir.try_stat("record.jsonl.crash").unwrap().is_none());
 }
 
 #[cfg(unix)]
@@ -62,6 +62,7 @@ fn wire_preflight_refuses_before_attaching_and_leaves_the_prefix_alone() {
         launch,
         &scripted("new-model", Script::new()),
         &scan_run(&dir),
+        &options(),
     )
     .err()
     .expect("resume needs an in-process engine");
@@ -81,19 +82,9 @@ fn admission_refuses_an_orderly_closed_forest_without_appending() {
     drop(root);
     let before = dir.read(RECORD).unwrap();
     let mut tree = scan_run(&dir);
-    let refused = admit_resume(
-        &mut tree,
-        ResumeOptions {
-            now: crate::app::now_unix_ms(),
-            headless: false,
-            seed: None,
-            resume_on_reset: false,
-        },
-        |_, _| Ok(()),
-        crate::agent::recover::timer_successor,
-    )
-    .err()
-    .expect("there is no live root to reopen");
+    let refused = admit(&mut tree, &options(), |_, _| Ok(()))
+        .err()
+        .expect("there is no live root to reopen");
     assert_eq!(refused.kind(), io::ErrorKind::NotFound);
     assert_eq!(dir.read(RECORD).unwrap(), before);
 }

@@ -1,50 +1,132 @@
 //! Preflight reads and boots; assembly wires owners without releasing them.
 
 use super::build::{FIRST_ID, Parent, PreparedAgent, unstarted};
-use super::fleet::{Fleet, PreparedFleet};
-use super::spawn::Waiting;
+use super::fleet::{Fleet, PreparedFleet, Registry};
+use super::nursery::{Joined, Teardown};
+use super::spawn::PendingOwner;
 use super::{LaunchConfig, LaunchEngine};
 use crate::bus::{AgentAddress, AgentIdentity, AgentLog, AgentMailbox, Input, Publisher, Run};
-use crate::provider::{Choice, Provider};
+use crate::provider::Provider;
 use crate::record::context::Context;
-use crate::record::recover::{Prepared, ValidatedTree};
+use crate::record::recover::{Due, Outcome, ResumeOptions, SavedAgent, ValidatedTree};
 use crate::record::{
-    AgentId, Cause, ControlState, PostId, Resumed, Schedule, Selected, Sender, Started, Unavailable,
+    AgentId, Cause, PostId, Resumed, ScheduleOrigin, Sender, Started, Unavailable,
 };
 use crate::schedule::{CronSchedule, Trigger};
 use ral_core::process::{RootCause, SessionScope};
-use ral_core::sync::LockExt;
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
 use std::time::Instant;
 
+/// Everything acquired before the run's head is written.
 pub(crate) struct PreparedRun {
     fleet: PreparedFleet,
     owners: BTreeMap<AgentId, PreparedAgent>,
     resumed: BTreeMap<AgentId, Resumed>,
-    fallbacks: BTreeMap<AgentId, String>,
-    /// Both live and retained helpers, in birth order within each nursery.
-    children: BTreeMap<AgentId, Vec<AgentId>>,
-    retained: BTreeMap<AgentId, Started>,
+    /// Every recorded helper's birth line and head, to address the retained ones.
+    helpers: BTreeMap<AgentId, (u64, Started)>,
 }
 
+/// Whether `agent` can be reopened, and which of its bookings are due.
+pub(crate) fn reopenable(
+    id: AgentId,
+    agent: &SavedAgent,
+    options: &ResumeOptions,
+) -> io::Result<Due> {
+    let unusable = |what: String| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("agent {id} ({}) {what}", agent.started.name),
+        )
+    };
+    let timestamp = |ms| {
+        i64::try_from(ms)
+            .ok()
+            .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+    };
+    agent
+        .started
+        .grants
+        .open()
+        .map_err(|why| unusable(format!("has unusable recorded grants: {}", why.plain())))?;
+    let selected = agent.control.model().selected();
+    if [&selected.account, &selected.service, &selected.model]
+        .into_iter()
+        .any(|field| field.trim().is_empty())
+    {
+        return Err(unusable(
+            "has a recorded selection without an account, service or model".into(),
+        ));
+    }
+    let now =
+        timestamp(options.now).ok_or_else(|| io::Error::other("resume time is out of range"))?;
+    let mut due = Due::new();
+    for (label, schedule) in agent.control.schedules().iter() {
+        if timestamp(schedule.next_unix_ms).is_none() {
+            return Err(unusable(format!(
+                "has booking {label:?} with an out-of-range due time"
+            )));
+        }
+        let trigger = schedule
+            .cron
+            .as_ref()
+            .map(|expr| {
+                CronSchedule::parse(expr)
+                    .map(|schedule| Trigger::Cron {
+                        schedule,
+                        expr: expr.clone(),
+                    })
+                    .map_err(|why| {
+                        unusable(format!(
+                            "has booking {label:?} with invalid cron {expr:?}: {:?}",
+                            why.cause
+                        ))
+                    })
+            })
+            .transpose()?;
+        if schedule.next_unix_ms > options.now
+            || (schedule.origin == ScheduleOrigin::ProviderReset && !options.resume_on_reset)
+        {
+            continue;
+        }
+        let next = trigger
+            .map(|trigger| {
+                trigger
+                    .next_after(now)
+                    .and_then(|at| u64::try_from(at.as_millisecond()).ok())
+                    .filter(|&next| next > options.now)
+                    .ok_or_else(|| {
+                        unusable(format!(
+                            "has booking {label:?} with no successor after the resume time"
+                        ))
+                    })
+            })
+            .transpose()?;
+        due.push((label.into(), next));
+    }
+    Ok(due)
+}
+
+/// Acquire what every open agent needs, writing nothing. A root that cannot
+/// reopen fails the resume; a helper that cannot is `Lost`, and its descendants
+/// are never booted.
 pub(crate) fn preflight(
     cfg: LaunchConfig,
     system: String,
     engine: LaunchEngine,
     provider: &Arc<Provider>,
     tree: &ValidatedTree,
-) -> io::Result<PreparedRun> {
+    options: &ResumeOptions,
+) -> io::Result<(PreparedRun, BTreeMap<AgentId, Outcome>)> {
     if !matches!(engine, LaunchEngine::Identity { .. }) || cfg.tools.is_empty() {
         return Err(io::Error::other(
             "resume needs an in-process launch with harness tools",
         ));
     }
-    let first_root = tree
-        .forest
-        .iter()
-        .find_map(|(id, node)| (node.is_open() && node.lineage.parent().is_none()).then_some(id))
+    let open = || tree.forest.iter().filter(|(_, node)| node.is_open());
+    let first_root = open()
+        .find_map(|(id, node)| node.lineage.parent().is_none().then_some(id))
         .ok_or_else(|| io::Error::other("no open human root to resume"))?;
     let (fleet, first_engine) = Fleet::prepare(
         cfg,
@@ -57,167 +139,94 @@ pub(crate) fn preflight(
     let mut first_engine = Some(first_engine);
     let mut owners = BTreeMap::<AgentId, PreparedAgent>::new();
     let mut resumed = BTreeMap::new();
-    let mut fallbacks = BTreeMap::new();
-    let mut retained = BTreeMap::new();
-    let mut children = BTreeMap::<AgentId, Vec<(u64, AgentId)>>::new();
-    let mut retain_child =
-        |parent, birth, id| children.entry(parent).or_default().push((birth, id));
-    for id in tree.retained_helpers() {
-        let node = tree.forest.get(id).expect("a retained helper has a head");
-        retain_child(
-            node.lineage
-                .parent()
-                .expect("a retained helper has a parent"),
-            node.birth,
-            id,
-        );
-        retained.insert(id, tree.agents[&id].started.clone());
-    }
-    for (id, node) in tree.forest.iter().filter(|(_, node)| node.is_open()) {
-        let facts = &tree.agents[&id];
+    let mut outcomes = BTreeMap::new();
+    // Ascending ID: a parent comes before its children.
+    for (id, node) in open() {
         let parent = node.lineage.parent();
-        if let Some(parent) = parent {
-            retain_child(parent, node.birth, id);
-        }
-        let scope = parent.map_or(Parent::Human, |id| {
-            let terms = &owners[&id].terms;
-            Parent::Helper {
-                home: &terms.home,
-                fuel: terms.fuel,
-            }
-        });
-        let terms = scope.terms(&fleet.launch.policy, &fleet.registry.root);
-        let name = fleet
-            .registry
-            .name(&facts.started.name)
-            .map_err(|why| io::Error::other(format!("cannot resume agent {id}: {why}")))?;
-        let chosen = if parent.is_none() {
-            provider.clone()
-        } else {
-            let selected = facts.control.model().selected();
-            match rebuild(&fleet.launch.policy, provider, selected) {
-                Ok(chosen) => chosen,
-                Err(why) => {
-                    fallbacks.insert(
-                        id,
-                        format!(
-                            "could not reopen {}: {why}; using {}",
-                            selected.model,
-                            provider.selected().model
-                        ),
-                    );
+        let above = match parent {
+            None => Parent::Human,
+            Some(parent) => match owners.get(&parent) {
+                Some(owner) => Parent::Helper {
+                    home: &owner.terms.home,
+                    fuel: owner.terms.fuel,
+                },
+                None => continue,
+            },
+        };
+        let terms = above.terms(&fleet.launch.policy, &fleet.registry.root);
+        let facts = &tree.agents[&id];
+        let opened = reopenable(id, facts, options)
+            .map_err(|why| why.to_string())
+            .and_then(|due| {
+                let name = fleet
+                    .registry
+                    .name(&facts.started.name)
+                    .map_err(|why| why.to_string())?;
+                let saved = facts.control.model().selected();
+                let chosen = if parent.is_none() || saved == provider.selected() {
                     provider.clone()
-                }
+                } else {
+                    fleet.launch.policy.bureau.reopen(saved)?
+                };
+                let grants = facts.started.grants.clone();
+                let engine = match first_engine.take_if(|_| id == first_root) {
+                    Some(engine) => engine,
+                    None => fleet
+                        .launch
+                        .location
+                        .make(recipe.fresh(grants.clone(), parent.is_none()))
+                        .map_err(|why| unstarted(why, fleet.launch.run_dir()).to_string())?,
+                };
+                let owner = PreparedAgent::new(
+                    &fleet.launch,
+                    &recipe,
+                    name,
+                    id,
+                    node.lineage,
+                    terms,
+                    engine,
+                    chosen,
+                    grants,
+                )
+                .map_err(|why| why.plain())?;
+                Ok((owner, due))
+            });
+        match opened {
+            Ok((owner, due)) => {
+                outcomes.insert(
+                    id,
+                    Outcome::Ready {
+                        selected: Box::new(owner.started.selected.clone()),
+                        system: owner.system.clone(),
+                        due,
+                    },
+                );
+                resumed.insert(id, facts.resumed(tree.written));
+                owners.insert(id, owner);
             }
-        };
-        let grants = facts.started.grants.clone();
-        let engine = if id == first_root {
-            first_engine
-                .take()
-                .expect("first root engine already booted")
-        } else {
-            fleet
-                .launch
-                .location
-                .make(recipe.fresh(grants.clone(), parent.is_none()))
-                .map_err(|why| unstarted(why, fleet.launch.run_dir()))?
-        };
-        let owner = PreparedAgent::new(
-            &fleet.launch,
-            &recipe,
-            name,
-            id,
-            node.lineage,
-            terms,
-            engine,
-            chosen,
-            grants,
-        )
-        .map_err(|why| io::Error::other(format!("cannot resume agent {id}: {why}")))?;
-        resumed.insert(id, facts.resumed(tree.written));
-        owners.insert(id, owner);
+            Err(why) if parent.is_some() => {
+                outcomes.insert(id, Outcome::Lost(why));
+            }
+            Err(why) => {
+                return Err(io::Error::other(format!("cannot resume agent {id}: {why}")));
+            }
+        }
     }
-    let children = children
-        .into_iter()
-        .map(|(id, mut children)| {
-            children.sort_unstable();
-            (id, children.into_iter().map(|(_, id)| id).collect())
-        })
+    let helpers = tree
+        .forest
+        .iter()
+        .filter(|(_, node)| node.lineage.parent().is_some())
+        .map(|(id, node)| (id, (node.birth, tree.agents[&id].started.clone())))
         .collect();
-    Ok(PreparedRun {
-        fleet,
-        owners,
-        resumed,
-        fallbacks,
-        children,
-        retained,
-    })
-}
-
-fn rebuild(
-    cfg: &LaunchConfig,
-    launch: &Arc<Provider>,
-    saved: &Selected,
-) -> Result<Arc<Provider>, String> {
-    let selected = launch.selected();
-    if saved.account == selected.account
-        && saved.model == selected.model
-        && saved.via == selected.via
-    {
-        return Ok(launch.clone());
-    }
-    let holdings = cfg
-        .bureau
-        .holdings()
-        .ok_or_else(|| "the launch has no credential store".to_owned())?;
-    let account =
-        crate::provider::accounts::find(&holdings.store.lock_ignore_poison(), &saved.account)?;
-    cfg.bureau.build_for_recovery(
-        Choice {
-            account,
-            model: saved.model.clone(),
-            via: saved.via.clone(),
+    Ok((
+        PreparedRun {
+            fleet,
+            owners,
+            resumed,
+            helpers,
         },
-        launch.tuning(),
-        cfg.max_tokens,
-    )
-}
-
-/// Parse a surviving trigger and compute its due successor against the admission clock.
-pub(crate) fn timer_successor(
-    id: AgentId,
-    label: &str,
-    schedule: &Schedule,
-    now: u64,
-) -> io::Result<Option<u64>> {
-    let timestamp = |ms| {
-        i64::try_from(ms)
-            .ok()
-            .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
-    };
-    let time = timestamp(now).ok_or_else(|| io::Error::other("resume time is out of range"))?;
-    let due = timestamp(schedule.next_unix_ms).ok_or_else(|| {
-        io::Error::other(format!(
-            "agent {id}'s booking {label:?} has an out-of-range due time"
-        ))
-    })?;
-    let Some(expr) = &schedule.cron else {
-        return Ok(None);
-    };
-    let schedule = CronSchedule::parse(expr).map_err(|why| {
-        io::Error::other(format!(
-            "agent {id}'s booking {label:?} has invalid cron {expr:?}: {:?}",
-            why.cause
-        ))
-    })?;
-    let trigger = Trigger::Cron {
-        schedule,
-        expr: expr.clone(),
-    };
-    Ok((due <= time)
-        .then(|| trigger.next_after(time))
-        .flatten()
-        .and_then(|at| u64::try_from(at.as_millisecond()).ok()))
+        outcomes,
+    ))
 }
 
 impl PreparedRun {
@@ -226,10 +235,12 @@ impl PreparedRun {
             fleet,
             owners: BTreeMap::from([(FIRST_ID, root)]),
             resumed: BTreeMap::new(),
-            fallbacks: BTreeMap::new(),
-            children: BTreeMap::new(),
-            retained: BTreeMap::new(),
+            helpers: BTreeMap::new(),
         }
+    }
+
+    pub(crate) fn registry(&self) -> &Arc<Registry> {
+        &self.fleet.registry
     }
 
     pub(crate) fn publisher(&self) -> &Arc<Publisher> {
@@ -245,22 +256,6 @@ impl PreparedRun {
         (&root.started, &root.system)
     }
 
-    pub(crate) fn configure(&self) -> BTreeMap<AgentId, Prepared> {
-        self.owners
-            .iter()
-            .map(|(&id, owner)| {
-                (
-                    id,
-                    Prepared {
-                        selection: owner.provider.selected().clone(),
-                        system: owner.system.clone(),
-                        fallback: self.fallbacks.get(&id).cloned(),
-                    },
-                )
-            })
-            .collect()
-    }
-
     #[cfg(test)]
     pub(super) fn probe_grants(&self, id: AgentId) -> ral_core::protocol::RecordedGrants {
         self.owners[&id]
@@ -269,6 +264,7 @@ impl PreparedRun {
             .expect("an uninstalled recovery engine reports its grants")
     }
 
+    /// The founded root, attached and on its engine, but driven by no thread.
     #[cfg(test)]
     pub(super) fn drive_found(mut self) -> io::Result<super::Agent> {
         let owner = self
@@ -285,125 +281,117 @@ impl PreparedRun {
         )?;
         let log = AgentLog::born(run.emitter(FIRST_ID), dir, &owner.started, &commit, None);
         let fleet = self.fleet.install(run);
+        owner.attempt();
         let mailbox = AgentMailbox::new(owner.identity(&fleet, None), None);
-        let (mut agent, engine, _parked) = owner.assemble(fleet, log, mailbox);
+        let (pending, thread) = owner.into_owner(fleet, mailbox, log, None);
+        let (mut agent, engine) = pending.unlaunched();
+        drop(thread);
         super::testkit::attach(&agent);
         engine.install(agent.address(), 0);
         agent.state = super::EngineState::Live { engine };
         Ok(agent)
     }
 
-    /// `folded` is asked once for each owner; a founded root has no control state yet.
+    /// `contexts` holds every open agent's, `seeds` the post each seeded one awaits.
     pub(crate) fn assemble(
         self,
-        log: Arc<Run>,
-        mut folded: impl FnMut(AgentId) -> (Option<ControlState>, Option<Context>),
-    ) -> AssembledRun {
+        run: Arc<Run>,
+        mut contexts: BTreeMap<AgentId, Context>,
+        seeds: &[(AgentId, PostId)],
+    ) -> Assembled {
         let Self {
             fleet,
             owners,
             resumed,
-            children,
-            retained,
-            ..
+            helpers,
         } = self;
-        let fleet = fleet.install(log);
-        let mut assembled = AssembledRun {
+        let fleet = fleet.install(run);
+        // Declared first, so that unwinding drops every owner before joining a thread.
+        let mut threads = BTreeMap::<AgentId, (AgentAddress, Joined<Teardown>)>::new();
+        let mut assembled = Assembled {
             fleet: fleet.clone(),
             owners: BTreeMap::new(),
-            handed_off: false,
         };
-        for (id, owner) in owners {
-            if resumed.contains_key(&id) {
-                owner.attempt();
-            }
-            let (state, context) = folded(id);
-            let initial = state.as_ref().and_then(pending_seed);
-            let parent = owner
+        for (id, prepared) in owners {
+            let parent = prepared
                 .started
                 .lineage
                 .parent()
                 .map(|id| fleet.registry.get(id).expect("parents are assembled first"));
+            let initial = seeds
+                .iter()
+                .find(|(agent, _)| *agent == id)
+                .map(|&(_, post)| (post, seed_input(&fleet.log, id, post)));
             let log = AgentLog::recovered(
                 fleet.log.emitter(id),
-                &owner.started,
-                context.expect("an open life has a context"),
+                &prepared.started,
+                contexts.remove(&id).expect("an open life has a context"),
             );
-            let mailbox = AgentMailbox::new(owner.identity(&fleet, parent), initial);
-            let (agent, engine, parked) = owner.assemble(fleet.clone(), log, mailbox);
-            assembled.owners.insert(
-                id,
-                Waiting::new(agent, engine, parked, resumed.get(&id).copied()),
-            );
+            prepared.attempt();
+            let mailbox = AgentMailbox::new(prepared.identity(&fleet, parent), initial);
+            let (owner, thread) =
+                prepared.into_owner(fleet.clone(), mailbox, log, resumed.get(&id).copied());
+            threads.insert(id, (owner.agent().address().clone(), thread));
+            assembled.owners.insert(id, owner);
         }
-        let mut retained = retained;
-        for owner in assembled.owners.values_mut() {
-            let address = owner.agent().address().clone();
-            if address.parent().is_none() {
-                fleet.adopt(address, owner.take_thread());
+        let retained = fleet
+            .log
+            .retained_helpers()
+            .expect("a newly installed run is readable");
+        let mut children: Vec<_> = threads
+            .keys()
+            .copied()
+            .chain(retained)
+            .filter_map(|id| {
+                helpers
+                    .get(&id)
+                    .map(|(birth, started)| (*birth, id, started))
+            })
+            .collect();
+        // A nursery lists in birth order, so that a name finds the newest.
+        children.sort_unstable_by_key(|&(birth, ..)| birth);
+        for (_, id, started) in children {
+            let parent_id = started.lineage.parent().expect("a helper has a parent");
+            let parent = assembled
+                .owners
+                .get_mut(&parent_id)
+                .expect("a live or retained helper's parent is open")
+                .agent_mut();
+            if let Some((address, thread)) = threads.remove(&id) {
+                parent.body.nursery.adopt(address, thread);
+            } else {
+                let address = retained_address(&fleet, parent.address(), id, started);
+                parent.body.nursery.retain(address);
             }
         }
-        for (parent_id, children) in children {
-            let parent = assembled.owners[&parent_id].agent().address().clone();
-            for id in children {
-                if let Some(waiting) = assembled.owners.get_mut(&id) {
-                    let address = waiting.agent().address().clone();
-                    let thread = waiting.take_thread();
-                    assembled
-                        .owners
-                        .get_mut(&parent_id)
-                        .expect("parent is parked")
-                        .agent_mut()
-                        .body
-                        .nursery
-                        .adopt(address, thread);
-                } else {
-                    let started = retained.remove(&id).expect("a non-live helper is retained");
-                    let address = retained_address(&fleet, &parent, id, started);
-                    assembled
-                        .owners
-                        .get_mut(&parent_id)
-                        .expect("parent is parked")
-                        .agent_mut()
-                        .body
-                        .nursery
-                        .retain(address);
-                }
-            }
+        for (address, thread) in threads.into_values() {
+            fleet.adopt(address, thread);
         }
         assembled
     }
 }
 
-fn pending_seed(state: &ControlState) -> Option<(PostId, Input)> {
-    let mut pending = state.mail().pending();
-    let (id, post) = pending.next()?;
-    assert!(
-        pending.next().is_none(),
-        "reconciliation retains at most one staged seed"
-    );
-    let Sender::Seed(kind) = &post.sender else {
-        unreachable!("reconciliation retains only the reserved seed")
+fn seed_input(run: &Run, agent: AgentId, id: PostId) -> Input {
+    let post = run.post(agent, id).expect("a seed is pending");
+    let Sender::Seed(kind) = post.sender else {
+        unreachable!("only a seed is reserved or staged at launch")
     };
-    Some((
-        id,
-        Input::Seed {
-            kind: *kind,
-            text: post.text.clone(),
-        },
-    ))
+    Input::Seed {
+        kind,
+        text: post.text,
+    }
 }
 
 fn retained_address(
     fleet: &Fleet,
     parent: &AgentAddress,
     id: AgentId,
-    started: Started,
+    started: &Started,
 ) -> AgentAddress {
     let terms = Parent::of(parent).terms(&fleet.launch.policy, &fleet.registry.root);
     AgentAddress::new(AgentIdentity {
         id,
-        name: started.name.into(),
+        name: started.name.as_str().into(),
         started: Instant::now(),
         parent: Some(parent.clone()),
         fuel: terms.fuel,
@@ -414,82 +402,63 @@ fn retained_address(
     })
 }
 
-pub(crate) struct AssembledRun {
+/// A fleet whose owners are assembled but not started, keyed so that parents
+/// come first. Dropping it with an owner still pending aborts the launch.
+pub(crate) struct Assembled {
     fleet: Arc<Fleet>,
-    owners: BTreeMap<AgentId, Waiting>,
-    handed_off: bool,
+    owners: BTreeMap<AgentId, PendingOwner>,
 }
 
-impl AssembledRun {
-    #[cfg(any(test, feature = "test-util"))]
-    pub(crate) fn was_resumed(&self) -> bool {
-        self.owners
-            .values()
-            .next()
-            .is_some_and(Waiting::was_resumed)
-    }
-
+impl Assembled {
     pub(crate) fn fleet(&self) -> &Arc<Fleet> {
         &self.fleet
     }
 
     pub(crate) fn restore_timers(&mut self) -> io::Result<()> {
-        for owner in self.owners.values_mut() {
-            let agent = owner.agent_mut();
-            let address = agent.address().clone();
-            agent.body.schedules.restore(&address)?;
-        }
-        Ok(())
+        self.owners
+            .values_mut()
+            .try_for_each(PendingOwner::restore_timers)
     }
 
+    /// Attach parents first, then start children first.
     pub(crate) fn activate(&mut self) -> Result<(), Unavailable> {
-        let first = self
-            .owners
-            .iter()
-            .find_map(|(&id, owner)| owner.agent().address().parent().is_none().then_some(id))
-            .expect("a launch has an open human root");
         self.fleet.log.check_available()?;
-        if self
+        // Born carries the watermark covering startup.
+        if !self
             .owners
             .values()
-            .any(|owner| !owner.agent().seam().is_synced())
+            .all(|owner| owner.agent().seam().is_synced())
         {
             return Err(Unavailable::Ended);
         }
-        self.owners[&first].attach()?;
-        for (&id, owner) in &self.owners {
-            if id != first {
-                owner.attach()?;
+        self.owners.values().try_for_each(PendingOwner::attach)?;
+        while let Some((id, owner)) = self.owners.pop_last() {
+            if let Err((owner, why)) = owner.activate() {
+                self.owners.insert(id, owner);
+                return Err(why);
             }
         }
-        for owner in self.owners.values_mut().rev() {
-            owner.activate()?;
-        }
-        self.handed_off = true;
-        self.owners.clear();
         Ok(())
     }
 
+    /// End a launch that will not complete; nothing once every owner has started.
     pub(crate) fn abort(&mut self) -> Vec<String> {
+        if self.owners.is_empty() {
+            return Vec::new();
+        }
         self.fleet.registry.exit_run(RootCause::Cancelled);
-        for owner in self.owners.values_mut() {
-            owner.disconnect();
-        }
         let mut failures = Vec::new();
-        for owner in self.owners.values_mut().rev() {
-            failures.extend(owner.discard(Cause::Cancelled));
+        // Children first: a parent's teardown joins its children's threads.
+        while let Some((_, owner)) = self.owners.pop_last() {
+            failures.extend(owner.abort(Cause::Cancelled));
         }
-        self.owners.clear();
-        self.handed_off = true;
         failures.extend(self.fleet.join_children());
         failures
     }
 }
 
-impl Drop for AssembledRun {
+impl Drop for Assembled {
     fn drop(&mut self) {
-        if !self.handed_off {
-            let _failures = self.abort();
-        }
+        let _failures = self.abort();
     }
 }

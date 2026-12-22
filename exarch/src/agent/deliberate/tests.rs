@@ -26,12 +26,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 fn open_for_drain(session: &mut Agent) -> crate::bus::Lease {
-    crate::bus::stage(vec![(
-        session.address().clone(),
-        crate::record::SeedKind::Prompt,
-        "open".into(),
-    )])
-    .unwrap();
+    session
+        .address()
+        .stage_for_test(crate::record::SeedKind::Prompt, "open".into())
+        .unwrap();
     let (input, exchange) = take_job(&mut session.mailbox, false).unwrap();
     assert!(matches!(input, Input::Seed { .. }));
     exchange

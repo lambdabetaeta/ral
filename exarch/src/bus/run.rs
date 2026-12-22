@@ -10,9 +10,11 @@ use crate::provider::Usage;
 use crate::record::context::Context;
 use crate::record::{
     AgentId, AppendError, Appended, Cause, Commit, ControlState, Cursor, Decision, End, Failure,
-    Forensic, Line, LocalRow, Log, NonEmpty, PostId, Pre, ReadStep, Record, Refusal, Resumed,
-    Snapshot, Started, Transient, Unavailable,
+    Forensic, Line, LocalRow, Log, NonEmpty, Post, PostId, Pre, ReadStep, Record, Refusal, Resumed,
+    Snapshot, Transient, Unavailable,
 };
+#[cfg(test)]
+use crate::record::{Draft, Started, recover::Unwritten};
 use ral_core::fact::Reason;
 use ral_core::own::OwnDir;
 use ral_core::process::{CancelCause, FirstFailure, ScopeNode, SessionScope};
@@ -371,7 +373,9 @@ impl fmt::Debug for Run {
 }
 
 impl Run {
+    /// A run over `log`, whose lines so far are durable.
     pub(crate) fn new(log: Log, scope: &SessionScope, publisher: Arc<Publisher>) -> Arc<Self> {
+        let certified = log.written();
         let dir = log.dir().cloned();
         let run = Self {
             state: Mutex::new(State {
@@ -379,7 +383,7 @@ impl Run {
                 desks: BTreeMap::new(),
                 roots: BTreeMap::new(),
                 attached: BTreeSet::new(),
-                certified: Cursor::start(),
+                certified,
                 syncing: false,
                 held: false,
                 ended: false,
@@ -400,6 +404,7 @@ impl Run {
     }
 
     /// Start a run in `dir` with its founding line, which is durable on return.
+    #[cfg(test)]
     pub(crate) fn found(
         dir: &OwnDir,
         scope: &SessionScope,
@@ -407,11 +412,25 @@ impl Run {
         started: Started,
         system: String,
     ) -> Result<(Arc<Self>, Commit), Unavailable> {
-        let run = Self::new(Log::founding(dir), scope, publisher);
-        let commit = run.found_head(started, system)?;
+        let mut draft = Draft::founding(dir, now_unix_ms());
+        let mut commits = draft
+            .push(Line::Decision(Decision::Found { started, system }))
+            .expect("a founding line applies to the empty run");
+        let recovered = draft.publish(dir).map_err(|unwritten| {
+            let (Unwritten::Untouched(error) | Unwritten::Uncertain(error)) = unwritten;
+            Unavailable::Failed(Arc::new(Failure::recording(
+                Some(dir),
+                RecordingStage::Append,
+                &error,
+            )))
+        })?;
+        let run = Self::new(recovered.log, scope, publisher);
+        let _ = run.syncs.fetch_add(1, Ordering::Relaxed);
+        let commit = commits.pop().expect("a founding has one slice");
         Ok((run, commit))
     }
 
+    #[cfg(test)]
     pub(super) fn found_head(
         &self,
         started: Started,
@@ -423,16 +442,9 @@ impl Run {
             None,
             None,
         )?;
-        let commit = appended.commits.pop().expect("a founding has one slice");
         guard.certified = guard.log.written();
-        #[cfg(any(test, feature = "test-util"))]
-        if let Some(dir) = &self.dir {
-            #[cfg(test)]
-            let _ = self.syncs.fetch_add(1, Ordering::Relaxed);
-            crate::crash::certified(dir, guard.certified.commit, guard.certified.end);
-        }
         drop(guard);
-        Ok(commit)
+        Ok(appended.commits.pop().expect("a founding has one slice"))
     }
 
     pub(crate) fn emitter(self: &Arc<Self>, agent: AgentId) -> Emitter {
@@ -515,7 +527,7 @@ impl Run {
         }
         let reached = guard.log.written();
         assert!(line <= reached.commit, "cannot certify an unwritten line");
-        let file = guard.log.sync_handle();
+        let sync = guard.log.syncer();
         #[cfg(test)]
         let before = guard.before_sync.take();
         guard.syncing = true;
@@ -528,10 +540,7 @@ impl Run {
                 before().map_err(|error| self.fail(RecordingStage::Sync, error))?;
             }
         }
-        if let Some(file) = file {
-            file.sync_data()
-                .map_err(|error| self.fail(RecordingStage::Sync, error))?;
-        }
+        sync().map_err(|error| self.fail(RecordingStage::Sync, error))?;
         let mut guard = self.lock()?;
         self.health()?;
         guard.certified = reached;
@@ -563,6 +572,17 @@ impl Run {
         let guard = self.lock()?;
         self.health()?;
         Ok(guard.log.written())
+    }
+
+    pub(crate) fn retained_helpers(&self) -> Result<Vec<AgentId>, Unavailable> {
+        let guard = self.lock()?;
+        self.health()?;
+        Ok(guard.log.retained_helpers())
+    }
+
+    /// The pending post `id` of `agent`.
+    pub(crate) fn post(&self, agent: AgentId, id: PostId) -> Option<Post> {
+        self.lock().ok()?.log.post(agent, id).cloned()
     }
 
     pub(crate) fn has_head(&self, agent: AgentId) -> bool {
@@ -732,17 +752,6 @@ impl Run {
         context: Option<&mut Context>,
     ) -> Result<Appended, Unavailable> {
         self.lock()?.append(Line::Decision(decision), context, None)
-    }
-
-    /// [`Self::write`], stamped `at`.
-    pub(super) fn write_at(
-        &self,
-        decision: Decision,
-        context: Option<&mut Context>,
-        at: u64,
-    ) -> Result<Appended, Unavailable> {
-        self.lock()?
-            .append_at(Line::Decision(decision), context, None, at)
     }
 
     /// As [`Guard::decide`].

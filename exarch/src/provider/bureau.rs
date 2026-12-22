@@ -18,16 +18,14 @@ use super::scripted::Script;
 use ral_core::sync::LockExt;
 
 use super::allowance::{LiveMeters, Survey};
-use super::credential::CredentialStore;
-use super::models::{
-    Listed, ListingCache, LiveSource, ModelCatalog, ProviderEndpoint, listing_with,
-};
+use super::credential::{Credential, CredentialStore, Roster};
+use super::identity::{self, Auth, scripted_service};
+use super::models::{Listed, LiveSource, ModelCatalog, ProviderEndpoint, listing_with};
 use super::{
-    Account, Admission, Backend, Pool, Provider, Rations, Selected, Submission, Tuning, Via, oauth,
+    Account, Admission, Backend, Pool, Provider, Rations, Selected, Tuning, Via, accounts, oauth,
     pricing,
 };
 use crate::app::App;
-use crate::failure::RecordingFailure;
 
 /// The credentials, model catalog, and allowance record an application shares.
 ///
@@ -93,8 +91,8 @@ impl Holdings {
     pub(crate) fn sign_out(&self, id: &str) -> Result<oauth::OAuthToken, String> {
         let (account, label) = {
             let store = self.store.lock_ignore_poison();
-            let account = super::accounts::find(&store, id)?;
-            let label = super::identity::label(&account, &store.available());
+            let account = accounts::find(&store, id)?;
+            let label = identity::label(&account, &store.available());
             drop(store);
             (account, label)
         };
@@ -154,12 +152,6 @@ pub enum Bureau {
     Scripted(Mutex<VecDeque<Script>>),
 }
 
-#[derive(Clone, Copy)]
-enum CatalogAccess<'a> {
-    Recovery,
-    Live(Option<&'a Admission>),
-}
-
 /// `model`'s context window, refusing it unless `listed`, the serving
 /// account's listing, names it: the listing's own figure, else `fallback`'s.
 fn window_of(
@@ -173,6 +165,69 @@ fn window_of(
         .find(|m| m.id == model)
         .ok_or_else(|| format!("'{label}' does not list model '{model}'"))?;
     Ok(entry.context_window.or_else(|| fallback(model)))
+}
+
+/// The next script of a scripted session, to mint `model` with.
+fn next_script(scripts: &Mutex<VecDeque<Script>>, model: &str) -> Result<Script, String> {
+    scripts
+        .lock_ignore_poison()
+        .pop_front()
+        .ok_or_else(|| format!("this scripted session has no script left to mint {model}"))
+}
+
+/// The account `saved` was recorded on, and what it authenticates with now:
+/// refused unless the store still knows it, on the same service, with a
+/// credential.
+fn recorded_account(
+    store: &CredentialStore,
+    saved: &Selected,
+) -> Result<(Account, Credential), String> {
+    let Selected {
+        model,
+        service,
+        account: id,
+        ..
+    } = saved;
+    let account = accounts::find(store, id).map_err(|why| {
+        format!(
+            "{why}, and the recorded model '{model}' ({service}) runs on it: sign in to it, \
+             set its API key or declare its endpoint again, then resume"
+        )
+    })?;
+    let now = account.service.name.as_str();
+    if now != service {
+        return Err(format!(
+            "account '{id}' is on service '{now}', but the recorded model '{model}' ran on \
+             '{service}': restore the '{service}' account under that name, then resume"
+        ));
+    }
+    let credential = store.get(&account.id).ok_or_else(|| {
+        let label = identity::label(&account, &store.available());
+        let remedy = match &account.service.auth {
+            Auth::Key(var) => format!("set {var} or save its key"),
+            Auth::OAuth(_) | Auth::Keyless => "sign in to it again".into(),
+        };
+        format!("{label} has no resolved credential: {remedy}, then resume")
+    })?;
+    Ok((account, credential))
+}
+
+/// A provider for `selected` on `engine`, metered over `roster`.
+fn live(
+    engine: &Arc<Pool>,
+    rations: &Arc<Rations>,
+    roster: Roster,
+    account: &Account,
+    credential: &Credential,
+    selected: Selected,
+) -> Arc<Provider> {
+    let backend = Backend::Live {
+        engine: Arc::clone(engine),
+        transport: engine.transport_for(account, &selected.model, credential),
+        meters: LiveMeters::new(roster),
+        rations: Arc::clone(rations),
+    };
+    Arc::new(Provider::build(backend, account, selected))
 }
 
 /// The window `model` runs under via `via` on `account`: refused unless its
@@ -237,6 +292,25 @@ impl Bureau {
         Self::Scripted(Mutex::new(scripts.into_iter().collect()))
     }
 
+    /// A live bureau over `store`, on an engine that primed nothing.
+    #[cfg(test)]
+    pub(crate) fn offline_for_test(store: CredentialStore) -> Self {
+        let Backend::Live { engine, .. } =
+            Pool::loopback_for_test("http://127.0.0.1:9/".into(), super::Billing::Metered).backend
+        else {
+            unreachable!("a loopback provider is live")
+        };
+        let catalog = ModelCatalog::memo_only(LiveSource::new(&store));
+        Self::Live {
+            engine,
+            holdings: Holdings {
+                store: Arc::new(Mutex::new(store)),
+                catalog: Arc::new(Mutex::new(catalog)),
+                rations: Arc::default(),
+            },
+        }
+    }
+
     /// Every account this session can authenticate as.
     pub fn available(&self) -> Vec<Account> {
         match self {
@@ -260,7 +334,7 @@ impl Bureau {
         tuning: &Tuning,
         max_tokens: Option<u32>,
     ) -> Result<Arc<Provider>, String> {
-        self.build_with(choice, tuning, max_tokens, CatalogAccess::Live(None))
+        self.build_with(choice, tuning, max_tokens, None)
     }
 
     pub(crate) fn build_admitted(
@@ -270,17 +344,38 @@ impl Bureau {
         max_tokens: Option<u32>,
         admit: &Admission,
     ) -> Result<Arc<Provider>, String> {
-        self.build_with(choice, tuning, max_tokens, CatalogAccess::Live(Some(admit)))
+        self.build_with(choice, tuning, max_tokens, Some(admit))
     }
 
-    /// Recovery may read the catalog but neither persist it nor rotate credentials.
-    pub(crate) fn build_for_recovery(
-        &self,
-        choice: Choice,
-        tuning: &Tuning,
-        max_tokens: Option<u32>,
-    ) -> Result<Arc<Provider>, String> {
-        self.build_with(choice, tuning, max_tokens, CatalogAccess::Recovery)
+    /// Rebuild the provider `saved` records, exactly as recorded: no listing
+    /// is read and no request made, so it works offline.
+    ///
+    /// # Errors
+    /// If a scripted bureau has no script left, or if the recorded account is
+    /// unknown, is on another service, or has no resolved credential.
+    pub(crate) fn reopen(&self, saved: &Selected) -> Result<Arc<Provider>, String> {
+        match self {
+            Self::Live { engine, holdings } => {
+                let (account, credential, roster) = {
+                    let store = holdings.store.lock_ignore_poison();
+                    let (account, credential) = recorded_account(&store, saved)?;
+                    (account, credential, store.roster())
+                };
+                Ok(live(
+                    engine,
+                    &holdings.rations,
+                    roster,
+                    &account,
+                    &credential,
+                    saved.clone(),
+                ))
+            }
+            Self::Scripted(scripts) => Ok(Arc::new(Provider::build(
+                Backend::Scripted(next_script(scripts, &saved.model)?),
+                &Account::of_service(scripted_service()),
+                saved.clone(),
+            ))),
+        }
     }
 
     fn build_with(
@@ -288,7 +383,7 @@ impl Bureau {
         choice: Choice,
         tuning: &Tuning,
         max_tokens: Option<u32>,
-        access: CatalogAccess<'_>,
+        admission: Option<&Admission>,
     ) -> Result<Arc<Provider>, String> {
         let Choice {
             account,
@@ -298,16 +393,14 @@ impl Bureau {
         let (engine, holdings) = match self {
             Self::Live { engine, holdings } => (engine, holdings),
             Self::Scripted(scripts) => {
-                let script = scripts.lock_ignore_poison().pop_front().ok_or_else(|| {
-                    format!("this scripted session has no script left to mint {model}")
-                })?;
+                let script = next_script(scripts, &model)?;
                 return Ok(Arc::new(Provider::build(
                     Backend::Scripted(script),
                     &account,
                     selection(
                         &account,
                         model,
-                        super::identity::label(&account, &[]),
+                        identity::label(&account, &[]),
                         None,
                         tuning,
                         via,
@@ -322,23 +415,9 @@ impl Bureau {
         let label = roster.label(&account);
         let credential = roster
             .credential(&account.id)
+            .cloned()
             .ok_or_else(|| format!("{label} has no resolved credential"))?;
-        let restriction: Admission;
-        let (cache, admission) = match access {
-            CatalogAccess::Live(admission) => (ListingCache::Persist, admission),
-            CatalogAccess::Recovery => {
-                restriction = Arc::new(|request| {
-                    match request {
-                    Submission::Catalog => Ok(()),
-                    Submission::Refresh | Submission::Model | Submission::Meter => Err(RecordingFailure::Refused(
-                        "recovery preflight permits only read-only catalog requests, without credential refresh".into(),
-                    )),
-                }
-                });
-                (ListingCache::Memo, Some(&restriction))
-            }
-        };
-        let listing = listing_with(&holdings.catalog, &account.id, cache, |source, id| {
+        let listing = listing_with(&holdings.catalog, &account.id, |source, id| {
             source.list_admitted(id, admission)
         })
         .map_err(|why| format!("{label} could not list its models: {why}"))?;
@@ -349,26 +428,23 @@ impl Bureau {
                 holdings.endpoints_of(&model, admission)
             })?,
         };
-        let transport = engine.transport_for(&account, &model, credential);
-        let backend = Backend::Live {
-            engine: Arc::clone(engine),
-            transport,
-            meters: LiveMeters::new(roster),
-            rations: Arc::clone(&holdings.rations),
-        };
-        Ok(Arc::new(Provider::build(
-            backend,
+        let selected = selection(
             &account,
-            selection(
-                &account,
-                model,
-                label,
-                context_window,
-                tuning,
-                via,
-                max_tokens,
-            ),
-        )))
+            model,
+            label,
+            context_window,
+            tuning,
+            via,
+            max_tokens,
+        );
+        Ok(live(
+            engine,
+            &holdings.rations,
+            roster,
+            &account,
+            &credential,
+            selected,
+        ))
     }
 
     /// Admit a freshly committed login, returning who it now is and what it
@@ -424,6 +500,7 @@ impl Bureau {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::Login;
     use genai::chat::ReasoningEffort;
 
     fn endpoint(tag: &str, window: Option<u64>) -> ProviderEndpoint {
@@ -433,6 +510,95 @@ mod tests {
             context_length: window,
             quantization: None,
         }
+    }
+
+    /// A selection no listing or current default would produce.
+    fn recorded(account: &Account) -> Selected {
+        Selected {
+            model: "withdrawn-model".into(),
+            context_window: Some(12_345),
+            label: "the label at the choice".into(),
+            service: account.service.name.as_str().into(),
+            account: account.id.as_str().into(),
+            via: Some(Via::parse("deepinfra/fp8").unwrap()),
+            tuning: Tuning {
+                effort: Some(ReasoningEffort::Low),
+                temperature: Some(0.25),
+                top_p: Some(0.5),
+            },
+            max_tokens: Some(77),
+        }
+    }
+
+    fn keyed() -> (CredentialStore, Account) {
+        let account = Account::built_in("openrouter");
+        let mut store = CredentialStore::default();
+        store.declare(account.clone());
+        store.save_key(&account.id, "sk-test".into());
+        (store, account)
+    }
+
+    #[test]
+    fn reopening_keeps_the_recorded_selection_and_reads_no_catalogue() {
+        let (store, account) = keyed();
+        let saved = recorded(&account);
+        let bureau = Bureau::offline_for_test(store);
+        let provider = bureau.reopen(&saved).unwrap();
+        assert_eq!(provider.selected(), &saved);
+        assert_eq!(provider.account(), &account);
+        bureau.with_catalog(|catalog| {
+            assert_eq!(catalog.cached_listing(&account.id), None);
+            assert_eq!(catalog.cached_endpoints(&saved.model), None);
+        });
+    }
+
+    #[test]
+    fn a_scripted_bureau_reopens_on_its_next_script() {
+        let saved = recorded(&Account::of_service(scripted_service()));
+        let bureau = Bureau::scripted([Script::new()]);
+        assert_eq!(bureau.reopen(&saved).unwrap().selected(), &saved);
+        let spent = bureau.reopen(&saved).err().unwrap();
+        assert!(spent.contains("no script left"), "{spent}");
+    }
+
+    #[test]
+    fn a_missing_account_is_refused_with_its_remedy() {
+        let saved = recorded(&Account::built_in("openrouter"));
+        let why = Bureau::offline_for_test(CredentialStore::default())
+            .reopen(&saved)
+            .err()
+            .unwrap();
+        for part in ["'openrouter'", "withdrawn-model", "sign in", "resume"] {
+            assert!(why.contains(part), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_service_is_refused_with_its_remedy() {
+        let (store, account) = keyed();
+        let saved = Selected {
+            service: "anthropic".into(),
+            ..recorded(&account)
+        };
+        let why = Bureau::offline_for_test(store)
+            .reopen(&saved)
+            .err()
+            .unwrap();
+        for part in ["'openrouter'", "'anthropic'", "restore", "resume"] {
+            assert!(why.contains(part), "{why}");
+        }
+    }
+
+    #[test]
+    fn an_account_without_a_credential_is_refused_naming_its_variable() {
+        let account = Account::built_in("openrouter");
+        let mut store = CredentialStore::default();
+        store.declare(account.clone());
+        let why = Bureau::offline_for_test(store)
+            .reopen(&recorded(&account))
+            .err()
+            .unwrap();
+        assert!(why.contains("OPENROUTER_API_KEY"), "{why}");
     }
 
     #[test]
@@ -483,7 +649,7 @@ mod tests {
             selection(
                 account,
                 "m".into(),
-                super::super::identity::label(account, &[]),
+                identity::label(account, &[]),
                 None,
                 &tuning,
                 None,
@@ -491,15 +657,15 @@ mod tests {
             )
         };
 
-        let plan = pick(&Account::login(super::super::Login::Chatgpt, "a", "a@x"));
+        let plan = pick(&Account::login(Login::Chatgpt, "a", "a@x"));
         assert!(matches!(plan.tuning.effort, Some(ReasoningEffort::Medium)));
         assert_eq!((plan.tuning.temperature, plan.tuning.top_p), (None, None));
         assert_eq!(plan.max_tokens, None);
 
         for account in [
             Account::built_in("openai"),
-            Account::login(super::super::Login::Codex, "a", "a@x"),
-            Account::login(super::super::Login::Grok, "a", "a@x"),
+            Account::login(Login::Codex, "a", "a@x"),
+            Account::login(Login::Grok, "a", "a@x"),
         ] {
             let selection = pick(&account);
             assert!(matches!(

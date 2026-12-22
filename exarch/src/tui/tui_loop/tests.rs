@@ -166,18 +166,13 @@ fn drain_observes_the_queued_second_resumed_root_before_idle_and_settlement() {
 
     drop(scratch);
     let (lock, mut tree) = crate::locked_scan(&run).unwrap().unwrap();
-    let plan = crate::record::recover::admit_resume(
-        &mut tree,
-        crate::record::recover::ResumeOptions {
-            now: crate::app::now_unix_ms(),
-            headless: false,
-            seed: None,
-            resume_on_reset: false,
-        },
-        crate::check_eligibility,
-        crate::agent::recover::timer_successor,
-    )
-    .unwrap();
+    let options = crate::record::recover::ResumeOptions {
+        now: crate::app::now_unix_ms(),
+        headless: false,
+        seed: None,
+        resume_on_reset: false,
+    };
+    let admitted = crate::admit_resume(&mut tree, &options).unwrap();
     let scratch = Arc::new(crate::app::Scratch::resumed(crate::app::EXARCH, &run, lock).unwrap());
     let (host, staged) = Host::resume(
         config(),
@@ -185,7 +180,8 @@ fn drain_observes_the_queued_second_resumed_root_before_idle_and_settlement() {
         engine(scratch),
         &provider,
         tree,
-        plan,
+        admitted,
+        &options,
     )
     .unwrap();
     assert_eq!(

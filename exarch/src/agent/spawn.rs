@@ -17,7 +17,7 @@ use crate::record::{
 };
 use ral_core::error::Error;
 use ral_core::fact::Reason;
-use ral_core::process::{CancelCause, ScopeNode};
+use ral_core::process::CancelCause;
 use ral_core::protocol::{Origin, RecordedGrants};
 use std::io;
 use std::sync::{
@@ -26,12 +26,8 @@ use std::sync::{
 };
 use std::thread;
 
-pub(super) struct Parked {
-    sender: Option<SyncSender<Agent>>,
-    thread: Option<Joined<Teardown>>,
-}
-
-pub(super) fn park(id: AgentId) -> io::Result<Parked> {
+/// A thread awaiting the agent it will attend; dropping the sender ends it.
+pub(super) fn park(id: AgentId) -> io::Result<(SyncSender<Agent>, Joined<Teardown>)> {
     let (sender, receipt) = sync_channel(1);
     let thread = thread::Builder::new()
         .name(format!("exarch-agent-{id}"))
@@ -44,74 +40,65 @@ pub(super) fn park(id: AgentId) -> io::Result<Parked> {
                 live,
             )
         })?;
-    Ok(Parked {
-        sender: Some(sender),
-        thread: Some(Joined::new(thread)),
-    })
+    Ok((sender, Joined::new(thread)))
 }
 
-impl Parked {
-    pub(super) fn take_thread(&mut self) -> Joined<Teardown> {
-        self.thread.take().expect("a parked thread is adopted once")
-    }
-
-    pub(super) fn disconnect(&mut self) {
-        drop(self.sender.take());
-    }
-
-    fn handoff(&mut self, agent: Agent) {
-        let sender = self
-            .sender
-            .take()
-            .expect("a parked owner is handed off once");
-        assert!(
-            sender.send(agent).is_ok(),
-            "the joined thread awaits its owner"
-        );
-    }
+fn hand_off(sender: &SyncSender<Agent>, agent: Agent) {
+    assert!(
+        sender.send(agent).is_ok(),
+        "the joined thread awaits its owner"
+    );
 }
 
-/// A committed owner that has not yet installed its engine or entered attendance.
-pub(super) struct Waiting {
-    agent: Option<Agent>,
-    engine: Option<Engine>,
-    parked: Parked,
+/// Assembled but not started.
+pub(crate) struct PendingOwner {
+    /// Vacated once the agent is started or aborted.
+    held: Option<Box<Held>>,
     resumed: Option<Resumed>,
 }
 
-impl Waiting {
+struct Held {
+    agent: Agent,
+    engine: Engine,
+    sender: SyncSender<Agent>,
+}
+
+impl PendingOwner {
     pub(super) fn new(
         agent: Agent,
         engine: Engine,
-        parked: Parked,
+        sender: SyncSender<Agent>,
         resumed: Option<Resumed>,
     ) -> Self {
         Self {
-            agent: Some(agent),
-            engine: Some(engine),
-            parked,
+            held: Some(Box::new(Held {
+                agent,
+                engine,
+                sender,
+            })),
             resumed,
         }
     }
 
     pub(super) fn agent(&self) -> &Agent {
-        self.agent.as_ref().expect("owner is still parked")
+        &self.held.as_ref().expect("the owner is pending").agent
     }
 
     pub(super) fn agent_mut(&mut self) -> &mut Agent {
-        self.agent.as_mut().expect("owner is still parked")
+        &mut self.held.as_mut().expect("the owner is pending").agent
     }
 
-    #[cfg(any(test, feature = "test-util"))]
-    pub(super) fn was_resumed(&self) -> bool {
-        self.resumed.is_some()
+    fn take(&mut self) -> Held {
+        *self.held.take().expect("the owner is pending")
     }
 
-    pub(super) fn take_thread(&mut self) -> Joined<Teardown> {
-        self.parked.take_thread()
+    pub(crate) fn restore_timers(&mut self) -> io::Result<()> {
+        let agent = self.agent_mut();
+        let address = agent.address().clone();
+        agent.body.schedules.restore(&address)
     }
 
-    pub(super) fn attach(&self) -> Result<(), Unavailable> {
+    pub(crate) fn attach(&self) -> Result<(), Unavailable> {
         let agent = self.agent();
         let address = agent.address();
         agent.seam().attach(
@@ -122,41 +109,56 @@ impl Waiting {
         )
     }
 
-    pub(super) fn activate(&mut self) -> Result<(), Unavailable> {
-        let agent = self.agent.as_mut().expect("owner is still parked");
-        agent.seam().admit(agent.address().scope_node())?;
-        self.engine
-            .as_ref()
-            .expect("a parked owner has an engine")
-            .install(agent.address(), 0);
-        agent.state = EngineState::Live {
-            engine: self.engine.take().expect("a parked owner has an engine"),
-        };
-        self.parked
-            .handoff(self.agent.take().expect("owner is still parked"));
+    /// Admit once more, install the engine, hand the agent to its thread.
+    pub(crate) fn activate(mut self) -> Result<(), (Self, Unavailable)> {
+        let agent = self.agent();
+        if let Err(why) = agent.seam().admit(agent.address().scope_node()) {
+            return Err((self, why));
+        }
+        let Held {
+            mut agent,
+            engine,
+            sender,
+        } = self.take();
+        engine.install(agent.address(), 0);
+        agent.state = EngineState::Live { engine };
+        hand_off(&sender, agent);
         Ok(())
     }
 
-    pub(super) fn disconnect(&mut self) {
-        self.parked.disconnect();
+    pub(crate) fn abort(mut self, cause: Cause) -> Vec<String> {
+        self.discard(cause)
     }
 
-    pub(super) fn discard(&mut self, reason: Cause) -> Vec<String> {
-        self.disconnect();
-        drop(self.engine.take());
-        self.agent.take().map_or_else(Vec::new, |agent| {
-            if agent.fleet.log.closed_at(agent.id()).is_none() && agent.seam().fault().is_none() {
-                agent
-                    .fleet
-                    .registry
-                    .exit_root(agent.address().root().id(), reason.clone());
-            }
-            finish(agent, reason).failures
-        })
+    fn discard(&mut self, cause: Cause) -> Vec<String> {
+        if self.held.is_none() {
+            return Vec::new();
+        }
+        let Held {
+            agent,
+            engine,
+            sender,
+        } = self.take();
+        drop(sender);
+        drop(engine);
+        if agent.fleet.log.closed_at(agent.id()).is_none() && agent.seam().fault().is_none() {
+            agent
+                .fleet
+                .registry
+                .exit_root(agent.address().root().id(), cause.clone());
+        }
+        finish(agent, cause).failures
+    }
+
+    /// The agent and its uninstalled engine, for a test that drives them itself.
+    #[cfg(test)]
+    pub(super) fn unlaunched(mut self) -> (Agent, Engine) {
+        let Held { agent, engine, .. } = self.take();
+        (agent, engine)
     }
 }
 
-impl Drop for Waiting {
+impl Drop for PendingOwner {
     fn drop(&mut self) {
         let _failures = self.discard(Cause::Ended);
     }
@@ -192,7 +194,6 @@ impl PreparedFleet {
             grants,
         )
         .map_err(io::Error::other)?;
-        root.attempt();
         Ok(super::recover::PreparedRun::found(self, root))
     }
 }
@@ -259,29 +260,6 @@ fn agent_failure(cause: AgentFailure) -> Error {
 
 fn unavailable(why: &Unavailable) -> Error {
     Error::new(Reason::host(&ExarchFailure::Recording(why.failure())))
-}
-
-/// A recorded birth whose owner never starts cuts its root.
-struct BirthGuard<'a> {
-    fleet: &'a Fleet,
-    id: AgentId,
-    root: AgentId,
-    home: ScopeNode,
-    armed: bool,
-}
-
-impl Drop for BirthGuard<'_> {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        if let Some(close) = self.fleet.log.closed_at(self.id) {
-            let _certified = self.fleet.log.certify(close);
-        } else if self.fleet.log.has_head(self.id) {
-            self.fleet.registry.exit_root(self.root, Cause::Ended);
-        }
-        self.home.cancel(CancelCause::Cancelled);
-    }
 }
 
 /// Child construction runs on the actor's thread without borrowing its engine.
@@ -458,13 +436,6 @@ fn birth(
     let helper = task.is_some();
     child.attempt();
     let (snapshot, seeds) = inherited.unzip();
-    let mut rollback = BirthGuard {
-        fleet,
-        id,
-        root: if helper { actor.root().id() } else { id },
-        home: child.terms.home.clone(),
-        armed: true,
-    };
     let (mailbox, commit) = match actor.birth(
         child.identity(fleet, helper.then(|| actor.clone())),
         child.started.clone(),
@@ -485,10 +456,8 @@ fn birth(
         &commit,
         seeds,
     );
-    let (agent, engine, parked) = child.assemble(fleet.clone(), log, mailbox);
-    let mut owner = Waiting::new(agent, engine, parked, None);
+    let (owner, thread) = child.into_owner(fleet.clone(), mailbox, log, None);
     let address = owner.agent().address().clone();
-    let thread = owner.take_thread();
     if helper {
         body.nursery.adopt(address.clone(), thread);
     } else {
@@ -496,17 +465,18 @@ fn birth(
     }
     #[cfg(any(test, feature = "test-util"))]
     crate::crash::hit(crate::crash::Point::BirthBound);
-    let activated = fleet
+    let activated = match fleet
         .log
         .certify(commit.number())
         .and_then(|()| owner.attach())
-        .and_then(|()| owner.activate());
-    if let Err(cause) = activated {
-        drop(rollback);
-        body.failures.extend(owner.discard(Cause::Ended));
+    {
+        Ok(()) => owner.activate(),
+        Err(why) => Err((owner, why)),
+    };
+    if let Err((owner, cause)) = activated {
+        body.failures.extend(owner.abort(Cause::Ended));
         return Err(BirthError::Committed { id, cause });
     }
-    rollback.armed = false;
     Ok(Some(address))
 }
 
@@ -542,9 +512,8 @@ pub(crate) fn dismiss(
 
 #[cfg(test)]
 pub(super) fn attend_test(agent: Agent) -> io::Result<Joined<Teardown>> {
-    let mut parked = park(agent.id())?;
-    let thread = parked.take_thread();
-    parked.handoff(agent);
+    let (sender, thread) = park(agent.id())?;
+    hand_off(&sender, agent);
     Ok(thread)
 }
 
@@ -552,9 +521,9 @@ pub(super) fn attend_test(agent: Agent) -> io::Result<Joined<Teardown>> {
 pub(super) fn launch_test(agent: Agent) -> io::Result<()> {
     let fleet = agent.fleet.clone();
     let address = agent.address().clone();
-    let mut parked = park(agent.id())?;
-    fleet.adopt(address, parked.take_thread());
-    parked.handoff(agent);
+    let (sender, thread) = park(agent.id())?;
+    fleet.adopt(address, thread);
+    hand_off(&sender, agent);
     Ok(())
 }
 

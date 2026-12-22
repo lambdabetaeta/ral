@@ -1,10 +1,11 @@
 //! Physical lines, and the run log as a value.
 
 use super::context::Context;
-use super::decision::Pre;
+use super::decision::{Pre, Stepped};
+use super::recover::{Recovered, Unwritten, failed};
 use super::{
-    AgentId, Cause, Commit, ControlState, Cursor, Forest, Line, Locus, Node, NonEmpty, RECORD,
-    Record, Recorded, Refusal, Seq, Sum, Transcript,
+    AgentId, Cause, Commit, ControlState, Cursor, Forest, Line, Locus, Node, NonEmpty, Post,
+    PostId, RECORD, Record, Recorded, Refusal, Seq, Sum, Transcript, fold_transcripts,
 };
 use crate::failure::{RecordLineFailure, RecordReadFailure, RecordingFailure, RecordingStage};
 use ral_core::fact::{DecodeFailure, JsonEncodeFailure, JsonSyntaxFailure};
@@ -364,11 +365,18 @@ struct Ledger {
 }
 
 enum Storage {
-    /// The founding line publishes the file.
-    Unpublished,
     File(Arc<File>),
     #[cfg(test)]
     Fileless(Vec<u8>),
+}
+
+/// A line applied to a ledger and sealed, but in neither file nor folds.
+struct Sealed {
+    bytes: Vec<u8>,
+    written: Cursor,
+    records: Vec<Recorded<Record>>,
+    transcripts: Vec<Recorded<Transcript>>,
+    stepped: Stepped,
 }
 
 impl Ledger {
@@ -377,6 +385,214 @@ impl Ledger {
             written: Cursor::start(),
             forest: Forest::default(),
             agents: BTreeMap::new(),
+        }
+    }
+
+    fn pre<'a>(&'a self, at: u64, context: Option<&'a Context>) -> Pre<'a> {
+        Pre {
+            number: self.written.commit.saturating_add(1),
+            stamp: at,
+            forest: &self.forest,
+            states: self.agents.iter().map(|(&id, state)| (id, state)).collect(),
+            context,
+        }
+    }
+
+    /// Apply, seal and check `line`; `context` admits its transcript rows.
+    /// Nothing changes.
+    fn seal(&self, line: Line, context: Option<&Context>, at: u64) -> Result<Sealed, AppendError> {
+        let failed = |why: &str| AppendError::Failed(io::Error::other(why.to_owned()));
+        let number = self
+            .written
+            .commit
+            .checked_add(1)
+            .ok_or_else(|| failed("run line number overflow"))?;
+        let stepped = line.apply(&self.pre(at, context))?;
+        let body =
+            encode(at, &line).map_err(|error| AppendError::Failed(io::Error::other(error)))?;
+        let (sum, mut bytes) = enclose(&body);
+        bytes.push(b'\n');
+        let start = self.written.end;
+        let end = start
+            .checked_add(bytes.len() as u64)
+            .ok_or_else(|| failed("run log byte offset overflow"))?;
+        let line = PhysicalLine {
+            number,
+            bytes: start..end,
+            sum,
+            at_unix_ms: at,
+            line,
+        };
+        let records = line.records();
+        let newborn = line.line.newborn();
+        let transcripts: Vec<_> = records
+            .iter()
+            .filter(|record| Some(record.agent()) != newborn)
+            .filter_map(|record| match record.value() {
+                Record::Transcript(row) => Some(record.with_value(row.clone())),
+                Record::Control(_) | Record::Display(_) | Record::Forensic(_) => None,
+            })
+            .collect();
+        admit_transcripts(&transcripts, context)?;
+        Ok(Sealed {
+            bytes,
+            written: line.cursor(),
+            records,
+            transcripts,
+            stepped,
+        })
+    }
+
+    /// Step the folds and `context`, which admitted the line's transcript rows.
+    fn install(&mut self, sealed: Sealed, context: Option<&mut Context>) -> Vec<Commit> {
+        if let Some(context) = context {
+            for row in sealed.transcripts {
+                context
+                    .step_transcript(row, None)
+                    .expect("the context admitted its rows");
+            }
+        }
+        self.written = sealed.written;
+        let commits = slices(sealed.records, &self.forest);
+        self.forest.install(sealed.stepped.delta);
+        self.agents.extend(sealed.stepped.touched);
+        commits
+    }
+}
+
+/// Lines accepted and sealed in memory, with real loci.
+pub(crate) struct Draft {
+    ledger: Ledger,
+    /// The transcripts of the open agents.
+    contexts: BTreeMap<AgentId, Context>,
+    /// The stamp of every line.
+    at: u64,
+    bytes: Vec<u8>,
+}
+
+impl Draft {
+    /// The draft of a run in `dir` that does not yet exist.
+    pub(crate) fn founding(dir: &OwnDir, at: u64) -> Self {
+        let founder = AgentId::new(0);
+        let contexts = BTreeMap::from([(founder, Context::new(founder, dir.clone()))]);
+        Self {
+            ledger: Ledger::empty(),
+            contexts,
+            at,
+            bytes: Vec::new(),
+        }
+    }
+
+    /// A draft of the lines that follow an accepted prefix.
+    pub(crate) fn resume(
+        written: Cursor,
+        forest: Forest,
+        agents: BTreeMap<AgentId, ControlState>,
+        contexts: BTreeMap<AgentId, Context>,
+        at: u64,
+    ) -> Self {
+        Self {
+            ledger: Ledger {
+                written,
+                forest,
+                agents,
+            },
+            contexts,
+            at,
+            bytes: Vec::new(),
+        }
+    }
+
+    /// Accept `line` as [`Log::append`] would, without writing it.
+    pub(crate) fn push(&mut self, line: Line) -> Result<Vec<Commit>, Refusal> {
+        let number = self.ledger.written.commit.saturating_add(1);
+        let newborn = line.newborn();
+        let writer = line.context_agent();
+        let context = writer.and_then(|id| self.contexts.get(&id));
+        let sealed = self
+            .ledger
+            .seal(line, context, self.at)
+            .map_err(|error| match error {
+                AppendError::Refused(refusal) => refusal,
+                AppendError::Failed(error) => Refusal::at(Seq::new(number, 0), error.to_string()),
+                AppendError::Broken => unreachable!("sealing writes nothing"),
+            })?;
+        self.bytes.extend_from_slice(&sealed.bytes);
+        let commits = self
+            .ledger
+            .install(sealed, writer.and_then(|id| self.contexts.get_mut(&id)));
+        if let Some(id) = newborn
+            && let Some(context) = self.contexts.get_mut(&id)
+        {
+            let rows = commits.iter().filter(|commit| commit.agent() == id);
+            fold_transcripts(context, rows.flat_map(Commit::records), None)?;
+        }
+        let forest = &self.ledger.forest;
+        self.contexts
+            .retain(|&id, _| forest.get(id).is_some_and(|node| node.is_open()));
+        Ok(commits)
+    }
+
+    pub(super) fn node(&self, agent: AgentId) -> Option<&Node> {
+        self.ledger.forest.get(agent)
+    }
+
+    pub(super) fn control(&self, agent: AgentId) -> Option<&ControlState> {
+        self.ledger.agents.get(&agent)
+    }
+
+    pub(super) fn context(&self, agent: AgentId) -> Option<&Context> {
+        self.contexts.get(&agent)
+    }
+
+    /// The open agents, parents before their children.
+    pub(super) fn open(&self) -> impl DoubleEndedIterator<Item = AgentId> {
+        self.ledger
+            .forest
+            .iter()
+            .filter_map(|(id, node)| node.is_open().then_some(id))
+    }
+
+    /// The state the next line is applied to, with `agent`'s transcript.
+    pub(super) fn pre(&self, agent: AgentId) -> Pre<'_> {
+        self.ledger.pre(self.at, self.context(agent))
+    }
+
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// The log of `file`, which holds every line of this draft durably and is
+    /// positioned at its end.
+    pub(crate) fn install(self, dir: &OwnDir, file: File) -> Recovered {
+        #[cfg(any(test, feature = "test-util"))]
+        crate::crash::certified(dir, self.ledger.written.commit, self.ledger.written.end);
+        let storage = Storage::File(Arc::new(file));
+        Recovered {
+            log: Log::new(Some(dir.clone()), storage, self.ledger),
+            contexts: self.contexts,
+        }
+    }
+
+    /// Publish a founding draft as the run's record, whole or not at all.
+    pub(crate) fn publish(self, dir: &OwnDir) -> Result<Recovered, Unwritten> {
+        #[cfg(not(any(test, feature = "test-util")))]
+        let publication = dir.publish(RECORD, &self.bytes, Visibility::Private);
+        #[cfg(any(test, feature = "test-util"))]
+        let publication = ral_core::own::on_publish(
+            || crate::crash::hit(crate::crash::Point::FoundStaged),
+            || crate::crash::hit(crate::crash::Point::FoundPublished),
+            || dir.publish(RECORD, &self.bytes, Visibility::Private),
+        );
+        match publication {
+            Ok(file) => Ok(self.install(dir, file)),
+            Err(error) => {
+                let error = failed(dir, RecordingStage::Append, &error.into());
+                Err(match dir.try_stat(RECORD) {
+                    Ok(None) => Unwritten::Untouched(error),
+                    Ok(Some(_)) | Err(_) => Unwritten::Uncertain(error),
+                })
+            }
         }
     }
 }
@@ -427,28 +643,6 @@ impl Log {
         }
     }
 
-    pub(crate) fn founding(dir: &OwnDir) -> Self {
-        Self::new(Some(dir.clone()), Storage::Unpublished, Ledger::empty())
-    }
-
-    /// Continue the run in `file`, whose accepted prefix ends at `written`.
-    pub(crate) fn reopen(
-        dir: &OwnDir,
-        mut file: File,
-        written: Cursor,
-        forest: Forest,
-        agents: BTreeMap<AgentId, ControlState>,
-    ) -> io::Result<Self> {
-        let _ = file.seek(SeekFrom::Start(written.end))?;
-        let storage = Storage::File(Arc::new(file));
-        let ledger = Ledger {
-            written,
-            forest,
-            agents,
-        };
-        Ok(Self::new(Some(dir.clone()), storage, ledger))
-    }
-
     #[cfg(test)]
     pub(crate) fn fileless() -> Self {
         Self::new(None, Storage::Fileless(Vec::new()), Ledger::empty())
@@ -457,24 +651,11 @@ impl Log {
     /// The state the next line is applied to; `context` is the transcript it
     /// may read.
     pub(crate) fn pre<'a>(&'a self, at: u64, context: Option<&'a Context>) -> Pre<'a> {
-        Pre {
-            number: self.ledger.written.commit.saturating_add(1),
-            stamp: at,
-            forest: &self.ledger.forest,
-            states: self
-                .ledger
-                .agents
-                .iter()
-                .map(|(&id, state)| (id, state))
-                .collect(),
-            context,
-        }
+        self.ledger.pre(at, context)
     }
 
     /// Apply, seal, check and write `line`, then step the folds and `context`,
     /// which admits the line's transcript rows. A refusal changes nothing.
-    ///
-    /// The founding line publishes the file, so it is durable on return.
     pub(crate) fn append(
         &mut self,
         line: Line,
@@ -494,52 +675,10 @@ impl Log {
         context: Option<&mut Context>,
         at: u64,
     ) -> Result<Appended, AppendError> {
-        let failed = |why: &str| AppendError::Failed(io::Error::other(why.to_owned()));
-        let number = self
-            .ledger
-            .written
-            .commit
-            .checked_add(1)
-            .ok_or_else(|| failed("run line number overflow"))?;
-        let stepped = line.apply(&self.pre(at, context.as_deref()))?;
-        let body =
-            encode(at, &line).map_err(|error| AppendError::Failed(io::Error::other(error)))?;
-        let (sum, mut bytes) = enclose(&body);
-        bytes.push(b'\n');
-        let start = self.ledger.written.end;
-        let end = start
-            .checked_add(bytes.len() as u64)
-            .ok_or_else(|| failed("run log byte offset overflow"))?;
-        let line = PhysicalLine {
-            number,
-            bytes: start..end,
-            sum,
-            at_unix_ms: at,
-            line,
-        };
-        let records = line.records();
-        let newborn = line.line.newborn();
-        let transcripts: Vec<_> = records
-            .iter()
-            .filter(|record| Some(record.agent()) != newborn)
-            .filter_map(|record| match record.value() {
-                Record::Transcript(row) => Some(record.with_value(row.clone())),
-                Record::Control(_) | Record::Display(_) | Record::Forensic(_) => None,
-            })
-            .collect();
-        admit_transcripts(&transcripts, context.as_deref())?;
-        self.store(&bytes).map_err(AppendError::Failed)?;
-        if let Some(context) = context {
-            for row in transcripts {
-                context
-                    .step_transcript(row, None)
-                    .expect("the context admitted its rows");
-            }
-        }
-        self.ledger.written = line.cursor();
-        let commits = slices(records, &self.ledger.forest);
-        self.ledger.forest.install(stepped.delta);
-        self.ledger.agents.extend(stepped.touched);
+        let sealed = self.ledger.seal(line, context.as_deref(), at)?;
+        self.store(&sealed.bytes).map_err(AppendError::Failed)?;
+        let number = sealed.written.commit;
+        let commits = self.ledger.install(sealed, context);
         Ok(Appended { number, commits })
     }
 
@@ -554,31 +693,7 @@ impl Log {
         #[cfg(not(test))]
         let partial = bytes.len();
         match &mut self.storage {
-            Storage::Unpublished => {
-                let dir = self.dir.as_ref().expect("a founding log has a directory");
-                #[cfg(not(any(test, feature = "test-util")))]
-                let publication = dir.publish(RECORD, bytes, Visibility::Private);
-                #[cfg(any(test, feature = "test-util"))]
-                let publication = ral_core::own::on_publish(
-                    || crate::crash::hit(crate::crash::Point::FoundStaged),
-                    || crate::crash::hit(crate::crash::Point::FoundPublished),
-                    || dir.publish(RECORD, bytes, Visibility::Private),
-                );
-                self.storage = Storage::File(Arc::new(publication?));
-                Ok(())
-            }
-            Storage::File(file) => {
-                let mut writer = &**file;
-                writer.write_all(&bytes[..partial])?;
-                if partial == bytes.len() {
-                    Ok(())
-                } else {
-                    Err(io::Error::new(
-                        io::ErrorKind::StorageFull,
-                        "injected record write failure",
-                    ))
-                }
-            }
+            Storage::File(file) => write_through(file, bytes, partial),
             #[cfg(test)]
             Storage::Fileless(image) => {
                 image.extend_from_slice(bytes);
@@ -604,6 +719,15 @@ impl Log {
         self.ledger.forest.get(agent)
     }
 
+    pub(crate) fn retained_helpers(&self) -> Vec<AgentId> {
+        self.ledger.forest.retained_helpers().collect()
+    }
+
+    /// `agent`'s pending post `id`.
+    pub(crate) fn post(&self, agent: AgentId, id: PostId) -> Option<&Post> {
+        self.control(agent)?.mail().post(id)
+    }
+
     pub(crate) fn control(&self, agent: AgentId) -> Option<&ControlState> {
         self.ledger.agents.get(&agent)
     }
@@ -618,21 +742,20 @@ impl Log {
         self.dir.as_ref()
     }
 
-    /// The file to sync, so that a sync need not hold the log. A log that has
-    /// published nothing, or is kept in memory, has none.
-    pub(crate) fn sync_handle(&self) -> Option<Arc<File>> {
-        if let Storage::File(file) = &self.storage {
-            Some(Arc::clone(file))
-        } else {
-            None
-        }
+    /// The sync of the lines written so far, to run without holding the log.
+    pub(crate) fn syncer(&self) -> impl FnOnce() -> io::Result<()> + use<> {
+        let file = match &self.storage {
+            Storage::File(file) => Some(Arc::clone(file)),
+            #[cfg(test)]
+            Storage::Fileless(_) => None,
+        };
+        move || file.map_or(Ok(()), |file| file.sync_data())
     }
 
     /// The written lines past `from`.
     fn lines(&self, from: Cursor) -> io::Result<Lines> {
         let end = self.ledger.written.end;
         Ok(match &self.storage {
-            Storage::Unpublished => Box::new(std::iter::empty()),
             Storage::File(_) => {
                 let dir = self
                     .dir
@@ -734,6 +857,20 @@ impl Log {
     #[cfg(test)]
     pub(crate) fn fail_after(&mut self, bytes: usize) {
         self.fail_after = Some(bytes);
+    }
+}
+
+/// Write `bytes` to `file`, letting only the first `reaching` through; all of
+/// them, but where a test cuts the write short.
+pub(super) fn write_through(mut file: &File, bytes: &[u8], reaching: usize) -> io::Result<()> {
+    file.write_all(&bytes[..reaching])?;
+    if reaching == bytes.len() {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::StorageFull,
+            "injected record write failure",
+        ))
     }
 }
 

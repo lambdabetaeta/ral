@@ -365,12 +365,9 @@ fn a_self_nudge_continues_one_prompt_inside_one_job() {
                 )])),
         ),
     );
-    crate::bus::stage(vec![(
-        root.address().clone(),
-        crate::record::SeedKind::Prompt,
-        "one prompt".into(),
-    )])
-    .unwrap();
+    root.address()
+        .stage_for_test(crate::record::SeedKind::Prompt, "one prompt".into())
+        .unwrap();
     let host = host(root);
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut records = Vec::new();

@@ -289,12 +289,9 @@ pub(crate) fn test_agent(fleet: &Arc<Fleet>, spec: TestAgentSpec) -> Result<Test
         )
         .expect("fixture attaches");
     if returns && parent.is_none() {
-        crate::bus::stage(vec![(
-            address.clone(),
-            crate::record::SeedKind::Prompt,
-            "fixture".into(),
-        )])
-        .expect("fixture seed stages");
+        address
+            .stage_for_test(crate::record::SeedKind::Prompt, "fixture".into())
+            .expect("fixture seed stages");
     }
     Ok(TestAgent {
         mailbox,
@@ -683,7 +680,9 @@ fn bind_fixture(
         &commit,
         seeds,
     );
-    let (mut owner, engine, _parked) = prepared.assemble(fleet.clone(), log, mailbox);
+    let (pending, thread) = prepared.into_owner(fleet.clone(), mailbox, log, None);
+    let (mut owner, engine) = pending.unlaunched();
+    drop(thread);
     fleet.log.certify(commit.number())?;
     attach(&owner);
     engine.install(owner.address(), 0);
@@ -771,12 +770,9 @@ impl Agent {
     }
 
     pub(crate) fn seed(&self, text: String) {
-        crate::bus::stage(vec![(
-            self.address().clone(),
-            crate::record::SeedKind::Prompt,
-            text,
-        )])
-        .expect("test seed stages");
+        self.address()
+            .stage_for_test(crate::record::SeedKind::Prompt, text)
+            .expect("test seed stages");
     }
 
     pub(crate) fn fresh_child(&self) -> Result<Self, String> {

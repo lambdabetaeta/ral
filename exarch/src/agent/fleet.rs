@@ -143,10 +143,22 @@ struct Directory {
     agents: BTreeMap<AgentId, AgentAddress>,
 }
 
-#[derive(Clone, Copy, Default)]
-struct Reservation {
-    id: Option<AgentId>,
-    retired: bool,
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Reservation {
+    #[default]
+    Unbound,
+    Live(AgentId),
+    /// Its holder is gone; the name frees once the close is certified.
+    Retiring(AgentId),
+}
+
+impl Reservation {
+    fn id(self) -> Option<AgentId> {
+        match self {
+            Self::Unbound => None,
+            Self::Live(id) | Self::Retiring(id) => Some(id),
+        }
+    }
 }
 
 pub(crate) struct Fleet {
@@ -179,15 +191,16 @@ impl Name {
 
     pub(super) fn attempt(&self, id: AgentId) {
         let registry = self.registry.upgrade().expect("a birth belongs to a fleet");
-        let previous = registry
-            .directory
-            .lock_ignore_poison()
-            .names
-            .get_mut(&self.name)
-            .expect("reserved name")
-            .id
-            .replace(id);
-        assert!(previous.is_none());
+        let previous = mem::replace(
+            registry
+                .directory
+                .lock_ignore_poison()
+                .names
+                .get_mut(&self.name)
+                .expect("reserved name"),
+            Reservation::Live(id),
+        );
+        assert!(previous == Reservation::Unbound);
     }
 }
 
@@ -199,10 +212,12 @@ impl Drop for Name {
         let id = {
             let mut directory = registry.directory.lock_ignore_poison();
             let reservation = directory.names.get_mut(&self.name).expect("reserved name");
-            reservation.retired = true;
-            let id = reservation.id;
-            if id.is_none() {
-                directory.names.remove(&self.name);
+            let id = reservation.id();
+            match id {
+                Some(id) => *reservation = Reservation::Retiring(id),
+                None => {
+                    directory.names.remove(&self.name);
+                }
             }
             id
         };
@@ -298,11 +313,7 @@ impl Registry {
         }
         let address = {
             let mut directory = self.directory.lock_ignore_poison();
-            if directory
-                .names
-                .get(name)
-                .is_some_and(|r| r.retired && r.id == Some(id))
-            {
+            if directory.names.get(name) == Some(&Reservation::Retiring(id)) {
                 directory.names.remove(name);
                 directory.agents.remove(&id)
             } else {
@@ -318,7 +329,10 @@ impl Registry {
             .lock_ignore_poison()
             .names
             .iter()
-            .filter_map(|(name, r)| r.id.filter(|_| r.retired).map(|id| (name.clone(), id)))
+            .filter_map(|(name, &r)| match r {
+                Reservation::Retiring(id) => Some((name.clone(), id)),
+                Reservation::Unbound | Reservation::Live(_) => None,
+            })
             .collect();
         for (name, id) in retired {
             self.reclaim(&name, id);
@@ -359,7 +373,7 @@ impl Registry {
 
     pub(super) fn bind(&self, name: &Name, address: &AgentAddress) {
         let mut directory = self.directory.lock_ignore_poison();
-        assert_eq!(directory.names[&name.name].id, Some(address.id()));
+        assert_eq!(directory.names[&name.name].id(), Some(address.id()));
         let previous = directory.agents.insert(address.id(), address.clone());
         drop(directory);
         assert!(previous.is_none());
@@ -368,7 +382,7 @@ impl Registry {
     pub(crate) fn resolve(&self, name: &str) -> Option<AgentAddress> {
         let address = {
             let directory = self.directory.lock_ignore_poison();
-            let id = directory.names.get(name)?.id?;
+            let id = directory.names.get(name)?.id()?;
             directory.agents.get(&id).cloned()
         };
         address.filter(AgentAddress::is_live)
@@ -416,12 +430,9 @@ impl Registry {
     }
 
     pub(crate) fn exit_run(&self, cause: RootCause) {
-        if let Some(run) = self.log.get() {
-            run.seal_run();
-        }
         self.root.cancel(cause);
         if let Some(run) = self.log.get() {
-            run.wake();
+            run.seal_run();
         }
     }
 

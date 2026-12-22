@@ -828,3 +828,41 @@ fn rebind_returns_ended_when_prior_helper_already_recorded_uncertified_teardown(
         "a refused rebind records no new prompt"
     );
 }
+
+#[test]
+fn a_launch_failure_reports_what_is_left_of_its_submission() {
+    use super::{Fate, before_commit, unwritten};
+    use crate::record::recover::Unwritten;
+
+    assert_eq!(before_commit(false, false), None);
+    assert_eq!(before_commit(true, false), Some(Fate::NotStaged));
+    assert_eq!(before_commit(true, true), Some(Fate::Uncertain));
+    let cause = || std::io::Error::other("disk full");
+    for (submitted, reserved, untouched, uncertain) in [
+        (false, false, None, None),
+        (
+            true,
+            false,
+            Some("submission not staged"),
+            Some("may already be in"),
+        ),
+        (
+            true,
+            true,
+            Some("may already be in"),
+            Some("may already be in"),
+        ),
+    ] {
+        let before = before_commit(submitted, reserved);
+        for (error, expected) in [
+            (Unwritten::Untouched(cause()), untouched),
+            (Unwritten::Uncertain(cause()), uncertain),
+        ] {
+            let message = unwritten(error, before).to_string();
+            match expected {
+                Some(expected) => assert!(message.contains(expected), "{message}"),
+                None => assert_eq!(message, "disk full"),
+            }
+        }
+    }
+}

@@ -8,12 +8,9 @@ use crate::record::inflight::UNRUN_TOOL_CALL;
 use crate::record::{
     BlockId, Cause, Control, ControlState, Decision, Display, EditAuthority, Forensic, Life,
     Lineage, LocalControl, LocalPost, LocalSender, Post, PostId, QuiesceReason, Record, Recorded,
-    Role, SeedKind, Selected, Sender, Spent, Status, ToolResult, Transcript, TranscriptPart,
-    TranscriptTurn, TurnKind, Verb, Verdict, Voice, commit_line,
-    recover::{
-        Prepared, ResumeOptions, ResumePlan, SavedAgent, ValidatedTree, admit_resume, reconcile,
-        scan,
-    },
+    Role, ScheduleOrigin, SeedKind, Selected, Sender, Spent, Status, ToolResult, Transcript,
+    TranscriptPart, TranscriptTurn, TurnKind, Verb, Verdict, Voice, commit_line,
+    recover::{Outcome, ResumeOptions, ValidatedTree, admit, plan, scan},
 };
 use genai::chat::{ContentPart, ToolCall};
 use ral_core::own::TestDir;
@@ -69,42 +66,72 @@ fn options(seed: Option<(SeedKind, String)>) -> ResumeOptions {
     }
 }
 
-fn admit(tree: &mut ValidatedTree, options: ResumeOptions) -> io::Result<ResumePlan> {
-    admit_resume(
-        tree,
-        options,
-        |_, _| Ok(()),
-        |_, _, schedule, now| {
-            Ok(schedule
-                .cron
-                .as_ref()
-                .filter(|_| schedule.next_unix_ms <= now)
-                .map(|_| now + 1))
-        },
-    )
+/// Preflight's answer when every open agent reopens as recorded, a recurring
+/// booking moving one past the resume time.
+fn ready(tree: &ValidatedTree, options: &ResumeOptions) -> BTreeMap<AgentId, Outcome> {
+    tree.forest
+        .iter()
+        .filter(|(_, node)| node.is_open())
+        .map(|(id, _)| {
+            let agent = &tree.agents[&id];
+            let due = agent
+                .control
+                .schedules()
+                .iter()
+                .filter(|(_, schedule)| {
+                    schedule.next_unix_ms <= options.now
+                        && (schedule.origin != ScheduleOrigin::ProviderReset
+                            || options.resume_on_reset)
+                })
+                .map(|(label, schedule)| {
+                    let next = schedule.cron.as_ref().map(|_| options.now + 1);
+                    (label.to_owned(), next)
+                })
+                .collect();
+            let outcome = Outcome::Ready {
+                selected: Box::new(agent.control.model().selected().clone()),
+                system: agent.context.as_ref().unwrap().system().to_string(),
+                due,
+            };
+            (id, outcome)
+        })
+        .collect()
 }
 
-fn reconcile_tree(
+/// A committed recovery: the run, its open agents' transcripts and the seeds.
+type Recovery = (Arc<Run>, BTreeMap<AgentId, Context>, Vec<(AgentId, PostId)>);
+
+/// Resume the run in `dir`, `adjust` having its say on what preflight found.
+fn recover_with(
     dir: &OwnDir,
-    mut tree: ValidatedTree,
-    plan: &ResumePlan,
-    prepared: &BTreeMap<AgentId, Prepared>,
-) -> (Arc<Run>, BTreeMap<AgentId, SavedAgent>) {
-    tree.quarantine(dir).unwrap();
-    let (log, agents) = reconcile(dir, tree, plan, prepared, || false).unwrap();
-    let line = log.written().commit;
-    let run = Run::new(log, &SessionScope::default(), FleetBus::session().0);
-    run.certify(line).unwrap();
-    (run, agents)
+    options: &ResumeOptions,
+    adjust: impl FnOnce(&mut BTreeMap<AgentId, Outcome>),
+) -> Recovery {
+    let mut tree = scanned(dir);
+    let admitted = admit(&mut tree, options, |_, _| Ok(())).unwrap();
+    let mut outcomes = ready(&tree, options);
+    adjust(&mut outcomes);
+    let recovery = plan(tree, admitted, options, &outcomes).unwrap();
+    let seeds = recovery.seeds().to_vec();
+    let recovered = recovery.commit(dir).unwrap();
+    let run = Run::new(
+        recovered.log,
+        &SessionScope::default(),
+        FleetBus::session().0,
+    );
+    (run, recovered.contexts, seeds)
+}
+
+fn recover(dir: &OwnDir, options: &ResumeOptions) -> Recovery {
+    recover_with(dir, options, |_| {})
 }
 
 fn recover_root(log: &AgentLog) -> AgentLog {
     let dir = log.context().run_dir();
-    let mut tree = scanned(dir);
-    let plan = admit(&mut tree, options(None)).unwrap();
-    let (run, mut agents) = reconcile_tree(dir, tree, &plan, &BTreeMap::new());
-    let root = agents.remove(&log.id()).unwrap();
-    AgentLog::recovered(run.emitter(log.id()), &root.started, root.context.unwrap())
+    let started = scanned(dir).agents[&log.id()].started.clone();
+    let (run, mut contexts, _) = recover(dir, &options(None));
+    let context = contexts.remove(&log.id()).unwrap();
+    AgentLog::recovered(run.emitter(log.id()), &started, context)
 }
 
 fn clear_root(log: &mut AgentLog) {

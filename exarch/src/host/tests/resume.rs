@@ -1,12 +1,16 @@
 //! A process-boundary resume through the host's real launch path.
 
 use super::{WAIT, until_settled};
-use crate::agent::{Admission, LaunchConfig, LaunchEngine};
+use crate::agent::testkit::{self, ral_call};
+use crate::agent::{Admission, Agent, LaunchConfig, LaunchEngine};
 use crate::app::{EXARCH, RunLock, Scratch};
 use crate::host::{Host, Stage};
 use crate::provider::scripted::{Reply, Script};
 use crate::provider::{Provider, Toolset};
-use crate::record::{self, Control, RECORD, Record, Transcript, recover};
+use crate::record::{
+    self, AgentId, Control, RECORD, Record, SeedKind, Status, Transcript, recover,
+};
+use ral_core::data::FOValue;
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::path::XdgKind;
 use ral_core::protocol::RecordedGrants;
@@ -80,18 +84,13 @@ fn the_host_resumes_a_crashed_run_and_stages_the_interrupted_root() {
     let _lock = RunLock::try_existing(&run).unwrap();
     let mut tree = recover::scan(run.open_update(RECORD).unwrap(), &run).unwrap();
     let (kind, text) = Stage::Continue.seed();
-    let plan = recover::admit_resume(
-        &mut tree,
-        recover::ResumeOptions {
-            now: crate::app::now_unix_ms(),
-            headless: false,
-            resume_on_reset: false,
-            seed: Some((kind, text.into())),
-        },
-        crate::check_eligibility,
-        crate::agent::recover::timer_successor,
-    )
-    .unwrap();
+    let options = recover::ResumeOptions {
+        now: crate::app::now_unix_ms(),
+        headless: false,
+        resume_on_reset: false,
+        seed: Some((kind, text.into())),
+    };
+    let admitted = crate::admit_resume(&mut tree, &options).unwrap();
     let (host, staged) = Host::resume(
         LaunchConfig {
             admission: Admission::Free,
@@ -101,7 +100,8 @@ fn the_host_resumes_a_crashed_run_and_stages_the_interrupted_root() {
         identity("resume-host"),
         &scripted(Script::new().then(Reply::text("continued"))),
         tree,
-        plan,
+        admitted,
+        &options,
     )
     .unwrap();
     let [(root, seed)] = staged[..] else {
@@ -137,6 +137,134 @@ fn the_host_resumes_a_crashed_run_and_stages_the_interrupted_root() {
             .iter()
             .any(|row| matches!(row, Record::Transcript(Transcript::Import { .. })))
     );
+}
+
+#[test]
+fn a_resume_whose_record_grew_after_the_scan_stages_nothing() {
+    let (_state, run) = crashed_run();
+    let _lock = RunLock::try_existing(&run).unwrap();
+    let mut tree = recover::scan(run.open_update(RECORD).unwrap(), &run).unwrap();
+    let options = recover::ResumeOptions {
+        now: crate::app::now_unix_ms(),
+        headless: false,
+        resume_on_reset: false,
+        seed: Some((SeedKind::Prompt, "never staged".into())),
+    };
+    let admitted = crate::admit_resume(&mut tree, &options).unwrap();
+    run.append(RECORD).unwrap().write_all(b"{").unwrap();
+    let bytes = run.read(RECORD).unwrap();
+    let error = Host::resume(
+        launch_config(&run),
+        "system".into(),
+        identity("resume-grown"),
+        &scripted(Script::new()),
+        tree,
+        admitted,
+        &options,
+    )
+    .err()
+    .expect("a grown record is not written over");
+    assert!(
+        error.to_string().contains("submission not staged"),
+        "{error}"
+    );
+    assert_eq!(run.read(RECORD).unwrap(), bytes);
+}
+
+fn root_rows(run: &OwnDir) -> Vec<String> {
+    let tree = recover::scan(run.open_update(RECORD).unwrap(), run).unwrap();
+    tree.snapshot(AgentId::new(0))
+        .unwrap()
+        .records()
+        .unwrap()
+        .map(|row| serde_json::to_string(row.unwrap().value()).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_lost_helper_without_a_debt_leaves_no_word_and_stays_readable() {
+    let run = OwnDir::for_test("lost-helper").unwrap();
+    let lock = RunLock::try_acquire(&run).unwrap();
+    let config = || LaunchConfig {
+        admission: Admission::Free,
+        ..launch_config(&run)
+    };
+    let root = Agent::born_for_test(
+        config(),
+        "system".into(),
+        identity("lost-helper"),
+        scripted(Script::new().then(Reply::text("noted"))),
+    )
+    .unwrap();
+    let child = testkit::marshalled_child(&root, "helper", "`inherit");
+    child
+        .address()
+        .deliver_report(Status::Replied(FOValue::String {
+            value: "found it".into(),
+        }))
+        .unwrap();
+    // The root takes the report, so the helper owes nothing and nothing is pending.
+    let host = testkit::host(root);
+    let _ = until_settled(&host);
+    assert_eq!(host.end(), [] as [std::string::String; 0]);
+    drop(child);
+    let before = root_rows(&run);
+
+    let mut tree = recover::scan(run.open_update(RECORD).unwrap(), &run).unwrap();
+    let options = recover::ResumeOptions {
+        now: crate::app::now_unix_ms(),
+        headless: false,
+        resume_on_reset: false,
+        seed: None,
+    };
+    let admitted = crate::admit_resume(&mut tree, &options).unwrap();
+    // Another model than the helper's, and no script left to reopen it on.
+    let provider = Arc::new(Provider::scripted(
+        "other-model",
+        Script::new()
+            .then(Reply::tool_calls(vec![
+                ral_call("read", "exarch-agents `read 'helper'"),
+                ral_call("list", "exarch-agents `list"),
+            ]))
+            .then(Reply::text("looked")),
+    ));
+    let (host, _) = Host::resume(
+        config(),
+        "system".into(),
+        identity("lost-helper-resume"),
+        &provider,
+        tree,
+        admitted,
+        &options,
+    )
+    .unwrap();
+    let after = root_rows(&run);
+    assert!(
+        after[before.len()..]
+            .iter()
+            .all(|row| !row.contains("helper")),
+        "{after:?}"
+    );
+
+    host.port()
+        .submit(host.children()[0], "look".into(), None)
+        .unwrap();
+    let records = until_settled(&host);
+    let result = |wanted: &str| {
+        records
+            .iter()
+            .find_map(|row| match row {
+                Record::Transcript(Transcript::ToolResult(result)) if result.id == wanted => {
+                    Some(result.content.as_str())
+                }
+                _ => None,
+            })
+            .expect("the call has a result")
+    };
+    assert!(result("read").contains("found it"), "{}", result("read"));
+    assert!(!result("list").contains("helper"), "{}", result("list"));
+    assert_eq!(host.end(), [] as [std::string::String; 0]);
+    drop(lock);
 }
 
 #[test]

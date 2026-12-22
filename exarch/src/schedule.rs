@@ -668,7 +668,7 @@ mod tests {
     };
     use crate::bus::{
         Admission, AgentIdentity, AgentLog, AgentMailbox, Command, Input, Next, Rewrite, Signal,
-        Unit, commits, stage,
+        Unit, commits,
     };
     use crate::provider::scripted::{Reply, Script};
     use crate::record::{
@@ -1406,12 +1406,10 @@ mod tests {
                 "exarch-agents `reply 'fresh'",
             )]));
         set_provider(&mut agent, scripted("test-model", script));
-        stage(vec![(
-            agent.address().clone(),
-            SeedKind::Prompt,
-            "start".into(),
-        )])
-        .unwrap();
+        agent
+            .address()
+            .stage_for_test(SeedKind::Prompt, "start".into())
+            .unwrap();
         let host = host(agent);
         let address = host
             .fleet()
@@ -1448,7 +1446,9 @@ mod tests {
                 .unwrap(),
             2
         );
-        stage(vec![(address, SeedKind::Prompt, "fresh prompt".into())]).unwrap();
+        address
+            .stage_for_test(SeedKind::Prompt, "fresh prompt".into())
+            .unwrap();
         let fresh = job_records(&host);
         assert_ne!(settled_job(&fresh), first_job);
         assert!(fresh.iter().any(|record| matches!(record,

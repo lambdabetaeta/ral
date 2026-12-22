@@ -44,7 +44,7 @@ pub use decision::Refusal;
 pub(crate) use decision::{Decision, Line, Pre};
 pub(crate) use forest::{End, Forest, Node};
 pub(crate) use inflight::{act_line, evidence};
-pub(crate) use log::{AppendError, Appended, Log, ReadStep, Snapshot};
+pub(crate) use log::{AppendError, Appended, Draft, Log, ReadStep, Snapshot};
 pub use log::{Failure, Unavailable};
 #[cfg(test)]
 pub(crate) use log::{commit_line, parse_line};

@@ -12,7 +12,7 @@ use crate::failure::notice;
 use crate::record::context::Context;
 use crate::record::{
     AgentId, Cause, Commit, Decision, Forensic, Inherited, Line, LocalControl, LocalRow, NonEmpty,
-    PostId, Presentation, SeedKind, Started, Status, Unavailable,
+    PostId, Presentation, Started, Status, Unavailable,
 };
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, ScopeNode};
@@ -193,6 +193,33 @@ impl AgentAddress {
             birth
         };
         Ok((AgentMailbox(Self::new(child)), birth))
+    }
+
+    /// Post one seed and certify it.
+    #[cfg(test)]
+    pub(crate) fn stage_for_test(
+        &self,
+        kind: crate::record::SeedKind,
+        text: String,
+    ) -> Result<PostId, Refused> {
+        let (line, post) = {
+            let mut guard = self.run().lock()?;
+            guard.live(self.id(), self.scope_node())?;
+            let seed = Input::Seed {
+                kind,
+                text: text.clone(),
+            };
+            let decision = Decision::Stage(NonEmpty::one((self.id(), kind, text)));
+            let appended = guard.append(
+                Line::Decision(decision),
+                None,
+                Some((self.id(), Queued::Input(seed))),
+            )?;
+            drop(guard);
+            (appended.number, PostId::of(&appended.commits[0]))
+        };
+        self.run().certify(line).map_err(Refused::Unsynced)?;
+        Ok(post)
     }
 
     /// Note `text` to `target`; `rows` records, for this agent, whether it was
@@ -383,49 +410,4 @@ impl AgentAddress {
         self.cancel(&homes, CancelCause::Cancelled);
         Ok(generation)
     }
-}
-
-/// Post every seed on one line.
-pub(crate) fn stage(
-    mut seeds: Vec<(AgentAddress, SeedKind, String)>,
-) -> Result<Vec<(AgentId, PostId)>, Refused> {
-    seeds.sort_unstable_by_key(|(address, _, _)| address.id());
-    let Some(planned) = NonEmpty::collect(
-        seeds
-            .iter()
-            .map(|(address, kind, text)| (address.id(), *kind, text.clone())),
-    ) else {
-        return Ok(Vec::new());
-    };
-    assert!(
-        seeds.windows(2).all(|pair| pair[0].0.id() < pair[1].0.id()),
-        "stage has distinct targets"
-    );
-    let run = Arc::clone(seeds[0].0.run());
-    let (line, posted) = {
-        let mut guard = run.lock()?;
-        for (address, ..) in &seeds {
-            guard.live(address.id(), address.scope_node())?;
-        }
-        let appended = guard.append(Line::Decision(Decision::Stage(planned)), None, None)?;
-        let posted = seeds
-            .iter()
-            .zip(appended.commits)
-            .map(|((_, kind, text), commit)| {
-                let post = PostId::of(&commit);
-                if let Some(desk) = guard.desks.get_mut(&commit.agent()) {
-                    let seed = Input::Seed {
-                        kind: *kind,
-                        text: text.clone(),
-                    };
-                    desk.enqueue(post, Queued::Input(seed));
-                }
-                (commit.agent(), post)
-            })
-            .collect();
-        drop(guard);
-        (appended.number, posted)
-    };
-    run.certify(line).map_err(Refused::Unsynced)?;
-    Ok(posted)
 }

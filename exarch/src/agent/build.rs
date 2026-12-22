@@ -7,14 +7,14 @@ use crate::agent::factory::{Dialled, Factory};
 use crate::agent::fleet::{Fleet, Launch, Name, PreparedFleet, Recipe};
 use crate::agent::index::BuiltinIndex;
 use crate::agent::location::{self, Location, Unbooted};
-use crate::agent::nursery::Nursery;
-use crate::agent::spawn::{Parked, park};
+use crate::agent::nursery::{Joined, Nursery, Teardown};
+use crate::agent::spawn::{PendingOwner, park};
 use crate::agent::{Admission, Agent, Body, EngineState, gauge, nudge};
 use crate::app::{SCRATCH_VAR, Scratch, guest_scratch_env};
 use crate::bus::{AgentAddress, AgentIdentity, AgentLog, AgentMailbox};
 use crate::failure::EngineStep;
 use crate::provider::{Provider, Toolset};
-use crate::record::{AgentId, Lineage, Started};
+use crate::record::{AgentId, Lineage, Resumed, Started};
 use crate::shell_eval::builtins;
 use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::GrantStack;
@@ -28,7 +28,7 @@ use ral_core::protocol::{Attach, EngineSpec, FreshSession, RecordedGrants};
 use std::{
     collections::BTreeMap,
     io,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc::SyncSender},
     time::{Duration, Instant},
 };
 
@@ -269,7 +269,9 @@ pub(super) struct PreparedAgent {
     name: Name,
     pub(super) engine: Engine,
     pub(super) provider: Arc<Provider>,
-    pub(super) parked: Parked,
+    // Declared before `thread`: dropping the sender is what lets the join return.
+    sender: SyncSender<Agent>,
+    thread: Joined<Teardown>,
 }
 
 impl PreparedAgent {
@@ -288,7 +290,7 @@ impl PreparedAgent {
         provider: Arc<Provider>,
         grants: RecordedGrants,
     ) -> Result<Self, Error> {
-        let system = launch
+        let acquired = launch
             .prompt_for(
                 &recipe.template,
                 &engine,
@@ -297,14 +299,28 @@ impl PreparedAgent {
                 terms.returns,
                 terms.fuel,
             )
-            .map_err(|why| super::engine::failure(EngineStep::Starting, &why))?;
-        let parked = park(id).map_err(|why| {
-            Error::io(
-                ral_core::fact::IoOperation::StartThread,
-                ral_core::fact::IoSubject::Thread(id.to_string()),
-                &why,
-            )
-        })?;
+            .map_err(|why| super::engine::failure(EngineStep::Starting, &why))
+            .and_then(|system| {
+                let parked = park(id).map_err(|why| {
+                    Error::io(
+                        ral_core::fact::IoOperation::StartThread,
+                        ral_core::fact::IoSubject::Thread(id.to_string()),
+                        &why,
+                    )
+                })?;
+                Ok((system, parked))
+            });
+        let (system, (sender, thread)) = match acquired {
+            Ok(acquired) => acquired,
+            Err(why) => {
+                return Err(match engine.end() {
+                    Ok(()) => why,
+                    Err(left) => {
+                        why.with_hint(format!("its engine could not be ended either: {left}"))
+                    }
+                });
+            }
+        };
         Ok(Self {
             id,
             started: Started {
@@ -318,7 +334,8 @@ impl PreparedAgent {
             name,
             engine,
             provider,
-            parked,
+            sender,
+            thread,
         })
     }
 
@@ -341,13 +358,14 @@ impl PreparedAgent {
         }
     }
 
-    /// Bind the name to `mailbox` and release what the thread has yet to take up.
-    pub(super) fn assemble(
+    /// Infallible: everything fallible was acquired before the head was written.
+    pub(super) fn into_owner(
         self,
         fleet: Arc<Fleet>,
-        log: AgentLog,
         mailbox: AgentMailbox,
-    ) -> (Agent, Engine, Parked) {
+        log: AgentLog,
+        resumed: Option<Resumed>,
+    ) -> (PendingOwner, Joined<Teardown>) {
         fleet.registry.bind(&self.name, mailbox.address());
         let agent = Agent {
             mailbox,
@@ -367,7 +385,10 @@ impl PreparedAgent {
             fleet,
             _name: self.name,
         };
-        (agent, self.engine, self.parked)
+        (
+            PendingOwner::new(agent, self.engine, self.sender, resumed),
+            self.thread,
+        )
     }
 }
 

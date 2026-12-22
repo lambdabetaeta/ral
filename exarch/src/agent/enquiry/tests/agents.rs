@@ -1182,12 +1182,9 @@ fn a_helper_started_with_inherit_after_a_model_switch_runs_on_the_switched_provi
     port.command(root, crate::bus::Command::Model(pick.clone()))
         .unwrap();
     // FIFO puts the switch before the prompt, without polling the shared state.
-    crate::bus::stage(vec![(
-        address,
-        SeedKind::Prompt,
-        "start an inheriting helper".into(),
-    )])
-    .unwrap();
+    address
+        .stage_for_test(SeedKind::Prompt, "start an inheriting helper".into())
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut helper = None;
     let mut child_replied = false;

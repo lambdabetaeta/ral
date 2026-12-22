@@ -144,12 +144,11 @@ fn invalid_transcript_is_refused_before_append_and_as_a_sealed_line_at_scan() {
         .expect("a valid seal is not a valid decision");
     assert!(error.to_string().contains("refused line 2"), "{error}");
     assert_eq!(path.read(RECORD).unwrap(), malformed);
-    assert!(path.stat("record.jsonl.crash").is_none());
 }
 
 #[test]
 fn scan_distinguishes_a_final_tear_from_foreign_or_interior_damage() {
-    for (tail, can_quarantine) in [
+    for (tail, is_tear) in [
         (b"{torn".as_slice(), true),
         (b"{torn}\n".as_slice(), true),
         (b"[1]\n".as_slice(), false),
@@ -161,23 +160,21 @@ fn scan_distinguishes_a_final_tear_from_foreign_or_interior_damage() {
         raw_append(dir, tail);
         let image = dir.read(RECORD).unwrap();
         let tree = scan(dir.open_update(RECORD).unwrap(), dir);
-        assert!(dir.stat("record.jsonl.crash").is_none());
         assert_eq!(dir.read(RECORD).unwrap(), image);
-        if can_quarantine {
-            let mut tree = tree.unwrap();
+        if is_tear {
             let offset = prefix.len();
-            assert_eq!(tree.tear, Some((offset as u64, image.len() as u64)));
-            tree.quarantine(dir).unwrap();
-            assert_eq!(dir.read(RECORD).unwrap(), prefix);
-            let archive = dir.dir("record.jsonl.crash").unwrap();
-            assert_eq!(archive.read(&offset.to_string()).unwrap(), tail);
-            raw_append(dir, tail);
-            scanned(dir).quarantine(dir).unwrap();
             assert_eq!(
-                archive.list().unwrap().len(),
-                1,
-                "retry reuses the same artifact"
+                tree.unwrap().tear,
+                Some((offset as u64, image.len() as u64))
             );
+            drop(recover(dir, &options(None)));
+            let recovered = dir.read(RECORD).unwrap();
+            assert_eq!(&recovered[..offset], prefix);
+            assert!(scanned(dir).tear.is_none());
+            assert!(dir.stat("record.jsonl.crash").is_none(), "no tear is kept");
+            raw_append(dir, tail);
+            drop(recover(dir, &options(None)));
+            assert_eq!(dir.read(RECORD).unwrap(), recovered);
         } else {
             assert!(
                 tree.is_err(),
@@ -202,7 +199,6 @@ fn an_empty_or_torn_published_head_and_an_old_sealed_body_refuse_read_only() {
         );
         assert!(scan(dir.open_update(RECORD).unwrap(), &dir).is_err());
         assert_eq!(dir.read(RECORD).unwrap(), bytes);
-        assert!(dir.stat("record.jsonl.crash").is_none());
     }
 }
 
@@ -220,35 +216,42 @@ fn recovery_pays_a_helper_once_and_imports_its_report_in_the_parent() {
             posts: NonEmpty::one(task),
         },
     ));
-    let mut tree = scanned(dir);
-    let activity = tree.agents[&child.id()].last_activity;
+    let activity = scanned(dir).agents[&child.id()].last_activity;
     let mut request = options(Some((
         SeedKind::Continue,
         "Carry on where you left off.".into(),
     )));
     request.headless = true;
     request.now = activity + 5;
-    let plan = admit(&mut tree, request).unwrap();
-    assert_eq!(plan.stage.len(), 1);
-    assert_eq!(plan.stage[0].0, root.id());
-    let (run, agents) = reconcile_tree(dir, tree, &plan, &BTreeMap::new());
-    assert_eq!(agents[&root.id()].control.mail().life(), Life::Interrupted);
-    assert!(agents[&root.id()].control.mail().pending().next().is_none());
+    let (run, contexts, seeds) = recover(dir, &request);
+    let [(seeded, seed)] = seeds[..] else {
+        panic!("one staged seed")
+    };
+    assert_eq!(seeded, root.id());
+    let parent_state = run.control(root.id());
+    assert_eq!(parent_state.mail().life(), Life::Interrupted);
+    assert_eq!(
+        parent_state
+            .mail()
+            .pending()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>(),
+        [seed]
+    );
     assert!(matches!(
-        agents[&child.id()].control.mail().status(),
+        run.control(child.id()).mail().status(),
         Some((_, Status::Failed(Cause::Restarted)))
     ));
-    let parent = &agents[&root.id()].context.as_ref().unwrap().rendered();
+    let parent = contexts[&root.id()].rendered();
     assert!(parent.iter().any(|m| {
         m.content
             .first_text()
             .is_some_and(|t| t.contains("report from agent 1"))
     }));
     let written = run.written().unwrap();
-    let mut retry = scanned(dir);
-    assert_eq!(retry.agents[&child.id()].last_activity, activity);
-    let retry_plan = admit(&mut retry, options(None)).unwrap();
-    let (run, _) = reconcile_tree(dir, retry, &retry_plan, &BTreeMap::new());
+    assert_eq!(scanned(dir).agents[&child.id()].last_activity, activity);
+    let (run, _, reserved) = recover(dir, &request);
+    assert_eq!(reserved, seeds);
     assert_eq!(
         run.written().unwrap(),
         written,
@@ -261,35 +264,27 @@ fn a_staged_prompt_is_reused_or_imported_once() {
     let root = AgentLog::for_test(AgentId::new(0), "model").unwrap();
     let first = stage_prompt(root.seam().run(), root.id(), "old prompt");
     let dir = root.context().run_dir();
-    let mut tree = scanned(dir);
-    let plan = admit(
-        &mut tree,
-        options(Some((SeedKind::Prompt, "old prompt".into()))),
-    )
-    .unwrap();
-    assert_eq!(plan.reserved.get(&root.id()), Some(&first));
-    assert_eq!(plan.stage, [] as [(AgentId, SeedKind, String); 0]);
-    let (_, mut agents) = reconcile_tree(dir, tree, &plan, &BTreeMap::new());
-    let agent = agents.remove(&root.id()).unwrap();
-    assert!(agent.control.mail().post(first).is_some());
-    assert_eq!(agent.control.mail().life(), Life::Idle);
+    let (run, _, seeds) = recover(dir, &options(Some((SeedKind::Prompt, "old prompt".into()))));
+    assert_eq!(seeds, [(root.id(), first)]);
+    let state = run.control(root.id());
+    assert!(state.mail().post(first).is_some());
+    assert_eq!(state.mail().life(), Life::Idle);
 
-    let mut tree = scanned(dir);
-    let plan = admit(
-        &mut tree,
-        options(Some((SeedKind::Prompt, "new prompt".into()))),
-    )
-    .unwrap();
-    assert!(plan.reserved.is_empty());
+    let (run, contexts, seeds) =
+        recover(dir, &options(Some((SeedKind::Prompt, "new prompt".into()))));
+    let [(seeded, staged)] = seeds[..] else {
+        panic!("one staged seed")
+    };
+    assert_eq!(seeded, root.id());
+    assert_ne!(staged, first);
+    let state = run.control(root.id());
+    assert_eq!(state.mail().life(), Life::Interrupted);
+    assert!(state.mail().post(first).is_none());
     assert_eq!(
-        plan.stage,
-        [(root.id(), SeedKind::Prompt, "new prompt".into())]
+        state.mail().post(staged).map(|post| post.text.as_str()),
+        Some("new prompt")
     );
-    let (_, agents) = reconcile_tree(dir, tree, &plan, &BTreeMap::new());
-    let agent = &agents[&root.id()];
-    assert_eq!(agent.control.mail().life(), Life::Interrupted);
-    assert!(agent.control.mail().post(first).is_none());
-    let imported = agent.context.as_ref().unwrap().rendered();
+    let imported = contexts[&root.id()].rendered();
     assert_eq!(
         imported
             .iter()
@@ -323,9 +318,8 @@ fn read_only_admission_leaves_seed_and_booking_intact() {
     let mut tree = scanned(dir);
     let mut no_seed = options(None);
     no_seed.headless = true;
-    assert!(admit(&mut tree, no_seed).is_err());
+    assert!(admit(&mut tree, &no_seed, |_, _| Ok(())).is_err());
     assert_eq!(dir.read(RECORD).unwrap(), before);
-    assert!(dir.stat("record.jsonl.crash").is_none());
 }
 
 #[test]
@@ -366,25 +360,21 @@ fn recovery_discards_a_spent_reset_wakeup_but_imports_one_missed_booking() {
     assert!(state.schedules().booked("reset").is_none());
     assert_eq!(state.mail().pending().count(), 1);
     let dir = root.context().run_dir();
-    let mut tree = scanned(dir);
     let mut request = options(None);
     request.now = 1000;
     request.resume_on_reset = false;
-    let plan = admit(&mut tree, request).unwrap();
-    let (run, agents) = reconcile_tree(dir, tree, &plan, &BTreeMap::new());
-    let root = &agents[&id];
-    assert!(root.control.schedules().is_empty());
-    assert!(root.control.mail().pending().next().is_none());
-    assert_eq!(root.control.mail().life(), Life::Idle);
-    let context = root.context.as_ref().unwrap().rendered();
+    let (run, contexts, _) = recover(dir, &request);
+    let state = run.control(id);
+    assert!(state.schedules().is_empty());
+    assert!(state.mail().pending().next().is_none());
+    assert_eq!(state.mail().life(), Life::Idle);
+    let context = contexts[&id].rendered();
     let note = context.last().unwrap().content.first_text().unwrap();
     assert!(!note.contains("old reset notice"));
     assert_eq!(note.matches("check the meter").count(), 1);
     assert!(note.contains("missed at"));
     let cursor = run.written().unwrap();
-    let mut tree = scanned(dir);
-    let plan = admit(&mut tree, options(None)).unwrap();
-    let (retry, _) = reconcile_tree(dir, tree, &plan, &BTreeMap::new());
+    let (retry, _, _) = recover(dir, &options(None));
     assert_eq!(retry.written().unwrap(), cursor);
 }
 
@@ -484,16 +474,15 @@ fn recovery_preserves_narrowing_and_only_records_a_changed_system() {
     ));
     let state = log.seam().run().control(log.id());
     for text in ["same", "changed", "changed"] {
-        let mut tree = scanned(&dir);
-        let plan = admit(&mut tree, options(None)).unwrap();
-        let prepared = Prepared {
-            selection: state.model().selected().clone(),
-            system: text.into(),
-            fallback: None,
-        };
-        let (_, agents) =
-            reconcile_tree(&dir, tree, &plan, &BTreeMap::from([(log.id(), prepared)]));
-        assert_eq!(agents[&log.id()].control.model().window(), Some(100));
+        let (run, _, _) = recover_with(&dir, &options(None), |outcomes| {
+            let prepared = Outcome::Ready {
+                selected: Box::new(state.model().selected().clone()),
+                system: text.into(),
+                due: Vec::new(),
+            };
+            let _ = outcomes.insert(log.id(), prepared);
+        });
+        assert_eq!(run.control(log.id()).model().window(), Some(100));
     }
     let before = scanned(&dir);
     let snapshot = before.snapshot(log.id()).unwrap();

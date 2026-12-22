@@ -53,7 +53,6 @@ pub(crate) fn assert_sealed_refusal(dir: &OwnDir, stamp: u64, line: &Line, reaso
         "wanted {reason:?}: {refusal}"
     );
     assert_eq!(dir.read(RECORD).unwrap(), image);
-    assert!(dir.try_stat("record.jsonl.crash").unwrap().is_none());
 }
 
 /// The converse: a sealed line the state allows is accepted.

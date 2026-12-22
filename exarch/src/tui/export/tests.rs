@@ -119,7 +119,6 @@ fn inactive_export_keeps_the_preclear_transcript_and_ignores_a_torn_tail_without
         "{text:?}"
     );
     assert_eq!(held.run.read(RECORD).unwrap(), before);
-    assert!(held.run.stat("record.jsonl.crash").is_none());
     assert!(RunLock::try_existing(&held.run).is_ok());
 }
 

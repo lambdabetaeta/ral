@@ -94,12 +94,9 @@ fn a_root_reply_requires_a_taken_seed_but_never_creates_helper_debt() {
     let before = written();
     address.deliver_report(Status::Stopped).unwrap();
     assert_eq!(written(), before);
-    stage(vec![(
-        address.clone(),
-        SeedKind::Prompt,
-        "answer me".into(),
-    )])
-    .unwrap();
+    address
+        .stage_for_test(SeedKind::Prompt, "answer me".into())
+        .unwrap();
     assert!(matches!(
         take_with(&mut root, Then::Job).0,
         Input::Seed {

@@ -37,14 +37,9 @@ fn no_reply_script() -> Script {
 }
 
 fn stage(root: &Agent, prompt: &str) -> PostId {
-    let staged = crate::bus::stage(vec![(
-        root.address().clone(),
-        crate::record::SeedKind::Prompt,
-        prompt.into(),
-    )])
-    .unwrap();
-    assert_eq!(staged.len(), 1);
-    staged[0].1
+    root.address()
+        .stage_for_test(crate::record::SeedKind::Prompt, prompt.into())
+        .unwrap()
 }
 
 fn run_frontend(host: &Host, seed: PostId, format: OutputFormat) -> Result<(), String> {

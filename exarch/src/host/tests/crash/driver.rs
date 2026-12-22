@@ -402,21 +402,16 @@ fn resume(run: &OwnDir, seed: bool) -> Host {
     let lock = RunLock::try_existing(run).unwrap();
     let mut tree = recover::scan(run.open_update(RECORD).unwrap(), run).unwrap();
     let stage = Stage::Prompt(SEED.into());
-    let plan = recover::admit_resume(
-        &mut tree,
-        recover::ResumeOptions {
-            now: RESUME_TIME,
-            headless: false,
-            seed: seed.then(|| {
-                let (kind, text) = stage.seed();
-                (kind, text.into())
-            }),
-            resume_on_reset: false,
-        },
-        crate::check_eligibility,
-        crate::agent::recover::timer_successor,
-    )
-    .unwrap();
+    let options = recover::ResumeOptions {
+        now: RESUME_TIME,
+        headless: false,
+        seed: seed.then(|| {
+            let (kind, text) = stage.seed();
+            (kind, text.into())
+        }),
+        resume_on_reset: false,
+    };
+    let admitted = crate::admit_resume(&mut tree, &options).unwrap();
     let scratch = Scratch::resumed(EXARCH, run, lock).unwrap();
     Host::resume(
         config(run),
@@ -424,7 +419,8 @@ fn resume(run: &OwnDir, seed: bool) -> Host {
         engine(scratch),
         &testkit::scripted("test-model", Script::new()),
         tree,
-        plan,
+        admitted,
+        &options,
     )
     .unwrap()
     .0

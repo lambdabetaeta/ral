@@ -38,7 +38,9 @@ fn the_initial_task_is_not_a_human_prompt_and_cannot_be_recalled() {
 fn a_seed_occupies_its_own_slot_and_is_not_recallable() {
     let mut root = mailbox(Admission::Free);
     let address = root.address().clone();
-    stage(vec![(address.clone(), SeedKind::Prompt, "initial".into())]).unwrap();
+    address
+        .stage_for_test(SeedKind::Prompt, "initial".into())
+        .unwrap();
     address.steer("manual".into(), None).unwrap();
     assert_eq!(depth(&root, Source::User), 2);
     assert_eq!(address.recall().unwrap(), ["manual"]);

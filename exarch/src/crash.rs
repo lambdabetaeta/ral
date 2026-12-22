@@ -53,14 +53,10 @@ pub(crate) enum Point {
     RebindCommitted,
     #[strum(serialize = "fire.committed")]
     FireCommitted,
-    #[strum(serialize = "resume.archived")]
-    ResumeArchived,
     #[strum(serialize = "resume.truncated")]
     ResumeTruncated,
-    #[strum(serialize = "resume.opened_one")]
-    ResumeOpenedOne,
-    #[strum(serialize = "resume.staged")]
-    ResumeStaged,
+    #[strum(serialize = "resume.synced")]
+    ResumeSynced,
     #[strum(serialize = "scratch.retired")]
     ScratchRetired,
     #[strum(serialize = "scratch.made")]

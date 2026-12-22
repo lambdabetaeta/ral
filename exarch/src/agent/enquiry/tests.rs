@@ -452,12 +452,10 @@ fn foreground_enquiries_mutate_the_attending_body() {
 }
 
 fn take_seed(mailbox: &mut AgentMailbox, fleet: &Fleet) {
-    crate::bus::stage(vec![(
-        mailbox.address().clone(),
-        SeedKind::Prompt,
-        "test".into(),
-    )])
-    .unwrap();
+    mailbox
+        .address()
+        .stage_for_test(SeedKind::Prompt, "test".into())
+        .unwrap();
     assert!(matches!(next_input(mailbox, fleet), Input::Seed { .. }));
 }
 

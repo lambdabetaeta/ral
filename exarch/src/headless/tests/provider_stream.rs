@@ -446,18 +446,13 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
                 .sum::<usize>()
         );
 
-        let plan = recover::admit_resume(
-            &mut tree,
-            recover::ResumeOptions {
-                now: crate::app::now_unix_ms(),
-                headless: true,
-                seed: Some((crate::record::SeedKind::Prompt, "finish safely".into())),
-                resume_on_reset: false,
-            },
-            crate::check_eligibility,
-            crate::agent::recover::timer_successor,
-        )
-        .unwrap();
+        let options = recover::ResumeOptions {
+            now: crate::app::now_unix_ms(),
+            headless: true,
+            seed: Some((crate::record::SeedKind::Prompt, "finish safely".into())),
+            resume_on_reset: false,
+        };
+        let admitted = crate::admit_resume(&mut tree, &options).unwrap();
         let scratch = Arc::new(Scratch::resumed(EXARCH, &run_dir, lock).unwrap());
         let (host, staged) = Host::resume(
             config((*run_dir).clone()),
@@ -465,7 +460,8 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
             engine(scratch),
             &provider,
             tree,
-            plan,
+            admitted,
+            &options,
         )
         .unwrap();
         run_json(&host, &provider, staged[0].1);

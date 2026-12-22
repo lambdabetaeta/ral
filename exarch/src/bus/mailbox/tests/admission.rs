@@ -26,12 +26,9 @@ fn a_staged_seed_precedes_a_ring_but_a_hold_still_allows_draining_the_ring() {
     for held in [false, true] {
         let mut root = mailbox(Admission::Gated);
         let address = root.address().clone();
-        stage(vec![(
-            address.clone(),
-            SeedKind::Continue,
-            "continue".into(),
-        )])
-        .unwrap();
+        address
+            .stage_for_test(SeedKind::Continue, "continue".into())
+            .unwrap();
         let hold = held.then(|| address.0.journal.run().try_hold().unwrap());
         address.ring("timer".into(), ScheduleId::new(1));
         if hold.is_some() {

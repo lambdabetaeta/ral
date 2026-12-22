@@ -59,6 +59,17 @@ impl Forest {
         self.nodes.extend(delta);
     }
 
+    /// Closed helpers of an open parent's current epoch.
+    pub(crate) fn retained_helpers(&self) -> impl Iterator<Item = AgentId> {
+        self.iter().filter_map(|(id, node)| {
+            let End::Closed(line) = node.end else {
+                return None;
+            };
+            let parent = self.get(node.lineage.parent()?)?;
+            (parent.is_open() && line > parent.epoch).then_some(id)
+        })
+    }
+
     pub(crate) fn subtree(&self, agent: AgentId) -> Vec<AgentId> {
         let mut ids = BTreeSet::new();
         for (&id, node) in self.nodes.range(agent..) {

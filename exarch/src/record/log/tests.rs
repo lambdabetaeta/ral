@@ -1,7 +1,8 @@
 use super::*;
+use crate::record::recover::{Outcome, Recovery, ResumeOptions, Unwritten, admit, plan, scan};
 use crate::record::{
     Control, Decision, Display, End, Forensic, Lineage, LocalRow, LocalTranscript, Presentation,
-    Selected, Started, Status,
+    SeedKind, Selected, Started, Status,
 };
 use ral_core::protocol::RecordedGrants;
 use ral_core::test_helper::deep::{DEPTH, deep_list, on_a_small_stack};
@@ -333,4 +334,69 @@ fn a_locus_cannot_report_a_body_refusal_for_another_seal() {
         reader.record(root, &stale),
         Err(RecordReadFailure::LocusSealMismatch(_))
     ));
+}
+
+fn found_in(dir: &OwnDir) {
+    let mut draft = Draft::founding(dir, 1);
+    let _ = draft
+        .push(Line::Decision(Decision::Found {
+            started: Started {
+                lineage: Lineage::Found { resumable: true },
+                name: "main".into(),
+                selected: Selected::for_test("model"),
+                grants: RecordedGrants::default(),
+            },
+            system: String::new(),
+        }))
+        .unwrap();
+    drop(draft.publish(dir).unwrap());
+}
+
+/// A resume of [`found_in`]'s run with a prompt, planned and not committed.
+fn planned(dir: &OwnDir) -> Recovery {
+    let mut tree = scan(dir.open_update(RECORD).unwrap(), dir).unwrap();
+    let options = ResumeOptions {
+        now: 2,
+        headless: false,
+        seed: Some((SeedKind::Prompt, "go on".into())),
+        resume_on_reset: true,
+    };
+    let admitted = admit(&mut tree, &options, |_, _| Ok(())).unwrap();
+    let ready = Outcome::Ready {
+        selected: Box::new(Selected::for_test("model")),
+        system: String::new(),
+        due: Vec::new(),
+    };
+    plan(
+        tree,
+        admitted,
+        &options,
+        &BTreeMap::from([(AgentId::new(0), ready)]),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_short_write_is_uncertain_and_an_unopened_batch_is_not_staged() {
+    let dir = OwnDir::for_test("short-batch").unwrap();
+    found_in(&dir);
+    let founded = dir.read(RECORD).unwrap();
+    let mut short = planned(&dir);
+    short.fail_after(5);
+    assert!(matches!(short.commit(&dir), Err(Unwritten::Uncertain(_))));
+    let torn = dir.read(RECORD).unwrap();
+    assert_eq!(torn.len(), founded.len() + 5);
+    assert_eq!(&torn[..founded.len()], founded);
+    drop(planned(&dir).commit(&dir).unwrap());
+
+    let grown = OwnDir::for_test("grown-batch").unwrap();
+    found_in(&grown);
+    let refused = planned(&grown);
+    grown.append(RECORD).unwrap().write_all(b"{").unwrap();
+    let image = grown.read(RECORD).unwrap();
+    assert!(matches!(
+        refused.commit(&grown),
+        Err(Unwritten::Untouched(_))
+    ));
+    assert_eq!(grown.read(RECORD).unwrap(), image);
 }

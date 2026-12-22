@@ -3,20 +3,11 @@ use crate::provider::Usage;
 use crate::record::{LocalControl, Schedule, ScheduleOrigin};
 use ral_core::path::Visibility;
 
-const CRASH: &str = "record.jsonl.crash";
 const TAIL: &[u8] = b"{interrupted append";
 const CONTINUE: &str = "Carry on where you left off.";
 
 fn publish(dir: &OwnDir, name: &str, bytes: &[u8]) {
     drop(dir.publish(name, bytes, Visibility::Private).unwrap());
-}
-
-fn step(run: &Arc<Run>, decision: Decision, at: u64) -> Commit {
-    run.write_at(decision, None, at)
-        .unwrap()
-        .commits
-        .pop()
-        .unwrap()
 }
 
 /// Fire `label`'s current booking, returning the line that posts its wakeup.
@@ -56,66 +47,64 @@ fn book(log: &AgentLog, label: &str, cron: bool, origin: ScheduleOrigin) -> u64 
         .number()
 }
 
-fn request(now: u64, seeded: bool) -> ResumeOptions {
-    ResumeOptions {
-        now,
-        headless: false,
-        seed: seeded.then(|| (SeedKind::Continue, CONTINUE.into())),
-        resume_on_reset: false,
-    }
-}
-
+/// Commit a resume of `dir` under `outcomes`, checking that planning writes
+/// nothing and that the file replays to what the commit holds.
 fn resume(
     dir: &OwnDir,
-    root: AgentId,
-    prepared: &BTreeMap<AgentId, Prepared>,
-    now: u64,
-    already_staged: bool,
-) -> PostId {
+    options: &ResumeOptions,
+    outcomes: &BTreeMap<AgentId, Outcome>,
+) -> (Arc<Run>, Vec<(AgentId, PostId)>) {
     let before = dir.read(RECORD).unwrap();
     let mut tree = scanned(dir);
-    let plan = admit(&mut tree, request(now, true)).unwrap();
-    assert_eq!(
-        dir.read(RECORD).unwrap(),
-        before,
-        "the dry run does not write"
+    let admitted = admit(&mut tree, options, |_, _| Ok(())).unwrap();
+    let recovery = plan(tree, admitted, options, outcomes).unwrap();
+    assert_eq!(dir.read(RECORD).unwrap(), before, "planning does not write");
+    let seeds = recovery.seeds().to_vec();
+    let recovered = recovery.commit(dir).unwrap();
+    let run = Run::new(
+        recovered.log,
+        &SessionScope::default(),
+        FleetBus::session().0,
     );
-    let (run, agents) = reconcile_tree(dir, tree, &plan, prepared);
-    let state = &agents[&root].control;
-    assert_eq!(state.mail().life(), Life::Interrupted);
-    let seed = if already_staged {
-        assert_eq!(plan.stage, [] as [(AgentId, SeedKind, String); 0]);
-        plan.reserved[&root]
-    } else {
-        assert!(plan.reserved.is_empty());
-        assert_eq!(plan.stage, [(root, SeedKind::Continue, CONTINUE.into())]);
-        let stage = step(
-            &run,
-            Decision::Stage(NonEmpty::collect(plan.stage).unwrap()),
-            now,
-        );
-        run.certify(stage.number()).unwrap();
-        PostId::of(&stage)
-    };
     let disk = scanned(dir);
-    for (id, live) in agents {
+    for (id, context) in recovered.contexts {
         assert_eq!(disk.agents[&id].control, run.control(id));
         assert_eq!(
             disk.agents[&id].context.as_ref().unwrap().linked(),
-            live.context.unwrap().linked(),
+            context.linked(),
         );
     }
-    seed
+    (run, seeds)
 }
 
-#[test]
-fn fixed_clock_retry_converges_at_each_maintenance_configuration_and_stage_cut() {
-    let dir = fixture_dir("recovery-cuts");
-    let root = founding(&dir, "original system", RecordedGrants::default());
-    let (root_id, child_id) = (root.id(), AgentId::new(1));
-    let child = mnemon(&root, child_id);
-    let child_state = root.seam().run().control(child_id);
-    let task = child_state.mail().pending().next().unwrap().0;
+/// Preflight's answer to the run in `dir`, with `root` reconfigured.
+fn reconfigured(
+    dir: &OwnDir,
+    options: &ResumeOptions,
+    root: AgentId,
+) -> BTreeMap<AgentId, Outcome> {
+    let mut outcomes = ready(&scanned(dir), options);
+    let Some(Outcome::Ready {
+        selected, system, ..
+    }) = outcomes.get_mut(&root)
+    else {
+        panic!("an open root")
+    };
+    **selected = Selected::for_test("another model");
+    *system = "configured system".into();
+    outcomes
+}
+
+fn lose(outcomes: &mut BTreeMap<AgentId, Outcome>, helper: AgentId, below: &[AgentId], why: &str) {
+    for id in below {
+        drop(outcomes.remove(id));
+    }
+    drop(outcomes.insert(helper, Outcome::Lost(why.into())));
+}
+
+fn take_task(helper: &AgentLog) {
+    let run = helper.seam().run();
+    let task = run.control(helper.id()).mail().pending().next().unwrap().0;
     let taken = NonEmpty {
         first: LocalControl::Taken {
             posts: NonEmpty::one(task),
@@ -123,12 +112,64 @@ fn fixed_clock_retry_converges_at_each_maintenance_configuration_and_stage_cut()
         rest: vec![LocalControl::JobOpened],
     };
     drop(
-        child
-            .seam()
-            .run()
-            .write_rows(child_id, rows_of(taken, []), None)
+        run.write_rows(helper.id(), rows_of(taken, []), None)
             .unwrap(),
     );
+}
+
+fn rows_in(dir: &OwnDir, agent: AgentId) -> Vec<Recorded<Record>> {
+    scanned(dir)
+        .snapshot(agent)
+        .unwrap()
+        .records()
+        .unwrap()
+        .collect::<io::Result<_>>()
+        .unwrap()
+}
+
+/// The lines that posted `child`'s reports to `parent`.
+fn reports(dir: &OwnDir, parent: AgentId, child: AgentId) -> Vec<(PostId, String)> {
+    rows_in(dir, parent)
+        .iter()
+        .filter_map(|row| match row.value() {
+            Record::Control(Control::Posted(Post {
+                sender: Sender::Report { child: from },
+                text,
+            })) if *from == child => Some((PostId(row.locus().seq().commit()), text.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn opening_text(context: &Context) -> String {
+    let messages = context.rendered();
+    messages
+        .last()
+        .and_then(|message| message.content.first_text())
+        .expect("an opening")
+        .to_owned()
+}
+
+#[test]
+fn every_prefix_of_the_recovery_batch_converges() {
+    let dir = fixture_dir("recovery-cuts");
+    let root = founding(&dir, "original system", RecordedGrants::default());
+    let root_id = root.id();
+    let (child_id, lost_id, below_id) = (AgentId::new(1), AgentId::new(2), AgentId::new(3));
+    let mut child = mnemon(&root, child_id);
+    let lost = mnemon(&root, lost_id);
+    let below = mnemon(&lost, below_id);
+    take_task(&child);
+    take_task(&lost);
+    child
+        .append_user("work".into(), None, Voice::Peer, None)
+        .unwrap();
+    child
+        .append_assistant(assistant_with_tool("in-flight"), None)
+        .unwrap();
+    child
+        .begin_for_test("in-flight".into(), "pwd".into(), "where".into())
+        .unwrap();
     let _ = book(&child, "once", false, ScheduleOrigin::Agent);
     let _ = book(&root, "spent reset", false, ScheduleOrigin::ProviderReset);
     let _ = book(&root, "armed reset", false, ScheduleOrigin::ProviderReset);
@@ -168,40 +209,59 @@ fn fixed_clock_retry_converges_at_each_maintenance_configuration_and_stage_cut()
 
     let tree = scanned(&dir);
     let activity = tree.agents[&child_id].last_activity;
-    let now = activity + 60_000;
     let offset = usize::try_from(tree.measured_len).unwrap();
-    let archive_name = offset.to_string();
-    let prepared = BTreeMap::from([(
-        root_id,
-        Prepared {
-            selection: Selected::for_test("another model"),
-            system: "configured system".into(),
-            fallback: None,
-        },
-    )]);
+    let options = ResumeOptions {
+        now: activity + 60_000,
+        headless: false,
+        seed: Some((SeedKind::Continue, CONTINUE.into())),
+        resume_on_reset: false,
+    };
+    let mut outcomes = reconfigured(&dir, &options, root_id);
+    lose(&mut outcomes, lost_id, &[below_id], "its account is gone");
     dir.append(RECORD).unwrap().write_all(TAIL).unwrap();
     let torn = dir.read(RECORD).unwrap();
-    drop((tree, child, root));
+    drop((tree, child, lost, below, root));
 
-    let seed = resume(&dir, root_id, &prepared, now, false);
+    let (_, seeds) = resume(&dir, &options, &outcomes);
+    let [(seeded, seed)] = seeds[..] else {
+        panic!("one seed")
+    };
+    assert_eq!(seeded, root_id);
     let complete = dir.read(RECORD).unwrap();
-    let archive = dir.dir(CRASH).unwrap();
-    assert_eq!(archive.read(&archive_name).unwrap(), TAIL);
-    assert_eq!(archive.list().unwrap().len(), 1);
+
     let tree = scanned(&dir);
     assert_eq!(
         (tree.usage.input, tree.usage.output),
         (usage.input, usage.output)
     );
     assert_eq!(tree.agents[&child_id].last_activity, activity);
+    for (id, cause) in [
+        (child_id, Cause::Restarted),
+        (lost_id, Cause::Restarted),
+        (below_id, Cause::Ended),
+    ] {
+        assert!(
+            matches!(
+                tree.agents[&id].control.mail().status(),
+                Some((_, Status::Failed(found))) if *found == cause
+            ),
+            "status of agent {id}"
+        );
+        assert_eq!(tree.forest.get(id).unwrap().is_open(), id == child_id);
+    }
     let child = &tree.agents[&child_id];
-    assert!(matches!(
-        child.control.mail().status(),
-        Some((_, Status::Failed(Cause::Restarted)))
-    ));
     assert!(child.control.schedules().is_empty());
     assert!(child.control.mail().pending().next().is_none());
     let root = &tree.agents[&root_id];
+    assert_eq!(root.control.mail().life(), Life::Interrupted);
+    assert_eq!(
+        root.control.model().selected(),
+        &Selected::for_test("another model")
+    );
+    assert_eq!(
+        &**root.context.as_ref().unwrap().system(),
+        "configured system"
+    );
     assert_eq!(
         root.control
             .mail()
@@ -212,39 +272,28 @@ fn fixed_clock_retry_converges_at_each_maintenance_configuration_and_stage_cut()
     );
     assert_eq!(root.control.schedules().booked("cron"), Some(cron));
     let schedule = root.control.schedules().get("cron").unwrap();
-    assert_eq!((schedule.next_unix_ms, schedule.fires), (now + 1, 2));
+    assert_eq!(
+        (schedule.next_unix_ms, schedule.fires),
+        (options.now + 1, 2)
+    );
     assert_eq!(root.control.schedules().iter().count(), 1);
-    let snapshot = tree.snapshot(root_id).unwrap();
-    let rows = snapshot
-        .records()
-        .unwrap()
-        .collect::<io::Result<Vec<_>>>()
-        .unwrap();
-    let mut reports = rows.iter().filter(|row| {
-        matches!(row.value(), Record::Control(Control::Posted(Post {
-            sender: Sender::Report { child }, ..
-        })) if *child == child_id)
-    });
-    let report = PostId(reports.next().unwrap().locus().seq().commit());
-    assert!(reports.next().is_none());
-    assert!(rows.iter().any(|row| {
+    let [(lost_report, _)] = reports(&dir, root_id, lost_id)[..] else {
+        panic!("one report of the lost helper")
+    };
+    let [(child_report, _)] = reports(&dir, root_id, child_id)[..] else {
+        panic!("one report of the reopened helper")
+    };
+    assert!(rows_in(&dir, root_id).iter().any(|row| {
         matches!(row.value(), Record::Control(Control::SessionResumed {
             interrupted: true, imported
-        }) if imported == &[pending_cron, report])
+        }) if imported == &[pending_cron, lost_report, child_report])
     }));
-    let messages = root.context.as_ref().unwrap().rendered();
-    let [opening] = messages.as_slice() else {
-        panic!("one root opening")
-    };
-    let text = opening.content.first_text().unwrap();
+    let text = opening_text(root.context.as_ref().unwrap());
+    assert!(text.contains("child-1 (agent 1)") && !text.contains("child-2 (agent 2)"));
     assert_eq!(text.matches("already pending cron input").count(), 1);
     assert!(!text.contains("[scheduled 'cron'"));
     assert!(!text.contains("obsolete reset input"));
-    let child_messages = child.context.as_ref().unwrap().rendered();
-    let [opening] = child_messages.as_slice() else {
-        panic!("one helper opening")
-    };
-    let text = opening.content.first_text().unwrap();
+    let text = opening_text(child.context.as_ref().unwrap());
     assert_eq!(text.matches("once input").count(), 1);
     assert!(text.contains("missed at"));
 
@@ -257,66 +306,89 @@ fn fixed_clock_retry_converges_at_each_maintenance_configuration_and_stage_cut()
     let cuts: Vec<_> = std::iter::once(offset).chain(ends).collect();
     assert_eq!(
         cuts.len(),
-        9,
-        "truncation, two helper lines, three root maintenance lines, two configuration lines, staging"
+        10,
+        "truncation; the close; the helper's repair, fire and opening; the root's \
+         retirement, fire, opening and configuration; the stage"
     );
-    for (image, staged) in std::iter::once((torn.as_slice(), false)).chain(
-        cuts.into_iter()
-            .map(|end| (&complete[..end], end == complete.len())),
-    ) {
+    let images = std::iter::once(torn.as_slice()).chain(cuts.iter().map(|&end| &complete[..end]));
+    for image in images {
         let retry = fixture_dir("retry-cut");
         publish(&retry, RECORD, image);
-        let archive = retry.create_dir(CRASH).unwrap();
-        publish(&archive, &archive_name, TAIL);
-        assert_eq!(
-            resume(&retry, root_id, &prepared, now, staged),
-            seed,
-            "cut at {}",
-            image.len()
-        );
+        let (_, retried) = resume(&retry, &options, &outcomes);
+        assert_eq!(retried, seeds, "cut at {}", image.len());
         assert_eq!(
             retry.read(RECORD).unwrap(),
             complete,
             "cut at {}",
             image.len()
         );
-        assert_eq!(archive.read(&archive_name).unwrap(), TAIL);
-        assert_eq!(archive.list().unwrap().len(), 1);
     }
 
-    let mut tree = scanned(&dir);
-    let plan = admit(&mut tree, request(now, false)).unwrap();
-    assert!(plan.stage.is_empty() && plan.reserved.is_empty());
-    let (run, agents) = reconcile_tree(&dir, tree, &plan, &prepared);
-    let root = &agents[&root_id];
-    assert_eq!(root.control.mail().life(), Life::Interrupted);
-    assert!(root.control.mail().post(seed).is_none());
-    let old_end = complete.len();
+    let options = ResumeOptions {
+        seed: None,
+        ..options
+    };
+    let outcomes = reconfigured(&dir, &options, root_id);
+    let (run, seeds) = resume(&dir, &options, &outcomes);
+    assert_eq!(seeds, []);
+    let state = run.control(root_id);
+    assert_eq!(state.mail().life(), Life::Interrupted);
+    assert!(state.mail().post(seed).is_none());
     let reopened = dir.read(RECORD).unwrap();
-    assert_eq!(&reopened[..old_end], complete);
+    assert_eq!(&reopened[..complete.len()], complete);
     assert_eq!(
-        reopened[old_end..].split_inclusive(|b| *b == b'\n').count(),
+        reopened[complete.len()..]
+            .split_inclusive(|b| *b == b'\n')
+            .count(),
         1
     );
-    let snapshot = scanned(&dir).snapshot(root_id).unwrap();
-    let rows = snapshot
-        .records()
-        .unwrap()
-        .collect::<io::Result<Vec<_>>>()
-        .unwrap();
     let opening = run.written().unwrap().commit;
-    let withdrawn = rows.iter().find_map(|row| {
-        if row.locus().seq().commit() == opening
-            && let Record::Control(Control::Withdrawn { posts }) = row.value()
-        {
-            Some(posts)
-        } else {
-            None
-        }
-    });
-    assert_eq!(withdrawn, Some(&NonEmpty::one(seed)));
-    let mut tree = scanned(&dir);
-    let plan = admit(&mut tree, request(now, false)).unwrap();
-    drop(reconcile_tree(&dir, tree, &plan, &prepared));
+    assert!(rows_in(&dir, root_id).iter().any(|row| {
+        row.locus().seq().commit() == opening
+            && matches!(row.value(), Record::Control(Control::Withdrawn { posts })
+                if *posts == NonEmpty::one(seed))
+    }));
+    drop(resume(&dir, &options, &outcomes));
     assert_eq!(dir.read(RECORD).unwrap(), reopened);
+}
+
+#[test]
+fn a_lost_helper_pays_its_debt_and_its_parent_imports_the_report() {
+    let dir = fixture_dir("lost-debtor");
+    let root = founding(&dir, "system", RecordedGrants::default());
+    let (root_id, lost_id) = (root.id(), AgentId::new(1));
+    let lost = mnemon(&root, lost_id);
+    take_task(&lost);
+    drop((root, lost));
+
+    let options = options(None);
+    let mut outcomes = ready(&scanned(&dir), &options);
+    lose(&mut outcomes, lost_id, &[], "its account is gone");
+    let (run, _) = resume(&dir, &options, &outcomes);
+
+    let [(report, text)] = &reports(&dir, root_id, lost_id)[..] else {
+        panic!("one report")
+    };
+    assert!(text.contains("failed after"), "{text}");
+    assert!(text.contains("its account is gone"), "{text}");
+    let state = run.control(lost_id);
+    assert_eq!(
+        state.mail().status(),
+        Some(&(report.get(), Status::Failed(Cause::Restarted))),
+        "the debt is paid on the line that reports it"
+    );
+    assert_eq!(
+        rows_in(&dir, lost_id)
+            .iter()
+            .filter(|row| matches!(row.value(), Record::Control(Control::SessionClosed)))
+            .count(),
+        1
+    );
+    assert!(run.control(root_id).mail().post(*report).is_none());
+    let tree = scanned(&dir);
+    let imported = opening_text(tree.agents[&root_id].context.as_ref().unwrap());
+    assert!(imported.contains("its account is gone"), "{imported}");
+    let written = dir.read(RECORD).unwrap();
+    drop(resume(&dir, &options, &outcomes));
+    assert_eq!(dir.read(RECORD).unwrap(), written, "the debt is paid once");
 }

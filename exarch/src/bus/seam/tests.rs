@@ -2,9 +2,10 @@ use super::*;
 use crate::bus::{Publisher, Run, Signal};
 use crate::provider::{Selected, Usage};
 use crate::record::context::Context;
-use crate::record::{Cause, Decision, Forensic, LocalControl, LocalTranscript};
+use crate::record::{Cause, Decision, Draft, Forensic, LocalControl, LocalTranscript};
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::protocol::RecordedGrants;
+use std::collections::BTreeMap;
 use std::sync::mpsc;
 
 const ROOT: AgentId = AgentId::new(0);
@@ -281,7 +282,8 @@ fn reopening_uses_the_scanned_handles_cursor_and_previous_touch() {
         .into_iter()
         .map(|(id, agent)| (id, agent.control))
         .collect();
-    let log = Log::reopen(&dir, tree.file, cursor, tree.forest, agents).unwrap();
+    let draft = Draft::resume(cursor, tree.forest, agents, BTreeMap::new(), 0);
+    let log = draft.install(&dir, tree.file).log;
     let run = Run::new(log, &scope, capture.publisher);
     run.certify(cursor.commit).unwrap();
     let next = run

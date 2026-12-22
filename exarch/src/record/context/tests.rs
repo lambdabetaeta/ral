@@ -3,10 +3,10 @@ use super::table::holder;
 use super::*;
 use crate::failure::{ContextFailure, WithdrawalEvidence};
 use crate::record::{
-    AgentId, AppendError, Appended, Authored, Commit, Decision, Forensic, GrepHit, Line, Lineage,
-    LocalRow, LocalTranscript, Log, NonEmpty, Presentation, RECORD, Record, Refusal, Selected, Seq,
-    Started, ToolResult, Voice, commit_line, completion, fixture_dir, fold_transcripts,
-    recover::scan, tests::assert_sealed_refusal,
+    AgentId, AppendError, Appended, Authored, Commit, Decision, Draft, Forensic, GrepHit, Line,
+    Lineage, LocalRow, LocalTranscript, Log, NonEmpty, Presentation, RECORD, Record, Refusal,
+    Selected, Seq, Started, ToolResult, Voice, commit_line, completion, fixture_dir,
+    fold_transcripts, recover::scan, tests::assert_sealed_refusal,
 };
 use ral_core::own::TestDir;
 use ral_core::path::Visibility;
@@ -319,10 +319,6 @@ impl Session {
 
 fn log() -> Session {
     let dir = OwnDir::for_test("context-log").expect("a test directory");
-    let mut run = Run {
-        log: Log::founding(&dir),
-        dir,
-    };
     let found = Decision::Found {
         started: Started {
             lineage: Lineage::Found { resumable: true },
@@ -332,9 +328,14 @@ fn log() -> Session {
         },
         system: String::new(),
     };
-    let founding = run.append(Line::Decision(found), None).unwrap();
-    let mut context = Context::new(AgentId::new(0), OwnDir::clone(&run.dir));
-    fold_transcripts(&mut context, founding.commits[0].records(), None).unwrap();
+    let mut draft = Draft::founding(&dir, 0);
+    let _ = draft.push(Line::Decision(found)).unwrap();
+    let mut recovered = draft.publish(&dir).unwrap();
+    let context = recovered.contexts.remove(&AgentId::new(0)).unwrap();
+    let run = Run {
+        log: recovered.log,
+        dir,
+    };
     Session { run, context }
 }
 
@@ -603,7 +604,6 @@ fn replay_refuses_invalid_call_sequences_as_foreign_without_touching_the_file() 
         assert!(error.contains("refused line"), "{case}: {error}");
         assert!(error.contains(reason), "{case}: {error}");
         assert_eq!(dir.read(RECORD).unwrap(), bytes, "{case}");
-        assert!(dir.stat("record.jsonl.crash").is_none(), "{case}");
     }
 }
 

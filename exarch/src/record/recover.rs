@@ -1,30 +1,30 @@
-//! Validation and reconciliation of a crash prefix, never replay of its work.
+//! Validation of a crash prefix and the one plan that reconciles it, never a
+//! replay of its work.
+//!
+//! Every prefix of a plan's lines is a valid log: each line consumes what
+//! caused it, so planning again from a prefix converges on the same facts.
 
 use super::context::Context;
 use super::decision::{self, Pre};
-use super::forest::End;
 use super::inflight::evidence;
-use super::log::read_lines;
+use super::log::{read_lines, write_through};
 use super::{
-    AgentId, AppendError, Cause, Control, ControlState, Cursor, Decision, Failure, Forensic,
-    Forest, Life, Line, Lineage, LocalControl, LocalRow, LocalTranscript, Locus, Log, NonEmpty,
-    Post, PostId, Presentation, QuiesceReason, RECORD, Record, Recorded, Refusal, Resumed,
-    Schedule, ScheduleOrigin, SeedKind, Selected, Sender, Seq, Snapshot, Started, Status, Sum,
-    Transcript, Unavailable, fold_transcripts, notice, quiesce_rows,
+    AgentId, Cause, Commit, Control, ControlState, Cursor, Decision, Draft, Failure, Forensic,
+    Forest, Life, Line, Lineage, LocalControl, LocalRow, LocalTranscript, Log, NonEmpty, Post,
+    PostId, Presentation, QuiesceReason, RECORD, Record, Recorded, Resumed, ScheduleOrigin,
+    SeedKind, Selected, Sender, Snapshot, Started, Status, Transcript, Unavailable,
+    fold_transcripts, notice, quiesce_rows,
 };
 use crate::failure::RecordingStage;
 use crate::provider::Usage;
 use genai::chat::ChatMessage;
 use ral_core::own::OwnDir;
-use ral_core::path::{Kind, Visibility};
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-
-const CRASH: &str = "record.jsonl.crash";
 
 #[derive(Clone)]
 pub(crate) struct SavedAgent {
@@ -192,16 +192,6 @@ fn birth(line: &Line) -> Option<(AgentId, &Started)> {
 }
 
 impl ValidatedTree {
-    pub(crate) fn retained_helpers(&self) -> impl Iterator<Item = AgentId> {
-        self.forest.iter().filter_map(|(id, node)| {
-            let End::Closed(line) = node.end else {
-                return None;
-            };
-            let parent = self.forest.get(node.lineage.parent()?)?;
-            (parent.is_open() && line > parent.epoch).then_some(id)
-        })
-    }
-
     pub(crate) fn snapshot(&self, agent: AgentId) -> io::Result<Snapshot> {
         Ok(Snapshot::bounded(
             self.file.try_clone()?,
@@ -210,81 +200,6 @@ impl ValidatedTree {
             self.written,
         ))
     }
-
-    /// Recheck and truncate the same held file that was scanned.
-    pub(crate) fn quarantine(&mut self, run_dir: &OwnDir) -> io::Result<()> {
-        let measured = self.file.metadata()?.len();
-        if self.measured_len != measured {
-            return Err(invalid(format!(
-                "{} changed length after validation ({} to {measured} bytes)",
-                ral_core::path::shown(&self.path),
-                self.measured_len
-            )));
-        }
-        let Some((offset, end)) = self.tear else {
-            run_dir.sync()?;
-            return Ok(());
-        };
-        if offset != self.written.end || end != measured || offset >= end {
-            return Err(invalid("invalid validated torn-tail range"));
-        }
-        let size = end - offset;
-        let _ = self.file.seek(SeekFrom::Start(offset))?;
-        let mut tail = Vec::new();
-        let read = (&mut self.file).take(size).read_to_end(&mut tail)?;
-        if u64::try_from(read) != Ok(size) {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "the validated torn tail changed before quarantine",
-            ));
-        }
-        let archive = run_dir.make_dir(CRASH)?;
-        archive_tail(&archive, offset, &tail)?;
-        // Windows cannot order namespace changes across power loss.
-        archive.sync()?;
-        run_dir.sync()?;
-        #[cfg(any(test, feature = "test-util"))]
-        crate::crash::hit(crate::crash::Point::ResumeArchived);
-        self.file.set_len(offset)?;
-        self.measured_len = offset;
-        self.tear = None;
-        #[cfg(any(test, feature = "test-util"))]
-        crate::crash::hit(crate::crash::Point::ResumeTruncated);
-        Ok(())
-    }
-}
-
-fn archive_tail(archive: &OwnDir, offset: u64, tail: &[u8]) -> io::Result<()> {
-    for suffix in 0..=u64::MAX {
-        let name = if suffix == 0 {
-            offset.to_string()
-        } else {
-            format!("{offset}-{suffix}")
-        };
-        match archive.publish(&name, tail, Visibility::Private) {
-            Ok(_) => return Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                if archive
-                    .try_stat(&name)?
-                    .is_some_and(|stat| stat.kind == Kind::File)
-                {
-                    let mut candidate = Vec::new();
-                    let limit = (tail.len() as u64).saturating_add(1);
-                    let _ = archive
-                        .open(&name)?
-                        .take(limit)
-                        .read_to_end(&mut candidate)?;
-                    if candidate == tail {
-                        return Ok(());
-                    }
-                }
-            }
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Err(invalid(format!(
-        "{archive}: no vacant name for the damaged tail at byte {offset}"
-    )))
 }
 
 pub(crate) struct ResumeOptions {
@@ -294,28 +209,28 @@ pub(crate) struct ResumeOptions {
     pub(crate) resume_on_reset: bool,
 }
 
-pub(crate) struct ResumePlan {
-    pub(crate) open: Vec<AgentId>,
-    pub(crate) reserved: BTreeMap<AgentId, PostId>,
-    pub(crate) stage: Vec<(AgentId, SeedKind, String)>,
-    options: ResumeOptions,
-    roots: Vec<AgentId>,
-    due: BTreeMap<AgentId, Vec<(String, Option<u64>)>>,
+/// What admission read from the file for the planner.
+pub(crate) struct Admitted {
+    /// What each dispatched, unanswered call is told.
     evidence: BTreeMap<AgentId, String>,
+    /// The pending copy of the submitted seed at each root it addresses.
+    reserved: BTreeMap<AgentId, PostId>,
 }
 
-pub(crate) struct Prepared {
-    pub(crate) selection: Selected,
-    pub(crate) system: String,
-    pub(crate) fallback: Option<String>,
+impl Admitted {
+    /// Whether the submitted seed already sits pending in the file.
+    pub(crate) fn reserved(&self) -> bool {
+        !self.reserved.is_empty()
+    }
 }
 
-pub(crate) fn admit_resume(
+/// Refuse a resume that cannot go ahead, whatever becomes of its helpers. `root`
+/// says whether an open human root can reopen. Nothing is written.
+pub(crate) fn admit(
     tree: &mut ValidatedTree,
-    options: ResumeOptions,
-    mut eligibility: impl FnMut(AgentId, &SavedAgent) -> io::Result<()>,
-    mut successor: impl FnMut(AgentId, &str, &Schedule, u64) -> io::Result<Option<u64>>,
-) -> io::Result<ResumePlan> {
+    options: &ResumeOptions,
+    root: impl Fn(AgentId, &SavedAgent) -> io::Result<()>,
+) -> io::Result<Admitted> {
     if !matches!(
         tree.agents[&AgentId::new(0)].started.lineage,
         Lineage::Found { resumable: true }
@@ -328,12 +243,13 @@ pub(crate) fn admit_resume(
     let open: Vec<_> = tree
         .forest
         .iter()
-        .filter_map(|(id, node)| node.is_open().then_some(id))
+        .filter(|(_, node)| node.is_open())
+        .map(|(id, _)| (id, &tree.agents[&id]))
         .collect();
     let roots: Vec<_> = open
         .iter()
         .copied()
-        .filter(|id| tree.agents[id].started.lineage.parent().is_none())
+        .filter(|(_, agent)| agent.started.lineage.parent().is_none())
         .collect();
     if roots.is_empty() {
         return Err(io::Error::new(
@@ -358,214 +274,318 @@ pub(crate) fn admit_resume(
         ));
     }
     let mut names = BTreeMap::new();
-    let mut due = BTreeMap::new();
     let mut dispatches = BTreeMap::new();
-    for &id in &open {
-        let agent = &tree.agents[&id];
+    for &(id, agent) in &open {
         let name = &agent.started.name;
         if let Some(previous) = names.insert(name, id) {
             return Err(invalid(format!(
                 "agents {previous} and {id} both hold the open name {name:?}"
             )));
         }
-        eligibility(id, agent)?;
-        for (label, schedule) in agent.control.schedules().iter() {
-            let next = successor(id, label, schedule, options.now)?;
-            if schedule.next_unix_ms <= options.now
-                && (schedule.origin != ScheduleOrigin::ProviderReset || options.resume_on_reset)
-            {
-                if schedule.cron.is_some() != next.is_some()
-                    || next.is_some_and(|time| time <= options.now)
-                {
-                    return Err(invalid(format!(
-                        "agent {id}: booking {label:?} has no valid successor after the sampled resume time"
-                    )));
-                }
-                due.entry(id)
-                    .or_insert_with(Vec::new)
-                    .push((label.into(), next));
-            }
+        if agent.started.lineage.parent().is_none() {
+            root(id, agent)?;
         }
         if let Some(dispatch) = agent.context().in_flight() {
             let _ = dispatches.insert(id, dispatch.clone());
         }
     }
+    let reserved = options
+        .seed
+        .iter()
+        .flat_map(|(kind, text)| {
+            // A prompt addresses the first root; a continuation, each of them.
+            let addressed = match kind {
+                SeedKind::Prompt => 1,
+                SeedKind::Continue => roots.len(),
+            };
+            roots.iter().take(addressed).filter_map(|&(id, agent)| {
+                agent.control.mail().pending().find_map(|(post_id, post)| {
+                    (post.sender == Sender::Seed(*kind) && post.text == *text)
+                        .then_some((id, post_id))
+                })
+            })
+        })
+        .collect();
     let evidence = evidence(&mut tree.file, &tree.path, tree.written, &dispatches, true)?;
-    let mut plan = ResumePlan {
-        options,
-        open,
-        roots,
-        due,
-        evidence,
-        reserved: BTreeMap::new(),
-        stage: Vec::new(),
-    };
-    let mut agents = tree.agents.clone();
-    let mut forest = tree.forest.clone();
-    let mut written = tree.written;
-    maintenance(&mut agents, &plan, &BTreeMap::new(), |agents, step| {
-        dry_step(agents, &mut forest, &mut written, plan.options.now, step)
-    })?;
-    if let Some((kind, text)) = &plan.options.seed {
-        let wanted = |id, agent: &SavedAgent| match kind {
-            SeedKind::Prompt => plan.roots.first() == Some(&id),
-            SeedKind::Continue => agent.control.mail().life() == Life::Interrupted,
+    Ok(Admitted { evidence, reserved })
+}
+
+/// Each booking due at the resume time, with its successor if it recurs.
+pub(crate) type Due = Vec<(String, Option<u64>)>;
+
+/// What preflight found of one open agent.
+pub(crate) enum Outcome {
+    Ready {
+        selected: Box<Selected>,
+        system: String,
+        due: Due,
+    },
+    /// Why this helper cannot be reopened. Its descendants have no outcome.
+    Lost(String),
+}
+
+/// The lines a resume owes the file, accepted and not yet written.
+pub(crate) struct Recovery {
+    file: File,
+    /// The file's length as scanned, any torn tail included.
+    measured_len: u64,
+    /// The end of the scanned prefix.
+    scanned: Cursor,
+    torn: bool,
+    draft: Draft,
+    seeds: Vec<(AgentId, PostId)>,
+    #[cfg(test)]
+    fail_after: Option<usize>,
+}
+
+/// What recovery keeps of an agent beside its folds.
+struct Facts {
+    name: String,
+    last_activity: u64,
+}
+
+/// Plan the lines that close each lost helper, settle every other open agent and
+/// stage the submission. No I/O.
+pub(crate) fn plan(
+    tree: ValidatedTree,
+    admitted: Admitted,
+    options: &ResumeOptions,
+    outcomes: &BTreeMap<AgentId, Outcome>,
+) -> io::Result<Recovery> {
+    let ValidatedTree {
+        file,
+        measured_len,
+        written,
+        tear,
+        forest,
+        agents,
+        ..
+    } = tree;
+    let Admitted {
+        mut evidence,
+        reserved: pending,
+    } = admitted;
+    let mut facts = BTreeMap::new();
+    let mut states = BTreeMap::new();
+    let mut contexts = BTreeMap::new();
+    for (id, agent) in agents {
+        let _ = facts.insert(
+            id,
+            Facts {
+                name: agent.started.name,
+                last_activity: agent.last_activity,
+            },
+        );
+        let _ = states.insert(id, agent.control);
+        if let Some(context) = agent.context {
+            let _ = contexts.insert(id, context);
+        }
+    }
+    let mut draft = Draft::resume(written, forest, states, contexts, options.now);
+
+    for (&id, outcome) in outcomes.iter().rev() {
+        if let Outcome::Lost(why) = outcome
+            && draft.node(id).is_some_and(|node| node.is_open())
+        {
+            let line = closing(&draft, id, &facts[&id], options.now, why)?;
+            let _ = push(&mut draft, line)?;
+        }
+    }
+
+    // A parent's opening imports what its helpers' lines post, so they go first.
+    let survivors: Vec<_> = draft.open().collect();
+    for &id in survivors.iter().rev() {
+        let Some(Outcome::Ready {
+            selected,
+            system,
+            due,
+        }) = outcomes.get(&id)
+        else {
+            return Err(io::Error::other(format!(
+                "cannot resume agent {id}: it is open, but was not prepared"
+            )));
         };
-        for &id in &plan.roots {
-            let agent = &agents[&id];
-            if wanted(id, agent) {
-                if let Some(post) = reserved(&plan, id, agent) {
-                    let _ = plan.reserved.insert(id, post);
-                } else {
-                    plan.stage.push((id, *kind, text.clone()));
-                }
+        retire_resets(&mut draft, options, id)?;
+        repair(&mut draft, evidence.remove(&id), id)?;
+        fire_due(&mut draft, options.now, id, due)?;
+        let reserved = pending.get(&id).copied();
+        if let Some(open) = opening(&draft, &facts, id, reserved, options.now)? {
+            let _ = push(&mut draft, Line::Decision(open))?;
+        }
+        configure(&mut draft, id, selected, system)?;
+    }
+
+    let mut seeds = Vec::new();
+    if let Some((kind, text)) = &options.seed {
+        let roots: Vec<_> = draft
+            .open()
+            .filter(|&id| parent_of(&draft, id).is_none())
+            .collect();
+        let wanted = roots.iter().copied().filter(|&id| match kind {
+            SeedKind::Prompt => roots.first() == Some(&id),
+            SeedKind::Continue => control(&draft, id).mail().life() == Life::Interrupted,
+        });
+        let mut unstaged = Vec::new();
+        for id in wanted {
+            match pending.get(&id) {
+                Some(&post) => seeds.push((id, post)),
+                None => unstaged.push((id, *kind, text.clone())),
             }
         }
-        if plan.options.headless && plan.reserved.is_empty() && plan.stage.is_empty() {
-            let root = &agents[&plan.roots[0]].started.name;
+        if let Some(unstaged) = NonEmpty::collect(unstaged) {
+            let commits = push(&mut draft, Line::Decision(Decision::Stage(unstaged)))?;
+            seeds.extend(
+                commits
+                    .iter()
+                    .map(|commit| (commit.agent(), PostId::of(commit))),
+            );
+        }
+        if options.headless && seeds.is_empty() {
+            let root = &facts[&roots[0]].name;
             return Err(invalid(format!(
                 "agent {root:?} is not interrupted; resume headless with --prompt or --file instead"
             )));
         }
     }
-    if let Some(seeds) = NonEmpty::collect(plan.stage.clone()) {
-        dry_step(
-            &mut agents,
-            &mut forest,
-            &mut written,
-            plan.options.now,
-            Step::Decide(Act::Stage(seeds)),
-        )?;
-    }
-    Ok(plan)
-}
-
-/// Reopen the scanned file and write what `plan` owes it. What is written here
-/// is the caller's to certify.
-pub(crate) fn reconcile(
-    dir: &OwnDir,
-    tree: ValidatedTree,
-    plan: &ResumePlan,
-    prepared: &BTreeMap<AgentId, Prepared>,
-    stopped: impl Fn() -> bool,
-) -> io::Result<(Log, BTreeMap<AgentId, SavedAgent>)> {
-    let ValidatedTree {
+    Ok(Recovery {
         file,
-        written,
-        forest,
-        mut agents,
-        ..
-    } = tree;
-    let states = agents
-        .iter()
-        .map(|(&id, agent)| (id, agent.control.clone()))
-        .collect();
-    let mut log = Log::reopen(dir, file, written, forest, states)?;
-    // No line may follow a prefix that power loss could still take.
-    sync(dir, &log)?;
-    let mut write = |agents: &mut BTreeMap<AgentId, SavedAgent>, step| {
-        if stopped() {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "recovery was stopped between decisions",
-            ));
-        }
-        real_step(agents, &mut log, plan.options.now, step)
-    };
-    maintenance(&mut agents, plan, prepared, &mut write)?;
-    for &id in &plan.open {
-        let agent = &agents[&id];
-        let Some(configuration) = prepared.get(&id) else {
-            continue;
-        };
-        let model = (agent.control.model().selected() != &configuration.selection)
-            .then(|| configuration.selection.clone());
-        let system = (**agent.context().system() != configuration.system)
-            .then(|| configuration.system.clone());
-        if let Some(selected) = model {
-            let row = LocalRow::Control(LocalControl::ModelChanged { selected });
-            write(&mut agents, Step::Local(id, NonEmpty::one(row)))?;
-        }
-        if let Some(text) = system {
-            let row = LocalRow::Authored(LocalTranscript::System { text }.into());
-            write(&mut agents, Step::Local(id, NonEmpty::one(row)))?;
-        }
-    }
-    Ok((log, agents))
+        measured_len,
+        scanned: written,
+        torn: tear.is_some(),
+        draft,
+        seeds,
+        #[cfg(test)]
+        fail_after: None,
+    })
 }
 
-fn sync(dir: &OwnDir, log: &Log) -> io::Result<()> {
-    if let Some(file) = log.sync_handle() {
+/// A failed commit, by what it may have left in the file.
+#[derive(Debug)]
+pub(crate) enum Unwritten {
+    /// The file is as it was.
+    Untouched(io::Error),
+    /// The file may hold the new lines, or part of them.
+    Uncertain(io::Error),
+}
+
+pub(crate) struct Recovered {
+    pub(crate) log: Log,
+    /// The transcripts of the open agents.
+    pub(crate) contexts: BTreeMap<AgentId, Context>,
+}
+
+impl Recovery {
+    /// The posts that carry the submission, reserved or newly staged.
+    pub(crate) fn seeds(&self) -> &[(AgentId, PostId)] {
+        &self.seeds
+    }
+
+    /// Let only `bytes` of the batch reach the file.
+    #[cfg(test)]
+    pub(crate) fn fail_after(&mut self, bytes: usize) {
+        self.fail_after = Some(bytes);
+    }
+
+    /// Cut any torn tail from the scanned file and append the plan in one write,
+    /// durable on return.
+    pub(crate) fn commit(self, dir: &OwnDir) -> Result<Recovered, Unwritten> {
+        let Self {
+            mut file,
+            measured_len,
+            scanned,
+            torn,
+            draft,
+            seeds: _,
+            #[cfg(test)]
+            fail_after,
+        } = self;
+        let path = ral_core::path::shown(dir.path().join(RECORD));
+        let found = file.metadata().map_err(Unwritten::Untouched)?.len();
+        if found != measured_len {
+            return Err(Unwritten::Untouched(invalid(format!(
+                "{path} changed length after validation ({measured_len} to {found} bytes); \
+                 something else is writing it"
+            ))));
+        }
+        let uncertain = |stage, error: io::Error| Unwritten::Uncertain(failed(dir, stage, &error));
+        if torn {
+            file.set_len(scanned.end)
+                .and_then(|()| file.sync_data())
+                .map_err(|error| uncertain(RecordingStage::Sync, error))?;
+            #[cfg(any(test, feature = "test-util"))]
+            crate::crash::hit(crate::crash::Point::ResumeTruncated);
+        }
+        // No line may follow a file whose name power loss could still take.
+        dir.sync()
+            .map_err(|error| uncertain(RecordingStage::Sync, error.into()))?;
+        let _ = file
+            .seek(SeekFrom::Start(scanned.end))
+            .map_err(Unwritten::Untouched)?;
+        let batch = draft.bytes();
+        #[cfg(test)]
+        let reaching = fail_after.map_or(batch.len(), |limit| limit.min(batch.len()));
+        #[cfg(not(test))]
+        let reaching = batch.len();
+        write_through(&file, batch, reaching)
+            .map_err(|error| uncertain(RecordingStage::Append, error))?;
         file.sync_data()
-            .map_err(|error| failed(dir, RecordingStage::Sync, &error))?;
+            .map_err(|error| uncertain(RecordingStage::Sync, error))?;
+        Ok(draft.install(dir, file))
     }
-    #[cfg(any(test, feature = "test-util"))]
-    crate::crash::certified(dir, log.written().commit, log.written().end);
-    Ok(())
 }
 
-fn failed(dir: &OwnDir, stage: RecordingStage, error: &io::Error) -> io::Error {
+pub(super) fn failed(dir: &OwnDir, stage: RecordingStage, error: &io::Error) -> io::Error {
     Unavailable::Failed(Arc::new(Failure::recording(Some(dir), stage, error))).into()
 }
 
-fn maintenance(
-    agents: &mut BTreeMap<AgentId, SavedAgent>,
-    plan: &ResumePlan,
-    prepared: &BTreeMap<AgentId, Prepared>,
-    mut step: impl FnMut(&mut BTreeMap<AgentId, SavedAgent>, Step) -> io::Result<()>,
-) -> io::Result<()> {
-    for &id in plan.open.iter().rev() {
-        if let Some(removed) = reset_retirements(plan, &agents[&id]) {
-            step(agents, Step::Local(id, removed))?;
-        }
-        let context = agents[&id].context();
-        if !context.is_ready()
-            && let Some(rows) = quiesce_rows(
-                context,
-                QuiesceReason::Restarted,
-                plan.evidence.get(&id).cloned(),
-            )
-        {
-            step(agents, Step::Local(id, rows.map(LocalRow::Authored)))?;
-        }
-        for (label, next) in plan.due.get(&id).into_iter().flatten() {
-            let schedule = agents[&id]
-                .control
-                .schedules()
-                .get(label)
-                .expect("the due booking survives maintenance");
-            let due_at = timestamp(schedule.next_unix_ms);
-            let prompt = format!(
-                "[scheduled '{label}' · missed at {due_at}] {}",
-                schedule.prompt
-            );
-            step(
-                agents,
-                Step::Decide(Act::Fire {
-                    agent: id,
-                    label: label.clone(),
-                    next: *next,
-                    prompt,
-                }),
-            )?;
-        }
-        if let Some(open) = opening(
-            agents,
-            plan,
-            id,
-            prepared.get(&id).and_then(|p| p.fallback.as_deref()),
-        ) {
-            step(agents, Step::Decide(open))?;
-        }
-    }
-    Ok(())
+fn push(draft: &mut Draft, line: Line) -> io::Result<Vec<Commit>> {
+    draft.push(line).map_err(invalid)
 }
 
-fn reset_retirements(plan: &ResumePlan, agent: &SavedAgent) -> Option<NonEmpty<LocalRow>> {
-    if plan.options.resume_on_reset {
-        return None;
+fn control(draft: &Draft, id: AgentId) -> &ControlState {
+    draft.control(id).expect("a scanned agent has a state")
+}
+
+fn context(draft: &Draft, id: AgentId) -> &Context {
+    draft.context(id).expect("an open agent has a context")
+}
+
+fn parent_of(draft: &Draft, id: AgentId) -> Option<AgentId> {
+    draft.node(id)?.lineage.parent()
+}
+
+/// The close of a helper that cannot be reopened, telling a parent it owed why.
+fn closing(draft: &Draft, id: AgentId, facts: &Facts, now: u64, why: &str) -> io::Result<Line> {
+    let parent = parent_of(draft, id)
+        .ok_or_else(|| invalid(format!("cannot resume the human root {id}: {why}")))?;
+    let report = control(draft, id).mail().owes(Some(parent)).then(|| {
+        format!(
+            "{}\n[EXARCH // It could not be reopened after a restart, and is closed: {why}]",
+            restarted_notice(facts, now)
+        )
+    });
+    draft
+        .pre(id)
+        .close(id, None, Cause::Restarted, report)
+        .map(Line::Decision)
+        .map_err(invalid)
+}
+
+fn restarted_notice(facts: &Facts, now: u64) -> String {
+    notice(
+        &facts.name,
+        &Status::<()>::Failed(Cause::Restarted),
+        Duration::from_millis(now.saturating_sub(facts.last_activity)),
+    )
+}
+
+/// Without a resume on reset, a root's provider reset bookings and their
+/// pending wakeups go.
+fn retire_resets(draft: &mut Draft, options: &ResumeOptions, id: AgentId) -> io::Result<()> {
+    if options.resume_on_reset {
+        return Ok(());
     }
-    let state = &agent.control;
+    let state = control(draft, id);
     let unschedule = state
         .schedules()
         .iter()
@@ -584,23 +604,86 @@ fn reset_retirements(plan: &ResumePlan, agent: &SavedAgent) -> Option<NonEmpty<L
         .then_some(id)
     }))
     .map(|posts| LocalControl::Withdrawn { posts });
-    NonEmpty::collect(unschedule.chain(withdraw).map(LocalRow::Control))
+    let rows = NonEmpty::collect(unschedule.chain(withdraw).map(LocalRow::Control));
+    rows.map_or(Ok(()), |rows| {
+        push(draft, Line::Local { agent: id, rows }).map(drop)
+    })
 }
 
+/// Answer what the restart left of `id`'s turn unanswered.
+fn repair(draft: &mut Draft, evidence: Option<String>, id: AgentId) -> io::Result<()> {
+    let history = context(draft, id);
+    let rows = (!history.is_ready())
+        .then(|| quiesce_rows(history, QuiesceReason::Restarted, evidence))
+        .flatten();
+    rows.map_or(Ok(()), |rows| {
+        let rows = rows.map(LocalRow::Authored);
+        push(draft, Line::Local { agent: id, rows }).map(drop)
+    })
+}
+
+/// Fire each booking of `due` that no earlier line has fired or retired.
+fn fire_due(draft: &mut Draft, now: u64, id: AgentId, due: &Due) -> io::Result<()> {
+    for (label, next) in due {
+        let Some(schedule) = control(draft, id)
+            .schedules()
+            .get(label)
+            .filter(|schedule| schedule.next_unix_ms <= now)
+        else {
+            continue;
+        };
+        let prompt = format!(
+            "[scheduled '{label}' · missed at {}] {}",
+            timestamp(schedule.next_unix_ms),
+            schedule.prompt
+        );
+        let fire = draft
+            .pre(id)
+            .fire(id, label, *next, prompt)
+            .map_err(invalid)?;
+        let _ = push(draft, Line::Decision(fire))?;
+    }
+    Ok(())
+}
+
+/// Record a changed system prompt, and a root's changed model: a helper keeps
+/// the model it was recorded with.
+fn configure(draft: &mut Draft, id: AgentId, selected: &Selected, system: &str) -> io::Result<()> {
+    let model = (parent_of(draft, id).is_none()
+        && control(draft, id).model().selected() != selected)
+        .then(|| {
+            LocalRow::Control(LocalControl::ModelChanged {
+                selected: selected.clone(),
+            })
+        });
+    let system = (&**context(draft, id).system() != system).then(|| {
+        LocalRow::Authored(
+            LocalTranscript::System {
+                text: system.to_owned(),
+            }
+            .into(),
+        )
+    });
+    let rows = NonEmpty::collect(model.into_iter().chain(system));
+    rows.map_or(Ok(()), |rows| {
+        push(draft, Line::Local { agent: id, rows }).map(drop)
+    })
+}
+
+/// The opening `id` is due, if any.
 fn opening(
-    agents: &BTreeMap<AgentId, SavedAgent>,
-    plan: &ResumePlan,
+    draft: &Draft,
+    facts: &BTreeMap<AgentId, Facts>,
     id: AgentId,
-    fallback: Option<&str>,
-) -> Option<Act> {
-    let agent = &agents[&id];
-    let state = &agent.control;
+    reserved: Option<PostId>,
+    now: u64,
+) -> io::Result<Option<Decision>> {
+    let state = control(draft, id);
     let mail = state.mail();
-    let parent = agent.started.lineage.parent();
-    let reserved = reserved(plan, id, agent);
+    let parent = parent_of(draft, id);
     let (_, imported, discarded) = decision::opening_mail(state, reserved);
     if !decision::opens(state, parent, &imported, &discarded) {
-        return None;
+        return Ok(None);
     }
     let describe = |ids: &[PostId]| -> Vec<String> {
         mail.pending()
@@ -618,11 +701,10 @@ fn opening(
         }
     };
     let helpers = shown(
-        plan.open
-            .iter()
-            .copied()
-            .filter(|child| agents[child].started.lineage.parent() == Some(id))
-            .map(|child| format!("{} (agent {child})", agents[&child].started.name))
+        draft
+            .open()
+            .filter(|&child| parent_of(draft, child) == Some(id))
+            .map(|child| format!("{} (agent {child})", facts[&child].name))
             .collect(),
     );
     let bookings = shown(
@@ -633,40 +715,30 @@ fn opening(
             .collect(),
     );
     let mut text = format!(
-        "[EXARCH // Resumed at {}; last active at {}.\nSurviving helpers: {helpers}. Armed wakeups: {bookings}.\nShell bindings, cwd, background workers and pins were not restored. $EXARCH_SCRATCH is a fresh directory at the same path. Surviving host processes may still run. Old descriptors still refer to the retired objects, even after sweeping; reopening the path reaches the new directory.",
-        timestamp(plan.options.now),
-        timestamp(agent.last_activity),
+        "[EXARCH // Resumed at {}; last active at {}.\nSurviving helpers: {helpers}. Armed wakeups: {bookings}.\nShell bindings, cwd, background workers and pins were not restored. $EXARCH_SCRATCH is a fresh directory at the same path. Surviving host processes may still run. Old descriptors still refer to the retired objects, even after sweeping; reopening the path reaches the new directory.]\n",
+        timestamp(now),
+        timestamp(facts[&id].last_activity),
     );
-    if let Some(fallback) = fallback {
-        text.push('\n');
-        text.push_str(fallback);
-    }
-    text.push_str("]\n");
     if !arrived.is_empty() {
         text.push_str("\nInput received before restart:\n");
         text.push_str(&arrived.join("\n\n"));
     }
-    let status = Status::<()>::Failed(Cause::Restarted);
-    Some(Act::Open {
-        agent: id,
-        reserved,
-        note: ChatMessage::user(text),
-        rows: (!withdrawn.is_empty())
-            .then(|| {
-                Presentation::from(Forensic::SystemNote {
-                    text: format!("restart withdrew {}", withdrawn.join("; ")),
-                })
+    let rows = (!withdrawn.is_empty())
+        .then(|| {
+            Presentation::from(Forensic::SystemNote {
+                text: format!("restart withdrew {}", withdrawn.join("; ")),
             })
-            .into_iter()
-            .collect(),
-        report: mail.owes(parent).then(|| {
-            notice(
-                &agent.started.name,
-                &status,
-                Duration::from_millis(plan.options.now.saturating_sub(agent.last_activity)),
-            )
-        }),
-    })
+        })
+        .into_iter()
+        .collect();
+    let report = mail
+        .owes(parent)
+        .then(|| restarted_notice(&facts[&id], now));
+    draft
+        .pre(id)
+        .open(id, reserved, ChatMessage::user(text), rows, report)
+        .map(Some)
+        .map_err(invalid)
 }
 
 /// How an opening tells the agent of a post it imported or withdrew.
@@ -691,164 +763,6 @@ fn describe(post: &Post) -> String {
         Sender::Surface => format!("surface: {}", post.text.lines().next().unwrap_or_default()),
         Sender::Seed(SeedKind::Continue) => "stale continuation".into(),
     }
-}
-
-fn reserved(plan: &ResumePlan, id: AgentId, agent: &SavedAgent) -> Option<PostId> {
-    let (kind, text) = plan.options.seed.as_ref()?;
-    if !plan.roots.contains(&id) || (*kind == SeedKind::Prompt && plan.roots.first() != Some(&id)) {
-        return None;
-    }
-    agent.control.mail().pending().find_map(|(id, post)| {
-        (post.sender == Sender::Seed(*kind) && post.text == *text).then_some(id)
-    })
-}
-
-/// One recovery write: a local line of one agent, or a decision.
-enum Step {
-    Local(AgentId, NonEmpty<LocalRow>),
-    Decide(Act),
-}
-
-/// A decision still to be completed from the state before its line.
-enum Act {
-    Fire {
-        agent: AgentId,
-        label: String,
-        next: Option<u64>,
-        prompt: String,
-    },
-    Stage(NonEmpty<(AgentId, SeedKind, String)>),
-    Open {
-        agent: AgentId,
-        reserved: Option<PostId>,
-        note: ChatMessage,
-        rows: Vec<Presentation>,
-        report: Option<String>,
-    },
-}
-
-impl Act {
-    fn decision(self, pre: &Pre<'_>) -> Result<Decision, Refusal> {
-        match self {
-            Self::Fire {
-                agent,
-                label,
-                next,
-                prompt,
-            } => pre.fire(agent, &label, next, prompt),
-            Self::Stage(seeds) => Ok(Decision::Stage(seeds)),
-            Self::Open {
-                agent,
-                reserved,
-                note,
-                rows,
-                report,
-            } => pre.open(agent, reserved, note, rows, report),
-        }
-    }
-}
-
-impl Step {
-    /// The agent whose context checks the transcript rows of this step.
-    fn owner(&self) -> Option<AgentId> {
-        match self {
-            Self::Local(id, _) | Self::Decide(Act::Open { agent: id, .. }) => Some(*id),
-            Self::Decide(Act::Fire { .. } | Act::Stage(_)) => None,
-        }
-    }
-}
-
-fn dry_step(
-    agents: &mut BTreeMap<AgentId, SavedAgent>,
-    forest: &mut Forest,
-    written: &mut Cursor,
-    stamp: u64,
-    step: Step,
-) -> io::Result<()> {
-    let number = written
-        .commit
-        .checked_add(1)
-        .ok_or_else(|| invalid("run line number overflow"))?;
-    let states: BTreeMap<_, _> = agents
-        .iter()
-        .map(|(id, agent)| (*id, &agent.control))
-        .collect();
-    let pre = Pre {
-        number,
-        stamp,
-        forest,
-        states,
-        context: step.owner().and_then(|id| agents[&id].context.as_ref()),
-    };
-    let line = match step {
-        Step::Local(agent, rows) => Line::Local { agent, rows },
-        Step::Decide(act) => Line::Decision(act.decision(&pre).map_err(invalid)?),
-    };
-    let stepped = line.apply(&pre).map_err(invalid)?;
-    for (id, control) in stepped.touched {
-        agents
-            .get_mut(&id)
-            .expect("recovery touches a known agent")
-            .control = control;
-    }
-    for (index, (id, value)) in line.project().into_iter().enumerate() {
-        let locus = Locus {
-            seq: Seq::new(number, index),
-            bytes: 0..0,
-            sum: Sum::of(&[]),
-        };
-        let row = Recorded::new(id, locus, stamp, value);
-        let agent = agents.get_mut(&id).expect("recovery touches a known agent");
-        let context = agent.context.as_mut().expect("an open agent has a context");
-        fold_transcripts(context, [&row], None).map_err(invalid)?;
-    }
-    forest.install(stepped.delta);
-    written.commit = number;
-    Ok(())
-}
-
-fn real_step(
-    agents: &mut BTreeMap<AgentId, SavedAgent>,
-    log: &mut Log,
-    stamp: u64,
-    step: Step,
-) -> io::Result<()> {
-    let owner = step.owner();
-    #[cfg(any(test, feature = "test-util"))]
-    let cut = match &step {
-        Step::Decide(Act::Open { .. }) => Some(crate::crash::Point::ResumeOpenedOne),
-        Step::Decide(Act::Fire { .. }) => Some(crate::crash::Point::FireCommitted),
-        Step::Local(..) | Step::Decide(Act::Stage(_)) => None,
-    };
-    let context = owner.and_then(|id| {
-        let agent = agents.get_mut(&id).expect("recovery touches a known agent");
-        agent.context.as_mut()
-    });
-    let line = match step {
-        Step::Local(agent, rows) => Line::Local { agent, rows },
-        Step::Decide(act) => Line::Decision(
-            act.decision(&log.pre(stamp, context.as_deref()))
-                .map_err(invalid)?,
-        ),
-    };
-    let appended = log.append(line, context, stamp);
-    let _ = appended.map_err(|error| match error {
-        AppendError::Refused(refusal) => invalid(refusal),
-        AppendError::Failed(error) => {
-            let dir = log.dir().expect("a reopened log has a directory");
-            failed(dir, RecordingStage::Append, &error)
-        }
-        AppendError::Broken => io::Error::other("the run log is broken by an earlier failed write"),
-    })?;
-    for (&id, agent) in agents {
-        let state = log.control(id).expect("the ledger holds every saved agent");
-        agent.control.clone_from(state);
-    }
-    #[cfg(any(test, feature = "test-util"))]
-    if let Some(cut) = cut {
-        crate::crash::hit(cut);
-    }
-    Ok(())
 }
 
 fn timestamp(ms: u64) -> String {

@@ -41,7 +41,7 @@ pub(crate) use emitter::{FleetBus, Publisher, UsageMeter};
 pub(crate) use lease::Lease;
 pub(crate) use mailbox::{
     AgentIdentity, AgentMailbox, DismissError, Hand, Input, Next, RebindRequest, ScheduleBookError,
-    StopAttempt, Then, Unit, WeakAgentAddress, stage,
+    StopAttempt, Then, Unit, WeakAgentAddress,
 };
 pub(crate) use post::{AgentMessage, surface_notice};
 pub(crate) use run::Run;
