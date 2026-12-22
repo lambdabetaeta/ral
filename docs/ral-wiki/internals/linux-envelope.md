@@ -67,6 +67,6 @@ A deny that would hide `/proc`, through which bwrap execs the trampoline, is ref
 
 ## Pinned by
 
-`linux/tests/render.rs`: `every_bind_is_a_handle_by_slot_in_layer_order`, `a_bind_is_opened_for_each_name_no_other_bind_shows`, `a_write_through_a_link_is_masked_at_both_its_names`, `a_host_that_refuses_dev_gets_the_same_shape_by_hand`, `a_restricted_wrapper_shows_the_gpu_only_where_left_on`, `sys_is_narrowed_to_what_sizes_a_program_and_the_cgroup_tree_is_the_payloads`; spawning (`linux/tests/spawn.rs`): `a_confined_program_reads_its_own_cgroup_and_none_of_the_hosts_interfaces`, `the_by_hand_dev_reaches_no_host_terminal`.
+`linux/tests/render.rs`: `every_bind_is_a_handle_by_slot_in_layer_order`, `a_bind_is_opened_for_each_name_no_other_bind_shows`, `a_deny_is_masked_at_each_name_that_shows_its_object`, `a_host_that_refuses_dev_gets_the_same_shape_by_hand`, `a_restricted_wrapper_shows_the_gpu_only_where_left_on`, `sys_is_narrowed_to_what_sizes_a_program_and_the_cgroup_tree_is_the_payloads`; spawning (`linux/tests/spawn.rs`): `the_envelope_shows_a_payload_its_own_processes_and_cgroup`, `the_by_hand_dev_reaches_no_host_terminal`.
 
 See also [[map/core/sandbox|sandbox]], [[design/two-enforcers|two-enforcers]].

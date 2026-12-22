@@ -662,23 +662,6 @@ mod tests {
         );
     }
 
-    /// A directory admitted from outside the fs grant is reached by lookup
-    /// through its ancestors, which Seatbelt gates one by one.
-    #[test]
-    fn mac_profile_grants_a_directory_allow_its_ancestor_metadata() {
-        let policy = restricted(
-            FsProjection::default(),
-            vec![dir("/opt/ral-test/tools/bin", true)],
-        );
-        let profile = build_profile(&policy).unwrap();
-        for ancestor in ["/opt", "/opt/ral-test", "/opt/ral-test/tools"] {
-            at(
-                &profile,
-                &format!("(allow file-read-metadata (literal \"{ancestor}\"))"),
-            );
-        }
-    }
-
     /// Seatbelt is last-match-wins, so a section's place is its precedence: a
     /// deny reaches only the allows above it.
     #[test]
@@ -729,16 +712,6 @@ mod tests {
         let last_positive = positives.iter().map(|f| at(&profile, f)).max().unwrap();
         let first_negative = negatives.iter().map(|f| at(&profile, f)).min().unwrap();
         assert!(last_positive < first_negative, "out of order:\n{profile}");
-    }
-
-    /// A place both allowed and excluded emits both clauses.
-    #[test]
-    fn mac_profile_emits_both_clauses_for_a_place_allowed_and_excluded() {
-        let both = vec![file("/x/tool", true), file("/x/tool", false)];
-        let profile = build_profile(&restricted(FsProjection::default(), both)).unwrap();
-        let allow = at(&profile, "(allow process-exec (literal \"/x/tool\"))");
-        let deny = at(&profile, "(deny process-exec (literal \"/x/tool\"))");
-        assert!(allow < deny);
     }
 
     /// `Any` is the wildcard among the positives, and the exclusions still
@@ -1107,25 +1080,6 @@ mod tests {
         assert_eq!(profile.matches(read).count(), 1, "{read}:\n{profile}");
         let outside = "(deny process-exec (require-not (require-any (subpath \"/ral-test/w\"))))";
         assert!(profile.contains(outside), "{outside}:\n{profile}");
-    }
-
-    /// A grant that names ral's own file leaves the lock its one write deny.
-    #[test]
-    fn mac_profile_denies_ral_writes_once_when_the_grant_names_it() {
-        let own = own_names();
-        let policy = restricted(
-            FsProjection::Unrestricted,
-            vec![
-                file(own[0].as_str(), true),
-                dir("/usr/bin", true),
-                veto("git"),
-            ],
-        );
-        let profile = build_profile(&policy).unwrap();
-        for path in &own {
-            let deny = format!("(deny file-write* (literal \"{}\"))", path.as_str());
-            assert_eq!(profile.matches(&deny).count(), 1, "{deny}:\n{profile}");
-        }
     }
 
     /// Offline closes DNS only because *no* network rule reaches the

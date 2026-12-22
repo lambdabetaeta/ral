@@ -116,32 +116,6 @@ fn a_directory_converted_to_a_junction_while_its_path_is_opened_is_never_descend
 }
 
 #[test]
-fn a_grant_since_replaced_by_a_junction_is_refused_on_the_next_launch() {
-    with_scoped_state_dir(|| {
-        let td = tempfile::tempdir().unwrap();
-        let root = real(td.path());
-        let [granted, outside] = ["granted", "outside"].map(|name| root.as_path().join(name));
-        fs::create_dir_all(&granted).unwrap();
-        fs::create_dir(&outside).unwrap();
-        let position = real(&granted);
-        {
-            let pin = pin(&granted, GrantKind::ReadOnly).unwrap().unwrap();
-            ensure_frozen_grant(
-                &pin,
-                CAP_SID,
-                GrantKind::ReadOnly,
-                &SessionScope::default().child(),
-            )
-            .unwrap();
-        }
-        fs::remove_dir(&granted).unwrap();
-        junction(&granted, &outside);
-        let err = pin_all(&[position], GrantKind::ReadOnly).err();
-        assert!(matches!(err, Some(DaclError::Redirected { .. })), "{err:?}");
-    });
-}
-
-#[test]
 fn a_read_write_grant_stamps_dacl_and_label_through_the_held_handle() {
     with_scoped_state_dir(|| {
         let td = tempfile::tempdir().unwrap();

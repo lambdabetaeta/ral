@@ -9,7 +9,7 @@ Support exists only so that what the guard admitted can start. If it outranked a
 ## Where
 
 - `live_support` computes the carriers of the launched file and of every allowed file, and on Linux the linkers, less every covered file (`core/src/authority/sandbox/projection.rs`); `KernelRules::with_support` joins them as allowances (`core/src/authority/policy/exec.rs`).
-- Pinned by `the_kernel_rules_are_the_table_joined_with_its_support` and `support_whose_name_is_vetoed_is_both_to_the_kernel` (`core/src/authority/policy/exec.rs`).
+- Pinned by `the_kernel_rules_are_the_table_joined_with_its_support` (`core/src/authority/policy/exec.rs`) and `support_carries_no_interpreter_an_exclusion_covers` (`core/src/authority/sandbox/projection.rs`).
 
 ## See also
 

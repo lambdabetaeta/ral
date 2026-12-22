@@ -524,7 +524,7 @@ impl Launch {
     }
 
     /// The command, for a test that reads its argv.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn command(&self) -> &std::process::Command {
         &self.cmd
     }

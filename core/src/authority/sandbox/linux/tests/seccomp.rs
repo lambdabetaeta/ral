@@ -17,8 +17,8 @@ fn a_mount_inside_the_wrapper_is_killed() {
         eprintln!("skipping: no `mount` on this host's PATH");
         return;
     }
-    let policy = exec_policy(ExecProjection::Unrestricted);
-    let Some(env) = live_wrapper(&policy) else {
+    let policy = unrestricted();
+    let Some(env) = live_wrapper() else {
         return;
     };
     let out = run_confined(
@@ -44,8 +44,8 @@ fn a_user_namespace_is_refused_not_killed() {
         eprintln!("skipping: no `unshare` on this host's PATH");
         return;
     }
-    let policy = exec_policy(ExecProjection::Unrestricted);
-    let Some(env) = live_wrapper(&policy) else {
+    let policy = unrestricted();
+    let Some(env) = live_wrapper() else {
         return;
     };
     let out = run_confined(&env, &policy, "unshare -U true 2>&1; echo RC=$?").expect("spawn bwrap");
@@ -72,7 +72,7 @@ fn a_confined_program_killed_by_the_deny_set_is_hinted() {
         eprintln!("skipping: no `mount` on this host's PATH");
         return;
     }
-    if live_wrapper(&exec_policy(ExecProjection::Unrestricted)).is_none() {
+    if live_wrapper().is_none() {
         return;
     }
     let settled = start_granted("exec mount -t tmpfs none /tmp", Started::collect);
@@ -96,8 +96,8 @@ fn a_confined_ptrace_is_killed_and_named() {
         eprintln!("skipping: no `strace` on this host's PATH");
         return;
     }
-    let policy = exec_policy(ExecProjection::Unrestricted);
-    let Some(env) = live_wrapper(&policy) else {
+    let policy = unrestricted();
+    let Some(env) = live_wrapper() else {
         return;
     };
     let out = run_confined(

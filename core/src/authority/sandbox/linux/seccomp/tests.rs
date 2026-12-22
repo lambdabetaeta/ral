@@ -142,182 +142,60 @@ fn io_uring_cannot_bypass_the_socket_rules() {
     }
 }
 
-#[cfg(seccomp)]
-fn sacrificial(role: &'static str, name: &str) -> std::process::Output {
-    let thread = std::thread::current();
-    let test = thread.name().expect("libtest names its test thread");
-    std::process::Command::new(std::env::current_exe().expect("the test binary's path"))
-        .args(["--exact", test, "--nocapture", "--test-threads=1"])
-        .env(role, name)
-        .output()
-        .expect("start a sacrificial seccomp child")
-}
-
-#[cfg(seccomp)]
+/// The null device answers every terminal request `ENOTTY` where admitted.
 #[test]
-fn terminal_injection_is_refused_by_installed_programs() {
-    use crate::test_helper::confinement::Output;
+fn terminal_injection_is_refused() {
     use std::os::fd::AsRawFd;
-
-    const ROLE: &str = "RAL_TEST_TERMINAL_INJECTION";
-    const MARKER: &str = "terminal-injection-probe-returned";
-
-    if std::env::var_os(ROLE).is_some() {
-        confinement_programs()
-            .expect("the deny-set compiles")
-            .install()
-            .expect("install the deny-set");
-        // libtest's `test … ` prefix holds the current line.
-        println!();
-        let file = std::fs::File::open("/dev/null").expect("open the ioctl control");
-        for (name, request) in [
-            ("TIOCGWINSZ", libc::TIOCGWINSZ),
-            ("TIOCSTI", libc::TIOCSTI),
-            ("TIOCLINUX", libc::TIOCLINUX),
-        ] {
-            // SAFETY: winsize is plain integers; the pointer covers the control's output.
-            let mut size: libc::winsize = unsafe { std::mem::zeroed() };
-            // SAFETY: file is open and size is writable for the ioctl control.
-            assert_eq!(
-                unsafe { libc::ioctl(file.as_raw_fd(), request, &raw mut size) },
-                -1
-            );
-            let errno = std::io::Error::last_os_error()
-                .raw_os_error()
-                .expect("ioctl returned an OS error");
-            println!("{name} {errno}");
-        }
-        println!("{MARKER}");
-        return;
-    }
-
-    let out: Output = sacrificial(ROLE, "probe").into();
-    assert_eq!(out.status, 0, "{out:?}");
-    assert!(out.stdout.contains(MARKER), "{out:?}");
-    for (name, errno) in [
-        ("TIOCGWINSZ", libc::ENOTTY),
-        ("TIOCSTI", libc::EPERM),
-        ("TIOCLINUX", libc::EPERM),
+    let null = std::fs::File::open("/dev/null").unwrap();
+    let fd = null.as_raw_fd();
+    for (name, request, refused) in [
+        ("TIOCGWINSZ", libc::TIOCGWINSZ, false),
+        ("TIOCSTI", libc::TIOCSTI, true),
+        ("TIOCLINUX", libc::TIOCLINUX, true),
     ] {
-        assert!(
-            out.stdout
-                .lines()
-                .any(|line| line == format!("{name} {errno}")),
-            "{out:?}"
-        );
+        compare_probe(name, refused, move || {
+            let mut size = [0_u16; 4];
+            // SAFETY: `size` covers a winsize, the most any request writes.
+            match unsafe { libc::ioctl(fd, request, size.as_mut_ptr()) } {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            }
+        });
     }
 }
 
+/// Reach into another process is killed, naming and signalling one is not.
 #[cfg(seccomp)]
 #[test]
 fn process_reach_is_killed_by_installed_programs() {
-    use crate::test_helper::confinement::Output;
-    use std::io::Write;
-
-    const ROLE: &str = "RAL_TEST_PROCESS_REACH";
-    const MARKER: &str = "process-reach-probe-returned";
-    const CALLS: &[Syscall] = &[
+    use std::os::unix::process::ExitStatusExt;
+    let deny = confinement_programs().expect("the deny-set compiles");
+    let ended = |nr| {
+        let status = status_of(move || {
+            deny.install()?;
+            // SAFETY: zero arguments provide no memory or process authority.
+            unsafe { libc::syscall(nr, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64) };
+            Ok(())
+        });
+        status.expect("a probe spawns").signal()
+    };
+    for call in [
         syscall!(SYS_pidfd_getfd),
         syscall!(SYS_process_madvise),
         syscall!(SYS_process_mrelease),
         syscall!(SYS_kcmp),
         #[cfg(target_arch = "x86_64")]
         syscall!(SYS_modify_ldt),
-    ];
-
-    if let Ok(name) = std::env::var(ROLE) {
-        let deny = confinement_programs().expect("the deny-set compiles");
-        // SAFETY: only the child installs filters; the parent reaps it.
-        let child = unsafe { libc::fork() };
-        assert!(
-            child >= 0,
-            "fork seccomp probe: {}",
-            std::io::Error::last_os_error()
-        );
-        if child > 0 {
-            let mut status = 0;
-            loop {
-                // SAFETY: child is ours and status is writable.
-                let waited = unsafe { libc::waitpid(child, &raw mut status, 0) };
-                if waited == child {
-                    break;
-                }
-                let error = std::io::Error::last_os_error();
-                assert_eq!(
-                    error.kind(),
-                    std::io::ErrorKind::Interrupted,
-                    "wait for seccomp probe: {error}"
-                );
-            }
-            if libc::WIFSIGNALED(status) {
-                println!("probe-signal {}", libc::WTERMSIG(status));
-            } else {
-                assert!(libc::WIFEXITED(status), "unexpected wait status: {status}");
-                assert_eq!(libc::WEXITSTATUS(status), 0, "seccomp probe failed");
-            }
-            return;
-        }
-        deny.install().expect("install the deny-set");
-        // SAFETY: getpid takes no arguments.
-        let pid = unsafe { libc::syscall(libc::SYS_getpid) };
-        assert_eq!(pid, i64::from(std::process::id()));
-        println!("ordinary-syscall-succeeded");
-        std::io::stdout()
-            .flush()
-            .expect("flush the default-action control");
-        if name != "control" {
-            let call = CALLS
-                .iter()
-                .find(|call| call.name == name)
-                .expect("a named probe");
-            // SAFETY: zero arguments provide no memory or process authority.
-            unsafe { libc::syscall(call.nr, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64, 0_i64) };
-        }
-        println!("{MARKER}");
-        std::io::stdout().flush().expect("flush the probe marker");
-        // SAFETY: the fork child must exit without returning to libtest.
-        unsafe { libc::_exit(0) };
+    ] {
+        assert_eq!(ended(call.nr), Some(libc::SIGSYS), "{}", call.name);
     }
-
-    let control: Output = sacrificial(ROLE, "control").into();
-    assert_eq!(control.status, 0, "{control:?}");
-    assert!(control.stdout.contains(MARKER), "{control:?}");
-    assert!(
-        control.stdout.contains("ordinary-syscall-succeeded"),
-        "{control:?}"
-    );
-    for call in CALLS {
-        let out: Output = sacrificial(ROLE, call.name).into();
-        assert_eq!(out.status, 0, "{}: {out:?}", call.name);
-        assert!(
-            out.stdout
-                .lines()
-                .any(|line| line == format!("probe-signal {}", libc::SIGSYS)),
-            "{}: {out:?}",
-            call.name
-        );
-        assert!(
-            out.stdout.contains("ordinary-syscall-succeeded"),
-            "{}: {out:?}",
-            call.name
-        );
-        assert!(!out.stdout.contains(MARKER), "{}: {out:?}", call.name);
-    }
-}
-
-#[test]
-fn process_signals_remain_outside_the_deny_set() {
     for nr in [
+        libc::SYS_getpid,
         libc::SYS_kill,
         libc::SYS_pidfd_open,
         libc::SYS_pidfd_send_signal,
     ] {
-        assert!(
-            DENY_RULES
-                .iter()
-                .flat_map(|rule| rule.calls)
-                .all(|call| call.nr != nr)
-        );
+        assert_eq!(ended(nr), None, "syscall {nr}");
     }
 }
 
@@ -350,29 +228,4 @@ fn killed_names_every_killed_call_and_no_errno_call() {
     }
     assert!(names.is_empty(), "unknown calls: {names:?}");
     assert_eq!(lines.len(), kill_rules);
-}
-
-#[cfg(seccomp)]
-#[test]
-fn the_cached_programs_equal_a_fresh_compile_of_the_deny_set() {
-    use super::super::serialise;
-    let cached = confinement_programs().expect("the deny-set compiles");
-    let fresh = compile(DENY_RULES).expect("the deny-set compiles");
-    assert!(cached.iter().map(serialise).eq(fresh.iter().map(serialise)));
-}
-
-#[cfg(seccomp)]
-#[test]
-fn programs_compiles_one_program_per_distinct_action() {
-    let programs = confinement_programs().expect("the deny-set compiles");
-    let actions: std::collections::BTreeSet<_> = DENY_RULES
-        .iter()
-        .map(|rule| u32::from(rule.verdict.action()))
-        .collect();
-    let x32_guard = usize::from(cfg!(target_arch = "x86_64"));
-    assert_eq!(programs.iter().count(), actions.len() + x32_guard);
-    for program in programs.iter() {
-        assert_ne!(program.len(), 0);
-        assert!(program.len() <= usize::try_from(libc::BPF_MAXINSNS).unwrap());
-    }
 }

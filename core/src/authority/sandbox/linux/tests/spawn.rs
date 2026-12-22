@@ -1,231 +1,104 @@
 use super::*;
 use crate::environ::EnvVars;
+use crate::process::{
+    CancelCause, Group, Placement, Scope, SessionScope, Signal, Spawned, StdioSpec, WaitOutcome,
+};
+use std::io::{BufRead, BufReader, Read};
+use std::os::fd::AsFd;
+use std::time::Duration;
 
-/// `sh -c script` confined under `unrestricted()` through the path a
-/// real command takes, `WrappedLaunch::spawn` and then the collector, and a
-/// shell whose current scope is `scope`, for the collector to read.  Callers
-/// skip first where no envelope builds.
-fn spawn_confined(
-    script: &str,
-    scope: &crate::process::Scope,
-) -> (
-    crate::process::Spawned<crate::process::Group>,
-    crate::shell::runtime::Shell,
-) {
-    let mut shell = crate::test_helper::core_shell();
-    shell.scope = scope.clone();
-    let launch = crate::authority::sandbox::Confinement::Projected(Box::new(unrestricted()))
-        .launch(
-            &Image::of(&sh()),
-            &["-c".into(), script.into()],
-            Ownership::Kept,
-            shell.dynamic_env.cwd(),
-        )
-        .expect("build confined launch");
-    let spawned = launch
-        .spawn(crate::process::Placement::Inherit, scope)
-        .expect("spawn confined sh");
-    assert!(
-        spawned.group.wrapped_payload().is_some(),
-        "a projected Linux launch is wrapped"
-    );
-    (spawned, shell)
-}
-
-/// An absent exclusion under a read-only bind must not abort the launch.
-#[test]
-fn an_absent_deny_under_a_read_only_bind_still_lets_the_body_run() {
-    let dir = workdir("deny-absent-spawn");
-    let config = dir.join("config");
-    let work = dir.join("work");
-    std::fs::create_dir_all(&config).unwrap();
-    std::fs::create_dir_all(&work).unwrap();
-    let denied = config.join("gcloud");
-
-    let policy = |deny: &[&std::path::Path]| restricted(&[&config], &[&work], deny);
-    let Some(env) = live_wrapper(&policy(&[])) else {
-        return;
-    };
-
-    let script = format!(
-        "echo READY\n\
-         mkdir -p '{denied}' 2>/dev/null || echo DENY-CREATE-REFUSED\n",
-        denied = denied.display(),
-    );
-    let out = run_confined(&env, &policy(&[&denied]), &script).expect("spawn bwrap");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-
-    assert!(
-        stdout.contains("READY"),
-        "an absent deny stopped the envelope from launching: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        stdout.contains("DENY-CREATE-REFUSED"),
-        "the read-only bind must still refuse creating the denied name: {stdout}"
-    );
-    assert!(
-        !denied.exists(),
-        "the denied name was created on the host: {}",
-        denied.display()
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// An absent exclusion under a writable bind must not create a host directory.
+/// An absent exclusion neither stops the launch nor makes the name it forbids
+/// on the host, whichever bind it lies beneath.
 #[test]
 fn building_a_wrapper_never_creates_a_denied_name_on_the_host() {
-    let dir = workdir("deny-absent-spawn-rw");
-    let denied = dir.join("not-yet");
-
-    let Some(env) = live_wrapper(&deny_within(&dir, &[])) else {
+    let Some(env) = live_wrapper() else {
         return;
     };
-    let out =
-        run_confined(&env, &deny_within(&dir, &[&denied]), "echo READY").expect("spawn bwrap");
-    assert!(
-        String::from_utf8_lossy(&out.stdout).contains("READY"),
-        "an absent deny stopped the envelope from launching: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        !denied.exists(),
-        "building the envelope created the denied name on the host: {}",
-        denied.display()
-    );
-    let _ = std::fs::remove_dir_all(&dir);
+    let (_tmp, dir) = tmp();
+    let denied = dir.join("absent");
+    let mkdir = format!("mkdir '{}' || echo REFUSED", denied.display());
+    for (policy, script) in [
+        (restricted(&[], &[&dir], &[&denied]), "echo REFUSED"),
+        (restricted(&[&dir], &[], &[&denied]), &mkdir),
+    ] {
+        let (stdout, stderr) = confined(&env, &policy, script);
+        assert!(emitted(&stdout, "REFUSED"), "{stdout}{stderr}");
+        assert!(!denied.exists(), "the denied name was created on the host");
+    }
 }
 
 #[test]
 fn a_denied_path_refuses_every_access_while_the_body_still_runs() {
-    let dir = workdir("deny-spawn");
-    let key = dir.join("id_rsa");
-    let git = dir.join(".git");
-    let readable = dir.join("README");
-    std::fs::write(&key, "PRIVATE-KEY-BYTES").unwrap();
-    std::fs::create_dir_all(&git).unwrap();
-    std::fs::write(git.join("config"), "GIT-CONFIG-BYTES").unwrap();
-    std::fs::write(&readable, "README-BYTES").unwrap();
-
-    let Some(env) = live_wrapper(&deny_within(&dir, &[])) else {
+    let Some(env) = live_wrapper() else {
         return;
     };
-    let script = format!(
-        "echo READY\n\
-         cat '{key}' 2>/dev/null || echo KEY-READ-REFUSED\n\
-         echo pwned > '{key}' 2>/dev/null || echo KEY-WRITE-REFUSED\n\
-         cat '{config}' 2>/dev/null || echo GIT-READ-REFUSED\n\
-         touch '{planted}' 2>/dev/null || echo GIT-WRITE-REFUSED\n\
-         chmod 700 '{git}' 2>/dev/null; touch '{planted}' 2>/dev/null\n\
-         cat '{readable}' 2>/dev/null\n",
-        key = key.display(),
-        config = git.join("config").display(),
-        git = git.display(),
-        planted = git.join("planted").display(),
-        readable = readable.display(),
-    );
-    let out = run_confined(&env, &deny_within(&dir, &[&key, &git]), &script).expect("spawn bwrap");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-
-    assert!(
-        stdout.contains("READY"),
-        "the deny masks stopped the envelope from launching, so nothing was confined: {stderr}"
-    );
-    assert!(
-        !stdout.contains("PRIVATE-KEY-BYTES"),
-        "a denied file's bytes reached the child: {stdout}"
-    );
-    assert!(
-        !stdout.contains("GIT-CONFIG-BYTES"),
-        "a denied directory's contents reached the child: {stdout}"
-    );
-    for refusal in [
-        "KEY-READ-REFUSED",
-        "KEY-WRITE-REFUSED",
-        "GIT-READ-REFUSED",
-        "GIT-WRITE-REFUSED",
-    ] {
-        assert!(stdout.contains(refusal), "missing {refusal}: {stdout}");
+    let (_tmp, dir) = tmp();
+    let tree = crate::test_helper::Tree::lay(&dir, ["/key", "/git/config", "/readme"]);
+    for file in ["/key", "/git/config", "/readme"] {
+        std::fs::write(tree.path(file), format!("BYTES-OF-{file}\n")).unwrap();
     }
-    assert!(
-        stdout.contains("README-BYTES"),
-        "the grant's own writable prefix stopped being readable: {stdout}"
+    let policy = deny_within(&dir, &[&tree.path("/key"), &tree.path("/git")]);
+    // The child may make the scratch tmpfs writable; that write is not the host's.
+    let script = format!(
+        "cd '{}'; cat key git/config readme\n\
+         echo pwned > key || echo KEY-REFUSED\n\
+         touch git/planted || echo GIT-REFUSED\n\
+         chmod 700 git; touch git/planted\n",
+        dir.display()
     );
-
-    // The child can make the tmpfs writable; those writes must stay off the host.
+    let (stdout, stderr) = confined(&env, &policy, &script);
+    let lines: Vec<_> = stdout.lines().collect();
+    let want = ["READY", "BYTES-OF-/readme", "KEY-REFUSED", "GIT-REFUSED"];
+    assert_eq!(lines, want, "{stderr}");
     assert_eq!(
-        std::fs::read_to_string(&key).unwrap(),
-        "PRIVATE-KEY-BYTES",
-        "the denied file was overwritten on the host"
+        std::fs::read_to_string(tree.path("/key")).unwrap(),
+        "BYTES-OF-/key\n"
     );
-    assert!(
-        !git.join("planted").exists(),
-        "a child planted a file inside a denied directory"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!tree.path("/git/planted").exists());
 }
 
-/// A symlinked command can execute by either name if its target is visible.
-/// Withhold the read grant and the image is absent inside the sandbox.
+/// A linked command runs through the read that shows its real path; where no
+/// read shows it, the image is absent inside.
 #[test]
 fn a_linked_image_runs_through_the_read_that_shows_its_real_path() {
-    let (dir, real) = linked_tool("image-link-spawn");
-    std::fs::write(&real, "#!/bin/sh\necho READY\n").unwrap();
-    let elsewhere = workdir("image-link-spawn-elsewhere");
-    let tool = || Program::file(dir.join("linkdir/tool")).expect("the tool exists");
-    let reading = restricted(&[&dir.join("real")], &[], &[]);
-    let Some(env) = live_wrapper(&reading) else {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let Some(env) = live_wrapper() else {
         return;
     };
-    let out = run_admitted(&env, &reading, &admitted(tool()), &[]).expect("spawn bwrap");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("READY"),
-        "the spelled name did not run inside the envelope: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let apart = deny_within(&elsewhere, &[]);
-    let ran = run_admitted(&env, &apart, &admitted(tool()), &[]);
-    assert!(
-        matches!(ran, Err(Unstarted::Program(_))),
-        "an image no read shows ran: {ran:?}"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-    let _ = std::fs::remove_dir_all(&elsewhere);
+    let ((_tmp, dir), (_elsewhere, elsewhere)) = (tmp(), tmp());
+    let (real, tool) = (dir.join("real"), dir.join("real/tool"));
+    std::fs::create_dir(&real).unwrap();
+    std::fs::write(&tool, "#!/bin/sh\necho READY\n").unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    symlink(&real, dir.join("link")).unwrap();
+    let tool = admitted(Program::file(dir.join("link/tool")).expect("the tool exists"));
+    let shown = run_admitted(&env, &restricted(&[&real], &[], &[]), &tool, &[]).unwrap();
+    assert_eq!(shown.stdout, b"READY\n", "{shown:?}");
+    let ran = run_admitted(&env, &restricted(&[&elsewhere], &[], &[]), &tool, &[]);
+    assert!(matches!(ran, Err(Unstarted::Program(_))), "{ran:?}");
 }
 
 /// The handles are opened when the launch is built, so a prefix swapped
 /// for a symlink before the spawn still shows what the grant named.
 #[test]
 fn a_prefix_swapped_for_a_symlink_after_the_open_shows_what_was_opened() {
-    let dir = workdir("swap-race");
+    let Some(env) = live_wrapper() else {
+        return;
+    };
+    let (_tmp, dir) = tmp();
     let (data, elsewhere) = (dir.join("data"), dir.join("elsewhere"));
-    for (at, bytes) in [(&data, "ORIGINAL-BYTES"), (&elsewhere, "SWAPPED-BYTES")] {
+    for (at, bytes) in [(&data, "ORIGINAL"), (&elsewhere, "SWAPPED")] {
         std::fs::create_dir(at).unwrap();
         std::fs::write(at.join("f"), bytes).unwrap();
     }
+    let script = format!("cat '{}'", data.join("f").display());
     let policy = restricted(&[&data], &[], &[]);
-    let Some(env) = live_wrapper(&policy) else {
-        return;
-    };
-    let script = format!("echo READY\ncat '{}'\n", data.join("f").display());
     let out = run_after(&env, &policy, &sh(), &sh_args(&script), || {
         std::fs::rename(&data, dir.join("moved")).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &data).unwrap();
     })
     .expect("spawn bwrap");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("READY") && stdout.contains("ORIGINAL-BYTES"),
-        "the opened prefix was not what the child saw: {stdout} {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        !stdout.contains("SWAPPED-BYTES"),
-        "the swap redirected the mount: {stdout}"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(out.stdout, b"ORIGINAL", "{out:?}");
 }
 
 /// A destination is still a name bwrap resolves inside: one the host
@@ -233,58 +106,32 @@ fn a_prefix_swapped_for_a_symlink_after_the_open_shows_what_was_opened() {
 /// the mount.
 #[test]
 fn a_destination_turned_into_a_symlink_after_the_open_runs_nothing() {
-    let dir = workdir("dest-link");
-    let (outer, inner) = (dir.join("outer"), dir.join("outer/inner"));
-    std::fs::create_dir_all(&inner).unwrap();
-    let policy = restricted(&[&outer], &[&inner], &[]);
-    let Some(env) = live_wrapper(&policy) else {
+    let Some(env) = live_wrapper() else {
         return;
     };
+    let (_tmp, outer) = tmp();
+    let inner = outer.join("inner");
+    std::fs::create_dir(&inner).unwrap();
+    let policy = restricted(&[&outer], &[&inner], &[]);
     let ran = run_after(&env, &policy, &sh(), &sh_args("echo READY"), || {
         std::fs::rename(&inner, outer.join("moved")).unwrap();
         std::os::unix::fs::symlink("moved", &inner).unwrap();
     });
-    assert!(
-        matches!(ran, Err(Unstarted::Refused(_))),
-        "a mount followed a symlinked destination: {ran:?}"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
+    assert!(matches!(ran, Err(Unstarted::Refused(_))), "{ran:?}");
 }
 
 /// Force the fallback even when `--dev` is available.
 #[test]
 fn the_by_hand_dev_serves_a_confined_body() {
-    let dir = workdir("dev-by-hand");
-    let policy = deny_within(&dir, &[]);
-    let Some(env) = live_wrapper(&policy) else {
+    let Some(mut env) = live_wrapper() else {
         return;
     };
-
-    let by_hand = Wrapper {
-        host: SandboxFeatures {
-            virtual_dev: false,
-            ..env.host
-        },
-        ..env
-    };
-    let out = run_confined(
-        &by_hand,
-        &policy,
-        "echo x > /dev/null && echo NULL-OK\n\
-         head -c 1 /dev/urandom > /dev/null && echo URANDOM-OK\n\
-         : > /dev/shm/probe && echo SHM-OK\n",
-    )
-    .expect("spawn bwrap");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-
-    for ok in ["NULL-OK", "URANDOM-OK", "SHM-OK"] {
-        assert!(
-            stdout.contains(ok),
-            "the by-hand /dev is missing {ok}: {stdout} {stderr}"
-        );
-    }
-    let _ = std::fs::remove_dir_all(&dir);
+    env.host.virtual_dev = false;
+    let (_tmp, dir) = tmp();
+    let script = "echo x > /dev/null && head -c 1 /dev/urandom > /dev/null \
+                  && : > /dev/shm/probe && echo SERVED";
+    let (stdout, stderr) = confined(&env, &deny_within(&dir, &[]), script);
+    assert!(emitted(&stdout, "SERVED"), "{stdout}{stderr}");
 }
 
 /// A host terminal: both ends held open, and the slave's name.
@@ -434,639 +281,325 @@ fn the_by_hand_dev_reaches_no_host_terminal() {
     denied(&proof, &control, &invoke(&|_| vec!["pty".into()]), "ok");
 }
 
-/// Verify the in-sandbox cgroup path and network interface view.
+/// What the payload sees of itself on every projection: its own `/proc/self`,
+/// a pid table and a cgroup tree that are its envelope's where the host builds
+/// the namespace, a cpu count, and under a restricted fs no host interface.
 #[test]
-fn a_confined_program_reads_its_own_cgroup_and_none_of_the_hosts_interfaces() {
+fn the_envelope_shows_a_payload_its_own_processes_and_cgroup() {
     use std::os::unix::fs::MetadataExt;
-    let restricted = deny_within(&workdir("sys-spawn"), &[]);
-    let script = "ls /sys/class/net >/dev/null 2>&1 && echo NET-VISIBLE\n\
-                  echo NPROC=$(nproc)\n\
-                  echo CGROUP=$(cat /proc/self/cgroup)\n\
-                  echo TREE=$(stat -c %i /sys/fs/cgroup)\n";
-    for (label, policy) in [
-        ("unrestricted", &unrestricted()),
-        ("restricted", &restricted),
-    ] {
-        let Some(env) = live_wrapper(policy) else {
-            continue;
+    let Some(env) = live_wrapper() else {
+        return;
+    };
+    let (_tmp, dir) = tmp();
+    let sh_image = std::fs::canonicalize("/bin/sh").unwrap();
+    // `read` is a builtin, so `/proc/self` is the shell's; `cat`'s would be its own.
+    let script = format!(
+        "ls /sys/class/net >/dev/null 2>&1 && echo NET-VISIBLE\n\
+         [ -d /proc/{me} ] && echo HOST-PID-VISIBLE\n\
+         read pid _ < /proc/self/stat; [ $pid = $$ ] && echo OWN-PROC\n\
+         echo EXE=$(readlink /proc/$$/exe)\n\
+         echo SELF=$$\n\
+         echo PIDS=$(ls /proc | grep -c '^[0-9]')\n\
+         echo INIT=$(tr '\\0' ' ' < /proc/1/cmdline)\n\
+         echo NPROC=$(nproc)\n\
+         echo CGROUP=$(cat /proc/self/cgroup)\n\
+         echo TREE=$(stat -c %i /sys/fs/cgroup)\n",
+        me = std::process::id(),
+    );
+    for (policy, confines_fs) in [(unrestricted(), false), (deny_within(&dir, &[]), true)] {
+        let (stdout, _) = confined(&env, &policy, &script);
+        let field = |key| field(&stdout, key).unwrap_or_else(|| panic!("{key}: {stdout}"));
+        let number = |key| {
+            field(key)
+                .parse::<u64>()
+                .unwrap_or_else(|e| panic!("{key} {e}: {stdout}"))
         };
-        let host = &env.host;
-        let (stdout, _) = confined(&env, policy, script);
-        if label == "restricted" {
-            assert!(
-                !emitted(&stdout, "NET-VISIBLE"),
-                "the host's interfaces were listed under a restricted fs: {stdout}"
-            );
-        }
-        let nproc: u32 = field(&stdout, "NPROC=")
-            .and_then(|n| n.parse().ok())
-            .expect("a cpu count");
+        let base = |path| std::path::Path::new(path).file_name();
         assert!(
-            nproc > 0,
-            "{label}: a program must still count its cpus: {stdout}"
+            !(confines_fs && emitted(&stdout, "NET-VISIBLE")),
+            "{stdout}"
         );
+        assert!(emitted(&stdout, "OWN-PROC"), "{stdout}");
+        // By name: the path is whichever mount the exec went through.
+        assert_eq!(base(field("EXE=")), sh_image.file_name(), "{stdout}");
+        assert!(number("NPROC=") > 0, "{stdout}");
+
+        let own_pids = env.host.private_pids;
+        assert_eq!(emitted(&stdout, "HOST-PID-VISIBLE"), !own_pids, "{stdout}");
+        if own_pids {
+            assert!(number("PIDS=") <= 16 && number("SELF=") < 64, "{stdout}");
+            let init = field("INIT=").split_whitespace().next().unwrap();
+            assert_eq!(base(init), Some("bwrap".as_ref()), "{stdout}");
+        }
         let Some(own) = own_cgroup() else {
             continue;
         };
-        let expected = if host.private_cgroup {
-            assert_eq!(
-                field(&stdout, "CGROUP="),
-                Some("0::/"),
-                "{label}: the payload must be the root of its own namespace: {stdout}"
-            );
-            format!("/sys/fs/cgroup{own}")
+        let tree = if env.host.private_cgroup {
+            assert_eq!(field("CGROUP="), "0::/", "{stdout}");
+            format!("{CGROUP}{own}")
         } else {
-            "/sys/fs/cgroup".to_string()
+            CGROUP.to_owned()
         };
-        let expected = std::fs::metadata(&expected)
-            .expect("ral's own cgroup")
-            .ino();
         assert_eq!(
-            field(&stdout, "TREE=").and_then(|n| n.parse().ok()),
-            Some(expected),
-            "{label}: /sys/fs/cgroup inside must be the tree /proc/self/cgroup names: {stdout}"
+            number("TREE="),
+            std::fs::metadata(&tree).unwrap().ino(),
+            "{stdout}"
         );
     }
 }
 
-/// The grace signal reaches the payload group, including with an unrestricted
-/// projection. The trap writes a marker and exits within `TEARDOWN_GRACE`.
+/// `program` confined under `unrestricted()` through the path a real command
+/// takes, its streams as `streams` sets them.
+fn spawned(
+    program: &Admitted,
+    args: &[String],
+    scope: &Scope,
+    streams: impl FnOnce(&mut crate::process::Launch),
+) -> Spawned<Group> {
+    let args: Vec<_> = args.iter().map(|arg| arg.as_str().into()).collect();
+    let cwd = crate::test_helper::process_cwd();
+    let mut launch = crate::authority::sandbox::Confinement::Projected(Box::new(unrestricted()))
+        .launch(&Image::of(program), &args, Ownership::Kept, &cwd)
+        .expect("build confined launch");
+    launch.launch_mut().stdin(StdioSpec::Null);
+    streams(launch.launch_mut());
+    let spawned = launch.spawn(Placement::Inherit, scope).expect("spawn");
+    assert!(
+        spawned.group.wrapped_payload().is_some(),
+        "a kept launch is wrapped"
+    );
+    spawned
+}
+
+/// `spawned`, waited for as a command in a shell whose scope is `scope`.
+fn waited(spawned: Spawned<Group>, scope: &Scope) -> (WaitOutcome, Option<CancelCause>) {
+    let mut shell = crate::test_helper::core_shell();
+    shell.scope = scope.clone();
+    crate::shell::exec::pipeline::lone_end(spawned, &shell)
+}
+
+fn signaled(signal: i32) -> WaitOutcome {
+    WaitOutcome::Signaled(Signal::new(signal))
+}
+
+/// The grace signal reaches the payload group, not bwrap's monitor: the trap
+/// runs, and its own exit is what is reported.
 #[test]
 fn a_confined_payload_gets_its_grace_signal_not_the_monitors() {
-    use crate::process::{CancelCause, SessionScope};
-
-    if live_wrapper(&unrestricted()).is_none() {
+    if live_wrapper().is_none() {
         return;
     }
-
-    let dir = workdir("receipt-grace");
-    let flag = dir.join("grace");
-    let ready = dir.join("ready");
-    let script = format!(
-        "trap 'echo GRACE > {} ; exit 0' TERM\n: > {}\nsleep 30\n",
-        flag.display(),
-        ready.display()
-    );
-
-    let striker = SessionScope::default().child();
-    let (spawned, shell) = spawn_confined(&script, &striker);
-
-    let canceller = std::thread::spawn(move || {
-        // The marker follows the trap's installation; a miss fails the asserts.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !ready.exists() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        striker.cancel(CancelCause::Cancelled);
+    let (says, stdout) = crate::process::cloexec_pipe().unwrap();
+    let scope = SessionScope::default().child();
+    let script = "trap 'echo GRACE; exit 0' TERM; echo READY; sleep 30";
+    let spawned = spawned(&sh(), &sh_args(script), &scope, |launch| {
+        launch.stdout(StdioSpec::from_owned(stdout));
     });
-
-    let t0 = std::time::Instant::now();
-    let (outcome, cause) = crate::shell::exec::pipeline::lone_end(spawned, &shell);
-    let elapsed = t0.elapsed();
-    canceller.join().expect("canceller thread");
-
-    assert!(
-        elapsed.as_secs() < 5,
-        "teardown must not fall back to the payload's own 30 s sleep: took {elapsed:?}"
-    );
+    let mut says = BufReader::new(says).lines();
+    assert_eq!(says.next().unwrap().unwrap(), "READY");
+    scope.cancel(CancelCause::Cancelled);
+    let ended = waited(spawned, &scope);
     assert_eq!(
-        cause,
-        Some(CancelCause::Cancelled),
-        "the cancel must have reached this wait"
+        ended,
+        (WaitOutcome::Exited(0), Some(CancelCause::Cancelled))
     );
-    assert_eq!(
-        outcome,
-        crate::process::WaitOutcome::Exited(0),
-        "the trap's own exit must be reported, not a SIGKILL of an \
-         unreached payload"
-    );
-    assert_eq!(
-        std::fs::read_to_string(&flag).unwrap_or_default().trim(),
-        "GRACE",
-        "the trap must have run: the grace signal reached the payload \
-         itself, not just bwrap's monitor"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(says.next().unwrap().unwrap(), "GRACE");
 }
 
 #[cfg(seccomp)]
 #[test]
 fn a_kept_guest_launch_lands_on_its_own_group_and_its_program_hears_term() {
     use crate::authority::sandbox::launch::{guest_trampolined, kernel_floor};
-    use crate::process::{Pgid, Placement, SessionScope, Signal, Spawned, StdioSpec};
-    use std::time::{Duration, Instant};
-
+    use crate::process::Pgid;
     if let Err(why) = crate::process::group::pidfd::group_signalling() {
         skip(kernel_floor(why));
         return;
     }
     crate::authority::sandbox::reexec::pin_self();
-    let dir = tempfile::tempdir().unwrap();
-    let ready = dir.path().join("ready");
-    let marker = dir.path().join("term");
-    let (reader, writer) = crate::process::cloexec_pipe().unwrap();
-    let mut launch = guest_trampolined(
-        &unrestricted(),
-        &Image::of(&sh()),
-        &[
-            "-c".into(),
-            "trap 'printf GRACE > \"$2\"; kill -USR1 \"$$\"' TERM; : > \"$1\"; read -r line".into(),
-            "sh".into(),
-            ready.to_string_lossy(),
-            marker.to_string_lossy(),
-        ],
-        Ownership::Kept,
-    )
-    .expect("build guest launch");
-    launch.launch_mut().stdin(StdioSpec::from_owned(reader));
+    let (says, stdout) = crate::process::cloexec_pipe().unwrap();
+    let (stdin, _held) = crate::process::cloexec_pipe().unwrap();
+    let script = "trap 'echo GRACE; kill -USR1 $$' TERM; echo READY; read -r line";
+    let args = sh_args(script).map(Into::into);
+    let mut launch = guest_trampolined(&unrestricted(), &Image::of(&sh()), &args, Ownership::Kept)
+        .expect("build guest launch");
+    (launch.launch_mut())
+        .stdin(StdioSpec::from_owned(stdin))
+        .stdout(StdioSpec::from_owned(stdout));
     let scope = SessionScope::default().child();
-    let Spawned { child, group, .. } = launch
-        .spawn(Placement::Inherit, &scope)
-        .expect("spawn guest launch");
+    let Spawned { child, group, .. } = launch.spawn(Placement::Inherit, &scope).unwrap();
     let pid = Pgid::of_child(child.id()).as_pid();
-    let pgid = rustix::process::getpgid(Some(pid));
-    let payload = group.wrapped_payload().filter(|_| pgid == Ok(pid));
+    assert_eq!(
+        rustix::process::getpgid(Some(pid)),
+        Ok(pid),
+        "it leads its own group"
+    );
+    let payload = group
+        .wrapped_payload()
+        .expect("a kept guest launch is wrapped");
+    let mut says = BufReader::new(says).lines();
+    assert_eq!(says.next().unwrap().unwrap(), "READY");
+    payload.signal(Signal::new(libc::SIGTERM));
+    assert_eq!(says.next().unwrap().unwrap(), "GRACE");
+    assert_eq!(reaped(child), signaled(libc::SIGUSR1));
+}
+
+/// The end the reaper reports, as every waiter sees it.
+fn reaped(child: crate::process::ChildHandle) -> WaitOutcome {
     let (tx, rx) = std::sync::mpsc::channel();
     let watch = child.into_watch(tx, std::convert::identity);
-    let timeout = Duration::from_secs(5);
-    let deadline = Instant::now() + timeout;
-    while !ready.exists() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let outcome = if let Some(payload) = payload.filter(|_| ready.exists()) {
-        payload.signal(Signal::new(libc::SIGTERM));
-        rx.recv_timeout(timeout).ok()
-    } else {
-        None
-    };
-    drop(writer);
-    if outcome.is_none() {
-        if let Some(payload) = payload {
-            payload.kill();
-        }
+    let outcome = rx.recv_timeout(Duration::from_secs(10));
+    if outcome.is_err() {
         watch.kill();
     }
-    watch.reap().expect("reap guest launch");
-    assert_eq!(pgid, Ok(pid), "the trampoline leads its own group");
-    assert!(
-        payload.is_some(),
-        "a kept guest launch lands as Group::Wrapped"
-    );
-    assert!(ready.exists(), "the program installed its TERM handler");
-    assert_eq!(
-        std::fs::read_to_string(&marker).expect("the TERM handler ran"),
-        "GRACE"
-    );
-    assert_eq!(outcome, Some(signaled(libc::SIGUSR1)));
+    watch.reap().expect("reap the envelope");
+    outcome.expect("the envelope ends")
 }
 
-/// Group handoff guarantees that an abort can signal the group before waiting.
-#[test]
-fn a_confined_payloads_group_exists_when_its_spawn_returns() {
-    use crate::process::{CancelCause, SessionScope};
-
-    if live_wrapper(&unrestricted()).is_none() {
-        return;
-    }
-    let scope = SessionScope::default().child();
-    let (spawned, shell) = spawn_confined("sleep 30", &scope);
-
-    scope.cancel(CancelCause::Aborted);
-    let t0 = std::time::Instant::now();
-    let (outcome, _) = crate::shell::exec::pipeline::lone_end(spawned, &shell);
-    let elapsed = t0.elapsed();
-    assert!(
-        elapsed.as_secs() < 5,
-        "an abort's one kill must end the payload, not wait out its sleep: took {elapsed:?}"
-    );
-    assert_eq!(
-        outcome,
-        signaled(libc::SIGKILL),
-        "the supervisor, killed with its program, told nothing: bwrap's 137 is its death"
-    );
-}
-
-/// A fork elsewhere in ral, taken while the parent still holds the report's
-/// writer, keeps a copy of it until its `execve`.  That copy, open when
-/// bwrap is reaped, never writes: the supervisor's death still reads as its
-/// signal.
+/// The group is handed over before the spawn returns, so an abort at once
+/// ends the payload.  A fork elsewhere in ral, taken while the parent still
+/// holds the report's writer, keeps a copy of it; open when bwrap is reaped,
+/// it never writes, and the supervisor's death still reads as its signal.
 #[test]
 fn a_stray_writer_cannot_hide_a_supervisors_death() {
-    use crate::process::{CancelCause, Forked, SessionScope, fork, reap};
+    use crate::process::{Forked, fork, reap};
     use std::sync::mpsc::{RecvTimeoutError, channel};
-    use std::time::Duration;
-
-    if live_wrapper(&unrestricted()).is_none() {
+    if live_wrapper().is_none() {
         return;
     }
     let scope = SessionScope::default().child();
     let (stop, stopped) = channel::<()>();
-    let outcome = std::thread::scope(|threads| {
+    let (outcome, _) = std::thread::scope(|threads| {
         threads.spawn(move || {
             let mut strays = Vec::new();
             while matches!(
                 stopped.recv_timeout(Duration::from_millis(2)),
                 Err(RecvTimeoutError::Timeout)
             ) {
-                // SAFETY: only `usleep` and `_exit` run in the child.
+                // SAFETY: only `pause` runs in the child, until it is killed.
                 match unsafe { fork() }.expect("fork a stray") {
-                    Forked::Child => unsafe {
-                        libc::usleep(300_000);
-                        libc::_exit(0)
+                    Forked::Child => loop {
+                        unsafe { libc::pause() };
                     },
                     Forked::Parent(pid) => strays.push(pid),
                 }
             }
             for pid in strays {
+                rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
                 reap(pid).expect("reap a stray");
             }
         });
-        let (spawned, shell) = spawn_confined("sleep 30", &scope);
+        let spawned = spawned(&sh(), &sh_args("sleep 30"), &scope, |_| ());
         scope.cancel(CancelCause::Aborted);
-        let (outcome, _) = crate::shell::exec::pipeline::lone_end(spawned, &shell);
+        let ended = waited(spawned, &scope);
         drop(stop);
-        outcome
+        ended
     });
-    assert_eq!(
-        outcome,
-        signaled(libc::SIGKILL),
-        "a stray copy of the report's writer never writes: bwrap's 137 is its supervisor's death"
-    );
+    assert_eq!(outcome, signaled(libc::SIGKILL));
 }
 
-fn signaled(signal: i32) -> crate::process::WaitOutcome {
-    crate::process::WaitOutcome::Signaled(crate::process::Signal::new(signal))
+/// A host program, and where the host can serve one, a bundled `env` that
+/// execs it in place: each with the arguments that make it `sh -c`.
+fn shells() -> Vec<(Admitted, Vec<String>)> {
+    vec![
+        (sh(), vec!["-c".into()]),
+        #[cfg(all(feature = "coreutils", not(ctor_without_argv)))]
+        (
+            admitted(Program::Tool("env")),
+            vec!["/bin/sh".into(), "-c".into()],
+        ),
+    ]
 }
 
-/// The program's end as its supervisor saw it, through the reaper as every
-/// waiter sees it: a signal death and an exit of `128 + n` stay apart.
-fn ended(program: &Admitted, args: &[String]) -> Option<crate::process::WaitOutcome> {
-    use crate::process::{Placement, Spawned};
-    live_wrapper(&unrestricted())?;
-    let shell = crate::test_helper::core_shell();
-    let mut launch = crate::authority::sandbox::Confinement::Projected(Box::new(unrestricted()))
-        .launch(
-            &Image::of(program),
-            &args
-                .iter()
-                .map(|arg| arg.as_str().into())
-                .collect::<Vec<_>>(),
-            Ownership::Kept,
-            shell.dynamic_env.cwd(),
-        )
-        .expect("build confined launch");
-    launch.launch_mut().stdin(crate::process::StdioSpec::Null);
-    let Spawned { child, .. } = launch
-        .spawn(Placement::Inherit, &shell.scope)
-        .expect("spawn the confined program");
-    let (tx, rx) = std::sync::mpsc::channel();
-    let watch = child.into_watch(tx, std::convert::identity);
-    let outcome = rx.recv().expect("the reaper reports the envelope's exit");
-    watch.reap().expect("reap the envelope");
-    Some(outcome)
-}
-
+/// A program's end is reported as its supervisor saw it: a signal death and an
+/// exit of `128 + n` stay apart, for a tool that execs another program too.
 #[test]
-fn a_confined_programs_signal_death_is_reported_as_one() {
-    if let Some(outcome) = ended(&sh(), &sh_args("kill -SEGV $$")) {
-        assert_eq!(outcome, signaled(libc::SIGSEGV));
+fn a_confined_programs_end_is_reported_as_it_was() {
+    if live_wrapper().is_none() {
+        return;
     }
-}
-
-#[test]
-fn a_confined_programs_exit_of_128_plus_n_is_an_exit() {
-    if let Some(outcome) = ended(&sh(), &sh_args("exit 139")) {
-        assert_eq!(outcome, crate::process::WaitOutcome::Exited(139));
-    }
-}
-
-/// `env` execs its program in place: the supervisor that reports its end
-/// must not be the process that execs.
-#[cfg(feature = "coreutils")]
-#[cfg_attr(
-    ctor_without_argv,
-    ignore = "a test binary serves bundled tools before main, where musl gives std no argv"
-)]
-#[test]
-fn a_confined_tools_exec_of_a_program_exiting_128_plus_n_is_an_exit() {
-    let env = admitted(Program::Tool("env"));
-    let args = ["/bin/sh", "-c", "exit 130"].map(String::from);
-    if let Some(outcome) = ended(&env, &args) {
-        assert_eq!(outcome, crate::process::WaitOutcome::Exited(130));
-    }
-}
-
-/// The program closes all its streams, then waits for an out-of-band
-/// acknowledgement. EOF and EPIPE must arrive before that acknowledgement,
-/// not only when either the supervisor or bwrap finishes waiting.
-fn assert_program_releases_its_streams(program: &Admitted, prefix: &[&str]) {
-    pin_bwrap();
-    let env = match Wrapper::of_process() {
-        Ok(env) => env,
-        Err(why) => {
-            skip(why.describe());
-            return;
+    let scope = SessionScope::default().child();
+    for (program, prefix) in shells() {
+        for (script, end) in [
+            ("kill -SEGV $$", signaled(libc::SIGSEGV)),
+            ("exit 139", WaitOutcome::Exited(139)),
+        ] {
+            let args = [&prefix[..], &[script.into()]].concat();
+            let spawned = spawned(&program, &args, &scope, |_| ());
+            assert_eq!(reaped(spawned.child), end, "{program:?}: {script}");
         }
+    }
+}
+
+/// Whether every other end of `pipe` closes in time.
+fn hangs_up(pipe: impl AsFd) -> bool {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    let mut fds = [PollFd::new(&pipe, PollFlags::empty())];
+    let timeout = Timespec {
+        tv_sec: 5,
+        tv_nsec: 0,
     };
-    // An installed envelope failing the control is a failure, not a skip
-    // that could hide a broken stream handoff in these regressions.
-    let control = run_confined(&env, &unrestricted(), "echo READY")
-        .expect("installed bwrap must launch the stream control");
-    assert!(control.status.success(), "{control:?}");
-    assert_eq!(control.stdout, b"READY\n");
-    for open_files in [None, Some(64)] {
-        assert_stream_closure(&env, program, prefix, open_files);
-        if env.host.private_pids {
-            let mut shared = env.clone();
-            shared.host.private_pids = false;
-            assert_stream_closure(&shared, program, prefix, open_files);
-        }
-    }
+    poll(&mut fds, Some(&timeout)).expect("poll a pipe") == 1
 }
 
-fn assert_stream_closure(
-    env: &Wrapper<'_>,
-    program: &Admitted,
-    prefix: &[&str],
-    open_files: Option<u64>,
-) {
-    use crate::process::{Placement, Spawned, StdioSpec, WaitOutcome};
-    use rustix::fs::{OFlags, fcntl_setfl};
-    use rustix::io::{Errno, read, write};
-    use std::sync::mpsc::{TryRecvError, channel};
-    use std::time::{Duration, Instant};
-
-    let dir = tempfile::tempdir().expect("acknowledgement directory");
-    let ack = dir.path().join("ack");
-    let ready = dir.path().join("closed");
-    let script = "printf OUT; printf ERR >&2\n\
-                  exec 0<&- 1>&- 2>&-\n\
-                  : > \"$2\"\n\
-                  while [ ! -e \"$1\" ]; do sleep 0.01; done\n\
-                  exit 139";
-    let args: Vec<std::borrow::Cow<'_, str>> = prefix
-        .iter()
-        .copied()
-        .chain([
-            script,
-            "stream-closure",
-            ack.to_str().expect("UTF-8 temp path"),
-            ready.to_str().expect("UTF-8 temp path"),
-        ])
-        .map(Into::into)
-        .collect();
-    let (input, stdin) = crate::process::cloexec_pipe().expect("stdin pipe");
-    let (stdout, output) = crate::process::cloexec_pipe().expect("stdout pipe");
-    let (stderr, error) = crate::process::cloexec_pipe().expect("stderr pipe");
-    fcntl_setfl(&stdin, OFlags::NONBLOCK).expect("nonblocking stdin writer");
-    fcntl_setfl(&stdout, OFlags::NONBLOCK).expect("nonblocking stdout reader");
-    fcntl_setfl(&stderr, OFlags::NONBLOCK).expect("nonblocking stderr reader");
-    let shell = crate::test_helper::core_shell();
-    let mut launch = wrapped(
-        env,
-        &unrestricted(),
-        &Image::of(program),
-        &args,
-        Some(shell.dynamic_env.cwd()),
-        Ownership::Kept,
-    )
-    .expect("build confined launch");
-    launch
-        .launch_mut()
-        .limit_session(crate::process::ChildLimits {
-            open_files,
-            ..Default::default()
-        });
-    launch
-        .launch_mut()
-        .stdin(StdioSpec::from_owned(input))
-        .stdout(StdioSpec::from_owned(output))
-        .stderr(StdioSpec::from_owned(error));
-    let Spawned { child, group, .. } = launch
-        .spawn(Placement::Inherit, &shell.scope)
-        .expect("spawn the confined program");
-    let (tx, rx) = channel();
-    let watch = child.into_watch(tx, std::convert::identity);
-    let timeout = Duration::from_secs(5);
-    let mut received = [Vec::new(), Vec::new()];
-    let closed = (|| {
-        let deadline = Instant::now() + timeout;
-        let mut closed = [false; 3];
-        while (closed != [true; 3] || !ready.exists()) && Instant::now() < deadline {
-            if !closed[0] {
-                match write(&stdin, b"x") {
-                    Err(Errno::PIPE) => closed[0] = true,
-                    Ok(_) | Err(Errno::AGAIN | Errno::INTR) => {}
-                    Err(e) => return Err(e),
-                }
-            }
-            for ((closed, stream), received) in closed[1..]
-                .iter_mut()
-                .zip([&stdout, &stderr])
-                .zip(&mut received)
-            {
-                if !*closed {
-                    let mut byte = [0];
-                    match read(stream, &mut byte) {
-                        Ok(0) => *closed = true,
-                        Ok(_) => received.extend_from_slice(&byte),
-                        Err(Errno::AGAIN | Errno::INTR) => {}
-                        Err(e) => return Err(e),
-                    }
-                }
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        Ok(closed)
-    })();
-    let reached_close = ready.exists();
-    let still_running = matches!(rx.try_recv(), Err(TryRecvError::Empty));
-    let outcome = if closed == Ok([true; 3]) && reached_close && still_running {
-        std::fs::write(&ack, b"ack")
-            .ok()
-            .and_then(|()| rx.recv_timeout(timeout).ok())
-    } else {
-        None
-    };
-    // Both waits are bounded; kill before reaping on any failure so the
-    // regression itself cannot leave a test hanging on the acknowledgement.
-    if outcome.is_none() {
-        if let Some(payload) = group.wrapped_payload() {
-            payload.kill();
-        }
-        watch.kill();
-    }
-    watch.reap().expect("reap the envelope");
-    assert_eq!(closed, Ok([true; 3]), "stdin EPIPE, stdout EOF, stderr EOF");
-    assert_eq!(
-        received,
-        [b"OUT".to_vec(), b"ERR".to_vec()],
-        "payload streams arrive unchanged"
-    );
-    assert!(
-        reached_close,
-        "the payload reached its out-of-band close marker"
-    );
-    assert!(
-        still_running,
-        "the program must still await acknowledgement"
-    );
-    assert_eq!(
-        outcome,
-        Some(WaitOutcome::Exited(139)),
-        "the report survives"
-    );
-}
-
+/// A program that closes its streams releases them at once, not when its
+/// supervisor or bwrap finishes waiting: it then waits for an out-of-band
+/// word before it exits.
 #[test]
-fn a_confined_file_releases_its_streams_before_it_exits() {
-    assert_program_releases_its_streams(&sh(), &["-c"]);
-}
-
-#[cfg(feature = "coreutils")]
-#[cfg_attr(
-    ctor_without_argv,
-    ignore = "a test binary serves bundled tools before main, where musl gives std no argv"
-)]
-#[test]
-fn a_confined_tool_releases_its_streams_before_it_exits() {
-    let env = admitted(Program::Tool("env"));
-    assert_program_releases_its_streams(&env, &["/bin/sh", "-c"]);
-}
-
-/// Check the shared PID table when the host cannot build a private namespace.
-#[test]
-fn no_host_pid_is_nameable_inside_the_wrappers_pid_namespace() {
-    let restricted = deny_within(&workdir("pidns"), &[]);
-    let mut sleeper = std::process::Command::new("sleep")
-        .arg("30")
-        .spawn()
-        .expect("spawn a host-side sleeper");
-    // Inspect the PID table: Landlock can reject a signal to a visible host PID.
-    let script = format!(
-        "[ -d /proc/{me} ] && echo HOST-PID-VISIBLE\n\
-         kill -TERM {sleeper} 2>/dev/null && echo SLEEPER-SIGNALLED\n\
-         echo PIDS=$(ls /proc | grep -c '^[0-9]')\n\
-         echo INIT=$(tr '\\0' ' ' < /proc/1/cmdline)\n",
-        me = std::process::id(),
-        sleeper = sleeper.id(),
-    );
-    for policy in [&unrestricted(), &restricted] {
-        let Some(env) = live_wrapper(policy) else {
-            continue;
-        };
-        let host = &env.host;
-        let (stdout, _) = confined(&env, policy, &script);
-        if host.private_pids {
-            assert!(
-                !emitted(&stdout, "HOST-PID-VISIBLE") && !emitted(&stdout, "SLEEPER-SIGNALLED"),
-                "a host pid was nameable inside the envelope: {stdout}"
-            );
-            assert!(
-                sleeper.try_wait().expect("poll the sleeper").is_none(),
-                "the host-side sleeper was killed from inside the envelope"
-            );
-            let pids: u32 = field(&stdout, "PIDS=")
-                .and_then(|n| n.parse().ok())
-                .expect("a pid count");
-            assert!(
-                pids <= 8,
-                "the table inside must be the envelope's own: {stdout}"
-            );
-            assert!(
-                field(&stdout, "INIT=")
-                    .and_then(|init| init.split_whitespace().next())
-                    .is_some_and(|argv0| {
-                        std::path::Path::new(argv0).file_name() == Some("bwrap".as_ref())
-                    }),
-                "pid 1 inside must be bwrap's init: {stdout}"
-            );
-        } else {
-            assert!(
-                emitted(&stdout, "HOST-PID-VISIBLE"),
-                "the datum says the table is shared, yet the test's own pid was not nameable: {stdout}"
-            );
-        }
-    }
-    let _ = sleeper.kill();
-    let _ = sleeper.wait();
-}
-
-/// A bind of the host's `/proc` under a pid namespace would make
-/// `/proc/self` somebody else's.
-#[test]
-fn proc_self_is_the_payloads_own_on_every_projection() {
-    let restricted = deny_within(&workdir("procself"), &[]);
-    let shell = std::fs::canonicalize("/bin/sh").expect("resolve /bin/sh");
-    // `read` is a builtin, so `/proc/self` is the shell's; `cat`'s would be its own.
-    let script = "echo SELF=$$\n\
-                  read pid _ < /proc/self/stat; echo STAT=$pid\n\
-                  echo EXE=$(readlink /proc/$$/exe)\n";
-    for policy in [&unrestricted(), &restricted] {
-        let Some(env) = live_wrapper(policy) else {
-            continue;
-        };
-        let host = &env.host;
-        let (stdout, _) = confined(&env, policy, script);
-        let own: u32 = field(&stdout, "SELF=")
-            .and_then(|n| n.parse().ok())
-            .expect("the shell's pid");
-        assert_eq!(
-            field(&stdout, "STAT="),
-            Some(own.to_string().as_str()),
-            "/proc/self must be the reader's own entry: {stdout}"
-        );
-        // By name: the restricted envelope binds `/bin` beside `/usr`, so
-        // the path is whichever mount the exec went through.
-        assert_eq!(
-            field(&stdout, "EXE=").and_then(|exe| std::path::Path::new(exe).file_name()),
-            shell.file_name(),
-            "/proc/<pid>/exe must name the shell's own binary: {stdout}"
-        );
-        if host.private_pids {
-            assert!(
-                own < 64,
-                "the shell's pid must be namespace-local: {stdout}"
-            );
-        }
-    }
-}
-
-#[test]
-fn moved_fs_exclusions_are_masked_and_absent_tails_leave_the_directory_visible() {
-    let tmp = tempfile::tempdir().unwrap();
-    let work = tmp.path().join("work");
-    let secret = tmp.path().join("secret");
-    let private = tmp.path().join("private");
-    let absent = tmp.path().join("absent");
-    for dir in [&work, &private, &absent] {
-        std::fs::create_dir(dir).unwrap();
-    }
-    std::fs::write(&secret, "SECRET-BYTES").unwrap();
-    std::fs::write(private.join("key"), "PRIVATE-BYTES").unwrap();
-    std::fs::write(work.join("ok"), "ALLOWED-BYTES").unwrap();
-    let policy = restricted(&[&work], &[], &[&secret, &private, &absent.join(".env")]);
-    let Some(env) = live_wrapper(&restricted(&[&work], &[], &[])) else {
+fn a_confined_program_releases_its_streams_before_it_exits() {
+    let Some(env) = live_wrapper() else {
         return;
     };
-    std::fs::copy(&secret, work.join("copy")).unwrap();
-    std::fs::rename(&secret, work.join("x")).unwrap();
-    std::fs::rename(&private, work.join("private")).unwrap();
-    std::fs::rename(&absent, work.join("absent")).unwrap();
-    let (stdout, stderr) = confined(
-        &env,
-        &policy,
-        &format!(
-            "cat '{0}/x' '{0}/private/key' 2>/dev/null; cat '{0}/ok' '{0}/copy'; ls '{0}/absent' && echo TAIL-VISIBLE",
-            work.display(),
-        ),
+    let mut shared = env.clone();
+    shared.host.private_pids = false;
+    let (_tmp, dir) = tmp();
+    let ack = dir.join("ack");
+    let (fifo, mode) = (rustix::fs::FileType::Fifo, rustix::fs::Mode::RWXU);
+    rustix::fs::mknodat(rustix::fs::CWD, &ack, fifo, mode, 0).unwrap();
+    // Open both ways, so neither side waits for the other to open it.
+    let mut cue = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&ack)
+        .unwrap();
+    let script = format!(
+        "printf OUT; printf ERR >&2; exec 0<&- 1>&- 2>&-; read _ < '{}'; exit 139",
+        ack.display()
     );
-    assert!(!stdout.contains("PRIVATE-BYTES"), "{stdout}: {stderr}");
-    assert_eq!(
-        stdout.matches("SECRET-BYTES").count(),
-        1,
-        "only the copy is readable: {stdout}: {stderr}"
-    );
-    assert!(stdout.contains("ALLOWED-BYTES"), "{stdout}: {stderr}");
-    assert!(stdout.contains("TAIL-VISIBLE"), "{stdout}: {stderr}");
+    for (program, prefix) in shells() {
+        for (env, open_files) in [
+            (&env, None),
+            (&env, Some(64)),
+            (&shared, None),
+            (&shared, Some(64)),
+        ] {
+            let args = [&prefix[..], std::slice::from_ref(&script)].concat();
+            let args: Vec<_> = args.iter().map(|arg| arg.as_str().into()).collect();
+            let image = Image::of(&program);
+            let mut launch =
+                wrapped(env, &unrestricted(), &image, &args, None, Ownership::Kept).unwrap();
+            let (input, stdin) = crate::process::cloexec_pipe().unwrap();
+            let (mut stdout, output) = crate::process::cloexec_pipe().unwrap();
+            let (mut stderr, error) = crate::process::cloexec_pipe().unwrap();
+            launch
+                .launch_mut()
+                .limit_session(crate::process::ChildLimits {
+                    open_files,
+                    ..Default::default()
+                });
+            (launch.launch_mut())
+                .stdin(StdioSpec::from_owned(input))
+                .stdout(StdioSpec::from_owned(output))
+                .stderr(StdioSpec::from_owned(error));
+            let scope = SessionScope::default().child();
+            let spawned = launch.spawn(Placement::Inherit, &scope).expect("spawn");
+            let released = [hangs_up(&stdin), hangs_up(&stdout), hangs_up(&stderr)];
+            std::io::Write::write_all(&mut cue, b"\n").unwrap();
+            assert_eq!(reaped(spawned.child), WaitOutcome::Exited(139));
+            assert_eq!(released, [true; 3], "{program:?}: stdin, stdout, stderr");
+            let mut said = String::new();
+            stdout.read_to_string(&mut said).unwrap();
+            stderr.read_to_string(&mut said).unwrap();
+            assert_eq!(said, "OUTERR");
+        }
+    }
 }

@@ -318,6 +318,8 @@ pub(crate) fn killed() -> impl Iterator<Item = String> {
 
 #[cfg(test)]
 pub(crate) use probe::in_child;
+#[cfg(all(test, seccomp))]
+use probe::status_of;
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
@@ -325,14 +327,21 @@ mod probe {
     use std::io;
     use std::os::unix::process::CommandExt;
 
+    /// The end of a forked child that runs `pre` and execs `/bin/true`.
+    pub(super) fn status_of(
+        pre: impl FnMut() -> io::Result<()> + Send + Sync + 'static,
+    ) -> io::Result<std::process::ExitStatus> {
+        let mut command = std::process::Command::new("/bin/true");
+        // SAFETY: callers use only fork-safe operations in `pre`.
+        unsafe { command.pre_exec(pre) };
+        command.spawn()?.wait()
+    }
+
     /// Runs `pre` in a forked child before it execs `/bin/true`.
     pub(crate) fn in_child(
         pre: impl FnMut() -> io::Result<()> + Send + Sync + 'static,
     ) -> io::Result<()> {
-        let mut command = std::process::Command::new("/bin/true");
-        // SAFETY: callers use only fork-safe operations in `pre`.
-        unsafe { command.pre_exec(pre) };
-        let status = command.spawn()?.wait()?;
+        let status = status_of(pre)?;
         assert!(
             status.success(),
             "the seccomp probe's /bin/true failed: {status}"

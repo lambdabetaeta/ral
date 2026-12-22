@@ -55,7 +55,7 @@ fn the_kernel_floor_refusal_names_the_floor_the_feature_and_the_refusal() {
 #[test]
 fn a_kept_wrapper_lands_its_payloads_group_and_a_kill_through_it_reaches_the_payload() {
     let policy = unrestricted();
-    let Some(env) = live_wrapper(&policy) else {
+    let Some(env) = live_wrapper() else {
         return;
     };
     let (says, stdout) = crate::process::cloexec_pipe().expect("a pipe");
@@ -110,7 +110,7 @@ fn a_kept_wrapper_lands_its_payloads_group_and_a_kill_through_it_reaches_the_pay
 #[test]
 fn a_kill_through_the_payload_group_reaches_a_member_left_after_its_leaders_reap() {
     let policy = unrestricted();
-    let Some(mut env) = live_wrapper(&policy) else {
+    let Some(mut env) = live_wrapper() else {
         return;
     };
     env.host.private_pids = false;
@@ -152,7 +152,7 @@ fn a_kill_through_the_payload_group_reaches_a_member_left_after_its_leaders_reap
 #[test]
 fn a_detached_wrapper_performs_no_handshake() {
     let policy = unrestricted();
-    let Some(env) = live_wrapper(&policy) else {
+    let Some(env) = live_wrapper() else {
         return;
     };
     let (says, stdout) = crate::process::cloexec_pipe().expect("a pipe");

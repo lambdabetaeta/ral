@@ -7,6 +7,7 @@ mod deep_terms;
 mod detach;
 mod escapes;
 mod gitdir;
+#[cfg(unix)]
 mod grants;
 mod modules;
 mod numerals;

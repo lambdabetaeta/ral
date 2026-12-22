@@ -63,7 +63,7 @@ Landlock only allows, so each admitted directory is rendered *less* what the tab
 - **A name veto walks only where the payload cannot write, now or after its own `chmod`.** Beneath the first directory it can write, a veto is advisory: listing current files there would exclude newly built programs. Where the walk applies, one inode rule admits the subtree whole only after a complete read of its relevant entries finds no vetoed file. A writability probe's I/O error cannot establish that proof.
 - **A table admitting every program does not walk name vetoes.** On a host `Any` lowers to `/` under unrestricted fs or to the shown roots under restricted fs. With only name vetoes, the host needs no exec rules; in a guest the read half can still narrow executable admission.
 - **Linker candidates are support**, admitted unless excluded, not before the table.
-- **The walk asks the table alone about each directory and file**, so identity is the table's and the kernel ruleset agrees with the grant table and with macOS (`a_directory_a_file_exclusion_holds_is_governed_by_the_table`, `core/src/authority/sandbox/linux/landlock/tests.rs`).
+- **The walk asks the table alone about each directory and file**, so identity is the table's and the kernel ruleset agrees with the grant table and with macOS (`a_deny_blocks_each_entry_it_holds_and_no_other`, `core/src/authority/sandbox/linux/landlock/tests.rs`).
 
 Where the layer differs from the guard by construction (a program created during a launch on an excluded path's spine, the envelope's private `/tmp`, hard links) is declared once in [[design/sandbox-limits|sandbox-limits]].
 

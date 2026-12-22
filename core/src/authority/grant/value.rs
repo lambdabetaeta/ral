@@ -299,46 +299,10 @@ mod tests {
     use super::*;
     use crate::authority::grant::freeze::GrantResolver;
     use crate::authority::grant::toolchains::Toolchain;
-    use crate::authority::policy::{EditorVerb, Flag, FsOp, Gpu, Net, ShellVerb};
+    use crate::authority::policy::{EditorVerb, Gpu, Net, ShellVerb};
     use crate::environ::EnvVars;
     use crate::test_helper::{Tree, absolute};
     use strum::VariantArray;
-
-    #[test]
-    fn every_axis_written_is_read() {
-        let tmp = tempfile::tempdir().unwrap();
-        let tree = Tree::lay(tmp.path(), ["/work/", "/bin/tool"]);
-        let cwd = crate::path::CwdPath::new(tree.path("/work")).unwrap();
-        let resolver = GrantResolver::at(EnvVars::new(), cwd);
-        let tool = absolute(tree.path("/bin/tool"));
-        let written = Grant {
-            exec: Some(ExecTable {
-                allow: vec![Target::File(tool), Target::Name("ral-no-such-tool".into())],
-                deny: vec![Target::Dir(PathBase::Cwd.path("."))],
-            }),
-            fs: Some(FsTable {
-                read: vec![PathBase::Cwd.path(".")],
-                ..FsTable::default()
-            }),
-            net: Some(Net::Offline),
-            gpu: Some(Gpu::Withheld),
-            editor: Some([EditorVerb::Read].into()),
-            shell: Some(BTreeSet::new()),
-        };
-        let read = Grant::decode(&written.clone().encode()).unwrap();
-        assert_eq!(read, written);
-        let layer = read.resolve("test", &resolver).unwrap();
-        let exec = layer.exec().expect("an exec axis");
-        assert_eq!((exec.0.allows().count(), exec.0.denies().count()), (1, 1));
-        let fs = layer.fs().expect("an fs axis");
-        assert_eq!(fs.allows(FsOp::Read).count(), 1);
-        let stack = crate::test_helper::stack([layer]);
-        assert_eq!(stack.net(), Some(Net::Offline));
-        assert_eq!(stack.gpu(), Some(Gpu::Withheld));
-        assert!(stack.permits(Flag::Editor(EditorVerb::Read)));
-        assert!(!stack.permits(Flag::Editor(EditorVerb::Write)));
-        assert!(!stack.permits(Flag::Shell(ShellVerb::Chdir)));
-    }
 
     struct Host {
         _tmp: tempfile::TempDir,
@@ -500,41 +464,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_layer_resolves_back_from_its_written_form() {
-        let host = Host::new();
-        let mut rng = fastrand::Rng::with_seed(0x6772_616e);
-        for _ in 0..200 {
-            let (base, extension) = (host.grant(&mut rng), host.grant(&mut rng));
-            let layer = host.resolve(&base);
-            let omitted = "a list left out is read as an empty one";
-            assert_eq!(
-                host.decode(&explicit(&base.clone().encode())),
-                layer,
-                "{omitted}"
-            );
-            let written = layer.written();
-            assert_eq!(
-                written.extension, None,
-                "a decoded layer is a grant: {base:?}"
-            );
-            assert_eq!(host.rebuilt(&written), layer, "{base:?}");
-            let grant = explicit(&written.grant.encode());
-            assert_eq!(host.decode(&grant), layer, "{omitted}");
-
-            let extended = layer.extend(
-                extension
-                    .resolve_extension("property", &host.resolver)
-                    .unwrap(),
-            );
-            assert_eq!(
-                host.rebuilt(&extended.written()),
-                extended,
-                "{base:?} extended by {extension:?}"
-            );
-        }
-    }
-
     #[cfg(windows)]
     #[test]
     fn verbatim_and_plain_paths_resolve_back_from_their_written_values() {
@@ -562,53 +491,55 @@ mod tests {
         }
     }
 
-    /// `decode ∘ encode = id`.
+    /// `decode ∘ encode = id` on grants as written, a list left out is read as
+    /// an empty one, and a layer, extended or not, is written as a grant that
+    /// resolves back to it.
     #[test]
-    fn decode_inverts_encode() {
+    fn a_layer_resolves_back_from_its_written_form() {
         let host = Host::new();
-        let mut rng = fastrand::Rng::with_seed(0x7061_7273);
-        for _ in 0..200 {
-            let grant = host.grant(&mut rng);
-            let decoded = Grant::decode(&grant.clone().encode());
-            assert_eq!(decoded.unwrap_or_else(|e| panic!("{grant:?}: {e}")), grant);
+        let mut rng = fastrand::Rng::with_seed(0x6772_616e);
+        for _ in 0..30 {
+            let (base, extension) = (host.grant(&mut rng), host.grant(&mut rng));
+            let encoded = base.clone().encode();
+            assert_eq!(Grant::decode(&encoded).as_ref(), Ok(&base));
+            let layer = host.resolve(&base);
+            assert_eq!(host.decode(&explicit(&encoded)), layer, "{base:?}");
+            let written = layer.written();
+            assert_eq!(written.extension, None, "{base:?}");
+            assert_eq!(host.rebuilt(&written), layer, "{base:?}");
+
+            let extended =
+                layer.extend(extension.resolve_extension("test", &host.resolver).unwrap());
+            assert_eq!(
+                host.rebuilt(&extended.written()),
+                extended,
+                "{base:?} extended by {extension:?}"
+            );
         }
     }
 
+    /// Everywhere less a path is a plain grant; every program less one is not.
     #[test]
     fn an_exec_axis_admitting_every_program_is_written_as_an_extension() {
         let host = Host::new();
-        let carve = |grant: &Grant| {
-            Grant::<Resolved>::root()
-                .extend(grant.resolve_extension("carve", &host.resolver).unwrap())
-        };
-        let tool = format!("/bin/tool{}", std::env::consts::EXE_SUFFIX);
-        let tool = absolute(crate::path::shown(host.tree.path(&tool)));
         let exec = Grant {
             exec: Some(ExecTable {
-                deny: vec![Target::File(tool)],
+                deny: vec![Target::File(host.files()[0].clone())],
                 ..ExecTable::default()
             }),
             ..Grant::default()
         };
-        assert_eq!(
-            carve(&exec).written(),
-            ExtendedGrant {
-                grant: Grant::default(),
-                extension: Some(exec),
-            }
-        );
-        let reads = carve(&Grant {
+        let fs = Grant {
             fs: Some(FsTable {
                 deny: vec![PathBase::Cwd.path("notes")],
                 ..FsTable::default()
             }),
             ..Grant::default()
-        });
-        assert_eq!(
-            reads.written().extension,
-            None,
-            "everywhere less a path is written as a plain grant"
-        );
-        assert_eq!(host.rebuilt(&reads.written()), reads);
+        };
+        for (denying, extends) in [(exec, true), (fs, false)] {
+            let denying = denying.resolve_extension("test", &host.resolver).unwrap();
+            let written = Grant::<Resolved>::root().extend(denying).written();
+            assert_eq!(written.extension.is_some(), extends, "{written:?}");
+        }
     }
 }

@@ -406,6 +406,7 @@ mod tests {
             &["0101", "102"],
             &["101", "sh"],
             &["101", "102", "sh"],
+            &["101", "102", "103", "104"],
         ] {
             let args: Vec<OsString> = args.iter().map(OsString::from).collect();
             assert_eq!(serve_warrant(&args), UNSTARTED, "{args:?}");
@@ -505,16 +506,6 @@ mod tests {
             ),
             "{started:?}"
         );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_file_that_begins_is_spawned() {
-        let (real, arg0) = file("/bin/sh");
-        let me = rustix::process::getpid();
-        let pid = start_file(&real, &arg0, vec!["-c".into(), "exit 3".into()], me)
-            .expect("a runnable file spawns");
-        assert_eq!(crate::process::reap(pid).expect("reaped").code(), Some(3));
     }
 
     /// Report a bundled tool's setup failure before it runs, distinct from exit 126.

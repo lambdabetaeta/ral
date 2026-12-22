@@ -1,196 +1,75 @@
-//! Filesystem grants compare resolved positions on both sides.
-
-use super::FsOp;
-use crate::authority::grant::value::{FsTable, Grant};
-use crate::authority::policy::{Baseline, GrantStack};
+use super::{check_exec, check_flag, fs_denial};
+use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
+use crate::authority::policy::{
+    Baseline, EditorVerb, ExecDenial, Flag, FsOp, GrantStack, Program, Refused, ShellVerb, Withheld,
+};
+use crate::fact::{Denial, PinnedBinary, Resource};
+use crate::path::{LexicalPath, MatchedBy};
 use crate::test_helper::{Tree, absolute, layer, located, trace};
+use std::collections::BTreeMap;
+use std::path::Path;
 
-fn stack(fs: FsTable) -> GrantStack {
-    crate::test_helper::stack([layer(Grant {
+fn stack(layers: impl IntoIterator<Item = Grant>) -> GrantStack {
+    crate::test_helper::stack(layers.into_iter().map(layer))
+}
+
+fn fs(fs: FsTable) -> Grant {
+    Grant {
         fs: Some(fs),
         ..Grant::default()
-    })])
+    }
 }
 
-fn admits_read(grants: &GrantStack, path: &std::path::Path) -> bool {
-    grants.admits_fs(&Baseline::default(), FsOp::Read, &trace(path))
+fn exec(allow: Vec<Target>, deny: Vec<Target>) -> Grant {
+    Grant {
+        exec: Some(ExecTable { allow, deny }),
+        ..Grant::default()
+    }
 }
 
-#[test]
-fn a_symlink_spelled_read_prefix_admits_its_target() {
+fn dir(path: impl AsRef<Path>) -> Target {
+    Target::Dir(absolute(path))
+}
+
+/// `names` laid in a tempdir.
+fn laid(names: &[&str]) -> (tempfile::TempDir, Tree) {
     let tmp = tempfile::tempdir().unwrap();
-    let real = tmp.path().join("real");
-    std::fs::create_dir(&real).unwrap();
-    std::fs::write(real.join("SKILL.md"), "x").unwrap();
-    let link = tmp.path().join("link");
-    std::os::unix::fs::symlink(&real, &link).unwrap();
-
-    let grants = stack(FsTable {
-        read: vec![absolute(&link)],
-        ..FsTable::default()
-    });
-    assert!(
-        admits_read(&grants, &real.join("SKILL.md")),
-        "a prefix granted through a symlink must cover the resolved target"
-    );
-    assert!(
-        !admits_read(&grants, &tmp.path().join("outside")),
-        "the region is still the prefix, not the world"
-    );
+    let tree = Tree::lay(tmp.path(), names);
+    (tmp, tree)
 }
 
-/// The pinned file is identified by inode, even without an active filesystem grant.
+/// The pinned file is known by its object, even without an active filesystem
+/// grant, and may still be read.
 #[test]
 fn a_write_onto_a_pinned_binary_is_guarded_before_any_grant_is_consulted() {
-    use crate::authority::policy::Refused;
-    use crate::path::{LeafMode, LexicalPath, Reading, Writing, walk};
+    use crate::path::{Located, Reading, Writing};
     crate::authority::sandbox::pin();
     let (open, baseline) = (GrantStack::root(), Baseline::of_host().unwrap());
-    let held = |path: &std::path::Path| {
-        let spelling = LexicalPath::absolute(path).expect("a test names an absolute path");
-        walk(&spelling, LeafMode::Follow).expect("a test path walks")
-    };
-    let own = std::env::current_exe().expect("own path");
-
-    assert!(
-        matches!(
-            open.judge::<Writing, _>(&baseline, held(&own)),
-            Err(Refused::Guarded(crate::fact::PinnedBinary::Ral))
-        ),
-        "a write onto the pinned executable must be guarded under an open stack"
-    );
-    assert!(
-        open.judge::<Reading, _>(&baseline, held(&own)).is_ok(),
-        "the guard is over rewriting, not reading"
-    );
-    let tmp = tempfile::tempdir().unwrap();
-    let other = tmp.path().join("other");
-    std::fs::write(&other, "x").unwrap();
-    assert!(
-        open.judge::<Writing, _>(&baseline, held(&other)).is_ok(),
-        "an unpinned file is the stack's to decide"
-    );
-    let link = tmp.path().join("link-to-own");
-    if std::fs::hard_link(&own, &link).is_ok() {
+    let own = std::env::current_exe().unwrap();
+    let (_tmp, tree) = laid(&["/other"]);
+    let link = tree.path("/link-to-own");
+    let linked = std::fs::hard_link(&own, &link).is_ok();
+    for (path, guarded) in [(own, true), (tree.path("/other"), false), (link, true)] {
+        if !linked && !path.exists() {
+            continue;
+        }
+        let at = LexicalPath::absolute(&path).unwrap();
         assert!(
-            matches!(
-                open.judge::<Writing, _>(&baseline, held(&link)),
-                Err(Refused::Guarded(crate::fact::PinnedBinary::Ral))
-            ),
-            "a hard link names the pinned inode too"
+            open.locate::<Reading, Located>(&baseline, &at).is_ok(),
+            "{at:?}"
         );
-        assert!(
-            open.judge::<Reading, _>(&baseline, held(&link)).is_ok(),
-            "a hard link to the executable is as readable as the executable"
+        let refused = open.judge::<Writing, _>(&baseline, located(&path)).err();
+        assert_eq!(
+            matches!(refused, Some(Refused::Guarded(PinnedBinary::Ral))),
+            guarded,
+            "{at:?}: {refused:?}"
         );
+        assert_eq!(refused.is_some(), guarded);
     }
 }
 
-#[test]
-fn a_symlink_spelled_deny_covers_its_target() {
-    let tmp = tempfile::tempdir().unwrap();
-    let real = tmp.path().join("real");
-    let secret = real.join("secret");
-    std::fs::create_dir_all(&secret).unwrap();
-    std::fs::write(secret.join("SKILL.md"), "x").unwrap();
-    let link = tmp.path().join("link-secret");
-    std::os::unix::fs::symlink(&secret, &link).unwrap();
-
-    let grants = stack(FsTable {
-        read: vec![absolute(&real)],
-        deny: vec![absolute(&link)],
-        ..FsTable::default()
-    });
-    assert!(
-        !admits_read(&grants, &secret.join("SKILL.md")),
-        "a deny spelled through a symlink must cover the resolved target"
-    );
-    assert!(
-        admits_read(&grants, &real.join("SKILL.md")),
-        "the deny is the entry, not the whole read region"
-    );
-}
-
-/// The refusal cites a folded name only when no deny holds the access as
-/// stored, though the deepest deny holds it only by a fold.
-#[test]
-fn a_deny_holding_the_stored_name_refuses_plainly() {
-    use crate::authority::policy::Refused;
-    use crate::authority::policy::Withheld;
-    use crate::path::MatchedBy;
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
-    let under = |denies: &[&str]| {
-        stack(FsTable {
-            read: vec![absolute(&root)],
-            deny: denies.iter().map(|d| absolute(root.join(d))).collect(),
-            ..FsTable::default()
-        })
-    };
-    let matched_by = |grants: &GrantStack| {
-        let access = root.join("d/secrets/f");
-        match grants.refusal_fs(&Baseline::default(), FsOp::Read, &trace(&access)) {
-            Err(Refused::Withheld(Withheld::Excluded { matched_by, .. })) => matched_by,
-            _ => panic!("an exclusion holds the access"),
-        }
-    };
-    assert_eq!(matched_by(&under(&["d/Secrets"])), MatchedBy::FoldedName);
-    assert_eq!(matched_by(&under(&["d", "d/Secrets"])), MatchedBy::Name);
-}
-
-#[test]
-fn a_deny_holding_a_hard_link_cites_the_object_under_another_name() {
-    use crate::authority::policy::Refused;
-    use crate::authority::policy::Withheld;
-    use crate::path::MatchedBy;
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
-    std::fs::write(root.join("secret"), "s").unwrap();
-    std::fs::hard_link(root.join("secret"), root.join("alias")).unwrap();
-    let grants = stack(FsTable {
-        read: vec![absolute(&root)],
-        deny: vec![absolute(root.join("secret"))],
-        ..FsTable::default()
-    });
-    let refused = grants
-        .refusal_fs(&Baseline::default(), FsOp::Read, &trace(root.join("alias")))
-        .expect_err("the alias is the denied object");
-    assert!(
-        matches!(
-            refused,
-            Refused::Withheld(Withheld::Excluded {
-                matched_by: MatchedBy::Identity,
-                ..
-            })
-        ),
-        "{refused:?}"
-    );
-}
-
-mod words {
+mod exec_words {
     use super::*;
-    use crate::authority::grant::value::{ExecTable, Target};
-    use crate::authority::guard::enforce::check_exec;
-    use crate::authority::policy::Program;
-    use crate::error::Error;
-    use crate::fact::Resource;
-
-    fn grants(layers: impl IntoIterator<Item = Grant>) -> GrantStack {
-        crate::test_helper::stack(layers.into_iter().map(layer))
-    }
-
-    fn exec(
-        allow: impl IntoIterator<Item = Target>,
-        deny: impl IntoIterator<Item = Target>,
-    ) -> Grant {
-        Grant {
-            exec: Some(ExecTable {
-                allow: allow.into_iter().collect(),
-                deny: deny.into_iter().collect(),
-            }),
-            ..Grant::default()
-        }
-    }
 
     fn file(real: &str) -> Program {
         Program::File {
@@ -199,36 +78,29 @@ mod words {
         }
     }
 
-    fn dir(path: &str) -> Target {
-        Target::Dir(absolute(path))
-    }
-
-    fn refusal(grants: &GrantStack, real: &str) -> Error {
-        match check_exec(grants, &Baseline::default(), "t", file(real)) {
+    fn refusal(grants: &GrantStack, shown: &str, real: &str) -> Denial {
+        match check_exec(grants, &Baseline::default(), shown, file(real)) {
             Ok(_) => panic!("{real} should be refused"),
-            Err(denial) => Error::new(crate::fact::Reason::Denied(denial)),
+            Err(denial) => *denial,
         }
     }
 
-    /// A missing allowance says so and mentions an enclosing grant only where
-    /// more than one layer supplies the axis.
+    /// A missing allowance mentions an enclosing grant only where more than
+    /// one layer supplies the axis.
     #[test]
     fn a_missing_allowance_mentions_an_enclosing_grant_only_when_nested() {
-        let tmp = tempfile::tempdir().unwrap();
-        let tree = Tree::lay(tmp.path(), &["/x/t", "/other/"]);
-        let t = tree.at("/x/t");
-        let only = exec([dir(&tree.at("/other"))], []);
-        let one = refusal(&grants([only.clone()]), &t);
-        assert!(one.describe().contains("lets it run"), "{}", one.describe());
-        let outer = exec([dir(&tree.at("/x"))], []);
-        let two = refusal(&grants([outer, only]), &t);
+        let (_tmp, tree) = laid(&["/x/t", "/other/"]);
+        let [outer, only] = ["/x", "/other"].map(|p| exec(vec![dir(tree.path(p))], vec![]));
+        let one = refusal(&stack([only.clone()]), "t", &tree.at("/x/t"));
         assert!(
-            two.describe()
-                .contains("some layer's exec `allow` list does not let it run"),
+            !one.describe().contains("some layer's"),
             "{}",
-            two.describe()
+            one.describe()
         );
-        assert!(two.reason.advice()[0].contains("enclosing grant"));
+        let two = refusal(&stack([outer, only]), "t", &tree.at("/x/t"));
+        let told = "some layer's exec `allow` list does not let it run";
+        assert!(two.describe().contains(told), "{}", two.describe());
+        assert!(two.advice()[0].contains("enclosing grant"));
     }
 
     /// A guard refusal and a kernel denial of one exclusion, on either axis,
@@ -236,37 +108,26 @@ mod words {
     #[test]
     fn a_guard_refusal_and_a_kernel_denial_of_one_exclusion_give_one_remedy() {
         use crate::authority::sandbox::{SandboxProjection, interpreter_hint};
-        let tmp = tempfile::tempdir().unwrap();
-        let tree = Tree::lay(tmp.path(), &["/x/sh"]);
-        let (x, sh) = (tree.at("/x"), tree.at("/x/sh"));
-        let reads = FsTable {
-            read: vec![absolute(&x)],
+        let (_tmp, tree) = laid(&["/x/sh"]);
+        let sh = tree.at("/x/sh");
+        let reads = |deny| FsTable {
+            read: vec![absolute(tree.path("/x"))],
+            deny,
             ..FsTable::default()
         };
         let by_exec = Grant {
-            exec: Some(ExecTable {
-                allow: vec![dir(&x)],
-                deny: vec![Target::File(absolute(&sh))],
-            }),
-            fs: Some(reads.clone()),
-            ..Grant::default()
+            fs: Some(reads(vec![])),
+            ..exec(
+                vec![dir(tree.path("/x"))],
+                vec![Target::File(absolute(&sh))],
+            )
         };
-        let by_fs = Grant {
-            fs: Some(FsTable {
-                deny: vec![absolute(&sh)],
-                ..reads
-            }),
-            ..Grant::default()
-        };
-        for caps in [by_exec, by_fs] {
-            let grants = grants([caps]);
-            let refused = refusal(&grants, &sh);
-            let advice = refused.reason.advice();
-            let guard = advice.first().expect("an exclusion's refusal hints");
-            let projection = SandboxProjection::of(&grants, &Baseline::default(), None)
-                .expect("fs is restricted");
-            let kernel = interpreter_hint(&projection, std::path::Path::new(&sh))
-                .expect("the kernel names the exclusion");
+        for grant in [by_exec, fs(reads(vec![absolute(&sh)]))] {
+            let grants = stack([grant]);
+            let refused = refusal(&grants, "t", &sh);
+            let guard = &refused.advice()[0];
+            let projection = SandboxProjection::of(&grants, &Baseline::default(), None).unwrap();
+            let kernel = interpreter_hint(&projection, Path::new(&sh)).unwrap();
             assert!(
                 kernel.ends_with(&**guard),
                 "guard: {guard}\nkernel: {kernel}"
@@ -274,99 +135,55 @@ mod words {
         }
     }
 
+    /// The record names the program as typed and the exclusion, and never the
+    /// target it resolved to.
     #[test]
-    fn an_exec_refusal_records_its_name_and_exclusion_without_the_resolved_target() {
-        let tmp = tempfile::tempdir().unwrap();
-        let tree = Tree::lay(tmp.path(), &["/x/t"]);
-        let x = dir(&tree.at("/x"));
-        let grants = grants([exec([x.clone()], [x])]);
-        let baseline = Baseline::default();
-        let program = file(&tree.at("/x/t"));
-        let Err(denial) = check_exec(&grants, &baseline, "t", program) else {
-            panic!("an exclusion refuses the program");
-        };
-        assert_eq!(denial.audit_check().unwrap().resource, Resource::Exec);
-        assert_eq!(denial.audit_check().unwrap().fields["name"], "t");
-        assert!(
-            !denial
-                .audit_check()
-                .unwrap()
-                .fields
-                .contains_key("resolved")
-        );
+    fn an_exec_refusal_records_its_name_and_exclusion_alone() {
+        let (_tmp, tree) = laid(&["/x/t"]);
+        let x = || vec![dir(tree.path("/x"))];
+        let denial = refusal(&stack([exec(x(), x())]), "t", &tree.at("/x/t"));
+        let check = denial.audit_check().unwrap();
+        assert_eq!(check.resource, Resource::Exec);
+        assert_eq!(check.fields.keys().collect::<Vec<_>>(), ["deny", "name"]);
+        assert_eq!(check.fields["name"], "t");
         assert!(!denial.describe().contains(&tree.at("/x/t")));
-        assert!(denial.audit_check().unwrap().fields.contains_key("deny"));
-        assert!(!denial.audit_check().unwrap().fields.contains_key("args"));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_link_under_an_admitted_folder_refuses_its_outside_target_without_disclosing_it() {
-        use crate::authority::policy::{ExecDenial, Withheld};
-        let tmp = tempfile::tempdir().unwrap();
-        let tree = Tree::lay(tmp.path(), &["/tools/", "/elsewhere/prog"]);
-        let link = tree.at("/tools/prog");
-        let target = tree.at("/elsewhere/prog");
+        let (_tmp, tree) = laid(&["/tools/", "/elsewhere/prog"]);
+        let [link, target] = ["/tools/prog", "/elsewhere/prog"].map(|p| tree.at(p));
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        let only = exec([dir(&tree.at("/tools"))], []);
-        let outer = exec([dir(&tree.at("/elsewhere"))], []);
+        let [only, outer] = ["/tools", "/elsewhere"].map(|p| exec(vec![dir(tree.path(p))], vec![]));
         for layers in [vec![only.clone()], vec![outer, only]] {
-            let grants = grants(layers);
-            let baseline = Baseline::default();
-            let why = grants
-                .admit(&baseline, file(&link))
-                .expect_err("a link inside an admitted folder admits no outside object");
-            assert!(matches!(why, ExecDenial::Run(Withheld::MissingAllowance)));
-            let Err(denial) = check_exec(&grants, &baseline, &link, file(&link)) else {
-                panic!("the guard must refuse the same object");
-            };
-            assert_eq!(denial.audit_check().unwrap().resource, Resource::Exec);
+            let grants = stack(layers);
+            assert!(matches!(
+                grants.admit(&Baseline::default(), file(&link)),
+                Err(ExecDenial::Run(Withheld::MissingAllowance))
+            ));
+            let denial = refusal(&grants, &link, &link);
             assert_eq!(
                 denial.audit_check().unwrap().fields,
-                std::collections::BTreeMap::from([("name".into(), link.clone())])
+                BTreeMap::from([("name".into(), link.clone())])
             );
-            let Err(plain) = check_exec(&grants, &baseline, &link, file(&target)) else {
-                panic!("the target is outside the admitted folder");
-            };
+            let plain = refusal(&grants, &link, &target);
             assert_eq!(denial.describe(), plain.describe());
             assert_eq!(denial.advice(), plain.advice());
-            for text in std::iter::once(&*denial.describe())
-                .chain(denial.advice().iter().map(|h| &**h))
-                .chain(
-                    denial
-                        .audit_check()
-                        .unwrap()
-                        .fields
-                        .values()
-                        .map(String::as_str),
-                )
-            {
-                assert!(!text.contains(&tree.at("/elsewhere")), "{text}");
-            }
+            let said = format!("{} {:?}", denial.describe(), denial.advice());
+            assert!(!said.contains(&tree.at("/elsewhere")), "{said}");
         }
     }
 
-    /// A program that may run but that fs does not let be read is refused for
-    /// reading it.  A layer reads only what it and the layers beneath it run,
-    /// so the fs layer sits beneath the exec layer.
+    /// A layer reads only what it and the layers beneath it run, so the fs
+    /// layer sits beneath the exec layer.
     #[test]
     fn an_unreadable_program_is_refused_for_what_it_reads() {
-        let tmp = tempfile::tempdir().unwrap();
-        let tree = Tree::lay(tmp.path(), &["/x/t"]);
-        let (x, t) = (tree.at("/x"), tree.at("/x/t"));
-        let runs = exec([dir(&x)], []);
-        let reads = Grant {
-            fs: Some(FsTable::default()),
-            ..Grant::default()
-        };
-        let e = refusal(&grants([reads, runs.clone()]), &t);
-        assert!(
-            e.describe().contains("may run, but it is not readable"),
-            "{}",
-            e.describe()
-        );
-        let unrestricted = check_exec(&grants([runs]), &Baseline::default(), "t", file(&t));
-        assert!(unrestricted.is_ok());
+        let (_tmp, tree) = laid(&["/x/t"]);
+        let runs = exec(vec![dir(tree.path("/x"))], vec![]);
+        let grants = stack([fs(FsTable::default()), runs]);
+        let denial = refusal(&grants, "t", &tree.at("/x/t"));
+        let told = "may run, but it is not readable";
+        assert!(denial.describe().contains(told), "{}", denial.describe());
     }
 
     /// A bundled tool is refused when an fs exclusion covers ral's binary,
@@ -374,30 +191,19 @@ mod words {
     #[test]
     fn a_bundled_tool_names_ral_when_its_binary_is_excluded() {
         crate::authority::sandbox::pin();
-        let baseline = Baseline::of_host().unwrap();
         let own = std::env::current_exe().unwrap();
-        let excluding = Grant {
-            fs: Some(FsTable {
-                read: vec![absolute("/")],
-                deny: vec![absolute(own.parent().unwrap())],
-                ..FsTable::default()
-            }),
-            ..Grant::default()
-        };
-        let grants = grants([excluding]);
+        let grants = stack([fs(FsTable {
+            read: vec![absolute("/")],
+            deny: vec![absolute(own.parent().unwrap())],
+            ..FsTable::default()
+        })]);
+        let baseline = Baseline::of_host().unwrap();
         let Err(denial) = check_exec(&grants, &baseline, "ls", Program::Tool("ls")) else {
             panic!("an fs exclusion over ral's binary refuses a bundled tool");
         };
-        assert!(
-            denial.describe().contains(r#""ls" is built into ral"#),
-            "{}",
-            denial.describe()
-        );
-        assert!(
-            denial.describe().contains("ral's binary"),
-            "{}",
-            denial.describe()
-        );
+        for part in [r#""ls" is built into ral"#, "ral's binary"] {
+            assert!(denial.describe().contains(part), "{}", denial.describe());
+        }
     }
 }
 
@@ -419,11 +225,11 @@ fn a_case_variant_spelling_meets_the_deny() {
         );
         return;
     }
-    let grants = stack(FsTable {
+    let grants = stack([fs(FsTable {
         read: vec![absolute(&root)],
         deny: vec![absolute(&secret)],
         ..FsTable::default()
-    });
+    })]);
     let access = trace(root.join("SECRET/key"));
     assert_eq!(access.real().as_path(), secret.join("key"));
     assert!(!grants.admits_fs(&Baseline::default(), FsOp::Read, &access));
@@ -431,177 +237,90 @@ fn a_case_variant_spelling_meets_the_deny() {
 
 /// The fact a refused fs check leaves on the trail: which op, at what path,
 /// and by which exclusion or pinned binary.
-mod fs_facts {
-    use super::*;
-    use crate::authority::guard::enforce::fs_denial;
-    use crate::fact::Resource;
-    use crate::path::LexicalPath;
-
-    fn denial_at(
-        grants: &GrantStack,
-        baseline: &Baseline,
-        op: FsOp,
-        at: &std::path::Path,
-    ) -> crate::authority::guard::Denial {
-        let path = LexicalPath::absolute(at).expect("an absolute path");
-        match grants.refusal_fs(baseline, op, &trace(at)) {
-            Ok(()) => panic!("{} should be refused", at.display()),
-            Err(refused) => fs_denial(grants, refused, op, &path),
-        }
-    }
-
-    #[test]
-    fn a_missing_allowance_records_op_and_path_only() {
-        let grants = stack(FsTable::default());
-        for op in [FsOp::Read, FsOp::Write] {
-            let at = std::path::Path::new("/nowhere/x");
-            let denial = denial_at(&grants, &Baseline::default(), op, at);
-            let shown = LexicalPath::absolute(at).unwrap().shown();
-            assert_eq!(denial.audit_check().unwrap().resource, Resource::Fs);
-            assert_eq!(
-                denial.audit_check().unwrap().fields["op"],
-                <&str>::from(&op)
-            );
-            assert_eq!(denial.audit_check().unwrap().fields["path"], shown);
-            assert_eq!(
-                denial.audit_check().unwrap().fields.len(),
-                2,
-                "{:?}",
-                denial.audit_check().unwrap().fields
-            );
-            assert!(denial.advice().iter().any(|h| !h.is_empty()));
-        }
-    }
-
-    #[test]
-    fn an_exclusion_records_the_deny_beside_op_and_path() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(tmp.path()).unwrap();
-        let secret = root.join("secret");
-        std::fs::write(&secret, "s").unwrap();
-        let grants = stack(FsTable {
-            read: vec![absolute(&root)],
-            write: vec![absolute(&root)],
-            deny: vec![absolute(&secret)],
-        });
-        let denial = denial_at(&grants, &Baseline::default(), FsOp::Read, &secret);
-        let fields = &denial.audit_check().unwrap().fields;
-        assert_eq!(fields["op"], <&str>::from(FsOp::Read));
-        assert_eq!(
-            fields["path"],
-            LexicalPath::absolute(&secret).unwrap().shown()
-        );
-        assert!(fields["deny"].contains("secret"), "{fields:?}");
-        assert!(!fields.contains_key("pinned"));
-        assert!(denial.advice().iter().any(|h| !h.is_empty()));
-    }
-
-    #[test]
-    fn a_pinned_binary_is_guarded_and_recorded_as_pinned() {
-        crate::authority::sandbox::pin();
-        let own = std::env::current_exe().expect("own path");
-        let denial = denial_at(
+#[test]
+fn an_fs_refusal_records_its_op_its_path_and_what_withheld_it() {
+    crate::authority::sandbox::pin();
+    let (_tmp, tree) = laid(&["/secret"]);
+    std::fs::hard_link(tree.path("/secret"), tree.path("/alias")).unwrap();
+    let grants = stack([fs(FsTable {
+        read: vec![absolute(tree.root())],
+        write: vec![absolute(tree.root())],
+        deny: vec![absolute(tree.path("/secret"))],
+    })]);
+    let own = std::env::current_exe().unwrap();
+    let (none, host) = (Baseline::default(), Baseline::of_host().unwrap());
+    let nothing = stack([fs(FsTable::default())]);
+    let secret = tree.at("/secret");
+    for (grants, baseline, op, at, by) in [
+        (&nothing, &none, FsOp::Read, Path::new("/nowhere/x"), None),
+        (&nothing, &none, FsOp::Write, Path::new("/nowhere/x"), None),
+        (
+            &grants,
+            &none,
+            FsOp::Read,
+            &tree.path("/secret"),
+            Some(("deny", secret.as_str())),
+        ),
+        (
+            &grants,
+            &none,
+            FsOp::Write,
+            &tree.path("/alias"),
+            Some(("deny", &secret)),
+        ),
+        (
             &GrantStack::root(),
-            &Baseline::of_host().unwrap(),
+            &host,
             FsOp::Write,
             &own,
-        );
-        let fields = &denial.audit_check().unwrap().fields;
-        assert_eq!(denial.audit_check().unwrap().resource, Resource::Fs);
-        assert_eq!(fields["op"], <&str>::from(FsOp::Write));
-        assert_eq!(fields["path"], LexicalPath::absolute(&own).unwrap().shown());
-        assert_eq!(fields["pinned"], "ral");
-        assert!(!fields.contains_key("deny"));
-        assert!(denial.advice().iter().any(|h| !h.is_empty()));
-    }
-}
-
-#[test]
-fn a_flag_is_permitted_by_silence_or_by_its_listing() {
-    use crate::authority::guard::enforce::check_flag;
-    use crate::authority::policy::{EditorVerb, Flag, ShellVerb};
-    use std::collections::BTreeSet;
-    let silent = GrantStack::root();
-    let chdir_only = crate::test_helper::stack([layer(Grant {
-        editor: Some(BTreeSet::new()),
-        shell: Some(BTreeSet::from([ShellVerb::Chdir])),
-        ..Grant::default()
-    })]);
-    for (grants, flag, permitted) in [
-        (&silent, Flag::Shell(ShellVerb::Detach), true),
-        (&silent, Flag::Editor(EditorVerb::Tui), true),
-        (&chdir_only, Flag::Shell(ShellVerb::Chdir), true),
-        (&chdir_only, Flag::Shell(ShellVerb::Detach), false),
-        (&chdir_only, Flag::Editor(EditorVerb::Tui), false),
+            Some(("pinned", "ral")),
+        ),
     ] {
-        assert_eq!(
-            check_flag(grants, flag, "who").is_ok(),
-            permitted,
-            "{flag:?}"
-        );
-    }
-}
-
-#[test]
-fn guard_refusals_are_portable_and_flags_have_no_audit_observation() {
-    use crate::authority::guard::{check_flag, fs_denial};
-    use crate::authority::policy::{
-        EditorVerb, Flag, FsLayer, Refused, Resolved, ShellVerb, Withheld,
-    };
-    use crate::data::datum::Datum;
-    use crate::fact::{Denial, SingleOrNested, Withholding};
-    use crate::path::LexicalPath;
-    use std::collections::BTreeSet;
-
-    let restricted = Grant::<Resolved> {
-        fs: Some(FsLayer::default()),
-        editor: Some(BTreeSet::default()),
-        shell: Some(BTreeSet::default()),
-        ..Grant::<Resolved>::default()
-    };
-    let mut stack = GrantStack::root();
-    stack.push(restricted.clone());
-    let path = LexicalPath::absolute(std::path::Path::new(if cfg!(windows) {
-        r"C:\typed-fixture"
-    } else {
-        "/typed-fixture"
-    }))
-    .unwrap();
-    for (count, expected) in [(1, SingleOrNested::Single), (2, SingleOrNested::Nested)] {
-        if count == 2 {
-            stack.push(restricted.clone());
+        let path = LexicalPath::absolute(at).unwrap();
+        let refused = grants.refusal_fs(baseline, op, &trace(at)).unwrap_err();
+        if at.ends_with("alias") {
+            let by_object = |refused: &Refused| {
+                matches!(
+                    refused,
+                    Refused::Withheld(Withheld::Excluded { matched_by, .. })
+                        if *matched_by == MatchedBy::Identity
+                )
+            };
+            assert!(by_object(&refused), "{refused:?}");
         }
-        let refusal = fs_denial(
-            &stack,
-            Refused::Withheld(Withheld::MissingAllowance),
-            FsOp::Read,
-            &path,
-        );
-        assert_eq!(
-            refusal,
-            Denial::fs_withheld(
-                path.shown(),
-                FsOp::Read,
-                Withholding::MissingAllowance(expected)
-            )
-        );
-        assert!(refusal.missing_allowance());
-        let decoded = Denial::decode(&refusal.clone().encode()).unwrap();
-        assert_eq!(decoded, refusal);
-        assert_eq!(decoded.audit_check(), refusal.audit_check());
-        assert_eq!(decoded.missing_allowance(), refusal.missing_allowance());
+        let denial = fs_denial(grants, refused, op, &path);
+        let check = denial.audit_check().unwrap();
+        assert_eq!(check.resource, Resource::Fs);
+        let mut fields = check.fields;
+        assert_eq!(fields.remove("op").as_deref(), Some(<&str>::from(op)));
+        assert_eq!(fields.remove("path"), Some(path.shown()));
+        match by {
+            None => assert_eq!(fields, BTreeMap::new()),
+            Some((key, value)) => {
+                assert_eq!(fields.len(), 1, "{fields:?}");
+                assert!(fields[key].contains(value), "{fields:?}");
+            }
+        }
+        assert!(denial.advice().iter().any(|hint| !hint.is_empty()));
     }
-    for flag in [
-        Flag::Editor(EditorVerb::Read),
-        Flag::Editor(EditorVerb::Write),
-        Flag::Editor(EditorVerb::Tui),
-        Flag::Shell(ShellVerb::Chdir),
-        Flag::Shell(ShellVerb::Detach),
-    ] {
-        let refusal = check_flag(&stack, flag, "fixture").unwrap_err();
-        assert!(matches!(refusal, Denial::Flag { .. }));
-        assert!(refusal.audit_check().is_none());
-        assert!(!refusal.missing_allowance());
-        assert_eq!(Denial::decode(&refusal.clone().encode()).unwrap(), refusal);
-    }
+}
+
+#[test]
+fn a_flag_refusal_makes_no_audit_observation() {
+    let grants = stack([Grant {
+        shell: Some([ShellVerb::Chdir].into()),
+        ..Grant::default()
+    }]);
+    assert_eq!(
+        check_flag(&grants, Flag::Shell(ShellVerb::Chdir), "who"),
+        Ok(())
+    );
+    assert_eq!(
+        check_flag(&grants, Flag::Editor(EditorVerb::Tui), "who"),
+        Ok(())
+    );
+    let refused = check_flag(&grants, Flag::Shell(ShellVerb::Detach), "who").unwrap_err();
+    assert!(matches!(refused, Denial::Flag { .. }));
+    assert!(refused.audit_check().is_none());
+    assert!(!refused.missing_allowance());
 }

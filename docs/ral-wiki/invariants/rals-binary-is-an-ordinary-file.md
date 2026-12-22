@@ -9,7 +9,7 @@ An exemption would let any admitted shell start a nested ral that boots with no 
 ## Where
 
 - `GrantStack::admit` judges ral's binary as any file; only a bundled tool is judged by `tool_read` (`core/src/authority/policy/exec.rs`). The kernel renders it as any file (Landlock's allowed files, Seatbelt `process-exec` literals).
-- Pinned on Linux by `ral_runs_only_where_the_table_admits_it` and `a_descendant_cannot_start_ral` (`core/src/authority/sandbox/linux/tests/exec.rs`); on macOS by `mac_profile_admits_ral_only_where_the_policy_names_it` (`core/src/authority/sandbox/macos.rs`).
+- Pinned on Linux by `a_descendant_cannot_start_ral` (`core/src/authority/sandbox/linux/tests/exec.rs`); on macOS by `mac_profile_admits_ral_only_where_the_policy_names_it` (`core/src/authority/sandbox/macos.rs`).
 - Declared limit: the Linux launcher pins under an unrestricted exec ([[design/sandbox-limits|sandbox-limits]]).
 
 ## See also

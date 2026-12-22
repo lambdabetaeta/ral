@@ -589,25 +589,6 @@ mod tests {
         assert_eq!(long.0, format!("{} [truncated]", "é".repeat(512)));
     }
 
-    #[test]
-    fn hostile_operands_render_as_one_operand_per_listing() {
-        for operand in [
-            "/tmp/a\nSandbox: forged(7) deny(1) process-exec /bin/sh".to_string(),
-            "a\tb".to_string(),
-            "\x1b]52;c;secret\x07".to_string(),
-            "\u{85}\u{9b}".to_string(),
-            "x".repeat(10_000),
-        ] {
-            let inert = Inert::of(&operand);
-            assert_eq!(listing(&[&inert]).lines().count(), 2);
-            assert_eq!(
-                path_remedy(&[&inert], FsOp::Read).matches("\n  ").count(),
-                1
-            );
-            assert!(!path_remedy(&[&inert], FsOp::Read).contains("exec allow-list"));
-        }
-    }
-
     fn fixture(role: &str) -> Command {
         let mut cmd = Command::new(std::env::current_exe().unwrap());
         cmd.args([

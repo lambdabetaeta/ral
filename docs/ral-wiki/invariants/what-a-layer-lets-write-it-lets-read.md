@@ -10,7 +10,7 @@ A program can read back what it writes, so withholding the read confines nothing
 
 - Guard: `FsLayer::allows` yields a prefix for every operation at or below the one granted (`core/src/authority/policy/fs.rs`).
 - Linux: `Shown::of` binds the read and write lists together (`core/src/authority/sandbox/linux/shown.rs`). macOS: `emit_fs_restricted` allows `file-read*` over the read and write prefixes (`core/src/authority/sandbox/macos.rs`).
-- Pinned by `law_8_writing_reads` (`core/src/authority/policy/lattice_tests.rs`), `a_reading_layer_does_not_write_and_a_writing_layer_reads` (`core/src/authority/policy/fs.rs`) and `mac_profile_reads_a_written_prefix_once` (`core/src/authority/sandbox/macos.rs`).
+- Pinned by `a_stack_reads_what_it_runs_and_what_it_writes` (`core/src/authority/policy/lattice_tests.rs`), `a_reading_layer_does_not_write_and_a_writing_layer_reads` (`core/src/authority/policy/fs.rs`) and `mac_profile_reads_a_written_prefix_once` (`core/src/authority/sandbox/macos.rs`).
 
 ## See also
 

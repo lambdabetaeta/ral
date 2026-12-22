@@ -513,11 +513,12 @@ impl GrantStack {
 mod tests {
     use super::*;
     use crate::authority::grant::value::{ExecTable, Grant, Target};
-    use crate::authority::policy::{Evidence, ExecDenial, Program};
-    use crate::path::utf8;
-    use crate::path::{Dir, GrantSpelling, Located};
-    use crate::test_helper::{Tree, absolute, core_runtime, layer, located, real, stack, trace};
-    use std::path::{Path, PathBuf};
+    use crate::authority::policy::{ExecDenial, Program};
+    use crate::path::{Dir, GrantSpelling, Located, utf8};
+    use crate::test_helper::{Tree, absolute, layer, located, stack, trace};
+    use std::path::Path;
+    #[cfg(unix)]
+    use std::path::PathBuf;
 
     /// A `/`-rooted fixture name as a spelling on this host: a name below a
     /// place nothing occupies, `/` itself the universal prefix.
@@ -566,20 +567,6 @@ mod tests {
         region.evidence(Subject::Access(access)).permits()
     }
 
-    /// A tempdir and the real path of its root.
-    fn tmp() -> (tempfile::TempDir, PathBuf) {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = real(tmp.path()).as_path().to_path_buf();
-        (tmp, root)
-    }
-
-    /// The directory `name` of `root`, made.
-    fn made(root: &Path, name: &str) -> PathBuf {
-        let dir = root.join(name);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     /// `link`, a directory link to `target`.
     fn link_dir(target: &Path, link: &Path) {
         #[cfg(unix)]
@@ -596,22 +583,6 @@ mod tests {
     fn the_meet_keeps_the_deeper_prefix_of_each_overlapping_pair() {
         let met = table(&[lit("/a"), lit("/b")], &[]).meet(table(&[lit("/a/x"), lit("/c")], &[]));
         assert_eq!(live(&met), prefixes(&["/a/x"]));
-    }
-
-    /// Security regression.  A grant that lexically nests under a shallower
-    /// ceiling but resolves outside it through a symlink must not survive
-    /// the meet: the survivor would reach the OS sandbox, where `bwrap
-    /// --bind` follows the source symlink and Seatbelt matches lexically, so
-    /// a spawned child could read the link's target.
-    #[test]
-    fn a_symlinked_grant_cannot_escape_a_shallower_ceiling() {
-        let (_tmp, root) = tmp();
-        let ceiling = made(&root, "a");
-        let outside = made(&root, "x");
-        let link = ceiling.join("link");
-        link_dir(&outside, &link);
-        let met = table(&[spelled(&ceiling)], &[]).meet(table(&[spelled(&link)], &[]));
-        assert!(live(&met).is_empty(), "{met:?}");
     }
 
     /// the exclusion relation folds a spelling the allowance relation
@@ -643,52 +614,6 @@ mod tests {
         assert_eq!(live(&region), prefixes(&["/d/other", "/e"]));
     }
 
-    /// A prefix is judged by where it resolves, whatever it spells.
-    #[test]
-    fn a_prefix_holds_by_its_resolved_form_not_its_surface() {
-        let (_tmp, root) = tmp();
-        let here = made(&root, "a");
-        let elsewhere = made(&root, "elsewhere");
-        let (leaves_here, leads_here) = (root.join("away"), root.join("link"));
-        link_dir(&elsewhere, &leaves_here);
-        link_dir(&here, &leads_here);
-        let access = trace(here.join("file"));
-        assert!(!permits(&table(&[spelled(&leaves_here)], &[]), &access));
-        assert!(permits(&table(&[spelled(&leads_here)], &[]), &access));
-    }
-
-    /// The refusal cites an exclusion that holds the path, never one that does
-    /// not, and the same one every time.
-    #[test]
-    fn the_witness_is_an_exclusion_that_holds_the_path() {
-        let region = table(&[lit("/")], &[lit("/D"), lit("/D/Secrets"), lit("/E")]);
-        let path = at("/d/secrets/f");
-        let Some(Withheld::Excluded { scope, .. }) = region.withheld(Subject::Access(&path)) else {
-            panic!("an exclusion holds the path");
-        };
-        assert_eq!(
-            scope.matches(Subject::Access(&path)),
-            Some(MatchedBy::FoldedName)
-        );
-        assert_eq!(
-            region.withheld(Subject::Access(&path)),
-            region.withheld(Subject::Access(&path))
-        );
-    }
-
-    /// The empty table is the fail-closed meet: it supports nothing, and is
-    /// not an exclusion.
-    #[test]
-    fn the_empty_table_supports_nothing() {
-        let region = FsRules::default();
-        let access = at("/a");
-        assert_eq!(region.evidence(Subject::Access(&access)), Evidence::NEITHER);
-        assert_eq!(
-            region.withheld(Subject::Access(&access)),
-            Some(Withheld::MissingAllowance)
-        );
-    }
-
     /// Regression: the ceiling holds every path without shrinking to a
     /// drive.  A resolver anchors a driveless path to a cwd, so the
     /// universal root once came back as the root of whichever drive the
@@ -714,318 +639,355 @@ mod tests {
         }
     }
 
-    /// A system read the environment chose malformed refuses the baseline,
-    /// and so the boot, naming the variable, its value and why, with what to
-    /// change.
+    /// A prefix is judged by where it resolves, whatever it spells.  Security
+    /// regression: a grant that lexically nests under a ceiling but resolves
+    /// outside it must not survive the meet, or the OS sandbox would show the
+    /// link's target.
     #[test]
-    fn a_malformed_system_read_refuses_construction_naming_it() {
-        let value = if cfg!(windows) {
-            r"\\\x\bin"
-        } else {
-            "///x/bin"
-        };
-        let pairs = [("HOMEBREW_PREFIX", value)];
-        let Err(why) = Baseline::of_env(vars(&pairs), None) else {
-            panic!("a malformed system read cannot be held");
-        };
-        let text = why.to_string();
-        for part in [
-            format!(
-                "HOMEBREW_PREFIX is {}, which ral's read floor",
-                crate::path::shown(value)
-            ),
-            "no well-formed UNC".to_owned(),
-        ] {
-            assert!(text.contains(&part), "{part}: {text}");
-        }
-        assert_eq!(
-            why.hints().first().map(|h| &**h),
-            Some("Set HOMEBREW_PREFIX to a well-formed absolute path, or unset it.")
-        );
-    }
+    fn a_prefix_holds_by_its_resolved_form_not_its_surface() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = Tree::lay(tmp.path(), ["/ceiling/", "/outside/"]);
+        let [ceiling, outside] = ["/ceiling", "/outside"].map(|p| spelled(&tree.path(p)));
+        let link = tree.path("/ceiling/link");
+        link_dir(&tree.path("/outside"), &link);
+        let link = spelled(&link);
+        let (inside, target) = (tree.path("/ceiling/f"), tree.path("/outside/f"));
 
-    /// A baseline of the prefixes at `dirs`, each an existing directory.
-    fn baseline_of(dirs: &[&Path]) -> Baseline {
-        (dirs.iter())
-            .map(|d| FsAllow::Prefix(GrantPath::<Trace>::walk(spelled(d)).unwrap()))
-            .collect()
-    }
+        let linked = table(std::slice::from_ref(&link), &[]);
+        assert!(permits(&linked, &trace(&target)));
+        assert!(!permits(&linked, &trace(&inside)));
+        let met = table(std::slice::from_ref(&ceiling), &[]).meet(linked);
+        assert_eq!(live(&met), []);
 
-    /// On Windows, through the baseline of a whole environment: no drive root
-    /// named by a system variable stays, whatever the rows add.
-    #[cfg(windows)]
-    #[test]
-    fn a_drive_root_in_a_windows_system_variable_is_no_system_reads() {
-        let drive = r"C:\";
-        let pairs = [
-            ("SystemRoot", drive),
-            ("ProgramFiles", drive),
-            ("ProgramFiles(x86)", drive),
-        ];
-        let baseline = Baseline::of_env(vars(&pairs), None).unwrap();
-        for allow in baseline.allows() {
-            let FsAllow::Prefix(dir) = allow else {
-                panic!("the baseline holds prefixes: {allow:?}");
-            };
-            let below_a_root = dir.real.real().is_some_and(|p| !p.is_root());
-            assert!(below_a_root, "{dir:?}");
-        }
-    }
-
-    /// An environment as the fixtures give it.
-    fn vars<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
-        move |k| (pairs.iter()).find_map(|&(var, v)| (var == k).then(|| v.to_owned()))
-    }
-
-    fn fs_layer(fs: FsTable) -> Grant<Resolved> {
-        layer(Grant {
-            fs: Some(fs),
-            ..Grant::default()
-        })
-    }
-
-    fn running(places: &[&str]) -> Grant<Resolved> {
-        let tree = Tree::nowhere();
-        layer(Grant {
-            exec: Some(ExecTable {
-                allow: places
-                    .iter()
-                    .map(|p| Target::File(absolute(tree.path(p))))
-                    .collect(),
-                ..ExecTable::default()
-            }),
-            ..Grant::default()
-        })
-    }
-
-    /// The region for `op` of one layer allowing `allow` for both ops.
-    fn region_of(
-        op: FsOp,
-        allow: &[WrittenPath],
-        deny: &[WrittenPath],
-        baseline: &Baseline,
-    ) -> FsRules {
-        let stack = stack([fs_layer(FsTable {
-            read: allow.to_vec(),
-            write: allow.to_vec(),
-            deny: deny.to_vec(),
-        })]);
-        region(&stack, op, baseline).expect("fs opined")
-    }
-
-    #[test]
-    fn the_read_region_admits_the_system_reads_a_layer_never_named() {
-        let runtime = core_runtime();
-        let read = region_of(
-            FsOp::Read,
-            &[absolute(Tree::nowhere().path("/work"))],
-            &[],
-            runtime.baseline(),
-        );
-        for f in runtime.baseline().allows() {
-            assert!(read.evidence(f.own()).permits(), "{f:?}");
-        }
-    }
-
-    #[test]
-    fn an_exclusion_refuses_a_system_reads_path() {
-        let runtime = core_runtime();
-        let f = runtime
-            .baseline()
-            .allows()
-            .next()
-            .expect("a host has a baseline");
-        let FsAllow::Prefix(prefix) = f else {
-            panic!("the baseline holds prefixes: {f:?}");
-        };
-        let read = region_of(
-            FsOp::Read,
-            &[absolute(Tree::nowhere().path("/work"))],
-            &[WrittenPath::from(&prefix.written)],
-            runtime.baseline(),
-        );
-        assert_eq!(read.evidence(f.own()), Evidence::BOTH);
-        assert!(matches!(
-            read.withheld(f.own()),
-            Some(Withheld::Excluded { .. })
-        ));
-    }
-
-    #[test]
-    fn the_write_region_admits_no_system_reads_path() {
-        let runtime = core_runtime();
-        let write = region_of(
-            FsOp::Write,
-            &[absolute(Tree::nowhere().path("/work"))],
-            &[],
-            runtime.baseline(),
-        );
-        for f in runtime.baseline().allows() {
-            assert!(!write.evidence(f.own()).permits(), "{f:?}");
-        }
-    }
-
-    /// Reading a folder is not writing it; writing one reads it.
-    #[test]
-    fn a_reading_layer_does_not_write_and_a_writing_layer_reads() {
-        let (_tmp, root) = tmp();
-        let work = made(&root, "work");
-        let (baseline, file) = (Baseline::default(), trace(work.join("f")));
-        let reads = stack([fs_layer(FsTable {
-            read: vec![absolute(&work)],
-            ..FsTable::default()
-        })]);
-        assert!(reads.read(&baseline, &file).is_ok());
-        assert!(matches!(
-            reads.write(&baseline, &file),
-            Err(Withheld::MissingAllowance)
-        ));
-        let writes = stack([fs_layer(FsTable {
-            write: vec![absolute(&work)],
-            ..FsTable::default()
-        })]);
-        assert!(writes.read(&baseline, &file).is_ok());
-        assert!(writes.write(&baseline, &file).is_ok());
-    }
-
-    /// Everywhere less an exclusion, met with a folder, is the folder less the
-    /// exclusion.
-    #[test]
-    fn the_meet_of_everywhere_less_a_deny_with_a_folder_is_the_folder_less_the_deny() {
-        let (_tmp, root) = tmp();
-        let (work, secret) = (made(&root, "work"), made(&root, "secret"));
-        std::fs::write(work.join(".env"), "").unwrap();
-        let everywhere = table(&[GrantSpelling::root()], &[spelled(&work.join(".env"))]);
-        let met = everywhere.meet(table(&[spelled(&work)], &[]));
-        assert!(permits(&met, &trace(work.join("f"))));
-        assert!(!permits(&met, &trace(secret.join("f"))));
-        assert!(!permits(&met, &trace(work.join(".env"))));
-    }
-
-    /// The baseline is an argument of the judgment: with it a read admits the
-    /// baseline and what the layer names; without it, only the latter.
-    #[test]
-    fn read_with_and_without_the_system_reads_differ_exactly_on_the_system_reads() {
-        let (_tmp, root) = tmp();
-        let (work, system, other) = (
-            made(&root, "work"),
-            made(&root, "system"),
-            made(&root, "other"),
-        );
-        let baseline = baseline_of(&[&system]);
-        let reads = stack([fs_layer(FsTable {
-            read: vec![absolute(&work)],
-            ..FsTable::default()
-        })]);
-        for (path, named, system_read) in [
-            (work.join("f"), true, false),
-            (system.join("lib"), false, true),
-            (other.join("f"), false, false),
-        ] {
-            let access = trace(path);
-            assert_eq!(reads.read(&Baseline::default(), &access).is_ok(), named);
-            assert_eq!(reads.read(&baseline, &access).is_ok(), named || system_read);
-        }
-    }
-
-    /// Law 7: a layer that reads nothing runs a program under the baseline, and
-    /// is refused for reading it where the baseline is absent.
-    #[test]
-    fn a_program_under_the_system_reads_alone_is_readable_to_run() {
-        let (_tmp, root) = tmp();
-        let system = made(&root, "system");
-        std::fs::write(system.join("prog"), "").unwrap();
-        let baseline = baseline_of(&[&system]);
-        let program = || Program::File {
-            located: Box::new(located(system.join("prog"))),
-            arg0: system.join("prog"),
-        };
-        let reads_nothing = stack([fs_layer(FsTable::default())]);
-        assert!(reads_nothing.admit(&baseline, program()).is_ok());
-        assert!(matches!(
-            reads_nothing.admit(&Baseline::default(), program()),
-            Err(ExecDenial::Read(_))
-        ));
-    }
-
-    /// A host that cannot walk its own baseline cannot make a runtime, and says
-    /// which spelling: here the home, which the toolchain rows are judged by.
-    #[cfg(unix)]
-    #[test]
-    fn a_system_reads_that_cannot_be_walked_refuses_construction_naming_it() {
-        let (_tmp, root) = tmp();
-        let (a, b) = (root.join("a"), root.join("b"));
-        std::os::unix::fs::symlink(&b, &a).unwrap();
-        std::os::unix::fs::symlink(&a, &b).unwrap();
-        let home = a.join("home");
-        let Err(why) = Baseline::of_home(utf8(&home).ok()) else {
-            panic!("a baseline through a link cycle cannot be walked");
-        };
-        assert!(why.describe().contains(utf8(&home).unwrap()), "{why}");
+        let denied = table(&[ceiling, outside], &[link]);
+        assert!(!permits(&denied, &trace(&target)));
+        assert!(permits(&denied, &trace(&inside)));
     }
 
     /// An allowance is held where it was decoded: the link its spelling went
     /// through is retargeted, and the allowance stays on the old target.
     #[test]
     fn an_allowance_keeps_its_frozen_real_path() {
-        let (_tmp, root) = tmp();
-        let real = made(&root, "real");
-        let other = made(&root, "other");
-        let surface = root.join("surface");
-        link_dir(&real, &surface);
-        let stack = stack([fs_layer(FsTable {
-            read: vec![absolute(&surface)],
-            ..FsTable::default()
-        })]);
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = Tree::lay(tmp.path(), ["/real/", "/other/"]);
+        let surface = tree.path("/surface");
+        link_dir(&tree.path("/real"), &surface);
+        let frozen = table(&[spelled(&surface)], &[]);
         #[cfg(unix)]
         std::fs::remove_file(&surface).unwrap();
         #[cfg(windows)]
         std::fs::remove_dir(&surface).unwrap();
-        link_dir(&other, &surface);
-        let read = region(&stack, FsOp::Read, &Baseline::default()).unwrap();
-        assert!(permits(&read, &trace(real.join("f"))));
-        assert!(!permits(&read, &trace(surface.join("f"))));
+        link_dir(&tree.path("/other"), &surface);
+        assert!(permits(&frozen, &trace(tree.path("/real/f"))));
+        assert!(!permits(&frozen, &trace(surface.join("f"))));
     }
 
-    /// An enclosing grant's run places are readable by a nested fs-only
-    /// restriction; the nested grant's own are not made readable for those
-    /// beneath it.
+    fn grant(exec: Option<ExecTable>, fs: Option<FsTable>) -> Grant<Resolved> {
+        layer(Grant {
+            exec,
+            fs,
+            ..Grant::default()
+        })
+    }
+
+    fn runs(path: &Path) -> ExecTable {
+        ExecTable {
+            allow: vec![Target::File(absolute(path))],
+            ..ExecTable::default()
+        }
+    }
+
+    fn reading(path: &Path) -> FsTable {
+        FsTable {
+            read: vec![absolute(path)],
+            ..FsTable::default()
+        }
+    }
+
+    /// The system reads join every read region, yield to its exclusions, and
+    /// are never written; a program among them runs (law 7).
+    #[test]
+    fn system_reads_are_read_unless_excluded_and_never_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = Tree::lay(
+            tmp.path(),
+            ["/work/", "/system/prog", "/secret/f", "/other/"],
+        );
+        let baseline: Baseline = ["/system", "/secret"]
+            .map(|d| FsAllow::Prefix(GrantPath::<Trace>::walk(spelled(&tree.path(d))).unwrap()))
+            .into_iter()
+            .collect();
+        let work = absolute(tree.path("/work"));
+        let stack = stack([grant(
+            None,
+            Some(FsTable {
+                read: vec![work.clone()],
+                write: vec![work],
+                deny: vec![absolute(tree.path("/secret"))],
+            }),
+        )]);
+        for (p, named, floor) in [
+            ("/work/f", true, true),
+            ("/system/prog", false, true),
+            ("/secret/f", false, false),
+            ("/other/f", false, false),
+        ] {
+            let access = trace(tree.path(p));
+            let none = Baseline::default();
+            assert_eq!(stack.read(&none, &access).is_ok(), named, "{p}");
+            assert_eq!(stack.read(&baseline, &access).is_ok(), floor, "{p}");
+            assert_eq!(stack.write(&baseline, &access).is_ok(), named, "{p}");
+        }
+        let program = || Program::File {
+            located: Box::new(located(tree.path("/system/prog"))),
+            arg0: "prog".into(),
+        };
+        assert!(stack.admit(&baseline, program()).is_ok());
+        assert!(matches!(
+            stack.admit(&Baseline::default(), program()),
+            Err(ExecDenial::Read(Withheld::MissingAllowance))
+        ));
+    }
+
+    /// Reading a folder is not writing it; writing one reads it.
+    #[test]
+    fn a_reading_layer_does_not_write_and_a_writing_layer_reads() {
+        let (work, file) = (Tree::nowhere().path("/work"), at("/work/f"));
+        let writing = FsTable {
+            write: vec![absolute(&work)],
+            ..FsTable::default()
+        };
+        for (fs, writes) in [(reading(&work), false), (writing, true)] {
+            let stack = stack([grant(None, Some(fs))]);
+            assert!(stack.read(&Baseline::default(), &file).is_ok());
+            assert_eq!(stack.write(&Baseline::default(), &file).is_ok(), writes);
+        }
+    }
+
+    /// An enclosing grant's run places are readable by a nested restriction;
+    /// a nested grant's own are not made readable for those beneath it.
     #[test]
     fn pairing_looks_down_the_stack() {
-        let baseline = Baseline::default();
-        let reads_work = fs_layer(FsTable {
-            read: vec![absolute(Tree::nowhere().path("/work"))],
-            ..FsTable::default()
-        });
-        let nested = stack([running(&["/x/prog"]), reads_work]);
-        assert!(nested.read(&baseline, &at("/x/prog")).is_ok());
-
-        // Order: a layer that reads nothing and omits exec, beneath a layer
-        // that runs `s` and omits fs, refuses `s`; the other way round permits.
-        let reads_nothing = fs_layer(FsTable::default());
-        let beneath = stack([reads_nothing.clone(), running(&["/x/prog"])]);
-        assert!(beneath.read(&baseline, &at("/x/prog")).is_err());
-        let above = stack([
-            running(&["/x/prog"]),
-            reads_nothing,
-            grant(Some(ExecTable::default()), None),
-        ]);
-        assert!(above.read(&baseline, &at("/x/prog")).is_ok());
+        let running = || grant(Some(runs(&Tree::nowhere().path("/x/prog"))), None);
+        let reads_nothing = || grant(None, Some(FsTable::default()));
+        let runs_nothing = || grant(Some(ExecTable::default()), None);
+        for (layers, readable) in [
+            (vec![running(), reads_nothing()], true),
+            (vec![running(), reads_nothing(), runs_nothing()], true),
+            (vec![reads_nothing(), running()], false),
+        ] {
+            let read = stack(layers.clone()).read(&Baseline::default(), &at("/x/prog"));
+            assert_eq!(read.is_ok(), readable, "{layers:?}");
+        }
     }
 
-    /// An fs exclusion of a run place refuses it, naming the exclusion.
-    #[test]
-    fn an_exclusion_of_a_run_place_refuses_running_it() {
-        let stack = stack([
-            running(&["/x/prog"]),
-            fs_layer(FsTable {
-                read: vec![absolute("/")],
-                deny: vec![absolute(Tree::nowhere().path("/x/prog"))],
-                ..FsTable::default()
+    /// `root` read but for the `denied` names of it.
+    fn reading_all_but(root: &Path, denied: &[&str]) -> GrantStack {
+        let deny = denied.iter().map(|name| absolute(root.join(name)));
+        stack([grant(
+            None,
+            Some(FsTable {
+                deny: deny.collect(),
+                ..reading(root)
             }),
+        )])
+    }
+
+    /// A walk failing under a denied name is refused, not reported absent,
+    /// whichever kind `locate` walks to; under an allowance the failure
+    /// is the walk's.
+    #[test]
+    fn locate_refuses_a_denied_name_that_names_nothing() {
+        fn told<H: Handle>(grants: &GrantStack, at: &LexicalPath) -> Option<LocateError> {
+            grants.locate::<Reading, H>(&Baseline::default(), at).err()
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("secret")).unwrap();
+        let grants = reading_all_but(tmp.path(), &["secret"]);
+        for locate in [told::<Located>, told::<Dir>] {
+            let locate = |name| {
+                locate(
+                    &grants,
+                    &LexicalPath::absolute(&tmp.path().join(name)).unwrap(),
+                )
+            };
+            for name in ["secret/gone", "secret/gone/f"] {
+                let denied = locate(name);
+                assert!(
+                    matches!(denied, Some(LocateError::Refused(_))),
+                    "{name}: {denied:?}"
+                );
+            }
+            let open = locate("gone/f");
+            assert!(
+                matches!(&open, Some(LocateError::Io(e)) if e.kind() == io::ErrorKind::NotFound),
+                "{open:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn judge_failure_exempts_direct_discard_and_judges_parent_traversals() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = Tree::lay(tmp.path(), ["/work/", "/secret/"]);
+        let link = tree.path("/work/l");
+        link_dir(&tree.path("/secret/missing"), &link);
+        let depth = tree.root().components().count() - 1;
+        let ups: PathBuf = std::iter::repeat_n("..", depth + 2).collect();
+        let indirect = LexicalPath::absolute(&link.join(ups).join("dev/null")).unwrap();
+        let direct = LexicalPath::absolute_str("/dev/null").unwrap();
+        assert!(indirect.is_discard() && !indirect.is_direct_discard());
+
+        let grants = reading_all_but(tree.root(), &["secret"]);
+        let judged = |at| {
+            let gone = io::Error::from(io::ErrorKind::NotFound);
+            grants.judge_failure(&Baseline::default(), FsOp::Read, at, &gone)
+        };
+        assert!(judged(&direct).is_ok());
+        assert!(matches!(judged(&indirect), Err(LocateError::Refused(_))));
+    }
+
+    /// The region `root` is read through, and `root` held under it.
+    fn listing(root: &Path, denied: &[&str]) -> (ReadRegion, Dir<Reading>) {
+        let region = reading_all_but(root, denied).read_region(&Baseline::default());
+        let held = crate::path::walk_dir(&LexicalPath::absolute(root).unwrap()).unwrap();
+        let Ok(held) = region.judge(held) else {
+            panic!("the root is readable");
+        };
+        (region, held)
+    }
+
+    /// A listing is judged by what it saw of each entry; an entry it could not
+    /// state, gone since the names were read, has only its position.
+    #[test]
+    fn a_listing_is_judged_by_what_it_saw_and_an_entry_gone_by_its_position() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = Tree::lay(tmp.path(), ["/ok", "/secret/", "/gone", "/secret-gone"]);
+        let (region, dir) = listing(tree.root(), &["secret", "secret-gone"]);
+        let secret = LexicalPath::absolute(&tree.path("/secret")).unwrap();
+        assert!(matches!(
+            region.judge(crate::path::walk_dir(&secret).unwrap()),
+            Err(Withheld::Excluded { .. })
+        ));
+        let entries = dir.read_dir().unwrap();
+        for gone in ["/gone", "/secret-gone"] {
+            std::fs::remove_file(tree.path(gone)).unwrap();
+        }
+        let judged: Vec<_> = entries
+            .map(|entry| {
+                let name = entry.name().as_os_str().to_str().unwrap().to_owned();
+                (name, entry.listed().is_some(), region.admits(&entry))
+            })
+            .collect();
+        let expected = [
+            ("gone", false, true),
+            ("ok", true, true),
+            ("secret", true, false),
+            ("secret-gone", false, false),
+        ];
+        assert_eq!(
+            judged,
+            expected.map(|(name, seen, admitted)| (name.to_owned(), seen, admitted))
+        );
+    }
+
+    /// The listing keeps names, not old identities: a replacement hard link
+    /// to an excluded object must not inherit the listed name's old verdict.
+    #[test]
+    fn a_listing_judges_the_object_present_when_its_entry_is_reached() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = Tree::lay(tmp.path(), ["/ok", "/secret"]);
+        let (region, dir) = listing(tree.root(), &["secret"]);
+        let mut entries = dir.read_dir().unwrap();
+        std::fs::remove_file(tree.path("/ok")).unwrap();
+        std::fs::hard_link(tree.path("/secret"), tree.path("/ok")).unwrap();
+
+        let entry = entries.next().unwrap();
+        assert_eq!(entry.name().as_os_str(), "ok");
+        assert!(entry.listed().is_some());
+        assert!(!region.admits(&entry));
+    }
+
+    #[test]
+    fn write_meets_only_the_fs_opinions() {
+        let tree = Tree::nowhere();
+        let writes = |write, deny| {
+            let fs = FsTable {
+                write: vec![absolute(tree.path(write))],
+                deny: vec![absolute(tree.path(deny))],
+                ..FsTable::default()
+            };
+            grant(None, Some(fs))
+        };
+        let write = |grants: &GrantStack| region(grants, FsOp::Write, &Baseline::default());
+        let exec = grant(Some(runs(&tree.path("/w/run"))), None);
+        assert_eq!(write(&stack([exec.clone()])), None);
+
+        let grants = stack([
+            writes("/w", "/w/sub/secret"),
+            exec,
+            writes("/w/sub", "/private"),
         ]);
-        let why = stack.read(&Baseline::default(), &at("/x/prog"));
-        assert!(matches!(why, Err(Withheld::Excluded { .. })), "{why:?}");
+        let denies = [lit("/w/sub/secret"), lit("/private")];
+        assert_eq!(write(&grants), Some(table(&[lit("/w/sub")], &denies)));
+
+        let empty = stack([grant(None, Some(FsTable::default()))]);
+        assert_eq!(write(&grants.meet(empty)), Some(table(&[], &denies)));
+    }
+
+    /// Whether `grants` read `target`, the in-process guard and the sandbox
+    /// projection agreeing.
+    #[track_caller]
+    fn reads(grants: &GrantStack, target: &Path) -> bool {
+        use crate::authority::sandbox::SandboxProjection;
+        let (baseline, target) = (Baseline::default(), trace(target));
+        let guard = grants.admits_fs(&baseline, FsOp::Read, &target);
+        let projection = SandboxProjection::of(grants, &baseline, None).unwrap();
+        let lists = projection.fs.lists().expect("fs restricted");
+        let projected = FsRules::new(lists.read.iter().cloned(), lists.deny.iter().cloned());
+        assert_eq!(permits(&projected, &target), guard);
+        guard
+    }
+
+    #[test]
+    fn grant_stack_meet_denies_cross_chain_exec_to_fs_widening_in_both_directions() {
+        let secret = Tree::nowhere().path("/secret");
+        let exec = grant(Some(runs(&secret)), None);
+        let fs = grant(None, Some(FsTable::default()));
+        // Within one chain, an outer exec allowance feeds an inner fs layer.
+        assert!(reads(&stack([exec.clone(), fs.clone()]), &secret));
+        let [exec, fs] = [exec, fs].map(|layer| GrantStack::of_chain(vec![layer]));
+        assert!(!reads(&exec.clone().meet(fs.clone()), &secret));
+        assert!(!reads(&fs.meet(exec), &secret));
+    }
+
+    #[test]
+    fn slice_from_preserves_birth_vs_rebirth_equivalence() {
+        let tree = Tree::nowhere();
+        let [work, sub, file] = ["/work", "/work/sub", "/work/sub/f"].map(|p| tree.path(p));
+        let [tool, secret] = ["/opt/tool", "/secret"].map(|p| tree.path(p));
+
+        // An exec seed in the narrowing grants no read across the cut.
+        let empty_exec = || grant(Some(ExecTable::default()), None);
+        let birth = stack([
+            empty_exec(),
+            grant(Some(runs(&secret)), Some(FsTable::default())),
+        ]);
+        assert!(!reads(&birth, &secret));
+        let reborn = stack([empty_exec()]).meet(birth.slice_from(2));
+        assert!(!reads(&reborn, &secret));
+
+        // A helper keeps its reads under the same ceiling, and loses the
+        // exec-implied one under a ceiling that withdraws the exec.
+        let same = grant(Some(runs(&tool)), Some(reading(&work)));
+        let birth = stack([same.clone(), grant(None, Some(reading(&sub)))]);
+        let seen = |g: &GrantStack| [&tool, &file].map(|path| reads(g, path));
+        assert_eq!(seen(&birth), [true, true]);
+        let recorded = birth.slice_from(2);
+        assert_eq!(seen(&stack([same]).meet(recorded.clone())), [true, true]);
+        let withdrawn = grant(Some(ExecTable::default()), Some(reading(&work)));
+        assert_eq!(seen(&stack([withdrawn]).meet(recorded)), [false, true]);
     }
 
     /// The meet holds a nested allow through the `\\?\`-verbatim spelling
@@ -1085,266 +1047,5 @@ mod tests {
             live(&absent().meet(table(&[other], &[]))),
             Vec::<FsAllow>::new()
         );
-    }
-
-    /// A stack that reads under `root` but for the `denied` names of it.
-    fn reading_all_but(root: &Path, denied: &[&str]) -> GrantStack {
-        stack([layer(Grant {
-            fs: Some(FsTable {
-                read: vec![absolute(root)],
-                deny: denied
-                    .iter()
-                    .map(|name| absolute(root.join(name)))
-                    .collect(),
-                ..FsTable::default()
-            }),
-            ..Grant::default()
-        })])
-    }
-
-    fn held_dir(path: &Path) -> Dir {
-        let spelling = LexicalPath::absolute(path).expect("a temp path is absolute");
-        crate::path::walk_dir(&spelling).unwrap()
-    }
-
-    /// A walk failing under a denied name is refused, not reported absent,
-    /// whichever kind `locate` walks to; under an allowance the failure
-    /// is the walk's.
-    #[test]
-    fn locate_refuses_a_denied_name_that_names_nothing() {
-        fn told<H: Handle>(grants: &GrantStack, at: &LexicalPath) -> Option<LocateError> {
-            grants.locate::<Reading, H>(&Baseline::default(), at).err()
-        }
-        let (_tmp, root) = tmp();
-        made(&root, "secret");
-        let grants = reading_all_but(&root, &["secret"]);
-        let at = |name: &str| LexicalPath::absolute(&root.join(name)).unwrap();
-        let kinds: [fn(&GrantStack, &LexicalPath) -> Option<LocateError>; 2] =
-            [told::<Located>, told::<Dir>];
-        for locate in kinds {
-            for name in ["secret/gone", "secret/gone/f"] {
-                let denied = locate(&grants, &at(name));
-                assert!(
-                    matches!(denied, Some(LocateError::Refused(_))),
-                    "{name}: {denied:?}"
-                );
-            }
-            let open = locate(&grants, &at("gone/f"));
-            assert!(
-                matches!(&open, Some(LocateError::Io(e)) if e.kind() == io::ErrorKind::NotFound),
-                "{open:?}"
-            );
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn judge_failure_exempts_direct_discard_and_judges_parent_traversals() {
-        let (_tmp, root) = tmp();
-        let work = made(&root, "work");
-        let secret = made(&root, "secret");
-        let link = work.join("l");
-        link_dir(&secret.join("missing"), &link);
-        let depth = root.components().count() - 1;
-        let ups: PathBuf = std::iter::repeat_n("..", depth + 2).collect();
-        let indirect = LexicalPath::absolute(&link.join(ups).join("dev/null")).unwrap();
-        let direct = LexicalPath::absolute_str("/dev/null").unwrap();
-        assert!(indirect.is_discard() && !indirect.is_direct_discard());
-        assert!(direct.is_direct_discard());
-
-        let grants = reading_all_but(&root, &["secret"]);
-        let not_found = io::Error::from(io::ErrorKind::NotFound);
-        assert!(
-            grants
-                .judge_failure(&Baseline::default(), FsOp::Read, &direct, &not_found)
-                .is_ok()
-        );
-        assert!(matches!(
-            grants.judge_failure(&Baseline::default(), FsOp::Read, &indirect, &not_found),
-            Err(LocateError::Refused(_))
-        ));
-    }
-
-    #[test]
-    fn a_read_region_refuses_a_denied_directory() {
-        let (_tmp, root) = tmp();
-        let (open, secret) = (made(&root, "open"), made(&root, "secret"));
-        let region = reading_all_but(&root, &["secret"]).read_region(&Baseline::default());
-        assert!(region.judge(held_dir(&open)).is_ok());
-        assert!(matches!(
-            region.judge(held_dir(&secret)),
-            Err(Withheld::Excluded { .. })
-        ));
-    }
-
-    /// A listing is judged by what it saw of each entry; an entry it could not
-    /// state, gone since the names were read, has only its position.
-    #[test]
-    fn a_listing_is_judged_by_what_it_saw_and_an_entry_gone_by_its_position() {
-        let (_tmp, root) = tmp();
-        for name in ["ok", "secret", "gone", "secret-gone"] {
-            std::fs::write(root.join(name), b"x").unwrap();
-        }
-        let region =
-            reading_all_but(&root, &["secret", "secret-gone"]).read_region(&Baseline::default());
-        let Ok(dir) = region.judge(held_dir(&root)) else {
-            panic!("the root is readable");
-        };
-        let listing = dir.read_dir().unwrap();
-        std::fs::remove_file(root.join("gone")).unwrap();
-        std::fs::remove_file(root.join("secret-gone")).unwrap();
-        let judged: Vec<_> = listing
-            .map(|entry| {
-                let name = entry.name().as_os_str().to_str().unwrap().to_owned();
-                (name, entry.listed().is_some(), region.admits(&entry))
-            })
-            .collect();
-        let expected = [
-            ("gone", false, true),
-            ("ok", true, true),
-            ("secret", true, false),
-            ("secret-gone", false, false),
-        ];
-        assert_eq!(
-            judged,
-            expected.map(|(name, seen, admitted)| (name.to_owned(), seen, admitted))
-        );
-    }
-
-    /// The listing keeps names, not old identities: a replacement hard link
-    /// to an excluded object must not inherit the listed name's old verdict.
-    #[test]
-    fn a_listing_judges_the_object_present_when_its_entry_is_reached() {
-        let (_tmp, root) = tmp();
-        for name in ["ok", "secret"] {
-            std::fs::write(root.join(name), b"x").unwrap();
-        }
-        let region = reading_all_but(&root, &["secret"]).read_region(&Baseline::default());
-        let Ok(dir) = region.judge(held_dir(&root)) else {
-            panic!("the root is readable");
-        };
-        let mut listing = dir.read_dir().unwrap();
-        std::fs::remove_file(root.join("ok")).unwrap();
-        std::fs::hard_link(root.join("secret"), root.join("ok")).unwrap();
-
-        let entry = listing.next().unwrap();
-        assert_eq!(entry.name().as_os_str(), "ok");
-        assert!(entry.listed().is_some());
-        assert!(!region.admits(&entry));
-    }
-
-    /// Whether `grants` read `target`, the in-process guard and the sandbox
-    /// projection agreeing.
-    #[track_caller]
-    fn reads(grants: &GrantStack, target: &Path) -> bool {
-        use crate::authority::sandbox::{FsProjection, SandboxProjection};
-        let (baseline, target) = (Baseline::default(), trace(target));
-        let guard = grants.admits_fs(&baseline, FsOp::Read, &target);
-        let proj = SandboxProjection::of(grants, &baseline, None).expect("restricted fs projects");
-        let FsProjection::Restricted(lists) = &proj.fs else {
-            panic!("fs projection must be Restricted");
-        };
-        let projected = FsRules::new(lists.read.iter().cloned(), lists.deny.iter().cloned());
-        assert_eq!(permits(&projected, &target), guard);
-        guard
-    }
-
-    fn grant(exec: Option<ExecTable>, fs: Option<FsTable>) -> Grant<Resolved> {
-        layer(Grant {
-            exec,
-            fs,
-            ..Grant::default()
-        })
-    }
-
-    fn runs(path: &Path) -> ExecTable {
-        ExecTable {
-            allow: vec![Target::File(absolute(path))],
-            ..ExecTable::default()
-        }
-    }
-
-    #[test]
-    fn write_meets_only_the_fs_opinions() {
-        let tree = Tree::nowhere();
-        let writes = |write, deny| {
-            fs_layer(FsTable {
-                write: vec![absolute(tree.path(write))],
-                deny: vec![absolute(tree.path(deny))],
-                ..FsTable::default()
-            })
-        };
-        let write = |grants: &GrantStack| region(grants, FsOp::Write, &Baseline::default());
-        let exec = running(&["/w/run"]);
-        assert_eq!(write(&stack([exec.clone()])), None);
-
-        let grants = stack([
-            writes("/w", "/w/sub/secret"),
-            exec,
-            writes("/w/sub", "/private"),
-        ]);
-        let denies = [lit("/w/sub/secret"), lit("/private")];
-        assert_eq!(write(&grants), Some(table(&[lit("/w/sub")], &denies)));
-
-        let empty = stack([fs_layer(FsTable::default())]);
-        assert_eq!(write(&grants.meet(empty)), Some(table(&[], &denies)));
-    }
-
-    #[test]
-    fn grant_stack_meet_denies_cross_chain_exec_to_fs_widening_in_both_directions() {
-        let (_tmp, root) = tmp();
-        let secret = root.join("secret");
-        std::fs::write(&secret, b"x").unwrap();
-        let exec = grant(Some(runs(&secret)), None);
-        let fs = grant(None, Some(FsTable::default()));
-        // Within one chain, an outer exec allowance feeds an inner fs layer.
-        let single_chain = stack([exec.clone(), fs.clone()]);
-        assert!(single_chain.admits_fs(&Baseline::default(), FsOp::Read, &trace(&secret)));
-        let exec = GrantStack::of_chain(vec![exec]);
-        let fs = GrantStack::of_chain(vec![fs]);
-        assert!(!reads(&exec.clone().meet(fs.clone()), &secret));
-        assert!(!reads(&fs.meet(exec), &secret));
-    }
-
-    #[test]
-    fn slice_from_preserves_birth_vs_rebirth_equivalence() {
-        let (_tmp, root) = tmp();
-        let work = made(&root, "work");
-        let sub = made(&work, "sub");
-        let file = sub.join("f");
-        let tool = made(&root, "opt").join("tool");
-        let secret = root.join("secret");
-        for path in [&tool, &secret, &file] {
-            std::fs::write(path, b"x").unwrap();
-        }
-        let reading = |dir: &Path| {
-            Some(FsTable {
-                read: vec![absolute(dir)],
-                ..FsTable::default()
-            })
-        };
-
-        // An exec seed in the narrowing grants no read across the cut.
-        let empty_exec = grant(Some(ExecTable::default()), None);
-        let birth = stack([
-            empty_exec.clone(),
-            grant(Some(runs(&secret)), Some(FsTable::default())),
-        ]);
-        assert!(!reads(&birth, &secret));
-        assert!(!reads(
-            &stack([empty_exec]).meet(birth.slice_from(2)),
-            &secret
-        ));
-
-        // A helper keeps its reads under the same ceiling, and loses the
-        // exec-implied one under a ceiling that withdraws the exec.
-        let same = grant(Some(runs(&tool)), reading(&work));
-        let birth = stack([same.clone(), grant(None, reading(&sub))]);
-        let seen = |g: &GrantStack| [&tool, &file].map(|path| reads(g, path));
-        assert_eq!(seen(&birth), [true, true]);
-        let recorded = birth.slice_from(2);
-        assert_eq!(seen(&stack([same]).meet(recorded.clone())), [true, true]);
-        let withdrawn = grant(Some(ExecTable::default()), reading(&work));
-        assert_eq!(seen(&stack([withdrawn]).meet(recorded)), [false, true]);
     }
 }

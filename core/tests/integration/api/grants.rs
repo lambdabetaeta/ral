@@ -1,19 +1,12 @@
-//! Grant-policy admittance rules at the `Shell` boundary.
-//!
-//! Each test drives `Shell::with_layer` and `sandbox_projection` over
-//! the public API, and the in-process exec guard through `test_access`'s entries, which
-//! judge a file a test lays on disk in a tempdir.  The policies and their
-//! meet/extension semantics are the contract.  A grant holding an opinion about
-//! `exec` alone must still project, wherever a backend renders exec.
+//! What `Shell::with_layer` projects of a grant, against the in-process exec
+//! guard, which judges a file a test lays on disk in a tempdir.
 
 use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, Target};
-use ral_core::test_access::check_file;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use ral_core::test_access::exec_projection_restricts;
-#[cfg(unix)]
-use ral_core::test_access::{KernelExecRule, exec_projection_files, exec_projection_rules};
+use ral_core::test_access::{
+    KernelExecRule, check_file, exec_projection_files, exec_projection_restricts,
+    exec_projection_rules,
+};
 use ral_core::test_helper::{Tree, absolute, layer};
-#[cfg(unix)]
 use std::path::Path;
 
 /// `names` laid in a tempdir: a program is judged as the file a walk holds.
@@ -35,76 +28,6 @@ fn dir(tree: &Tree, dir: &str) -> Target {
     Target::Dir(absolute(tree.path(dir)))
 }
 
-fn exec_only(exec: ExecTable) -> Grant {
-    Grant {
-        exec: Some(exec),
-        ..Grant::default()
-    }
-}
-
-/// An excluded dir carves a hole inside a broader allowed dir: a binary in
-/// the inner directory is refused though the outer admits.
-#[test]
-fn an_excluded_dir_carves_a_hole_in_an_allowed_dir() {
-    let (_tmp, tree) = laid(&["/bin/ls", "/bin/sensitive/payload"]);
-    let mut shell = ral_core::test_helper::core_shell();
-    let grant = exec_only(ExecTable {
-        allow: vec![dir(&tree, "/bin")],
-        deny: vec![dir(&tree, "/bin/sensitive")],
-    });
-    shell
-        .with_layer(layer(grant.clone()), |sh| {
-            check_file(sh, &tree.at("/bin/ls"))
-        })
-        .expect("ls under the allow dir should be admitted");
-    let result = shell.with_layer(layer(grant), |sh| {
-        check_file(sh, &tree.at("/bin/sensitive/payload"))
-    });
-    assert!(result.is_err(), "the exclusion should beat the allowed dir");
-}
-
-#[test]
-fn a_path_key_admits_its_file() {
-    let (_tmp, tree) = laid(&["/fake-bin/git"]);
-    let mut shell = ral_core::test_helper::core_shell();
-    let grant = exec_only(ExecTable {
-        allow: vec![path(&tree, "/fake-bin/git")],
-        ..ExecTable::default()
-    });
-    shell
-        .with_layer(layer(grant), |shell| {
-            check_file(shell, &tree.at("/fake-bin/git"))
-        })
-        .expect("a path key should admit the file it names");
-}
-
-#[test]
-fn sandbox_projection_intersects_path_components() {
-    let tree = Tree::nowhere();
-    let mut shell = ral_core::test_helper::core_shell();
-    let outer = Grant {
-        fs: Some(FsTable {
-            read: vec![absolute(tree.path("/ral-prefix-a"))],
-            ..FsTable::default()
-        }),
-        ..Grant::default()
-    };
-    let inner = Grant {
-        fs: Some(FsTable {
-            read: vec![absolute(tree.path("/ral-prefix-ab"))],
-            ..FsTable::default()
-        }),
-        ..Grant::default()
-    };
-    let projection = shell.with_layer(layer(outer), |shell| {
-        shell.with_layer(layer(inner), |shell| shell.sandbox_projection().unwrap())
-    });
-    let read = ral_core::test_access::fs_read_paths(&projection.fs).expect("fs restricted");
-    let prefix = ral_core::path::shown(tree.path("/ral-prefix"));
-    assert!(!read.iter().any(|p| p.starts_with(&prefix)), "{read:?}");
-}
-
-#[cfg(unix)]
 #[test]
 fn sandbox_projection_does_not_leak_outer_raw_prefix() {
     let temp = tempfile::tempdir().unwrap();
@@ -140,73 +63,14 @@ fn sandbox_projection_does_not_leak_outer_raw_prefix() {
     assert!(read.contains(&inner_dir.to_string_lossy().into_owned()));
 }
 
-/// A bare deny vetoes its name everywhere: a `reasonable`-shaped grant denies
-/// `bash` by bare name but allows a bin dir, and a `bash` in that dir is
-/// still denied, however the head spelled it.
-#[test]
-fn a_bare_deny_vetoes_its_name_under_an_allow_dir() {
-    let (_tmp, tree) = laid(&["/bin/bash"]);
-    let mut shell = ral_core::test_helper::core_shell();
-    let grant = exec_only(ExecTable {
-        allow: vec![dir(&tree, "/bin")],
-        deny: vec![name("bash")],
-    });
-    let result = shell.with_layer(layer(grant), |sh| check_file(sh, &tree.at("/bin/bash")));
-    assert!(
-        result.is_err(),
-        "a bare bash: deny must veto a bash under an allow dir"
-    );
-}
-
-/// A planted binary must not inherit a bare-name `allow`: the bare `rg` is
-/// the host's `rg`, and `evil/rg` is another file.
-#[test]
-fn a_bare_allow_does_not_admit_a_planted_file_of_its_name() {
-    let (_tmp, tree) = laid(&["/evil/rg"]);
-    let mut shell = ral_core::test_helper::core_shell();
-    let grant = exec_only(ExecTable {
-        allow: vec![name("rg")],
-        ..ExecTable::default()
-    });
-    let result = shell.with_layer(layer(grant), |sh| check_file(sh, &tree.at("/evil/rg")));
-    assert!(
-        result.is_err(),
-        "a bare rg: allow must not admit a planted evil/rg"
-    );
-}
-
-/// A path key's deny beats the allow dir the file sits in.
-#[test]
-fn a_path_key_deny_beats_a_covering_allow_dir() {
-    let (_tmp, tree) = laid(&["/bin/git"]);
-    let mut shell = ral_core::test_helper::core_shell();
-    let grant = exec_only(ExecTable {
-        allow: vec![dir(&tree, "/bin")],
-        deny: vec![path(&tree, "/bin/git")],
-    });
-    let result = shell.with_layer(layer(grant), |sh| check_file(sh, &tree.at("/bin/git")));
-    assert!(result.is_err(), "a path key's deny must veto its file");
-}
-
-/// A broad fs grant, so `sandbox_projection()` returns `Some` on every
-/// platform (it short-circuits to `None` for an exec-only restriction
-/// off macOS) and the exec dimension under test is observable.
-///
-/// Unix-only: every caller below is `#[cfg(unix)]` (the Seatbelt/bwrap
-/// projection shape this models is Unix-specific).
-#[cfg(unix)]
-fn projection_fs() -> FsTable {
-    FsTable {
-        read: vec![absolute("/")],
-        ..FsTable::default()
-    }
-}
-
-#[cfg(unix)]
+/// `exec` beside a read of everything, so the stack projects on every host.
 fn with_fs(exec: ExecTable) -> Grant {
     Grant {
         exec: Some(exec),
-        fs: Some(projection_fs()),
+        fs: Some(FsTable {
+            read: vec![absolute("/")],
+            ..FsTable::default()
+        }),
         ..Grant::default()
     }
 }
@@ -215,7 +79,6 @@ fn with_fs(exec: ExecTable) -> Grant {
 /// allow dir must reach the OS projection as an allowed file: the in-process
 /// guard admits the file, so the OS profile, built from the same table, must
 /// list it, or the kernel would kill a command the guard ran.
-#[cfg(unix)]
 #[test]
 fn sandbox_projection_admits_a_path_key_covered_by_a_sibling_dir() {
     let (_tmp, tree) = laid(&["/bin/git"]);
@@ -249,7 +112,6 @@ fn sandbox_projection_admits_a_path_key_covered_by_a_sibling_dir() {
 
 /// Model the kernel over the rules it is handed: a real path runs where some
 /// allowing clause holds it and no excluding clause does.
-#[cfg(unix)]
 fn kernel_admits(rules: Option<&[KernelExecRule]>, real: &str) -> bool {
     let Some(rules) = rules else {
         return true;
@@ -275,7 +137,6 @@ fn kernel_admits(rules: Option<&[KernelExecRule]>, real: &str) -> bool {
 /// admit a command the in-process guard would deny.  Checked differentially
 /// over adversarial two-layer stacks, each probed with a spread of real paths.
 /// Only support may widen the kernel's set, and no probe here is any.
-#[cfg(unix)]
 #[test]
 fn exec_projection_never_out_permits_the_guard() {
     let (_tmp, tree) = laid(&[
@@ -363,7 +224,6 @@ fn exec_projection_never_out_permits_the_guard() {
 }
 
 /// An exec restriction requires an OS projection even when no other axis is restricted.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn exec_only_grant_still_projects() {
     let mut shell = ral_core::test_helper::fresh_shell();

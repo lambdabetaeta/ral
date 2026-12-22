@@ -1,9 +1,7 @@
 use super::*;
 use crate::authority::policy::{ExecAllow, ExecDeny, ExecRules, Extent, GrantPath, Rule};
 use crate::authority::sandbox::FsLists;
-use crate::environ::EnvVars;
 use crate::path::{Excluded, GrantSpelling, Trace, render_objects, render_real, utf8};
-use crate::test_helper::confinement::skip;
 use crate::test_helper::{Tree, real, trace};
 use rustix::fs::FileType;
 use std::path::{Path, PathBuf};
@@ -83,88 +81,53 @@ fn an_exec_restricting_grant_is_refused_without_landlock() {
     }
 }
 
+/// What a view enters by the kernel's ABI, for a restricted exec and for an
+/// unrestricted one: `Refer` rides every layer from ABI 2, or a cross-directory
+/// rename would fail; scopes are the host's alone, a guest's jail having its own.
 #[test]
-fn a_restricted_projection_handles_refer_from_abi_two_and_scopes_from_six() {
-    let exec = Rights::EXECUTE;
-    let refer = Rights::EXECUTE | Rights::REFER;
-    for (abi, handled, scoped) in [
-        (Abi::EXEC, exec, Scoped::NONE),
-        (Abi::REFER, refer, Scoped::NONE),
-        (Abi(5), refer, Scoped::NONE),
-        (Abi::SCOPES, refer, Scoped::ABSTRACT_UNIX_AND_SIGNAL),
-        (Abi(7), refer, Scoped::ABSTRACT_UNIX_AND_SIGNAL),
-        (Abi(8), refer, Scoped::ABSTRACT_UNIX_AND_SIGNAL),
+fn a_layer_handles_what_its_view_and_its_kernel_need() {
+    let (exec, refer) = (Rights::EXECUTE, Rights::EXECUTE | Rights::REFER);
+    let unix = |rights| rights | Rights::RESOLVE_UNIX;
+    let (none, scoped) = (Scoped::NONE, Scoped::ABSTRACT_UNIX_AND_SIGNAL);
+    for (abi, restricts, open) in [
+        (Abi::EXEC, (exec, none), None),
+        (Abi::REFER, (refer, none), None),
+        (Abi(5), (refer, none), None),
+        (Abi::SCOPES, (refer, scoped), Some((Rights::REFER, scoped))),
+        (Abi(8), (refer, scoped), Some((Rights::REFER, scoped))),
         (
             Abi::RESOLVE_UNIX,
-            refer | Rights::RESOLVE_UNIX,
-            Scoped::ABSTRACT_UNIX_AND_SIGNAL,
+            (unix(refer), scoped),
+            Some((unix(Rights::REFER), scoped)),
         ),
         (
             Abi(10),
-            refer | Rights::RESOLVE_UNIX,
-            Scoped::ABSTRACT_UNIX_AND_SIGNAL,
+            (unix(refer), scoped),
+            Some((unix(Rights::REFER), scoped)),
         ),
     ] {
+        let shown = unmasked();
+        let planned = |exec: &ExecProjection, view| plan(exec, Landlock::At(abi), view).unwrap();
+        let host = wrapper_view(&shown);
+        assert_eq!(planned(&restricted(), host), Some(restricts), "abi {abi}");
         assert_eq!(
-            host_plan(&restricted(), Landlock::At(abi)).expect("a kernel with Landlock"),
-            Some((handled, scoped)),
+            planned(&ExecProjection::Unrestricted, host),
+            open,
             "abi {abi}"
         );
+        #[cfg(seccomp)]
+        {
+            let unscoped = |(rights, _)| (rights, Scoped::NONE);
+            let open = open.filter(|&(rights, _)| rights != Rights::REFER);
+            let guest = |exec: &ExecProjection| planned(exec, View::Guest);
+            assert_eq!(guest(&restricted()), Some(unscoped(restricts)), "abi {abi}");
+            assert_eq!(
+                guest(&ExecProjection::Unrestricted),
+                open.map(unscoped),
+                "abi {abi}"
+            );
+        }
     }
-}
-
-#[test]
-fn a_scoped_host_layer_handles_refer_even_with_no_other_fs_rights() {
-    let exec = ExecProjection::Unrestricted;
-    for abi in [Abi::EXEC, Abi::REFER, Abi(5)] {
-        assert_eq!(
-            host_plan(&exec, Landlock::At(abi)).expect("plans"),
-            None,
-            "abi {abi} has no scopes, so there is nothing to enter"
-        );
-    }
-    for (abi, handled) in [
-        (Abi::SCOPES, Rights::REFER),
-        (Abi(7), Rights::REFER),
-        (Abi(8), Rights::REFER),
-        (Abi::RESOLVE_UNIX, Rights::REFER | Rights::RESOLVE_UNIX),
-        (Abi(10), Rights::REFER | Rights::RESOLVE_UNIX),
-    ] {
-        assert_eq!(
-            host_plan(&exec, Landlock::At(abi)).expect("plans"),
-            Some((handled, Scoped::ABSTRACT_UNIX_AND_SIGNAL)),
-            "abi {abi}"
-        );
-    }
-}
-
-#[cfg(seccomp)]
-#[test]
-fn the_guest_adds_no_layer_without_an_fs_right_beyond_refer() {
-    let guest_plan =
-        |exec: &ExecProjection, abi| plan(exec, Landlock::At(abi), View::Guest).unwrap();
-    for abi in [Abi::SCOPES, Abi(7), Abi(8)] {
-        assert_eq!(guest_plan(&ExecProjection::Unrestricted, abi), None);
-        assert_eq!(
-            guest_plan(&restricted(), abi),
-            Some((Rights::EXECUTE | Rights::REFER, Scoped::NONE))
-        );
-    }
-    assert_eq!(
-        guest_plan(&ExecProjection::Unrestricted, Abi::RESOLVE_UNIX),
-        Some((Rights::RESOLVE_UNIX | Rights::REFER, Scoped::NONE))
-    );
-}
-
-/// Live ruleset tests require Landlock.
-fn landlock() -> Option<Landlock> {
-    let probed = Landlock::probe();
-    matches!(probed, Landlock::At(_))
-        .then_some(probed)
-        .or_else(|| {
-            skip(probed);
-            None
-        })
 }
 
 fn rule(position: &RealPath, dir: bool, allow: bool) -> Rule {
@@ -215,58 +178,6 @@ fn root_dir() -> Rule {
     ))
 }
 
-/// An admit naming nothing, and a file admit since replaced by a
-/// directory, admit nothing; neither is a reason to refuse the launch.
-#[test]
-fn an_absent_admit_and_a_file_admit_now_a_directory_are_dropped() {
-    let Some(landlock) = landlock() else {
-        return;
-    };
-    let tmp = tempfile::tempdir().expect("temp dir");
-    let rules = [
-        rule(trace(tmp.path().join("absent")).real(), true, true),
-        rule(trace(tmp.path().join("absent/beneath")).real(), false, true),
-        allow(tmp.path(), false),
-    ];
-    let built = build(
-        &ExecProjection::Restricted(table_of(&rules)),
-        &FsProjection::Unrestricted,
-        wrapper_view(&unmasked()),
-        landlock,
-        &mut FdPlan::default(),
-    )
-    .expect("builds");
-    assert!(built.is_some(), "a restricted projection is entered");
-    let files = admitted_files(&rules).expect("admits");
-    assert!(files.is_empty(), "a file admit named {files:?}");
-    let dirs = expanded(&rules, true).expect("expands");
-    assert!(dirs.is_empty(), "a directory admit named {dirs:?}");
-}
-
-/// A grant renders real paths, so a symlink at one now was planted since.
-#[test]
-fn an_admit_now_reached_through_a_symlink_refuses_the_launch() {
-    let Some(landlock) = landlock() else {
-        return;
-    };
-    let tmp = tempfile::tempdir().expect("temp dir");
-    let outside = tmp.path().join("outside");
-    std::fs::create_dir(&outside).expect("outside");
-    let allowed = tmp.path().join("allowed");
-    let trace = trace(&allowed);
-    std::os::unix::fs::symlink(&outside, &allowed).expect("symlink");
-    let Err(why) = build(
-        &ExecProjection::Restricted(table_of(&[rule(trace.real(), true, true)])),
-        &FsProjection::Unrestricted,
-        wrapper_view(&unmasked()),
-        landlock,
-        &mut FdPlan::default(),
-    ) else {
-        panic!("a symlink would admit its target");
-    };
-    assert!(why.to_string().contains("symbolic link"), "{why}");
-}
-
 // ── Expansion ────────────────────────────────────────────────────────
 
 /// Every regular file of [`tree`].
@@ -287,15 +198,7 @@ fn tree() -> (tempfile::TempDir, PathBuf) {
 /// What [`expand`] hands its sink, each handle checked against its name,
 /// and whether it stands for a hierarchy.
 fn expanded(rules: &[Rule], walks: bool) -> Result<BTreeSet<(PathBuf, bool)>, RulesetFailure> {
-    expanded_on(rules, &whole(), walks)
-}
-
-fn expanded_on(
-    rules: &[Rule],
-    roots: &[RealPath],
-    walks: bool,
-) -> Result<BTreeSet<(PathBuf, bool)>, RulesetFailure> {
-    expanded_masking(rules, roots, walks, &[])
+    expanded_masking(rules, &whole(), walks, &[])
 }
 
 fn expanded_masking(
@@ -396,71 +299,71 @@ fn a_directory_with_no_block_beneath_it_is_one_whole_admit() {
     assert_eq!(expanded(&rules, true).expect("expands"), spine);
 }
 
-/// A deny holds every spelling of its name, in the kernel as in the guard.
-#[test]
-fn a_deny_by_another_spelling_blocks_the_entry() {
-    let (_tmp, d) = tree();
-    let rules = [
-        allow(&d, true),
-        rule(trace(d.join("X")).real(), false, false),
-    ];
-    let seen = expanded(&rules, true).expect("expands");
-    assert!(!seen.contains(&(d.join("x"), false)), "{seen:?}");
-    assert!(seen.contains(&(d.join("a"), false)), "{seen:?}");
+/// Asserts whether each entry of `d` is admitted once `change` has run on the
+/// disk the rules were walked on.
+#[track_caller]
+fn assert_admits_after(
+    d: &Path,
+    rules: &[Rule],
+    change: impl FnOnce(),
+    entries: &[(&str, bool, bool)],
+) {
+    change();
+    let seen = expanded(rules, true).unwrap();
+    for &(entry, whole, admitted) in entries {
+        assert_eq!(
+            seen.contains(&(d.join(entry), whole)),
+            admitted,
+            "{entry}: {seen:?}"
+        );
+    }
 }
 
+/// A deny holds every spelling of its name and its object under any name; a
+/// file exclusion never judges a directory, which the table alone governs.
 #[test]
-fn a_listed_hard_link_to_an_excluded_file_is_not_admitted() {
+fn a_deny_blocks_each_entry_it_holds_and_no_other() {
     let (_tmp, d) = tree();
     std::fs::hard_link(d.join("x"), d.join("alias")).unwrap();
-    let seen = expanded(&[allow(&d, true), deny(&d.join("x"), false)], true).unwrap();
-    assert!(!seen.contains(&(d.join("alias"), false)), "{seen:?}");
-    assert!(seen.contains(&(d.join("a"), false)), "{seen:?}");
-}
-
-/// A file exclusion never judges a directory, so one whose id is its held
-/// leaf is governed by the table alone: admitted whole where the table allows.
-#[test]
-fn a_directory_a_file_exclusion_holds_is_governed_by_the_table() {
-    let (_tmp, d) = tree();
-    let rules = [allow(&d, true), deny(&d.join("s"), false)];
-    let beneath = real(d.join("s/f"));
-    let at = Subject::Program(crate::path::Subject::Position(&beneath));
-    assert!(
-        table_of(&rules).evidence(at).permits(),
-        "the table permits it"
-    );
-    let seen = expanded(&rules, true).expect("expands");
-    assert!(seen.contains(&(d.join("s"), true)), "{seen:?}");
-    assert!(seen.contains(&(d.join("sub"), true)), "{seen:?}");
-}
-
-#[test]
-fn a_moved_exclusion_holding_directory_is_still_listed() {
-    let (_tmp, d) = tree();
-    let rules = [allow(&d, true), deny(&d.join("s/f"), false)];
-    std::fs::rename(d.join("s"), d.join("moved")).unwrap();
-    let seen = expanded(&rules, true).unwrap();
-    assert!(!seen.contains(&(d.join("moved"), true)), "{seen:?}");
-    assert!(!seen.contains(&(d.join("moved/f"), false)), "{seen:?}");
-    assert!(seen.contains(&(d.join("moved/t"), true)), "{seen:?}");
-}
-
-#[test]
-fn a_link_exclusion_keeps_its_targets_spine_and_identity() {
-    let (_tmp, d) = tree();
-    let link = d.join("link");
-    std::os::unix::fs::symlink("s/f", &link).unwrap();
-    let excluded = GrantPath::<Excluded>::walk(GrantSpelling::from_path(&link).unwrap()).unwrap();
     let rules = [
         allow(&d, true),
-        Rule::Deny(Box::new(ExecDeny::File(excluded))),
+        deny(&d.join("x"), false),
+        rule(trace(d.join("A")).real(), false, false),
+        deny(&d.join("s"), false),
     ];
-    std::fs::rename(d.join("s"), d.join("moved")).unwrap();
-    let seen = expanded(&rules, true).unwrap();
-    assert!(!seen.contains(&(d.join("moved"), true)), "{seen:?}");
-    assert!(!seen.contains(&(d.join("moved/f"), false)), "{seen:?}");
-    assert!(seen.contains(&(d.join("moved/t"), true)), "{seen:?}");
+    let entries = [
+        ("x", false, false),
+        ("alias", false, false),
+        ("a", false, false),
+        ("n", false, true),
+        ("s", true, true),
+        ("sub", true, true),
+    ];
+    assert_admits_after(&d, &rules, || (), &entries);
+}
+
+/// A directory that held an exclusion when it was walked is listed wherever
+/// it moves, whether the exclusion named the file, a link to it, or a name
+/// that was absent; the file itself stays excluded where there was one.
+#[test]
+fn a_moved_exclusion_holding_directory_is_still_listed() {
+    for (denied, holds) in [("s/f", true), ("link", true), ("s/absent/tool", false)] {
+        let (_tmp, d) = tree();
+        std::os::unix::fs::symlink("s/f", d.join("link")).unwrap();
+        let written = GrantSpelling::from_path(&d.join(denied)).unwrap();
+        let excluded = GrantPath::<Excluded>::walk(written).unwrap();
+        let rules = [
+            allow(&d, true),
+            Rule::Deny(Box::new(ExecDeny::File(excluded))),
+        ];
+        let moved = || std::fs::rename(d.join("s"), d.join("moved")).unwrap();
+        let entries = [
+            ("moved", true, false),
+            ("moved/f", false, !holds),
+            ("moved/t", true, true),
+        ];
+        assert_admits_after(&d, &rules, moved, &entries);
+    }
 }
 
 #[test]
@@ -470,29 +373,8 @@ fn a_recreated_excluded_directory_is_still_denied_by_name() {
     std::fs::rename(d.join("s"), d.join("moved")).unwrap();
     std::fs::create_dir(d.join("s")).unwrap();
     std::fs::write(d.join("s/new"), "").unwrap();
-    let seen = expanded(&rules, true).unwrap();
-    assert!(
-        !seen.iter().any(|(p, _)| p.starts_with(d.join("s"))),
-        "{seen:?}"
-    );
-    assert!(
-        !seen.iter().any(|(p, _)| p.starts_with(d.join("moved"))),
-        "{seen:?}"
-    );
-    assert!(seen.contains(&(d.join("a"), false)), "{seen:?}");
-}
-
-#[test]
-fn an_absent_exclusion_lists_its_last_ancestor_without_excluding_it() {
-    let (_tmp, d) = tree();
-    let rules = [
-        allow(&d, true),
-        rule(trace(d.join("s/absent/tool")).real(), false, false),
-    ];
-    std::fs::rename(d.join("s"), d.join("moved")).unwrap();
-    let seen = expanded(&rules, true).unwrap();
-    assert!(!seen.contains(&(d.join("moved"), true)), "{seen:?}");
-    assert!(seen.contains(&(d.join("moved/f"), false)), "{seen:?}");
+    let want = [("a", false), ("x", false), ("n", false), ("sub", true)];
+    assert_eq!(expanded(&rules, true).unwrap(), admits(&d, &want));
 }
 
 /// Where vetoes do not walk, a vetoed name costs no listing; where they
@@ -556,18 +438,48 @@ fn admitted_files(rules: &[Rule]) -> Result<BTreeSet<PathBuf>, RulesetFailure> {
     Ok(seen)
 }
 
-/// An allowed executable replaced by a directory holding another
-/// executable admits nothing beneath it: a directory rule would admit
-/// its descendants, and a file admit names that file alone.
+/// A file admit names that file alone: one since replaced by a directory
+/// admits nothing beneath it, and an admit naming nothing is dropped.
 #[test]
-fn an_allowed_executable_now_a_directory_admits_nothing_beneath() {
+fn a_file_admit_admits_that_file_alone() {
     let (_tmp, d) = tree();
-    let seen = admitted_files(&[allow(&d.join("sub"), false)]).expect("admits");
-    assert!(seen.is_empty(), "{seen:?}");
-    let seen = admitted_files(&[allow(&d.join("a"), false)]).expect("admits");
-    assert_eq!(seen, BTreeSet::from([d.join("a")]), "a file is admitted");
+    let absent = |rel: &str, dir| rule(trace(d.join(rel)).real(), dir, true);
+    let rules = [
+        allow(&d.join("sub"), false),
+        absent("gone", false),
+        allow(&d.join("a"), false),
+    ];
+    assert_eq!(
+        admitted_files(&rules).unwrap(),
+        BTreeSet::from([d.join("a")])
+    );
+    assert_eq!(
+        expanded(&[absent("gone", true)], true).unwrap(),
+        BTreeSet::new()
+    );
 }
 
+/// A moved exclusion refuses its object where it is listed and at an exact
+/// allowance; a directory admitted whole is not listed, the declared residual.
+#[test]
+fn moved_exclusions_are_judged_when_enumerated_and_at_exact_allowances() {
+    let (_tmp, d) = tree();
+    let exclusion = deny(&d.join("x"), false);
+    let trigger = rule(trace(d.join("sub/other")).real(), false, false);
+    let exact = rule(trace(d.join("sub/x")).real(), false, true);
+    let directory = allow(&d.join("sub"), true);
+    std::fs::rename(d.join("x"), d.join("sub/x")).unwrap();
+    let listed = expanded(&[directory.clone(), trigger, exclusion.clone()], true).unwrap();
+    assert_eq!(listed, admits(&d, &[("sub/h", false), ("sub/n", false)]));
+    assert_eq!(
+        admitted_files(&[exact, exclusion.clone()]).unwrap(),
+        BTreeSet::new()
+    );
+    let whole = expanded(&[directory, exclusion], true).unwrap();
+    assert_eq!(whole, admits(&d, &[("sub", true)]));
+}
+
+/// A grant renders real paths, so a symlink at one now was planted since.
 #[test]
 fn a_root_now_a_symlink_refuses_the_expansion() {
     let (_tmp, d) = tree();
@@ -701,14 +613,14 @@ fn a_sub_bind_is_expanded_from_its_own_root() {
     let (_tmp, d) = tree();
     let sub = real(d.join("s"));
     let rules = [allow(&d, true), deny(&d.join("s/f"), false)];
-    let seen = expanded_on(&rules, std::slice::from_ref(&sub), true).expect("expands");
+    let seen = expanded_masking(&rules, std::slice::from_ref(&sub), true, &[]).expect("expands");
     assert_eq!(
         seen,
         admits(&d, &[("s/t", true)]),
         "the root `s`, less the file `s/f`, never `d` itself"
     );
     let rules = [allow(&d, true), deny(&d.join("s"), true)];
-    let seen = expanded_on(&rules, &[sub], true).expect("expands");
+    let seen = expanded_masking(&rules, &[sub], true, &[]).expect("expands");
     assert!(seen.is_empty(), "an excluded root admits nothing: {seen:?}");
 }
 
@@ -731,35 +643,6 @@ fn a_masked_directory_under_an_admitted_one_is_covered_by_no_rule() {
     );
     let seen = expanded_masking(&rules, &[real(d.join("s"))], false, &mask("s")).expect("expands");
     assert!(seen.is_empty(), "a masked root admits nothing: {seen:?}");
-}
-
-#[test]
-fn moved_exclusions_are_judged_when_enumerated_and_at_exact_allowances() {
-    let tmp = tempfile::tempdir().unwrap();
-    let bin = tmp.path().join("bin");
-    let other = tmp.path().join("t");
-    std::fs::create_dir(&bin).unwrap();
-    std::fs::create_dir(&other).unwrap();
-    std::fs::write(bin.join("ok"), "").unwrap();
-    std::fs::write(other.join("evil"), "").unwrap();
-    let exclusion = deny(&other.join("evil"), false);
-    let trigger = rule(trace(bin.join("other")).real(), false, false);
-    let directory = allow(&bin, true);
-    let exact = rule(trace(bin.join("x")).real(), false, true);
-    std::fs::rename(other.join("evil"), bin.join("x")).unwrap();
-    let listed = expanded(&[directory.clone(), trigger, exclusion.clone()], true).unwrap();
-    assert!(listed.contains(&(bin.join("ok"), false)), "{listed:?}");
-    assert!(!listed.contains(&(bin.join("x"), false)), "{listed:?}");
-    assert!(
-        admitted_files(&[exact, exclusion.clone()])
-            .unwrap()
-            .is_empty()
-    );
-    let whole = expanded(&[directory, exclusion], true).unwrap();
-    assert!(
-        whole.contains(&(bin, true)),
-        "unlisted directory residual: {whole:?}"
-    );
 }
 
 fn socket_positions(fs: &FsProjection, view: View<'_>) -> BTreeSet<RealPath> {
@@ -907,45 +790,23 @@ fn a_guest_trampoline_accepts_non_utf8_fs_positions() {
 
 #[test]
 fn a_socket_write_grant_admits_only_its_opened_file() {
-    use crate::authority::grant::freeze::GrantResolver;
-    use crate::authority::policy::Baseline;
-    use crate::authority::sandbox::SandboxProjection;
-    use crate::shell::runtime::Value;
     use std::os::unix::fs::MetadataExt;
-    use std::os::unix::net::UnixListener;
-
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("socket");
-    let _server = UnixListener::bind(&path).unwrap();
-    let record = |entries: Vec<(&str, Value)>| {
-        Value::map(entries.into_iter().map(|(k, v)| (k.to_owned(), v)))
-    };
-    let grant = record(vec![(
-        "fs",
-        record(vec![(
-            "write",
-            Value::list(vec![Value::variant(
-                "absolute",
-                Some(Value::string(utf8(&path).unwrap())),
-            )]),
-        )]),
-    )]);
-    let resolver = GrantResolver::at(EnvVars::default(), crate::test_helper::process_cwd());
-    let layer = crate::shell::grant::decode_capability_map(&grant, "test", &resolver).unwrap();
-    let stack = crate::test_helper::stack([layer]);
-    let projection = SandboxProjection::of(&stack, &Baseline::default(), None).unwrap();
+    let _server = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let write = GrantPath::<Trace>::walk(GrantSpelling::from_path(&path).unwrap()).unwrap();
+    let fs = FsProjection::Restricted(FsLists {
+        write: vec![FsAllow::Prefix(write)],
+        ..FsLists::default()
+    });
     let mut seen = Vec::new();
-    admit_sockets(
-        &projection.fs,
-        wrapper_view(&unmasked()),
-        &mut |real, fd| {
-            let opened = rustix::fs::fstat(fd)?;
-            assert_eq!(FileType::from_raw_mode(opened.st_mode), FileType::Socket);
-            assert_eq!(opened.st_ino, std::fs::symlink_metadata(&path)?.ino());
-            seen.push(real.clone());
-            Ok(())
-        },
-    )
+    admit_sockets(&fs, wrapper_view(&unmasked()), &mut |at, fd| {
+        let opened = rustix::fs::fstat(fd)?;
+        assert_eq!(FileType::from_raw_mode(opened.st_mode), FileType::Socket);
+        assert_eq!(opened.st_ino, std::fs::symlink_metadata(&path)?.ino());
+        seen.push(at.clone());
+        Ok(())
+    })
     .unwrap();
     assert_eq!(seen, [real(&path)]);
 }

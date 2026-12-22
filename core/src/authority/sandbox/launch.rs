@@ -553,7 +553,7 @@ pub(super) fn admitted(program: crate::authority::policy::Program) -> Admitted {
         .expect("an unrestricted stack admits everything")
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, target_os = "macos"))]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
@@ -568,9 +568,7 @@ mod tests {
         Image::of(&admitted(program))
     }
 
-    #[cfg(target_os = "macos")]
     use crate::authority::policy::{ExecAllow, ExecDeny, ExecRules, Rule};
-    #[cfg(target_os = "macos")]
     use crate::authority::sandbox::ExecProjection;
     use crate::{
         authority::policy::{FsAllow, GrantPath},
@@ -609,7 +607,6 @@ mod tests {
     /// Whatever the child is to run crosses in its warrant, so its argv names
     /// only the trampoline asking for one and the slots its warrant and
     /// report arrive at.
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_macos_launch_is_the_warrant_trampoline_alone() {
         for program in [sh(), Program::Tool("ls")] {
@@ -627,7 +624,6 @@ mod tests {
     }
 
     /// Restrict writes to `write_dir`; keep net and exec unrestricted.
-    #[cfg(target_os = "macos")]
     fn write_confined_to(write_dir: &str) -> SandboxProjection {
         SandboxProjection {
             fs: FsProjection::Restricted(FsLists {
@@ -643,14 +639,12 @@ mod tests {
     }
 
     /// The host's baseline, which a confined child needs to start at all.
-    #[cfg(target_os = "macos")]
     fn host_system_reads() -> Baseline {
         crate::test_helper::core_runtime().baseline().clone()
     }
 
     /// Created on the host, outside any sandbox, so a confined child can write
     /// *into* it; the pid keeps it unique without randomness.
-    #[cfg(target_os = "macos")]
     fn unique_workdir(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("ral_launch_{tag}_{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create work dir");
@@ -659,7 +653,6 @@ mod tests {
 
     /// `launch` run to its end, stdin empty and the rest captured, so a
     /// denied write's diagnostic stays out of the test runner's output.
-    #[cfg(target_os = "macos")]
     fn confined(
         mut launch: crate::process::Launch,
     ) -> Result<std::process::Output, crate::process::Unstarted> {
@@ -668,13 +661,11 @@ mod tests {
     }
 
     /// Whether `launch` started and succeeded.
-    #[cfg(target_os = "macos")]
     fn run_confined(launch: crate::process::Launch) -> bool {
         confined(launch).is_ok_and(|out| out.status.success())
     }
 
     /// The successful in-prefix write confirms the child started.
-    #[cfg(target_os = "macos")]
     #[test]
     fn external_denied_write_outside_fs_grant() {
         let work = unique_workdir("ext");
@@ -715,7 +706,6 @@ mod tests {
     }
 
     /// An executable that writes its name into the file it is given.
-    #[cfg(target_os = "macos")]
     fn plant(dir: &std::path::Path, who: &str) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join(who);
@@ -726,7 +716,6 @@ mod tests {
 
     /// `build` was judged a link to `a`, and is a link to `b` by the time the
     /// confined child starts: the child runs `a`, the file the warrant judged.
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_confined_launch_runs_the_file_judged_not_what_its_link_names_later() {
         let work = unique_workdir("retarget");
@@ -755,7 +744,6 @@ mod tests {
 
     /// The program runs by its real path and is told the spelling it was
     /// named by: `sh` prints its `argv[0]` as `$0` when given no other name.
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_confined_program_sees_the_spelling_it_was_named_by_as_argv0() {
         let work = unique_workdir("argv0");
@@ -781,7 +769,7 @@ mod tests {
     }
 
     /// The same proof through the bundled-tool seam.
-    #[cfg(all(target_os = "macos", feature = "coreutils"))]
+    #[cfg(feature = "coreutils")]
     #[test]
     fn bundled_tool_denied_outside_fs_grant() {
         let work = unique_workdir("bun");
@@ -820,14 +808,12 @@ mod tests {
 
     /// A fresh work directory under its canonical name, which is what the
     /// kernel matches and what a frozen allowance holds.
-    #[cfg(target_os = "macos")]
     fn scratch(tag: &str) -> std::path::PathBuf {
         std::fs::canonicalize(unique_workdir(tag)).expect("canonical work dir")
     }
 
     /// Reads `read` and the baseline, as every restricted region does, and writes
     /// `write`, with `deny` carved out of both and `exec` as given.
-    #[cfg(target_os = "macos")]
     fn confined_to(
         read: &[&Path],
         write: &[&Path],
@@ -852,7 +838,6 @@ mod tests {
     }
 
     /// `every` program, and nothing else.
-    #[cfg(target_os = "macos")]
     fn every() -> ExecProjection {
         let every: ExecRules = std::iter::once(Rule::Allow(ExecAllow::Any)).collect();
         ExecProjection::Restricted(every.for_kernel())
@@ -860,7 +845,6 @@ mod tests {
 
     /// A Mach-O of this user's own, ad-hoc signed so that relocating it is
     /// not what kills it.
-    #[cfg(target_os = "macos")]
     fn mach_o(dir: &Path, name: &str) -> std::path::PathBuf {
         let path = dir.join(name);
         std::fs::copy("/usr/bin/true", &path).expect("copy a Mach-O");
@@ -876,7 +860,6 @@ mod tests {
     /// Law 7 (§7.4): Seatbelt starts no program the fs rules do not let it
     /// read, so one that runs only through `every` is no run place for a
     /// descendant unless the fs reads it.
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_descendant_starts_no_program_every_admits_and_the_fs_does_not_read() {
         let (bin, mark) = (scratch("law7_bin"), scratch("law7_mark"));
@@ -905,7 +888,6 @@ mod tests {
     /// A `#!/bin/sh` script, launched with `/bin/sh` excluded by the exec
     /// table (`fs_deny` empty) or by the fs (`exec` unrestricted by it): how
     /// its start went, and the hint the shell would add.
-    #[cfg(target_os = "macos")]
     fn launch_with_excluded_shell(
         by_exec: bool,
     ) -> (
@@ -946,7 +928,6 @@ mod tests {
     }
 
     /// The kernel refusing a script's `execve`, as the trampoline reports it.
-    #[cfg(target_os = "macos")]
     fn refused(out: &Result<std::process::Output, crate::process::Unstarted>) -> bool {
         matches!(
             out,
@@ -957,7 +938,6 @@ mod tests {
 
     /// No allowance reopens an excluded interpreter, and the hint says which
     /// exclusion it is (§7.1).
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_script_whose_interpreter_is_excluded_fails_and_the_hint_names_it() {
         for by_exec in [true, false] {
@@ -974,7 +954,6 @@ mod tests {
     /// A script whose interpreter lies outside the read set, exec
     /// unrestricted, is refused by Seatbelt, and the hint names the read that
     /// admits it.
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_script_whose_interpreter_is_unread_fails_and_the_hint_names_the_read() {
         let (work, lib) = (scratch("unread_work"), scratch("unread_lib"));
@@ -1002,7 +981,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_refused_exec_hint_keeps_the_interpreter_read_before_spawn() {
         use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
@@ -1040,7 +1018,6 @@ mod tests {
 
     /// A system script whose system interpreter lies elsewhere: no grant of
     /// the script's directory admits the interpreter, only support does.
-    #[cfg(target_os = "macos")]
     fn system_script_elsewhere() -> Option<std::path::PathBuf> {
         use super::super::carriers::trusted_real;
 
@@ -1062,7 +1039,6 @@ mod tests {
 
     /// How the system script's start went under a restricted fs, beside
     /// `exec` as given: it starts, through the live support alone.
-    #[cfg(target_os = "macos")]
     fn start_system_script(
         script: &Path,
         exec: Option<crate::authority::grant::value::ExecTable>,
@@ -1096,7 +1072,6 @@ mod tests {
     /// A trusted script starts through its interpreter's support, whether the
     /// grant supplies `exec` (admitting the script's directory alone) or
     /// omits it.
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_trusted_script_starts_through_its_interpreters_support() {
         use crate::authority::grant::value::{ExecTable, Target};
@@ -1119,7 +1094,6 @@ mod tests {
     }
 
     /// Excluding the Git shim's unused candidate leaves the shim runnable.
-    #[cfg(target_os = "macos")]
     #[test]
     fn an_excluded_shim_candidate_the_stub_does_not_use_refuses_nothing() {
         use crate::authority::grant::value::{ExecTable, Grant, Target};
@@ -1163,13 +1137,11 @@ mod tests {
     }
 
     /// The baseline, as read scopes.
-    #[cfg(target_os = "macos")]
     fn baseline() -> Vec<FsAllow> {
         host_system_reads().allows().cloned().collect()
     }
 
     /// `cat file` confined to reading `read` and the baseline, minus `deny`.
-    #[cfg(target_os = "macos")]
     fn reads(read: Vec<FsAllow>, deny: Vec<GrantPath<Excluded>>, file: &Path) -> bool {
         let projection = SandboxProjection {
             fs: FsProjection::Restricted(FsLists {
@@ -1188,7 +1160,6 @@ mod tests {
     }
 
     /// Two directories holding a file `f`, and a link `link` to the first.
-    #[cfg(target_os = "macos")]
     fn linked_dirs(
         tag: &str,
     ) -> (
@@ -1210,7 +1181,6 @@ mod tests {
 
     /// An allowance renders as the real path it froze (§7.3): a spelling that
     /// becomes a real directory, or a link retargeted, reaches nothing new.
-    #[cfg(target_os = "macos")]
     #[test]
     fn an_allowance_through_a_respelled_link_reaches_nothing_beneath_the_new_name() {
         let (root, [a, b], link) = linked_dirs("respell");
@@ -1241,7 +1211,6 @@ mod tests {
 
     /// An exclusion follows its name to wherever the name leads when the
     /// grant is made.
-    #[cfg(target_os = "macos")]
     #[test]
     fn an_exclusion_follows_a_retargeted_spelling() {
         let (root, [a, b], link) = linked_dirs("exclusion");
@@ -1259,68 +1228,5 @@ mod tests {
             "the old target is no longer excluded"
         );
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// `ps` shows the envelope taking its options from a slot and running
-    /// the trampoline from another, asking for its warrant, for a host
-    /// program and a bundled tool alike: what either is to run crosses on
-    /// descriptors, each by the slot it was lent at.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_linux_launch_uses_pinned_bwrap_to_run_the_warrant_trampoline() {
-        super::super::linux::pin_bwrap();
-        if super::super::linux::pinned_bwrap().is_err() {
-            eprintln!("skipping: this host has no bwrap to pin");
-            return;
-        }
-        for program in [sh(), Program::Tool("ls")] {
-            let mut launch = linux_sandboxed_command(
-                &restrictive(),
-                &image(program),
-                &["-l".into()],
-                Ownership::Kept,
-                &CwdPath::new("/".into()).expect("absolute cwd"),
-            )
-            .expect("build Linux command");
-            let cmd = launch.launch_mut().command();
-            assert!(
-                cmd.get_program()
-                    .to_string_lossy()
-                    .starts_with("/proc/self/fd/"),
-                "the launcher is the boot-pinned bwrap: {:?}",
-                cmd.get_program()
-            );
-            let args = argv(launch.launch_mut());
-            let [
-                opt,
-                options,
-                dashes,
-                trampoline,
-                flag,
-                warrant,
-                report,
-                input,
-                output,
-                error,
-            ] = &args[..]
-            else {
-                panic!("not a bwrap warrant launch with three stream slots: {args:?}");
-            };
-            assert_eq!(
-                [opt.as_str(), dashes, flag],
-                ["--args", "--", Role::Warrant.flag()]
-            );
-            for at in [options, warrant, report, input, output, error] {
-                FdSlot::parse(at, crate::fact::HandoffField::Warrant).expect("a slot");
-            }
-            assert!(
-                (trampoline.strip_prefix("/proc/self/fd/")).is_some_and(|at| FdSlot::parse(
-                    at,
-                    crate::fact::HandoffField::Warrant
-                )
-                .is_ok()),
-                "{args:?}"
-            );
-        }
     }
 }

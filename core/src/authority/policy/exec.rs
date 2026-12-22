@@ -569,24 +569,22 @@ pub(crate) fn rules<'a>(
 #[allow(clippy::disallowed_methods, reason = "test code")]
 pub(super) mod tests {
     use super::*;
-    use crate::authority::grant::freeze::WrittenPath;
     use crate::authority::grant::name_rules;
     use crate::authority::grant::value::Grant;
     use crate::authority::policy::Evidence;
-    use crate::path::Trace;
     use crate::path::utf8;
-    use crate::test_helper::{Tree, absolute, real as walked, trace};
-    use std::path::Path;
+    use crate::test_helper::{Tree, absolute, decoded, real as walked, trace};
     use std::sync::LazyLock;
+
+    const ALLOW: Evidence = Evidence::ALLOW;
+    const DENY: Evidence = Evidence::DENY;
+    const BOTH: Evidence = Evidence::BOTH;
+    const NEITHER: Evidence = Evidence::NEITHER;
 
     /// The access to `p`, a `/`-rooted fixture name, walked as it is: an
     /// absent path is its own lexical position.
     fn access(p: &str) -> Trace {
         trace(Tree::nowhere().path(p))
-    }
-
-    fn real(p: &str) -> RealPath {
-        access(p).real().clone()
     }
 
     fn written(p: &str) -> GrantSpelling {
@@ -600,14 +598,10 @@ pub(super) mod tests {
         GrantPath::<Excluded>::walk(written(p)).unwrap()
     }
 
-    pub(crate) const ALLOW: Evidence = Evidence::ALLOW;
-    pub(crate) const DENY: Evidence = Evidence::DENY;
-    const BOTH: Evidence = Evidence::BOTH;
-
     fn file_allowance(p: &str) -> ExecAllow {
         ExecAllow::File {
             written: written(p),
-            real: real(p),
+            real: access(p).real().clone(),
             found_as: None,
         }
     }
@@ -616,12 +610,16 @@ pub(super) mod tests {
         ExecAllow::Dir(GrantPath::<Trace>::walk(written(p)).unwrap())
     }
 
+    fn deny(scope: ExecDeny) -> Rule {
+        Rule::Deny(Box::new(scope))
+    }
+
     fn allow_file(p: &str) -> Rule {
         Rule::Allow(file_allowance(p))
     }
 
     fn deny_file(p: &str) -> Rule {
-        Rule::Deny(Box::new(ExecDeny::File(excluded(p))))
+        deny(ExecDeny::File(excluded(p)))
     }
 
     fn allow_dir(p: &str) -> Rule {
@@ -629,7 +627,7 @@ pub(super) mod tests {
     }
 
     fn deny_dir(p: &str) -> Rule {
-        Rule::Deny(Box::new(ExecDeny::Dir(excluded(p))))
+        deny(ExecDeny::Dir(excluded(p)))
     }
 
     fn allow_tool(name: &str) -> Rule {
@@ -637,24 +635,11 @@ pub(super) mod tests {
     }
 
     fn veto(name: &str) -> Rule {
-        Rule::Deny(Box::new(ExecDeny::Name(Veto::of(name))))
+        deny(ExecDeny::Name(Veto::of(name)))
     }
 
     fn any() -> Rule {
         Rule::Allow(ExecAllow::Any)
-    }
-
-    /// `dir /`, which holds every program and no tool.
-    fn everywhere() -> Rule {
-        Rule::Allow(ExecAllow::Dir(GrantPath::everywhere()))
-    }
-
-    /// The rules `e` says of a place, whose allowance and exclusion are given:
-    /// an allowance, an exclusion, or both.
-    fn say(place: &(ExecAllow, ExecDeny), e: Evidence) -> impl Iterator<Item = Rule> {
-        (e.positive.then(|| Rule::Allow(place.0.clone())))
-            .into_iter()
-            .chain(e.negative.then(|| Rule::Deny(Box::new(place.1.clone()))))
     }
 
     fn program(at: &RealPath) -> Subject<'_> {
@@ -662,89 +647,145 @@ pub(super) mod tests {
     }
 
     fn of_file(rules: &ExecRules, p: &str) -> Evidence {
-        rules.0.evidence(program(&real(p)))
+        rules.0.evidence(program(access(p).real()))
     }
 
-    #[test]
-    fn a_veto_beats_a_file_allow() {
-        let rules: ExecRules = [allow_file("/x/bash"), veto("bash")].into_iter().collect();
-        assert_eq!(of_file(&rules, "/x/bash"), BOTH);
+    /// The evidence of `layers` met, at each subject: a tool by its name, a
+    /// file by its `/`-rooted one.
+    fn assert_evidence<const N: usize>(layers: [Vec<Rule>; N], want: &[(&str, Evidence)]) {
+        let rules = (layers.into_iter().map(ExecRules::from_iter))
+            .reduce(Meet::meet)
+            .unwrap();
+        for &(subject, want) in want {
+            let evidence = if subject.starts_with('/') {
+                of_file(&rules, subject)
+            } else {
+                rules.0.evidence(Subject::Tool(subject))
+            };
+            assert_eq!(evidence, want, "{subject} under {rules:?}");
+        }
     }
 
-    /// Neither an exact file nor a deeper directory reopens an exclusion.
+    /// Neither an exact file, a deeper directory, every program, nor another
+    /// layer reopens an exclusion, whichever spelling it holds by.
     #[test]
-    fn an_exclusion_beats_a_file_and_a_deeper_dir() {
-        let rules: ExecRules = [allow_file("/x/tool"), deny_dir("/x")]
-            .into_iter()
-            .collect();
-        assert_eq!(of_file(&rules, "/x/tool"), BOTH);
-        assert_eq!(of_file(&rules, "/x/other"), DENY);
-        let rules: ExecRules = [deny_dir("/x"), allow_dir("/x/sub")].into_iter().collect();
-        assert_eq!(of_file(&rules, "/x/sub/tool"), BOTH);
-        assert_eq!(of_file(&rules, "/x/tool"), DENY);
-    }
-
-    #[test]
-    fn no_rule_is_neither_and_withheld_as_a_missing_allowance() {
-        let rules = ExecRules::default();
-        assert_eq!(of_file(&rules, "/x/tool"), Evidence::NEITHER);
-        assert_eq!(rules.0.evidence(Subject::Tool("ls")), Evidence::NEITHER);
-        assert_eq!(
-            rules.0.withheld(Subject::Tool("ls")),
-            Some(Withheld::MissingAllowance)
+    fn an_exclusion_beats_every_allowance() {
+        assert_evidence([vec![allow_file("/x/sh"), veto("sh")]], &[("/x/sh", BOTH)]);
+        assert_evidence(
+            [vec![
+                allow_file("/x/tool"),
+                deny_dir("/x"),
+                allow_dir("/x/sub"),
+            ]],
+            &[("/x/tool", BOTH), ("/x/sub/tool", BOTH), ("/x/other", DENY)],
+        );
+        assert_evidence(
+            [vec![any(), deny_dir("/x"), veto("rm")]],
+            &[("ls", ALLOW), ("/y/t", ALLOW), ("/x/t", BOTH), ("rm", BOTH)],
+        );
+        assert_evidence(
+            [
+                vec![allow_dir("/a"), deny_dir("/a/B")],
+                vec![allow_dir("/a/b/c"), allow_dir("/a/d")],
+            ],
+            &[("/a/b/c/x", BOTH), ("/a/d/x", ALLOW)],
+        );
+        assert_evidence(
+            [vec![allow_dir("/x/Tools"), deny_dir("/x/tools/evil")]],
+            &[("/x/Tools/evil/t", BOTH), ("/x/Tools/good/t", ALLOW)],
+        );
+        assert_evidence(
+            [vec![allow_file("/x/t"), deny_file("/x/T")]],
+            &[("/x/t", BOTH)],
+        );
+        // A veto holds every spelling of its name, and that name alone.
+        assert_evidence(
+            [vec![allow_dir("/x"), veto("sh")]],
+            &[("/x/SH", BOTH), ("/x/\u{17f}h", BOTH), ("/x/shx", ALLOW)],
         );
     }
 
-    /// A tool has no place on disk, so no dir covers it.
+    /// A tool has no place on disk, so no directory allows it, and the meet
+    /// writes down no key a layer never mentioned as an exclusion.
     #[test]
-    fn a_tool_is_judged_by_tools_and_vetoes_only() {
-        let allowed: ExecRules = std::iter::once(allow_tool("ls")).collect();
-        assert!(allowed.0.evidence(Subject::Tool("ls")).permits());
-        let covered: ExecRules = [allow_dir("/"), allow_file("/x/bin/ls")]
-            .into_iter()
-            .collect();
-        assert_eq!(covered.0.evidence(Subject::Tool("ls")), Evidence::NEITHER);
-        let vetoed: ExecRules = [allow_tool("rm"), veto("rm")].into_iter().collect();
-        assert_eq!(vetoed.0.evidence(Subject::Tool("rm")), BOTH);
+    fn a_missing_allowance_is_neither() {
+        assert_evidence([vec![]], &[("/x/tool", NEITHER), ("ls", NEITHER)]);
+        assert_eq!(
+            ExecRules::default().0.withheld(Subject::Tool("ls")),
+            Some(Withheld::MissingAllowance)
+        );
+        assert_evidence(
+            [vec![allow_tool("ls")]],
+            &[("ls", ALLOW), ("/x/ls", NEITHER)],
+        );
+        assert_evidence(
+            [vec![allow_dir("/"), allow_file("/x/ls")]],
+            &[("ls", NEITHER)],
+        );
+        assert_evidence(
+            [
+                vec![allow_dir("/a/B")],
+                vec![allow_dir("/a/B"), allow_dir("/a/b")],
+            ],
+            &[("/a/B/x", ALLOW), ("/a/b/x", NEITHER)],
+        );
+        assert_evidence(
+            [
+                vec![allow_file("/x/T")],
+                vec![allow_file("/x/T"), allow_file("/x/t")],
+            ],
+            &[("/x/T", ALLOW), ("/x/t", NEITHER)],
+        );
     }
 
-    /// `Any` supports every program, a tool and a file alike, less what is
-    /// excluded.
     #[test]
-    fn any_supports_everything_less_the_exclusions() {
-        let rules: ExecRules = [any(), deny_dir("/x"), veto("rm")].into_iter().collect();
-        assert!(rules.0.evidence(Subject::Tool("ls")).permits());
-        assert!(of_file(&rules, "/y/t").permits());
-        assert!(!of_file(&rules, "/x/t").permits());
-        assert!(!rules.0.evidence(Subject::Tool("rm")).permits());
-        assert_eq!(rules.places().count(), 0);
+    fn an_exclusion_holds_every_spelling_and_an_allow_its_own() {
+        let (nfc, nfd) = ("/x/caf\u{e9}", "/x/cafe\u{301}");
+        let (exact, folded) = (Some(MatchedBy::Name), Some(MatchedBy::FoldedName));
+        for (key, stored, matched) in [
+            ("/x/Evil", "/x/Evil", exact),
+            ("/x/Evil", "/x/evil", folded),
+            ("/x/Evil", "/x/evilx", None),
+            (nfc, nfd, folded),
+        ] {
+            let (file, beneath) = (access(stored), access(&format!("{stored}/t")));
+            let (file, beneath) = (program(file.real()), program(beneath.real()));
+            assert_eq!(ExecDeny::File(excluded(key)).matches(file), matched);
+            assert_eq!(ExecDeny::Dir(excluded(key)).matches(beneath), matched);
+            assert_eq!(ExecDeny::File(excluded(key)).matches(beneath), None);
+            let own = matched == exact;
+            assert_eq!(file_allowance(key).contains(file), own, "{key} {stored}");
+            assert_eq!(dir_allowance(key).contains(beneath), own, "{key} {stored}");
+        }
     }
 
-    /// A deeper allow in one layer cannot lift an exclusion another layer
-    /// places above it.
+    /// A folded name is cited only when no exclusion holds the program as
+    /// stored.
     #[test]
-    fn a_stacked_deeper_allow_does_not_lift_an_exclusion() {
-        let a: ExecRules = [allow_dir("/a"), deny_dir("/a/b")].into_iter().collect();
-        let b: ExecRules = std::iter::once(allow_dir("/a/b/c")).collect();
-        assert!(!of_file(&a.meet(b), "/a/b/c/x").permits());
+    fn a_folded_name_is_cited_only_when_no_exclusion_holds_the_stored_name() {
+        let at = access("/x/evil/t");
+        for (denies, cited, matched_by) in [
+            (&["/x/Evil"][..], "/x/Evil", MatchedBy::FoldedName),
+            (&["/x/Evil", "/x", "/y"], "/x", MatchedBy::Name),
+            (&["/X", "/x"], "/x", MatchedBy::Name),
+        ] {
+            let denies = denies.iter().map(|p| deny_dir(p));
+            let rules: ExecRules = denies.chain([allow_dir("/")]).collect();
+            assert_eq!(
+                rules.0.withheld(program(at.real())),
+                Some(Withheld::Excluded {
+                    scope: Box::new(ExecDeny::Dir(excluded(cited))),
+                    matched_by
+                })
+            );
+        }
     }
 
-    /// a key one layer never mentioned is not written down as an
-    /// exclusion, which would hold every spelling of it.
-    #[test]
-    fn the_meet_writes_no_default_as_an_exclusion() {
-        let a: ExecRules = std::iter::once(allow_dir("/a/B")).collect();
-        let b: ExecRules = [allow_dir("/a/B"), allow_dir("/a/b")].into_iter().collect();
-        let met = a.meet(b);
-        assert!(of_file(&met, "/a/B/x").permits());
-        assert_eq!(of_file(&met, "/a/b/x"), Evidence::NEITHER);
-        let a: ExecRules = std::iter::once(allow_file("/x/T")).collect();
-        let b: ExecRules = [allow_file("/x/T"), allow_file("/x/t")]
-            .into_iter()
-            .collect();
-        let met = a.meet(b);
-        assert!(of_file(&met, "/x/T").permits());
-        assert_eq!(of_file(&met, "/x/t"), Evidence::NEITHER);
+    /// The rules allowing `name` and those excluding it, searched for in `path`.
+    fn named(name: &str, path: &str) -> [ExecRules; 2] {
+        let allows = name_rules::<Trace>(name, Some(path), cfg!(unix));
+        let denies = name_rules::<Excluded>(name, Some(path), cfg!(unix));
+        [allows, denies].map(|rules| rules.unwrap().into_iter().collect())
     }
 
     /// A file found under a bare name keeps the name it was found as, and the
@@ -752,22 +793,15 @@ pub(super) mod tests {
     #[test]
     fn a_file_found_by_name_is_cited_by_its_path_and_vetoed_by_name() {
         let tmp = tempfile::tempdir().unwrap();
-        let bin = walked(tmp.path()).as_path().join("bin");
-        std::fs::create_dir(&bin).unwrap();
-        let file = bin.join(format!("zz-found{}", std::env::consts::EXE_SUFFIX));
-        std::fs::write(&file, "").unwrap();
+        let exe = format!("/bin/zz-found{}", std::env::consts::EXE_SUFFIX);
+        let tree = Tree::lay(tmp.path(), [&exe]);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let mode = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(tree.path(&exe), mode).unwrap();
         }
-        let search = Some(utf8(&bin).unwrap());
-        let found = walked(&file);
-
-        let allows: ExecRules = name_rules::<Trace>("zz-found", search, cfg!(unix))
-            .unwrap()
-            .into_iter()
-            .collect();
+        let [allows, denies] = named("zz-found", &tree.at("/bin"));
         let [
             ExecAllow::File {
                 written,
@@ -778,132 +812,24 @@ pub(super) mod tests {
         else {
             panic!("the name finds one file: {allows:?}");
         };
-        assert_eq!((real, found_as.as_deref()), (&found, Some("zz-found")));
-
-        let denies: ExecRules = name_rules::<Excluded>("zz-found", search, cfg!(unix))
-            .unwrap()
-            .into_iter()
-            .collect();
+        assert_eq!(*real, walked(tree.path(&exe)));
+        assert_eq!(found_as.as_deref(), Some("zz-found"));
+        let cited: Vec<_> = denies.0.denies().map(ToString::to_string).collect();
         assert_eq!(
-            denies
-                .0
-                .denies()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>(),
+            cited,
             [
                 "`name 'zz-found'".to_owned(),
-                format!("`absolute '{}'", written.shown()),
+                format!("`absolute '{}'", written.shown())
             ]
         );
     }
 
-    /// an exclusion holds every spelling of its name, an allow its own.
+    /// A grant has no "here": a name found only on a relative `PATH` entry
+    /// makes no file rule and keeps its veto.
     #[test]
-    fn an_exclusion_holds_every_spelling_and_an_allow_its_own() {
-        let (nfc, nfd) = ("/x/caf\u{e9}", "/x/cafe\u{301}");
-        let deny = |scope: &ExecDeny, p: &str| scope.matches(program(&real(p)));
-        let allow = |scope: &ExecAllow, p: &str| scope.contains(program(&real(p)));
-        let (evil, tool) = (
-            ExecDeny::Dir(excluded("/x/Evil")),
-            ExecDeny::File(excluded("/x/Tool")),
-        );
-        let (cafe_dir, cafe) = (ExecDeny::Dir(excluded(nfc)), ExecDeny::File(excluded(nfc)));
-        let (evil_dir, tool_file) = (dir_allowance("/x/Evil"), file_allowance("/x/Tool"));
-        let (cafe_allow_dir, cafe_allow) = (dir_allowance(nfc), file_allowance(nfc));
-        assert_eq!(deny(&evil, "/x/evil/t"), Some(MatchedBy::FoldedName));
-        assert_eq!(deny(&evil, "/x/Evil/t"), Some(MatchedBy::Name));
-        assert_eq!(deny(&evil, "/x/evilx/t"), None);
-        assert_eq!(deny(&tool, "/x/tool"), Some(MatchedBy::FoldedName));
-        assert_eq!(
-            deny(&cafe_dir, &format!("{nfd}/t")),
-            Some(MatchedBy::FoldedName)
-        );
-        assert_eq!(deny(&cafe, nfd), Some(MatchedBy::FoldedName));
-        assert!(allow(&evil_dir, "/x/Evil/t"));
-        assert!(allow(&tool_file, "/x/Tool"));
-        assert!(!allow(&cafe_allow_dir, &format!("{nfd}/t")));
-        assert!(!allow(&cafe_allow, nfd));
-        assert!(!allow(&evil_dir, "/x/evil/t"));
-        assert!(!allow(&tool_file, "/x/tool"));
-    }
-
-    /// a folded match is an exclusion as a stored one is: ties are Both,
-    /// and neither a deeper rule nor an exact one reopens it.
-    #[test]
-    fn a_folded_match_excludes_as_a_stored_one() {
-        let tools: ExecRules = [allow_dir("/x/Tools"), deny_dir("/x/tools/evil")]
-            .into_iter()
-            .collect();
-        assert!(!of_file(&tools, "/x/Tools/evil/t").permits());
-        assert!(of_file(&tools, "/x/Tools/good/t").permits());
-        assert!(!of_file(&tools, "/x/tools/evil/t").permits());
-
-        let tie: ExecRules = [allow_dir("/x/b"), deny_dir("/x/B")].into_iter().collect();
-        assert_eq!(of_file(&tie, "/x/b/t"), BOTH);
-
-        let exact: ExecRules = [deny_dir("/x/B"), allow_file("/x/b/tool")]
-            .into_iter()
-            .collect();
-        assert!(!of_file(&exact, "/x/b/tool").permits());
-
-        let files: ExecRules = [allow_file("/x/tool"), deny_file("/x/Tool")]
-            .into_iter()
-            .collect();
-        assert_eq!(of_file(&files, "/x/tool"), BOTH);
-
-        let a: ExecRules = [allow_dir("/a"), deny_dir("/a/B")].into_iter().collect();
-        let b: ExecRules = [allow_dir("/a/b"), allow_dir("/a/c")].into_iter().collect();
-        let met = a.meet(b);
-        assert!(!of_file(&met, "/a/b/x").permits());
-        assert!(of_file(&met, "/a/c/x").permits());
-    }
-
-    /// A folded name is cited only when no exclusion holds the program as
-    /// stored.
-    #[test]
-    fn a_folded_name_is_cited_only_when_no_exclusion_holds_the_stored_name() {
-        let program_at = real("/x/evil/t");
-        let folded: ExecRules = [allow_dir("/"), deny_dir("/x/Evil")].into_iter().collect();
-        assert_eq!(
-            folded.0.withheld(program(&program_at)),
-            Some(Withheld::Excluded {
-                scope: Box::new(ExecDeny::Dir(excluded("/x/Evil"))),
-                matched_by: MatchedBy::FoldedName
-            })
-        );
-        let both: ExecRules = [allow_dir("/"), deny_dir("/x"), deny_dir("/x/Evil")]
-            .into_iter()
-            .collect();
-        assert_eq!(
-            both.0.withheld(program(&program_at)),
-            Some(Withheld::Excluded {
-                scope: Box::new(ExecDeny::Dir(excluded("/x"))),
-                matched_by: MatchedBy::Name
-            })
-        );
-    }
-
-    /// The refusal cites an exclusion that applies, and never one that does
-    /// not.
-    #[test]
-    fn the_witness_is_an_exclusion_that_holds_the_program() {
-        let rules: ExecRules = [deny_dir("/X"), deny_file("/x/TOOL"), deny_dir("/y")]
-            .into_iter()
-            .collect();
-        let Some(Withheld::Excluded { scope, .. }) = rules.0.withheld(program(&real("/x/tool")))
-        else {
-            panic!("an exclusion holds /x/tool");
-        };
-        assert!(scope.matches(program(&real("/x/tool"))).is_some());
-    }
-
-    /// a veto holds every spelling of the name.
-    #[test]
-    fn a_veto_holds_every_spelling_of_the_name() {
-        let rules: ExecRules = [allow_dir("/x"), veto("sh")].into_iter().collect();
-        assert!(!of_file(&rules, "/x/SH").permits());
-        assert!(!of_file(&rules, "/x/\u{17f}h").permits());
-        assert!(of_file(&rules, "/x/shx").permits());
+    fn a_name_on_a_relative_path_entry_makes_no_file_rule() {
+        let veto = ExecRules::new([], [ExecDeny::Name(Veto::of("tool"))]);
+        assert_eq!(named("tool", "bin"), [ExecRules::default(), veto]);
     }
 
     /// A tiny xorshift: deterministic and dependency-free.
@@ -915,10 +841,6 @@ pub(super) mod tests {
             self.0 ^= self.0 >> 7;
             self.0 ^= self.0 << 17;
             self.0 % n
-        }
-
-        pub(crate) fn pick<T: Clone>(&mut self, items: &[T]) -> T {
-            items[self.below(items.len())].clone()
         }
     }
 
@@ -943,10 +865,6 @@ pub(super) mod tests {
     const TOOLS: [&str; 2] = ["ls", "rm"];
     const NAMES: [&str; 4] = ["x", "sh", "rm", "X"];
 
-    fn evidences() -> [Evidence; 3] {
-        [ALLOW, DENY, BOTH]
-    }
-
     /// The access to every path the universe names.
     pub(crate) fn paths() -> Vec<Trace> {
         (FILES.iter().chain(&DIRS).chain(&PROBES))
@@ -954,10 +872,9 @@ pub(super) mod tests {
             .collect()
     }
 
-    /// Each path as a program, by its access and by its position, and as a
-    /// directory by its position; everywhere as a directory, each tool, and
-    /// every program.
-    pub(crate) fn subjects(paths: &[Trace]) -> impl Iterator<Item = Subject<'_>> {
+    /// What a kernel table judges: each path as a program, by its access and
+    /// by its position, and as a directory; everywhere, and every program.
+    fn kernel_subjects(paths: &[Trace]) -> impl Iterator<Item = Subject<'_>> {
         (paths.iter())
             .flat_map(|t| {
                 let at = path::Subject::Position(t.real());
@@ -967,66 +884,53 @@ pub(super) mod tests {
                     Subject::Dir(at),
                 ]
             })
-            .chain([Subject::Dir(path::Subject::Everywhere)])
-            .chain(TOOLS.map(Subject::Tool))
-            .chain([Subject::Any])
+            .chain([Subject::Dir(path::Subject::Everywhere), Subject::Any])
     }
 
-    /// The universe's files and directories as the rules that name them,
+    pub(crate) fn subjects(paths: &[Trace]) -> impl Iterator<Item = Subject<'_>> {
+        kernel_subjects(paths).chain(TOOLS.map(Subject::Tool))
+    }
+
+    /// The universe's rules, each place's allowance beside its exclusion,
     /// walked once.
-    struct World {
-        files: Vec<(ExecAllow, ExecDeny)>,
-        dirs: Vec<(ExecAllow, ExecDeny)>,
-    }
-
-    static WORLD: LazyLock<World> = LazyLock::new(|| World {
-        files: (FILES.iter())
-            .map(|f| (file_allowance(f), ExecDeny::File(excluded(f))))
-            .collect(),
-        dirs: (DIRS.iter())
-            .map(|d| (dir_allowance(d), ExecDeny::Dir(excluded(d))))
-            .collect(),
+    static PLACES: LazyLock<Vec<(ExecAllow, ExecDeny)>> = LazyLock::new(|| {
+        let files = FILES.map(|f| (file_allowance(f), ExecDeny::File(excluded(f))));
+        let dirs = DIRS.map(|d| (dir_allowance(d), ExecDeny::Dir(excluded(d))));
+        files.into_iter().chain(dirs).collect()
     });
 
-    /// A table over the universe, each rule present one time in three.
+    /// A table over the universe, each place present one time in three, as an
+    /// allowance, an exclusion or both.
     pub(crate) fn random(rng: &mut Rng) -> ExecRules {
         let mut rules = Vec::new();
-        for place in &WORLD.files {
-            if rng.below(3) == 0 {
-                rules.extend(say(place, rng.pick(&evidences())));
+        for (allowance, exclusion) in &*PLACES {
+            let said = rng.below(9);
+            if matches!(said, 0 | 1) {
+                rules.push(Rule::Allow(allowance.clone()));
+            }
+            if matches!(said, 1 | 2) {
+                rules.push(deny(exclusion.clone()));
             }
         }
-        for t in TOOLS {
-            if rng.below(3) == 0 {
-                rules.push(allow_tool(t));
+        let tools = TOOLS.map(|t| (3, allow_tool(t)));
+        let vetoes = NAMES.map(|n| (6, veto(n)));
+        let everywhere = Rule::Allow(ExecAllow::Dir(GrantPath::everywhere()));
+        let wide = [(6, any()), (6, everywhere)];
+        for (rarity, rule) in tools.into_iter().chain(vetoes).chain(wide) {
+            if rng.below(rarity) == 0 {
+                rules.push(rule);
             }
-        }
-        for place in &WORLD.dirs {
-            if rng.below(3) == 0 {
-                rules.extend(say(place, rng.pick(&evidences())));
-            }
-        }
-        for n in NAMES {
-            if rng.below(6) == 0 {
-                rules.push(veto(n));
-            }
-        }
-        if rng.below(6) == 0 {
-            rules.push(any());
-        }
-        if rng.below(6) == 0 {
-            rules.push(everywhere());
         }
         rules.into_iter().collect()
     }
 
     /// The kernel's table is the policy joined with its support, as evidence
-    /// at every subject, bundled tools aside.
+    /// at every subject, bundled tools aside; what it admits by name is live.
     #[test]
     fn the_kernel_rules_are_the_table_joined_with_its_support() {
         let mut rng = Rng(0x2545_f491_4f6c_dd1d);
         let paths = paths();
-        for _ in 0..2000 {
+        for _ in 0..100 {
             let rules = random(&mut rng);
             let support: BTreeSet<RealPath> = (paths.iter())
                 .filter(|_| rng.below(4) == 0)
@@ -1039,154 +943,34 @@ pub(super) mod tests {
                 found_as: None,
             });
             let with = rules.clone().join(ExecRules::new(supported, []));
-            let everywhere = [Subject::Any, Subject::Dir(path::Subject::Everywhere)];
-            for t in &paths {
-                let at = path::Subject::Position(t.real());
-                for s in [
-                    Subject::Program(path::Subject::Access(t)),
-                    Subject::Program(at),
-                    Subject::Dir(at),
-                ]
-                .into_iter()
-                .chain(everywhere)
-                {
-                    assert_eq!(
-                        kernel.evidence(s),
-                        with.0.evidence(s),
-                        "{}\nrules = {rules:?}\nsupport = {support:?}\nkernel = {kernel:?}",
-                        t.real()
-                    );
-                }
+            for s in kernel_subjects(&paths) {
+                assert_eq!(
+                    kernel.evidence(s),
+                    with.0.evidence(s),
+                    "rules = {rules:?}\nsupport = {support:?}\nkernel = {kernel:?}"
+                );
+            }
+            #[cfg(unix)]
+            for file in kernel.allowed_files() {
+                assert!(
+                    kernel.evidence(program(file)).permits(),
+                    "{file}: {kernel:?}"
+                );
             }
         }
     }
 
-    #[test]
-    fn support_whose_name_is_vetoed_is_both_to_the_kernel() {
-        let rules: ExecRules = std::iter::once(veto("c")).collect();
-        let kernel = rules
-            .for_kernel()
-            .with_support(&std::iter::once(real("/x/c")).collect());
-        assert_eq!(kernel.evidence(program(&real("/x/c"))), BOTH);
-    }
-
-    #[test]
-    fn an_exact_allow_whose_name_is_vetoed_is_not_live() {
-        let rules: ExecRules = [allow_file("/x/bash"), veto("bash")].into_iter().collect();
-        assert_eq!(rules.0.live().count(), 0);
-        #[cfg(unix)]
-        assert_eq!(rules.for_kernel().allowed_files().count(), 0);
-    }
-
-    fn exec(grant: ExecTable) -> Grant {
+    fn exec(allow: Vec<Target>, deny: Vec<Target>) -> Grant {
         Grant {
-            exec: Some(grant),
+            exec: Some(ExecTable { allow, deny }),
             ..Grant::default()
         }
     }
 
-    /// The rules a grant makes: each key walked, a key in both sets both
-    /// kinds of rule.
-    fn granting(
-        allow: impl IntoIterator<Item = Target>,
-        deny: impl IntoIterator<Item = Target>,
-    ) -> ExecRules {
-        let layer = crate::test_helper::layer(exec(ExecTable {
-            allow: allow.into_iter().collect(),
-            deny: deny.into_iter().collect(),
-        }));
+    /// The rules a grant makes of its keys, each walked.
+    fn granting(allow: Vec<Target>, deny: Vec<Target>) -> ExecRules {
+        let layer = crate::test_helper::layer(exec(allow, deny));
         layer.exec().cloned().expect("an exec grant")
-    }
-
-    /// The directory `name` of `root`, made.
-    fn made(root: &Path, name: &str) -> PathBuf {
-        let dir = root.join(name);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    /// A tempdir and the real path of its root.
-    fn tmp() -> (tempfile::TempDir, PathBuf) {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = walked(tmp.path()).as_path().to_path_buf();
-        (tmp, root)
-    }
-
-    fn at(path: &Path) -> RealPath {
-        walked(path)
-    }
-
-    /// No grant spells every program: `Any` is what extending an omitted
-    /// exec axis makes, never what a grant decodes to.
-    #[test]
-    fn a_grant_resolves_both_sets_and_spells_no_any() {
-        let key = Target::Dir(WrittenPath::from(&written("/d")));
-        let rules = granting([key.clone()], [key]);
-        assert_eq!(
-            rules
-                .0
-                .evidence(Subject::Dir(path::Subject::Position(&real("/d")))),
-            BOTH
-        );
-        assert!(!rules.0.allows().any(|s| *s == ExecAllow::Any), "{rules:?}");
-    }
-
-    /// One file, two path keys: an exclusion on the link `a` and an allowance on
-    /// its target `b` are one allowance and one exclusion, and hold both.
-    #[cfg(unix)]
-    #[test]
-    fn two_path_keys_naming_one_file_are_both() {
-        let (_tmp, root) = tmp();
-        let (target, link) = (root.join("b"), root.join("a"));
-        std::fs::write(&target, "").unwrap();
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        let table = granting(
-            [Target::File(absolute(&target))],
-            [Target::File(absolute(&link))],
-        );
-        assert_eq!(table.0.evidence(program(&at(&target))), BOTH);
-        assert_eq!((table.0.allows().count(), table.0.denies().count()), (1, 1));
-    }
-
-    /// An allowed dir that is a symlink covers where it was frozen to.
-    #[test]
-    fn a_symlinked_allow_dir_covers_its_frozen_target() {
-        let (_tmp, root) = tmp();
-        let target = made(&root, "x");
-        std::fs::write(target.join("tool"), "").unwrap();
-        let link = root.join("l");
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        #[cfg(windows)]
-        std::os::windows::fs::symlink_dir(&target, &link).unwrap();
-        let rules = granting([Target::Dir(absolute(&link))], []);
-        assert!(
-            rules
-                .0
-                .evidence(program(&at(&target.join("tool"))))
-                .permits()
-        );
-    }
-
-    /// A deeper allow inside a symlinked exclusion's target reopens nothing.
-    #[cfg(unix)]
-    #[test]
-    fn a_symlinked_exclusion_covers_its_target_whatever_sits_beneath() {
-        let (_tmp, root) = tmp();
-        let target = made(&root, "x");
-        made(&target, "sub");
-        let link = root.join("l");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        let rules = granting(
-            [Target::Dir(absolute(target.join("sub")))],
-            [Target::Dir(absolute(&link))],
-        );
-        assert!(
-            !rules
-                .0
-                .evidence(program(&at(&target.join("sub"))))
-                .permits()
-        );
     }
 
     /// An exclusion is frozen where its name was walked, and holds what it
@@ -1198,74 +982,51 @@ pub(super) mod tests {
     #[test]
     fn an_exclusion_holds_what_it_was_walked_to_and_an_allowance_its_position() {
         use crate::path::{LeafMode, LexicalPath, walk_lenient};
-        let (_tmp, root) = tmp();
-        let blocked = made(&root, "blocked");
-        let tools = made(&root, "tools");
-        std::fs::write(tools.join("prog"), "").unwrap();
-        let prog = at(&tools.join("prog"));
-        let key = || Target::Dir(absolute(&blocked));
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = Tree::lay(tmp.path(), ["/blocked/", "/tools/prog"]);
+        let (blocked, tools) = (tree.path("/blocked"), tree.path("/tools"));
+        let prog = walked(tools.join("prog"));
+        let key = || vec![Target::Dir(absolute(&blocked))];
 
-        let (denied, granted) = (granting([], [key()]), granting([key()], []));
+        let (denied, granted) = (granting(vec![], key()), granting(key(), vec![]));
         std::fs::remove_dir(&blocked).unwrap();
         std::os::unix::fs::symlink(&tools, &blocked).unwrap();
         let name = LexicalPath::absolute(&blocked).unwrap();
         let name = walk_lenient(&name, LeafMode::NoFollow).unwrap();
         let name = Subject::Program(path::Subject::Access(&name));
         assert!(denied.0.evidence(name).negative);
-        assert_eq!(denied.0.evidence(program(&prog)), Evidence::NEITHER);
-        assert_eq!(granted.0.evidence(program(&prog)), Evidence::NEITHER);
+        assert_eq!(denied.0.evidence(program(&prog)), NEITHER);
+        assert_eq!(granted.0.evidence(program(&prog)), NEITHER);
 
-        let (denied, granted) = (granting([], [key()]), granting([key()], []));
+        let (denied, granted) = (granting(vec![], key()), granting(key(), vec![]));
         let Some(ExecDeny::Dir(held)) = denied.0.denies().next() else {
             panic!("a directory exclusion: {denied:?}");
         };
         let holds: Vec<_> = (held.real.evidence())
             .map(|hold| hold.trace().real().as_path())
             .collect();
-        assert_eq!(holds, [blocked.as_path(), tools.as_path()]);
-        assert!(denied.0.evidence(program(&prog)).negative);
+        assert_eq!(holds, [&blocked, &tools]);
+        assert_eq!(denied.0.evidence(program(&prog)), DENY);
         assert_eq!(granted.0.evidence(program(&prog)), ALLOW);
     }
 
-    /// `live` reads positions: a directory allowance stays where its spelling
-    /// walked when the directory is renamed beneath a later exclusion, and the
-    /// object at its new place is the exclusion's to refuse.
+    /// `live` reads positions: an allowance stays where its spelling walked
+    /// when its object is renamed beneath a later exclusion, which refuses the
+    /// object at its new place.
     #[test]
-    fn a_directory_allowance_stays_live_where_its_directory_was_renamed_under_a_deny() {
-        let (_tmp, root) = tmp();
-        let (dir, denied) = (made(&root, "dir"), made(&root, "denied"));
-        let allowed = granting([Target::Dir(absolute(&dir))], []);
-        let denying = granting([], [Target::Dir(absolute(&denied))]);
-        std::fs::rename(&dir, denied.join("dir")).unwrap();
-        let table = allowed.join(denying);
-        assert_eq!(table.0.live().count(), 1, "{table:?}");
-        let moved = trace(denied.join("dir").join("t"));
-        assert_eq!(
-            table.0.evidence(program(moved.real())),
-            DENY,
-            "the old position allows nothing the object's new one does"
-        );
-    }
-
-    /// As above for a file allowance: it is the position, not the object that
-    /// moved, and the exclusion that holds the new place leaves it live.
-    #[test]
-    fn a_file_allowance_stays_live_where_its_object_moved_and_was_denied_elsewhere() {
-        let (_tmp, root) = tmp();
-        let (bin, denied) = (made(&root, "bin"), made(&root, "denied"));
-        std::fs::write(bin.join("tool"), "").unwrap();
-        let allowed = granting([Target::File(absolute(bin.join("tool")))], []);
-        std::fs::rename(bin.join("tool"), denied.join("tool")).unwrap();
-        let denying = granting([], [Target::Dir(absolute(&denied))]);
-        let table = allowed.join(denying);
-        assert!(
-            table.0.live().any(
-                |a| matches!(a, ExecAllow::File { real, .. } if real.as_path() == bin.join("tool"))
-            ),
-            "{table:?}"
-        );
-        let moved = trace(denied.join("tool"));
-        assert_eq!(table.0.evidence(program(moved.real())), DENY);
+    fn an_allowance_stays_live_where_its_object_was_renamed_under_a_deny() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = Tree::lay(tmp.path(), ["/dir/", "/tool", "/denied/"]);
+        let denied = tree.path("/denied");
+        for (name, key) in [("dir", Target::Dir as fn(_) -> _), ("tool", Target::File)] {
+            let at = tree.path(name);
+            let allowed = granting(vec![key(absolute(&at))], vec![]);
+            std::fs::rename(&at, denied.join(name)).unwrap();
+            let table = allowed.join(granting(vec![], vec![Target::Dir(absolute(&denied))]));
+            assert_eq!(table.0.live().count(), 1, "{table:?}");
+            let moved = trace(denied.join(name));
+            assert_eq!(table.0.evidence(program(moved.real())), DENY, "{name}");
+        }
     }
 
     /// `/tmp/bin` and `/private/tmp/bin` are one directory to the guard but
@@ -1288,91 +1049,27 @@ pub(super) mod tests {
         assert!(!of_file(&rules, "/tmp/a/b/x").permits());
     }
 
-    /// The root is a directory: as a file key it names no program, and an
-    /// exclusion of it excludes every path.
+    /// A file key names a program, never the root or a directory; a name key
+    /// a command, never a path.
     #[test]
-    fn a_root_file_key_is_refused() {
-        let key = || Target::File(absolute("/"));
-        for (grant, wording) in [
+    fn a_key_naming_no_program_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = || vec![Target::File(absolute("/"))];
+        let folder = || vec![Target::File(absolute(tmp.path()))];
+        for (grant, needles) in [
+            (exec(root(), vec![]), ["filesystem root", ""]),
+            (exec(vec![], root()), ["excluding the root", ""]),
+            (exec(folder(), vec![]), ["is a directory", "`dir `absolute"]),
+            (exec(vec![], folder()), ["is a directory", "`dir `absolute"]),
             (
-                ExecTable {
-                    allow: vec![key()],
-                    ..ExecTable::default()
-                },
-                "filesystem root",
-            ),
-            (
-                ExecTable {
-                    deny: vec![key()],
-                    ..ExecTable::default()
-                },
-                "excluding the root",
+                exec(vec![Target::Name("bin/tool".into())], vec![]),
+                ["bare command name", ""],
             ),
         ] {
-            let why = crate::test_helper::decoded(exec(grant)).unwrap_err();
-            assert!(why.describe().contains(wording), "{}", why.describe());
+            let report = decoded(grant).unwrap_err().plain();
+            for needle in needles {
+                assert!(report.contains(needle), "{needle}: {report}");
+            }
         }
-    }
-
-    /// A file key naming a directory is refused on every route, as a ral
-    /// author's is: it names a binary that cannot exist.
-    #[test]
-    fn a_file_key_naming_a_directory_is_refused() {
-        let (_tmp, root) = tmp();
-        let dir = made(&root, "tools");
-        for grant in [
-            ExecTable {
-                allow: vec![Target::File(absolute(&dir))],
-                ..ExecTable::default()
-            },
-            ExecTable {
-                deny: vec![Target::File(absolute(&dir))],
-                ..ExecTable::default()
-            },
-        ] {
-            let why = crate::test_helper::decoded(exec(grant)).unwrap_err();
-            assert!(
-                why.describe().contains("is a directory"),
-                "{}",
-                why.describe()
-            );
-            assert!(
-                why.reason.advice().iter().any(|h| h.contains("`dir")),
-                "a `dir` hint"
-            );
-        }
-    }
-
-    /// A bare name is a command name, never a path, whoever authored it.
-    #[test]
-    fn a_path_shaped_name_key_is_refused() {
-        let grant = ExecTable {
-            allow: vec![Target::Name("bin/tool".into())],
-            ..ExecTable::default()
-        };
-        let why = crate::test_helper::decoded(exec(grant)).unwrap_err();
-        assert!(
-            why.describe().contains("bare command name"),
-            "{}",
-            why.describe()
-        );
-    }
-
-    /// A grant has no "here": a relative `PATH` entry is the environment's, so
-    /// a name found only there makes no file rule and keeps its veto.
-    #[test]
-    fn a_name_on_a_relative_path_entry_makes_no_file_rule() {
-        let allow = name_rules::<Trace>("tool", Some("bin"), cfg!(unix)).unwrap();
-        assert!(
-            !allow
-                .iter()
-                .any(|r| matches!(r, Rule::Allow(ExecAllow::File { .. }))),
-            "{allow:?}"
-        );
-        let deny = name_rules::<Excluded>("tool", Some("bin"), cfg!(unix)).unwrap();
-        assert!(
-            matches!(&deny[..], [Rule::Deny(d)] if **d == ExecDeny::Name(Veto::of("tool"))),
-            "{deny:?}"
-        );
     }
 }

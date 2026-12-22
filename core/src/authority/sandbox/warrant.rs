@@ -577,13 +577,6 @@ mod tests {
     }
 
     #[test]
-    fn an_interior_nul_is_refused_never_truncated() {
-        assert!(file(b"/bin/sh", b"sh", &[b"a\0b"]).encode().is_err());
-        assert!(file(b"/bin/\0sh", b"sh", &[]).encode().is_err());
-        assert!(file(b"/bin/sh", b"s\0h", &[]).encode().is_err());
-    }
-
-    #[test]
     fn warrant_validation_keeps_field_subjects_and_canonical_counts() {
         let conf = confinement().spell().into_owned();
         let bytes = issued(conf.as_bytes(), &[b"file", b"/bin/sh", b"sh", b"+1", b"x"]);
@@ -609,6 +602,10 @@ mod tests {
         assert_eq!(
             file(b"/bin/sh", b"sh", &[b"a\0b"]).encode(),
             Err(WarrantFailure::Nul(WarrantField::Argument(0_usize.into())))
+        );
+        assert_eq!(
+            file(b"/bin/\0sh", b"sh", &[]).encode(),
+            Err(WarrantFailure::Nul(WarrantField::Program))
         );
         assert_eq!(
             file(b"/bin/sh", b"s\0h", &[]).encode(),

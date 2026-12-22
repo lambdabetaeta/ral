@@ -13,7 +13,7 @@ Under the envelope bwrap folds a payload's death into an exit status of `128 + n
 - `outlive_group_signals` gives each of `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT` a no-op handler, keeping a disposition inherited as ignored, so the supervisor survives a signal to the payload's whole group and can still report; only `SIGKILL` ends it.
 - `start_file` spawns the program and `start_tool` forks the bundled tool; neither is an `execve` of the trampoline.
 - `supervise` writes `started`, reaps the program, writes `ended` with the exact status and exits with its code, or `128 + n` for a death by signal `n`.
-- Pinned by `a_confined_programs_signal_death_is_reported_as_one`, `a_confined_programs_exit_of_128_plus_n_is_an_exit` and `a_confined_tools_exec_of_a_program_exiting_128_plus_n_is_an_exit` (`core/src/authority/sandbox/linux/tests/spawn.rs`).
+- Pinned by `a_confined_programs_end_is_reported_as_it_was`, for a host file and a bundled tool that execs another program, (`core/src/authority/sandbox/linux/tests/spawn.rs`).
 
 Note: the trampoline starts no thread before the tool's fork (`SAFETY` comments in `start_tool` and `supervise`), so Landlock's `restrict_self`, which binds only the calling thread, confines the whole process.
 

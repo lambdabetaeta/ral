@@ -9,7 +9,7 @@ An exclusion holds under every spelling of its name ([[invariants/a-deny-holds-u
 ## Where
 
 - `Table::meet` keeps an allowance where both sides support it and joins only written exclusions; `Table::withheld` returns `Withheld::MissingAllowance` when no exclusion matches (`core/src/authority/policy/table.rs`).
-- Pinned by `the_meet_writes_no_default_as_an_exclusion` and `no_rule_is_neither_and_withheld_as_a_missing_allowance` (`core/src/authority/policy/exec.rs`), and the properties `the_exec_meet_and_join_are_pointwise_on_evidence` and `the_fs_meet_and_join_are_pointwise_on_evidence` (`core/src/authority/policy/table.rs`).
+- Pinned by `a_missing_allowance_is_neither` (`core/src/authority/policy/exec.rs`), and the properties `the_exec_meet_and_join_are_pointwise_on_evidence` and `the_fs_meet_and_join_are_pointwise_on_evidence` (`core/src/authority/policy/table.rs`).
 
 ## See also
 

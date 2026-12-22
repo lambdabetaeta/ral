@@ -2,22 +2,23 @@ use super::*;
 
 /// A grant that reads and writes `G` and denies `G/p/secret`, which holds
 /// the secret's bytes, with `G/q` off the deny's spine: `G` and its policy.
-fn spine(tag: &str) -> (std::path::PathBuf, SandboxProjection) {
-    let g = std::fs::canonicalize(workdir(tag)).expect("the work dir is real");
+fn spine() -> (tempfile::TempDir, std::path::PathBuf, SandboxProjection) {
+    let (outer, dir) = tmp();
+    let g = dir.join("g");
     let secret = g.join("p/secret");
     std::fs::create_dir_all(&secret).unwrap();
     std::fs::create_dir(g.join("q")).unwrap();
     std::fs::write(secret.join("data"), "SECRET-BYTES").unwrap();
     let policy = restricted(&[&g], &[&g], &[&secret]);
-    (g, policy)
+    (outer, g, policy)
 }
 
 /// Pins block renaming or removing exclusion ancestors with `EBUSY`.
 /// Entries stay writable, the exclusion stays masked, and siblings still move.
 #[test]
 fn a_denys_spine_cannot_be_moved_and_its_entries_stay_writable() {
-    let (g, policy) = spine("pin-spawn");
-    let Some(env) = live_wrapper(&policy) else {
+    let (_tmp, g, policy) = spine();
+    let Some(env) = live_wrapper() else {
         return;
     };
     let script = format!(
@@ -49,7 +50,6 @@ fn a_denys_spine_cannot_be_moved_and_its_entries_stay_writable() {
         "NEW-BYTES\n"
     );
     assert!(g.join("q2").is_dir() && !g.join("q").exists());
-    let _ = std::fs::remove_dir_all(&g);
 }
 
 /// ral's own `mv` and `rm` run confined like any program, so the spine holds
@@ -61,8 +61,8 @@ fn a_denys_spine_cannot_be_moved_and_its_entries_stay_writable() {
 )]
 #[test]
 fn rals_own_mv_and_rm_cannot_move_a_denys_spine() {
-    let (g, policy) = spine("pin-bundled");
-    let Some(env) = live_wrapper(&policy) else {
+    let (_tmp, g, policy) = spine();
+    let Some(env) = live_wrapper() else {
         return;
     };
     let p = g.join("p").display().to_string();
@@ -75,5 +75,4 @@ fn rals_own_mv_and_rm_cannot_move_a_denys_spine() {
         assert!(!out.status.success(), "{tool}: {out:?}");
     }
     assert!(g.join("p/secret/data").is_file() && !g.join("p2").exists());
-    let _ = std::fs::remove_dir_all(&g);
 }

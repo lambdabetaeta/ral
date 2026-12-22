@@ -361,25 +361,8 @@ mod rendered_tests {
     use super::*;
     use crate::path::{GrantSpelling, Trace, utf8};
 
-    fn prefix(path: &str) -> FsAllow {
-        FsAllow::Prefix(
-            GrantPath::<Trace>::walk(GrantSpelling::from_surface(path)).expect("a prefix walks"),
-        )
-    }
-
     fn excluding(path: &str) -> GrantPath<Excluded> {
         GrantPath::<Excluded>::walk(GrantSpelling::from_surface(path)).expect("an exclusion walks")
-    }
-
-    fn projection(write: &[&str], deny: &[&str]) -> SandboxProjection {
-        SandboxProjection {
-            fs: FsProjection::Restricted(FsLists {
-                write: write.iter().copied().map(prefix).collect(),
-                deny: deny.iter().copied().map(excluding).collect(),
-                ..FsLists::default()
-            }),
-            ..SandboxProjection::default()
-        }
     }
 
     #[cfg(seccomp)]
@@ -452,39 +435,38 @@ mod rendered_tests {
         }
     }
 
-    /// The pins the traversal derives, through the real renderer.
-    /// Containment, not equality: the renderer may add spellings.
-    fn pinned(write: &[&str], deny: &[&str]) -> Vec<String> {
-        let out = projection(write, deny)
-            .fs
-            .rendered()
-            .expect("ASCII paths render");
-        let lists = out.lists().expect("restricted in, restricted out");
-        lists
-            .pinned_dirs
-            .iter()
-            .map(|r| r.as_str().to_string())
-            .collect()
-    }
-
-    /// The write prefix root is itself a proper ancestor of a deep-enough
-    /// deny, so it is pinned alongside the two intermediate directories.
+    /// Every ancestor of a deny within a write prefix is pinned, the prefix's
+    /// root included.  Containment: the renderer may add spellings.
     #[test]
-    fn pins_every_ancestor_within_the_write_prefix_including_its_root() {
-        let dirs = pinned(&["/repo"], &["/repo/a/b/secret"]);
-        for expect in ["/repo", "/repo/a", "/repo/a/b"] {
-            assert!(dirs.iter().any(|d| d == expect), "got {dirs:?}");
+    fn a_denys_ancestors_within_a_write_prefix_are_pinned() {
+        for (write, deny, pins) in [
+            (
+                Some("/repo"),
+                "/repo/a/b/secret",
+                &["/repo", "/repo/a", "/repo/a/b"][..],
+            ),
+            (Some("/repo"), "/etc/secret", &[]),
+            (None, "/repo/.ssh/id_rsa", &[]),
+        ] {
+            let write = write.map(|path| {
+                let written = GrantSpelling::from_surface(path);
+                FsAllow::Prefix(GrantPath::<Trace>::walk(written).unwrap())
+            });
+            let fs = FsProjection::Restricted(FsLists {
+                write: write.into_iter().collect(),
+                deny: vec![excluding(deny)],
+                ..FsLists::default()
+            });
+            let rendered = fs.rendered().unwrap();
+            let pinned: Vec<_> = (rendered.lists().unwrap().pinned_dirs.iter())
+                .map(crate::path::Rendered::as_str)
+                .collect();
+            assert_eq!(pinned.is_empty(), pins.is_empty(), "{deny}: {pinned:?}");
+            assert!(
+                pins.iter().all(|pin| pinned.contains(pin)),
+                "{deny}: {pinned:?}"
+            );
         }
-    }
-
-    #[test]
-    fn pins_nothing_when_no_write_prefix_covers_the_denys_chain() {
-        assert_eq!(pinned(&[], &["/repo/.ssh/id_rsa"]), Vec::<String>::new());
-    }
-
-    #[test]
-    fn pins_nothing_for_a_deny_outside_every_prefix() {
-        assert_eq!(pinned(&["/repo"], &["/etc/secret"]), Vec::<String>::new());
     }
 
     /// An allowance renders as its frozen real path, and a prefix granted
@@ -501,14 +483,11 @@ mod rendered_tests {
             GrantPath::<Trace>::walk(GrantSpelling::from_surface(utf8(&link).unwrap()))
                 .expect("a link walks"),
         );
-        let projection = SandboxProjection {
-            fs: FsProjection::Restricted(FsLists {
-                read: vec![linked],
-                ..FsLists::default()
-            }),
-            ..SandboxProjection::default()
-        };
-        let out = projection.fs.rendered().expect("ASCII paths render");
+        let fs = FsProjection::Restricted(FsLists {
+            read: vec![linked],
+            ..FsLists::default()
+        });
+        let out = fs.rendered().expect("ASCII paths render");
         let lists = out.lists().expect("restricted");
         let object = &lists.read[0];
         assert_eq!(object.real.as_str(), utf8(&real).unwrap());
@@ -521,7 +500,7 @@ mod rendered_tests {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{ExecProjection, FsProjection};
+    use super::ExecProjection;
     use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
     use crate::authority::policy::{Baseline, Gpu};
     #[cfg(target_os = "linux")]
@@ -640,13 +619,15 @@ mod tests {
     /// A withheld GPU alone engages the sandbox, as `offline` does.
     #[test]
     fn a_withheld_gpu_alone_engages_the_sandbox() {
-        let withheld = project(Grant {
+        let withheld = Grant {
             gpu: Some(Gpu::Withheld),
             ..Grant::default()
-        });
-        assert_eq!((withheld.gpu, withheld.net), (Some(Gpu::Withheld), None));
-        assert_eq!(withheld.fs, FsProjection::Unrestricted);
-        assert_eq!(withheld.exec, ExecProjection::Unrestricted);
+        };
+        let engaged = super::SandboxProjection {
+            gpu: Some(Gpu::Withheld),
+            ..super::SandboxProjection::default()
+        };
+        assert_eq!(project(withheld), engaged);
         assert_eq!(project(authored(Some("/ral-test/w"), None)).gpu, None);
     }
 
@@ -685,45 +666,41 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
+    /// An exclusion on either axis, of the script or of its interpreter, leaves
+    /// the interpreter out of the support.
     #[test]
-    fn an_excluded_system_seed_contributes_no_interpreter_on_either_axis() {
+    fn support_carries_no_interpreter_an_exclusion_covers() {
         let Some((script, interpreter)) = super::super::carriers::system_script() else {
             eprintln!("skipping: this host has no system script");
             return;
         };
-        let baseline = Baseline::of_host().unwrap();
-        let admitted = super::super::launch::admitted(
-            crate::authority::policy::Program::file(script.as_path().into()).unwrap(),
-        );
-        assert!(super::live_support(None, None, Some(&admitted)).contains(&interpreter));
-        for by_exec in [true, false] {
-            let written = absolute(script.as_path());
-            let caps = if by_exec {
-                Grant {
-                    exec: Some(ExecTable {
-                        deny: vec![Target::File(written)],
-                        ..ExecTable::default()
-                    }),
-                    ..Grant::default()
-                }
-            } else {
-                Grant {
-                    fs: Some(FsTable {
-                        deny: vec![written],
-                        ..FsTable::default()
-                    }),
-                    ..Grant::default()
-                }
+        let program = crate::authority::policy::Program::file(script.as_path().into());
+        let admitted = super::super::launch::admitted(program.unwrap());
+        let carried = |exec: &[_], fs: &[_]| {
+            let deny = |paths: &[&crate::path::RealPath]| {
+                let paths = paths.iter().map(|p| absolute(p.as_path()));
+                paths.collect::<Vec<_>>()
             };
-            let grants = stack([layer(caps)]);
+            let grants = stack([layer(Grant {
+                exec: Some(ExecTable {
+                    deny: deny(exec).into_iter().map(Target::File).collect(),
+                    ..ExecTable::default()
+                }),
+                fs: Some(FsTable {
+                    deny: deny(fs),
+                    ..FsTable::default()
+                }),
+                ..Grant::default()
+            })]);
             let kernel = super::rules(grants.layers()).map(|exec| exec.for_kernel());
-            let read = super::region(&grants, super::FsOp::Read, &baseline);
-            let support = super::live_support(kernel.as_ref(), read.as_ref(), Some(&admitted));
-            assert!(
-                !support.contains(&interpreter),
-                "excluded seed contributed {interpreter}: {support:?}"
-            );
+            let read = super::region(&grants, super::FsOp::Read, &Baseline::default());
+            super::live_support(kernel.as_ref(), read.as_ref(), Some(&admitted))
+                .contains(&interpreter)
+        };
+        assert!(carried(&[], &[]), "control");
+        for denied in [&script, &interpreter] {
+            assert!(!carried(&[denied], &[]), "exec excludes {denied}");
+            assert!(!carried(&[], &[denied]), "fs excludes {denied}");
         }
     }
 }

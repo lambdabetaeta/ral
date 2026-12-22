@@ -655,98 +655,26 @@ fn system_reads<'a>(
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::grant::freeze::PathBase;
-    use crate::fact::{GrantFailure, InvalidCause, Reason, WorldRelation};
+    use crate::authority::grant::freeze::{PathBase, grant_error};
+    use crate::fact::{GrantFailure, WorldRelation};
     use crate::path::{Depth, Excluded, Subject};
+    use crate::test_helper::Tree;
     use std::path::Path;
 
-    /// A directory as the fixtures spell it.
-    fn spelled(dir: &Path) -> &str {
-        crate::path::utf8(dir).expect("a UTF-8 fixture")
-    }
-
-    /// [`chosen`] as the strings the fixtures spell.
-    fn chosen_in(
-        toolchain: Toolchain,
-        env: impl Fn(&str) -> Option<String>,
-        home: Option<&str>,
-    ) -> Vec<String> {
-        (chosen(toolchain.locations(), env, home).iter())
-            .map(|c| spelled(&c.dir).to_owned())
-            .collect()
-    }
-
-    /// [`expand_in`] as the spellings it keeps, the home walked where it is
-    /// spelled.
-    fn expanded(
-        toolchain: Toolchain,
-        env: impl Fn(&str) -> Option<String>,
-        home: Option<&str>,
-    ) -> Result<Vec<String>, Error> {
-        let home = home.map(Home::of).transpose()?;
-        let dirs = expand_in::<Trace>(toolchain, env, home.as_ref())?;
-        Ok(dirs.iter().map(|d| d.written.as_str().to_owned()).collect())
-    }
-
-    /// [`system_reads`] over the rows of [`SYSTEM_READS`], as the spellings
-    /// it keeps.
-    #[cfg(unix)]
-    fn system_reads_of(env: impl Fn(&str) -> Option<String>, home: &str) -> Vec<String> {
-        let home = Home::of(home).unwrap();
-        let rows = SYSTEM_READS.iter().flat_map(|t| t.locations());
-        let dirs = system_reads(rows, env, Some(&home)).unwrap();
-        dirs.iter().map(|d| d.written.as_str().to_owned()).collect()
-    }
-
-    /// [`system_reads`] over `locations`, as the spellings it keeps.
-    fn kept(locations: &[Location], pairs: &[(&str, &str)], home: Option<&Home>) -> Vec<String> {
-        let dirs = system_reads(locations, env(pairs), home).unwrap();
-        dirs.iter().map(|d| d.written.as_str().to_owned()).collect()
-    }
-
-    /// Four locations, each chosen by its own variable alone: a fixture's
-    /// listed system reads.
-    const PROBE: &[Location] = {
-        use Override::Var;
-        &[
-            loc!([Var("A", "")], []),
-            loc!([Var("B", "")], []),
-            loc!([Var("C", "")], []),
-            loc!([Var("D", "")], []),
-        ]
-    };
-
-    /// The root of this host's filesystem, as a variable spells it.
-    fn host_root() -> &'static str {
-        if cfg!(windows) { r"C:\" } else { "/" }
-    }
-
-    /// A path absolute to the OS that `absolute` refuses: a malformed UNC head.
-    fn malformed_dir() -> &'static str {
-        if cfg!(windows) {
-            r"\\\x\bin"
-        } else {
-            "///x/bin"
-        }
-    }
-
-    /// A tempdir with `dirs` made beneath it, and its root as the fixtures
-    /// spell it.
-    fn tree(dirs: &[&str]) -> (tempfile::TempDir, String) {
-        let tmp = tempfile::tempdir().unwrap();
-        for dir in dirs {
-            std::fs::create_dir_all(tmp.path().join(dir)).unwrap();
-        }
-        let root = spelled(tmp.path()).to_owned();
-        (tmp, root)
-    }
-
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
-        move |k| {
-            pairs
-                .iter()
-                .find_map(|&(var, v)| (var == k).then(|| v.to_owned()))
-        }
+        move |k| (pairs.iter()).find_map(|&(var, v)| (var == k).then(|| v.to_owned()))
+    }
+
+    fn written<W>(dirs: &[GrantPath<W>]) -> Vec<&str> {
+        dirs.iter().map(|d| d.written.as_str()).collect()
+    }
+
+    /// `names` laid in a tempdir, and `/h` in it as the home.
+    fn laid(names: &[&str]) -> (tempfile::TempDir, Tree, Home) {
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = Tree::lay(tmp.path(), names.iter().chain(&["/h/"]));
+        let home = Home::of(&tree.at("/h")).unwrap();
+        (tmp, tree, home)
     }
 
     fn link_dir(target: &Path, at: &Path) {
@@ -756,245 +684,140 @@ mod tests {
         std::os::windows::fs::symlink_dir(target, at).unwrap();
     }
 
-    fn default_refusal<W: Polar>(
-        toolchain: Toolchain,
-        pairs: &[(&str, &str)],
-        home: &Home,
-        default: &Path,
-        target: &Path,
-        what: &str,
+    /// The refusal of the one directory `toolchain` chooses: `requested`,
+    /// which is `relation` to the home, chosen by `subject`; one for an
+    /// allowance and an exclusion.
+    fn assert_refused(
+        (toolchain, pairs, home): (Toolchain, &[(&str, &str)], &Home),
+        (requested, relation): (&str, WorldRelation),
+        subject: &str,
+        hint: &str,
     ) {
-        let err = expand_in::<W>(toolchain, env(pairs), Some(home))
-            .err()
-            .expect("a world-sized default must refuse the selector");
-        assert_eq!(
-            err.context(),
-            Some(
-                format!(
-                    "default directory {} resolves to {}",
-                    shown(default),
-                    crate::test_helper::real(target)
-                )
-                .as_str()
-            )
-        );
-        assert_eq!(
-            err.hints(),
-            [Box::<str>::from(
-                "Check the default directory or symlink and its HOME/XDG base."
-            )]
-        );
-        assert_eq!(err.reason.advice(), [] as [String; 0]);
-        let Reason::Invalid(failure) = &err.reason else {
-            panic!("a typed grant refusal");
+        let failure = GrantFailure::WorldSelector {
+            selector: Selector::Toolchain(toolchain),
+            requested: crate::path::GrantSpelling::from_surface(requested).shown(),
+            relation,
         };
-        assert_eq!(failure.operation, "grant");
-        assert_eq!(failure.detail.path, [] as [crate::fact::Projection; 0]);
-        assert_eq!(
-            failure.detail.cause,
-            InvalidCause::Grant(GrantFailure::WorldSelector {
-                selector: Selector::Toolchain(toolchain),
-                requested: shown(default),
-                relation: match what {
-                    "the filesystem root" => WorldRelation::Root,
-                    "the home directory itself" => WorldRelation::Home,
-                    _ => WorldRelation::AncestorOfHome,
-                },
-            })
-        );
-        let report = err.plain();
-        assert!(
-            report.contains("hint: Check the default directory or symlink and its HOME/XDG base.")
-        );
-        assert!(!report.contains("set correctly"), "{report}");
-    }
-
-    #[test]
-    fn rustup_defaults_naming_a_root_home_or_ancestor_refuse_both_polarities() {
-        type Pick = fn(&Path, &Path) -> PathBuf;
-        let pickers: [(&str, Pick); 3] = [
-            ("the filesystem root", |tmp, _| {
-                tmp.ancestors().last().unwrap().to_owned()
-            }),
-            ("the home directory itself", |_, h| h.to_owned()),
-            ("an ancestor of the home directory", |tmp, _| tmp.to_owned()),
-        ];
-        for (what, pick) in pickers {
-            let (tmp, _) = tree(&["h"]);
-            let home_path = tmp.path().join("h");
-            let home = Home::of(spelled(&home_path)).unwrap();
-            let target = pick(tmp.path(), &home_path);
-            let default = home_path.join(".rustup");
-            link_dir(&target, &default);
-            default_refusal::<Trace>(Toolchain::Rustup, &[], &home, &default, &target, what);
-            default_refusal::<Excluded>(Toolchain::Rustup, &[], &home, &default, &target, what);
+        for refused in [
+            expand_in::<Trace>(toolchain, env(pairs), Some(home)).err(),
+            expand_in::<Excluded>(toolchain, env(pairs), Some(home)).err(),
+        ] {
+            let refused = refused.expect("a world-sized directory is refused");
+            assert_eq!(refused.reason, grant_error(failure.clone()).reason);
+            assert_eq!(refused.context(), Some(subject));
+            assert_eq!(refused.hints(), [Box::from(hint)]);
         }
     }
 
+    /// The filesystem root, the home and what holds it, chosen by an override
+    /// or reached through a default's link, though a safe default comes first.
     #[test]
-    fn xdg_config_data_and_cache_defaults_refuse_the_world_with_or_without_host_bases() {
-        for (toolchain, var, fallback, sub) in [
-            (Toolchain::Nvm, "XDG_CONFIG_HOME", ".config", "nvm"),
-            (Toolchain::Fnm, "XDG_DATA_HOME", ".local/share", "fnm"),
-            (
-                Toolchain::Poetry,
-                "XDG_CACHE_HOME",
-                ".cache",
-                "pypoetry/virtualenvs",
-            ),
+    fn a_directory_naming_the_world_is_refused() {
+        let (_tmp, tree, home) = laid(&[
+            "/h/.config/",
+            "/h/.local/share/fnm/",
+            "/h/.cache/pypoetry/",
+            "/xdg/pypoetry/",
+        ]);
+        let xdg = tree.at("/xdg");
+        let bases = ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"].map(|var| (var, &*xdg));
+        let root = tree.root().ancestors().last().unwrap().to_owned();
+        for (name, target, relation) in [
+            ("/", root, WorldRelation::Root),
+            ("/h", tree.path("/h"), WorldRelation::Home),
+            ("/h/../h", tree.path("/h"), WorldRelation::Home),
+            ("/..", tree.root().to_owned(), WorldRelation::AncestorOfHome),
         ] {
-            for injected in [false, true] {
-                for at_root in [false, true] {
-                    let (tmp, _) = tree(&["h/.nvm", "h/.local/share/pypoetry", "xdg"]);
-                    let home_path = tmp.path().join("h");
-                    let home = Home::of(spelled(&home_path)).unwrap();
-                    let base = if injected {
-                        tmp.path().join("xdg")
-                    } else {
-                        home_path.join(fallback)
-                    };
-                    let default = base.join(sub);
-                    std::fs::create_dir_all(default.parent().unwrap()).unwrap();
-                    let target = if at_root {
-                        tmp.path().ancestors().last().unwrap()
-                    } else {
-                        home_path.as_path()
-                    };
-                    link_dir(target, &default);
-                    let pairs = if injected {
-                        vec![(var, spelled(&base))]
-                    } else {
-                        vec![]
-                    };
-                    let what = if at_root {
-                        "the filesystem root"
-                    } else {
-                        "the home directory itself"
-                    };
-                    default_refusal::<Trace>(toolchain, &pairs, &home, &default, target, what);
-                    default_refusal::<Excluded>(toolchain, &pairs, &home, &default, target, what);
-                }
+            let value = match name {
+                "/" | "/.." => target.clone(),
+                _ => name
+                    .split('/')
+                    .fold(tree.root().to_owned(), |at, part| at.join(part)),
+            };
+            let value = crate::path::utf8(&value).unwrap();
+            assert_refused(
+                (Toolchain::Rustup, &[("RUSTUP_HOME", value)], &home),
+                (value, relation),
+                &format!("RUSTUP_HOME is {}", shown(value)),
+                "Is RUSTUP_HOME set correctly?",
+            );
+            for (toolchain, default, pairs) in [
+                (Toolchain::Rustup, "/h/.rustup", &[][..]),
+                (Toolchain::Fnm, "/h/.fnm", &[]),
+                (Toolchain::Nvm, "/h/.config/nvm", &[]),
+                (Toolchain::Mise, "/h/.local/share/mise", &[]),
+                (Toolchain::Poetry, "/h/.cache/pypoetry/virtualenvs", &[]),
+                (Toolchain::Nvm, "/xdg/nvm", &bases),
+                (Toolchain::Mise, "/xdg/mise", &bases),
+                (Toolchain::Poetry, "/xdg/pypoetry/virtualenvs", &bases),
+            ] {
+                let link = tree.path(default);
+                link_dir(&target, &link);
+                let default = tree.at(default);
+                let real = crate::test_helper::real(&target);
+                assert_refused(
+                    (toolchain, pairs, &home),
+                    (&default, relation),
+                    &format!("default directory {} resolves to {real}", shown(&default)),
+                    "Check the default directory or symlink and its HOME/XDG base.",
+                );
+                #[cfg(unix)]
+                std::fs::remove_file(&link).unwrap();
+                #[cfg(windows)]
+                std::fs::remove_dir(&link).unwrap();
             }
         }
     }
 
     #[test]
-    fn fnm_checks_an_unsafe_later_default_after_a_safe_data_default() {
-        let (tmp, _) = tree(&["h/.local/share/fnm"]);
-        let home_path = tmp.path().join("h");
-        let home = Home::of(spelled(&home_path)).unwrap();
-        let default = home_path.join(".fnm");
-        link_dir(&home_path, &default);
-        default_refusal::<Trace>(
-            Toolchain::Fnm,
-            &[],
-            &home,
-            &default,
-            &home_path,
-            "the home directory itself",
-        );
-        default_refusal::<Excluded>(
-            Toolchain::Fnm,
-            &[],
-            &home,
-            &default,
-            &home_path,
-            "the home directory itself",
-        );
-    }
-
-    #[test]
     fn a_safe_external_default_grants_only_its_position_and_keeps_exclusion_objects() {
-        let (tmp, _) = tree(&["h", "tools", "neighbor"]);
-        let home_path = tmp.path().join("h");
-        let home = Home::of(spelled(&home_path)).unwrap();
-        let default = home_path.join(".rustup");
-        let target = tmp.path().join("tools");
+        let (_tmp, tree, home) = laid(&["/tools/", "/neighbor/"]);
+        let (target, default) = (tree.path("/tools"), tree.path("/h/.rustup"));
         link_dir(&target, &default);
         let allowed = expand_in::<Trace>(Toolchain::Rustup, env(&[]), Some(&home)).unwrap();
         let excluded = expand_in::<Excluded>(Toolchain::Rustup, env(&[]), Some(&home)).unwrap();
-        assert_eq!(allowed.len(), 1);
-        assert_eq!(excluded.len(), 1);
-        assert_eq!(
-            allowed[0].real.real(),
-            Some(&crate::test_helper::real(&target))
-        );
-        let holds: Vec<_> = (excluded[0].real.evidence())
+        let ([allowed], [excluded]) = (&allowed[..], &excluded[..]) else {
+            panic!("one default: {allowed:?} {excluded:?}");
+        };
+        let real = crate::test_helper::real(&target);
+        assert_eq!(allowed.real.real(), Some(&real));
+        let holds: Vec<_> = (excluded.real.evidence())
             .map(crate::path::ExclusionEvidence::trace)
             .collect();
         let [named, linked] = &holds[..] else {
             panic!("the name and its link's target: {holds:?}");
         };
         assert_eq!(named.kind(), Some(Kind::Symlink));
-        assert_eq!(linked.real(), &crate::test_helper::real(&target));
+        assert_eq!(linked.real(), &real);
         #[cfg(unix)]
-        {
-            let ids = excluded[0].real.held_ids();
-            assert_eq!(ids.len(), 2);
-            assert!(ids.iter().all(Option::is_some), "{ids:?}");
-        }
+        assert!(excluded.real.held_ids().iter().all(Option::is_some));
         for (path, covered) in [
-            (target.join("cargo"), true),
-            (default.join("cargo"), true),
-            (tmp.path().join("neighbor/cargo"), false),
+            (target.join("bin/cargo"), true),
+            (default.join("bin/cargo"), true),
+            (tree.path("/neighbor/cargo"), false),
         ] {
             let access = crate::test_helper::trace(path);
-            assert_eq!(allowed[0].real.contains(Subject::Access(&access)), covered);
-            assert_eq!(
-                excluded[0]
-                    .real
-                    .matches(Subject::Access(&access), Depth::Within)
-                    .is_some(),
-                covered
-            );
+            let at = Subject::Access(&access);
+            assert_eq!(allowed.real.contains(at), covered);
+            assert_eq!(excluded.real.matches(at, Depth::Within).is_some(), covered);
         }
     }
 
+    /// What is absent or no directory expands to nothing, and an override
+    /// that names it disowns the defaults though they are there.
     #[test]
-    fn missing_and_non_directory_defaults_yield_nothing_for_both_polarities() {
-        let (tmp, _) = tree(&["h"]);
-        let home_path = tmp.path().join("h");
-        let home = Home::of(spelled(&home_path)).unwrap();
-        let empty = || {
-            assert_eq!(
-                expand_in::<Trace>(Toolchain::Rustup, env(&[]), Some(&home)).unwrap(),
-                vec![]
-            );
-            assert_eq!(
-                expand_in::<Excluded>(Toolchain::Rustup, env(&[]), Some(&home)).unwrap(),
-                vec![]
-            );
-        };
-        empty();
-        std::fs::write(home_path.join(".rustup"), "not a directory").unwrap();
-        empty();
-    }
-
-    #[test]
-    fn empty_or_relative_overrides_still_judge_the_default() {
-        let (tmp, _) = tree(&["h"]);
-        let home_path = tmp.path().join("h");
-        let home = Home::of(spelled(&home_path)).unwrap();
-        let default = home_path.join(".rustup");
-        link_dir(&home_path, &default);
-        for value in ["", "relative"] {
-            let pairs = [("RUSTUP_HOME", value)];
-            default_refusal::<Trace>(
-                Toolchain::Rustup,
-                &pairs,
-                &home,
-                &default,
-                &home_path,
-                "the home directory itself",
-            );
-            default_refusal::<Excluded>(
-                Toolchain::Rustup,
-                &pairs,
-                &home,
-                &default,
-                &home_path,
-                "the home directory itself",
-            );
+    fn what_is_no_directory_expands_to_nothing() {
+        let (_tmp, tree, home) = laid(&["/h/.rustup", "/h/.volta/", "/file"]);
+        for (toolchain, value) in [
+            (Toolchain::Rustup, None),
+            (Toolchain::Elan, None),
+            (Toolchain::Volta, Some("/absent")),
+            (Toolchain::Volta, Some("/file")),
+        ] {
+            let value = value.map(|p| tree.at(p));
+            let vars = |_: &str| value.clone();
+            let kept = expand_in::<Trace>(toolchain, vars, Some(&home)).unwrap();
+            assert_eq!(kept, [], "{toolchain:?}");
         }
     }
 
@@ -1008,448 +831,155 @@ mod tests {
         }
     }
 
+    /// The first usable override alone, else every default; with no home,
+    /// home defaults are absent and an absolute `XDG_*_HOME` still answers.
     #[cfg(unix)]
     #[test]
-    fn overrides_are_tried_in_order() {
-        let go =
-            |pairs: &[(&str, &str)]| chosen_in(Toolchain::Go, env(pairs), Some("/h"))[3..].to_vec();
-        assert_eq!(go(&[("GOBIN", "/b"), ("GOPATH", "/p")]), ["/b"]);
-        assert_eq!(go(&[("GOPATH", "/p")]), ["/p/bin"]);
-        let cargo = |pairs: &[(&str, &str)]| chosen_in(Toolchain::Cargo, env(pairs), Some("/h"));
-        assert_eq!(
-            cargo(&[("CARGO_INSTALL_ROOT", "/i"), ("CARGO_HOME", "/c")]),
-            ["/i/bin"]
-        );
-        assert_eq!(cargo(&[("CARGO_HOME", "/c")]), ["/c/bin"]);
-    }
-
-    /// The environment said where the manager is: no fallback to defaults,
-    /// though the defaults are there.
-    #[cfg(unix)]
-    #[test]
-    fn a_chosen_override_naming_a_missing_directory_yields_nothing() {
-        let (_tmp, root) = tree(&["h/.cargo/bin"]);
-        let home = format!("{root}/h");
-        let missing = format!("{root}/c");
-        let cargo = [("CARGO_HOME", missing.as_str())];
-        assert_eq!(
-            chosen_in(Toolchain::Cargo, env(&cargo), Some(&home)),
-            [format!("{missing}/bin")]
-        );
-        let got = expanded(Toolchain::Cargo, env(&cargo), Some(&home));
-        assert_eq!(got.unwrap(), Vec::<String>::new());
-        let prefix = format!("{root}/prefix");
-        let brew = [("HOMEBREW_PREFIX", prefix.as_str())];
-        assert_eq!(
-            chosen_in(Toolchain::Homebrew, env(&brew), Some(&home)),
-            std::slice::from_ref(&prefix)
-        );
-        let got = expanded(Toolchain::Homebrew, env(&brew), Some(&home));
-        assert_eq!(got.unwrap(), Vec::<String>::new());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn only_the_first_gopath_entry_counts() {
-        let got = chosen_in(Toolchain::Go, env(&[("GOPATH", "/p:/q")]), Some("/h"));
-        assert_eq!(got[3..], ["/p/bin"]);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn empty_and_relative_values_are_ignored() {
-        for bad in ["", "rel/c", "./c"] {
-            let got = chosen_in(
-                Toolchain::Cargo,
-                env(&[("CARGO_HOME", bad), ("CARGO_INSTALL_ROOT", bad)]),
-                Some("/h"),
-            );
-            assert_eq!(got, ["/h/.cargo/bin"], "{bad:?}");
+    fn a_location_chooses_its_first_usable_override_or_its_defaults() {
+        use Toolchain::{Cargo, Fnm, Go, Homebrew, Nix, Nvm, Poetry, Rustup};
+        let go = |bin| ["/usr/local/go", "/usr/lib/go", "/usr/lib/golang", bin];
+        let brew = ["/opt/homebrew", "/home/linuxbrew/.linuxbrew"];
+        let home = Some("/h");
+        for (toolchain, home, pairs, want) in [
+            (
+                Go,
+                home,
+                &[("GOBIN", "/b"), ("GOPATH", "/p")][..],
+                &go("/b")[..],
+            ),
+            (Go, home, &[("GOPATH", "/p:/q")], &go("/p/bin")),
+            (Go, home, &[], &go("/h/go/bin")),
+            (
+                Cargo,
+                home,
+                &[("CARGO_INSTALL_ROOT", "/i"), ("CARGO_HOME", "/c")],
+                &["/i/bin"],
+            ),
+            (
+                Cargo,
+                home,
+                &[("CARGO_INSTALL_ROOT", ""), ("CARGO_HOME", "/c")],
+                &["/c/bin"],
+            ),
+            (Cargo, home, &[("CARGO_HOME", "rel/c")], &["/h/.cargo/bin"]),
+            (Homebrew, None, &[("HOMEBREW_PREFIX", "brew")], &brew),
+            (Homebrew, None, &[("HOMEBREW_PREFIX", "/b")], &["/b"]),
+            (Nix, None, &[], &["/nix/store"]),
+            (Rustup, None, &[], &[]),
+            (Rustup, Some("rel"), &[], &[]),
+            (Fnm, None, &[("XDG_DATA_HOME", "/x")], &["/x/fnm"]),
+            (
+                Nvm,
+                home,
+                &[("XDG_CONFIG_HOME", "/x")],
+                &["/h/.nvm", "/x/nvm"],
+            ),
+            (
+                Poetry,
+                None,
+                &[("POETRY_HOME", "/p"), ("XDG_CACHE_HOME", "/x")],
+                &["/p", "/x/pypoetry/virtualenvs"],
+            ),
+        ] {
+            let chosen = chosen(toolchain.locations(), env(pairs), home);
+            let dirs: Vec<_> = chosen.iter().map(|c| c.dir.to_str().unwrap()).collect();
+            assert_eq!(dirs, want, "{toolchain:?} {pairs:?}");
         }
-        let got = chosen_in(
-            Toolchain::Homebrew,
-            env(&[("HOMEBREW_PREFIX", "brew")]),
-            None,
-        );
-        assert_eq!(got, ["/opt/homebrew", "/home/linuxbrew/.linuxbrew"]);
-    }
-
-    /// A selector reports what is installed: with no home, home defaults are
-    /// absent, and an absolute `XDG_*_HOME` alone still answers.
-    #[cfg(unix)]
-    #[test]
-    fn an_unbound_home_leaves_home_defaults_absent() {
-        let chosen = |t, pairs: &[(&str, &str)]| chosen_in(t, env(pairs), None);
-        assert_eq!(chosen(Toolchain::Rustup, &[]), Vec::<String>::new());
-        assert_eq!(chosen(Toolchain::Fnm, &[]), Vec::<String>::new());
-        assert_eq!(
-            chosen(Toolchain::Fnm, &[("XDG_DATA_HOME", "/x")]),
-            ["/x/fnm"]
-        );
-        assert_eq!(chosen(Toolchain::Nix, &[]), ["/nix/store"]);
-        let got = chosen_in(Toolchain::Rustup, env(&[]), Some("rel"));
-        assert_eq!(got, Vec::<String>::new());
     }
 
     #[test]
     fn foreign_rooted_defaults_are_skipped() {
-        let (foreign, native): (&[Toolchain], &[Toolchain]) = if cfg!(windows) {
-            (
-                &[Toolchain::Homebrew, Toolchain::Macports],
-                &[Toolchain::Chocolatey],
-            )
+        let held = |t: Toolchain| !chosen(t.locations(), env(&[]), None).is_empty();
+        assert_eq!(held(Toolchain::Macports), cfg!(unix));
+        assert_eq!(held(Toolchain::Chocolatey), cfg!(windows));
+    }
+
+    /// One location, chosen by a variable alone.
+    const PROBE: &[Location] = &[loc!([Override::Var("A", "")], [])];
+
+    /// The home, what lies inside it and what it lies inside are the user's to
+    /// grant or the world, and dropped; what lies beside it is kept, a file
+    /// included (`/etc/passwd` is one).
+    #[test]
+    fn system_reads_keep_what_exists_outside_the_world_and_the_home() {
+        let (_tmp, tree, home) = laid(&["/h/inside/", "/beside/", "/passwd"]);
+        let kept = |locations, var, value: &str, home| {
+            let dirs = system_reads(locations, env(&[(var, value)]), home).unwrap();
+            written(&dirs) == [value]
+        };
+        let root = if cfg!(windows) { r"C:\" } else { "/" };
+        assert!(!kept(PROBE, "A", root, Some(&home)));
+        assert!(!kept(PROBE, "A", root, None));
+        assert!(!kept(WINDOWS_LISTED, "SystemRoot", root, None));
+        for (name, keeps) in [
+            ("/", false),
+            ("/h", false),
+            ("/h/inside", false),
+            ("/absent", false),
+            ("/beside", true),
+            ("/passwd", true),
+        ] {
+            let at = tree.at(name);
+            assert_eq!(kept(PROBE, "A", &at, Some(&home)), keeps, "{name}");
+        }
+        assert!(kept(PROBE, "A", &tree.at("/h"), None), "no home to spare");
+
+        let beside = tree.at("/beside");
+        let floor = system_reads_in(env(&[("HOMEBREW_PREFIX", &beside)]), None).unwrap();
+        assert!(written(&floor).contains(&beside.as_str()), "{floor:?}");
+    }
+
+    /// A chosen directory that a grant cannot hold is refused naming what
+    /// chose it, what would hold it and what to change.
+    #[test]
+    fn a_malformed_choice_is_refused_naming_it() {
+        // Absolute to the OS, and no well-formed UNC head.
+        let value = if cfg!(windows) {
+            r"\\\x\bin"
         } else {
-            (&[Toolchain::Chocolatey], &[Toolchain::Macports])
+            "///x/bin"
         };
-        for &t in foreign {
-            assert_eq!(chosen_in(t, env(&[]), None), Vec::<String>::new(), "{t:?}");
-        }
-        for &t in native {
-            assert!(!chosen_in(t, env(&[]), None).is_empty(), "{t:?}");
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_override_naming_the_world_is_refused() {
-        let (_tmp, root) = tree(&["h", "home/a"]);
-        for (home, value, what) in [
-            (format!("{root}/h"), "/".to_owned(), "the filesystem root"),
-            (
-                format!("{root}/h"),
-                format!("{root}/h"),
-                "the home directory itself",
-            ),
-            (
-                format!("{root}/h"),
-                format!("{root}/h/../h"),
-                "the home directory itself",
-            ),
-            (
-                format!("{root}/home/a"),
-                format!("{root}/home"),
-                "an ancestor of the home directory",
-            ),
+        let selected = expand_in::<Trace>(Toolchain::Rustup, env(&[("RUSTUP_HOME", value)]), None);
+        let read = system_reads(PROBE, env(&[("A", value)]), None);
+        let selected = selected.unwrap_err();
+        let read = read.unwrap_err();
+        for (refused, var, holder) in [
+            (selected, "RUSTUP_HOME", "`dir `rustup"),
+            (read, "A", "ral's read floor"),
         ] {
-            let err = expanded(
-                Toolchain::Rustup,
-                env(&[("RUSTUP_HOME", &value)]),
-                Some(&home),
-            )
-            .unwrap_err();
-            let requested = crate::path::GrantSpelling::from_surface(&value).shown();
-            assert_eq!(
-                err.context(),
-                Some(format!("RUSTUP_HOME is {value}").as_str())
-            );
-            assert_eq!(
-                err.hints(),
-                [Box::<str>::from("Is RUSTUP_HOME set correctly?")]
-            );
-            assert_eq!(err.reason.advice(), [] as [String; 0]);
-            let Reason::Invalid(failure) = &err.reason else {
-                panic!("a typed grant refusal");
-            };
-            assert_eq!(failure.operation, "grant");
-            assert_eq!(failure.detail.path, [] as [crate::fact::Projection; 0]);
-            assert_eq!(
-                failure.detail.cause,
-                InvalidCause::Grant(GrantFailure::WorldSelector {
-                    selector: Selector::Toolchain(Toolchain::Rustup),
-                    requested,
-                    relation: match what {
-                        "the filesystem root" => WorldRelation::Root,
-                        "the home directory itself" => WorldRelation::Home,
-                        _ => WorldRelation::AncestorOfHome,
-                    },
-                })
-            );
-            assert!(err.plain().contains("hint: Is RUSTUP_HOME set correctly?"));
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_variable_naming_the_home_is_fine_where_its_subpath_goes_below() {
-        let (_tmp, root) = tree(&["h/.ghcup", "h/bin"]);
-        let home = format!("{root}/h");
-        let expand = |t, var, v: &str| expanded(t, env(&[(var, v)]), Some(&home)).unwrap();
-        assert_eq!(
-            expand(Toolchain::Ghcup, "GHCUP_INSTALL_BASE_PREFIX", &home),
-            [format!("{home}/.ghcup")]
-        );
-        assert_eq!(
-            expand(Toolchain::Go, "GOPATH", &home).last(),
-            Some(&format!("{home}/bin"))
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_system_reads_holds_the_system_prefixes_and_not_a_prefix_in_the_home() {
-        let (_tmp, root) = tree(&["h/linuxbrew", "elsewhere"]);
-        let home = format!("{root}/h");
-        let baseline = |pairs: &[(&str, &str)]| system_reads_of(env(pairs), &home);
-        let prefixes = [
-            "/opt/homebrew",
-            "/home/linuxbrew/.linuxbrew",
-            "/opt/local",
-            "/nix/store",
-            "/usr/pkg",
-            "/opt/pkg",
-        ];
-        let held = baseline(&[]);
-        assert!(
-            held.iter().all(|p| prefixes.contains(&p.as_str())),
-            "{held:?}"
-        );
-        // What the other rows hold on this host, the homebrew row disowned.
-        let gone = format!("{root}/gone");
-        let rest = baseline(&[("HOMEBREW_PREFIX", &gone)]);
-        let elsewhere = format!("{root}/elsewhere");
-        assert_eq!(
-            baseline(&[("HOMEBREW_PREFIX", &elsewhere)]),
-            [vec![elsewhere.clone()], rest.clone()].concat()
-        );
-        let in_home = format!("{home}/linuxbrew");
-        assert_eq!(baseline(&[("HOMEBREW_PREFIX", &in_home)]), rest);
-        // A row that fails is dropped, the others stay.
-        assert_eq!(baseline(&[("HOMEBREW_PREFIX", "/")]), rest);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_system_reads_directory_whose_walk_fails_refuses_the_system_reads() {
-        let (_tmp, root) = tree(&[]);
-        let looped = format!("{root}/loop");
-        std::os::unix::fs::symlink("loop", &looped).unwrap();
-        let err = system_reads_in(env(&[("HOMEBREW_PREFIX", &looped)]), None).unwrap_err();
-        assert!(err.to_string().contains(&looped), "{}", err.to_string());
-    }
-
-    #[test]
-    fn an_override_naming_the_world_or_the_home_is_no_system_reads_and_no_error() {
-        let (tmp, root) = tree(&["h"]);
-        let home_dir = spelled(&tmp.path().join("h")).to_owned();
-        let home = Home::of(&home_dir).unwrap();
-        let held = home.real.clone().unwrap();
-        let kept = |prefix: &str, home: Option<&Home>| {
-            system_reads_in(env(&[("HOMEBREW_PREFIX", prefix)]), home).unwrap()
-        };
-        let host_root = if cfg!(windows) { r"C:\" } else { "/" };
-        for home in [None, Some(&home)] {
-            let baseline = kept(host_root, home);
-            assert!(
-                baseline.iter().all(|d| !d.real.real().is_root()),
-                "{baseline:?}"
-            );
-        }
-        for prefix in [home_dir.as_str(), root.as_str()] {
-            let baseline = kept(prefix, Some(&home));
-            assert!(
-                baseline
-                    .iter()
-                    .all(|d| !held.contains(d.real.real()) && !d.real.real().contains(&held)),
-                "{prefix}: {baseline:?}"
-            );
-        }
-    }
-
-    /// The baseline's one rule, on directories as walked.
-    #[test]
-    fn the_keeps_system_read_neither_the_world_nor_the_home_nor_what_lies_in_it() {
-        let (tmp, _) = tree(&["h/in", "beside"]);
-        let at = |sub: &str| crate::test_helper::real(tmp.path().join(sub));
-        let (top, home, inside, beside) = (
-            crate::test_helper::real(tmp.path()),
-            at("h"),
-            at("h/in"),
-            at("beside"),
-        );
-        let host_root = crate::test_helper::real(if cfg!(windows) { r"C:\" } else { "/" });
-        for held in [None, Some(&home)] {
-            assert!(!keeps_system_read(&host_root, held), "a root: {held:?}");
-            assert!(
-                keeps_system_read(&beside, held),
-                "beside the home: {held:?}"
-            );
-        }
-        assert!(
-            keeps_system_read(&home, None),
-            "no home to be the world or inside"
-        );
-        for dir in [&home, &inside, &top] {
-            assert!(!keeps_system_read(dir, Some(&home)), "{dir:?}");
-        }
-    }
-
-    /// The home, what lies inside it and what it lies inside are the user's
-    /// to grant or the world: a listed directory so placed is dropped, and
-    /// one beside the home is kept.
-    #[test]
-    fn a_listed_directory_in_the_home_or_around_it_is_dropped() {
-        let (tmp, top) = tree(&["h/inside", "beside"]);
-        let home_dir = tmp.path().join("h");
-        let (h, inside, beside) = (
-            spelled(&home_dir).to_owned(),
-            spelled(&home_dir.join("inside")).to_owned(),
-            spelled(&tmp.path().join("beside")).to_owned(),
-        );
-        let home = Home::of(&h).unwrap();
-        assert!(home.real.is_some(), "an absolute home lies somewhere");
-        let pairs = [
-            ("A", top.as_str()),
-            ("B", h.as_str()),
-            ("C", inside.as_str()),
-            ("D", beside.as_str()),
-        ];
-        assert_eq!(kept(PROBE, &pairs, Some(&home)), [beside]);
-    }
-
-    /// Windows' system directories are its listed system reads, judged on any
-    /// host: a variable naming a root puts no root among them, and one unset
-    /// lists nothing.
-    #[test]
-    fn a_windows_system_variable_naming_a_root_is_dropped() {
-        let (tmp, _) = tree(&["programs"]);
-        let programs = spelled(&tmp.path().join("programs")).to_owned();
-        let pairs = [
-            ("SystemRoot", host_root()),
-            ("ProgramFiles", programs.as_str()),
-        ];
-        assert_eq!(kept(WINDOWS_LISTED, &pairs, None), [programs]);
-    }
-
-    /// A system read is whatever exists, a file included (`/etc/passwd` is
-    /// one); a `dir` selector keeps only directories.
-    #[test]
-    fn a_system_read_may_be_a_file_and_a_selector_directory_may_not() {
-        let (tmp, _) = tree(&[]);
-        let file = tmp.path().join("passwd");
-        std::fs::write(&file, "").unwrap();
-        let file = spelled(&file).to_owned();
-        assert_eq!(
-            kept(PROBE, &[("A", file.as_str())], None),
-            std::slice::from_ref(&file)
-        );
-        let got = expanded(
-            Toolchain::Rustup,
-            env(&[("RUSTUP_HOME", file.as_str())]),
-            None,
-        );
-        assert_eq!(got.unwrap(), Vec::<String>::new());
-    }
-
-    /// A chosen directory absolute to the OS but one `absolute` refuses is
-    /// held by no selector: the selector refuses, naming the variable, itself
-    /// and why, and says what to change.
-    #[test]
-    fn a_malformed_override_refuses_the_selector_naming_it() {
-        let value = malformed_dir();
-        let err = expanded(Toolchain::Rustup, env(&[("RUSTUP_HOME", value)]), None).unwrap_err();
-        for part in [
-            format!("RUSTUP_HOME is {}, which", shown(value)),
-            "`dir `rustup".to_owned(),
-            "no well-formed UNC".to_owned(),
-        ] {
-            assert!(err.to_string().contains(&part), "{part}: {err}");
-        }
-        assert_eq!(
-            err.hints().first().map(|h| &**h),
-            Some("Set RUSTUP_HOME to a well-formed absolute path, or unset it.")
-        );
-    }
-
-    /// The same of a default, which names no variable.
-    #[cfg(unix)]
-    #[test]
-    fn a_malformed_default_refuses_naming_the_default() {
-        const MALFORMED: &[Location] = &[loc!([], [Base::Abs("///x/bin")])];
-        let err = walked::<Trace>(MALFORMED, "a fixture", env(&[]), None).unwrap_err();
-        assert!(
-            err.to_string()
-                .starts_with("default directory ///x/bin, which a fixture cannot hold: "),
-            "{}",
-            err.to_string()
-        );
-        assert!(err.hints().iter().any(|h| h.contains("HOME/XDG")));
-    }
-
-    /// The system reads refuse a malformed choice as a selector does, naming
-    /// the variable and the read floor: no system read is dropped for being
-    /// malformed.
-    #[test]
-    fn a_malformed_system_read_refuses_the_system_reads() {
-        let value = malformed_dir();
-        let err = system_reads(PROBE, env(&[("A", value)]), None).unwrap_err();
-        assert!(
-            err.to_string()
-                .starts_with(&format!("A is {}, which ral's read floor", shown(value))),
-            "{}",
-            err.to_string()
-        );
-        assert_eq!(
-            err.hints().first().map(|h| &**h),
-            Some("Set A to a well-formed absolute path, or unset it.")
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn system_is_kept_by_existence_and_carries_no_homebrew() {
-        let (_tmp, root) = tree(&["Git/usr", "real"]);
-        let git = format!("{root}/Git/usr/bin");
-        let pairs = [("ProgramFiles", root.as_str())];
-        let system = || expanded(Toolchain::System, env(&pairs), None).unwrap();
-        let table = chosen_in(Toolchain::System, env(&pairs), None);
-        assert!(table.contains(&git), "{table:?}");
-        assert!(table.iter().all(|d| !d.contains("brew")), "{table:?}");
-        assert!(!system().contains(&git), "an absent directory is dropped");
-        std::fs::write(&git, "x").unwrap();
-        assert!(!system().contains(&git), "a file is dropped");
-        std::fs::remove_file(&git).unwrap();
-        std::os::unix::fs::symlink(format!("{root}/real"), &git).unwrap();
-        assert!(system().contains(&git), "a link to a directory is kept");
-        std::fs::remove_file(&git).unwrap();
-        std::fs::create_dir(&git).unwrap();
-        assert!(system().contains(&git), "a directory is kept");
-        let present: Vec<_> = table
-            .into_iter()
-            .filter(|d| Path::new(d).is_dir())
-            .collect();
-        assert_eq!(system(), present);
-    }
-
-    /// Rustup resolves `cargo` under `~/.rustup/toolchains/`, a path shape
-    /// easy to miss when hand-enumerating exec roots.
-    #[cfg(unix)]
-    #[test]
-    fn rustup_covers_a_toolchain_cargo() {
-        let (_tmp, root) = tree(&["h/.rustup"]);
-        let home = Home::of(&format!("{root}/h")).unwrap();
-        let roots = expand_in::<Trace>(Toolchain::Rustup, env(&[]), Some(&home)).unwrap();
-        let cargo = crate::test_helper::trace(format!(
-            "{root}/h/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo"
-        ));
-        assert!(
-            roots
-                .iter()
-                .any(|r| r.real.contains(Subject::Access(&cargo))),
-            "{roots:?}"
-        );
-    }
-
-    /// With nothing of any manager in the home, what a toolchain keeps is
-    /// what the host has outside it.
-    #[test]
-    fn an_absent_manager_expands_to_nothing() {
-        let (tmp, _) = tree(&["h"]);
-        let home = spelled(&tmp.path().join("h")).to_owned();
-        for &t in Toolchain::VARIANTS {
-            for dir in expanded(t, env(&[]), Some(&home)).unwrap() {
-                assert!(Path::new(&dir).is_dir(), "{t:?}: {dir}");
-                assert!(!dir.starts_with(&home), "{t:?}: {dir}");
+            let report = refused.plain();
+            for part in [
+                &format!("{var} is {}, which", shown(value)),
+                holder,
+                "no well-formed UNC",
+                &format!("Set {var} to a well-formed absolute path, or unset it."),
+            ] {
+                assert!(report.contains(part), "{part}: {report}");
             }
+        }
+        #[cfg(unix)]
+        {
+            const MALFORMED: &[Location] = &[loc!([], [Base::Abs("///x/bin")])];
+            let refused = walked::<Trace>(MALFORMED, "a fixture", env(&[]), None).unwrap_err();
+            let report = refused.plain();
+            assert!(report.contains("default directory ///x/bin, which a fixture cannot hold"));
+            assert!(report.contains("Check its HOME/XDG base."), "{report}");
+        }
+    }
+
+    /// A host that cannot walk its home or a system read has no baseline.
+    #[cfg(unix)]
+    #[test]
+    fn a_system_read_or_home_whose_walk_fails_refuses_the_baseline() {
+        use crate::authority::policy::Baseline;
+        let (_tmp, tree, _) = laid(&[]);
+        std::os::unix::fs::symlink("loop", tree.path("/loop")).unwrap();
+        let looped = tree.at("/loop");
+        let read = Baseline::of_env(env(&[("HOMEBREW_PREFIX", &looped)]), None);
+        let home = Baseline::of_env(env(&[]), Some(&looped));
+        for refused in [read, home] {
+            let why = refused.unwrap_err().to_string();
+            assert!(why.contains(&looped), "{why}");
         }
     }
 }

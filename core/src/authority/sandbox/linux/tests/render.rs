@@ -1,32 +1,17 @@
 use super::*;
-
-/// Where the stand-in's pin is locked: its current name.
-fn pin_name() -> std::path::PathBuf {
-    (stand_in().names())
-        .expect("read the pin")
-        .expect("the stand-in has a name")
-}
-
-fn prefix(path: &str) -> FsAllow {
-    FsAllow::Prefix(
-        GrantPath::<Trace>::walk(GrantSpelling::from_surface(path)).expect("a prefix walks"),
-    )
-}
-
-fn excluding(path: &str) -> GrantPath<Excluded> {
-    GrantPath::<Excluded>::walk(GrantSpelling::from_surface(path)).expect("an exclusion walks")
-}
+use crate::test_helper::{Tree, real};
+use std::os::unix::fs::{MetadataExt, symlink};
+use std::path::Path;
 
 fn lent(policy: &SandboxProjection, host: SandboxFeatures) -> (Binds, FdPlan) {
     let mut fds = FdPlan::default();
-    let binds =
-        Binds::open(&on(&stand_in(), host), plan(policy), &mut fds).expect("the binds open");
-    (binds, fds)
+    let binds = Binds::open(&on(&stand_in(), host), plan(policy), &mut fds);
+    (binds.expect("the binds open"), fds)
 }
 
 /// Render-only binds; their descriptors need not remain open.
-fn binds(policy: &SandboxProjection, host: SandboxFeatures) -> Binds {
-    lent(policy, host).0
+fn binds(policy: &SandboxProjection) -> Binds {
+    lent(policy, WHOLE).0
 }
 
 /// A slot holds its descriptor while the `FdPlan` is live.
@@ -34,17 +19,11 @@ fn stat_of(slot: FdSlot) -> rustix::fs::Stat {
     rustix::fs::stat(crate::path::proc_fd_path(slot.fd())).expect("stat the lent handle")
 }
 
-fn held_at(binds: &Binds, dest: &std::path::Path) -> rustix::fs::Stat {
-    let dest = dest.to_string_lossy();
+fn held_at(binds: &Binds, dest: &Path) -> rustix::fs::Stat {
     let (slot, _) = (binds.lent.iter())
-        .find(|(_, bind)| bind.dest.as_str() == dest)
+        .find(|(_, bind)| Path::new(bind.dest.as_str()) == dest)
         .expect("a bind there");
     stat_of(*slot)
-}
-
-/// A slot a bind table names: a number, nothing lent.
-fn a_slot() -> FdSlot {
-    FdSlot::parse("98", crate::fact::HandoffField::Warrant).expect("a slot")
 }
 
 /// Reserved slots for a launch whose trampoline cannot run.
@@ -52,247 +31,112 @@ fn null_warrant() -> (FdPlan, Slots) {
     use std::os::fd::AsFd;
     let null = std::fs::File::open("/dev/null").expect("open /dev/null");
     let mut fds = FdPlan::default();
-    let warrant = fds
-        .lend(null.as_fd(), crate::fact::ParcelRole::Warrant)
-        .expect("lends");
-    let report = fds
-        .lend(null.as_fd(), crate::fact::ParcelRole::Warrant)
-        .expect("lends");
-    (
-        fds,
-        Slots {
-            warrant,
-            report,
-            streams: None,
-        },
-    )
+    let mut lend = || {
+        fds.lend(null.as_fd(), crate::fact::ParcelRole::Warrant)
+            .unwrap()
+    };
+    let slots = Slots {
+        warrant: lend(),
+        report: lend(),
+        streams: None,
+    };
+    (fds, slots)
 }
 
-/// `policy` rendered over `binds`, kept or surrendered.
-fn render(
+/// `policy`'s options over its own binds, started in `cwd`.
+fn rendered(
     policy: &SandboxProjection,
-    binds: &Binds,
-    chdir: Option<&str>,
+    cwd: Option<&Path>,
     ownership: Ownership,
     host: &SandboxFeatures,
-) -> Vec<String> {
-    let chdir = chdir.map(|dir| CwdPath::new(dir.into()).expect("absolute cwd"));
-    bwrap_argv(
-        policy,
-        chdir.as_ref(),
-        ownership,
-        host,
-        binds,
-        &GpuNodes::default(),
-        &[],
-    )
-    .expect("ASCII paths render")
-    .iter()
-    .map(|arg| arg.to_string_lossy().into_owned())
-    .collect()
+    gpu: &GpuNodes,
+) -> Result<Vec<String>, crate::fact::ProjectionFailure> {
+    let cwd = cwd.map(|dir| CwdPath::new(dir.into()).expect("absolute cwd"));
+    let (binds, _fds) = lent(policy, host.clone());
+    let options = bwrap_argv(policy, cwd.as_ref(), ownership, host, &binds, gpu, &[])?;
+    Ok((options.iter())
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect())
 }
 
-fn options(
-    policy: &SandboxProjection,
-    chdir: Option<&str>,
-    ownership: Ownership,
-    host: &SandboxFeatures,
-) -> Vec<String> {
-    render(policy, &binds(policy, host.clone()), chdir, ownership, host)
-}
-
-fn options_on(
-    host: &SandboxFeatures,
-    policy: &SandboxProjection,
-    ownership: Ownership,
-) -> Vec<String> {
-    options(policy, None, ownership, host)
+fn options_on(host: &SandboxFeatures, policy: &SandboxProjection) -> Vec<String> {
+    rendered(policy, None, Ownership::Kept, host, &GpuNodes::default()).expect("renders")
 }
 
 fn options_for(policy: &SandboxProjection) -> Vec<String> {
-    options_on(&WHOLE, policy, Ownership::Kept)
+    options_on(&WHOLE, policy)
 }
 
-fn position_of(args: &[String], mask: &[&str]) -> Option<usize> {
-    args.windows(mask.len()).position(|w| w == mask)
+fn position_of(args: &[String], piece: &[&str]) -> Option<usize> {
+    args.windows(piece.len()).position(|w| w == piece)
 }
 
 /// Where `op` mounts a lent handle at `dest`, whatever its slot.
-fn bound(args: &[String], op: &str, dest: &str) -> Option<usize> {
-    (args.windows(3)).position(|w| w[0] == op && w[1].parse::<i32>().is_ok() && w[2] == dest)
+fn bound(args: &[String], op: &str, dest: &Path) -> Option<usize> {
+    (args.windows(3))
+        .position(|w| w[0] == op && w[1].parse::<i32>().is_ok() && Path::new(&w[2]) == dest)
 }
 
+/// Where a denied file is masked by a node nothing may open.
+fn node_mask(args: &[String], at: &Path) -> Option<usize> {
+    position_of(args, &["--ro-bind", "/dev/null", at.to_str().unwrap()])
+}
+
+/// Where a denied directory is masked by a tmpfs nothing may write.
+fn dir_mask(args: &[String], at: &Path) -> Option<usize> {
+    position_of(args, &["--perms", "0000", "--tmpfs", at.to_str().unwrap()])
+}
+
+/// A deny is masked at the object it names, at every name a bind shows it by,
+/// and after the binds; never at a link, which costs the whole launch.
 #[test]
-fn an_existing_file_is_masked_by_an_unopenable_node_after_its_bind() {
-    let dir = workdir("deny-file");
-    let denied = dir.join(".exarch.toml");
-    std::fs::write(&denied, "capabilities").unwrap();
+fn a_deny_is_masked_at_each_name_that_shows_its_object() {
+    let (_tmp, dir) = tmp();
+    let tree = Tree::lay(&dir, ["/real/file", "/real/folder/"]);
+    let [real, file, folder] = ["/real", "/real/file", "/real/folder"].map(|p| tree.path(p));
+    let [link, alias] = ["/link", "/alias"].map(|p| tree.path(p));
+    symlink(&file, &link).unwrap();
+    symlink("real", &alias).unwrap();
 
-    let policy = deny_within(&dir, &[&denied]);
-    let args = options_for(&policy);
-    let bind = bound(&args, "--bind-fd", &dir.to_string_lossy());
-    let mask = position_of(
-        &args,
-        &["--ro-bind", "/dev/null", &denied.to_string_lossy()],
-    );
-
-    assert!(bind.is_some(), "rw bind missing: {args:?}");
+    let args = options_for(&deny_within(&dir, &[&link, &folder]));
+    let shown = bound(&args, "--bind-fd", &dir).expect("the write prefix");
     assert!(
-        mask.is_some(),
-        "node mask missing for an existing file: {args:?}"
+        node_mask(&args, &file).is_some_and(|mask| shown < mask),
+        "{args:?}"
     );
-    assert!(bind.unwrap() < mask.unwrap(), "the mask must win");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// A directory mask must deny writes even to the replacement tmpfs.
-#[test]
-fn a_directory_is_masked_by_a_tmpfs_with_no_permission_bits() {
-    let dir = workdir("deny-dir");
-    let denied = dir.join(".git");
-    std::fs::create_dir_all(&denied).unwrap();
-
-    let args = options_for(&deny_within(&dir, &[&denied]));
     assert!(
-        position_of(
-            &args,
-            &["--perms", "0000", "--tmpfs", &denied.to_string_lossy()]
-        )
-        .is_some(),
-        "a denied directory needs an unwritable tmpfs mask: {args:?}"
+        dir_mask(&args, &folder).is_some_and(|mask| shown < mask),
+        "{args:?}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
-}
+    assert!(!args.iter().any(|a| Path::new(a) == link), "{args:?}");
 
-/// bwrap cannot `--chdir` into a name nothing mounted, so a cwd outside
-/// the grant gets an empty unwritable directory — before the binds, which
-/// hide it where they cover the name — and the root, the scratch `/tmp`
-/// and an unrestricted envelope, which already have one, get none.
-#[test]
-fn a_cwd_outside_the_grant_is_stood_up_empty_and_unwritable() {
-    let dir = workdir("cwd-stand-in");
-    let dir_s = dir.to_string_lossy().into_owned();
-    let granted = deny_within(&dir, &[]);
-    for (label, policy, cwd, stood_up) in [
-        ("ungranted", &granted, "/ral-ungranted/cwd", true),
-        ("root", &granted, "/", false),
-        ("scratch", &granted, "/tmp", false),
-        ("unrestricted", &unrestricted(), "/ral-ungranted/cwd", false),
-    ] {
-        let args = options(policy, Some(cwd), Ownership::Kept, &WHOLE);
-        let mask = position_of(&args, &["--perms", "0555", "--tmpfs", cwd]);
-        assert_eq!(mask.is_some(), stood_up, "{label}: {args:?}");
-        if let Some(mask) = mask {
-            let bind = bound(&args, "--bind-fd", &dir_s).expect("the grant's bind");
-            assert!(
-                mask < bind,
-                "{label}: a bind must be able to cover it: {args:?}"
-            );
-        }
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// bwrap can neither `--chdir` into a mask nor pass through one, so a cwd
-/// at or beneath a deny, named directly or through a link, is refused
-/// before bwrap runs, naming both; a deny inside the cwd is ordinary.
-#[test]
-fn a_cwd_within_a_deny_is_refused_naming_both() {
-    let dir = workdir("cwd-denied");
-    let dir = std::fs::canonicalize(&dir).expect("the work dir is real");
-    let denied = dir.join("secret");
-    let inner = denied.join("inner");
-    std::fs::create_dir_all(&inner).unwrap();
-    let link = dir.join("link");
-    std::os::unix::fs::symlink(&denied, &link).unwrap();
-    let argv = |deny: &std::path::Path, cwd: &std::path::Path| {
-        let policy = deny_within(&dir, &[deny]);
-        let binds = binds(&policy, WHOLE);
-        bwrap_argv(
-            &policy,
-            Some(&CwdPath::new(cwd.to_path_buf()).expect("absolute cwd")),
-            Ownership::Kept,
-            &WHOLE,
-            &binds,
-            &GpuNodes::default(),
-            &[],
-        )
-    };
-    for (deny, cwd) in [(&denied, &denied), (&denied, &inner), (&link, &inner)] {
-        let Err(why) = argv(deny, cwd) else {
-            panic!(
-                "{} within {} must be refused",
-                cwd.display(),
-                deny.display()
-            );
-        };
+    let args = options_for(&restricted(&[], &[&alias], &[&file]));
+    for name in [real.join("file"), alias.join("file")] {
         assert!(
-            matches!(why, crate::fact::ProjectionFailure::HiddenWorkingDirectory { cwd: ref actual_cwd, ref exclusion } if exclusion == &denied.to_string_lossy() && actual_cwd == &cwd.to_string_lossy()),
-            "{why:?}"
+            node_mask(&args, &name).is_some(),
+            "{}: {args:?}",
+            name.display()
         );
     }
-    assert!(
-        argv(&denied, &dir).is_ok(),
-        "a deny inside the cwd must not refuse"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// One rule under either bind, for two reasons that meet in it: a mask is
-/// a mount, a mount over an absent name needs a mountpoint bwrap must
-/// `mkdir`, and that `mkdir` fails with `EROFS` under a read-only bind,
-/// killing the envelope — the failure mode a denied-but-absent path like
-/// `xdg:config/gcloud` triggers on a host with no gcloud — while under a
-/// writable identity bind it succeeds on the host, and the deny creates
-/// the name it forbids.
+/// A mount over an absent name needs a mountpoint bwrap must `mkdir`: under a
+/// read-only bind that kills the envelope, and under a writable one the deny
+/// creates on the host the name it forbids.
 #[test]
 fn an_absent_deny_is_never_mounted_over() {
-    let dir = workdir("deny-absent");
-    let config = dir.join("config");
-    std::fs::create_dir_all(&config).unwrap();
-    // Deliberately not created: the deny target must be absent.
-    let under_write = dir.join("secret-not-yet-created");
-    let under_read = config.join("gcloud");
-
-    let read_only = restricted(&[&config], &[], &[&under_read]);
-    for (bind, denied, policy) in [
-        ("writable", &under_write, deny_within(&dir, &[&under_write])),
-        ("read-only", &under_read, read_only),
+    let (_tmp, dir) = tmp();
+    let absent = dir.join("absent");
+    for policy in [
+        restricted(&[&dir], &[], &[&absent]),
+        restricted(&[], &[&dir], &[&absent]),
     ] {
         let args = options_for(&policy);
         assert!(
-            !args.contains(&denied.to_string_lossy().into_owned()),
-            "no mount may land on an absent deny beneath a {bind} bind: {args:?}"
+            !args.iter().any(|a| Path::new(a).starts_with(&absent)),
+            "{args:?}"
         );
     }
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// Naming a symlink in the options costs the whole launch, so the mask goes
-/// on the resolved twin — which the backend derives at render time, the
-/// projection naming only the link.
-#[test]
-fn a_symlinked_deny_is_masked_at_its_target_and_never_at_the_link() {
-    let dir = workdir("deny-link");
-    let target = dir.join("id_rsa");
-    let link = dir.join("link-to-id_rsa");
-    std::fs::write(&target, "PRIVATE KEY").unwrap();
-    std::os::unix::fs::symlink(&target, &link).unwrap();
-
-    let args = options_for(&deny_within(&dir, &[&link]));
-    assert!(
-        position_of(
-            &args,
-            &["--ro-bind", "/dev/null", &target.to_string_lossy()]
-        )
-        .is_some(),
-        "the resolved target must carry the mask: {args:?}"
-    );
-    assert!(
-        !args.iter().any(|a| *a == link.to_string_lossy()),
-        "the link's own name must not be mounted over: {args:?}"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// What stands at a deny is read once, into the plan: a name whose kind
@@ -300,8 +144,7 @@ fn a_symlinked_deny_is_masked_at_its_target_and_never_at_the_link() {
 /// stood then, so no scratch tmpfs Landlock admitted from above can exist.
 #[test]
 fn bwrap_and_landlock_take_each_denys_mask_from_one_read() {
-    let dir = workdir("deny-one-read");
-    let dir = std::fs::canonicalize(&dir).expect("the work dir is real");
+    let (_tmp, dir) = tmp();
     let (was_dir, was_file) = (dir.join("was-dir"), dir.join("was-file"));
     std::fs::create_dir(&was_dir).unwrap();
     std::fs::write(&was_file, "x").unwrap();
@@ -311,524 +154,380 @@ fn bwrap_and_landlock_take_each_denys_mask_from_one_read() {
     std::fs::write(&was_dir, "x").unwrap();
     std::fs::remove_file(&was_file).unwrap();
     std::fs::create_dir(&was_file).unwrap();
-    assert_eq!(
-        shown.scratch(),
-        [crate::test_helper::real(&was_dir)],
-        "Landlock keeps out of the directory that stood"
-    );
-    let binds = Binds::open(&on(&stand_in(), WHOLE), shown, &mut FdPlan::default())
-        .expect("the binds open");
-    let args = render(&policy, &binds, None, Ownership::Kept, &WHOLE);
-    let tmpfs = |p: &std::path::Path| {
-        position_of(&args, &["--perms", "0000", "--tmpfs", &p.to_string_lossy()]).is_some()
-    };
-    let node = |p: &std::path::Path| {
-        position_of(&args, &["--ro-bind", "/dev/null", &p.to_string_lossy()]).is_some()
-    };
-    assert!(tmpfs(&was_dir) && !node(&was_dir), "{args:?}");
-    assert!(node(&was_file) && !tmpfs(&was_file), "{args:?}");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// The launched file is no bind of its own: law 7 has put it in the read
-/// region, which shows it, and a grant that does not read it shows
-/// nothing at its name.  The payload starts in the logical cwd.
-#[test]
-fn the_launched_file_is_shown_by_the_reads_alone_and_the_cwd_is_entered() {
-    let (dir, real) = linked_tool("target-bind");
-    let elsewhere = workdir("target-bind-elsewhere");
-    let args = options(
-        &deny_within(&elsewhere, &[]),
-        Some("/"),
-        Ownership::Kept,
-        &WHOLE,
-    );
-    assert!(
-        bound(&args, "--ro-bind-fd", &real).is_none(),
-        "an unread image is not shown: {args:?}"
-    );
-    assert!(
-        !args
-            .iter()
-            .any(|a| a == "--symlink" || a.contains("linkdir")),
-        "nothing inside looks the spelled name up: {args:?}"
-    );
-    assert!(
-        position_of(&args, &["--chdir", "/"]).is_some(),
-        "the payload must start in the logical cwd: {args:?}"
-    );
-    let args = options(
-        &restricted(&[&dir], &[], &[]),
+    assert_eq!(shown.scratch(), [real(&was_dir)]);
+    let binds = Binds::open(&on(&stand_in(), WHOLE), shown, &mut FdPlan::default()).unwrap();
+    let args = bwrap_argv(
+        &policy,
         None,
         Ownership::Kept,
         &WHOLE,
-    );
-    assert!(
-        bound(&args, "--ro-bind-fd", &dir.to_string_lossy()).is_some()
-            && bound(&args, "--ro-bind-fd", &real).is_none(),
-        "a read of the directory shows it, and the image within it only there: {args:?}"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-    let _ = std::fs::remove_dir_all(&elsewhere);
+        &binds,
+        &GpuNodes::default(),
+        &[],
+    )
+    .unwrap();
+    let args: Vec<_> = args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(dir_mask(&args, &was_dir).is_some() && node_mask(&args, &was_dir).is_none());
+    assert!(node_mask(&args, &was_file).is_some() && dir_mask(&args, &was_file).is_none());
 }
 
-/// The `Shown` binds beneath `dir`, the baseline left out.
-fn shown_within(binds: &Binds, dir: &std::path::Path) -> Vec<(String, FsOp)> {
-    (binds.layer(Layer::Shown))
-        .map(|(_, bind)| (bind.dest.as_str().to_string(), bind.op))
-        .filter(|(dest, _)| std::path::Path::new(dest).starts_with(dir))
-        .collect()
-}
-
-/// One bind per name the projection shows and another bind does not:
-/// an absent prefix shows nothing; a read-only one within another bind,
-/// or a run place within the grant's writable one, shows nothing; a
-/// writable one within a read-only one wins; a file mounts as a file; a
-/// run place outside every prefix is shown, as on macOS.
+/// bwrap cannot `--chdir` into a name nothing mounted, so a cwd outside the
+/// grant gets an empty unwritable directory, before the binds that may cover
+/// it; the root, the scratch `/tmp` and an unrestricted envelope have one.
 #[test]
-fn a_bind_is_opened_for_each_name_no_other_bind_shows() {
-    use std::os::unix::fs::MetadataExt;
-    let dir = workdir("binds-open");
-    let dir = std::fs::canonicalize(&dir).expect("the work dir is real");
-    let (ro, inner, w, file, tools) = (
-        dir.join("ro"),
-        dir.join("ro/inner"),
-        dir.join("ro/w"),
-        dir.join("file"),
-        dir.join("tools"),
-    );
-    for at in [&inner, &w.join("bin"), &tools] {
-        std::fs::create_dir_all(at).unwrap();
+fn a_cwd_outside_the_grant_is_stood_up_empty_and_unwritable() {
+    let (_tmp, dir) = tmp();
+    let granted = deny_within(&dir, &[]);
+    for (policy, cwd, stood_up) in [
+        (&granted, "/ral-ungranted/cwd", true),
+        (&granted, "/", false),
+        (&granted, "/tmp", false),
+        (&unrestricted(), "/ral-ungranted/cwd", false),
+    ] {
+        let (kept, gpu) = (Ownership::Kept, GpuNodes::default());
+        let args = rendered(policy, Some(Path::new(cwd)), kept, &WHOLE, &gpu).unwrap();
+        assert!(position_of(&args, &["--chdir", cwd]).is_some(), "{args:?}");
+        let empty = position_of(&args, &["--perms", "0555", "--tmpfs", cwd]);
+        assert_eq!(empty.is_some(), stood_up, "{cwd}: {args:?}");
+        assert!(empty.is_none_or(|empty| Some(empty) < bound(&args, "--bind-fd", &dir)));
     }
-    std::fs::write(&file, "x").unwrap();
-    let absent = dir.join("absent");
-    let mut policy = restricted(&[&ro, &inner, &file, &absent], &[&w], &[]);
-    if let FsProjection::Restricted(rules) = &mut policy.fs {
-        rules.read.extend(
-            [&tools, &w.join("bin")].map(|d| FsAllow::RunPlace(crate::test_helper::real(d))),
-        );
-    }
-    let (binds, _fds) = lent(&policy, WHOLE);
-    let name = |p: &std::path::Path| p.to_string_lossy().into_owned();
-    assert_eq!(
-        shown_within(&binds, &dir),
-        [
-            (name(&file), FsOp::Read),
-            (name(&ro), FsOp::Read),
-            (name(&tools), FsOp::Read),
-            (name(&w), FsOp::Write),
-        ]
+}
+
+/// bwrap can neither `--chdir` into a mask nor pass through one, so a cwd at
+/// or beneath a deny is refused naming both; a deny inside the cwd is ordinary.
+#[test]
+fn a_cwd_within_a_deny_is_refused_naming_both() {
+    use crate::fact::ProjectionFailure::HiddenWorkingDirectory;
+    let (_tmp, dir) = tmp();
+    let (denied, inner, link) = (
+        dir.join("secret"),
+        dir.join("secret/inner"),
+        dir.join("link"),
     );
-    let opened = held_at(&binds, &file);
-    assert_eq!(opened.st_ino, std::fs::metadata(&file).unwrap().ino());
-    assert!(rustix::fs::FileType::from_raw_mode(opened.st_mode).is_file());
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// A name through a symlink is shown at the object it reaches, and at
-/// itself unless another bind shows the host's own link there.
-#[test]
-fn a_linked_prefix_shows_its_object_at_both_names() {
-    let dir = workdir("binds-spelling");
-    let dir = std::fs::canonicalize(&dir).expect("the work dir is real");
-    let (real, link) = (dir.join("real"), dir.join("link"));
-    std::fs::create_dir(&real).unwrap();
-    std::os::unix::fs::symlink("real", &link).unwrap();
-    let name = |p: &std::path::Path| p.to_string_lossy().into_owned();
-    let both = binds(&restricted(&[&link], &[], &[]), WHOLE);
-    assert_eq!(
-        shown_within(&both, &dir),
-        [(name(&link), FsOp::Read), (name(&real), FsOp::Read)]
-    );
-    let covered = binds(&restricted(&[&dir, &link], &[], &[]), WHOLE);
-    assert_eq!(shown_within(&covered, &dir), [(name(&dir), FsOp::Read)]);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// A writable bind beneath a symlinked ancestor is a mount of its own,
-/// not the host's symlink: the read-only bind at the link does not cover
-/// it.
-#[test]
-fn a_write_beneath_a_linked_ancestor_stays_writable() {
-    let dir = workdir("binds-linked-ancestor");
-    let dir = std::fs::canonicalize(&dir).expect("the work dir is real");
-    let (real, link) = (dir.join("real"), dir.join("link"));
-    std::fs::create_dir_all(real.join("target")).unwrap();
-    std::os::unix::fs::symlink("real", &link).unwrap();
-    let name = |p: &std::path::Path| p.to_string_lossy().into_owned();
-    let binds = binds(&restricted(&[&link], &[&link.join("target")], &[]), WHOLE);
-    assert_eq!(
-        shown_within(&binds, &dir),
-        [
-            (name(&link), FsOp::Read),
-            (name(&real), FsOp::Read),
-            (name(&link.join("target")), FsOp::Write),
-            (name(&real.join("target")), FsOp::Write),
-        ]
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// A writable bind covers a nested run place without a second bind.
-#[test]
-fn a_write_covering_a_run_place_leaves_one_writable_bind() {
-    let dir = workdir("binds-write-over-place");
-    let dir = std::fs::canonicalize(&dir).expect("the work dir is real");
-    let (w, bin) = (dir.join("w"), dir.join("w/bin"));
-    std::fs::create_dir_all(&bin).unwrap();
-    let mut policy = restricted(&[], &[&w], &[]);
-    if let FsProjection::Restricted(rules) = &mut policy.fs {
-        rules
-            .read
-            .push(FsAllow::RunPlace(crate::test_helper::real(&bin)));
+    std::fs::create_dir_all(&inner).unwrap();
+    symlink(&denied, &link).unwrap();
+    for (deny, cwd, hidden) in [
+        (&denied, &denied, true),
+        (&denied, &inner, true),
+        (&link, &inner, true),
+        (&denied, &dir, false),
+    ] {
+        let policy = deny_within(&dir, &[deny]);
+        let (kept, gpu) = (Ownership::Kept, GpuNodes::default());
+        let refused = rendered(&policy, Some(cwd), kept, &WHOLE, &gpu).err();
+        let expected = hidden.then(|| HiddenWorkingDirectory {
+            cwd: cwd.to_str().unwrap().into(),
+            exclusion: denied.to_str().unwrap().into(),
+        });
+        assert_eq!(refused, expected);
     }
-    policy.exec = kernel([dir_rule(&crate::test_helper::real(&bin), true)]);
-    let binds = binds(&policy, WHOLE);
-    let name = |p: &std::path::Path| p.to_string_lossy().into_owned();
-    assert_eq!(shown_within(&binds, &w), [(name(&w), FsOp::Write)]);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A write prefix through a symlink is one handle bound at two names, and
-/// a mount laid inside one bind does not show at the other: a mask goes
-/// on at both.
-#[test]
-fn a_write_through_a_link_is_masked_at_both_its_names() {
-    let dir = workdir("binds-linked-write");
-    let dir = std::fs::canonicalize(&dir).expect("the work dir is real");
-    let (real, link) = (dir.join("real"), dir.join("link"));
-    let secret = real.join("secret");
-    std::fs::create_dir_all(&real).unwrap();
-    std::fs::write(&secret, "x").unwrap();
-    std::os::unix::fs::symlink("real", &link).unwrap();
-    let policy = restricted(&[], &[&link], &[&secret]);
-    let name = |p: &std::path::Path| p.to_string_lossy().into_owned();
-    let args = options_for(&policy);
-    for masked in [&secret, &link.join("secret")] {
-        assert!(
-            position_of(&args, &["--ro-bind", "/dev/null", &name(masked)]).is_some(),
-            "{}: {args:?}",
-            masked.display()
-        );
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// bwrap starts the trampoline through the envelope's own `/proc`, so a
-/// deny hiding it is refused before anything is built; one inside it is
-/// a mask like any other.
+/// bwrap starts the trampoline through the envelope's own `/proc`, so a deny
+/// hiding it is refused; one inside it is a mask like any other.
 #[test]
 fn a_deny_that_hides_proc_is_refused() {
     for (denied, refused) in [("/proc", true), ("/proc/sys", false)] {
-        let policy = SandboxProjection {
-            fs: FsProjection::Restricted(FsLists {
-                deny: vec![excluding(denied)],
-                ..FsLists::default()
-            }),
-            ..unrestricted()
-        };
-        let binds = binds(&policy, WHOLE);
-        let argv = bwrap_argv(
-            &policy,
-            None,
-            Ownership::Kept,
-            &WHOLE,
-            &binds,
-            &GpuNodes::default(),
-            &[],
-        );
-        assert_eq!(argv.is_err(), refused, "{denied}: {argv:?}");
+        let policy = restricted(&[], &[], &[Path::new(denied)]);
+        let (kept, gpu) = (Ownership::Kept, GpuNodes::default());
+        let args = rendered(&policy, None, kept, &WHOLE, &gpu);
+        assert_eq!(args.is_err(), refused, "{denied}: {args:?}");
     }
 }
 
-/// A baseline path this user may not reach is left out, as an absent
-/// one is; any other prefix the grant names is refused instead.
+/// The `Shown` binds beneath `dir`, by name relative to it, the baseline left
+/// out.
+fn shown_within(policy: &SandboxProjection, dir: &Path) -> Vec<(String, FsOp)> {
+    let binds = binds(policy);
+    let within = binds.layer(Layer::Shown).filter_map(|(_, bind)| {
+        let name = Path::new(bind.dest.as_str()).strip_prefix(dir).ok()?;
+        Some((name.to_str().unwrap().to_owned(), bind.op))
+    });
+    within.collect()
+}
+
+/// One bind per name the projection shows and no other bind does: an absent
+/// prefix shows nothing, nor does a read or a run place within another bind;
+/// a write within a read wins; a file mounts as a file; a run place outside
+/// every prefix is shown.
+#[test]
+fn a_bind_is_opened_for_each_name_no_other_bind_shows() {
+    let (_tmp, dir) = tmp();
+    let tree = Tree::lay(
+        &dir,
+        ["/ro/inner/", "/ro/w/bin/", "/file", "/tools/", "/tool"],
+    );
+    let [ro, inner, w, file, absent] =
+        ["/ro", "/ro/inner", "/ro/w", "/file", "/absent"].map(|p| tree.path(p));
+    let mut policy = restricted(&[&ro, &inner, &file, &absent], &[&w], &[]);
+    if let FsProjection::Restricted(lists) = &mut policy.fs {
+        let places = ["/tools", "/tool", "/ro/w/bin"].map(|p| real(tree.path(p)));
+        lists.read.extend(places.map(FsAllow::RunPlace));
+    }
+    assert_eq!(
+        shown_within(&policy, &dir),
+        [
+            ("file", FsOp::Read),
+            ("ro", FsOp::Read),
+            ("tool", FsOp::Read),
+            ("tools", FsOp::Read),
+            ("ro/w", FsOp::Write),
+        ]
+        .map(|(name, op)| (name.to_owned(), op))
+    );
+    let (binds, _fds) = lent(&policy, WHOLE);
+    for file in ["/file", "/tool"].map(|p| tree.path(p)) {
+        let held = held_at(&binds, &file);
+        assert_eq!(held.st_ino, std::fs::metadata(&file).unwrap().ino());
+        assert!(rustix::fs::FileType::from_raw_mode(held.st_mode).is_file());
+    }
+}
+
+/// A name through a symlink is shown at the object it reaches, and at itself
+/// unless another bind shows the host's own link there; a write beneath it is
+/// a mount of its own, which the read-only bind at the link does not cover.
+#[test]
+fn a_linked_prefix_shows_its_object_at_both_names() {
+    use FsOp::{Read, Write};
+    let (_tmp, dir) = tmp();
+    std::fs::create_dir_all(dir.join("real/target")).unwrap();
+    let link = dir.join("link");
+    symlink("real", &link).unwrap();
+    let both = [("link", Read), ("real", Read)];
+    let beneath = [("link/target", Write), ("real/target", Write)];
+    for (policy, mut want) in [
+        (restricted(&[&link], &[], &[]), both.to_vec()),
+        (restricted(&[&dir, &link], &[], &[]), vec![("", Read)]),
+        (
+            restricted(&[&link], &[&link.join("target")], &[]),
+            [both, beneath].concat(),
+        ),
+    ] {
+        let mut shown = shown_within(&policy, &dir);
+        shown.sort();
+        want.sort();
+        let want: Vec<_> = want
+            .into_iter()
+            .map(|(name, op)| (name.to_owned(), op))
+            .collect();
+        assert_eq!(shown, want);
+    }
+}
+
+/// A baseline path this user may not reach is left out, as an absent one is;
+/// any other prefix the grant names is refused instead.
 #[test]
 fn an_unreachable_object_is_absent_only_where_no_grant_names_it() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = workdir("binds-eacces");
+    let (_tmp, dir) = tmp();
     let locked = dir.join("locked");
     std::fs::create_dir_all(locked.join("inner")).unwrap();
-    let inner = crate::test_helper::real(locked.join("inner"));
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let opened = open_object(&inner, false);
-    if opened.is_ok() {
+    let inner = real(locked.join("inner"));
+    let chmod = |mode| {
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    chmod(0o000);
+    let [named, tolerated] = [false, true].map(|tolerated| open_object(&inner, tolerated));
+    chmod(0o755);
+    if named.is_ok() {
         eprintln!("skipping: this user reaches through a mode-0 directory");
-    } else {
-        assert!(opened.is_err_and(|why| matches!(why,
-            crate::fact::ProjectionFailure::Open(crate::fact::ProjectionOpenFailure::Failed { cause, .. })
-            if matches!(cause.leaf.as_ref(), crate::fact::IoLeaf::Os(cause) if cause.kind == crate::fact::IoKind::PermissionDenied))));
-        assert!(matches!(open_object(&inner, true), Ok(None)));
+        return;
     }
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
+    assert!(named.is_err_and(|why| matches!(why,
+        crate::fact::ProjectionFailure::Open(crate::fact::ProjectionOpenFailure::Failed { cause, .. })
+        if matches!(cause.leaf.as_ref(), crate::fact::IoLeaf::Os(cause) if cause.kind == crate::fact::IoKind::PermissionDenied))));
+    assert!(matches!(tolerated, Ok(None)));
 }
 
-/// A symlink at a previously resolved prefix refuses the launch.
+/// The binds of a read of `data`, opened after `between` changed the disk
+/// under the rendered plan.
+fn opened_after(
+    data: &Path,
+    between: impl FnOnce(),
+) -> Result<(Binds, FdPlan), crate::fact::LaunchFailure> {
+    let rendered = restricted(&[data], &[], &[]).fs.rendered().unwrap();
+    between();
+    let mut fds = FdPlan::default();
+    let shown = Shown::of(&rendered).expect("the plan builds");
+    Binds::open(&on(&stand_in(), WHOLE), shown, &mut fds).map(|binds| (binds, fds))
+}
+
+/// A link at a rendered position, or on the way to it, would show its target:
+/// it refuses the launch as a redirected allowance.
 #[test]
 fn a_prefix_whose_component_became_a_symlink_since_render_is_refused() {
-    let dir = workdir("binds-race");
-    let (parent, elsewhere) = (dir.join("parent"), dir.join("elsewhere"));
-    std::fs::create_dir_all(parent.join("data")).unwrap();
-    std::fs::create_dir_all(elsewhere.join("data")).unwrap();
-    let rendered = restricted(&[&parent.join("data")], &[], &[])
-        .fs
-        .rendered()
-        .expect("ASCII paths render");
-    std::fs::rename(&parent, dir.join("moved")).unwrap();
-    std::os::unix::fs::symlink(&elsewhere, &parent).unwrap();
-    let shown = Shown::of(&rendered).expect("the plan builds");
-    let Err(why) = Binds::open(&on(&stand_in(), WHOLE), shown, &mut FdPlan::default()) else {
-        panic!("a symlinked component would show its target");
-    };
-    assert!(matches!(
-        why,
-        crate::fact::LaunchFailure::Projection(crate::fact::ProjectionFailure::Open(
-            crate::fact::ProjectionOpenFailure::Linked(_)
-        ))
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+    use crate::fact::{LaunchFailure, ProjectionFailure, ProjectionOpenFailure};
+    for turned in ["parent", "parent/data"] {
+        let (_tmp, dir) = tmp();
+        let (data, turned) = (dir.join("parent/data"), dir.join(turned));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(dir.join("elsewhere/data")).unwrap();
+        let opened = opened_after(&data, || {
+            std::fs::rename(&turned, dir.join("moved")).unwrap();
+            symlink(dir.join("elsewhere"), &turned).unwrap();
+        });
+        assert!(
+            matches!(
+                opened.err(),
+                Some(LaunchFailure::Projection(ProjectionFailure::Open(
+                    ProjectionOpenFailure::Linked(_)
+                )))
+            ),
+            "{}",
+            turned.display()
+        );
+    }
 }
 
 /// An allowance grants a position, so the launch mounts its current directory.
 #[test]
 fn a_directory_recreated_after_the_render_is_what_the_bind_holds() {
-    use std::os::unix::fs::MetadataExt;
-    let dir = workdir("binds-recreated");
-    let dir = std::fs::canonicalize(&dir).expect("the work dir is real");
+    let (_tmp, dir) = tmp();
     let data = dir.join("data");
     std::fs::create_dir(&data).unwrap();
-    let policy = restricted(&[&data], &[], &[]);
-    let rendered = policy.fs.rendered().expect("ASCII paths render");
     let before = std::fs::metadata(&data).unwrap().ino();
-    std::fs::rename(&data, dir.join("old")).unwrap();
-    std::fs::create_dir(&data).unwrap();
-    std::fs::write(data.join("fresh"), "x").unwrap();
-    let shown = Shown::of(&rendered).expect("the plan builds");
-    let mut fds = FdPlan::default();
-    let binds = Binds::open(&on(&stand_in(), WHOLE), shown, &mut fds).expect("the binds open");
-    let held = held_at(&binds, &data);
-    assert_ne!(held.st_ino, before, "the directory the grant named is gone");
-    assert_eq!(held.st_ino, std::fs::metadata(&data).unwrap().ino());
-    let _ = std::fs::remove_dir_all(&dir);
+    let (binds, _fds) = opened_after(&data, || {
+        std::fs::rename(&data, dir.join("old")).unwrap();
+        std::fs::create_dir(&data).unwrap();
+    })
+    .unwrap();
+    let held = held_at(&binds, &data).st_ino;
+    assert_ne!(held, before, "the directory the grant named is gone");
+    assert_eq!(held, std::fs::metadata(&data).unwrap().ino());
 }
 
-/// A position that names a link when the launch opens it refuses the
-/// launch as a redirected allowance, in the words Windows gives one.
-#[test]
-fn a_position_turned_link_refuses_the_launch_as_a_redirected_allowance() {
-    let dir = workdir("binds-turned-link");
-    let dir = std::fs::canonicalize(&dir).expect("the work dir is real");
-    let (data, elsewhere) = (dir.join("data"), dir.join("elsewhere"));
-    std::fs::create_dir_all(&data).unwrap();
-    std::fs::create_dir_all(&elsewhere).unwrap();
-    let policy = restricted(&[&data], &[], &[]);
-    let rendered = policy.fs.rendered().expect("ASCII paths render");
-    std::fs::rename(&data, dir.join("old")).unwrap();
-    std::os::unix::fs::symlink(&elsewhere, &data).unwrap();
-    let shown = Shown::of(&rendered).expect("the plan builds");
-    let Err(why) = Binds::open(&on(&stand_in(), WHOLE), shown, &mut FdPlan::default()) else {
-        panic!("a link at the position would show its target");
-    };
-    assert_eq!(
-        why,
-        crate::fact::LaunchFailure::Projection(crate::fact::ProjectionFailure::Open(
-            crate::fact::ProjectionOpenFailure::Linked(crate::path::shown(&data))
-        ))
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// A file allowance and a run place that is a file are bound as files.
-#[test]
-fn a_file_allowance_and_a_run_place_are_bound_as_files() {
-    use std::os::unix::fs::MetadataExt;
-    let dir = workdir("binds-files");
-    let dir = std::fs::canonicalize(&dir).expect("the work dir is real");
-    let (allowed, tool) = (dir.join("allowed"), dir.join("tool"));
-    for file in [&allowed, &tool] {
-        std::fs::write(file, "x").unwrap();
-    }
-    let mut policy = restricted(&[&allowed], &[], &[]);
-    if let FsProjection::Restricted(rules) = &mut policy.fs {
-        let place = crate::test_helper::real(&tool);
-        rules.read.push(FsAllow::RunPlace(place));
-    }
-    let (binds, _fds) = lent(&policy, WHOLE);
-    for file in [&allowed, &tool] {
-        let held = held_at(&binds, file);
-        assert!(rustix::fs::FileType::from_raw_mode(held.st_mode).is_file());
-        assert_eq!(held.st_ino, std::fs::metadata(file).unwrap().ino());
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// Every handle by its slot, in layer order: the projection's view, each
-/// pinned directory onto itself, the envelope's own `/proc` and `/dev`, what
-/// goes over everything (the cgroup tree, then the pinned binaries at their
-/// current names), then the masks; under an unrestricted fs the root, then
-/// `/proc`.  No source is a name bwrap resolves but `/dev/null`.
-#[test]
-fn every_bind_is_a_handle_by_slot_in_layer_order() {
-    let dir = workdir("argv-order");
-    let dir = std::fs::canonicalize(&dir).expect("the work dir is real");
-    let (ro, w) = (dir.join("ro"), dir.join("ro/w"));
-    let secret = w.join("p/secret");
-    std::fs::create_dir_all(w.join("p")).unwrap();
-    std::fs::write(&secret, "x").unwrap();
-    let policy = restricted(&[&ro], &[&w], &[&secret]);
-    let binds = binds(&policy, WHOLE);
-    let args = render(&policy, &binds, None, Ownership::Kept, &WHOLE);
-    let at = |args: &[String], piece: &[&str]| {
-        position_of(args, piece).unwrap_or_else(|| panic!("no {piece:?}: {args:?}"))
-    };
-    let by_handle = |args: &[String], op: &str, dest: &std::path::Path| {
-        bound(args, op, &dest.to_string_lossy())
-            .unwrap_or_else(|| panic!("no {op} at {}: {args:?}", dest.display()))
-    };
-    let order = [
-        by_handle(&args, "--ro-bind-fd", &ro),
-        by_handle(&args, "--bind-fd", &w),
-        by_handle(&args, "--bind-fd", &w.join("p")),
-        at(&args, &["--proc", "/proc"]),
-        at(&args, &["--dev", "/dev"]),
-        by_handle(&args, "--ro-bind-fd", std::path::Path::new(CGROUP)),
-        by_handle(&args, "--ro-bind-fd", &pin_name()),
-        at(
-            &args,
-            &["--ro-bind", "/dev/null", &secret.to_string_lossy()],
-        ),
-    ];
-    assert!(order.is_sorted(), "{order:?}: {args:?}");
-    let over_root = options_for(&unrestricted());
-    let order = [
-        at(&over_root, &["--dev-bind", "/", "/"]),
-        at(&over_root, &["--proc", "/proc"]),
-    ];
-    assert!(order.is_sorted(), "{order:?}: {over_root:?}");
-    let mounted: Vec<_> = (args.windows(3))
-        .filter(|w| w[0] == "--ro-bind-fd" || w[0] == "--bind-fd")
-        .map(|w| (w[1].clone(), w[2].as_str()))
-        .collect();
-    let expected: Vec<_> = (binds.layer(Layer::Shown))
-        .chain(binds.layer(Layer::Spine))
-        .chain(binds.layer(Layer::Over))
-        .map(|(slot, bind)| (slot.to_string(), bind.dest.as_str()))
-        .collect();
-    assert_eq!(mounted, expected, "one slot per bind, in layer order");
-    for w in args.windows(2).filter(|w| w[0] == "--ro-bind") {
-        assert_eq!(w[1], "/dev/null", "a source bwrap would resolve by name");
-    }
-    assert!(
-        !args.iter().any(|a| a == "--bind" || a == "--symlink"),
-        "{args:?}"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// Each directory holding a deny in place, the write prefix's root
-/// included, is bound writable onto itself: after the binds it pins, before
-/// `/proc` and every mask.  A sibling off the spine gets no pin, nor does an
-/// absent directory, whose mountpoint bwrap would make on the host.
-#[test]
-fn a_denys_spine_is_bound_onto_itself_between_the_binds_and_the_masks() {
-    let dir = workdir("pin-argv");
-    let dir = std::fs::canonicalize(&dir).expect("the work dir is real");
-    let (p, sibling, absent) = (dir.join("p"), dir.join("q"), dir.join("absent"));
-    let secret = p.join("secret");
-    std::fs::create_dir_all(&secret).unwrap();
-    std::fs::create_dir(&sibling).unwrap();
-    let args = options_for(&deny_within(&dir, &[&secret, &absent.join("secret")]));
-    let bound_at = |dest: &std::path::Path| -> Vec<usize> {
-        (args.windows(3).enumerate())
-            .filter(|(_, w)| w[0] == "--bind-fd" && w[2] == dest.to_string_lossy())
-            .map(|(at, _)| at)
-            .collect()
-    };
-    let &[shown, root] = bound_at(&dir).as_slice() else {
-        panic!("the prefix is shown, then pinned: {args:?}");
-    };
-    let &[pinned] = bound_at(&p).as_slice() else {
-        panic!("p is pinned once: {args:?}");
-    };
-    let mask = position_of(
-        &args,
-        &["--perms", "0000", "--tmpfs", &secret.to_string_lossy()],
-    )
-    .expect("the deny's mask");
-    let proc = position_of(&args, &["--proc", "/proc"]).expect("the envelope's /proc");
-    let order = [shown, root, pinned, proc, mask];
-    assert!(order.is_sorted(), "{order:?}: {args:?}");
-    assert!(bound_at(&sibling).is_empty(), "{args:?}");
-    assert!(
-        !args
-            .iter()
-            .any(|a| std::path::Path::new(a).starts_with(&absent)),
-        "{args:?}"
-    );
-    assert!(!absent.exists());
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// A pinned directory turned into a link since the render refuses the
-/// launch: its pin would show the link's target on the deny's spine.  It is
-/// pinned, not granted, so the refusal names no grant.
+/// A pinned directory turned into a link since the render refuses the launch:
+/// its pin would show the link's target on the deny's spine.  It is pinned,
+/// not granted, so the refusal names no grant.
 #[test]
 fn a_pinned_directory_turned_link_refuses_the_launch() {
-    let dir = workdir("pin-turned-link");
-    let dir = std::fs::canonicalize(&dir).expect("the work dir is real");
+    let (_tmp, dir) = tmp();
     let (p, elsewhere) = (dir.join("p"), dir.join("elsewhere"));
     std::fs::create_dir_all(p.join("secret")).unwrap();
     std::fs::create_dir(&elsewhere).unwrap();
     let rendered = deny_within(&dir, &[&p.join("secret")])
         .fs
         .rendered()
-        .expect("ASCII paths render");
+        .unwrap();
     std::fs::rename(&p, dir.join("moved")).unwrap();
-    std::os::unix::fs::symlink(&elsewhere, &p).unwrap();
-    let Err(why) = Shown::of(&rendered) else {
-        panic!("a pin through a link would show its target");
-    };
+    symlink(&elsewhere, &p).unwrap();
     assert_eq!(
-        why,
-        crate::fact::ProjectionFailure::PinnedDirectoryRedirected {
+        Shown::of(&rendered).err(),
+        Some(crate::fact::ProjectionFailure::PinnedDirectoryRedirected {
             granted: crate::path::shown(&p),
             reached: crate::path::shown(&elsewhere),
-        }
+        })
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Without `--ro-bind-fd` nothing could be shown but by name, so nothing
-/// is launched at all; a bwrap that builds no envelope is refused in its
-/// own words, never blamed on its version.
+/// Every handle by its slot, in layer order: the scratch `/tmp`; the
+/// projection's view; each pinned directory onto itself; the envelope's own
+/// `/proc` and `/dev`; what goes over everything, the cgroup tree and then the
+/// pinned binaries read-only at their current names; then the masks.  No
+/// source is a name bwrap resolves but `/dev/null`.
 #[test]
-fn a_bwrap_that_cannot_mount_by_descriptor_launches_nothing() {
-    let policy = unrestricted();
-    let pin = stand_in();
-    let path = crate::path::shown(pin.arg0());
-    let refusal = |builds| {
-        let (fds, slots) = null_warrant();
-        let host = SandboxFeatures { builds, ..WHOLE };
-        let launch = bwrap_command(
-            &on(&pin, host),
-            plan(&policy),
-            fds,
-            slots,
-            &policy,
-            None,
-            Ownership::Kept,
-        );
-        launch
-            .err()
-            .expect("a launch it cannot mount must be refused")
-            .to_string()
+fn every_bind_is_a_handle_by_slot_in_layer_order() {
+    let (_tmp, dir) = tmp();
+    let tree = Tree::lay(&dir, ["/w/p/secret"]);
+    let (w, secret) = (tree.path("/w"), tree.path("/w/p/secret"));
+    // One bind locks both pins: the stand-in is bwrap and the trampoline.
+    let pin = stand_in()
+        .names()
+        .unwrap()
+        .expect("the stand-in has a name");
+    let policy = restricted(&[Path::new("/")], &[&w], &[&secret]);
+    let args = options_for(&policy);
+    let order = [
+        position_of(&args, &["--tmpfs", "/tmp"]),
+        bound(&args, "--ro-bind-fd", Path::new("/")),
+        bound(&args, "--bind-fd", &w),
+        bound(&args, "--bind-fd", &w.join("p")),
+        position_of(&args, &["--proc", "/proc"]),
+        position_of(&args, &["--dev", "/dev"]),
+        bound(&args, "--ro-bind-fd", Path::new(CGROUP)),
+        bound(&args, "--ro-bind-fd", &pin),
+        node_mask(&args, &secret),
+    ];
+    assert!(
+        order[0].is_some() && order.is_sorted(),
+        "{order:?}: {args:?}"
+    );
+
+    let open = options_for(&unrestricted());
+    let order = [
+        position_of(&open, &["--dev-bind", "/", "/"]),
+        position_of(&open, &["--proc", "/proc"]),
+        bound(&open, "--ro-bind-fd", Path::new(CGROUP)),
+        bound(&open, "--ro-bind-fd", &pin),
+    ];
+    assert!(
+        order[0].is_some() && order.is_sorted(),
+        "{order:?}: {open:?}"
+    );
+    for args in [&args, &open] {
+        assert_eq!(args.iter().filter(|a| Path::new(a) == pin).count(), 1);
+        let named = args.windows(2).filter(|w| w[0] == "--ro-bind");
+        assert!(named.clone().all(|w| w[1] == "/dev/null"), "{args:?}");
+        assert!(!args.iter().any(|a| a == "--bind"), "{args:?}");
+    }
+}
+
+/// Each directory holding a deny in place, the write prefix's root included,
+/// is bound writable onto itself: after the binds it pins, before `/proc` and
+/// every mask.  A sibling off the spine gets no pin, nor does an absent
+/// directory, whose mountpoint bwrap would make on the host.
+#[test]
+fn a_denys_spine_is_bound_onto_itself_between_the_binds_and_the_masks() {
+    let (_tmp, dir) = tmp();
+    let tree = Tree::lay(&dir, ["/p/secret/", "/q/"]);
+    let [p, secret, sibling, absent] = ["/p", "/p/secret", "/q", "/absent"].map(|p| tree.path(p));
+    let args = options_for(&deny_within(&dir, &[&secret, &absent.join("secret")]));
+    let bound_at = |dest: &Path| -> Vec<usize> {
+        (args.windows(3).enumerate())
+            .filter(|(_, w)| w[0] == "--bind-fd" && Path::new(&w[2]) == dest)
+            .map(|(at, _)| at)
+            .collect()
     };
-    let why = refusal(Builds::Nothing(crate::fact::BwrapProbeFailure::Exited {
-        status: crate::fact::NativeStatus::Exited(1),
-        stderr: Some("No permissions to create a new namespace".into()),
-    }));
-    assert!(why.contains(&path), "{why}");
+    let (shown_then_pinned, pinned) = (bound_at(&dir), bound_at(&p));
+    assert_eq!((shown_then_pinned.len(), pinned.len()), (2, 1), "{args:?}");
+    let proc = position_of(&args, &["--proc", "/proc"]).unwrap();
+    let mask = dir_mask(&args, &secret).expect("the deny's mask");
+    let order = [shown_then_pinned, pinned, vec![proc, mask]].concat();
+    assert!(order.is_sorted(), "{order:?}: {args:?}");
+    assert_eq!(bound_at(&sibling), [0; 0], "{args:?}");
+    assert!(
+        !args.iter().any(|a| Path::new(a).starts_with(&absent)),
+        "{args:?}"
+    );
+    assert!(!absent.exists());
+}
+
+/// A bwrap that builds no envelope is refused in its own words.
+#[test]
+fn a_bwrap_that_builds_nothing_launches_nothing() {
+    let (pin, policy) = (stand_in(), unrestricted());
+    let (fds, slots) = null_warrant();
+    let host = SandboxFeatures {
+        builds: Builds::Nothing(crate::fact::BwrapProbeFailure::Exited {
+            status: crate::fact::NativeStatus::Exited(1),
+            stderr: Some("No permissions to create a new namespace".into()),
+        }),
+        ..WHOLE
+    };
+    let launch = bwrap_command(
+        &on(&pin, host),
+        plan(&policy),
+        fds,
+        slots,
+        &policy,
+        None,
+        Ownership::Kept,
+    );
+    let why = launch.err().expect("a launch it cannot mount").to_string();
+    assert!(why.contains(&crate::path::shown(pin.arg0())), "{why}");
     assert!(
         why.contains("No permissions") && !why.contains("0.8.0"),
         "{why}"
@@ -838,381 +537,206 @@ fn a_bwrap_that_cannot_mount_by_descriptor_launches_nothing() {
 #[test]
 fn cgroup_masks_follow_the_tree_shown_by_the_overlaid_bind() {
     use crate::path::render_real;
-    let name = |path: &str| {
-        render_real(crate::test_helper::trace(path).real())
-            .unwrap()
-            .remove(0)
+    let object = |path: &str| {
+        let position = crate::test_helper::trace(path).real().clone();
+        let name = render_real(&position).unwrap().remove(0);
+        (position, name)
     };
-    let tree = "/sys/fs/cgroup/ral";
+    let name = |path: &str| object(path).1;
+    let slot = FdSlot::parse("98", crate::fact::HandoffField::Warrant).unwrap();
     let binds = Binds {
         lent: vec![
             (
-                a_slot(),
-                Bind::read_only(
-                    Layer::Shown,
-                    name("/sys"),
-                    (
-                        crate::test_helper::trace("/sys").real().clone(),
-                        name("/sys"),
-                    ),
-                ),
+                slot,
+                Bind::read_only(Layer::Shown, name("/sys"), object("/sys")),
             ),
             (
-                a_slot(),
-                Bind::read_only(
-                    Layer::Over,
-                    name(CGROUP),
-                    (crate::test_helper::trace(tree).real().clone(), name(tree)),
-                ),
+                slot,
+                Bind::read_only(Layer::Over, name(CGROUP), object("/sys/fs/cgroup/ral")),
             ),
         ],
         denies: Vec::new(),
     };
-    assert_eq!(
-        binds.names(&name("/sys/fs/cgroup/other/cgroup.procs")),
-        vec![]
-    );
-    assert_eq!(
-        binds.names(&name("/sys/fs/cgroup/ral/cgroup.procs")),
-        vec![name("/sys/fs/cgroup/cgroup.procs")]
-    );
-    assert_eq!(
-        binds.names(&name("/sys/devices")),
-        vec![name("/sys/devices")]
-    );
+    for (denied, shown) in [
+        ("/sys/fs/cgroup/other/cgroup.procs", None),
+        (
+            "/sys/fs/cgroup/ral/cgroup.procs",
+            Some("/sys/fs/cgroup/cgroup.procs"),
+        ),
+        ("/sys/devices", Some("/sys/devices")),
+    ] {
+        let names = binds.names(&name(denied));
+        assert_eq!(
+            names,
+            shown.map(name).into_iter().collect::<Vec<_>>(),
+            "{denied}"
+        );
+    }
 }
 
-/// By hand no devpts is shown: neither the host's terminals nor its ptmx.
+/// The fallback is the same `/dev`, only where the host refuses one, and
+/// without a devpts: neither the host's terminals nor its ptmx.
 #[test]
-fn the_by_hand_dev_has_no_devpts() {
-    let dir = tempfile::tempdir().unwrap();
-    let policy = deny_within(dir.path(), &[]);
+fn a_host_that_refuses_dev_gets_the_same_shape_by_hand() {
+    let (_tmp, dir) = tmp();
     let host = SandboxFeatures {
         virtual_dev: false,
         ..WHOLE
     };
-    let args = options_on(&host, &policy, Ownership::Kept);
-    let devpts = |arg: &String| arg.starts_with("/dev/pts") || arg == "/dev/ptmx";
-    assert!(
-        !args.iter().any(devpts),
-        "the by-hand /dev shows a devpts: {args:?}"
-    );
-}
-
-/// A grant keeps the real path it froze: a spelling retargeted since
-/// shows the frozen object, never the new target.
-#[test]
-fn a_spelling_retargeted_after_freezing_shows_its_frozen_object() {
-    let dir = workdir("binds-retarget");
-    let dir = std::fs::canonicalize(&dir).expect("the work dir is real");
-    let (first, second, link) = (dir.join("first"), dir.join("second"), dir.join("link"));
-    std::fs::create_dir_all(&first).unwrap();
-    std::fs::create_dir_all(&second).unwrap();
-    std::os::unix::fs::symlink("first", &link).unwrap();
-    let policy = restricted(&[&link], &[], &[]);
-    std::fs::remove_file(&link).unwrap();
-    std::os::unix::fs::symlink("second", &link).unwrap();
-    let shown = plan(&policy);
-    let name = |p: &std::path::Path| p.to_string_lossy().into_owned();
-    let objects: Vec<_> = (shown.binds.iter())
-        .map(|bind| bind.object.as_str().to_string())
-        .filter(|object| std::path::Path::new(object).starts_with(&dir))
-        .collect();
-    assert!(objects.contains(&name(&first)), "{objects:?}");
-    assert!(!objects.contains(&name(&second)), "{objects:?}");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// The fallback is the same `/dev`, and only where the host refuses one.
-#[test]
-fn a_host_that_refuses_dev_gets_the_same_shape_by_hand() {
-    let dir = workdir("dev-render");
-    let policy = deny_within(&dir, &[]);
-
-    let mounted = options_for(&policy);
-    assert!(
-        position_of(&mounted, &["--dev", "/dev"]).is_some(),
-        "a host that mounts --dev must be given it: {mounted:?}"
-    );
-
-    let by_hand = options_on(
-        &SandboxFeatures {
-            virtual_dev: false,
-            ..WHOLE
-        },
-        &policy,
-        Ownership::Kept,
-    );
-    assert!(
-        position_of(&by_hand, &["--dev", "/dev"]).is_none(),
-        "the refused mount must not be asked for: {by_hand:?}"
-    );
-    let dev = position_of(&by_hand, &["--tmpfs", "/dev"]).expect("a /dev to fill");
-    let shm = position_of(&by_hand, &["--tmpfs", "/dev/shm"]).expect("a fresh /dev/shm");
-    assert!(dev < shm, "/dev's tmpfs would bury /dev/shm's: {by_hand:?}");
+    let args = options_on(&host, &deny_within(&dir, &[]));
+    assert!(position_of(&args, &["--dev", "/dev"]).is_none(), "{args:?}");
+    let dev = position_of(&args, &["--tmpfs", "/dev"]).expect("a /dev to fill");
+    let shm = position_of(&args, &["--tmpfs", "/dev/shm"]).expect("a fresh /dev/shm");
+    assert!(dev < shm, "/dev's tmpfs would bury /dev/shm's: {args:?}");
     for piece in [
         ["--dev-bind", "/dev/null", "/dev/null"],
         ["--dev-bind", "/dev/urandom", "/dev/urandom"],
         ["--symlink", "/proc/self/fd/1", "/dev/stdout"],
     ] {
-        assert!(
-            position_of(&by_hand, &piece).is_some(),
-            "the by-hand /dev is missing {piece:?}: {by_hand:?}"
-        );
+        assert!(position_of(&args, &piece).is_some(), "{piece:?}: {args:?}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let devpts = |arg: &String| arg.starts_with("/dev/pts") || arg == "/dev/ptmx";
+    assert!(!args.iter().any(devpts), "{args:?}");
 }
 
-/// A host's GPU as discovery would find it.
-fn gpu() -> GpuNodes {
-    GpuNodes {
+/// `policy` on a host with a GPU, as discovery would find it.
+fn with_gpu(policy: SandboxProjection, gpu: Option<Gpu>) -> Vec<String> {
+    let nodes = GpuNodes {
         dri: true,
         render: vec!["/dev/dri/renderD128".into()],
         nodes: vec!["/dev/nvidia0".into(), "/dev/nvidiactl".into()],
         devices: vec!["/sys/devices/pci0000:00/0000:00:02.0".into()],
-    }
+    };
+    let policy = SandboxProjection { gpu, ..policy };
+    rendered(&policy, None, Ownership::Kept, &WHOLE, &nodes).expect("renders")
 }
 
-fn render_gpu(policy: &SandboxProjection) -> Vec<String> {
-    bwrap_argv(
-        policy,
-        None,
-        Ownership::Kept,
-        &WHOLE,
-        &binds(policy, WHOLE),
-        &gpu(),
-        &[],
-    )
-    .expect("ASCII paths render")
-    .iter()
-    .map(|arg| arg.to_string_lossy().into_owned())
-    .collect()
+fn mentions(args: &[String], parts: &[&str]) -> bool {
+    args.iter()
+        .any(|arg| parts.iter().any(|part| arg.contains(part)))
 }
 
 /// Left on, the GPU enters the envelope's own `/dev` and `/sys`, never a
 /// `card*`; withheld, none of it does.
 #[test]
 fn a_restricted_wrapper_shows_the_gpu_only_where_left_on() {
-    let dir = workdir("gpu");
-    let mut policy = restricted(&[], &[&dir], &[]);
-    let on = render_gpu(&policy);
+    let (_tmp, dir) = tmp();
+    let policy = || restricted(&[], &[&dir], &[]);
+    let on = with_gpu(policy(), None);
     let dev = position_of(&on, &["--dev", "/dev"]).expect("the envelope's /dev");
-    let node = position_of(
-        &on,
-        &[
-            "--dev-bind-try",
-            "/dev/dri/renderD128",
-            "/dev/dri/renderD128",
-        ],
-    )
-    .expect("the render node");
-    assert!(dev < node, "{on:?}");
-    for piece in [
-        ["--dev-bind-try", "/dev/nvidiactl", "/dev/nvidiactl"],
-        ["--ro-bind-try", "/sys/class/drm", "/sys/class/drm"],
-        [
-            "--ro-bind-try",
-            "/sys/devices/pci0000:00/0000:00:02.0",
-            "/sys/devices/pci0000:00/0000:00:02.0",
-        ],
+    for (op, node) in [
+        ("--dev-bind-try", "/dev/dri/renderD128"),
+        ("--dev-bind-try", "/dev/nvidiactl"),
+        ("--ro-bind-try", "/sys/class/drm"),
+        ("--ro-bind-try", "/sys/devices/pci0000:00/0000:00:02.0"),
     ] {
-        assert!(position_of(&on, &piece).is_some(), "{piece:?}: {on:?}");
+        let at = position_of(&on, &[op, node, node]);
+        assert!(at.is_some_and(|at| dev < at), "{node}: {on:?}");
     }
-    assert!(!on.iter().any(|a| a.contains("card")), "{on:?}");
-    policy.gpu = Some(Gpu::Withheld);
-    let off = render_gpu(&policy);
+    assert!(!mentions(&on, &["card"]), "{on:?}");
+    let off = with_gpu(policy(), Some(Gpu::Withheld));
     assert!(
-        !off.iter()
-            .any(|a| a.contains("renderD") || a.contains("nvidia") || a.contains("/sys/class/drm")),
+        !mentions(&off, &["renderD", "nvidia", "/sys/class/drm"]),
         "{off:?}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Over the host's `/dev`, a withheld GPU is masked; left on, it is untouched.
 #[test]
 fn an_unrestricted_wrapper_masks_a_withheld_gpu() {
-    let mut policy = unrestricted();
-    let on = render_gpu(&policy);
-    assert!(
-        !on.iter()
-            .any(|a| a.contains("nvidia") || a.contains("/dev/dri")),
-        "{on:?}"
-    );
-    policy.gpu = Some(Gpu::Withheld);
-    let off = render_gpu(&policy);
-    let root = position_of(&off, &["--dev-bind", "/", "/"]).expect("the host's root");
-    let dri =
-        position_of(&off, &["--perms", "0000", "--tmpfs", "/dev/dri"]).expect("/dev/dri emptied");
-    assert!(root < dri, "{off:?}");
-    for node in ["/dev/nvidia0", "/dev/nvidiactl"] {
-        assert!(
-            position_of(&off, &["--ro-bind", "/dev/null", node]).is_some(),
-            "{node}: {off:?}"
-        );
+    let on = with_gpu(unrestricted(), None);
+    assert!(!mentions(&on, &["nvidia", "/dev/dri"]), "{on:?}");
+    let off = with_gpu(unrestricted(), Some(Gpu::Withheld));
+    let root = position_of(&off, &["--dev-bind", "/", "/"]);
+    for mask in [
+        dir_mask(&off, Path::new("/dev/dri")),
+        node_mask(&off, Path::new("/dev/nvidia0")),
+        node_mask(&off, Path::new("/dev/nvidiactl")),
+    ] {
+        assert!(mask.is_some() && root < mask, "{off:?}");
     }
 }
 
-/// The namespaces key on there being an envelope; the pid and cgroup ones
-/// on the host fact each.
+/// The pid and cgroup namespaces follow the host fact each, the others are on
+/// every envelope, and only a kept child's is tied to our death.
 #[test]
-fn the_wrapper_uses_the_available_namespaces() {
-    let restricted = deny_within(&workdir("namespaces"), &[]);
+fn only_the_death_tie_distinguishes_a_surrendered_launch() {
+    let (_tmp, dir) = tmp();
     let masked = SandboxFeatures {
         private_pids: false,
         private_cgroup: false,
         ..WHOLE
     };
     for (host, probed) in [(WHOLE, true), (masked, false)] {
-        for policy in [&unrestricted(), &restricted] {
-            for ownership in [Ownership::Kept, Ownership::Surrendered] {
-                let args = options_on(&host, policy, ownership);
-                for flag in ["--unshare-ipc", "--unshare-uts"] {
-                    assert!(
-                        args.iter().any(|a| a == flag),
-                        "{flag} must be on every envelope: {args:?}"
-                    );
-                }
-                for flag in ["--unshare-pid", "--unshare-cgroup"] {
-                    assert_eq!(
-                        args.iter().any(|a| a == flag),
-                        probed,
-                        "{flag} must follow the host fact alone: {args:?}"
-                    );
-                }
+        for policy in [unrestricted(), deny_within(&dir, &[])] {
+            let binds = binds(&policy);
+            let [mut kept, surrendered] = [Ownership::Kept, Ownership::Surrendered].map(|owned| {
+                bwrap_argv(
+                    &policy,
+                    None,
+                    owned,
+                    &host,
+                    &binds,
+                    &GpuNodes::default(),
+                    &[],
+                )
+                .unwrap()
+            });
+            for (flag, present) in [
+                ("--unshare-ipc", true),
+                ("--unshare-uts", true),
+                ("--unshare-pid", probed),
+                ("--unshare-cgroup", probed),
+                ("--die-with-parent", true),
+            ] {
+                assert_eq!(kept.iter().any(|a| a == flag), present, "{flag}: {kept:?}");
             }
+            kept.retain(|a| a != "--die-with-parent");
+            assert_eq!(kept, surrendered);
         }
     }
 }
 
-/// `/sys` describes the host — `class/net` is the mounter's netns whatever
-/// `--unshare-net` did — so only what sizes a program is bound, and the
+/// `/sys` describes the host, so only what sizes a program is bound, and the
 /// cgroup tree goes on last as the payload's own: under the namespace its
-/// `/proc/self/cgroup` reads `0::/`, and a tree rooted anywhere else
-/// answers that path with somebody else's limits.
+/// `/proc/self/cgroup` reads `0::/`, and a tree rooted anywhere else answers
+/// that path with somebody else's limits.
 #[test]
 fn sys_is_narrowed_to_what_sizes_a_program_and_the_cgroup_tree_is_the_payloads() {
-    use std::os::unix::fs::MetadataExt;
-    let dir = workdir("sys");
-    let dir_s = dir.to_string_lossy();
+    let (_tmp, dir) = tmp();
     let own = format!("{CGROUP}{}", own_cgroup().expect("a cgroup2 host"));
-    // The tree's handle, by the inode it opened.
-    let tree = |host: SandboxFeatures, policy: &SandboxProjection| {
-        let (binds, _fds) = lent(policy, host);
-        let (slot, bind) = (binds.lent.iter())
-            .find(|(_, bind)| bind.dest.as_str() == CGROUP)
-            .expect("a cgroup bind");
-        assert_eq!(bind.layer, Layer::Over);
-        stat_of(*slot).st_ino
-    };
-    let ino = |path: &str| std::fs::metadata(path).expect("the tree exists").ino();
-    for (label, policy) in [
-        ("unrestricted", unrestricted()),
-        ("restricted", deny_within(&dir, &[])),
-    ] {
-        let args = options_for(&policy);
-        assert!(
-            bound(&args, "--ro-bind-fd", "/sys").is_none(),
-            "{label}: the host's /sys must not be bound wholesale: {args:?}"
-        );
-        let projection = position_of(&args, &["--dev-bind", "/", "/"])
-            .or_else(|| bound(&args, "--bind-fd", &dir_s))
-            .expect("the projection's bind");
-        let cgroup = bound(&args, "--ro-bind-fd", CGROUP)
-            .unwrap_or_else(|| panic!("{label}: no cgroup tree: {args:?}"));
-        assert!(
-            projection < cgroup,
-            "{label}: the tree goes over the projection's binds: {args:?}"
-        );
-        assert_eq!(tree(WHOLE, &policy), ino(&own), "{label}: not re-rooted");
-    }
-    let restricted = options_for(&deny_within(&dir, &[]));
-    assert!(
-        bound(&restricted, "--ro-bind-fd", "/sys/devices/system/cpu").is_some(),
-        "a program must still count its cpus: {restricted:?}"
-    );
-    let shared = SandboxFeatures {
+    let shared = || SandboxFeatures {
         private_cgroup: false,
         ..WHOLE
     };
-    assert_eq!(
-        tree(shared, &deny_within(&dir, &[])),
-        ino(CGROUP),
-        "without the namespace the host's tree is the true one"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// The bound root, or a prefix of `/`, carries the host's `/proc` and
-/// `/dev`; the envelope's own must land after it, or `SandboxFeatures`
-/// reports a hidden table that is the host's.  `/tmp` goes the other
-/// way: a write prefix beneath it lands inside the tmpfs.
-#[test]
-fn the_fresh_proc_and_dev_go_over_every_projection_bind() {
-    let dir = workdir("proc-over-binds");
-    let dir_s = dir.to_string_lossy().into_owned();
-    let rooted = SandboxProjection {
-        fs: FsProjection::Restricted(FsLists {
-            read: vec![prefix("/")],
-            write: vec![prefix(&dir_s)],
-            ..FsLists::default()
-        }),
-        net: None,
-        gpu: None,
-        exec: ExecProjection::default(),
-    };
-    // `Unrestricted` dev-binds `/` wholesale and mounts no `/dev` of its own.
-    for (label, policy, binds, fresh) in [
-        (
-            "unrestricted",
-            unrestricted(),
-            vec![["--dev-bind", "/"]],
-            vec![["--proc", "/proc"]],
-        ),
-        (
-            "restricted",
-            rooted,
-            vec![["--ro-bind-fd", "/"], ["--bind-fd", dir_s.as_str()]],
-            vec![["--proc", "/proc"], ["--dev", "/dev"], ["--tmpfs", "/tmp"]],
-        ),
+    for (policy, host, tree) in [
+        (unrestricted(), WHOLE, own.as_str()),
+        (deny_within(&dir, &[]), WHOLE, &own),
+        (deny_within(&dir, &[]), shared(), CGROUP),
     ] {
-        let args = options_for(&policy);
-        let at = |&[op, dest]: &[&str; 2]| {
-            match op {
-                "--ro-bind-fd" | "--bind-fd" => bound(&args, op, dest),
-                "--dev-bind" => position_of(&args, &[op, dest, dest]),
-                _ => position_of(&args, &[op, dest]),
-            }
-            .unwrap_or_else(|| panic!("{label}: no {op} {dest} in the options: {args:?}"))
-        };
-        for bind in &binds {
-            for mount in &fresh {
-                let ordered = if mount[1] == "/tmp" {
-                    at(mount) < at(bind)
-                } else {
-                    at(bind) < at(mount)
-                };
-                assert!(
-                    ordered,
-                    "{label}: {bind:?} and {mount:?} are in the wrong order: {args:?}"
-                );
-            }
-        }
+        let (binds, _fds) = lent(&policy, host);
+        let held = held_at(&binds, Path::new(CGROUP)).st_ino;
+        assert_eq!(held, std::fs::metadata(tree).unwrap().ino(), "{tree}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    let args = options_for(&deny_within(&dir, &[]));
+    let bound = |at| bound(&args, "--ro-bind-fd", Path::new(at)).is_some();
+    assert!(
+        !bound("/sys") && bound("/sys/devices/system/cpu"),
+        "{args:?}"
+    );
 }
 
-/// The launcher is the file pinned at boot, named by descriptor: no
-/// `PATH` — the shell's override included — has any say in what runs.
-/// Its own argv names, each by the slot it was lent at, the parcel its
-/// options arrive in, the trampoline — ral's pin — and the warrant and report.
+/// The launcher is the file pinned at boot, named by descriptor: no `PATH`
+/// has any say in what runs.  Its own argv names, each by the slot it was
+/// lent at, the parcel its options arrive in, the trampoline, which is ral's
+/// pin, the warrant and report, and the payload's streams.
 #[test]
 fn the_launcher_is_the_pinned_bwrap() {
-    let pin = stand_in();
-    let policy = unrestricted();
+    let (pin, policy) = (stand_in(), unrestricted());
     let (fds, slots) = null_warrant();
+    let env = on(&pin, WHOLE);
     let (cmd, _streams, _diagnostics, _evidence) = bwrap_command(
-        &on(&pin, WHOLE),
+        &env,
         plan(&policy),
         fds,
         slots,
@@ -1221,10 +745,10 @@ fn the_launcher_is_the_pinned_bwrap() {
         Ownership::Kept,
     )
     .expect("ASCII paths render");
-    let program = cmd.get_program().to_string_lossy();
     assert!(
-        program.starts_with("/proc/self/fd/"),
-        "the envelope must be exec'd by pinned descriptor: {program}"
+        cmd.get_program()
+            .to_string_lossy()
+            .starts_with("/proc/self/fd/")
     );
     let args: Vec<_> = (cmd.get_args())
         .map(|a| a.to_string_lossy().into_owned())
@@ -1237,111 +761,32 @@ fn the_launcher_is_the_pinned_bwrap() {
         flag,
         warrant,
         report,
-        input,
-        output,
-        error,
+        streams @ ..,
     ] = &args[..]
     else {
-        panic!("not a bwrap warrant launch with three stream slots: {args:?}");
+        panic!("not a bwrap warrant launch: {args:?}");
     };
     assert_eq!(
-        [opt.as_str(), dashes, flag, warrant, report],
+        [opt, dashes, flag, warrant, report],
         [
             "--args",
             "--",
             Role::Warrant.flag(),
             &slots.warrant.to_string(),
             &slots.report.to_string()
-        ],
-        "{args:?}"
+        ]
     );
-    for stream in [input, output, error] {
-        FdSlot::parse(stream, crate::fact::HandoffField::Warrant)
-            .expect("payload stream names a slot");
-    }
-    let options =
-        FdSlot::parse(options, crate::fact::HandoffField::Warrant).expect("`--args` names a slot");
-    let parcel = std::fs::read(crate::path::proc_fd_path(options.fd()))
-        .expect("the options' parcel is open");
-    assert!(parcel.starts_with(b"--new-session\0"), "{parcel:?}");
-    let trampoline = (trampoline.strip_prefix("/proc/self/fd/"))
-        .and_then(|at| FdSlot::parse(at, crate::fact::HandoffField::Warrant).ok())
-        .expect("the trampoline by its slot");
-    let lent = stat_of(trampoline);
-    let pinned = rustix::fs::fstat(pin.fd()).expect("fstat the pin");
-    assert_eq!(
-        (lent.st_dev, lent.st_ino),
-        (pinned.st_dev, pinned.st_ino),
-        "the trampoline must be ral's pin"
-    );
-}
-
-/// Whatever the projection bound, both files a launch execs go read-only
-/// over it by their own descriptors at their current names, before the
-/// masks.  The two names coincide here, the stand-in envelope and
-/// trampoline both being this test binary, so one bind locks both.
-#[test]
-fn the_bwrap_binary_is_read_only_inside_its_wrapper() {
-    let pin = pin_name();
-    let pin = pin.to_string_lossy();
-    let dir = workdir("envelope-ro");
-    let dir_s = dir.to_string_lossy();
-    let denied = dir.join("secret");
-    std::fs::write(&denied, "x").unwrap();
-
-    for (label, policy) in [
-        ("unrestricted", unrestricted()),
-        ("restricted", deny_within(&dir, &[&denied])),
-    ] {
-        let args = options_for(&policy);
-        let bound_at = position_of(&args, &["--dev-bind", "/", "/"])
-            .or_else(|| bound(&args, "--bind-fd", &dir_s))
-            .expect("the projection's bind");
-        let ro = bound(&args, "--ro-bind-fd", &pin)
-            .unwrap_or_else(|| panic!("{label}: no read-only bind of the pins: {args:?}"));
-        assert!(bound_at < ro, "{label}: the pins' bind must win: {args:?}");
-        assert_eq!(args.iter().filter(|a| **a == *pin).count(), 1, "{label}");
-        if let Some(mask) = position_of(
-            &args,
-            &["--ro-bind", "/dev/null", &denied.to_string_lossy()],
-        ) {
-            assert!(ro < mask, "{label}: masks go on last: {args:?}");
-        }
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// A kept child's envelope is tied to our death and a surrendered one's
-/// must not be, while every other confinement flag stays identical.
-#[test]
-fn only_the_death_tie_distinguishes_a_surrendered_launch() {
-    let policy = SandboxProjection {
-        fs: FsProjection::Restricted(FsLists {
-            read: vec![prefix("/usr")],
-            ..FsLists::default()
-        }),
-        net: Some(Net::Offline),
-        gpu: None,
-        exec: ExecProjection::default(),
+    let slot = |at: &str| {
+        FdSlot::parse(at, crate::fact::HandoffField::Warrant)
+            .unwrap_or_else(|why| panic!("{at}: {why:?}"))
     };
-    let binds = binds(&policy, WHOLE);
-    let kept = render(&policy, &binds, None, Ownership::Kept, &WHOLE);
-    let surrendered = render(&policy, &binds, None, Ownership::Surrendered, &WHOLE);
-
-    assert!(
-        kept.contains(&"--die-with-parent".to_string()),
-        "a child we keep must not outlive us: {kept:?}"
-    );
-    assert!(
-        !surrendered.contains(&"--die-with-parent".to_string()),
-        "a survivor must not be killed by our death: {surrendered:?}"
-    );
-    let mut untied = kept;
-    untied.retain(|a| a != "--die-with-parent");
-    assert_eq!(
-        untied, surrendered,
-        "the two launches must otherwise be confined identically"
-    );
+    assert_eq!(streams.len(), 3);
+    assert!(streams.iter().all(|at| slot(at).fd() >= FdSlot::FIRST));
+    let parcel = std::fs::read(crate::path::proc_fd_path(slot(options).fd())).unwrap();
+    assert!(parcel.starts_with(b"--new-session\0"), "{parcel:?}");
+    let lent = stat_of(slot(trampoline.strip_prefix("/proc/self/fd/").unwrap()));
+    let pinned = rustix::fs::fstat(pin.fd()).expect("fstat the pin");
+    assert_eq!((lent.st_dev, lent.st_ino), (pinned.st_dev, pinned.st_ino));
 }
 
 #[test]

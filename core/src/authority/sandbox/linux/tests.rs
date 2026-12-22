@@ -6,11 +6,11 @@ use super::{
 };
 use crate::Role;
 use crate::authority::grant::value::{FsTable, Grant};
-use crate::authority::policy::{Admitted, Baseline, FsAllow, FsOp, Gpu, Net, Program};
+use crate::authority::policy::{Admitted, Baseline, FsAllow, FsOp, Gpu, Program};
 use crate::authority::policy::{ExecAllow, ExecDeny, ExecRules, GrantPath, Rule};
 use crate::authority::sandbox::launch::{Image, admitted, wrapped};
 use crate::authority::sandbox::warrant::{FdPlan, FdSlot, Slots};
-use crate::authority::sandbox::{ExecProjection, FsLists, FsProjection, SandboxProjection};
+use crate::authority::sandbox::{ExecProjection, FsProjection, SandboxProjection};
 use crate::path::{CwdPath, Excluded, GrantSpelling, RealPath, Trace};
 use crate::process::{Ownership, Unstarted};
 use crate::test_helper::absolute;
@@ -29,19 +29,6 @@ fn host_system_reads() -> Baseline {
     crate::test_helper::core_runtime().baseline().clone()
 }
 
-fn dir_rule(path: &RealPath, allow: bool) -> Rule {
-    let written = GrantSpelling::from_surface(crate::path::utf8(path.as_path()).unwrap());
-    if allow {
-        Rule::Allow(ExecAllow::Dir(
-            GrantPath::<Trace>::walk(written).expect("a directory walks"),
-        ))
-    } else {
-        Rule::Deny(Box::new(ExecDeny::Dir(
-            GrantPath::<Excluded>::walk(written).expect("a directory walks"),
-        )))
-    }
-}
-
 /// `rules` as the kernel holds them, no support beside them.
 fn kernel(rules: impl IntoIterator<Item = Rule>) -> ExecProjection {
     ExecProjection::Restricted(rules.into_iter().collect::<ExecRules>().for_kernel())
@@ -56,11 +43,11 @@ const WHOLE: SandboxFeatures = SandboxFeatures {
     builds: Builds::ByFd,
 };
 
-fn workdir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("ral-bwrap-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("create work dir");
-    dir
+/// A tempdir and the real path of its root.
+fn tmp() -> (tempfile::TempDir, std::path::PathBuf) {
+    let tmp = tempfile::tempdir().expect("a temp dir");
+    let root = crate::test_helper::real(tmp.path()).as_path().to_path_buf();
+    (tmp, root)
 }
 
 fn deny_within(dir: &std::path::Path, denied: &[&std::path::Path]) -> SandboxProjection {
@@ -89,20 +76,6 @@ fn on(pin: &Pinned, host: SandboxFeatures) -> Wrapper<'_> {
 fn plan(policy: &SandboxProjection) -> Shown {
     let rendered = policy.fs.rendered().expect("ASCII paths render");
     Shown::of(&rendered).expect("the plan builds")
-}
-
-/// `real/tool`, runnable, under a fresh work dir with `linkdir -> real`
-/// beside it: the dir, and the tool's real path.
-fn linked_tool(tag: &str) -> (std::path::PathBuf, String) {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = workdir(tag);
-    let tool = dir.join("real/tool");
-    std::fs::create_dir_all(dir.join("real")).unwrap();
-    std::fs::write(&tool, "#!/bin/sh\n").unwrap();
-    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::os::unix::fs::symlink(dir.join("real"), dir.join("linkdir")).unwrap();
-    let tool = std::fs::canonicalize(&tool).unwrap();
-    (dir, tool.to_string_lossy().into_owned())
 }
 
 /// Through the fold, as a launch projects a grant: the baseline included.
@@ -242,8 +215,10 @@ fn run_after(
     launch.output()
 }
 
-/// A wrapper whose control launch has succeeded under `policy`.
-fn live_wrapper(policy: &SandboxProjection) -> Option<Wrapper<'static>> {
+/// The host's own wrapper, where it builds an envelope at all: once it does, a
+/// policy it cannot launch is a failure, not a skip.
+fn live_wrapper() -> Option<Wrapper<'static>> {
+    static CONTROL: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
     pin_bwrap();
     let env = match Wrapper::of_process() {
         Ok(env) => env,
@@ -252,23 +227,24 @@ fn live_wrapper(policy: &SandboxProjection) -> Option<Wrapper<'static>> {
             return None;
         }
     };
-    let control = run_confined(&env, policy, "echo READY");
-    if control
-        .as_ref()
-        .is_ok_and(|o| emitted(&String::from_utf8_lossy(&o.stdout), "READY"))
-    {
-        return Some(env);
+    let control = CONTROL.get_or_init(|| match run_confined(&env, &unrestricted(), "echo READY") {
+        Ok(out) if out.stdout == b"READY\n" => Ok(()),
+        other => Err(format!("{other:?}")),
+    });
+    if let Err(why) = control {
+        skip(format_args!(
+            "this host cannot build a bwrap envelope: {why}"
+        ));
+        return None;
     }
-    let why = match control {
-        Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_string(),
-        Err(Unstarted::Refused(refusal)) => refusal.to_string(),
-        Err(Unstarted::Program(e)) => format!("the trampoline could not start /bin/sh: {e}"),
-        Err(Unstarted::Stopped(stop)) => format!("the control was stopped: {stop:?}"),
-    };
-    skip(format_args!(
-        "this host cannot build a bwrap envelope: {why}"
-    ));
-    None
+    Some(env)
+}
+
+/// [`live_wrapper`] on a kernel whose Landlock reaches `need`.
+fn live_landlock(need: Abi) -> Option<Wrapper<'static>> {
+    crate::test_helper::confinement::landlock_reaches(need.level())
+        .then(live_wrapper)
+        .flatten()
 }
 
 fn field<'a>(stdout: &'a str, key: &str) -> Option<&'a str> {

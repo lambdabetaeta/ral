@@ -597,27 +597,22 @@ mod tests {
         }
     }
 
-    /// Reject a shared warrant/report slot before either takes ownership.
-    #[test]
-    fn a_warrant_and_a_report_cannot_share_a_slot() {
-        let args = |a: &[&str]| a.iter().map(OsString::from).collect::<Vec<_>>();
-        let err = Slots::parse(&args(&["101", "101"])).expect_err("one slot twice");
-        assert_eq!(err, WarrantFailure::DuplicateSlot(101));
-        let both = Slots::parse(&args(&["101", "102"])).expect("two slots");
-        assert_eq!(both.argv()[1..], ["101", "102"]);
-    }
-
     #[cfg(target_os = "linux")]
     #[test]
-    fn payload_stream_slots_cannot_alias_each_other_or_the_warrant_or_report() {
+    fn no_two_owners_share_a_slot() {
         let fields = ["101", "102", "103", "104", "105"].map(OsString::from);
         let slots = Slots::parse(&fields).expect("five distinct owners");
         assert_eq!(slots.argv()[1..], ["101", "102", "103", "104", "105"]);
-        for target in 2..5 {
+        for target in 1..5 {
             for source in 0..target {
                 let mut aliased = fields.clone();
                 aliased[target] = fields[source].clone();
-                assert!(Slots::parse(&aliased).is_err(), "{aliased:?}");
+                let slot = 101 + i32::try_from(source).unwrap();
+                assert_eq!(
+                    Slots::parse(&aliased).unwrap_err(),
+                    WarrantFailure::DuplicateSlot(slot),
+                    "{aliased:?}"
+                );
             }
         }
     }

@@ -10,7 +10,7 @@ Deny-overrides is the fail-safe combining choice: where rules disagree the outco
 
 - `Evidence::permits` is `positive && !negative` (`core/src/authority/policy/lattice.rs`); `Table::meet` joins exclusions (`core/src/authority/policy/table.rs`).
 - `live_support` drops every file an exec or fs exclusion covers before the kernel sees it (`core/src/authority/sandbox/projection.rs`).
-- Pinned by `an_exclusion_beats_a_file_and_a_deeper_dir`, `a_stacked_deeper_allow_does_not_lift_an_exclusion` and `a_veto_beats_a_file_allow` (`core/src/authority/policy/exec.rs`).
+- Pinned by `an_exclusion_beats_every_allowance` (`core/src/authority/policy/exec.rs`).
 
 ## See also
 

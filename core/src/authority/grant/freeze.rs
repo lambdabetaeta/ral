@@ -650,6 +650,7 @@ fn path_dirs_in<W: Polar>(
 mod tests {
     use super::*;
     use crate::authority::policy::Extent;
+    #[cfg(windows)]
     use crate::host::test_support::with_var;
     use crate::host::test_support::with_vars_cleared;
     use crate::path::{Excluded, expand_path_prefix};
@@ -701,49 +702,6 @@ mod tests {
             .unwrap_err()
             .describe()
             .into_owned()
-    }
-
-    /// A refusal's fix rides as its hint, never in its message.
-    #[test]
-    fn a_refusal_keeps_its_hint_out_of_its_message() {
-        let refused = root_exclusion(&GrantSpelling::from_surface("/"));
-        assert!(!refused.to_string().contains("hint"), "{refused}");
-        assert_eq!(refused.reason.advice().len(), 1);
-        assert!(
-            refused.reason.advice()[0].contains("grant none"),
-            "{refused}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn path_entries_naming_the_world_are_refused() {
-        for (home, entry, what) in [
-            ("/h", "/", "the filesystem root"),
-            ("/h", "/h", "the home directory itself"),
-            ("/home/a", "/home", "an ancestor of the home directory"),
-        ] {
-            let path = format!("/usr/bin:{entry}");
-            let home = Home::of(home).unwrap();
-            let err = path_dirs_in::<Trace>(OsStr::new(&path), Some(&home)).unwrap_err();
-            assert_eq!(err.context(), Some(format!("PATH holds {entry}").as_str()));
-            assert_eq!(err.hints(), [Box::<str>::from("Is PATH set correctly?")]);
-            assert_eq!(err.reason.advice(), [] as [String; 0]);
-            assert_eq!(
-                err.reason,
-                grant_error(GrantFailure::WorldSelector {
-                    selector: Selector::Path,
-                    requested: entry.into(),
-                    relation: match what {
-                        "the filesystem root" => WorldRelation::Root,
-                        "the home directory itself" => WorldRelation::Home,
-                        _ => WorldRelation::AncestorOfHome,
-                    },
-                })
-                .reason
-            );
-            assert!(err.plain().contains("hint: Is PATH set correctly?"));
-        }
     }
 
     /// A drive root holds its whole drive, so it is refused home bound or not.
@@ -819,90 +777,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn a_homeless_path_is_refused_only_for_the_root() {
-        let dirs = path_dirs_in::<Trace>(OsStr::new("/usr/bin:/h"), None).unwrap();
-        let dirs: Vec<_> = dirs.iter().map(|d| d.written.as_str()).collect();
-        assert_eq!(dirs, ["/usr/bin", "/h"]);
-        assert!(path_dirs_in::<Trace>(OsStr::new("/usr/bin:/"), None).is_err());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_home_subdirectory_on_path_is_accepted() {
-        let home = Home::of("/h").unwrap();
-        let path = OsStr::new("/usr/bin:/h/bin:relative");
-        let dirs = path_dirs_in::<Trace>(path, Some(&home)).unwrap();
-        let dirs: Vec<_> = dirs.iter().map(|d| d.written.as_str()).collect();
-        assert_eq!(dirs, ["/usr/bin", "/h/bin"]);
-    }
-
-    #[test]
-    fn a_scratch_path_with_no_scratch_is_refused() {
-        let err = refusal(&PathBase::Scratch.path("."), &resolver_at("/h", "/cwd"));
-        assert!(err.contains("no scratch directory"), "{err}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn resolution_rejects_an_xdg_subpath_escaping_home() {
-        let err = refusal(
-            &xdg(XdgKind::Config, "../../../../etc"),
-            &resolver_at("/h", "/cwd"),
-        );
-        assert!(err.contains("outside HOME"), "{err}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn resolution_rejects_an_xdg_base_symlinked_out_of_home() {
-        let home = tempfile::tempdir().unwrap();
-        let link = home.path().join("link");
-        std::os::unix::fs::symlink("/etc", &link).unwrap();
-        let home_str = home.path().to_string_lossy().into_owned();
-        let err = with_var("XDG_DATA_HOME", Some(&link.to_string_lossy()), || {
-            refusal(&xdg(XdgKind::Data, "."), &resolver_at(&home_str, "/cwd"))
-        });
-        assert!(err.contains("outside HOME"), "{err}");
-        assert!(
-            err.contains("/etc"),
-            "the message must name where it lands: {err}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn resolution_accepts_an_xdg_base_under_a_symlinked_home() {
-        let home = tempfile::tempdir().unwrap();
-        let data = home.path().join("data");
-        std::fs::create_dir(&data).unwrap();
-        let home_str = home.path().to_string_lossy().into_owned();
-        with_var("XDG_DATA_HOME", Some(&data.to_string_lossy()), || {
-            let paths = resolved_paths(&[xdg(XdgKind::Data, ".")], &resolver_at(&home_str, "/cwd"))
-                .unwrap();
-            let [accepted] = &*paths else {
-                panic!("expected one resolved path: {paths:?}")
-            };
-            assert_eq!(
-                std::fs::canonicalize(accepted).unwrap(),
-                std::fs::canonicalize(&data).unwrap()
-            );
-        });
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn resolution_reads_xdg_from_the_overlay() {
-        let home = tempfile::tempdir().unwrap();
-        let (home, cfg) = (home.path().to_str().unwrap(), home.path().join("cfg"));
-        let cfg = cfg.to_str().unwrap();
-        let env = EnvVars::from_pairs([("HOME", home), ("XDG_CONFIG_HOME", cfg)]).unwrap();
-        let resolver = GrantResolver::at(env, cwd_at("/cwd"));
-        let paths = resolved_paths(&[xdg(XdgKind::Config, "probe")], &resolver).unwrap();
-        assert_eq!(paths, [format!("{cfg}/probe")]);
-    }
-
     #[cfg(windows)]
     #[test]
     fn resolution_accepts_xdg_under_a_drive_root_home() {
@@ -924,31 +798,6 @@ mod tests {
     fn a_drive_relative_home_is_refused() {
         let err = refusal(&PathBase::Home.path("."), &resolver_at(r"\", r"C:\cwd"));
         assert!(err.contains("relative"), "{err}");
-    }
-
-    /// `Path::join` on a rooted suffix discards the base, so a subpath that
-    /// leads with a separator must not name the root: it is refused, and the
-    /// run-time half of expansion still answers alike.
-    // Unix-only: Linux XDG defaults.
-    #[cfg(unix)]
-    #[test]
-    fn xdg_subpath_cannot_discard_its_base() {
-        with_var("XDG_CONFIG_HOME", None, || {
-            let resolver = resolver_at("/h", "/cwd");
-            let err = refusal(&xdg(XdgKind::Config, "/etc"), &resolver);
-            assert!(err.contains("absolute"), "{err}");
-            assert_eq!(
-                expand_path_prefix("xdg:config//etc", &resolver.env),
-                "/h/.config/etc"
-            );
-        });
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn cwd_dot_dot_leaves_the_working_directory() {
-        let paths = resolved_paths(&[cwd("../x")], &resolver_at("/h", "/work/proj")).unwrap();
-        assert_eq!(paths, vec!["/work/x".to_string()]);
     }
 
     /// Refused on every platform, judged lexically, so a profile fails alike
@@ -1051,35 +900,145 @@ mod tests {
         }
     }
 
-    /// The dead grant is `Ok(None)`: it loads and names no path.
+    /// Relative entries are skipped, and one that names the world refuses the
+    /// whole selector.
+    #[cfg(unix)]
     #[test]
-    fn a_foreign_rooted_absolute_is_dead_on_this_host() {
-        let foreign = if cfg!(windows) { "/x" } else { r"C:\x" };
-        assert!(
-            resolver_at("/h", "/cwd")
-                .resolve_path(&absolute(foreign))
-                .unwrap()
-                .is_none()
+    fn a_path_selector_keeps_its_absolute_entries_and_refuses_the_world() {
+        let select = |home: Option<&str>, path: &str| {
+            let home = home.map(|home| Home::of(home).unwrap());
+            path_dirs_in::<Trace>(OsStr::new(path), home.as_ref())
+        };
+        for (home, path, want) in [
+            (None, "/usr/bin:/h", ["/usr/bin", "/h"]),
+            (
+                Some("/h"),
+                "/usr/bin:/h/bin:relative",
+                ["/usr/bin", "/h/bin"],
+            ),
+        ] {
+            let dirs = select(home, path).unwrap();
+            let dirs: Vec<_> = dirs.iter().map(|d| d.written.as_str()).collect();
+            assert_eq!(dirs, want);
+        }
+        for (home, entry, relation) in [
+            (None, "/", WorldRelation::Root),
+            (Some("/h"), "/", WorldRelation::Root),
+            (Some("/h"), "/h", WorldRelation::Home),
+            (Some("/home/a"), "/home", WorldRelation::AncestorOfHome),
+        ] {
+            let refused = select(home, &format!("/usr/bin:{entry}")).unwrap_err();
+            let failure = GrantFailure::WorldSelector {
+                selector: Selector::Path,
+                requested: entry.into(),
+                relation,
+            };
+            assert_eq!(refused.reason, grant_error(failure).reason);
+            assert_eq!(refused.context(), Some(&*format!("PATH holds {entry}")));
+            assert_eq!(refused.hints(), [Box::from("Is PATH set correctly?")]);
+        }
+        let none = select(None, "relative").unwrap_err();
+        assert_eq!(
+            none.reason,
+            grant_error(GrantFailure::EmptyPathSelector).reason
         );
     }
 
-    fn refused_as<W: Polar>(path: &WrittenPath) -> String {
-        match resolver_at("/h", "/w")
-            .walked::<W>(path)
-            .and_then(|placed| placed.map(Placed::grant).transpose())
-        {
-            Err(e) => e.describe().into_owned(),
-            Ok(_) => panic!("{path:?} was not refused"),
+    /// An XDG path is judged by where it resolves, as the home is; the overlay
+    /// names its base.
+    #[cfg(unix)]
+    #[test]
+    fn an_xdg_path_resolves_within_the_home() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = crate::test_helper::Tree::lay(tmp.path(), ["/h/data/"]);
+        symlink(tree.path("/h"), tree.path("/home-link")).unwrap();
+        symlink("/etc", tree.path("/h/etc-link")).unwrap();
+        let resolve = |home, base: &str, sub| {
+            let pairs = [("HOME", tree.at(home)), ("XDG_DATA_HOME", tree.at(base))];
+            let resolver = GrantResolver::at(EnvVars::from_pairs(pairs).unwrap(), cwd_at("/cwd"));
+            resolver.resolve_path(&xdg(XdgKind::Data, sub))
+        };
+        for (home, base) in [("/h", "/h/data"), ("/home-link", "/h/data")] {
+            let probe = resolve(home, base, "probe").unwrap().unwrap();
+            assert_eq!(probe.as_str(), tree.at("/h/data/probe"));
+        }
+        for (base, sub) in [("/h/data", "../../etc"), ("/h/etc-link", "."), ("/", "x")] {
+            let refused = resolve("/h", base, sub).unwrap_err().plain();
+            assert!(refused.contains("outside HOME"), "{refused}");
+            assert!(refused.contains("XDG_DATA_HOME"), "{refused}");
+            let lands = base == "/h/etc-link";
+            assert!(
+                !lands || refused.contains("/etc"),
+                "where it lands: {refused}"
+            );
         }
     }
 
-    /// A foreign spelling that folds to `/` under host rules is classified
-    /// first, so it is dead and no root.
     #[cfg(unix)]
     #[test]
-    fn a_foreign_spelling_that_folds_to_the_root_is_dead_not_universal() {
-        for raw in ["//?/C:/../..", "//?/C:/..", r"\\?\C:\..\.."] {
-            let resolver = resolver_at("/h", "/w");
+    fn cwd_dot_dot_leaves_the_working_directory() {
+        let paths = resolved_paths(&[cwd("../x")], &resolver_at("/h", "/work/proj"));
+        assert_eq!(paths.unwrap(), ["/work/x"]);
+    }
+
+    /// The prefixes of run time are read under Windows rules on every host, so
+    /// a backslash ends an `xdg:` name and follows a `~` as a `/` does.
+    #[test]
+    fn a_written_path_is_refused_with_what_to_write_instead() {
+        for (path, needles) in [
+            (PathBase::Scratch.path("."), &["no scratch directory"][..]),
+            (absolute("//"), &["server and a share"]),
+            (absolute(r"\??\C:\x"), &["NT object-manager path"]),
+            (cwd(r"\??\C:\x"), &["NT object-manager path"]),
+            (absolute("~/x"), &["`home x"]),
+            (cwd("~/x"), &["`home x"]),
+            (cwd(r"~\x"), &["`home x"]),
+            (PathBase::Home.path("~"), &["`home ."]),
+            (absolute("xdg:config/x"), &["`xdg-config x"]),
+            (cwd("xdg:config/x"), &["`xdg-config x"]),
+            (cwd(r"xdg:config\x"), &["`xdg-config x"]),
+            (cwd("xdg:cofnig/x"), &["xdg:cofnig", "xdg-config"]),
+        ] {
+            let refused = refusal(&path, &resolver_at("/h", "/cwd"));
+            assert!(!refused.contains("names no drive"), "{path:?}: {refused}");
+            for needle in needles {
+                assert!(refused.contains(needle), "{path:?}: {needle}: {refused}");
+            }
+        }
+        let relative_home = refusal(&PathBase::Home.path("x"), &resolver_at("rel", "/cwd"));
+        assert!(relative_home.contains("relative"), "{relative_home}");
+    }
+
+    /// No home is a configuration error, whether it arrives as the absence
+    /// the readers report or as the empty binding `HOME=` gives.
+    #[test]
+    fn a_home_relative_path_without_a_home_is_refused() {
+        with_vars_cleared(&crate::host::HOME_VARS, || {
+            for env in [EnvVars::new(), EnvVars::from_pairs([("HOME", "")]).unwrap()] {
+                let resolver = GrantResolver::at(env, cwd_at("/cwd"));
+                for path in [PathBase::Home.path("x"), xdg(XdgKind::Config, "git")] {
+                    let refused = refusal(&path, &resolver);
+                    assert!(refused.contains("HOME is unset"), "{path:?}: {refused}");
+                }
+            }
+            for unexpanded in ["~/x", "xdg:config/git"] {
+                assert_eq!(expand_path_prefix(unexpanded, &EnvVars::new()), unexpanded);
+            }
+        });
+    }
+
+    /// Classified before any fold: a foreign spelling is the dead grant, which
+    /// loads and names no path, though host rules would fold it to `/`.
+    #[test]
+    fn a_foreign_absolute_spelling_is_dead_on_this_host() {
+        let foreign: &[&str] = if cfg!(windows) {
+            &["/x"]
+        } else {
+            &[r"C:\x", "//?/C:/..", "//?/C:/../..", r"\\?\C:\..\.."]
+        };
+        let resolver = resolver_at("/h", "/w");
+        for raw in foreign {
             assert!(
                 matches!(resolver.walked::<Trace>(&absolute(raw)), Ok(None)),
                 "{raw}"
@@ -1088,121 +1047,28 @@ mod tests {
                 matches!(resolver.walked::<Excluded>(&absolute(raw)), Ok(None)),
                 "{raw}"
             );
+            // A path the host holds has no other platform.
+            assert!(host_absolute(Path::new(raw)).is_err(), "{raw}");
         }
     }
 
-    #[test]
-    fn a_malformed_root_is_refused_before_any_fold() {
-        for refusal in [
-            refused_as::<Trace>(&absolute("//")),
-            refused_as::<Excluded>(&absolute("//")),
-        ] {
-            assert!(refusal.contains("server and a share"), "{refusal}");
-        }
-    }
-
-    #[test]
-    fn the_root_spelling_is_everywhere_on_every_host() {
-        let root = resolver_at("/h", "/w")
-            .walked::<Trace>(&absolute("/"))
-            .unwrap()
-            .unwrap();
-        assert_eq!(root.grant().unwrap().real, Extent::Everywhere);
-        assert!(refused_as::<Excluded>(&absolute("/")).contains("filesystem root"));
-        #[cfg(windows)]
-        assert!(matches!(
-            resolver_at("/h", "/w").walked::<Trace>(&absolute("/x")),
-            Ok(None)
-        ));
-    }
-
-    #[cfg(unix)]
     #[test]
     fn a_spelling_that_folds_to_the_root_is_the_root() {
-        for raw in ["/..", "/./"] {
-            let root = resolver_at("/h", "/w")
-                .walked::<Trace>(&absolute(raw))
+        let spellings: &[&str] = if cfg!(windows) {
+            &["/"]
+        } else {
+            &["/", "/..", "/./"]
+        };
+        let resolver = resolver_at("/h", "/w");
+        for raw in spellings {
+            let root = resolver.walked::<Trace>(&absolute(raw)).unwrap().unwrap();
+            assert_eq!(root.grant().unwrap().real, Extent::Everywhere, "{raw}");
+            let excluded = resolver
+                .walked::<Excluded>(&absolute(raw))
                 .unwrap()
                 .unwrap();
-            assert_eq!(root.grant().unwrap().real, Extent::Everywhere, "{raw}");
-            assert!(
-                refused_as::<Excluded>(&absolute(raw)).contains("filesystem root"),
-                "{raw}"
-            );
+            let refused = excluded.grant().unwrap_err();
+            assert!(refused.describe().contains("filesystem root"), "{refused}");
         }
-    }
-
-    /// A path the host holds has no other platform: where a payload would
-    /// be the dead grant, it is refused, never dropped.
-    #[test]
-    fn a_held_path_absolute_only_elsewhere_is_refused() {
-        let foreign = if cfg!(windows) { "/x" } else { r"C:\x" };
-        assert!(host_absolute(Path::new(foreign)).is_err());
-        assert!(host_absolute(Path::new(r"\x")).is_err());
-    }
-
-    /// Report an object-manager path as such under either base.
-    #[test]
-    fn an_object_manager_path_is_refused_as_such() {
-        let resolver = resolver_at("/h", "/cwd");
-        for path in [absolute(r"\??\C:\x"), cwd(r"\??\C:\x")] {
-            let err = refusal(&path, &resolver);
-            assert!(err.contains("NT object-manager path"), "{path:?}: {err}");
-            assert!(!err.contains("names no drive"), "{path:?}: {err}");
-        }
-    }
-
-    #[test]
-    fn runtime_prefixes_are_refused_in_written_paths() {
-        let resolver = resolver_at("/h", "/cwd");
-        for path in [absolute("~/x"), cwd("~/x"), PathBase::Home.path("~")] {
-            let err = refusal(&path, &resolver);
-            assert!(err.contains("`home x") || err.contains("`home ."), "{err}");
-        }
-        for path in [absolute("xdg:config/x"), cwd("xdg:config/x")] {
-            let err = refusal(&path, &resolver);
-            assert!(err.contains("`xdg-config x"), "{err}");
-        }
-    }
-
-    /// The grant rule reads a prefix under Windows rules on every host, so a
-    /// backslash ends the `xdg:` name and follows a `~` as a `/` does.
-    #[test]
-    fn a_backslash_run_time_prefix_is_refused_on_every_host() {
-        for (raw, want) in [(r"xdg:config\x", "`xdg-config x"), (r"~\x", "`home x")] {
-            let err = runtime_prefix(raw).unwrap_or_else(|| panic!("{raw} is not a prefix"));
-            assert!(err.describe().contains(want), "{raw}: {}", err.describe());
-        }
-    }
-
-    #[test]
-    fn an_unknown_xdg_prefix_is_refused_with_the_known_kinds() {
-        let err = refusal(&cwd("xdg:cofnig/x"), &resolver_at("/h", "/cwd"));
-        assert!(err.contains("xdg:cofnig"), "got {err}");
-        assert!(err.contains("xdg-config"), "should list known kinds: {err}");
-    }
-
-    #[test]
-    fn a_relative_home_is_refused() {
-        let err = refusal(&PathBase::Home.path("x"), &resolver_at("rel", "/cwd"));
-        assert!(err.contains("relative"), "{err}");
-    }
-
-    #[test]
-    fn resolution_rejects_home_relative_paths_without_home() {
-        let unbound = ["HOME", "USERPROFILE", "XDG_CONFIG_HOME"];
-        with_vars_cleared(&unbound, || {
-            let env = EnvVars::new();
-            let resolver = GrantResolver::at(env.clone(), cwd_at("/cwd"));
-            for path in [
-                PathBase::Home.path(".gitconfig"),
-                xdg(XdgKind::Config, "git"),
-            ] {
-                let err = refusal(&path, &resolver);
-                assert!(err.contains("HOME is unset"), "{path:?}: {err}");
-            }
-            assert_eq!(expand_path_prefix("~/.gitconfig", &env), "~/.gitconfig");
-            assert_eq!(expand_path_prefix("xdg:config/git", &env), "xdg:config/git");
-        });
     }
 }

@@ -9,7 +9,7 @@ The guard judges a head before the spawn; the kernel also judges what the child 
 ## Where
 
 - `ExecRules::for_kernel` and `KernelRules::with_support` (`core/src/authority/policy/exec.rs`); `SandboxProjection::of` joins live support and `ExecProjection::meet_read` combines the guest's two halves (`core/src/authority/sandbox/projection.rs`).
-- Pinned by `exec_projection_never_out_permits_the_guard`, a differential over adversarial two-layer stacks, and `sandbox_projection_does_not_leak_outer_raw_prefix` (`core/tests/integration/api/grants.rs`); on macOS by `mac_profile_runs_nothing_the_fs_does_not_read` and `mac_profile_admits_ral_only_where_the_policy_names_it` (`core/src/authority/sandbox/macos.rs`); for guests by `a_guest_launch_refuses_what_its_fs_excludes` (`core/src/authority/sandbox/linux/tests/exec.rs`).
+- Pinned by `exec_projection_never_out_permits_the_guard`, a differential over adversarial two-layer stacks, and `sandbox_projection_does_not_leak_outer_raw_prefix` (`core/tests/integration/api/grants.rs`); on macOS by `mac_profile_runs_nothing_the_fs_does_not_read` and `mac_profile_admits_ral_only_where_the_policy_names_it` (`core/src/authority/sandbox/macos.rs`); for guests by `a_guest_launch_refuses_what_its_exec_or_its_fs_excludes` (`core/src/authority/sandbox/linux/tests/exec.rs`).
 
 ## See also
 

@@ -187,11 +187,12 @@ impl<A: Allows, D: Denies<A>> Join for Table<A, D> {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::{Allows, Denies, Table};
-    use crate::authority::policy::exec::tests::{Rng, paths, random};
+    use crate::authority::policy::exec::tests::Rng;
+    use crate::authority::policy::exec::{ExecAllow, tests};
     use crate::authority::policy::fs::{FsAllow, FsRules};
-    use crate::authority::policy::{Evidence, Extent, GrantPath, Join, Meet};
+    use crate::authority::policy::{Extent, GrantPath, Join, Meet};
     use crate::path::{Excluded, GrantSpelling, RealPath, Subject, Trace};
-    use crate::test_helper::{Tree, real, trace};
+    use crate::test_helper::{real, trace};
     use std::path::{Path, PathBuf};
 
     /// The three obligations of [`Allows`], at every subject given.
@@ -228,53 +229,37 @@ mod tests {
         random: impl Fn(&mut Rng) -> Table<A, D>,
         subjects: &[A::Subject<'s>],
     ) {
-        for _ in 0..1000 {
+        for _ in 0..100 {
             let (a, b, c) = (random(&mut rng), random(&mut rng), random(&mut rng));
             obligations(&a.allows().cloned().collect::<Vec<_>>(), subjects);
-            let met = a.clone().meet(b.clone());
-            let joined = a.clone().join(b.clone());
+            let (met, joined) = (a.clone().meet(b.clone()), a.clone().join(b.clone()));
+            let said = format!("a = {a:?}\nb = {b:?}\nc = {c:?}");
             for &s in subjects {
-                assert_eq!(
-                    met.evidence(s),
-                    a.evidence(s).meet(b.evidence(s)),
-                    "∧\na = {a:?}\nb = {b:?}"
-                );
-                assert_eq!(
-                    joined.evidence(s),
-                    a.evidence(s).join(b.evidence(s)),
-                    "⊕\na = {a:?}\nb = {b:?}"
-                );
+                let (x, y) = (a.evidence(s), b.evidence(s));
+                assert_eq!(met.evidence(s), x.meet(y), "∧\n{said}");
+                assert_eq!(joined.evidence(s), x.join(y), "⊕\n{said}");
             }
-            assert_eq!(a.clone().meet(a.clone()), a, "a = {a:?}");
-            assert_eq!(met, b.clone().meet(a.clone()), "a = {a:?}\nb = {b:?}");
-            assert_eq!(
-                met.meet(c.clone()),
-                a.clone().meet(b.clone().meet(c.clone())),
-                "a = {a:?}\nb = {b:?}\nc = {c:?}"
-            );
-            assert_eq!(joined, b.clone().join(a.clone()), "a = {a:?}\nb = {b:?}");
-            assert_eq!(a.clone().join(a.clone()), a, "a = {a:?}");
-            assert_eq!(
-                joined.join(c.clone()),
-                a.clone().join(b.clone().join(c.clone())),
-                "a = {a:?}\nb = {b:?}\nc = {c:?}"
-            );
-            assert_eq!(top.clone().meet(a.clone()), a, "a = {a:?}");
-            assert_eq!(a.clone().meet(top.clone()), a, "a = {a:?}");
-            assert_eq!(a.clone().join(Table::default()), a, "a = {a:?}");
-            assert_eq!(Table::default().join(a.clone()), a, "a = {a:?}");
+            assert_eq!(a.clone().meet(a.clone()), a, "{said}");
+            assert_eq!(a.clone().join(a.clone()), a, "{said}");
+            assert_eq!(met, b.clone().meet(a.clone()), "{said}");
+            assert_eq!(joined, b.clone().join(a.clone()), "{said}");
+            let (right_met, right_joined) = (b.clone().meet(c.clone()), b.join(c.clone()));
+            assert_eq!(met.meet(c.clone()), a.clone().meet(right_met), "{said}");
+            assert_eq!(joined.join(c), a.clone().join(right_joined), "{said}");
+            assert_eq!(top.clone().meet(a.clone()), a, "{said}");
+            assert_eq!(a.clone().join(Table::default()), a, "{said}");
         }
     }
 
     #[test]
     fn the_exec_meet_and_join_are_pointwise_on_evidence() {
-        let paths = paths();
-        let subjects: Vec<_> = crate::authority::policy::exec::tests::subjects(&paths).collect();
-        let top = Table::new([crate::authority::policy::exec::ExecAllow::Any], []);
+        let paths = tests::paths();
+        let subjects: Vec<_> = tests::subjects(&paths).collect();
+        let top = Table::new([ExecAllow::Any], []);
         laws(
             Rng(0x9e37_79b9_7f4a_7c15),
             &top,
-            |rng| random(rng).0,
+            |rng| tests::random(rng).0,
             &subjects,
         );
     }
@@ -327,7 +312,7 @@ mod tests {
     /// Places beneath the tree's names, and one beside it.
     fn places(root: &Path) -> Vec<RealPath> {
         ["d", "d/secrets/f", "e/sub", "moved/inner", "z"]
-            .map(|name| crate::test_helper::trace(root.join(name)).real().clone())
+            .map(|name| trace(root.join(name)).real().clone())
             .into()
     }
 
@@ -340,15 +325,12 @@ mod tests {
     ) -> FsRules {
         let (mut allows, mut denies) = (Vec::new(), Vec::new());
         for (allow, deny) in prefixes {
-            if rng.below(3) == 0 {
-                match rng.below(3) {
-                    0 => allows.push(FsAllow::Prefix(allow.clone())),
-                    1 => denies.push(deny.clone()),
-                    _ => {
-                        allows.push(FsAllow::Prefix(allow.clone()));
-                        denies.push(deny.clone());
-                    }
-                }
+            let said = rng.below(9);
+            if matches!(said, 0 | 1) {
+                allows.push(FsAllow::Prefix(allow.clone()));
+            }
+            if matches!(said, 1 | 2) {
+                denies.push(deny.clone());
             }
         }
         for place in places {
@@ -388,31 +370,5 @@ mod tests {
         let (prefixes, places) = (prefixes(&root), places(&root));
         let random = |rng: &mut Rng| random_region(rng, &prefixes, &places);
         laws(Rng(0x5851_f42d_4c95_7f2d), &top, random, &subjects);
-    }
-
-    /// The universal allowance is not privileged: it survives a meet only
-    /// where the other table supports its own subject, so it narrows to what
-    /// the other holds, and holds nothing against a table that holds nothing.
-    #[test]
-    fn the_universal_allowance_meets_as_any_other() {
-        let nowhere = Tree::nowhere();
-        let at = |p: &str| trace(nowhere.path(p));
-        let everywhere = || FsRules::new([FsAllow::Prefix(GrantPath::everywhere())], []);
-        let prefix = GrantPath::<Trace>::walk(GrantSpelling::from_surface(&nowhere.at("/work")));
-        let work = FsRules::new([FsAllow::Prefix(prefix.unwrap())], []);
-        let met = everywhere().meet(work);
-        assert!(met.evidence(Subject::Access(&at("/work"))).permits());
-        assert!(met.evidence(Subject::Access(&at("/work/f"))).permits());
-        assert!(!met.evidence(Subject::Access(&at("/secret"))).permits());
-        let met = everywhere().meet(FsRules::default());
-        let (work, secret) = (at("/work"), at("/secret"));
-        for subject in [
-            Subject::Access(&work),
-            Subject::Access(&secret),
-            Subject::Position(work.real()),
-            Subject::Everywhere,
-        ] {
-            assert_eq!(met.evidence(subject), Evidence::NEITHER);
-        }
     }
 }

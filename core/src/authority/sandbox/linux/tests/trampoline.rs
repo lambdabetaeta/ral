@@ -30,8 +30,7 @@ fn unlinked(pin: &Pinned) -> bool {
 /// Bind a pin at its current name; skip the bind if it has been unlinked.
 #[test]
 fn a_pin_is_locked_at_its_current_name_and_nowhere_once_unlinked() {
-    let dir = workdir("pin-names");
-    let dir = std::fs::canonicalize(&dir).expect("the work dir is real");
+    let (_tmp, dir) = tmp();
     let (pinned_at, moved) = (dir.join("pinned"), dir.join("moved"));
     std::fs::write(&pinned_at, "x").unwrap();
     let pin = Pinned::open(pinned_at.clone()).expect("the file pins");
@@ -49,7 +48,6 @@ fn a_pin_is_locked_at_its_current_name_and_nowhere_once_unlinked() {
             "an unlinked pin binds nothing"
         );
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A copy of this test binary in `dir`, pinned as a trampoline.
@@ -122,10 +120,10 @@ fn run_trampoline(
 #[test]
 fn a_trampoline_swapped_by_rename_still_runs_the_pinned_bytes() {
     let policy = unrestricted();
-    let Some(env) = live_wrapper(&policy) else {
+    let Some(env) = live_wrapper() else {
         return;
     };
-    let dir = workdir("trampoline-swap");
+    let (_tmp, dir) = tmp();
     let (_, own) = swapped_trampoline(&dir);
     if unlinked(&own) {
         let out =
@@ -137,7 +135,6 @@ fn a_trampoline_swapped_by_rename_still_runs_the_pinned_bytes() {
         assert!(emitted(&stdout, "READY"), "{stdout} {stderr}");
         assert!(!stdout.contains("IMPOSTOR"), "the name ran: {stdout}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A bundled tool inherits the pinned trampoline image. After replacement,
@@ -150,10 +147,10 @@ fn a_trampoline_swapped_by_rename_still_runs_the_pinned_bytes() {
 #[test]
 fn the_trampoline_inside_is_the_pinned_inode() {
     let policy = unrestricted();
-    let Some(env) = live_wrapper(&policy) else {
+    let Some(env) = live_wrapper() else {
         return;
     };
-    let dir = workdir("trampoline-exe");
+    let (_tmp, dir) = tmp();
     let (copy, own) = swapped_trampoline(&dir);
     if unlinked(&own) {
         let readlink = admitted(Program::Tool("readlink"));
@@ -172,20 +169,20 @@ fn the_trampoline_inside_is_the_pinned_inode() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Within a writable prefix, the pinned trampoline resists writes, links,
 /// renames and removal; a sibling stays writable.
 #[test]
 fn a_pinned_binary_inside_a_writable_prefix_is_locked() {
-    let dir = workdir("pin-locked");
-    let dir = std::fs::canonicalize(&dir).expect("the work dir is real");
+    use std::os::unix::fs::MetadataExt;
+    let (_tmp, dir) = tmp();
     let policy = deny_within(&dir, &[]);
-    let Some(env) = live_wrapper(&policy) else {
+    let Some(env) = live_wrapper() else {
         return;
     };
     let (ral, own) = pinned_copy(&dir);
+    let before = std::fs::metadata(&ral).unwrap();
     let script = format!(
         "cd '{dir}'\n\
          printf x > ral && echo WRITE-DONE\n\
@@ -204,10 +201,7 @@ fn a_pinned_binary_inside_a_writable_prefix_is_locked() {
     for refused in ["WRITE-DONE", "LINK-DONE", "RENAME-DONE", "UNLINK-DONE"] {
         assert!(!emitted(&stdout, refused), "{refused}: {stdout} {stderr}");
     }
-    let exe = std::env::current_exe().expect("own path");
-    assert!(
-        std::fs::read(&ral).expect("still there") == std::fs::read(exe).expect("read self"),
-        "the pinned bytes changed on the host"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
+    let after = std::fs::metadata(&ral).expect("still there");
+    assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+    assert_eq!((after.ino(), after.len()), (before.ino(), before.len()));
 }
