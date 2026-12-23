@@ -672,7 +672,8 @@ fn a_stronger_cause_mid_teardown_sends_its_own_signal_once() {
 // ── Publication after a reader-gone cut ──────────────────────────────
 
 /// Only the producer reads the checkpoint on fd 3 before G;
-/// only its stderr holder reads after S.
+/// only its stderr holder reads after S. An `echo` of its own process writes
+/// late: bash 3.2 keeps what its `printf` could not write, and sends it to fd 3.
 #[cfg(unix)]
 const CUT_FIXTURE: &str = r"
 set -e
@@ -683,7 +684,7 @@ IFS= read -r go <&3
     exec >/dev/null
     IFS= read -r release <&3
     trap '' PIPE
-    if printf late >&2 2>/dev/null; then printf W >&3; else printf H >&3; fi
+    if /bin/echo late >&2 2>/dev/null; then printf W >&3; else printf H >&3; fi
 ) &
 printf 'suffix\n' >&2
 printf S >&3

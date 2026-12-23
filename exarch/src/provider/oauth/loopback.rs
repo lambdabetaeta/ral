@@ -185,13 +185,17 @@ fn receive_from<S: Read + Write>(
                 Progress::Line(line) => {
                     let (status, result) = parse_request(&line, expected_state);
                     connection.respond(status, (now + policy.response).min(deadline));
-                    if let Some(result) = result {
+                    // Written now: after a late wake its deadline would have passed.
+                    let written = connection.advance(now, policy.line_bytes);
+                    let unsent = matches!(written, Progress::Pending).then_some(connection);
+                    if result.is_some() {
                         // Once settled, only the acknowledgement may delay returning.
-                        settled = Some(result);
-                        pending.clear();
-                        pending.push(connection);
+                        settled = result;
+                        pending = Vec::from_iter(unsent);
                         break;
                     }
+                    pending.extend(unsent);
+                    continue;
                 }
             }
             pending.push(connection);

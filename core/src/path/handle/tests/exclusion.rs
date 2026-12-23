@@ -319,13 +319,16 @@ fn rehold_refuses_a_spliced_ancestor_symlink() {
     }
 }
 
-/// A held object's other hard links are not where it is.
+/// A held object's other hard links are not where it is. macOS may name an
+/// object that has several by any of them.
 #[test]
 fn current_follows_a_held_file_until_its_name_is_unlinked() {
     let (dir, excluded) = secret();
     assert_eq!(current(&excluded), Some(dir.join("d/secret")));
     assert_eq!(excluded.positions(), [named(&excluded).real().clone()]);
-    hard_link(&dir, "d/secret", "h");
+    if !cfg!(target_os = "macos") {
+        hard_link(&dir, "d/secret", "h");
+    }
     for (from, to) in [("d/secret", "d/x"), ("d/x", "elsewhere/x")] {
         dir.rename(from, to);
         assert_eq!(current(&excluded), Some(dir.join(to)));
@@ -336,6 +339,14 @@ fn current_follows_a_held_file_until_its_name_is_unlinked() {
         assert!(positions.contains(&&*dir.join(to)));
     }
     std::fs::remove_file(dir.join("elsewhere/x")).unwrap();
+    assert_eq!(current(&excluded), None);
+}
+
+#[test]
+fn current_finds_no_hard_link_once_the_held_name_is_unlinked() {
+    let (dir, excluded) = secret();
+    hard_link(&dir, "d/secret", "elsewhere/h");
+    std::fs::remove_file(dir.join("d/secret")).unwrap();
     assert_eq!(current(&excluded), None);
 }
 

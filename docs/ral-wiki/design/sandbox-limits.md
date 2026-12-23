@@ -28,6 +28,7 @@
 
 ## macOS
 
+- **An object with several hard links is rendered under whichever of them the kernel names.** `F_GETPATH` may answer any link, so a denied file that is hard-linked and then moved can be read by a spawned program at its new name. ral's own check is by identity and holds ([[internals/holding-a-deny|holding-a-deny]]).
 - **Seatbelt judges names, not objects.** It matches `literal`, `subpath` and `regex` under canonical caseless equivalence on every volume, allows included, so on a case-sensitive volume an allow on `Work` also admits a distinct `work` to a child. On an OpenZFS volume a child can create an absent denied name spelled with `ı` or a compatibility form ([[internals/name-identity|name-identity]], [[internals/seatbelt-profile|seatbelt-profile]]).
 - **A confined child reads every same-uid process's argv and exec-time environment** through `sysctl` `KERN_PROCARGS2`. Denying `sysctl-read` or `process-info*` does not block it, so no profile rule closes it; only another uid or a VM would. A process holding secrets erases them from its launch bytes.
 - **The walk opens a special file by name.** macOS cannot hold a FIFO, socket or device without opening it, so the walk states it and opens it under the held directory. A process that may rename there can put a FIFO at the name in between, and the event-only open is that FIFO's reader for the instant before the identity check refuses it.

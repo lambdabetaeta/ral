@@ -55,8 +55,8 @@ fn sigint_ends_a_pipeline_whatever_its_stages_are_blocked_in() {
         "/bin/echo start | sh -c ': > READY; exec sleep 60'",
         // A ral stage reading a live upstream that never writes ...
         "sleep 60 | !{ touch READY; from-line; return () }",
-        // ... and one writing to an edge the first line has all but filled.
-        "let big = repeat 60 !{repeat 1000 x}; !{ echo $big; touch READY; echo $big; echo $big } | sleep 60",
+        // ... and one writing more than an edge holds.
+        "let big = repeat 60 !{repeat 1000 x}; !{ touch READY; echo $big; echo $big } | sleep 60",
     ] {
         let out = strike(script, || ());
         assert_eq!(out.status, SIGINT_STATUS, "{script}: {out:?}");

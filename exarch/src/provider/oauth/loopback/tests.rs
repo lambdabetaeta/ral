@@ -223,7 +223,7 @@ fn a_peer_that_never_takes_its_acknowledgement_cannot_lose_the_callback() {
 
 #[test]
 fn a_listener_answers_strays_and_the_callback_over_real_sockets() {
-    let listener = bind(&["not-an-address", "127.0.0.1:0"]).unwrap();
+    let listener = &bind(&["not-an-address", "127.0.0.1:0"]).unwrap();
     let addr = listener.local_addr().unwrap();
     let request = |line: &[u8]| {
         let mut stream = TcpStream::connect(addr).unwrap();
@@ -234,7 +234,14 @@ fn a_listener_answers_strays_and_the_callback_over_real_sockets() {
         page
     };
     let callback = std::thread::scope(|scope| {
-        let flow = scope.spawn(|| accept_callback(&listener, "expected", &Arc::default()));
+        // It wakes too late to write before the response's deadline.
+        let policy = Policy {
+            flow: TEST_POLICY.flow,
+            poll: 2 * POLICY.response,
+            ..POLICY
+        };
+        let flow =
+            scope.spawn(move || receive(listener, "expected", &AtomicBool::new(false), policy));
         assert!(request(b"GET /favicon.ico HTTP/1.1\r\n").starts_with("HTTP/1.1 404"));
         assert!(request(GOOD).starts_with("HTTP/1.1 200"));
         flow.join().unwrap()

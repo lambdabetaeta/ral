@@ -179,7 +179,8 @@ mod lookup {
         set_mode(&tmp.path().join("plain"), 0o644);
         std::os::unix::fs::symlink("loop", tmp.path().join("loop")).unwrap();
         let mut shell = shell_in(tmp.path());
-        let looping = crate::text::quote_native(tmp.path().join("loop").as_os_str());
+        let looping = real(tmp.path()).as_path().join("loop");
+        let looping = crate::text::quote_native(looping.as_os_str());
         let cycle = crate::fact::IoLeaf::Path(crate::fact::PathIoLeaf::Loop(Some(looping)));
         let cycle = Unrunnable::Io(Box::new(crate::fact::IoCause::new(cycle)));
         for (shown, why, code) in [
