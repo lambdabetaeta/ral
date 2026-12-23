@@ -359,6 +359,7 @@ fn assert_same_context(live: &Context, scanned: &Context, when: &str) {
     assert_eq!(live.system(), scanned.system(), "{when}");
     assert_eq!(live.history_bytes(), scanned.history_bytes(), "{when}");
     assert_eq!(live.in_flight(), scanned.in_flight(), "{when}");
+    assert_eq!(live.answered_at(), scanned.answered_at(), "{when}");
     assert!(
         live.pending_calls().eq(scanned.pending_calls()),
         "calls {when}"

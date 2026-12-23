@@ -15,6 +15,8 @@ pub(crate) struct Request<'a> {
     pub transcript: &'a [ChatMessage],
     pub tools: Toolset,
     pub search: bool,
+    /// Whether a Claude's cache is asked to keep this for an hour, not five minutes.
+    pub lasting: bool,
 }
 
 /// Per-selection reasoning and sampling controls. A `None` field sends no
@@ -137,15 +139,18 @@ impl PartialEq for Tuning {
 }
 
 /// `OpenRouter`'s own fields: `via`'s upstreams in order and no others, and for
-/// a Claude the cache mark, which genai can't put on a message there
+/// a Claude the cache mark, `lasting` or not, which genai can't put on a message there
 /// (<https://openrouter.ai/docs/features/prompt-caching>).
-fn router_body(selected: &Selected) -> serde_json::Value {
+fn router_body(selected: &Selected, lasting: bool) -> serde_json::Value {
     let mut body = serde_json::json!({});
     if let Some(via) = &selected.via {
         body["provider"] = serde_json::json!({ "order": via.tags(), "allow_fallbacks": false });
     }
     if is_claude(&selected.model) {
         body["cache_control"] = serde_json::json!({ "type": "ephemeral" });
+        if lasting {
+            body["cache_control"]["ttl"] = "1h".into();
+        }
     }
     body
 }
@@ -159,6 +164,7 @@ pub(super) fn complete_options(
     adapter: AdapterKind,
     routes: bool,
     selected: &Selected,
+    lasting: bool,
 ) -> ChatOptions {
     let mut options = ChatOptions::default()
         .with_capture_usage(true)
@@ -186,7 +192,7 @@ pub(super) fn complete_options(
         options = options.with_top_p(top_p);
     }
     if routes {
-        options = options.with_extra_body(router_body(selected));
+        options = options.with_extra_body(router_body(selected, lasting));
     }
     options
 }
@@ -246,7 +252,7 @@ mod tests {
             max_tokens: Some(731),
             ..Selected::for_test("m")
         };
-        let options = complete_options("cache", AdapterKind::OpenAI, true, &selected);
+        let options = complete_options("cache", AdapterKind::OpenAI, true, &selected, false);
         assert_eq!(options.max_tokens, Some(731));
         assert_eq!(
             options.extra_body,
@@ -263,7 +269,10 @@ mod tests {
         let mut account = Account::built_in("openrouter");
         account.service.endpoint = format!("{}/v1/", peer.url);
         for (model, mark) in [
-            ("anthropic/claude-opus-5.6", json!({"type": "ephemeral"})),
+            (
+                "anthropic/claude-opus-5.6",
+                json!({"type": "ephemeral", "ttl": "1h"}),
+            ),
             ("qwen/qwen3-max", json!(null)),
         ] {
             peer.reply(400, "{}");

@@ -53,6 +53,7 @@ pub(crate) fn greet(provider: &Provider, on_retry: &dyn Fn()) -> ProviderError {
         transcript: &[ChatMessage::user("hello")],
         tools: Toolset::default(),
         search: false,
+        lasting: true,
     };
     let mut on_delta = |delta: Delta<'_>| {
         if matches!(delta, Delta::Retry(_)) {

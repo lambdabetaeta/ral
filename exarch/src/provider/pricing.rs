@@ -24,10 +24,13 @@ pub struct ModelPricing {
     pub output: f64,
     pub cache_read: f64,
     pub cache_write: f64,
+    /// For an entry that lives an hour.
+    pub cache_write_1h: f64,
 }
 
 impl ModelPricing {
-    /// Cost of one turn from the four counts genai surfaces.  genai reports
+    /// Cost of one turn from the counts genai surfaces, `hourly` being part of
+    /// `cache_creation`.  genai reports
     /// `prompt_tokens` as the *sum* of uncached, cache-creation and cache-read
     /// tokens, so the two cache counts come off `input` before it bills at the
     /// base rate; a provider that never caches passes zeros and the uncached
@@ -43,6 +46,7 @@ impl ModelPricing {
         input: u64,
         output: u64,
         cache_creation: u64,
+        hourly: u64,
         cache_read: u64,
     ) -> Option<f64> {
         let uncached_input = input
@@ -52,6 +56,12 @@ impl ModelPricing {
             self.cache_write
         } else {
             self.input
+        };
+        // Twice the input rate is what Anthropic asks.
+        let hour = if self.cache_write_1h > 0.0 {
+            self.cache_write_1h
+        } else {
+            self.input * 2.0
         };
         let cr = if self.cache_read > 0.0 {
             self.cache_read
@@ -64,9 +74,12 @@ impl ModelPricing {
         )]
         let cost = (uncached_input as f64).mul_add(
             self.input,
-            (cache_creation as f64).mul_add(
+            (cache_creation.saturating_sub(hourly) as f64).mul_add(
                 cw,
-                (cache_read as f64).mul_add(cr, output as f64 * self.output),
+                (hourly as f64).mul_add(
+                    hour,
+                    (cache_read as f64).mul_add(cr, output as f64 * self.output),
+                ),
             ),
         );
         // A log line holds no non-finite number; such a cost is unpriced.
@@ -184,6 +197,7 @@ fn deepseek_price(model: &str) -> Option<ModelPricing> {
         cache_read: rates.cache_read * per_token,
         // No cache-write charge: a cache miss is plain input.
         cache_write: 0.0,
+        cache_write_1h: 0.0,
     })
 }
 
@@ -241,6 +255,7 @@ fn build_snapshot(data: Vec<ModelEntry>) -> Snapshot {
             completion,
             input_cache_read,
             input_cache_write,
+            input_cache_write_1h,
         } = entry.pricing;
         let cache_rate = |rate: Option<String>| rate.as_deref().and_then(parse_price);
         // Without both base rates the model is a miss, for a free one states `0`.
@@ -250,6 +265,7 @@ fn build_snapshot(data: Vec<ModelEntry>) -> Snapshot {
                 output,
                 cache_read: cache_rate(input_cache_read).unwrap_or_default(),
                 cache_write: cache_rate(input_cache_write).unwrap_or_default(),
+                cache_write_1h: cache_rate(input_cache_write_1h).unwrap_or_default(),
             };
             prices.insert(entry.id.clone(), rates);
         }
@@ -355,6 +371,8 @@ struct Pricing {
     input_cache_read: Option<String>,
     #[serde(default)]
     input_cache_write: Option<String>,
+    #[serde(default)]
+    input_cache_write_1h: Option<String>,
 }
 
 #[cfg(test)]
@@ -377,7 +395,7 @@ mod tests {
                 (Account::declared("local"), false),
             ] {
                 let raw = genai::chat::Usage::default();
-                let usage = usage_from("m", &raw, account.service.billing);
+                let usage = usage_from("m", &raw, account.service.billing, false);
                 assert_eq!(usage.unpriced == 0, priced, "{}", account.id);
             }
         });
@@ -398,21 +416,43 @@ mod tests {
         assert!(listing.data[1].pricing.input_cache_read.is_some());
     }
 
-    /// 1000 input tokens, of which 300 wrote the cache and 500 read it; a cache
-    /// rate the listing omits is the input rate, never nothing.
+    /// 1000 input tokens, of which 300 wrote the cache, some for an hour, and 500
+    /// read it. A rate the listing omits is the input rate, twice it for an hour,
+    /// never nothing.
     #[test]
     fn cache_tokens_bill_at_their_own_rate_or_as_input() {
-        for (cache_write, cache_read, expected) in [
-            (18.75e-6, 1.5e-6, 0.003 + 0.005_625 + 0.000_75 + 0.0075),
-            (0.0, 0.0, 0.015 + 0.0075),
+        for (cache_write, cache_write_1h, cache_read, hourly, expected) in [
+            (
+                18.75e-6,
+                30e-6,
+                1.5e-6,
+                0,
+                0.003 + 0.005_625 + 0.000_75 + 0.0075,
+            ),
+            (
+                18.75e-6,
+                31e-6,
+                1.5e-6,
+                300,
+                0.003 + 0.0093 + 0.000_75 + 0.0075,
+            ),
+            (
+                18.75e-6,
+                0.0,
+                1.5e-6,
+                100,
+                0.003 + 0.00675 + 0.000_75 + 0.0075,
+            ),
+            (0.0, 0.0, 0.0, 0, 0.015 + 0.0075),
         ] {
             let pricing = ModelPricing {
                 input: 15e-6,
                 output: 75e-6,
                 cache_read,
                 cache_write,
+                cache_write_1h,
             };
-            let dollars = pricing.dollars(1000, 100, 300, 500).unwrap();
+            let dollars = pricing.dollars(1000, 100, 300, hourly, 500).unwrap();
             assert!((dollars - expected).abs() < 1e-12, "{dollars}");
         }
     }
@@ -436,7 +476,7 @@ mod tests {
             let snapshot = build_snapshot(listing.data);
             let priced = snapshot.prices.get("m");
             assert_eq!(
-                priced.and_then(|p| p.dollars(1000, 0, 0, 0)),
+                priced.and_then(|p| p.dollars(1000, 0, 0, 0, 0)),
                 cost,
                 "{rate}"
             );

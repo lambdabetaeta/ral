@@ -1,5 +1,6 @@
-use super::judge::{Nudge, Reading, Step, Told, cache_lost, judge};
+use super::judge::{Nudge, Reading, Step, Told, judge, outlived, same_cache};
 use crate::provider::Selected;
+use std::time::Duration;
 
 mod disk;
 
@@ -8,14 +9,13 @@ fn reading(window: Option<u64>, used: u64) -> Reading {
         window: Reading::assumed_window(window),
         used,
         folded: None,
-        lost: false,
         turn: 1,
         tools: true,
     }
 }
 
 fn step(reading: Reading) -> Step {
-    judge(reading, Told::default()).0
+    judge(reading, false, Told::default()).0
 }
 
 fn first(brink: bool) -> Step {
@@ -81,7 +81,7 @@ fn what_was_nudged_is_remembered_until_the_context_falls_below_the_mark() {
         (100_000, 32, Step::Rest),
         (190_000, 33, first(true)),
     ] {
-        let (step, next) = judge(at(used, turn), told);
+        let (step, next) = judge(at(used, turn), false, told);
         assert_eq!(step, expected, "turn {turn}");
         told = next;
     }
@@ -95,22 +95,35 @@ fn without_tools_nothing_is_said_and_a_lost_cache_folds_what_waits() {
     };
     assert_eq!(step(chat(170_000)), Step::Rest);
     assert_eq!(step(chat(190_000)), Step::Copy);
-    let lost = |folded| Reading {
-        lost: true,
-        folded,
-        ..reading(Some(200_000), 100)
-    };
-    assert_eq!(step(lost(Some(50))), Step::Fold);
-    assert_eq!(step(lost(None)), Step::Rest);
+    for (lost, folded, expected) in [
+        (true, Some(50), Step::Fold),
+        (true, None, Step::Rest),
+        (false, Some(50), Step::Rest),
+    ] {
+        let reading = Reading {
+            folded,
+            ..reading(Some(200_000), 100)
+        };
+        assert_eq!(judge(reading, lost, Told::default()).0, expected);
+    }
 }
 
 #[test]
-fn the_cache_is_lost_with_the_account_model_route_or_effort() {
+fn a_cache_is_lost_with_the_selection_or_by_its_age() {
     let last = Selected::for_test("a");
-    assert!(!cache_lost(None, &last));
-    assert!(!cache_lost(Some(&last), &last));
+    assert!(same_cache(&last, &last));
     let mut other = last.clone();
     other.account.push('x');
-    assert!(cache_lost(Some(&last), &other));
-    assert!(cache_lost(Some(&last), &Selected::for_test("b")));
+    assert!(!same_cache(&last, &other));
+    assert!(!same_cache(&last, &Selected::for_test("b")));
+
+    let life = Duration::from_mins(5);
+    for (now, gone) in [
+        (999, true),
+        (1_000, false),
+        (301_000, false),
+        (301_001, true),
+    ] {
+        assert_eq!(outlived(1_000, now, life), gone, "{now}");
+    }
 }

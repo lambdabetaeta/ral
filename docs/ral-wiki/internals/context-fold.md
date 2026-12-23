@@ -46,10 +46,12 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Tree::gisted
 
 | | |
 |---|---|
-| the provider's cache is lost: the last answered request went under another account, model, route or effort | fold what waits |
+| the provider's cache is lost: the last answered request went under another account, model, route or effort, or longer ago than `Provider::cache_life` | fold what waits |
 | past the *mark*, four fifths of the window | fold if that leaves less than 30%; else nudge, and remind every five turns |
 | past the *brink*, a twentieth before the end and at least 16K tokens | fold if that leaves less than half; else nudge at once, twice at most; then copy |
 
+- The time of the last answered request is the stamp of the newest reply's record, so a resume within the cache's life keeps it. The clock is read when a request is about to be sent, never in replay; one that went back counts as a cache lost.
+- A conversing agent asks a Claude's service to keep the cache for an hour, since it may rest between its requests; one that returns asks for five minutes. All marks of a request agree.
 - In a small window the brink comes first, and is then the only line. An excursion ends once the context is below both.
 - The nudge is two messages: a notice with the figures, the aim of a fifth of the window and the rules, and a relayed table that quotes prompts. The table (`Context::outline`) has a row to each prompt with all that followed it, small neighbours sharing one, parts under a row of more than 20 things, and a line above the newest part that fits into the aim. It shows recorded gists, so an agent is not asked for them twice.
 - Past the brink one gist over everything is enough: where a stretch of the agent's would open into more than 20 things, exarch puts copied gists under it, in the same row of the record, and says so.

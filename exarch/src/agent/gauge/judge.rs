@@ -3,6 +3,7 @@
 
 use crate::provider::Selected;
 use genai::chat::ReasoningEffort;
+use std::time::Duration;
 
 /// The window assumed of a model whose own is unknown, until a refusal teaches
 /// it: the smallest that is common.
@@ -22,8 +23,6 @@ pub(crate) struct Reading {
     pub used: u64,
     /// What a fold of the waiting gists would leave; `None` if none waits.
     pub folded: Option<u64>,
-    /// Whether the provider will have to read the whole request anew.
-    pub lost: bool,
     /// The newest turn.
     pub turn: u64,
     /// Whether the agent holds a tool to give gists with.
@@ -81,13 +80,13 @@ pub(crate) struct Nudge {
     pub first: bool,
 }
 
-/// What to do, and what will then have been told.
-pub(crate) fn judge(reading: Reading, told: Told) -> (Step, Told) {
+/// What to do, and what will then have been told. `lost` says that the provider
+/// has to read the whole request anew.
+pub(crate) fn judge(reading: Reading, lost: bool, told: Told) -> (Step, Told) {
     let Reading {
         window,
         used,
         folded,
-        lost,
         turn,
         tools,
     } = reading;
@@ -124,15 +123,21 @@ pub(crate) fn judge(reading: Reading, told: Told) -> (Step, Told) {
     }
 }
 
-/// Whether the provider's cache of the request last answered is lost to one
-/// sent under `next`. With none answered there is nothing to tell by.
-pub(crate) fn cache_lost(answered: Option<&Selected>, next: &Selected) -> bool {
-    fn cache(of: &Selected) -> impl PartialEq + '_ {
+/// Whether a provider keeps one cache for requests under either selection.
+pub(crate) fn same_cache(one: &Selected, other: &Selected) -> bool {
+    fn key(of: &Selected) -> impl PartialEq + '_ {
         let effort = of.tuning.effort.as_ref();
         let effort = effort.map(ReasoningEffort::variant_name);
         (&of.service, &of.account, &of.model, &of.via, effort)
     }
-    answered.is_some_and(|last| cache(last) != cache(next))
+    key(one) == key(other)
+}
+
+/// Whether what was cached at `at` is gone at `now`, both in Unix milliseconds.
+/// A clock that went back tells nothing, so it is taken for gone.
+pub(crate) fn outlived(at: u64, now: u64, life: Duration) -> bool {
+    now.checked_sub(at)
+        .is_none_or(|elapsed| Duration::from_millis(elapsed) > life)
 }
 
 /// `812K`, or the number itself under a thousand.

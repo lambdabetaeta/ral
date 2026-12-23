@@ -52,16 +52,17 @@ pub(super) fn manufacture(
     system: &str,
     transcript: &[ChatMessage],
     tools: &[Tool],
+    mark: &CacheControl,
 ) -> Sealed {
     let mut owned: Vec<ChatMessage> = transcript.iter().map(in_place).collect();
     let mut request = if adapter == AdapterKind::Anthropic {
         for message in owned.iter_mut().rev().take(2) {
-            message.options = Some(MessageOptions::from(CacheControl::Ephemeral));
+            message.options = Some(MessageOptions::from(mark.clone()));
         }
         let mut all = Vec::with_capacity(owned.len() + 1);
         all.push(
             ChatMessage::system(system.to_string())
-                .with_options(MessageOptions::from(CacheControl::Ephemeral)),
+                .with_options(MessageOptions::from(mark.clone())),
         );
         all.extend(owned);
         ChatRequest::new(all)
@@ -123,7 +124,13 @@ mod tests {
             (&["one"], &[true, true]),
         ] {
             let transcript: Vec<_> = messages.iter().map(|m| ChatMessage::user(*m)).collect();
-            let request = manufacture(AdapterKind::Anthropic, "SYS", &transcript, &[]);
+            let request = manufacture(
+                AdapterKind::Anthropic,
+                "SYS",
+                &transcript,
+                &[],
+                &CacheControl::Ephemeral,
+            );
             let request = request.into_request();
             assert!(request.system.is_none());
             assert_eq!(request.messages[0].role, ChatRole::System);
@@ -141,7 +148,14 @@ mod tests {
     #[test]
     fn openai_gets_a_bare_system_prompt_and_no_breakpoints() {
         let transcript = vec![ChatMessage::user("hi")];
-        let request = manufacture(AdapterKind::OpenAIResp, "SYS", &transcript, &[]).into_request();
+        let request = manufacture(
+            AdapterKind::OpenAIResp,
+            "SYS",
+            &transcript,
+            &[],
+            &CacheControl::Ephemeral,
+        )
+        .into_request();
         assert_eq!(request.system.as_deref(), Some("SYS"));
         assert!(request.messages[0].options.is_none());
     }
@@ -167,7 +181,8 @@ mod tests {
             AdapterKind::OpenAI,
             AdapterKind::OpenAIResp,
         ] {
-            let request = manufacture(adapter, "SYS", &transcript, &[]).into_request();
+            let request = manufacture(adapter, "SYS", &transcript, &[], &CacheControl::Ephemeral)
+                .into_request();
             let anthropic = adapter == AdapterKind::Anthropic;
             let messages = &request.messages[usize::from(anthropic)..];
             assert_eq!(request.system.is_some(), !anthropic, "{adapter:?}");
@@ -183,7 +198,13 @@ mod tests {
     #[test]
     fn manufacture_leaves_the_source_messages_untouched() {
         let transcript = vec![ChatMessage::user("one"), ChatMessage::user("two")];
-        let _ = manufacture(AdapterKind::Anthropic, "SYS", &transcript, &[]);
+        let _ = manufacture(
+            AdapterKind::Anthropic,
+            "SYS",
+            &transcript,
+            &[],
+            &CacheControl::Ephemeral,
+        );
         assert!(transcript.iter().all(|message| message.options.is_none()));
     }
 

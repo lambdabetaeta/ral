@@ -686,6 +686,7 @@ fn a_generated_attempt_that_ends_the_call_is_accounted() {
                 transcript: &[ChatMessage::user("think")],
                 tools: Toolset::default(),
                 search: false,
+                lasting: false,
             },
             &mut |delta| match delta {
                 Delta::Think(_) if cancel => {

@@ -11,7 +11,8 @@ use super::{Admission, Backend, Billing, Provider, ProviderError, Submission, Th
 use crate::failure::ServiceFailure;
 use futures_util::StreamExt;
 use genai::chat::{
-    ChatFrameSink, ChatMessage, ChatStreamEvent, FrameCtx, RawFrameRef, StopReason, StreamEnd,
+    CacheControl, ChatFrameSink, ChatMessage, ChatStreamEvent, FrameCtx, RawFrameRef, StopReason,
+    StreamEnd,
 };
 use genai::resolver::Endpoint;
 use genai::{ModelIden, ServiceTarget};
@@ -135,7 +136,19 @@ impl Provider {
             request.search,
         );
         let offered = digest(&tools);
-        let options = complete_options(engine.cache_key(), adapter, service.routes, selected);
+        let options = complete_options(
+            engine.cache_key(),
+            adapter,
+            service.routes,
+            selected,
+            request.lasting,
+        );
+        let lasting = self.binds_thinking() && request.lasting;
+        let mark = if lasting {
+            CacheControl::Ephemeral1h
+        } else {
+            CacheControl::Ephemeral
+        };
 
         engine.block_on(retry_with_backoff(cancel, async |retrying| {
             if let Some(cause) = retrying {
@@ -168,8 +181,8 @@ impl Provider {
                 auth,
                 model: ModelIden::new(adapter, model),
             };
-            let wire =
-                manufacture(adapter, request.system, request.transcript, &tools).into_request();
+            let wire = manufacture(adapter, request.system, request.transcript, &tools, &mark)
+                .into_request();
             let frames = Arc::new(Frames::of(self.binds_thinking()));
             let options = options.clone().with_raw_frame_sink_arc(frames.clone());
             let mut heard = false;
@@ -242,7 +255,7 @@ impl Provider {
             let served = frames.served();
             match attempt_result {
                 Ok(end) => {
-                    let mut step = step_out_from_end(model, end, served, billing);
+                    let mut step = step_out_from_end(model, end, served, billing, lasting);
                     frames.settle(&mut step.assistant_message);
                     step.thinker = Some(Thinker {
                         signer: credential.signer.clone(),
@@ -270,10 +283,16 @@ impl Provider {
     }
 }
 
-fn step_out_from_end(model: &str, end: StreamEnd, served: Served, billing: Billing) -> StepOut {
+fn step_out_from_end(
+    model: &str,
+    end: StreamEnd,
+    served: Served,
+    billing: Billing,
+    lasting: bool,
+) -> StepOut {
     let usage = end.captured_usage.as_ref().map_or_else(
         || Usage::unreported(billing.metered()),
-        |raw| usage_from(model, raw, billing),
+        |raw| usage_from(model, raw, billing, lasting),
     );
     let stop_reason = end.captured_stop_reason;
     let content = end.captured_content.unwrap_or_default();
@@ -355,7 +374,7 @@ mod tests {
     }
 
     fn step(end: StreamEnd) -> StepOut {
-        step_out_from_end("m", end, Served::default(), Billing::FlatRate)
+        step_out_from_end("m", end, Served::default(), Billing::FlatRate, false)
     }
 
     /// The aggregate counts only where the parts carry no reasoning.

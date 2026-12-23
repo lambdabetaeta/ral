@@ -224,7 +224,7 @@ impl Tree {
     }
 
     /// Every turn, in order.
-    pub(super) fn turns(&self) -> impl Iterator<Item = &Turn> {
+    pub(super) fn turns(&self) -> impl DoubleEndedIterator<Item = &Turn> {
         self.turns.values().map(Arc::as_ref)
     }
 

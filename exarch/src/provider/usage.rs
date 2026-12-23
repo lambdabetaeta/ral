@@ -157,8 +157,14 @@ impl fmt::Display for Usage {
 
 /// A turn's [`Usage`] from genai's raw counts, priced as its service's
 /// `billing` says: a subscription turn reports tokens but never a cost.  A
-/// negative raw count — a provider bug — clamps to `0`.
-pub(super) fn usage_from(model: &str, raw: &genai::chat::Usage, billing: Billing) -> Usage {
+/// negative raw count — a provider bug — clamps to `0`. Where the report does
+/// not say how long the cache entries live, `lasting` says what was asked.
+pub(super) fn usage_from(
+    model: &str,
+    raw: &genai::chat::Usage,
+    billing: Billing,
+    lasting: bool,
+) -> Usage {
     let input = u64::try_from(raw.prompt_tokens.unwrap_or(0)).unwrap_or(0);
     let output = u64::try_from(raw.completion_tokens.unwrap_or(0)).unwrap_or(0);
     let cache_creation = raw
@@ -166,6 +172,11 @@ pub(super) fn usage_from(model: &str, raw: &genai::chat::Usage, billing: Billing
         .as_ref()
         .and_then(|details| details.cache_creation_tokens)
         .map(|n| u64::try_from(n).unwrap_or(0));
+    let hourly = (raw.prompt_tokens_details.as_ref())
+        .and_then(|details| details.cache_creation_details.as_ref()?.ephemeral_1h_tokens)
+        .map(|n| u64::try_from(n).unwrap_or(0))
+        .or_else(|| cache_creation.filter(|_| lasting))
+        .unwrap_or(0);
     let cache_read = raw
         .prompt_tokens_details
         .as_ref()
@@ -178,6 +189,7 @@ pub(super) fn usage_from(model: &str, raw: &genai::chat::Usage, billing: Billing
                 input,
                 output,
                 cache_creation.unwrap_or(0),
+                hourly,
                 cache_read.unwrap_or(0),
             )
         }),
@@ -238,7 +250,12 @@ mod tests {
             completion_tokens: Some(20),
             ..Default::default()
         };
-        let unpriced = usage_from("unpriced-fixture", &raw, Billing::Metered(Prices::Catalog));
+        let unpriced = usage_from(
+            "unpriced-fixture",
+            &raw,
+            Billing::Metered(Prices::Catalog),
+            false,
+        );
         for usage in [Usage::default(), unpriced] {
             assert_eq!(usage.parts().cost, "—");
             assert_eq!(usage.parts().cache, None);
@@ -266,7 +283,7 @@ mod tests {
             (Account::built_in("opencode-go").service, false),
             (Account::built_in("anthropic").service, true),
         ] {
-            let usage = usage_from("m", &raw, service.billing);
+            let usage = usage_from("m", &raw, service.billing, false);
             assert_eq!(usage.parts().input, "1000");
             assert_eq!(usage.parts().cost == "subscription", !metered);
         }

@@ -183,7 +183,6 @@ fn an_opening_line_stands_in_the_table_and_can_forge_no_row() {
         window: 200_000,
         used: 170_000,
         folded: None,
-        lost: false,
         turn: 4,
         tools: true,
     };

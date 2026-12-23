@@ -286,7 +286,11 @@ fn a_fresh_run_sends_when_it_began_then_the_prompt_both_marked() {
     assert!(text.contains("This agent began at "), "{text}");
     assert_eq!(prompt["text"], "one");
     for block in [began, prompt] {
-        assert_eq!(block["cache_control"]["type"], "ephemeral", "{block}");
+        let mark = json!({"type": "ephemeral", "ttl": "1h"});
+        assert_eq!(
+            block["cache_control"], mark,
+            "a conversing agent asks for the hour"
+        );
     }
     assert!(testkit::chat_trunk().rendered_messages().is_empty());
 }
@@ -333,5 +337,8 @@ fn a_resume_under_the_same_prompt_keeps_the_thoughts() {
     .unwrap();
     run_json(&host, staged[0].1);
     assert_eq!(host.end(), [] as [String; 0]);
-    assert_eq!(thoughts(&server.finish()), [0, 1]);
+    let requests = server.finish();
+    assert_eq!(thoughts(&requests), [0, 1]);
+    let mark = &requests[1]["system"][0]["cache_control"];
+    assert_eq!(*mark, json!({"type": "ephemeral"}), "a returning agent");
 }

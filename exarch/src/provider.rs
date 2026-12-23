@@ -61,6 +61,7 @@ use ral_core::sync::LockExt;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// What is about to be sent: the model's own request, or an errand beside it.
 #[derive(Clone, Copy)]
@@ -280,6 +281,17 @@ impl Provider {
     /// The account this selection authenticates as.
     pub fn account(&self) -> &Account {
         &self.account
+    }
+
+    /// How long the service keeps the beginning of a request after its last use;
+    /// a `lasting` one asks a Claude's to keep it for an hour. No other is asked,
+    /// and most say half an hour or less.
+    pub(crate) fn cache_life(&self, lasting: bool) -> Duration {
+        Duration::from_mins(match (self.binds_thinking(), lasting) {
+            (true, true) => 60,
+            (true, false) => 5,
+            (false, _) => 30,
+        })
     }
 
     /// Whether the account is held for longer than a request would wait out.

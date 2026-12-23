@@ -414,3 +414,17 @@ fn non_shell_answers_add_no_syncs_to_the_two_scripted_attempts() {
         );
     }
 }
+
+/// The newest reply's record says how old the cache is.
+#[test]
+fn a_waiting_gist_folds_once_the_cache_has_outlived_the_last_reply() {
+    let mut session = Agent::for_test("system").unwrap();
+    close_exchange(&mut session, "one", "two");
+    session.body.log.gist(&[(1, 2, "mine")]).unwrap();
+    let answered = session.body.log.context().answered_at().unwrap();
+    let life = session.body.client.cache_life(true);
+    let later = answered + u64::try_from(life.as_millis()).unwrap();
+    for (now, lost) in [(answered, false), (later, false), (later + 1, true)] {
+        assert_eq!(session.body.cache_lost(true, now), lost, "{now}");
+    }
+}

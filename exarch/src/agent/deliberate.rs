@@ -15,6 +15,7 @@ use crate::agent::nudge::ask_for_gists;
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::tools;
 use crate::agent::{Agent, EngineLost, EngineState, Loss};
+use crate::app::now_unix_ms;
 use crate::bus::{Unit, stream::Stream};
 use crate::failure::RecordingFailure;
 use crate::provider::{Admission, Delta, ProviderError, StepOut, StopReason, Submission, ToolCall};
@@ -123,6 +124,7 @@ impl Agent {
                 transcript: &messages,
                 tools: self.fleet.launch.policy.tools,
                 search: self.fleet.launch.policy.search,
+                lasting: self.lasting(),
             },
             &mut |delta: Delta<'_>| {
                 match delta {
@@ -350,6 +352,11 @@ impl Agent {
             .collect()
     }
 
+    /// Whether the agent converses, and so may rest between its requests.
+    fn lasting(&self) -> bool {
+        !self.address().who().returns()
+    }
+
     fn window(&self) -> Result<Option<u64>, Unavailable> {
         self.address().inspect(|view| view.model().window())
     }
@@ -359,7 +366,8 @@ impl Agent {
     fn mind_context(&mut self) -> Result<(), Fault> {
         loop {
             let reading = self.body.reading(self.window()?);
-            let (step, told) = judge(reading, self.body.nudges.told);
+            let lost = self.body.cache_lost(self.lasting(), now_unix_ms());
+            let (step, told) = judge(reading, lost, self.body.nudges.told);
             // An account on hold is sent nothing, so nothing is said or copied.
             if matches!(step, Step::Nudge(_) | Step::Copy) && self.body.client.on_hold() {
                 return Ok(());

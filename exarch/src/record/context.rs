@@ -220,6 +220,14 @@ impl Context {
         self.tree.newest().map(|turn| turn.id)
     }
 
+    /// When the newest reply was recorded, in Unix milliseconds; `None` if a gist
+    /// is over it or there is none.
+    pub(crate) fn answered_at(&self) -> Option<u64> {
+        let mut newest_first = self.tree.turns().rev();
+        let reply = newest_first.find(|turn| turn.kind == Kind::Own)?;
+        reply.records().first().map(Recorded::at_unix_ms)
+    }
+
     /// Whether there is a newest turn for a line to extend: only an own one,
     /// under no gist, takes further records.
     pub(crate) fn extensible(&self) -> bool {
@@ -234,7 +242,7 @@ impl Context {
         self.tree
             .turns()
             .filter(|turn| turn.kind != Kind::Own)
-            .last()
+            .next_back()
             .map(|turn| turn.id)
     }
 

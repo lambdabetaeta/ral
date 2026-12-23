@@ -134,7 +134,6 @@ fn the_context_row_holds_the_judgments_own_figures() {
         window: 200_000,
         used: 12_345,
         folded: None,
-        lost: false,
         turn: 1,
         tools: true,
     };

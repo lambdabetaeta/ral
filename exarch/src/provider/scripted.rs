@@ -196,6 +196,7 @@ mod tests {
             transcript: &[],
             tools: Toolset::default(),
             search: false,
+            lasting: false,
         };
         let refuse: Admission = Arc::new(|submission| {
             assert!(matches!(submission, Submission::Model));
