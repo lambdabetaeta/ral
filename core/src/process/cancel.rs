@@ -390,8 +390,12 @@ impl Drop for TestClock {
 /// Fold the chain from the root. A shield masks ancestor causes below
 /// `Aborted` until `since + grace`.
 fn resolve(scope: &Arc<Vertex>) -> Option<InForce<'_>> {
-    let chain: Vec<&Arc<Vertex>> =
-        std::iter::successors(Some(scope), |n| n.parent.as_ref()).collect();
+    let ancestry = || std::iter::successors(Some(scope), |n| n.parent.as_ref());
+    // An unstruck chain is clear whatever its shields.
+    if ancestry().all(|n| n.flag.load(Ordering::Acquire) == 0) {
+        return None;
+    }
+    let chain: Vec<&Arc<Vertex>> = ancestry().collect();
     chain.iter().rev().fold(None, |above, &node| {
         let above = above.filter(|j: &InForce<'_>| {
             node.shield.is_none_or(|grace| {
