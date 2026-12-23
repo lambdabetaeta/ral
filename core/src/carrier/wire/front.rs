@@ -135,22 +135,10 @@ fn spawn_wire_reader(
                     )));
                     break;
                 }
-                Err(error) => {
+                Err(failure) => {
                     disconnected.latch(Disconnect::Lost(ConnectionFailure::Closed(
-                        ConnectionClosed::Frame(error.cause),
+                        ConnectionClosed::Frame(failure),
                     )));
-                    match error.dump {
-                        Some(crate::protocol::FrameDump::Written(path)) => {
-                            crate::errln!(
-                                "engine: raw frame written to {}",
-                                crate::path::shown(&path)
-                            );
-                        }
-                        Some(crate::protocol::FrameDump::Failed(error)) => {
-                            crate::errln!("engine: raw frame not kept: {error}");
-                        }
-                        None => {}
-                    }
                     break;
                 }
             }

@@ -24,7 +24,6 @@ use strum::{IntoStaticStr, VariantArray};
 pub mod channel;
 pub(crate) mod frame;
 pub mod probe;
-pub use frame::{FrameDump, FrameReadError};
 
 #[cfg(test)]
 mod tests;

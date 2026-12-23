@@ -320,7 +320,7 @@ fn engine_session(
             return 1;
         }
         Err(e) => {
-            crate::errln!("engine: read error awaiting attach: {e}");
+            crate::errln!("engine: read error awaiting attach: {}", e.describe());
             return 1;
         }
     };
@@ -425,7 +425,7 @@ fn engine_session(
                     }
                     continue;
                 }
-                Err(e) => Err(FrameFailure::Io(crate::io::failure(&e)).into()),
+                Err(e) => Err(FrameFailure::Io(crate::io::failure(&e))),
             }
         } else {
             reader_ch.read_frame()
@@ -435,7 +435,7 @@ fn engine_session(
             Ok(Some(frame)) => frame,
             Ok(None) => break SessionEnd::Closed,
             Err(e) => {
-                crate::errln!("engine: read error: {e}");
+                crate::errln!("engine: read error: {}", e.describe());
                 break SessionEnd::Corrupt;
             }
         };

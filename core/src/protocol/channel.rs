@@ -4,8 +4,8 @@
 //! channel operations use connected streams without inspecting addresses.
 
 use super::Frame;
-use super::frame::{self, FrameReadError};
-use crate::fact::FrameTooLarge;
+use super::frame;
+use crate::fact::{FrameFailure, FrameTooLarge};
 use crate::sync::LockExt as _;
 use std::io;
 use std::sync::Mutex;
@@ -75,7 +75,7 @@ impl WireChannel {
     /// # Errors
     /// Returns the read or decode error.  `Ok(None)` is a clean EOF: the peer
     /// closed between frames.
-    pub(crate) fn read_frame(&mut self) -> Result<Option<Frame>, FrameReadError> {
+    pub(crate) fn read_frame(&mut self) -> Result<Option<Frame>, FrameFailure> {
         frame::read_frame(&mut self.stream)
     }
 

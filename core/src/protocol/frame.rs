@@ -4,11 +4,7 @@
 use crate::data::datum::Datum;
 use crate::data::json;
 use crate::fact::{FrameFailure, FramePart, FrameTooLarge};
-use crate::own::OwnDir;
-use crate::path::{Visibility, XdgKind, shown};
-use std::fmt;
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
 
 /// Maximum frame body size. Check the length before allocating the buffer.
 const MAX_FRAME_LEN: u32 = 256 * 1024 * 1024;
@@ -41,43 +37,11 @@ pub(crate) fn put<W: Write + ?Sized>(w: &mut W, frame: &Encoded) -> io::Result<(
     w.flush()
 }
 
-/// Raw-dump evidence is report-only, separate from the frame's portable cause.
-#[derive(Debug)]
-pub enum FrameDump {
-    Written(PathBuf),
-    Failed(io::Error),
-}
-
-/// Portable framing failure with separate, report-only raw-dump evidence.
-#[derive(Debug)]
-pub struct FrameReadError {
-    pub cause: FrameFailure,
-    pub dump: Option<FrameDump>,
-}
-
-impl From<FrameFailure> for FrameReadError {
-    fn from(cause: FrameFailure) -> Self {
-        Self { cause, dump: None }
-    }
-}
-
-impl fmt::Display for FrameReadError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.cause.describe())?;
-        match &self.dump {
-            None => Ok(()),
-            Some(FrameDump::Written(path)) => write!(f, " (raw frame written to {})", shown(path)),
-            Some(FrameDump::Failed(error)) => write!(f, " (raw frame not kept: {error})"),
-        }
-    }
-}
-impl std::error::Error for FrameReadError {}
-
 pub(crate) fn read_frame<R: Read + ?Sized, T: Datum>(
     reader: &mut R,
-) -> Result<Option<T>, FrameReadError> {
+) -> Result<Option<T>, FrameFailure> {
     read_body(reader)?
-        .map(|body| decode_body(&body))
+        .map(|body| json::from_datum_slice(&body).map_err(FrameFailure::Json))
         .transpose()
 }
 
@@ -95,17 +59,16 @@ fn read_part<R: Read + ?Sized>(reader: &mut R, bytes: &mut [u8]) -> Result<usize
     Ok(got)
 }
 
-fn partial(part: FramePart, got: usize, expected: usize) -> FrameReadError {
+fn partial(part: FramePart, got: usize, expected: usize) -> FrameFailure {
     FrameFailure::Partial {
         part,
         got: got.into(),
         expected: expected.into(),
     }
-    .into()
 }
 
 /// `Ok(None)` is clean EOF between frames, not a truncated prefix or body.
-fn read_body<R: Read + ?Sized>(reader: &mut R) -> Result<Option<Vec<u8>>, FrameReadError> {
+fn read_body<R: Read + ?Sized>(reader: &mut R) -> Result<Option<Vec<u8>>, FrameFailure> {
     let mut prefix = [0; 4];
     match read_part(reader, &mut prefix)? {
         0 => return Ok(None),
@@ -121,28 +84,11 @@ fn read_body<R: Read + ?Sized>(reader: &mut R) -> Result<Option<Vec<u8>>, FrameR
     Ok(Some(body))
 }
 
-fn decode_body<T: Datum>(body: &[u8]) -> Result<T, FrameReadError> {
-    json::from_datum_slice(body).map_err(|cause| FrameReadError {
-        cause: FrameFailure::Json(cause),
-        dump: Some(match dump_frame(body) {
-            Ok(path) => FrameDump::Written(path),
-            Err(error) => FrameDump::Failed(error),
-        }),
-    })
-}
-
-/// Save the unredacted body to a fresh, owner-only file in the state directory.
-fn dump_frame(body: &[u8]) -> io::Result<PathBuf> {
-    let state = OwnDir::xdg("ral", XdgKind::State)?;
-    let (name, mut file) = state.create_fresh("frame-", ".json", Visibility::Secret)?;
-    file.write_all(body)?;
-    Ok(state.path().join(name))
-}
-
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
+    use crate::own::OwnDir;
     use crate::test_helper::deep::{DEPTH, deep_mixed, on_a_small_stack};
 
     fn framed<T: Datum>(value: T) -> Vec<u8> {
@@ -198,9 +144,7 @@ mod tests {
                 FrameFailure::TooLarge(too_large),
             ),
         ] {
-            let refused = read(bytes).unwrap_err();
-            assert_eq!(refused.cause, cause);
-            assert!(refused.dump.is_none());
+            assert_eq!(read(bytes).unwrap_err(), cause);
         }
     }
 
@@ -224,23 +168,39 @@ mod tests {
         });
     }
 
-    #[cfg(unix)]
     #[test]
-    fn decode_failure_dump_is_owner_only() {
-        use std::os::unix::fs::PermissionsExt;
+    fn a_refused_frame_leaves_no_file_and_quotes_no_other_field() {
+        use crate::data::FOValue;
+        use crate::protocol::{DispatchId, EnquiryId, Event, Frame};
 
-        let state = OwnDir::for_test("frame-dump").unwrap();
-        let base = crate::path::utf8(state.path()).unwrap();
-        let bytes = framed("not a number".to_owned());
-        let refused = crate::host::test_support::with_var("XDG_STATE_HOME", Some(base), || {
-            read_frame::<_, u32>(&mut io::Cursor::new(bytes)).unwrap_err()
-        });
-        assert!(matches!(refused.cause, FrameFailure::Json(_)));
-        let Some(FrameDump::Written(path)) = refused.dump else {
-            panic!("the dump is kept")
+        let secret = "hunter2-do-not-repeat";
+        let frame = Frame::Event {
+            id: DispatchId(7),
+            event: Event::Enquiry {
+                id: EnquiryId(41),
+                request: FOValue::String {
+                    value: secret.into(),
+                },
+            },
         };
-        assert!(path.starts_with(state.path()));
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        let text = String::from_utf8(json::to_datum_vec(frame)).unwrap();
+        let spoilt = text.replace(r#"{"int":{"value":41}}"#, r#"{"bool":{"value":true}}"#);
+        assert!(spoilt != text && spoilt.contains(secret), "{spoilt}");
+        let len = fuse(spoilt.len()).unwrap();
+        let mut bytes = Vec::new();
+        let body = spoilt.into_bytes();
+        put(&mut bytes, &Encoded { len, body }).unwrap();
+
+        let state = OwnDir::for_test("frame-refused").unwrap();
+        let base = crate::path::utf8(state.path()).unwrap();
+        let refused = crate::host::test_support::with_var("XDG_STATE_HOME", Some(base), || {
+            read_frame::<_, Frame>(&mut io::Cursor::new(bytes)).unwrap_err()
+        });
+        assert!(matches!(refused, FrameFailure::Json(_)));
+        let description = refused.describe();
+        let path = r#"tag "event": field "event": tag "enquiry": field "id": "#;
+        assert!(description.contains(path), "{description}");
+        assert!(!description.contains(secret), "{description}");
+        assert!(std::fs::read_dir(state.path()).unwrap().next().is_none());
     }
 }
