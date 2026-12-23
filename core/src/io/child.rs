@@ -5,9 +5,11 @@
 
 use super::{Sink, Source, pending_bytes};
 use crate::process::{Launch, POLL_SLICE, Scope, StdioSpec};
+use std::convert::Infallible;
 #[cfg(all(unix, not(target_os = "linux")))]
 use std::io::Write as _;
 use std::io::{self, Read};
+use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 #[cfg(target_os = "linux")]
 use {
@@ -15,7 +17,7 @@ use {
     rustix::event::{EventfdFlags, Timespec},
     std::os::fd::OwnedFd,
     std::panic::{AssertUnwindSafe, catch_unwind},
-    std::sync::{Arc, mpsc},
+    std::sync::Arc,
 };
 #[cfg(windows)]
 use {
@@ -214,9 +216,15 @@ impl PendingDrain {
             setup();
             run()
         };
-        let thread = thread::Builder::new().spawn(run)?;
+        let (ending, ended) = mpsc::channel();
+        let thread = thread::Builder::new().spawn(move || {
+            // Outlives `run`, so `ended` disconnects only after the sink is gone.
+            let _ending = ending;
+            run()
+        })?;
         Ok(DrainThread {
             thread,
+            ended,
             #[cfg(unix)]
             wake,
             #[cfg(target_os = "linux")]
@@ -486,6 +494,8 @@ struct ReadCut {
 #[derive(Debug)]
 struct DrainThread {
     thread: JoinHandle<io::Result<()>>,
+    /// Disconnects when the thread returns or unwinds.
+    ended: mpsc::Receiver<Infallible>,
     #[cfg(target_os = "linux")]
     wake: Arc<OwnedFd>,
     #[cfg(target_os = "linux")]
@@ -557,17 +567,18 @@ impl Drains {
             drain.request(Disposition::Join);
         }
         let mut kill = Some(kill);
-        while !self.0.iter().all(|drain| drain.thread.is_finished()) {
-            if scope.is_cancelled() {
-                if let Some(kill) = kill.take() {
-                    kill();
+        for drain in &self.0 {
+            while drain.ended.recv_timeout(POLL_SLICE) == Err(mpsc::RecvTimeoutError::Timeout) {
+                if scope.is_cancelled() {
+                    if let Some(kill) = kill.take() {
+                        kill();
+                    }
+                    #[cfg(windows)]
+                    self.0
+                        .iter()
+                        .for_each(|drain| super::interrupt(&drain.thread));
                 }
-                #[cfg(windows)]
-                self.0
-                    .iter()
-                    .for_each(|drain| super::interrupt(&drain.thread));
             }
-            std::thread::sleep(POLL_SLICE);
         }
         for drain in self.0 {
             let _ = drain.thread.join();

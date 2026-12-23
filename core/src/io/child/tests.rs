@@ -328,6 +328,22 @@ fn a_hand_off_names_no_stream_once_every_writer_closed() {
 }
 
 #[test]
+fn ended_disconnects_once_the_thread_returns_or_unwinds_and_the_sink_is_gone() {
+    let returns: fn(&[u8]) = |_| {};
+    let unwinds: fn(&[u8]) = |_| std::panic::panic_any(37u32);
+    for (line, panics) in [(returns, false), (unwinds, true)] {
+        let (sink, sink_gone) = watch(line);
+        let (drain, mut writer) = start_drain(sink, OutFd::Stdout, |_| Ok(()));
+        writer.write_all(b"line\n").unwrap();
+        drop(writer);
+        let ended = drain.ended.recv_timeout(crate::test_helper::NEVER_RETURNS);
+        assert_eq!(ended, Err(mpsc::RecvTimeoutError::Disconnected));
+        assert_eq!(sink_gone.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        assert_eq!(drain.thread.join().is_err(), panics);
+    }
+}
+
+#[test]
 fn finite_finish_closes_an_idle_reader_without_waiting_for_its_writer() {
     let (sink, bytes) = new_buffer();
     let (drain, writer) = start_drain(sink, OutFd::Stdout, |_| Ok(()));
