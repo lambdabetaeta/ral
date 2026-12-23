@@ -295,6 +295,13 @@ pub(crate) mod tests {
             .expect("the lock was released")
     }
 
+    /// As [`relock`], with what the run holds.
+    pub(crate) fn rescan(run: &OwnDir) -> (RunLock, crate::record::recover::ValidatedTree) {
+        let free = || crate::locked_scan(run).unwrap().ok();
+        ral_core::test_helper::eventually(std::time::Duration::from_secs(10), free)
+            .expect("the lock was released")
+    }
+
     #[test]
     fn run_names_round_trip_and_sort_a_same_second_suffix_numerically() {
         let stamp = civil_stamp("2026-08-13-120000").unwrap();

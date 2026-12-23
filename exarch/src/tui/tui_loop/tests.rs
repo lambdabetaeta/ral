@@ -165,7 +165,7 @@ fn drain_observes_the_queued_second_resumed_root_before_idle_and_settlement() {
     assert_eq!(host.end(), [] as [String; 0]);
 
     drop(scratch);
-    let (lock, mut tree) = crate::locked_scan(&run).unwrap().unwrap();
+    let (lock, mut tree) = crate::app::tests::rescan(&run);
     let options = crate::record::recover::ResumeOptions {
         now: crate::app::now_unix_ms(),
         headless: false,
