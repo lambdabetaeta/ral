@@ -258,6 +258,7 @@ mod tests {
     }
 
     /// A `sh` that logs each SIGINT or SIGTERM it hears and runs on.
+    /// It runs no command: bash can lose a SIGINT that lands as one ends.
     pub(super) struct Trapper(tempfile::TempDir);
 
     impl Trapper {
@@ -273,7 +274,7 @@ mod tests {
             let dir = self.0.path().display();
             format!(
                 "trap \"echo INT >> {dir}/hits\" INT; trap \"echo TERM >> {dir}/hits\" TERM; \
-                 echo $$ > {dir}/ready; while :; do sleep 0.02; done"
+                 echo $$ > {dir}/ready; while :; do :; done"
             )
         }
 
