@@ -9,11 +9,11 @@ use rustyline::Config;
 use std::io::Write;
 use unicode_segmentation::UnicodeSegmentation as _;
 
-/// Stdout's columns and rows, when it reports them.
+/// Stdout's columns and rows, when it reports them; some terminals say zero.
 #[cfg(unix)]
 pub(super) fn size() -> Option<(usize, usize)> {
     let size = rustix::termios::tcgetwinsize(rustix::stdio::stdout()).ok()?;
-    Some((size.ws_col.into(), size.ws_row.into()))
+    (size.ws_col > 0 && size.ws_row > 0).then(|| (size.ws_col.into(), size.ws_row.into()))
 }
 
 /// Stdout's columns and rows, when it is a console.
@@ -53,7 +53,7 @@ pub(super) fn partial_line_marker() {
 
 /// Rustyline advances exact-width endings, then writes an accepted-line LF.
 fn drawn_rows(prompt: &str, buffer: &str, cols: Option<usize>, config: &Config) -> usize {
-    let cols = cols.filter(|&c| c > 0).unwrap_or(usize::MAX);
+    let cols = cols.unwrap_or(usize::MAX);
     let tab = usize::from(config.tab_stop()).max(1);
     let (mut row, mut col) = (0, 0);
     for text in [prompt, buffer] {
@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn unknown_or_zero_columns_fall_back_to_explicit_lines() {
-        for cols in [None, Some(0), Some(usize::MAX)] {
+        for cols in [None, Some(usize::MAX)] {
             assert_eq!(
                 drawn_rows("prompt", "界\t\nnext", cols, &Config::default()),
                 2

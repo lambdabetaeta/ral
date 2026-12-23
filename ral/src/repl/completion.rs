@@ -15,7 +15,7 @@ use ral_core::protocol::probe::PathEntry;
 use ral_core::shell::runtime::{Candidate, CommandAt};
 use ral_core::source::{Span as ByteSpan, Spanned};
 use ral_core::syntax::lexer::{Lexeme, StringPart, Token, lex_open};
-use ral_core::syntax::quote_word;
+use ral_core::syntax::{is_bare_word, quote_word};
 use ral_core::text::{byte_to_char, char_to_byte, rank};
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -60,7 +60,9 @@ impl PathScan {
         let names: Rc<[String]> = ral_core::path::path_dirs(&key.0, cwd.as_ref())
             .into_iter()
             .flat_map(|dir| entries(engine, &dir))
-            .filter_map(|e| e.exec.then_some(e.name))
+            // A name that is no bare word heads no command.
+            .filter(|e| e.exec && is_bare_word(&e.name))
+            .map(|e| e.name)
             .collect();
         *scan = Some(Scanned {
             key,
@@ -125,7 +127,7 @@ pub(super) fn complete(
         innermost(seen, pos).map_or((None, seen), |(atom, before)| (Some(atom), before));
     let at_command = before.last().is_none_or(|l| separates(&l.token));
     let home = home();
-    // A quoted atom does not expand `~`.
+    // Only a bare `~` is read here: in `'…'` it is itself, in `"…"` a splice.
     let (start, partial) = match atom.map(|l| (&l.token, l.span)) {
         None => (pos, PartialPath::of("", TildeReading::Literal)),
         Some((Token::Word(_), span)) => (
@@ -156,11 +158,18 @@ pub(super) fn complete(
                 PartialPath::of(body, TildeReading::Literal),
             )
         }
-        Some((Token::Variable { name, delimited }, span)) => {
+        // A `$(name)` here is closed, as no open one lexes.
+        Some((
+            Token::Variable {
+                name,
+                delimited: false,
+            },
+            span,
+        )) => {
             let bindings = engine.completion_names().map_or_default(|n| n.bindings);
             let bindings: Vec<String> = public(bindings).collect();
             return (
-                span.start as usize + 1 + usize::from(*delimited),
+                span.start as usize + 1,
                 offer(name, bindings.iter().map(|v| Item::Name(v))),
             );
         }
@@ -577,7 +586,8 @@ mod tests {
             ("echo \"$[$zzda", 9, variable),
             ("echo \"!{zzg", 8, command),
             ("echo \"$zzdirs/zzg", 17, &[]),
-            // A closed one is not.
+            // A closed one is not, nor a closed `$(…)`.
+            ("echo $(zzda)", 12, &[]),
             ("echo \"$zzdirs\"", 14, &[]),
             ("echo $[$zzdirs]", 15, &[]),
             // The lexer refuses U+2003, and no offset may split it.

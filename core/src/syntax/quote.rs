@@ -8,7 +8,6 @@
 //! character escaped.
 
 use std::borrow::Cow;
-use std::fmt::Write as _;
 
 use crate::syntax::ast::{Word, WordLiteral};
 use crate::syntax::lexer::{Lexeme, Token, fence_level, is_bidi_control, is_ident, lex};
@@ -29,7 +28,7 @@ pub fn is_bare_word(s: &str) -> bool {
     matches!(
         (significant.next(), significant.next()),
         (Some(Lexeme { token: Token::Word(Word::Plain(w) | Word::Path(w)), .. }), None)
-            if *w == s && !s.chars().any(is_hidden)
+            if *w == s
     )
 }
 
@@ -71,14 +70,23 @@ pub fn is_hidden(c: char) -> bool {
     is_bidi_control(c) || (c.is_control() && !matches!(c, '\n' | '\t'))
 }
 
+/// The escape that spells a hidden character.
+fn escape(c: char) -> String {
+    match c {
+        '\r' => "\\r".into(),
+        c => format!("\\u{{{:X}}}", u32::from(c)),
+    }
+}
+
 /// `s` on one line of a terminal, what would break or act on it spelled out.
 pub fn printable(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
-        if is_hidden(c) || matches!(c, '\n' | '\t') {
-            out.extend(c.escape_default());
-        } else {
-            out.push(c);
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            _ if is_hidden(c) => out.push_str(&escape(c)),
+            _ => out.push(c),
         }
     }
     out
@@ -93,10 +101,7 @@ pub fn escape_for_interpolation(s: &str) -> String {
                 out.push('\\');
                 out.push(c);
             }
-            '\r' => out.push_str("\\r"),
-            _ if is_hidden(c) => {
-                let _ = write!(out, "\\u{{{:X}}}", u32::from(c));
-            }
+            _ if is_hidden(c) => out.push_str(&escape(c)),
             _ => out.push(c),
         }
     }
@@ -305,9 +310,9 @@ mod tests {
     fn a_printable_name_is_one_line_that_shows_every_character() {
         for (s, shown) in [
             ("a b~界", "a b~界"),
-            ("x\u{1b}[2J", r"x\u{1b}[2J"),
+            ("x\u{1b}[2J", r"x\u{1B}[2J"),
             ("a\nb\tc\rd", r"a\nb\tc\rd"),
-            ("\u{9b}\u{202e}", r"\u{9b}\u{202e}"),
+            ("\u{9b}\u{202e}", r"\u{9B}\u{202E}"),
         ] {
             assert_eq!(printable(s), shown, "{s:?}");
         }

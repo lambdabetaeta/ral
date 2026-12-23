@@ -48,7 +48,7 @@ fn a_name_a_paste_and_a_recalled_line_send_no_hidden_character() {
     prompt(&mut session, 3);
 
     session.send("cat \t");
-    shows(&mut session, r"n\u{1b}Q\u{9b}R\u{202e}S");
+    shows(&mut session, r"n\u{1B}Q\u{9B}R\u{202E}S");
     session.send("n\t");
     // The completed name is spelled out, and so the cursor stands at its end.
     let line = r#"cat "n\u{1B}Q\u{9B}R\u{202E}S""#;

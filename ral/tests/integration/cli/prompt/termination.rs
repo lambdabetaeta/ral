@@ -191,6 +191,15 @@ fn minimal_ctrl_c_abandons_primary_and_continuation_without_enter() {
     }
 }
 
+/// What is typed after a Ctrl-C belongs to the next prompt, however soon.
+#[test]
+fn minimal_ctrl_c_leaves_the_line_that_follows() {
+    let dir = TempDir::new().unwrap();
+    let mut session = session(&dir, "minimal");
+    session.send("abandoned\x03exit 7\n");
+    assert_eq!(exit_code(&mut session), Some(7), "{}", session.text());
+}
+
 #[test]
 fn minimal_eof_executes_a_final_unterminated_line_once() {
     let dir = TempDir::new().unwrap();

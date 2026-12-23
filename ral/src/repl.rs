@@ -7,7 +7,7 @@
 //! Submodules factor out orthogonal concerns:
 //! - [`above`]    -- What is printed above the prompt, by workers and Tab.
 //! - [`completion`] -- Frontend-neutral completion engine (classification,
-//!   candidate sources, prefix matching, fuzzy fallback) shared by every surface.
+//!   candidate sources, prefix matching, fuzzy fallback).
 //! - [`complete`] -- The rustyline adapter over [`completion`]: completer,
 //!   ghost-text hinter, and plugin syntax highlighting.
 //! - [`cursor`]   -- The zsh-style partial-line marker before each prompt.

@@ -40,8 +40,13 @@ impl PromptText {
         &self.raw
     }
 
-    pub(super) fn styled(&self) -> &str {
-        &self.styled
+    /// The prompt as the terminal is sent it: in colour where it may have any.
+    pub(super) fn shown(&self) -> &str {
+        if ral_core::io::terminal::ui_color() {
+            &self.styled
+        } else {
+            &self.raw
+        }
     }
 }
 
@@ -111,7 +116,7 @@ mod tests {
     fn strips_sgr_sequences_from_prompt_width() {
         let prompt = PromptText::from_styled("\x1b[31mred\x1b[0m $ ".to_string());
         assert_eq!(prompt.raw(), "red $ ");
-        assert_eq!(prompt.styled(), "\x1b[31mred\x1b[0m $ ");
+        assert_eq!(prompt.styled, "\x1b[31mred\x1b[0m $ ");
     }
 
     /// Render the prompt an rc sets: its `lets`, then `` prompt: `set block ``.
@@ -122,7 +127,7 @@ mod tests {
             ral_core::test_helper::rc_source(&[("prompt", &prompt)])
         );
         let (t, host, _) = booted(&rc);
-        render(&t, &host, true).styled().to_string()
+        render(&t, &host, true).styled
     }
 
     #[test]
@@ -165,9 +170,9 @@ mod tests {
             compose(&t, &host, false),
             (DEFAULT_PROMPT.to_string(), vec![])
         );
-        assert_eq!(render(&t, &host, false).styled(), DEFAULT_PROMPT);
+        assert_eq!(render(&t, &host, false).styled, DEFAULT_PROMPT);
 
         let (t, host, _) = dressed(&[("p", HookEvent::Prompt, "{ |s| return \"$s>\" }")]);
-        assert_eq!(render(&t, &host, false).styled(), "❯ >");
+        assert_eq!(render(&t, &host, false).styled, "❯ >");
     }
 }

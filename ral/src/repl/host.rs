@@ -10,7 +10,8 @@ use ral_core::data::datum::Datum;
 use ral_core::errln;
 use ral_core::error::Error;
 use ral_core::fact::{ProtocolData, ProtocolFailure, Reason};
-use ral_core::io::ansi::{DIM, RESET};
+use ral_core::io::ansi::{self, DIM, RESET};
+use ral_core::io::terminal::ui_color;
 use ral_core::process::CancelCause;
 use ral_core::protocol::probe::{WorkerRow, WorkerState};
 use ral_core::protocol::{Ending, Program, Ran, Report, Run};
@@ -183,8 +184,10 @@ impl ReplHost {
         let Ok(rows) = t.workers() else { return };
         for done in settled {
             if done.unclaimed_in(&rows) {
+                let color = ui_color();
+                let (dim, reset) = (ansi::when(color, DIM), ansi::when(color, RESET));
                 self.above.print(format!(
-                    "{DIM}note: worker #{} ({}) {}{RESET}\n",
+                    "{dim}note: worker #{} ({}) {}{reset}\n",
                     done.id.0,
                     done.title,
                     done.outcome.said()

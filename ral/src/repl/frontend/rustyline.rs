@@ -45,7 +45,6 @@ pub(in crate::repl) struct RustylineFrontend {
     engine: Arc<dyn Transport>,
     host: Arc<ReplHost>,
     keymap: Keymap,
-    color: bool,
     /// The key that ended the read in flight, if one did.
     pressed: Arc<Mutex<Option<Pressed>>>,
     #[cfg(unix)]
@@ -93,19 +92,10 @@ impl RustylineFrontend {
             engine,
             host,
             keymap,
-            color: terminal.ui_ansi_ok(),
             pressed,
             #[cfg(unix)]
             wake: wake::Wake::new(),
         })
-    }
-
-    fn shown<'p>(&self, prompt: &'p PromptText) -> &'p str {
-        if self.color {
-            prompt.styled()
-        } else {
-            prompt.raw()
-        }
     }
 
     /// One read, of the buffer on top of the stack if there is one.
@@ -119,7 +109,7 @@ impl RustylineFrontend {
         // `EditBuffer.cursor` counts characters; rustyline splits by byte.
         let split = char_to_byte(&buffer.text, buffer.cursor);
         let initial = buffer.text.split_at(split);
-        let prompt = (prompt.raw(), self.shown(prompt));
+        let prompt = (prompt.raw(), prompt.shown());
         let read = || self.rl.readline_with_initial(&prompt, initial);
         #[cfg(unix)]
         let read = || self.wake.reading(read);
@@ -190,7 +180,7 @@ impl Frontend for RustylineFrontend {
                 match outcome {
                     KeybindingOutcome::Accept(line) => {
                         // What runs is what stands on the screen.
-                        outln!("{}{}", self.shown(prompt), painted(&line, &[]));
+                        outln!("{}{}", prompt.shown(), painted(&line, &[]));
                         line
                     }
                     KeybindingOutcome::Edit(text, cursor) => {

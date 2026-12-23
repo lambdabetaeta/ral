@@ -12,7 +12,7 @@ pub(in crate::repl) struct MinimalFrontend;
 
 impl Frontend for MinimalFrontend {
     fn read(&mut self, prompt: &PromptText) -> Read {
-        read(prompt.styled()).unwrap_or_else(|e| failed(&e))
+        read(prompt.shown()).unwrap_or_else(|e| failed(&e))
     }
 }
 
@@ -73,6 +73,8 @@ impl Lines {
 #[cfg(unix)]
 struct Lines<'fd> {
     input: std::os::fd::BorrowedFd<'fd>,
+    /// The interrupts there were when the prompt was drawn.
+    epoch: u64,
     /// Dropped before `heard`, which it writes to.
     _forward: ral_core::process::AmbientForward,
     heard: std::os::fd::OwnedFd,
@@ -92,6 +94,7 @@ impl<'fd> Lines<'fd> {
         }
         Ok(Self {
             input,
+            epoch,
             _forward: forward,
             heard: heard.into(),
         })
@@ -114,8 +117,9 @@ impl<'fd> Lines<'fd> {
         String::from_utf8(line).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
 
-    /// Whether a cause was heard before input came.  `select`, since macOS
-    /// polls no `/dev/tty`.
+    /// Whether a cause was heard before input came.  An interrupt counts before
+    /// it is forwarded: what follows it is the next prompt's.  `select`, since
+    /// macOS polls no `/dev/tty`.
     fn wait(&self) -> io::Result<bool> {
         use rustix::event::{FdSetElement, FdSetIter, fd_set_insert, fd_set_num_elements, select};
         use std::os::fd::AsRawFd as _;
@@ -127,7 +131,10 @@ impl<'fd> Lines<'fd> {
             fd_set_insert(&mut fds, heard);
             // SAFETY: both descriptors are open throughout.
             match unsafe { select(end, Some(&mut fds), None, None, None) } {
-                Ok(_) => return Ok(FdSetIter::new(&fds).any(|fd| fd == heard)),
+                Ok(_) => {
+                    return Ok(interrupt_epoch() != self.epoch
+                        || FdSetIter::new(&fds).any(|fd| fd == heard));
+                }
                 Err(rustix::io::Errno::INTR) => {}
                 Err(e) => return Err(e.into()),
             }

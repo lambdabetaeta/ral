@@ -72,9 +72,8 @@ pub(super) fn dispatch_keybinding(
     );
 
     if let Outcome::Faulted(fault) | Outcome::Walled(fault) | Outcome::Stopped(fault) = hr.outcome {
-        // Deferred: the REPL loop is about to emit `\x1b[A\r\x1b[K` to erase
-        // rustyline's stray newline, which would clobber an immediate
-        // `eprintln!` on that very line.  Flushed afterward.
+        // Deferred: the editor erases the drawn line next, and what stands
+        // below it.
         defer_plugin_message(&host.runtime, fault);
     }
     let Some(ctx) = hr.ctx else {

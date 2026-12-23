@@ -76,7 +76,7 @@ fn a_talking_worker_is_awaited_after_a_tab() {
     enter(&mut session, &talker("w", 60), 2);
     enter(&mut session, "let w2 = 1", 3);
     session.send("await $w\t");
-    shows(&mut session, "w2");
+    shows(&mut session, "w2  ");
     enter(&mut session, "", 4);
     enter(&mut session, "echo alive", 5);
     shows(&mut session, "\nalive");
@@ -140,4 +140,17 @@ fn a_printing_complete_hook_lists_displays_and_inserts_replacements() {
     shows(&mut session, "shown A  shown B");
     typed(&mut session, "q");
     shows(&mut session, "\nzq");
+}
+
+/// The start that these two spellings share, `#`, would open a comment.
+#[test]
+fn a_shared_start_that_is_no_word_is_not_inserted() {
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir(dir.path().join("q")).unwrap();
+    let mut session = editing(&dir, &["q/it's", "q/a'#b"], "[]");
+    enter(&mut session, "cd q", 2);
+    session.send("cat \t");
+    shows(&mut session, "a'#b  it's");
+    session.send("x");
+    shows(&mut session, "cat x");
 }

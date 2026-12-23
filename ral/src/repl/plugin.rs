@@ -1,9 +1,8 @@
 //! Plugin runtime: the host-side state threaded between the REPL loop,
 //! rustyline callbacks, and plugin hook dispatches.
 //!
-//! The `Arc<Mutex<PluginRuntime>>` lives across rustyline's `Hinter` and
-//! `Highlighter` (which require `Send + Sync`) and the REPL's own
-//! keybinding dispatch.  It holds the canonical plugin list (`plugins`) and
+//! The `Arc<Mutex<PluginRuntime>>` is shared by rustyline's callbacks, the
+//! REPL's own keybinding dispatch and the engine's enquiries.  It holds the canonical plugin list (`plugins`) and
 //! the key `router` directly, and partitions the rest into three named
 //! substructs so each call site reaches for only the slice it owns:
 //!
@@ -71,10 +70,8 @@ pub(super) struct Keybindings {
     pub(super) buffers: Vec<EditBuffer>,
 }
 
-/// Plugin diagnostics buffered during a readline session so the REPL can
-/// flush them past the `\x1b[A\r\x1b[K` line-erase that follows
-/// `Cmd::AcceptLine` — printing them immediately would land on a line
-/// that the escape clobbers.
+/// A key handler's faults, kept until the drawn line is erased, which would
+/// take them with it.
 #[derive(Default)]
 pub(super) struct DeferredDiagnostics {
     pub(super) messages: Vec<String>,
@@ -441,7 +438,7 @@ mod tests {
         host.above.reading(|| {
             run();
             host.above.print(END.into());
-            std::iter::from_fn(|| heard.recv_timeout(Duration::from_secs(10)).ok())
+            std::iter::repeat_with(|| heard.recv_timeout(Duration::from_secs(10)).unwrap())
                 .take_while(|text| text != END)
                 .collect()
         })

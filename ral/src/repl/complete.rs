@@ -17,6 +17,7 @@ use ral_core::carrier::Transport;
 use ral_core::io::ansi;
 use ral_core::shell::runtime::Candidate;
 use ral_core::syntax::is_hidden;
+use ral_core::syntax::lexer::lex_open;
 use ral_core::syntax::parser::needs_continuation;
 use rustyline::completion::{Completer, longest_common_prefix};
 use rustyline::highlight::{CmdKind, Highlighter};
@@ -35,8 +36,7 @@ use super::plugin::{lock, run_buffer_change_hooks, run_complete_hooks};
 
 // ── RalHelper ────────────────────────────────────────────────────────────
 
-/// rustyline calls back into this outside any `read` argument list, so it
-/// holds its own handle on the engine.
+/// What rustyline calls back into while it reads.
 pub(super) struct RalHelper {
     scan: PathScan,
     engine: Arc<dyn Transport>,
@@ -82,7 +82,9 @@ impl Completer for RalHelper {
             )
             .unzip();
         let common = longest_common_prefix(&texts).unwrap_or_default();
-        if texts.len() == 1 || common.len() > pos - start {
+        // A cut spelling may be no atom yet: `#`, or half an escape.
+        let atom = lex_open(common).is_some_and(|(tokens, _)| tokens.len() > 1);
+        if texts.len() == 1 || (atom && common.len() > pos - start) {
             return Ok((start, vec![common.to_owned()]));
         }
         if !shown.is_empty() {
