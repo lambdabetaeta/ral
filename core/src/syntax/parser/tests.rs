@@ -133,14 +133,20 @@ fn shape(ast: &Ast<'_>) -> String {
             Some(p) => format!("(`{label} {})", shape(&p.item)),
             None => format!("`{label}"),
         },
-        Ast::Case { scrutinee, arms } => format!(
-            "(case {}{})",
+        Ast::Case {
+            scrutinee,
+            arms,
+            rest,
+        } => format!(
+            "(case {}{}{})",
             shape(&scrutinee.item),
             each(arms, "", |arm| format!(
                 " `{}: {}",
                 arm.tag.item,
                 shape(&arm.body.item)
-            ))
+            )),
+            rest.as_ref()
+                .map_or_else(String::new, |rest| format!(" _: {}", shape(&rest.item)))
         ),
         Ast::Binary(l, op, r) => {
             format!("({} {} {})", shape(&l.item), op.symbol(), shape(&r.item))
@@ -727,9 +733,16 @@ fn a_case_arm_is_a_tag_and_a_one_parameter_body() {
             "case $r [`ok: { |[head: h]| $h }, `err: $handler, `no: !{ f }]",
             "(case $r `ok: {|[head: h]| $h} `err: $handler `no: !{(f)})",
         ),
+        (
+            "case $r [`ok: $f, _: { |o| a },]",
+            "(case $r `ok: $f _: {|o| (a)})",
+        ),
+        ("case $r [`ok: $f, _: $g]", "(case $r `ok: $f _: $g)"),
         ("$[`a]", "`a"),
     ]);
     refuses(&[
+        ("case $r [`ok: $f, _: { a }]", "must bind the variant"),
+        ("case $r [`ok: $f, _: { |a b| c }]", "takes one parameter"),
         ("case $r $handlers", "`case` wants its arms here"),
         (
             "case $r [`ok: { |v| a }, `ok: { |v| b }]",

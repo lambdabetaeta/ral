@@ -164,6 +164,7 @@ impl Generator {
         &mut self,
         scrutinee: &Spanned<Val>,
         arms: &[CaseArm],
+        rest: Option<&Comp>,
         expected: Expected<'_>,
     ) -> (CompId, CompKind) {
         let (scrut_ty, scrut_node) = self.with_span(scrutinee.span, |this| {
@@ -179,20 +180,26 @@ impl Generator {
             .iter()
             .map(|arm| Label::Case(arm.tag.item.clone()))
             .collect();
-        let closed = labels
+        // A `_:` arm leaves the row open to the tags the arms do not name.
+        let tail = match rest {
+            Some(_) => self.u.fresh_row(),
+            None => self.u.empty_row(),
+        };
+        let covered = labels
             .iter()
             .zip(&payloads)
             .rev()
-            .fold(self.u.empty_row(), |rest, (label, &payload)| {
-                self.u.extend_row(label.clone(), payload, rest)
+            .fold(tail, |tail, (label, &payload)| {
+                self.u.extend_row(label.clone(), payload, tail)
             });
         // Coverage also pushes each payload into its arm before generation.
-        self.equate_row(row, closed, |u| {
+        self.equate_row(row, covered, |u| {
             let (produced, open) = u.row_labels(row);
             Reason::CaseCoverage {
                 produced,
                 open,
                 arms: labels,
+                rest: rest.is_some(),
             }
         });
         let (target, first, later) = self.join_target(expected, &Reason::CaseArms);
@@ -209,11 +216,14 @@ impl Generator {
                 }
             })
             .collect();
+        // The `_:` arm receives the variant as it came.
+        let rest = rest.map(|rest| Arc::new(self.check_case_arm(rest, scrut_ty, target, later)));
         (
             target,
             CompKind::Case {
                 scrutinee: Spanned::with_span(scrutinee.span, scrut_node),
                 arms: checked_arms,
+                rest,
             },
         )
     }
@@ -491,7 +501,12 @@ mod tests {
                 .into_iter()
                 .map(|tag| case_arm(tag, returning(3, Val::Unit)))
                 .collect::<Vec<_>>();
-            generator.case(&Spanned::new(at(1), Val::Variable("v".into())), &arms, None);
+            generator.case(
+                &Spanned::new(at(1), Val::Variable("v".into())),
+                &arms,
+                None,
+                None,
+            );
             if missing.is_empty() && extra.is_empty() {
                 solved(generator);
             } else {

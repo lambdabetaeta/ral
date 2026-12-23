@@ -17,7 +17,7 @@
 - The unifier's row unification is scoped-label (Leijen): the *i*-th occurrence of a label pairs with the *i*-th on the other side, and duplicate labels in a row are tolerated ([[related/extensible-records|extensible-records]]).
 - **No ral term builds a duplicate label.** A literal that writes a key twice is refused (E0007), and an update keeps its base's label set. On the rows programs can write, row unification is therefore plain Rémy unification.
 - **Field and case labels never meet in one row.** A record's labels and a variant's are different alphabets, and a row whose spine carries both is refused, so a record row and a variant row cannot meet through a shared tail. Pinned by `scoped_label_rows_handle_permutations_duplicates_mixed_and_recursive_fields`.
-- A `case` closes a variant row at its written arms, so coverage is always decided there ([[decisions/260811_case-is-syntax-try-is-not|case-is-syntax-try-is-not]]). An open scrutinee absorbs an arm label it has not been seen to construct: `` let v = `ok 5 `` and a `case` with an `` `err `` arm typecheck, because the row records what the program has shown.
+- A `case` closes a variant row at its written arms, or leaves it open beside a last arm `_:`, so coverage is always decided there ([[decisions/260811_case-is-syntax-try-is-not|case-is-syntax-try-is-not]]). An open scrutinee absorbs an arm label it has not been seen to construct: `` let v = `ok 5 `` and a `case` with an `` `err `` arm typecheck, because the row records what the program has shown.
 
 ## A spread is an update of one base
 

@@ -183,6 +183,7 @@ pub(crate) fn every_variant() -> Vec<Arc<Comp>> {
                 tag: Spanned::synthetic("some".into()),
                 body: ret("r_case_arm"),
             }],
+            rest: Some(ret("r_case_rest")),
         },
         CompKind::Try {
             body: Spanned::synthetic(var("r_try_body")),

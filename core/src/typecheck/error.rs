@@ -127,6 +127,8 @@ pub enum Reason {
         produced: Vec<Label>,
         open: bool,
         arms: Vec<Label>,
+        /// A `_:` arm covers every tag the others do not.
+        rest: bool,
     },
     ListElem,
     ListSpread,
@@ -452,12 +454,13 @@ impl TypeErrorKind {
                     produced,
                     open,
                     arms,
+                    rest,
                 },
                 kind @ (Self::RowExtraField { .. } | Self::RowMissingField { .. }),
             ) => {
                 let mut missing: Vec<_> = produced
                     .iter()
-                    .filter(|label| !arms.contains(label))
+                    .filter(|label| !*rest && !arms.contains(label))
                     .map(ToString::to_string)
                     .collect();
                 missing.sort_unstable();
@@ -717,6 +720,7 @@ mod tests {
                 produced: vec![],
                 open: false,
                 arms: vec![],
+                rest: false,
             },
             Reason::PipelineStageShape {
                 builtin: Some(short_add()),

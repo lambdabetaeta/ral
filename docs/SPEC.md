@@ -2049,7 +2049,7 @@ invoke a `try` handler.
 ### 8.3. Variant elimination with `case`
 
 `case` eliminates a variant. Its arms are syntax — one per tag, written out at
-the `case` itself:
+the `case` itself, and optionally a last arm `_:` for the tags none names:
 
 ```ral
 let result = case $reply [
@@ -2069,18 +2069,30 @@ with one binder writes the branch out, and a name holds one, so `` `ok: $handle 
 runs exactly what `` `ok: { |p| $handle $p } `` runs. As for `if`, an arm is a
 block or a name; any other atom is an elaboration error.
 
+A last arm `_:` handles every tag no arm above it names. It receives the
+variant itself, not the payload, at the scrutinee's type:
+
+```ral
+let bump = { |v| case $v [`ok: { |n| return `ok $[$n + 1] }, _: { |r| return $r }] }
+```
+
+At least one tagged arm precedes it, and nothing follows it. Its type is the
+whole variant's, so a `case` on what it receives must cover the named tags too,
+and it cannot pass the value on with a named tag's payload type changed.
+
 Arm result types and grades must agree, exactly as for `if` branches and
 `?` alternatives. Each arm is checked against the join in source order
 (§17.6). No arm is captured or reordered; a disagreement blames the later
 arm. A fresh unit producer can join a command.
 
 Because the alternatives are syntax, exhaustiveness is decided statically and
-always. The typechecker closes the scrutinee's variant row to exactly the arms'
-tags, and reports a tag with no arm before anything runs, listing the tags the
-`case` does match. What the grammar refuses is anything that hides the *set* of
-alternatives from that proof: a computed table in place of the arm list, a
-`...` spread arm, a repeated tag, and an empty arm list are all parse errors
-(§17.1).
+always. Without `_:`, the typechecker closes the scrutinee's variant row to
+exactly the arms' tags, and reports a tag with no arm before anything runs.
+With `_:`, the row stays open to other tags, and only an arm for a tag the
+scrutinee cannot carry is an error. What the grammar refuses is anything that
+hides the *set* of alternatives from that proof: a computed table in place of
+the arm list, a `...` spread arm, a repeated tag, and an empty arm list are all
+parse errors (§17.1).
 
 ### 8.4. Fallback chains
 
@@ -5930,8 +5942,9 @@ return        ::= "return" atom?
 conditional   ::= "if" NL* atom NL* atom
                   (NL* "elsif" NL* atom NL* atom)*
                   (NL* "else" NL* atom)?
-case          ::= "case" NL* atom NL* "[" case-arm ("," case-arm)* ","? "]"
+case          ::= "case" NL* atom NL* "[" case-arm ("," case-arm)* ("," rest-arm)? ","? "]"
 case-arm      ::= tag-key ":" atom
+rest-arm      ::= "_" ":" atom
 tag-key       ::= "`" identifier
 
 scope-form    ::= "try" atom atom
@@ -6023,13 +6036,15 @@ computed ones. A tag is no key at all: `tag-key` occurs only in a `case` arm.
 
 A `case`'s arm list is a production of its own, and no expression may stand in
 its place: a spread among the arms and
-a repeated tag are both rejected, and the list may not be empty. This is what
-makes the set of alternatives a fact the parser establishes (§8.3).
+a repeated tag are both rejected, the list may not be empty, and `_:` stands
+last, after at least one tagged arm. This is what makes the set of alternatives
+a fact the parser establishes (§8.3).
 
-The `atom` after an `if` condition, after `else`, and after a `case` tag is an
-arm, and an arm is a block or a name: a literal `{ … }` or `{ |p| … }`, or a
-`$name`. Any other atom would be hoisted and run before the form chose, so it
-is refused, with the advice to bind the block first (`let arm = $arms[a]`).
+The `atom` after an `if` condition, after `else`, and after a `case` tag or
+`_:` is an arm, and an arm is a block or a name: a literal `{ … }` or
+`{ |p| … }`, or a `$name`. Any other atom would be hoisted and run before the
+form chose, so it is refused, with the advice to bind the block first
+(`let arm = $arms[a]`).
 
 Which lexical words are literals rather than names is the numeral grammar of
 §4.1, and the expression grammar inside `$[...]` reads numbers by that same
@@ -6106,7 +6121,7 @@ M ::= return v
     | M1 | ... | Mn
     | M1 ? ... ? Mn
     | if v M N
-    | case v [`l1: M1, ..., `ln: Mn]
+    | case v [`l1: M1, ..., `ln: Mn, (_: N)?]
     | M1 ; ... ; Mn
     | letrec {xi = vi}
     | scope op
@@ -6759,6 +6774,11 @@ joined by the rules below:
 ---------------------------------------------------------------------------- Case
 Γ ⊢c case v [`l1: M1, ..., `ln: Mn] : C
 
+Γ ⊢v v : Variant(`l1 : A1, ..., `ln : An | ρ)    Γ ⊢c Mi : Ai -> C    (1 ≤ i ≤ n)
+Γ ⊢c N : Variant(`l1 : A1, ..., `ln : An | ρ) -> C
+---------------------------------------------------------------------------- Case-rest
+Γ ⊢c case v [`l1: M1, ..., `ln: Mn, _: N] : C
+
 Γ ⊢v T : U C    Γ ⊢v H : U (Error -> C)
 ---------------------------------------- Try
 Γ ⊢c try T H : C
@@ -6821,6 +6841,14 @@ errors. An *open* scrutinee row instead absorbs an arm label it has not been
 seen to construct — that is principal row inference (§17.3), not a gap in the
 coverage proof. `case` applies the chosen arm to the payload, `()` for a nullary
 tag.
+
+With `_:`, the arm labels extend a fresh row and not the empty one, so no tag is
+missing; an arm for a tag that a closed scrutinee cannot carry is still an error.
+`N` takes the variant at the scrutinee's own type, since a miss hands on the
+scrutinee itself. Typing it at the remaining row `ρ` alone would also be sound,
+but it would refuse the arm's commonest use, passing the value on: beside an
+arm that returns `` `ok ``, returning what `_:` received would need `ρ` extended
+by `` `ok ``, a row carrying `` `ok `` twice, which no closed variant has.
 
 ### 17.7. Scope signatures and stand-in arms
 
@@ -7014,6 +7042,8 @@ The core CBPV, application, native, continuation, and branch rules are:
 ⟨if V M N, Γ | κ ; Σ⟩          ⟶  ⟨N, Γ | κ ; Σ⟩                                    (⟦V⟧_{Γ,Σ} = Bool(false))
 ⟨case V [`l1: M1, ..., `ln: Mn], Γ | κ ; Σ⟩
                                ⟶  ⟨Mj, Γ | (□ · v) :: κ ; Σ⟩                        (⟦V⟧_{Γ,Σ} = Variant(`lj, v))
+⟨case V [`l1: M1, ..., `ln: Mn, _: N], Γ | κ ; Σ⟩
+                               ⟶  ⟨N, Γ | (□ · w) :: κ ; Σ⟩        (w = ⟦V⟧_{Γ,Σ} = Variant(l, v), l ∉ {`l1, ..., `ln})
 ```
 
 A builtin of arity zero runs without arguments. A builtin runs once, when it has
@@ -7041,9 +7071,10 @@ its last statement's. A written `let _` is a pattern bind. `if` evaluates its
 Boolean condition and enters only the chosen computation arm directly under
 `Γ`. `case` evaluates the scrutinee, selects the arm carrying its tag, pushes
 an `Arg` frame holding the payload (`()` for a nullary tag), and enters the
-chosen computation arm directly under `Γ`. The arm is a branch and not an
-ordinary function call: it runs in the ambient shell context, so the arm's own
-effects on the shell outlive the `case`.
+chosen computation arm directly under `Γ`. If no arm carries the tag, a `_:`
+arm is entered the same way, its frame holding the variant itself. The arm is
+a branch and not an ordinary function call: it runs in the ambient shell
+context, so the arm's own effects on the shell outlive the `case`.
 
 Recursion is one n-ary computation, `Rec`: `letrec {xi = vi}` binds every
 group member's name to the thunk of its own projection and enters the chosen

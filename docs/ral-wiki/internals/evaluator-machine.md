@@ -169,6 +169,7 @@ returned(Seq(N, ρ), v, K; σ) → ⟨N, ρ | K; σ⟩
 
 ⟨if V then M₁ else M₂, ρ | K; σ⟩ → ⟨Mᵢ, ρ | K; σ⟩          ⟦V⟧_{ρ,Σ} = Bool(b), i = 1 if b else 2
 ⟨case V of {ℓᵢ ⇒ Mᵢ}, ρ | K; σ⟩ → ⟨Mⱼ, ρ | Arg(v) :: K; σ⟩  ⟦V⟧_{ρ,Σ} = Variant(ℓⱼ, v)
+⟨case V of {ℓᵢ ⇒ Mᵢ; _ ⇒ N}, ρ | K; σ⟩ → ⟨N, ρ | Arg(w) :: K; σ⟩  w = ⟦V⟧_{ρ,Σ} = Variant(ℓ, v), ℓ ∉ {ℓᵢ}
 
 G = [(xⱼ, Mⱼ)]    ρ₀ = ρ↾occ(G)    ρG = ρ₀[xⱼ ↦ Thunk(rec G j, ρ₀)]
 ⟨rec G i, ρ | K; σ⟩ → ⟨Mᵢ, ρG | K; σ⟩                       (polls first)
@@ -184,8 +185,9 @@ v⃗ = ⟦V⃗⟧_{ρ,Σ}    δq(v⃗) = Ok(v)    ⟨prim q(V⃗), ρ | K; σ⟩
   and sequences gain the abandoned-tail fact, compiler binds do not.
 - Both `if` and `case` carry `Arc<Comp>` arms: literal block arms unwrap to
   their bodies during elaboration and held values wrap in `Force`. `case` pushes
-  `Arg(v)` before entering the chosen arm; a bare tag supplies unit. A malformed
-  head or a missing arm is an error.
+  `Arg(v)` before entering the chosen arm; a bare tag supplies unit. A last arm
+  `_:` is entered when no arm carries the tag, with the variant itself. A
+  malformed head or a missing arm is an error.
 - Recursive siblings share `G` and `ρ₀`; no environment is cyclic. Force
   reinstalls the group.
 - `δq` is value-only: arithmetic, indexing, rendering, decoding, assembly. It

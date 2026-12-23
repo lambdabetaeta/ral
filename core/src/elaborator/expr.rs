@@ -479,7 +479,11 @@ impl<'s, E> Elaborator<'_, E> {
             // The scrutinee always runs, so whatever it hoists joins the
             // caller's binds; an arm may not run, and its body is a closed
             // computation that hoists nothing outward.
-            Ast::Case { scrutinee, arms } => comp!(
+            Ast::Case {
+                scrutinee,
+                arms,
+                rest,
+            } => comp!(
                 self,
                 CompKind::Case {
                     scrutinee: Spanned::with_span(
@@ -489,6 +493,7 @@ impl<'s, E> Elaborator<'_, E> {
                         }),
                     ),
                     arms: arms.iter().map(|arm| self.elab_case_arm(arm)).collect(),
+                    rest: rest.as_ref().map(|rest| self.elab_arm(rest)),
                 }
             ),
 

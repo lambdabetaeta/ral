@@ -25,6 +25,7 @@ anchors: [Generator::case, Generator::join_target, parse_case, parse_case_arm, f
 
 - **The set of alternatives is syntax; each alternative's body is an ordinary computation, however spelled.**
 - The arms are written out at the `case`. A computed table, a `...` spread, a repeated tag, an empty arm list, a missing binder and a two-parameter arm are parse errors, refused before any payload is in flight.
+- **A last arm `_:` takes every tag no arm above it names.** It is written too, so coverage stays static: the arms' labels close the scrutinee's row without it, and extend an open one with it. It receives the variant as it came, at the scrutinee's type. So a program that wants one tag of seven names one, and passes the rest on; an arm for a tag that is never made is refused as before.
 - An arm's body is any atom: `` `ok: $handler `` and `` `ok: { |p| $handler $p } `` agree on type, route and coercion by construction, so a join is still decided by the arms' types, never by how an arm is written ([[design/types|types]]).
 - At run time an arm is an `if`-like branch, not a lambda application: the payload is pushed as an argument and the body is forced in the `case`'s tail position, so status, context mutation and tail calls behave as in `if`.
 
@@ -32,13 +33,14 @@ anchors: [Generator::case, Generator::join_target, parse_case, parse_case_arm, f
 
 ## Rejected
 
+- **Giving `_:` the row of the remaining tags.** It is sound, and finer: what the arm receives could be matched without the named tags. But a function that changes `` `ok `` and passes the rest on would need a result row with `` `ok `` twice, which no closed variant has, so the arm's commonest use would be refused; and no term would any longer be free of duplicate labels ([[design/row-types|row-types]]).
 - **Composable elimination tables** (assembled from pieces, extended by spread, chosen by configuration), permanently. Such a table is a totality claim with no proof: exhaustiveness would be checked against whatever pieces happened to be present, which under open rows ([[design/row-types|row-types]]) is a fact about a value's history, not the program. A nearly total table fails at run time on the one input nobody covered.
 - **Making `try`'s handler syntax:** removes a useful abstraction and repairs no invariant.
 
 ## Where
 
-- `Generator::case` and `Generator::join_target` (`core/src/typecheck/generate/control.rs`) unify the scrutinee's row with exactly the arms' labels; `fmt_case_exhaustiveness` (`core/src/typecheck/explain.rs`) restates a row mismatch as missing or extra arms. An open scrutinee row still absorbs a label: principal row inference, kept on purpose.
-- `CompKind::Case { scrutinee, arms }` with `CaseArm { tag, body }` (`core/src/ir.rs`, [[map/core/ir|ir]]); the body is a `Val`.
-- `parse_case` and `parse_case_arm` (`core/src/syntax/parser.rs`) carry the refusals.
-- `step_case` (`core/src/shell/evaluator/machine.rs`) selects the arm by label.
+- `Generator::case` and `Generator::join_target` (`core/src/typecheck/generate/control.rs`) unify the scrutinee's row with the arms' labels, over the empty row or, beside a `_:`, over a fresh one; `fmt_case_exhaustiveness` (`core/src/typecheck/explain.rs`) restates a row mismatch as missing or extra arms. An open scrutinee row still absorbs a label: principal row inference, kept on purpose.
+- `CompKind::Case { scrutinee, arms, rest }` with `CaseArm { tag, body }` (`core/src/ir.rs`, [[map/core/ir|ir]]); a body and `rest` are computations.
+- `parse_case`, `parse_case_arm` and `parse_rest_arm` (`core/src/syntax/parser.rs`) carry the refusals.
+- `step_case` (`core/src/shell/evaluator/machine.rs`) selects the arm by label, and on a miss applies `rest` to the variant.
 - `docs/SPEC.md` §8.3 (form), §17.1 (grammar), §17.6 (typing rule).

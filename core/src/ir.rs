@@ -539,10 +539,17 @@ impl<D: IrData> Mentions for Comp<D> {
                 then.mentions(out);
                 else_.mentions(out);
             }
-            CompKind::Case { scrutinee, arms } => {
+            CompKind::Case {
+                scrutinee,
+                arms,
+                rest,
+            } => {
                 scrutinee.item.mentions(out);
                 for arm in arms {
                     arm.body.mentions(out);
+                }
+                if let Some(rest) = rest {
+                    rest.mentions(out);
                 }
             }
             CompKind::Try { body, handler } => {
@@ -666,11 +673,13 @@ pub enum CompKind<D: IrData = RuntimeData> {
         else_: Arc<Comp<D>>,
     },
     /// Levy's sum eliminator: one arm per tag, each a computation `Aᵢ → C`
-    /// of the payload.  The alternatives are a finite list fixed at parse time, so
-    /// exhaustiveness is always decided statically.
+    /// of the payload, and `rest`, a computation of the variant itself for the
+    /// tags no arm names.  The alternatives are a finite list fixed at parse
+    /// time, so exhaustiveness is always decided statically.
     Case {
         scrutinee: Spanned<Val<D>>,
         arms: Vec<CaseArm<D>>,
+        rest: Option<Arc<Comp<D>>>,
     },
     /// `try BODY HANDLER` — catch an error out of `body` and pass it to
     /// `handler`, a thunk of one argument.
@@ -898,7 +907,11 @@ impl<F: FnMut(&D::Site) -> D::Site, D: IrData> SiteMap<F, D> {
                     then: self.arc(then),
                     else_: self.arc(else_),
                 },
-                CompKind::Case { scrutinee, arms } => CompKind::Case {
+                CompKind::Case {
+                    scrutinee,
+                    arms,
+                    rest,
+                } => CompKind::Case {
                     scrutinee: self.spanned(scrutinee),
                     arms: arms
                         .iter()
@@ -907,6 +920,7 @@ impl<F: FnMut(&D::Site) -> D::Site, D: IrData> SiteMap<F, D> {
                             body: self.arc(&arm.body),
                         })
                         .collect(),
+                    rest: rest.as_ref().map(|rest| self.arc(rest)),
                 },
                 CompKind::Try { body, handler } => CompKind::Try {
                     body: self.spanned(body),

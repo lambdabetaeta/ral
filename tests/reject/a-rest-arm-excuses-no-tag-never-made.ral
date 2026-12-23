@@ -1,0 +1,6 @@
+# codes: T0030
+# status: 1
+# at: 6:1
+# contains: arm for `` `okay `` but the value never produces it
+let report = audit { return 1 }
+case $report[outcome] [`okay: { |n| return $n }, _: { |_| return 0 }]

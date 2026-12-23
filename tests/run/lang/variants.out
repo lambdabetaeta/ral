@@ -7,4 +7,12 @@ absent
 got [b] [b]
 [0, 1, 2, 3, 4]
 [x, x, x]
+`ok 2
+`err no
+`ok 2
+`ok 3
+`ok 3
+`err no
+`other 4
+42
 variant tests done

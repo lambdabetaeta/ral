@@ -92,10 +92,11 @@ fn goto(comp: &Arc<Comp>, env: Env) -> ControlFlow<Value, Call> {
     ControlFlow::Continue((Either::Left((Arc::clone(comp), env)), Vec::new()))
 }
 
-/// `case`: the chosen arm, applied to the payload.
+/// `case`: the chosen arm applied to the payload, or else `rest` to the variant.
 fn step_case(
     scrutinee: &Spanned<Val>,
     arms: &[CaseArm],
+    rest: Option<&Arc<Comp>>,
     env: Env,
     sig: &Signature,
 ) -> Result<Call, Error> {
@@ -103,19 +104,20 @@ fn step_case(
     let View::Variant { label, payload } = value.view() else {
         return Err(value.expected("case", Expected::Shape(ValueShape::Variant)));
     };
-    let Some(arm) = arms.iter().find(|arm| &arm.tag.item == label) else {
-        let handled = arms.iter().map(|arm| arm.tag.item.to_string()).collect();
-        return Err(Error::new(Reason::Evaluation(Box::new(
-            EvalFailure::CaseArm {
-                tag: label.to_string(),
-                handled,
-            },
-        ))));
+    let (body, argument) = match (arms.iter().find(|arm| &arm.tag.item == label), rest) {
+        (Some(arm), _) => (&arm.body, payload.clone()),
+        (None, Some(rest)) => (rest, value.clone()),
+        (None, None) => {
+            let handled = arms.iter().map(|arm| arm.tag.item.to_string()).collect();
+            return Err(Error::new(Reason::Evaluation(Box::new(
+                EvalFailure::CaseArm {
+                    tag: label.to_string(),
+                    handled,
+                },
+            ))));
+        }
     };
-    Ok((
-        Either::Left((Arc::clone(&arm.body), env)),
-        vec![payload.clone()],
-    ))
+    Ok((Either::Left((Arc::clone(body), env)), vec![argument]))
 }
 
 /// A pending elimination form. `To` and `Seq` retain the environment of their syntax.
@@ -768,8 +770,12 @@ impl<'m> Stack<'m> {
                 goto(if b { then } else { else_ }, env)
             }
 
-            CompKind::Case { scrutinee, arms } => {
-                ControlFlow::Continue(step_case(scrutinee, arms, env, shell.sig())?)
+            CompKind::Case {
+                scrutinee,
+                arms,
+                rest,
+            } => {
+                ControlFlow::Continue(step_case(scrutinee, arms, rest.as_ref(), env, shell.sig())?)
             }
 
             CompKind::Pipeline { stages } => {

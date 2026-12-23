@@ -848,10 +848,11 @@ impl<'s, 't> Parser<'s, 't> {
         Ok(options)
     }
 
-    /// case = 'case' atom '[' arm (',' arm)* trailing-comma? ']'
+    /// `case = 'case' atom '[' arm (',' arm)* (',' '_' ':' atom)? ','? ']'`
     ///
-    /// The scrutinee is any atom. The written list of distinct tags fixes the
-    /// alternatives for exhaustiveness checking.
+    /// The scrutinee is any atom. The written list of distinct tags, with the
+    /// optional `_:` arm last, fixes the alternatives for exhaustiveness
+    /// checking.
     fn parse_case(&mut self) -> Result<Ast<'s>, ParseError> {
         self.advance(); // consume `case`
         self.skip_newlines();
@@ -877,7 +878,26 @@ impl<'s, 't> Parser<'s, 't> {
             ));
         }
         let mut arms: Vec<CaseArm<'s>> = Vec::new();
+        let mut rest = None;
         self.parse_bracket_items(Bracketed::CaseArms, |p| {
+            if rest.is_some() {
+                return Err(
+                    p.error("`_:` handles every remaining tag, so it is the last arm of `case`")
+                );
+            }
+            if let Some(word) = p.peek().as_plain_word()
+                && (word == "_" || word.starts_with("_:"))
+            {
+                if arms.is_empty() {
+                    return Err(p.error(
+                        "`_:` handles the tags no arm above names, so `case` needs at least \
+                         one tagged arm before it; with none, apply the function to the value \
+                         directly",
+                    ));
+                }
+                rest = Some(p.parse_rest_arm()?);
+                return Ok(SepFlow::Cont);
+            }
             let arm = p.parse_case_arm()?;
             if arms.iter().any(|a| a.tag.item == arm.tag.item) {
                 let label = &arm.tag.item;
@@ -897,6 +917,7 @@ impl<'s, 't> Parser<'s, 't> {
         Ok(Ast::Case {
             scrutinee: Spanned::boxed(scrut_span, scrutinee),
             arms,
+            rest,
         })
     }
 
@@ -921,54 +942,84 @@ impl<'s, 't> Parser<'s, 't> {
             )));
         };
         self.advance();
+        self.parse_arm_colon(
+            &format!("`` `{label} ``"),
+            &format!("case $x [`{label}: {{ |v| … }}]"),
+            &format!("the `{label} arm's tag"),
+        )?;
+        Ok(CaseArm {
+            tag: Spanned::new(tag_span, label),
+            body: self.parse_arm_body(Some(label))?,
+        })
+    }
+
+    /// rest = '_' ':' (lambda | atom), the cursor on the `_`, or on the word
+    /// that a glued colon made of it.
+    fn parse_rest_arm(&mut self) -> Result<Spanned<Box<Ast<'s>>>, ParseError> {
+        let example = "case $x [`ok: { |v| … }, _: { |other| … }]";
+        if self.peek().as_plain_word() != Some("_") {
+            return Err(self.glued_colon("`_`", example));
+        }
+        self.advance();
+        self.parse_arm_colon("`_`", example, "`_`")?;
+        self.parse_arm_body(None)
+    }
+
+    /// The `:` of an arm, standing apart from the body.
+    fn parse_arm_colon(&mut self, key: &str, example: &str, after: &str) -> Result<(), ParseError> {
         if self
             .peek()
             .as_plain_word()
             .is_some_and(|w| w.starts_with(':'))
         {
-            return Err(self.glued_colon(
-                &format!("`` `{label} ``"),
-                &format!("case $x [`{label}: {{ |v| … }}]"),
-            ));
+            return Err(self.glued_colon(key, example));
         }
         if self.peek() != &Token::Colon {
             let found = self.peek();
-            return Err(self.error(format!(
-                "expected `:` after the `{label} arm's tag, found {found}."
-            )));
+            return Err(self.error(format!("expected `:` after {after}, found {found}.")));
         }
-        self.advance(); // consume `:`
-        let (body_span, body) = if self.peek() == &Token::LBrace {
-            self.capture_span(|p| p.nested(|p| p.parse_case_arm_lambda(label)))?
+        self.advance();
+        Ok(())
+    }
+
+    /// An arm's body, after its `:`. `tag` is `None` for the `_:` arm.
+    fn parse_arm_body(&mut self, tag: Option<&str>) -> Result<Spanned<Box<Ast<'s>>>, ParseError> {
+        let (span, body) = if self.peek() == &Token::LBrace {
+            self.capture_span(|p| p.nested(|p| p.parse_case_arm_lambda(tag)))?
         } else {
             self.capture_span(Self::parse_atom)?
         };
-        Ok(CaseArm {
-            tag: Spanned::new(tag_span, label),
-            body: Spanned::boxed(body_span, body),
-        })
+        Ok(Spanned::boxed(span, body))
     }
 
     /// lambda = '{' '|' binder '|' program '}' — an arm's own body.
     ///
     /// Literal arms require exactly one parameter and use arm-specific
     /// arity diagnostics.
-    fn parse_case_arm_lambda(&mut self, label: &str) -> Result<Ast<'s>, ParseError> {
+    fn parse_case_arm_lambda(&mut self, tag: Option<&str>) -> Result<Ast<'s>, ParseError> {
         self.advance(); // consume `{`
         if self.peek() != &Token::Pipe {
-            return Err(self.error(format!(
-                "the `{label} arm must bind its payload: write {{ |p| … }}, \
-                 or {{ |_| … }} where the tag carries nothing."
-            )));
+            return Err(self.error(match tag {
+                Some(label) => format!(
+                    "the `{label} arm must bind its payload: write {{ |p| … }}, \
+                     or {{ |_| … }} where the tag carries nothing."
+                ),
+                None => "the `_:` arm must bind the variant it receives: write { |other| … }, \
+                         or { |_| … } to ignore it"
+                    .into(),
+            }));
         }
         self.advance(); // consume the opening `|`
         let (param_span, param) = self.parse_binder()?;
         if self.peek() != &Token::Pipe {
-            return Err(self.error(format!(
-                "a `case` arm binds exactly one payload, so the `{label} arm takes one \
-                 parameter: destructure it in place if it carries several fields, \
-                 as in {{ |[head: h, tail: t]| … }}."
-            )));
+            return Err(self.error(match tag {
+                Some(label) => format!(
+                    "a `case` arm binds exactly one payload, so the `{label} arm takes one \
+                     parameter: destructure it in place if it carries several fields, \
+                     as in {{ |[head: h, tail: t]| … }}."
+                ),
+                None => "the `_:` arm takes one parameter, the variant itself".into(),
+            }));
         }
         self.advance(); // consume the closing `|`
         let body = self.parse_program()?;

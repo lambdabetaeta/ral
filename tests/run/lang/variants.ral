@@ -46,6 +46,27 @@ let repeated = { |c| cons $c { !{repeated $c} } }
 echo !{to-list !{take-lazy 5 !{nats 0}}}
 echo !{to-list !{take-lazy 3 !{repeated 'x'}}}
 
+# A `_:` arm takes the tags no arm names, and receives the variant as it came,
+# so a closed variant may hold the tags that are matched
+let bump = { |v| case $v [`ok: { |n| return `ok $[$n + 1] }, _: { |r| return $r }] }
+echo !{bump `ok 1}
+echo !{bump `err 'no'}
+let report = audit { return 1 }
+echo !{bump $report[outcome]}
+let closed-elsewhere = { |v|
+    case $v [`ok: { |_| return () }, `err: { |_| return () }]
+    return !{bump $v}
+}
+echo !{closed-elsewhere `ok 2}
+# the scrutinee and what the arm receives are one value
+let pass = { |v| case $v [`err: { |_| return $v }, _: { |r| return $r }] }
+echo !{pass `ok 3}
+echo !{pass `err 'no'}
+let keep = { |r| return $r }
+echo !{case `other 4 [`ok: { |n| return `ok $n }, _: $keep]}
+# a boundary call keeps its checked site inside the arm
+echo !{case `other () [`ok: { |n| return $n }, _: { |_| let n = from-json << '41'; return $[$n + 1] }]}
+
 echo 'variant tests done'
 
 # An arm is a branch, not a frame: a script ending in a case whose arm

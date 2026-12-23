@@ -448,12 +448,7 @@ let commands = { |report|
     fold { |acc o|
         case $o[what] [
             `command: { |c| return [...$acc, $c] },
-            `write:   { |_| return $acc },
-            `read:    { |_| return $acc },
-            `grep:    { |_| return $acc },
-            `check:   { |_| return $acc },
-            `worker:  { |_| return $acc },
-            `act:     { |_| return $acc }
+            _:        { |_| return $acc }
         ]
     } [] $report[trail]
 }

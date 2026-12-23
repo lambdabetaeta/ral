@@ -80,6 +80,7 @@
 
 ; A `case` arm is labelled by a bare tag, not by a `tag` value.
 (case_arm tag: (tag_label) @constructor)
+(case_rest_arm "_" @variable.builtin)
 
 ; ── Tilde ────────────────────────────────────────────────────────────────────
 

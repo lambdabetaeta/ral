@@ -353,11 +353,19 @@ A variant says that a value is one of several alternatives:
         `missing: { |_| echo "$path: not found" },
     ]
 
-The arms are written out at the `case` itself, one per tag, which is what lets
-the type checker prove they cover every alternative the value can be. A tag
-without a payload binds `()`; `_` ignores it. An arm may also name what to
-run — `` `missing: $explain `` runs `$explain` on the payload — but the list of
-arms is always there to read.
+The arms are written out at the `case` itself, which is what lets the type
+checker prove they cover every alternative the value can be. A tag without a
+payload binds `()`; `_` ignores it. An arm may also name what to run —
+`` `missing: $explain `` runs `$explain` on the payload — but the list of arms
+is always there to read.
+
+When only some tags matter, a last arm `_:` takes all the others. It receives
+the variant itself, tag and payload:
+
+    case $report[outcome] [
+        `ok: { |_| return true },
+        _:   { |_| return false },
+    ]
 
 ## 6  Pipelines, codecs, and files
 

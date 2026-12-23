@@ -1182,6 +1182,11 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
             "did you mean to index what a command returns? Force the command first, \
              then index its result: `!{{… {literal}}}[{key}]`"
         )),
+        TypeErrorKind::CaseNotExhaustive { missing, .. } if !missing.is_empty() => Some(format!(
+            "add an arm for {}, or end the arms with {}, which receives every other tag",
+            coded(missing),
+            code("_: { |other| … }")
+        )),
         TypeErrorKind::CaseOnNonVariant { .. } => {
             Some(format!(
                 "construct the value with a tag ({}) before scrutinising it",

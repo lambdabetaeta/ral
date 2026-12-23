@@ -512,7 +512,11 @@ impl Generator {
                     this.seq(first, |this| this.comp_in(rest, expected))
                 }
                 CompKind::If { cond, then, else_ } => this.if_(cond, then, else_, expected),
-                CompKind::Case { scrutinee, arms } => this.case(scrutinee, arms, expected),
+                CompKind::Case {
+                    scrutinee,
+                    arms,
+                    rest,
+                } => this.case(scrutinee, arms, rest.as_deref(), expected),
                 CompKind::Try { body, handler } => this.try_(body, handler, expected),
                 CompKind::Guard {
                     acquire,

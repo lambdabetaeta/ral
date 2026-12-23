@@ -29,8 +29,8 @@ static LANGUAGE_DOCS: &[(&str, &str)] = &[
     ),
     (
         "case",
-        "case <variant> [`tag: { |payload| body }, ...]  — run the arm matching a variant's tag.\n\n\
-         Write every arm at the `case`; the checker uses that fixed set to prove the match exhaustive. Each arm is a one-argument block, or a name holding one. A tag without a payload passes `()`. All arms must return compatible results.\n\n\
+        "case <variant> [`tag: { |payload| body }, ..., _: { |variant| body }]  — run the arm matching a variant's tag.\n\n\
+         Write every arm at the `case`; the checker uses that fixed set to prove the match exhaustive. Each arm is a one-argument block, or a name holding one. A tag without a payload passes `()`. A last arm `_:` takes every tag the others do not name, and receives the variant itself. All arms must return compatible results.\n\n\
          Example:\n  case $result [\n    `ok:  { |value| return $value },\n    `err: { |error| raise $error },\n  ]",
     ),
     (

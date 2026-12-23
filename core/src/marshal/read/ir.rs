@@ -211,7 +211,11 @@ fn admit_kind(kind: &CompKind<RawData>) -> Result<CompKind, DecodeFailure> {
             then: Arc::new(admit_comp(then).map_err(|error| error.field("then").payload("If"))?),
             else_: Arc::new(admit_comp(else_).map_err(|error| error.field("else_").payload("If"))?),
         }),
-        CompKind::Case { scrutinee, arms } => Ok(CompKind::Case {
+        CompKind::Case {
+            scrutinee,
+            arms,
+            rest,
+        } => Ok(CompKind::Case {
             scrutinee: admit_spanned_val(scrutinee, 0)
                 .map_err(|error| error.field("scrutinee").payload("Case"))?,
             arms: arms
@@ -220,6 +224,11 @@ fn admit_kind(kind: &CompKind<RawData>) -> Result<CompKind, DecodeFailure> {
                 .map(|(index, arm)| admit_arm(arm).map_err(|error| error.index(index.into())))
                 .collect::<Result<_, _>>()
                 .map_err(|error| error.field("arms").payload("Case"))?,
+            rest: rest
+                .as_ref()
+                .map(|rest| admit_comp(rest).map(Arc::new))
+                .transpose()
+                .map_err(|error| error.field("rest").payload("Case"))?,
         }),
         CompKind::Try { body, handler } => Ok(CompKind::Try {
             body: admit_spanned_val(body, 0).map_err(|error| error.field("body").payload("Try"))?,

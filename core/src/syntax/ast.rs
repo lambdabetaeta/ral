@@ -105,6 +105,8 @@ pub enum Ast<'a> {
     Case {
         scrutinee: Spanned<Box<Self>>,
         arms: Vec<CaseArm<'a>>,
+        /// The `_:` arm, applied to the variant itself when no tag matches.
+        rest: Option<Spanned<Box<Self>>>,
     },
     /// `a op b` inside `$[…]`: arithmetic, ordering, equality.
     Binary(Spanned<Box<Self>>, BinaryOp, Spanned<Box<Self>>),

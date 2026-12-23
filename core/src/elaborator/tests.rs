@@ -62,14 +62,20 @@ fn comp(c: &Comp) -> String {
         CompKind::If { cond, then, else_ } => {
             format!("if {} ({}) ({})", val(&cond.item), comp(then), comp(else_))
         }
-        CompKind::Case { scrutinee, arms } => format!(
-            "case {} [{}]",
+        CompKind::Case {
+            scrutinee,
+            arms,
+            rest,
+        } => format!(
+            "case {} [{}{}]",
             val(&scrutinee.item),
             list(arms, |arm| format!(
                 "`{}: {}",
                 arm.tag.item,
                 comp(&arm.body)
-            ))
+            )),
+            rest.as_ref()
+                .map_or_else(String::new, |rest| format!(", _: {}", comp(rest)))
         ),
         CompKind::Try { body, handler } => {
             format!("try {} {}", val(&body.item), val(&handler.item))

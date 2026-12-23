@@ -180,7 +180,7 @@ A variant is a value tagged by a `` `tag ``, recording one of several outcomes a
       else                      { `file [bytes: !{file-info $p}[size]] }
     }
 
-`case` selects a variant's arm. Write one arm per tag in place; each arm binds the tag's payload:
+`case` selects a variant's arm. Write an arm per tag in place; each arm binds the tag's payload:
 
     case !{probe $path} [
       `absent: { |_| "$path: not found" },
@@ -188,7 +188,7 @@ A variant is a value tagged by a `` `tag ``, recording one of several outcomes a
       `file:   { |f| "$path: file, $f[bytes] bytes" }
     ]
 
-A nullary tag passes `()` — ignore it with `_`. An arm may also name a function: `` `dir: $describe `` applies it to the payload. Call `explain case` for the arm restrictions.
+A nullary tag passes `()` — ignore it with `_`. An arm may also name a function: `` `dir: $describe `` applies it to the payload. A last arm `_: { |v| … }` takes every tag not named above it, and binds the whole variant, not a payload. Call `explain case` for the arm restrictions.
 
 `range 1 11` returns the list `[1, …, 10]` (`seq` is the external coreutil, and prints bytes).
 
