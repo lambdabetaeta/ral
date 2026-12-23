@@ -179,11 +179,11 @@ fn the_summary_counts_only_resting_replies_to_the_reader() {
         .unwrap();
     assert_eq!((counts(&mid), counts(&root)), ((2, 1), (2, 0)));
     child.steer("a quiet human follow-up".into(), None).unwrap();
-    let _job = take_job(&mut child.mailbox, false).expect("the follow-up starts a job");
+    let _job = take_job(&mut child.mailbox).expect("the follow-up starts a job");
     assert_eq!(counts(&mid), (2, 0));
     let last = roster::listing(&mid, &fleet).pop().unwrap();
     assert_eq!(last.state, RosterState::Busy);
-    assert!(matches!(child.mailbox.next(false), Next::Settled { .. }));
+    assert!(matches!(child.mailbox.next(), Next::Settled { .. }));
     child.deliver_report(Status::Stopped).unwrap();
     assert_eq!(counts(&mid), (2, 0));
 }
@@ -236,9 +236,9 @@ fn beginning_an_exchange_stamps_its_clock_without_observation_renewing_rest() {
     let resting = clock(&root);
     assert!(resting.0.is_some() && resting.1.is_none());
     root.steer("hi".into(), None).unwrap();
-    drop(root.mailbox.next(false));
+    drop(root.mailbox.next());
     assert_eq!(clock(&root), resting);
-    let _job = take_job(&mut root.mailbox, false).expect("the prompt starts a job");
+    let _job = take_job(&mut root.mailbox).expect("the prompt starts a job");
     let working = clock(&root);
     assert!(working.0.is_none() && working.1.is_some());
 }

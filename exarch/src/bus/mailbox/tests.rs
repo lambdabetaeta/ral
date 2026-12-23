@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::testkit::input;
+use crate::agent::testkit::{input, owes};
 use crate::bus::post::Source;
 use crate::bus::{FleetBus, Lease, Run, ScheduleId, commits};
 use crate::failure::{RecordingFailure, RecordingStage};
@@ -138,10 +138,6 @@ fn cut(address: &AgentAddress) {
     address.wake();
 }
 
-fn next(mailbox: &mut AgentMailbox, owing: bool) -> Next<'_> {
-    mailbox.next(owing)
-}
-
 fn booking_of(address: &AgentAddress, post: PostId) -> Option<u64> {
     address
         .inspect(|view| match view.mail().post(post)?.sender {
@@ -156,7 +152,7 @@ fn take_input(mut hand: Hand<'_>, then: Then) -> (Post, Option<Extra>) {
 }
 
 fn take_with(mailbox: &mut AgentMailbox, then: Then) -> ((Post, Option<Extra>), Lease) {
-    match next(mailbox, false) {
+    match mailbox.next() {
         Next::Take { hand, exchange } => (take_input(hand, then), exchange),
         _ => panic!("expected input and its exchange"),
     }
@@ -167,7 +163,7 @@ fn take(mailbox: &mut AgentMailbox) -> ((Post, Option<Extra>), Lease) {
 }
 
 fn next_command(mailbox: &mut AgentMailbox) -> Command {
-    let Next::Hand(mut hand) = next(mailbox, false) else {
+    let Next::Hand(mut hand) = mailbox.next() else {
         panic!("expected a command")
     };
     let (_, Unit::Command(_, command)) =
@@ -217,7 +213,7 @@ fn depth(mailbox: &AgentMailbox, source: Source) -> u64 {
 }
 
 fn settled(mailbox: &mut AgentMailbox, stopped: bool) {
-    assert!(matches!(next(mailbox, false), Next::Settled { stopped: mark, .. } if mark == stopped));
+    assert!(matches!(mailbox.next(), Next::Settled { stopped: mark, .. } if mark == stopped));
     mailbox
         .address()
         .inspect(|view| {

@@ -62,7 +62,7 @@ fn a_join_does_not_split_a_human_run() {
     address.steer("first".into(), None).unwrap();
     address.queue_join(AgentId::new(19));
     address.steer("second".into(), None).unwrap();
-    let Next::Hand(mut hand) = next(&mut root, false) else {
+    let Next::Hand(mut hand) = root.next() else {
         panic!("expected join")
     };
     assert_eq!(hand.join().unwrap(), Some(AgentId::new(19)));
@@ -96,7 +96,7 @@ fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
             name: None,
         }))
         .unwrap();
-    let Next::Hand(hand) = next(&mut first, false) else {
+    let Next::Hand(hand) = first.next() else {
         panic!("expected a command")
     };
     let id = run.allocate().unwrap();
@@ -250,7 +250,7 @@ fn a_newborn_is_closed_by_its_parents_close_clear_or_rebind() {
         ("clear", |root, log, _| {
             let address = root.address().clone();
             let command = address.command(Command::Rewrite(Rewrite::Clear)).unwrap();
-            let Next::Hand(_hand) = next(root, false) else {
+            let Next::Hand(_hand) = root.next() else {
                 panic!("expected a command")
             };
             assert!(address.clear(command, log).unwrap().is_some());
@@ -293,7 +293,7 @@ fn a_newborn_is_closed_by_its_parents_close_clear_or_rebind() {
         for home in [above.home(), under.home()] {
             assert!(home.is_cancelled(), "{label}");
         }
-        assert!(matches!(next(&mut child, false), Next::Ended), "{label}");
+        assert!(matches!(child.next(), Next::Ended), "{label}");
     }
 }
 
@@ -314,10 +314,10 @@ fn a_panic_before_a_newborn_finds_its_owner_cuts_the_root() {
     );
     let born = born.unwrap();
     assert!(!born.is_live());
-    assert!(born.owes(), "its debt stays on disk");
+    assert!(owes(&born), "its debt stays on disk");
     assert!(!address.is_live(), "no open agent is left unowned");
     assert!(address.home().is_cancelled());
     assert!(born.home().is_cancelled());
-    assert!(matches!(next(&mut root, true), Next::Ended));
+    assert!(matches!(root.next(), Next::Ended));
     assert_eq!(Some(journal.run().written().unwrap()), before);
 }

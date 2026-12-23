@@ -332,6 +332,22 @@ pub(crate) fn until_died(
     }
 }
 
+// `View::owes` as a path is not general over the view's borrow.
+#[allow(clippy::redundant_closure_for_method_calls)]
+pub(crate) fn owes(agent: &AgentAddress) -> bool {
+    agent.inspect(|view| view.owes()).unwrap()
+}
+
+#[allow(clippy::redundant_closure_for_method_calls)]
+pub(crate) fn waits(agent: &AgentAddress) -> bool {
+    agent.inspect(|view| view.waits()).unwrap()
+}
+
+#[allow(clippy::redundant_closure_for_method_calls)]
+pub(crate) fn has_input(agent: &AgentAddress) -> bool {
+    agent.inspect(|view| view.has_input()).unwrap()
+}
+
 /// A joined thread that has nothing left to do but tell `failures`.
 pub(crate) fn torn_down(failures: &[&str]) -> Joined<Teardown> {
     let failures = failures.iter().map(ToString::to_string).collect();
@@ -857,8 +873,7 @@ impl Agent {
             .command(command)
             .map_err(|why| why.to_string())?;
         let decision = {
-            let owing = self.owing();
-            let Next::Hand(mut hand) = self.mailbox.next(owing) else {
+            let Next::Hand(mut hand) = self.mailbox.next() else {
                 return Err("the fixture did not lend the clear command".into());
             };
             super::command::take_command(&mut hand, &mut self.body, &self.state, &self.fleet)
@@ -893,8 +908,7 @@ impl Agent {
 
     /// Admit and commit a queued exchange's prompt without deliberating.
     pub(crate) fn take_exchange(&mut self) -> Option<Lease> {
-        let owing = self.owing();
-        let Next::Take { mut hand, exchange } = self.mailbox.next(owing) else {
+        let Next::Take { mut hand, exchange } = self.mailbox.next() else {
             return None;
         };
         super::attend::take_input(&mut hand, &mut self.body, &self.state)
@@ -904,11 +918,8 @@ impl Agent {
 }
 
 /// Open a job for a single queued input without preparing transcript records.
-pub(crate) fn take_job(
-    mailbox: &mut AgentMailbox,
-    owing: bool,
-) -> Option<((Post, Option<Extra>), Lease)> {
-    let Next::Take { mut hand, exchange } = mailbox.next(owing) else {
+pub(crate) fn take_job(mailbox: &mut AgentMailbox) -> Option<((Post, Option<Extra>), Lease)> {
+    let Next::Take { mut hand, exchange } = mailbox.next() else {
         return None;
     };
     let (_, unit) = hand

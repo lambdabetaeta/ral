@@ -885,11 +885,10 @@ mod tests {
     }
 
     const SYNC_TIMEOUT: Duration = Duration::from_secs(5);
-    const QUIET: bool = false;
 
     fn open_job(mailbox: &mut AgentMailbox) {
         mailbox.address().steer("start".into(), None).unwrap();
-        assert!(take_job(mailbox, QUIET).is_some());
+        assert!(take_job(mailbox).is_some());
     }
 
     #[derive(Clone, Copy)]
@@ -932,16 +931,16 @@ mod tests {
             open_job(&mut mailbox);
             registry.ring("last", mailbox.address());
             registry.ring("last", mailbox.address());
-            assert!(matches!(mailbox.next(QUIET), Next::Rung));
+            assert!(matches!(mailbox.next(), Next::Rung));
             fire(&mut registry, &mailbox, now);
             assert!(registry.by_label.is_empty());
             assert!(!remove(&mut registry, &mailbox, "last"));
-            let ((post, _), _) = take_job(&mut mailbox, QUIET).expect("the wakeup is queued");
+            let ((post, _), _) = take_job(&mut mailbox).expect("the wakeup is queued");
             assert!(matches!(post.sender, Sender::Wakeup { .. }));
             assert!(
                 post.text.starts_with("[scheduled 'last'") && post.text.ends_with("wake for last")
             );
-            assert!(matches!(mailbox.next(QUIET), Next::Settled { .. }));
+            assert!(matches!(mailbox.next(), Next::Settled { .. }));
         }
     }
 
@@ -954,7 +953,7 @@ mod tests {
             let address = mailbox.address().clone();
             if clear {
                 let post = address.command(Command::Rewrite(Rewrite::Clear)).unwrap();
-                let Next::Hand(hand) = mailbox.next(QUIET) else {
+                let Next::Hand(hand) = mailbox.next() else {
                     panic!("expected the clear command")
                 };
                 registry.ring("last", &address);
@@ -1289,7 +1288,7 @@ mod tests {
             assert!(listed(mailbox).is_empty());
             open_job(mailbox);
             assert!(matches!(
-                mailbox.next(QUIET),
+                mailbox.next(),
                 Next::Settled { stopped: false, .. }
             ));
         }
@@ -1307,7 +1306,7 @@ mod tests {
             let address = address.clone();
             move || drop(address.close(Cause::Ended, None))
         });
-        assert!(matches!(mailbox.next(QUIET), Next::Rung));
+        assert!(matches!(mailbox.next(), Next::Rung));
         assert_eq!(commit_count(&log), before);
         assert_eq!(address.queued_posts(), []);
         fire(&mut registry, &mailbox, Timestamp::now());
@@ -1342,7 +1341,7 @@ mod tests {
         let _bound = arm_callback(SYNC_TIMEOUT, move || {
             drop(address.close(Cause::Ended, None));
         });
-        assert!(matches!(mailbox.next(QUIET), Next::Rung));
+        assert!(matches!(mailbox.next(), Next::Rung));
         fire(&mut registry, &mailbox, now);
         assert_eq!(commit_count(&log), before + 1);
         take_wakeup(&mut mailbox);

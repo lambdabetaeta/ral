@@ -15,7 +15,7 @@ impl AgentInfo {
                     return None;
                 }
                 let state = if view.working() {
-                    if view.busy() {
+                    if view.waits() && !view.active() {
                         RosterState::WaitingOnAgents
                     } else {
                         RosterState::Busy

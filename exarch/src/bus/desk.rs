@@ -1,9 +1,9 @@
 //! The volatile part of one living agent, and a borrowed view of the whole of it.
 
-use super::mailbox::{Extra, RebindRequest};
-use super::post::ScheduleId;
+use super::mailbox::{AgentIdentity, Extra, RebindRequest, waiting};
+use super::post::{ScheduleId, Source};
 use crate::provider::Selected;
-use crate::record::{AgentId, ControlState, Mail, Model, Node, PostId, Schedules, Status};
+use crate::record::{AgentId, ControlState, Log, Mail, Model, Node, PostId, Schedules, Status};
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, ScopeNode};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -30,7 +30,6 @@ pub(super) struct Desk {
     pub(super) active: bool,
     pub(super) stopped: bool,
     pub(super) released: bool,
-    pub(super) busy: bool,
     pub(super) waiting_for_input: bool,
     pub(super) since: Instant,
     pub(super) last_exchange: Option<Instant>,
@@ -50,7 +49,6 @@ impl Desk {
             active: false,
             stopped: false,
             released: false,
-            busy: false,
             waiting_for_input,
             since: Instant::now(),
             last_exchange: None,
@@ -74,6 +72,8 @@ impl Desk {
 /// One agent as it stands: its place in the run, its folds and, while its
 /// owner lives, its desk.
 pub(crate) struct View<'a> {
+    pub(super) log: &'a Log,
+    pub(super) who: &'a AgentIdentity,
     pub(super) node: &'a Node,
     pub(super) control: &'a ControlState,
     pub(super) desk: Option<&'a Desk>,
@@ -99,6 +99,20 @@ impl<'a> View<'a> {
     pub(crate) fn owes(&self) -> bool {
         self.mail().owes(self.node.lineage.parent())
     }
+    /// Whether a helper owes this agent a reply.
+    pub(crate) fn waits(&self) -> bool {
+        self.log.waits(self.who.id)
+    }
+    pub(crate) fn has_input(&self) -> bool {
+        self.desk.is_some_and(|desk| {
+            waiting(self.mail(), desk).any(|(_, post)| {
+                matches!(
+                    Source::of(&post.sender),
+                    Source::User | Source::Agent | Source::Message
+                )
+            })
+        })
+    }
     pub(crate) fn working(&self) -> bool {
         self.owes() || self.mail().job().is_some()
     }
@@ -108,8 +122,9 @@ impl<'a> View<'a> {
     pub(crate) fn waiting_for_input(&self) -> bool {
         self.desk.is_some_and(|desk| desk.waiting_for_input)
     }
-    pub(crate) fn busy(&self) -> bool {
-        self.desk.is_some_and(|desk| desk.busy)
+    /// Whether the owner has an item in hand.
+    pub(crate) fn active(&self) -> bool {
+        self.desk.is_some_and(|desk| desk.active)
     }
     pub(crate) fn rest_since(&self) -> Option<Instant> {
         self.desk

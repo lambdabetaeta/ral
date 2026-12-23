@@ -437,7 +437,7 @@ fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
         };
         stop_grandchild(&mut enquiries, true, "agent 'grandchild' is at rest");
         assert!(enquiries.audit().is_none());
-        let (_, exchange) = take_job(&mut grandchild.mailbox, false).expect("its task");
+        let (_, exchange) = take_job(&mut grandchild.mailbox).expect("its task");
         grandchild.steer("human follow-up".into(), None).unwrap();
         stop_grandchild(
             &mut enquiries,
@@ -467,7 +467,7 @@ fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
 fn a_stop_that_cannot_append_its_row_cuts_the_run_without_an_act() {
     with_enquiries(|enquiries, root| {
         let mut child = helper_of(enquiries.fleet, root.address(), "helper");
-        let (_, exchange) = take_job(&mut child.mailbox, false).unwrap();
+        let (_, exchange) = take_job(&mut child.mailbox).unwrap();
         let dir = enquiries.fleet.launch.run_dir().clone();
         let before = (
             cursor(enquiries).1,
@@ -556,7 +556,7 @@ fn message_reaches_a_working_peer_but_a_resting_helper_admits_only_its_parent() 
             let why = enquiries.ask(message_req(to, "hi")).unwrap_err();
             assert!(why.describe().contains(says), "{}", why.describe());
         }
-        let _task = take_job(&mut sibling.mailbox, false).expect("its task");
+        let _task = take_job(&mut sibling.mailbox).expect("its task");
         enquiries.ask(message_req("sibling", "hi")).unwrap();
         assert!(
             matches!(next_input(&mut sibling.mailbox, &fleet), (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\nhi\n[/EXARCH]"))
@@ -581,7 +581,7 @@ fn dismiss_joins_a_resting_helper_and_reuses_its_name() {
         start_named(enquiries, "helper").unwrap();
         let newest = fleet.registry.resolve("helper").unwrap();
         assert_ne!(old.id(), newest.id());
-        let Next::Hand(mut hand) = agent.next(true) else {
+        let Next::Hand(mut hand) = agent.next() else {
             panic!("the dismissed helper's join precedes the new helper's report");
         };
         assert_eq!(hand.join().unwrap(), Some(old.id()));

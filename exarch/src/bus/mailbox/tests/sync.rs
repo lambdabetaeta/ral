@@ -122,12 +122,13 @@ fn failed_payment_sync_neither_reverses_nor_duplicates_the_notice() {
 #[test]
 fn a_panic_during_a_sync_wakes_every_waiter_with_the_failure() {
     let (_dir, journal, root) = journaled(Admission::Free, "sync-panic");
-    let mut helper = helper_of(root.address(), "parked", WAIT);
+    // Longer than `WAIT`, so that no expiry stands in for a wake.
+    let mut helper = helper_of(root.address(), "parked", Duration::from_secs(3600));
     drop(take(&mut helper));
     helper.address().0.journal.certify().unwrap();
     let writer = helper_of(root.address(), "writer", WAIT);
     let run = root.address().0.journal.run().clone();
-    let parked = [root, helper].map(|owner| park(owner, true, |next| matches!(next, Next::Ended)));
+    let parked = [root, helper].map(|owner| park(owner, |next| matches!(next, Next::Ended)));
 
     let line = writer
         .address()

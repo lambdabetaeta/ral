@@ -75,15 +75,15 @@ impl Agent {
         }
         let mut last = None;
         loop {
-            let owing = self.owing();
-            if self.address().is_live() {
-                self.seam().transient(Transient::State(if owing {
+            let waits = (self.address()).inspect(|view| view.is_live().then(|| view.waits()));
+            if let Ok(Some(waits)) = waits {
+                self.seam().transient(Transient::State(if waits {
                     AgentState::WaitingOnAgents
                 } else {
                     AgentState::Ready
                 }));
             }
-            let work = match self.mailbox.next(owing) {
+            let work = match self.mailbox.next() {
                 Next::Ended => break,
                 Next::Take { mut hand, exchange } => {
                     crate::crash::hit(crate::crash::Point::TakeLent);
@@ -178,10 +178,6 @@ impl Agent {
         }
     }
 
-    pub(super) fn owing(&self) -> bool {
-        self.body.nursery.owing()
-    }
-
     fn exchange(&mut self, exchange: &Scope) -> AgentOutcome {
         self.body.nudges.reset();
         let mut attempted = self.attempt(exchange);
@@ -209,16 +205,18 @@ impl Agent {
             if matches!(self.state, EngineState::Lost(_)) {
                 return final_outcome;
             }
-            // Read debts before checking the queue.
-            let owing = self.owing();
             let returns = self.address().parent().is_some() || self.fleet.launch.policy.returns;
-            let Ok((must_reply, schedules)) = self
-                .address()
-                .inspect(|view| (view.owes(), returns && !view.schedules().is_empty()))
-            else {
+            let Ok((must_reply, schedules, waits, has_input)) = self.address().inspect(|view| {
+                (
+                    view.owes(),
+                    returns && !view.schedules().is_empty(),
+                    view.waits(),
+                    view.has_input(),
+                )
+            }) else {
                 return final_outcome;
             };
-            if exchange.is_cancelled() || self.mailbox.has_input() {
+            if exchange.is_cancelled() || has_input {
                 return final_outcome;
             }
             let workers_idle = self
@@ -228,7 +226,7 @@ impl Agent {
             let facts = nudge::Facts {
                 must_reply,
                 pinned: self.pinned_digest(),
-                quiet: workers_idle && !owing && !schedules,
+                quiet: workers_idle && !waits && !schedules,
             };
             let body = &mut self.body;
             let Some(text) = body.nudges.react(outcome.as_ref(), &facts, &body.log) else {

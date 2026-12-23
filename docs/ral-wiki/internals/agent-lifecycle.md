@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 9efe258e1
-verified_at_date: 2026-12-22
+verified_at_commit: 34426634a
+verified_at_date: 2026-12-23
 anchors: [Fleet, Agent, AgentAddress, AgentMailbox::next, Run, Parent::terms, Dispatch, Agent::teardown, Agent::replace_engine, Host::try_hold, Registry::exit_root, AgentAddress::deliver_report]
 ---
 
@@ -25,7 +25,7 @@ anchors: [Fleet, Agent, AgentAddress, AgentMailbox::next, Run, Parent::terms, Di
 - Write the head with the initial helper task or the hatch command take on one line, and give the newborn its desk in the same critical section: the log never knows an agent the desks do not. Then bind its address and transfer its join handle to the nursery. Certify the line, attach, admit, install the engine and release the owner. A failed preflight publishes no birth; abandoning an appended birth before handoff cuts its human-root tree unless an orderly close already decided its end. Births and resumes share this rollback. A panic before the handoff needs none of its own: the unwind drops the agent first, whose `Drop` cuts the root (unless its close is already written) and tears the agent down, and then the sender, which ends the parked thread; no death is announced.
 - A committed name remains reserved until both a certified close and local teardown. A cut or an ambiguous write is not a certified close. A retained closed helper on resume holds no reservation.
 - A helper owes if it is answering a parent request or still has a parent post pending. A payment appends its status and the owed parent notice together, retiring the helper's schedules and wakeups in the same fold, then certifies. A pending parent post is still debt after clearing the answer to an earlier take ([[invariants/a-report-accompanies-the-debt-it-settles|report conservation]]).
-- A parent's nursery keeps checking unjoined helpers for debt; reports from a helper joined in the meantime are still admitted within the current epoch. The `Join` notification itself carries no model input. A helper that finishes owing without a reply is nudged within a budget before being failed ([[invariants/a-returning-agent-returns-only-its-reply|reply by value]]).
+- A parent waits while an open child of it owes, which the log answers under the lock its mail is read under; nothing remembers it. Reports from a helper already joined are still admitted within the current epoch. The `Join` notification itself carries no model input. A helper that finishes owing without a reply is nudged within a budget before being failed ([[invariants/a-returning-agent-returns-only-its-reply|reply by value]]).
 
 ## Calls and engine transitions
 

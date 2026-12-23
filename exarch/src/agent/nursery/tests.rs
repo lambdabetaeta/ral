@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::testkit::{take_task, trunk};
+use crate::agent::testkit::{owes, take_task, trunk};
 use crate::record::{Cause, Forensic, NonEmpty, Status};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -98,7 +98,7 @@ fn an_uncertified_payment_and_its_notice_precede_a_racing_follow_up() {
         };
         assert_eq!(lines(child.queued_posts()), [paid + 1]);
         assert_eq!(lines(actor.queued_posts()), [paid]);
-        assert!(child.owes() && !seam.is_synced());
+        assert!(owes(&child) && !seam.is_synced());
         Ok(())
     });
     let reply = Status::Replied(ral_core::data::FOValue::Unit);

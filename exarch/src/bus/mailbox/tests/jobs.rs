@@ -9,7 +9,7 @@ fn opening_and_taking_the_prompt_name_one_job_before_the_transcript() {
     let mut log = AgentLog::born(journal.clone(), &dir, &started("root"), &first, None);
     let address = mailbox.address().clone();
     let posted = address.steer("human".into(), None).unwrap();
-    let Next::Take { mut hand, exchange } = next(&mut mailbox, false) else {
+    let Next::Take { mut hand, exchange } = mailbox.next() else {
         panic!("expected input")
     };
     let turn = log.context().next_id();
@@ -60,7 +60,7 @@ fn a_stop_before_or_after_a_take_preserves_the_recorded_race() {
         let job = address.inspect(|view| view.mail().job()).unwrap().unwrap();
         address.steer("racing".into(), None).unwrap();
         let before = journal.sync_count();
-        let Next::Take { mut hand, exchange } = next(&mut mailbox, false) else {
+        let Next::Take { mut hand, exchange } = mailbox.next() else {
             panic!("expected input")
         };
         if stop_first {
@@ -82,7 +82,7 @@ fn lending_a_prompt_does_not_open_a_stoppable_job() {
     let (_dir, mut root) = mailbox(Admission::Free);
     let address = root.address().clone();
     address.steer("first".into(), None).unwrap();
-    let Next::Take { hand, .. } = next(&mut root, false) else {
+    let Next::Take { hand, .. } = root.next() else {
         panic!("expected input")
     };
     assert!(!address.stop_current());
@@ -98,7 +98,7 @@ fn a_failed_job_open_cuts_the_run_without_installing_the_fold() {
     let Next::Take {
         mut hand,
         exchange: _exchange,
-    } = next(&mut root, false)
+    } = root.next()
     else {
         panic!("expected input")
     };
@@ -107,5 +107,5 @@ fn a_failed_job_open_cuts_the_run_without_installing_the_fold() {
     drop(hand);
     assert!(address.inspect(|view| view.mail().job().is_none()).unwrap());
     assert_eq!(address.queued_posts().len(), 1);
-    assert!(matches!(next(&mut root, false), Next::Ended));
+    assert!(matches!(root.next(), Next::Ended));
 }

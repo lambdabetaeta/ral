@@ -31,7 +31,7 @@ fn the_initial_task_is_not_a_human_prompt_and_cannot_be_recalled() {
         child.address().recall().unwrap(),
         [] as [std::string::String; 0]
     );
-    assert!(child.address().owes());
+    assert!(owes(child.address()));
     assert!(
         matches!(take(&mut child).0, (Post { sender: Sender::Agent { .. }, text }, _) if text == "first line\nsecond line")
     );
@@ -98,7 +98,7 @@ fn a_clear_closes_descendants_and_preserves_human_input_and_later_commands() {
     address.steer("human".into(), None).unwrap();
     let clear = address.command(Command::Rewrite(Rewrite::Clear)).unwrap();
     address.command(Command::Read(Read::Resources)).unwrap();
-    let Next::Hand(hand) = next(&mut root, false) else {
+    let Next::Hand(hand) = root.next() else {
         panic!("expected clear")
     };
     assert!(

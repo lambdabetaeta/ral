@@ -1,7 +1,6 @@
 //! One agent's address, and the owner's end of it.
 
 use super::desk::{Desk, View};
-use super::post::Source;
 use super::run::{Guard, Run};
 use super::seam::rows_of;
 use super::{Emitter as Recorder, Read, Rewrite};
@@ -30,7 +29,7 @@ pub(crate) use hand::{Hand, Then, Unit};
 pub(crate) use next::Next;
 pub(crate) use ops::{ScheduleBookError, StopAttempt};
 pub(crate) use queue::joined;
-use queue::waiting;
+pub(super) use queue::waiting;
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
@@ -278,21 +277,6 @@ impl AgentMailbox {
         Ok(Some((commit, generation)))
     }
 
-    pub(crate) fn has_input(&self) -> bool {
-        let id = self.address().id();
-        self.address().run().lock().is_ok_and(|guard| {
-            let (Some(desk), Some(control)) = (guard.desks.get(&id), guard.log.control(id)) else {
-                return false;
-            };
-            waiting(control.mail(), desk).any(|(_, post)| {
-                matches!(
-                    Source::of(&post.sender),
-                    Source::User | Source::Agent | Source::Message
-                )
-            })
-        })
-    }
-
     pub(crate) fn retire(&self) {
         let desk = self.address().run().unseat(self.address().id());
         drop(desk);
@@ -407,13 +391,6 @@ impl AgentAddress {
 
     pub(crate) fn is_live(&self) -> bool {
         self.inspect(|view| view.live).unwrap_or(false)
-    }
-
-    pub(crate) fn owes(&self) -> bool {
-        let Ok(guard) = self.run().lock() else {
-            return true;
-        };
-        guard.view(&self.0).map_or(true, |view| view.owes())
     }
 
     #[cfg(test)]

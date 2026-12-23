@@ -1,10 +1,9 @@
-use super::wakeups::park;
 use super::*;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 #[test]
 fn an_item_in_hand_bars_a_hold_and_a_hold_bars_the_next_item() {
-    let (_dir, mut mailbox) = mailbox(Admission::Free);
+    let (_dir, journal, mut mailbox) = journaled(Admission::Free, "hold-in-hand");
     let address = mailbox.address().clone();
     let run = address.0.journal.run();
     let exchange = start(&mut mailbox);
@@ -15,17 +14,24 @@ fn an_item_in_hand_bars_a_hold_and_a_hold_bars_the_next_item() {
     assert!(run.is_held());
     assert!(run.try_hold().is_none(), "one hold at a time");
     address.steer("second".into(), None).unwrap();
-    let woken = park(mailbox, true, |next| match next {
-        Next::Take { hand, .. } => take_input(hand, Then::Nothing),
-        _ => panic!("expected input"),
+    // A parking owner syncs its last line, and nothing else here does.
+    let _ = journal.emit(Forensic::Cancelled).unwrap();
+    let woken = std::thread::spawn(move || {
+        let input = match mailbox.next() {
+            Next::Take { hand, .. } => take_input(hand, Then::Nothing),
+            _ => panic!("expected input"),
+        };
+        (mailbox, input)
     });
+    assert!(wait_until(|| journal.is_synced()));
     assert_eq!(address.queued(), ["second"], "a held item is not lent");
     address
         .inspect(|view| assert!(!view.waiting_for_input()))
         .unwrap();
     drop(hold);
     assert!(!run.is_held());
-    let (_mailbox, input) = woken();
+    assert!(wait_until(|| woken.is_finished()));
+    let (_mailbox, input) = woken.join().unwrap();
     assert!(matches!(input, (Post { sender: Sender::Human { .. }, text }, _) if text == "second"));
     assert!(run.try_hold().is_none(), "the next item is in hand");
 }
@@ -55,7 +61,7 @@ fn a_cut_during_held_park_certification_refuses_the_first_lend() {
     let watchdog = address.clone();
     let _timeout = ral_core::process::arm_callback(WAIT, move || cut(&watchdog));
     let boundaries = journal.sync_count();
-    assert!(matches!(next(&mut root, false), Next::Ended));
+    assert!(matches!(root.next(), Next::Ended));
     assert!(!run.is_held());
     assert_eq!(address.queued_posts(), [post]);
     assert_eq!(journal.run().written().unwrap().commit, dirty);
@@ -73,7 +79,7 @@ fn revoking_a_release_reports_the_gate_as_it_stood() {
     assert_eq!(address.revoke(), Some(Gate::Shut));
     address.steer("job".into(), None).unwrap();
     assert!(address.release());
-    let Next::Take { hand, exchange } = next(&mut root, false) else {
+    let Next::Take { hand, exchange } = root.next() else {
         panic!("expected input")
     };
     assert_eq!(address.revoke(), Some(Gate::Busy));
@@ -99,7 +105,7 @@ fn only_an_input_in_hand_or_an_open_job_makes_a_gate_busy() {
     address.queue_join(AgentId::new(8));
     address.command(Command::Read(Read::Resources)).unwrap();
     let pending = address.queued_posts();
-    let Next::Hand(mut hand) = next(&mut root, false) else {
+    let Next::Hand(mut hand) = root.next() else {
         panic!("expected a join")
     };
     assert!(matches!(hand.front(), Some(Unit::Join(_))));
@@ -112,7 +118,7 @@ fn only_an_input_in_hand_or_an_open_job_makes_a_gate_busy() {
         let Next::Take {
             hand: _hand,
             exchange: _exchange,
-        } = next(&mut root, false)
+        } = root.next()
         else {
             panic!("expected input")
         };
@@ -127,20 +133,20 @@ fn only_an_input_in_hand_or_an_open_job_makes_a_gate_busy() {
     assert_eq!(address.queued_posts(), pending);
     assert_eq!(address.revoke(), Some(Gate::Revoked));
     assert!(address.release());
-    let Next::Take { hand, exchange } = next(&mut root, false) else {
+    let Next::Take { hand, exchange } = root.next() else {
         panic!("expected input")
     };
     assert_eq!(address.revoke(), Some(Gate::Busy));
     let _input = take_input(hand, Then::Nothing);
     drop(exchange);
-    let Next::Hand(hand) = next(&mut root, false) else {
+    let Next::Hand(hand) = root.next() else {
         panic!("expected a command")
     };
     assert!(matches!(hand.front(), Some(Unit::Command(..))));
     assert_eq!(address.revoke(), Some(Gate::Revoked));
     drop(hand);
     assert!(address.release());
-    let Next::Hand(hand) = next(&mut root, false) else {
+    let Next::Hand(hand) = root.next() else {
         panic!("expected a command")
     };
     assert!(matches!(hand.front(), Some(Unit::Command(..))));

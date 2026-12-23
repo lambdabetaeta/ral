@@ -1,6 +1,8 @@
 use super::*;
 use crate::agent::fleet::Fleet;
-use crate::agent::testkit::{TestAgent, TestAgentSpec, single_input, take_job, test_agent};
+use crate::agent::testkit::{
+    TestAgent, TestAgentSpec, single_input, take_job, take_task, test_agent,
+};
 use crate::bus::Extra;
 use crate::bus::{FleetBus, Next, Signal, Then, Unit, UsageMeter};
 use crate::record::AgentState;
@@ -82,8 +84,6 @@ fn watched(app: &mut App, root: &TestAgent) -> AgentId {
     child
 }
 
-const REST: bool = false;
-
 fn job_commit(app: &mut App, id: AgentId, number: u64, fact: crate::record::Control) {
     let prev = app
         .tabs
@@ -105,7 +105,7 @@ fn job_of(agent: &TestAgent) -> Option<crate::record::JobId> {
 /// `agent` busy with a recorded job, whose lease the caller keeps alive.
 fn open_exchange(app: &mut App, agent: &mut TestAgent) -> crate::bus::Lease {
     agent.steer("busy".into(), None).unwrap();
-    let (_, exchange) = take_job(&mut agent.mailbox, REST).unwrap();
+    let (_, exchange) = take_job(&mut agent.mailbox).unwrap();
     let job = job_of(agent).unwrap();
     job_commit(app, agent.id(), job.get(), Control::JobOpened);
     exchange
@@ -463,6 +463,11 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             )
             .unwrap();
             born(&mut app, child.id(), "child", root.id());
+            // A root settles only once no helper owes it.
+            take_task(&mut child.mailbox);
+            let paid = crate::record::Status::Replied(ral_core::data::FOValue::Unit);
+            child.deliver_report(paid).unwrap();
+            let _ = root.mailbox.drain().take(Then::Nothing, vec![], None);
             let root_exchange = open_exchange(&mut app, &mut root);
             let child_exchange = open_exchange(&mut app, &mut child);
             let root_handle = AgentAddress::clone(&root);
@@ -499,7 +504,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
                     panic!("queued prompts and draft are all recalled: {recalled:?}")
                 });
             assert_eq!(app.tabs.focused_job(), Some(job), "Stop is not settlement");
-            let Next::Hand(mut hand) = mailbox.next(REST) else {
+            let Next::Hand(mut hand) = mailbox.next() else {
                 panic!("the unrecalled command is lent");
             };
             assert!(matches!(
@@ -508,7 +513,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             ));
             drop(hand);
             assert!(matches!(
-                mailbox.next(REST),
+                mailbox.next(),
                 Next::Settled { stopped: true, .. }
             ));
             job_commit(
@@ -525,7 +530,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             let Next::Take {
                 mut hand,
                 exchange: next,
-            } = mailbox.next(REST)
+            } = mailbox.next()
             else {
                 panic!("a new exchange takes the next prompt");
             };
@@ -573,7 +578,7 @@ fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_contin
             Some(Extra::Ended { .. }),
         ),
         exchange,
-    )) = take_job(&mut root.mailbox, REST)
+    )) = take_job(&mut root.mailbox)
     else {
         panic!("the helper's report wakes the stopped root");
     };
@@ -581,7 +586,7 @@ fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_contin
     assert!(!exchange.is_cancelled(), "the report runs a live exchange");
     assert_eq!(job_of(&root), Some(job), "the same job continues");
     assert!(matches!(
-        root.mailbox.next(REST),
+        root.mailbox.next(),
         Next::Settled { stopped: true, .. }
     ));
     job_commit(
@@ -600,7 +605,7 @@ fn escape_waits_for_job_opened_and_does_nothing_after_job_settled() {
     app.prompt_state.set_prompt("draft");
     press(&mut app, KeyCode::Esc);
     assert_eq!(root.queued(), ["waiting at rest"]);
-    let (_, exchange) = take_job(&mut root.mailbox, REST).unwrap();
+    let (_, exchange) = take_job(&mut root.mailbox).unwrap();
     let job = job_of(&root).unwrap();
     press(&mut app, KeyCode::Esc);
     assert!(
@@ -611,7 +616,7 @@ fn escape_waits_for_job_opened_and_does_nothing_after_job_settled() {
     press(&mut app, KeyCode::Esc);
     assert!(exchange.is_cancelled());
     assert!(matches!(
-        root.mailbox.next(REST),
+        root.mailbox.next(),
         Next::Settled { stopped: true, .. }
     ));
     job_commit(
@@ -637,7 +642,7 @@ fn popup_and_overlay_own_escape_before_stop() {
     let feed = crate::agent::testkit::observe(&root);
     let rx = feed.rx();
     root.address().steer("busy".into(), None).unwrap();
-    let (_, exchange) = take_job(&mut root.mailbox, REST).unwrap();
+    let (_, exchange) = take_job(&mut root.mailbox).unwrap();
     let handle = root.address();
     handle.steer("queued".into(), None).unwrap();
     for signal in rx.drain_pending() {
@@ -1057,7 +1062,7 @@ fn rewind_acts_on_the_tab_it_was_opened_on() {
     app.overlay_input(&Input::Key(KeyCode::Enter), &ctx());
 
     assert!(app.overlay.is_none(), "Enter closes the overlay");
-    let Next::Hand(mut hand) = root.mailbox.next(REST) else {
+    let Next::Hand(mut hand) = root.mailbox.next() else {
         panic!("the rewind went to the tab it was opened on");
     };
     assert!(matches!(

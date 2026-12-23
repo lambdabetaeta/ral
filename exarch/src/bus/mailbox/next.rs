@@ -65,8 +65,8 @@ fn admits(me: &AgentIdentity, mail: &Mail, released: bool, post: &Post) -> bool 
     }
 }
 
-/// What `me`, `live` or not and `owing` helpers or not, does next.
-fn poll(state: &State, me: &AgentIdentity, live: bool, owing: bool) -> Step {
+/// What `me`, `live` or not, does next.
+fn poll(state: &State, me: &AgentIdentity, live: bool) -> Step {
     let (true, Some(desk), Some(node), Some(control)) = (
         live,
         state.desks.get(&me.id),
@@ -108,7 +108,7 @@ fn poll(state: &State, me: &AgentIdentity, live: bool, owing: bool) -> Step {
         return Step::Rung;
     }
     // Nothing is queued behind a hold, and no helper is owed.
-    let idle = !queued && !owing;
+    let idle = !queued && !state.log.waits(me.id);
     // Schedules hold a returning agent's job open.
     let scheduled =
         me.returns && (me.parent.is_some() || mail.answering()) && !control.schedules().is_empty();
@@ -142,16 +142,15 @@ fn poll(state: &State, me: &AgentIdentity, live: bool, owing: bool) -> Step {
 impl Guard<'_> {
     /// Put down what the owner had in hand. Writes only what changes, so that
     /// parked owners do not wake each other for ever.
-    fn rest(&mut self, owner: AgentId, owing: bool) {
+    fn rest(&mut self, owner: AgentId) {
         if self
             .desks
             .get(&owner)
-            .is_some_and(|desk| desk.active || desk.exchange.is_some() || desk.busy != owing)
+            .is_some_and(|desk| desk.active || desk.exchange.is_some())
         {
             let desk = self.desks.get_mut(&owner).expect("read above");
             desk.active = false;
             desk.exchange = None;
-            desk.busy = owing;
         }
     }
 
@@ -171,18 +170,18 @@ impl Guard<'_> {
 }
 
 impl AgentMailbox {
-    /// Wait for what the owner does next; `owing` while its helpers owe it.
-    pub(crate) fn next(&mut self, owing: bool) -> Next<'_> {
+    /// Wait for what the owner does next.
+    pub(crate) fn next(&mut self) -> Next<'_> {
         let address = self.address().clone();
         let me = &*address.0;
         let run = address.run();
         let Ok(mut guard) = run.lock() else {
             return Next::Ended;
         };
-        guard.rest(me.id, owing);
+        guard.rest(me.id);
         loop {
             let live = guard.live(me).is_ok();
-            match poll(&guard, me, live, owing) {
+            match poll(&guard, me, live) {
                 Step::Ended => {
                     // Dropping the request tells its sender the agent ended.
                     if guard.desks.get(&me.id).is_some_and(|d| d.rebind.is_some()) {

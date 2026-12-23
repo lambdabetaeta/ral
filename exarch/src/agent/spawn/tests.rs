@@ -25,21 +25,20 @@ fn calls(session: &mut Agent, sources: &[&str]) {
     set_provider(session, scripted("test-model", script));
 }
 
-fn next(parent: &mut Agent, owing: bool) -> Next<'_> {
+fn next(parent: &mut Agent) -> Next<'_> {
     let registry = parent.fleet.registry.clone();
     let root = parent.id();
     let _timeout =
         ral_core::process::arm_callback(WAIT, move || registry.exit_root(root, Cause::Cancelled));
-    parent.mailbox.next(owing)
+    parent.mailbox.next()
 }
 
 /// The next report: its post, its helper and what it says.
 fn next_report(parent: &mut Agent) -> (PostId, AgentId, Status<FOValue>) {
-    let owing = parent.owing();
     let Next::Take {
         mut hand,
         exchange: _exchange,
-    } = next(parent, owing)
+    } = next(parent)
     else {
         panic!("a helper posts a report, taken once no join is queued");
     };
@@ -62,7 +61,7 @@ fn next_report(parent: &mut Agent) -> (PostId, AgentId, Status<FOValue>) {
 }
 
 fn next_join(parent: &mut Agent) -> AgentId {
-    let Next::Hand(mut hand) = next(parent, true) else {
+    let Next::Hand(mut hand) = next(parent) else {
         panic!("a departing helper queues the join");
     };
     hand.join().unwrap().expect("a queued join")
@@ -70,8 +69,7 @@ fn next_join(parent: &mut Agent) -> AgentId {
 
 fn open_job(parent: &mut Agent) {
     parent.address().steer("work".into(), None).unwrap();
-    let owing = parent.owing();
-    assert!(take_job(&mut parent.mailbox, owing).is_some());
+    assert!(take_job(&mut parent.mailbox).is_some());
 }
 
 #[test]
@@ -142,7 +140,7 @@ fn a_panicking_helper_closes_its_subtree_and_reports_on_one_line() {
     assert!(text.starts_with(WORKER_PANIC_PREFIX));
     let told = helper.inspect(|view| (view.report().cloned(), view.owes()));
     assert_eq!(told.unwrap(), (Some(outcome.clone()), false));
-    assert!(matches!(next(&mut parent, false), Next::Settled { .. }));
+    assert!(matches!(next(&mut parent), Next::Settled { .. }));
 
     let signals = feed.rx().drain_pending();
     let end = |signal: &&Signal| matches!(signal, Signal::Commit(slices) if slices.first.number() == post.get());
@@ -426,7 +424,7 @@ fn a_panic_under_the_run_lock_stops_a_working_helper_without_a_report_or_settlem
         engine.session_ended().unwrap().is_some(),
         "the owner's teardown ended its engine"
     );
-    assert!(matches!(next(&mut parent, false), Next::Ended));
+    assert!(matches!(next(&mut parent), Next::Ended));
     assert_eq!(parent.run_dir().read(RECORD).unwrap(), prefix);
     assert_eq!(parent.seam().sync_count(), paid);
     let dir = parent.run_dir();

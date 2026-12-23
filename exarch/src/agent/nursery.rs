@@ -49,20 +49,11 @@ impl Nursery {
     }
 
     pub(super) fn unjoined_names(&self) -> Vec<String> {
-        self.unjoined()
-            .map(|address| address.name().to_owned())
-            .collect()
-    }
-
-    fn unjoined(&self) -> impl Iterator<Item = &AgentAddress> {
         self.0
             .iter()
-            .filter_map(|(handle, thread)| thread.is_some().then_some(handle))
-    }
-
-    /// An unjoined helper owes a report or has unreadable debt.
-    pub(crate) fn owing(&self) -> bool {
-        self.unjoined().any(AgentAddress::owes)
+            .filter(|(_, thread)| thread.is_some())
+            .map(|(address, _)| address.name().to_owned())
+            .collect()
     }
 
     pub(crate) fn join_all(&mut self) -> Vec<String> {

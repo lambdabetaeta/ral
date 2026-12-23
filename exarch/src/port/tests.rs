@@ -68,8 +68,8 @@ fn roster_orders_live_mailbox_rows_by_id_with_their_recorded_selection_and_waiti
     second.set_model_for_test(selected.clone()).unwrap();
     let port = Port::new(fleet.registry.clone(), UsageMeter::default());
     port.submit(second.id(), "working".into(), None).unwrap();
-    let (_, exchange) = testkit::take_job(&mut second.mailbox, false)
-        .expect("the second agent takes its queued prompt");
+    let (_, exchange) =
+        testkit::take_job(&mut second.mailbox).expect("the second agent takes its queued prompt");
     let rows = port.roster();
     assert_eq!(
         rows.iter().map(|row| row.id).collect::<Vec<_>>(),

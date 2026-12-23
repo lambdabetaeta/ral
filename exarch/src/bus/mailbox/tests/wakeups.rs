@@ -4,34 +4,27 @@ use crate::record::{Schedule, ScheduleOrigin};
 /// How long parked owners are watched for a wake-up that should not come.
 const QUIET: Duration = Duration::from_millis(50);
 
-/// Run `next(owing)` on its own thread, and return once it has parked: the desk
-/// mark read here is written in the critical section that goes on to wait. The
-/// owner's own lines must already be certified. The result hands back the
-/// mailbox and what `then` made of the wake.
+/// Run `next()` on its own thread, and return once it has parked: the desk mark
+/// read here, which this park must change, is written in the critical section
+/// that goes on to wait. The owner's own lines must already be certified. The
+/// result hands back the mailbox and what `then` made of the wake.
+#[allow(clippy::redundant_closure_for_method_calls)]
 pub(super) fn park<T: Send + 'static>(
     mut mailbox: AgentMailbox,
-    owing: bool,
     then: impl FnOnce(Next<'_>) -> T + Send + 'static,
 ) -> impl FnOnce() -> (AgentMailbox, T) {
     let address = mailbox.address().clone();
-    let marked = move || {
-        address
-            .inspect(|view| {
-                if owing {
-                    view.busy()
-                } else {
-                    view.waiting_for_input()
-                }
-            })
-            .unwrap()
-    };
-    assert!(!marked(), "the mark must be the parking owner's own");
+    let mark = move || address.inspect(|view| view.waiting_for_input()).unwrap();
+    let before = mark();
     let (send, woken) = mpsc::channel();
     std::thread::spawn(move || {
-        let outcome = then(mailbox.next(owing));
+        let outcome = then(mailbox.next());
         let _ = send.send((mailbox, outcome));
     });
-    assert!(wait_until(marked), "the owner did not park within {WAIT:?}");
+    assert!(
+        wait_until(|| mark() != before),
+        "the owner did not park within {WAIT:?}"
+    );
     move || {
         woken
             .recv_timeout(WAIT)
@@ -45,7 +38,8 @@ fn a_cut_root_or_an_ended_run_wakes_a_parked_owner() {
     for end in [cut, seal_run] {
         let (_dir, root) = mailbox(Admission::Free);
         let address = root.address().clone();
-        let woken = park(root, true, |next| matches!(next, Next::Ended));
+        let _helper = helper_of(&address, "task", WAIT);
+        let woken = park(root, |next| matches!(next, Next::Ended));
         end(&address);
         assert!(woken().1);
         assert!(matches!(
@@ -59,7 +53,7 @@ fn a_cut_root_or_an_ended_run_wakes_a_parked_owner() {
 fn a_failed_sync_wakes_a_parked_owner() {
     let (_dir, journal, root) = journaled(Admission::Free, "wake-on-sync-failure");
     let writer = helper_of(root.address(), "writer", WAIT);
-    let woken = park(root, true, |next| matches!(next, Next::Ended));
+    let woken = park(root, |next| matches!(next, Next::Ended));
     let sibling = &writer.address().0.journal;
     let _ = sibling.emit(Forensic::Cancelled).unwrap();
     journal.before_sync(|| Err(std::io::Error::other("injected sync failure")));
@@ -72,12 +66,15 @@ fn settled_owners_stay_parked_without_waking_each_other() {
     let (_dir, mut root) = mailbox(Admission::Free);
     let address = root.address().clone();
     let mut helper = helper_of(&address, "task", Duration::from_secs(3600));
+    drop(take_with(&mut helper, Then::Job));
+    let paid = Status::Replied(FOValue::Unit);
+    helper.address().deliver_report(paid).unwrap();
+    settled(&mut helper, false);
+    drop(take(&mut root));
     drop(start(&mut root));
     settled(&mut root, false);
-    drop(take_with(&mut helper, Then::Job));
-    settled(&mut helper, false);
-    let root = park(root, false, |next| matches!(next, Next::Ended));
-    let helper = park(helper, false, |next| matches!(next, Next::Ended));
+    let root = park(root, |next| matches!(next, Next::Ended));
+    let helper = park(helper, |next| matches!(next, Next::Ended));
     let run = address.0.journal.run();
     let parked = run.notifications();
     run.wake();
@@ -118,7 +115,7 @@ fn a_fire_sees_a_lent_wakeup_and_advances_without_posting_again() {
     let Next::Take {
         hand,
         exchange: _exchange,
-    } = next(&mut root, false)
+    } = root.next()
     else {
         panic!("expected wakeup")
     };
@@ -181,7 +178,7 @@ fn wait_out(mut owner: AgentMailbox, booking: u64) -> (AgentMailbox, String) {
         let Next::Take {
             hand,
             exchange: _exchange,
-        } = next(&mut owner, false)
+        } = owner.next()
         else {
             panic!("expected the wakeup")
         };
@@ -210,13 +207,13 @@ fn a_resting_helper_takes_its_wakeup_and_expires_once_the_booking_is_spent() {
     let (mut helper, text) = wait_out(helper, booking);
     assert_eq!(text, "tick");
     assert!(matches!(
-        next(&mut helper, false),
+        helper.next(),
         Next::Settled {
             stopped: false,
             owes: false
         }
     ));
-    assert!(matches!(next(&mut helper, false), Next::Ended));
+    assert!(matches!(helper.next(), Next::Ended));
     assert_eq!(address.home().cause(), Some(CancelCause::TimedOut));
     assert!(address.0.journal.closed_at().is_some());
     assert_eq!(parent.address().queued_posts().len(), 1, "only the report");

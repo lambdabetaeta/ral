@@ -728,6 +728,17 @@ impl Log {
         self.ledger.forest.get(agent)
     }
 
+    /// Whether an open helper of `agent` owes it a reply.
+    pub(crate) fn waits(&self, agent: AgentId) -> bool {
+        self.ledger.forest.iter().any(|(id, node)| {
+            node.is_open()
+                && node.lineage.parent() == Some(agent)
+                && self
+                    .control(id)
+                    .is_some_and(|control| control.mail().owes(Some(agent)))
+        })
+    }
+
     pub(crate) fn retained_helpers(&self) -> Vec<AgentId> {
         self.ledger.forest.retained_helpers().collect()
     }

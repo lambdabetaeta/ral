@@ -84,7 +84,7 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
     log.append_user("start".into(), None, Voice::Human, None)
         .unwrap();
     let job = address.inspect(|view| view.mail().job()).unwrap().unwrap();
-    let _peer2 = peer_message(&address, "peer");
+    let peer = peer_message(&address, "peer");
     let pending = address.queued_posts();
     let before = commits(&journal).len();
     let syncs = journal.sync_count();
@@ -123,6 +123,8 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
         matches!(input, (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\npeer\n[/EXARCH]"))
     );
     assert!(!resumed.is_cancelled());
+    peer.address().close(Cause::Ended, None).unwrap();
+    drop(take(&mut mailbox));
     settled(&mut mailbox, true);
 }
 

@@ -79,7 +79,7 @@ fn drive_clear(
     use crate::agent::command::{Decision, take_command};
 
     let decision = {
-        let Next::Hand(mut hand) = agent.mailbox.next(false) else {
+        let Next::Hand(mut hand) = agent.mailbox.next() else {
             panic!("the queued clear command must be lent");
         };
         assert!(matches!(
@@ -446,7 +446,7 @@ impl Seeded {
         assert_eq!(forensics(self.agent.seam(), told), 1);
         self.assert_state_kept();
         assert_eq!(self.helper_engine.session_ended().unwrap(), None);
-        assert!(self.helper.is_live() && self.agent.owing());
+        assert!(self.helper.is_live() && waits(self.agent.address()));
         assert_eq!(self.agent.address().queued(), ["keep queued"]);
     }
 }
@@ -475,7 +475,7 @@ fn clear_refuses_taken_parent_debt_without_retiring_the_shell() {
         Record::Control(Control::Taken { posts }),
         Record::Forensic(Forensic::Error { text }),
     ] if posts.iter().copied().eq([command]) && text.contains("answering a parent request")));
-    assert!(helper.address().owes());
+    assert!(owes(helper.address()));
     assert_eq!(parent.address().queued_posts(), []);
     assert_eq!(helper.generation(), 0);
     assert_eq!(outgoing.session_ended().unwrap(), None);

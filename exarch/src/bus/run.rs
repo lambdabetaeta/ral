@@ -210,11 +210,13 @@ impl Guard<'_> {
         self.desks.get_mut(&who.id).ok_or(Unavailable::Ended)
     }
 
-    pub(super) fn view(&self, who: &AgentIdentity) -> Result<View<'_>, Unavailable> {
+    pub(super) fn view<'a>(&'a self, who: &'a AgentIdentity) -> Result<View<'a>, Unavailable> {
         let (Some(node), Some(control)) = (self.log.node(who.id), self.log.control(who.id)) else {
             return Err(Unavailable::Ended);
         };
         Ok(View {
+            log: &self.log,
+            who,
             node,
             control,
             desk: self.desks.get(&who.id),

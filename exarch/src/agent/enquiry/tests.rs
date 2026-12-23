@@ -191,7 +191,7 @@ fn next_input(mailbox: &mut AgentMailbox, fleet: &Fleet) -> (Post, Option<crate:
             registry.exit_root(root, Cause::Cancelled);
         }
     });
-    let next = mailbox.next(true);
+    let next = mailbox.next();
     let _ = done.send(());
     watchdog.join().expect("the input watchdog joins");
     let Next::Take {

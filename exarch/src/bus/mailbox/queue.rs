@@ -27,7 +27,7 @@ pub(super) fn grouped<'a>(
 }
 
 /// The pending posts that no `Hand` holds.
-pub(super) fn waiting<'a>(
+pub(in crate::bus) fn waiting<'a>(
     mail: &'a Mail,
     desk: &'a Desk,
 ) -> impl Iterator<Item = (PostId, &'a Post)> {

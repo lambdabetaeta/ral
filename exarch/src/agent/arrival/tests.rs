@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::testkit::{
     HeldWorker, WORKER_REGISTRY_TEST_BUILTINS, dressed_trunk, dropped, helper_of, observe,
-    take_task, torn_down, workers,
+    take_task, torn_down, waits, workers,
 };
 use crate::agent::{Agent, Prompt};
 use crate::bus::{Extra, FleetBus};
@@ -264,11 +264,14 @@ fn join_collects_failures_without_a_model_prompt() {
     take_task(&mut helper.mailbox);
     let joined = torn_down(&["helper teardown"]);
     session.body.nursery.adopt((*helper).clone(), joined);
-    assert!(session.owing(), "the admitted task still owes an answer");
+    assert!(
+        waits(session.address()),
+        "the admitted task still owes an answer"
+    );
     helper.close(Cause::Ended, None).unwrap();
     for _ in 0..2 {
         join(&mut session.body, helper.id());
-        assert!(!session.owing());
+        assert!(!waits(session.address()));
         assert_eq!(session.body.failures, ["helper teardown"], "collected once");
     }
     assert!(

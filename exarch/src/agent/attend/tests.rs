@@ -32,8 +32,7 @@ fn fixture_message(from: &crate::bus::AgentAddress, to: &crate::bus::AgentAddres
 }
 
 fn settle(agent: &mut Agent, last: AgentOutcome) {
-    let owing = agent.owing();
-    let Next::Settled { stopped, owes } = agent.mailbox.next(owing) else {
+    let Next::Settled { stopped, owes } = agent.mailbox.next() else {
         panic!("an empty job with no pending helpers settles")
     };
     agent.settled(stopped, owes, Some(last));
@@ -119,7 +118,7 @@ fn stop_after_a_mid_job_take_preserves_the_prompt_but_runs_no_turn() {
     let feed = observe(&agent);
     let rx = feed.rx();
     agent.address().steer("initial job".into(), None).unwrap();
-    let _prior = take_job(&mut agent.mailbox, false).unwrap();
+    let _prior = take_job(&mut agent.mailbox).unwrap();
     agent
         .address()
         .steer("old".into(), Some("preface".into()))

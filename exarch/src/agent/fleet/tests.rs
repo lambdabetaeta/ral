@@ -28,12 +28,12 @@ fn configured_helper_idle_reaches_the_child_mailbox() {
     drop(task.expect("the birth task takes precedence over the idle limit"));
     let reply = Status::Replied(FOValue::Unit);
     helper.address().deliver_report(reply).unwrap();
-    assert!(matches!(helper.mailbox.next(false), Next::Settled { .. }));
+    assert!(matches!(helper.mailbox.next(), Next::Settled { .. }));
     assert!(
         helper.address().is_live(),
         "settlement does not end the life"
     );
-    assert!(matches!(helper.mailbox.next(false), Next::Ended));
+    assert!(matches!(helper.mailbox.next(), Next::Ended));
     assert_eq!(helper.mailbox.home().cause(), Some(CancelCause::TimedOut));
     assert!(parent.address().is_live());
 }

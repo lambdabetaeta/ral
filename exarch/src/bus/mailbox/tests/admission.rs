@@ -33,7 +33,7 @@ fn a_staged_seed_precedes_a_ring_but_a_hold_still_allows_draining_the_ring() {
         let hold = held.then(|| address.0.journal.run().try_hold().unwrap());
         address.ring("timer".into(), ScheduleId::new(1));
         if hold.is_some() {
-            assert!(matches!(next(&mut root, false), Next::Rung));
+            assert!(matches!(root.next(), Next::Rung));
             assert_eq!(address.take_rung().unwrap().len(), 1);
         }
         drop(hold);
@@ -48,7 +48,7 @@ fn a_staged_seed_precedes_a_ring_but_a_hold_still_allows_draining_the_ring() {
             )
         ));
         if !held {
-            assert!(matches!(next(&mut root, false), Next::Rung));
+            assert!(matches!(root.next(), Next::Rung));
         }
     }
 }
@@ -86,7 +86,7 @@ fn idle_expiry_decides_after_settlement_and_refuses_later_input() {
     let address = helper.address().clone();
     let _task = take_with(&mut helper, Then::Job);
     settled(&mut helper, false);
-    assert!(matches!(next(&mut helper, false), Next::Ended));
+    assert!(matches!(helper.next(), Next::Ended));
     assert_eq!(address.home().cause(), Some(CancelCause::TimedOut));
     assert!(matches!(
         address.steer("too late".into(), None),
@@ -111,7 +111,7 @@ fn a_parent_message_racing_expiry_is_taken_or_refused() {
                     .message(&address, "racing", |_| rows("message"))
             });
             start.wait();
-            let lent = match next(&mut helper, false) {
+            let lent = match helper.next() {
                 Next::Take { hand, .. } => {
                     matches!(take_input(hand, Then::Nothing), (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\nracing\n[/EXARCH]"))
                 }

@@ -7,7 +7,7 @@ fn a_helper_pays_its_parent_in_the_same_line_and_syncs_once() {
     let actor = parent.address().clone();
     let mut helper = helper_of(&actor, "do the work", WAIT);
     let address = helper.address().clone();
-    assert!(address.owes());
+    assert!(owes(&address));
     assert!(
         matches!(take_with(&mut helper, Then::Job).0, (Post { sender: Sender::Agent { .. }, text }, _) if text == "do the work")
     );
@@ -28,7 +28,7 @@ fn a_helper_pays_its_parent_in_the_same_line_and_syncs_once() {
     let posted = parent_slices.last().unwrap();
     assert_eq!(posted.number(), line);
     assert_eq!(actor.queued_posts(), [PostId::of(posted)]);
-    assert!(!address.owes());
+    assert!(!owes(&address));
     assert!(
         matches!(take(&mut parent).0, (Post { sender: Sender::Report { child }, .. }, Some(Extra::Ended { outcome: Status::Replied(FOValue::Unit), .. })) if child == address.id())
     );
@@ -47,12 +47,12 @@ fn a_second_parent_post_remains_owed_after_the_first_reply() {
     address
         .deliver_report(Status::Replied(FOValue::Unit))
         .unwrap();
-    assert!(address.owes());
+    assert!(owes(&address));
     assert!(
         matches!(take(&mut helper).0, (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\nfollow up\n[/EXARCH]"))
     );
     address.deliver_report(Status::Stopped).unwrap();
-    assert!(!address.owes());
+    assert!(!owes(&address));
     assert!(matches!(
         take(&mut parent).0,
         (
@@ -96,7 +96,7 @@ fn one_report_answers_every_parent_post_taken_up() {
     address
         .deliver_report(Status::Replied(FOValue::Unit))
         .unwrap();
-    assert!(!address.owes());
+    assert!(!owes(&address));
     assert_eq!(actor.queued_posts().len(), 1);
     address.close(Cause::Ended, None).unwrap();
     assert_eq!(actor.queued_posts().len(), 1, "nothing is owed");
@@ -150,7 +150,7 @@ fn a_root_reply_requires_a_taken_seed_but_never_creates_helper_debt() {
             _
         )
     ));
-    assert!(!address.owes());
+    assert!(!owes(&address));
     address.deliver_report(Status::Stopped).unwrap();
     assert!(
         address
@@ -172,6 +172,6 @@ fn a_cut_leaves_reply_debt_on_disk_without_a_fallback_report() {
         Err(Unavailable::Ended)
     ));
     assert_eq!(address.0.journal.run().written().unwrap(), before);
-    assert!(address.owes());
+    assert!(owes(&address));
     assert_eq!(parent.address().queued_posts(), []);
 }

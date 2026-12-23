@@ -22,11 +22,10 @@ fn next_child(parent: &mut Agent) -> (crate::record::AgentId, Status<FOValue>) {
     let root = parent.id();
     let _deadline =
         ral_core::process::arm_callback(WAIT, move || registry.exit_root(root, Cause::Cancelled));
-    let owing = parent.owing();
     let Next::Take {
         mut hand,
         exchange: _exchange,
-    } = parent.mailbox.next(owing)
+    } = parent.mailbox.next()
     else {
         panic!("a parent takes the report")
     };

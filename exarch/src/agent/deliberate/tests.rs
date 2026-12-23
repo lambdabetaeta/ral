@@ -270,7 +270,7 @@ fn steering_context_and_hatch_take_in_order_between_requests() {
         10,
         "two requests, two calls, five posts, and the birth"
     );
-    assert!(!session.mailbox.has_input());
+    assert!(!has_input(session.address()));
 
     let durable = commits(session.seam());
     let posts: Vec<_> = durable
@@ -699,7 +699,8 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
             texts.iter().any(|text| text.contains(says))
         };
         assert!(!admitted(&child, "boundary delivery") && !admitted(&child, "grandchild"));
-        assert_eq!(child.mailbox.has_input(), source != Source::Wakeup);
+        let queued = has_input(child.address());
+        assert_eq!(queued, source != Source::Wakeup);
         if source != Source::Wakeup {
             let exchange = child.take_exchange().expect("live input survives reply");
             let outcome = child.deliberate(&exchange);
