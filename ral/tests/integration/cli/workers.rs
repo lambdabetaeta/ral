@@ -4,8 +4,9 @@
 
 #![cfg(unix)]
 
-use crate::common::{Output, diagnostics, executable, mkfifo, ral, run_with_timeout};
+use crate::common::{Output, diagnostics, executable, mkfifo, ral, ral_bin, run_with_timeout};
 use ral_core::test_helper::eventually;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// The cleanup grace a cancelled worker is drained within.
@@ -149,10 +150,49 @@ fn a_returning_script_waits_for_its_loose_worker() {
     );
 }
 
+const NOTE: &str = "note: worker 'build' failed: boom (-c:1); nothing awaited it";
+
+/// A worker that writes to stderr and then fails.
+const FAILING: &str = r#"let h = spawn "build" { ^sh -c "echo oops >&2"; fail "boom" }"#;
+
 #[test]
-fn a_failing_loose_worker_leaves_no_trace() {
-    let out = loose("let h = spawn \"fails\" { ^false }; echo end");
-    assert_eq!((out.status, out.stdout.as_str()), (0, "end\n"), "{out:?}");
+fn a_failing_loose_worker_is_told_after_its_bytes() {
+    let out = ral(&["-c", &format!("{FAILING}; echo end")]);
+    assert_eq!(
+        (
+            out.status,
+            out.stdout.as_str(),
+            diagnostics(&out.stderr).as_str()
+        ),
+        (0, "end\n", &*format!("oops\n{NOTE}")),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn a_failing_script_tells_of_its_failed_worker_first() {
+    let out = ral(&[
+        "-c",
+        &format!("{FAILING}; let _i = first-settled [$h]; fail \"own\""),
+    ]);
+    let stderr = diagnostics(&out.stderr);
+    let rest = stderr.strip_prefix(NOTE);
+    assert!(rest.is_some_and(|rest| rest.contains("own")), "{out:?}");
+    assert_eq!(out.status, 1, "{out:?}");
+}
+
+#[test]
+fn a_closed_stderr_leaves_the_status_alone() {
+    for (end, status) in [("echo end", 0), ("let _i = first-settled [$h]; exit 3", 3)] {
+        let script = format!(r#"let h = spawn {{ fail "boom" }}; {end}"#);
+        let out = Command::new("sh")
+            .args(["-c", r#"exec "$0" -c "$1" 2>&-"#])
+            .arg(ral_bin())
+            .arg(&script)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(status), "{script}: {out:?}");
+    }
 }
 
 #[test]

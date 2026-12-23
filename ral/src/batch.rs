@@ -30,7 +30,7 @@ impl DeferredSink for Stdout {
             if let Some(line) = crate::surface::watch_line(v) {
                 outln!("{line}");
             } else if DoneEvent::from_surface(v).is_some() {
-                // A loose worker's ending is its own; batch announces none.
+                // Core tells of a failed loose worker as the script ends.
             } else if let Some(note) = crate::surface::dropped(v) {
                 errln!("{note}");
             }

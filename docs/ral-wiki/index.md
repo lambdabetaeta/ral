@@ -189,7 +189,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-first-word-is-waited-for-under-the-scope|a-first-word-is-waited-for-under-the-scope]] — Every parent-side wait on a launch's report polls the run's scope every slice, so a stop ends it and no silent program hangs the shell.
 - [[invariants/a-handle-is-claimed-once|a-handle-is-claimed-once]] — A handle's result is claimed atomically exactly once, by `await`, `race`, `cancel` or its gather's join; `poll`, `is-done` and `first-settled` never claim.
 - [[invariants/a-key-stops-a-job-never-an-agent|a-key-stops-a-job-never-an-agent]] — Esc and Ctrl-C stop only the focused tab's current job; no key ends an agent.
-- [[invariants/a-loose-workers-ending-is-never-the-runs|a-loose-workers-ending-is-never-the-runs]] — A loose session worker's ending is observed only by an explicit eliminator: a returning last run drops it, a halting run takes the worker down.
+- [[invariants/a-loose-workers-ending-is-never-the-runs|a-loose-workers-ending-is-never-the-runs]] — A loose session worker's ending is observed only by an explicit eliminator: a returning last run waits for it, a halting run takes it down, and either tells of an unclaimed failure.
 - [[invariants/a-poll-never-consumes|a-poll-never-consumes]] — `poll` only peeks a running worker's bytes: they leave its buffers exactly once, at completion.
 - [[invariants/a-signal-only-raises-a-cause|a-signal-only-raises-a-cause]] — A signal handler only raises a cause; runs learn of it cooperatively at their next poll.
 - [[invariants/a-strike-buys-one-grace|a-strike-buys-one-grace]] — A shield masks every stop but an abort only until the earliest strike above it plus the grace, so one unwinding's cleanups all end by one instant.

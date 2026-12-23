@@ -75,13 +75,13 @@ ExitCase<F>     = Ok | Err(F) | Exited(u8) | Stopped(CancelCause)
 | Work | Does its failure count? | When it stops |
 |---|---|---|
 | WorkerGroup: a gather or worker body's children | yes | the owner joins on return, cancels and drains on halt |
-| Loose session `spawn` or `watch` | only an explicit `await`, `race` or `poll` observes it | a returning batch waits; a halting session takes it down |
+| Loose session `spawn` or `watch` | only an explicit `await`, `race` or `poll` observes it; batch tells of an unclaimed failure | a returning batch waits; a halting session takes it down |
 | Top-level `detach` | no | outlives the session |
 
-**Lifetime is independent of failure.** A run that asks for it (`Run.last`, which batch sets) waits for its loose workers inside its own frame, before its closing poll. Only a returning body enters the wait: it claims each unclaimed session worker in birth order, writes its stdout then stderr, and drops all five endings. The script keeps its own value and status; cancellation during the wait or a failed replay can still halt the run ([[invariants/a-loose-workers-ending-is-never-the-runs|a-loose-workers-ending-is-never-the-runs]], [[invariants/a-worker-ends-with-its-children|a-worker-ends-with-its-children]]).
+**Lifetime is independent of failure.** A run that asks for it (`Run.last`, which batch sets) waits for its loose workers inside its own frame, before its closing poll. Only a returning body enters the wait: it claims each unclaimed session worker in birth order, writes its stdout then stderr, and tells stderr of a failure (an error, a panic, a nonzero `exit`). The script keeps its own value and status; cancellation during the wait or a failed replay can still halt the run ([[invariants/a-loose-workers-ending-is-never-the-runs|a-loose-workers-ending-is-never-the-runs]], [[invariants/a-worker-ends-with-its-children|a-worker-ends-with-its-children]]).
 
 - Taking workers down on return would make `spawn { write-report }; echo done` a timing race with silent data loss. Waiting gives a program a stable lifetime without making its independent workers an implicit success condition.
-- A halt (`exit`, an uncaught failure, a stop, a panic) skips the wait, and session teardown takes the workers down.
+- A halt (`exit`, an uncaught failure, a stop, a panic) skips the wait, and session teardown takes the workers down. Short of a panic, it first tells of the workers that had already failed.
 - The cost is explicit: a forgotten `spawn { serve }` holds a returning script open. Cancel it, halt the run, or `detach` an **external** meant to outlive the session; a ral block has no outlive form ([[invariants/nothing-outlives-its-session-but-detach|nothing-outlives-its-session-but-detach]]).
 
 ## A notice observes claim state
@@ -89,7 +89,7 @@ ExitCase<F>     = Ok | Err(F) | Exited(u8) | Stopped(CancelCause)
 **A host announces a worker's `done` only if the worker is unclaimed at the instant it would announce.** A worker is unclaimed while `Running` or `Ready`; `Stopping` is claimed, and a consumed worker has no row.
 
 - A claim before the check suppresses the announcement; a later `await` cannot retract one already made.
-- The REPL checks at its next prompt and exarch at admission of the surfaced batch; batch, `-c` and stdin scripts announce nothing.
+- The REPL checks at its next prompt and exarch at admission of the surfaced batch; batch, `-c` and stdin scripts announce no completion, only an unclaimed failure as the script ends.
 - `Done::said` supplies every host's words. A worker is not a process, so its failure is not worded `exit N`.
 
 See also [[internals/a-run-end-to-end|a-run-end-to-end]], [[design/failure|failure]], [[internals/cancellation|cancellation]]; `docs/SPEC.md` §8, §11, §13.4, §16.3.

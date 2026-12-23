@@ -2332,10 +2332,11 @@ exit 7
 
 The default status is 0. An explicit status must lie in `0..=255`, one byte;
 anything else is refused. `exit` is a control escape, not an ordinary failure:
-`?` and `try` do not catch it. `await`, `race` and `poll` re-raise a worker's `exit`:
-an `exit` in a worker ends the run that observes it, and no other. An `exit`
-in a loose worker that nothing observes changes nothing. A command-line host
-translates it to the platform's process exit status; an embedding host receives the structured exit request.
+`?` and `try` do not catch it. `await`, `race` and `poll` re-raise a worker's
+`exit`: an `exit` in a worker ends the run that observes it, and no other. An
+`exit` in a loose worker that nothing observes ends no run; batch tells of a
+nonzero one (§11.1). A command-line host translates it to the platform's process
+exit status; an embedding host receives the structured exit request.
 
 ### 8.9. Diagnostics
 
@@ -2980,16 +2981,17 @@ child is cancelled and drained within the host's cleanup grace (§8.7). A
 `spawn` inside a pipeline stage belongs to the gather the stage runs in. A
 `spawn` in a run, outside any gather, is owned by the session.
 
-A gather's child is not announced: no birth notice and no completion notice
-of its own reach the host, since its result and its completion reach the
-session through its owner. It is registered (§11.4), so the host's worker cap
-bounds it and `workers` lists it, and its bytes are buffered and written when
-it is claimed, as any worker's are. A session worker's birth reaches the host
-as a worker observation (§13.3). Its ending is announced at most once, by a host that announces at all, and
-only while its result is still unclaimed when the host reads it: at the
-REPL's next prompt or at exarch's batch admission. A result already claimed
-by `await`, `race` or `cancel` is not announced; a later claim does not retract
-an earlier announcement. Batch, `-c` and stdin scripts announce nothing.
+A gather's child is not announced: no birth notice and no completion notice of
+its own reach the host, since its result and its completion reach the session
+through its owner. It is registered (§11.4), so the host's worker cap bounds it
+and `workers` lists it, and its bytes are buffered and written when it is
+claimed, as any worker's are. A session worker's birth reaches the host as a
+worker observation (§13.3). Its ending is announced at most once, by a host that
+announces at all, and only while its result is still unclaimed when the host
+reads it: at the REPL's next prompt or at exarch's batch admission. A result
+already claimed by `await`, `race` or `cancel` is not announced; a later claim
+does not retract an earlier announcement. Batch, `-c` and stdin scripts announce
+no birth and no success; they tell of a loose worker's failure only, as below.
 
 A session worker is not part of the foreground run. Interrupting or timing
 out the run that created it does not cancel the worker. A gather's child is
@@ -3003,18 +3005,30 @@ Lifetime and failure are independent:
 | Work | Does its failure count? | Lifetime |
 |---|---|---|
 | A gather's child, including a worker's child | yes (§11.3) | its owner joins it |
-| A loose session `spawn` or `watch` | only when explicitly observed | a returning batch script waits; a halt takes it down |
+| A loose session `spawn` or `watch` | only when explicitly observed; batch tells of an unclaimed failure | a returning batch script waits; a halt takes it down |
 | An external started with `detach` | no | outlives the session |
 | What a guest command leaves running when it ends | no; the command's own status is its outcome | adopted by the session; killed when the session ends |
 
-A loose worker's ending never fails the run or the session; only `await`,
-`race` or `poll` observes it. A script that returns waits for its still-unclaimed
-loose workers in birth order, claims each and writes its stdout then stderr,
-and drops every ending, keeping the script's own value and status. A script
-that halts — `exit`, an uncaught failure, a stop or a panic — takes them down
-at session end instead; Ctrl-C during the wait halts it too. In batch, a
-failing unclaimed worker leaves no failure notice or diagnostic and does not
-change the exit status; any bytes it wrote are still replayed on return.
+A loose worker's ending never fails the run or the session; only `await`, `race`
+or `poll` observes it. A script that returns waits for its still-unclaimed loose
+workers in birth order, claims each and writes its stdout then stderr, keeping
+the script's own value and status. A script that halts — `exit`, an uncaught
+failure, a stop or a panic of ral itself — does not wait: its running workers
+are taken down at session end; Ctrl-C during the wait halts it too.
+
+Batch writes one note to stderr for each loose worker that failed and that no
+`await`, `race` or `cancel` claimed. A failure is an error (the worker's own
+timeout included), a panic, or `exit N` with N not 0; a stop from outside is not
+one. The note names the worker and says how it ended, and for an error where:
+
+```
+note: worker 'build' failed: boom (deploy.ral:3); nothing awaited it
+```
+
+When the script returns, the note follows the worker's replayed bytes. When it
+halts, short of a panic, a worker that has failed by then is told of before the
+script's own diagnostic, and its bytes are not written. The note changes neither
+the value nor the exit status, even if it cannot be written.
 
 In a synod guest every process a command starts lives in a cgroup that only
 that command can kill, its *domain*. When the command's own process ends and
@@ -3505,16 +3519,16 @@ batch hosts arm no retention bound or worker cap. The exarch agent host
 currently caps live workers (`running` + `stopping`) at 64 and retains
 unclaimed `` `ready `` entries for 256 ral calls.
 
-A returning batch script first waits for its still-unclaimed loose workers
-and replays their bytes, discarding their endings (§11.1). A halting script,
-REPL quit and exarch session end do not wait for normal completion: every
-remaining session worker is cancelled when its session is destroyed. Teardown
-claims and stops remaining workers and waits briefly and boundedly for live
-worker threads (both `` `running `` and `` `stopping ``) to finish execution and
-tear down their children. The interactive shell first warns once with the ids
-and titles of workers still live (`` `running `` or `` `stopping ``). Batch
-says nothing. Workers do not survive process exit; use `detach` for an external
-command when survival is the requirement.
+A returning batch script first waits for its still-unclaimed loose workers,
+replays their bytes and tells of their failures (§11.1). A halting script, REPL
+quit and exarch session end do not wait for normal completion: every remaining
+session worker is cancelled when its session is destroyed. Teardown claims and
+stops remaining workers and waits briefly and boundedly for live worker threads
+(both `` `running `` and `` `stopping ``) to finish execution and tear down
+their children. The interactive shell first warns once with the ids and titles
+of workers still live (`` `running `` or `` `stopping ``). Batch says nothing of
+them. Workers do not survive process exit; use `detach` for an external command
+when survival is the requirement.
 
 ### 11.5. Host-installed worker forms
 
@@ -5724,8 +5738,8 @@ At runtime:
 - a panic of ral itself prints its message and returns 101.
 
 A returning script waits for its still-unclaimed loose workers and writes their
-bytes; a halting script takes them down. Loose workers' endings never change
-the status (§11.1).
+bytes; a halting script takes them down. A loose worker's failure is told on
+stderr but never changes the status (§11.1).
 
 An external's raw status stays in its typed cause until the failure code is
 computed, where it is clamped into `1..=255`. `exit` refuses arguments outside

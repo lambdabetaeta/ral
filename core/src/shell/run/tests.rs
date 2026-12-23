@@ -91,21 +91,105 @@ fn ran(runtime: crate::Runtime, run: Run) -> (String, String) {
 
 // ── Loose workers ────────────────────────────────────────────────────
 
-#[test]
-fn a_last_run_drops_its_loose_workers_endings() {
+/// A shell whose workers can also stop and panic.
+fn faulting_shell() -> Shell {
     let mut runtime = stopping_runtime();
     install_act(&mut runtime, "panic-now", |_, _| panic!("worker panic"));
-    let mut shell = shell_on(runtime);
-    for body in ["fail 'boom'", "panic-now", "exit 7", "stop"] {
-        let run = Run {
-            last: true,
-            ..captured(format!("let h = spawn {{ {body} }}; echo end"))
-        };
-        let (verdict, written) = played(&mut shell, run);
+    shell_on(runtime)
+}
+
+/// The last run of `src`: its verdict and streams.
+fn lasted(shell: &mut Shell, src: &str) -> (String, Streams<String>) {
+    let run = Run {
+        last: true,
+        ..captured(src)
+    };
+    played(shell, run)
+}
+
+#[test]
+fn a_last_run_tells_of_each_loose_worker_that_failed() {
+    let mut shell = faulting_shell();
+    for (body, note) in [
+        ("return ()", ""),
+        ("exit 0", ""),
+        ("stop", ""),
+        (
+            "fail 'boom'",
+            "note: worker 't' failed: boom (<test>:1); nothing awaited it\n",
+        ),
+        (
+            "panic-now",
+            "note: worker 't' panicked: worker panic; nothing awaited it\n",
+        ),
+        (
+            "exit 7",
+            "note: worker 't' ran `exit 7`; nothing awaited it\n",
+        ),
+    ] {
+        let src = format!("let h = spawn 't' {{ {body} }}; echo end");
+        let (verdict, written) = lasted(&mut shell, &src);
         assert_eq!(verdict, "()", "{body}");
         assert_eq!(written.stdout, "end\n", "{body}");
-        assert_eq!(written.stderr, "", "{body}");
+        assert_eq!(written.stderr, note, "{body}");
     }
+}
+
+#[test]
+fn a_halting_last_run_tells_of_a_loose_worker_that_had_failed() {
+    let mut shell = faulting_shell();
+    for (halt, ending) in [
+        ("exit 3", "exit 3"),
+        ("fail 'own'", "own"),
+        ("stop", "Interrupted"),
+    ] {
+        let src = format!(
+            "let h = spawn 't' {{ echo late; fail 'boom' }}; let _i = first-settled [$h]; {halt}"
+        );
+        let (verdict, written) = lasted(&mut shell, &src);
+        assert_eq!(verdict, ending);
+        assert_eq!(written.stdout, "", "{halt}");
+        assert_eq!(
+            written.stderr, "note: worker 't' failed: boom (<test>:1); nothing awaited it\n",
+            "{halt}"
+        );
+    }
+}
+
+/// The wait on the elder is cut short; the younger had failed by then.
+#[cfg(unix)]
+#[test]
+fn a_cut_wait_tells_of_a_loose_worker_that_had_failed() {
+    let run = Run {
+        last: true,
+        wall: Some(Duration::from_secs(3)),
+        ..captured(
+            "let a = spawn { ^sleep 30 }; let h = spawn 't' { fail 'boom' }; \
+             let _i = first-settled [$h]",
+        )
+    };
+    let (verdict, written) = played(&mut core_shell(), run);
+    assert_eq!(verdict, "TimedOut");
+    assert_eq!(
+        written.stderr,
+        "note: worker 't' failed: boom (<test>:1); nothing awaited it\n"
+    );
+}
+
+#[test]
+fn a_last_run_tells_nothing_of_a_claimed_worker() {
+    for claim in [
+        "try { await $h } { |_| return () }",
+        "try { race [$h] } { |_| return () }",
+        "cancel $h",
+    ] {
+        let src = format!("let h = spawn {{ fail 'boom' }}; {claim}; echo end");
+        let (verdict, written) = lasted(&mut core_shell(), &src);
+        assert_eq!((&*verdict, &*written.stderr), ("()", ""), "{claim}");
+    }
+    let src = "try { gather { let h = spawn { fail 'boom' }; return () } } { |_| return () }";
+    let (verdict, written) = lasted(&mut core_shell(), src);
+    assert_eq!((&*verdict, &*written.stderr), ("()", ""));
 }
 
 #[cfg(unix)]

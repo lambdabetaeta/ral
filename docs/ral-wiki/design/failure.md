@@ -39,7 +39,7 @@ A failure is one reason and one provenance (`Place`); its message (including any
 - A written sequence or `let` halts at the first failure.
 - A [[design/pipelines|pipeline]] fails whole on any stage failure, bar a stage ral ended because its reader was gone ([[decisions/260905_the-cut-is-at-the-write|the-cut-is-at-the-write]]).
 - `for` and `map` stop iterating on a failing body.
-- A loose worker's failure is observed only by `await`, `race` or `poll`; it never fails the run ([[invariants/a-loose-workers-ending-is-never-the-runs|a-loose-workers-ending-is-never-the-runs]]).
+- A loose worker's failure is observed only by `await`, `race` or `poll`; it never fails the run, though batch tells stderr of an unclaimed one ([[invariants/a-loose-workers-ending-is-never-the-runs|a-loose-workers-ending-is-never-the-runs]]).
 - An unhandled failure at the top of a run exits with the status derived from its reason ([[design/endings|endings]]).
 - A stop is not a failure: cancellation is read at polls and passes every `try` ([[internals/cancellation|cancellation]]).
 
