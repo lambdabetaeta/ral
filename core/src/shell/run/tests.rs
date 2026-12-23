@@ -163,10 +163,10 @@ fn a_cut_wait_tells_of_a_loose_worker_that_had_failed() {
     let run = Run {
         last: true,
         wall: Some(Duration::from_secs(3)),
-        ..captured(
-            "let a = spawn { ^sleep 30 }; let h = spawn 't' { fail 'boom' }; \
-             let _i = first-settled [$h]",
-        )
+        ..captured(format!(
+            "let a = spawn {{ {SLEEP} 30 }}; let h = spawn 't' {{ fail 'boom' }}; \
+             let _i = first-settled [$h]"
+        ))
     };
     let (verdict, written) = played(&mut core_shell(), run);
     assert_eq!(verdict, "TimedOut");
@@ -198,7 +198,7 @@ fn a_halting_last_run_does_not_wait() {
     let started = Instant::now();
     let run = Run {
         last: true,
-        ..captured("let h = spawn { ^sleep 30 }; exit 3")
+        ..captured(format!("let h = spawn {{ {SLEEP} 30 }}; exit 3"))
     };
     assert_eq!(played(&mut core_shell(), run).0, "exit 3");
     assert!(started.elapsed() < Duration::from_secs(10));
