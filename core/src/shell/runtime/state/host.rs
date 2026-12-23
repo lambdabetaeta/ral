@@ -252,73 +252,106 @@ mod tests {
 
     /// A session launch borrows the terminal if the session holds a lease that
     /// lends and the run was lent it, for output going there unless lent outright;
-    /// a stage's mooring never does, and a stage launches in its own group.
+    /// a ral in the background and a stage's mooring never do, and a stage
+    /// launches in its own group.
     #[test]
     fn group_owner_gates_the_session_lease_and_preserves_stages() {
         use TerminalAccess::{Denied, ExplicitLoan, Leased};
-        crate::isolated!(
-            group_owner_gates_the_session_lease_and_preserves_stages,
-            || {
-                let mut shell = crate::test_helper::core_shell();
-                let lease = || TerminalLease::over(tempfile::tempfile().expect("a stand-in"));
-                for (lends, access, to_terminal, permitted) in [
-                    (Some(true), Leased, true, true),
-                    (Some(true), Leased, false, false),
-                    (Some(true), ExplicitLoan, true, true),
-                    (Some(true), ExplicitLoan, false, true),
-                    (Some(true), Denied, true, false),
-                    (Some(false), Leased, true, false),
-                    (Some(false), ExplicitLoan, true, false),
-                    (None, Leased, true, false),
-                    (None, ExplicitLoan, true, false),
-                ] {
-                    shell.session.terminal_lease =
-                        lends.map(|lends| if lends { lease() } else { lease().unlent() });
-                    shell.io.stdout = if to_terminal {
-                        Sink::Stdout
-                    } else {
-                        crate::io::new_buffer().0
-                    };
-                    let mooring = Mooring {
-                        terminal_access: access,
-                        ..Mooring::adrift()
-                    };
-                    let node = SessionScope::default().child();
-                    let staged = mooring.for_thread(node, None).into_mooring();
-                    for interactive in [false, true] {
-                        shell.local.interactive = interactive;
-                        for (mooring, permitted) in [(&mooring, permitted), (&staged, false)] {
-                            let GroupOwner::Session {
-                                permit,
-                                interactive: seen,
-                            } = shell.group_owner(mooring)
-                            else {
-                                panic!("the session owns a launch outside a stage")
-                            };
-                            let case = (lends, access, to_terminal, interactive);
-                            assert_eq!(
-                                (permit.is_some(), seen),
-                                (permitted, interactive),
-                                "{case:?}"
-                            );
-                        }
+        let check = |terminal: std::fs::File| {
+            let mut shell = crate::test_helper::core_shell();
+            let lease = || TerminalLease::over(terminal.try_clone().unwrap());
+            for (lends, access, to_terminal, permitted) in [
+                (Some(true), Leased, true, true),
+                (Some(true), Leased, false, false),
+                (Some(true), ExplicitLoan, true, true),
+                (Some(true), ExplicitLoan, false, true),
+                (Some(true), Denied, true, false),
+                (Some(false), Leased, true, false),
+                (Some(false), ExplicitLoan, true, false),
+                (None, Leased, true, false),
+                (None, ExplicitLoan, true, false),
+            ] {
+                shell.session.terminal_lease =
+                    lends.map(|lends| if lends { lease() } else { lease().unlent() });
+                shell.io.stdout = if to_terminal {
+                    Sink::Stdout
+                } else {
+                    crate::io::new_buffer().0
+                };
+                let mooring = Mooring {
+                    terminal_access: access,
+                    ..Mooring::adrift()
+                };
+                let node = SessionScope::default().child();
+                let staged = mooring.for_thread(node, None).into_mooring();
+                for interactive in [false, true] {
+                    shell.local.interactive = interactive;
+                    for (mooring, permitted) in [(&mooring, permitted), (&staged, false)] {
+                        let GroupOwner::Session {
+                            permit,
+                            interactive: seen,
+                        } = shell.group_owner(mooring)
+                        else {
+                            panic!("the session owns a launch outside a stage")
+                        };
+                        let case = (lends, access, to_terminal, interactive);
+                        assert_eq!(
+                            (permit.is_some(), seen),
+                            (permitted, interactive),
+                            "{case:?}"
+                        );
                     }
                 }
-                // A Windows membership holds a live Job; the label stands in here.
-                #[cfg(unix)]
-                {
-                    let group = crate::process::Pgid::from_raw(1).expect("positive group");
-                    shell.session.terminal_lease = Some(lease());
-                    let membership = crate::process::Membership::new(group, shell.scope.clone());
-                    shell.local.stage = Some(membership);
-                    let mooring = Mooring {
-                        terminal_access: ExplicitLoan,
-                        ..Mooring::adrift()
-                    };
-                    let owner = shell.group_owner(&mooring);
-                    assert!(matches!(owner, GroupOwner::Stage(m) if *m.group() == group));
-                }
             }
+            // A Windows membership holds a live Job; the label stands in here.
+            #[cfg(unix)]
+            {
+                let group = crate::process::Pgid::from_raw(1).expect("positive group");
+                shell.session.terminal_lease = Some(lease());
+                let membership = crate::process::Membership::new(group, shell.scope.clone());
+                shell.local.stage = Some(membership);
+                let mooring = Mooring {
+                    terminal_access: ExplicitLoan,
+                    ..Mooring::adrift()
+                };
+                let owner = shell.group_owner(&mooring);
+                assert!(matches!(owner, GroupOwner::Stage(m) if *m.group() == group));
+
+                shell.local.stage = None;
+                let lent = |shell: &Shell| {
+                    matches!(
+                        shell.group_owner(&mooring),
+                        GroupOwner::Session {
+                            permit: Some(_),
+                            ..
+                        }
+                    )
+                };
+                assert!(lent(&shell));
+                let mut sleep = crate::process::Launch::new("/bin/sleep");
+                sleep.args(["30"]);
+                let mut other = sleep
+                    .spawn_leader(&SessionScope::default().child())
+                    .expect("another group")
+                    .child;
+                let holder = other.leader_group().label().as_pid();
+                rustix::termios::tcsetpgrp(&terminal, holder).unwrap();
+                let lent = lent(&shell);
+                other.leader_group().kill();
+                other.reap().expect("reap the other group");
+                assert!(!lent, "a ral in the background lent the terminal");
+            }
+        };
+        #[cfg(unix)]
+        crate::test_helper::terminal::isolated(
+            "shell::runtime::state::host::tests::group_owner_gates_the_session_lease_and_preserves_stages",
+            crate::test_helper::terminal::Mode::Controlling,
+            |pty| check(pty.slave().try_clone().unwrap()),
+        );
+        #[cfg(windows)]
+        crate::isolated!(
+            group_owner_gates_the_session_lease_and_preserves_stages,
+            || check(tempfile::tempfile().expect("a stand-in"))
         );
     }
 

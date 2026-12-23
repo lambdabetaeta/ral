@@ -245,7 +245,7 @@ impl StateFailure {
             Self::Depth { kind: DepthKind::NativeReentry, .. } => vec!["a callback re-entered `fold-lines` or a host builtin too deeply: move the recursion into a separate ral function".into()],
             Self::CaptureLimit(_) => vec!["did you mean to write this to a file? `cmd > out.txt` keeps every byte".into()],
             Self::NoByteInput(_) => vec!["pipe bytes or redirect a file".into()],
-            Self::TerminalDenied => vec!["ask before the pipeline or worker that needs the answer; for data on stdin, use `from-line` or `from-string`".into()],
+            Self::TerminalDenied => vec!["ask in the foreground, before the pipeline or worker that needs the answer, or take the answer from an argument or from stdin (`from-line`, `from-string`)".into()],
             _ => Vec::new(),
         }
     }

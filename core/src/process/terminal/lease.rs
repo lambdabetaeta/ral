@@ -100,9 +100,10 @@ impl<'a> TerminalPermit<'a> {
         Some(&*self.lease.terminal).filter(|terminal| terminal.in_foreground())
     }
 
-    /// Whether the terminal may be lent to another process group.
+    /// Whether the terminal may be lent to another process group now: from the
+    /// background, a loan would take it from whoever holds it.
     pub(crate) fn lends(&self) -> bool {
-        self.lease.lends
+        self.lease.lends && self.lease.terminal.in_foreground()
     }
 
     pub(super) fn into_parts(self) -> (Arc<ControllingTerminal>, ScopeNode) {

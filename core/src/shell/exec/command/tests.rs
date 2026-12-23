@@ -619,7 +619,7 @@ fn only_terminal_input_is_withheld_and_only_when_it_must_be() {
 mod foreground {
     use super::super::*;
     use crate::io::{Sink, Source};
-    use crate::process::{Launch, TerminalAccess, TerminalLease};
+    use crate::process::{Launch, TerminalAccess, TerminalLease, TerminalSnapshot};
     use crate::test_helper::terminal::{self, Mode};
     use std::os::fd::AsRawFd as _;
     use std::os::unix::fs::FileExt as _;
@@ -692,14 +692,9 @@ mod foreground {
             |pty| {
                 const MARKER: &[u8] = b"stderr written before spawn returns\n";
                 let mut shell = crate::test_helper::core_shell();
-                shell.session.terminal_lease =
-                    Some(TerminalLease::over(pty.slave().try_clone().unwrap()));
                 shell.io.stdin = Source::Terminal;
                 shell.io.stdout = Sink::Stdout;
-                let mooring = Mooring {
-                    terminal_access: TerminalAccess::Leased,
-                    ..Mooring::adrift()
-                };
+                let mooring = Mooring::adrift();
                 let mut command =
                     Command::from_name(&CommandName::Path("/bin/sleep".into()), &shell.dynamic_env)
                         .lookup(&shell.dynamic_env.grants, shell.baseline())
@@ -721,7 +716,11 @@ mod foreground {
                     pending: Vec::new(),
                 };
                 let stderr = Sink::Tee(Box::new(blocking), Box::new(capture));
-                let placement = Placement::command(shell.group_owner(&mooring));
+                let lease = TerminalLease::over(pty.slave().try_clone().unwrap());
+                let permit = TerminalAccess::Leased
+                    .reach(Some(&lease), &mooring.home, true)
+                    .expect("permit");
+                let placement = Placement::Tenant(TerminalSnapshot::capture(permit));
                 let io = Connection::new(
                     shell.io.stdin.offered(placement.input()),
                     &shell.io.stdout,

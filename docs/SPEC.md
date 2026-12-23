@@ -5677,7 +5677,9 @@ read the keyboard from `/dev/tty`. On Unix the terminal is lent only if ral's
 standard input was a terminal at startup or ral leads its process group. In
 `p | ral script.ral`, `p` is in ral's group, and a loan would put `p` in the
 background; `ask` (§14.6) lends nothing, and works there too. A batch in the
-background, or without a controlling terminal, may neither lend nor ask.
+background, or without a controlling terminal, may neither lend nor ask. ral looks
+at each command: a batch stopped with Ctrl-Z and resumed with `bg` stops lending,
+and lends again after `fg`.
 
 ### 16.4. Interactive startup
 
