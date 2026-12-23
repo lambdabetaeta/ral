@@ -1,6 +1,6 @@
 ---
-generated_at_commit: f225ea134d480e4cc922b7b9d520f957599d6229
-generated_at_date: 2026-12-20
+generated_at_commit: 3a2345d70025a730cf128e0f8c1b2e7d59d4109d
+generated_at_date: 2026-12-23
 covers_paths: [core/src/elaborator.rs, core/src/elaborator/]
 ---
 

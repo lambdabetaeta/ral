@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
-generated_at_date: 2026-12-20
+generated_at_commit: 3a2345d70025a730cf128e0f8c1b2e7d59d4109d
+generated_at_date: 2026-12-23
 covers_paths: [core/src/ir.rs, core/src/ir/tests.rs]
 ---
 

@@ -171,8 +171,8 @@ impl Generator {
             this.val(&scrutinee.item, scrutinee.span)
         });
         let row = self.u.fresh_row();
+        let variant = self.u.variant(row);
         self.with_span(scrutinee.span, |this| {
-            let variant = this.u.variant(row);
             this.equate(scrut_ty, variant, &Reason::CaseScrutinee);
         });
         let payloads: Vec<_> = arms.iter().map(|_| self.u.fresh_ty()).collect();
@@ -209,15 +209,19 @@ impl Generator {
             .enumerate()
             .map(|(i, (arm, payload))| {
                 let why = if i == 0 { first } else { later };
-                let body = Arc::new(self.check_case_arm(&arm.body, payload, target, why));
+                let named = &Reason::CaseArmHandler;
+                let body = self.check_case_arm(&arm.body, payload, named, target, why);
                 CaseArm {
                     tag: arm.tag.clone(),
-                    body,
+                    body: Arc::new(body),
                 }
             })
             .collect();
         // The `_:` arm receives the variant as it came.
-        let rest = rest.map(|rest| Arc::new(self.check_case_arm(rest, scrut_ty, target, later)));
+        let rest = rest.map(|rest| {
+            let named = &Reason::CaseRestHandler;
+            Arc::new(self.check_case_arm(rest, variant, named, target, later))
+        });
         (
             target,
             CompKind::Case {
@@ -228,31 +232,39 @@ impl Generator {
         )
     }
 
-    fn check_case_arm(&mut self, arm: &Comp, payload: TyId, target: CompId, why: &Reason) -> Comp {
+    /// `arm` as a function of `argument`; `named` refuses one that only names a
+    /// function.
+    fn check_case_arm(
+        &mut self,
+        arm: &Comp,
+        argument: TyId,
+        named: &Reason,
+        target: CompId,
+        why: &Reason,
+    ) -> Comp {
         self.scope(|this| match &arm.item {
             CompKind::Force(Val::Thunk(node)) => this.with_span(arm.span, |this| {
                 this.check_block(
                     node.shape(),
-                    &[payload],
+                    &[argument],
                     Some(&Reason::CaseArms),
                     target,
                     why,
                 )
             }),
             CompKind::Force(held) => {
-                let why_shape = &Reason::CaseArmHandler;
                 let node = this.check_held(
                     &Spanned::with_span(arm.span, held),
-                    &[payload],
+                    &[argument],
                     target,
-                    why_shape,
-                    Some(why_shape),
+                    named,
+                    Some(named),
                     why,
                 );
                 Spanned::with_span(arm.span, CompKind::Force(node))
             }
             _ => this.with_span(arm.span, |this| {
-                this.check_block(arm, &[payload], Some(&Reason::CaseArms), target, why)
+                this.check_block(arm, &[argument], Some(&Reason::CaseArms), target, why)
             }),
         })
     }
@@ -641,6 +653,36 @@ mod tests {
         );
     }
 
+    /// A `_:` arm meets the variant itself, and no tag is missing beside it.
+    #[test]
+    fn a_rest_arm_is_judged_at_the_variant() {
+        refuses(
+            Unit::Script,
+            &[
+                (
+                    "let v = `ok 1; case $v [`ok: { |_| () }, _: $upper]",
+                    "T0010",
+                    "on the variant itself",
+                    "$upper",
+                ),
+                (
+                    "let f = { |v| case $v [`a: { |_| () }] }; \
+                     let g = { |v| f $v; case $v [`b: { |_| () }, _: { |_| () }] }",
+                    "T0030",
+                    "this `case` has an arm for `` `b ``",
+                    "case $v [`b: { |_| () }, _: { |_| () }]",
+                ),
+                // The arm of a refused scrutinee has nothing more to say.
+                (
+                    "case 5 [`ok: { |_| () }, _: { |r| case $r [`a: { |_| () }, _: { |_| () }] }]",
+                    "T0032",
+                    "",
+                    "5",
+                ),
+            ],
+        );
+    }
+
     #[test]
     fn a_stage_is_ready_and_its_input_is_the_pipes() {
         refuses(
@@ -724,6 +766,13 @@ mod tests {
                 None,
                 "to drop what `from-json` reads",
             ),
+            // A field may be `()`: it is `env` that may not.
+            (
+                "let e = env; let d = from-json < f; return [$e, $d[x], ()]",
+                "()",
+                Some("env"),
+                "use what was read",
+            ),
         ] {
             let errors = check(Unit::Script, core_schemes(), src).expect_err(src);
             let [error] = &errors[..] else {
@@ -732,7 +781,7 @@ mod tests {
             let report = error.report();
             assert_eq!(error.kind.code(), "T0074", "{src}: {error:?}");
             assert!(
-                report.message.contains("no data is `()`"),
+                report.message.contains("only a `null` is `()`"),
                 "{src}: {report:?}"
             );
             let blamed = &src[error.pos.expect("a located error").range()];

@@ -59,6 +59,13 @@ impl TypeErrorKind {
                 let [expected, actual] = shown(types);
                 format!("couldn't match type {expected} with type {actual}")
             }
+            Self::ReadAsUnit { name, .. } => format!(
+                "{} must be `()` here, and only a `null` is `()`",
+                name.as_ref().map_or_else(
+                    || "the data read".to_string(),
+                    |name| format!("`{name}` returns what it reads, but its result")
+                )
+            ),
             Self::KindMismatch { found, kind, .. } => {
                 format!(
                     "this is {}, but {} is needed",
@@ -180,6 +187,7 @@ impl TypeErrorKind {
             }
             Self::CompTyMismatch { .. } => "types disagree here".into(),
             Self::KindMismatch { found, .. } => describe(head(found)).into(),
+            Self::ReadAsUnit { .. } => "wanted as `()` here".into(),
             Self::CommandNotFunction { ty } => {
                 let [ty] = shown(ty);
                 format!("{ty} cannot be invoked as a command")
@@ -232,23 +240,20 @@ impl TypeErrorKind {
 
 impl TypeErrorKind {
     /// A related use, unless the error already stands there.
-    pub(crate) fn witness(
-        &self,
-        at: Option<Span>,
-        weak: Option<&WeakSource>,
-    ) -> Option<(Span, String)> {
-        if let Self::UndecidedExport { source, .. } = self {
-            return weak_witness(source, at);
-        }
-        let Self::KindMismatch { kind, witness, .. } = self else {
-            return None;
+    pub(crate) fn witness(&self, at: Option<Span>) -> Option<(Span, String)> {
+        let (witness, text) = match self {
+            Self::UndecidedExport { source, .. } => return weak_witness(source, at),
+            Self::ReadAsUnit { name, witness } => (
+                witness,
+                name.as_ref()
+                    .map_or_else(|| "read here".into(), |name| format!("`{name}` reads here")),
+            ),
+            Self::KindMismatch { kind, witness, .. } => {
+                (witness, format!("used as {} here", role(*kind)))
+            }
+            _ => return None,
         };
         let span = witness.filter(|&span| Some(span) != at)?;
-        let text = if reads_unit(self) {
-            format!("`{}` reads here", boundary_name(weak)?)
-        } else {
-            format!("used as {} here", role(*kind))
-        };
         Some((span, text))
     }
 }
@@ -777,24 +782,29 @@ fn stage_writes_hint(stage: Option<&str>, next: Option<&str>, kind: &TypeErrorKi
 }
 
 fn fmt_case_exhaustiveness(missing: &[String], extra: &[String]) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    match missing {
-        [] => {}
-        [one] => parts.push(format!("no arm for {}", code(one))),
-        many => parts.push(format!("no arms for {}", coded(many))),
-    }
-    match extra {
-        [] => {}
-        [one] => parts.push(format!(
-            "arm for {} but the value never produces it",
+    let missing = match missing {
+        [] => None,
+        [one] => Some(format!("no arm for {}", code(one))),
+        many => Some(format!("no arms for {}", coded(many))),
+    };
+    let extra = match extra {
+        [] => None,
+        [one] => Some(format!(
+            "an arm for {} but the value never produces it",
             code(one)
         )),
-        many => parts.push(format!(
+        many => Some(format!(
             "arms for {} but the value never produces them",
             coded(many)
         )),
+    };
+    match (missing, extra) {
+        (None, extra) => format!("this `case` has {}", extra.unwrap_or_default()),
+        (Some(missing), extra) => {
+            let parts: Vec<_> = [Some(missing), extra].into_iter().flatten().collect();
+            format!("case is not exhaustive: {}", parts.join("; "))
+        }
     }
-    format!("case is not exhaustive: {}", parts.join("; "))
 }
 
 fn weak_witness(source: &WeakSource, at: Option<Span>) -> Option<(Span, String)> {
@@ -838,7 +848,7 @@ impl TypeError {
             at: self.pos.map(|sp| at(sp, self.label())),
             also: self.pos.and_then(|pos| {
                 self.kind
-                    .witness(Some(pos), self.weak.as_ref())
+                    .witness(Some(pos))
                     .into_iter()
                     .chain(
                         self.committed
@@ -851,7 +861,6 @@ impl TypeError {
                     .chain(
                         self.weak
                             .as_ref()
-                            .filter(|_| !reads_unit(&self.kind))
                             .and_then(|source| weak_witness(source, Some(pos))),
                     )
                     .find(|(span, _)| span.file == pos.file)
@@ -874,10 +883,9 @@ pub(super) fn hint(
 ) -> Option<String> {
     let lines: Vec<String> = committed
         .and_then(|commitment| commitment_note(commitment, kind))
-        .or_else(|| reads_unit(kind).then(|| unit_read_hint(boundary_name(weak), reason)))
         .or_else(|| guidance(kind, reason))
         .into_iter()
-        .chain(weak.filter(|_| !reads_unit(kind)).map(weak_note))
+        .chain(weak.map(weak_note))
         .chain(unit.filter(|_| concerns_unit(kind)).map(unit_note))
         .collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
@@ -913,23 +921,6 @@ fn commitment_note(commitment: &Commitment, kind: &TypeErrorKind) -> Option<Stri
              and the binding will capture its output"
         )
     })
-}
-
-/// Whether a boundary's result was to be `()`.
-fn reads_unit(kind: &TypeErrorKind) -> bool {
-    matches!(
-        kind,
-        TypeErrorKind::KindMismatch { found, kind: Kind::Nonunit, .. }
-            if *head(found) == ValShape::Unit
-    )
-}
-
-/// The boundary's name, unless an earlier unit did the reading.
-fn boundary_name(weak: Option<&WeakSource>) -> Option<&str> {
-    match weak {
-        Some(WeakSource::Boundary { name, .. }) => Some(name),
-        Some(WeakSource::Residual) | None => None,
-    }
 }
 
 /// The ways out of a boundary's result having to be `()`.
@@ -1000,6 +991,9 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         return reason
             .and_then(|reason| read_hint(kind, reason))
             .or_else(|| kind_hint(head(found), *required, reason));
+    }
+    if let TypeErrorKind::ReadAsUnit { name, .. } = kind {
+        return Some(unit_read_hint(name.as_deref(), reason));
     }
     // Before the kind's own "available:" hint, which lists the unifier's side.
     if let Some(Reason::Declared(table)) = reason
@@ -1269,6 +1263,12 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
              so the name must stand for a function of one argument: to hand \
              a value back instead, write the arm out, as in \
              `ok: { |_| return 5 }"
+                .to_string(),
+        ),
+        Reason::CaseRestHandler => Some(
+            "a `_:` arm that names its handler runs it on the variant itself, not on a \
+             payload, so the name must stand for a function of that one argument: to do \
+             something else, write the arm out, as in `_: { |_| return 5 }`"
                 .to_string(),
         ),
         Reason::CaseArms => Some(arm_join_hint("arm")),
@@ -1888,18 +1888,7 @@ impl TypeError {
             }
             _ => None,
         }
-        .unwrap_or_else(|| {
-            if !reads_unit(&self.kind) {
-                return self.kind.render_message();
-            }
-            match boundary_name(self.weak.as_ref()) {
-                Some(name) => format!(
-                    "`{name}` returns what it reads, but its result must be `()` here, \
-                     and no data is `()`"
-                ),
-                None => "data read earlier must be `()` here, and no data is `()`".into(),
-            }
-        })
+        .unwrap_or_else(|| self.kind.render_message())
     }
 
     /// The caret label, specialised for a redirect.
@@ -1907,18 +1896,17 @@ impl TypeError {
         if self.is_redirect_shape() {
             return "this still needs arguments".into();
         }
-        if !reads_unit(&self.kind) {
-            return self.kind.render_label();
-        }
         // The unifier does not say which side was `()`, so these are true of either.
-        match self.reason {
-            Some(Reason::PipelineStageWrites { .. }) => "piped on here",
-            Some(Reason::IfBranches | Reason::CaseArms | Reason::TryArms) => {
-                "the arms disagree here"
+        match (&self.kind, &self.reason) {
+            (TypeErrorKind::ReadAsUnit { .. }, Some(Reason::PipelineStageWrites { .. })) => {
+                "piped on here".into()
             }
-            _ => "wanted as `()` here",
+            (
+                TypeErrorKind::ReadAsUnit { .. },
+                Some(Reason::IfBranches | Reason::CaseArms | Reason::TryArms),
+            ) => "the arms disagree here".into(),
+            _ => self.kind.render_label(),
         }
-        .into()
     }
 }
 

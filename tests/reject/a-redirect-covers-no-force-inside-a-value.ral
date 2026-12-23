@@ -3,4 +3,4 @@
 # at: 6:1
 # contains: this redirect covers nothing
 # contains: put the redirect inside the force
-return !{echo x} > out
+return !{from-line} < in

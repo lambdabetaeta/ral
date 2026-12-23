@@ -2,10 +2,12 @@
 //! the failed constraint, and a span.  Their user-facing prose is in `explain.rs`.
 
 use super::table::{Table, Vocab};
+use super::unify::WeakSource;
 use crate::source::Span;
 use crate::syntax::{BinaryOp, Name};
 use crate::ty::{CompIx, CompShape, GradeShape, Graph, Kind, Label, RefusedArg, ValIx, ValShape};
 use crate::typecheck::builtins::Decl;
+use std::sync::Arc;
 
 /// Which commands an arm stands in for; its value is their output.
 #[derive(Debug, Clone)]
@@ -118,6 +120,8 @@ pub enum Reason {
     SpawnTitle,
     /// The handler an arm names, against the function of the payload it must be.
     CaseArmHandler,
+    /// The same of a `_:` arm, applied to the variant.
+    CaseRestHandler,
     /// The `case` arms against one another, where exactly one of them runs.
     CaseArms,
     CaseScrutinee,
@@ -262,13 +266,13 @@ pub enum TypeErrorKind {
     /// undecided where no later unit could use it.
     UndecidedExport {
         name: String,
-        scheme: std::sync::Arc<crate::ty::Scheme>,
+        scheme: Arc<crate::ty::Scheme>,
         source: super::unify::WeakSource,
     },
     /// An earlier unit left a weak shape beneath a function or handle.
     DelayedResidual {
         name: String,
-        scheme: std::sync::Arc<crate::ty::Scheme>,
+        scheme: Arc<crate::ty::Scheme>,
     },
     RecursiveRow,
     /// Nesting past the unifier's depth ceiling — a stack-overflow guard.
@@ -287,6 +291,12 @@ pub enum TypeErrorKind {
     KindMismatch {
         found: Graph<[ValIx; 1]>,
         kind: Kind,
+        witness: Option<Span>,
+    },
+    /// A boundary's result was to be `()`, which its kind excludes.
+    ReadAsUnit {
+        /// The boundary, if known: not when an earlier unit did the reading.
+        name: Option<Arc<str>>,
         witness: Option<Span>,
     },
     /// Two computations that differ, entered as `[expected, actual]`.
@@ -428,8 +438,26 @@ impl TypeErrorKind {
     }
 
     /// Translate a failed equation using only its solved types and provenance.
-    pub fn reported(self, reason: &Reason) -> Self {
+    /// `weak` is the read the equation met, if it met one.
+    pub fn reported(self, reason: &Reason, weak: Option<&WeakSource>) -> Self {
         match (reason, self) {
+            (
+                _,
+                Self::KindMismatch {
+                    found,
+                    kind: Kind::Nonunit,
+                    witness,
+                },
+            ) if found[found.root()[0]].shape == ValShape::Unit => Self::ReadAsUnit {
+                // Of several reads in one class, the one that imposed the kind.
+                name: match weak {
+                    Some(WeakSource::Boundary { name, span }) if *span == witness => {
+                        Some(name.clone())
+                    }
+                    _ => None,
+                },
+                witness,
+            },
             (Reason::Head { name }, Self::TyMismatch { types }) => {
                 let ty = match odd_one(types, |shape| matches!(shape, ValShape::Thunk(_))) {
                     Ok(ty) => ty,
@@ -515,7 +543,7 @@ impl TypeErrorKind {
             Self::RecursiveRow => "T0002",
             Self::TypeTooDeep => "T0003",
             Self::CyclicType { .. } => "T0073",
-            Self::KindMismatch { .. } => "T0074",
+            Self::KindMismatch { .. } | Self::ReadAsUnit { .. } => "T0074",
             Self::TyMismatch { .. } => "T0010",
             Self::CompTyMismatch { .. } | Self::CommandNotFunction { .. } => "T0011",
             Self::RowExtraField { .. } => "T0020",
@@ -650,7 +678,7 @@ mod tests {
         for (expected, actual) in [(&thunk, &Ty::string()), (&Ty::string(), &thunk)] {
             for name in [Some("f".to_string()), None] {
                 let reported =
-                    mismatch(expected, actual).reported(&Reason::Head { name: name.clone() });
+                    mismatch(expected, actual).reported(&Reason::Head { name: name.clone() }, None);
                 match (name, reported) {
                     (Some(want), TypeErrorKind::HeadBoundToValue { name, ty }) => {
                         assert_eq!(name, want);
@@ -687,7 +715,8 @@ mod tests {
                     } else {
                         Reason::DiscardedValueShape { builtin: context }
                     };
-                    let reported = TypeErrorKind::of_comps(expected, actual).reported(&reason);
+                    let reported =
+                        TypeErrorKind::of_comps(expected, actual).reported(&reason, None);
                     if builtin {
                         assert!(matches!(
                             reported,
@@ -732,7 +761,7 @@ mod tests {
             Reason::Argument,
         ];
         for reason in reasons {
-            let kept = mismatch(&Ty::int(), &Ty::string()).reported(&reason);
+            let kept = mismatch(&Ty::int(), &Ty::string()).reported(&reason, None);
             assert!(matches!(kept, TypeErrorKind::TyMismatch { .. }));
             assert_eq!(
                 kept.render_message(),
@@ -742,7 +771,7 @@ mod tests {
                 TypeErrorKind::CyclicType {
                     via: CycleVia::Applied
                 }
-                .reported(&reason),
+                .reported(&reason, None),
                 TypeErrorKind::CyclicType {
                     via: CycleVia::Applied
                 }
@@ -752,7 +781,7 @@ mod tests {
                     &CompTy::pure(Ty::int()),
                     &CompTy::ret(Grade::Output, Ty::unit())
                 )
-                .reported(&reason),
+                .reported(&reason, None),
                 TypeErrorKind::CompTyMismatch { .. }
             ));
         }

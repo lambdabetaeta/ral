@@ -8,7 +8,7 @@ anchors: [compile_and_typecheck, CompileError, elaborate, Refusal, Loader, Unit,
 
 **Source descends text → tokens → flat AST → CBPV IR → checked IR, and each rung owns one job: the parser classifies heads, the elaborator alone desugars and links modules, the checker alone inserts captures and suspensions and seals boundary sites.**
 
-`compile_and_typecheck` (`core/src/compile.rs`) runs the whole descent on the compile stack, parse then elaborate then typecheck, and returns a `Toplevel` or a `CompileError` that is `Parse`, `Types` or `Use`.
+`compile_and_typecheck` (`core/src/compile.rs`) runs the whole descent on the compile stack, parse then elaborate then typecheck, and returns a `Toplevel` or a `CompileError` that is `Parse`, `Elaborate`, `Types` or `Use`.
 
 ## The rungs
 
@@ -32,7 +32,7 @@ anchors: [compile_and_typecheck, CompileError, elaborate, Refusal, Loader, Unit,
 
 ## What a unit is
 
-`Unit::{Script, Host(&'static Table), Module}` states what a text is. A host file's tail is checked against its table during inference ([[internals/type-inference|type-inference]], [[design/records-and-maps|records-and-maps]]); a module's public definitions must be decided ([[invariants/schemes-leave-closed|schemes-leave-closed]]).
+`Unit::{Script, File, Host(&'static Table), Module}` states what a text is. A host file's tail is checked against its table during inference ([[internals/type-inference|type-inference]], [[design/records-and-maps|records-and-maps]]); a module's public definitions must be decided ([[invariants/schemes-leave-closed|schemes-leave-closed]]), and those of a file or host file beneath a thunk or handle ([[invariants/a-weak-type-beneath-a-thunk-does-not-cross-units|a-weak-type-beneath-a-thunk-does-not-cross-units]]).
 
 ## The session seeds the check
 

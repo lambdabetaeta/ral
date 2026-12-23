@@ -78,7 +78,9 @@ pub(super) fn eval_map(entries: &[MapEntryV], env: &Env, shell: &Shell) -> Settl
         }
     }
     if let Some((label, span)) = duplicate {
-        return Err(Break::from(duplicate_key(&label)).locate("map", span, shell));
+        let failure = EvalFailure::DuplicateMapKey(label.to_string());
+        let error = Error::new(Reason::Evaluation(Box::new(failure)));
+        return Err(Break::from(error).locate("map", span, shell));
     }
     let mut result = spreads
         .into_iter()
@@ -94,10 +96,4 @@ pub(super) fn eval_map(entries: &[MapEntryV], env: &Env, shell: &Shell) -> Settl
         result = map.insert_many(explicit);
     }
     Ok(result)
-}
-
-fn duplicate_key(key: &str) -> Error {
-    Error::new(Reason::Evaluation(Box::new(EvalFailure::DuplicateMapKey(
-        key.into(),
-    ))))
 }

@@ -117,7 +117,10 @@ impl<'a, 's, E> Elaborator<'a, E> {
         if let Some(s) = &self.script {
             return Val::String(crate::path::shown(s).into());
         }
-        self.refuse(self.current_span, ElaborateErrorKind::ScriptUnavailable);
+        // The refusal of a binder of `SCRIPT` answers for its uses.
+        if !(self.errors.iter()).any(|error| error.item == ElaborateErrorKind::ScriptBound) {
+            self.refuse(self.current_span, ElaborateErrorKind::ScriptUnavailable);
+        }
         Val::Unit
     }
 

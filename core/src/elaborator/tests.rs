@@ -426,6 +426,12 @@ fn script_names_the_compiled_file_and_binds_nothing() {
     ] {
         assert!(refused(src, script).0.contains("SCRIPT"), "{src:?}");
     }
+    // Its use says nothing more, though no script has a name here.
+    let (_, error) = refused("let SCRIPT = 1; return $SCRIPT", None);
+    assert_eq!(error, ElaborateErrorKind::ScriptBound);
+    // A binding of the caller's does not stand in for it.
+    let ast = parse("return $SCRIPT").unwrap();
+    assert!(elaborate(&ast, ["SCRIPT".into()], None, &mut no_modules).is_err());
 }
 
 /// Anything but a literal block or a name would be hoisted, and so run
@@ -504,7 +510,7 @@ fn a_redirect_or_a_pipe_on_a_value_is_refused() {
         (
             "return !{echo x} > out",
             "return !{echo x} > out",
-            Forced,
+            Data,
             "echo x | return !{from-line}",
         ),
         (

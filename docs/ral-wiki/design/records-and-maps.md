@@ -56,8 +56,8 @@ Why a table is not always a record: a row slot is a label and a type and nothing
 
 `from-json`, `from-csv` and `env` take the shape the script uses, checked at that call ([[decisions/260930_a-boundary-is-checked-against-its-type|a-boundary-is-checked-against-its-type]], [[design/codecs|codecs]]).
 
-- `env : ∀α:data. Returns α`: `!{env}[HOME]` uses a record and checks the field is present; `keys !{env}` uses a map. Values are text, so a numeric use fails at that call.
-- `from-csv : ∀α:data. Returns [α]`: label reads make rows records, computed reads make them maps. Cells are text; a numeric use fails at decode and names the column and the line of use.
+- `env : ∀α:nonunit. Returns α`: `!{env}[HOME]` uses a record and checks the field is present; `keys !{env}` uses a map. Values are text, so a numeric use fails at that call.
+- `from-csv : ∀α:nonunit. Returns [α]`: label reads make rows records, computed reads make them maps. Cells are text; a numeric use fails at decode and names the column and the line of use.
 
 ## Evaluation order
 

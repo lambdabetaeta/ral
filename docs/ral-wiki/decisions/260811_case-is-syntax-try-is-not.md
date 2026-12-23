@@ -1,7 +1,7 @@
 ---
 status: active
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: 3a2345d70025a730cf128e0f8c1b2e7d59d4109d
+verified_at_date: 2026-12-23
 anchors: [Generator::case, Generator::join_target, parse_case, parse_case_arm, fmt_case_exhaustiveness, CaseArm, step_case]
 ---
 

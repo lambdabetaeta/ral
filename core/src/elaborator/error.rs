@@ -2,7 +2,7 @@
 
 use crate::diagnostic::{Label, Report};
 use crate::source::{Span, Spanned};
-use crate::syntax::{self, Name};
+use crate::syntax::{self, Name, ast::Ast};
 
 pub type ElaborateError = Spanned<ElaborateErrorKind>;
 
@@ -37,13 +37,29 @@ pub enum Idle {
     Block,
     /// `$x` or `$x[k]`.
     Held,
-    /// Redirected, and made by forcing: the forces run outside the redirect.
+    /// Made by forcing, under a `<` or `2>` that covers none of the forces.
     Forced,
     /// `()` or `''` sent to a file.
     Empty,
     /// Fed by a `|`.
     Piped,
     Data,
+}
+
+impl Idle {
+    /// How `written`, a value, was meant: `piped` if a `|` feeds it, `to_file`
+    /// if `>` takes its output.
+    pub(super) fn of(written: &Ast<'_>, piped: bool, to_file: bool) -> Self {
+        match written {
+            Ast::Return(Some(value)) => Self::of(&value.item, piped, to_file),
+            Ast::Block(_) | Ast::Lambda { .. } => Self::Block,
+            Ast::Variable(_) | Ast::Index { .. } => Self::Held,
+            Ast::Unit | Ast::Return(None) if to_file => Self::Empty,
+            Ast::Literal(text) if to_file && text.is_empty() => Self::Empty,
+            _ if piped => Self::Piped,
+            _ => Self::Data,
+        }
+    }
 }
 
 impl ElaborateErrorKind {

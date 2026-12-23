@@ -825,7 +825,7 @@ A helper `{ |m k| $m[$k] }` is polymorphic over map element types; indexing
 neither defers a constraint nor makes a type variable weak. The prelude's
 `get $m key default` supplies a map fallback.
 
-`env : ∀α. Returns α` is a checked boundary (§7.3). `!{env}[HOME]` uses a record
+`env : ∀α:nonunit. Returns α` is a checked boundary (§7.3). `!{env}[HOME]` uses a record
 field and checks its presence at that call; `keys !{env}` or `has !{env} X`
 uses a map. Each call is checked independently. Environment values are text:
 using `HOME` as a number fails at `env`, rather than converting it.
@@ -1753,7 +1753,7 @@ Codecs make every conversion between values and bytes visible in the source. A d
 | `from-json` | a ral value, checked | Requires valid UTF-8 and JSON. JSON `null` becomes `Unit`, and a number's spelling decides its kind: without `.`, `e` or `E` it is an `Int`, otherwise a `Float`, so `1` is an `Int` and `1.0` and `1e0` are `Float`s. Nesting has no limit; an integer outside 64 bits, or a number beyond a 64-bit float's range, is an error naming it. |
 | `from-jsonl` | a list of ral values, checked | Splits by the line rule below and decodes each line as `from-json` does. A blank line, holding only spaces, tabs, and carriage returns, holds no value. An error names its line. |
 | `from-json-at tokens` | a ral value, checked | Decodes as `from-json` does, then reads the value at the RFC 6901 reference tokens `tokens`, a list of `String`: an object member by exact key, an array element by canonical decimal. A token that does not resolve is an error naming the pointer prefix and the object's keys or the array's length. |
-| `from-csv` | a list of rows, checked | `∀α. Returns [α]`: the header names each row's keys. Label reads use records; computed reads use maps. Cells remain strings: a numeric use fails at the decode, naming the column and the line of use. A duplicate header or a ragged row is an error naming it. |
+| `from-csv` | a list of rows, checked | `∀α:nonunit. Returns [α]`: the header names each row's keys. Label reads use records; computed reads use maps. Cells remain strings: a numeric use fails at the decode, naming the column and the line of use. A duplicate header or a ragged row is an error naming it. |
 
 Decoders are command forms. They read the preceding byte pipe, or standard input when there is no preceding stage; only `from-json-at` takes an argument.
 
@@ -2031,9 +2031,10 @@ into the surrounding scope.
 
 Each body is a thunk that `if` forces when it chooses it: a block written out,
 or a name holding one, so `if $c $yes else $no` runs the block `$yes` or `$no`.
-Any other atom would run before `if` chose, so it is an elaboration error: an
-arm is a block, or a name holding one. To compute the block first, bind it with
-`let arm = $arms[a]`.
+An atom that must be computed would run before `if` chose, so it is an
+elaboration error: an arm is a block, or a name holding one. To compute the
+block first, bind it with `let arm = $arms[a]`. Written data, such as `5`, is a
+type error.
 
 With `else`, the bodies must unify to one result type and grade. Commands
 join commands; value-returning bodies join values of the same type. No arm's
@@ -2067,7 +2068,7 @@ the arm's own changes remain in place after the `case`, as an `if` body's do.
 An arm is a thunk of one argument that `case` forces when it chooses it: a block
 with one binder writes the branch out, and a name holds one, so `` `ok: $handle ``
 runs exactly what `` `ok: { |p| $handle $p } `` runs. As for `if`, an arm is a
-block or a name; any other atom is an elaboration error.
+block or a name; any other atom is refused in the same way.
 
 A last arm `_:` handles every tag no arm above it names. It receives the
 variant itself, not the payload, at the scrutinee's type:
@@ -2794,7 +2795,7 @@ The live shell is read by six nullary builtins:
 
 | Name | Type | Value |
 |---|---|---|
-| `env` | `∀α. Returns α` | Checked boundary: environment variables as the record or map the script uses; values remain text. |
+| `env` | `∀α:nonunit. Returns α` | Checked boundary: environment variables as the record or map the script uses; values remain text. |
 | `cwd` | `Returns String` | The logical working directory, absolute, `/`-separated on Windows (§14.4). |
 | `home` | `Returns String` | `HOME`, or `USERPROFILE` where appropriate, from the effective environment, `/`-separated on Windows; the directory `~` abbreviates. |
 | `user` | `Returns String` | `USER`, or `USERNAME` where appropriate, from the effective environment. |
@@ -2829,9 +2830,8 @@ A `cd` inside a function call or a forced block changes the caller's working dir
 
 `use` is a control operator taking one written path: a constant word or a
 quoted string without interpolation. The file is read and linked when the
-importer is checked, before any of its commands run. A computed path is an
-elaboration error; write the path relative to this file, or headed by `~` or
-`xdg:`.
+importer is checked, before any of its commands run. A computed path is
+refused; write the path relative to this file, or headed by `~` or `xdg:`.
 
 ```ral
 let math = use 'lib/math.ral'

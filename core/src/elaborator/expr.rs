@@ -1,4 +1,4 @@
-use super::branches::{Junction, idle};
+use super::branches::Junction;
 use super::{
     Arc, Ast, Comp, CompKind, ElaborateErrorKind, Elaborator, Idle, ListElem, MapEntry, MapEntryV,
     Name, Pattern, RecordEntry, Redirects, ScopeAst, Span, Spanned, Val, ValListElem, WithSpan,
@@ -149,8 +149,9 @@ impl<'s, E> Elaborator<'_, E> {
                     let hoisted = binds.len();
                     let body = self.with_span(stage.span, |this| this.elab_expr(other, binds));
                     if other.is_value() {
-                        let meant = if forces_nothing(&binds[hoisted..], &body) {
-                            idle(other, false, redirects.stdout.is_some())
+                        let to_file = redirects.stdout.is_some();
+                        let meant = if to_file || forces_nothing(&binds[hoisted..], &body) {
+                            Idle::of(other, false, to_file)
                         } else {
                             Idle::Forced
                         };

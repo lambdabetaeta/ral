@@ -466,7 +466,7 @@ fn a_later_unit_cannot_use_decoded_data_as_unit() {
     };
     assert_eq!(error.kind.code(), "T0074");
     let message = error.message();
-    assert!(message.contains("data read earlier"), "{message}");
+    assert!(message.contains("the data read"), "{message}");
 }
 
 /// `()` is no type of decoded data, but a `null` no use has judged is read.

@@ -351,11 +351,14 @@ impl Generator {
                     head: head.clone(),
                 })
             });
+        let kind = err.kind.reported(&why, err.weak.as_ref());
+        // `ReadAsUnit` tells of the read itself.
+        let weak = (err.weak).filter(|_| !matches!(kind, TypeErrorKind::ReadAsUnit { .. }));
         self.raise(TypeError {
             pos: self.u.at,
-            kind: err.kind.reported(&why),
+            kind,
             reason: Some(why),
-            weak: err.weak,
+            weak,
             unit: None,
             committed,
         });
