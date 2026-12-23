@@ -9,17 +9,20 @@ use ral_core::fact::Reason;
 use ral_core::shell::runtime::{Guard, HookEvent, HookName};
 use ral_core::{record, variant};
 
-/// A plugin's hook, the `at`th among all of them: what fires it.  Its handler
-/// stays in the engine, under [`Self::name`].
+/// A plugin's hook, the `at`th among all of them: what fires it.  `place` is
+/// its plugin's in `plugins:`, which `plugin`, a name for messages, need not
+/// tell apart.  Its handler stays in the engine, under [`Self::name`].
 #[derive(Debug, Clone)]
 pub(crate) struct PluginHook {
     pub(crate) plugin: String,
+    pub(crate) place: UnsignedInt<usize>,
     pub(crate) at: UnsignedInt<u64>,
     pub(crate) on: Trigger,
 }
 
 record!(typed PluginHook {
     plugin: "plugin",
+    place: "place",
     at: "at",
     on: "on",
 });
@@ -31,6 +34,14 @@ impl PluginHook {
             Trigger::Key(spec) => format!("key {}", spec.key),
         };
         HookName::plugin(&self.plugin, hook, self.at.0)
+    }
+
+    /// Whether the handler is passed the line being edited.
+    pub(crate) fn sees_the_line(&self) -> bool {
+        matches!(
+            self.on,
+            Trigger::Key(_) | Trigger::Event(HookEvent::BufferChange | HookEvent::Complete)
+        )
     }
 }
 

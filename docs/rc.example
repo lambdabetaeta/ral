@@ -20,12 +20,14 @@ let reset = "\e[0m"
 # published only once every setting and plugin manifest is accepted.
 let proj = return ~/src/project
 
-# A plugin is a function from its options to its manifest. Copy ral's plugins/ to
+# A plugin is a name and a list of what it adds, or a function from options to
+# that. Copy ral's plugins/ to
 # $XDG_CONFIG_HOME/ral/plugins/ (normally ~/.config/ral/plugins/); its shipped.ral
 # exports each plugin there by name.
 # A plugin of your own is a module exporting `plugin`, linked as
 #   let [plugin: _mine] = use xdg:config/ral/mine.ral
-# and listed below as `!{_mine [:]}`. A `_` name stays out of `help`.
+# and listed below as `$_mine`, or `!{_mine [:]}` if it takes options. A `_` name
+# stays out of `help`.
 let _shipped = use xdg:config/ral/plugins/shipped.ral
 
 return [
@@ -74,11 +76,12 @@ return [
         g:  { |args| git ...$args },
     ],
 
-    # Plugin manifests, installed in this order: each plugin applied to its
-    # options, `[:]` for its defaults. Adding a plugin requires a new session.
+    # Plugin manifests, installed in this order: a plugin with options applied
+    # to them, `[:]` for its defaults, and one without listed bare. Adding a
+    # plugin requires a new session.
     plugins: [
         !{$_shipped[zoxide] [:, key: alt-z]},
-        !{$_shipped[autosuggestion] [:]},
+        $_shipped[autosuggestion],
     ],
 
     # `inherit runs no startup block; `set takes a block of no parameters,

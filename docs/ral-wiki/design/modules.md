@@ -33,6 +33,6 @@ Host-authored sources go through the same closed check and run:
 - profiles, exarch's provider config and the REPL theme are checked and run under Σ alone and yield a value;
 - the REPL's rc is checked and run against the live session, and its `let`s are staged: they join the session only when the rc is applied;
 - exarch's agent library is checked and run against the session, and its `let`s join it at once;
-- a plugin is a module exporting `plugin`, a function from options to its manifest; the rc links it by `use` under the rules above and lists the applied manifests in `plugins:`. There is no plugin loader and no plugin directory ([[map/repl/plugins|plugins]]).
+- a plugin is a module exporting `plugin`, its manifest or a function from options to it; the rc links it by `use` under the rules above and lists the manifests in `plugins:`. There is no plugin loader and no plugin directory ([[map/repl/plugins|plugins]]).
 
 The entry points are named in [[decisions/260606_cacheless-module-loader|cacheless-module-loader]]. See also [[internals/compilation-ladder|compilation-ladder]].

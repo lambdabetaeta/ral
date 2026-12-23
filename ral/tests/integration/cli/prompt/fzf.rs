@@ -1,4 +1,4 @@
-//! Stock fzf bindings on a pty, with argv and editor state observed off-screen.
+//! The stock pickers on a pty, with argv and editor state observed off-screen.
 
 use super::{paste, prompt, session};
 use crate::common::{executable, link};
@@ -8,7 +8,7 @@ use std::fs;
 use std::path::Path;
 use tempfile::TempDir;
 
-const OBSERVER: &str = r"
+const OBSERVER: &str = r#"
 let plugin = { |_| [
     name: observer,
     adds: [
@@ -16,25 +16,27 @@ let plugin = { |_| [
             to-string $ev[src] > ~/submitted
             return $ev[src]
         },
-        `key [key: 'ctrl-t', guard: `always, handler: { |_|
-            let st = _ed-get
-            to-string $st[text] > ~/draft
-            to-string $st[cursor] > ~/cursor
-            return ()
+        `key [key: 'ctrl-t', guard: `always, handler: { |[line: l]|
+            to-string "$l[left]$l[right]" > ~/draft
+            to-string !{length !{chars $l[left]}} > ~/cursor
+            []
         }],
     ],
 ] }
-";
+"#;
 
 #[derive(Clone, Copy)]
 enum Widget<'a> {
     Completion(&'a str),
     Cd,
+    Files,
+    History,
+    Zoxide,
 }
 
-/// Press the widget's key at the `▮` of `input`, fzf printing `output` and
-/// exiting with `status`: the draft becomes `expected`, nothing is submitted,
-/// and fzf was run once on `argv`, if on anything.
+/// Press the widget's key at the `▮` of `input`, its picker printing `output`
+/// and exiting with `status`: the draft becomes `expected`, and the picker was
+/// run once on `argv`, if on anything.  Answers the line that ran, if one did.
 fn check_widget(
     dir: &TempDir,
     widget: Widget<'_>,
@@ -42,13 +44,18 @@ fn check_widget(
     (status, output): (u8, &[u8]),
     expected: &str,
     argv: Option<&[String]>,
-) {
+) -> Option<String> {
     let root = dir.path();
     fs::write(root.join("fzf-output"), output).unwrap();
+    let picker = match widget {
+        Widget::Zoxide => "zoxide",
+        _ => "fzf",
+    };
     executable(
-        &root.join("fzf"),
+        &root.join(picker),
         &format!(
             r#"#!/bin/sh
+[ "$1" = add ] && exit 0
 for arg in "$@"; do printf '%s\000' "$arg"; done >> "$HOME/fzf-argv"
 cat "$HOME/fzf-output"
 exit {status}
@@ -64,6 +71,10 @@ exit {status}
             "\t",
         ),
         Widget::Cd => ("fzf-cd", "[:]".to_owned(), "\x1bc"),
+        // The observer has ctrl-t.
+        Widget::Files => ("fzf-files", "[:, key: alt-t]".to_owned(), "\x1bt"),
+        Widget::History => ("fzf-history", "[:]".to_owned(), "\x12"),
+        Widget::Zoxide => ("zoxide", "[:]".to_owned(), "\x1bz"),
     };
     let stock = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../plugins/{name}.ral"));
     let plugins = format!("[!{{$_stock[plugin] {options}}}, !{{$_observer[plugin] [:]}}]");
@@ -91,11 +102,11 @@ exit {status}
     assert_eq!(faults.len(), usize::from(status == 2), "{at}: {faults:?}");
     for fault in faults {
         assert!(
-            fault.contains("plugin 'fzf-completion' hook 'key tab'") && fault.contains("fzf:"),
+            fault.contains(&format!("plugin '{name}' hook 'key "))
+                && fault.contains(&format!("{picker}:")),
             "{at}: {fault}"
         );
     }
-    assert!(!root.join("submitted").exists(), "{at}: submitted a line");
     let read = |name: &str| fs::read_to_string(root.join(name));
     let (left, right) = expected.split_once('▮').unwrap();
     assert_eq!(read("draft").unwrap(), format!("{left}{right}"), "{at}");
@@ -108,6 +119,7 @@ exit {status}
         argv.map(|argv| argv.iter().map(String::as_str).collect()),
         "{at}"
     );
+    read("submitted").ok()
 }
 
 /// The argv completion gives fzf to walk `root` for `query`.
@@ -149,7 +161,7 @@ fn stock_fzf_completion_replaces_the_word_at_the_cursor() {
             fs::create_dir(dir.path().join(name)).unwrap();
         }
         let root = root.replace("HOME", &ral_core::path::shown(dir.path()));
-        check_widget(
+        let ran = check_widget(
             &dir,
             Widget::Completion(trigger),
             input,
@@ -157,6 +169,7 @@ fn stock_fzf_completion_replaces_the_word_at_the_cursor() {
             expected,
             Some(&path_argv(&root, query)),
         );
+        assert_eq!(ran, None);
     }
 }
 
@@ -166,7 +179,9 @@ fn stock_fzf_completion_replaces_the_word_at_the_cursor() {
 fn stock_fzf_completion_claims_tab_without_invoking_inside_a_word_or_comment() {
     for input in ["ls 'my dir/**▮suffix'", "ls #**▮"] {
         let dir = TempDir::new().unwrap();
-        check_widget(&dir, Widget::Completion("**"), input, (0, b""), input, None);
+        let widget = Widget::Completion("**");
+        let ran = check_widget(&dir, widget, input, (0, b""), input, None);
+        assert_eq!(ran, None);
     }
 }
 
@@ -195,6 +210,53 @@ fn stock_fzf_bindings_leave_the_draft_when_fzf_selects_nothing_or_fails() {
         ),
     ] {
         let dir = TempDir::new().unwrap();
-        check_widget(&dir, widget, input, ended, input, Some(argv));
+        let ran = check_widget(&dir, widget, input, ended, input, Some(argv));
+        assert_eq!(ran, None);
+    }
+}
+
+#[test]
+fn stock_fzf_files_inserts_the_picks_and_history_replaces_the_line() {
+    let walk = ["--print0".to_owned()];
+    let search = ["--read0", "--print0", "--query", "ec"].map(str::to_owned);
+    for (widget, input, ended, expected, argv) in [
+        (
+            Widget::Files,
+            "cat ▮x",
+            (0, b"one\0two words\0".as_slice()),
+            "cat one 'two words' ▮x",
+            &walk[..],
+        ),
+        (Widget::Files, "cat ▮x", (130, b""), "cat ▮x", &walk),
+        (
+            Widget::History,
+            "ec▮ho",
+            (0, b"echo old\n\0echo older\n\n\0"),
+            "echo old\necho older▮",
+            &search,
+        ),
+        (Widget::History, "ec▮ho", (1, b""), "ec▮ho", &search),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let ran = check_widget(&dir, widget, input, ended, expected, Some(argv));
+        assert_eq!(ran, None);
+    }
+}
+
+/// A picked folder is entered by a line of its own, and the draft comes back.
+#[test]
+fn stock_cd_and_zoxide_run_the_pick_and_give_the_draft_back() {
+    let walk = ["--print0".to_owned()];
+    let query = ["query", "--interactive", "--", "echo ke"].map(str::to_owned);
+    for (widget, argv) in [(Widget::Cd, &walk[..]), (Widget::Zoxide, &query)] {
+        for (status, picks) in [(0, true), (130, false), (2, false)] {
+            let dir = TempDir::new().unwrap();
+            let root = ral_core::path::shown(dir.path());
+            let output = if picks { root.as_bytes() } else { b"" };
+            let draft = "echo ke▮ep";
+            let ran = check_widget(&dir, widget, draft, (status, output), draft, Some(argv));
+            let cd = picks.then(|| format!("cd {}", quote_word(&root)));
+            assert_eq!(ran, cd);
+        }
     }
 }

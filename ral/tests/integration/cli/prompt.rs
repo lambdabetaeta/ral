@@ -8,6 +8,7 @@ mod ending;
 mod fzf;
 mod hidden;
 mod lifecycle;
+mod next;
 mod termination;
 
 use crate::common::pty::PtySession;
@@ -26,6 +27,17 @@ fn session(dir: &TempDir, cols: usize, rc: &str) -> PtySession {
 
 /// [`session`] with `env` set too.
 fn session_with(dir: &TempDir, cols: usize, rc: &str, env: &[(&str, &str)]) -> PtySession {
+    session_args(dir, cols, rc, env, &[])
+}
+
+/// [`session_with`] with `args` too.
+fn session_args(
+    dir: &TempDir,
+    cols: usize,
+    rc: &str,
+    env: &[(&str, &str)],
+    args: &[&str],
+) -> PtySession {
     std::fs::create_dir_all(dir.path().join("ral")).unwrap();
     std::fs::write(dir.path().join("ral/rc"), rc).unwrap();
     // Set the size before rustyline starts, not after its first layout.
@@ -35,6 +47,7 @@ fn session_with(dir: &TempDir, cols: usize, rc: &str, env: &[(&str, &str)]) -> P
         .arg(cols.to_string())
         .arg(crate::common::ral_bin())
         .args(["-i", "--surface", "readline"])
+        .args(args)
         .current_dir(dir.path())
         .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
         .env("HOME", dir.path())

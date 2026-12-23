@@ -62,6 +62,7 @@ What each host does with an ambient cause:
 | gesture | situation | effect |
 |---|---|---|
 | Ctrl-C | REPL, mid-evaluation, terminal not lent | SIGINT, `Interrupt`: `request_interrupt`, forwarded as `Strike(_, Interrupted)`; no ladder |
+| Ctrl-C | REPL, a line stopped with `run`s still queued from a key | the queued `run`s are dropped; queued edits and messages stay |
 | Ctrl-C | REPL, idle, line editor | read as a byte; abandons the partial buffer; nothing is sent |
 | Ctrl-C | REPL, idle minimal prompt | the tty drops the line and raises SIGINT; the reader hears it on its pipe, discards continuation input and prompts afresh; no later dispatch is struck |
 | Ctrl-`\` | REPL, terminal not lent | SIGQUIT, `Abort`: `request_root_cancel(Aborted)`, forwarded as `End(Aborted)`; reaps the foreground and every worker, and the REPL loop exits |

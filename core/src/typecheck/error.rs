@@ -153,6 +153,8 @@ pub enum Reason {
     /// A written option's value against the closed set of tags a vocabulary names;
     /// the innermost one the clash met.
     Vocabulary(&'static Vocab),
+    /// A tag's payload against what the vocabulary gives it, a handler's type.
+    Payload(&'static Vocab),
     /// An arm that arrived as a value, against the block an arm is.
     HandlerArm,
     /// The `!` operator's operand against the block shape it forces.

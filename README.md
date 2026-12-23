@@ -114,7 +114,7 @@ system's existing setting, and `` `set v `` overrides it. See
 - **synod** — exarch for office work: grant it a folder and it does the job
   there, inside a real VM, then reports what changed.
 - **[plugins/](plugins)** — autosuggestions, fzf pickers, zoxide, written in ral;
-  [docs/PLUGINS.md](docs/PLUGINS.md) is the design.
+  [docs/PLUGINS.md](docs/PLUGINS.md) says how to write one.
 - **[editors/](editors)** — tree-sitter grammar and syntax files for most
   editors.
 - **[docs/ral-wiki](docs/ral-wiki)** — design chapters and the decision log.

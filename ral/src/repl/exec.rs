@@ -9,17 +9,21 @@
 use ral_core::carrier::Transport;
 use ral_core::data::FOValue;
 use ral_core::data::print::{PrintParams, pretty_print};
+use ral_core::path::utf8;
 use ral_core::protocol::{Ending, Ran, Report, Run};
 use ral_core::shell::runtime::{Chpwd, EventPayload, PostExec, PreExec};
 use ral_core::source::SourceOrigin;
 use ral_core::{err, errln, outln};
+use std::path::Path;
 use std::sync::Arc;
 
-use super::host::{Outcome, ReplHost};
+use super::host::ReplHost;
 use crate::protocol::rc::OutputTheme;
 
 pub(super) enum Step {
     Continue,
+    /// The line was stopped before its end, as a Ctrl-C stops it.
+    Interrupted,
     Exit(u8),
 }
 
@@ -65,15 +69,27 @@ pub(crate) fn line_run(src: &str) -> Run {
 /// Fire `payload`'s lifecycle event on every plugin that registers it.
 fn fire<P: EventPayload + Clone>(t: &dyn Transport, host: &Arc<ReplHost>, payload: &P) {
     for hook in host.plugins().on(P::EVENT) {
-        let hr = host.run_plugin_hook(t, hook, payload.clone(), None, None);
-        // Printed, not deferred: a lifecycle hook runs with the terminal
-        // already stable, and a deferred message would wait for a next prompt
-        // the last command before exit never reaches.
-        if let Outcome::Faulted(fault) | Outcome::Walled(fault) | Outcome::Stopped(fault) =
-            hr.outcome
-        {
+        if let Err(fault) = host.fire(t, hook, payload.clone(), None) {
             errln!("{fault}");
         }
+    }
+}
+
+/// `chpwd`'s names are data, so they are the folders' own or the hooks are not
+/// run.
+fn moved(t: &dyn Transport, host: &Arc<ReplHost>, old: &Path, new: &Path) {
+    if host.plugins().on(Chpwd::EVENT).next().is_none() {
+        return;
+    }
+    match utf8(old).and_then(|old| Ok((old, utf8(new)?))) {
+        Ok((old, new)) => {
+            let chpwd = Chpwd {
+                old: old.into(),
+                new: new.into(),
+            };
+            fire(t, host, &chpwd);
+        }
+        Err(why) => errln!("ral: the `chpwd` hooks are not run: {why}"),
     }
 }
 
@@ -82,17 +98,11 @@ fn fire<P: EventPayload + Clone>(t: &dyn Transport, host: &Arc<ReplHost>, payloa
 /// cannot stop every line.
 fn pre_exec(t: &dyn Transport, host: &Arc<ReplHost>, src: String) -> String {
     host.plugins().on(PreExec::EVENT).fold(src, |src, hook| {
-        match host
-            .run_plugin_hook(t, hook, PreExec { src: src.clone() }, None, None)
-            .outcome
-        {
-            Outcome::Settled(line) => line,
-            Outcome::Exited => src,
-            Outcome::Faulted(fault) | Outcome::Walled(fault) | Outcome::Stopped(fault) => {
+        host.fire(t, hook, PreExec { src: src.clone() }, None)
+            .unwrap_or_else(|fault| {
                 errln!("{fault}");
                 src
-            }
-        }
+            })
     })
 }
 
@@ -111,8 +121,7 @@ pub(super) fn step(
     let src = pre_exec(t, host, trimmed.to_owned());
     let before = t.cwd().ok().flatten();
 
-    let report = host.dispatch(t, line_run(&src), None).0;
-    let report = match report {
+    let report = match host.dispatch(t, line_run(&src)) {
         Ok(report) => report,
         Err(cause) => {
             errln!("ral: {cause}");
@@ -136,6 +145,14 @@ pub(super) fn step(
             errln!("ral: expected an input-line result, received a check report");
             return Step::Exit(1);
         }
+        Report::Ran(Ran {
+            ending: Ending::Stopped(_),
+            rendered,
+            ..
+        }) => {
+            err!("{rendered}");
+            Step::Interrupted
+        }
         Report::Static { rendered, .. }
         | Report::Faulted { rendered, .. }
         | Report::Ran(Ran { rendered, .. }) => {
@@ -147,11 +164,7 @@ pub(super) fn step(
     if let (Some(old), Ok(Some(new))) = (before, t.cwd())
         && old != new
     {
-        let chpwd = Chpwd {
-            old: ral_core::path::shown(old),
-            new: ral_core::path::shown(new),
-        };
-        fire(t, host, &chpwd);
+        moved(t, host, &old, &new);
     }
     let status = status.into();
     fire(t, host, &PostExec { src, status });
@@ -241,6 +254,40 @@ mod tests {
         run(&format!("cd {there}"), &t, &host);
         run("cd /", &t, &host);
         assert_eq!(*sink.lock().unwrap(), [Value::int(1), Value::int(2)]);
+    }
+
+    /// A state cell is its plugin's place in `plugins:`, not its name: two
+    /// plugins of one name count apart, one plugin's two hooks together.
+    #[test]
+    fn plugins_of_one_name_keep_cells_of_their_own() {
+        let count = "`chpwd { |_| record !{_ed-state 0 { |n| return $[$n + 1] }} }";
+        let plugins = format!("[[name: p, adds: [{count}, {count}]], [name: p, adds: [{count}]]]");
+        let (t, host, sink) =
+            crate::testkit::booted(&ral_core::test_helper::rc_source(&[("plugins", &plugins)]));
+        let dir = tempfile::tempdir().unwrap();
+        let there = ral_core::path::shown(dir.path());
+        run(
+            &format!("cd {}", ral_core::syntax::quote_word(&there)),
+            &t,
+            &host,
+        );
+        assert_eq!(*sink.lock().unwrap(), [1, 2, 1].map(Value::int));
+    }
+
+    /// A folder's name that is no text is not altered to make one.
+    #[cfg(unix)]
+    #[test]
+    fn chpwd_is_not_run_on_a_name_that_is_not_utf8() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let (t, host, sink) = dressed(&[("p", HookEvent::Chpwd, "{ |ev| record $ev[old] }")]);
+        let odd = Path::new(std::ffi::OsStr::from_bytes(b"/\xff"));
+        for (old, new, ran) in [
+            (odd, Path::new("/"), 0),
+            (Path::new("/"), Path::new("/a"), 1),
+        ] {
+            moved(&t, &host, old, new);
+            assert_eq!(sink.lock().unwrap().len(), ran);
+        }
     }
 
     /// Each `pre-exec` hook sees the line the one before it returned, and one

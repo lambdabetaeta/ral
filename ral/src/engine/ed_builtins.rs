@@ -1,11 +1,6 @@
-//! Editor builtins — line editor interface exposed to plugin handlers.
-//!
-//! Each op (`_ed-get`, `_ed-set`, `_ed-push`, …) is its own builtin so the
-//! type checker sees the actual return type, arity is fixed per op, and the
-//! `_` prefix hides them from `help`.  Each is a thin engine-side wrapper: it
-//! keeps its capability and argument checks, and puts the rest to the host
-//! as an enquiry.  An editor operation is answered only while an editor context
-//! is installed for the dispatch, the state cell only inside a plugin's hook.
+//! The `_ed-*` builtins: what a plugin's handler asks of its session beyond
+//! the line it is passed.  Those that reach the host or the editor check their
+//! `editor` grant first.  The `_` prefix hides them from `help`.
 
 use ral_core::authority::policy::{EditorVerb, Flag};
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
@@ -16,34 +11,22 @@ use ral_core::fact::{
     DecodeCause, Expected, FailureCode as _, InvalidCause, Projection, ProtocolData,
     ProtocolFailure, Reason, ValueShape,
 };
-use ral_core::shell::runtime::{Break, CommandAt, Mooring, Settled};
+use ral_core::shell::runtime::{Break, CommandAt, Line, Mooring, Settled};
 use ral_core::ty::Site;
-use ral_core::ty::{
-    Binders, CompTy, Grade, Kind, Ty, Typed, closed_record, closed_variant, open_record,
-};
+use ral_core::ty::{Binders, CompTy, Grade, Kind, Ty, Typed, closed_record};
 use ral_core::typecheck::builtins::{fun, pure, thunk};
 use ral_core::{Shell, Value, View};
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use crate::protocol::enquiry::{ClipboardReq, EditorOp, EditorSnapshot, Enquiry, HighlightReq};
+use crate::command_at::command_at;
+use crate::protocol::enquiry::{ClipboardReq, Enquiry};
 
-/// Put `op` to the host, which `name` may do under `op`'s grant only.
-fn ask(shell: &Shell, mooring: &Mooring, name: &str, op: impl Into<Enquiry>) -> Settled<Value> {
-    answer::<FOValue>(shell, mooring, name, op).map(Value::from)
-}
-
-/// `op`'s answer, decoded as a `T`.
-fn answer<T: Datum>(
-    shell: &Shell,
-    mooring: &Mooring,
-    name: &str,
-    op: impl Into<Enquiry>,
-) -> Settled<T> {
-    let request = op.into();
-    shell.check(request.flag(), name)?;
+/// The host's answer to `enquiry`, decoded as a `T`; `name` needs its grant.
+fn answer<T: Datum>(shell: &Shell, mooring: &Mooring, name: &str, enquiry: Enquiry) -> Settled<T> {
+    shell.check(enquiry.flag(), name)?;
     Ok(
-        T::decode(&shell.enquire(mooring, request.encode())?).map_err(|cause| {
+        T::decode(&shell.enquire(mooring, enquiry.encode())?).map_err(|cause| {
             Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
                 kind: ProtocolData::Answer,
                 operation: name.into(),
@@ -51,120 +34,6 @@ fn answer<T: Datum>(
             })))
         })?,
     )
-}
-
-/// A non-negative offset, flooring a negative one at zero.
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "floored to 0; char offsets far below usize::MAX"
-)]
-fn offset(n: i64) -> usize {
-    n.max(0) as usize
-}
-
-// ─── State read ──────────────────────────────────────────────────────────────
-
-/// `_ed-get` → `[text: Str, cursor: Int, keymap: Str]`
-pub fn builtin_ed_get(_args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
-    ask(shell, mooring, "_ed-get", EditorOp::Get)
-}
-
-// ─── State write ─────────────────────────────────────────────────────────────
-
-/// `_ed-set`'s request: each field is `` `keep `` or `` `set v ``.
-fn set_op(arg: &Value) -> Settled<EditorOp> {
-    const OP: &str = "_ed-set";
-    let map = arg.as_map(OP)?;
-    let choice = |key: &str| {
-        let value = map
-            .get(key)
-            .ok_or_else(|| Error::invalid(OP, DecodeCause::MissingField(key.into())))?;
-        let offered = || vec!["keep".into(), "set".into()];
-        match value.view() {
-            View::Variant { label, payload } => match (&**label, payload.view()) {
-                ("keep", View::Unit) => Ok(None),
-                ("keep", _) => Err(Error::invalid(
-                    OP,
-                    DecodeCause::UnexpectedPayload {
-                        tag: label.to_string(),
-                        found: payload.found(),
-                    },
-                )),
-                ("set", View::Unit) => Err(Error::invalid(
-                    OP,
-                    DecodeCause::MissingPayload(label.to_string()),
-                )),
-                ("set", _) => Ok(Some(payload)),
-                _ => Err(Error::invalid(
-                    OP,
-                    DecodeCause::UnknownTag {
-                        tag: label.to_string(),
-                        offered: offered(),
-                    },
-                )),
-            },
-            _ => Err(value.expected(OP, Expected::Tags(offered()))),
-        }
-        .map_err(|error| error.at(Projection::Field(key.into())))
-    };
-    let text = choice("text")?
-        .map(|v| v.as_str(OP).map(str::to_owned))
-        .transpose()
-        .map_err(|error| {
-            error
-                .at(Projection::Payload("set".into()))
-                .at(Projection::Field("text".into()))
-        })?;
-    let cursor = choice("cursor")?
-        .map(|v| match v.view() {
-            View::Int(n) => Ok(offset(n)),
-            _ => Err(v
-                .expected(OP, Expected::Shape(ValueShape::Int))
-                .at(Projection::Payload("set".into()))
-                .at(Projection::Field("cursor".into()))),
-        })
-        .transpose()?;
-    Ok(EditorOp::Set { text, cursor })
-}
-
-/// `_ed-set [text: `keep|`set Str, cursor: `keep|`set Int]` — partial write.
-pub fn builtin_ed_set(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
-    ask(shell, mooring, "_ed-set", set_op(&args[0])?)
-}
-
-/// `_ed-set-lbuffer <l>` — replace text left of cursor; right side preserved.
-pub fn builtin_ed_set_lbuffer(
-    args: &[Value],
-    mooring: &Mooring,
-    shell: &mut Shell,
-) -> Settled<Value> {
-    ask(
-        shell,
-        mooring,
-        "_ed-set-lbuffer",
-        EditorOp::SetLbuffer(args[0].as_str("_ed-set-lbuffer")?.to_owned()),
-    )
-}
-
-/// `_ed-insert <str>` — insert at cursor; cursor advances to end of insertion.
-pub fn builtin_ed_insert(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
-    ask(
-        shell,
-        mooring,
-        "_ed-insert",
-        EditorOp::Insert(args[0].as_str("_ed-insert")?.to_owned()),
-    )
-}
-
-/// `_ed-push` — save buffer to stack, clear.
-pub fn builtin_ed_push(_args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
-    ask(shell, mooring, "_ed-push", EditorOp::Push)
-}
-
-/// `_ed-accept` — mark buffer for immediate execution.
-pub fn builtin_ed_accept(_args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
-    ask(shell, mooring, "_ed-accept", EditorOp::Accept)
 }
 
 // ─── TUI ─────────────────────────────────────────────────────────────────────
@@ -208,7 +77,7 @@ pub fn builtin_ed_tui(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> S
     let Some(loaned) = mooring.lend_terminal() else {
         return Ok(tui_result(
             Value::string(
-                "_ed-tui: this run holds no terminal to lend (a TUI opens from a keybinding handler, and not inside another)",
+                "_ed-tui: this run holds no terminal to lend (a TUI opens from a key's handler or an input line, and not inside another)",
             ),
             1,
         ));
@@ -232,40 +101,38 @@ pub fn builtin_ed_tui(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> S
 
 /// `_ed-history <prefix> <limit>` — prefix search over history; `limit=0` for unbounded.
 pub fn builtin_ed_history(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
-    let prefix = args[0].as_str("_ed-history")?;
-    let limit = match args[1].view() {
-        View::Int(n) => offset(n),
-        _ => {
-            return Err(args[1]
-                .expected("_ed-history", Expected::Shape(ValueShape::Int))
-                .at(Projection::Index(1_usize.into()))
-                .into());
-        }
+    const OP: &str = "_ed-history";
+    let prefix = args[0].as_str(OP)?.to_owned();
+    let View::Int(limit) = args[1].view() else {
+        return Err(args[1]
+            .expected(OP, Expected::Shape(ValueShape::Int))
+            .at(Projection::Index(1_usize.into()))
+            .into());
     };
-    let op = EditorOp::History {
-        prefix: prefix.to_owned(),
-        limit: (limit > 0).then_some(limit),
-    };
-    answer::<Vec<String>>(shell, mooring, "_ed-history", op).map(|found| found.encode().into())
+    let limit = usize::try_from(limit).ok().filter(|&n| n > 0);
+    let enquiry = Enquiry::History { prefix, limit };
+    answer::<Vec<String>>(shell, mooring, OP, enquiry).map(|found| found.encode().into())
 }
 
-/// `_ed-parse` → `[words: [Str], current: Int, offset: Int, prefix: Str, end: Int]`
-/// — the simple command at the cursor. `words` is empty when the buffer does not lex.
-pub fn builtin_ed_parse(_args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
-    answer::<CommandAt>(shell, mooring, "_ed-parse", EditorOp::Parse).map(|at| at.encode().into())
+/// `_ed-parse <line>` — the simple command around the cursor.  `words` is empty
+/// when the line does not lex.
+pub fn builtin_ed_parse(args: &[Value], _mooring: &Mooring, _shell: &mut Shell) -> Settled<Value> {
+    const OP: &str = "_ed-parse";
+    let record = args[0].as_map(OP)?;
+    let side = |key: &str| {
+        let value = record
+            .get(key)
+            .ok_or_else(|| Error::invalid(OP, DecodeCause::MissingField(key.into())))?;
+        value.as_str(OP).map(str::to_owned)
+    };
+    let line = Line {
+        left: side("left")?,
+        right: side("right")?,
+    };
+    Ok(command_at(&line).unwrap_or_default().encode().into())
 }
 
 // ─── Output channels ─────────────────────────────────────────────────────────
-
-/// `_ed-ghost <text>` — set ghost text (empty string clears).
-pub fn builtin_ed_ghost(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
-    ask(
-        shell,
-        mooring,
-        "_ed-ghost",
-        EditorOp::Ghost(args[0].as_str("_ed-ghost")?.to_owned()),
-    )
-}
 
 /// `_ed-hyperlink <uri> <text>` — wrap `text` in an OSC 8 hyperlink to
 /// `uri` when the host terminal recognises them; otherwise return `text`
@@ -308,50 +175,7 @@ pub fn builtin_ed_clipboard(
         text: args[0].as_str("_ed-clipboard")?.to_owned(),
         osc52: shell.terminal().ui_clipboard_write_ok(),
     };
-    answer(shell, mooring, "_ed-clipboard", req).map(Value::bool)
-}
-
-/// `_ed-highlight <spans>` — set highlight spans (empty list clears).
-pub fn builtin_ed_highlight(
-    args: &[Value],
-    mooring: &Mooring,
-    shell: &mut Shell,
-) -> Settled<Value> {
-    let spans = args[0]
-        .as_list("_ed-highlight")?
-        .iter()
-        .enumerate()
-        .map(|(index, v)| highlight_req(index, v))
-        .collect::<Settled<_>>()?;
-    ask(shell, mooring, "_ed-highlight", EditorOp::Highlight(spans))
-}
-
-/// One `_ed-highlight` span: row-polymorphic; the host checks its style.
-fn highlight_req(index: usize, v: &Value) -> Settled<HighlightReq> {
-    const OP: &str = "_ed-highlight";
-    let at_span = |error: Error| error.at(Projection::Index(index.into()));
-    let int_field = |v: &Value, field: &str| match v.view() {
-        View::Int(n) => Ok(offset(n)),
-        _ => Err(at_span(
-            v.expected(OP, Expected::Shape(ValueShape::Int))
-                .at(Projection::Field(field.into())),
-        )),
-    };
-    let m = v.as_map(OP).map_err(at_span)?;
-    let mut span = HighlightReq {
-        start: 0,
-        end: 0,
-        style: String::new(),
-    };
-    for (k, v) in m.iter() {
-        match k {
-            "start" => span.start = int_field(v, "start")?,
-            "end" => span.end = int_field(v, "end")?,
-            "style" => span.style = v.to_string(),
-            _ => {}
-        }
-    }
-    Ok(span)
+    answer(shell, mooring, "_ed-clipboard", Enquiry::Clipboard(req)).map(Value::bool)
 }
 
 // ─── Plugin-local state ──────────────────────────────────────────────────────
@@ -389,7 +213,7 @@ pub fn builtin_ed_state(
         Error::invalid("_ed-state", InvalidCause::NonData(e))
             .with_hint("the plugin's persistent state cell holds only data")
     })?;
-    ask(shell, mooring, "_ed-state", Enquiry::SetState(data))?;
+    answer::<FOValue>(shell, mooring, "_ed-state", Enquiry::SetState(data))?;
     Ok(new_val)
 }
 
@@ -399,38 +223,12 @@ pub fn builtin_ed_state(
 // that owns the call function.  This is a static host extension: plugins
 // remain host source/handler/hook loaders above this surface.
 
-fn scheme_ed_get(_: &mut Binders) -> Ty {
-    thunk(pure(EditorSnapshot::ty()))
-}
-
-fn scheme_unit_thunk(_: &mut Binders) -> Ty {
-    thunk(pure(Ty::unit()))
-}
-
-fn scheme_ed_set(_: &mut Binders) -> Ty {
-    let field = |ty| closed_variant(&[("keep", Ty::unit()), ("set", ty)]);
-    let record = closed_record(&[("text", field(Ty::string())), ("cursor", field(Ty::int()))]);
-    thunk(fun(record, pure(Ty::unit())))
-}
-
 fn scheme_string_to_bool(_: &mut Binders) -> Ty {
     thunk(fun(Ty::string(), pure(Ty::bool())))
 }
 
 fn scheme_string_string_to_string(_: &mut Binders) -> Ty {
     thunk(fun(Ty::string(), fun(Ty::string(), pure(Ty::string()))))
-}
-
-fn scheme_highlight(binders: &mut Binders) -> Ty {
-    let span = open_record(
-        &[
-            ("start", Ty::int()),
-            ("end", Ty::int()),
-            ("style", Ty::string()),
-        ],
-        binders.row(false),
-    );
-    thunk(fun(Ty::list(span), pure(Ty::unit())))
 }
 
 fn scheme_history(_: &mut Binders) -> Ty {
@@ -441,7 +239,7 @@ fn scheme_history(_: &mut Binders) -> Ty {
 }
 
 fn scheme_parse(_: &mut Binders) -> Ty {
-    thunk(pure(CommandAt::ty()))
+    thunk(fun(Line::ty(), pure(CommandAt::ty())))
 }
 
 /// `_ed-tui :: ∀ε α. U(F^ε α) → F [output: Str, status: Int]` — absorbs its
@@ -468,43 +266,7 @@ fn scheme_state(binders: &mut Binders) -> Ty {
 
 // A named array, not a promoted temporary: rustc refuses promotion once an
 // entry carries `BuiltinEntry`'s interior-mutable arity cache.
-static ED_BUILTINS_ARR: [BuiltinEntry; 14] = [
-    BuiltinEntry::new(
-        Cow::Borrowed("_ed-get"),
-        scheme_ed_get,
-        "_ed-get  — return editor state record [text, cursor, keymap].",
-        BuiltinBody::Static(builtin_ed_get),
-    ),
-    BuiltinEntry::new(
-        Cow::Borrowed("_ed-set"),
-        scheme_ed_set,
-        "_ed-set [text: `keep|`set <Str>, cursor: `keep|`set <Int>]  — partial write of editor state; `keep leaves a field as it is.",
-        BuiltinBody::Static(builtin_ed_set),
-    ),
-    BuiltinEntry::new(
-        Cow::Borrowed("_ed-set-lbuffer"),
-        ral_core::typecheck::builtins::scheme::string_to_unit,
-        "_ed-set-lbuffer <text>  — replace text left of cursor; right side preserved.",
-        BuiltinBody::Static(builtin_ed_set_lbuffer),
-    ),
-    BuiltinEntry::new(
-        Cow::Borrowed("_ed-insert"),
-        ral_core::typecheck::builtins::scheme::string_to_unit,
-        "_ed-insert <text>  — insert text at cursor; cursor advances past insertion.",
-        BuiltinBody::Static(builtin_ed_insert),
-    ),
-    BuiltinEntry::new(
-        Cow::Borrowed("_ed-push"),
-        scheme_unit_thunk,
-        "_ed-push  — save buffer to stack, clear.",
-        BuiltinBody::Static(builtin_ed_push),
-    ),
-    BuiltinEntry::new(
-        Cow::Borrowed("_ed-accept"),
-        scheme_unit_thunk,
-        "_ed-accept  — mark buffer for immediate execution.",
-        BuiltinBody::Static(builtin_ed_accept),
-    ),
+static ED_BUILTINS_ARR: [BuiltinEntry; 6] = [
     BuiltinEntry::new(
         Cow::Borrowed("_ed-tui"),
         scheme_tui,
@@ -520,20 +282,8 @@ static ED_BUILTINS_ARR: [BuiltinEntry; 14] = [
     BuiltinEntry::new(
         Cow::Borrowed("_ed-parse"),
         scheme_parse,
-        "_ed-parse  — the simple command at the cursor as [words, current, offset, prefix, end]: words[current] spans characters offset..end, and prefix is its lexer-derived text up to the cursor.",
+        "_ed-parse <line>  — the simple command around the cursor as [words, current, prefix, before, word]: before is the source up to the current word, word that word as written, split at the cursor.",
         BuiltinBody::Static(builtin_ed_parse),
-    ),
-    BuiltinEntry::new(
-        Cow::Borrowed("_ed-ghost"),
-        ral_core::typecheck::builtins::scheme::string_to_unit,
-        "_ed-ghost <text>  — set ghost text (empty string clears).",
-        BuiltinBody::Static(builtin_ed_ghost),
-    ),
-    BuiltinEntry::new(
-        Cow::Borrowed("_ed-highlight"),
-        scheme_highlight,
-        "_ed-highlight <spans>  — set highlight spans (empty list clears).",
-        BuiltinBody::Static(builtin_ed_highlight),
     ),
     BuiltinEntry::new(
         Cow::Borrowed("_ed-clipboard"),
@@ -563,7 +313,6 @@ pub static ED_BUILTINS: &[BuiltinEntry] = &ED_BUILTINS_ARR;
 mod tests {
     use super::*;
     use crate::repl::line_run;
-    use crate::testkit::eval;
     use ral_core::fact::{AdmissionCause, AdmissionFailure, Found, StateFailure};
     use ral_core::process::Scope;
     use ral_core::shell::run::RunRequest;
@@ -698,78 +447,23 @@ mod tests {
     #[test]
     fn a_malformed_answer_and_a_refusal_stay_distinct() {
         let malformed = FOValue::Int { value: 9 };
-        let error = raised(run_before(Ok(malformed.clone()), line_run("_ed-parse")).0);
+        let history = || line_run("_ed-history '' 0");
+        let error = raised(run_before(Ok(malformed.clone()), history()).0);
         assert_eq!(
             error.reason,
             Reason::Protocol(Box::new(ProtocolFailure::Decode {
                 kind: ProtocolData::Answer,
-                operation: "_ed-parse".into(),
-                cause: CommandAt::decode(&malformed).unwrap_err(),
+                operation: "_ed-history".into(),
+                cause: Vec::<String>::decode(&malformed).unwrap_err(),
             }))
         );
         let refusal = Error::new(Reason::State(Box::new(StateFailure::NoEnquiryHandler)))
             .with_context("host transaction")
             .with_hints(["first", "second"]);
-        let error = raised(run_before(Err(refusal.clone().into()), line_run("_ed-parse")).0);
+        let error = raised(run_before(Err(refusal.clone().into()), history()).0);
         assert_eq!(error.reason, refusal.reason);
         assert_eq!(error.context(), refusal.context());
         assert_eq!(error.hints(), refusal.hints());
-    }
-
-    /// A negative cursor floors at zero; the host clamps the rest.
-    #[test]
-    fn ed_set_reads_a_literal_record_over_its_captures() {
-        let mut shell = ral_core::test_helper::core_shell();
-        for (src, text, cursor) in [
-            (
-                "let t = 'edited'; let c = 4; return [text: `set $t, cursor: `set $c]",
-                Some("edited"),
-                Some(4),
-            ),
-            ("return [text: `keep, cursor: `set -4]", None, Some(0)),
-        ] {
-            let op = set_op(&eval(&mut shell, src)).unwrap();
-            let expected = EditorOp::Set {
-                text: text.map(str::to_owned),
-                cursor,
-            };
-            assert_eq!(op, expected);
-        }
-    }
-
-    #[test]
-    fn editor_shape_failures_keep_field_payload_and_index_paths() {
-        let field = |name: &str| Projection::Field(name.into());
-        let cursor = Value::map(vec![
-            ("text".into(), Value::variant("keep", None)),
-            (
-                "cursor".into(),
-                Value::variant("set", Some(Value::bool(false))),
-            ),
-        ]);
-        let span = Value::map(vec![("end".into(), Value::bool(false))]);
-        for (error, path) in [
-            (
-                raised(set_op(&cursor)),
-                vec![field("cursor"), Projection::Payload("set".into())],
-            ),
-            (
-                raised(highlight_req(2, &span)),
-                vec![Projection::Index(2_usize.into()), field("end")],
-            ),
-        ] {
-            let Reason::Invalid(failure) = error.reason else {
-                panic!("expected a shape failure")
-            };
-            assert_eq!(failure.detail.path, path);
-            assert_eq!(
-                failure.detail.cause,
-                InvalidCause::Decode(DecodeCause::Shape {
-                    expected: Expected::Shape(ValueShape::Int),
-                    found: Found::Bool(false)
-                })
-            );
-        }
     }
 
     #[test]

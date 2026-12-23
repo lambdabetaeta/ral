@@ -9,7 +9,7 @@ use tempfile::TempDir;
 use unicode_width::UnicodeWidthStr;
 
 // Only the terminal operations emitted by these fixtures; unknown controls fail.
-struct Screen {
+pub(super) struct Screen {
     cols: usize,
     row: usize,
     col: usize,
@@ -17,7 +17,7 @@ struct Screen {
 }
 
 impl Screen {
-    fn read(text: &str, cols: usize) -> Self {
+    pub(super) fn read(text: &str, cols: usize) -> Self {
         let mut screen = Self {
             cols,
             row: 0,
@@ -96,7 +96,7 @@ impl Screen {
         }
     }
 
-    fn lines(&self) -> Vec<String> {
+    pub(super) fn lines(&self) -> Vec<String> {
         let mut lines: Vec<_> = self
             .lines
             .iter()
@@ -126,14 +126,12 @@ fn plugin_reedit_erases_the_old_drawing_but_not_previous_output() {
         let dir = TempDir::new().unwrap();
         std::fs::write(
             dir.path().join("reedit.ral"),
-            r"
-            let plugin = { |_| [name: reedit, adds: [`key [key: 'ctrl-t', guard: `always, handler: { |_|
-                let st = _ed-get
-                to-string $st[text] > received
-                _ed-set [text: `set 'NEW', cursor: `set 3]
-                return ()
+            r#"
+            let plugin = { |_| [name: reedit, adds: [`key [key: 'ctrl-t', guard: `always, handler: { |[line: l]|
+                to-string "$l[left]$l[right]" > received
+                [`edit [left: 'NEW', right: '']]
             }]]] }
-        ",
+        "#,
         )
         .unwrap();
         let rc = format!(
@@ -167,7 +165,7 @@ fn a_key_that_sets_and_accepts_a_line_shows_the_line_that_runs() {
     let dir = TempDir::new().unwrap();
     let plugin = "[[name: p, adds: [`key [key: 'ctrl-t', \
                   guard: `always, handler: { |_| \
-                  _ed-set [text: `set 'echo ran', cursor: `set 8]; _ed-accept }]]]]";
+                  [`run 'echo ran'] }]]]]";
     let rc = rc_source(&[("prompt", "`set { 'P> ' }"), ("plugins", plugin)]);
     let mut session = session(&dir, 80, &rc);
     paste(&mut session, "echo typed");

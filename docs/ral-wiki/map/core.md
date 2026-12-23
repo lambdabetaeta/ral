@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
-generated_at_date: 2026-12-20
+generated_at_commit: 0854cd8b8ad7910037e74a547d64e385c8044c52
+generated_at_date: 2026-12-23
 covers_paths: [core/src/lib.rs, core/src/compile.rs, core/src/shell.rs, core/src/shell/boot.rs, core/src/shell/run.rs, core/src/shell/run/news.rs, core/src/shell/load.rs, core/src/host.rs, core/src/host/site.rs, core/src/host/test_support.rs, core/src/environ.rs, core/src/egress.rs, core/src/shell/run/tests.rs, core/src/fact.rs, core/src/fact/ending.rs, core/src/fact/fs.rs, core/src/fact/hook.rs, core/src/fact/observation.rs, core/src/fact/worker.rs, core/src/site.rs, core/src/sync.rs, core/src/sync/, core/src/text.rs, core/src/test_access.rs, core/src/test_helper.rs, core/src/test_helper/]
 ---
 
@@ -23,7 +23,7 @@ covers_paths: [core/src/lib.rs, core/src/compile.rs, core/src/shell.rs, core/src
 - `shell/load.rs` — check-time module linking and the session entries `extend_session`, `stage_session`, `evaluate_closed`, returning `Result<_, LoadError>` (`Compile { context, rejection } | Run(Break)`) so static diagnostics are never erased ([[design/modules|modules]]).
 - `host.rs`, `environ.rs` — `host` is the one reader of the process's environment, cwd, user, home and XDG bases; `environ` holds ral's rules over them (`EnvVars`, `Reserved`, `ChildEnv`).
 - `egress.rs` — `Host` and `NetPolicy`, pure CONNECT destination data ([[design/egress|egress]]).
-- `fact.rs` — the records ral reads back, each owning its encoding and its ral type: `fact/ending.rs` (`Ending`), `fact/fs.rs` (`DirEntry`, `FileInfo`), `fact/hook.rs` (`hook_events!`, `HookEvent`, `HookPayload`, `Guard`, and event payloads including `CommandAt` ([[map/repl/frontend|completion]])), `fact/observation.rs` (`Observation`, the one record an observed effect takes on the surface, the audit trail and the wire), `fact/worker.rs` (`Owner`, `WorkerState`, `WorkerRow`); `fact/error` is in [[map/core/diagnostics|diagnostics]].
+- `fact.rs` — the records ral reads back, each owning its encoding and its ral type: `fact/ending.rs` (`Ending`), `fact/fs.rs` (`DirEntry`, `FileInfo`), `fact/hook.rs` (`hook_events!`, `HookEvent`, `HookPayload`, `Guard`, each event's payload and result, among them `Line`, `Mark`, `CommandAt` and `Completion`, and a key's `KeyPress` and `Next` ([[map/repl/plugins|plugins]])), `fact/observation.rs` (`Observation`, the one record an observed effect takes on the surface, the audit trail and the wire), `fact/worker.rs` (`Owner`, `WorkerState`, `WorkerRow`); `fact/error` is in [[map/core/diagnostics|diagnostics]].
 - `text.rs` — leaf text primitives the whole tree shares: byte and character offsets, plurals, near-name suggestions, and the fuzzy `rank` and `rank_by` that ral's completer and exarch's pickers use.
 - `site.rs`, `sync.rs` — the typed-site vocabulary and the lock-poison policy (`sync` names `site` alone; [[invariants/a-banned-call-is-exempt-only-at-a-typed-site|typed sites]], [[invariants/poison-is-ignored-unless-the-lock-restates-the-outside|poison]]).
 - `lib.rs` — the module list and the host re-exports; `test_access.rs` and `test_helper/` are the test-only reach.

@@ -6,10 +6,6 @@
 #   alt-z       open interactive picker from the editor (keybinding)
 #   chpwd hook  record each directory change in the zoxide database
 #
-# Load in rc:
-#   let _shipped = use xdg:config/ral/plugins/shipped.ral
-#   plugins: [!{$_shipped[zoxide] [:, key: alt-z]}],
-#
 # Options:
 #   key   keybinding for the interactive picker (default "alt-z")
 
@@ -25,20 +21,12 @@ let _z = { |args|
     }
 }
 
-let _zi = { |_|
-    let st = _ed-get
-    let query = slice $st[text] 0 $st[cursor]
-    let r = _ed-tui {
-        zoxide query --interactive -- $query
-    }
+let _zi = { |[line: l]|
+    let r = _ed-tui { zoxide query --interactive -- $l[left] }
     if $[$r[status] == 0 && $r[output] != ''] {
-        _ed-push
-        _ed-set [text: `set "cd !{ral-quote $r[output]}", cursor: `set 0]
-        _ed-accept
-    } elsif $[$r[status] != 0 && $r[status] != 1 && $r[status] != 130] {
-        fail "zoxide: $r[output]"
-    }
-    return ()
+        [`run "cd !{ral-quote $r[output]}", `edit $l]
+    } elsif $[$r[status] == 0 || $r[status] == 1 || $r[status] == 130] { [] }
+    else { fail "zoxide: $r[output]" }
 }
 
 let _zi_cmd = { |args|
@@ -52,11 +40,8 @@ let _chpwd = { |ev|
     zoxide add -- $ev[new] 2>/dev/null
 }
 
-let plugin = { |options| [
-    name: zoxide,
-    adds: [
-        `handlers [:, z: $_z, zi: $_zi_cmd],
-        `chpwd $_chpwd,
-        `key [key: !{get $options key alt-z}, guard: `always, handler: $_zi],
-    ],
-] }
+let plugin = { |options| [name: zoxide, adds: [
+    `handlers [:, z: $_z, zi: $_zi_cmd],
+    `chpwd $_chpwd,
+    `key [key: !{get $options key alt-z}, guard: `always, handler: $_zi],
+]] }

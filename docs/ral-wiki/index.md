@@ -465,7 +465,7 @@ Thin per-subsystem pointers into the code; every page is stamped with the commit
 - [[map/repl/startup|repl/startup]] — Startup classifies the process, parses and dispatches a `Mode`; batch runs scripts over the engine protocol using a definition in `engine.rs`.
 - [[map/repl/loop|repl/loop]] — The REPL holds no `Shell`: a `Session` boots an in-process transport, dispatches the boot hook, and every line, prompt and hook is one dispatch through `ReplHost`.
 - [[map/repl/frontend|repl/frontend]] — `Frontend::read` is the one seam between the session and the line editor; `minimal.rs` and `rustyline.rs` implement it, and `completion.rs` is the frontend-neutral completer.
-- [[map/repl/plugins|repl/plugins]] — A plugin is a module exporting `plugin`, a function from options to manifest; handlers live engine-side, the hook table and editor state host-side.
+- [[map/repl/plugins|repl/plugins]] — A plugin is a manifest, `[name, adds]`; handlers live engine-side, the hook table and state cells host-side.
 
 ### exarch
 

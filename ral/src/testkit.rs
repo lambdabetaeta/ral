@@ -139,7 +139,7 @@ pub(crate) fn dispatch_native_hook(
         },
         SourceOrigin::named("<test hook>"),
     );
-    let (report, _) = host.dispatch(&engine, run, None);
+    let report = host.dispatch(&engine, run);
     assert!(
         matches!(
             report,

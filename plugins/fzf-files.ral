@@ -1,18 +1,14 @@
 # fzf-files — CTRL-T puts the picked paths at the cursor, as fzf's
 # key-bindings.zsh does.  Reads $FZF_CTRL_T_COMMAND and $FZF_CTRL_T_OPTS.
 # Options: key (default ctrl-t).
-#
-# Load in rc:
-#   let _shipped = use xdg:config/ral/plugins/shipped.ral
-#   plugins: [!{$_shipped[fzf-files] [:, key: ctrl-t]}],
 
 let [pick: _pick, var: _var] = use 'lib/fzf.ral'
 
-let plugin = { |options| [
-    name: fzf-files,
-    adds: [`key [key: !{get $options key ctrl-t}, guard: `always, handler: { |_|
-        _pick '--reverse --walker=file,dir,follow,hidden --scheme=path' "!{_var FZF_CTRL_T_OPTS ''} -m" `walk !{_var FZF_CTRL_T_COMMAND ''} [] { |ps|
-            _ed-insert "!{intercalate ' ' !{map $ral-quote $ps}} "
+let plugin = { |options| [name: fzf-files, adds: [`key [
+    key: !{get $options key ctrl-t}, guard: `always, handler: { |[line: l]|
+        let paths = _pick '--reverse --walker=file,dir,follow,hidden --scheme=path' "!{_var FZF_CTRL_T_OPTS ''} -m" `walk !{_var FZF_CTRL_T_COMMAND ''} []
+        if !{is-empty $paths} { [] } else {
+            [`edit [...$l, left: "$l[left]!{intercalate ' ' !{map $ral-quote $paths}} "]]
         }
-    }]],
-] }
+    },
+]]] }

@@ -1,6 +1,7 @@
 //! Nobody waits on the editor for good: Tab, workers and hooks that print
 //! while a line is edited.
 
+use super::lifecycle::Screen;
 use super::{WAIT, prompt, session};
 use crate::common::pty::PtySession;
 use ral_core::test_helper::rc_source;
@@ -119,7 +120,7 @@ fn a_printing_buffer_change_hook_loses_no_key() {
     let many = "let h = watch 'k' { for !{range 1 300} { |i| echo $i } }; await $h";
     for body in [THREE, many] {
         let dir = TempDir::new().unwrap();
-        let mut session = editing(&dir, &[], &hook("buffer-change", body));
+        let mut session = editing(&dir, &[], &hook("buffer-change", &format!("{body}; []")));
         typed(&mut session, "echo qzjx");
         shows(&mut session, "\nqzjx");
     }
@@ -153,4 +154,28 @@ fn a_shared_start_that_is_no_word_is_not_inserted() {
     shows(&mut session, "a'#b  it's");
     session.send("x");
     shows(&mut session, "cat x");
+}
+
+/// What a worker prints while a key's handler runs lands above the line, which
+/// is erased first.
+#[test]
+fn a_worker_that_prints_while_a_handler_runs_loses_no_line() {
+    let dir = TempDir::new().unwrap();
+    let plugin = "[[name: p, adds: [`key [key: 'ctrl-t', guard: `always, handler: { |_| \
+                  let h = watch 'k' { for !{range 1 21} { |i| echo $i; sleep 0.01 } }; \
+                  let _ = await $h; \
+                  [`edit [left: 'echo new', right: '']] }]]]]";
+    let mut session = editing(&dir, &[], plugin);
+    session.send("echo old");
+    shows(&mut session, "echo old");
+    session.send([20]);
+    prompt(&mut session, 2);
+    let wanted: Vec<String> = (1..=20).map(|i| format!("[k] {i}")).collect();
+    let landed = session.wait_until(WAIT, |text| {
+        let lines = Screen::read(text, 80).lines();
+        lines.last().is_some_and(|last| last == "P> echo new")
+            && lines.ends_with(&[wanted.clone(), vec!["P> echo new".into()]].concat())
+            && !lines.iter().any(|line| line.contains("echo old"))
+    });
+    assert!(landed, "{}", plain(&session));
 }

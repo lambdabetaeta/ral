@@ -77,13 +77,22 @@ impl Datum for Surface {
 }
 
 /// Which keymap the editor is in — the frontend-neutral reduction of
-/// rustyline's `EditMode`, the rc `edit-mode:` key's value, and `_ed-get`'s
-/// `keymap`.
+/// rustyline's `EditMode`, the rc `edit-mode:` key's value, and the `keymap`
+/// an editor hook is passed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Keymap {
     #[default]
     Emacs,
     Vi,
+}
+
+impl Keymap {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Emacs => "emacs",
+            Self::Vi => "vi",
+        }
+    }
 }
 
 impl Typed for Keymap {
@@ -94,12 +103,7 @@ impl Typed for Keymap {
 
 impl Datum for Keymap {
     fn encode(self) -> FOValue {
-        match self {
-            Self::Emacs => "emacs",
-            Self::Vi => "vi",
-        }
-        .to_string()
-        .encode()
+        self.name().to_string().encode()
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {

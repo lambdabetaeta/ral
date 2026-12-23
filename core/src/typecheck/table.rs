@@ -13,7 +13,7 @@ use std::fmt;
 use grant::DIR_TARGET;
 
 use super::builtins::{TypeRule, handlers_ty};
-use super::error::{Clash, Collection, Reason, Standing, UnifyError};
+use super::error::{Clash, Collection, Reason, Standing, TypeErrorKind, UnifyError};
 use super::unify::{CompHead, CompId, TyId, Unifier};
 use crate::fact::{DecodeCause, GrantFailure, Vocabulary};
 use crate::ty::{Binders, CompTy, Grade, Head, Kind, Label, Row, Ty, closed_record};
@@ -475,7 +475,24 @@ fn refine(
             table_clash(u, table, declared, found, err)
         }
         Reason::Vocabulary(vocab) => vocab_clash(u, vocab, declared, found, err),
+        Reason::Payload(_) | Reason::Keybinding => Box::new((*result_label(err), why.clone())),
         _ => Box::new((*err, why.clone())),
+    }
+}
+
+/// `err`, or where it is a handler's result with a label out of place, that
+/// label's own clash, which says more than the two types.
+fn result_label(mut err: Box<UnifyError>) -> Box<UnifyError> {
+    match err.payload.take() {
+        Some(inner)
+            if matches!(
+                inner.kind,
+                TypeErrorKind::RowExtraField { .. } | TypeErrorKind::RowMissingField { .. }
+            ) =>
+        {
+            inner
+        }
+        _ => err,
     }
 }
 
@@ -676,7 +693,7 @@ mod tests {
             with_field(b, rc, "plugins", Some(&Ty::list(manifest)))
         });
         assert!(
-            matches!(payload, Reason::Vocabulary(v) if std::ptr::eq(v, hooks)),
+            matches!(payload, Reason::Payload(v) if std::ptr::eq(v, hooks)),
             "{payload:?}"
         );
 
@@ -943,10 +960,9 @@ mod tests {
         );
     }
 
-    /// Two plugins' handlers of one event, or of their bindings, returning
-    /// `()`: one a command and one whose grade a `let` fixed to a value. Each
-    /// is valid alone, they clash when listed together, and a trailing
-    /// `return ()` frees the grade.
+    /// Two plugins' handlers of one event, returning `()`: one a command and one
+    /// whose grade a `let` fixed to a value.  Each is valid alone, they clash
+    /// when listed together, and a trailing `return ()` frees the grade.
     #[test]
     fn unit_handlers_of_opposite_fixed_grades_clash_unless_one_returns_afresh() {
         const REMEDY: &str = "End the latter with `return ()`";
@@ -955,31 +971,20 @@ mod tests {
             "{ |e| twice { return () } }",
             "{ |e| twice { return () }; return () }",
         );
-        for (entry, sharers) in [
-            ("`chpwd H", "an event's handlers"),
-            (
-                "`key [key: alt-z, guard: `always, handler: H]",
-                "every listed binding",
-            ),
-        ] {
-            let rc = |handlers: &[&str]| {
-                let manifest = |handler: &&str| {
-                    let adds = entry.replace('H', handler);
-                    format!("[name: 'p', adds: [{adds}]]")
-                };
-                let manifests: Vec<_> = handlers.iter().map(manifest).collect();
-                let plugins = format!("[{}]", manifests.join(", "));
-                let rc = rc_source(&[("plugins", &plugins)]);
-                format!("let twice = {{ |f| let _ = !$f; !$f }}\n{rc}")
-            };
-            let (clash, at) = (rc(&[writes, fixed]), entry.replace('H', fixed));
-            accepts(
-                rc_file(),
-                &[&rc(&[writes]), &rc(&[fixed]), &rc(&[writes, fresh])],
-            );
-            for says in [sharers, REMEDY] {
-                refuses(rc_file(), &[(&clash, "T0011", says, &at)]);
-            }
+        let rc = |handlers: &[&str]| {
+            let manifests: Vec<_> = (handlers.iter())
+                .map(|handler| format!("[name: 'p', adds: [`chpwd {handler}]]"))
+                .collect();
+            let rc = rc_source(&[("plugins", &format!("[{}]", manifests.join(", ")))]);
+            format!("let twice = {{ |f| let _ = !$f; !$f }}\n{rc}")
+        };
+        let (clash, at) = (rc(&[writes, fixed]), format!("`chpwd {fixed}"));
+        accepts(
+            rc_file(),
+            &[&rc(&[writes]), &rc(&[fixed]), &rc(&[writes, fresh])],
+        );
+        for says in ["an event's handlers", REMEDY] {
+            refuses(rc_file(), &[(&clash, "T0011", says, &at)]);
         }
     }
 }

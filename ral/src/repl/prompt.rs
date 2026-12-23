@@ -6,11 +6,12 @@
 //! the result via the `prompt` hook.
 
 use ral_core::carrier::Transport;
+use ral_core::data::datum::Datum as _;
 use ral_core::errln;
 use ral_core::shell::runtime::{EventPayload, HookName};
 use std::sync::Arc;
 
-use super::host::{Outcome, ReplHost};
+use super::host::ReplHost;
 use crate::protocol::PROMPT_HOOK;
 
 /// The prompt of an rc that sets none.  A failing prompt falls back to it
@@ -66,27 +67,19 @@ pub(super) fn write_terminal_title(terminal: &ral_core::io::terminal::TerminalSt
 /// far).
 fn compose(t: &dyn Transport, host: &Arc<ReplHost>, rc_prompt: bool) -> (String, Vec<String>) {
     let mut faults = Vec::new();
-    let mut prompt = if rc_prompt {
-        let base = host.run_hook(t, HookName::session(PROMPT_HOOK), vec![], None, None);
-        match base.outcome.decode::<String>() {
-            Outcome::Settled(text) => text,
-            Outcome::Exited => DEFAULT_PROMPT.to_string(),
-            Outcome::Faulted(fault) | Outcome::Walled(fault) | Outcome::Stopped(fault) => {
-                faults.push(fault);
-                DEFAULT_PROMPT.to_string()
+    let mut prompt = DEFAULT_PROMPT.to_string();
+    if rc_prompt {
+        match host.run_hook(t, &HookName::session(PROMPT_HOOK), vec![]) {
+            Ok(text) => {
+                prompt = String::decode(&text).expect("the rc's type holds its prompt to a String");
             }
+            Err(fault) => faults.push(fault),
         }
-    } else {
-        DEFAULT_PROMPT.to_string()
-    };
+    }
     for hook in host.plugins().on(String::EVENT) {
-        let hr = host.run_plugin_hook(t, hook, prompt.clone(), None, None);
-        match hr.outcome {
-            Outcome::Settled(text) => prompt = text,
-            Outcome::Exited => {}
-            Outcome::Faulted(fault) | Outcome::Walled(fault) | Outcome::Stopped(fault) => {
-                faults.push(fault);
-            }
+        match host.fire(t, hook, prompt.clone(), None) {
+            Ok(text) => prompt = text,
+            Err(fault) => faults.push(fault),
         }
     }
     (prompt, faults)

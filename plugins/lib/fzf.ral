@@ -6,8 +6,8 @@ let var = { |name default| let v = get !{env} $name ''; if $[$v == ''] { $defaul
 
 ## Run fzf as fzf's own widgets do — `ours` before the user's options file and
 ## FZF_DEFAULT_OPTS, `theirs` after, in a tmux popup when $FZF_TMUX asks — over
-## `walk $command (fzf's walker when '') or `items $list, and give `k` the picks.
-let pick = { |ours theirs src args k|
+## `walk $command (fzf's walker when '') or `items $list: the picks, none if cancelled.
+let pick = { |ours theirs src args|
     let h = var FZF_TMUX_HEIGHT 40%
     let [output: out, status: s] = _ed-tui {
         within [
@@ -27,8 +27,7 @@ let pick = { |ours theirs src args k|
             ]
         }
     }
-    if $[$s == 0] {
-        let ps = re-find-matches '[^\x00]+' $out
-        if $[not !{is-empty $ps}] { k $ps }
-    } elsif $[$s != 1 && $s != 130] { fail "fzf: $out" }
+    if $[$s == 0] { re-find-matches '[^\x00]+' $out }
+    elsif $[$s == 1 || $s == 130] { [] }
+    else { fail "fzf: $out" }
 }

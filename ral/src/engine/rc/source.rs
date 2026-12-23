@@ -151,7 +151,7 @@ mod tests {
     #[test]
     fn a_refused_rc_commits_no_let_setting_or_plugin() {
         let unkeyed = "[[name: p, adds: [`chpwd { |_| return () }, \
-                       `key [key: shift-a, guard: `always, handler: { |_| return () }]]]]";
+                       `key [key: shift-a, guard: `always, handler: { |_| [] }]]]]";
         let purple = "[value-prefix: `inherit, value-color: `set 'purple']";
         for (src, as_expected) in [
             (

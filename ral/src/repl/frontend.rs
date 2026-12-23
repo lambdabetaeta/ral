@@ -12,14 +12,6 @@ use std::io;
 
 use super::prompt::PromptText;
 
-/// A buffer to edit; `cursor` counts characters, and is clamped at the
-/// rustyline boundary.
-#[derive(Clone, Debug, Default)]
-pub(super) struct EditBuffer {
-    pub(super) text: String,
-    pub(super) cursor: usize,
-}
-
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) enum Read {
     Line(String),
@@ -30,7 +22,8 @@ pub(super) enum Read {
 }
 
 pub(super) trait Frontend {
-    fn read(&mut self, prompt: &PromptText) -> Read;
+    /// `interrupted` is whether a Ctrl-C ended the last line.
+    fn read(&mut self, prompt: &PromptText, interrupted: bool) -> Read;
 }
 
 /// What a failed read comes to.

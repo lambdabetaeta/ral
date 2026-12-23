@@ -18,8 +18,8 @@ pub use error::*;
 pub(crate) use fs::{DirEntry, FileInfo};
 pub(crate) use hook::hook_events;
 pub use hook::{
-    BufferChange, Candidate, Chpwd, CommandAt, EventPayload, Guard, HookEvent, HookPayload,
-    KeyPress, PostExec, PreExec,
+    BufferChange, Candidate, Chpwd, CommandAt, Completion, EventPayload, Guard, HookEvent,
+    HookPayload, KeyPress, Line, Mark, Next, Paint, PostExec, PreExec, Style,
 };
 pub use observation::{
     Act, AuditIo, Check, Command, CommandOrigin, Decision, Grep, Observation, Observed, Read,

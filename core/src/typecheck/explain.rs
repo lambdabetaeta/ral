@@ -7,7 +7,7 @@ use super::error::{
 use super::table::{Key, Table, Vocab};
 use super::unify::WeakSource;
 use crate::diagnostic::{self, Report};
-use crate::fact::{ErrorRecord, Vocabulary};
+use crate::fact::ErrorRecord;
 use crate::source::Span;
 use crate::syntax::quote::quote_label;
 use crate::syntax::{ArithOp, BinaryOp};
@@ -665,9 +665,6 @@ fn option_field_hint(form: &str, key: &str) -> String {
 
 /// The hint for a `` `key `` entry: a binding without its guard, else the whole.
 fn keybinding_hint(kind: &TypeErrorKind) -> String {
-    if let Some(hint) = unit_grades_hint("the handlers of every listed binding", kind) {
-        return hint;
-    }
     match kind {
         TypeErrorKind::RowMissingField {
             label: Label::Field(label),
@@ -678,7 +675,8 @@ fn keybinding_hint(kind: &TypeErrorKind) -> String {
                 .into()
         }
         _ => "a binding is `` `key [key: …, guard: `always, handler: { |press| … }] ``, its \
-              handler taking the key press and returning `()`"
+              handler returning what the session does next: `` [`run '…', `say '…', \
+              `edit $press[line]] ``, or `[]` to leave the line as it was"
             .into(),
     }
 }
@@ -1015,12 +1013,6 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
                     return Some(hint);
                 }
             }
-            TypeErrorKind::CompTyMismatch { .. } if vocab.id == Vocabulary::PluginAdds => {
-                return Some(
-                    unit_grades_hint("an event's handlers, across every listed plugin,", kind)
-                        .unwrap_or_else(|| vocab.payload.to_string()),
-                );
-            }
             // A tag is a value, so a computation clash is inside a payload.
             TypeErrorKind::CompTyMismatch { .. } => return Some(vocab.payload.to_string()),
             _ => {}
@@ -1325,6 +1317,10 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         Reason::OptionField { form, key } => Some(option_field_hint(form, key)),
         Reason::Collection(collection) => Some(collection_hint(*collection, kind)),
         Reason::Keybinding => Some(keybinding_hint(kind)),
+        Reason::Payload(vocab) => Some(
+            unit_grades_hint("an event's handlers, across every listed plugin,", kind)
+                .unwrap_or_else(|| vocab.payload.to_string()),
+        ),
         Reason::Declared(table) => Some(declared_hint(table, kind)),
         Reason::Each {
             key,

@@ -24,7 +24,7 @@ impl RcPlan {
         manifests: ListRef<'_>,
         shell: &Shell,
     ) -> Result<(), Error> {
-        for manifest in manifests.iter() {
+        for (place, manifest) in manifests.iter().enumerate() {
             let View::Map(manifest) = manifest.view() else {
                 unreachable!("{TYPED}")
             };
@@ -33,15 +33,21 @@ impl RcPlan {
                 unreachable!("{TYPED}")
             };
             for entry in adds.iter() {
-                self.add(&plugin, entry, shell)
+                self.add(&plugin, place, entry, shell)
                     .map_err(|e| e.with_context(format!("plugin '{plugin}'")))?;
             }
         }
         Ok(())
     }
 
-    /// One tagged entry of `plugin`'s `adds:`.
-    fn add(&mut self, plugin: &str, entry: &Value, shell: &Shell) -> Result<(), Error> {
+    /// One tagged entry of the `adds:` of `plugin`, the `place`th in `plugins:`.
+    fn add(
+        &mut self,
+        plugin: &str,
+        place: usize,
+        entry: &Value,
+        shell: &Shell,
+    ) -> Result<(), Error> {
         let View::Variant { label, payload } = entry.view() else {
             unreachable!("{TYPED}")
         };
@@ -72,6 +78,7 @@ impl RcPlan {
         };
         let hook = PluginHook {
             plugin: plugin.into(),
+            place: UnsignedInt(place),
             at: UnsignedInt(self.settings.plugins.len() as u64),
             on,
         };
@@ -112,10 +119,10 @@ fn text(record: MapRef<'_>, label: &str) -> String {
 }
 
 /// A hook on the editing path runs aside: nothing it does flows back into the
-/// session.
+/// session, and what it writes would land in the line being edited.
 fn event_policy(event: HookEvent) -> DefaultPolicy {
     match event {
-        HookEvent::BufferChange | HookEvent::Complete => DefaultPolicy::denied().aside(),
+        HookEvent::BufferChange | HookEvent::Complete => DefaultPolicy::captured().aside(),
         HookEvent::Prompt => DefaultPolicy::prompt(),
         HookEvent::PreExec | HookEvent::PostExec | HookEvent::Chpwd => DefaultPolicy::denied(),
     }
@@ -129,7 +136,7 @@ mod tests {
     use crate::protocol::failure::KeybindingFailure;
     use crate::testkit::{booted, eval, run_line};
     use ral_core::protocol::{Program, Run};
-    use ral_core::shell::runtime::{HookName, KeyPress, Mooring};
+    use ral_core::shell::runtime::{HookName, KeyPress, Line, Mooring};
     use ral_core::source::SourceOrigin;
 
     /// The plan of the manifests `list` evaluates to, beside an rc whose
@@ -166,8 +173,7 @@ mod tests {
             key: "shift-a".into(),
             cause: crate::protocol::keys::parse_key_notation("shift-a").unwrap_err(),
         };
-        let key =
-            "[name: p, adds: [`key [key: shift-a, guard: `always, handler: { |_| return () }]]]";
+        let key = "[name: p, adds: [`key [key: shift-a, guard: `always, handler: { |_| [] }]]]";
         for (manifests, reason) in [
             (&*handler("p", "kk"), conflict("kk")),
             (&*handler("p", "ll"), conflict("ll")),
@@ -210,7 +216,11 @@ mod tests {
         assert!(!names.is_empty(), "no plugins in {}", folder.display());
         let list = names
             .iter()
-            .map(|name| format!("!{{$_shipped[{name}] [:]}}"))
+            .map(|name| match name.as_str() {
+                // The one plugin that takes no options.
+                "autosuggestion" => format!("$_shipped[{name}]"),
+                _ => format!("!{{$_shipped[{name}] [:]}}"),
+            })
             .collect::<Vec<_>>()
             .join(", ");
         let shipped = ral_core::path::shown(folder.join("shipped.ral"));
@@ -237,7 +247,7 @@ mod tests {
     fn a_literal_manifest_keeps_its_handlers_captures() {
         let adds = "`handlers [:, custom: { |args| record $message }], \
                     `prompt { |_| return $message }, \
-                    `key [key: ctrl-t, guard: `always, handler: { |_| record $message }]";
+                    `key [key: ctrl-t, guard: `always, handler: { |_| record $message; return [] }]";
         let (t, host, sink) = booted(&format!(
             "let message = 'kept'\n{}",
             ral_core::test_helper::rc_source(&[(
@@ -247,8 +257,10 @@ mod tests {
         ));
         run_line(&t, "custom");
         let press = KeyPress {
+            line: Line::default(),
             key: "ctrl-t".into(),
             mode: "insert".into(),
+            keymap: "emacs".into(),
         };
         for (hook, at, arg) in [
             ("prompt", 0, String::new().encode()),
@@ -259,7 +271,7 @@ mod tests {
                 args: vec![arg],
             };
             let run = Run::foreground(program, SourceOrigin::named("<test hook>"));
-            let report = host.dispatch(&t, run, None).0.expect("attached");
+            let report = host.dispatch(&t, run).expect("attached");
             assert_eq!(report.code(), 0, "{report:?}");
         }
         assert_eq!(

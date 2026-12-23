@@ -4,88 +4,26 @@
 //! then the order within `adds:`), told once, in the boot answer, with their
 //! state cells.  The handlers stay in the engine.
 //!
-//! The `Mutex<PluginRuntime>` is shared by rustyline's callbacks, the REPL's
-//! own keybinding dispatch and the engine's enquiries, and is partitioned so
-//! that each call site reaches for only the slice it owns:
-//!
-//! - [`EditorHooks`] — prev-buffer change-detection state, the most recent
-//!   hook outputs (ghost text, highlights), and the keymap.  Touched by
-//!   Hinter/Highlighter callbacks.
-//! - [`Keybindings`] — the stack of buffers to edit on.
-//! - [`DeferredDiagnostics`] — a key handler's faults, buffered for later
-//!   flushing past line-erase escapes.
-//!
-//! One invariant is load-bearing: the lock is never held across a dispatch,
-//! since the host answers the dispatch's enquiries from this very state.
-
-pub(super) mod editor;
+//! No lock is held across a dispatch, since the host answers the dispatch's
+//! enquiries from this very table.
 
 use ral_core::carrier::Transport;
 use ral_core::data::FOValue;
-use ral_core::errln;
 use ral_core::io::ansi::{self, BOLD_YELLOW, RESET};
 use ral_core::io::terminal;
 use ral_core::shell::runtime::{
-    BufferChange, Candidate, CommandAt, EventPayload, HookEvent, HookName,
+    BufferChange, Candidate, Completion, EventPayload, HookEvent, HookName, Line, Mark,
 };
-use ral_core::sync::LockExt as _;
 use std::collections::HashMap;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use self::editor::{EditorState, HighlightSpan, PluginContext};
-use super::completion::parse_at;
-use super::frontend::EditBuffer;
-use super::host::{HookResult, Outcome, ReplHost};
+use super::host::ReplHost;
+use crate::command_at::command_at;
 use crate::protocol::keys::KeyChord;
 use crate::protocol::plugin::{KeyBinding, PluginHook, Trigger};
 use crate::protocol::rc::Keymap;
-use ral_core::text::{byte_to_char, char_to_byte};
-use std::sync::{Arc, Mutex, MutexGuard};
-
-// ── Lock helper ─────────────────────────────────────────────────────────
-
-pub(crate) fn lock(m: &Mutex<PluginRuntime>) -> MutexGuard<'_, PluginRuntime> {
-    m.lock_ignore_poison()
-}
-
-// ── Substructs ──────────────────────────────────────────────────────────
-
-/// State touched by the editor's hook callbacks (`Hinter`, `Highlighter`,
-/// buffer-change driver).  `previous` tracks the last (text, cursor) so
-/// `run_buffer_change_hooks` can short-circuit no-op events.
-#[derive(Default)]
-pub(super) struct EditorHooks {
-    previous: EditBuffer,
-    /// Latest ghost text produced by a buffer-change hook.
-    pub(super) ghost: Option<String>,
-    /// Latest highlight spans, composited across all plugins.
-    pub(super) highlights: Vec<HighlightSpan>,
-    keymap: Keymap,
-}
-
-/// Keybinding-side state.  `buffers` is the stack of what the next reads edit,
-/// pushed by `_ed-push` and by a key that leaves a line to edit on.
-#[derive(Default)]
-pub(super) struct Keybindings {
-    pub(super) buffers: Vec<EditBuffer>,
-}
-
-/// A key handler's faults, kept until the drawn line is erased, which would
-/// take them with it.
-#[derive(Default)]
-pub(super) struct DeferredDiagnostics {
-    pub(super) messages: Vec<String>,
-}
-
-/// The editor's side of the plugins.  Wrapped in a `Mutex` because rustyline
-/// requires `ConditionalEventHandler: Send + Sync`.
-#[derive(Default)]
-pub(crate) struct PluginRuntime {
-    pub(super) hooks: EditorHooks,
-    pub(super) keybindings: Keybindings,
-    pub(super) diagnostics: DeferredDiagnostics,
-}
 
 // ── The table ───────────────────────────────────────────────────────────
 
@@ -95,6 +33,8 @@ const STRIKES: u32 = 3;
 /// One hook, and what fires it.
 pub(super) struct Hook {
     pub(super) plugin: String,
+    /// The plugin's place in `plugins:`.
+    pub(super) place: usize,
     pub(super) name: HookName,
     on: On,
     /// Failures in a row, an overrun wall being one.
@@ -129,8 +69,8 @@ impl Hook {
 #[derive(Default)]
 pub(crate) struct Plugins {
     hooks: Vec<Hook>,
-    /// Each plugin's `_ed-state` cell, by its name.
-    pub(super) cells: Mutex<HashMap<String, FOValue>>,
+    /// Each plugin's `_ed-state` cell, by its place in `plugins:`.
+    pub(super) cells: Mutex<HashMap<usize, FOValue>>,
 }
 
 impl Plugins {
@@ -139,6 +79,7 @@ impl Plugins {
             .into_iter()
             .map(|hook| Hook {
                 name: hook.name(),
+                place: hook.place.0,
                 plugin: hook.plugin,
                 on: match hook.on {
                     Trigger::Event(event) => On::Event(event),
@@ -166,22 +107,14 @@ impl Plugins {
         &self.hooks[index]
     }
 
-    /// The first binding of exactly `chords` whose guard allows the text left
-    /// of byte `pos`, by its place; `None` leaves the key to the editor's
+    /// The place of the first binding of exactly `chords` whose guard allows
+    /// the text `left` of the cursor; `None` leaves the key to the editor's
     /// built-in action.
-    pub(super) fn claimant(
-        &self,
-        chords: &[KeyChord],
-        line: &str,
-        pos: usize,
-    ) -> Option<(usize, &KeyBinding)> {
-        self.hooks.iter().enumerate().find_map(|(at, hook)| {
-            let binding = hook.key()?;
-            let allows = binding
-                .guard
-                .as_ref()
-                .is_none_or(|g| line.get(..pos).is_some_and(|left| g.is_match(left)));
-            (binding.chords == chords && allows).then_some((at, binding))
+    pub(super) fn claimant(&self, chords: &[KeyChord], left: &str) -> Option<usize> {
+        self.hooks.iter().position(|hook| {
+            hook.key().is_some_and(|binding| {
+                binding.chords == chords && binding.guard.as_ref().is_none_or(|g| g.is_match(left))
+            })
         })
     }
 
@@ -211,10 +144,10 @@ impl Plugins {
                         && dead.chords.starts_with(&b.chords)
                         && (*j < i || b.chords.len() < dead.chords.len())
                 })?;
-                Some(format_plugin_warning(
+                Some(notice(
                     &hook.plugin,
                     &format!(
-                        "keybinding '{}' of plugin '{}' will never fire: an unguarded '{}' \
+                        "warning: keybinding '{}' of plugin '{}' will never fire: an unguarded '{}' \
                          binding of plugin '{}' claims it first",
                         dead.key, hook.plugin, live.key, by.plugin
                     ),
@@ -224,54 +157,13 @@ impl Plugins {
     }
 }
 
-// ── Deferred diagnostics ────────────────────────────────────────────────
+// ── Notices ─────────────────────────────────────────────────────────────
 
-/// Buffer an already-rendered plugin diagnostic for the REPL loop to flush
-/// after readline returns.
-pub(super) fn defer_plugin_message(runtime: &Mutex<PluginRuntime>, message: String) {
-    lock(runtime).diagnostics.messages.push(message);
-}
-
-/// Drain and write any buffered plugin diagnostics to stderr.
-///
-/// Called by the editor at points where the terminal is in a stable
-/// state (after any line-erase escape, before the next prompt) so each
-/// message lands on its own durable line above the prompt.
-pub(crate) fn flush_pending_messages(runtime: &Mutex<PluginRuntime>) {
-    let msgs: Vec<String> = std::mem::take(&mut lock(runtime).diagnostics.messages);
-    for m in msgs {
-        errln!("{m}");
-    }
-}
-
-/// Format the circuit-breaker's disable notice: `plugin '<name>': hook
-/// '<kind>' disabled for this session (<reason>)`.  Returned as a string (no
-/// trailing newline), for the caller to print.
-fn format_plugin_disabled(plugin_name: &str, kind: &str, reason: &str) -> String {
+/// `what` of plugin `name`, as a notice.
+fn notice(name: &str, what: &str) -> String {
     let c = terminal::stderr_color();
     let (yellow, reset) = (ansi::when(c, BOLD_YELLOW), ansi::when(c, RESET));
-    format!(
-        "{yellow}plugin{reset} '{plugin_name}': hook '{kind}' disabled for this session ({reason})"
-    )
-}
-
-/// Format a plugin warning with consistent styling.  Returned as a string (no
-/// trailing newline), for the caller to print or defer.
-fn format_plugin_warning(plugin_name: &str, msg: &str) -> String {
-    let c = terminal::stderr_color();
-    let (yellow, reset) = (ansi::when(c, BOLD_YELLOW), ansi::when(c, RESET));
-    format!("{yellow}plugin{reset} '{plugin_name}': warning: {msg}")
-}
-
-/// A keybinding flagged by rustyline: the hook that claimed the key, by its
-/// place in the table, and the notation it is bound under.
-pub(super) struct PendingKeybinding {
-    pub(super) hook: usize,
-    pub(super) key: String,
-    /// Cursor position as a byte offset into the line at the moment the key fired.
-    pub(super) cursor_byte: usize,
-    /// The editor's input mode at the press: `insert`, `command` or `replace`.
-    pub(super) mode: &'static str,
+    format!("{yellow}plugin{reset} '{name}': {what}")
 }
 
 // ── Circuit breaker ─────────────────────────────────────────────────────
@@ -286,116 +178,66 @@ const BUFFER_CHANGE: Duration = Duration::from_millis(100);
 /// may consult the disk or a command.
 const COMPLETE: Duration = Duration::from_millis(500);
 
-/// Run `hook` on `payload` within `budget`, against the buffer `line`, the
-/// cursor at char `pos`.  A fault is printed at once, and a hook that fails, or
-/// overruns, [`STRIKES`] times in a row is turned off, saying so.
+/// Run `hook` on `payload` within `budget`.  A fault is printed at once, and a
+/// hook that fails, or overruns, [`STRIKES`] times in a row is turned off,
+/// saying so.
 fn run_braked<P: EventPayload>(
     t: &dyn Transport,
-    host: &Arc<ReplHost>,
+    host: &ReplHost,
     hook: &Hook,
     budget: Duration,
     payload: P,
-    line: &str,
-    pos: usize,
-) -> HookResult<P::Result> {
-    let keymap = lock(&host.runtime).hooks.keymap;
-    let ctx = PluginContext {
-        editor_state: EditorState::new(line.to_owned(), pos, keymap),
-        ..PluginContext::default()
-    };
-    let hr = host.run_plugin_hook(t, hook, payload, Some(budget), Some(ctx));
-    if let Outcome::Faulted(fault) | Outcome::Walled(fault) | Outcome::Stopped(fault) = &hr.outcome
-    {
-        host.above.print(format!("{fault}\n"));
-    }
-    if hook.strike(matches!(
-        hr.outcome,
-        Outcome::Faulted(_) | Outcome::Walled(_)
-    )) {
-        let why = format!(
-            "it failed, or overran its {}ms budget, {STRIKES} times in a row",
+) -> Option<P::Result> {
+    let outcome = host.fire(t, hook, payload, Some(budget));
+    let off = hook.strike(outcome.is_err());
+    let result = outcome
+        .map_err(|fault| host.above.print(format!("{fault}\n")))
+        .ok();
+    if off {
+        let what = format!(
+            "hook '{}' disabled for this session (it failed, or overran its {}ms budget, \
+             {STRIKES} times in a row)",
+            <&str>::from(P::EVENT),
             budget.as_millis()
         );
-        let msg = format_plugin_disabled(&hook.plugin, P::EVENT.into(), &why);
-        host.above.print(msg + "\n");
+        host.above.print(notice(&hook.plugin, &what) + "\n");
     }
-    hr
+    result
 }
 
 // ── Braked hooks ────────────────────────────────────────────────────────
 
-/// Drive buffer-change hooks whenever the line or cursor moves.
-/// Called from `Hinter::hint()`, which holds no lock; the runtime lock is
-/// taken and released around each dispatch.
-///
-/// `pos` is the byte offset rustyline supplies; it is converted once to a
-/// character offset so everything downstream (the change-detection snapshot,
-/// the editor state exposed to plugins) speaks the same
-/// units as the rest of the `_ed-*` surface.
-pub(super) fn run_buffer_change_hooks(
-    t: &dyn Transport,
-    host: &Arc<ReplHost>,
-    line: &str,
-    pos: usize,
-) {
-    let pos = byte_to_char(line, pos);
-    let old = {
-        let mut rt = lock(&host.runtime);
-        if line == rt.hooks.previous.text && pos == rt.hooks.previous.cursor {
-            return;
-        }
-        let old = std::mem::replace(&mut rt.hooks.previous.text, line.to_string());
-        rt.hooks.previous.cursor = pos;
-        old
-    };
-    let payload = BufferChange { old };
-    let mut ghost: Option<String> = None;
-    let mut spans: Vec<HighlightSpan> = Vec::new();
-    for hook in host.plugins().on(BufferChange::EVENT) {
-        let hr = run_braked(t, host, hook, BUFFER_CHANGE, payload.clone(), line, pos);
-        if let Some(ctx) = hr.ctx {
-            ghost = ctx.outputs.ghost_text.or(ghost);
-            spans.extend(ctx.outputs.highlight_spans);
-        }
-    }
-
-    // With no handler left this clears the last line's ghost and highlights.
-    let mut rt = lock(&host.runtime);
-    rt.hooks.ghost = ghost;
-    rt.hooks.highlights = spans;
+/// What the `buffer-change` hooks draw on the line, in load order.
+pub(super) fn marks(t: &dyn Transport, host: &ReplHost, change: &BufferChange) -> Vec<Mark> {
+    host.plugins()
+        .on(BufferChange::EVENT)
+        .filter_map(|hook| run_braked(t, host, hook, BUFFER_CHANGE, change.clone()))
+        .flatten()
+        .collect()
 }
 
-/// The plugins' `complete` hooks, in load order, over the word at byte `pos`:
-/// the first non-empty list of candidates claims it, replacing from the
-/// word's start.
-pub(super) fn run_complete_hooks(
+/// The plugins' `complete` hooks, in load order, over the word at the cursor:
+/// the first non-empty list of candidates claims it, replacing from the byte
+/// its word starts at.
+pub(super) fn candidates(
     t: &dyn Transport,
-    host: &Arc<ReplHost>,
-    line: &str,
-    pos: usize,
+    host: &ReplHost,
+    line: &Line,
+    keymap: Keymap,
 ) -> Option<(usize, Vec<Candidate>)> {
-    let mut hooks = host.plugins().on(CommandAt::EVENT).peekable();
+    let mut hooks = host.plugins().on(Completion::EVENT).peekable();
     hooks.peek()?;
-    let pos = byte_to_char(line, pos);
-    let at = parse_at(line, pos)?;
-    let start = char_to_byte(line, at.offset);
-    hooks.find_map(|hook| {
-        match run_braked(t, host, hook, COMPLETE, at.clone(), line, pos).outcome {
-            Outcome::Settled(found) if !found.is_empty() => Some((start, found)),
-            _ => None,
-        }
-    })
-}
-
-// ── Plugin lifecycle helpers ─────────────────────────────────────────────
-
-/// Reset the per-read editor state before a read begins.
-pub(super) fn reset_editor_hooks(runtime: &Mutex<PluginRuntime>, keymap: Keymap) {
-    let mut rt = lock(runtime);
-    rt.hooks.keymap = keymap;
-    rt.hooks.previous = EditBuffer::default();
-    rt.hooks.ghost = None;
-    rt.hooks.highlights.clear();
+    let at = command_at(line)?;
+    let start = at.before.len();
+    let payload = Completion {
+        line: line.clone(),
+        at,
+        keymap: keymap.name().into(),
+    };
+    hooks
+        .filter_map(|hook| run_braked(t, host, hook, COMPLETE, payload.clone()))
+        .find(|found| !found.is_empty())
+        .map(|found| (start, found))
 }
 
 #[cfg(test)]
@@ -405,23 +247,25 @@ mod tests {
     use crate::protocol::keys::parse_key_notation;
     use crate::protocol::plugin::KeySpec;
     use crate::repl::above::testing::heard;
-    use crate::repl::keybinding::dispatch_keybinding;
     use crate::testkit::{booted, dressed};
     use ral_core::Value;
     use ral_core::data::datum::UnsignedInt;
-    use ral_core::shell::runtime::Guard;
+    use ral_core::shell::runtime::{Guard, KeyPress};
 
     /// What `run` prints above the prompt, as the editor would be given it.
     fn printed(host: &ReplHost, run: impl FnOnce()) -> Vec<String> {
         const END: &str = "end";
         let heard = heard(&host.above);
-        host.above.reading(|| {
-            run();
-            host.above.print(END.into());
-            std::iter::repeat_with(|| heard.recv_timeout(Duration::from_secs(10)).unwrap())
-                .take_while(|text| text != END)
-                .collect()
-        })
+        host.above.reading(
+            || {
+                run();
+                host.above.print(END.into());
+                std::iter::repeat_with(|| heard.recv_timeout(Duration::from_secs(10)).unwrap())
+                    .take_while(|text| text != END)
+                    .collect()
+            },
+            |said| said,
+        )
     }
 
     fn candidate(replacement: &str, display: &str) -> Candidate {
@@ -429,6 +273,19 @@ mod tests {
             replacement: replacement.into(),
             display: display.into(),
         }
+    }
+
+    fn asked(
+        t: &dyn Transport,
+        host: &ReplHost,
+        left: &str,
+        right: &str,
+    ) -> Option<(usize, Vec<Candidate>)> {
+        let line = Line {
+            left: left.into(),
+            right: right.into(),
+        };
+        candidates(t, host, &line, Keymap::Emacs)
     }
 
     /// The first plugin in list order whose `complete` hook offers anything
@@ -440,42 +297,46 @@ mod tests {
             (
                 "p",
                 HookEvent::Complete,
-                "{ |at| if $[!{nth 0 $at[words]} == git] { \
-                 record $at[current] $at[offset] $at[prefix] $at[end] ...$at[words]; \
+                "{ |c| let at = $c[at]; if $[!{nth 0 $at[words]} == git] { \
+                 record $at[current] $at[before] $at[prefix] $at[word][left] $at[word][right] \
+                 $c[line][left] $c[keymap] ...$at[words]; \
                  return [[replacement: 'main', display: 'main (current)']] } else { return [] } }",
             ),
             (
                 "q",
                 HookEvent::Complete,
-                "{ |at| cd /; map { |w| return [replacement: $w, display: $w] } $at[words] }",
+                "{ |c| cd /; map { |w| return [replacement: $w, display: $w] } $c[at][words] }",
             ),
         ]);
         let before = t.cwd().unwrap();
         let said = printed(&host, || {
             assert_eq!(
-                run_complete_hooks(&t, &host, "git checkout ma", 15),
+                asked(&t, &host, "git checkout ma", "in"),
                 Some((13, vec![candidate("main", "main (current)")]))
             );
-            let (int, string) = (Value::int, |s: &str| Value::string(s));
+            let string = |s: &str| Value::string(s);
             assert_eq!(
                 *sink.lock().unwrap(),
                 [
-                    int(2),
-                    int(13),
+                    Value::int(2),
+                    string("git checkout "),
                     string("ma"),
-                    int(15),
+                    string("ma"),
+                    string("in"),
+                    string("git checkout ma"),
+                    string("emacs"),
                     string("git"),
                     string("checkout"),
-                    string("ma"),
+                    string("main"),
                 ]
             );
             assert_eq!(
-                run_complete_hooks(&t, &host, "cd x", 4),
+                asked(&t, &host, "cd x", ""),
                 Some((3, vec![candidate("cd", "cd"), candidate("x", "x")]))
             );
             assert_eq!(t.cwd().unwrap(), before, "the hook runs aside");
-            // A lexical fault anywhere in the buffer leaves no command to see.
-            assert_eq!(run_complete_hooks(&t, &host, r#"cd x "bad\q**"#, 4), None);
+            // A lexical fault anywhere in the line leaves no command to see.
+            assert_eq!(asked(&t, &host, "cd x", r#" "bad\q**"#), None);
         });
         assert!(said.is_empty(), "passing is silent: {said:?}");
     }
@@ -484,10 +345,10 @@ mod tests {
     /// one notice, and is not run on the fourth.
     #[test]
     fn a_failing_complete_hook_trips_the_breaker_on_the_third_tab() {
-        let (t, host, _) = dressed(&[("p", HookEvent::Complete, "{ |_at| fail 'boom' }")]);
+        let (t, host, _) = dressed(&[("p", HookEvent::Complete, "{ |_| fail 'boom' }")]);
         let seen = printed(&host, || {
             for _ in 0..4 {
-                assert_eq!(run_complete_hooks(&t, &host, "git ", 4), None);
+                assert_eq!(asked(&t, &host, "git ", ""), None);
             }
         });
         assert_eq!(seen.len(), 4, "three faults, then the notice: {seen:?}");
@@ -502,6 +363,7 @@ mod tests {
     fn bound(entries: &[(&str, &str, &str)]) -> Plugins {
         let hook = |(at, &(plugin, key, guard)): (u64, &(&str, &str, &str))| PluginHook {
             plugin: plugin.into(),
+            place: UnsignedInt(0),
             at: UnsignedInt(at),
             on: Trigger::Key(KeySpec {
                 key: key.into(),
@@ -523,21 +385,19 @@ mod tests {
             ("b", "tab", r"\*\*$"),
             ("c", "ctrl-x ctrl-t", ""),
         ]);
-        for (key, line, pos, claimant) in [
-            ("tab", "git **", 6, Some("a")),
-            ("tab", "cd **", 5, Some("b")),
-            ("tab", "cd **x", 5, Some("b")),
-            ("tab", "ls ", 3, None),
-            ("tab", "cd **", 100, None),
-            ("ctrl-x ctrl-t", "", 0, Some("c")),
-            ("ctrl-x", "", 0, None),
-            ("ctrl-x ctrl-t ctrl-f", "", 0, None),
+        for (key, left, claimant) in [
+            ("tab", "git **", Some("a")),
+            ("tab", "cd **", Some("b")),
+            ("tab", "ls ", None),
+            ("ctrl-x ctrl-t", "", Some("c")),
+            ("ctrl-x", "", None),
+            ("ctrl-x ctrl-t ctrl-f", "", None),
         ] {
-            let found = plugins.claimant(&parse_key_notation(key).unwrap(), line, pos);
+            let found = plugins.claimant(&parse_key_notation(key).unwrap(), left);
             assert_eq!(
-                found.map(|(at, _)| &*plugins.at(at).plugin),
+                found.map(|at| &*plugins.at(at).plugin),
                 claimant,
-                "{key} {line:?}"
+                "{key} {left:?}"
             );
         }
         let keys = ["tab", "ctrl-x ctrl-t"].map(|key| parse_key_notation(key).unwrap());
@@ -590,7 +450,7 @@ mod tests {
     /// three in a row turn it off.
     #[test]
     fn three_failures_in_a_row_turn_a_hook_off() {
-        const HOOK: &str = "`complete { |at| let what = !{nth 0 $at[words]}; \
+        const HOOK: &str = "`complete { |c| let what = !{nth 0 $c[at][words]}; \
             if $[$what == fault] { fail 'boom' } elsif $[$what == overrun] { spin 0 } \
             else { return [[replacement: ok, display: ok]] } }";
         let plugins = format!("[[name: p, adds: [{HOOK}]]]");
@@ -605,7 +465,7 @@ mod tests {
             let (t, host, _) = booted(&rc);
             let said = printed(&host, || {
                 for word in runs {
-                    run_complete_hooks(&t, &host, &format!("{word} "), word.len() + 1);
+                    asked(&t, &host, &format!("{word} "), "");
                 }
             });
             let overran = said
@@ -614,7 +474,7 @@ mod tests {
                 .count();
             let overruns = runs.iter().filter(|&&word| word == "overrun").count();
             assert_eq!(overran, overruns, "{said:?}");
-            let left = host.plugins().on(CommandAt::EVENT).count();
+            let left = host.plugins().on(Completion::EVENT).count();
             assert_eq!(left == 1, on, "{runs:?}");
         }
     }
@@ -626,22 +486,22 @@ mod tests {
         let rc = ral_core::test_helper::rc_source(&[("plugins", "[!{$p ctrl-t}, !{$p alt-c}]")]);
         let (t, host, sink) = booted(&format!(
             "let p = {{ |k| return [name: p, adds: \
-             [`key [key: $k, guard: `always, handler: {{ |_| record $k }}]]] }}\n{rc}"
+             [`key [key: $k, guard: `always, handler: {{ |p| record $k $p[key]; return [] }}]]] }}\n{rc}"
         ));
         for key in ["ctrl-t", "alt-c"] {
             let chords = parse_key_notation(key).unwrap();
-            let (hook, binding) = host.plugins().claimant(&chords, "", 0).expect("bound");
-            let pending = PendingKeybinding {
-                hook,
-                key: binding.key.clone(),
-                cursor_byte: 0,
-                mode: "insert",
+            let at = host.plugins().claimant(&chords, "").expect("bound");
+            let press = KeyPress {
+                line: Line::default(),
+                key: key.into(),
+                mode: "insert".into(),
+                keymap: "emacs".into(),
             };
-            dispatch_keybinding(&pending, "", &t, &host, Keymap::Emacs);
+            host.fire(&t, host.plugins().at(at), press, None).unwrap();
         }
         assert_eq!(
             *sink.lock().unwrap(),
-            [Value::string("ctrl-t"), Value::string("alt-c")]
+            ["ctrl-t", "ctrl-t", "alt-c", "alt-c"].map(Value::string)
         );
     }
 }

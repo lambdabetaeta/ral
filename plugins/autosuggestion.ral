@@ -3,22 +3,14 @@
 # Registers a buffer-change hook that sets ghost text to the suffix of the
 # most recent history entry that starts with the current buffer contents.
 # The ghost text is a display artifact only; pressing the right-arrow key
-# at end-of-line accepts it.  It takes no options.
-#
-# Load in rc:
-#   let _shipped = use xdg:config/ral/plugins/shipped.ral
-#   plugins: [!{$_shipped[autosuggestion] [:]}],
+# at end-of-line accepts it.  It takes no options, so `plugin` is the plugin
+# itself: `$_shipped[autosuggestion]`.
 
-let _handler = { |_|
-    let [text: buf, cursor: c] = _ed-get
-    let hits = if $[$buf != '' && $c == !{length !{chars $buf}}] { _ed-history $buf 1 } else { [] }
-    if $[not !{is-empty $hits}] {
-        let suggestion = $hits[0]
-        let buf_len = !{length !{chars $buf}}
-        _ed-ghost !{slice $suggestion $buf_len $[!{length !{chars $suggestion}} - $buf_len]}
-    } else {
-        _ed-ghost ""
+let _suggest = { |[line: [left: typed, right: after]]|
+    if $[$typed == '' || $after != ''] { [] } else {
+        let n = !{length !{chars $typed}}
+        map { |hit| `ghost !{slice $hit $n $[!{length !{chars $hit}} - $n]} } !{_ed-history $typed 1}
     }
 }
 
-let plugin = { |_| [name: autosuggestion, adds: [`buffer-change $_handler]] }
+let plugin = [name: autosuggestion, adds: [`buffer-change $_suggest]]

@@ -38,12 +38,7 @@ pub(crate) enum BootFailure {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EditorFailure {
-    NoPluginContext,
     NoPlugin,
-    UnknownStyle {
-        style: String,
-        offered: Vec<String>,
-    },
     Command(EditorCommandFailure),
     Draft {
         operation: DraftOperation,
@@ -177,17 +172,7 @@ impl BootFailure {
 impl EditorFailure {
     fn describe(&self) -> String {
         match self {
-            Self::NoPluginContext => "no plugin context (not inside a plugin handler)".into(),
             Self::NoPlugin => "`_ed-state` is a plugin's own cell, and no plugin is running".into(),
-            Self::UnknownStyle { style, offered } => format!(
-                "unknown style '{}'; available styles: {}",
-                style.escape_debug(),
-                offered
-                    .iter()
-                    .map(|style| format!("'{}'", style.escape_debug()))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
             Self::Command(value) => value.describe(),
             Self::Draft { operation, cause } => {
                 let operation = match operation {
@@ -209,9 +194,7 @@ impl EditorFailure {
         let mut advice = match self {
             Self::Command(command) => command.advice(),
             Self::Draft { .. } | Self::Workspace { .. } => Vec::new(),
-            Self::NoPluginContext | Self::NoPlugin | Self::UnknownStyle { .. } => {
-                return Vec::new();
-            }
+            Self::NoPlugin => return Vec::new(),
         };
         advice.push("the input buffer was not changed".into());
         advice
@@ -474,8 +457,8 @@ mod presentation_tests {
                 ],
             ),
             (
-                EditorFailure::NoPluginContext,
-                "ral: no plugin context (not inside a plugin handler)",
+                EditorFailure::NoPlugin,
+                "ral: `_ed-state` is a plugin's own cell, and no plugin is running",
                 &[],
             ),
         ] {

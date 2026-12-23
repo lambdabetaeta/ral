@@ -1,12 +1,10 @@
-//! The rustyline frontend's key bindings: where the [`KeyChord`] vocabulary
-//! and the plugin runtime's mutex meet rustyline's own event and key types.
-//!
-//! Everything in the plugin runtime (the hook primitive, the circuit breaker,
-//! the buffer-change driver) is frontend-neutral. Precedence and dispatch stay
-//! decided once, in the plugins' table; this module does only the translation.
+//! The rustyline frontend's key bindings: the [`KeyChord`] vocabulary in
+//! rustyline's own event and key types.  Precedence is decided in the plugins'
+//! table.
 
 use std::sync::{Arc, Mutex};
 
+use ral_core::shell::runtime::Line;
 use ral_core::sync::LockExt as _;
 use rustyline::history::MemHistory;
 use rustyline::{
@@ -15,9 +13,8 @@ use rustyline::{
 };
 
 use crate::protocol::keys::{FRONTEND_KEYS, FrontendKeyAction, KeyChord, KeyName};
-use crate::repl::complete::RalHelper;
+use crate::repl::complete::{RalHelper, split_at};
 use crate::repl::host::ReplHost;
-use crate::repl::plugin::PendingKeybinding;
 
 /// Ctrl-D: EOF on an empty line; delete-char otherwise.
 /// Overrides rustyline's Vi-mode default of submitting the line, matching
@@ -44,29 +41,40 @@ impl ConditionalEventHandler for CtrlDHandler {
     }
 }
 
-/// A key that ends the read, for [`super::RustylineFrontend`] to answer.
-pub(super) enum Pressed {
-    Plugin(PendingKeybinding),
-    /// `cursor` in bytes.
-    ExternalEditor {
-        cursor: usize,
+/// A key that ended the read, for [`super::RustylineFrontend`] to answer, and
+/// the line split at the cursor where it was pressed.
+pub(super) struct Pressed {
+    pub(super) line: Line,
+    pub(super) key: Key,
+}
+
+pub(super) enum Key {
+    ExternalEditor,
+    /// The hook at place `hook` in the plugins' table, and the editor's input
+    /// mode.
+    Plugin {
+        hook: usize,
+        mode: &'static str,
     },
+}
+
+fn press(pressed: &Mutex<Option<Pressed>>, key: Key, ctx: &EventContext) -> Cmd {
+    let line = split_at(ctx.line(), ctx.pos());
+    *pressed.lock_ignore_poison() = Some(Pressed { line, key });
+    Cmd::AcceptLine
 }
 
 struct ExternalEditorKey(Arc<Mutex<Option<Pressed>>>);
 
 impl ConditionalEventHandler for ExternalEditorKey {
     fn handle(&self, _: &Event, _: RepeatCount, _: bool, ctx: &EventContext) -> Option<Cmd> {
-        *self.0.lock_ignore_poison() = Some(Pressed::ExternalEditor { cursor: ctx.pos() });
-        Some(Cmd::AcceptLine)
+        Some(press(&self.0, Key::ExternalEditor, ctx))
     }
 }
 
-/// The one rustyline handler per distinct bound sequence.  It consults the
-/// plugins' table, so several entries on one sequence resolve in table order; `None`,
-/// when no entry claims the key, runs rustyline's own action for it.
-/// Resolution is pure — the evaluator never runs here; a claimed
-/// binding is stashed as pending and dispatched after readline returns.
+/// The one rustyline handler of a bound sequence.  The plugins' table decides
+/// who claims the key, and `None` runs rustyline's own action.  A claimed key
+/// ends the read, and its handler runs after: the evaluator never runs here.
 struct PluginKeyHandler {
     host: Arc<ReplHost>,
     chords: Vec<KeyChord>,
@@ -81,20 +89,14 @@ impl ConditionalEventHandler for PluginKeyHandler {
         _positive: bool,
         ctx: &EventContext,
     ) -> Option<Cmd> {
-        let plugins = self.host.plugins();
-        let (hook, binding) = plugins.claimant(&self.chords, ctx.line(), ctx.pos())?;
-        let pending = PendingKeybinding {
-            hook,
-            key: binding.key.clone(),
-            cursor_byte: ctx.pos(),
-            mode: match ctx.input_mode() {
-                InputMode::Insert => "insert",
-                InputMode::Command => "command",
-                InputMode::Replace => "replace",
-            },
+        let left = &ctx.line()[..ctx.pos()];
+        let hook = self.host.plugins().claimant(&self.chords, left)?;
+        let mode = match ctx.input_mode() {
+            InputMode::Insert => "insert",
+            InputMode::Command => "command",
+            InputMode::Replace => "replace",
         };
-        *self.pressed.lock_ignore_poison() = Some(Pressed::Plugin(pending));
-        Some(Cmd::AcceptLine)
+        Some(press(&self.pressed, Key::Plugin { hook, mode }, ctx))
     }
 }
 

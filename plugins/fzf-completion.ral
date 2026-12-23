@@ -4,10 +4,6 @@
 # telnet, PIDs after kill, paths elsewhere.  Reads $FZF_COMPLETION_OPTS,
 # $FZF_COMPLETION_PATH_OPTS and $FZF_COMPLETION_DIR_OPTS.
 #
-# Load in rc:
-#   let _shipped = use xdg:config/ral/plugins/shipped.ral
-#   plugins: [!{$_shipped[fzf-completion] [:, trigger: '**']}],
-#
 # Options:
 #   trigger   the text before tab that asks for fzf.  Its default is
 #             $FZF_COMPLETION_TRIGGER from the environment ral started in,
@@ -17,8 +13,11 @@
 let [pick: _pick, var: _var] = use 'lib/fzf.ral'
 
 ## The word becomes the picks, each rendered, joined, and closed with `tail`.
-let _complete = { |ours src args render tail lbuf|
-    _pick $ours !{_var FZF_COMPLETION_OPTS ''} $src $args { |ps| _ed-set-lbuffer "$lbuf!{intercalate ' ' !{map $render $ps}}$tail" }
+let _complete = { |ours src args render tail [before: before, right: right]|
+    let picks = _pick $ours !{_var FZF_COMPLETION_OPTS ''} $src $args
+    if !{is-empty $picks} { [] } else {
+        [`edit [left: "$before!{intercalate ' ' !{map $render $picks}}$tail", right: $right]]
+    }
 }
 
 ## Split at the longest existing directory.
@@ -31,18 +30,19 @@ let _split = { |dir q|
 
 ## Walk below the word's longest existing directory; the rest is the query.
 ## A `~` the user wrote unquoted is home; a quoted one is a directory's name.
-let _walk = { |flags walker opts render tail [prefix: p, lbuf: l, literal: literal]|
+let _walk = { |flags walker opts render tail word|
+    let [prefix: p, literal: literal] = $word
     let dir = if $[not $literal && !{re-match '^~(/|$)' $p}] {
         "!{home}!{slice $p 1 $[!{length !{chars $p}} - 1]}"
     } else { $p }
     let [root, q] = _split $dir ''
-    _complete '--reverse --scheme=path' `walk '' [...$flags, -q, $q, --walker, $walker, "--walker-root=!{if $[$root == ''] { '.' } else { re-replace-all '(.)/+$' '$1' $root }}", ...!{posix-split !{_var $opts ''}}] $render $tail $l
+    _complete '--reverse --scheme=path' `walk '' [...$flags, -q, $q, --walker, $walker, "--walker-root=!{if $[$root == ''] { '.' } else { re-replace-all '(.)/+$' '$1' $root }}", ...!{posix-split !{_var $opts ''}}] $render $tail $word
 }
 let _files = _walk [-m] file,dir,follow,hidden FZF_COMPLETION_PATH_OPTS $ral-quote ' '
 let _dirs = _walk [] dir,follow FZF_COMPLETION_DIR_OPTS { |d| ral-quote "!{re-replace-all '/+$' '' $d}/" } ''
 
 ## Pick from `items`; the word is the query.
-let _list = { |args items render [prefix: p, lbuf: l]| _complete --reverse `items $items [...$args, -q, $p] $render ' ' $l }
+let _list = { |args items render word| _complete --reverse `items $items [...$args, -q, $word[prefix]] $render ' ' $word }
 
 ## ssh's configs, known_hosts and /etc/hosts, sorted and unique: __fzf_list_hosts.
 let _hosts = {
@@ -70,26 +70,23 @@ let _by_cmd = [:,
 let plugin = { |options|
     let trigger = get $options trigger !{get !{env} FZF_COMPLETION_TRIGGER '**'}
     let suffix = intercalate '' [!{re-replace-all '[.^$*+?()\[\]{}|\\]' '\$0' $trigger}, '$']
-    [
-        name: fzf-completion,
-        adds: [`key [
-            key: tab,
-            guard: `when !{intercalate '' ['\S\s+\S*', $suffix]},
-            handler: { |_|
-                let [words: ws, current: i, offset: o, prefix: p, end: e] = _ed-parse
-                let st = _ed-get
-                if $[not !{is-empty $ws} && $e == $st[cursor] && !{re-match $suffix $p}] {
-                    let [cmd, ..._] = $ws
-                    let t = union !{fold { |m d| [...$m, $d: $_dirs] } [:] !{words !{get !{env} FZF_COMPLETION_DIR_COMMANDS 'cd rmdir'}}} $_by_cmd
-                    let complete = if !{has $t $cmd} { $t[$cmd] } else { $_files }
-                    complete [
-                        prefix: !{re-replace $suffix '' $p},
-                        prev: !{last ['', ...!{take $i $ws}]},
-                        lbuf: !{slice $st[text] 0 $o},
-                        literal: !{re-match "^['#]" !{slice $st[text] $o 1}},
-                    ]
-                }
-            },
-        ]],
-    ]
+    [name: fzf-completion, adds: [`key [
+        key: tab,
+        guard: `when !{intercalate '' ['\S\s+\S*', $suffix]},
+        handler: { |[line: l]|
+            let [words: ws, current: i, prefix: p, before: before, word: w] = _ed-parse $l
+            if $[!{is-empty $ws} || $w[right] != '' || not !{re-match $suffix $p}] { [] } else {
+                let cmd = $ws[0]
+                let t = union !{fold { |m d| [...$m, $d: $_dirs] } [:] !{words !{get !{env} FZF_COMPLETION_DIR_COMMANDS 'cd rmdir'}}} $_by_cmd
+                let complete = if !{has $t $cmd} { $t[$cmd] } else { $_files }
+                complete [
+                    prefix: !{re-replace $suffix '' $p},
+                    prev: !{last ['', ...!{take $i $ws}]},
+                    before: $before,
+                    right: $l[right],
+                    literal: !{re-match "^['#]" $w[left]},
+                ]
+            }
+        },
+    ]]]
 }

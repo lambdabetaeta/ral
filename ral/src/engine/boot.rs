@@ -7,10 +7,13 @@ use super::rc::source::source_rc_file;
 use crate::protocol::BOOT_HOOK;
 use crate::protocol::boot::{Boot, BootAnswer};
 use crate::protocol::failure::{BootFailure, RalFailure};
+use crate::protocol::plugin::PluginHook;
 use crate::protocol::rc::RcSettings;
+use ral_core::authority::policy::{EditorVerb, Flag};
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
+use ral_core::errln;
 use ral_core::error::Error;
 use ral_core::fact::{CountRule, InvalidCause, ProtocolData, ProtocolFailure, Reason};
 use ral_core::path::is_absolute;
@@ -88,7 +91,7 @@ fn boot(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> 
         )))
         .into());
     }
-    let settings = if boot.no_rc {
+    let mut settings = if boot.no_rc {
         RcSettings::default()
     } else {
         source_rc_file(mooring, shell)?
@@ -109,7 +112,23 @@ fn boot(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> 
         }
         Err(LoadError::Run(escape @ Break::Escape(_))) => return Err(escape),
     }
+    withhold_the_line(shell, &mut settings);
     Ok(Value::from(BootAnswer::Settled(settings).encode()))
+}
+
+/// Leave out the hooks that are given the line where the session may not both
+/// read and write the editor, and say so.
+fn withhold_the_line(shell: &Shell, settings: &mut RcSettings) {
+    if !settings.plugins.iter().any(PluginHook::sees_the_line) {
+        return;
+    }
+    let denied = [EditorVerb::Read, EditorVerb::Write]
+        .into_iter()
+        .try_for_each(|verb| shell.check(Flag::Editor(verb), "a plugin that is given the line"));
+    if let Err(Break::Error(denied)) = denied {
+        errln!("ral: {}; no plugin is given the line", denied.describe());
+        settings.plugins.retain(|hook| !hook.sees_the_line());
+    }
 }
 
 #[cfg(test)]

@@ -7,15 +7,14 @@
 //! word first; this type hands rustyline the one text to insert, or lists the
 //! winning [`Candidate`]s above the prompt.
 //! Highlighting and ghost text come from plugin buffer-change hooks, which it
-//! dispatches through the engine it holds and records in
-//! [`super::plugin::PluginRuntime`].
+//! dispatches through the engine it holds.
 //!
 //! `Completer` alone may walk `PATH`: `Hinter` and `Highlighter` run on every
 //! keystroke.
 
 use ral_core::carrier::Transport;
 use ral_core::io::ansi;
-use ral_core::shell::runtime::Candidate;
+use ral_core::shell::runtime::{BufferChange, Candidate, Line, Mark, Paint};
 use ral_core::syntax::is_hidden;
 use ral_core::syntax::lexer::lex_open;
 use ral_core::syntax::parser::needs_continuation;
@@ -25,14 +24,16 @@ use rustyline::hint::Hinter;
 use rustyline::validate::{ValidationContext, ValidationResult, Validator};
 use rustyline::{Context, Helper};
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use super::above::listed;
 use super::completion::{self, PathScan};
 use super::cursor;
+use super::highlight_style::escape;
 use super::host::ReplHost;
-use super::plugin::editor::HighlightSpan;
-use super::plugin::{lock, run_buffer_change_hooks, run_complete_hooks};
+use super::plugin::{candidates, marks};
+use crate::protocol::rc::Keymap;
 
 // ── RalHelper ────────────────────────────────────────────────────────────
 
@@ -42,6 +43,24 @@ pub(super) struct RalHelper {
     engine: Arc<dyn Transport>,
     host: Arc<ReplHost>,
     terminal: ral_core::io::terminal::TerminalState,
+    keymap: Keymap,
+    drawn: RefCell<Drawn>,
+}
+
+/// The last line the `buffer-change` hooks saw, and what they drew on it.
+#[derive(Default)]
+struct Drawn {
+    line: Line,
+    marks: Vec<Mark>,
+}
+
+/// `line` split at the byte `pos`.
+pub(super) fn split_at(line: &str, pos: usize) -> Line {
+    let (left, right) = line.split_at(pos);
+    Line {
+        left: left.into(),
+        right: right.into(),
+    }
 }
 
 impl RalHelper {
@@ -49,13 +68,21 @@ impl RalHelper {
         engine: Arc<dyn Transport>,
         host: Arc<ReplHost>,
         terminal: ral_core::io::terminal::TerminalState,
+        keymap: Keymap,
     ) -> Self {
         Self {
             scan: PathScan::default(),
             engine,
             host,
             terminal,
+            keymap,
+            drawn: RefCell::default(),
         }
+    }
+
+    /// Before a read: the hooks see its first line anew.
+    pub(super) fn forget(&mut self) {
+        *self.drawn.get_mut() = Drawn::default();
     }
 }
 
@@ -70,9 +97,10 @@ impl Completer for RalHelper {
         pos: usize,
         _ctx: &Context<'_>,
     ) -> rustyline::Result<(usize, Vec<String>)> {
-        let (start, candidates) = run_complete_hooks(&*self.engine, &self.host, line, pos)
+        let at = split_at(line, pos);
+        let (start, found) = candidates(&*self.engine, &self.host, &at, self.keymap)
             .unwrap_or_else(|| completion::complete(line, pos, &*self.engine, &self.scan));
-        let (shown, texts): (Vec<_>, Vec<_>) = candidates
+        let (shown, texts): (Vec<_>, Vec<_>) = found
             .into_iter()
             .map(
                 |Candidate {
@@ -116,19 +144,43 @@ impl Hinter for RalHelper {
     type Hint = GhostHint;
 
     fn hint(&self, line: &str, pos: usize, _ctx: &Context<'_>) -> Option<GhostHint> {
-        run_buffer_change_hooks(&*self.engine, &self.host, line, pos);
-        lock(&self.host.runtime).hooks.ghost.clone().map(GhostHint)
+        let line = split_at(line, pos);
+        // Not borrowed across the dispatch.
+        let old = {
+            let drawn = self.drawn.borrow();
+            (drawn.line != line).then(|| drawn.line.clone())
+        };
+        if let Some(old) = old {
+            let change = BufferChange {
+                line: line.clone(),
+                old,
+                keymap: self.keymap.name().into(),
+            };
+            let marks = marks(&*self.engine, &self.host, &change);
+            *self.drawn.borrow_mut() = Drawn { line, marks };
+        }
+        self.drawn
+            .borrow()
+            .marks
+            .iter()
+            .rev()
+            .find_map(|mark| match mark {
+                Mark::Ghost(text) if !text.is_empty() => Some(GhostHint(text.clone())),
+                _ => None,
+            })
     }
 }
 
-/// `line` as the terminal is sent it: painted by `spans`, a later over an
-/// earlier, without its hidden characters.  rustyline still measures those, so
-/// the cursor may be off.
-pub(super) fn painted(line: &str, spans: &[HighlightSpan]) -> String {
+/// `line` as the terminal is sent it: painted, a later paint over an earlier,
+/// without its hidden characters.  rustyline still measures those, so the
+/// cursor may be off.
+pub(super) fn painted<'p>(line: &str, paints: impl IntoIterator<Item = &'p Paint>) -> String {
     let len = line.chars().count();
+    let clamp = |n: i64| usize::try_from(n.max(0)).map_or(len, |n| n.min(len));
     let mut escapes: Vec<&str> = vec![""; len];
-    for span in spans {
-        escapes[span.span.clamp_to(len).range()].fill(span.ansi);
+    for paint in paints {
+        let (start, end) = (clamp(paint.start), clamp(paint.end));
+        escapes[start.min(end)..start.max(end)].fill(escape(paint.style));
     }
     let mut out = String::with_capacity(line.len());
     let mut current = "";
@@ -150,20 +202,24 @@ pub(super) fn painted(line: &str, spans: &[HighlightSpan]) -> String {
 
 impl Highlighter for RalHelper {
     fn highlight<'l>(&self, line: &'l str, _pos: usize) -> Cow<'l, str> {
-        let rt = lock(&self.host.runtime);
-        let spans: &[_] = if self.terminal.ui_ansi_ok() {
-            &rt.hooks.highlights
-        } else {
-            &[]
-        };
-        if spans.is_empty() && !line.contains(is_hidden) {
+        let drawn = self.drawn.borrow();
+        let ansi_ok = self.terminal.ui_ansi_ok();
+        let paints: Vec<&Paint> = drawn
+            .marks
+            .iter()
+            .filter_map(|mark| match mark {
+                Mark::Paint(paint) if ansi_ok => Some(paint),
+                Mark::Paint(_) | Mark::Ghost(_) => None,
+            })
+            .collect();
+        if paints.is_empty() && !line.contains(is_hidden) {
             return Cow::Borrowed(line);
         }
-        Cow::Owned(painted(line, spans))
+        Cow::Owned(painted(line, paints))
     }
 
     fn highlight_hint<'h>(&self, hint: &'h str) -> Cow<'h, str> {
-        let shown = painted(hint, &[]);
+        let shown = painted(hint, []);
         Cow::Owned(if self.terminal.ui_ansi_ok() {
             format!("{}{shown}{}", ansi::DIM, ansi::RESET)
         } else {
@@ -172,7 +228,7 @@ impl Highlighter for RalHelper {
     }
 
     /// Every key redraws the line: rustyline otherwise writes a typed
-    /// character as it is, and plugin spans may have moved.
+    /// character as it is, and plugin paints may have moved.
     fn highlight_char(&self, _line: &str, _pos: usize, _kind: CmdKind) -> bool {
         true
     }

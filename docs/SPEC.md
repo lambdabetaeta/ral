@@ -3992,11 +3992,11 @@ shell:  [`chdir, `detach]
 
 `editor` controls the private line-editor interface:
 
-- `` `read `` — inspect editor text, cursor, history, keymaps, parse state, and related state;
-- `` `write `` — change editor text or state and accept input;
-- `` `tui `` — open the editor TUI facility.
+- `` `read `` — read the history and a plugin's state;
+- `` `write `` — write a plugin's state and the clipboard;
+- `` `tui `` — suspend the editor for an interactive command.
 
-An `_ed-*` builtin needs the verb of every operation it performs, checked before its first effect; `_ed-state` needs both `` `read `` and `` `write ``.
+An `_ed-*` builtin needs the verb of every operation it performs, checked before its first effect; `_ed-state` needs both `` `read `` and `` `write ``. `_ed-parse` and `_ed-hyperlink` need none. A plugin's hook that is given the line, on a key, `buffer-change` or `complete`, is installed only in a session with both `` `read `` and `` `write `` (§15.5).
 
 `shell` controls what the body may do to the session itself:
 
@@ -5387,16 +5387,15 @@ such as `watch` and `_ed-*` only where they are actually installed.
 ### 15.5. Plugins
 
 A plugin is a module (§10.3). By convention it exports `plugin`, a function
-from its options to its manifest, and every other top-level name begins with
-`_`, its imports' included, so `plugin` is its one export. A plugin that takes
-no options is `{ |_| … }`. Nothing enforces the convention: ral knows plugins
+from its options to its manifest, or, where it takes no options, the manifest
+itself, and every other top-level name begins with `_`, its imports' included,
+so `plugin` is its one export. Nothing enforces the convention: ral knows plugins
 only through the manifest's type, the hook events, and the rc's `plugins:`.
 
 ```ral
 # hello.ral
-let _change = { |_ev|
-    let text = !{_ed-get}[text]
-    if $[$text != ''] { _ed-ghost ' …' } else { _ed-ghost '' }
+let _change = { |[line: [left: l]]|
+    if $[$l == ''] { [] } else { [`ghost ' …'] }
 }
 
 let plugin = { |options| [
@@ -5407,7 +5406,7 @@ let plugin = { |options| [
         `key [
             key: !{get $options key ctrl-t},
             guard: `always,
-            handler: { |_press| _ed-insert 'hello' },
+            handler: { |[line: l]| [`edit [...$l, left: "$l[left]hello"]] },
         ],
     ],
 ] }
@@ -5423,7 +5422,7 @@ The manifest is a total table (§15.3), so its type is:
 
 Add = `handlers Map(U([String] → Command))
     | `key [key: String, guard: `always | `when String,
-            handler: U([key: String, mode: String] → F ())]
+            handler: U([line: Line, key: String, mode: String, keymap: String] → F [Next])]
     | `buffer-change H | `complete H | `pre-exec H
     | `post-exec H | `chpwd H | `prompt H
 ```
@@ -5431,7 +5430,8 @@ Add = `handlers Map(U([String] → Command))
 `adds:` lists what the plugin adds, each entry tagged: command handlers, a
 keybinding, or a hook on one of the six events. A tag may be listed any number
 of times. An event's handler `H` is `U(P → F R)`, a block of one parameter, its
-event fixing the payload `P` and the result `R` (§15.6). Both keys are written;
+event fixing the payload `P` and the result `R` (§15.6). `Line` and `Next` are
+given there too. Both keys are written;
 a plugin that adds nothing has `adds: []`.
 
 Grades are the only free part of the manifest's type. A handler ending in a
@@ -5452,7 +5452,7 @@ return [
     …,
     plugins: [
         !{$_shipped[zoxide] [:, key: alt-z]},
-        !{$_shipped[autosuggestion] [:]},
+        $_shipped[autosuggestion],
         !{_hello [:]},
     ],
     …,
@@ -5506,8 +5506,10 @@ A failure refuses the whole rc, naming its plugin; no setting, binding or
 plugin is committed, and the shell starts with defaults (§15.3). Otherwise
 the settings, bindings, hooks, and command handlers are committed together.
 The host is told the hooks once, in the answer to the boot run, and refuses
-none. One plugin may be listed twice, say at two keys, unless its command
-handlers then clash. Plugins remain installed for the session. A new plugin
+none. Where the session, after its capability profiles, lacks `editor`
+`` `read `` or `` `write `` (§12.8), the keybindings and the `buffer-change` and
+`complete` hooks are left out, and ral says so. One plugin may be listed twice,
+say at two keys, unless its command handlers then clash. Plugins remain installed for the session. A new plugin
 requires a new session.
 
 Plugin handlers occupy the handler namespace. A lexical or native command with
@@ -5528,20 +5530,37 @@ applies its plugin (§15.5), before anything runs: an unknown event, a wrong
 arity, a read of a payload field that does not exist, and a result of another
 type are static refusals. The recognized hooks are:
 
+The line being edited is passed split at the cursor:
+`Line = [left: String, right: String]`.
+
 | Hook | Payload | Result | Time |
 |---|---|---|---|
-| `buffer-change` | `[old: String]` | `()` | After the text or cursor changes. |
-| `complete` | `[words: [String], current: Int, offset: Int, prefix: String, end: Int]` (§15.7) | `[Candidate]`: a non-empty list claims the word; `[]` passes. | When completions are requested, before the editor's own. |
+| `buffer-change` | `[line: Line, old: Line, keymap: String]` | `[Mark]`, what to draw on the line. | After the text or cursor changes. |
+| `complete` | `[line: Line, at: Command, keymap: String]`, `Command` as `_ed-parse` returns (§15.7) | `[Candidate]`: a non-empty list claims the word; `[]` passes. | When completions are requested, before the editor's own. |
 | `pre-exec` | `[src: String]` | `String`, the line to run. | Before one complete prompt input is evaluated. |
 | `post-exec` | `[src: String, status: Int]` | `()` | After evaluation settles. |
 | `chpwd` | `[old: String, new: String]` | `()` | After an input line that leaves the session working directory changed. |
 | `prompt` | The current prompt, a `String` | `String`, the next prompt. | Before each prompt render. |
 
+`keymap` is the configured keymap, `emacs` or `vi`. `chpwd` hooks are not run
+where either folder's name is not UTF-8, and ral says so.
+
+A `Mark` is `` `ghost String ``, suggestion text shown after the line, or
+`` `paint [start: Int, end: Int, style: Style] ``. A paint covers the characters
+`start` to `end` of the whole line, offsets counting Unicode characters and
+clamped to it. `Style` is one of the tags `` `command ``, `` `builtin ``,
+`` `prelude ``, `` `argument ``, `` `option ``, `` `path-exists ``,
+`` `path-missing ``, `` `string ``, `` `number ``, `` `comment ``, `` `error ``,
+`` `match ``, `` `bracket-1 ``, `` `bracket-2 `` and `` `bracket-3 ``. The marks
+of every hook are taken together, in order: the last non-empty ghost shows, and
+a later paint covers an earlier one.
+
 An event may have any number of hooks, from one plugin or several. They run in
 plugin list order, and within a plugin in `adds:` order. A failed lifecycle
 hook is reported but does not prevent later hooks from running or replace the
-command's status. A fault is attributed `plugin 'name' hook 'event'`, and a
-key handler's `plugin 'name' hook 'key ctrl-t'`.
+command's status. A fault, a timeout, a stop, or an `exit`, which ends no
+session from a hook, is attributed `plugin 'name' hook 'event'`, and a key
+handler's `plugin 'name' hook 'key ctrl-t'`.
 
 The `prompt` hook is a string transformer, run like the session prompt
 (§15.3): its writes are captured, so they never reach the terminal. Prompt
@@ -5556,29 +5575,45 @@ it was, so no hook can stop every line. A line is refused by rewriting it to a
 failing one, such as `"fail 'refused'"`; its exit code reaches `post-exec`
 through the ordinary evaluation. `post-exec`'s `src` is the line that ran.
 
-`complete` receives the same record as `_ed-parse` (§15.7). If the full buffer
-fails to lex under the editor's rules, no `complete` hook runs. A `Candidate`
-is the closed record `[replacement: String, display: String]`: `replacement`
-is source text to insert, and `display` is shown in the menu. The first hook
-in order to return a non-empty list claims the word: its
-candidates are offered unfiltered, and no later hook runs. A chosen candidate
-replaces the text from `offset` up to the cursor, not up to `end`. An empty
-list, or a failed hook, passes to the next hook and finally to the editor's
-own completion. The hook runs aside: its writes to the buffer, ghost text,
-and highlights are discarded.
+If the full line fails to lex under the editor's rules, no `complete` hook
+runs. A `Candidate` is the closed record
+`[replacement: String, display: String]`: `replacement` is source text to
+insert, and `display` is shown in the menu. The first hook in order to return a
+non-empty list claims the word: its candidates are offered unfiltered, and no
+later hook runs. A chosen candidate replaces the current word from its start up
+to the cursor, leaving what is to the right.
 
 `buffer-change` and `complete` run on the editing path, so ral protects the
 session from a persistently bad handler, braking each such hook on its own.
 Three failures in a row, an invocation that exceeds its budget (100
 milliseconds for `buffer-change`, 500 for `complete`) being one, turn the hook
-off for the rest of the session and print a notice. Any other ending starts the
-count again.
+off for the rest of the session and print a notice. A stop is a failure; a
+success starts the count again. Both hooks run aside, so nothing they do flows
+back into the session, and what they or a `prompt` hook print is dropped.
 
-A keybinding handler receives `[key: String, mode: String]`: the binding's key
-notation, and the editor's input mode at the press, `insert`, `command`, or
-`replace` (`insert` throughout emacs). It returns `()`, and is checked against
-this type with the rest of the manifest. A hook reads the editor only through
-the `_ed-*` builtins.
+A keybinding handler receives `[line: Line, key: String, mode: String,
+keymap: String]`: the line at the press, the binding's key notation, the
+editor's input mode, `insert`, `command`, or `replace` (`insert` throughout
+emacs), and the keymap. It returns `[Next]`, what the session does next, in
+order:
+
+```text
+Next = `run String | `edit Line | `say String
+```
+
+- `` `run src `` runs `src` as an input line: it is shown after the prompt,
+  recorded in history, and passed through `pre-exec` and `post-exec`.
+- `` `edit line `` opens the editor on `line`.
+- `` `say text `` prints `text` above the prompt. Those directly behind an
+  `` `edit `` are printed above the line it opens.
+
+A list with no `` `run `` and no `` `edit ``, `[]` among them, gives the line
+back as it was. The session holds one queue of these; a new list goes in front
+of it. A failed `` `run `` does not stop what follows. A Ctrl-C that stops a
+line drops every queued `` `run `` and keeps the rest. A handler that fails or
+is stopped leaves the line as it was, and its fault is printed; its other
+effects stay. What a worker prints while a key's handler runs lands above the
+next prompt.
 
 A key notation is one or more chords separated by spaces:
 
@@ -5624,61 +5659,47 @@ facilities and do not depend on raw-mode editing.
 
 ### 15.7. The editor plugin interface
 
-The `_ed-*` builtins are installed only by the interactive `ral` host and are
-hidden from `help`. Except for the pure `_ed-hyperlink` formatter, they require
-the corresponding `editor.read`, `editor.write`, or `editor.tui` authority.
-Those that read or change the buffer, search history, parse, or set ghost text
-and highlights also require an editor context, which only a `buffer-change`
-hook, a `complete` hook, or a keybinding handler carries; calling one from any
-other hook (`pre-exec`, `post-exec`, `chpwd`, `prompt`) or at an ordinary
-prompt is an error. `_ed-state` works in every plugin hook and nowhere else.
-`_ed-tui` needs the terminal (below); `_ed-clipboard` and `_ed-hyperlink` need
-neither.
-
-Cursor and span offsets count Unicode characters, not UTF-8 bytes.
+The `_ed-*` builtins are what a plugin asks of its session beyond what its
+handler is passed. They are installed only by the interactive `ral` host and are
+hidden from `help`. Each needs the `editor` verbs of §12.8. `_ed-state` works in
+a plugin's hook and nowhere else, `_ed-tui` where the run holds the terminal
+(below), and the rest anywhere in the interactive shell.
 
 | Builtin | Contract |
 |---|---|
-| `_ed-get` | Return `[text, cursor, keymap]`; `keymap` is `emacs` or `vi`, the configured keymap. The text left of the cursor is `slice $st[text] 0 $st[cursor]`. |
-| `_ed-set [text: `keep\|`set Str, cursor: `keep\|`set Int]` | Replace `text` and/or `cursor`; `` `keep `` leaves a field unchanged and an out-of-range cursor is clamped. |
-| `_ed-set-lbuffer text` | Replace text left of the cursor, preserving the right side. |
-| `_ed-insert text` | Insert at the cursor and advance past the insertion. |
-| `_ed-push` | Save the current buffer on a stack and clear it for another command. |
-| `_ed-accept` | Execute the resulting buffer immediately when the handler returns. |
 | `_ed-history prefix limit` | Return the history that starts with `prefix`, most recent first and once each; zero means no limit. |
-| `_ed-parse` | Return `[words, current, offset, prefix, end]` for the simple command at the cursor, as described below. |
-| `_ed-ghost text` | Set suggestion text; an empty string clears it. |
-| `_ed-highlight spans` | Replace highlight spans of shape `[start, end, style]`; an empty list clears them. |
-| `_ed-state default updater` | Read, transform, store, and return one persistent cell belonging to the plugin, by its name. |
+| `_ed-parse line` | Return `[words, current, prefix, before, word]` for the simple command around the cursor of a `Line`, as described below. |
+| `_ed-state default updater` | Read, transform, store, and return one persistent cell, that of the plugin's place in `plugins:`. |
 | `_ed-tui block` | Suspend the editor, run the block, and return `[output: String, status: Int]`. |
 | `_ed-clipboard text` | Copy `text` to the system clipboard, natively when local, else by OSC 52; return whether all of it landed. |
 | `_ed-hyperlink uri text` | Return an OSC 8 hyperlink where supported, otherwise return plain `text`. |
 
+Every hook of one entry of `plugins:` shares one cell; two entries have two,
+even of one plugin or one name. `default` is what the first call starts from.
+The cell holds first-order data, and each call admits it against the type it
+uses it at before `updater` runs (§5.1).
+
 `_ed-parse` uses the lexer, admitting open strings and groups without adding
 closing characters or tokens. The simple command is bounded by `|`, `?`, `;`,
 newline and brace tokens. `words` contains its word texts. `current` is the
-zero-based index of the first word whose source span satisfies
-`offset <= cursor <= end`. The span starts at `offset` and ends just before
-`end`, including any written quote delimiters. If no word touches the cursor,
-`words` includes an inserted empty word at `current`, with `offset` and `end`
-both equal to the cursor and an empty `prefix`.
+zero-based index of the first word the cursor lies in or touches. `before` is
+the source up to that word, and `word`, a `Line`, is that word as written,
+quote delimiters included, split at the cursor. If no word touches the cursor,
+`words` includes an inserted empty word at `current`, `before` is the source up
+to the cursor, and `word` and `prefix` are empty.
 
 On a selected word, `prefix` is the text of the last word token lexed from
-the text left of the cursor if that token starts at `offset`; otherwise it
-is empty. At buffer end it is the selected word's full text. Word texts and
-prefixes omit the quote delimiters: single and hash quotes give literal
-contents; double quotes keep the written spelling of escapes and splices,
-without unescaping or evaluation. At the start of a quoted word its prefix
-is empty; at the end of a closed quoted word it is the full body.
+the text left of the cursor if that token starts where the word does; otherwise
+it is empty. At the end of the line it is the selected word's full text. Word
+texts and prefixes omit the quote delimiters: single and hash quotes give
+literal contents; double quotes keep the written spelling of escapes and
+splices, without unescaping or evaluation. At the start of a quoted word its
+prefix is empty; at the end of a closed quoted word it is the full body.
 
 A lexical fault in just the text left of the cursor gives an empty `prefix`
-but does not invalidate the record. A lexical fault in the full buffer (such
-as an invalid escape or unfinished `$(…)`) gives empty `words` and `prefix`
-and zero `current`, `offset`, and `end`.
-
-`_ed-push` and `_ed-accept` may be combined to preserve the current input while
-running a generated command. Ghost text and highlights are display state; they
-do not become part of the input buffer.
+but does not invalidate the record. A lexical fault in the full line (such
+as an invalid escape or unfinished `$(…)`) gives empty `words`, `prefix`,
+`before` and `word`, and zero `current`.
 
 `_ed-tui : ∀α ν. {Command[ν] α} -> Returns [output: String, status: Int]` runs the body with its
 standard output captured while allowing an interactive child to use the
@@ -5686,12 +5707,13 @@ terminal. The body's value is ignored; the captured bytes are decoded as text,
 lossily after removing exactly one trailing LF or CRLF, and supply `output`.
 A lone CR and any preceding terminator remain. A body failure
 is returned as data in `output` and `status` rather than raised. `_ed-tui`
-opens only from a keybinding handler, the run that holds the terminal; from any
-other hook, and nested inside another `_ed-tui`, it is reported as status 1.
+opens only in a run holding the terminal: a keybinding handler, or an input
+line, its command handlers included. In any other hook, and nested inside
+another `_ed-tui`, it is reported as status 1.
 
 Terminal presentation remains capability-dependent. Clipboard emission may
 return `false`; hyperlink formatting may return plain text; colour, ghost text,
-and highlights may be suppressed by the selected surface or terminal. These
+and paints may be suppressed by the selected surface or terminal. These
 fallbacks do not change language evaluation.
 
 ### 15.8. Host and platform limits

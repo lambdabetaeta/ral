@@ -11,7 +11,7 @@ use super::{Frontend, Read, failed};
 pub(in crate::repl) struct MinimalFrontend;
 
 impl Frontend for MinimalFrontend {
-    fn read(&mut self, prompt: &PromptText) -> Read {
+    fn read(&mut self, prompt: &PromptText, _: bool) -> Read {
         read(prompt.shown()).unwrap_or_else(|e| failed(&e))
     }
 }

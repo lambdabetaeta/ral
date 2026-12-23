@@ -20,8 +20,7 @@ use std::sync::Arc;
 
 use super::exec::{Step, step};
 use super::frontend::{Frontend, Read};
-use super::host::{Outcome, ReplHost, hook_run, teardown_notice};
-use super::plugin::flush_pending_messages;
+use super::host::{ReplHost, hook_run, teardown_notice};
 use super::prompt::{render as render_prompt, write_terminal_title};
 use crate::engine::ENGINE_DEFINITIONS;
 use crate::protocol::STARTUP_HOOK;
@@ -49,6 +48,8 @@ pub(super) struct Session {
     /// Whether the rc registered a `prompt` hook.
     rc_prompt: bool,
     frontend: Box<dyn Frontend>,
+    /// Whether the last line was stopped before its end.
+    interrupted: bool,
     terminal: TerminalState,
     /// Exit status to return when the loop ends.  Set by `exit` inside
     /// the evaluator; otherwise stays 0 on a clean EOF.
@@ -93,7 +94,7 @@ impl Session {
                 ExitCode::from(2)
             })?,
         };
-        let (report, _) = host.dispatch(&*transport, hook_run(boot.program(), None), None);
+        let report = host.dispatch(&*transport, hook_run(boot.program(), None));
         let mut settings = settle(report).map_err(ExitCode::from)?;
         host.install(std::mem::take(&mut settings.plugins));
         if let Some(surface) = opts.surface {
@@ -101,10 +102,7 @@ impl Session {
         }
         if settings.startup {
             let startup = ral_core::HookName::session(STARTUP_HOOK);
-            if let Outcome::Faulted(fault) | Outcome::Walled(fault) | Outcome::Stopped(fault) = host
-                .run_hook(&*transport, startup, vec![], None, None)
-                .outcome
-            {
+            if let Err(fault) = host.run_hook(&*transport, &startup, vec![]) {
                 errln!("{fault}");
             }
         }
@@ -125,6 +123,7 @@ impl Session {
             theme: settings.theme,
             rc_prompt: settings.prompt,
             frontend,
+            interrupted: false,
             terminal,
             exit_code: 0,
             _claim: claim,
@@ -163,10 +162,9 @@ impl Session {
         self.host.announce_settled(t);
         let prompt = render_prompt(t, &self.host, self.rc_prompt);
 
-        let read = self.frontend.read(&prompt);
-        // The one boundary at which deferred plugin diagnostics land: the
-        // editor has already erased whatever it drew.
-        flush_pending_messages(&self.host.runtime);
+        let read = self
+            .frontend
+            .read(&prompt, std::mem::take(&mut self.interrupted));
         if let Ok(Some(code)) = t.session_ended() {
             self.exit_code = code;
             return Flow::Break;
@@ -196,6 +194,10 @@ impl Session {
     fn eval(&mut self, trimmed: &str) -> Flow {
         match step(trimmed, &*self.transport, &self.host, &self.theme) {
             Step::Continue => Flow::Continue,
+            Step::Interrupted => {
+                self.interrupted = true;
+                Flow::Continue
+            }
             Step::Exit(c) => {
                 self.exit_code = c;
                 Flow::Break
@@ -213,7 +215,6 @@ impl Drop for Session {
     /// drops.  Naming never gates or delays the exit it announces.
     fn drop(&mut self) {
         let workers = self.transport.workers().unwrap_or_default();
-        flush_pending_messages(&self.host.runtime);
         if let Some(notice) = teardown_notice(&workers) {
             errln!("{notice}");
         }

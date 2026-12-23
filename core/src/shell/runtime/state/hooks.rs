@@ -73,6 +73,14 @@ impl DefaultPolicy {
         }
     }
 
+    /// As [`Self::denied`], its output captured and never written.
+    pub const fn captured() -> Self {
+        Self {
+            io: RunIo::Capture,
+            ..Self::denied()
+        }
+    }
+
     pub const fn prompt() -> Self {
         Self {
             io: RunIo::Prompt,

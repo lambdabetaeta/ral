@@ -54,6 +54,7 @@ macro_rules! adds {
             within: &[
                 ("handlers", Reason::Collection(Collection::Handlers)),
                 ("key", Reason::Keybinding),
+                $(($label, Reason::Payload(&ADDS))),+
             ],
         };
     };
@@ -117,16 +118,16 @@ mod tests {
                     "`post-exce { |ev| echo }",
                 ),
                 (
-                    &rc("[`key [key: alt-q, handler: { |e| return () }]]"),
+                    &rc("[`key [key: alt-q, handler: { |e| [] }]]"),
                     "T0021",
                     "every binding states its guard",
-                    "`key [key: alt-q, handler: { |e| return () }]",
+                    "`key [key: alt-q, handler: { |e| [] }]",
                 ),
                 (
-                    &rc("[`key [key: alt-q, guard: `always, handler: { |e| return 1 }]]"),
+                    &rc("[`key [key: alt-q, guard: `always, handler: { |e| 1 }]]"),
                     "T0011",
-                    "returning `()`",
-                    "`key [key: alt-q, guard: `always, handler: { |e| return 1 }]",
+                    "what the session does next",
+                    "`key [key: alt-q, guard: `always, handler: { |e| 1 }]",
                 ),
                 (
                     &rc("[`handlers [:, x: { |a| return 1 }]]"),
@@ -140,13 +141,19 @@ mod tests {
                     "`handlers:` is a map",
                     "`handlers [x: { |a| echo }]",
                 ),
+                (
+                    &rc("[`buffer-change { |_| [`paint [start: 0, end: 1, style: `coment]] }]"),
+                    "T0020",
+                    "comment",
+                    "`buffer-change { |_| [`paint [start: 0, end: 1, style: `coment]] }",
+                ),
             ],
         );
         accepts(
             file,
             &[&rc(
                 "[`post-exec { |ev| echo $ev[src] $[$ev[status] + 1] }, `pre-exec { |ev| return $ev[src] }, \
-                 `handlers [:, x: { |a| echo }], `key [key: a, guard: `when '\\S$', handler: { |p| echo $p[key] $p[mode] }]]",
+                 `handlers [:, x: { |a| echo }], `key [key: a, guard: `when '\\S$', handler: { |p| [`say \"$p[key] $p[mode] $p[keymap]\", `edit [...$p[line], left: 'x']] }]]",
             )],
         );
     }

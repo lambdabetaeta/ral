@@ -11,25 +11,23 @@ use ral_core::data::FOValue;
 use ral_core::io::terminal::{self, TerminalState};
 use ral_core::io::without_terminator;
 use ral_core::outln;
-use ral_core::shell::runtime::HookName;
+use ral_core::shell::runtime::{HookName, KeyPress, Line, Next};
 use ral_core::sync::LockExt as _;
-use ral_core::text::char_to_byte;
 use rustyline::Editor;
 use rustyline::config::{BellStyle, Builder, ColorMode, CompletionType, Configurer as _, EditMode};
 use rustyline::error::ReadlineError;
 use rustyline::history::MemHistory;
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use super::super::complete::{RalHelper, painted};
 use super::super::cursor::{erase_drawn, partial_line_marker};
-use super::super::host::{Outcome, ReplHost};
-use super::super::keybinding::{KeybindingOutcome, dispatch_keybinding};
-use super::super::plugin::{lock, reset_editor_hooks};
+use super::super::host::ReplHost;
 use super::super::prompt::PromptText;
-use super::{EditBuffer, Frontend, Read, failed};
+use super::{Frontend, Read, failed};
 use crate::protocol::EDITOR_HOOK;
 use crate::protocol::rc::Keymap;
-use keys::Pressed;
+use keys::{Key, Pressed};
 
 impl From<Keymap> for EditMode {
     fn from(keymap: Keymap) -> Self {
@@ -47,6 +45,8 @@ pub(in crate::repl) struct RustylineFrontend {
     keymap: Keymap,
     /// The key that ended the read in flight, if one did.
     pressed: Arc<Mutex<Option<Pressed>>>,
+    /// What the keys pressed so far have asked for, soonest first.
+    queue: VecDeque<Next>,
     #[cfg(unix)]
     wake: wake::Wake,
 }
@@ -82,7 +82,12 @@ impl RustylineFrontend {
         // bind once.
         let pressed = Arc::default();
         keys::bind(&mut rl, &host, &pressed);
-        rl.set_helper(Some(RalHelper::new(engine.clone(), host.clone(), terminal)));
+        rl.set_helper(Some(RalHelper::new(
+            engine.clone(),
+            host.clone(),
+            terminal,
+            keymap,
+        )));
         for entry in host.history.lock_ignore_poison().entries() {
             rl.add_history_entry(entry)?;
         }
@@ -93,103 +98,151 @@ impl RustylineFrontend {
             host,
             keymap,
             pressed,
+            queue: VecDeque::new(),
             #[cfg(unix)]
             wake: wake::Wake::new(),
         })
     }
 
-    /// One read, of the buffer on top of the stack if there is one.
-    fn edit(&mut self, prompt: &PromptText) -> rustyline::Result<String> {
-        reset_editor_hooks(&self.host.runtime, self.keymap);
-        let buffer = lock(&self.host.runtime)
-            .keybindings
-            .buffers
-            .pop()
-            .unwrap_or_default();
-        // `EditBuffer.cursor` counts characters; rustyline splits by byte.
-        let split = char_to_byte(&buffer.text, buffer.cursor);
-        let initial = buffer.text.split_at(split);
-        let prompt = (prompt.raw(), prompt.shown());
-        let read = || self.rl.readline_with_initial(&prompt, initial);
-        #[cfg(unix)]
-        let read = || self.wake.reading(read);
-        self.host.above.reading(read)
-    }
-
-    /// `text` as the external editor leaves it; as it was, if that fails.
-    fn edit_outside(&self, text: String, cursor: usize) -> EditBuffer {
-        let hook = HookName::session(EDITOR_HOOK);
-        let args = vec![FOValue::String {
-            value: text.clone(),
-        }];
-        let result = self.host.run_hook(&*self.engine, hook, args, None, None);
-        let reason = match result.outcome {
-            Outcome::Settled(FOValue::String { mut value }) => {
-                // The newline an editor ends its file with.
-                value.truncate(without_terminator(value.as_bytes()).len());
-                return EditBuffer {
-                    cursor: value.chars().count(),
-                    text: value,
-                };
-            }
-            Outcome::Faulted(why) | Outcome::Walled(why) | Outcome::Stopped(why) => why,
-            Outcome::Exited => "the editor hook exited without returning a buffer".into(),
-            Outcome::Settled(_) => "the editor hook did not return text".into(),
-        };
-        terminal::cmd_error("external editor", &reason);
-        EditBuffer {
-            cursor: text[..cursor].chars().count(),
-            text,
+    /// Print what the queue says before anything else.
+    fn say(&mut self) {
+        while let Some(Next::Say(text)) = self.queue.front() {
+            outln!("{text}");
+            self.queue.pop_front();
         }
     }
 
-    /// Prompt again, with `buffer` to edit.
-    fn edit_on(&self, buffer: EditBuffer) -> Read {
-        lock(&self.host.runtime).keybindings.buffers.push(buffer);
-        Read::Again
+    /// Edit `line`, then act on the key that ended the read, if one did.
+    fn edit(&mut self, prompt: &PromptText, line: &Line) -> Read {
+        if let Some(helper) = self.rl.helper_mut() {
+            helper.forget();
+        }
+        let config = self.rl.config_mut().clone();
+        let shown = (prompt.raw(), prompt.shown());
+        let initial = (line.left.as_str(), line.right.as_str());
+        let read = || self.rl.readline_with_initial(&shown, initial);
+        #[cfg(unix)]
+        let read = || self.wake.reading(read);
+        self.host.above.reading(read, |read| {
+            let pressed = self.pressed.lock_ignore_poison().take();
+            let text = match read {
+                Ok(text) => text,
+                Err(ReadlineError::Eof) => return Read::End(0),
+                // A signal that cuts a second key short comes as a `Signal`.
+                Err(ReadlineError::Interrupted | ReadlineError::Signal(_)) => return Read::Again,
+                Err(ReadlineError::Io(e)) => return failed(&e),
+                #[cfg(unix)]
+                Err(ReadlineError::Errno(e)) => return failed(&e.into()),
+                Err(e) => return failed(&std::io::Error::other(e)),
+            };
+            // A key submits via `AcceptLine`, so `text` is what stands drawn.
+            let Some(Pressed { line, key }) = pressed else {
+                return Read::Line(text);
+            };
+            let next = match key {
+                Key::ExternalEditor => {
+                    // Before the editor runs, which may print.
+                    erase_drawn(prompt.raw(), &text, &config);
+                    vec![Next::Edit(edit_outside(&*self.engine, &self.host, line))]
+                }
+                Key::Plugin { hook, mode } => {
+                    let next =
+                        dispatch_key(&*self.engine, &self.host, hook, mode, self.keymap, &line);
+                    // After the handler, whose TUI stands under the line.
+                    erase_drawn(prompt.raw(), &text, &config);
+                    let next = next.unwrap_or_else(|fault| {
+                        self.host.above.print(fault + "\n");
+                        Vec::new()
+                    });
+                    kept(next, line)
+                }
+            };
+            for next in next.into_iter().rev() {
+                self.queue.push_front(next);
+            }
+            Read::Again
+        })
     }
 }
 
+/// The handler of the key at `hook`, on `line`.
+fn dispatch_key(
+    t: &dyn Transport,
+    host: &ReplHost,
+    hook: usize,
+    mode: &str,
+    keymap: Keymap,
+    line: &Line,
+) -> Result<Vec<Next>, String> {
+    let hook = host.plugins().at(hook);
+    let press = KeyPress {
+        line: line.clone(),
+        key: hook.key().expect("a key claimed it").key.clone(),
+        mode: mode.into(),
+        keymap: keymap.name().into(),
+    };
+    host.fire(t, hook, press, None)
+}
+
+/// What a key asked for; a list that asks for no line gives `line` back.
+fn kept(mut next: Vec<Next>, line: Line) -> Vec<Next> {
+    if !next
+        .iter()
+        .any(|next| matches!(next, Next::Run(_) | Next::Edit(_)))
+    {
+        next.push(Next::Edit(line));
+    }
+    next
+}
+
+/// `line` as the external editor leaves it; as it was, if that fails.
+fn edit_outside(t: &dyn Transport, host: &ReplHost, line: Line) -> Line {
+    let hook = HookName::session(EDITOR_HOOK);
+    let args = vec![FOValue::String {
+        value: format!("{}{}", line.left, line.right),
+    }];
+    let reason = match host.run_hook(t, &hook, args) {
+        Ok(FOValue::String { mut value }) => {
+            // The newline an editor ends its file with.
+            value.truncate(without_terminator(value.as_bytes()).len());
+            return Line {
+                left: value,
+                right: String::new(),
+            };
+        }
+        Ok(_) => "the editor hook did not return text".into(),
+        Err(why) => why,
+    };
+    terminal::cmd_error("external editor", &reason);
+    line
+}
+
 impl Frontend for RustylineFrontend {
-    fn read(&mut self, prompt: &PromptText) -> Read {
+    fn read(&mut self, prompt: &PromptText, interrupted: bool) -> Read {
+        if interrupted {
+            self.queue.retain(|next| !matches!(next, Next::Run(_)));
+        }
         partial_line_marker();
-        let read = self.edit(prompt);
-        let pressed = self.pressed.lock_ignore_poison().take();
-        let text = match read {
-            Ok(text) => text,
-            Err(ReadlineError::Eof) => return Read::End(0),
-            // A signal that cuts a second key short comes as a `Signal`.
-            Err(ReadlineError::Interrupted | ReadlineError::Signal(_)) => return Read::Again,
-            Err(ReadlineError::Io(e)) => return failed(&e),
-            #[cfg(unix)]
-            Err(ReadlineError::Errno(e)) => return failed(&e.into()),
-            Err(e) => return failed(&std::io::Error::other(e)),
-        };
-        // A key submits via `AcceptLine`, so it sees the full buffer.
-        let line = match pressed {
-            None => text,
-            Some(Pressed::ExternalEditor { cursor }) => {
-                // Before the editor runs, which may print.
-                erase_drawn(prompt.raw(), &text, self.rl.config_mut());
-                return self.edit_on(self.edit_outside(text, cursor));
+        self.say();
+        let read = match self.queue.pop_front() {
+            Some(Next::Run(line)) => {
+                // What runs is what stands on the screen.
+                outln!("{}{}", prompt.shown(), painted(&line, []));
+                Read::Line(line)
             }
-            Some(Pressed::Plugin(key)) => {
-                let outcome =
-                    dispatch_keybinding(&key, &text, &*self.engine, &self.host, self.keymap);
-                erase_drawn(prompt.raw(), &text, self.rl.config_mut());
-                match outcome {
-                    KeybindingOutcome::Accept(line) => {
-                        // What runs is what stands on the screen.
-                        outln!("{}{}", prompt.shown(), painted(&line, &[]));
-                        line
-                    }
-                    KeybindingOutcome::Edit(text, cursor) => {
-                        return self.edit_on(EditBuffer { text, cursor });
-                    }
-                }
+            next => {
+                // What is said behind an edit stands above the line it opens.
+                self.say();
+                let line = match next {
+                    Some(Next::Edit(line)) => line,
+                    _ => Line::default(),
+                };
+                self.edit(prompt, &line)
             }
         };
-        let _ = self.rl.add_history_entry(line.trim());
-        Read::Line(line)
+        if let Read::Line(line) = &read {
+            let _ = self.rl.add_history_entry(line.trim());
+        }
+        read
     }
 }

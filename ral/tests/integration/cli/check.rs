@@ -11,13 +11,13 @@ fn report(out: &Output) -> Value {
 /// A batch session has no editor builtins: the name is a command's in both.
 #[test]
 fn an_editor_builtin_is_an_external_in_batch() {
-    let script = r#"_ed-insert "hi" | from-json"#;
+    let script = r#"_ed-history "hi" 1 | from-json"#;
     let checked = ral(&["--check", "-c", script]);
     assert_eq!(checked.status, 0, "{checked:?}");
     let ran = ral(&["-c", script]);
     assert_eq!(ran.status, 127, "{ran:?}");
     assert!(
-        ran.stderr.contains("_ed-insert: command not found"),
+        ran.stderr.contains("_ed-history: command not found"),
         "{ran:?}"
     );
 }

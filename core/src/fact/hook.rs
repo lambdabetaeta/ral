@@ -22,8 +22,9 @@ pub trait EventPayload: HookPayload {
 macro_rules! hook_events {
     ($then:ident) => {
         $then! {
-            BufferChange($crate::fact::BufferChange) -> (): "buffer-change",
-            Complete($crate::fact::CommandAt)
+            BufferChange($crate::fact::BufferChange)
+                -> ::std::vec::Vec<$crate::fact::Mark>: "buffer-change",
+            Complete($crate::fact::Completion)
                 -> ::std::vec::Vec<$crate::fact::Candidate>: "complete",
             PreExec($crate::fact::PreExec) -> ::std::string::String: "pre-exec",
             PostExec($crate::fact::PostExec) -> (): "post-exec",
@@ -56,23 +57,95 @@ macro_rules! hook_event_enum {
 hook_events!(hook_event_enum);
 label!(typed HookEvent);
 
-#[derive(Clone, Debug)]
-pub struct BufferChange {
-    pub old: String,
+/// The line under edit, split at the cursor.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Line {
+    pub left: String,
+    pub right: String,
 }
 
-record!(typed BufferChange { old: "old" });
+record!(typed Line {
+    left: "left",
+    right: "right",
+});
 
-/// `words[current]` spans source characters `offset..end`, including any written
-/// quote fences. `prefix` is its lexer-derived text up to the cursor. Empty
-/// `words` means the buffer did not lex.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
+pub struct BufferChange {
+    pub line: Line,
+    pub old: Line,
+    pub keymap: String,
+}
+
+record!(typed BufferChange {
+    line: "line",
+    old: "old",
+    keymap: "keymap",
+});
+
+/// What a `buffer-change` hook draws on the line; the last ghost shows, and a
+/// later paint covers an earlier one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mark {
+    Ghost(String),
+    Paint(Paint),
+}
+
+variant!(typed Mark {
+    Ghost(String): "ghost",
+    Paint(Paint): "paint",
+});
+
+/// The characters `start..end` of the line, clamped to it, in a style.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Paint {
+    pub start: i64,
+    pub end: i64,
+    pub style: Style,
+}
+
+record!(typed Paint {
+    start: "start",
+    end: "end",
+    style: "style",
+});
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "kebab-case")]
+pub enum Style {
+    Command,
+    Builtin,
+    Prelude,
+    Argument,
+    Option,
+    PathExists,
+    PathMissing,
+    String,
+    Number,
+    Comment,
+    Error,
+    Match,
+    #[strum(serialize = "bracket-1")]
+    Bracket1,
+    #[strum(serialize = "bracket-2")]
+    Bracket2,
+    #[strum(serialize = "bracket-3")]
+    Bracket3,
+}
+
+label!(typed Style);
+
+/// The simple command around the cursor.
+///
+/// `word` is `words[current]` as written, quote fences included, split at the
+/// cursor; `before` is the source up to it, and `prefix` its lexer-derived text
+/// up to the cursor.  Empty `words` means the line did not lex.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CommandAt {
     pub words: Vec<String>,
     pub current: usize,
-    pub offset: usize,
     pub prefix: String,
-    pub end: usize,
+    pub before: String,
+    pub word: Line,
 }
 
 impl Datum for CommandAt {
@@ -80,20 +153,20 @@ impl Datum for CommandAt {
         record_map(vec![
             ("words".into(), self.words.encode()),
             ("current".into(), UnsignedInt(self.current).encode()),
-            ("offset".into(), UnsignedInt(self.offset).encode()),
             ("prefix".into(), self.prefix.encode()),
-            ("end".into(), UnsignedInt(self.end).encode()),
+            ("before".into(), self.before.encode()),
+            ("word".into(), self.word.encode()),
         ])
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        exact_keys(v, &["words", "current", "offset", "prefix", "end"])?;
+        exact_keys(v, &["words", "current", "prefix", "before", "word"])?;
         Ok(Self {
             words: field(v, "words")?,
             current: field::<UnsignedInt<usize>>(v, "current")?.0,
-            offset: field::<UnsignedInt<usize>>(v, "offset")?.0,
             prefix: field(v, "prefix")?,
-            end: field::<UnsignedInt<usize>>(v, "end")?.0,
+            before: field(v, "before")?,
+            word: field(v, "word")?,
         })
     }
 }
@@ -103,12 +176,25 @@ impl Typed for CommandAt {
         crate::memoized_ty!(closed_record(&[
             ("words", Vec::<String>::ty()),
             ("current", UnsignedInt::<usize>::ty()),
-            ("offset", UnsignedInt::<usize>::ty()),
             ("prefix", String::ty()),
-            ("end", UnsignedInt::<usize>::ty()),
+            ("before", String::ty()),
+            ("word", Line::ty()),
         ]))
     }
 }
+
+#[derive(Clone, Debug)]
+pub struct Completion {
+    pub line: Line,
+    pub at: CommandAt,
+    pub keymap: String,
+}
+
+record!(typed Completion {
+    line: "line",
+    at: "at",
+    keymap: "keymap",
+});
 
 /// A path candidate's `replacement` is source-quoted; a directory's `display` ends in `/`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,19 +237,39 @@ record!(typed Chpwd {
     new: "new",
 });
 
+/// `mode` is the editor's input mode at the press: `insert`, `command` or
+/// `replace`.
 #[derive(Clone, Debug)]
 pub struct KeyPress {
+    pub line: Line,
     pub key: String,
     pub mode: String,
+    pub keymap: String,
 }
 
 record!(typed KeyPress {
+    line: "line",
     key: "key",
     mode: "mode",
+    keymap: "keymap",
+});
+
+/// One thing the session does after a key press, in the order returned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Next {
+    Run(String),
+    Edit(Line),
+    Say(String),
+}
+
+variant!(typed Next {
+    Run(String): "run",
+    Edit(Line): "edit",
+    Say(String): "say",
 });
 
 impl HookPayload for KeyPress {
-    type Result = ();
+    type Result = Vec<Next>;
 }
 
 /// Where a binding claims its key: always, or only where the regex matches
@@ -184,27 +290,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn command_offsets_are_written_ints() {
+    fn the_current_word_is_a_written_int() {
         let at = CommandAt {
             words: vec!["ls".into(), "dir".into()],
             current: 1,
-            offset: 3,
-            prefix: "di".into(),
-            end: 6,
+            ..CommandAt::default()
         };
-        let record = |offset: FOValue| {
-            record_map(vec![
-                ("words".into(), at.words.clone().encode()),
-                ("current".into(), 1_i64.encode()),
-                ("offset".into(), offset),
-                ("prefix".into(), at.prefix.clone().encode()),
-                ("end".into(), 6_i64.encode()),
-            ])
+        let mut wire = at.clone().encode();
+        assert_eq!(wire.field("current"), Some(&1_i64.encode()));
+        assert_eq!(CommandAt::decode(&wire), Ok(at));
+        let FOValue::Map { entries } = &mut wire else {
+            panic!("a record")
         };
-        assert_eq!(at.clone().encode(), record(3_i64.encode()));
-        let decoded = CommandAt::decode(&at.clone().encode()).unwrap();
-        assert_eq!(format!("{decoded:?}"), format!("{at:?}"));
-        let refused = CommandAt::decode(&record((-1_i64).encode())).unwrap_err();
-        assert_eq!(refused.path, crate::test_helper::steps("offset"));
+        let (_, current) = entries
+            .iter_mut()
+            .find(|(key, _)| key == "current")
+            .expect("a field");
+        *current = (-1_i64).encode();
+        let refused = CommandAt::decode(&wire).unwrap_err();
+        assert_eq!(refused.path, crate::test_helper::steps("current"));
     }
 }

@@ -31,6 +31,9 @@ struct Lines {
     waiting: VecDeque<String>,
     /// Whether a printer takes from `waiting`: without one nothing joins it.
     attached: bool,
+    /// Whether what a read gave is being acted on, the drawn line still up:
+    /// the printer takes nothing.
+    acting: bool,
     /// The thread that reads, which alone holds the terminal and never waits.
     reader: Option<ThreadId>,
     bare: Box<dyn Write + Send>,
@@ -58,6 +61,7 @@ impl Above {
             lines: Mutex::new(Lines {
                 waiting: VecDeque::new(),
                 attached: false,
+                acting: false,
                 reader: None,
                 bare: Box::new(bare),
             }),
@@ -75,7 +79,9 @@ impl Above {
     fn next(&self) -> String {
         let mut lines = self.0.lines.lock_ignore_poison();
         loop {
-            if let Some(text) = lines.waiting.pop_front() {
+            if !lines.acting
+                && let Some(text) = lines.waiting.pop_front()
+            {
                 self.0.taken.notify_one();
                 return text;
             }
@@ -83,23 +89,27 @@ impl Above {
         }
     }
 
-    /// Run `read` on this thread, which holds the terminal meanwhile.  What
-    /// still waits at its end is printed before anything later; up to two
-    /// texts that rustyline had taken by then appear at the next prompt.
-    pub(super) fn reading<T>(&self, read: impl FnOnce() -> T) -> T {
+    /// Run `read` on this thread, which holds the terminal meanwhile, then
+    /// `act` on what it gave, while the line it drew still stands.  Nothing
+    /// lands until both are done; what still waits then is printed before
+    /// anything later.  Up to two texts that rustyline had taken by the end of
+    /// `read` appear at the next prompt.
+    pub(super) fn reading<T, U>(&self, read: impl FnOnce() -> T, act: impl FnOnce(T) -> U) -> U {
         {
             let mut lines = self.0.lines.lock_ignore_poison();
             lines.reader = lines.attached.then(|| thread::current().id());
         }
         let read = read();
+        self.0.lines.lock_ignore_poison().acting = true;
+        let done = act(read);
         let mut lines = self.0.lines.lock_ignore_poison();
-        lines.reader = None;
+        (lines.reader, lines.acting) = (None, false);
         for text in std::mem::take(&mut lines.waiting) {
             lines.write(&text);
         }
         drop(lines);
         self.0.taken.notify_all();
-        read
+        done
     }
 
     pub(super) fn print(&self, text: String) {
@@ -214,6 +224,11 @@ mod tests {
         (above, release, stick)
     }
 
+    /// A read with nothing to do after it.
+    fn during(above: &Above, read: impl FnOnce()) {
+        above.reading(read, |()| ());
+    }
+
     fn names(names: &[&str]) -> Vec<String> {
         names.iter().map(|&n| n.to_owned()).collect()
     }
@@ -244,7 +259,7 @@ mod tests {
     fn texts_reach_the_printer_in_order() {
         let above = Above::default();
         let heard = heard(&above);
-        above.reading(|| {
+        during(&above, || {
             for i in 0..200 {
                 above.print(i.to_string());
             }
@@ -258,7 +273,7 @@ mod tests {
     fn what_waits_at_the_end_of_a_read_precedes_later_text() {
         let bare = Bare::default();
         let (above, _release, stick) = stuck(bare.clone());
-        above.reading(|| {
+        during(&above, || {
             stick();
             above.print("a".into());
             above.print("b".into());
@@ -272,7 +287,7 @@ mod tests {
     fn without_a_printer_nothing_waits() {
         let bare = Bare::default();
         let above = Above::over(bare.clone());
-        above.reading(|| {
+        during(&above, || {
             above.print("a".into());
             assert_eq!(bare.text(), "a");
         });
@@ -281,7 +296,7 @@ mod tests {
     #[test]
     fn the_reading_thread_is_never_held() {
         let (above, _release, stick) = stuck(Bare::default());
-        above.reading(|| {
+        during(&above, || {
             stick();
             let start = Instant::now();
             for _ in 0..2 * WAITING {
@@ -291,12 +306,34 @@ mod tests {
         });
     }
 
+    /// While a read's result is acted on, nothing is written and the printer
+    /// is given nothing; then what waits is written, in order.
+    #[test]
+    fn what_is_said_while_a_read_is_acted_on_waits_until_it_is_done() {
+        let bare = Bare::default();
+        let above = Above::over(bare.clone());
+        let heard = heard(&above);
+        above.reading(
+            || (),
+            |()| {
+                above.print("a".into());
+                thread::scope(|scope| {
+                    scope.spawn(|| above.print("b".into()));
+                });
+                assert!(heard.recv_timeout(Duration::from_millis(50)).is_err());
+                assert_eq!(bare.text(), "");
+            },
+        );
+        above.print("c".into());
+        assert_eq!(bare.text(), "abc");
+    }
+
     /// Each of two workers is held at each text, neither freed by the other.
     #[test]
     fn a_full_queue_holds_every_worker_and_frees_it() {
         const EACH: u32 = 3;
         let (above, _release, stick) = stuck(Bare::default());
-        above.reading(|| {
+        during(&above, || {
             stick();
             for _ in 0..WAITING {
                 above.print(String::new());

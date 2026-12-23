@@ -1,4 +1,4 @@
-//! The REPL's [`Host`]: it answers the engine's editor, plugin-state and
+//! The REPL's [`Host`]: it answers the engine's history, plugin-state and
 //! clipboard enquiries, renders what the engine surfaces, and is the one place
 //! every plugin hook's dispatch goes through.
 
@@ -24,14 +24,12 @@ use std::time::Duration;
 
 use super::above::Above;
 use super::history::History;
-use super::plugin::editor::PluginContext;
-use super::plugin::{Hook, PluginRuntime, Plugins};
+use super::plugin::{Hook, Plugins};
 use crate::protocol::enquiry::{ClipboardReq, Enquiry};
 use crate::protocol::failure::{EditorFailure, RalFailure};
 use crate::protocol::plugin::PluginHook;
 
 pub(crate) struct ReplHost {
-    pub(crate) runtime: Mutex<PluginRuntime>,
     /// Told once, in the boot answer.
     plugins: OnceLock<Plugins>,
     pub(super) above: Above,
@@ -40,39 +38,6 @@ pub(crate) struct ReplHost {
     prompt_fault: Mutex<Option<String>>,
     clipboard: Mutex<Clipboard>,
     settled: Mutex<Vec<DoneEvent>>,
-}
-
-/// How a hook run ended, settling on a `T`.  An `exit` from a hook is
-/// ignored.  A fault is rendered by the engine and labelled with the hook's
-/// name; a stop is reported like a fault but is nobody's fault.
-pub(super) enum Outcome<T = FOValue> {
-    Settled(T),
-    Exited,
-    Faulted(String),
-    Walled(String),
-    Stopped(String),
-}
-
-impl Outcome {
-    /// This outcome with its value decoded as the result its hook was held
-    /// to: every hook decoded is the rc's, its type checked.
-    pub(super) fn decode<R: Datum>(self) -> Outcome<R> {
-        match self {
-            Self::Settled(value) => Outcome::Settled(
-                R::decode(&value).expect("the rc's type holds every hook's result (SPEC §15.6)"),
-            ),
-            Self::Exited => Outcome::Exited,
-            Self::Faulted(f) => Outcome::Faulted(f),
-            Self::Walled(f) => Outcome::Walled(f),
-            Self::Stopped(f) => Outcome::Stopped(f),
-        }
-    }
-}
-
-/// What one hook dispatch came to.
-pub(super) struct HookResult<T = FOValue> {
-    pub(super) outcome: Outcome<T>,
-    pub(super) ctx: Option<PluginContext>,
 }
 
 /// A run of a registered hook: its registered policy decides capture,
@@ -88,7 +53,6 @@ pub(super) fn hook_run(program: Program, wall: Option<Duration>) -> Run {
 impl ReplHost {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
-            runtime: Mutex::default(),
             plugins: OnceLock::new(),
             above: Above::default(),
             history: Mutex::default(),
@@ -122,14 +86,8 @@ impl ReplHost {
         self.plugins.get_or_init(Plugins::default)
     }
 
-    /// Dispatch `run` and return its updated editor context.
-    pub(crate) fn dispatch(
-        &self,
-        t: &dyn Transport,
-        run: Run,
-        ctx: Option<PluginContext>,
-    ) -> (Result<Report, Disconnect>, Option<PluginContext>) {
-        self.dispatch_for(t, run, None, ctx)
+    pub(crate) fn dispatch(&self, t: &dyn Transport, run: Run) -> Result<Report, Disconnect> {
+        self.dispatch_for(t, run, None)
     }
 
     /// [`Self::dispatch`], of a plugin's `hook` if one is given.
@@ -138,80 +96,41 @@ impl ReplHost {
         t: &dyn Transport,
         run: Run,
         hook: Option<&Hook>,
-        ctx: Option<PluginContext>,
-    ) -> (Result<Report, Disconnect>, Option<PluginContext>) {
-        let mut call = ReplCall {
-            host: self,
-            hook,
-            editor: ctx,
-        };
-        let report =
-            dispatch_to_report(t, run, &mut call, None).map_err(DispatchLoss::into_disconnect);
-        (report, call.editor)
+    ) -> Result<Report, Disconnect> {
+        let mut call = ReplCall { host: self, hook };
+        dispatch_to_report(t, run, &mut call, None).map_err(DispatchLoss::into_disconnect)
     }
 
-    /// Run a plugin's `hook` on `payload`, settling on its payload's result.
-    pub(super) fn run_plugin_hook<P: HookPayload>(
+    /// Run a plugin's `hook` on `payload`: its result, or the fault to report.
+    pub(super) fn fire<P: HookPayload>(
         &self,
         t: &dyn Transport,
         hook: &Hook,
         payload: P,
         wall: Option<Duration>,
-        ctx: Option<PluginContext>,
-    ) -> HookResult<P::Result> {
-        let name = hook.name.clone();
-        let args = vec![payload.encode()];
-        let HookResult { outcome, ctx } = self.run_hook_for(t, Some(hook), name, args, wall, ctx);
-        HookResult {
-            outcome: outcome.decode(),
-            ctx,
-        }
+    ) -> Result<P::Result, String> {
+        let program = Program::Hook {
+            name: hook.name.clone(),
+            args: vec![payload.encode()],
+        };
+        let report = self.dispatch_for(t, hook_run(program, wall), Some(hook));
+        settle(&hook.name, wall, report).map(|value| {
+            P::Result::decode(&value).expect("the rc's type holds every hook's result (SPEC §15.6)")
+        })
     }
 
+    /// Run one of the rc's own hooks.
     pub(super) fn run_hook(
         &self,
         t: &dyn Transport,
-        name: HookName,
+        name: &HookName,
         args: Vec<FOValue>,
-        wall: Option<Duration>,
-        ctx: Option<PluginContext>,
-    ) -> HookResult {
-        self.run_hook_for(t, None, name, args, wall, ctx)
-    }
-
-    fn run_hook_for(
-        &self,
-        t: &dyn Transport,
-        hook: Option<&Hook>,
-        name: HookName,
-        args: Vec<FOValue>,
-        wall: Option<Duration>,
-        ctx: Option<PluginContext>,
-    ) -> HookResult {
-        let run = hook_run(Program::Hook { name, args }, wall);
-        let (report, ctx) = self.dispatch_for(t, run, hook, ctx);
-        let mut outcome = match report {
-            Err(cause) => Outcome::Faulted(format!("ral: {cause}")),
-            Ok(Report::Checked { .. }) => {
-                Outcome::Faulted("ral: expected a hook result, received a check report".into())
-            }
-            Ok(Report::Static { rendered, .. } | Report::Faulted { rendered, .. }) => {
-                Outcome::Faulted(rendered)
-            }
-            Ok(Report::Ran(Ran {
-                ending, rendered, ..
-            })) => match ending {
-                Ending::Ok(value) => Outcome::Settled(value),
-                Ending::Exited(_) => Outcome::Exited,
-                Ending::Stopped(CancelCause::TimedOut) => Outcome::Walled(rendered),
-                Ending::Stopped(_) => Outcome::Stopped(rendered),
-                Ending::Err(_) | Ending::Panic(_) => Outcome::Faulted(rendered),
-            },
+    ) -> Result<FOValue, String> {
+        let program = Program::Hook {
+            name: name.clone(),
+            args,
         };
-        if let Outcome::Faulted(f) | Outcome::Walled(f) | Outcome::Stopped(f) = &mut outcome {
-            f.truncate(f.trim_end().len());
-        }
-        HookResult { outcome, ctx }
+        settle(name, None, self.dispatch(t, hook_run(program, None)))
     }
 
     /// The `done`s held since the last prompt, one faint line each for a result
@@ -246,18 +165,44 @@ impl ReplHost {
     }
 }
 
+/// The value of `name`'s run, or the fault to report, which names it.
+fn settle(
+    name: &HookName,
+    wall: Option<Duration>,
+    report: Result<Report, Disconnect>,
+) -> Result<FOValue, String> {
+    let label = name.fault_label();
+    let fault = match report {
+        Err(cause) => format!("ral: {cause}"),
+        Ok(Report::Checked { .. }) => "ral: expected a hook result, received a check report".into(),
+        Ok(Report::Static { rendered, .. } | Report::Faulted { rendered, .. }) => rendered,
+        Ok(Report::Ran(Ran {
+            ending, rendered, ..
+        })) => match ending {
+            Ending::Ok(value) => return Ok(value),
+            Ending::Exited(_) => format!("{label}: `exit` does not end a session from a hook"),
+            Ending::Stopped(CancelCause::TimedOut) => {
+                let budget = wall.unwrap_or_default().as_millis();
+                format!("{label} ran over its {budget}ms\n{rendered}")
+            }
+            Ending::Stopped(_) => format!("{label} was stopped\n{rendered}"),
+            Ending::Err(_) | Ending::Panic(_) => rendered,
+        },
+    };
+    Err(fault.trim_end().to_owned())
+}
+
 struct ReplCall<'a> {
     host: &'a ReplHost,
     /// The plugin hook being run, if it is one.
     hook: Option<&'a Hook>,
-    editor: Option<PluginContext>,
 }
 
 impl ReplCall<'_> {
-    /// The running plugin's name, which its state cell goes by.
-    fn plugin(&self) -> Result<String, Error> {
+    /// The running plugin's place in `plugins:`, which its state cell goes by.
+    fn place(&self) -> Result<usize, Error> {
         self.hook
-            .map(|hook| hook.plugin.clone())
+            .map(|hook| hook.place)
             .ok_or_else(|| Error::new(Reason::host(&RalFailure::Editor(EditorFailure::NoPlugin))))
     }
 }
@@ -275,25 +220,22 @@ impl Host for ReplCall<'_> {
                 cause,
             })))
         })? {
-            Enquiry::Editor(op) => self
-                .editor
-                .as_mut()
-                .ok_or_else(|| {
-                    Error::new(Reason::host(&RalFailure::Editor(
-                        EditorFailure::NoPluginContext,
-                    )))
-                })?
-                .apply(op, &self.host.history.lock_ignore_poison()),
+            Enquiry::History { prefix, limit } => Ok(self
+                .host
+                .history
+                .lock_ignore_poison()
+                .matching(&prefix, limit)
+                .encode()),
             Enquiry::State => {
-                let plugin = self.plugin()?;
+                let place = self.place()?;
                 let cells = &self.host.plugins().cells;
-                let cell = cells.lock_ignore_poison().get(&plugin).cloned();
+                let cell = cells.lock_ignore_poison().get(&place).cloned();
                 Ok(cell.encode())
             }
             Enquiry::SetState(value) => {
-                let plugin = self.plugin()?;
+                let place = self.place()?;
                 let cells = &self.host.plugins().cells;
-                cells.lock_ignore_poison().insert(plugin, value);
+                cells.lock_ignore_poison().insert(place, value);
                 Ok(FOValue::Unit)
             }
             Enquiry::Clipboard(ClipboardReq { text, osc52 }) => {
@@ -387,23 +329,16 @@ mod tests {
     }
 
     #[test]
-    fn an_editor_op_or_state_outside_a_handler_is_refused() {
+    fn a_state_cell_outside_a_plugins_hook_is_refused() {
         let host = ReplHost::new();
         let mut call = ReplCall {
             host: &host,
             hook: None,
-            editor: None,
         };
-        for (request, failure) in [
-            (
-                Enquiry::Editor(crate::protocol::enquiry::EditorOp::Get),
-                EditorFailure::NoPluginContext,
-            ),
-            (Enquiry::State, EditorFailure::NoPlugin),
-            (Enquiry::SetState(FOValue::Unit), EditorFailure::NoPlugin),
-        ] {
+        for request in [Enquiry::State, Enquiry::SetState(FOValue::Unit)] {
             let err = call.enquire(request.encode()).expect_err("no plugin");
-            assert_eq!(err.reason, Reason::host(&RalFailure::Editor(failure)));
+            let no_plugin = RalFailure::Editor(EditorFailure::NoPlugin);
+            assert_eq!(err.reason, Reason::host(&no_plugin));
         }
     }
 
@@ -417,13 +352,12 @@ mod tests {
         let mut call = ReplCall {
             host: &host,
             hook: None,
-            editor: Some(PluginContext::default()),
         };
-        let op = crate::protocol::enquiry::EditorOp::History {
+        let request = Enquiry::History {
             prefix: "git".into(),
             limit: Some(1),
         };
-        let answer = call.enquire(Enquiry::Editor(op).encode()).unwrap();
+        let answer = call.enquire(request.encode()).unwrap();
         assert_eq!(answer, vec!["git b".to_owned()].encode());
     }
 }

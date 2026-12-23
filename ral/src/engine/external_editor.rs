@@ -564,7 +564,7 @@ mod tests {
         let mut shell = shell();
         let (workspace, path) = workspace(&mut shell, "kept");
         let workspace = std::sync::Mutex::new(Some(workspace));
-        let edit_failed = || failure(EditorFailure::NoPluginContext);
+        let edit_failed = || failure(EditorFailure::NoPlugin);
         let entry = BuiltinEntry::new(
             Cow::Borrowed("failed-editor"),
             ral_core::typecheck::builtins::scheme::diverges,

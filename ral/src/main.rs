@@ -6,6 +6,7 @@ mod batch;
 #[cfg(unix)]
 mod bridge;
 mod cli;
+mod command_at;
 mod engine;
 #[cfg(unix)]
 mod login;

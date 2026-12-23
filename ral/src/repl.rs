@@ -16,8 +16,7 @@
 //! - [`highlight_style`] -- The named highlight styles a plugin may paint with.
 //! - [`history`] -- The lines entered, and their file.
 //! - [`host`]     -- The REPL's `Host`: enquiries, surfaces, hook dispatch.
-//! - [`keybinding`] -- Plugin keybinding dispatch.
-//! - [`plugin`]   -- The plugins' hooks and the editor's side of them.
+//! - [`plugin`]   -- The plugins' hooks, in precedence order.
 //! - [`prompt`]   -- Prompt rendering.
 //! - [`session`]  -- The REPL state machine driving the loop.
 
@@ -30,7 +29,6 @@ mod frontend;
 mod highlight_style;
 mod history;
 mod host;
-mod keybinding;
 mod plugin;
 mod prompt;
 mod session;
