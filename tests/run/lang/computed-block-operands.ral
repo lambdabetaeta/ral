@@ -1,0 +1,26 @@
+# The block operand of a scope form is any value: a field, a force's result, a partial application
+
+let jobs = [
+    dir: { echo 'within a field' },
+    net: { echo 'grant a field' },
+    trail: { return 'audit a field' },
+    worker: { return 'spawn a field' },
+]
+let make-job = { |word| return { echo $word } }
+let tag-body = { |word res| echo "$word $res" }
+let tag-release = { |word res _| echo "$word $res" }
+let tag-error = { |word err| echo "$word $err[message]" }
+
+within [] $jobs[dir]
+grant [] $jobs[net]
+let report = audit $jobs[trail]
+case $report[outcome] [`ok: { |v| echo $v }, `err: { |e| echo $e[message] }]
+let handle = spawn $jobs[worker]
+let spawned = await $handle
+echo $spawned
+
+grant [] !{make-job 'grant a force'}
+gather !{make-job 'gather a force'}
+
+try { fail 'boom' } !{tag-error 'try caught'}
+guard { return 'resource' } !{tag-body 'guard body'} !{tag-release 'guard release'}

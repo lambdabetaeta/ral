@@ -222,8 +222,8 @@ fn admit_kind(kind: &CompKind<RawData>) -> Result<CompKind, DecodeFailure> {
                 .map_err(|error| error.field("arms").payload("Case"))?,
         }),
         CompKind::Try { body, handler } => Ok(CompKind::Try {
-            body: admit_val(body, 0).map_err(|error| error.field("body").payload("Try"))?,
-            handler: admit_val(handler, 0)
+            body: admit_spanned_val(body, 0).map_err(|error| error.field("body").payload("Try"))?,
+            handler: admit_spanned_val(handler, 0)
                 .map_err(|error| error.field("handler").payload("Try"))?,
         }),
         CompKind::Guard {
@@ -231,10 +231,11 @@ fn admit_kind(kind: &CompKind<RawData>) -> Result<CompKind, DecodeFailure> {
             body,
             release,
         } => Ok(CompKind::Guard {
-            acquire: admit_val(acquire, 0)
+            acquire: admit_spanned_val(acquire, 0)
                 .map_err(|error| error.field("acquire").payload("Guard"))?,
-            body: admit_val(body, 0).map_err(|error| error.field("body").payload("Guard"))?,
-            release: admit_val(release, 0)
+            body: admit_spanned_val(body, 0)
+                .map_err(|error| error.field("body").payload("Guard"))?,
+            release: admit_spanned_val(release, 0)
                 .map_err(|error| error.field("release").payload("Guard"))?,
         }),
         CompKind::Capture(body) => admit_comp(body)
@@ -270,14 +271,16 @@ fn admit_kind(kind: &CompKind<RawData>) -> Result<CompKind, DecodeFailure> {
                 admit_sorted_fields(opts.shape(), 0)
                     .map_err(|error| error.field("opts").payload("Within"))?,
             ),
-            body: admit_val(body, 0).map_err(|error| error.field("body").payload("Within"))?,
+            body: admit_spanned_val(body, 0)
+                .map_err(|error| error.field("body").payload("Within"))?,
         }),
         CompKind::Grant { caps, body } => Ok(CompKind::Grant {
             caps: Node::new(
                 admit_sorted_fields(caps.shape(), 0)
                     .map_err(|error| error.field("caps").payload("Grant"))?,
             ),
-            body: admit_val(body, 0).map_err(|error| error.field("body").payload("Grant"))?,
+            body: admit_spanned_val(body, 0)
+                .map_err(|error| error.field("body").payload("Grant"))?,
         }),
         CompKind::Spawn { title, body } => Ok(CompKind::Spawn {
             title: title
@@ -285,13 +288,16 @@ fn admit_kind(kind: &CompKind<RawData>) -> Result<CompKind, DecodeFailure> {
                 .map(|title| admit_spanned_val(title, 0))
                 .transpose()
                 .map_err(|error| error.field("title").payload("Spawn"))?,
-            body: admit_val(body, 0).map_err(|error| error.field("body").payload("Spawn"))?,
+            body: admit_spanned_val(body, 0)
+                .map_err(|error| error.field("body").payload("Spawn"))?,
         }),
         CompKind::Gather { body } => Ok(CompKind::Gather {
-            body: admit_val(body, 0).map_err(|error| error.field("body").payload("Gather"))?,
+            body: admit_spanned_val(body, 0)
+                .map_err(|error| error.field("body").payload("Gather"))?,
         }),
         CompKind::Audit { body } => Ok(CompKind::Audit {
-            body: admit_val(body, 0).map_err(|error| error.field("body").payload("Audit"))?,
+            body: admit_spanned_val(body, 0)
+                .map_err(|error| error.field("body").payload("Audit"))?,
         }),
         CompKind::Tilde(path) => Ok(CompKind::Tilde(path.clone())),
         CompKind::Use(module) => admit_module(module)

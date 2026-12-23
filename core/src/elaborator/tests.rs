@@ -71,12 +71,18 @@ fn comp(c: &Comp) -> String {
                 comp(&arm.body)
             ))
         ),
-        CompKind::Try { body, handler } => format!("try {} {}", val(body), val(handler)),
+        CompKind::Try { body, handler } => {
+            format!("try {} {}", val(&body.item), val(&handler.item))
+        }
         CompKind::Within { opts, body } => {
-            format!("within [{}] {}", shown_fields(opts.shape()), val(body))
+            format!(
+                "within [{}] {}",
+                shown_fields(opts.shape()),
+                val(&body.item)
+            )
         }
         CompKind::Grant { caps, body } => {
-            format!("grant [{}] {}", shown_fields(caps.shape()), val(body))
+            format!("grant [{}] {}", shown_fields(caps.shape()), val(&body.item))
         }
         CompKind::Prim(Prim::Render(v)) => format!("render({})", val(v)),
         CompKind::Prim(Prim::Concat(parts)) => format!("concat({})", list(parts, val)),

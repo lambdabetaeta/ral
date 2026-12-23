@@ -273,7 +273,7 @@ impl Generator {
     pub(in crate::typecheck) fn within(
         &mut self,
         opts: &FieldsNode,
-        body: &Val,
+        body: &Spanned<Val>,
         expected: Expected<'_>,
     ) -> (CompId, CompKind) {
         let opts = self.check_options(opts, declared(Form::Within), None);
@@ -293,7 +293,7 @@ impl Generator {
     pub(in crate::typecheck) fn grant(
         &mut self,
         caps: &FieldsNode,
-        body: &Val,
+        body: &Spanned<Val>,
         expected: Expected<'_>,
     ) -> (CompId, CompKind) {
         let caps = self.check_options(caps, declared(Form::Grant), None);
@@ -301,7 +301,7 @@ impl Generator {
         (cty, CompKind::Grant { caps, body })
     }
 
-    pub(in crate::typecheck) fn audit(&mut self, body: &Val) -> (CompId, CompKind) {
+    pub(in crate::typecheck) fn audit(&mut self, body: &Spanned<Val>) -> (CompId, CompKind) {
         let (_, (_, alpha), body) = self.scope_body(body, None);
         let record = audit_record(&mut self.u, alpha);
         (self.produces(record), CompKind::Audit { body })
@@ -310,7 +310,7 @@ impl Generator {
     pub(in crate::typecheck) fn spawn(
         &mut self,
         title: Option<&Spanned<Val>>,
-        body: &Val,
+        body: &Spanned<Val>,
     ) -> (CompId, CompKind) {
         let title = title.map(|title| {
             self.with_span(title.span, |this| {
@@ -327,7 +327,7 @@ impl Generator {
 
     pub(in crate::typecheck) fn gather(
         &mut self,
-        body: &Val,
+        body: &Spanned<Val>,
         expected: Expected<'_>,
     ) -> (CompId, CompKind) {
         let (cty, _, body) = self.scope_body(body, expected);
@@ -338,9 +338,9 @@ impl Generator {
     /// producer it must be ready to run as.
     pub(super) fn scope_body(
         &mut self,
-        body: &Val,
+        body: &Spanned<Val>,
         expected: Expected<'_>,
-    ) -> (CompId, (GradeId, TyId), Val) {
+    ) -> (CompId, (GradeId, TyId), Spanned<Val>) {
         self.body_block(
             body,
             expected,
@@ -355,12 +355,12 @@ impl Generator {
     /// must run once given them.
     pub(super) fn body_block(
         &mut self,
-        body: &Val,
+        body: &Spanned<Val>,
         expected: Expected<'_>,
         params: &[TyId],
         why: &Reason,
         ready: &Reason,
-    ) -> (CompId, (GradeId, TyId), Val) {
+    ) -> (CompId, (GradeId, TyId), Spanned<Val>) {
         let grade = self.u.fresh_grade();
         let ty = self.u.fresh_ty();
         let producer = self.u.ret(grade, ty);
@@ -371,15 +371,8 @@ impl Generator {
             }
             None => ready,
         };
-        let node = self.check_arm(
-            &Spanned::synthetic(body),
-            params,
-            producer,
-            why,
-            Some(ready),
-            tail_why,
-        );
-        (producer, (grade, ty), node)
+        let node = self.check_arm(&body.as_ref(), params, producer, why, Some(ready), tail_why);
+        (producer, (grade, ty), Spanned::with_span(body.span, node))
     }
 }
 

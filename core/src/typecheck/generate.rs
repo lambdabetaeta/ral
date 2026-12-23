@@ -518,7 +518,7 @@ impl Generator {
                     acquire,
                     body,
                     release,
-                } => this.guard(comp.span, acquire, body, release, expected),
+                } => this.guard(acquire, body, release, expected),
                 CompKind::Within { opts, body } => this.within(opts, body, expected),
                 CompKind::Grant { caps, body } => this.grant(caps, body, expected),
                 CompKind::Gather { body } => this.gather(body, expected),

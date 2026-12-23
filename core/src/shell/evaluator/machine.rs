@@ -793,7 +793,7 @@ impl<'m> Stack<'m> {
             CompKind::Within { opts, body } => {
                 let opts = Value::close(&Val::Record(Arc::clone(opts)), &env, shell.sig())?;
                 let scope = WithinScope::parse(opts.as_map("within")?, shell)?;
-                let body = target_val(body, env, shell.sig())?;
+                let body = target_val(&body.item, env, shell.sig())?;
                 let slot = self.reserve(shell)?;
                 slot.push(Frame::Within(scope.enter(shell)));
                 ControlFlow::Continue((body, Vec::new()))
@@ -802,7 +802,7 @@ impl<'m> Stack<'m> {
             CompKind::Grant { caps, body } => {
                 let c = Value::close(&Val::Record(Arc::clone(caps)), &env, shell.sig())?;
                 let caps = decode_capability_map(&c, "grant", &shell.grant_resolver())?;
-                let body = target_val(body, env, shell.sig())?;
+                let body = target_val(&body.item, env, shell.sig())?;
                 let slot = self.reserve(shell)?;
                 let at = shell.dynamic_env.grants.len();
                 shell.dynamic_env.grants.push(caps);
@@ -812,8 +812,8 @@ impl<'m> Stack<'m> {
             }
 
             CompKind::Try { body, handler } => {
-                let handler = Value::close(handler, &env, shell.sig())?;
-                let body = target_val(body, env, shell.sig())?;
+                let handler = Value::close(&handler.item, &env, shell.sig())?;
+                let body = target_val(&body.item, env, shell.sig())?;
                 self.reserve(shell)?.push(Frame::Try { handler, span });
                 ControlFlow::Continue((body, Vec::new()))
             }
@@ -826,9 +826,9 @@ impl<'m> Stack<'m> {
                 // Acquire and Guard pop back to this depth; Cleanup and two Args need three slots.
                 self.room(3, shell)?;
                 shell.poll()?;
-                let acquire = Value::close(acquire, &env, shell.sig())?;
-                let body = Value::close(body, &env, shell.sig())?;
-                let release = Value::close(release, &env, shell.sig())?;
+                let acquire = Value::close(&acquire.item, &env, shell.sig())?;
+                let body = Value::close(&body.item, &env, shell.sig())?;
+                let release = Value::close(&release.item, &env, shell.sig())?;
                 let acquire = target(&acquire)?;
                 let slot = self.reserve(shell).expect("room reserved at guard entry");
                 let prev = shell.shield(mooring.cleanup_grace);
@@ -842,7 +842,7 @@ impl<'m> Stack<'m> {
             }
 
             CompKind::Audit { body } => {
-                let body = target_val(body, env, shell.sig())?;
+                let body = target_val(&body.item, env, shell.sig())?;
                 let slot = self.reserve(shell)?;
                 slot.push(Frame::Audit {
                     scope: shell.local.audit.open(CapturePolicy::Bytes),
@@ -859,12 +859,12 @@ impl<'m> Stack<'m> {
                     .as_ref()
                     .map(|value| legible_title(value, "spawn"))
                     .transpose()?;
-                let body = Value::close(body, &env, shell.sig())?;
+                let body = Value::close(&body.item, &env, shell.sig())?;
                 ControlFlow::Break(spawn(title, body, mooring, shell)?)
             }
 
             CompKind::Gather { body } => {
-                let body = target_val(body, env, shell.sig())?;
+                let body = target_val(&body.item, env, shell.sig())?;
                 let slot = self.reserve(shell)?;
                 let group = WorkerGroupGuard::new(WorkerGroupOwner::Gather);
                 let parent = std::mem::replace(

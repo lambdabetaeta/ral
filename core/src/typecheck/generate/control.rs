@@ -3,7 +3,7 @@
 use super::{BindMode, Expected, Generator, called_head, coerced};
 use crate::fact::{ErrorRecord, ExitCase};
 use crate::ir::{CaseArm, Comp, CompKind, Val};
-use crate::source::{Span, Spanned, WithSpan};
+use crate::source::{Spanned, WithSpan};
 use crate::syntax::{Redirects, StdinSource};
 use crate::ty::{Head, Kind, Label, Typed as _};
 use crate::typecheck::error::{Reason, StdinFeed, TypeErrorKind};
@@ -249,37 +249,35 @@ impl Generator {
 
     pub(in crate::typecheck) fn try_(
         &mut self,
-        body: &Val,
-        handler: &Val,
+        body: &Spanned<Val>,
+        handler: &Spanned<Val>,
         expected: Expected<'_>,
     ) -> (CompId, CompKind) {
         let err_ty = self.u.embed_ty(&ErrorRecord::ty());
         let (target, first, later) = self.join_target(expected, &Reason::TryArms);
-        let body = self.check_arm(
-            &Spanned::synthetic(body),
-            &[],
-            target,
-            &Reason::ScopeBody,
-            None,
-            first,
+        let body = Spanned::with_span(
+            body.span,
+            self.check_arm(&body.as_ref(), &[], target, &Reason::ScopeBody, None, first),
         );
-        let handler = self.check_arm(
-            &Spanned::synthetic(handler),
-            &[err_ty],
-            target,
-            &Reason::TryHandler,
-            Some(&Reason::TryHandler),
-            later,
+        let handler = Spanned::with_span(
+            handler.span,
+            self.check_arm(
+                &handler.as_ref(),
+                &[err_ty],
+                target,
+                &Reason::TryHandler,
+                Some(&Reason::TryHandler),
+                later,
+            ),
         );
         (target, CompKind::Try { body, handler })
     }
 
     pub(in crate::typecheck) fn guard(
         &mut self,
-        span: Option<Span>,
-        acquire: &Val,
-        body: &Val,
-        release: &Val,
+        acquire: &Spanned<Val>,
+        body: &Spanned<Val>,
+        release: &Spanned<Val>,
         expected: Expected<'_>,
     ) -> (CompId, CompKind) {
         let (acquired, _, acquire) = self.scope_body(acquire, None);
@@ -287,8 +285,11 @@ impl Generator {
         let acquire = match mode {
             BindMode::Run => acquire,
             mode => {
-                let forced = Spanned::with_span(span, CompKind::Force(acquire));
-                Val::thunk(Arc::new(coerced(forced, mode, &mut self.synth_counter)))
+                let span = acquire.span;
+                acquire.map(|held| {
+                    let forced = Spanned::with_span(span, CompKind::Force(held));
+                    Val::thunk(Arc::new(coerced(forced, mode, &mut self.synth_counter)))
+                })
             }
         };
         let (target, _, body) = self.body_block(
@@ -419,7 +420,7 @@ fn stage_root_stdin_feed(stage: &Comp) -> Option<StdinFeed> {
 mod tests {
     use super::*;
     use crate::ir::{CommandName, CommandWord, Prim};
-    use crate::source::FileId;
+    use crate::source::{FileId, Span};
     use crate::syntax::Pattern;
     use crate::test_helper::core_schemes;
     use crate::typecheck::Unit;
@@ -611,6 +612,18 @@ mod tests {
             panic!("expected the `if`: {comp:?}")
         };
         assert_eq!(then.item, CompKind::Force(Val::Variable("f".into())));
+    }
+
+    #[test]
+    fn a_scope_forms_operand_is_blamed_where_it_is_written() {
+        const BODY: &str = "run a body block";
+        refuses(
+            Unit::Script,
+            &[
+                ("try 42 { |e| echo b }", "T0010", BODY, "42"),
+                ("guard 42 { |_| () } { |_ _| () }", "T0010", BODY, "42"),
+            ],
+        );
     }
 
     #[test]

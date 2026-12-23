@@ -157,8 +157,8 @@ impl<'s, E> Elaborator<'_, E> {
                 ScopeAst::Try { body, handler } => comp!(
                     self,
                     CompKind::Try {
-                        body: self.to_val(body, binds),
-                        handler: self.to_val(handler, binds),
+                        body: self.spanned_val(body, binds),
+                        handler: self.spanned_val(handler, binds),
                     }
                 ),
                 ScopeAst::Guard {
@@ -168,42 +168,42 @@ impl<'s, E> Elaborator<'_, E> {
                 } => comp!(
                     self,
                     CompKind::Guard {
-                        acquire: self.to_val(acquire, binds),
-                        body: self.to_val(body, binds),
-                        release: self.to_val(release, binds),
+                        acquire: self.spanned_val(acquire, binds),
+                        body: self.spanned_val(body, binds),
+                        release: self.spanned_val(release, binds),
                     }
                 ),
                 ScopeAst::Within { opts, body } => comp!(
                     self,
                     CompKind::Within {
                         opts: self.options(opts, binds),
-                        body: self.to_val(body, binds),
+                        body: self.spanned_val(body, binds),
                     }
                 ),
                 ScopeAst::Grant { caps, body } => comp!(
                     self,
                     CompKind::Grant {
                         caps: self.options(caps, binds),
-                        body: self.to_val(body, binds),
+                        body: self.spanned_val(body, binds),
                     }
                 ),
                 ScopeAst::Audit { body } => comp!(
                     self,
                     CompKind::Audit {
-                        body: self.to_val(body, binds),
+                        body: self.spanned_val(body, binds),
                     }
                 ),
                 ScopeAst::Spawn { title, body } => comp!(
                     self,
                     CompKind::Spawn {
                         title: title.as_deref().map(|t| self.spanned_val(t, binds)),
-                        body: self.to_val(body, binds),
+                        body: self.spanned_val(body, binds),
                     }
                 ),
                 ScopeAst::Gather { body } => comp!(
                     self,
                     CompKind::Gather {
-                        body: self.to_val(body, binds),
+                        body: self.spanned_val(body, binds),
                     }
                 ),
             },
@@ -256,8 +256,11 @@ impl<'s, E> Elaborator<'_, E> {
                                     comp!(
                                         this,
                                         CompKind::Try {
-                                            body: Val::thunk(Arc::new(arm)),
-                                            handler,
+                                            body: Spanned::with_span(
+                                                span,
+                                                Val::thunk(Arc::new(arm)),
+                                            ),
+                                            handler: Spanned::with_span(span, handler),
                                         }
                                     )
                                 })

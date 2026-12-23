@@ -185,31 +185,31 @@ pub(crate) fn every_variant() -> Vec<Arc<Comp>> {
             }],
         },
         CompKind::Try {
-            body: var("r_try_body"),
-            handler: var("r_try_handler"),
+            body: Spanned::synthetic(var("r_try_body")),
+            handler: Spanned::synthetic(var("r_try_handler")),
         },
         CompKind::Guard {
-            acquire: var("r_guard_acquire"),
-            body: var("r_guard_body"),
-            release: var("r_guard_release"),
+            acquire: Spanned::synthetic(var("r_guard_acquire")),
+            body: Spanned::synthetic(var("r_guard_body")),
+            release: Spanned::synthetic(var("r_guard_release")),
         },
         CompKind::Within {
             opts: fields(vec![("dir", svar("r_within_opts"))]),
-            body: var("r_within_body"),
+            body: Spanned::synthetic(var("r_within_body")),
         },
         CompKind::Grant {
             caps: fields(vec![("net", svar("r_grant_caps"))]),
-            body: var("r_grant_body"),
+            body: Spanned::synthetic(var("r_grant_body")),
         },
         CompKind::Audit {
-            body: var("r_audit"),
+            body: Spanned::synthetic(var("r_audit")),
         },
         CompKind::Spawn {
             title: Some(svar("r_spawn_title")),
-            body: var("r_spawn_body"),
+            body: Spanned::synthetic(var("r_spawn_body")),
         },
         CompKind::Gather {
-            body: var("r_gather"),
+            body: Spanned::synthetic(var("r_gather")),
         },
         CompKind::Redirect {
             body: ret("r_redirect_body"),

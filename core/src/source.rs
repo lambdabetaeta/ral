@@ -93,6 +93,11 @@ impl<T> Spanned<T> {
         Self { span, item }
     }
 
+    /// Borrow the item, keeping the span.
+    pub(crate) fn as_ref(&self) -> Spanned<&T> {
+        Spanned::with_span(self.span, &self.item)
+    }
+
     /// Transform the item, keeping the span.
     pub(crate) fn map<U>(self, f: impl FnOnce(T) -> U) -> Spanned<U> {
         Spanned {

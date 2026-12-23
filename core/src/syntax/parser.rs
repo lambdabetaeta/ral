@@ -657,16 +657,16 @@ impl<'s, 't> Parser<'s, 't> {
         let op = match name {
             "try" => {
                 let mut form = Form::new("try", "body, handler", 2);
-                let body = Box::new(self.operand(&mut form)?);
-                let handler = Box::new(self.operand(&mut form)?);
+                let body = self.operand(&mut form)?;
+                let handler = self.operand(&mut form)?;
                 self.no_more_operands(form)?;
                 ScopeAst::Try { body, handler }
             }
             "guard" => {
                 let mut form = Form::new("guard", "acquire, body, release", 3);
-                let acquire = Box::new(self.operand(&mut form)?);
-                let body = Box::new(self.operand(&mut form)?);
-                let release = Box::new(self.operand(&mut form)?);
+                let acquire = self.operand(&mut form)?;
+                let body = self.operand(&mut form)?;
+                let release = self.operand(&mut form)?;
                 self.no_more_operands(form)?;
                 ScopeAst::Guard {
                     acquire,
@@ -678,7 +678,7 @@ impl<'s, 't> Parser<'s, 't> {
                 let mut form = Form::new("within", "options, body", 2);
                 self.operand_slot(&mut form)?;
                 let opts = self.parse_options(form, "dir: $d")?;
-                let body = Box::new(self.operand(&mut form)?);
+                let body = self.operand(&mut form)?;
                 self.no_more_operands(form)?;
                 ScopeAst::Within { opts, body }
             }
@@ -686,35 +686,31 @@ impl<'s, 't> Parser<'s, 't> {
                 let mut form = Form::new("grant", "capabilities, body", 2);
                 self.operand_slot(&mut form)?;
                 let caps = self.parse_options(form, "net: $n")?;
-                let body = Box::new(self.operand(&mut form)?);
+                let body = self.operand(&mut form)?;
                 self.no_more_operands(form)?;
                 ScopeAst::Grant { caps, body }
             }
             "audit" => {
                 let mut form = Form::new("audit", "body", 1);
-                let body = Box::new(self.operand(&mut form)?);
+                let body = self.operand(&mut form)?;
                 self.no_more_operands(form)?;
                 ScopeAst::Audit { body }
             }
             "spawn" => {
                 let mut form = Form::elastic("spawn", "a body, or a title and the body", 1, 2);
                 self.operand_slot(&mut form)?;
-                let (span, first) = self.capture_span(Self::parse_atom)?;
+                let first = Box::new(self.spanned(Self::parse_atom)?);
                 let (title, body) = if self.at_cmd_end() || self.at_redirect() {
                     (None, first)
                 } else {
-                    let title = Box::new(Spanned::new(span, first));
-                    (Some(title), self.operand(&mut form)?)
+                    (Some(first), self.operand(&mut form)?)
                 };
                 self.no_more_operands(form)?;
-                ScopeAst::Spawn {
-                    title,
-                    body: Box::new(body),
-                }
+                ScopeAst::Spawn { title, body }
             }
             "gather" => {
                 let mut form = Form::new("gather", "body", 1);
-                let body = Box::new(self.operand(&mut form)?);
+                let body = self.operand(&mut form)?;
                 self.no_more_operands(form)?;
                 ScopeAst::Gather { body }
             }
@@ -753,9 +749,9 @@ impl<'s, 't> Parser<'s, 't> {
         Ok(())
     }
 
-    fn operand(&mut self, form: &mut Form) -> Result<Ast<'s>, ParseError> {
+    fn operand(&mut self, form: &mut Form) -> Result<Box<Spanned<Ast<'s>>>, ParseError> {
         self.operand_slot(form)?;
-        self.parse_atom()
+        Ok(Box::new(self.spanned(Self::parse_atom)?))
     }
 
     /// A surplus operand is an arity error, counted one past the form's own.

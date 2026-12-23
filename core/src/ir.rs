@@ -546,32 +546,32 @@ impl<D: IrData> Mentions for Comp<D> {
                 }
             }
             CompKind::Try { body, handler } => {
-                body.mentions(out);
-                handler.mentions(out);
+                body.item.mentions(out);
+                handler.item.mentions(out);
             }
             CompKind::Guard {
                 acquire,
                 body,
                 release,
             } => {
-                acquire.mentions(out);
-                body.mentions(out);
-                release.mentions(out);
+                acquire.item.mentions(out);
+                body.item.mentions(out);
+                release.item.mentions(out);
             }
             CompKind::Within { opts, body } => {
                 out.extend(opts.occ().names());
-                body.mentions(out);
+                body.item.mentions(out);
             }
             CompKind::Grant { caps, body } => {
                 out.extend(caps.occ().names());
-                body.mentions(out);
+                body.item.mentions(out);
             }
-            CompKind::Audit { body } | CompKind::Gather { body } => body.mentions(out),
+            CompKind::Audit { body } | CompKind::Gather { body } => body.item.mentions(out),
             CompKind::Spawn { title, body } => {
                 if let Some(t) = title {
                     t.item.mentions(out);
                 }
-                body.mentions(out);
+                body.item.mentions(out);
             }
             CompKind::Redirect { body, redirects } => {
                 body.mentions(out);
@@ -675,15 +675,15 @@ pub enum CompKind<D: IrData = RuntimeData> {
     /// `try BODY HANDLER` — catch an error out of `body` and pass it to
     /// `handler`, a thunk of one argument.
     Try {
-        body: Val<D>,
-        handler: Val<D>,
+        body: Spanned<Val<D>>,
+        handler: Spanned<Val<D>>,
     },
     /// Shield `acquire`, then install the release before calling `body resource`.
     /// Shield `release resource exit_case`; preserve the body's outcome unless release halts.
     Guard {
-        acquire: Val<D>,
-        body: Val<D>,
-        release: Val<D>,
+        acquire: Spanned<Val<D>>,
+        body: Spanned<Val<D>>,
+        release: Spanned<Val<D>>,
     },
     /// Checker-inserted capture of `body`'s byte channel as lossless `Bytes`.
     Capture(Arc<Comp<D>>),
@@ -706,29 +706,29 @@ pub enum CompKind<D: IrData = RuntimeData> {
     Within {
         #[serde(with = "pairs")]
         opts: Arc<Node<FieldsOf<D>>>,
-        body: Val<D>,
+        body: Spanned<Val<D>>,
     },
     /// `grant CAPS BODY` — attenuate the active capability set across `body`.
     Grant {
         #[serde(with = "pairs")]
         caps: Arc<Node<FieldsOf<D>>>,
-        body: Val<D>,
+        body: Spanned<Val<D>>,
     },
     /// `spawn [TITLE] BODY` — run `body` on a worker of its own and return its
     /// handle; the title names it to people.
     Spawn {
         title: Option<Spanned<Val<D>>>,
-        body: Val<D>,
+        body: Spanned<Val<D>>,
     },
     /// `gather BODY` — run `body`, owning the workers spawned inside it:
     /// they are joined at its return and ended at its halt.
     Gather {
-        body: Val<D>,
+        body: Spanned<Val<D>>,
     },
     /// `audit BODY` — record an audit subtree over `body` and reify it as a
     /// `[outcome: `ok v | `err e, trail]` record.
     Audit {
-        body: Val<D>,
+        body: Spanned<Val<D>>,
     },
     /// A `~` or `~/x` in value position: the home directory with the suffix
     /// appended. Never a value, since reading the store is an effect.
@@ -909,17 +909,17 @@ impl<F: FnMut(&D::Site) -> D::Site, D: IrData> SiteMap<F, D> {
                         .collect(),
                 },
                 CompKind::Try { body, handler } => CompKind::Try {
-                    body: self.val(body),
-                    handler: self.val(handler),
+                    body: self.spanned(body),
+                    handler: self.spanned(handler),
                 },
                 CompKind::Guard {
                     acquire,
                     body,
                     release,
                 } => CompKind::Guard {
-                    acquire: self.val(acquire),
-                    body: self.val(body),
-                    release: self.val(release),
+                    acquire: self.spanned(acquire),
+                    body: self.spanned(body),
+                    release: self.spanned(release),
                 },
                 CompKind::Capture(body) => CompKind::Capture(self.arc(body)),
                 CompKind::Prim(prim) => CompKind::Prim(self.prim(prim)),
@@ -938,21 +938,21 @@ impl<F: FnMut(&D::Site) -> D::Site, D: IrData> SiteMap<F, D> {
                 },
                 CompKind::Within { opts, body } => CompKind::Within {
                     opts: self.fields(opts),
-                    body: self.val(body),
+                    body: self.spanned(body),
                 },
                 CompKind::Grant { caps, body } => CompKind::Grant {
                     caps: self.fields(caps),
-                    body: self.val(body),
+                    body: self.spanned(body),
                 },
                 CompKind::Spawn { title, body } => CompKind::Spawn {
                     title: title.as_ref().map(|t| self.spanned(t)),
-                    body: self.val(body),
+                    body: self.spanned(body),
                 },
                 CompKind::Gather { body } => CompKind::Gather {
-                    body: self.val(body),
+                    body: self.spanned(body),
                 },
                 CompKind::Audit { body } => CompKind::Audit {
-                    body: self.val(body),
+                    body: self.spanned(body),
                 },
                 CompKind::Tilde(path) => CompKind::Tilde(path.clone()),
                 CompKind::Use(module) => CompKind::Use(Arc::clone(module)),

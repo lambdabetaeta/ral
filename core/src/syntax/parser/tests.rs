@@ -71,31 +71,33 @@ fn shape(ast: &Ast<'_>) -> String {
             format!("[{out}]")
         }
         Ast::Scope(op) => match op {
-            ScopeAst::Try { body, handler } => format!("(try {} {})", shape(body), shape(handler)),
+            ScopeAst::Try { body, handler } => {
+                format!("(try {} {})", shape(&body.item), shape(&handler.item))
+            }
             ScopeAst::Guard {
                 acquire,
                 body,
                 release,
             } => format!(
                 "(guard {} {} {})",
-                shape(acquire),
-                shape(body),
-                shape(release)
+                shape(&acquire.item),
+                shape(&body.item),
+                shape(&release.item)
             ),
             ScopeAst::Within { opts, body } => {
-                format!("(within [{}] {})", options(opts), shape(body))
+                format!("(within [{}] {})", options(opts), shape(&body.item))
             }
             ScopeAst::Grant { caps, body } => {
-                format!("(grant [{}] {})", options(caps), shape(body))
+                format!("(grant [{}] {})", options(caps), shape(&body.item))
             }
-            ScopeAst::Audit { body } => format!("(audit {})", shape(body)),
+            ScopeAst::Audit { body } => format!("(audit {})", shape(&body.item)),
             ScopeAst::Spawn { title, body } => {
                 let title = title
                     .as_ref()
                     .map_or_else(|| "_".into(), |t| shape(&t.item));
-                format!("(spawn {title} {})", shape(body))
+                format!("(spawn {title} {})", shape(&body.item))
             }
-            ScopeAst::Gather { body } => format!("(gather {})", shape(body)),
+            ScopeAst::Gather { body } => format!("(gather {})", shape(&body.item)),
             ScopeAst::Use { path } => format!("(use {})", shape(&path.item)),
         },
         Ast::Pipeline(stages) => format!("({})", each(stages, " | ", |s| shape(&s.item))),

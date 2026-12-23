@@ -216,35 +216,35 @@ pub enum MapEntry<'a> {
 pub enum ScopeAst<'a> {
     /// `try BODY HANDLER` — run `body`; on error, dispatch to `handler`.
     Try {
-        body: Box<Ast<'a>>,
-        handler: Box<Ast<'a>>,
+        body: Box<Spanned<Ast<'a>>>,
+        handler: Box<Spanned<Ast<'a>>>,
     },
     /// `guard ACQUIRE BODY RELEASE` — acquire a resource, run the body, then release.
     Guard {
-        acquire: Box<Ast<'a>>,
-        body: Box<Ast<'a>>,
-        release: Box<Ast<'a>>,
+        acquire: Box<Spanned<Ast<'a>>>,
+        body: Box<Spanned<Ast<'a>>>,
+        release: Box<Spanned<Ast<'a>>>,
     },
     /// `within OPTS BODY` — install option overrides for the duration of `body`.
     Within {
         opts: Options<'a>,
-        body: Box<Ast<'a>>,
+        body: Box<Spanned<Ast<'a>>>,
     },
     /// `grant CAPS BODY` — attenuate active capabilities across `body`.
     Grant {
         caps: Options<'a>,
-        body: Box<Ast<'a>>,
+        body: Box<Spanned<Ast<'a>>>,
     },
     /// `audit BODY` — run `body` while recording an audit subtree.
-    Audit { body: Box<Ast<'a>> },
+    Audit { body: Box<Spanned<Ast<'a>>> },
     /// `spawn [TITLE] BODY` — run `body` on a worker of its own; the title
     /// names it to people.
     Spawn {
         title: Option<Box<Spanned<Ast<'a>>>>,
-        body: Box<Ast<'a>>,
+        body: Box<Spanned<Ast<'a>>>,
     },
     /// `gather BODY` — run `body`, owning the workers spawned inside it.
-    Gather { body: Box<Ast<'a>> },
+    Gather { body: Box<Spanned<Ast<'a>>> },
     /// `use PATH` — link a written path when the containing unit is checked.
     Use { path: Spanned<Box<Ast<'a>>> },
 }
