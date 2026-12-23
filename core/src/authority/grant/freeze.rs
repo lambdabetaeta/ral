@@ -17,7 +17,7 @@
 //! head of two mixed separators, `/\x` or `\/srv/sh`, is refused on every
 //! host: Windows reads it as a UNC or device head, POSIX as something else.
 //! A subpath is judged lexically, so that a profile fails alike everywhere.
-//! `~` and `xdg:NAME` are expanded by the resolver at run time, never in a
+//! `~` and `xdg:NAME` are expanded where a word is written, never in a
 //! grant, and are refused under every tag.
 //!
 //! An `xdg-*` path must resolve within the resolved home directory. A `.git`
@@ -37,8 +37,8 @@ use crate::fact::{
 };
 use crate::path::git::{BadPointer, Pointer, discover_git_dir};
 use crate::path::{
-    AbsolutePathRefusal, CwdPath, GrantSpelling, LeafMode, LexicalPath, PathRules, RealPath,
-    SigilHead, Trace, XdgKind, classify_subpath, grant_eligibility, resolve_xdg_in, shown, walk,
+    Abbrev, AbsolutePathRefusal, Base, CwdPath, GrantSpelling, LeafMode, LexicalPath, PathRules,
+    RealPath, Trace, XdgKind, classify_subpath, grant_eligibility, resolve_xdg_in, shown, walk,
     walk_lenient, windows_components,
 };
 use crate::site::{Silent, site};
@@ -543,15 +543,18 @@ fn subpath(base: PathBase, s: &str) -> Result<&str, Error> {
 }
 
 fn runtime_prefix(s: &str) -> Option<Error> {
-    let head = SigilHead::of_for(s, PathRules::Windows)?;
-    Some(grant_error(GrantFailure::RuntimeSigil(match head {
-        SigilHead::Tilde(tilde) => RuntimeSigilFailure::Tilde(tilde.suffix.unwrap_or_default()),
-        SigilHead::Xdg(kind, suffix) => RuntimeSigilFailure::Xdg {
-            kind,
-            suffix: suffix.unwrap_or_default().into(),
-        },
-        SigilHead::UnknownXdg => RuntimeSigilFailure::UnknownXdg(s.into()),
-    })))
+    let failure = match Abbrev::parse_for(s, PathRules::Windows) {
+        Some(Abbrev { base, suffix }) => {
+            let suffix = suffix.unwrap_or_default();
+            match base {
+                Base::Home => RuntimeSigilFailure::Tilde(suffix),
+                Base::Xdg(kind) => RuntimeSigilFailure::Xdg { kind, suffix },
+            }
+        }
+        None if s.starts_with("xdg:") => RuntimeSigilFailure::UnknownXdg(s.into()),
+        None => return None,
+    };
+    Some(grant_error(GrantFailure::RuntimeSigil(failure)))
 }
 
 fn home_unknown() -> Error {
@@ -653,7 +656,7 @@ mod tests {
     #[cfg(windows)]
     use crate::host::test_support::with_var;
     use crate::host::test_support::with_vars_cleared;
-    use crate::path::{Excluded, expand_path_prefix};
+    use crate::path::Excluded;
     use crate::test_helper::absolute;
 
     /// A fixture anchor written `/a/b`, as this host spells an absolute path:
@@ -1021,9 +1024,6 @@ mod tests {
                     let refused = refusal(&path, &resolver);
                     assert!(refused.contains("HOME is unset"), "{path:?}: {refused}");
                 }
-            }
-            for unexpanded in ["~/x", "xdg:config/git"] {
-                assert_eq!(expand_path_prefix(unexpanded, &EnvVars::new()), unexpanded);
             }
         });
     }

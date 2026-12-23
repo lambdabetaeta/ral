@@ -422,6 +422,26 @@ mod tests {
         }
     }
 
+    /// A grant takes a string as it is, so a `~` or `xdg:` head would name a
+    /// folder under the cwd and lift a protection: every key refuses it.
+    #[test]
+    fn a_quoted_abbreviation_is_refused_under_every_key() {
+        for (path, place) in [("~/.ssh", "`home .ssh"), ("xdg:config/x", "`xdg-config x")] {
+            for tag in ["absolute", "cwd"] {
+                for (axis, key) in [("fs", "read"), ("fs", "write"), ("fs", "deny")] {
+                    let refused = decode(&on(axis, key, [tagged(tag, path)])).unwrap_err();
+                    assert!(refused.describe().contains(place), "{key} {tag}: {refused}");
+                }
+                for key in ["allow", "deny"] {
+                    for target in [tagged(tag, path), dir(tagged(tag, path))] {
+                        let refused = decode(&on("exec", key, [target])).unwrap_err();
+                        assert!(refused.describe().contains(place), "{key} {tag}: {refused}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_name_is_bare() {
         for name in [

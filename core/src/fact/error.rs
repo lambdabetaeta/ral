@@ -332,14 +332,11 @@ impl Reason {
             Self::Invalid(cause) => cause.advice(),
             Self::Evaluation(cause) => cause.advice(),
             Self::State(cause) => cause.advice(),
+            Self::Io(cause) => cause.advice(),
             Self::Launch(cause) => cause.advice(),
             Self::Host(cause) => cause.advice().to_vec(),
             Self::Invariant(cause) => cause.advice(),
-            Self::TimedOut
-            | Self::Cancelled
-            | Self::Raised(_)
-            | Self::Io(_)
-            | Self::Protocol(_) => Vec::new(),
+            Self::TimedOut | Self::Cancelled | Self::Raised(_) | Self::Protocol(_) => Vec::new(),
         }
     }
 }

@@ -33,7 +33,7 @@ pub fn schemes_for(surface: &HostSurface) -> ral_core::SessionSchemes {
 /// Refuse module loading in compile-only fixtures that have no shell.
 pub fn no_modules(
     _: ral_core::source::Span,
-    _: &str,
+    _: ral_core::elaborator::UsePath<'_>,
     _: Option<&std::path::Path>,
 ) -> Result<Arc<ral_core::ir::Module>, ral_core::compile::UseRefusal> {
     Err(ral_core::compile::UseRefusal::Unavailable {

@@ -23,7 +23,7 @@ fn word(word: &Word<'_>) -> String {
     match word {
         Word::Plain(s) => (*s).into(),
         Word::Path(s) => format!("path:{s}"),
-        Word::Tilde(path) => path.to_literal(),
+        Word::Abbrev(path) => path.to_literal(),
     }
 }
 
@@ -43,7 +43,7 @@ fn shape(ast: &Ast<'_>) -> String {
                 Head::Bare(s) => (*s).into(),
                 Head::ExternalName(s) => format!("^{s}"),
                 Head::Path(s) => format!("path:{s}"),
-                Head::TildePath(path) => path.to_literal(),
+                Head::Abbrev(path) => path.to_literal(),
                 Head::Value(v) => format!("<{}>", shape(v)),
             };
             format!(
@@ -582,7 +582,7 @@ fn an_index_key_is_a_name_a_position_or_a_value() {
         ("$m[()]", "expected a value, found"),
         ("$m[`a]", "names a variant"),
         ("$m[a/b]", "a path is not an index key"),
-        ("$m[~/b]", "a tilde word is not an index key"),
+        ("$m[~/b]", "a `~` or `xdg:` path is not an index key"),
         ("$m[-1]", "is not a list position"),
         ("$m[1.5]", "is not a list position"),
     ]);

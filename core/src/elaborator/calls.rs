@@ -80,8 +80,8 @@ impl<'s, E> Elaborator<'_, E> {
                 argv,
                 redirect_vals,
             ),
-            Head::TildePath(path) => self.exec(
-                CommandWord::Name(CommandName::TildePath(path.clone())),
+            Head::Abbrev(path) => self.exec(
+                CommandWord::Name(CommandName::Abbrev(path.clone())),
                 argv,
                 redirect_vals,
             ),

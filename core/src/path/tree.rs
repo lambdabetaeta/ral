@@ -16,7 +16,6 @@ pub(crate) use glob::Glob;
 use self::ignore::{Layer, Rules};
 use crate::authority::policy::{ReadRegion, Ungoverned};
 use crate::path::lex::spelled_names;
-use crate::path::sigil::literal_relative;
 use crate::path::site::Silent;
 use crate::path::{
     Dir, EntryName, Kind, LeafMode, LexicalPath, Listing, Located, NotUtf8, ObjectId, ObjectStat,
@@ -306,7 +305,12 @@ impl WalkEntry {
             Some(spelled) => to_text(spelled_names(spelled, &self.names)),
             None => to_text(self.shown.as_path()),
         }?;
-        Ok(literal_relative(&text))
+        // A program's option parser would read a leading `-`.
+        Ok(if text.starts_with('-') {
+            format!("./{text}")
+        } else {
+            text
+        })
     }
 
     /// The names beneath the root, `/`-joined: a key that needs no root to be

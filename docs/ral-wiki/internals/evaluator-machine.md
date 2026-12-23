@@ -285,7 +285,7 @@ closes inputs, reserves, installs state, pushes the undo, then forces the body.
 - `Gather` holds a `WorkerGroupGuard` and the displaced `WorkerParent`.
   Its new worker parent uses the current scope at entry
   ([[invariants/a-worker-ends-with-its-children|worker ownership]]).
-- `Exec`, `Pipeline`, `Spawn`, `Tilde`, `Use` and builtin bodies are host
+- `Exec`, `Pipeline`, `Spawn`, `Abbrev`, `Use` and builtin bodies are host
   operations. The `Pipeline` arm calls `pipeline::run`; ral stages enter
   fresh machines on threads and direct external stages are processes
   ([[internals/pipeline-execution|pipeline execution]]).

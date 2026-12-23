@@ -283,11 +283,11 @@ pub(super) fn unrecognized_command(trimmed: &str) -> Option<&str> {
     (head.starts_with('/') && by_token(head).is_none()).then_some(head)
 }
 
-/// Resolve a typed `/export` path: expand a `~`/`xdg:` head, then anchor a
+/// Resolve a typed `/export` path, which no shell read: expand a `~`/`xdg:` head, then anchor a
 /// still-relative path at the launch `cwd` rather than the process's own.
 pub(super) fn resolve_export_path(arg: &str, cwd: &ral_core::path::CwdPath) -> PathBuf {
     ral_core::path::Resolver::at(&EnvVars::new(), cwd)
-        .resolve(arg)
+        .anchor(&ral_core::path::expand_typed(arg, &EnvVars::new()))
         .into_inner()
 }
 

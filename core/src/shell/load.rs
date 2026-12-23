@@ -4,6 +4,7 @@ pub mod profile;
 
 use crate::compile::{CompileError, UseRefusal, compile_and_typecheck};
 use crate::diagnostic::{Rejection, unquoted_line};
+use crate::elaborator::UsePath;
 use crate::error::under_context;
 use crate::fact::{InvalidCause, InvalidFailure, IoOperation, IoSubject, Reason};
 use crate::ir::{Module, Toplevel};
@@ -12,6 +13,7 @@ use crate::shell::evaluator::{Mode, Ran, run_phrases};
 use crate::shell::runtime::{Break, Env, Error, ExitHints, Mooring, Settled, Shell, Value};
 use crate::source::{FileId, Source, SourceDb, SourceFile, SourceOrigin, Span};
 use crate::typecheck::{SessionSchemes, Table, Unit};
+use std::borrow::Cow;
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
@@ -229,11 +231,20 @@ pub(crate) fn run_module(module: &Module, mooring: &Mooring, shell: &mut Shell) 
 /// below the files in `chain`.
 pub(crate) fn load_module(
     at: Span,
-    written: &str,
+    written: UsePath<'_>,
     script: Option<&Path>,
     chain: &[SourceOrigin],
     shell: &mut Shell,
 ) -> Result<Arc<Module>, UseRefusal> {
+    let written = match written {
+        UsePath::Text(path) => Cow::Borrowed(path),
+        UsePath::Abbrev(abbrev) => Cow::Owned(shell.dynamic_env.expand(abbrev).map_err(
+            |error| UseRefusal::Read {
+                error: Box::new(error),
+            },
+        )?),
+    };
+    let written = written.as_ref();
     let resolver = shell.dynamic_env.resolver();
     let path = match script {
         Some(script) => resolver
@@ -418,7 +429,7 @@ mod tests {
         let previous = shell.local.audit.call_site().clone();
         let module = load_module(
             at,
-            "module.ral",
+            UsePath::Text("module.ral"),
             Some(&root.join("importer.ral")),
             &[],
             &mut shell,
@@ -441,7 +452,8 @@ mod tests {
     /// The refusal to link `path`, and the report an importer draws of it.
     fn unlinked(shell: &mut Shell, path: &Path) -> (Error, crate::diagnostic::Report) {
         let at = import_site(shell);
-        let refusal = load_module(at, path.to_str().unwrap(), None, &[], shell).unwrap_err();
+        let refusal =
+            load_module(at, UsePath::Text(path.to_str().unwrap()), None, &[], shell).unwrap_err();
         let UseRefusal::Read { error } = &refusal else {
             panic!("{} is a read refusal: {refusal:?}", path.display())
         };
@@ -575,7 +587,7 @@ mod tests {
         let at = import_site(&mut shell);
         let cycle = load_module(
             at,
-            path.to_str().unwrap(),
+            UsePath::Text(path.to_str().unwrap()),
             None,
             std::slice::from_ref(&origin),
             &mut shell,
@@ -586,8 +598,14 @@ mod tests {
         let chain = (0..MAX_SOURCE_DEPTH)
             .map(|i| SourceOrigin::named(format!("<depth-{i}>")))
             .collect::<Vec<_>>();
-        let depth = load_module(at, path.to_str().unwrap(), None, &chain, &mut shell)
-            .expect_err("depth limit");
+        let depth = load_module(
+            at,
+            UsePath::Text(path.to_str().unwrap()),
+            None,
+            &chain,
+            &mut shell,
+        )
+        .expect_err("depth limit");
         assert!(matches!(depth, UseRefusal::Depth { chain: nested, limit }
             if limit == MAX_SOURCE_DEPTH && nested.len() == chain.len() + 1
                 && nested[..chain.len()] == chain && nested.last() == Some(&origin)));

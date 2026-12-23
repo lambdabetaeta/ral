@@ -153,7 +153,7 @@ fn describe_comp(kind: &CompKind) -> &'static str {
     match kind {
         CompKind::If { .. } => "`if …`",
         CompKind::Case { .. } => "`case …`",
-        CompKind::Tilde(_) => "a `~` path",
+        CompKind::Abbrev(_) => "a `~` or `xdg:` path",
         CompKind::App { .. } => "a call",
         CompKind::Exec(_) => "a command",
         CompKind::Bind { .. } => "`to`",

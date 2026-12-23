@@ -141,7 +141,7 @@ fn temp_file_in(shell: &mut Shell, parent: &Dir<Writing>) -> Settled<Value> {
 }
 
 /// Glob, preserving the pattern's shape: a cwd-relative pattern yields
-/// cwd-relative matches, a sigil-rooted or absolute one absolute matches.
+/// cwd-relative matches, an absolute one absolute matches.
 pub(super) fn builtin_glob(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     let raw = args[0].as_str("glob")?;
     let glob = Glob::parse(raw).map_err(|cause| {

@@ -528,7 +528,8 @@ and returns its public bindings:
 Write the path as a constant word or a quoted string without interpolation;
 computed paths are refused. A relative path names a file beside the
 containing script, or relative to the session's cwd when there is no file.
-`~` and `xdg:` heads expand, and absolute paths are used as written. There is
+bare `~` and `xdg:` heads expand (a quoted `'~/x'` is a folder called `~`), and
+absolute paths are used as written. There is
 no search list or implicit extension.
 
 The module sees only natives and the prelude, not your script's `let`s or

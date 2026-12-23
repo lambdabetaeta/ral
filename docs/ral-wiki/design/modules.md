@@ -22,7 +22,7 @@ A module is an ordinary ral file whose public bindings (those not starting with 
 
 ## What the check reads
 
-- **One path, no search.** A `~` or `xdg:` head expands, an absolute path stays as written, and a relative path anchors at the containing file, or at the session's working directory at check time when the unit has no file. There is no search list and no implied extension.
+- **One path, no search.** A bare `~` or `xdg:` head expands, a quoted one being text, an absolute path stays as written, and a relative path anchors at the containing file, or at the session's working directory at check time when the unit has no file. There is no search list and no implied extension.
 - **Resolution and the read are judged at check time** by the session's environment, working directory and file grant. A surrounding `within` or `grant`, or an earlier `cd` in the same unit, cannot change which file is read or authorise the read. A refused read stays in the dispatch's trail at the responsible `use`, even when the check fails ([[design/audit|audit]]).
 - **The chain is an argument, not state.** The check carries the files being loaded; a file already on the chain is a cycle, and a chain of 100 files is too deep. Both are compile errors that print the chain.
 

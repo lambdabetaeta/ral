@@ -160,10 +160,10 @@ impl Command<Request> {
                 path.clone(),
                 Request::Path(dynamic_env.resolver().for_launch(path)),
             ),
-            CommandName::TildePath(path) => match dynamic_env.home() {
-                Some(home) => (
-                    path.shown(&home),
-                    Request::Path(dynamic_env.resolver().for_launch(path.expand(&home))),
+            CommandName::Abbrev(path) => match path.dir(dynamic_env.env_overrides()) {
+                Some(dir) => (
+                    path.shown(&dir),
+                    Request::Path(dynamic_env.resolver().for_launch(path.expand(&dir))),
                 ),
                 None => (path.to_literal(), Request::NoHome),
             },

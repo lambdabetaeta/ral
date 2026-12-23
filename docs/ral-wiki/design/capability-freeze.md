@@ -36,7 +36,7 @@ Each refusal names the spelling and why.
 - **An `xdg-*` place that lands outside the home**: an attacker-set `XDG_DATA_HOME=/etc`, or a `..` subpath, would widen the grant. It is asked of the position the walk reached, so `XDG_DATA_HOME=~/link` with `link → /etc` is refused, and of every frozen grant, whether or not a later meet would intersect it away.
 - **A `gitdir` whose `.git` pointer is not claimed back**: a `.git` file lies in the working tree, which a confined body may write. It is followed only to a git directory that names this tree back (a linked worktree's `gitdir` file, or `core.worktree`).
 - **An anchored place that freezes relative or has no anchor**: a relative `HOME` or `TMPDIR`, `home` or `xdg-*` with no `HOME`, `scratch` where the host made none.
-- **A `~` or `xdg:NAME` payload under any tag**: those prefixes expand when a path is used, never in a grant.
+- **A `~` or `xdg:NAME` payload under any tag**: those prefixes abbreviate written words, never a grant's string, which would name a relative path.
 - **A spelling whose walk fails** other than at an absent or unenterable tail.
 - **A `` `dir `path `` over a `PATH` with no absolute entry.**
 

@@ -9,7 +9,7 @@ use crate::authority::policy::{
 use crate::error::Error;
 use crate::fact::{GrantFailure, Projection};
 use crate::path::{
-    self, Excluded, GrantSpelling, Kind, PathRules, SigilHead, Trace, has_drive, names_a_path_for,
+    self, Abbrev, Excluded, GrantSpelling, Kind, PathRules, Trace, has_drive, names_a_path_for,
 };
 
 impl Grant {
@@ -132,7 +132,8 @@ fn path_shaped(name: &str) -> bool {
         || has_drive(name)
         || names_a_path_for(name, PathRules::Windows)
         || matches!(name, "." | "..")
-        || SigilHead::of_for(name, PathRules::Windows).is_some()
+        || name.starts_with("xdg:")
+        || Abbrev::parse_for(name, PathRules::Windows).is_some()
 }
 
 fn file_rules<W: Keyed>(path: &WrittenPath, resolver: &GrantResolver) -> Result<Vec<Rule>, Error> {

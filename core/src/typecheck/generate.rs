@@ -596,9 +596,9 @@ impl Generator {
                 (self.produces(ty), CompKind::Prim(prim))
             }
             CompKind::Rec { group, index } => self.rec(group, *index),
-            CompKind::Tilde(path) => {
+            CompKind::Abbrev(path) => {
                 let string = self.u.string();
-                (self.produces(string), CompKind::Tilde(path.clone()))
+                (self.produces(string), CompKind::Abbrev(path.clone()))
             }
             CompKind::Use(module) => {
                 let mut row = self.u.empty_row();

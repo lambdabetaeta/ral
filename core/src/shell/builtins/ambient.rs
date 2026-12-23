@@ -13,7 +13,7 @@ pub(super) fn cwd(shell: &Shell) -> Settled<Value> {
 }
 
 /// Home as ral shows it: the spelling `~` expands to
-/// ([`crate::path::TildePath::shown`]), so `~/x` and `"!{home}/x"` are
+/// ([`crate::path::Abbrev::shown`]), so `~/x` and `"!{home}/x"` are
 /// the same string on every host.
 pub(super) fn home(shell: &Shell) -> Result<Value, Error> {
     let home = shell.dynamic_env.require_home()?;

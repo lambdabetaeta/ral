@@ -57,8 +57,7 @@ pub(crate) fn quote_label(s: &str, floor: usize) -> Cow<'_, str> {
 /// escapes.
 pub(crate) fn quoted(s: &str, floor: usize) -> String {
     if s.chars().any(is_hidden) {
-        let home = if s.starts_with('~') { "\\" } else { "" };
-        format!("\"{home}{}\"", escape_for_interpolation(s))
+        format!("\"{}\"", escape_head(s))
     } else {
         let hashes = "#".repeat(fence_level(s).max(floor));
         format!("{hashes}'{s}'{hashes}")
@@ -92,7 +91,20 @@ pub fn printable(s: &str) -> String {
     out
 }
 
-/// `s` escaped for use inside `"…"`; a leading `~` is the caller's concern.
+/// [`escape_for_interpolation`] at the head of a `"…"`, where an abbreviation
+/// would be read.
+fn escape_head(s: &str) -> String {
+    let body = escape_for_interpolation(s);
+    if s.starts_with('~') {
+        format!("\\{body}")
+    } else if s.starts_with("xdg:") {
+        format!("\\x78{}", &body[1..])
+    } else {
+        body
+    }
+}
+
+/// `s` escaped for use inside `"…"`; its head is the caller's concern.
 pub fn escape_for_interpolation(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -130,13 +142,14 @@ pub(crate) fn one_word(run: &str) -> Option<String> {
         match token {
             _ if depth > 0 => body.push_str(&run[start..next]),
             Token::Word(Word::Plain(w) | Word::Path(w)) | Token::SingleQuoted(w) => {
-                // A leading `~` in `"…"` is home-rooted; a literal one was not.
-                if body.is_empty() && w.starts_with('~') {
-                    body.push('\\');
-                }
-                body.push_str(&escape_for_interpolation(w));
+                // At the head of a `"…"` an abbreviation is read; in a literal it was text.
+                body.push_str(&if body.is_empty() {
+                    escape_head(w)
+                } else {
+                    escape_for_interpolation(w)
+                });
             }
-            Token::Word(Word::Tilde(_)) => body.push_str(&run[start..end]),
+            Token::Word(Word::Abbrev(_)) => body.push_str(&run[start..end]),
             Token::DoubleQuoted(_) => body.push_str(&run[start + 1..end - 1]),
             _ => body.push_str(&run[start..next]),
         }

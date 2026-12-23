@@ -1,29 +1,46 @@
-//! `~`, the current user's home directory.
+//! The abbreviations a written word may open with: `~`, the home directory,
+//! and `xdg:NAME`, an XDG base directory.
 //!
-//! It stands alone or before a `/` (or a `\` under Windows); any other `~` is
-//! an ordinary character, so `~bob` and `a~b` are plain text.
+//! Each stands alone or before a `/` (or a `\` under Windows); `~bob`, `a~b`
+//! and `xdg:cofnig` are text, as is every string a program computes or reads.
 //! The suffix is stored as written, separator byte and all, for
-//! [`TildePath::to_literal`] and the native expansion handed to the OS,
-//! [`TildePath::expand`]; what ral shows is `/`-separated whatever was
-//! written, and on shown strings [`TildePath::shown`] and [`abbreviate_home`]
-//! are inverses.
+//! [`Abbrev::to_literal`] and the native expansion handed to the OS,
+//! [`Abbrev::expand`]; what ral shows is `/`-separated whatever was written,
+//! and on shown strings [`Abbrev::shown`] and [`abbreviate_home`] are inverses.
 
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::PathRules;
 use super::lex::verbatim_joined;
 use super::show::fold_for;
+use super::{PathRules, XdgKind, resolve_xdg_in};
+use crate::environ::EnvVars;
 
-/// `~` or `~/sub`, the suffix stored with the separator it was written with.
+/// `~` or `xdg:NAME`, alone or with a subpath, the suffix stored with the
+/// separator it was written with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TildePath {
+pub struct Abbrev {
+    pub base: Base,
     pub suffix: Option<String>,
 }
 
-impl TildePath {
-    /// `~` or `~/rest`; `None` for any other spelling.
+/// The directory an [`Abbrev`] stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Base {
+    Home,
+    Xdg(XdgKind),
+}
+
+/// `typed`, a path a person typed and no shell read, its abbreviation expanded.
+pub fn expand_typed(typed: &str, env: &EnvVars) -> PathBuf {
+    Abbrev::parse(typed)
+        .and_then(|abbrev| Some(abbrev.expand(&abbrev.dir(env)?)))
+        .unwrap_or_else(|| typed.into())
+}
+
+impl Abbrev {
+    /// An abbreviated spelling; `None` for any other.
     pub fn parse(input: &str) -> Option<Self> {
         Self::parse_for(input, PathRules::HOST)
     }
@@ -31,27 +48,41 @@ impl TildePath {
     /// [`Self::parse`] under given rules.  The suffix keeps the separator byte
     /// it was written with: [`Self::to_literal`] returns the spelling.
     pub(crate) fn parse_for(input: &str, rules: PathRules) -> Option<Self> {
-        let rest = input.strip_prefix('~')?;
-        if rest.is_empty() {
-            return Some(Self { suffix: None });
-        }
-        rest.starts_with(|c| rules.is_separator(c)).then(|| Self {
-            suffix: Some(rest.to_string()),
+        let end = input.find(|c| rules.is_separator(c)).unwrap_or(input.len());
+        let (head, rest) = input.split_at(end);
+        let base = match head {
+            "~" => Base::Home,
+            _ => Base::Xdg(head.strip_prefix("xdg:")?.parse().ok()?),
+        };
+        Some(Self {
+            base,
+            suffix: (!rest.is_empty()).then(|| rest.to_owned()),
         })
     }
 
-    /// The native expansion, as the OS takes it, lifted to a path and never
-    /// read for a sigil again: exactly one separator stands between `home`
-    /// and the suffix, which keeps its written spelling, unless `home` is
-    /// exact verbatim, onto which the suffix folds as Win32 would read it
+    /// The directory abbreviated, as `env`, then the host, has it.
+    pub(crate) fn dir(&self, env: &EnvVars) -> Option<String> {
+        let home = env.home();
+        match self.base {
+            Base::Home => home,
+            Base::Xdg(kind) => resolve_xdg_in(|k| env.get_or_host(k), kind, home.as_deref())?
+                .into_os_string()
+                .into_string()
+                .ok(),
+        }
+    }
+
+    /// The native expansion, as the OS takes it: exactly one separator stands
+    /// between `dir` and the suffix, which keeps its written spelling, unless
+    /// `dir` is exact verbatim, onto which the suffix folds as Win32 would read it
     /// ([`verbatim_joined`]).
-    pub(crate) fn expand(&self, home: &str) -> PathBuf {
+    pub(crate) fn expand(&self, dir: &str) -> PathBuf {
         match self.suffix.as_deref() {
-            None => PathBuf::from(home),
-            Some(suffix) => verbatim_joined(home.as_bytes(), suffix.as_bytes(), PathRules::HOST)
+            None => PathBuf::from(dir),
+            Some(suffix) => verbatim_joined(dir.as_bytes(), suffix.as_bytes(), PathRules::HOST)
                 .map_or_else(
                     || {
-                        let home = home.trim_end_matches(|c| PathRules::HOST.is_separator(c));
+                        let home = dir.trim_end_matches(|c| PathRules::HOST.is_separator(c));
                         format!("{home}{suffix}")
                     },
                     |joined| {
@@ -64,18 +95,22 @@ impl TildePath {
     }
 
     /// The expanded path displayed with `/` separators.
-    pub(crate) fn shown(&self, home: &str) -> String {
-        super::shown(self.expand(home))
+    pub(crate) fn shown(&self, dir: &str) -> String {
+        super::shown(self.expand(dir))
     }
 
     /// The spelling this parsed from.
     pub(crate) fn to_literal(&self) -> String {
-        format!("~{}", self.suffix.as_deref().unwrap_or_default())
+        let suffix = self.suffix.as_deref().unwrap_or_default();
+        match self.base {
+            Base::Home => format!("~{suffix}"),
+            Base::Xdg(kind) => format!("xdg:{}{suffix}", <&str>::from(kind)),
+        }
     }
 }
 
 /// Fold a leading `home` prefix to `~` for display, inverting
-/// [`TildePath::shown`].
+/// [`Abbrev::shown`].
 ///
 /// The match is on component boundaries, so home `/home/al` leaves
 /// `/home/alex` alone where a `starts_with` on the raw string would clip it.
@@ -141,16 +176,48 @@ fn windows_home_tail<'a>(path: &'a str, home: &str) -> Option<Vec<&'a str>> {
 mod tests {
     use super::*;
 
-    fn tilde(suffix: Option<&str>) -> TildePath {
-        TildePath {
+    fn tilde(suffix: Option<&str>) -> Abbrev {
+        Abbrev {
+            base: Base::Home,
             suffix: suffix.map(str::to_owned),
         }
     }
 
     #[test]
     fn parse_refuses_every_other_tilde() {
-        for input in ["~bob", "~bob/x", "a~b", "~5", "x"] {
-            assert_eq!(TildePath::parse(input), None, "{input}");
+        for input in ["~bob", "~bob/x", "a~b", "~5", "x", "xdg:cofnig", "xdg:"] {
+            assert_eq!(Abbrev::parse(input), None, "{input}");
+        }
+    }
+
+    /// The name ends at one separator of the rules' own, and the subpath is
+    /// the rest: under POSIX `\` is a byte of a name.
+    #[test]
+    fn an_xdg_name_ends_at_a_separator_of_its_rules() {
+        for (input, posix, windows) in [
+            ("xdg:config//etc", Some("//etc"), Some("//etc")),
+            (r"xdg:config\x", None, Some(r"\x")),
+        ] {
+            for (rules, want) in [(PathRules::Posix, posix), (PathRules::Windows, windows)] {
+                let want = want.map(|suffix| Abbrev {
+                    base: Base::Xdg(XdgKind::Config),
+                    suffix: Some(suffix.into()),
+                });
+                assert_eq!(Abbrev::parse_for(input, rules), want, "{input} {rules:?}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_typed_path_is_expanded_against_its_base() {
+        let env = EnvVars::from_pairs([("HOME", "/h"), ("XDG_CACHE_HOME", "/c")]).unwrap();
+        for (typed, want) in [
+            ("~/x", "/h/x"),
+            ("xdg:cache/x", "/c/x"),
+            ("xdg:cofnig/x", "xdg:cofnig/x"),
+        ] {
+            assert_eq!(expand_typed(typed, &env), PathBuf::from(want), "{typed}");
         }
     }
 
@@ -177,10 +244,10 @@ mod tests {
 
     #[test]
     fn backslash_separates_on_windows_and_round_trips() {
-        let parsed = TildePath::parse_for(r"~\sub", PathRules::Windows);
+        let parsed = Abbrev::parse_for(r"~\sub", PathRules::Windows);
         assert_eq!(parsed, Some(tilde(Some(r"\sub"))));
         assert_eq!(parsed.unwrap().to_literal(), r"~\sub");
-        assert_eq!(TildePath::parse_for(r"~\sub", PathRules::Posix), None);
+        assert_eq!(Abbrev::parse_for(r"~\sub", PathRules::Posix), None);
     }
 
     /// `shown` reads [`PathRules::HOST`], so this one is pinned on Windows

@@ -3,7 +3,7 @@ status: active
 amended_by: [decisions/261102_a-written-key-is-a-name]
 verified_at_commit: e7f8f874
 verified_at_date: 2026-12-19
-anchors: [builtin_env, BOUNDARY_BUILTINS, seed_host_env, require_home, CompKind::Tilde, TildePath, scan_double_quoted, variable_val]
+anchors: [builtin_env, BOUNDARY_BUILTINS, seed_host_env, require_home, CompKind::Abbrev, Abbrev, scan_double_quoted, variable_val]
 ---
 
 # Ambient reads are builtins
@@ -26,7 +26,8 @@ Spelling the ambient reads as capitalised variables (`$CWD`, `$ENV`, `$HOME`) ma
 - **`$NAME` is a variable, always.** ALL-CAPS names bind like any other. `$SCRIPT` is the one reserved name: a literal the elaborator bakes from the file it compiles, which is lexical by construction.
 - **There is no `$1`.** `let [first, second] = args` destructures.
 - **`~` at the start of a word, a bare word or a double-quoted string, abbreviates `home`** when it stands alone or is followed by a path separator. Anywhere else `~` is text, so `~bob/x` and `foo~bar` are ordinary words. `'…'` is verbatim, and `\~` begins a double-quoted string with a literal `~`.
-- **`~` keeps its own IR node, `CompKind::Tilde`.** It does not elaborate to a call of the name `home`, which a `let home = …` in scope would capture. A `~/bin/tool` head stays a path head and runs the program; a bare `~`, a literal word and a `$[…]` block are value heads wherever they stand, so `~ foo` is a type error, not "command not found".
+- **`~` and `xdg:NAME` abbreviate written words only.** They are expanded once, where the word is written; a string that reaches a path operation, from JSON, a file name or a quoted `'~/x'`, is taken as it is, so one string never names two files. Where nothing is found at such a name, the error says it is text.
+- **`~` keeps its own IR node, `CompKind::Abbrev`, shared with `xdg:`.** It does not elaborate to a call of the name `home`, which a `let home = …` in scope would capture. A `~/bin/tool` head stays a path head and runs the program; a bare `~`, a literal word and a `$[…]` block are value heads wherever they stand, so `~ foo` is a type error, not "command not found".
 - **An unset `HOME` is `~`'s only failure,** reported once, naming `HOME`, for `~` and `home` alike. Both show a Windows home `/`-separated ([[invariants/paths-are-shown-with-slash|paths-are-shown-with-slash]]).
 - **Presentation is a builtin.** `abbreviate-home <path>` folds a leading home directory to `~`; `cwd` is never abbreviated.
 
@@ -43,6 +44,6 @@ Spelling the ambient reads as capitalised variables (`$CWD`, `$ENV`, `$HOME`) ma
 
 - `core/src/shell/builtins/ambient.rs`: the reads, with `builtin_env`; `core/src/shell/builtins.rs`: `BOUNDARY_BUILTINS` holds `env`.
 - `core/src/shell/boot.rs`: `seed_host_env`; `core/src/shell/runtime/state/dynamic_env.rs`: `require_home`.
-- `core/src/ir.rs`: `CompKind::Tilde`; `core/src/path/tilde.rs`: `TildePath`.
+- `core/src/ir.rs`: `CompKind::Abbrev`; `core/src/path/abbrev.rs`: `Abbrev`.
 - `core/src/syntax/lexer.rs`: `scan_double_quoted` reads a leading `~` as a splice; `core/src/elaborator.rs`: `variable_val` bakes `$SCRIPT`.
 - `docs/SPEC.md` §3.5, §6.2 and §10.

@@ -73,7 +73,7 @@ pub(in crate::path) enum Silent {
     /// A surface already in normal form, lifted as a `Path`: lexical, with no
     /// I/O behind it.
     SurfaceLift,
-    /// Lifts a sigil-expanded spelling for lexical anchoring; opens nothing.
+    /// Lifts a spelling for lexical anchoring; opens nothing.
     ResolveSpelling,
     /// A guest path read by the guest's own engine, whose OS spells it as the
     /// guest does: a lexical lift that opens no object.

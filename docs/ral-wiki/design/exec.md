@@ -48,7 +48,7 @@ A *failure* `↯` is an error record that `try` can catch; a *stop* `⇑` is an 
 | bare name | `git status` | bindings, then the handler stack | the bundled tool of that name, else a `PATH` search |
 | caret | `^git status` | nothing | the bundled tool of that name, else a `PATH` search |
 | path | `./build`, `/usr/bin/env` | nothing | that file, anchored at the logical cwd |
-| tilde path | `~/bin/tool` | nothing | that file under `HOME`; with no `HOME`, not found |
+| abbreviated path | `~/bin/tool` | nothing | that file under `HOME`; with no `HOME`, not found |
 
 - **The lookup order for a bare name is [[design/name-resolution|name-resolution]]'s.** `^name` and path heads skip bindings and the whole handler stack, argv builtins included, so `^echo` is the system's `echo`. They remain subject to the grant.
 - **A bundled tool wins over a host file of the same bare name**, and `^` does not change that: `^ls` is the bundled `ls`; only a path head reaches `/bin/ls`. A bundled tool is a child process like any external, so it shares an external's pipes, failures, audit and confinement ([[decisions/260731_bundled-tools-always-reexec|bundled-tools-always-reexec]]).

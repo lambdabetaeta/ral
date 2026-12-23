@@ -49,7 +49,7 @@ mkdir -p "$dir/~"
 to-string tilde > "$dir/~/t.txt"
 let tilde = grant [fs: [read: [`absolute $dir]]] { within [dir: $dir] { glob '*/*.txt' } }
 echo $tilde
-echo !{within [dir: $dir] { from-string < "$tilde[0]" }}
+echo !{within [dir: $dir] { from-string < "$tilde[1]" }}
 
 rm -rf $dir
 echo 'grant fs deny tests done'

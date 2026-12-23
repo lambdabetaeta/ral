@@ -1,7 +1,7 @@
 //! Source text to a checked [`Toplevel`]: parse, elaborate, typecheck.
 
 use crate::diagnostic::{Label, Rejection, Report};
-use crate::elaborator::{ElaborateError, Loader, Refusal, elaborate};
+use crate::elaborator::{ElaborateError, Loader, Refusal, UsePath, elaborate};
 use crate::error::Error;
 use crate::fact::{IoKind, IoLeaf, IoOperation, Reason};
 use crate::ir::{Module, Toplevel};
@@ -134,7 +134,11 @@ impl UseRefusal {
 }
 
 /// A loader for compilation contexts that cannot read modules.
-pub(crate) fn no_modules(_: Span, _: &str, _: Option<&Path>) -> Result<Arc<Module>, UseRefusal> {
+pub(crate) fn no_modules(
+    _: Span,
+    _: UsePath<'_>,
+    _: Option<&Path>,
+) -> Result<Arc<Module>, UseRefusal> {
     Err(UseRefusal::Unavailable {
         reason: "this compilation context has no module loader",
     })
@@ -380,7 +384,7 @@ mod tests {
                 "depth",
             ),
             (
-                no_modules(at, "library.ral", None).unwrap_err(),
+                no_modules(at, UsePath::Text("library.ral"), None).unwrap_err(),
                 "U0005",
                 "unavailable",
             ),

@@ -9,6 +9,8 @@ use ral_core::View;
 #[cfg(target_os = "linux")]
 use ral_core::path::CwdPath;
 use ral_core::protocol::Run;
+#[cfg(unix)]
+use ral_core::shell::runtime::Break;
 use ral_core::shell::runtime::Settled;
 use ral_core::source::SourceOrigin;
 #[cfg(target_os = "linux")]
@@ -145,7 +147,7 @@ fn a_removed_process_cwd_is_no_working_directory() {
 fn xdg_reads_the_overlay_environment() {
     let (_tmp, dir) = fixture();
     let body = format!(
-        "within [env: [:, XDG_CONFIG_HOME: '{}']] {{ absolute-path 'xdg:config/probe' }}",
+        "within [env: [:, XDG_CONFIG_HOME: '{}']] {{ absolute-path xdg:config/probe }}",
         dir.display()
     );
     assert_eq!(shown(&dir, &body), format!("{}/probe", dir.display()));
@@ -220,29 +222,69 @@ fn glob_does_not_parse_the_cwd_as_a_pattern() {
     }
 }
 
-/// A glob's supplied suffix is still syntax; only the expansion of its
-/// home/XDG prefix is literal.  Sigil-rooted matches keep their absolute shape.
+/// `~` and `xdg:` abbreviate written words; in a string they are text, so both
+/// ends of a redirect and a program's argument name one file, and a listed
+/// name opens its own folder.
+#[cfg(unix)]
 #[test]
-fn glob_does_not_parse_sigil_expansions_as_patterns() {
+fn an_abbreviation_in_data_is_a_name() {
     let (_tmp, dir) = fixture();
-    let base = dir.join("base[1]");
-    std::fs::create_dir(&base).unwrap();
-    for file in ["z.txt", "a.txt", "c.txt", ".hidden.txt"] {
-        std::fs::write(base.join(file), "").unwrap();
-    }
-    std::fs::create_dir(dir.join("base1")).unwrap();
-    std::fs::write(dir.join("base1/wrong.txt"), "").unwrap();
-    for (key, sigil) in [("HOME", "~"), ("XDG_CONFIG_HOME", "xdg:config")] {
+    let home = dir.join("home");
+    std::fs::create_dir_all(dir.join("~")).unwrap();
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(home.join("secret"), "HOME").unwrap();
+    std::fs::write(dir.join("~/secret"), "LITERAL").unwrap();
+    let scoped = |body: &str| {
         let body = format!(
-            "within [env: [:, {key}: '{}']] {{ glob '{sigil}/[az].txt' }}",
-            base.display()
+            "within [env: [:, HOME: '{0}', XDG_CONFIG_HOME: '{0}']] {{ {body} }}",
+            home.display()
         );
-        let expected = format!(
-            "[{}, {}]",
-            ral_core::path::shown(base.join("a.txt")),
-            ral_core::path::shown(base.join("z.txt"))
-        );
-        assert_eq!(shown(&dir, &body), expected, "{sigil}");
+        shown(&dir, &body)
+    };
+    let both =
+        "let p = '~/secret'; let a = from-string < $p; let b = /bin/cat $p; return \"$a $b\"";
+    assert_eq!(scoped(both), "LITERAL LITERAL");
+    scoped("to-string CHANGED > '~/secret'");
+    assert_eq!(
+        std::fs::read_to_string(home.join("secret")).unwrap(),
+        "HOME"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("~/secret")).unwrap(),
+        "CHANGED"
+    );
+    let listed = "let n = filter { |e| return $[$e[name] == '~'] } !{list-dir .}; \
+                  list-dir $n[0][name]";
+    assert!(scoped(listed).contains("secret"));
+    for written in [
+        "~/secret",
+        "\"~/secret\"",
+        "xdg:config/secret",
+        "\"xdg:config/secret\"",
+    ] {
+        let body = format!("let b = /bin/cat {written}; return $b");
+        assert_eq!(scoped(&body), "HOME", "{written}");
+    }
+}
+
+/// Nothing found at a name holding a quoted `~` or `xdg:` says why.
+#[cfg(unix)]
+#[test]
+fn a_quoted_abbreviation_that_names_nothing_says_it_is_text() {
+    let (_tmp, dir) = fixture();
+    for body in [
+        "from-string < '~/absent'",
+        "to-string x > '~/absent'",
+        "list-dir 'xdg:config/absent'",
+        "cd '~'",
+        "file-info '~/absent'",
+        "resolve-path 'xdg:cofnig'",
+    ] {
+        let Err(Break::Error(error)) = run_in(&dir, body) else {
+            panic!("{body} must fail");
+        };
+        let advice = error.reason.advice().concat();
+        assert!(advice.contains("in a string is text"), "{body}: {error}");
     }
 }
 

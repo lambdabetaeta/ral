@@ -5,7 +5,7 @@
 //! During elaboration an unspanned form inherits the enclosing span.
 
 use crate::data::Finite;
-use crate::path::TildePath;
+use crate::path::Abbrev;
 use crate::source::Spanned;
 use crate::syntax::numeral::{self, Shape};
 use crate::syntax::{BinaryOp, Pattern, Redirects};
@@ -19,15 +19,15 @@ pub enum Word<'a> {
     Plain(&'a str),
     /// `./x`, `/bin/x`; under Windows `.\x`, `C:\x` too.
     Path(&'a str),
-    /// `~`, `~/x`
-    Tilde(TildePath),
+    /// `~`, `~/x`, `xdg:config/x`
+    Abbrev(Abbrev),
 }
 
 impl<'a> Word<'a> {
     pub(crate) fn as_plain(&self) -> Option<&'a str> {
         match self {
             Self::Plain(s) => Some(s),
-            Self::Path(_) | Self::Tilde(_) => None,
+            Self::Path(_) | Self::Abbrev(_) => None,
         }
     }
 }
@@ -210,8 +210,8 @@ pub enum Head<'a> {
     ExternalName(&'a str),
     /// A [`Word::Path`] head: `./x`, `/bin/x`.
     Path(&'a str),
-    /// `~/x`; a lone `~` is a value head.
-    TildePath(TildePath),
+    /// `~/x`; a lone `~` or `xdg:NAME` is a value head.
+    Abbrev(Abbrev),
     /// A value head: `$f`, `!$f`, a block literal, `$[…]`, a literal word,
     /// a lone `~`.
     Value(Box<Ast<'a>>),

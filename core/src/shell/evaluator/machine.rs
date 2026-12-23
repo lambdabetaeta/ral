@@ -254,7 +254,7 @@ fn operation_name(comp: &CompKind) -> Option<FrameName> {
         CompKind::Spawn { .. } => "spawn",
         CompKind::Gather { .. } => "gather",
         CompKind::Audit { .. } => "audit",
-        CompKind::Tilde(_) => "~",
+        CompKind::Abbrev(_) => "~",
         CompKind::Use(_) => "use",
     };
     Some(FrameName::Static(name))
@@ -364,11 +364,9 @@ pub(crate) fn close_redirects(
 /// meant as such.
 fn offer_path_as_text(e: Error, head: &CommandWord, argv: &[Value]) -> Error {
     match head.name() {
-        path @ (CommandName::Path(_) | CommandName::TildePath(_)) if argv.is_empty() => e
-            .with_hint(format!(
-                "to use the path as text, write `#'{}'#`",
-                path.written()
-            )),
+        path @ (CommandName::Path(_) | CommandName::Abbrev(_)) if argv.is_empty() => e.with_hint(
+            format!("to use the path as text, write `#'{}'#`", path.written()),
+        ),
         _ => e,
     }
 }
@@ -732,9 +730,9 @@ impl<'m> Stack<'m> {
                 goto(&group.shape()[*index].1, env2)
             }
 
-            CompKind::Tilde(path) => ControlFlow::Break(Value::string(
-                path.shown(&shell.dynamic_env.require_home()?),
-            )),
+            CompKind::Abbrev(abbrev) => {
+                ControlFlow::Break(Value::string(shell.dynamic_env.expand(abbrev)?))
+            }
 
             CompKind::Prim(prim) => ControlFlow::Break(expr::eval_prim(prim, env, shell)?),
 

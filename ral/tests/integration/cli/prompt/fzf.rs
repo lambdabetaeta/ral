@@ -137,7 +137,7 @@ fn stock_fzf_completion_replaces_the_word_at_the_cursor() {
             "ls café 'navy blue' ▮",
         ),
         // A quoted tilde is a directory's name, or the start of one ...
-        ("ls '~/**▮", "**", "./~", "", "ls 'navy blue' ▮"),
+        ("ls '~/**▮", "**", "~", "", "ls 'navy blue' ▮"),
         ("ls #'~x/**▮", "**", ".", "~x/", "ls 'navy blue' ▮"),
         // ... and one that leads a bare or a double-quoted word is home.
         ("ls ~/**▮", "**", "HOME", "", "ls 'navy blue' ▮"),

@@ -1,22 +1,21 @@
 use super::branches::Junction;
 use super::{
     Arc, Ast, Comp, CompKind, ElaborateErrorKind, Elaborator, Idle, ListElem, MapEntry, MapEntryV,
-    Name, Pattern, RecordEntry, Redirects, ScopeAst, Span, Spanned, Val, ValListElem, WithSpan,
-    Word, forces_nothing, word_val,
+    Name, Pattern, RecordEntry, Redirects, ScopeAst, Span, Spanned, UsePath, Val, ValListElem,
+    WithSpan, Word, forces_nothing, word_val,
 };
 
 use crate::ir::{FieldsNode, Key, Prim};
 use crate::syntax::ast::{IndexKey, Options, Stmt};
-use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 impl<'s, E> Elaborator<'_, E> {
     fn elab_use(&mut self, path: &Spanned<Box<Ast<'s>>>) -> Comp {
         let written = match path.item.as_ref() {
-            Ast::Word(Word::Plain(path) | Word::Path(path)) => Cow::Borrowed(*path),
-            Ast::Literal(path) => Cow::Borrowed(path.as_ref()),
-            Ast::Word(Word::Tilde(path)) => Cow::Owned(path.to_literal()),
+            Ast::Word(Word::Plain(path) | Word::Path(path)) => UsePath::Text(path),
+            Ast::Literal(path) => UsePath::Text(path.as_ref()),
+            Ast::Word(Word::Abbrev(abbrev)) => UsePath::Abbrev(abbrev),
             _ => {
                 self.refuse(path.span, ElaborateErrorKind::UseNotWritten);
                 return comp!(self, CompKind::Return(Val::Unit));
@@ -27,7 +26,7 @@ impl<'s, E> Elaborator<'_, E> {
             return comp!(self, CompKind::Return(Val::Unit));
         }
         let at = path.span.expect("the parser retains a use path's span");
-        match (self.loader)(at, &written, self.script) {
+        match (self.loader)(at, written, self.script) {
             Ok(module) => comp!(self, CompKind::Use(module)),
             Err(refusal) => {
                 self.failed_use = Some((at, refusal));
@@ -121,9 +120,9 @@ impl<'s, E> Elaborator<'_, E> {
             Ast::Variable(s) => {
                 comp!(self, CompKind::Return(self.variable_val(s)))
             }
-            Ast::Word(Word::Tilde(path)) => {
-                let tilde = comp!(self, CompKind::Tilde(path.clone()));
-                let v = self.hoist(tilde, binds);
+            Ast::Word(Word::Abbrev(abbrev)) => {
+                let expanded = comp!(self, CompKind::Abbrev(abbrev.clone()));
+                let v = self.hoist(expanded, binds);
                 comp!(self, CompKind::Return(v))
             }
 

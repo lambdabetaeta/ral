@@ -8,7 +8,7 @@ A grant's `xdg-config` place and the directory ral and exarch read their own fil
 
 ## Where
 
-- `resolve_xdg_in` and `XdgKind::default_suffix` (`core/src/path/basedir.rs`), closed over their environment by `host::xdg` (`core/src/host.rs`), the `xdg:` prefix (`core/src/path/sigil.rs`), the freeze (`core/src/authority/grant/freeze.rs`) and the toolchain defaults (`core/src/authority/grant/toolchains.rs`).
+- `resolve_xdg_in` and `XdgKind::default_suffix` (`core/src/path/basedir.rs`), closed over their environment by `host::xdg` (`core/src/host.rs`), the `xdg:` prefix (`core/src/path/abbrev.rs`), the freeze (`core/src/authority/grant/freeze.rs`) and the toolchain defaults (`core/src/authority/grant/toolchains.rs`).
 - Pinned by `resolution_follows_the_override_then_the_home_default` (`core/src/path/basedir.rs`).
 
 ## See also

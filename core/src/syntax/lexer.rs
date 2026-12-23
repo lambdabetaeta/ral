@@ -13,7 +13,7 @@
 //! `"…"`: are lexed in place and stored as token streams inside
 //! [`Token::Expr`] or [`StringPart::Splice`]. Their spans index the outer file.
 
-use crate::path::TildePath;
+use crate::path::Abbrev;
 use crate::path::{PathRules, names_a_path_for};
 use crate::source::{FileId, Span, Spanned};
 use crate::syntax::ast::Word;
@@ -149,7 +149,7 @@ pub enum StringPart<'s> {
     /// string — `$name`, `$(name)`, `$[…]`, `!{…}`, `!$name`, the two
     /// undelimited forms with their `[key]` groups (see [`Lexer::scan_splice`])
     /// — so the parser reads it as one atom.  Also a leading `~` before `/`
-    /// or the closing quote, as a lone tilde word.
+    /// or the closing quote, as a lone abbreviation word.
     Splice(Vec<Lexeme<'s>>),
 }
 
@@ -272,7 +272,7 @@ impl fmt::Display for Token<'_> {
             Self::Newline => "a newline",
             Self::Eof => "end of input",
             Self::Tag(s) => return write!(f, "`` `{s} ``"),
-            Self::Word(Word::Tilde(path)) => return write!(f, "`{}`", path.to_literal()),
+            Self::Word(Word::Abbrev(path)) => return write!(f, "`{}`", path.to_literal()),
             Self::Word(Word::Plain(s) | Word::Path(s)) => return write!(f, "`{s}`"),
             Self::SingleQuoted(_) => "`'…'`",
             Self::DoubleQuoted(_) => "`\"…\"`",
@@ -609,7 +609,7 @@ struct Lexer<'a> {
     file: FileId,
     eof: EofPolicy,
     unclosed_string: Option<Span>,
-    /// What makes a bare word a path ([`Word::Path`], [`Word::Tilde`]).
+    /// What makes a bare word a path ([`Word::Path`], [`Word::Abbrev`]).
     rules: PathRules,
     /// Open delimiters, innermost last.  The innermost decides newline
     /// suppression, and every entry keeps its opener's span so a delimiter
@@ -1036,8 +1036,8 @@ impl<'a> Lexer<'a> {
             return Err(Self::error(self.finish(start), NO_LINE_CONTINUATION));
         }
         Ok(Token::Word(
-            if let Some(path) = TildePath::parse_for(word, self.rules) {
-                Word::Tilde(path)
+            if let Some(abbrev) = Abbrev::parse_for(word, self.rules) {
+                Word::Abbrev(abbrev)
             } else if names_a_path_for(word, self.rules) {
                 Word::Path(word)
             } else {
@@ -1190,17 +1190,16 @@ impl<'a> Lexer<'a> {
                         run.push(cursor.start, self.byte_pos(), sigil);
                     }
                 }
-                Some('~')
-                    if cursor.start == opened.end && matches!(self.peek_n(1), Some('/' | '"')) =>
+                Some(_)
+                    if cursor.start == opened.end
+                        && let Some((len, abbrev)) = self.quoted_abbrev() =>
                 {
-                    let tilde = self.bump_spanned();
-                    let home = Token::Word(Word::Tilde(TildePath { suffix: None }));
+                    self.pos += len;
+                    let span = self.finish(cursor);
+                    let token = Token::Word(Word::Abbrev(abbrev));
                     parts.push(Spanned::new(
-                        tilde,
-                        StringPart::Splice(vec![Lexeme {
-                            token: home,
-                            span: tilde,
-                        }]),
+                        span,
+                        StringPart::Splice(vec![Lexeme { token, span }]),
                     ));
                 }
                 Some(ch) => {
@@ -1211,6 +1210,15 @@ impl<'a> Lexer<'a> {
         }
 
         Ok(Token::DoubleQuoted(parts))
+    }
+
+    /// The abbreviation `"…"` reads at its head: one before a `/` or the
+    /// closing quote.
+    fn quoted_abbrev(&self) -> Option<(usize, Abbrev)> {
+        let rest = self.rest();
+        let end = rest.find(['/', '"'])?;
+        let abbrev = Abbrev::parse_for(&rest[..end], self.rules)?;
+        abbrev.suffix.is_none().then_some((end, abbrev))
     }
 
     /// Decode after `\`; a line continuation contributes no character.
@@ -1669,7 +1677,7 @@ mod tests {
         match token {
             Token::Word(Word::Plain(s)) => (*s).into(),
             Token::Word(Word::Path(s)) => format!("path:{s}"),
-            Token::Word(Word::Tilde(path)) => format!("home:{}", path.to_literal()),
+            Token::Word(Word::Abbrev(path)) => format!("home:{}", path.to_literal()),
             Token::SingleQuoted(s) => format!("raw:{s:?}"),
             Token::DoubleQuoted(parts) => {
                 let parts = parts.iter().map(|part| match &part.item {

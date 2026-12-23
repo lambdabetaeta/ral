@@ -1,14 +1,14 @@
-//! Expands path sigils against the environment and anchors paths against a
-//! working directory. A filesystem walk takes the resulting [`LexicalPath`].
+//! Anchors paths against a working directory. A filesystem walk takes the
+//! resulting [`LexicalPath`].
 
 use std::path::{Path, PathBuf};
 
 use super::site::Silent;
-use super::{CwdPath, LexicalPath, NotACwd, lex, sigil};
+use super::{CwdPath, LexicalPath, NotACwd, lex};
 use crate::environ::EnvVars;
 use crate::site::site;
 
-/// Anchor a host-held path against the process's working directory, without expanding sigils.
+/// Anchor a host-held path against the process's working directory.
 ///
 /// # Errors
 /// The typed path refusal when the process has no working directory.
@@ -19,10 +19,9 @@ pub fn spelled(path: &Path) -> Result<LexicalPath, crate::fact::PathFailure> {
     Ok(Resolver::at(&EnvVars::new(), &cwd).anchor(path))
 }
 
-/// Resolves path spellings against an environment and a logical cwd.
-///
-/// Sigils read the overlay before the host; `~` without a home stays literal.
-/// [`CwdPath`] makes the result absolute.
+/// Resolves path spellings against a logical cwd, as they are: `~` and `xdg:`
+/// were expanded where written ([`super::Abbrev`]).  [`CwdPath`] makes the
+/// result absolute.
 pub struct Resolver<'a> {
     env: &'a EnvVars,
     cwd: &'a CwdPath,
@@ -34,39 +33,33 @@ impl<'a> Resolver<'a> {
         Resolver { env, cwd }
     }
 
-    /// `HOME` as this resolver's `~` reads it.
+    /// `HOME` as this resolver's environment has it.
     pub fn home(&self) -> Option<String> {
         self.env.home()
     }
 
-    /// Stages 1 and 2: expand `~`/`xdg:`, then anchor against `cwd`.  No
-    /// filesystem access, and no fold ([`LexicalPath::folded`]).
+    /// Anchor `raw` against `cwd`.  No filesystem access, and no fold
+    /// ([`LexicalPath::folded`]).
     pub fn resolve(&self, raw: &str) -> LexicalPath {
-        self.anchor_expanded(&sigil::expand_path_prefix(raw, self.env))
+        self.anchor(site!(Silent::ResolveSpelling, Path::new(raw)))
     }
 
-    /// [`Self::resolve`], and the expanded spelling where it reads against the
-    /// whole `cwd` ([`lex::is_cwd_relative`]): the name a reader takes back
-    /// for the path, beneath which a walk names its entries.
+    /// [`Self::resolve`], and `raw` where it reads against the whole `cwd`
+    /// ([`lex::is_cwd_relative`]): the name a reader takes back for the path,
+    /// beneath which a walk names its entries.
     pub fn resolve_named(&self, raw: &str) -> (LexicalPath, Option<String>) {
-        let expanded = sigil::expand_path_prefix(raw, self.env);
-        let resolved = self.anchor_expanded(&expanded);
         (
-            resolved,
-            lex::is_cwd_relative(expanded.as_ref()).then(|| expanded.into_owned()),
+            self.resolve(raw),
+            lex::is_cwd_relative(raw).then(|| raw.to_owned()),
         )
     }
 
-    fn anchor_expanded(&self, spelling: &str) -> LexicalPath {
-        self.anchor(site!(Silent::ResolveSpelling, Path::new(spelling)))
-    }
-
-    /// Anchors a native path without decoding it as UTF-8 or expanding sigils.
+    /// Anchors a native path without decoding it as UTF-8.
     pub fn anchor(&self, path: &Path) -> LexicalPath {
         LexicalPath::from_lexed(lex::anchor(self.cwd, path))
     }
 
-    /// Anchor an executable spelling without expanding sigils. On Unix the
+    /// Anchor an executable spelling. On Unix the
     /// kernel must interpret `..` and trailing `/`, so do not fold them here.
     /// Windows uses its native anchoring rules, independent of the process cwd.
     pub(crate) fn for_launch(&self, target: impl AsRef<Path>) -> PathBuf {
@@ -77,9 +70,8 @@ impl<'a> Resolver<'a> {
     }
 
     /// Resolves `raw` against the script's directory, or against `cwd` if the
-    /// script has no parent. Sigils in `raw` expand before anchoring; sigils in
-    /// the script's own path are literal. Absolute spellings, including
-    /// malformed Windows heads, remain unchanged after expansion.
+    /// script has no parent. Absolute spellings, including malformed Windows
+    /// heads, remain unchanged.
     ///
     /// # Errors
     /// [`NotACwd`] when the directory of `script`, anchored, is on a
@@ -119,14 +111,13 @@ mod tests {
     // Under Windows rules `/h` would anchor to the cwd's drive.
     #[cfg(unix)]
     #[test]
-    fn resolve_expands_tilde_and_normalises() {
+    fn resolve_takes_text_as_it_is() {
         let elsewhere = elsewhere();
         let env = EnvVars::from_pairs([("HOME", "/h")]).unwrap();
         let r = Resolver::at(&env, &elsewhere);
-        assert_eq!(
-            r.resolve("~/foo/./bar/../baz").folded().as_path(),
-            Path::new("/h/foo/baz")
-        );
+        for raw in ["~", "~/x", "xdg:config/x"] {
+            assert_eq!(r.resolve(raw).as_path(), elsewhere.as_path().join(raw));
+        }
     }
 
     /// Past an exact verbatim cwd the kernel reads `/` as a byte of a name

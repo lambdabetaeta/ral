@@ -1460,8 +1460,8 @@ impl<'s, 't> Parser<'s, 't> {
             Token::Word(Word::Path(word)) => Err(self
                 .error("a path is not an index key; quote a field name")
                 .with_hint(format!("quote it: `$r['{word}']`"))),
-            Token::Word(Word::Tilde(path)) => Err(self
-                .error("a tilde word is not an index key; quote a field name")
+            Token::Word(Word::Abbrev(path)) => Err(self
+                .error("a `~` or `xdg:` path is not an index key; quote a field name")
                 .with_hint(format!("quote it: `$r['{}']`", path.to_literal()))),
             Token::SingleQuoted(_) | Token::DoubleQuoted(_) | Token::Tag(_) => {
                 self.parse_static_key().map(IndexKey::Label)
@@ -1592,7 +1592,7 @@ impl<'s, 't> Parser<'s, 't> {
                 if let Redirect::Stdin(StdinSource::Here(Ast::Word(w))) = &redirect {
                     let message = match w {
                         Word::Plain(_) => crate::syntax::NO_HEREDOCS,
-                        Word::Path(_) | Word::Tilde(_) => {
+                        Word::Path(_) | Word::Abbrev(_) => {
                             "`<<` feeds a string to stdin, not a file: \
                              to read a file into stdin, use `< path`"
                         }
@@ -1660,7 +1660,7 @@ impl<'s, 't> Parser<'s, 't> {
                     self.end_unit(caret.join(self.prev_byte_span()))?;
                     Ok(Head::ExternalName(name))
                 }
-                Token::Word(Word::Path(_) | Word::Tilde(_)) => {
+                Token::Word(Word::Path(_) | Word::Abbrev(_)) => {
                     Err(self.error("`^` takes a bare command name, not a path"))
                 }
                 _ => Err(self.error("expected a bare command name after `^`")),
@@ -1677,7 +1677,7 @@ impl<'s, 't> Parser<'s, 't> {
         Ok(match self.parse_atom()? {
             Ast::Word(Word::Path(s)) => Head::Path(s),
             Ast::Word(Word::Plain(s)) if WordLiteral::classify(s).is_none() => Head::Bare(s),
-            Ast::Word(Word::Tilde(path)) if path.suffix.is_some() => Head::TildePath(path),
+            Ast::Word(Word::Abbrev(path)) if path.suffix.is_some() => Head::Abbrev(path),
             other => Head::Value(Box::new(other)),
         })
     }

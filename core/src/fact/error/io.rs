@@ -365,6 +365,27 @@ variant!(PathIoLeaf {
 });
 
 impl IoFailure {
+    /// A `~` or `xdg:` met as a name, and not found, was likely quoted.
+    pub(super) fn advice(&self) -> Vec<String> {
+        let IoSubject::Path(path) = &self.subject else {
+            return Vec::new();
+        };
+        let abbreviated = path
+            .trim_matches(['"', '\'', '#'])
+            .split(['/', '\\'])
+            .any(|name| name == "~" || name.starts_with("xdg:"));
+        let absent =
+            matches!(self.cause.leaf.as_ref(), IoLeaf::Os(os) if os.kind == IoKind::NotFound);
+        if !(abbreviated && absent) {
+            return Vec::new();
+        }
+        vec![
+            "a `~` or `xdg:` in a string is text: write the path bare, as `~/notes.txt`, or in \
+             double quotes, as `\"~/notes.txt\"` (`xdg:` names are config, data, cache, state, bin)"
+                .into(),
+        ]
+    }
+
     pub(super) fn describe(&self) -> String {
         let action = match (&self.operation, &self.subject) {
             (IoOperation::StartThread, IoSubject::Thread(name)) => format!("start thread {name:?}"),

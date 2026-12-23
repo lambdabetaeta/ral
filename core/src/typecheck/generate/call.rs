@@ -305,7 +305,7 @@ impl Generator {
                 self.exec_comp_ty(comp, name, exec, redirects)
             }
             CommandWord::External(name)
-            | CommandWord::Name(name @ (CommandName::Path(_) | CommandName::TildePath(_))) => {
+            | CommandWord::Name(name @ (CommandName::Path(_) | CommandName::Abbrev(_))) => {
                 let (cty, argv) = self.external_exec_comp_ty(&name.written(), &exec.argv, false);
                 (cty, exec_node(&exec.head, argv, redirects, None))
             }
@@ -459,7 +459,7 @@ impl Generator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::path::TildePath;
+    use crate::path::{Abbrev, Base};
     use crate::source::FileId;
     use crate::test_helper::core_schemes;
     use crate::ty::{Binders, Ty};
@@ -472,7 +472,13 @@ mod tests {
     }
 
     fn home(start: u32) -> Comp {
-        Spanned::new(at(start), CompKind::Tilde(TildePath { suffix: None }))
+        Spanned::new(
+            at(start),
+            CompKind::Abbrev(Abbrev {
+                base: Base::Home,
+                suffix: None,
+            }),
+        )
     }
 
     fn block(start: u32) -> Spanned<Val> {

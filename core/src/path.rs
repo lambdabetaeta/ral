@@ -1,11 +1,12 @@
 //! Lexical path resolution and handle-based filesystem traversal.
 //!
-//! [`Resolver`] expands sigils and anchors paths without filesystem access.
+//! [`Resolver`] anchors paths without filesystem access.
 //! [`walk()`] resolves an anchored path through directory handles and records a
 //! [`Trace`]. Grants judge that trace; operations use the handles from the walk.
 //! `Verdict` and `InstallToken` must be minted by the policy and sandbox
 //! modules that own them.
 
+mod abbrev;
 mod basedir;
 mod canon;
 pub mod complete;
@@ -25,12 +26,11 @@ mod rules;
 #[cfg(unix)]
 mod shebang;
 mod show;
-mod sigil;
 mod site;
-mod tilde;
 pub mod tree;
 mod which;
 
+pub use abbrev::{Abbrev, Base, abbreviate_home, expand_typed};
 pub(crate) use basedir::resolve_xdg_in;
 pub use basedir::{XdgKind, app_dir};
 #[cfg(all(test, target_os = "macos"))]
@@ -85,10 +85,6 @@ pub(crate) use render::{Object, Rendered, pinned_dirs, render_excluded, render_o
 pub use resolver::{Resolver, spelled};
 pub use rules::PathRules;
 pub use show::{shown, to_text};
-pub(crate) use sigil::SigilHead;
-#[cfg(test)]
-pub(crate) use sigil::expand_path_prefix;
-pub use tilde::{TildePath, abbreviate_home};
 #[cfg(target_os = "linux")]
 pub(crate) use which::locate_in;
 #[cfg(windows)]

@@ -3,7 +3,7 @@
 use super::DynamicEnv;
 use crate::environ::{EnvVars, Reserved};
 use crate::fact::{AmbientSetting, Reason, StateFailure};
-use crate::path::{CwdPath, Resolver};
+use crate::path::{Abbrev, CwdPath, Resolver};
 use crate::record;
 
 impl DynamicEnv {
@@ -36,11 +36,16 @@ impl DynamicEnv {
     /// # Errors
     /// `HOME` is unset.
     pub(crate) fn require_home(&self) -> Result<String, crate::shell::runtime::Error> {
-        self.home().ok_or_else(|| {
-            crate::shell::runtime::Error::new(Reason::State(Box::new(
-                StateFailure::MissingAmbient(AmbientSetting::Home),
-            )))
-        })
+        self.home().ok_or_else(no_home)
+    }
+
+    /// `abbrev` written out, as ral shows a path.
+    ///
+    /// # Errors
+    /// `HOME` is unset.
+    pub(crate) fn expand(&self, abbrev: &Abbrev) -> Result<String, crate::shell::runtime::Error> {
+        let dir = abbrev.dir(&self.env_overrides).ok_or_else(no_home)?;
+        Ok(abbrev.shown(&dir))
     }
 
     /// The `USER` stamped on observations.  Overrides only, with no
@@ -69,6 +74,12 @@ record!(DynamicEnv<()> {
     handlers: "handlers",
     args: "args"
 });
+
+fn no_home() -> crate::shell::runtime::Error {
+    crate::shell::runtime::Error::new(Reason::State(Box::new(StateFailure::MissingAmbient(
+        AmbientSetting::Home,
+    ))))
+}
 
 #[cfg(test)]
 impl DynamicEnv {

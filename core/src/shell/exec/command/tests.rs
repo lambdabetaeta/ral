@@ -127,7 +127,8 @@ mod lookup {
     fn a_tilde_path_is_shown_expanded_against_env_home() {
         let mut shell = core_shell();
         shell.dynamic_env.set_env_var("HOME", "/tmp/home").unwrap();
-        let tilde = CommandName::TildePath(crate::path::TildePath {
+        let tilde = CommandName::Abbrev(crate::path::Abbrev {
+            base: crate::path::Base::Home,
             suffix: Some("/.local/bin/claude".into()),
         });
         let command = Command::from_name(&tilde, &shell.dynamic_env);

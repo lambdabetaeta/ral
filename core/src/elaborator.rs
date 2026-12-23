@@ -11,6 +11,7 @@ use crate::ir::{
     CaseArm, CommandName, CommandWord, Comp, CompKind, Exec, GroupNode, MapEntryV, Module, Phrase,
     Unchecked, Val, ValListElem, synthetic,
 };
+use crate::path::Abbrev;
 use crate::source::Span;
 use crate::source::Spanned;
 use crate::source::WithSpan;
@@ -24,10 +25,17 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
+/// The path of a `use`, as written.
+#[derive(Debug, Clone, Copy)]
+pub enum UsePath<'a> {
+    Text(&'a str),
+    Abbrev(&'a Abbrev),
+}
+
 /// Links the module a written `use` path names. `at` is the path's span;
 /// `script` is the containing file, if any.
 pub type Loader<'a, E> =
-    &'a mut (dyn FnMut(Span, &str, Option<&Path>) -> Result<Arc<Module>, E> + Send);
+    &'a mut (dyn FnMut(Span, UsePath<'_>, Option<&Path>) -> Result<Arc<Module>, E> + Send);
 
 /// Why [`elaborate`] produced no phrases.
 #[derive(Debug, Clone)]
@@ -231,7 +239,7 @@ fn wrap_binds(span: Option<Span>, binds: Vec<(Pattern, Comp)>, inner: Comp) -> C
 fn forces_nothing(binds: &[(Pattern, Comp)], body: &Comp) -> bool {
     fn inert(comp: &Comp) -> bool {
         match &comp.item {
-            CompKind::Return(_) | CompKind::Prim(_) | CompKind::Tilde(_) => true,
+            CompKind::Return(_) | CompKind::Prim(_) | CompKind::Abbrev(_) => true,
             CompKind::If { then, else_, .. } => inert(then) && inert(else_),
             CompKind::Bind { comp, rest, .. } => inert(comp) && inert(rest),
             _ => false,

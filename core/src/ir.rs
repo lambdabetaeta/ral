@@ -6,7 +6,7 @@
 //! blame; `None` marks a synthetic position.
 
 use crate::data::{Finite, Str};
-use crate::path::TildePath;
+use crate::path::Abbrev;
 use crate::source::{SourceOrigin, Span, Spanned};
 use crate::syntax::{BinaryOp, Name, Pattern, Redirects};
 use crate::ty::Site;
@@ -209,8 +209,8 @@ pub(crate) enum CommandName {
     /// ([`crate::path::names_a_path`]): skips the lookup chain, exec'd as
     /// written.
     Path(String),
-    /// `~/x`, carried unexpanded until command resolution.
-    TildePath(TildePath),
+    /// `~/x` or `xdg:bin/x`, carried unexpanded until command resolution.
+    Abbrev(Abbrev),
 }
 
 impl CommandName {
@@ -231,7 +231,7 @@ impl CommandName {
         match self {
             Self::Bare(name) => std::borrow::Cow::Borrowed(name),
             Self::Path(name) => std::borrow::Cow::Borrowed(name),
-            Self::TildePath(path) => std::borrow::Cow::Owned(path.to_literal()),
+            Self::Abbrev(path) => std::borrow::Cow::Owned(path.to_literal()),
         }
     }
 }
@@ -533,7 +533,7 @@ impl<D: IrData> Mentions for Comp<D> {
             }
             CompKind::Rec { group, index: _ } => out.extend(group.occ().names()),
             // A linked module is closed under the prelude, not the importer.
-            CompKind::Tilde(_) | CompKind::Use(_) => {}
+            CompKind::Abbrev(_) | CompKind::Use(_) => {}
             CompKind::If { cond, then, else_ } => {
                 cond.item.mentions(out);
                 then.mentions(out);
@@ -739,9 +739,9 @@ pub enum CompKind<D: IrData = RuntimeData> {
     Audit {
         body: Spanned<Val<D>>,
     },
-    /// A `~` or `~/x` in value position: the home directory with the suffix
-    /// appended. Never a value, since reading the store is an effect.
-    Tilde(TildePath),
+    /// A `~` or `xdg:NAME` word in value position: its directory with the
+    /// suffix appended. Never a value, since reading the store is an effect.
+    Abbrev(Abbrev),
     /// A module linked at check time, run under the prelude alone.
     Use(Arc<Module<D>>),
 }
@@ -968,7 +968,7 @@ impl<F: FnMut(&D::Site) -> D::Site, D: IrData> SiteMap<F, D> {
                 CompKind::Audit { body } => CompKind::Audit {
                     body: self.spanned(body),
                 },
-                CompKind::Tilde(path) => CompKind::Tilde(path.clone()),
+                CompKind::Abbrev(path) => CompKind::Abbrev(path.clone()),
                 CompKind::Use(module) => CompKind::Use(Arc::clone(module)),
             };
             Spanned::with_span(comp.span, item)

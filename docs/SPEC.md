@@ -413,6 +413,9 @@ Some characters depend on their position:
   directory, which `home` returns (§10.2): `~/src` is `"!{home}/src"`.
   Anywhere else `~` is an ordinary character, so neither `foo~bar` nor
   `~bob/x` names a home directory.
+- `xdg:NAME` at the start of a word, `NAME` one of `config`, `data`, `cache`,
+  `state` or `bin`, standing alone or followed by a path separator, abbreviates
+  that XDG base directory (§14.4).
 - `,` separates items while `[...]` is the innermost form, and no item may
   touch the `,` before it: write `[a, b]`, not `[a,b]`. Outside brackets, it
   can be part of a word, as in `--features=a,b`.
@@ -432,6 +435,11 @@ Some characters depend on their position:
   `a >= b` writes to a file named `=`.
 - `...` is the spread marker where a new word can start. It can occur inside
   a longer word.
+
+`~` and `xdg:` abbreviate only in a written word, which is expanded where it
+stands. A string that a program reads or computes, such as a file's name, a
+line of JSON or a quoted `'~/x'`, is a path taken as it is: it names a file
+under a folder called `~`.
 
 Quote a word when there is any doubt. Quoting prevents punctuation in its
 contents from changing the program structure.
@@ -657,7 +665,8 @@ is two words that touch (§3.5). Every other splice is indexed by the
 A double-quoted string that begins with `~` followed by `/` or by the closing
 quote begins with the home directory, exactly as a bare word does (§3.5):
 `"~/x"` and `"!{home}/x"` mean the same. A `~` anywhere else in the string, and
-any `~` in a literal string, is text; `"\~/x"` begins with a literal `~`.
+any `~` in a literal string, is text; `"\~/x"` begins with a literal `~`. An
+`xdg:NAME` at the head of a double-quoted string is read in the same way (§3.5).
 
 The supported escapes are `\n`, `\r`, `\t`, `\\`, `\0`, `\e`, `\"`,
 `\$`, `\!`, `\~`, `\xNN`, `\u{X..}`, and backslash followed by a line ending.
@@ -1276,7 +1285,7 @@ The spelling of the head selects one of four paths.
 A head is a path when it contains a path separator: `/`, or on Windows also
 `\` (§3.5). A path head does not consult bindings, handlers, bundled commands,
 or `PATH`.
-ral expands `~` when it resolves the command. A relative path uses ral's current
+ral expands a written `~` or `xdg:` when it resolves the command. A relative path uses ral's current
 logical directory.
 
 A bare head spelled `name=value` is refused: it is the shell's assignment, and
@@ -2822,7 +2831,7 @@ Environment overrides are dynamically scoped. They affect `env`, `user`, `home`,
 
 `PWD` and `OLDPWD` are deliberately absent from `env`. ral owns its working directory separately so concurrent computations never race over the process-wide current directory. Child commands receive `PWD` and their actual process working directory from this logical state, and no `OLDPWD`: ral keeps no previous directory.
 
-`cd path` changes the session’s logical working directory. It resolves `path` as every path builtin does, path-prefix sigils included, and under a grant the directory must be readable. Relative paths, file operations, command lookup, and child processes all use it. A module path without a containing file uses the cwd at check time, not an earlier `cd` in the same unit (§10.3). A top-level `cd` persists into later runs; one made inside `within [dir: path]` is undone when that `within` exits (§9.2).
+`cd path` changes the session’s logical working directory. It resolves `path` as every path builtin does, a quoted `~` being text (§3.5), and under a grant the directory must be readable. Relative paths, file operations, command lookup, and child processes all use it. A module path without a containing file uses the cwd at check time, not an earlier `cd` in the same unit (§10.3). A top-level `cd` persists into later runs; one made inside `within [dir: path]` is undone when that `within` exits (§9.2).
 
 A `cd` inside a function call or a forced block changes the caller's working directory, as at top level; only the body's bindings stay local.
 
@@ -2831,7 +2840,8 @@ A `cd` inside a function call or a forced block changes the caller's working dir
 `use` is a control operator taking one written path: a constant word or a
 quoted string without interpolation. The file is read and linked when the
 importer is checked, before any of its commands run. A computed path is
-refused; write the path relative to this file, or headed by `~` or `xdg:`.
+refused; write the path relative to this file, or headed by a bare `~` or
+`xdg:` (§3.5).
 
 ```ral
 let math = use 'lib/math.ral'
@@ -2866,11 +2876,11 @@ says the shape was made at the module's top level, outside every `let`. Use the 
 inside the module, or export text and decode it where it is used. Private
 bindings need not have decided shapes.
 
-There is exactly one path to read. A `~` or `xdg:` head expands as in any
-written path; an absolute path is used as written. A path still relative is
+There is exactly one path to read. A bare `~` or `xdg:` head expands as in any
+word, and a quoted one is text; an absolute path is used as written. A path still relative is
 read against the containing file's directory, or the session's cwd at check
 time when there is no file. A shared library can be named explicitly, for
-example `use 'xdg:config/ral/lib/json.ral'`. There is no search list or
+example `use xdg:config/ral/lib/json.ral`. There is no search list or
 implicit extension.
 
 Resolution uses the session's environment, cwd, and filesystem grant at
@@ -3795,9 +3805,7 @@ Selectors never appear in `fs` lists: their expansion is held under no anchor, a
 
 The payload `P` is absolute under the host's rules; the one spelling read under neither host's rules is `/`, the filesystem root, which names everywhere on every host as an allowance and is refused as an exclusion. The payload `S` is a relative subpath of components separated by `/` (and `\` on Windows): `.` is the anchor itself, and `..` folds at decode and may leave the anchor, as in `` `cwd ../sibling `` (the XDG escape guard still judges the result). The empty string, a leading `/` or `\`, and a drive prefix `X:` are refused in `S` on every platform, so a profile fails alike everywhere.
 
-A payload headed by `~` or `xdg:NAME` is refused under every tag: those prefixes are expanded when a path is used, not when a grant is read, so `` `absolute ~/x `` would name a relative path. The error names the place meant, `` `home x `` or `` `xdg-config x ``.
-
-At run time, a path headed `xdg:NAME` followed by a separator (`/`, and `\` on Windows) and a subpath expands to that XDG base with the subpath joined beneath it. The subpath is everything after that one separator. A root of the current volume is dropped, so `xdg:config//etc` names `etc` under the config base, never `/etc`. `..` is joined as written and folds with the rest of the path, so it is not confined to the base: `xdg:config/../x` names `x` beside the config base. On Windows a subpath that names a volume of its own would replace the base: one with a drive component (`C:`, `C:x`), or one opening with two separators, as a share or a namespace head does (`\\srv\share`, `\\?\UNC\srv\share`, `\\.\pipe\x`, and so `xdg:config///x`). Such a path cannot be answered and is used literally, as an unknown `NAME` is. Elsewhere every root is the one root, so nothing is refused.
+A payload headed by `~` or `xdg:NAME` is refused under every tag: those prefixes abbreviate written words (§3.5), and a grant's payload is a string, so `` `absolute '~/x' `` would name a relative path. The error names the place meant, `` `home x `` or `` `xdg-config x ``.
 
 `` `absolute `` classifies its payload on the raw string, before any folding, host first: it is live if absolute under the host's rules, dead if absolute only under the other platform's, and refused if under neither.
 
@@ -4840,7 +4848,7 @@ text output of `ls` or `stat`:
 - `exists`, `is-file`, `is-dir`, `is-link`, `is-readable`, and `is-writable`;
 - `temp-dir` and `temp-file`.
 
-`absolute-path` is lexical: it resolves `~`, `.`, and `..` against the logical
+`absolute-path` is lexical: it resolves `.` and `..` against the logical
 working directory without requiring the result to exist. `resolve-path`
 canonicalises through the filesystem, follows symbolic links, and requires an
 existing path. `resolve-path` reads `..` as the filesystem does, after the
@@ -4886,8 +4894,13 @@ drive or share. `C:x` names `x` in the working directory when that is on
 `C:`, and otherwise in the current directory Windows keeps for `C:` in the ral
 process, or at `C:\` when it keeps none.
 
-`xdg:` reads the `XDG_*_HOME` of the effective environment, `within [env: …]`
-included. For `use`, that environment is the session's at check time (§10.3).
+`xdg:NAME` is the absolute `XDG_NAME_HOME` of the effective environment,
+`within [env: …]` included, and otherwise the base's usual place under the home
+directory. `~` and `xdg:` keep the subpath as written past one separator, so
+`xdg:config//etc` names `etc` under the base and `xdg:config/../x` names `x`
+beside it. An unknown `NAME` is text. For `use`, the environment is the
+session's at check time (§10.3). Where nothing is found at a name holding a `~`
+or `xdg:`, the error says that a quoted one is text.
 
 On Windows, every path ral returns or prints is `/`-separated, never
 `\`-separated: `cwd`, `home`, `~`, `$SCRIPT`, `absolute-path`,
@@ -4919,9 +4932,10 @@ refused. A glob answers for every directory its pattern reaches beneath: one it
 cannot enter, or an entry it cannot examine, fails the glob, naming it, rather
 than leave out what lies there. An entry removed while the glob runs is absent,
 and one the active grant withholds is not listed, as in `list-dir`. A matching
-name that is not valid UTF-8 fails the glob. A relative match beginning with `-`,
-`~` or `xdg:` is returned as `./-…`, `./~…` or `./xdg:…`, so that it is read as
-the file's name, not as an option or an abbreviation.
+name that is not valid UTF-8 fails the glob. A pattern written `~/*` is expanded
+as any word is, so a `*`, `[` or `{` in the home's own path is read as a
+wildcard. A relative match beginning with `-`
+is returned as `./-…`, so that a program does not read it as an option.
 
 `exists`, `is-link`, and `file-info` judge a symbolic link at the link itself,
 never at the name it points to: a dangling link is judged and reported there,

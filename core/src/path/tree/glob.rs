@@ -3,7 +3,7 @@
 //!
 //! A pattern is lexed as a path is ([`parse_bytes`]).  Its head and the names
 //! before the first wildcard are a path, kept as written and resolved as any
-//! path is: a cwd or a sigil's expansion is never pattern syntax.  Past it,
+//! path is: a cwd is never pattern syntax.  Past it,
 //! names are matched as listed, a literal one byte for byte.  A head the
 //! lexer reads whole (exact verbatim, device, malformed) is the pattern
 //! entire.  A name the pattern follows with a separator is a directory: a

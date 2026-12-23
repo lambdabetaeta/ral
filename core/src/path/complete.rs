@@ -2,17 +2,18 @@
 //! directory to list and the needle to match, which of that directory's
 //! entries it offers, and how a chosen entry is spelled back.
 //!
-//! The directory listed is handed to the OS, so its `~` expands natively
-//! ([`TildePath::expand`]).  The spelling is a path ral shows
+//! The directory listed is handed to the OS, so its `~` or `xdg:` expands natively
+//! ([`Abbrev::expand`]).  The spelling is a path ral shows
 //! ([`super::shown`]): the typed directory `/`-separated, its `~` kept as
-//! typed, and expanded only on request — by [`TildePath::shown`], the inverse
+//! typed, and expanded only on request — by [`Abbrev::shown`], the inverse
 //! of [`abbreviate_home`](super::abbreviate_home) — for a spelling that must
-//! be quoted, where `~` would not expand.
+//! be quoted, where neither would expand.
 
 use std::path::PathBuf;
 
 use super::PathRules;
-use super::tilde::TildePath;
+use super::{Abbrev, Base};
+use crate::environ::EnvVars;
 
 /// A typed word as a path being completed: its directory part, as typed, and
 /// the needle after it.
@@ -66,7 +67,7 @@ impl<'a> PartialPath<'a> {
     /// `~` names an unknown home.
     pub fn listing(&self) -> Option<PathBuf> {
         let dir = if self.is_bare() { "./" } else { self.dir };
-        self.expand_by(dir, PathBuf::from, TildePath::expand)
+        self.expand_by(dir, PathBuf::from, Abbrev::expand)
     }
 
     /// Whether the entry `name` is offered: a dotfile only to a needle that
@@ -84,9 +85,13 @@ impl<'a> PartialPath<'a> {
 
     /// `word`, a spelling this partial path [`completed`](Self::completed),
     /// with its `~` expanded as ral shows the expansion.  Itself when it has
-    /// no `~` to expand; `None` when its `~` names an unknown home.
+    /// no `~` to expand, a bare word's being part of an entry's name; `None`
+    /// when its `~` names an unknown home.
     pub fn expand(&self, word: &str) -> Option<String> {
-        self.expand_by(word, str::to_owned, TildePath::shown)
+        if self.is_bare() {
+            return Some(word.to_owned());
+        }
+        self.expand_by(word, str::to_owned, Abbrev::shown)
     }
 
     /// `word` with its `~` expanded by `expand` against the home, or taken
@@ -96,10 +101,14 @@ impl<'a> PartialPath<'a> {
         &self,
         word: &'w str,
         as_typed: impl FnOnce(&'w str) -> T,
-        expand: impl FnOnce(&TildePath, &str) -> T,
+        expand: impl FnOnce(&Abbrev, &str) -> T,
     ) -> Option<T> {
-        match (self.reading, TildePath::parse(word)) {
-            (TildeReading::Home(home), Some(t)) => home.map(|h| expand(&t, h)),
+        match (self.reading, Abbrev::parse(word)) {
+            (TildeReading::Home(home), Some(abbrev)) => match abbrev.base {
+                Base::Home => home.map(str::to_owned),
+                Base::Xdg(_) => abbrev.dir(&EnvVars::new()),
+            }
+            .map(|dir| expand(&abbrev, &dir)),
             _ => Some(as_typed(word)),
         }
     }
@@ -151,6 +160,8 @@ mod tests {
     fn a_tilde_expands_only_against_a_known_home() {
         let p = PartialPath::of("~/a b", HOME);
         assert_eq!(p.expand("~/a b.txt").as_deref(), Some("/home/al/a b.txt"));
+        let bare = PartialPath::of("", HOME);
+        assert_eq!(bare.expand("~").as_deref(), Some("~"), "an entry's name");
         let homeless = PartialPath::of("~/x", TildeReading::Home(None));
         assert_eq!(homeless.listing(), None);
         let quoted = PartialPath::of("~/x", TildeReading::Literal);

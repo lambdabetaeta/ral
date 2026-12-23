@@ -308,7 +308,7 @@ fn admit_kind(kind: &CompKind<RawData>) -> Result<CompKind, DecodeFailure> {
             body: admit_spanned_val(body, 0)
                 .map_err(|error| error.field("body").payload("Audit"))?,
         }),
-        CompKind::Tilde(path) => Ok(CompKind::Tilde(path.clone())),
+        CompKind::Abbrev(path) => Ok(CompKind::Abbrev(path.clone())),
         CompKind::Use(module) => admit_module(module)
             .map(|module| CompKind::Use(Arc::new(module)))
             .map_err(|error| error.payload("Use")),

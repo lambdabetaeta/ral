@@ -21,21 +21,21 @@ let _complete = { |ours src args render tail lbuf|
     _pick $ours !{_var FZF_COMPLETION_OPTS ''} $src $args { |ps| _ed-set-lbuffer "$lbuf!{intercalate ' ' !{map $render $ps}}$tail" }
 }
 
-## Split at the longest existing directory; `lead` protects the probe, not the query.
-let _split = { |lead dir q|
-    let path = "$lead$dir"
-    if $[$dir == '' || !{re-match '^[^/]*$' $path}] { ['', "$dir$q"] }
+## Split at the longest existing directory.
+let _split = { |dir q|
+    if $[$dir == '' || !{re-match '^[^/]*$' $dir}] { ['', "$dir$q"] }
     elsif !{re-match '^/+$' $dir} { [$dir, $q] }
-    elsif !{is-dir $path} { [$path, $q] }
-    else { _split $lead !{re-replace-all '[^/]+/*$' '' $dir} "!{re-find-match '[^/]+/*$' $dir}$q" }
+    elsif !{is-dir $dir} { [$dir, $q] }
+    else { _split !{re-replace-all '[^/]+/*$' '' $dir} "!{re-find-match '[^/]+/*$' $dir}$q" }
 }
 
 ## Walk below the word's longest existing directory; the rest is the query.
+## A `~` the user wrote unquoted is home; a quoted one is a directory's name.
 let _walk = { |flags walker opts render tail [prefix: p, lbuf: l, literal: literal]|
-    let [root, q] = if !{re-match '^~(/|$)' $p} {
-        if $literal { _split './' $p '' }
-        else { _split '' "!{home}!{slice $p 1 $[!{length !{chars $p}} - 1]}" '' }
-    } else { _split '' $p '' }
+    let dir = if $[not $literal && !{re-match '^~(/|$)' $p}] {
+        "!{home}!{slice $p 1 $[!{length !{chars $p}} - 1]}"
+    } else { $p }
+    let [root, q] = _split $dir ''
     _complete '--reverse --scheme=path' `walk '' [...$flags, -q, $q, --walker, $walker, "--walker-root=!{if $[$root == ''] { '.' } else { re-replace-all '(.)/+$' '$1' $root }}", ...!{posix-split !{_var $opts ''}}] $render $tail $l
 }
 let _files = _walk [-m] file,dir,follow,hidden FZF_COMPLETION_PATH_OPTS $ral-quote ' '

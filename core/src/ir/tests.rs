@@ -1,5 +1,5 @@
 use super::*;
-use crate::path::TildePath;
+use crate::path::{Abbrev, Base};
 use crate::syntax::{ArithOp, BinaryOp, Redirects, StderrTarget, StdinSource, WriteMode};
 
 #[test]
@@ -171,7 +171,10 @@ pub(crate) fn every_variant() -> Vec<Arc<Comp>> {
             group: Node::new([("member_bound".into(), ret("r_rec_member"))].into()),
             index: 0,
         },
-        CompKind::Tilde(TildePath { suffix: None }),
+        CompKind::Abbrev(Abbrev {
+            base: Base::Home,
+            suffix: None,
+        }),
         CompKind::If {
             cond: svar("r_if_cond"),
             then: ret("r_if_then"),

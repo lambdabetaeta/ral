@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 7337c4afee3f757a5456433e6cc95842d704c75e
+generated_at_commit: 3a2345d70025a730cf128e0f8c1b2e7d59d4109d
 generated_at_date: 2026-12-23
 covers_paths: [core/src/syntax.rs, core/src/syntax/ast.rs, core/src/syntax/highlight.rs, core/src/syntax/lexer.rs, core/src/syntax/numeral.rs, core/src/syntax/op.rs, core/src/syntax/parser.rs, core/src/syntax/parser/, core/src/syntax/pattern.rs, core/src/syntax/quote.rs, core/src/syntax/redirect.rs, editors/]
 ---
@@ -16,7 +16,7 @@ covers_paths: [core/src/syntax.rs, core/src/syntax/ast.rs, core/src/syntax/highl
   - `REDIRECTS` is the table of the nine redirect spellings and their tokens; `Display` reads it too ([[invariants/redirects-are-the-three-standard-streams|redirects-are-the-three-standard-streams]]).
   - `fence_level` is the fewest `#`s a `'…'` fence around a body needs, found in one pass.
   - `scan_splice` lexes a `"…"` interpolation as the tokens it would be outside the string; `bash_parameter` refuses `$0`, `$@`, `$?` and kin.
-  - Bare words are shaped once, by `Word::{Tilde, Path, Plain}`, under `PathRules`.
+  - Bare words are shaped once, by `Word::{Abbrev, Path, Plain}`, under `PathRules`.
 - `parser.rs`, `parser/` — `parse` and `parse_with` return source-borrowing statement lists; `Parser<'s, 't>` borrows token slices separately, including expression and splice substreams.
   - Form readers: `parse_control_op`, `parse_options`, `parse_index_key`, `parse_entry_value`, `parse_binder`. `parse_expr_prec` is the Pratt parser for `$[…]`.
   - `glued` is the one adjacency primitive; `end_unit` applies the words rule once per unit and raises `ParseErrorKind::Touching`; `eat_comma` applies it to a separating `,` ([[design/words|words]], [[invariants/atoms-never-touch|atoms-never-touch]]).

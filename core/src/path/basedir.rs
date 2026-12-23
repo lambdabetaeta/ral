@@ -11,7 +11,18 @@ use strum::{EnumString, IntoStaticStr, VariantArray};
 
 /// An XDG basedir role.  `Bin` is outside the spec, but `XDG_BIN_HOME` is
 /// conventional enough that we honour it identically.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString, IntoStaticStr, VariantArray)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    EnumString,
+    IntoStaticStr,
+    VariantArray,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 #[strum(serialize_all = "kebab-case")]
 pub enum XdgKind {
     Config,

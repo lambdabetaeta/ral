@@ -1,5 +1,5 @@
 ---
-generated_at_commit: c4651e40e
+generated_at_commit: 3a2345d70025a730cf128e0f8c1b2e7d59d4109d
 generated_at_date: 2026-12-22
 covers_paths: [core/src/path/, core/src/path.rs]
 ---
@@ -14,7 +14,7 @@ covers_paths: [core/src/path/, core/src/path.rs]
 - `rules.rs` — `PathRules`: which platform's rules a question is asked under.
 - `forms.rs` — `CwdPath`, `LexicalPath` (`is_discard`, `is_direct_discard`), and `GrantSpelling` (`from_path`, `from_surface`, `shown`, `slashed`).
 - `resolver.rs` — `Resolver::{resolve, resolve_named, anchor}`, the only makers of a `LexicalPath`.
-- `sigil.rs`, `tilde.rs` — run-time `~` and `xdg:` expansion (`SigilHead`, `TildePath`); `basedir.rs` — `XdgKind`, `resolve_xdg_in`, `app_dir` ([[invariants/an-xdg-directory-has-one-resolver|an-xdg-directory-has-one-resolver]]).
+- `abbrev.rs` — the written abbreviations `~` and `xdg:` (`Abbrev`), expanded once, never in a string (`expand_typed` alone, for what a person typed); `basedir.rs` — `XdgKind`, `resolve_xdg_in`, `app_dir` ([[invariants/an-xdg-directory-has-one-resolver|an-xdg-directory-has-one-resolver]]).
 - `device.rs` — the discard device and DOS reserved names; `namespace.rs` — `GuestPath`, `EnginePath` (whose machine a path names, [[invariants/a-guest-path-is-spelled-by-the-guest|a-guest-path-is-spelled-by-the-guest]]).
 - `show.rs` — `shown`, `to_text`, `fold_for` ([[invariants/paths-are-shown-with-slash|paths-are-shown-with-slash]]); `complete.rs` — `PartialPath`, `TildeReading`.
 

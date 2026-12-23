@@ -93,7 +93,7 @@ fn comp(c: &Comp) -> String {
         CompKind::Prim(Prim::Render(v)) => format!("render({})", val(v)),
         CompKind::Prim(Prim::Concat(parts)) => format!("concat({})", list(parts, val)),
         CompKind::Prim(Prim::List(elems)) => format!("list({})", list(elems, slot)),
-        CompKind::Tilde(path) => format!("home({})", path.to_literal()),
+        CompKind::Abbrev(path) => format!("home({})", path.to_literal()),
         CompKind::Exec(exec) => {
             let caret = match exec.head {
                 CommandWord::External(_) => "^",
@@ -102,7 +102,7 @@ fn comp(c: &Comp) -> String {
             let kind = match exec.head.name() {
                 CommandName::Bare(_) => "",
                 CommandName::Path(_) => "path:",
-                CommandName::TildePath(_) => "home:",
+                CommandName::Abbrev(_) => "home:",
             };
             let mut words = format!("{caret}{kind}{}", exec.head.name().written());
             for arg in &exec.argv {
@@ -118,7 +118,7 @@ fn comp(c: &Comp) -> String {
     }
 }
 
-fn no_modules(_: Span, _: &str, _: Option<&Path>) -> Result<Arc<Module>, &'static str> {
+fn no_modules(_: Span, _: UsePath<'_>, _: Option<&Path>) -> Result<Arc<Module>, &'static str> {
     Err("this elaborator test has no module loader")
 }
 
@@ -584,9 +584,12 @@ fn use_links_written_paths_at_their_own_spans() {
         ("007", "007"),
         ("'lib with spaces.ral'", "lib with spaces.ral"),
         ("\"lib.ral\"", "lib.ral"),
-        ("~/lib.ral", "~/lib.ral"),
+        ("~/lib.ral", "abbreviated ~/lib.ral"),
         ("'~/lib.ral'", "~/lib.ral"),
-        ("xdg:config/ral/lib.ral", "xdg:config/ral/lib.ral"),
+        (
+            "xdg:config/ral/lib.ral",
+            "abbreviated xdg:config/ral/lib.ral",
+        ),
     ] {
         let src = format!("let f = {{ use {written} }}");
         let module = linked_module();
@@ -597,7 +600,13 @@ fn use_links_written_paths_at_their_own_spans() {
             Some(script),
             &mut |at, path, anchor| {
                 assert_eq!(anchor, Some(script));
-                calls.push((at, path.to_owned()));
+                calls.push((
+                    at,
+                    match path {
+                        UsePath::Text(text) => text.to_owned(),
+                        UsePath::Abbrev(abbrev) => format!("abbreviated {}", abbrev.to_literal()),
+                    },
+                ));
                 Ok::<_, Infallible>(module.clone())
             },
         )
