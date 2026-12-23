@@ -1,15 +1,17 @@
 //! One prompt run to quiescence against the provider.
 //!
 //! [`Agent::deliberate`] drives one round-trip at a time until the model
-//! stops calling tools.  A forced fold is weighed at every turn boundary,
-//! against the thresholds in [`gauge`](super::gauge); the standing-condition
-//! warnings are notices at a tool boundary.
+//! stops calling tools.  The context is judged before every request, by
+//! [`judge`](super::gauge::judge); the standing-condition warnings are notices
+//! at a tool boundary.
 //! The owner loop runs one exchange per accepted input.
 
 use crate::agent::arrival::prepare;
 use crate::agent::command::take_front;
 use crate::agent::engine::Engine;
 use crate::agent::gauge::Warning;
+use crate::agent::gauge::judge::{Step, judge};
+use crate::agent::nudge::ask_for_gists;
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::tools;
 use crate::agent::{Agent, EngineLost, EngineState, Loss};
@@ -63,10 +65,8 @@ impl Agent {
             if exchange.is_cancelled() {
                 return self.halted();
             }
-            if self.must_fold()? {
-                let _ = self.force_fold()?;
-            }
             self.fold_on_changed_tools()?;
+            self.mind_context()?;
             match self.round_trip(exchange, retried)? {
                 Turn::Ends(outcome) => return Ok(outcome),
                 Turn::Retry => retried = true,
@@ -280,7 +280,7 @@ impl Agent {
         if exchange.is_cancelled() {
             return self.halted().map(ControlFlow::Break);
         }
-        let climbed = self.climbed()?;
+        let climbed = self.climbed();
         // After the gauges, whose probes may meet the loss.
         let mut rows = self.replace_disconnected_engine()?;
         rows.extend(self.tell(climbed));
@@ -350,21 +350,69 @@ impl Agent {
             .collect()
     }
 
-    /// Fold what waits; where that relieves nothing, fold copied lines over the
-    /// older half of the context. Whether the context is lighter.
-    pub(crate) fn force_fold(&mut self) -> Result<bool, Unavailable> {
-        let log = &mut self.body.log;
-        if log.context().is_ready() && log.context().any_waiting() {
-            let before = log.context().history_bytes();
-            log.fold(None)?;
-            if log.context().history_bytes() < before {
-                return Ok(true);
+    fn window(&self) -> Result<Option<u64>, Unavailable> {
+        self.address().inspect(|view| view.model().window())
+    }
+
+    /// Do what is to be done about the context before a request. A fold comes
+    /// with a second judgment, of what it left.
+    fn mind_context(&mut self) -> Result<(), Fault> {
+        loop {
+            let reading = self.body.reading(self.window()?);
+            let (step, told) = judge(reading, self.body.nudges.told);
+            // An account on hold is sent nothing, so nothing is said or copied.
+            if matches!(step, Step::Nudge(_) | Step::Copy) && self.body.client.on_hold() {
+                return Ok(());
             }
+            self.body.nudges.told = told;
+            match step {
+                Step::Rest => {}
+                Step::Fold => {
+                    self.body.log.fold(None)?;
+                    continue;
+                }
+                Step::Copy => {
+                    let _ = self.force_fold()?;
+                }
+                Step::Nudge(nudge) => {
+                    let outline = nudge.first.then(|| {
+                        let rate = self.body.gauges.rate();
+                        let context = self.body.log.context();
+                        context.outline(|bytes| rate.tokens(bytes), reading.aim())
+                    });
+                    let rows = ask_for_gists(nudge, reading, outline.as_ref(), &self.body.log);
+                    self.body.log.extend_turn(rows)?;
+                }
+            }
+            return Ok(());
         }
-        let copied = self.body.planned_copy();
-        copied.map_or(Ok(false), |lines| {
-            self.body.log.fold(Some(lines)).map(|()| true)
-        })
+    }
+
+    /// Fold what waits; where that leaves half the window or more taken, copy
+    /// lines too. Whether the context is lighter.
+    fn force_fold(&mut self) -> Result<bool, Unavailable> {
+        let reading = self.body.reading(self.window()?);
+        let rate = self.body.gauges.rate();
+        let log = &mut self.body.log;
+        let before = log.context().history_bytes();
+        if log.context().any_waiting() {
+            log.fold(None)?;
+        }
+        let shown = log.context().history_bytes();
+        let lighter = shown < before;
+        if lighter && reading.folded.is_some_and(|left| left < reading.window / 2) {
+            return Ok(true);
+        }
+        let aim = rate.bytes(reading.aim());
+        // Half of what is shown bounds it too: a refusal may come while our own
+        // estimate is under the aim, and the retry must still be lighter.
+        let keep = aim
+            .saturating_sub(log.context().system().len())
+            .min(shown / 2);
+        match log.context().copied(keep) {
+            Some(lines) => log.fold(Some(lines)).map(|()| true),
+            None => Ok(lighter),
+        }
     }
 
     /// A Claude refuses a thought signed under other tools than the request

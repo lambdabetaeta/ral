@@ -17,6 +17,7 @@
 
 mod copied;
 mod fold;
+mod outline;
 mod render;
 mod span;
 mod state;
@@ -24,6 +25,7 @@ mod transcript;
 mod tree;
 
 pub(crate) use fold::{completion, fold_transcripts, quiesce_rows, transcript_witness};
+pub(crate) use outline::{Outline, OutlineRow};
 pub(crate) use render::Outlook;
 pub use span::Span;
 pub use transcript::{

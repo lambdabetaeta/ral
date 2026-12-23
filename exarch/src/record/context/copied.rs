@@ -1,6 +1,6 @@
 //! Lines `exarch` copies over old turns when no gist of the agent's waits.
 
-use super::tree::{Node, Stretch, WIDEST};
+use super::tree::{Author, Node, Stretch, Tree, WIDEST};
 use super::{Context, Kind, Span, opening_line};
 use crate::record::NonEmpty;
 
@@ -27,7 +27,15 @@ impl Context {
         if matches!(taken, [Node::Gist(..)]) {
             return None;
         }
-        let mut nodes: Vec<_> = taken.iter().map(|&node| self.line(node)).collect();
+        NonEmpty::collect(self.tree.grouped(taken, 1))
+    }
+}
+
+impl Tree {
+    /// Copied gists over `nodes`, by twenties and level by level, until at
+    /// most `most` things stand.
+    pub(super) fn grouped(&self, nodes: &[Node<'_>], most: usize) -> Vec<Stretch> {
+        let mut nodes: Vec<_> = nodes.iter().map(|&node| line(node)).collect();
         let mut list = Vec::new();
         loop {
             let alone = nodes.len() == 1;
@@ -50,22 +58,9 @@ impl Context {
                     }
                 })
                 .collect();
-            if nodes.len() == 1 {
-                return NonEmpty::collect(list);
+            if nodes.len() <= most {
+                return list;
             }
-        }
-    }
-
-    fn line(&self, node: Node<'_>) -> Line {
-        let text = match node {
-            Node::Turn(turn) => &turn.opening,
-            Node::Gist(_, gist) => gist
-                .showing(self.tree.folded())
-                .map_or("", |words| &words.text),
-        };
-        Line {
-            span: node.span(),
-            line: opening_line(text),
         }
     }
 
@@ -74,8 +69,7 @@ impl Context {
     fn copy(&self, chunk: &[Line]) -> Stretch {
         let span = chunk[0].span.hull(chunk[chunk.len() - 1].span);
         let newest = |kind| {
-            self.tree
-                .within(span)
+            self.within(span)
                 .filter(move |turn| turn.kind == kind)
                 .last()
         };
@@ -91,6 +85,18 @@ impl Context {
             .filter(|line| !line.is_empty())
             .collect();
         let text = text.join("\n");
-        Stretch { span, text }
+        let by = Author::Copied;
+        Stretch { span, text, by }
+    }
+}
+
+fn line(node: Node<'_>) -> Line {
+    let text = match node {
+        Node::Turn(turn) => &turn.opening,
+        Node::Gist(_, gist) => &gist.words().text,
+    };
+    Line {
+        span: node.span(),
+        line: opening_line(text),
     }
 }

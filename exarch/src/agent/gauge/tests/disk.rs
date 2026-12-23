@@ -1,8 +1,8 @@
-//! The disk ceiling's walk and latch, and the window arithmetic's floor.
+//! The disk ceiling's walk and latch.
 
-use super::*;
-use crate::provider::Selected;
-use crate::record::Voice;
+use super::super::{DISK_WALK_INTERVAL, Gauges, scratch_bytes};
+use crate::agent::{Agent, TestLaunch};
+use std::time::Instant;
 
 const CEILING: u64 = 512 * 1024;
 const MIB: usize = 1024 * 1024;
@@ -68,51 +68,4 @@ fn scratch_bytes_count_toward_the_disk_total() {
         "the log directory alone is under the ceiling"
     );
     assert!(warned(&mut session), "the scratch tips the total over it");
-}
-
-/// Below the floor the reserve outgrows the window.
-#[test]
-fn a_window_under_the_reserve_floor_is_always_due_for_a_fold() {
-    for window in [1, 8_192, 16_383] {
-        assert_eq!(fold_trigger(window), 0, "window {window}");
-        assert!(forced_fold_due(0, window), "window {window}");
-    }
-    assert_eq!(reserve_tokens(32_768), 16_384, "the floor holds up to 109k");
-    assert_eq!(
-        reserve_tokens(200_000),
-        30_000,
-        "past it, 15% of the window"
-    );
-}
-
-fn with_window(session: &Agent, window: Option<u64>) {
-    let selected = Selected {
-        context_window: window,
-        ..Selected::for_test("test-model")
-    };
-    session
-        .address()
-        .set_model_for_test(selected)
-        .expect("a fixture's model change records");
-}
-
-/// A window of zero is no window: pressure falls back to serialised bytes,
-/// where a real window with no measure yet is `Unknown`.
-#[test]
-fn a_zero_window_reads_pressure_in_bytes() {
-    let mut session = Agent::for_test("system").unwrap();
-    with_window(&session, Some(1_000_000));
-    assert!(matches!(session.pressure(), Ok(Pressure::Unknown)));
-    with_window(&session, Some(0));
-    assert!(matches!(session.pressure(), Ok(Pressure::Under)));
-    session
-        .body
-        .log
-        .append_user("x".repeat(400 * 1024), Voice::Human, None)
-        .unwrap();
-    let Ok(Pressure::Over(load)) = session.pressure() else {
-        panic!("a heavy log is over the byte line");
-    };
-    assert_eq!((load.total, load.unit), (None, Unit::Bytes));
-    assert_eq!(load.trigger, FOLD_THRESHOLD as u64);
 }

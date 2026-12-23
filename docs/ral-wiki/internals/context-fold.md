@@ -1,7 +1,7 @@
 ---
 verified_at_commit: 0854cd8b8
 verified_at_date: 2026-12-23
-anchors: [Context::step_transcript, transition, Context::in_flight, Tree::gisted, Tree::fold, Tree::withdraw, Context::copied, Agent::force_fold, Context::rendered_for, Context::born, LocusReader, inflight::evidence]
+anchors: [Context::step_transcript, transition, Context::in_flight, Tree::gisted, Tree::fold, Tree::withdraw, Context::copied, judge, Context::outline, Context::rendered_for, Context::born, LocusReader, inflight::evidence]
 ---
 
 # The context is one tree folded from the record
@@ -42,11 +42,20 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Tree::gisted
 
 ## 5. When it folds
 
-- Before a provider round trip the gauge checks whether the last input-token count has grown into the reserve, unless a fold or a rewind has made that count stale. With an unknown window it uses the weight of the shown nodes.
-- `Agent::force_fold` folds what waits. Where that makes the context no lighter, it folds copied lines over the older half, on one line of the record.
-- A provider's overflow error triggers one forced fold and one retry; a second overflow in a row is returned.
+- Before each request `judge` decides from numbers alone what is to be done: nothing, fold, nudge or copy. The numbers are the window (128K where none is known, until a refusal teaches it), the last measured input, or the bytes at the measured rate where a fold or a rewind has made that stale, and what a fold of the waiting gists would leave.
+
+| | |
+|---|---|
+| the provider's cache is lost: the last answered request went under another account, model, route or effort | fold what waits |
+| past the *mark*, four fifths of the window | fold if that leaves less than 30%; else nudge, and remind every five turns |
+| past the *brink*, a twentieth before the end and at least 16K tokens | fold if that leaves less than half; else nudge at once, twice at most; then copy |
+
+- In a small window the brink comes first, and is then the only line. An excursion ends once the context is below both.
+- The nudge is two messages: a notice with the figures, the aim of a fifth of the window and the rules, and a relayed table that quotes prompts. The table (`Context::outline`) has a row to each prompt with all that followed it, small neighbours sharing one, parts under a row of more than 20 things, and a line above the newest part that fits into the aim. It shows recorded gists, so an agent is not asked for them twice.
+- Past the brink one gist over everything is enough: where a stretch of the agent's would open into more than 20 things, exarch puts copied gists under it, in the same row of the record, and says so.
+- An agent without tools is never nudged. One whose account is on hold is neither nudged nor copied for.
+- A provider's overflow error triggers one forced fold and one retry; a second overflow in a row is returned. Copied lines leave at most the aim beside them, and at most half of what is shown, since a refusal may come while our own estimate is still low.
 - A new system prompt folds by itself, and so do a birth and a rebind. A reply records a digest of the tools it was thought under; before a request to a Claude whose tools differ, a fold comes first.
-- The soft line, `pressure_due`, lies one reserve before the trigger. Crossing it tells the model once per excursion, in a notice after a tool batch, which turns exarch would copy over and how to give gists instead.
 
 ## 6. Render and read-back
 

@@ -3,7 +3,6 @@ mod unoffered;
 
 use super::*;
 use crate::agent::Prompt;
-use crate::agent::gauge::FOLD_THRESHOLD;
 use crate::agent::testkit::*;
 use crate::bus::{AgentLog, Command, Lease, Read, Signal, commits};
 use crate::provider::scripted::{Reply, Script};
@@ -346,27 +345,6 @@ fn steering_context_and_hatch_take_in_order_between_requests() {
 }
 
 #[test]
-fn pressure_rides_the_steering_channel_once_per_excursion() {
-    use crate::agent::gauge::PRESSURE_THRESHOLD_FALLBACK;
-    let mut session = Agent::for_test("system").unwrap();
-    let bulk = usize::midpoint(PRESSURE_THRESHOLD_FALLBACK, FOLD_THRESHOLD) / 2;
-    close_exchange(&mut session, &"x".repeat(bulk), &"y".repeat(bulk));
-    run_script(
-        &mut session,
-        calling(&[&["c1: 1"], &["c2: 2"]]).then(Reply::text("noted")),
-    );
-    let outcome = deliberate(&mut session, "go");
-    assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
-    let told = shown(&session)
-        .iter()
-        .filter(|text| text.contains("Context pressure"))
-        .count();
-    assert_eq!(told, 1);
-    let named = "copies the opening lines of turn";
-    assert!(shown(&session).iter().any(|text| text.contains(named)));
-}
-
-#[test]
 fn provider_error_mid_deliberation_does_not_wedge_session() {
     let mut session = Agent::for_test("system").unwrap();
     let ended = ProviderError::stream_ended_without_end("test-service", "test-model");
@@ -449,10 +427,13 @@ fn stale_token_measure_is_unknown_until_the_next_completion() {
     assert_eq!(measured(&session), Some(99_000), "a gist that waits");
     session.body.log.fold(None).unwrap();
     assert_eq!(measured(&session), None);
-    run_script(&mut session, Script::new().then(Reply::text("fresh")));
+    run_script(
+        &mut session,
+        Script::new().then(Reply::text("fresh").input(42)),
+    );
     let outcome = deliberate(&mut session, "new context");
     assert!(matches!(outcome, Ok(Outcome::Complete)));
-    assert_eq!(measured(&session), Some(0));
+    assert_eq!(measured(&session), Some(42));
 }
 
 /// A stop drops the reply staged before it: it neither ends this exchange nor

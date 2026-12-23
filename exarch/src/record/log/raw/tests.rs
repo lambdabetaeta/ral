@@ -91,6 +91,7 @@ fn every_local_row_reads_back() {
     let gists = NonEmpty::one(Stretch {
         span: Span::new(1, u64::MAX).unwrap(),
         text: "gist".into(),
+        by: Author::Agent,
     });
     rows(
         [
@@ -112,14 +113,7 @@ fn every_local_row_reads_back() {
                 id: "call".into(),
                 content: "result".into(),
             }),
-            LocalTranscript::Gisted {
-                by: Author::Agent,
-                gists: gists.clone(),
-            },
-            LocalTranscript::Gisted {
-                by: Author::Copied,
-                gists,
-            },
+            LocalTranscript::Gisted { gists },
             LocalTranscript::Folded,
             LocalTranscript::Rewound { anchor: 1 },
         ]
@@ -634,7 +628,7 @@ fn a_refused_line_names_the_path_and_the_rule() {
     for (body, told) in [
         (
             transcript(
-                r#"{"gisted":{"by":"agent","gists":[{"span":{"from":2,"to":1},"text":"t"}]}}"#,
+                r#"{"gisted":{"gists":[{"span":{"from":2,"to":1},"text":"t","by":"agent"}]}}"#,
             ),
             r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "transcript": tag "gisted": field "gists": element 0: field "span": turn span starts at 2 after its end 1"#,
         ),
@@ -741,7 +735,7 @@ fn a_deep_datum_before_a_refused_row_does_not_overflow() {
         let first = format!(
             r#"{{"authored":{{"present":{{"display":{{"observation":{{"value":{deep},"deferred":false}}}}}}}}}}"#
         );
-        let second = r#"{"authored":{"transcript":{"gisted":{"by":"agent","gists":[{"span":{"from":2,"to":1},"text":"t"}]}}}}"#;
+        let second = r#"{"authored":{"transcript":{"gisted":{"gists":[{"span":{"from":2,"to":1},"text":"t","by":"agent"}]}}}}"#;
         assert_eq!(
             refused(&local(&format!("{first},{second}"))),
             r#"field "line": tag "local": field "rows": element 1: tag "authored": tag "transcript": tag "gisted": field "gists": element 0: field "span": turn span starts at 2 after its end 1"#

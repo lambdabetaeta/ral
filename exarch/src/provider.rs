@@ -282,6 +282,13 @@ impl Provider {
         &self.account
     }
 
+    /// Whether the account is held for longer than a request would wait out.
+    pub(crate) fn on_hold(&self) -> bool {
+        let service = self.account.service.name.as_str();
+        let held = self.account.credential();
+        held.is_some_and(|held| held.check(service, self.model()).is_err())
+    }
+
     /// The upstreams this selection is served via; `None` leaves the choice
     /// to the service.
     pub fn via(&self) -> Option<&Via> {

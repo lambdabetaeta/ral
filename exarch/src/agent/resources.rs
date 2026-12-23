@@ -9,7 +9,8 @@
 
 use crate::agent::engine::Engine;
 use crate::agent::fleet::Fleet;
-use crate::agent::gauge::{FOLD_THRESHOLD, fold_trigger, scratch_bytes};
+use crate::agent::gauge::judge::Reading;
+use crate::agent::gauge::scratch_bytes;
 use crate::agent::{Body, EngineState};
 use crate::bus::AgentAddress;
 use crate::card::resources::{Policy, ProbeRow, rows_mark};
@@ -24,51 +25,29 @@ pub(crate) fn resources_card(rows: &[ProbeRow]) -> Card {
     Card(vec![Mark::heading("resources"), rows_mark(rows)])
 }
 
-/// The fold-pressure rows, mirroring `Agent::force_fold`'s own trigger so
-/// the pressure shown is the pressure that fires: a known window folds on
-/// tokens against that window, and only the unknown-window fallback still
-/// runs on serialised bytes. `measured` is `None` when the token count is
-/// stale ([`super::gauge::Gauges::measured_input`]) — a stale read must report unknown,
-/// never a number that could sit at or over the trigger, so the
-/// `context.tokens` row is omitted rather than shown with a fabricated figure.
-fn pressure_rows(measured: Option<u64>, history_bytes: u64, window: Option<u64>) -> Vec<ProbeRow> {
-    match (window, measured) {
-        (Some(w), Some(tokens)) if w > 0 => vec![
-            ProbeRow::new(
-                "context.tokens",
-                tokens,
-                Some(fold_trigger(w)),
-                Policy::Fold,
-                Some(format!("forced-fold trigger; window {w} tokens")),
-            ),
-            ProbeRow::new(
-                "log.bytes",
-                history_bytes,
-                None,
-                Policy::Fold,
-                Some(
-                    "context bytes (fallback fold gauge when the context window is unknown)"
-                        .to_string(),
-                ),
-            ),
-        ],
-        (Some(w), None) if w > 0 => vec![ProbeRow::new(
-            "log.bytes",
-            history_bytes,
-            Some(FOLD_THRESHOLD as u64),
+/// The context rows: the very figures the judgment before a request reads, and
+/// the first line past which it acts.
+fn pressure_rows(reading: Reading, history_bytes: u64) -> Vec<ProbeRow> {
+    let Reading { window, used, .. } = reading;
+    let (mark, brink) = (reading.mark(), reading.brink());
+    vec![
+        ProbeRow::new(
+            "context.tokens",
+            used,
+            Some(mark.min(brink)),
             Policy::Fold,
             Some(format!(
-                "forced-fold threshold; token measure stale (window {w} tokens)"
+                "nudged past {mark}, at the brink past {brink}; window {window} tokens"
             )),
-        )],
-        _ => vec![ProbeRow::new(
+        ),
+        ProbeRow::new(
             "log.bytes",
             history_bytes,
-            Some(FOLD_THRESHOLD as u64),
+            None,
             Policy::Fold,
-            Some("forced-fold threshold; window unknown".to_string()),
-        )],
-    }
+            Some("bytes of the context as shown".to_string()),
+        ),
+    ]
 }
 
 /// `pids.current` includes threads.
@@ -167,11 +146,8 @@ fn resource_rows(
         Policy::Fold,
         Some("counts the events the context still owns".to_string()),
     ));
-    rows.extend(pressure_rows(
-        body.gauges.measured_input(&body.log),
-        history_bytes,
-        address.inspect(|view| view.model().window()).ok().flatten(),
-    ));
+    let window = address.inspect(|view| view.model().window()).ok().flatten();
+    rows.extend(pressure_rows(body.reading(window), history_bytes));
 
     rows.push(ProbeRow::new(
         "bindings.count",

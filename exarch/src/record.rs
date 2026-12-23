@@ -34,11 +34,11 @@ pub(crate) mod tests;
 pub(crate) use crate::failure::notice;
 pub use crate::failure::{Cause, Status};
 pub use crate::provider::Selected;
-pub(crate) use context::Outlook;
 pub use context::{
     Author, Entry, Found, Hit, NodeKind, Row, Span, Speaker, Stretch, TranscriptMessage,
     TranscriptPart, TranscriptTurn,
 };
+pub(crate) use context::{Outline, OutlineRow, Outlook};
 pub(crate) use context::{completion, fold_transcripts, quiesce_rows, transcript_witness};
 pub(crate) use control::{ControlState, Pins};
 pub use decision::Refusal;
@@ -441,7 +441,6 @@ pub enum Transcript {
     /// Gists over stretches of turns, taken whole: see
     /// [`context::Stretch`].
     Gisted {
-        by: Author,
         gists: NonEmpty<Stretch>,
     },
     /// Every gist that waited is shown from now on.
@@ -762,7 +761,6 @@ pub enum LocalTranscript {
     },
     ToolResult(ToolResult),
     Gisted {
-        by: Author,
         gists: NonEmpty<Stretch>,
     },
     Folded,
@@ -886,7 +884,7 @@ impl From<LocalTranscript> for Transcript {
             },
             LocalTranscript::ToolDispatched { id } => Self::ToolDispatched { id },
             LocalTranscript::ToolResult(result) => Self::ToolResult(result),
-            LocalTranscript::Gisted { by, gists } => Self::Gisted { by, gists },
+            LocalTranscript::Gisted { gists } => Self::Gisted { gists },
             LocalTranscript::Folded => Self::Folded,
             LocalTranscript::Rewound { anchor } => Self::Rewound { anchor },
         }

@@ -624,10 +624,8 @@ impl<S: Default> Blocks<S> {
                     turn: None,
                 })
             }
-            Transcript::Gisted {
-                by: Author::Copied,
-                gists,
-            } => {
+            // A list with the agent's words in it is drawn by its act's row.
+            Transcript::Gisted { gists } if gists.iter().all(|gist| gist.by == Author::Copied) => {
                 let span = gists
                     .iter()
                     .fold(gists.first.span, |all, gist| all.hull(gist.span));
@@ -655,10 +653,7 @@ impl<S: Default> Blocks<S> {
                 let _ = self.open(BlockKind::Cleared);
                 Delta::Cleared
             }
-            // The agent's own gists are drawn by their act's row.
-            Transcript::Gisted {
-                by: Author::Agent, ..
-            }
+            Transcript::Gisted { .. }
             | Transcript::Folded
             | Transcript::UserPrompt { .. }
             | Transcript::Steering { .. }

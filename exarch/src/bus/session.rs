@@ -6,7 +6,7 @@ use crate::provider::tools::RAL_TOOL;
 use crate::provider::{Provider, Thinker};
 use crate::record::context::{Context, checked_call_ids};
 use crate::record::{
-    AgentId, Author, Authored, Commit, Display, LocalTranscript, Locus, NonEmpty, Presentation,
+    AgentId, Authored, Commit, Display, LocalTranscript, Locus, NonEmpty, Presentation,
     QuiesceReason, RECORD, Started, Stretch, ToolResult, Unavailable, completion, evidence,
     quiesce_rows,
 };
@@ -384,10 +384,7 @@ impl AgentLog {
         let folded = NonEmpty::one(LocalTranscript::Folded);
         let rows = match copied {
             Some(gists) => NonEmpty {
-                first: LocalTranscript::Gisted {
-                    by: Author::Copied,
-                    gists,
-                },
+                first: LocalTranscript::Gisted { gists },
                 rest: vec![LocalTranscript::Folded],
             },
             None => folded,
@@ -404,12 +401,10 @@ impl AgentLog {
         let stretch = |&(from, to, text): &(u64, u64, &str)| Stretch {
             span: crate::record::Span::new(from, to).expect("first turn first"),
             text: text.into(),
+            by: crate::record::Author::Agent,
         };
         let gists = NonEmpty::collect(list.iter().map(stretch)).expect("a list of gists");
-        self.record_transcript(LocalTranscript::Gisted {
-            by: Author::Agent,
-            gists,
-        })
+        self.record_transcript(LocalTranscript::Gisted { gists })
     }
 
     /// `/rewind`: turn `anchor` and every turn after it are withdrawn from

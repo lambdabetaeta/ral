@@ -16,6 +16,7 @@ fn gist(list: &[(u64, u64, &str)]) -> Request {
     let list = list.iter().map(|&(from, to, text)| Stretch {
         span: span(from, to),
         text: text.into(),
+        by: crate::record::Author::Agent,
     });
     let list = NonEmpty::collect(list).expect("a list of gists");
     Request::Context(Context::Gist(Gists(list)))

@@ -540,7 +540,8 @@ impl Datum for Stretch {
             };
             return Err(DecodeFailure::new(DecodeCause::host(&refusal)).field("text"));
         }
-        Ok(Self { span, text })
+        let by = crate::record::Author::Agent;
+        Ok(Self { span, text, by })
     }
 }
 
@@ -750,6 +751,7 @@ mod tests {
         let gist = Gists(NonEmpty::one(Stretch {
             span,
             text: "done".into(),
+            by: crate::record::Author::Agent,
         }));
         for request in [
             Request::Context(Context::List),

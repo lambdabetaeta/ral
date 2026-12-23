@@ -121,13 +121,13 @@ fn empty_reply_commits_a_stub_not_empty_content() {
     assert_eq!(shown(&session), ["say nothing", EMPTY_ASSISTANT_STUB]);
 }
 
-/// `test-model` has no known window, so the byte threshold is the trigger. The
-/// fold is made before the request, without one of its own, and leaves the log
-/// whole. With no gist waiting, lines are copied over the oldest turns, and a
-/// gist over them takes their place at the next fold.
+/// `test-model` has no known window, so 128K is assumed. An agent without tools
+/// is not nudged: past the brink, lines are copied over the oldest turns, before
+/// the request and without one of their own, and the log stays whole. A gist
+/// over them takes their place at the next fold.
 #[test]
 fn copied_lines_stand_for_the_oldest_turns_until_a_gist_does() {
-    let mut session = Agent::for_test("system").unwrap();
+    let mut session = chat_trunk();
     let feed = observe(&session);
     let (first, second) = bulky();
     for prompt in [&first, &second] {
@@ -141,7 +141,7 @@ fn copied_lines_stand_for_the_oldest_turns_until_a_gist_does() {
     };
     assert!(!sent.contains(&first));
     assert!(
-        copied.starts_with("[EXARCH // Turn 1, in lines copied by exarch"),
+        copied.starts_with("[EXARCH // Turns 1–2, in lines copied by exarch"),
         "{copied:.400}"
     );
     assert_eq!((kept, ack.as_str()), (&second, "ack"));
@@ -149,8 +149,9 @@ fn copied_lines_stand_for_the_oldest_turns_until_a_gist_does() {
     assert!(log.iter().any(|record| matches!(record,
         Record::Transcript(Transcript::UserPrompt { text, .. }) if *text == first)));
     assert_eq!(lists(&log), [Author::Copied]);
+    assert!(!log.iter().any(nudged));
 
-    session.body.log.gist(&[(1, 1, "my own words")]).unwrap();
+    session.body.log.gist(&[(1, 2, "my own words")]).unwrap();
     assert_eq!(&shown(&session)[0], copied, "a gist waits");
     session.body.log.fold(None).unwrap();
     let now = &shown(&session)[0];
@@ -171,6 +172,7 @@ fn at_the_threshold_a_waiting_gist_folds_and_nothing_is_copied() {
     let folds = |record: &&Record| matches!(record, Record::Transcript(Transcript::Folded));
     assert_eq!(facts.iter().filter(folds).count(), 1);
     assert_eq!(lists(&facts), [Author::Agent]);
+    assert!(!facts.iter().any(nudged), "the fold suffices");
     assert!(shown(&session)[0].contains("in your own words"));
 }
 
@@ -182,15 +184,179 @@ fn bulky() -> (String, String) {
     )
 }
 
-/// Whose each recorded list of gists is.
+/// Whose words each recorded list of gists holds.
 fn lists(records: &[Record]) -> Vec<Author> {
     records
         .iter()
         .filter_map(|record| match record {
-            Record::Transcript(Transcript::Gisted { by, .. }) => Some(*by),
+            Record::Transcript(Transcript::Gisted { gists }) => Some(gists.first.by),
             _ => None,
         })
         .collect()
+}
+
+fn nudged(record: &Record) -> bool {
+    matches!(record, Record::Forensic(Forensic::Nudge { cause, .. }) if cause == "context pressure")
+}
+
+/// What the record says of the context, in order: each nudge's notice as `full`
+/// or `line`, each request, each list of gists and each fold.
+fn told(records: &[Record]) -> Vec<&'static str> {
+    records
+        .iter()
+        .filter_map(|record| match record {
+            Record::Forensic(Forensic::TurnStarted { .. }) => Some("ask"),
+            Record::Transcript(Transcript::Notice { text }) if text.contains("A gist covers") => {
+                Some("full")
+            }
+            Record::Transcript(Transcript::Notice { text }) if text.contains("Your context") => {
+                Some("line")
+            }
+            Record::Transcript(Transcript::Gisted { gists }) => Some(match gists.first.by {
+                Author::Agent => "gists",
+                Author::Copied => "copied",
+            }),
+            Record::Transcript(Transcript::Folded) => Some("fold"),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `calls` tool turns and a closing reply, each request measured at `tokens`.
+fn measured_at(tokens: u64, calls: usize) -> Script {
+    (0..calls)
+        .fold(Script::new(), |script, i| {
+            let call = ral_call(&format!("c{i}"), "1");
+            script.then(Reply::tool_calls(vec![call]).input(tokens))
+        })
+        .then(Reply::text("done").input(tokens))
+}
+
+#[test]
+fn an_ignored_nudge_is_repeated_after_five_turns_and_not_before() {
+    let mut session = Agent::for_test("system").unwrap();
+    let feed = observe(&session);
+    let script = measured_at(105_000, 7);
+    let Drive { facts, .. } = drive(&mut session, &feed, "work", script);
+    let asked = ["ask"; 4];
+    let expected = [
+        &["ask", "full"][..],
+        &asked,
+        &["ask", "line"],
+        &["ask", "ask"],
+    ];
+    assert_eq!(told(&facts), expected.concat());
+}
+
+#[test]
+fn past_the_brink_two_nudges_and_then_copied_lines() {
+    let mut session = Agent::for_test("system").unwrap();
+    let feed = observe(&session);
+    for _ in 0..3 {
+        close_exchange(&mut session, &"x".repeat(1000), &"y".repeat(1000));
+    }
+    let script = measured_at(120_000, 3);
+    let Drive { outcome, facts, .. } = drive(&mut session, &feed, "work", script);
+    assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
+    let expected = ["ask", "full", "ask", "line", "ask", "copied", "fold", "ask"];
+    assert_eq!(told(&facts), expected);
+}
+
+/// A selection other than the last answered one has no cache to keep.
+#[test]
+fn a_changed_selection_folds_what_waits_and_copies_nothing() {
+    let mut session = Agent::for_test("system").unwrap();
+    let feed = observe(&session);
+    let script = Script::new().then(Reply::text("ack"));
+    let _ = drive(&mut session, &feed, "first", script);
+    session.body.log.gist(&[(1, 2, "mine")]).unwrap();
+    let script = Script::new().then(Reply::text("ack"));
+    let _ = drive(&mut session, &feed, "same model", script);
+    assert!(shown(&session).contains(&"first".to_string()));
+    set_provider(
+        &mut session,
+        scripted("other-model", Script::new().then(Reply::text("ack"))),
+    );
+    let outcome = deliberate(&mut session, "another");
+    assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
+    assert!(shown(&session)[0].contains("in your own words"));
+    assert_eq!(lists(&records(&session)), [Author::Agent]);
+}
+
+/// One gist over a hundred turns is taken past the brink, with copied gists
+/// under it that open level by level.
+#[test]
+fn one_gist_over_everything_is_enough_at_the_brink() {
+    let mut session = Agent::for_test("system").unwrap();
+    let feed = observe(&session);
+    for _ in 0..50 {
+        close_exchange(&mut session, "ask", "answer");
+    }
+    let call = "exarch-context `gist [[from: 1, to: 100, text: 'everything']]";
+    let script = Script::new()
+        .then(Reply::tool_calls(vec![ral_call("c0", call)]).input(120_000))
+        .then(Reply::text("done"));
+    let Drive { facts, .. } = drive(&mut session, &feed, "shorten", script);
+    let answered = facts.iter().any(|record| {
+        matches!(record, Record::Transcript(Transcript::ToolResult(result))
+            if result.content.contains("1 gist taken")
+                && result.content.contains("copied gists under your list: 5, over turns 1–100"))
+    });
+    assert!(answered, "{facts:?}");
+    assert_eq!(lists(&facts), [Author::Agent]);
+
+    let context = session.body.log.context();
+    let mut open = vec![crate::record::Span::new(1, 100).unwrap()];
+    let mut turns = 0;
+    while let Some(of) = open.pop() {
+        let under = context.opened(of, |bytes| bytes as u64).expect("a gist");
+        assert!((1..=20).contains(&under.len()), "{of}: {}", under.len());
+        for entry in under {
+            if entry.span.is_single() {
+                turns += 1;
+            } else {
+                open.push(entry.span);
+            }
+        }
+    }
+    assert_eq!(turns, 100);
+}
+
+/// An overflow with a gist waiting that suffices folds it and copies nothing.
+#[test]
+fn an_overflow_folds_what_waits_before_it_copies() {
+    let mut session = Agent::for_test("system").unwrap();
+    let feed = observe(&session);
+    close_exchange(&mut session, &"x".repeat(4000), "read");
+    session.body.log.gist(&[(1, 2, "mine")]).unwrap();
+    let script = Script::new()
+        .then(Reply::error(overflow(250_000)))
+        .then(Reply::text("done"));
+    let Drive { outcome, facts, .. } = drive(&mut session, &feed, "go", script);
+    assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
+    assert_eq!(told(&facts), ["gists", "ask", "fold", "ask"]);
+}
+
+/// With one gist and the turn in hand there is nothing left to copy: the
+/// refusal is told, and no request is made twice.
+#[test]
+fn an_overflow_with_nothing_to_copy_is_told() {
+    let mut session = chat_trunk();
+    let feed = observe(&session);
+    close_exchange(&mut session, "old", "answer");
+    session.body.log.gist(&[(1, 2, "mine")]).unwrap();
+    session.body.log.fold(None).unwrap();
+    let script = Script::new().then(Reply::error(overflow(19_000)));
+    let prompt = "x".repeat(100_000);
+    let Drive { outcome, facts, .. } = drive(&mut session, &feed, &prompt, script);
+    assert!(
+        matches!(
+            outcome,
+            Err(Fault::Provider(ProviderError::Overflow { .. }))
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(told(&facts), ["gists", "fold", "ask"]);
 }
 
 #[test]

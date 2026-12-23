@@ -2,7 +2,7 @@
 
 use super::state::{State, resting, transition};
 use super::tree::Tree;
-use super::{Author, Body, Context, Joins, Stretch, Turn, checked_call_ids, joins, weight};
+use super::{Body, Context, Joins, Stretch, Turn, checked_call_ids, joins, weight};
 use crate::failure::{ContextFailure, ContextOperation, GistFault};
 use crate::record::inflight::UNRUN_TOOL_CALL;
 use crate::record::{
@@ -62,19 +62,30 @@ impl Context {
         Ok(())
     }
 
-    /// Whether this list of gists may be recorded now.
+    /// Whether this list of gists may be recorded now; with `fill`, the copied
+    /// gists that must be recorded with it, for stretches too wide.
     ///
     /// # Errors
     /// Every fault of the list.
-    pub(crate) fn gistable(&self, gists: &NonEmpty<Stretch>) -> Result<(), ContextFailure> {
-        self.gisted(Author::Agent, gists)
-            .map(drop)
-            .map_err(ContextFailure::Gists)
+    pub(crate) fn gistable(
+        &self,
+        gists: &NonEmpty<Stretch>,
+        fill: bool,
+    ) -> Result<Vec<Stretch>, ContextFailure> {
+        let mut filled = Vec::new();
+        let _ = self
+            .gisted(gists, fill.then_some(&mut filled))
+            .map_err(ContextFailure::Gists)?;
+        Ok(filled)
     }
 
-    fn gisted(&self, by: Author, gists: &NonEmpty<Stretch>) -> Result<Tree, Vec<GistFault>> {
+    fn gisted(
+        &self,
+        gists: &NonEmpty<Stretch>,
+        fill: Option<&mut Vec<Stretch>>,
+    ) -> Result<Tree, Vec<GistFault>> {
         let given = self.current_turn().unwrap_or_default();
-        self.tree.gisted(gists, by, given, self.unclosed_turn())
+        self.tree.gisted(gists, given, self.unclosed_turn(), fill)
     }
 
     pub(crate) fn step_transcript(&mut self, record: Recorded<Transcript>) -> Result<(), String> {
@@ -182,8 +193,8 @@ impl Context {
         if let Transcript::Rewound { anchor } = protocol {
             self.rewindable(*anchor).map_err(|why| why.describe())?;
         }
-        let gisted = if let Transcript::Gisted { by, gists } = protocol {
-            Some(self.gisted(*by, gists).map_err(|faults| {
+        let gisted = if let Transcript::Gisted { gists } = protocol {
+            Some(self.gisted(gists, None).map_err(|faults| {
                 format!(
                     "record {n} gives gists that no live session could: {faults:?}; was record.jsonl hand-edited?"
                 )

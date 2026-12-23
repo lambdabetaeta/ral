@@ -45,6 +45,7 @@ pub(super) struct Gist {
 pub struct Stretch {
     pub span: Span,
     pub text: String,
+    pub by: Author,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,6 +172,11 @@ impl Tree {
         })
     }
 
+    /// What a gist over `of` would open into.
+    fn under(&self, of: Span) -> impl Iterator<Item = Node<'_>> {
+        self.walk(of, move |span, _| span != of)
+    }
+
     /// How many nodes the context's gist over `of` opened into at the last
     /// fold: a gist given since must not change what is sent.
     pub(super) fn shown_width(&self, of: Span) -> usize {
@@ -197,9 +203,7 @@ impl Tree {
 
     /// What the gist over exactly `of` opens into.
     pub(super) fn opened(&self, of: Span) -> Option<impl Iterator<Item = Node<'_>>> {
-        self.gists
-            .contains_key(&key(of))
-            .then(|| self.walk(of, move |span, _| span != of))
+        self.gists.contains_key(&key(of)).then(|| self.under(of))
     }
 
     /// Turn `id`, and the innermost gist over it.
@@ -240,16 +244,18 @@ impl Tree {
     }
 
     /// The tree with every stretch of `list` under its text, written in turn
-    /// `given`, later than the last fold.
+    /// `given`, later than the last fold. With `fill`, a stretch that would
+    /// open into too many things is no fault: copied gists go under it, and
+    /// into `fill`.
     ///
     /// # Errors
     /// Every fault of the list, each once.
     pub(super) fn gisted<'a>(
         &self,
         list: impl IntoIterator<Item = &'a Stretch>,
-        by: Author,
         given: u64,
         writing: Option<u64>,
+        mut fill: Option<&mut Vec<Stretch>>,
     ) -> Result<Self, Vec<GistFault>> {
         let mut list: Vec<_> = list.into_iter().collect();
         // Narrowest first: one order for a set, and each count is final.
@@ -257,7 +263,7 @@ impl Tree {
         let mut tree = self.clone();
         let mut faults = Vec::new();
         for same in list.chunk_by(|a, b| a.span == b.span) {
-            let Stretch { span: of, text } = same[0];
+            let Stretch { span: of, text, by } = same[0];
             if same.len() > 1 {
                 faults.push(GistFault::Twice((*of).into()));
             }
@@ -270,8 +276,9 @@ impl Tree {
                 }
             }
             if fit {
-                let text = text.clone();
-                tree.put(*of, Words { text, by, given }, &mut faults);
+                let (text, by) = (text.clone(), *by);
+                let words = Words { text, by, given };
+                tree.put(*of, words, fill.as_deref_mut(), &mut faults);
             }
         }
         if faults.is_empty() {
@@ -283,7 +290,13 @@ impl Tree {
 
     /// One gist over `of`, whose ends are turns of the tree. A wide one is put
     /// in all the same, so that wider stretches of the list are judged by it.
-    fn put(&mut self, of: Span, words: Words, faults: &mut Vec<GistFault>) {
+    fn put(
+        &mut self,
+        of: Span,
+        words: Words,
+        fill: Option<&mut Vec<Stretch>>,
+        faults: &mut Vec<GistFault>,
+    ) {
         if let Some(gist) = self.gists.get_mut(&key(of)) {
             gist.said.push(words);
             return;
@@ -321,7 +334,17 @@ impl Tree {
         if faults.len() > before {
             return;
         }
-        let under: Vec<_> = self.walk(of, |span, _| span != of).collect();
+        if let Some(fill) = fill
+            && self.under(of).count() > WIDEST
+        {
+            let copies = self.grouped(&self.under(of).collect::<Vec<_>>(), WIDEST);
+            for copy in copies {
+                let (text, by, given) = (copy.text.clone(), copy.by, words.given);
+                self.put(copy.span, Words { text, by, given }, None, faults);
+                fill.push(copy);
+            }
+        }
+        let under: Vec<_> = self.under(of).collect();
         let count = under.len();
         if count > WIDEST {
             let parts = under

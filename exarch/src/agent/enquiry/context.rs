@@ -1,8 +1,9 @@
 //! The context family of the enquiries.
 
+use crate::agent::gauge::judge::{Reading, thousands};
 use crate::enquiry::{Grep, Over};
 use crate::failure::{ContextFailure, ExarchFailure};
-use crate::record::{Author, LocalTranscript, NonEmpty, Outlook, Span, Stretch};
+use crate::record::{LocalTranscript, NonEmpty, Outlook, Span, Stretch};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
@@ -15,6 +16,15 @@ fn refused(verb: &'static str, cause: ContextFailure) -> Error {
 }
 
 impl Dispatch<'_> {
+    fn reading(&self) -> Result<Reading, Error> {
+        let window = self
+            .owner
+            .address()
+            .inspect(|view| view.model().window())
+            .map_err(|why| recording(&why))?;
+        Ok(self.body.reading(window))
+    }
+
     pub(super) fn context_list(&self) -> FOValue {
         let rate = self.body.gauges.rate();
         let context = self.body.log.context();
@@ -52,14 +62,17 @@ impl Dispatch<'_> {
             .map_err(|cause| refused("exarch-context `grep", cause))
     }
 
-    pub(super) fn context_gist(&mut self, gists: NonEmpty<Stretch>) -> Result<FOValue, Error> {
+    pub(super) fn context_gist(&mut self, mut gists: NonEmpty<Stretch>) -> Result<FOValue, Error> {
         let act = EnquiryAction::Gist;
         let all = gists
             .iter()
             .fold(gists.first.span, |all, gist| all.hull(gist.span));
         let subject = all.to_string();
         let subject = Some(subject.as_str());
-        self.body.log.context().gistable(&gists).map_err(|cause| {
+        // Past the brink one gist over everything is enough.
+        let fill = self.reading()?.past_brink();
+        let filled = self.body.log.context().gistable(&gists, fill);
+        let filled = filled.map_err(|cause| {
             let error = refused("exarch-context `gist", cause);
             refuse(&mut self.body.log, act, subject, error)
         })?;
@@ -69,10 +82,13 @@ impl Dispatch<'_> {
         } else {
             format!("{count} gists taken")
         };
-        let given = LocalTranscript::Gisted {
-            by: Author::Agent,
-            gists,
-        };
+        let under = filled
+            .iter()
+            .map(|copy| copy.span)
+            .reduce(Span::hull)
+            .map(|span| (filled.len(), span));
+        gists.rest.extend(filled);
+        let given = LocalTranscript::Gisted { gists };
         self.stand(
             Some(given.into()),
             act,
@@ -81,17 +97,21 @@ impl Dispatch<'_> {
             taken.clone(),
         )?;
         sync_answer(&self.body.log)?;
-        Ok(self.reckoning(&taken)?.encode())
+        let mut answer = self.reckoning(&taken)?;
+        if let Some((count, span)) = under {
+            let _ = write!(
+                answer,
+                "\nThere is little room, so exarch filled in copied gists under your list: \
+                 {count}, over {span}. Give your own for them when you can."
+            );
+        }
+        Ok(answer.encode())
     }
 
     /// What the gists just taken make of the context at the next fold, and
     /// where that stays above a fifth of the window, what is still whole.
     fn reckoning(&self, taken: &str) -> Result<String, Error> {
-        let window = self
-            .owner
-            .address()
-            .inspect(|view| view.model().window())
-            .map_err(|why| recording(&why))?;
+        let aim = self.reading()?.aim();
         let rate = self.body.gauges.rate();
         let Outlook {
             now,
@@ -104,7 +124,7 @@ impl Dispatch<'_> {
             thousands(now),
             thousands(folded)
         );
-        if let Some(aim) = window.map(|window| window / 5).filter(|&aim| folded > aim) {
+        if folded > aim {
             let _ = write!(answer, "\nThe aim is {}", thousands(aim));
             if let Some((span, bytes)) = largest {
                 let tokens = thousands(rate.tokens(bytes));
@@ -116,14 +136,5 @@ impl Dispatch<'_> {
             answer.push('.');
         }
         Ok(answer)
-    }
-}
-
-/// `812K`, or the number itself under a thousand.
-fn thousands(tokens: u64) -> String {
-    if tokens < 1000 {
-        tokens.to_string()
-    } else {
-        format!("{}K", tokens / 1000)
     }
 }

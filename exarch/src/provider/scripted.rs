@@ -115,6 +115,16 @@ impl Reply {
         }
     }
 
+    /// The turn's request measured at `tokens`.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn input(mut self, tokens: u64) -> Self {
+        if let Ok(step) = &mut self.outcome {
+            step.usage.input = tokens;
+        }
+        self
+    }
+
     pub fn error(error: ProviderError) -> Self {
         Self::of("", Err(error))
     }

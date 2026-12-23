@@ -32,6 +32,7 @@ fn stretches(list: &[((u64, u64), &str)]) -> Vec<Stretch> {
     let stretch = |&(ends, text): &((u64, u64), &str)| Stretch {
         span: span(ends),
         text: text.to_string(),
+        by: Author::Agent,
     };
     list.iter().map(stretch).collect()
 }
@@ -44,7 +45,7 @@ fn opened_to(last: u64) -> Tree {
 
 /// Take a list written in turn `given`, which must be faultless.
 fn take(tree: &Tree, given: u64, list: &[((u64, u64), &str)]) -> Tree {
-    tree.gisted(&stretches(list), Author::Agent, given, None)
+    tree.gisted(&stretches(list), given, None, None)
         .unwrap_or_else(|faults| panic!("{faults:?}"))
 }
 
@@ -283,11 +284,12 @@ fn run(seed: u64) {
                         ends.map(|ends| Stretch {
                             span: span(ends),
                             text: format!("{step}.{i}"),
+                            by: Author::Copied,
                         })
                     })
                     .collect();
                 let ends: Vec<_> = list.iter().map(|s| (s.span.from(), s.span.to())).collect();
-                let outcome = |list: &[Stretch]| tree.gisted(list, Author::Copied, given, writing);
+                let outcome = |list: &[Stretch]| tree.gisted(list, given, writing, None);
                 let taken = outcome(&list);
                 rng.shuffle(&mut list);
                 match (&taken, &outcome(&list)) {
@@ -427,7 +429,7 @@ fn a_stretch_goes_inside_an_older_gist() {
 #[test]
 fn a_wide_stretch_is_told_how_to_divide() {
     let list = stretches(&[((1, 46), "all")]);
-    let faults = opened_to(46).gisted(&list, Author::Agent, 46, None).err();
+    let faults = opened_to(46).gisted(&list, 46, None, None).err();
     let parts = [(1, 16), (17, 32), (33, 46)].map(|ends| span(ends).into());
     let wide = GistFault::Wide {
         stretch: list[0].span.into(),
@@ -446,10 +448,11 @@ fn a_hundred_thousand_gists_lie_one_in_another() {
         .map(|to| Stretch {
             span: span((1, to)),
             text: "nest".into(),
+            by: Author::Agent,
         })
         .collect();
     let mut tree = opened_to(DEEP)
-        .gisted(&list, Author::Agent, DEEP, None)
+        .gisted(&list, DEEP, None, None)
         .unwrap_or_else(|faults| panic!("{faults:?}"));
     tree.fold(DEEP);
     assert_eq!(shown(&tree), [format!("turns 1–{DEEP}:nest")]);

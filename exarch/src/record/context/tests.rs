@@ -1,6 +1,6 @@
 use super::*;
 use crate::failure::ContextFailure;
-use crate::record::{AgentId, Author, NonEmpty, Refusal, Seq, Stretch, ToolResult, fixture_dir};
+use crate::record::{AgentId, NonEmpty, Refusal, Seq, Stretch, ToolResult, fixture_dir};
 use genai::chat::ChatRole;
 
 /// One record through the live fold. Nothing is read back from the file, so
@@ -109,14 +109,14 @@ fn stretch(from: u64, to: u64, text: &str) -> Stretch {
     Stretch {
         span: span(from, to),
         text: text.into(),
+        by: Author::Agent,
     }
 }
 
 /// Gist through the fold, as a recorded list does.
 fn gist(context: &mut Context, list: Vec<Stretch>) -> Result<(), Refusal> {
     let gists = NonEmpty::collect(list).expect("a list of gists");
-    let by = Author::Agent;
-    step(context, Transcript::Gisted { by, gists })
+    step(context, Transcript::Gisted { gists })
 }
 
 fn fold(context: &mut Context) {
@@ -257,14 +257,7 @@ fn copied_lines_are_grouped_by_twenties_under_one_gist() {
             let newest = format!("prompt {}", gist.span.to());
             assert!(gist.text.starts_with(&newest), "{}", gist.text);
         }
-        step(
-            &mut context,
-            Transcript::Gisted {
-                by: Author::Copied,
-                gists: list,
-            },
-        )
-        .expect("copied lines are admitted");
+        step(&mut context, Transcript::Gisted { gists: list }).expect("copied lines are admitted");
         fold(&mut context);
         assert_eq!(shown(&context), [(1, turns - 1), (turns, turns)]);
         assert!(texts(&context)[0].contains("in lines copied by exarch"));
@@ -434,4 +427,21 @@ fn a_preface_reaches_the_model_as_a_system_message_after_the_text_and_never_the_
     assert_eq!(texts(&context), ["hello", "the folders changed"]);
     let labels: Vec<_> = context.rows().into_iter().map(|row| row.label).collect();
     assert_eq!(labels, ["hello"]);
+}
+
+/// Copied gists filled under a wide stretch go into one row with the agent's
+/// own, which a replay takes as the live session did: here the first chunk is
+/// too wide without the agent's inner gist.
+#[test]
+fn a_filled_list_replays_with_the_agents_gists_inside_it() {
+    let mut context = Context::new(AgentId::new(0), fixture_dir());
+    for k in 1..=60 {
+        prompt(&mut context, &format!("prompt {k}"));
+    }
+    let own = vec![stretch(1, 59, "all"), stretch(2, 11, "inner")];
+    let own = NonEmpty::collect(own).expect("two");
+    assert!(context.gistable(&own, false).is_err(), "too wide unfilled");
+    let filled = context.gistable(&own, true).expect("filled");
+    assert!(filled.iter().all(|gist| gist.by == Author::Copied));
+    gist(&mut context, own.into_iter().chain(filled).collect()).expect("replayed");
 }

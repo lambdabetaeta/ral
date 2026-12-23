@@ -1,5 +1,6 @@
 use super::*;
 use crate::agent::Agent;
+use crate::agent::gauge::judge::Reading;
 use crate::agent::testkit::*;
 use crate::bus::{Command, Read, Rewrite};
 use crate::record::NodeKind;
@@ -127,24 +128,22 @@ fn resource_rows_survey_the_agents_accumulators() {
     }
 }
 
-/// Only a known window freshly measured shows tokens, at the trigger that
-/// forces a fold; otherwise the bytes carry the cap the fold falls back to.
 #[test]
-fn pressure_is_told_in_tokens_only_where_they_are_known() {
-    let known = pressure_rows(Some(12_345), 4_096, Some(200_000));
-    let tokens = row(&known, "context.tokens");
+fn the_context_row_holds_the_judgments_own_figures() {
+    let reading = Reading {
+        window: 200_000,
+        used: 12_345,
+        folded: None,
+        lost: false,
+        turn: 1,
+        tools: true,
+    };
+    let rows = pressure_rows(reading, 4_096);
+    let tokens = row(&rows, "context.tokens");
     assert_eq!(tokens.current, 12_345);
-    assert_eq!(tokens.cap, Some(fold_trigger(200_000)));
+    assert_eq!(tokens.cap, Some(160_000));
     assert_eq!(tokens.policy, Policy::Fold);
     assert!(tokens.note.as_deref().is_some_and(|n| n.contains("200000")));
-    let bytes = row(&known, "log.bytes");
+    let bytes = row(&rows, "log.bytes");
     assert_eq!((bytes.current, bytes.cap), (4_096, None));
-
-    let unknown_window = probe_rows(&Agent::for_test("system").unwrap());
-    for rows in [pressure_rows(None, 4_096, Some(200_000)), unknown_window] {
-        assert!(!rows.iter().any(|r| r.name == "context.tokens"));
-        let bytes = row(&rows, "log.bytes");
-        assert_eq!(bytes.cap, Some(FOLD_THRESHOLD as u64));
-        assert_eq!(bytes.policy, Policy::Fold);
-    }
 }

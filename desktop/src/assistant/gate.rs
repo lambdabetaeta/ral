@@ -901,10 +901,10 @@ mod tests {
         let root = AgentId::new(1);
         let span = exarch::record::Span::new(1, 2).expect("ordered");
         let copied = Transcript::Gisted {
-            by: exarch::record::Author::Copied,
             gists: exarch::record::NonEmpty::one(exarch::record::Stretch {
                 span,
                 text: "copied".into(),
+                by: exarch::record::Author::Copied,
             }),
         };
         for before in [None, Some(copied)] {
