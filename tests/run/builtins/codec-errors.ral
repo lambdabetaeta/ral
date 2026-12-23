@@ -20,8 +20,11 @@ echo $lossy[1]
 refusal-at 'input line 3.*column 5' { printf '{"a": 1}\n\n{"a":\n' | from-jsonl; return () }
 
 # An integer beyond i64 is refused, not rounded through a float
-refusal-at '18446744073709551615' { to-string '18446744073709551615' | from-json; return () }
+refusal-at '18446744073709551615' { to-string '{"a": [18446744073709551615]}' | from-json; return () }
+refusal-at '100000000000000000000' { to-string '100000000000000000000' | from-json; return () }
 refusal-at 'input line 2' { to-string "1\n18446744073709551615\n" | from-jsonl; return () }
+# from-json-at reads its leaf alone
+echo !{to-string '{"good": 1, "bad": 100000000000000000000}' | from-json-at ['good']}
 
 # Bytes are integers in 0..255
 refusal-at 'element 1' { ints-to-bytes [0, 256]; return () }

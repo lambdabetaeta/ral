@@ -6,6 +6,8 @@ a�b
 c
 from-jsonl true
 from-json true
+from-json true
 from-jsonl true
+1
 ints-to-bytes true
 codec error tests done

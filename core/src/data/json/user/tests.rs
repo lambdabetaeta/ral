@@ -23,27 +23,47 @@ fn deep_documents_are_written_and_read_in_constant_stack() {
 
 #[test]
 fn a_number_is_an_int_else_a_finite_float() {
-    let refused = |text: &str, cause| {
-        assert_eq!(
-            parsed(text).unwrap_err(),
-            CodecJsonNumberFailure {
-                text: text.into(),
-                cause
+    for (text, value) in [
+        ("9223372036854775807", i64::MAX),
+        ("-9223372036854775808", i64::MIN),
+        ("-0", 0),
+    ] {
+        assert_eq!(parsed(text), Ok(FOValue::Int { value }), "{text}");
+    }
+    for (text, value) in [
+        ("-0.0", -0.0_f64),
+        ("-0e0", -0.0),
+        ("1.0", 1.0),
+        ("1e0", 1.0),
+        ("1E2", 100.0),
+        // serde_json without `float_roundtrip` misses this by the last bit.
+        ("6.4708321257442331", 6.470_832_125_744_233),
+    ] {
+        match parsed(text) {
+            Ok(FOValue::Float { value: read }) => {
+                assert_eq!(read.get().to_bits(), value.to_bits(), "{text}");
             }
-        );
-    };
-    refused("1e400", JsonValueNumberCause::NonFinite);
-    refused("18446744073709551615", JsonValueNumberCause::OutOfI64);
-    let float = |text| match parsed(text) {
-        Ok(FOValue::Float { value }) => value.get(),
-        other => panic!("{text} read as {other:?}"),
-    };
-    assert_eq!(float("-0").to_bits(), (-0.0_f64).to_bits());
-    assert_eq!(float("100000000000000000000"), 1e20);
-    assert_eq!(
-        parsed("-9223372036854775808").unwrap(),
-        FOValue::Int { value: i64::MIN }
-    );
+            other => panic!("{text} read as {other:?}"),
+        }
+    }
+    for (text, cause) in [
+        ("9223372036854775808", JsonValueNumberCause::OutOfI64),
+        ("-9223372036854775809", JsonValueNumberCause::OutOfI64),
+        ("18446744073709551615", JsonValueNumberCause::OutOfI64),
+        ("18446744073709551616", JsonValueNumberCause::OutOfI64),
+        (
+            "123456789012345678901234567890",
+            JsonValueNumberCause::OutOfI64,
+        ),
+        (
+            "-123456789012345678901234567890",
+            JsonValueNumberCause::OutOfI64,
+        ),
+        ("1e400", JsonValueNumberCause::NonFinite),
+    ] {
+        let text = text.to_owned();
+        assert_eq!(parsed(&text), Err(CodecJsonNumberFailure { text, cause }));
+    }
 }
 
 #[test]

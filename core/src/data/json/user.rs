@@ -46,27 +46,24 @@ pub fn read(root: JsonRef<'_, '_>) -> Result<FOValue, CodecJsonNumberFailure> {
     assemble(tokens).map_err(|(_, failure)| failure)
 }
 
-/// An `Int` if `text` is one, else a finite `Float`. `serde_json` refuses only
-/// a magnitude beyond `f64`'s, which is not finite.
+/// The spelling of a grammatical JSON number decides its kind: without `.`, `e`
+/// or `E` it is an `Int`, otherwise a finite `Float`.
 fn number(text: &str) -> Result<Token, CodecJsonNumberFailure> {
     let refuse = |cause| CodecJsonNumberFailure {
         text: text.into(),
         cause,
     };
-    let Ok(number) = serde_json::from_str::<serde_json::Number>(text) else {
-        return Err(refuse(JsonValueNumberCause::NonFinite));
-    };
-    if let Some(value) = number.as_i64() {
-        return Ok(Token::Int(value));
+    if text.contains(['.', 'e', 'E']) {
+        text.parse()
+            .ok()
+            .and_then(Finite::new)
+            .map(Token::Float)
+            .ok_or_else(|| refuse(JsonValueNumberCause::NonFinite))
+    } else {
+        text.parse()
+            .map(Token::Int)
+            .map_err(|_| refuse(JsonValueNumberCause::OutOfI64))
     }
-    if !number.is_f64() {
-        return Err(refuse(JsonValueNumberCause::OutOfI64));
-    }
-    number
-        .as_f64()
-        .and_then(Finite::new)
-        .map(Token::Float)
-        .ok_or_else(|| refuse(JsonValueNumberCause::NonFinite))
 }
 
 #[cfg(test)]
