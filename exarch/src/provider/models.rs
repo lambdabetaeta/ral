@@ -62,6 +62,28 @@ pub struct ProviderEndpoint {
     pub quantization: Option<String>,
 }
 
+/// Which kept listing will do.
+#[derive(Clone, Copy)]
+pub enum Ask<'a> {
+    /// Any, while it is fresh.
+    Known,
+    /// One that names this model: a service, or a plan, may have gained it since.
+    Naming(&'a str),
+}
+
+impl Ask<'_> {
+    fn accepts(self, listed: &[Listed]) -> bool {
+        match self {
+            Self::Known => true,
+            Self::Naming(model) => names_model(listed, model),
+        }
+    }
+}
+
+fn names_model(listed: &[Listed], model: &str) -> bool {
+    listed.iter().any(|m| m.id == model)
+}
+
 /// The seam every fetch of an account's model list goes through: live against
 /// the services' REST APIs, an in-memory fake in tests.
 pub trait ModelSource {
@@ -341,17 +363,20 @@ impl<S: ModelSource> ModelCatalog<S> {
         }
     }
 
-    /// `account`'s listing: as its credential was told, else fetched and kept.
+    /// `account`'s listing: as its credential was told if that will do for
+    /// `ask`, else fetched and kept.
     ///
     /// # Errors
     /// Why there is none to be had: no credential, or the fetch's own reason.
-    pub fn listing(&self, account: &Account, admit: &Admission) -> Result<Vec<Listed>, String> {
-        account
-            .listing()
-            .map_or_else(|| self.listing_afresh(account, admit), Ok)
-    }
-
-    fn listing_afresh(&self, account: &Account, admit: &Admission) -> Result<Vec<Listed>, String> {
+    pub fn listing(
+        &self,
+        account: &Account,
+        ask: Ask<'_>,
+        admit: &Admission,
+    ) -> Result<Vec<Listed>, String> {
+        if let Some(kept) = account.listing().filter(|kept| ask.accepts(kept)) {
+            return Ok(kept);
+        }
         // Taken before the fetch: an answer is never kept on a later credential.
         let credential = account.credential().ok_or("no resolved credential")?;
         let models = self.source.list(account, &credential, admit)?;
@@ -430,7 +455,8 @@ pub fn resolve_account(id: &str, available: &[Account]) -> Option<Account> {
 }
 
 /// Resolve a `--model` name to the one available account whose listing
-/// names it.
+/// names it. If none does, each is asked past what was kept, before the name
+/// is refused.
 ///
 /// # Errors
 /// Returns `Err` if no account is available, if none lists `name` — naming
@@ -439,24 +465,27 @@ pub fn resolve_account(id: &str, available: &[Account]) -> Option<Account> {
 pub fn resolve_model_provider(
     name: &str,
     available: &[Account],
-    mut listing: impl FnMut(&Account) -> Result<Vec<Listed>, String>,
+    mut listing: impl FnMut(&Account, Ask<'_>) -> Result<Vec<Listed>, String>,
     remedy: &str,
 ) -> Result<Account, String> {
     if available.is_empty() {
         return Err(no_provider_error());
     }
     let label = |account: &Account| identity::label(account, available);
-    let listings: Vec<_> = available
+    let mut listings: Vec<_> = available
         .iter()
-        .map(|account| (account, listing(account)))
+        .map(|account| (account, listing(account, Ask::Known)))
         .collect();
+    let names_it =
+        |listed: &Result<Vec<Listed>, String>| listed.as_ref().is_ok_and(|l| names_model(l, name));
+    if !listings.iter().any(|(_, listed)| names_it(listed)) {
+        for (account, listed) in listings.iter_mut().filter(|(_, listed)| listed.is_ok()) {
+            *listed = listing(account, Ask::Naming(name));
+        }
+    }
     let serving: Vec<&Account> = listings
         .iter()
-        .filter(|(_, listed)| {
-            listed
-                .as_ref()
-                .is_ok_and(|models| models.iter().any(|m| m.id == name))
-        })
+        .filter(|(_, listed)| names_it(listed))
         .map(|(account, _)| *account)
         .collect();
     match serving.as_slice() {
@@ -596,7 +625,7 @@ mod tests {
         for _ in 0..2 {
             for account in &accounts {
                 assert_eq!(
-                    catalog.listing(account, &unrecorded()),
+                    catalog.listing(account, Ask::Known, &unrecorded()),
                     Ok(vec![Listed::bare(account.id.as_str())])
                 );
             }
@@ -605,7 +634,7 @@ mod tests {
         let refused = Account::built_in("deepseek");
         refused.save("sk-test".into());
         assert_eq!(
-            catalog.listing(&refused, &unrecorded()),
+            catalog.listing(&refused, Ask::Known, &unrecorded()),
             Err("no resolved credential".into())
         );
         assert_eq!(refused.listing(), None);
@@ -650,7 +679,10 @@ mod tests {
         catalog.cache = Mutex::new(Some((*dir).clone()));
         let account = Account::built_in("openrouter");
         account.save("sk-old".into());
-        let list = || catalog.listing(&account, &unrecorded()).unwrap();
+        let list = || {
+            let listed = catalog.listing(&account, Ask::Known, &unrecorded());
+            listed.unwrap()
+        };
 
         // The key changes while the old one's answer is on its way.
         source.key.set(Some("sk-new"));
@@ -665,6 +697,29 @@ mod tests {
         account.save("sk-third".into());
         assert_eq!(account.listing(), None);
         assert_eq!(list(), [Listed::bare("3")]);
+    }
+
+    /// The source names each listing for its turn, so `2` is a model added
+    /// since the first was kept.
+    #[test]
+    fn a_model_is_not_refused_from_a_kept_listing() {
+        let source = Rekeying::default();
+        let catalog = ModelCatalog::memo_only(&source);
+        let accounts = [Account::declared("local")];
+        accounts[0].save("sk-test".into());
+        let ask = |ask| catalog.listing(&accounts[0], ask, &unrecorded());
+        ask(Ask::Known).unwrap();
+        assert_eq!(ask(Ask::Naming("1")), Ok(vec![Listed::bare("1")]));
+        let resolve = |model| {
+            let lists =
+                |account: &Account, ask: Ask<'_>| catalog.listing(account, ask, &unrecorded());
+            resolve_model_provider(model, &accounts, lists, "say which")
+        };
+        assert_eq!(resolve("2"), Ok(accounts[0].clone()));
+        assert_eq!(resolve("2"), Ok(accounts[0].clone()));
+        assert_eq!(source.asked.get(), 2);
+        assert!(resolve("no such model").is_err());
+        assert_eq!(source.asked.get(), 3);
     }
 
     /// An endpoint without a tag is no upstream: no via could name it.
@@ -689,7 +744,7 @@ mod tests {
             Account::login(Login::Chatgpt, "b", "alex@work"),
         ];
         let resolve = |model: &str, available: &[Account]| {
-            let lists = |account: &Account| match &*account.handle {
+            let lists = |account: &Account, _: Ask<'_>| match &*account.handle {
                 "anthropic" => Ok(vec![Listed::bare("model-a")]),
                 "deepseek" => Err("network down".into()),
                 _ => Ok(vec![Listed::bare("model-b")]),

@@ -1,6 +1,6 @@
 //! The models the human bound to names at launch for spawned agents.
 
-use crate::provider::models::Listed;
+use crate::provider::models::{Ask, Listed};
 use crate::provider::state::named;
 use crate::provider::{Account, Bureau, Choice, Provider, Tuning, Via};
 use std::collections::{BTreeMap, BTreeSet};
@@ -68,7 +68,7 @@ pub(crate) fn bindings(
     providers: &[(String, String)],
     vias: &[(String, Via)],
     available: &[Account],
-    mut listing: impl FnMut(&Account) -> Result<Vec<Listed>, String>,
+    mut listing: impl FnMut(&Account, Ask<'_>) -> Result<Vec<Listed>, String>,
 ) -> Result<Vec<(String, Choice)>, String> {
     once_each("--role", roles)?;
     once_each("--role-provider", providers)?;
@@ -155,9 +155,9 @@ impl Roles {
 mod tests {
     use super::*;
 
-    fn lists(models: &[&str]) -> impl FnMut(&Account) -> Result<Vec<Listed>, String> {
+    fn lists(models: &[&str]) -> impl FnMut(&Account, Ask<'_>) -> Result<Vec<Listed>, String> {
         let listed: Vec<Listed> = models.iter().map(|m| Listed::bare(*m)).collect();
-        move |_| Ok(listed.clone())
+        move |_, _| Ok(listed.clone())
     }
 
     fn pair(a: &str, b: &str) -> (String, String) {

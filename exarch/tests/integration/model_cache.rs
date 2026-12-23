@@ -7,7 +7,7 @@
 use exarch::app::App;
 use exarch::provider::credential::Credential;
 use exarch::provider::identity::{Auth, ServiceName, built_in};
-use exarch::provider::models::{Listed, ModelCatalog, ModelSource, ProviderEndpoint};
+use exarch::provider::models::{Ask, Listed, ModelCatalog, ModelSource, ProviderEndpoint};
 use exarch::provider::{Account, Admission, unrecorded};
 use std::slice;
 use std::sync::Arc;
@@ -69,7 +69,7 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
 
             let first = account("anthropic");
             assert_eq!(
-                launch(slice::from_ref(&first)).listing(&first, &unrecorded()),
+                launch(slice::from_ref(&first)).listing(&first, Ask::Known, &unrecorded()),
                 Ok(listed())
             );
             assert_eq!(fetches(), 1);
@@ -81,7 +81,7 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
 
             // A second account lands beside the first rather than over it.
             let late = account("deepseek");
-            session.listing(&late, &unrecorded()).unwrap();
+            session.listing(&late, Ask::Known, &unrecorded()).unwrap();
             assert_eq!(fetches(), 2);
             let mut file = read_cache();
             for name in ["anthropic", "deepseek"] {
@@ -91,7 +91,7 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
 
             // The file is read at launch: a later credential gets nothing of it.
             session
-                .listing(&account("deepseek"), &unrecorded())
+                .listing(&account("deepseek"), Ask::Known, &unrecorded())
                 .unwrap();
             assert_eq!(fetches(), 3);
 
@@ -105,7 +105,10 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
             let later = account("anthropic");
             let session = launch(slice::from_ref(&later));
             assert_eq!(later.listing(), None);
-            assert_eq!(session.listing(&later, &unrecorded()), Ok(listed()));
+            assert_eq!(
+                session.listing(&later, Ask::Known, &unrecorded()),
+                Ok(listed())
+            );
             assert_eq!(fetches(), 4);
             let stamp = &read_cache()["providers"]["anthropic"]["fetched_at"];
             assert!(stamp.as_u64().unwrap() > stale);
@@ -115,7 +118,7 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
             moved.service.endpoint = "http://elsewhere.example/v1/".into();
             let session = launch(slice::from_ref(&moved));
             assert_eq!(moved.listing(), None);
-            session.listing(&moved, &unrecorded()).unwrap();
+            session.listing(&moved, Ask::Known, &unrecorded()).unwrap();
             assert_eq!(fetches(), 5);
         }
     );

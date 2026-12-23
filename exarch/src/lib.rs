@@ -50,6 +50,7 @@ pub mod wallet;
 
 use clap::Parser;
 use host::{Host, Stage};
+use provider::models::Ask;
 use provider::state::{Opening, opening};
 use provider::{Bureau, Choice, Holdings, Pool};
 use ral_core::own::OwnDir;
@@ -379,21 +380,18 @@ fn prepare_provider(c: &cli::Cli, state_dir: Option<&OwnDir>) -> Result<Prepared
         tuning.effort = provider::effort_by_label(rung)?;
     }
     let admit = provider::unrecorded();
+    let listing =
+        |account: &provider::Account, ask: Ask<'_>| holdings.catalog.listing(account, ask, &admit);
     let opening = opening(
         c.provider.as_deref(),
         c.model.as_deref(),
         c.via.as_ref(),
         saved.as_ref(),
         &available,
-        |account| holdings.catalog.listing(account, &admit),
+        listing,
     )?;
-    let roles = provider::roles::bindings(
-        &c.role,
-        &c.role_provider,
-        &c.role_via,
-        &available,
-        |account| holdings.catalog.listing(account, &admit),
-    )?;
+    let roles =
+        provider::roles::bindings(&c.role, &c.role_provider, &c.role_via, &available, listing)?;
     Ok(PreparedProvider {
         holdings,
         tuning,

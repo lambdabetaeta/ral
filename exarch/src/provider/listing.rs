@@ -6,7 +6,7 @@
 //! names the outcomes, [`Fetches`] pumps the threads, [`Listing`] joins them.
 
 use super::identity::{Account, AccountId};
-use super::models::{Listed, ModelCatalog, ModelSource, ProviderEndpoint, names};
+use super::models::{Ask, Listed, ModelCatalog, ModelSource, ProviderEndpoint, names};
 use super::unrecorded;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -100,7 +100,7 @@ impl Listing {
                 states.insert(account.id.clone(), ModelsState::Loading);
                 let (catalog, account) = (Arc::clone(catalog), account.clone());
                 fetches.spawn(account.id.clone(), move || {
-                    catalog.listing(&account, &unrecorded())
+                    catalog.listing(&account, Ask::Known, &unrecorded())
                 });
             }
         }
@@ -188,7 +188,9 @@ mod tests {
         let accounts = keyed();
         let [cached, missed, refused] = accounts.each_ref().map(|account| account.id.clone());
         let catalog = Arc::new(ModelCatalog::memo_only(Anthropic));
-        catalog.listing(&accounts[0], &unrecorded()).unwrap();
+        catalog
+            .listing(&accounts[0], Ask::Known, &unrecorded())
+            .unwrap();
         let mut listing = Listing::open(&accounts, &catalog);
         let loaded = |listing: &Listing, id, model: &str| matches!(listing.state(id), Some(ModelsState::Loaded(models)) if models == &[model]);
         assert!(loaded(&listing, &cached, "cached"));

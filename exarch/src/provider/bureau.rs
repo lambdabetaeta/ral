@@ -19,7 +19,7 @@ use ral_core::sync::LockExt;
 use super::allowance::{self, Survey};
 use super::credential::CredentialStore;
 use super::identity::{self, Auth, scripted_service};
-use super::models::{Listed, LiveSource, ModelCatalog, ProviderEndpoint};
+use super::models::{Ask, Listed, LiveSource, ModelCatalog, ProviderEndpoint};
 use super::pricing::ModelCaps;
 use super::{
     Account, Admission, Backend, Pool, Provider, ReasoningEffort, Selected, Tuning, Via, accounts,
@@ -309,7 +309,7 @@ impl Bureau {
         }
         let listing = holdings
             .catalog
-            .listing(account, admit)
+            .listing(account, Ask::Naming(model), admit)
             .map_err(|why| format!("{label} could not list its models: {why}"))?;
         let listed = window_of(&listing, model, &label, pricing::context_window)?;
         let context_window = match via {

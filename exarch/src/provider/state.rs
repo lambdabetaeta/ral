@@ -8,7 +8,7 @@
 
 use crate::provider::identity::Account;
 use crate::provider::models::{
-    Listed, resolve_account, resolve_model_provider, resolve_pinned_provider,
+    Ask, Listed, resolve_account, resolve_model_provider, resolve_pinned_provider,
 };
 use crate::provider::{Choice, Selected, Via};
 use ral_core::own::OwnDir;
@@ -84,7 +84,7 @@ pub(crate) fn opening(
     via_flag: Option<&Via>,
     saved: Option<&State>,
     available: &[Account],
-    listing: impl FnMut(&Account) -> Result<Vec<Listed>, String>,
+    listing: impl FnMut(&Account, Ask<'_>) -> Result<Vec<Listed>, String>,
 ) -> Result<Opening, String> {
     if let Some(model) = model_flag {
         let remedy = "pass --provider to say which";
@@ -128,7 +128,7 @@ pub(crate) fn named(
     model: &str,
     via: Option<&Via>,
     available: &[Account],
-    listing: impl FnMut(&Account) -> Result<Vec<Listed>, String>,
+    listing: impl FnMut(&Account, Ask<'_>) -> Result<Vec<Listed>, String>,
     remedy: &str,
 ) -> Result<Choice, String> {
     let account = match provider {
@@ -232,7 +232,7 @@ mod tests {
             ..saved(&anthropic, "model-a")
         };
         let open = |provider, model, via: Option<&Via>, state: &State| {
-            let lists = |account: &Account| {
+            let lists = |account: &Account, _: Ask<'_>| {
                 let listed = Listed::bare(if *account == deepseek { "d" } else { "a" });
                 Ok(vec![listed])
             };
