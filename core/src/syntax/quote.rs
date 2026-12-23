@@ -3,8 +3,9 @@
 //!
 //! Ral's single-quoted strings have no escapes, so a body containing `'`
 //! is written hash-bumped: `n` `#`s then `'`, closing only on `'` then
-//! `n` `#`s, with neither fence admitted inside the body. Characters refused
-//! even in raw quotes (bidi controls) use `\u{…}` escapes in double quotes.
+//! `n` `#`s, with neither fence admitted inside the body. A string with a
+//! character a terminal acts on ([`is_hidden`]) is double-quoted, that
+//! character escaped.
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -27,7 +28,8 @@ pub fn is_bare_word(s: &str) -> bool {
     let mut significant = tokens.iter().filter(|l| l.token != Token::Eof);
     matches!(
         (significant.next(), significant.next()),
-        (Some(Lexeme { token: Token::Word(Word::Plain(w) | Word::Path(w)), .. }), None) if *w == s
+        (Some(Lexeme { token: Token::Word(Word::Plain(w) | Word::Path(w)), .. }), None)
+            if *w == s && !s.chars().any(is_hidden)
     )
 }
 
@@ -52,16 +54,34 @@ pub(crate) fn quote_label(s: &str, floor: usize) -> Cow<'_, str> {
 }
 
 /// `s` single-quoted behind the smallest fence of at least `floor` hashes
-/// that admits it, or (a body no raw quote can carry) double-quoted with
+/// that admits it, or (a body with a hidden character) double-quoted with
 /// escapes.
 pub(crate) fn quoted(s: &str, floor: usize) -> String {
-    if s.chars().any(is_bidi_control) {
+    if s.chars().any(is_hidden) {
         let home = if s.starts_with('~') { "\\" } else { "" };
         format!("\"{home}{}\"", escape_for_interpolation(s))
     } else {
         let hashes = "#".repeat(fence_level(s).max(floor));
         format!("{hashes}'{s}'{hashes}")
     }
+}
+
+/// A character a terminal acts on instead of showing.
+pub fn is_hidden(c: char) -> bool {
+    is_bidi_control(c) || (c.is_control() && !matches!(c, '\n' | '\t'))
+}
+
+/// `s` on one line of a terminal, what would break or act on it spelled out.
+pub fn printable(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if is_hidden(c) || matches!(c, '\n' | '\t') {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// `s` escaped for use inside `"…"`; a leading `~` is the caller's concern.
@@ -73,10 +93,8 @@ pub fn escape_for_interpolation(s: &str) -> String {
                 out.push('\\');
                 out.push(c);
             }
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
             '\r' => out.push_str("\\r"),
-            _ if is_bidi_control(c) => {
+            _ if is_hidden(c) => {
                 let _ = write!(out, "\\u{{{:X}}}", u32::from(c));
             }
             _ => out.push(c),
@@ -229,14 +247,14 @@ mod tests {
             "'#",
             "日本語",
             "",
-            // Raw bodies keep line breaks and C0/DEL bytes verbatim.
+            // Raw bodies keep newlines and tabs verbatim.
             "a\nb",
-            "a\rb",
-            "a\r\nb",
             "\n",
             "a\tb",
+            // Hidden characters, escaped.
+            "a\rb",
+            "a\r\nb",
             "a\u{1}b",
-            "a\u{7f}b",
             "a\0b",
             // Positional metacharacters, invisible to a per-char scan.
             "#foo",    // leading `#` opens a comment
@@ -254,7 +272,7 @@ mod tests {
             "-0",
             ".5",
             "true",
-            // Refused raw even in quotes, so spelled as a `\u{…}` escape.
+            // Bidi controls, refused raw even in quotes.
             "a\u{202E}b",
             "\u{2066}it's\u{2069}",
             "~\u{202A}",
@@ -262,6 +280,36 @@ mod tests {
         ] {
             let src = quote_word(input);
             lex_round_trip(&src, input);
+        }
+    }
+
+    /// A hidden character is escaped, between double quotes where newline and
+    /// tab stay raw.
+    #[test]
+    fn a_hidden_character_is_spelled_out() {
+        for (s, spelling) in [
+            ("a\u{1b}b\n\tc", "\"a\\u{1B}b\n\tc\""),
+            ("\u{7}\n", "\"\\u{7}\n\""),
+            ("\u{8}\t", "\"\\u{8}\t\""),
+            ("\u{7f}\n\t", "\"\\u{7F}\n\t\""),
+            ("\u{9b}2J\n", "\"\\u{9B}2J\n\""),
+            ("a\r\n\tb", "\"a\\r\n\tb\""),
+            ("~\u{1b}", "\"\\~\\u{1B}\""),
+        ] {
+            assert_eq!(quote_word(s), spelling, "{s:?}");
+            lex_round_trip(spelling, s);
+        }
+    }
+
+    #[test]
+    fn a_printable_name_is_one_line_that_shows_every_character() {
+        for (s, shown) in [
+            ("a b~界", "a b~界"),
+            ("x\u{1b}[2J", r"x\u{1b}[2J"),
+            ("a\nb\tc\rd", r"a\nb\tc\rd"),
+            ("\u{9b}\u{202e}", r"\u{9b}\u{202e}"),
+        ] {
+            assert_eq!(printable(s), shown, "{s:?}");
         }
     }
 

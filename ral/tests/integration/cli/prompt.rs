@@ -5,6 +5,7 @@
 mod above;
 mod editor;
 mod fzf;
+mod hidden;
 mod lifecycle;
 mod termination;
 
@@ -19,6 +20,11 @@ const PROMPT: &str = "P> ";
 /// A line-editing REPL under `rc`, at home in `dir` and `cols` wide, at its
 /// first prompt.
 fn session(dir: &TempDir, cols: usize, rc: &str) -> PtySession {
+    session_with(dir, cols, rc, &[])
+}
+
+/// [`session`] with `env` set too.
+fn session_with(dir: &TempDir, cols: usize, rc: &str, env: &[(&str, &str)]) -> PtySession {
     std::fs::create_dir_all(dir.path().join("ral")).unwrap();
     std::fs::write(dir.path().join("ral/rc"), rc).unwrap();
     // Set the size before rustyline starts, not after its first layout.
@@ -37,7 +43,8 @@ fn session(dir: &TempDir, cols: usize, rc: &str) -> PtySession {
         .env("TERM_PROGRAM", "WezTerm")
         .env("RAL_INTERACTIVE_MODE", "full")
         .env_remove("TMUX")
-        .env_remove("TMUX_PANE");
+        .env_remove("TMUX_PANE")
+        .envs(env.iter().copied());
     for (name, _) in std::env::vars_os() {
         if name.as_encoded_bytes().starts_with(b"FZF_") {
             command.env_remove(name);

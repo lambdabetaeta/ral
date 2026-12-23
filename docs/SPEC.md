@@ -558,6 +558,13 @@ return 1.0e6
 An unquoted word that is not a numeral is a `String`. Thus `return hello`
 returns the text `hello`.
 
+Where `ral` spells a `String` as source, as the value printer and `ral-quote`
+do, it writes a raw-quoted string, or in `ral-quote` a bare word where one
+reads back as that `String`. A `String` that holds a control character other
+than newline and tab, or a bidirectional control, is double-quoted instead,
+with each such character escaped, as `\r` or `\u{1B}`, so that no terminal
+acts on the spelling.
+
 #### Numerals denote numbers in every position
 
 This reading does not depend on where the word stands. A numeral is its number
@@ -5037,9 +5044,8 @@ pipeline operator.
 After a successful run, `Unit` prints nothing and `Bytes` are written without a
 prefix. Other values are displayed with the REPL renderer: a `String` prints as
 its text, and every other value prints through the bounded pretty-printer in
-ral's own syntax. A string inside it is spelled as source reads it back,
-raw-quoted, or double-quoted with `\u{…}` escapes where it holds a
-bidirectional control, so a value printed whole pastes back as itself. Text is
+ral's own syntax. A string inside it is quoted as source (§4.1), so a value
+printed whole pastes back as itself. Text is
 printed whole only when it is the result: a `String` or `Bytes` inside a list, a
 map or a tag loses its middle past 72 characters, to a mark that counts what was
 left out, unless the mark would make it longer. A list

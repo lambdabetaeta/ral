@@ -20,6 +20,7 @@
 use ral_core::carrier::Transport;
 use ral_core::io::ansi;
 use ral_core::shell::runtime::Candidate;
+use ral_core::syntax::is_hidden;
 use ral_core::syntax::parser::needs_continuation;
 use rustyline::completion::{Completer, longest_common_prefix};
 use rustyline::highlight::{CmdKind, Highlighter};
@@ -136,38 +137,28 @@ impl Hinter for RalHelper {
     }
 }
 
-/// Render `line` with plugin highlight spans as an ANSI string: each span's
-/// character range is painted with its escape, reset at every style boundary.
-/// Out-of-range and inverted spans are folded to safe ranges by
-/// [`super::plugin::editor::Span`].
-fn apply_highlights(line: &str, spans: &[HighlightSpan]) -> String {
-    if spans.is_empty() {
-        return line.to_string();
-    }
-
+/// `line` as the terminal is sent it: painted by `spans`, a later over an
+/// earlier, without its hidden characters.  rustyline still measures those, so
+/// the cursor may be off.
+pub(super) fn painted(line: &str, spans: &[HighlightSpan]) -> String {
     let len = line.chars().count();
-    let mut escapes: Vec<Option<&str>> = vec![None; len];
+    let mut escapes: Vec<&str> = vec![""; len];
     for span in spans {
-        for slot in &mut escapes[span.span.clamp_to(len).range()] {
-            *slot = Some(span.ansi);
-        }
+        escapes[span.span.clamp_to(len).range()].fill(span.ansi);
     }
-
-    let mut out = String::with_capacity(line.len() * 2);
-    let mut cur: Option<&str> = None;
-    for (ch, new) in line.chars().zip(escapes) {
-        if new != cur {
-            if cur.is_some() {
+    let mut out = String::with_capacity(line.len());
+    let mut current = "";
+    for (c, escape) in line.chars().zip(escapes).filter(|&(c, _)| !is_hidden(c)) {
+        if escape != current {
+            if !current.is_empty() {
                 out.push_str(ansi::RESET);
             }
-            if let Some(escape) = new {
-                out.push_str(escape);
-            }
-            cur = new;
+            out.push_str(escape);
+            current = escape;
         }
-        out.push(ch);
+        out.push(c);
     }
-    if cur.is_some() {
+    if !current.is_empty() {
         out.push_str(ansi::RESET);
     }
     out
@@ -175,28 +166,31 @@ fn apply_highlights(line: &str, spans: &[HighlightSpan]) -> String {
 
 impl Highlighter for RalHelper {
     fn highlight<'l>(&self, line: &'l str, _pos: usize) -> Cow<'l, str> {
-        if !self.terminal.ui_ansi_ok() {
+        let rt = lock(&self.host.runtime);
+        let spans: &[_] = if self.terminal.ui_ansi_ok() {
+            &rt.hooks.highlights
+        } else {
+            &[]
+        };
+        if spans.is_empty() && !line.contains(is_hidden) {
             return Cow::Borrowed(line);
         }
-        let rt = lock(&self.host.runtime);
-        if rt.hooks.highlights.is_empty() {
-            Cow::Borrowed(line)
-        } else {
-            Cow::Owned(apply_highlights(line, &rt.hooks.highlights))
-        }
+        Cow::Owned(painted(line, spans))
     }
 
     fn highlight_hint<'h>(&self, hint: &'h str) -> Cow<'h, str> {
-        if !self.terminal.ui_ansi_ok() {
-            return Cow::Borrowed(hint);
-        }
-        Cow::Owned(format!("{}{hint}{}", ansi::DIM, ansi::RESET))
+        let shown = painted(hint, &[]);
+        Cow::Owned(if self.terminal.ui_ansi_ok() {
+            format!("{}{shown}{}", ansi::DIM, ansi::RESET)
+        } else {
+            shown
+        })
     }
 
+    /// Every key redraws the line: rustyline otherwise writes a typed
+    /// character as it is, and plugin spans may have moved.
     fn highlight_char(&self, _line: &str, _pos: usize, _kind: CmdKind) -> bool {
-        // Re-highlight every keystroke so plugin spans stay in sync.
-        // Skip entirely on terminals that cannot display ANSI.
-        self.terminal.ui_ansi_ok()
+        true
     }
 }
 

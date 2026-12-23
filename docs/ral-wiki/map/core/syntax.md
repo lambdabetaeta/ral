@@ -1,5 +1,5 @@
 ---
-generated_at_commit: bd2827016
+generated_at_commit: 0faedf92056f18d60f3963378c0ac9cdf3056862
 generated_at_date: 2026-12-23
 covers_paths: [core/src/syntax.rs, core/src/syntax/ast.rs, core/src/syntax/highlight.rs, core/src/syntax/lexer.rs, core/src/syntax/numeral.rs, core/src/syntax/op.rs, core/src/syntax/parser.rs, core/src/syntax/parser/, core/src/syntax/pattern.rs, core/src/syntax/quote.rs, core/src/syntax/redirect.rs, editors/]
 ---
@@ -27,7 +27,7 @@ covers_paths: [core/src/syntax.rs, core/src/syntax/ast.rs, core/src/syntax/highl
 - `ast.rs` — the flat surface AST (`Ast<'s>`, `Stmt<'s>`, `Head<'s>`, `ScopeAst<'s>`, `Word<'s>`). `Word::{Plain, Path}`, variable names and tag labels borrow source text; string literals and labels in record, option and index expressions use `Cow<'s, str>`. `WordLiteral::classify` decides numerals lexically ([[invariants/numerals-denote-numbers|numerals-denote-numbers]]). `$[…]` leaves no node.
 - `numeral.rs` — the one numeral grammar (`prefix`, `shape`), read by the lexer, `WordLiteral::classify` and `signed_numeral`.
 - `op.rs` (`BinaryOp`, `ArithOp`, `CompareOp`, `EqOp`), `pattern.rs` (`Pattern`, `FieldPattern`), `redirect.rs` (`Redirect`, `Redirects`, `StderrTarget`, `StdinSource`, `WriteMode`) — shared surface vocabulary living below [[map/core/ir|ir]] so `syntax` and `fact` never depend on `ir`.
-- `quote.rs` — `is_bare_word` and `quote_word`, the dual of `WordLiteral::classify`; `quoted` is the one quotation, a raw fence at least a floor wide, or `"…"` with escapes for a bidi control no raw quote may carry. The REPL's completion, the `ral-quote` builtin and the value printer (`data/print.rs`) all quote through it.
+- `quote.rs` — `is_bare_word` and `quote_word`, the dual of `WordLiteral::classify`; `quoted` is the one quotation, a raw fence at least a floor wide, or, for a string with a hidden character, `"…"` with that character escaped. `is_hidden` holds for a bidi control and for any control character but newline and tab; `is_bare_word` refuses them too. `printable` spells a name on one line of a list. The REPL's completion, the `ral-quote` builtin and the value printer (`data/print.rs`) all quote through `quoted`.
 - `highlight.rs` — `classify(src)` returns token `Class`es read off the lexer, for the exarch and synod highlighters.
 - `report.rs` — turns a `ParseError` into a `Report`; mapped in [[map/core/diagnostics|diagnostics]].
 - `editors/` — tree-sitter and TextMate grammars approximating this surface; the lexer and parser define it, and each grammar's README records regeneration.

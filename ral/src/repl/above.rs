@@ -2,6 +2,7 @@
 //! completions.  It lands above the prompt.
 
 use ral_core::sync::{CondvarExt as _, LockExt as _};
+use ral_core::syntax::printable;
 use std::collections::VecDeque;
 use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex};
@@ -119,6 +120,7 @@ impl Above {
 /// most.
 pub(super) fn listed(names: &[String], (cols, rows): (usize, usize)) -> String {
     use std::fmt::Write as _;
+    let names: Vec<String> = names.iter().map(|n| printable(n)).collect();
     let width = names.iter().map(|n| n.width()).max().unwrap_or(0) + 2;
     let across = (cols / width).max(1);
     // A name wider than the screen wraps.

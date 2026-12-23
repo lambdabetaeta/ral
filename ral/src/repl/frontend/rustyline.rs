@@ -10,7 +10,7 @@ use ral_core::io::terminal;
 use ral_core::io::terminal::TerminalState;
 use ral_core::shell::runtime::HookName;
 use ral_core::sync::LockExt as _;
-use rustyline::config::{BellStyle, Builder, CompletionType, EditMode};
+use rustyline::config::{BellStyle, Builder, ColorMode, CompletionType, EditMode};
 use rustyline::error::ReadlineError;
 use rustyline::history::MemHistory;
 use rustyline::{Cmd, Editor, Event, EventHandler, KeyCode, KeyEvent, Modifiers};
@@ -61,6 +61,8 @@ impl RustylineFrontend {
             .edit_mode(keymap.into())
             .bell_style(bell)
             .completion_type(CompletionType::List)
+            // The highlighter keeps hidden characters off the screen, colour or none.
+            .color_mode(ColorMode::Forced)
             .max_history_size(usize::MAX)
             .expect("a history of any size")
             .build();
@@ -176,7 +178,12 @@ impl Frontend for RustylineFrontend {
         // Caller-supplied pending wins; otherwise fall through to a buffer
         // pushed onto the stack by `_ed-push`.  The editor owns the whole
         // buffer, continuation lines included.
-        let rl_prompt = (prompt.raw(), prompt.styled());
+        let styled = if self.terminal.ui_ansi_ok() {
+            prompt.styled()
+        } else {
+            prompt.raw()
+        };
+        let rl_prompt = (prompt.raw(), styled);
         #[cfg(unix)]
         let reading = match input.readline() {
             Ok(Some(reading)) => reading,
