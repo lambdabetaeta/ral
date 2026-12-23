@@ -139,7 +139,7 @@ impl Unit {
     }
 }
 
-/// The agent-side facts one nudge decision reads, assembled by `follow_up` in
+/// The agent-side facts one nudge decision reads, assembled by `exchange` in
 /// `agent/attend.rs`.
 pub(crate) struct Facts {
     /// The agent owes a reply.
@@ -147,7 +147,8 @@ pub(crate) struct Facts {
     /// One-line digest of the whole pin register, `None` when nothing is
     /// pinned.
     pub pinned: Option<String>,
-    /// No running worker, nothing pending, no armed returning-agent schedule.
+    /// Nothing else will bring the agent back: no owed helper, no armed
+    /// returning-agent schedule and, if it owes no reply, no running worker.
     pub quiet: bool,
 }
 

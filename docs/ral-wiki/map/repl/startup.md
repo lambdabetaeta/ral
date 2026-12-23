@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
-generated_at_date: 2026-12-20
+generated_at_commit: 69977adfa
+generated_at_date: 2026-12-23
 covers_paths: [ral/src/main.rs, ral/src/bridge.rs, ral/src/login.rs, core/src/host/login_env.rs, core/src/role.rs, core/src/invocation.rs, ral/src/startup.rs, ral/src/cli.rs, ral/src/batch.rs, ral/src/engine.rs, ral/src/protocol/boot.rs, ral/src/platform.rs, ral/build.rs]
 ---
 
@@ -17,7 +17,7 @@ covers_paths: [ral/src/main.rs, ral/src/bridge.rs, ral/src/login.rs, core/src/ho
 - `cli.rs` — `Mode::from_argv` is the one entry through clap: `Interactive(InteractiveOpts)`, `Script`, or `Command`. Login is a flag on `InteractiveOpts`, so `-l -c …` and `-l script` still resolve to `Command` and `Script`. `reads_stdin_as_script` orders `-s`, then `-i`, then whether stdin is a terminal, which core's one probe (`stdin_is_terminal`, a console-handle check on Windows) answers; `adopts_login_env` needs login, no `--norc`, and a REPL.
 - `batch.rs` — `run_source` is the one place line endings are normalised. It boots an `IdentityTransport` from the `batch` definition, dispatches the boot hook, then dispatches the script as `Program::Source` (`--check`: `Program::Check`; `--audit`: with a trail). Both dispatches use the mute `&mut ()` host. The terminal is `Leased` only if the process started in the foreground. The exit status is `Report::code`.
 - `protocol/boot.rs` — the definition tags `REPL` and `BATCH`, `BatchConfig` (`FreshSession.host_config` for batch), `Boot` (the front-end's request: `no_rc`, `recursion_limit`, `capabilities`) and `BootAnswer` (`Settled(RcSettings)` or `CapabilitiesRefused`). `Boot::profiles` anchors each `--capabilities` profile at the invocation cwd; `Boot::program` is the `Program::Hook` dispatch; `settle` maps the report to settings or an exit status (a `--capabilities` refusal is 2). The native that answers is in [[map/repl/loop|loop]].
-- `platform.rs` — `probe_terminal`, `local_attach` (an in-process engine's `Attach` at this process's cwd and home), `load_exit_hints`.
+- `platform.rs` — `probe_terminal`, `local_attach` (an in-process engine's `Attach` at this process's cwd), `load_exit_hints`.
 - `login.rs`, `core/src/host/login_env.rs` — `adopt_posix_profile` sets and unsets the variables `/bin/sh -l` changes, ignoring `SHLVL`, `PWD`, `OLDPWD` and `_`; failure warns and keeps the starting environment ([[decisions/261027_the-login-environment-is-the-posix-profiles|login environment]]).
 - `build.rs` — stamps `RAL_VERSION_SUFFIX` and writes the baked prelude that `crate::PRELUDE` loads ([[map/core/prelude|prelude]]).
 

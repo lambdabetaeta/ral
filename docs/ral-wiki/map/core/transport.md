@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 07d819fe4
+generated_at_commit: 69977adfa
 generated_at_date: 2026-12-23
 covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spawn.rs, core/src/data.rs, core/src/data/]
 ---
@@ -24,7 +24,7 @@ covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spaw
 
 ## Marshalled parent
 
-- `marshal.rs` — `write` encodes a parent's `Image` and a spawn's `SpawnGrant` in one `protocol::Marshalled` JSON document; `read` decodes it structurally. `Terms.ceiling_len` delimits post-ceiling narrowings across children. The host relays the document unread, as it does `protocol::RecordedGrants` (`RecordedGrants::{seal, open}`, [[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]). `Shell::marshal` and `Shell::child_of` (`shell/runtime/state/construct.rs`) are the two ends; both carriers read it through `child_of` ([[map/core/shell-state|shell-state]]).
+- `marshal.rs` — `write` encodes a parent's `Image` and a spawn's `SpawnGrant` in one `protocol::Marshalled` JSON document; `read` decodes it structurally. `Terms.ceiling_len` delimits post-ceiling narrowings across children. The host relays the document unread. It relays `protocol::RecordedGrants` too (`RecordedGrants::{seal, open}`), which it opens only before a resume ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]). `Shell::marshal` and `Shell::child_of` (`shell/runtime/state/construct.rs`) are the two ends; both carriers read it through `child_of` ([[map/core/shell-state|shell-state]]).
 - `marshal/wire.rs` — flat-DAG `Wire` (`Row::{Env, List, Map}`, `WireValue { tags, foot }`, `Foot`), generic over `D: IrData`: the writer emits `RuntimeData`, the reader decodes `RawData`. `Image::dynamic_env` splits into the `context: RawDatum<DynamicEnv<()>>` field and the handler `Frame`s; `grant: RawDatum<SpawnGrant>` is separate.
 - `marshal/write.rs` — one borrowed iterative walk (`NodeKey::{Env, List, Map}`) interns shared heap nodes and emits rows dependencies-first with flattened variant tag spines ([[invariants/value-depth-costs-no-stack|value-depth-costs-no-stack]]).
 - `marshal/read.rs` — `nesting` bounds JSON depth (`NESTING_LIMIT` 65 536, with a 64 MiB decode stack). `image` admits and constructs rows in wire order: row `i` refers only to rows `j < i` of the expected `RowKind`, and map keys must be ascending and distinct. Builtin names resolve through Σ, handles arrive withheld, and a `ceiling_len` past the grant stack is `CeilingOverrun`.

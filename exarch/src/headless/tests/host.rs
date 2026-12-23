@@ -121,6 +121,31 @@ fn a_headless_root_that_never_replies_fails_with_a_null_result() {
     assert_eq!(host.end(), [] as [String; 0]);
 }
 
+/// A running worker does not hold the job open, so it must not hold the nudge back.
+#[test]
+fn a_headless_root_is_asked_to_reply_while_a_worker_runs() {
+    let mut launch = TestLaunch {
+        definitions: testkit::dressed(|runtime| {
+            runtime.install_builtins(testkit::WORKER_REGISTRY_TEST_BUILTINS);
+        }),
+        ..TestLaunch::new("system")
+    };
+    launch.policy.returns = true;
+    let mut root = Agent::for_test_with(launch).unwrap();
+    let spawn = ral_call("spawn", "let h = spawn 'work' { test-clear-block-forever }");
+    let reply = ral_call("reply", "exarch-agents `reply 'done'");
+    let script = Script::new()
+        .then(Reply::tool_calls(vec![spawn]))
+        .then(Reply::text("prose"))
+        .then(Reply::tool_calls(vec![reply]));
+    set_provider(&mut root, scripted("test-model", script));
+    let seed = stage(&root, "please work");
+    let host = testkit::host(root);
+    let shown = run_frontend(&host, seed, OutputFormat::Text);
+    assert_eq!((shown.verdict, shown.out.trim()), (Ok(()), "done"));
+    assert_eq!(host.end(), [] as [String; 0]);
+}
+
 #[test]
 fn a_staged_root_that_converses_is_refused_reply_and_settles_without_a_status() {
     let root = frontend_root(reply_script("'unasked'").then(Reply::text("prose")), false);

@@ -13,6 +13,7 @@
 
 - `Dispatch::agent_reply` stages the value on `Body::reply` and refuses a root that owes none; `Agent::answer` takes it after the batch's results are appended, and drops it if the exchange was cancelled (`exarch/src/agent/enquiry/agents.rs`, `exarch/src/agent/deliberate.rs`).
 - `Nudges::on_complete` re-nudges with `REPLY_MESSAGE` while `facts.must_reply` (`View::owes`, `exarch/src/bus/desk.rs`: a helper to its parent, a returning root to its launch) and the repair `BUDGET` remains; past it `agent_outcome` maps the finish to `Cause::NoReply` (`exarch/src/agent/nudge.rs`, `exarch/src/agent/attend.rs`).
+- Owed helpers and armed schedules hold the job open, and the nudge with it. A running worker does not hold the job, so it holds a nudge back only where no reply is owed (`Facts::quiet`).
 - The headless root returns: `returns: headless` in `exarch/src/lib.rs`.
 - Tests: `no_reply_finish_re_nudges_up_to_budget_then_fails` (`exarch/src/agent/nudge/tests.rs`); `a_headless_root_that_never_replies_fails_with_a_null_result` (`exarch/src/headless/tests/host.rs`).
 

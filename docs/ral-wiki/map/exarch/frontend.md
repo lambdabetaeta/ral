@@ -1,5 +1,5 @@
 ---
-generated_at_commit: a444d56cf
+generated_at_commit: 69977adfa
 generated_at_date: 2026-12-23
 covers_paths: [exarch/src/bus.rs, exarch/src/bus/channel.rs, exarch/src/bus/channel/, exarch/src/bus/emitter.rs, exarch/src/bus/post.rs, exarch/src/bus/run.rs, exarch/src/bus/seam.rs, exarch/src/bus/seam/, exarch/src/bus/session.rs, exarch/src/bus/session/, exarch/src/bus/stream.rs, exarch/src/bus/stream/, exarch/src/bus/signal.rs, exarch/src/bus/sink.rs, exarch/src/bus/sink/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
 ---
@@ -30,7 +30,7 @@ The flow is [[internals/session-record|session-record]]; the decisions are [[dec
 - `record/decision/build.rs`: the builders on `Pre` and the opening policy, `opening_mail` and `opens`.
 - `record/log.rs`: `Log`, `Replay`, `Draft`, the physical lines, `Snapshot`, `LocusReader` and `Unavailable`; `record/log/raw.rs` seals and opens lines. A line is read and written by its serde; `record/message.rs` is the one hand-written form, a model's message.
 - `record/forest.rs`: `Forest`, `Node` and `Forest::subtree`, the run's lineage and ID allocation.
-- `record/control.rs`: `ControlState::{open, step_local}`; `record/{mail,schedules,model}.rs` hold its `Mail`, `Schedules` and `Model`.
+- `record/control.rs`: `ControlState::{open, step_local}`; `record/{mail,schedules,model}.rs` hold its `Mail`, `Schedules` and `Model`, and `control.rs` its `Pins`.
 - `record/recover.rs`: `scan`, `ValidatedTree`, `admit`, `plan` and `Recovery::commit` ([[internals/resume|resume]]).
 - `record/context.rs` and `record/context/`: `Context`, transcript stepping and read-back through `Pointer` ([[internals/context-fold|context-fold]]).
 - `record/inflight.rs`: `evidence`, `act_line` and `WITNESS_LIMIT` (40 observation or change rows).

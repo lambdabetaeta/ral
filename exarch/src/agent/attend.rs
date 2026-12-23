@@ -217,7 +217,8 @@ impl Agent {
             let facts = nudge::Facts {
                 must_reply,
                 pinned,
-                quiet: workers_idle && !waits && !schedules,
+                // A worker does not hold the job of an agent that must reply.
+                quiet: !waits && !schedules && (must_reply || workers_idle),
             };
             let body = &mut self.body;
             let Some(text) = body.nudges.react(outcome.as_ref(), &facts, &body.log) else {

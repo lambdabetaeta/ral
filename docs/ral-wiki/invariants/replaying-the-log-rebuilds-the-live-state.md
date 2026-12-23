@@ -4,7 +4,7 @@
 
 ## Why
 
-- Mail, schedules, model and open context are projections of the same recorded lines, each fact folded once: the forest holds lineage, epoch and closure, `ControlState` the rest.
+- Mail, schedules, pins, model and open context are projections of the same recorded lines, each fact folded once: the forest holds lineage, epoch and closure, `ControlState` the rest.
 - A slice preserves its global loci and its agent's previous touch, so filtering for one agent does not change what a record means.
 
 ## Where
