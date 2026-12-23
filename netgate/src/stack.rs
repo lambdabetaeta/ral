@@ -1,5 +1,5 @@
 //! The core alone owns smoltcp and the gateway's single CONNECT endpoint.
-//! A judge's worker serves each connection; the core never reads application data.
+//! A worker judges each connection; the core never reads application data.
 
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -11,12 +11,11 @@ use smoltcp::time::Instant;
 use smoltcp::wire::{HardwareAddress, IpCidr, IpListenEndpoint};
 
 use guest_abi::link::{LINK, PROXY_PORT};
-use ral_core::egress::Hosts;
 use ral_core::protocol::channel::WireStream;
 use ral_core::sync::{CondvarExt as _, LockExt as _};
 
 use crate::device::{self, TunDevice};
-use crate::judge::{Config, HANDSHAKE_DEADLINE, Judge, Origin, TUNNEL_CAP};
+use crate::judge::{self, Config, Origin};
 use crate::pipe::{self, CoreSide, Wake};
 
 const SOCKET_BUF: usize = 16 * 1024;
@@ -24,6 +23,11 @@ const WORKER_PANICKED: &str = "a netgate worker panicked";
 
 /// A listener becomes its accepted connection; the pool bounds half-open handshakes.
 const LISTENER_POOL: usize = 8;
+
+/// Bounds both opening and open tunnels, independently of half-open handshakes.
+const TUNNEL_CAP: usize = 32;
+
+const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
 
 /// Retirement grace starts after worker completion and output drain, never during tunnelling.
 const FIN_GRACE: Duration = Duration::from_secs(30);
@@ -118,12 +122,7 @@ impl Session {
 
 /// # Errors
 /// Reports wire cloning or thread startup failure.
-pub fn run(wire: WireStream, hosts: Hosts, config: Config) -> std::io::Result<Session> {
-    let judge = Arc::new(Judge {
-        hosts,
-        unlisted: refusal,
-        config,
-    });
+pub fn run(wire: WireStream, config: Config) -> std::io::Result<Session> {
     let signal = Signal::new();
     let wake: Wake = {
         let signal = signal.clone();
@@ -139,7 +138,15 @@ pub fn run(wire: WireStream, hosts: Hosts, config: Config) -> std::io::Result<Se
     let core = thread::Builder::new()
         .name("netgate-core".to_string())
         .spawn(move || {
-            Core::new(device, judge, signal, wake, core_connections, core_failures).run();
+            Core::new(
+                device,
+                config,
+                signal,
+                wake,
+                core_connections,
+                core_failures,
+            )
+            .run();
         })
         .map_err(|e| std::io::Error::other(format!("could not start the netgate core: {e}")))?;
 
@@ -155,7 +162,7 @@ struct Core {
     iface: Interface,
     device: TunDevice,
     sockets: SocketSet<'static>,
-    judge: Arc<Judge>,
+    config: Config,
     pool: Vec<SocketHandle>,
     connections: Arc<Mutex<Vec<Connection>>>,
     failures: Arc<Mutex<Vec<&'static str>>>,
@@ -168,7 +175,7 @@ struct Core {
 impl Core {
     fn new(
         mut device: TunDevice,
-        judge: Arc<Judge>,
+        config: Config,
         signal: Arc<Signal>,
         wake: Wake,
         connections: Arc<Mutex<Vec<Connection>>>,
@@ -192,7 +199,7 @@ impl Core {
             iface,
             device,
             sockets,
-            judge,
+            config,
             pool,
             connections,
             failures,
@@ -258,11 +265,11 @@ impl Core {
         let (core_side, worker_pipe) = pipe::new_pipe(self.wake.clone());
         let origin = Arc::new(Origin::default());
         let worker_origin = origin.clone();
-        let judge = self.judge.clone();
+        let config = self.config.clone();
         let deadline = StdInstant::now() + HANDSHAKE_DEADLINE;
         if let Ok(worker) = thread::Builder::new()
             .name("netgate-worker".to_string())
-            .spawn(move || judge.serve(worker_pipe, deadline, &worker_origin, |_| {}))
+            .spawn(move || judge::serve(worker_pipe, deadline, &config, &worker_origin))
         {
             self.connections.lock_ignore_poison().push(Connection {
                 handle,
@@ -372,21 +379,13 @@ fn rand_seed() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
 }
 
-/// The refusal a `host` outside the allowlist gets.
-#[must_use]
-pub fn refusal(host: &str) -> String {
-    format!(
-        "'{host}' is not on the list of sites this assistant is allowed to reach: \
-         ask whoever administers this computer to add it if you need this site"
-    )
-}
-
 #[cfg(all(test, unix))]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
     use crate::ledger::AuditLog;
     use crate::vet;
+    use ral_core::egress::NetPolicy;
     use smoltcp::wire::IpAddress;
     use std::net::Ipv4Addr;
     use std::os::unix::net::UnixStream;
@@ -425,14 +424,11 @@ mod tests {
             });
             let core = Core::new(
                 host_device,
-                Arc::new(Judge {
-                    hosts: Hosts::default(),
-                    unlisted: refusal,
-                    config: Config {
-                        audit: AuditLog::in_scratch(),
-                        dialer: Arc::new(vet::System),
-                    },
-                }),
+                Config {
+                    policy: Arc::new(NetPolicy::offline()),
+                    audit: AuditLog::in_scratch(),
+                    dialer: Arc::new(vet::System),
+                },
                 Signal::new(),
                 Arc::new(|| {}),
                 Arc::new(Mutex::new(Vec::new())),

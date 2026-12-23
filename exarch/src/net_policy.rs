@@ -15,7 +15,6 @@ use ral_core::egress::{Host, NetPolicy};
 use ral_core::own::UserFile;
 use ral_core::source::{SourceFile, SourceOrigin};
 use ral_core::{Value, View, record};
-use std::collections::BTreeSet;
 
 const DEFAULT_POLICY_RAL: &str = include_str!("net_policy/default-policy.ral");
 
@@ -112,7 +111,7 @@ record!(Written {
 fn decode(value: &Value, display: &str) -> Result<NetPolicy, String> {
     let where_ = format!("{LABEL} {display}");
     let Written { hosts, search } = decode_data(value, &where_)?;
-    let mut admitted = BTreeSet::new();
+    let mut admitted = std::collections::HashSet::with_capacity(hosts.len());
     for raw in &hosts {
         let host = Host::parse(raw).map_err(|e| format!("{where_}: {e}"))?;
         if !admitted.insert(host) {
@@ -122,7 +121,7 @@ fn decode(value: &Value, display: &str) -> Result<NetPolicy, String> {
         }
     }
     Ok(NetPolicy {
-        hosts: admitted.into_iter().collect(),
+        hosts: admitted,
         search,
     })
 }

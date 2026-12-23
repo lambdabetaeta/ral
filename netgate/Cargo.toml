@@ -22,9 +22,6 @@ smoltcp = { version = "0.14", default-features = false, features = [
 httparse = "1"
 http = "1"
 
-[target.'cfg(target_os = "linux")'.dependencies]
-rustix = { workspace = true, features = ["net"] }
-
 [dev-dependencies]
 netgate = { path = ".", features = ["test-util"] }
 serial_test = "4"

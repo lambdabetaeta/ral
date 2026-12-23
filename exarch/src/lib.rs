@@ -524,8 +524,8 @@ fn run_vm(c: &cli::Cli, mode: Frontend, stage: Option<Stage>) -> Result<(), Stri
         system,
         ceiling,
         Arc::clone(&opened.provider),
-        net_policy.hosts,
         netgate::Config {
+            policy: Arc::new(net_policy),
             audit,
             dialer: Arc::new(netgate::System),
         },

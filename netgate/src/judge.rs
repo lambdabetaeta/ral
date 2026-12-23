@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ral_core::egress::{Hosts, Refused, Why};
+use ral_core::egress::NetPolicy;
 use ral_core::sync::LockExt as _;
 
 use crate::connect;
@@ -19,14 +19,10 @@ use crate::vet;
 
 #[derive(Clone)]
 pub struct Config {
+    pub policy: Arc<NetPolicy>,
     pub audit: AuditLog,
     pub dialer: Arc<dyn vet::Dialer>,
 }
-
-/// Bounds the connections of one guest or route, opening and open.
-pub const TUNNEL_CAP: usize = 32;
-
-pub const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
 
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -107,93 +103,81 @@ impl Origin {
     }
 }
 
-pub struct Judge {
-    pub hosts: Hosts,
-    /// The refusal of a name outside `hosts`.
-    pub unlisted: fn(&str) -> String,
-    pub config: Config,
+/// The refusal a `host` outside the allowlist gets.
+#[must_use]
+pub fn refusal(host: &str) -> String {
+    format!(
+        "'{host}' is not on the list of sites this assistant is allowed to reach: \
+         ask whoever administers this computer to add it if you need this site"
+    )
 }
 
-impl Judge {
-    /// The record precedes `200`; tunnel bytes remain opaque. A request must be
-    /// whole by `deadline`. `refused` hears of a host before its client does.
-    pub fn serve(
-        &self,
-        mut client: impl Client,
-        deadline: Instant,
-        origin: &Origin,
-        refused: impl FnOnce(Refused),
-    ) {
-        let audit = &self.config.audit;
-        let mut buf = [0u8; connect::HEAD_MAX];
-        let mut len = 0usize;
-        let connect = loop {
-            match connect::decode(&buf[..len]) {
-                Ok(Some(c)) => break c,
-                Ok(None) => {}
-                Err(r) => return refuse(&mut client, audit, "", &r),
+/// The record precedes `200`; tunnel bytes remain opaque. A request must be
+/// whole by `deadline`.
+pub fn serve(mut client: impl Client, deadline: Instant, config: &Config, origin: &Origin) {
+    let audit = &config.audit;
+    let mut buf = [0u8; connect::HEAD_MAX];
+    let mut len = 0usize;
+    let connect = loop {
+        match connect::decode(&buf[..len]) {
+            Ok(Some(c)) => break c,
+            Ok(None) => {}
+            Err(r) => return refuse(&mut client, audit, "", &r),
+        }
+        if len == buf.len() {
+            return refuse(&mut client, audit, "", &HANDSHAKE_TOO_LARGE);
+        }
+        match client.read_by(&mut buf[len..], deadline) {
+            Ok(0) => return refuse(&mut client, audit, "", &HANDSHAKE_EOF),
+            Ok(n) => len += n,
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                return refuse(&mut client, audit, "", &HANDSHAKE_TIMEOUT);
             }
-            if len == buf.len() {
-                return refuse(&mut client, audit, "", &HANDSHAKE_TOO_LARGE);
-            }
-            match client.read_by(&mut buf[len..], deadline) {
-                Ok(0) => return refuse(&mut client, audit, "", &HANDSHAKE_EOF),
-                Ok(n) => len += n,
-                Err(e) if e.kind() == io::ErrorKind::TimedOut => {
-                    return refuse(&mut client, audit, "", &HANDSHAKE_TIMEOUT);
-                }
-                Err(_) => return,
-            }
-        };
+            Err(_) => return,
+        }
+    };
 
-        let host = connect.host.as_str();
-        let deny = |client: &mut _, why, refusal: &Refusal| {
-            refused(Refused {
-                host: connect.host.clone(),
-                why,
-            });
-            refuse(client, audit, host, refusal);
+    let host = connect.host.as_str();
+    if !config.policy.admits(&connect.host) {
+        let unlisted = Refusal {
+            status: 403,
+            reason: Cow::Owned(refusal(host)),
         };
-        if !self.hosts.contains(&connect.host) {
-            let refusal = Refusal {
-                status: 403,
-                reason: Cow::Owned((self.unlisted)(host)),
-            };
-            return deny(&mut client, Why::Unlisted, &refusal);
-        }
+        return refuse(&mut client, audit, host, &unlisted);
+    }
 
-        let dialer = &*self.config.dialer;
-        let opened = vet::open(&connect.host, dialer, DIAL_TIMEOUT, || origin.is_open());
-        let (upstream, addr) = match opened {
-            Ok(opened) => opened,
-            Err(r) => return deny(&mut client, Why::Failed(r.reason.to_string()), &r),
-        };
-        if !upstream.try_clone().is_ok_and(|watch| origin.hold(watch)) {
-            return;
-        }
+    let opened = vet::open(&connect.host, &*config.dialer, DIAL_TIMEOUT, || {
+        origin.is_open()
+    });
+    let (upstream, addr) = match opened {
+        Ok(opened) => opened,
+        Err(r) => return refuse(&mut client, audit, host, &r),
+    };
+    if !upstream.try_clone().is_ok_and(|watch| origin.hold(watch)) {
+        return;
+    }
 
-        let record = |note, up, down| {
-            audit.record(Record::Tunnel {
-                host,
-                addr: Some(addr),
-                allowed: true,
-                note,
-                up,
-                down,
-            })
-        };
-        if record(None, None, None).is_err() {
-            return; // an unauditable proxy does not proxy
-        }
-        if client
-            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-            .is_err()
-        {
-            return;
-        }
-        if let Some((up, down)) = copy(client, upstream) {
-            let _ = record(Some("closed"), Some(up), Some(down));
-        }
+    let record = |note, up, down| {
+        audit.record(Record::Tunnel {
+            host,
+            addr: Some(addr),
+            allowed: true,
+            note,
+            up,
+            down,
+        })
+    };
+    if record(None, None, None).is_err() {
+        return; // an unauditable proxy does not proxy
+    }
+    if client
+        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        .is_err()
+    {
+        return;
+    }
+    if let Some((up, down)) = copy(client, upstream) {
+        let _ = record(Some("closed"), Some(up), Some(down));
     }
 }
 
@@ -251,18 +235,16 @@ mod tests {
 
     #[test]
     fn a_request_unfinished_at_the_deadline_is_refused() {
-        let judge = Judge {
-            hosts: Hosts::default(),
-            unlisted: str::to_owned,
-            config: Config {
-                audit: AuditLog::in_scratch(),
-                dialer: Arc::new(vet::System),
-            },
+        let config = Config {
+            policy: Arc::new(NetPolicy::offline()),
+            audit: AuditLog::in_scratch(),
+            dialer: Arc::new(vet::System),
         };
         let (core, pipe) = pipe::new_pipe(Arc::new(|| {}));
-        judge.serve(pipe, Instant::now(), &Origin::default(), |_| {});
+        serve(pipe, Instant::now(), &config, &Origin::default());
         let mut head = [0; 12];
         core.pull_for_guest(&mut head);
         assert_eq!(&head, b"HTTP/1.1 408");
+        assert!(!core.output_finished(), "the reason follows");
     }
 }

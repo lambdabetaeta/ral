@@ -34,6 +34,8 @@ These limits are properties of the design, not defects.
 
 `net` in a grant is a veto and names no endpoint; the destination vocabulary lives only in the host-side policy. A command under ``net: `offline`` gets a fresh network namespace, and the gate still judges anything that reaches the wire ([[design/two-enforcers|two-enforcers]]).
 
+A grant names no hosts, because the kernel sees addresses and never names: "only these hosts" is no fact about a process that ral can hold to. It would take a proxy beside each command, which a shell should not run, and would hold only on Linux, for port 443, and for programs that heed a proxy setting. Moving it from ral to exarch would change little, since exarch launches its commands through ral. In ral the network is on or off; which hosts may be reached is the machine's business, and a guest has one way out, where names are judged.
+
 ## Rejected
 
 - **Four gates with local DNS and a session CA.** Answer DNS locally, accept TCP only to a minted address, and terminate TLS on a session CA so a host grant reads as a verb grant (`GET` but not `POST`). CDN co-tenancy already undermines that narrowing, and it costs a CA trusted inside every guest plus a TLS terminator and an HTTP client in the host process an adversarial guest reaches first. A parser and a resolver are a smaller trust boundary than a certificate authority.

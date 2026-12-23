@@ -1,12 +1,7 @@
-//! The CONNECT destination policy, and the interface of the gate that
-//! enforces it.
-
-use std::collections::BTreeSet;
-use std::io;
-use std::net::TcpListener;
+//! Pure data and judgments for a guest's CONNECT destination policy.
 
 /// An exact, lowercase ASCII DNS name.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Host(String);
 
 impl Host {
@@ -81,64 +76,10 @@ impl std::fmt::Display for Host {
     }
 }
 
-/// A set of hosts.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Hosts(BTreeSet<Host>);
-
-impl Hosts {
-    #[must_use]
-    pub fn contains(&self, host: &Host) -> bool {
-        self.0.contains(host)
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = &Host> {
-        self.0.iter()
-    }
-}
-
-impl FromIterator<Host> for Hosts {
-    fn from_iter<I: IntoIterator<Item = Host>>(hosts: I) -> Self {
-        Self(hosts.into_iter().collect())
-    }
-}
-
-/// A host that a route refused.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Refused {
-    pub host: Host,
-    pub why: Why,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Why {
-    /// The route's hosts do not name it.
-    Unlisted,
-    /// It is named, but no tunnel to it could be opened; the judge's reason.
-    Failed(String),
-}
-
-/// Judges the connections of a listener against a set of hosts.
-pub trait Gate: Send + Sync {
-    /// # Errors
-    /// Reports failure to set the route up.
-    fn serve(&self, listener: TcpListener, hosts: Hosts) -> io::Result<Box<dyn Route>>;
-}
-
-/// A served listener. Dropping it closes it: no more accepts, every tunnel
-/// shut, and it waits for nothing.
-pub trait Route: Send {
-    fn refusals(&self) -> Vec<Refused>;
-}
-
 /// What this machine's sessions may open a CONNECT tunnel to.
 #[derive(Debug)]
 pub struct NetPolicy {
-    pub hosts: Hosts,
+    pub hosts: std::collections::HashSet<Host>,
     /// Allow provider-side web search, whose destinations are outside `hosts`.
     pub search: bool,
 }
@@ -148,7 +89,7 @@ impl NetPolicy {
     #[must_use]
     pub fn offline() -> Self {
         Self {
-            hosts: Hosts::default(),
+            hosts: std::collections::HashSet::new(),
             search: false,
         }
     }

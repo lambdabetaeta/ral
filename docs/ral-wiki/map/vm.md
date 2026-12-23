@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 0854cd8b8ad7910037e74a547d64e385c8044c52
+generated_at_commit: 6c9cd2106937b7b4ad62801b165bd1dc46b52815
 generated_at_date: 2026-12-23
 covers_paths: [guest-abi/, ral-guest/, netgate/, vm-manager/, vm-image/]
 ---
@@ -36,17 +36,16 @@ Binary-only Linux PID 1 over `guest-abi`.
 
 ## netgate/
 
-The host's `CONNECT` gate, and the user-mode TCP/IP stack that brings it a guest's connections, over `ral-core` (`Hosts`, and the traits `Gate` and `Route`) and `guest-abi` (framing).
+The host's `CONNECT` gate, and the user-mode TCP/IP stack that brings it a guest's connections, over `ral-core` (`NetPolicy`) and `guest-abi` (framing).
 
-- `lib.rs` — `run`; re-exports `Config`, `Session`, `CommandGate`, `Dialer`, `System`, `AuditLog`, `LEDGER`.
-- `judge.rs` — `Judge::serve`, one connection from its `CONNECT` to its close, over any `Client` stream; `Origin`, which a close shuts and lets nothing fill again. `TUNNEL_CAP` (32) bounds the opening and open tunnels of one guest or one route.
-- `stack.rs` — a guest's way in: the smoltcp poll loop, a judge's worker per connection, and `refusal`, what a guest reads of an unlisted host. A finished worker's socket is reaped once closed, or `FIN_GRACE` (30 s) after its output drained.
-- `route.rs` (Linux) — a command's way in: `CommandGate` implements `Gate` over a plain `TcpListener`. Dropping the `Route` ends its `accept`, shuts every tunnel and joins nothing; it keeps the first eight hosts refused.
+- `lib.rs` — `run`; re-exports `Config`, `Session`, `Dialer`, `System`, `AuditLog`, `LEDGER`.
+- `judge.rs` — `serve`, one connection from its `CONNECT` to its close, over any `Client` stream; `Origin`, which a close shuts and lets nothing fill again; `refusal`, what a guest reads of an unlisted host.
+- `stack.rs` — the smoltcp poll loop, and a worker per connection that judges it. `TUNNEL_CAP` (32) bounds opening and open tunnels; a finished worker's socket is reaped once closed, or `FIN_GRACE` (30 s) after its output drained.
 - `connect.rs` — `decode`, the bounded `CONNECT`-head parser; `refusal.rs` — `Refusal` text.
 - `vet.rs` — `is_public`, `open`: one resolution, public-address filter, ordered dial, and no dial once the connection is closed.
 - `ledger.rs` — `AuditLog`, append-only JSON lines in `LEDGER` (`net-audit.jsonl`); one mutex per process and a file lock across processes serialise append and rotation ([[invariants/no-tunnel-opens-without-its-record|no-tunnel-opens-without-its-record]]).
 - `device.rs`, `pipe.rs` — the tun device over the net wire; bounded rings and wakeups.
-- `tests/loopback.rs` — a guest's gate end to end over a loopback stack; `tests/route.rs` — a command's, over plain listeners; `tests/common/` — the refusals both must give.
+- `tests/loopback.rs` — the gate end to end over a loopback stack.
 
 ## vm-manager/
 

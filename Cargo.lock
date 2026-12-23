@@ -4331,7 +4331,6 @@ dependencies = [
  "httparse",
  "netgate",
  "ral-core",
- "rustix 1.1.6",
  "serde_json",
  "serial_test",
  "smoltcp",

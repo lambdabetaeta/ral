@@ -5,8 +5,6 @@
 //! Tests are serial because thread counts are process-wide.
 #![cfg(unix)]
 
-mod common;
-
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
@@ -21,10 +19,9 @@ use smoltcp::socket::tcp;
 use smoltcp::time::Instant;
 use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr};
 
-use ral_core::egress::Host;
+use ral_core::egress::{Host, NetPolicy};
 use ral_core::own::{OwnDir, TestDir};
 
-use common::connect_request;
 use guest_abi::link::{LINK, PROXY_PORT};
 use netgate::{AuditLog, Config, Dialer, LEDGER, refusal};
 
@@ -173,11 +170,22 @@ impl GuestSide {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Resolve,
+    Dial,
+}
+
+struct Hold {
+    at: Step,
+    reached: Sender<()>,
+    resume: Mutex<Receiver<()>>,
+}
+
 struct TestDialer {
     fixture: SocketAddr,
     resolve_to: Option<SocketAddr>,
-    /// Told of each dial, which waits for the answer.
-    gate: Option<(Sender<()>, Mutex<Receiver<()>>)>,
+    hold: Option<Hold>,
     panic_on_resolve: bool,
     resolves: AtomicUsize,
     dials: AtomicUsize,
@@ -194,11 +202,18 @@ impl TestDialer {
     fn to(fixture: SocketAddr) -> Self {
         Self {
             fixture,
-            resolve_to: Some(common::PUBLIC.parse().unwrap()),
-            gate: None,
+            resolve_to: Some("93.184.216.34:443".parse().unwrap()),
+            hold: None,
             panic_on_resolve: false,
             resolves: AtomicUsize::new(0),
             dials: AtomicUsize::new(0),
+        }
+    }
+
+    fn wait_if_held(&self, step: Step) {
+        if let Some(hold) = self.hold.as_ref().filter(|hold| hold.at == step) {
+            hold.reached.send(()).unwrap();
+            hold.resume.lock().unwrap().recv().unwrap();
         }
     }
 }
@@ -207,15 +222,13 @@ impl Dialer for TestDialer {
     fn resolve(&self, _host: &Host) -> std::io::Result<Vec<SocketAddr>> {
         self.resolves.fetch_add(1, Ordering::SeqCst);
         assert!(!self.panic_on_resolve, "injected");
+        self.wait_if_held(Step::Resolve);
         Ok(self.resolve_to.into_iter().collect())
     }
 
     fn dial(&self, _addr: SocketAddr, timeout: Duration) -> std::io::Result<TcpStream> {
         self.dials.fetch_add(1, Ordering::SeqCst);
-        if let Some((dialling, resume)) = &self.gate {
-            dialling.send(()).unwrap();
-            resume.lock().unwrap().recv().unwrap();
-        }
+        self.wait_if_held(Step::Dial);
         TcpStream::connect_timeout(&self.fixture, timeout)
     }
 }
@@ -273,6 +286,11 @@ fn spawn_bounded_fixture<T: Send + 'static>(
     (addr, rx)
 }
 
+fn connect_request(host: &str) -> Vec<u8> {
+    format!("CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\nUser-Agent: test\r\n\r\n")
+        .into_bytes()
+}
+
 /// A running session, stopped and joined when dropped.
 struct Gate {
     session: Option<netgate::Session>,
@@ -290,12 +308,12 @@ fn harness_with(dialer: TestDialer, state: TestDir, audit: AuditLog) -> (GuestSi
     let (host_end, guest_end) = UnixStream::pair().unwrap();
     let dialer = Arc::new(dialer);
     let config = Config {
+        policy: Arc::new(NetPolicy::for_test(&["a.example"])),
         audit,
         dialer: dialer.clone(),
     };
-    let hosts = std::iter::once(Host::parse("a.example").unwrap()).collect();
     let host = Gate {
-        session: Some(netgate::run(host_end.into(), hosts, config).unwrap()),
+        session: Some(netgate::run(host_end.into(), config).unwrap()),
         state,
         dialer,
     };
@@ -472,29 +490,77 @@ fn a_full_table_refuses_the_next_connection_until_a_reset_frees_a_slot() {
 #[test]
 #[serial_test::serial]
 fn a_refusal_reaches_the_guest_and_the_ledger() {
-    for case in common::refusals(&refusal("off-list.example")) {
-        let (mut guest, host) = harness(TestDialer {
-            resolve_to: case.resolve_to,
-            ..TestDialer::default()
-        });
+    let prefix = b"CONNECT a.example:443 HTTP/1.1\r\nX-Pad: ";
+    let overlong = [
+        prefix.as_slice(),
+        &vec![b'a'; netgate::connect::HEAD_MAX - prefix.len()],
+    ]
+    .concat();
+    let confused = "archive.ubuntu.com@169.254.169.254";
+    let unlisted = refusal("off-list.example");
+    let resolving_to = |resolve_to| TestDialer {
+        resolve_to,
+        ..TestDialer::default()
+    };
+    let public = || resolving_to(TestDialer::default().resolve_to);
+    let link_local = resolving_to(Some("169.254.169.254:443".parse().unwrap()));
+    // status, its reason, ledger host, request, dialer, (resolutions, dials)
+    let cases = [
+        (400, "", "", b"CONNECT a.ex".to_vec(), public(), (0, 0)),
+        (431, "", "", overlong, public(), (0, 0)),
+        (403, "", "", connect_request(confused), public(), (0, 0)),
+        (
+            403,
+            unlisted.as_str(),
+            "off-list.example",
+            connect_request("off-list.example"),
+            public(),
+            (0, 0),
+        ),
+        (
+            403,
+            "no public address",
+            "a.example",
+            connect_request("a.example"),
+            link_local,
+            (1, 0),
+        ),
+        (
+            502,
+            "",
+            "a.example",
+            connect_request("a.example"),
+            resolving_to(None),
+            (1, 0),
+        ),
+        (
+            502,
+            "",
+            "a.example",
+            connect_request("a.example"),
+            public(),
+            (1, 1),
+        ),
+    ];
+    for (status, reason, name, request, dialer, calls) in cases {
+        let (mut guest, host) = harness(dialer);
         let handle = guest.proxied();
-        guest.tcp_send(handle, &case.request);
-        if case.half_close {
+        guest.tcp_send(handle, &request);
+        if status == 400 {
             guest.tcp_close(handle);
         }
         let (head, _) = guest.answer(handle);
-        let status = format!("HTTP/1.1 {} ", case.status);
-        assert!(head.starts_with(&status), "{head}");
-        assert!(head.contains(&case.reason), "{head}");
+        assert!(head.starts_with(&format!("HTTP/1.1 {status} ")), "{head}");
+        assert!(head.contains(reason), "{head}");
         assert!(
             guest.poll_until(WAIT, |g| g.tcp_peer_closed(handle)),
             "{head}"
         );
-        assert_eq!(host.calls(), case.calls, "{head}");
+        assert_eq!(host.calls(), calls, "{head}");
 
         let records = host.ledger();
         assert_eq!(records.len(), 1, "{records:?}");
-        assert_eq!(records[0]["host"], case.host, "{records:?}");
+        assert_eq!(records[0]["host"], name, "{records:?}");
         assert_eq!(records[0]["allowed"], false, "{records:?}");
         assert!(records[0]["addr"].is_null(), "{records:?}");
         assert!(
@@ -543,21 +609,39 @@ fn stop_ends_the_session_promptly_whatever_its_worker_waits_for() {
     ready.recv_timeout(WAIT).unwrap();
     drop(host);
     finished.recv_timeout(WAIT).unwrap().unwrap();
+}
 
-    // A dial, which it must see out.
-    let (dialling, dialled) = channel();
-    let (resume, resumed) = channel();
-    let (mut guest, host) = harness(TestDialer {
-        gate: Some((dialling, Mutex::new(resumed))),
-        ..TestDialer::to(spawn_echo_fixture())
+#[test]
+#[serial_test::serial]
+fn an_answer_that_comes_after_the_stop_opens_nothing() {
+    let (fixture, received) = spawn_bounded_fixture(|mut stream| {
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).map(|_| bytes)
     });
-    let handle = guest.proxied();
-    guest.tcp_send(handle, &connect_request("a.example"));
-    guest.poll();
-    dialled.recv_timeout(WAIT).unwrap();
-    host.session.as_ref().unwrap().stop();
-    resume.send(()).unwrap();
-    drop(host);
+    for (at, dials) in [(Step::Resolve, 0), (Step::Dial, 1)] {
+        let (reached, held) = channel();
+        let (resume, resumed) = channel();
+        let (mut guest, host) = harness(TestDialer {
+            hold: Some(Hold {
+                at,
+                reached,
+                resume: Mutex::new(resumed),
+            }),
+            ..TestDialer::to(fixture)
+        });
+        let handle = guest.proxied();
+        guest.tcp_send(handle, &connect_request("a.example"));
+        guest.poll();
+        held.recv_timeout(WAIT).unwrap();
+        host.session.as_ref().unwrap().stop();
+        resume.send(()).unwrap();
+
+        let dialer = host.dialer.clone();
+        let records = host.ledger();
+        assert!(records.iter().all(|r| r["allowed"] == false), "{records:?}");
+        assert_eq!(dialer.dials.load(Ordering::SeqCst), dials, "{at:?}");
+    }
+    assert_eq!(received.recv_timeout(WAIT).unwrap().unwrap(), b"");
 }
 
 #[test]
