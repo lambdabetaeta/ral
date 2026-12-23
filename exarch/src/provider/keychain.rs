@@ -20,6 +20,7 @@
 //! environment is [`super::credential`]'s business, and outranks this one.
 
 use crate::app::App;
+use crate::file_lock::FileLock;
 use crate::provider::credential::{Secret, SecretVault};
 use crate::provider::identity::Account;
 use ral_core::own::{OwnDir, OwnError};
@@ -93,6 +94,7 @@ impl Keychain {
     /// read and so is not written over — never a bare error code.
     pub fn store(self, id: &str, key: &Secret) -> Result<(), String> {
         let Some(entry) = self.entry(id)? else {
+            let _lock = self.lock()?;
             let mut keys = self.read_fallback()?;
             keys.insert(id.to_string(), key.expose().to_string());
             return self.write_fallback(&keys);
@@ -111,6 +113,7 @@ impl Keychain {
     /// written over.
     pub fn forget(self, id: &str) -> Result<(), String> {
         let Some(entry) = self.entry(id)? else {
+            let _lock = self.lock()?;
             let mut keys = self.read_fallback()?;
             if keys.remove(id).is_none() {
                 return Ok(());
@@ -172,6 +175,13 @@ impl Keychain {
         Ok(self
             .state()?
             .store(FALLBACK_FILE, keys, Visibility::Secret)?)
+    }
+
+    /// Keep every other process from this app's account files, each of which is
+    /// read, changed and written back whole.
+    pub(crate) fn lock(self) -> Result<FileLock, String> {
+        FileLock::wait(self.state()?.open_write("accounts.lock")?)
+            .map_err(|error| format!("could not lock the account files: {error}"))
     }
 
     /// Where the fallback file lives: this app's state directory.

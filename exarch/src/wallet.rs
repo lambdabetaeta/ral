@@ -8,11 +8,9 @@
 use crate::app::App;
 use crate::config;
 use crate::provider::Holdings;
-use crate::provider::accounts::{
-    checked_key, declare_endpoint, declared_endpoints, find, withdrawable,
-};
+use crate::provider::accounts::{checked_key, declare_endpoint, find, withdrawable};
 use crate::provider::credential::CredentialStore;
-use crate::provider::identity::{Account, Auth};
+use crate::provider::identity::{Account, Auth, Service};
 use crate::provider::keychain::Keychain;
 use ral_core::own::{OwnError, UserFile};
 use ral_core::path::XdgKind;
@@ -118,10 +116,17 @@ impl Wallet {
             .map(|k| checked_key(service.name.as_str(), k))
             .transpose()?;
 
-        let mut declared = declared_endpoints(&holdings.store.lock_ignore_poison());
-        declared.push(service.clone());
-        declared.sort_by(|a, b| a.name.cmp(&b.name));
-        config::save_declared(&self.declarations, &declared, self.label)?;
+        self.redeclare(|declared| {
+            if declared.iter().any(|known| known.name == service.name) {
+                return Err(format!(
+                    "There is already a service called {}: another window or terminal added it.",
+                    service.name
+                ));
+            }
+            declared.push(service.clone());
+            declared.sort_by(|a, b| a.name.cmp(&b.name));
+            Ok(())
+        })?;
         let account = Account::of_service(service);
         if let Some(key) = &typed {
             self.keychain.store(account.id.as_str(), key)?;
@@ -142,14 +147,64 @@ impl Wallet {
     /// vault refused the write.
     pub fn forget_endpoint(&self, holdings: &Holdings, id: &str) -> Result<(), String> {
         let account = withdrawable(&holdings.store.lock_ignore_poison(), id)?;
-        let remaining: Vec<_> = declared_endpoints(&holdings.store.lock_ignore_poison())
-            .into_iter()
-            .filter(|service| service.name != account.service.name)
-            .collect();
-        config::save_declared(&self.declarations, &remaining, self.label)?;
+        self.redeclare(|declared| {
+            declared.retain(|known| known.name != account.service.name);
+            Ok(())
+        })?;
         self.keychain.forget(account.id.as_str())?;
         account.withdraw();
         holdings.store.lock_ignore_poison().retire(&account.id);
         Ok(())
+    }
+
+    /// Change the declarations as the file has them now: another process may
+    /// have written it since this one read it.
+    fn redeclare(
+        &self,
+        change: impl FnOnce(&mut Vec<Service>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let _lock = self.keychain.lock()?;
+        let mut declared = config::load_declared(&self.declarations, self.label)?;
+        change(&mut declared)?;
+        config::save_declared(&self.declarations, &declared, self.label)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test code")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_is_made_to_the_declarations_as_they_stand() {
+        ral_core::isolated!(a_change_is_made_to_the_declarations_as_they_stand, || {
+            let dir = tempfile::tempdir().unwrap();
+            for base in ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] {
+                // SAFETY: the isolated test has one thread.
+                unsafe { std::env::set_var(base, dir.path()) };
+            }
+            let app = App::new("exarch");
+            let wallet = Wallet::of(app, config::CONFIG_FILE, config::LABEL).unwrap();
+            let add = |holdings: &Holdings, name| {
+                wallet.add_endpoint(holdings, name, "http://localhost/v1/", "completions", None)
+            };
+            let [one, other] = [(); 2].map(|()| Holdings::new(CredentialStore::default(), app));
+            add(&one, "first").unwrap();
+            add(&other, "second").unwrap();
+            let refusal = add(&other, "first").unwrap_err();
+            assert!(
+                refusal.contains("already a service called first"),
+                "{refusal}"
+            );
+            let kept = config::load_declared(&wallet.declarations, config::LABEL).unwrap();
+            let names: Vec<_> = kept.iter().map(|service| service.name.as_str()).collect();
+            assert_eq!(names, ["first", "second"]);
+
+            let half = "return [providers: [";
+            std::fs::write(wallet.declarations.path(), half).unwrap();
+            assert!(add(&one, "third").is_err());
+            let left = std::fs::read_to_string(wallet.declarations.path()).unwrap();
+            assert_eq!(left, half);
+        });
     }
 }

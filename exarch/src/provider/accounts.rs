@@ -104,19 +104,6 @@ fn entry(account: &Account, available: &[Account]) -> Entry {
     }
 }
 
-/// The endpoints declared beyond the built-in table.
-///
-/// Read off the live store rather than a file: the store is what the running
-/// session believes, and a file edited by hand behind the product's back
-/// should not be silently re-adopted by an unrelated save.
-pub fn declared_endpoints(store: &CredentialStore) -> Vec<Service> {
-    store
-        .known()
-        .filter(|account| identity::built_in(&account.service.name).is_none())
-        .map(|account| account.service.clone())
-        .collect()
-}
-
 /// Declare another endpoint to talk to: a name, an address, the wire
 /// protocol it speaks, and whether it checks a key at all.
 ///
