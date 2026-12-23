@@ -103,15 +103,13 @@ fn the_root_is_a_directory() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_deny_holds_a_retargeted_link_and_its_old_target_not_the_new_one() {
-    use std::os::unix::fs::PermissionsExt;
     let (_tmp, dir) = fixture();
     let moved = dir.join(OsStr::from_bytes(b"tgt\xFF"));
     std::fs::write(&moved, "original").unwrap();
     std::fs::write(dir.join("tgt"), "original").unwrap();
     let script = dir.join("retarget.sh");
     let ln = "#!/bin/sh\nln -sfn \"$(printf 'tgt\\377')\" dlink\n";
-    std::fs::write(&script, ln).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    ral_core::test_helper::plant_program(&script, ln);
     let after_retarget = |op: &str| {
         std::fs::remove_file(dir.join("dlink")).ok();
         std::os::unix::fs::symlink("tgt", dir.join("dlink")).unwrap();

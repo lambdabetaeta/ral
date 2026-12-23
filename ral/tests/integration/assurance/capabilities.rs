@@ -175,7 +175,7 @@ fn an_unread_interpreter_is_refused_naming_the_read_it_needs() {
     let d = common::Scratch::new("interp_unread");
     let (script, interp) = (d.join("work/run"), d.join("lib/sh"));
     std::fs::create_dir(d.join("lib")).unwrap();
-    std::fs::copy("/bin/sh", &interp).unwrap();
+    ral_core::test_helper::copy_program(std::path::Path::new("/bin/sh"), &interp);
     common::executable(&script, &format!("#!{}\necho ran\n", interp.display()));
     let out = ral(&[
         "-c",

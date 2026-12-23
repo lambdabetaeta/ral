@@ -126,7 +126,7 @@ fn encountered_bind_aliases_preserve_exec_exclusions() {
         "listed/blocked",
         "control/ok",
     ] {
-        std::fs::copy("/bin/echo", root.join(name)).unwrap();
+        ral_core::test_helper::copy_program(Path::new("/bin/echo"), &root.join(name));
     }
     std::fs::hard_link(root.join("holding/blocked"), root.join("listed/file-alias")).unwrap();
     let out = Command::new("unshare")

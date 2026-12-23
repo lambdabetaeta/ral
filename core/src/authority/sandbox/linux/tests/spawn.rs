@@ -61,15 +61,14 @@ fn a_denied_path_refuses_every_access_while_the_body_still_runs() {
 /// read shows it, the image is absent inside.
 #[test]
 fn a_linked_image_runs_through_the_read_that_shows_its_real_path() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
     let Some(env) = live_wrapper() else {
         return;
     };
     let ((_tmp, dir), (_elsewhere, elsewhere)) = (tmp(), tmp());
     let (real, tool) = (dir.join("real"), dir.join("real/tool"));
     std::fs::create_dir(&real).unwrap();
-    std::fs::write(&tool, "#!/bin/sh\necho READY\n").unwrap();
-    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_helper::plant_program(&tool, "#!/bin/sh\necho READY\n");
     symlink(&real, dir.join("link")).unwrap();
     let tool = admitted(Program::file(dir.join("link/tool")).expect("the tool exists"));
     let shown = run_admitted(&env, &restricted(&[&real], &[], &[]), &tool, &[]).unwrap();

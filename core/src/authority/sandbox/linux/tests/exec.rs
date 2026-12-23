@@ -1,7 +1,7 @@
 use super::*;
 use crate::authority::sandbox::carriers::{linkers, system_script};
 use crate::authority::sandbox::interpreter_hint;
-use crate::test_helper::{Tree, real, trace};
+use crate::test_helper::{Tree, copy_program, plant_program, real, trace};
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
@@ -62,7 +62,7 @@ fn assert_succeeds<const N: usize>(
 fn programs<const N: usize>(dir: &Path, names: [&str; N]) -> [String; N] {
     let tree = Tree::lay(dir, names);
     names.map(|name| {
-        std::fs::copy("/bin/true", tree.path(name)).expect("copy /bin/true");
+        copy_program(Path::new("/bin/true"), &tree.path(name));
         tree.at(name)
     })
 }
@@ -216,9 +216,7 @@ fn an_unrestricted_fs_holds_a_veto_beneath_a_directory_the_payload_cannot_write(
 
 /// `file` made a runnable script of `interpreter`.
 fn script(file: &Path, interpreter: &Path, body: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::write(file, format!("#!{}\n{body}\n", interpreter.display())).unwrap();
-    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    plant_program(file, format!("#!{}\n{body}\n", interpreter.display()));
 }
 
 /// The trampoline `execve`s the real path, so the kernel hands a `#!` script
@@ -506,7 +504,7 @@ fn an_excluded_linker_candidate_is_not_admitted() {
 /// `dir/script`, whose interpreter `dir/interp` is a copy of the shell.
 fn scripted(dir: &Path) -> [PathBuf; 2] {
     let paths = ["script", "interp"].map(|name| dir.join(name));
-    std::fs::copy("/bin/sh", &paths[1]).expect("copy /bin/sh");
+    copy_program(Path::new("/bin/sh"), &paths[1]);
     script(&paths[0], &paths[1], "echo INTERP-RAN");
     paths
 }
@@ -634,7 +632,7 @@ fn a_descendant_cannot_start_ral() {
     let own = crate::authority::sandbox::reexec::own().expect("ral pins itself");
     let beside = tempfile::tempdir_in(own.arg0().parent().unwrap()).unwrap();
     let copy = beside.path().join("ral-copy");
-    std::fs::copy(own.arg0(), &copy).expect("copy ral");
+    copy_program(own.arg0(), &copy);
     let [by_path, by_copy] = [own.arg0(), &copy].map(|ral| format!("{} --list", ral.display()));
     for (policy, starts) in ral_exec_policies() {
         assert_succeeds(

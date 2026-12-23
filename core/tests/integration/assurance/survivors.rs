@@ -148,7 +148,7 @@ fn an_admitted_loader_runs_an_unadmitted_file() {
     let target = tree.path().join("unadmitted");
     // Use the already-required shell: a copied echo may dispatch by executable name.
     // Dynamic: ld.so re-execs a static program by path, which the grant rightly denies.
-    std::fs::copy("/bin/sh", &target).unwrap();
+    ral_core::test_helper::copy_program(Path::new("/bin/sh"), &target);
     let caps = Grant {
         exec: Some(ExecTable {
             allow: vec![

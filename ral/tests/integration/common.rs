@@ -232,10 +232,8 @@ impl Drop for Scratch {
 /// An executable file at `path` holding `source`, its directory made.
 #[cfg(unix)]
 pub fn executable(path: &Path, source: &str) {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, source).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    ral_core::test_helper::plant_program(path, source);
 }
 
 /// An executable `#!/bin/sh` script at `path` printing `ran`.

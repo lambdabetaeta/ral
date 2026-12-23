@@ -558,6 +558,7 @@ pub(super) fn admitted(program: crate::authority::policy::Program) -> Admitted {
 mod tests {
     use super::*;
     use crate::authority::sandbox::warrant::FdSlot;
+    use crate::test_helper::{copy_program, plant_program};
 
     fn sh() -> Program {
         Program::file("/bin/sh".into()).expect("/bin/sh exists")
@@ -707,10 +708,8 @@ mod tests {
 
     /// An executable that writes its name into the file it is given.
     fn plant(dir: &std::path::Path, who: &str) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join(who);
-        std::fs::write(&path, format!("#!/bin/sh\necho {who} > \"$1\"\n")).expect("write script");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        plant_program(&path, format!("#!/bin/sh\necho {who} > \"$1\"\n"));
         path
     }
 
@@ -847,7 +846,7 @@ mod tests {
     /// not what kills it.
     fn mach_o(dir: &Path, name: &str) -> std::path::PathBuf {
         let path = dir.join(name);
-        std::fs::copy("/usr/bin/true", &path).expect("copy a Mach-O");
+        copy_program(Path::new("/usr/bin/true"), &path);
         let signed = std::process::Command::new("codesign")
             .args(["--force", "-s", "-"])
             .arg(&path)
@@ -896,9 +895,7 @@ mod tests {
     ) {
         let work = scratch(if by_exec { "excl_exec" } else { "excl_fs" });
         let script = work.join("run");
-        std::fs::write(&script, "#!/bin/sh\nexit 0\n").expect("write script");
-        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .expect("chmod");
+        plant_program(&script, "#!/bin/sh\nexit 0\n");
         let projection = if by_exec {
             let shell = GrantPath::<Excluded>::walk(GrantSpelling::from_surface("/bin/sh"))
                 .expect("/bin/sh walks");
@@ -958,11 +955,9 @@ mod tests {
     fn a_script_whose_interpreter_is_unread_fails_and_the_hint_names_the_read() {
         let (work, lib) = (scratch("unread_work"), scratch("unread_lib"));
         let interp = lib.join("sh");
-        std::fs::copy("/bin/sh", &interp).expect("copy /bin/sh");
+        copy_program(Path::new("/bin/sh"), &interp);
         let script = work.join("run");
-        std::fs::write(&script, format!("#!{}\nexit 0\n", interp.display())).expect("write script");
-        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .expect("chmod");
+        plant_program(&script, format!("#!{}\nexit 0\n", interp.display()));
         let projection = confined_to(&[&work], &[&work], &[], ExecProjection::Unrestricted);
         let admitted = admitted(Program::file(script).expect("a script"));
         let interpreter = interpreter_of(&admitted).expect("a script names its interpreter");
@@ -987,9 +982,7 @@ mod tests {
         use crate::test_helper::{absolute, layer, stack};
         let tmp = tempfile::tempdir().unwrap();
         let script = tmp.path().join("run");
-        std::fs::write(&script, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
+        plant_program(&script, "#!/bin/sh\n");
         let grants = stack([layer(Grant {
             exec: Some(ExecTable {
                 allow: vec![Target::File(absolute(&script))],
@@ -1008,7 +1001,7 @@ mod tests {
         let projection = SandboxProjection::of(&grants, &baseline, Some(&admitted)).unwrap();
         let interpreter = interpreter_of(&admitted).expect("a script names its interpreter");
         let launch = macos_sandboxed_command(&projection, &Image::of(&admitted), &[]).unwrap();
-        std::fs::write(&script, "#!/usr/bin/false\n").unwrap();
+        plant_program(&script, "#!/usr/bin/false\n");
         let out = confined(launch);
         assert!(refused(&out), "{out:?}");
         let hint = super::super::interpreter_hint(&projection, &interpreter).unwrap_or_default();

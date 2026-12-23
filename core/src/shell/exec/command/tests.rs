@@ -788,7 +788,8 @@ mod process {
         use super::*;
         use crate::io::child::Connection;
         use crate::io::{Sink, Source};
-        use std::os::unix::fs::{PermissionsExt, symlink};
+        use crate::test_helper::{copy_program, plant_program};
+        use std::os::unix::fs::symlink;
 
         /// A scratch directory holding `tools/`, as the shell's cwd.
         fn workdir() -> (tempfile::TempDir, Shell) {
@@ -801,8 +802,7 @@ mod process {
 
         fn plant(dir: &Path, name: &str, script: &str) -> PathBuf {
             let path = dir.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            plant_program(&path, format!("#!/bin/sh\n{script}\n"));
             path
         }
 
@@ -891,7 +891,7 @@ mod process {
         fn a_native_elf_replaced_at_its_name_after_admit_runs_the_replacement() {
             let (tmp, mut shell) = workdir();
             let tool = tmp.path().join("tools/build");
-            std::fs::copy("/bin/sh", &tool).unwrap();
+            copy_program(Path::new("/bin/sh"), &tool);
             let plan = judge(&mut shell, &["-c", "echo admitted"]);
             let replacement = plant(tmp.path(), "replacement", "echo replacement");
             std::fs::rename(replacement, &tool).unwrap();
@@ -995,7 +995,7 @@ mod process {
         use crate::ir::CommandName;
         use crate::process::{Ownership, Placement};
         use crate::shell::runtime::{Break, Error, Mooring, Settled};
-        use crate::test_helper::absolute;
+        use crate::test_helper::{absolute, plant_program};
         use std::os::unix::fs::PermissionsExt;
         use std::path::Path;
 
@@ -1003,8 +1003,7 @@ mod process {
         fn script(body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
             let dir = tempfile::tempdir().unwrap();
             let script = std::fs::canonicalize(dir.path()).unwrap().join("run");
-            std::fs::write(&script, body).unwrap();
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            plant_program(&script, body);
             (dir, script)
         }
 
@@ -1126,7 +1125,7 @@ mod process {
                 ..ExecTable::default()
             };
             let (shown, error) = started(&script, Some(exec), || {
-                std::fs::write(&script, "#!/usr/bin/false\n").unwrap();
+                plant_program(&script, "#!/usr/bin/false\n");
             });
             assert_eq!(
                 error.reason,
@@ -1148,7 +1147,6 @@ mod alone {
     use crate::fact::ExitCode as _;
     use crate::shell::runtime::{CapturePolicy, Observed, Provenance};
     use crate::source::CallSite;
-    use std::os::unix::fs::PermissionsExt;
 
     /// A shell whose `PATH` is a directory holding `on-path`, which exits 9
     /// unless its first argument is `one argument`, and with its second
@@ -1156,12 +1154,10 @@ mod alone {
     fn on_path() -> (tempfile::TempDir, Shell) {
         let tmp = tempfile::tempdir().unwrap();
         let program = tmp.path().join("on-path");
-        std::fs::write(
+        crate::test_helper::plant_program(
             &program,
             "#!/bin/sh\n[ \"$1\" = 'one argument' ] || exit 9\nexit \"$2\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let mut shell = crate::test_helper::core_shell();
         shell.seed_cwd(CwdPath::new(tmp.path().to_path_buf()).unwrap());
         shell

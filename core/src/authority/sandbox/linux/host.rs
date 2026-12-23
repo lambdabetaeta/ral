@@ -176,7 +176,6 @@ fn probe_spawn_error(
 mod tests {
     use super::*;
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn probe_preparation_is_not_spawn_or_capability_evidence() {
@@ -237,8 +236,7 @@ mod tests {
     /// argv as `$*`.
     fn fake_bwrap(dir: &std::path::Path, name: &str, script: &str) -> Pinned {
         let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{script}")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_helper::plant_program(&path, format!("#!/bin/sh\n{script}"));
         let bwrap = Pinned::open(path).unwrap();
         // The script interpreter must reopen the pin after exec.
         assert_eq!(

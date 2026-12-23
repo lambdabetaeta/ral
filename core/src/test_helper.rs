@@ -17,7 +17,11 @@ use crate::environ::EnvVars;
 use crate::fact::{DecodeFailure, Projection};
 #[cfg(test)]
 use std::fmt::Debug;
+#[cfg(unix)]
+use std::io::Write as _;
 use std::path::Path;
+#[cfg(unix)]
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// Unix process-control fixtures bypass bundled tools, which musl cannot serve before `main`.
@@ -39,6 +43,43 @@ pub fn eventually<T>(within: Duration, mut probe: impl FnMut() -> Option<T>) -> 
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// An executable at `path` holding `bytes`, written by a child: a writable
+/// descriptor of ours, inherited by another test's fork, makes Linux refuse to
+/// run the file.
+///
+/// # Panics
+/// If the file cannot be written.
+#[cfg(unix)]
+pub fn plant_program(path: &Path, bytes: impl AsRef<[u8]>) {
+    write_program(path, Stdio::piped(), bytes.as_ref());
+}
+
+/// [`plant_program`] with the bytes of the file `from`.
+///
+/// # Panics
+/// If `from` cannot be read or `to` cannot be written.
+#[cfg(unix)]
+pub fn copy_program(from: &Path, to: &Path) {
+    let from = std::fs::File::open(from).expect("open the program to copy");
+    write_program(to, from.into(), &[]);
+}
+
+/// `bytes` go down `stdin` where it is a pipe.
+#[cfg(unix)]
+fn write_program(path: &Path, stdin: Stdio, bytes: &[u8]) {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", r#"/bin/cat >"$1" && /bin/chmod 755 "$1""#, "sh"])
+        .arg(path)
+        .stdin(stdin)
+        .spawn()
+        .expect("spawn the writer of a program");
+    if let Some(mut pipe) = child.stdin.take() {
+        pipe.write_all(bytes).expect("feed the writer of a program");
+    }
+    let status = child.wait().expect("await the writer of a program");
+    assert!(status.success(), "writing {}: {status}", path.display());
 }
 
 /// A fixed call site for fixtures that need one.

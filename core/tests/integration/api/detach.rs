@@ -11,7 +11,6 @@ use ral_core::shell::runtime::Shell;
 use ral_core::source::SourceOrigin;
 use ral_core::test_helper::eventually;
 use ral_core::{RunIo, Value, View, shell::builtins};
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::time::Duration;
 
@@ -194,8 +193,7 @@ fn a_detached_process_is_not_registered_as_a_worker() {
 fn a_detach_that_starts_nothing_says_why() {
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("no-interpreter");
-    std::fs::write(&script, "#!/nonexistent/ral-test-interpreter\n").unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    ral_core::test_helper::plant_program(&script, "#!/nonexistent/ral-test-interpreter\n");
     for (source, says) in [
         (
             "grant [shell: [`chdir]] { detach #'a long sleep'# /bin/sleep ['300'] }".to_owned(),

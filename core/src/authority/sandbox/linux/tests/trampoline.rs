@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_helper::{copy_program, plant_program};
 
 /// The bind table of a launch whose trampoline is `own`.
 fn over(own: &Pinned) -> Vec<String> {
@@ -53,7 +54,7 @@ fn a_pin_is_locked_at_its_current_name_and_nowhere_once_unlinked() {
 /// A copy of this test binary in `dir`, pinned as a trampoline.
 fn pinned_copy(dir: &std::path::Path) -> (std::path::PathBuf, Pinned) {
     let copy = dir.join("ral");
-    std::fs::copy(std::env::current_exe().expect("own path"), &copy).expect("copy ral");
+    copy_program(&std::env::current_exe().expect("own path"), &copy);
     let pin = Pinned::open(copy.clone()).expect("the copy pins");
     (copy, pin)
 }
@@ -61,11 +62,9 @@ fn pinned_copy(dir: &std::path::Path) -> (std::path::PathBuf, Pinned) {
 /// [`pinned_copy`], swapped as an atomic `cargo install` swaps it: an
 /// impostor renamed over its name, the pinned inode left with none.
 fn swapped_trampoline(dir: &std::path::Path) -> (std::path::PathBuf, Pinned) {
-    use std::os::unix::fs::PermissionsExt;
     let (copy, pin) = pinned_copy(dir);
     let impostor = dir.join("impostor");
-    std::fs::write(&impostor, "#!/bin/sh\necho IMPOSTOR\n").unwrap();
-    std::fs::set_permissions(&impostor, std::fs::Permissions::from_mode(0o755)).unwrap();
+    plant_program(&impostor, "#!/bin/sh\necho IMPOSTOR\n");
     std::fs::rename(&impostor, &copy).unwrap();
     (copy, pin)
 }
