@@ -12,8 +12,6 @@ pub(crate) const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 pub(crate) const ORIGINATOR: &str = "codex_cli_rs";
 const ISSUER: &str = "https://auth.openai.com";
 const SCOPE: &str = "openid profile email offline_access api.connectors.read api.connectors.invoke";
-pub(crate) const RESPONSES_URL: &str = "https://chatgpt.com/backend-api/codex/responses";
-const MODELS_URL: &str = "https://chatgpt.com/backend-api/codex/models";
 // Model visibility depends on minimal_client_version: never use exarch's version here.
 const DEFAULT_CODEX_CLIENT_VERSION: &str = "0.164.0";
 const MAX_WAIT: Duration = Duration::from_mins(15);
@@ -30,12 +28,12 @@ fn version(value: Option<&str>) -> String {
         .to_owned()
 }
 
-pub(crate) fn models_url() -> String {
-    models_url_for(&codex_client_version())
+pub(crate) fn models_url(endpoint: &str) -> String {
+    models_url_for(endpoint, &codex_client_version())
 }
 
-fn models_url_for(version: &str) -> String {
-    let mut url = reqwest::Url::parse(MODELS_URL).expect("constant models URL");
+fn models_url_for(endpoint: &str, version: &str) -> String {
+    let mut url = reqwest::Url::parse(&format!("{endpoint}models")).expect("the Codex row's URL");
     url.query_pairs_mut().append_pair("client_version", version);
     url.into()
 }
@@ -551,7 +549,8 @@ mod tests {
     fn version_override_is_one_encoded_query_value() {
         assert_eq!(version(Some("  ")), DEFAULT_CODEX_CLIENT_VERSION);
         assert_eq!(version(Some(" 1.2.3 ")), "1.2.3");
-        let url = reqwest::Url::parse(&models_url_for("1&extra=value +")).unwrap();
+        let endpoint = crate::provider::Login::Codex.service().endpoint;
+        let url = reqwest::Url::parse(&models_url_for(&endpoint, "1&extra=value +")).unwrap();
         let query: Vec<_> = url.query_pairs().collect();
         assert_eq!(query, [("client_version".into(), "1&extra=value +".into())]);
     }

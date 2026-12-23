@@ -17,6 +17,8 @@ use crate::provider::identity::{self, Account, AccountId, Auth, Login, Service};
 #[cfg(test)]
 use crate::provider::oauth::OAuthToken;
 use crate::provider::oauth::{self, CredentialHandle};
+use crate::provider::{CancelSite, ProviderError};
+use genai::resolver::AuthData;
 use std::collections::BTreeSet;
 #[cfg(test)]
 use std::sync::Arc;
@@ -36,6 +38,39 @@ pub const NO_AUTH_PLACEHOLDER: &str = "no-auth";
 pub enum Credential {
     ApiKey(String),
     OAuth(CredentialHandle),
+}
+
+impl Credential {
+    /// Make ready to authenticate one request; a key always is.
+    pub(super) async fn prepare(
+        &self,
+        cancel: &ral_core::process::Scope,
+        admission: &super::Admission,
+    ) -> Result<(), ProviderError> {
+        let cancelled = || ProviderError::Cancelled(CancelSite::BeforeRequest);
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        let Self::OAuth(login) = self else {
+            return Ok(());
+        };
+        tokio::select! {
+            biased;
+            () = super::retry::wait_for_cancel(cancel) => Err(cancelled()),
+            result = login.prepare(Some(admission)) => result.map_err(|why| match why {
+                oauth::PrepareError::Credential(why) => ProviderError::Credential(why),
+                oauth::PrepareError::Unavailable(why) => ProviderError::Unavailable(why),
+            }),
+        }
+    }
+
+    /// What one request to `endpoint` authenticates with, read now.
+    pub(super) fn auth_data(&self, endpoint: &str) -> Result<AuthData, ProviderError> {
+        match self {
+            Self::ApiKey(key) => Ok(AuthData::from_single(key.clone())),
+            Self::OAuth(login) => login.auth_data(endpoint).map_err(ProviderError::Credential),
+        }
+    }
 }
 
 /// A place a running product keeps typed-in secrets.
@@ -413,11 +448,16 @@ unsafe fn erase(var: &str) {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::provider::fixture::token;
+    use crate::failure::CredentialCause;
+    use crate::provider::Admission;
+    use crate::provider::fixture::{self, token};
     use genai::adapter::AdapterKind;
     use identity::{Login, ServiceName};
+    use ral_core::own::{OwnDir, TestDir};
+    use ral_core::process::{CancelCause, SessionScope};
 
     // `resolve_and_scrub` is tested in `tests/integration/credentials.rs`: it
     // changes the process's environment, which no library test may share.
@@ -580,5 +620,102 @@ mod tests {
         expected.push(declared.id);
         let ids: Vec<_> = store.available().into_iter().map(|a| a.id).collect();
         assert_eq!(ids, expected);
+    }
+
+    #[test]
+    fn a_sign_ins_authentication_is_read_at_each_request_and_refused_once_signed_out() {
+        for login in Login::ALL {
+            let state = OwnDir::for_test("auth-data").unwrap();
+            let commit = |secret: &str| {
+                let token = OAuthToken {
+                    access_token: secret.into(),
+                    expires_at: u64::MAX,
+                    ..token(login, "subject", None)
+                };
+                oauth::commit_for_test(&state, &token)
+            };
+            let credential = Credential::OAuth(commit("old"));
+            let endpoint = login.service().endpoint;
+            for secret in ["old", "new"] {
+                commit(secret);
+                match (login, credential.auth_data(&endpoint).unwrap()) {
+                    (Login::Chatgpt | Login::Grok, AuthData::Key(key)) => assert_eq!(key, secret),
+                    (Login::Codex, AuthData::RequestOverride { url, headers }) => {
+                        assert_eq!(url, "https://chatgpt.com/backend-api/codex/responses");
+                        for (name, value) in [
+                            ("authorization", &*format!("Bearer {secret}")),
+                            ("chatgpt-account-id", "backend"),
+                            ("openai-beta", "responses=experimental"),
+                            ("originator", "codex_cli_rs"),
+                            ("accept", "text/event-stream"),
+                        ] {
+                            let mut named = headers.iter().filter(|(key, _)| *key == name);
+                            assert_eq!(named.next().unwrap().1, value);
+                        }
+                    }
+                    _ => panic!("{login:?} chose another's authentication"),
+                }
+            }
+            let account = Account::login(login, "subject", "");
+            oauth::remove_at(&state, account.id.as_str()).unwrap();
+            let refused = credential.auth_data(&endpoint);
+            assert!(matches!(
+                refused,
+                Err(ProviderError::Credential(why)) if why.cause == CredentialCause::Removed
+            ));
+        }
+    }
+
+    /// A stale sign-in, whose preparation needs the store's lease.
+    async fn stale_login(name: &'static str) -> (TestDir, Credential) {
+        let state = OwnDir::for_test(name).unwrap();
+        let store = (*state).clone();
+        let stale = fixture::token(Login::Grok, "subject", None);
+        let commit = move || oauth::commit_for_test(&store, &stale);
+        let handle = tokio::task::spawn_blocking(commit).await.unwrap();
+        (state, Credential::OAuth(handle))
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_preparation_does_not_wait_for_the_store_lease() {
+        let (state, credential) = stale_login("cancel-prepare").await;
+        let lock = state.open_write("oauth.lock").unwrap();
+        lock.lock().unwrap();
+        let cancel = SessionScope::default().child();
+        let admit: Admission = Arc::new(|_| Ok(()));
+        let preparation = credential.prepare(&cancel, &admit);
+        tokio::pin!(preparation);
+        assert!(futures_util::poll!(&mut preparation).is_pending());
+        cancel.cancel(CancelCause::Interrupted);
+        let prompt = std::time::Duration::from_secs(5);
+        for result in [
+            tokio::time::timeout(prompt, preparation).await.unwrap(),
+            credential.prepare(&cancel, &admit).await,
+        ] {
+            assert!(matches!(
+                result,
+                Err(ProviderError::Cancelled(CancelSite::BeforeRequest))
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_preparation_keeps_the_credentials_cause() {
+        use crate::failure::CredentialStoreOperation;
+        let (state, credential) = stale_login("credential-prepare").await;
+        std::fs::write(state.path().join("oauth.json"), b"{").unwrap();
+        let cancel = SessionScope::default().child();
+        let admit: Admission = Arc::new(|_| Ok(()));
+        let Err(ProviderError::Credential(failure)) = credential.prepare(&cancel, &admit).await
+        else {
+            panic!("the store is unreadable")
+        };
+        assert!(matches!(
+            failure.cause,
+            CredentialCause::Store {
+                operation: CredentialStoreOperation::Read,
+                ..
+            }
+        ));
     }
 }

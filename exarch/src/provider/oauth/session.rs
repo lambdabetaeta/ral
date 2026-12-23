@@ -148,6 +148,17 @@ impl CredentialHandle {
         self.0.state.lock_ignore_poison().credential.token().clone()
     }
 
+    /// What a request to `endpoint` presents; a signed-out account has nothing.
+    pub(in crate::provider) fn auth_data(
+        &self,
+        endpoint: &str,
+    ) -> Result<genai::resolver::AuthData, CredentialFailure> {
+        if self.is_retired() {
+            return Err(self.failure(CredentialCause::Removed));
+        }
+        Ok(self.snapshot().auth_data(endpoint))
+    }
+
     pub fn is_retired(&self) -> bool {
         matches!(
             self.0.state.lock_ignore_poison().credential,

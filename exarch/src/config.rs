@@ -104,14 +104,7 @@ fn declarations_source(services: &[Service], label: &str) -> Result<String, Stri
         .iter()
         .map(|service| -> Result<String, String> {
             let name = quoted(service.name.as_str(), "name", label)?;
-            let endpoint = service.endpoint.as_deref().ok_or_else(|| {
-                format!(
-                    "{label}: '{}' names no address to write; a declared endpoint \
-                     always has one; is this really a declared service?",
-                    service.name
-                )
-            })?;
-            let endpoint = quoted(endpoint, "address", label)?;
+            let endpoint = quoted(&service.endpoint, "address", label)?;
             let key = match service.auth {
                 Auth::Keyless => ", key: `none",
                 Auth::Key(_) | Auth::OAuth(_) => "",

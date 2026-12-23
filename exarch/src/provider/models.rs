@@ -1,11 +1,11 @@
 //! Live model lists, cached with a TTL, behind a network seam.
 //!
-//! An account's model list is that account's to know: Anthropic, `DeepSeek` and
-//! Gemini list through their own endpoints ([`native`]), other API-key services
-//! through genai. Signed-in accounts use their service's own catalog. A listing
-//! carries each model's context window where the wire reports one. The
-//! listing is the authority on which models an account serves: a model it
-//! does not name is never run on that account.
+//! An account's model list is that account's to know: a key and a Grok sign-in
+//! list from their service's address ([`native`]), the `ChatGPT` and Codex
+//! sign-ins from their plan's catalog. A listing carries each model's context
+//! window where the wire reports one. The listing is the authority on which
+//! models an account serves: a model it does not name is never run on that
+//! account.
 //!
 //! All network I/O sits behind [`ModelSource`], so tests drive the resolution
 //! logic against a fake; the unit tests here take [`ModelCatalog::memo_only`],
@@ -14,9 +14,7 @@
 
 use crate::provider::credential::{Credential, CredentialStore, Roster};
 use crate::provider::identity::{self, Account, AccountId, Login};
-use crate::provider::{Admission, Submission, admit, fetch_json, oauth};
-use genai::Client;
-use genai::resolver::{AuthData, Endpoint, ProviderConfig};
+use crate::provider::{Admission, Submission, fetch_json, oauth, tls};
 use native::Native;
 use ral_core::own::OwnDir;
 use ral_core::path::{Visibility, XdgKind};
@@ -30,8 +28,6 @@ mod native;
 
 /// How long a cached model list stays fresh.
 const TTL: Duration = Duration::from_hours(6);
-
-const PLAN_MODELS_URL: &str = "https://api.openai.com/v1/models";
 
 /// The cache's file in the app's cache directory.
 const CACHE_FILE: &str = "models.json";
@@ -67,7 +63,7 @@ pub struct ProviderEndpoint {
 }
 
 /// The seam every fetch of an account's model list goes through: live against
-/// genai and `OpenRouter`'s REST API, an in-memory fake in tests.
+/// the services' REST APIs, an in-memory fake in tests.
 pub trait ModelSource {
     /// `account`'s full model list.
     ///
@@ -90,21 +86,12 @@ pub trait ModelSource {
 #[derive(Clone)]
 pub struct LiveSource {
     roster: Roster,
-    /// One client for every account's listing call — the endpoint and key ride
-    /// the per-call `ProviderConfig`.
-    client: Client,
 }
 
 impl LiveSource {
-    /// # Panics
-    /// Never: `with_reqwest` supplies the client, so genai's `build()` cannot fail.
     pub fn new(store: &CredentialStore) -> Self {
         Self {
             roster: store.roster(),
-            client: Client::builder()
-                .with_reqwest(crate::provider::tls::client())
-                .build()
-                .expect("with_reqwest supplies the client, so build() cannot fail"),
         }
     }
 }
@@ -137,10 +124,14 @@ impl LiveSource {
     ) -> Result<Vec<Listed>, String> {
         let account = self.roster.account(id).ok_or("not a known account")?;
         let credential = self.roster.credential(id).ok_or("no resolved credential")?;
-        match credential {
-            Credential::ApiKey(key) => self.list_api_key(account, key, admission),
-            Credential::OAuth(cell) => self.list_login(account, cell, admission),
-        }
+        // Not kept: a pooled connection dies with the runtime that drives it.
+        let http = &tls::client();
+        blocking_runtime("listing")?.block_on(async {
+            match credential {
+                Credential::ApiKey(key) => list_keyed(http, account, key, admission).await,
+                Credential::OAuth(cell) => list_login(http, account, cell, admission).await,
+            }
+        })
     }
 
     pub(super) fn endpoints_admitted(
@@ -157,7 +148,7 @@ impl LiveSource {
                 Some(Credential::ApiKey(key)) => Some(key.clone()),
                 _ => None,
             });
-        let mut request = crate::provider::tls::client().get(&url);
+        let mut request = tls::client().get(&url);
         if let Some(key) = key {
             request = request.bearer_auth(key);
         }
@@ -171,81 +162,42 @@ impl LiveSource {
             .filter_map(ProviderEndpoint::from_wire)
             .collect())
     }
+}
 
-    fn list_api_key(
-        &self,
-        account: &Account,
-        key: &str,
-        admission: Option<&Admission>,
-    ) -> Result<Vec<Listed>, String> {
-        let runtime = blocking_runtime("listing")?;
-        match Native::of(account.service.model_protocol.default_adapter()) {
-            Some(native) => runtime.block_on(native.list(account, key, admission)),
-            None => runtime.block_on(self.list_genai(account, key, admission)),
-        }
-    }
+async fn list_keyed(
+    http: &reqwest::Client,
+    account: &Account,
+    key: &str,
+    admission: Option<&Admission>,
+) -> Result<Vec<Listed>, String> {
+    Native::of(account.service.model_protocol.default_adapter())
+        .list(http, account, key, admission)
+        .await
+}
 
-    /// Endpoint and key passed explicitly, so a catalog request never leans on
-    /// the client's auth resolver. Both come from the account's service, so a
-    /// declared endpoint lists exactly as a built-in one does.
-    async fn list_genai(
-        &self,
-        account: &Account,
-        key: &str,
-        admission: Option<&Admission>,
-    ) -> Result<Vec<Listed>, String> {
-        let provider_config = ProviderConfig {
-            endpoint: account.service.endpoint.clone().map(Endpoint::from_owned),
-            auth: Some(AuthData::from_single(key.to_owned())),
-        };
-        admit(admission, Submission::Catalog).map_err(|why| why.describe())?;
-        self.client
-            .all_model_names(
-                account.service.model_protocol.default_adapter(),
-                provider_config,
-            )
-            .await
-            .map(|names| names.into_iter().map(Listed::bare).collect())
-            .map_err(|e| e.to_string())
-    }
-
-    /// Catalog authentication uses the same credential owner as inference.
-    fn list_login(
-        &self,
-        account: &Account,
-        cell: &oauth::CredentialHandle,
-        admission: Option<&Admission>,
-    ) -> Result<Vec<Listed>, String> {
-        let runtime = blocking_runtime("subscription model-list")?;
-        runtime.block_on(async {
-            cell.prepare(admission)
-                .await
-                .map_err(|why| format!("could not refresh the login: {}", why.describe()))?;
-            let token = cell.snapshot();
-            match token.login() {
-                Login::Chatgpt => {
-                    plan_models(
-                        crate::provider::tls::client()
-                            .get(PLAN_MODELS_URL)
-                            .bearer_auth(&token.access_token),
-                        admission,
-                    )
-                    .await
-                }
-                Login::Codex => {
-                    let request = token.request_headers("application/json").into_iter().fold(
-                        crate::provider::tls::client().get(oauth::codex::models_url()),
-                        |request, (key, value)| request.header(key, value),
-                    );
-                    plan_models(request, admission).await
-                }
-                Login::Grok => {
-                    self.list_genai(account, &token.access_token, admission)
-                        .await
-                }
-            }
-        })
-    }
+/// Catalog authentication uses the same credential owner as inference.
+async fn list_login(
+    http: &reqwest::Client,
+    account: &Account,
+    cell: &oauth::CredentialHandle,
+    admission: Option<&Admission>,
+) -> Result<Vec<Listed>, String> {
+    cell.prepare(admission)
+        .await
+        .map_err(|why| format!("could not refresh the login: {}", why.describe()))?;
+    let token = cell.snapshot();
+    let endpoint = &account.service.endpoint;
+    let request = match token.login() {
+        Login::Chatgpt => http
+            .get(format!("{endpoint}models"))
+            .bearer_auth(&token.access_token),
+        Login::Codex => token.request_headers("application/json").into_iter().fold(
+            http.get(oauth::codex::models_url(endpoint)),
+            |request, (key, value)| request.header(key, value),
+        ),
+        Login::Grok => return list_keyed(http, account, &token.access_token, admission).await,
+    };
+    plan_models(request, admission).await
 }
 
 async fn plan_models(
@@ -633,7 +585,7 @@ pub fn resolve_pinned_provider(name: &str, available: &[Account]) -> Result<Acco
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::fixture::{self, Peer, client, token};
+    use crate::provider::fixture::{Peer, client, token};
     use serde_json::json;
     use std::cell::RefCell;
 
@@ -780,27 +732,20 @@ mod tests {
         ]);
         let mut peer = peer.await;
         let endpoint = format!("{}/v1/", peer.url);
-        let listings = tokio::task::spawn_blocking(move || {
-            let token = oauth::OAuthToken {
-                expires_at: u64::MAX,
-                ..token(Login::Grok, "subject", None)
-            };
-            let state = ral_core::own::OwnDir::for_test("catalog").unwrap();
-            let cell = oauth::commit_for_test(&state, &token);
-            let mut account = oauth::to_account(&token);
-            account.service.endpoint = Some(endpoint);
-            let source = LiveSource {
-                roster: Roster::default(),
-                client: Client::builder()
-                    .with_reqwest(fixture::client())
-                    .build()
-                    .unwrap(),
-            };
-            [(); 2].map(|()| source.list_login(&account, &cell, None))
-        });
-        let [listed, refused] = listings.await.unwrap();
-        assert_eq!(listed.unwrap(), [Listed::bare("grok-model")]);
-        assert!(refused.is_err());
+        let token = oauth::OAuthToken {
+            expires_at: u64::MAX,
+            ..token(Login::Grok, "subject", None)
+        };
+        let mut account = oauth::to_account(&token);
+        account.service.endpoint = endpoint;
+        let state = ral_core::own::OwnDir::for_test("catalog").unwrap();
+        let store = (*state).clone();
+        let commit = move || oauth::commit_for_test(&store, &token);
+        let cell = tokio::task::spawn_blocking(commit).await.unwrap();
+        let http = client();
+        let list = || list_login(&http, &account, &cell, None);
+        assert_eq!(list().await.unwrap(), [Listed::bare("grok-model")]);
+        assert!(list().await.is_err());
         let head = peer.request().await.head;
         assert!(head.starts_with("get /v1/models http/1.1\r\n"));
         assert!(head.contains("authorization: bearer at"));

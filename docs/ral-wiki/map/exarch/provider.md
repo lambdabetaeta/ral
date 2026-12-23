@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 6e48647c8
-generated_at_date: 2026-12-22
+generated_at_commit: 139a3fa9b
+generated_at_date: 2026-12-23
 covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.rs]
 ---
 
@@ -17,7 +17,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 ## Identity and credentials
 
 - `identity.rs`: `Service`, `Account`, `AccountId`, `ServiceName`, `Login`, `Auth`, `Billing`, `Meter`, `ModelProtocol`, `HostedSearch`; `built_in_services` (ten key-bearing services and the three `Login::ALL` sign-ins); `label` and `label_in_service`; `key_var`; `adapter_for_protocol`.
-- `credential.rs`: `CredentialStore` over `AccountEntry` values (key environment and vault layers, an OAuth handle, or keyless); `resolve_and_scrub`, `read_vault`, `save_key`, `forget_key`, `retire`, `roster`; `well_formed_key`; the `seal` and `erase` scrub.
+- `credential.rs`: `CredentialStore` over `AccountEntry` values (key environment and vault layers, an OAuth handle, or keyless); `resolve_and_scrub`, `read_vault`, `save_key`, `forget_key`, `retire`, `roster`; `Credential::{prepare, auth_data}`; `well_formed_key`; the `seal` and `erase` scrub.
 - `keychain.rs`: `Keychain::for_app`, the platform credential manager behind one `keyring` entry per `(app, account id)`, with an owner-only `keys.json` fallback; `Vault` says where secrets land.
 - `accounts.rs`: the rows an accounts screen draws (`Entry`, `Source`), `declare_endpoint`, `declared_endpoints`, `withdrawable`, `checked_key`, `find`.
 - `../wallet.rs`: `Wallet` (`of`, `prepare`, `set_key`, `forget_key`, `add_endpoint`, `forget_endpoint`), the one route by which a product changes its keys and declarations.
@@ -25,7 +25,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 
 ## Catalogs and selection
 
-- `models.rs`: `ModelCatalog` (memoised, disk-cached listings), `LiveSource`, `Listed`, `ProviderEndpoint` (an endpoint without a tag is no upstream, and is not listed), `list_login`, `plan_models`, `listing_of`; `models/native.rs`: one `Native` row each for Anthropic, DeepSeek and Gemini, with `Native::of` the only adapter pick.
+- `models.rs`: `ModelCatalog` (memoised, disk-cached listings), `LiveSource`, `Listed`, `ProviderEndpoint` (an endpoint without a tag is no upstream, and is not listed), `list_login`, `plan_models`, `listing_of`; `models/native.rs`: one `Native` row each for Anthropic, Gemini and the OpenAI shape every other service answers, with `Native::of` the only adapter pick.
 - `listing.rs`: `FetchState`, `Fetches` and `Listing`, the picker-side background fetching shared by the TUI and the desktop window.
 - `state.rs`: `State` (account, model, via; tuning never persisted), `Opening` (`Named`, `Restored`, `Choose`), `named`.
 - `roles.rs`: `Roles`, models bound to names by `--role` for spawned agents, minted once at launch through `Bureau::build`.
@@ -41,7 +41,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 
 ## Streaming, retry and errors
 
-- `transport.rs`: `Pool` (the process-wide tokio runtime, the prompt-cache key and the transport cache), `Transport` (a genai client bound to one credential and adapter; `metered`, `prepare`), `TransportKey`, `build_client`.
+- `transport.rs`: `Pool`, the process-wide tokio runtime, the one genai client and the prompt-cache key.
 - `stream.rs`: `Provider::complete`, the admitted streaming attempt loop; `Delta`, `StepOut`, `Served`, `step_out_from_end` and `stalled_step_out`.
 - `wire.rs`: `manufacture` and `Sealed`, the one builder of an owned `genai::ChatRequest`; `tool_defs`.
 - `retry.rs`: `retry_with_backoff`, `Attempt`, `budget`, `Wait`, `Recovery`, the attempt and delay constants.

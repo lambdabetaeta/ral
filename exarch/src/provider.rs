@@ -1,5 +1,5 @@
-//! The LLM boundary: one resolved model selection over a credential-bound
-//! transport.
+//! The LLM boundary: one resolved model selection and the credential it asks
+//! with.
 //!
 //! History lives in the transcript the caller renders, not here; transport,
 //! request shaping, retry, streaming, usage, and the per-account record of
@@ -60,7 +60,6 @@ use ral_core::data::json;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use transport::Transport;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Submission {
@@ -175,14 +174,14 @@ pub struct Provider {
     selected: Selected,
 }
 
-/// A live transport over the shared [`Pool`], or a scripted replay so
-/// agent-loop tests never touch the network.
+/// A credential over the shared [`Pool`], or a scripted replay so agent-loop
+/// tests never touch the network.
 pub(in crate::provider) enum Backend {
     Live {
         engine: Arc<Pool>,
-        transport: Arc<Transport>,
+        credential: credential::Credential,
         /// This selection's meter, over the roster it was minted from: as
-        /// fresh as its transport and no fresher — a rotated key reaches both
+        /// fresh as its credential and no fresher — a rotated key reaches both
         /// at the next mint.
         meters: LiveMeters,
         rations: Arc<Rations>,

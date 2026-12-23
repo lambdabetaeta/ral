@@ -120,13 +120,13 @@ impl OAuthToken {
         }
     }
 
-    pub fn auth_data(&self) -> genai::resolver::AuthData {
+    pub fn auth_data(&self, endpoint: &str) -> genai::resolver::AuthData {
         match &self.grant {
             Grant::Chatgpt { .. } | Grant::Grok => {
                 genai::resolver::AuthData::from_single(self.access_token.clone())
             }
             Grant::Codex { .. } => genai::resolver::AuthData::RequestOverride {
-                url: codex::RESPONSES_URL.into(),
+                url: format!("{endpoint}responses"),
                 headers: self.request_headers("text/event-stream").into(),
             },
         }
@@ -703,7 +703,10 @@ fn matching_indices(tokens: &[OAuthToken], account: &str, login: Option<Login>) 
         .collect()
 }
 
-fn remove_at(state: &OwnDir, account: &str) -> Result<Option<OAuthToken>, String> {
+pub(in crate::provider) fn remove_at(
+    state: &OwnDir,
+    account: &str,
+) -> Result<Option<OAuthToken>, String> {
     let account = account.to_string();
     session::transaction(state, move |lease| lease.remove(&account))
 }

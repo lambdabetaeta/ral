@@ -1,5 +1,6 @@
-//! The listings Anthropic, Gemini and `DeepSeek` serve themselves, which —
-//! unlike genai's — report each model's context window.
+//! Listing models over HTTP: Anthropic's and Gemini's own shapes, and the
+//! `OpenAI` one every other adapter's service answers. A context window is
+//! reported where the service states one.
 
 use super::Listed;
 use crate::provider::identity::Account;
@@ -16,10 +17,9 @@ const PAGE_SIZE: &str = "1000";
 /// One page of a listing, and the cursor of the next, if any.
 type Page = (Vec<Listed>, Option<String>);
 
-/// A provider's own listing: where it lives, how a key is presented, how it
-/// pages, and how a page reads.
+/// A listing's shape: how a key is presented, how it pages, and how a page
+/// reads.
 pub(super) struct Native {
-    base: &'static str,
     authorise: fn(RequestBuilder, &str) -> RequestBuilder,
     /// The page-size and cursor parameters; `None` for a listing that arrives whole.
     paging: Option<(&'static str, &'static str)>,
@@ -27,7 +27,6 @@ pub(super) struct Native {
 }
 
 static ANTHROPIC: Native = Native {
-    base: "https://api.anthropic.com/v1/",
     authorise: |request, key| {
         request
             .header("x-api-key", key)
@@ -38,38 +37,34 @@ static ANTHROPIC: Native = Native {
 };
 
 static GEMINI: Native = Native {
-    base: "https://generativelanguage.googleapis.com/v1beta/",
     authorise: |request, key| request.header("x-goog-api-key", key),
     paging: Some(("pageSize", "pageToken")),
     page: gemini_page,
 };
 
-static DEEPSEEK: Native = Native {
-    base: "https://api.deepseek.com/v1/",
+static OPENAI: Native = Native {
     authorise: |request, key| request.bearer_auth(key),
     paging: None,
-    page: deepseek_page,
+    page: openai_page,
 };
 
 impl Native {
-    /// `None` leaves the listing to genai, which reports no window.
-    pub(super) fn of(adapter: AdapterKind) -> Option<&'static Self> {
+    pub(super) fn of(adapter: AdapterKind) -> &'static Self {
         match adapter {
-            AdapterKind::Anthropic => Some(&ANTHROPIC),
-            AdapterKind::Gemini => Some(&GEMINI),
-            AdapterKind::DeepSeek => Some(&DEEPSEEK),
-            _ => None,
+            AdapterKind::Anthropic => &ANTHROPIC,
+            AdapterKind::Gemini => &GEMINI,
+            _ => &OPENAI,
         }
     }
 
     /// Every page of `account`'s listing, followed to the last.
     pub(super) async fn list(
         &self,
+        client: &Client,
         account: &Account,
         key: &str,
         admission: Option<&Admission>,
     ) -> Result<Vec<Listed>, String> {
-        let client = &crate::provider::tls::client();
         // The cursor still to fetch (`None` before the first page); `None` once the last is in.
         stream::try_unfold(
             (Some(None), HashSet::new()),
@@ -104,19 +99,22 @@ impl Native {
                 std::iter::once((size, PAGE_SIZE)).chain(cursor.map(|at| (after, at)))
             })
             .collect();
-        let request = (self.authorise)(client.get(self.url(account, &params)?), key);
+        let request = (self.authorise)(client.get(url(account, &params)?), key);
         let body: Value = fetch_json(request, admission, Submission::Catalog).await?;
         (self.page)(&body)
     }
+}
 
-    /// The account's `models` URL — its declared endpoint, else this listing's
-    /// base — with `params` percent-encoded onto it.
-    fn url(&self, account: &Account, params: &[(&str, &str)]) -> Result<reqwest::Url, String> {
-        let base = account.service.endpoint.as_deref().unwrap_or(self.base);
-        let sep = if base.ends_with('/') { "" } else { "/" };
-        reqwest::Url::parse_with_params(&format!("{base}{sep}models"), params)
-            .map_err(|e| format!("bad endpoint {base}: {e}"))
+/// The account's `models` URL with `params` percent-encoded onto it.
+fn url(account: &Account, params: &[(&str, &str)]) -> Result<reqwest::Url, String> {
+    let base = &account.service.endpoint;
+    let mut url = reqwest::Url::parse(&format!("{base}models"))
+        .map_err(|e| format!("bad endpoint {base}: {e}"))?;
+    // With no parameters it would still write the `?`.
+    if !params.is_empty() {
+        url.query_pairs_mut().extend_pairs(params);
     }
+    Ok(url)
 }
 
 /// A window of `0` or `null` on the wire is no window.
@@ -170,8 +168,8 @@ fn anthropic_page(body: &Value) -> Result<Page, String> {
     Ok((listed, next))
 }
 
-/// `DeepSeek`'s `GET /models`, which has no paging.
-fn deepseek_page(body: &Value) -> Result<Page, String> {
+/// The `OpenAI` shape of `GET /models`, which has no paging.
+fn openai_page(body: &Value) -> Result<Page, String> {
     let listed = catalog(body, "data")?
         .iter()
         .map(|m| {
@@ -221,6 +219,7 @@ fn gemini_page(body: &Value) -> Result<Page, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::fixture::{Peer, client};
     use serde_json::json;
 
     #[test]
@@ -243,7 +242,7 @@ mod tests {
                 None,
             ),
             (
-                &DEEPSEEK,
+                &OPENAI,
                 json!({"data": [{"id": "flash", "context_window": 1_000_000}, {"id": "bare"}]}),
                 vec![("flash", Some(1_000_000)), ("bare", None)],
                 None,
@@ -289,10 +288,10 @@ mod tests {
                 json!({"data": [], "has_more": true, "last_id": " "}),
                 "last_id",
             ),
-            (&DEEPSEEK, json!({"data": null}), "data"),
-            (&DEEPSEEK, json!({"data": [{"id": "good"}, {}]}), "id"),
-            (&DEEPSEEK, json!({"data": [{"id": 42}]}), "id"),
-            (&DEEPSEEK, json!({"data": [{"id": "  "}]}), "id"),
+            (&OPENAI, json!({"data": null}), "data"),
+            (&OPENAI, json!({"data": [{"id": "good"}, {}]}), "id"),
+            (&OPENAI, json!({"data": [{"id": 42}]}), "id"),
+            (&OPENAI, json!({"data": [{"id": "  "}]}), "id"),
             (&GEMINI, json!([]), "object"),
             (&GEMINI, json!({"models": true}), "models"),
             (&GEMINI, json!({"models": [{"name": "models/ "}]}), "name"),
@@ -301,6 +300,25 @@ mod tests {
             let refused = (native.page)(&body).unwrap_err();
             assert!(refused.contains(field), "{body}: {refused}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_refused_listing_with_a_web_page_for_a_body_says_so_in_one_line() {
+        let peer = Peer::start().await;
+        peer.reply(
+            403,
+            "<!DOCTYPE html>\n<html>\n<body>blocked</body>\n</html>",
+        );
+        let mut account = Account::built_in("openai");
+        account.service.endpoint = format!("{}/v1/", peer.url);
+        let why = Native::of(AdapterKind::OpenAIResp)
+            .list(&client(), &account, "key", None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            why,
+            "HTTP 403 Forbidden: the endpoint returned a web page, not an error message"
+        );
     }
 
     #[test]

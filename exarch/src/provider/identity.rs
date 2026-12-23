@@ -102,7 +102,8 @@ impl std::fmt::Display for AccountId {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Service {
     pub name: ServiceName,
-    pub endpoint: Option<String>,
+    /// The base every request path is joined onto; it ends in a slash.
+    pub endpoint: String,
     pub model_protocol: ModelProtocol,
     pub hosted_search: HostedSearch,
     pub auth: Auth,
@@ -212,21 +213,24 @@ impl Login {
     }
 
     pub fn service(self) -> Service {
-        let (name, adapter, meter, hosted_search) = match self {
+        let (name, endpoint, adapter, meter, hosted_search) = match self {
             Self::Chatgpt => (
                 "openai-chatgpt",
+                "https://api.openai.com/v1/",
                 AdapterKind::OpenAIResp,
                 Meter::Unpublished,
                 HostedSearch::Native,
             ),
             Self::Codex => (
                 "openai-codex",
+                "https://chatgpt.com/backend-api/codex/",
                 AdapterKind::OpenAIResp,
                 Meter::Codex,
                 HostedSearch::ExternalAccess,
             ),
             Self::Grok => (
                 "xai-grok",
+                "https://api.x.ai/v1/",
                 AdapterKind::Xai,
                 Meter::Unpublished,
                 HostedSearch::None,
@@ -234,7 +238,7 @@ impl Login {
         };
         Service {
             name: ServiceName::built_in(name),
-            endpoint: None,
+            endpoint: endpoint.to_string(),
             model_protocol: ModelProtocol::Fixed(adapter),
             hosted_search,
             auth: Auth::OAuth(self),
@@ -289,6 +293,11 @@ impl Service {
         matches!(self.auth, Auth::OAuth(Login::Chatgpt))
     }
 
+    /// Whether turns on this service cost money.
+    pub fn metered(&self) -> bool {
+        self.billing == Billing::Metered
+    }
+
     /// An endpoint the user declared, its address as typed: metered, unrouted,
     /// and unmetered by any readout. `None` for an address that names no
     /// `http` scheme, for the caller to refuse in its own words.
@@ -306,7 +315,7 @@ impl Service {
         let slash = if endpoint.ends_with('/') { "" } else { "/" };
         Some(Self {
             name,
-            endpoint: Some(format!("{endpoint}{slash}")),
+            endpoint: format!("{endpoint}{slash}"),
             model_protocol: ModelProtocol::Fixed(adapter),
             hosted_search: HostedSearch::None,
             auth,
@@ -455,22 +464,20 @@ fn handle(account: &Account) -> Option<&str> {
 /// The built-in table: ten key-bearing services followed by sign-in routes.
 pub fn built_in_services() -> Vec<Service> {
     let keyed =
-        |name, endpoint: Option<&str>, model_protocol, env, billing, meter, hosted_search| {
-            Service {
-                name: ServiceName::built_in(name),
-                endpoint: endpoint.map(str::to_string),
-                model_protocol,
-                hosted_search,
-                auth: Auth::Key(String::from(env)),
-                billing,
-                routes: false,
-                meter,
-            }
+        |name, endpoint: &str, model_protocol, env, billing, meter, hosted_search| Service {
+            name: ServiceName::built_in(name),
+            endpoint: endpoint.to_string(),
+            model_protocol,
+            hosted_search,
+            auth: Auth::Key(String::from(env)),
+            billing,
+            routes: false,
+            meter,
         };
     let mut services = vec![
         keyed(
             "anthropic",
-            None,
+            "https://api.anthropic.com/v1/",
             ModelProtocol::Fixed(AdapterKind::Anthropic),
             "ANTHROPIC_API_KEY",
             Billing::Metered,
@@ -479,7 +486,7 @@ pub fn built_in_services() -> Vec<Service> {
         ),
         keyed(
             "openai",
-            None,
+            "https://api.openai.com/v1/",
             ModelProtocol::OpenAI,
             "OPENAI_API_KEY",
             Billing::Metered,
@@ -490,7 +497,7 @@ pub fn built_in_services() -> Vec<Service> {
             routes: true,
             ..keyed(
                 "openrouter",
-                Some("https://openrouter.ai/api/v1/"),
+                "https://openrouter.ai/api/v1/",
                 ModelProtocol::Fixed(AdapterKind::OpenAI),
                 "OPENROUTER_API_KEY",
                 Billing::Metered,
@@ -500,7 +507,7 @@ pub fn built_in_services() -> Vec<Service> {
         },
         keyed(
             "deepseek",
-            None,
+            "https://api.deepseek.com/v1/",
             ModelProtocol::Fixed(AdapterKind::DeepSeek),
             "DEEPSEEK_API_KEY",
             Billing::Metered,
@@ -509,7 +516,7 @@ pub fn built_in_services() -> Vec<Service> {
         ),
         keyed(
             "gemini",
-            None,
+            "https://generativelanguage.googleapis.com/v1beta/",
             ModelProtocol::Fixed(AdapterKind::Gemini),
             "GEMINI_API_KEY",
             Billing::Metered,
@@ -519,7 +526,7 @@ pub fn built_in_services() -> Vec<Service> {
         // opencode issues one key per account; the endpoint alone tells Zen from Go.
         keyed(
             "opencode-zen",
-            Some("https://opencode.ai/zen/v1/"),
+            "https://opencode.ai/zen/v1/",
             ModelProtocol::Fixed(AdapterKind::OpenAI),
             "OPENCODE_API_KEY",
             Billing::Metered,
@@ -528,7 +535,7 @@ pub fn built_in_services() -> Vec<Service> {
         ),
         keyed(
             "opencode-go",
-            Some("https://opencode.ai/zen/go/v1/"),
+            "https://opencode.ai/zen/go/v1/",
             ModelProtocol::Fixed(AdapterKind::OpenAI),
             "OPENCODE_API_KEY",
             Billing::FlatRate,
@@ -537,7 +544,7 @@ pub fn built_in_services() -> Vec<Service> {
         ),
         keyed(
             "xai",
-            None,
+            "https://api.x.ai/v1/",
             ModelProtocol::Fixed(AdapterKind::Xai),
             "XAI_API_KEY",
             Billing::Metered,
@@ -546,7 +553,7 @@ pub fn built_in_services() -> Vec<Service> {
         ),
         keyed(
             "qwen",
-            Some("https://dashscope-intl.aliyuncs.com/compatible-mode/v1/"),
+            "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/",
             ModelProtocol::Fixed(AdapterKind::OpenAI),
             "DASHSCOPE_API_KEY",
             Billing::Metered,
@@ -555,7 +562,7 @@ pub fn built_in_services() -> Vec<Service> {
         ),
         keyed(
             "meta",
-            Some("https://api.meta.ai/v1/"),
+            "https://api.meta.ai/v1/",
             ModelProtocol::Fixed(AdapterKind::OpenAIResp),
             "META_API_KEY",
             Billing::Metered,
@@ -576,7 +583,7 @@ pub fn built_in(name: &ServiceName) -> Option<Service> {
 pub fn scripted_service() -> Service {
     Service {
         name: ServiceName::built_in("scripted"),
-        endpoint: None,
+        endpoint: "http://scripted.invalid/".to_string(),
         model_protocol: ModelProtocol::Fixed(AdapterKind::OpenAIResp),
         hosted_search: HostedSearch::None,
         auth: Auth::Keyless,
@@ -627,6 +634,29 @@ pub fn protocols() -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_row_states_the_address_genai_would_have_chosen() {
+        let bare = genai::Client::builder()
+            .with_reqwest(crate::provider::fixture::client())
+            .build()
+            .unwrap();
+        for name in [
+            "anthropic",
+            "openai",
+            "openai-chatgpt",
+            "deepseek",
+            "gemini",
+            "xai",
+            "xai-grok",
+        ] {
+            let service = Account::built_in(name).service;
+            let adapter = service.model_protocol.default_adapter();
+            let model = genai::ModelIden::new(adapter, "m");
+            let target = bare.resolve_service_target(model).await.unwrap();
+            assert_eq!(service.endpoint, target.endpoint.base_url(), "{name}");
+        }
+    }
 
     #[test]
     fn a_protocol_not_a_name_picks_the_adapter_for_a_model() {

@@ -11,6 +11,8 @@ use genai::adapter::AdapterKind;
 use genai::chat::{
     ChatFrameSink, ChatMessage, ChatStreamEvent, FrameCtx, RawFrameRef, StopReason, StreamEnd,
 };
+use genai::resolver::Endpoint;
+use genai::{ModelIden, ServiceTarget};
 use ral_core::process::Scope;
 use ral_core::sync::LockExt;
 use serde::Deserialize;
@@ -84,13 +86,13 @@ impl Provider {
         admit: &Admission,
         cancel: &Scope,
     ) -> Result<StepOut, ProviderError> {
-        let (engine, transport, meters, rations) = match &self.backend {
+        let (engine, credential, meters, rations) = match &self.backend {
             Backend::Live {
                 engine,
-                transport,
+                credential,
                 meters,
                 rations,
-            } => (engine, transport, meters, rations),
+            } => (engine, credential, meters, rations),
             Backend::Scripted(script) => {
                 if cancel.is_cancelled() {
                     return Err(ProviderError::Cancelled(CancelSite::BeforeRequest));
@@ -102,8 +104,10 @@ impl Provider {
         let selected = &self.selected;
         let model = self.model();
         rations.check(&self.account, model)?;
-        let adapter = transport.adapter();
-        let tools = tool_defs(adapter, transport.hosted_search(), request);
+        let service = &self.account.service;
+        let metered = service.metered();
+        let adapter = service.model_protocol.adapter_for_model(model);
+        let tools = tool_defs(adapter, service.hosted_search, request);
         let options = complete_options(engine.cache_key(), selected);
 
         let mut first = true;
@@ -114,9 +118,18 @@ impl Provider {
                 if let Some(cause) = retrying {
                     on_delta(Delta::Retry(cause));
                 }
-                if let Err(error) = transport.prepare(cancel, admit).await {
+                if let Err(error) = credential.prepare(cancel, admit).await {
                     return Attempt::Failed(error);
                 }
+                // A whole target: genai resolves no key, address or adapter of its own.
+                let target = match credential.auth_data(&service.endpoint) {
+                    Ok(auth) => ServiceTarget {
+                        endpoint: Endpoint::from_owned(&*service.endpoint),
+                        auth,
+                        model: ModelIden::new(adapter, model),
+                    },
+                    Err(error) => return Attempt::Failed(error),
+                };
                 let wire =
                     manufacture(adapter, request.system, request.transcript, &tools).into_request();
                 let sink = Arc::new(ServedSink::default());
@@ -140,8 +153,8 @@ impl Provider {
                         () = wait_for_cancel(cancel) => {
                             return Err(ProviderError::Cancelled(CancelSite::BeforeRequest));
                         }
-                        result = transport.client().exec_chat_stream(
-                            model,
+                        result = engine.client().exec_chat_stream(
+                            target,
                             wire,
                             Some(&options),
                         ) => result.map_err(|error| ProviderError::from_genai(&error, &selected.service, model))?,
@@ -193,7 +206,7 @@ impl Provider {
                         model,
                         end,
                         served,
-                        transport.metered(),
+                        metered,
                         adapter,
                     )),
                     Err(error) if spoke && error.retryable() => Attempt::Done(stalled_step_out(
@@ -201,11 +214,11 @@ impl Provider {
                         &streamed_reasoning,
                         &error,
                         served,
-                        transport.metered(),
+                        metered,
                     )),
                     Err(error) => {
                         if heard {
-                            on_delta(Delta::Lost(Usage::unreported(transport.metered())));
+                            on_delta(Delta::Lost(Usage::unreported(metered)));
                         }
                         Attempt::Failed(error)
                     }
@@ -273,7 +286,6 @@ fn stalled_step_out(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use genai::ModelIden;
     use genai::chat::{ContentPart, MessageContent, ToolCall};
 
     fn frame(data: &str) -> RawFrameRef<'_> {

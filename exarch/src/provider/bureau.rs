@@ -1,7 +1,7 @@
 //! One owner for provider construction.
 //!
 //! [`Provider::build`] needs a backend over a [`Pool`] and a credential, and
-//! a [`Provider`] retains neither, so every front-end wanting a second
+//! a [`Provider`] hands out neither, so every front-end wanting a second
 //! selection has had to hold the engine and the [`Holdings`] as unrelated
 //! locals. The bureau is those named once, and the only place a live
 //! [`Provider`] is minted.
@@ -219,12 +219,12 @@ fn live(
     rations: &Arc<Rations>,
     roster: Roster,
     account: &Account,
-    credential: &Credential,
+    credential: Credential,
     selected: Selected,
 ) -> Arc<Provider> {
     let backend = Backend::Live {
         engine: Arc::clone(engine),
-        transport: engine.transport_for(account, &selected.model, credential),
+        credential,
         meters: LiveMeters::new(roster),
         rations: Arc::clone(rations),
     };
@@ -301,11 +301,7 @@ impl Bureau {
     /// A live bureau over `store`, on an engine that primed nothing.
     #[cfg(test)]
     pub(crate) fn offline_for_test(store: CredentialStore) -> Self {
-        let Backend::Live { engine, .. } =
-            Pool::loopback_for_test("http://127.0.0.1:9/".into(), super::Billing::Metered).backend
-        else {
-            unreachable!("a loopback provider is live")
-        };
+        let engine = Arc::new(Pool::over(crate::provider::fixture::client()));
         let catalog = ModelCatalog::memo_only(LiveSource::new(&store));
         Self::Live {
             engine,
@@ -372,7 +368,7 @@ impl Bureau {
                     &holdings.rations,
                     roster,
                     &account,
-                    &credential,
+                    credential,
                     saved.clone(),
                 ))
             }
@@ -435,7 +431,7 @@ impl Bureau {
             &holdings.rations,
             roster,
             account,
-            &credential,
+            credential,
             selected,
         ))
     }

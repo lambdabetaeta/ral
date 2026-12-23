@@ -10,7 +10,7 @@
 ## Where
 
 - `Sealed` and `manufacture` in `exarch/src/provider/wire.rs`: `Sealed` wraps the request and is deliberately not `Clone`, so a built request cannot be kept and cloned for a later attempt.
-- The sole production call of `manufacture` is inside the `retry_with_backoff` closure in `Pool::complete`, `exarch/src/provider/stream.rs`.
+- The sole production call of `manufacture` is inside the `retry_with_backoff` closure in `Provider::complete`, `exarch/src/provider/stream.rs`.
 - The `wire.rs` tests pin the output per adapter; `manufacture_leaves_the_source_messages_untouched` pins that the shared messages are not marked.
 
 ## See also

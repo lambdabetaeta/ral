@@ -416,7 +416,7 @@ Chronological within a topic.
 ### exarch
 
 - [[decisions/260616_tool-boundary-steering|tool-boundary-steering]] — A queued prompt enters the transcript at the first whole tool-result batch boundary, never inside a batch.
-- [[decisions/260625_shared-transport|shared-transport]] — One process-wide transport pool owns the async runtime and clients; a provider is a cheap per-agent selection over it.
+- [[decisions/260625_shared-transport|shared-transport]] — One engine owns the async runtime and the one client; each request names its own address, key and model.
 - [[decisions/260814_one-seam-one-log|one-seam-one-log]] — A run is recorded at one append seam; context, control state, operational trace and views project the same log.
 - [[decisions/261006_a-file-change-is-one-fact|a-file-change-is-one-fact]] — What a write or edit did to a file is one fact, a `Change` of path, outcome and diff; a run of changes draws as one patch.
 - [[decisions/261008_sign-in-with-chatgpt-token-sharing|sign-in-with-chatgpt-token-sharing]] — `openai-chatgpt` speaks OpenAI's published token-sharing route for open-source apps, and `openai-codex` and `xai-grok` are separate, explicit sign-ins outside that policy and protocol.

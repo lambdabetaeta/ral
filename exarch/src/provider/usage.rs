@@ -156,7 +156,7 @@ impl fmt::Display for Usage {
 }
 
 /// A turn's [`Usage`] from genai's raw counts, priced only when `metered` (as
-/// `Transport::metered` decides): a subscription turn reports tokens but never
+/// `Service::metered` decides): a subscription turn reports tokens but never
 /// a cost.  A negative raw count — a provider bug — clamps to `0`.
 pub(super) fn usage_from(
     model: &str,
@@ -203,6 +203,7 @@ pub(super) fn usage_from(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::{Account, Login};
 
     fn spent(input: u64, dollars: f64, cache_read: Option<u64>) -> Usage {
         Usage {
@@ -257,5 +258,25 @@ mod tests {
             (None, None)
         );
         assert_eq!(total.measured_input(), Some(200));
+    }
+
+    #[test]
+    fn a_subscriptions_turns_report_tokens_but_never_a_cost() {
+        let raw = genai::chat::Usage {
+            prompt_tokens: Some(1_000),
+            completion_tokens: Some(50),
+            ..Default::default()
+        };
+        for (service, metered) in [
+            (Login::Codex.service(), false),
+            (Account::built_in("opencode-go").service, false),
+            (Account::built_in("anthropic").service, true),
+        ] {
+            assert_eq!(service.metered(), metered);
+            let adapter = service.model_protocol.adapter_for_model("m");
+            let usage = usage_from("m", &raw, service.metered(), adapter);
+            assert_eq!(usage.parts().input, "1000");
+            assert_eq!(usage.parts().cost == "subscription", !metered);
+        }
     }
 }

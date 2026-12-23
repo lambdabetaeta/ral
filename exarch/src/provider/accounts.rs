@@ -83,7 +83,7 @@ fn entry(store: &CredentialStore, account: &Account, available: &[Account]) -> E
     let withdrawable = identity::built_in(&account.service.name).is_none();
     let (endpoint, protocol) = if withdrawable {
         (
-            account.service.endpoint.clone(),
+            Some(account.service.endpoint.clone()),
             account
                 .service
                 .model_protocol
