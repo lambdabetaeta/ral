@@ -35,7 +35,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 ## Allowances and cost
 
 - `allowance.rs`: `Allowance`, `Scope`, `Consumption`, `read` (a meter under a credential), `Survey`; `allowance/meters/`: `codex.rs` and `openrouter.rs`, one module per `Meter` variant.
-- `rations.rs`: `Standing`, what a service has said to one credential, and `Credential::{check, meter, settle, reading, climb, land}` over it.
+- `rations.rs`: `Standing`, what a service has said to one credential, and `Credential::{check, meter, settle, reading, climb, land, answer}` over it.
 - `pricing.rs`: the OpenRouter catalog fetched once per process, `ModelPricing::dollars`, `ModelCaps`, and the native DeepSeek rate table.
 - `usage.rs`: `Usage` (with `unreported`, `unpriced`, `measured_input`, `exact_dollars`), `UsageParts` and `humanize_tokens`, the one token formatter.
 

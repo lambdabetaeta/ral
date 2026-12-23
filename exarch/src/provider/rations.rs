@@ -124,7 +124,16 @@ impl Credential {
         })
     }
 
-    /// A reading that landed, from a spawned read or a survey.
+    /// A reading a person asked for. Unless a window of it is full, what was
+    /// spent has been refilled, so the allowance holds nobody.
+    pub(super) fn answer(&self, reading: Vec<Allowance>) {
+        if reading.iter().all(|a| a.percent() != Some(100)) {
+            self.standing(|said| said.allowance_until = None);
+        }
+        self.land(reading);
+    }
+
+    /// A reading that landed. It may be older than a hold, so it lifts none.
     pub(super) fn land(&self, reading: Vec<Allowance>) {
         self.standing(|said| said.reading = reading);
     }
@@ -209,6 +218,24 @@ mod tests {
             assert_eq!(said.rate_until.get("a"), Some(&hour(3)));
             assert_eq!(said.rate_until.get("b"), None);
         });
+    }
+
+    #[test]
+    fn a_reading_asked_for_lifts_a_spent_allowance_and_no_rate() {
+        let hour = jiff::Timestamp::now() + Duration::from_hours(1);
+        for (limit, asked, held) in [
+            (Limit::Allowance, reading(1.0), true),
+            (Limit::Allowance, reading(0.5), false),
+            (Limit::Allowance, vec![], false),
+            (Limit::Rate, reading(0.5), true),
+        ] {
+            let credential = credential();
+            credential.settle("m", &refused(limit, hour));
+            credential.land(asked.clone());
+            assert!(credential.check("s", "m").is_err());
+            credential.answer(asked);
+            assert_eq!(credential.check("s", "m").is_err(), held);
+        }
     }
 
     #[test]

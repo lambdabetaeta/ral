@@ -301,7 +301,7 @@ impl Survey {
             fetches.spawn(account.id.clone(), move || {
                 let credential = account.credential().ok_or("no resolved credential")?;
                 let reading = read(&account, &credential)?;
-                credential.land(reading.clone());
+                credential.answer(reading.clone());
                 Ok(reading)
             });
         }
@@ -333,6 +333,7 @@ impl Survey {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::{Limit, ProviderError, Refusal};
 
     fn windowed(used: Consumption, resets_at: Option<Timestamp>) -> Allowance {
         Allowance {
@@ -398,9 +399,14 @@ mod tests {
         for account in &accounts {
             account.save("sk-fixture".into());
         }
+        let loaded = accounts[0].credential().unwrap();
+        let spent = Refusal::for_test(Limit::Allowance, Some(Duration::from_hours(1)));
+        loaded.settle("m", &ProviderError::Refused(spent));
+        assert!(loaded.check("loaded", "m").is_err());
         let readings = Survey::open(&accounts, by_name).settle();
         let expected = vec![windowed(Consumption::Fraction(0.5), None)];
-        assert_eq!(accounts[0].credential().unwrap().reading(), expected);
+        assert_eq!(loaded.reading(), expected);
+        assert!(loaded.check("loaded", "m").is_ok());
         let labels: Vec<_> = readings.iter().map(|(label, _)| label.clone()).collect();
         assert_eq!(
             labels,
