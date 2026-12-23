@@ -151,6 +151,13 @@ fn a_result_only_variable_in_the_exarch_tables_is_a_boundary() {
 }
 
 #[test]
+fn every_exarch_doc_gives_its_usage() {
+    for entry in EXARCH_BUILTINS.iter().chain(harness::HARNESS_BUILTINS) {
+        assert_ne!(entry.decl.synopsis(), entry.decl.doc, "{}", entry.decl.name);
+    }
+}
+
+#[test]
 fn every_boundary_in_the_exarch_manifest_returns_data() {
     let shell = dressed_shell();
     // Only the engine's runtime sees whether a survivor is possible at all.
