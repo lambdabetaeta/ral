@@ -4,15 +4,19 @@
 
 use crate::common::prelude;
 #[cfg(unix)]
-use crate::common::{check_fields, commands, facts, field, run_recorded, under_grant};
+use crate::common::{Recorder, check_fields, commands, facts, field, run_recorded, under_grant};
 
 #[cfg(unix)]
 use ral_core::View;
 use ral_core::data::FOValue;
 use ral_core::data::datum::untag;
 use ral_core::io::terminal::TerminalState;
+#[cfg(unix)]
+use ral_core::protocol::CapturePolicy;
 use ral_core::protocol::Run;
 use ral_core::shell::boot::{HostSurface, boot_shell};
+#[cfg(unix)]
+use ral_core::shell::run::RunReport;
 use ral_core::shell::run::RunRequest;
 #[cfg(unix)]
 use ral_core::shell::runtime::Settled;
@@ -304,6 +308,34 @@ fn nested_pipelines_publish_each_fact_once_and_keep_the_whole_trail() {
     assert_eq!(command_facts(&trail).len(), 3);
     assert_eq!(command_facts(&events).len(), 3);
     assert!(trail.iter().all(|fact| events.contains(fact)));
+}
+
+/// A worker's fact reaches the sink as it happens and the run's trail when its
+/// gather ends, once each, under the run's capture policy.
+#[cfg(unix)]
+#[test]
+fn a_workers_fact_is_surfaced_and_trailed_once_under_the_runs_policy() {
+    let log: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let report = fresh_shell().run(RunRequest {
+        surface: Some(Arc::new(Recorder(Arc::clone(&log)))),
+        ..RunRequest::from(Run {
+            trail: Some(CapturePolicy::Off),
+            ..Run::captured(
+                "both { /bin/echo a; return () } { /bin/echo b; return () }",
+                SourceOrigin::named("<test>"),
+            )
+        })
+    });
+    let RunReport::Ran { trail, .. } = report else {
+        panic!("the source compiles");
+    };
+    let trail: Vec<Value> = trail.into_iter().map(Value::from_datum).collect();
+    let kept = commands(&trail);
+    assert_eq!(kept.len(), 2);
+    assert!(kept.iter().all(|c| c.stdout.as_slice().is_empty()));
+    let surfaced = log.lock().unwrap();
+    assert_eq!(command_facts(&surfaced).len(), 2);
+    assert!(trail.iter().all(|fact| surfaced.contains(fact)));
 }
 
 #[cfg(unix)]

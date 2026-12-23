@@ -1125,8 +1125,8 @@ impl<'m> Stack<'m> {
 
             Frame::Gather { group, parent, .. } => {
                 shell.local.worker_parent = parent;
-                group.end(mooring.cleanup_grace);
-                Err(s)
+                exit_worker_group(&group, Err(s), mooring.cleanup_grace, shell)
+                    .map(ControlFlow::Break)
             }
         }
     }

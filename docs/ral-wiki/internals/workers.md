@@ -27,7 +27,7 @@ A shell's `WorkerParent` fixes the scope and optional group of new workers.
 - At run entry the parent is the session scope with no group. A pipeline stage inherits the enclosing shell's worker parent.
 - A worker body opens a group under its own scope. Its children are `Owner::Worker`, so cancelling the parent reaches them ([[invariants/a-cancel-reaches-what-its-target-started|a-cancel-reaches-what-its-target-started]]).
 - A `gather { … }` opens a group under its entry scope. A `within` in the body leaves the worker parent unchanged.
-- `WorkerGroupGuard` closes enrolment before `exit_worker_group` joins children on return or cancels and drains them on halt. Closing enrolment rejects late children from stages still unwinding ([[invariants/a-worker-ends-with-its-children|a-worker-ends-with-its-children]]).
+- `WorkerGroupGuard` closes enrolment before `exit_worker_group` joins children on return or cancels and drains them on halt. The drained workers' audit trails, left in the group, then join the shell's ([[design/audit|audit]]). Closing enrolment rejects late children from stages still unwinding ([[invariants/a-worker-ends-with-its-children|a-worker-ends-with-its-children]]).
 
 ## The handle
 
@@ -58,7 +58,7 @@ A result is claimed exactly once ([[invariants/a-handle-is-claimed-once|a-handle
 
 ## Completion
 
-When the worker's base ends, its thread runs these steps in order:
+When the worker's base ends, its thread runs these steps in order, a gather's child leaving its audit trail in the group before the second:
 
 1. Its streams are flushed, and `convert_own_stop` turns a `cancelled` or `timed out` stop whose owner is not the session root into the handle's own error. A root cause or an interrupt passes as the stop it is ([[decisions/261016_delimiters-are-handlers-for-poll|delimiters-are-handlers-for-poll]]).
 2. The permit publishes the ending: `ready`, or `consumed` if the worker was `stopping`.

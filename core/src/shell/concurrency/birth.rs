@@ -47,14 +47,17 @@ where
     let node = scope.child();
     // Session workers buffer events for the deferred sink, which outlives the run.
     let group = group.clone();
-    let (owner, surface, flushed) = if let Some(group) = &group {
-        (group.owner.into(), mooring.surface.clone(), None)
+    // A session worker keeps no trail: it may outlive every `audit`.
+    let (owner, surface, flushed, policy) = if let Some(group) = &group {
+        let policy = shell.local.audit.active_policy();
+        (group.owner.into(), mooring.surface.clone(), None, policy)
     } else {
         let deferred = (mooring.deferred.clone()).map(|d| Arc::new(DeferredSurface::new(d)));
         (
             Owner::Session,
             deferred.clone().map(|s| s as SurfaceSink),
             deferred,
+            None,
         )
     };
     let worker_mooring = mooring.for_thread(node.clone(), surface);
@@ -109,8 +112,10 @@ where
         },
     );
     let receipt = flushed.map(|surface| (handle.started(), handle.title().to_owned(), surface));
+    let enrolled = group.clone();
     shell
         .spawn_worker(worker_mooring, sinks, move |mooring, child| {
+            child.local.audit.install_active_policy(policy);
             let end = child.base(&mooring.home, |child| {
                 // A panic drops the owner and stops accepted children.
                 let group = WorkerGroupGuard::new(WorkerGroupOwner::Worker(id));
@@ -125,6 +130,10 @@ where
                 let outcome = end.done(child);
                 (started, title, outcome, surface)
             });
+            // Before `finish`: a gather that sees this worker ended has its trail.
+            if let Some(group) = enrolled {
+                group.leave_trail(child.local.audit.take_trail());
+            }
             let ended = permit.finish(end);
             if let Some((started, title, outcome, surface)) = receipt {
                 let elapsed = ended.mono.saturating_duration_since(started.mono);
@@ -178,9 +187,9 @@ pub(crate) fn convert_own_stop(end: End, root: &SessionScope) -> End {
     }
 }
 
-/// Close enrolment. On success, join unclaimed children in birth order and
-/// wait up to `grace` for the rest. On a body or join error, stop the group,
-/// wait up to `grace` for teardown, then propagate the error.
+/// Close enrolment. On success, join unclaimed children in birth order; on a
+/// body or join error, stop them. Either way wait up to `grace` for the rest
+/// and move what they left into `shell`'s trail.
 pub(crate) fn exit_worker_group(
     owner: &WorkerGroupGuard,
     body: Settled<Value>,
@@ -195,9 +204,12 @@ pub(crate) fn exit_worker_group(
         Ok(value)
     });
     if result.is_err() {
-        owner.end(grace);
-    } else {
-        owner.drain(grace);
+        owner.stop();
+    }
+    owner.drain(grace);
+    // `push`, not `observe`: the surface heard each fact as it happened.
+    for fact in owner.take_trail() {
+        shell.local.audit.push(fact);
     }
     result
 }

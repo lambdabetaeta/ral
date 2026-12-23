@@ -3149,6 +3149,8 @@ worker's own shell. It does not hold for:
   (§11.3), so the awaiter sees the child's output and failure too;
 - a cancelled or timed-out worker, which ends with `cancelled` or
   `timed out` (below), an ending the block run inline could not have;
+- the audit trail: what the worker did goes to the gather that owns it, not to
+  the `await`, and what a session worker did goes to no trail (§13.3);
 - `exit`: an `exit` in the block ends the run that awaits it, which may be a
   later run than the one that spawned it.
 
@@ -4193,6 +4195,20 @@ does not change where bytes go or turn a returned value into pipeline traffic.
 Process-staged pipeline fragments are transported back and merged into the
 surrounding trail; crossing a process boundary does not make a stage disappear
 from the trail that lexically owns it.
+
+A gather's workers are transported in the same way. When the gather ends, by a
+return or by a halt, their observations join the trail open there, after the
+gather's own and in the order the workers ended. They are taken whatever became
+of the workers' results: the losers of a `first-of` are reported too. A worker's
+own workers hand theirs to it. Three things follow:
+
+- an `audit` *inside* a gather sees what its own thread did, and the workers'
+  observations go to the trail outside, so to audit workers, put the gather
+  inside the `audit`;
+- a session worker's commands enter no trail, since it may outlive every
+  `audit`; its birth is recorded where it was spawned;
+- nor do those of a worker that still runs when the gather's grace for a
+  cancelled worker (§11.3) has passed.
 
 The report is not itself an observation. It has two fields:
 

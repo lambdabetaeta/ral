@@ -29,6 +29,8 @@
 - A delimiter opens a trail or finds one open, and everything its body observes lands in that same flat list. A delimiter is a collection boundary, not an entry in the trail.
 - `within`, `grant`, `guard` and `try` delimit nothing. `try` names its failure from the error record and reads no observation, so it costs only its frame.
 - Source nesting decides which trail an observation lands in, whichever thread or process produced it. A stage thread inherits the open policy, collects into its own trail and hands it back as a fragment its parent merges; a sandboxed child does the same. Transport never decides structure.
+- **A gather's worker answers to the gather, not to whoever claims its result.** It collects under the policy open at its birth and leaves its trail with its group before it publishes its ending; `exit_worker_group` waits for every worker and then appends what they left, on return and on halt. Had the facts travelled with the result, a claim would decide what is known, and the losers of a `first-of` would leave no trace. So an `audit` inside a gather sees only its own thread, and to audit workers the gather goes inside the `audit`.
+- Two workers leave nothing: a session worker, which may outlive every `audit` and would hold an unbounded trail, and one that ignores its cancellation past the grace.
 - The delimiter that installed the trail drains and closes it on every exit, panics included; a nested delimiter reads back only its suffix. See [[invariants/only-the-opener-closes-a-trail|only the opener closes a trail]].
 - Capture policy only widens within a scope (`Off < Bytes`): a nested request for `Off` cannot silence an enclosing `audit`'s byte tee.
 

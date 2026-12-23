@@ -1,0 +1,16 @@
+gathered
+[gathered@28:ada]
+one
+two
+[one@32:ada, two@32:ada]
+left
+right
+[left@34:ada, right@34:bo]
+deep
+[deep@38:ada]
+doomed
+false [doomed@41:ada]
+won
+[lost@49:ada, won@50:ada]
+alone
+0

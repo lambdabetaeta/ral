@@ -2,7 +2,7 @@
 
 use super::compacting::Compacting;
 use super::handle::HandleInner;
-use crate::fact::WorkerId;
+use crate::fact::{Observation, WorkerId};
 use crate::process::{Scope, wait_ended};
 use crate::shell::runtime::Owner;
 use crate::sync::LockExt as _;
@@ -49,27 +49,23 @@ impl From<WorkerGroupOwner> for Owner {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct EnrolClosed;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum EnrolmentState {
+    #[default]
     Open,
     Closed,
 }
 
+#[derive(Default)]
 struct Enrolment {
     state: EnrolmentState,
     children: Compacting<HandleInner>,
+    /// The ended workers' audit trails.
+    trail: Vec<Observation>,
 }
 
-impl Default for Enrolment {
-    fn default() -> Self {
-        Self {
-            state: EnrolmentState::Open,
-            children: Compacting::default(),
-        }
-    }
-}
-
-/// Shared enrolment for a gather or worker body.
+/// What a gather or worker body shares with its workers: their enrolment and
+/// their trail.
 #[derive(Clone)]
 pub(crate) struct WorkerGroup {
     pub(crate) owner: WorkerGroupOwner,
@@ -77,6 +73,10 @@ pub(crate) struct WorkerGroup {
 }
 
 impl WorkerGroup {
+    pub(crate) fn leave_trail(&self, trail: Vec<Observation>) {
+        self.enrolment.lock_ignore_poison().trail.extend(trail);
+    }
+
     /// Enrol `handle` in birth order while the owner is open, compacting
     /// consumed entries on an amortized schedule.  If the owner has already
     /// closed enrolment, releases the enrolment lock, claims/stops `handle`,
@@ -149,11 +149,9 @@ impl WorkerGroupGuard {
         wait_ended(Instant::now() + grace, || all_ended(&children));
     }
 
-    /// Close enrolment, stop every child, and wait up to `grace` for teardown.
-    pub(crate) fn end(&self, grace: Duration) {
-        self.close();
-        let children = self.children();
-        stop_and_drain(&children, grace);
+    /// What the workers have left so far.
+    pub(crate) fn take_trail(&self) -> Vec<Observation> {
+        std::mem::take(&mut self.group.enrolment.lock_ignore_poison().trail)
     }
 }
 
