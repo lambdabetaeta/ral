@@ -165,7 +165,7 @@ pub(super) fn launch_thread_stage(
 fn a_locally_struck_stage_is_interrupted_without_a_sentinel() {
     use super::collect::CollectState;
     use super::stage::{StageHandle, StageKind};
-    use crate::shell::runtime::{End, Value};
+    use crate::shell::runtime::End;
     use std::io::Read as _;
 
     crate::isolated!(
@@ -184,9 +184,9 @@ fn a_locally_struck_stage_is_interrupted_without_a_sentinel() {
                 adopted.adopt();
                 idle.read(&mut [0])
                     .expect_err("only its stop ends an idle read");
-                let end = shielded.poll().map(|()| Value::UNIT).map_err(Into::into);
+                let stop = shielded.poll().expect_err("the read outlasts its grace");
                 returned.send(StageObservation {
-                    end: End::settled(end),
+                    end: End::settled(Err(stop.into())),
                     audit: Vec::new(),
                 });
             });
