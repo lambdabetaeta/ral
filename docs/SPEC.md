@@ -4731,6 +4731,7 @@ re-lexed automatically.
 `int`, `float`, and `str` convert scalar values; the first two ignore
 whitespace around a string's number. `round x places` returns a
 `Float`, rounds halves away from zero, and accepts 0 through 308 decimal places.
+It answers every `Float`: where `x` has no digits past `places`, the answer is `x`.
 `floor`, `ceil`, and `trunc` accept a finite, in-range `Float` and return an
 `Int`; an `Int` is already integral and is rejected at the type level.
 

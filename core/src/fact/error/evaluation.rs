@@ -75,17 +75,12 @@ pub enum ArithmeticFailure {
         right: Finite,
     },
     ModuloNeedsIntegers,
-    RoundUnrepresentable {
-        value: Finite,
-        places: i64,
-    },
 }
 variant!(ArithmeticFailure {
     ZeroDivisor(DivOrMod): "zero-divisor",
     IntegerOverflow(IntegerOverflow): "integer-overflow",
     FloatOverflow { operator: "operator", left: "left", right: "right" }: "float-overflow",
     ModuloNeedsIntegers: "modulo-needs-integers",
-    RoundUnrepresentable { value: "value", places: "places" }: "round-unrepresentable",
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,9 +189,6 @@ impl ArithmeticFailure {
                 operator.describe()
             ),
             Self::ModuloNeedsIntegers => "% requires Int operands".into(),
-            Self::RoundUnrepresentable { value, places } => format!(
-                "rounding {value} to {places} places overflows while scaling; use fewer places"
-            ),
         }
     }
 }

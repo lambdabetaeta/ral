@@ -6,13 +6,14 @@
 use crate::data::Finite;
 use crate::error::Error;
 use crate::fact::{
-    ArithmeticFailure, DecodeCause, EvalFailure, Expected, InvalidCause, InvalidFailure, Number,
-    Reason, ValueShape,
+    DecodeCause, Expected, InvalidCause, InvalidFailure, Number, Reason, ValueShape,
 };
 use crate::shell::runtime::{Settled, Value, View};
 
 /// The largest `places` for which `10^places` is still finite in `f64`.
 const MAX_PLACES: i64 = 308;
+
+const TWO_POW_53: f64 = 9_007_199_254_740_992.0;
 
 fn float(name: &str, val: &Value) -> Settled<Finite> {
     match val.view() {
@@ -58,14 +59,14 @@ pub(super) fn builtin_round(args: &[Value]) -> Settled<Value> {
         reason = "places is range-checked to 0..=MAX_PLACES just above"
     )]
     let factor = 10f64.powi(places as i32);
-    Finite::new((x.get() * factor).round() / factor)
-        .map(Value::float)
-        .ok_or_else(|| {
-            Error::new(Reason::Evaluation(Box::new(EvalFailure::Arithmetic(
-                ArithmeticFailure::RoundUnrepresentable { value: x, places },
-            ))))
-            .into()
-        })
+    let scaled = x.get() * factor;
+    // From 2^53 on, 10^-places is at most the spacing of Floats at `x`, so `x` is its own rounding.
+    let rounded = if scaled.abs() >= TWO_POW_53 {
+        x
+    } else {
+        Finite::new(scaled.round() / factor).expect("|scaled| < 2^53 and factor >= 1")
+    };
+    Ok(Value::float(rounded))
 }
 
 pub(super) fn builtin_floor(args: &[Value]) -> Settled<Value> {
@@ -78,4 +79,36 @@ pub(super) fn builtin_ceil(args: &[Value]) -> Settled<Value> {
 
 pub(super) fn builtin_trunc(args: &[Value]) -> Settled<Value> {
     to_int("trunc", args, f64::trunc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn round(x: f64, places: i64) -> Settled<Value> {
+        let x = Value::float(Finite::new(x).expect("finite input"));
+        builtin_round(&[x, Value::int(places)])
+    }
+
+    #[test]
+    fn round_answers_every_finite_float() {
+        let cases = [
+            (308, &[f64::MAX, -f64::MAX, 1e300, 2.5, 0.1, -0.0][..]),
+            (0, &[3.0, -0.0, f64::MAX]),
+        ];
+        for (places, xs) in cases {
+            for &x in xs {
+                let Ok(value) = round(x, places) else {
+                    panic!("round {x} {places} failed");
+                };
+                let View::Float(y) = value.view() else {
+                    panic!("round {x} {places} is not a Float");
+                };
+                assert_eq!(y.get().to_bits(), x.to_bits(), "round {x} {places}");
+            }
+        }
+        for places in [-1, MAX_PLACES + 1] {
+            assert!(round(3.0, places).is_err(), "places {places}");
+        }
+    }
 }
