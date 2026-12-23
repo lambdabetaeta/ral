@@ -1,16 +1,16 @@
 # The rc commits nothing until it is judged whole
 
-**The engine judges every rc key and every plugin manifest before it commits any of them, so a refused rc commits no setting, binding or plugin.**
+**The engine judges every rc key before it commits any of them, so a refused rc commits no setting or binding; `plugins.ral` is judged whole in the same way, so a refused one installs no plugin and costs the rc nothing.**
 
 ## Why
 
-An rc applied halfway leaves a session no file describes: a prompt from one key beside the environment of another, a plugin's keybindings without its handlers. Judged first, the rc is all-or-nothing: a refused rc leaves the defaults, and only its own evaluation and its plugin modules' top levels have run, their `let`s staged but unpublished.
+An rc applied halfway leaves a session no file describes: a prompt from one key beside the environment of another. Judged first, the rc is all-or-nothing: a refused rc leaves the defaults, and only its own evaluation has run, its `let`s staged but unpublished. The plugins are a file of their own because they come from a checkout and `ral` from an installation: one that does not check must not take `PATH` and the prompt with it, and the unit refused is the unit checked.
 
 ## Where
 
-- `apply_rc` (`ral/src/engine/rc/source.rs`): the rc's type refuses a mistyped key or manifest before any phrase runs (`stage_session` against `Form::Rc`); then `RcPlan::decode` judges the settings and `RcPlan::add_plugins` (`ral/src/engine/install.rs`) the manifests; only then does `RcPlan::apply` set hooks, publish the staged `let`s and commit the settings and command handlers.
-- The host is told the plugins' hooks in the boot answer and refuses none.
-- Pinned by `a_refused_rc_commits_no_let_setting_or_plugin` (`ral/src/engine/rc/source.rs`), `a_refused_manifest_names_its_plugin` (`ral/src/engine/install.rs`) and `a_mistyped_manifest_refuses_the_rc_before_anything_runs` (`ral/tests/integration/cli/plugins.rs`).
+- `apply_rc` (`ral/src/engine/rc/source.rs`): the rc's type refuses a mistyped key before any phrase runs (`stage_session` against `Form::Rc`); then `RcPlan::decode` judges the settings; only then does `RcPlan::apply` set hooks, publish the staged `let`s and commit the settings and command handlers.
+- `install` (`ral/src/engine/plugins.rs`): the same against `Form::Plugins`, then `Plan::vet` judges every manifest before any hook or handler is committed. The host is told the hooks in the boot answer and refuses none.
+- Pinned by `a_refused_rc_commits_no_let_or_setting` (`ral/src/engine/rc/source.rs`), `a_refused_plugins_file_installs_nothing` (`ral/src/engine/plugins.rs`) and `a_mistyped_manifest_installs_no_plugin_and_keeps_the_rc` (`ral/tests/integration/cli/plugins.rs`).
 
 ## See also
 

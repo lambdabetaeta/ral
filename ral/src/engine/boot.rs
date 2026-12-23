@@ -3,6 +3,7 @@
 //! what must run — startup files evaluate ral. Capability refusals are data
 //! whose host exit is 2; an rc failure remains an error ending.
 
+use super::plugins::source_plugins_file;
 use super::rc::source::source_rc_file;
 use crate::protocol::BOOT_HOOK;
 use crate::protocol::boot::{Boot, BootAnswer};
@@ -94,7 +95,11 @@ fn boot(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> 
     let mut settings = if boot.no_rc {
         RcSettings::default()
     } else {
-        source_rc_file(mooring, shell)?
+        let settings = source_rc_file(mooring, shell)?;
+        RcSettings {
+            plugins: source_plugins_file(mooring, shell)?,
+            ..settings
+        }
     };
     if let Some(n) = boot.recursion_limit {
         shell.set_stack_limit(n);

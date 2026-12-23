@@ -6,8 +6,7 @@
 #   alt-z       open interactive picker from the editor (keybinding)
 #   chpwd hook  record each directory change in the zoxide database
 #
-# Options:
-#   key   keybinding for the interactive picker (default "alt-z")
+# Options: `key k, the key of the interactive picker (default alt-z).
 
 let _z = { |args|
     if !{is-empty $args} {
@@ -40,8 +39,11 @@ let _chpwd = { |ev|
     zoxide add -- $ev[new] 2>/dev/null
 }
 
-let plugin = { |options| [name: zoxide, adds: [
-    `handlers [:, z: $_z, zi: $_zi_cmd],
-    `chpwd $_chpwd,
-    `key [key: !{get $options key alt-z}, guard: `always, handler: $_zi],
-]] }
+let plugin = { |options|
+    let key = fold { |_ o| case $o [`key: { |k| $k }] } alt-z $options
+    [name: zoxide, adds: [
+        `handlers [:, z: $_z, zi: $_zi_cmd],
+        `chpwd $_chpwd,
+        `key [key: $key, guard: `always, handler: $_zi],
+    ]]
+}

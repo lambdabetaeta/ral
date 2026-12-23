@@ -453,16 +453,15 @@ mod tests {
         const HOOK: &str = "`complete { |c| let what = !{nth 0 $c[at][words]}; \
             if $[$what == fault] { fail 'boom' } elsif $[$what == overrun] { spin 0 } \
             else { return [[replacement: ok, display: ok]] } }";
-        let plugins = format!("[[name: p, adds: [{HOOK}]]]");
-        let rc = format!(
+        let file = format!(
             "let spin = {{ |n| spin $[$n + 1] }}\n{}",
-            ral_core::test_helper::rc_source(&[("plugins", &plugins)])
+            ral_core::test_helper::plugins_source(&format!("[[name: p, adds: [{HOOK}]]]"))
         );
         for (runs, on) in [
             (&["fault", "fault", "ok", "fault", "fault"][..], true),
             (&["fault", "overrun", "fault"], false),
         ] {
-            let (t, host, _) = booted(&rc);
+            let (t, host, _) = booted(&ral_core::test_helper::rc_source(&[]), &file);
             let said = printed(&host, || {
                 for word in runs {
                     asked(&t, &host, &format!("{word} "), "");
@@ -483,11 +482,12 @@ mod tests {
     /// own handler.
     #[test]
     fn a_plugin_listed_twice_on_two_keys_binds_both() {
-        let rc = ral_core::test_helper::rc_source(&[("plugins", "[!{$p ctrl-t}, !{$p alt-c}]")]);
-        let (t, host, sink) = booted(&format!(
+        let listed = ral_core::test_helper::plugins_source("[!{$p ctrl-t}, !{$p alt-c}]");
+        let file = format!(
             "let p = {{ |k| return [name: p, adds: \
-             [`key [key: $k, guard: `always, handler: {{ |p| record $k $p[key]; return [] }}]]] }}\n{rc}"
-        ));
+             [`key [key: $k, guard: `always, handler: {{ |p| record $k $p[key]; return [] }}]]] }}\n{listed}"
+        );
+        let (t, host, sink) = booted(&ral_core::test_helper::rc_source(&[]), &file);
         for key in ["ctrl-t", "alt-c"] {
             let chords = parse_key_notation(key).unwrap();
             let at = host.plugins().claimant(&chords, "").expect("bound");

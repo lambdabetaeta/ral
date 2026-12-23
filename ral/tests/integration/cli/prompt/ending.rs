@@ -1,9 +1,10 @@
 //! What ends a read at the prompt, and which editor reads.
 
 use super::{WAIT, paste, session};
+use crate::common::plugins_ral;
 use crate::common::pty::PtySession;
 use crate::common::ral_command;
-use ral_core::test_helper::rc_source;
+use ral_core::test_helper::{plugins_source, rc_source};
 use rustix::termios::LocalModes;
 use tempfile::TempDir;
 
@@ -44,7 +45,8 @@ fn a_termination_during_a_hook_under_reverse_search_ends_the_session() {
     std::fs::write(dir.path().join("ral/history"), "\necho remembered").unwrap();
     let plugin = "[[name: p, adds: [`buffer-change { |_| \
                   to-string ran > ran; sleep 0.08; [] }]]]";
-    let rc = rc_source(&[("prompt", "`set { 'P> ' }"), ("plugins", plugin)]);
+    let rc = rc_source(&[("prompt", "`set { 'P> ' }")]);
+    plugins_ral(dir.path(), &plugins_source(plugin));
     let mut session = session(&dir, 80, &rc);
     session.send("\x12r");
     let ran = dir.path().join("ran");

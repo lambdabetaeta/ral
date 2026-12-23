@@ -331,7 +331,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/steering-lands-between-batches|steering-lands-between-batches]] — A queued prompt enters the transcript only after every call of the pending tool batch has its result, and a cancelled batch admits none.
 - [[invariants/the-agent-cannot-reach-what-shapes-its-authority|the-agent-cannot-reach-what-shapes-its-authority]] — Wherever fs access is restricted, restrict files and credential files are denied in a layer of their own; where exec is restricted, exarch's own binary is excluded.
 - [[invariants/the-record-only-grows|the-record-only-grows]] — The validated prefix is never rewritten or removed; resume truncates only a torn final line, in place, and appends.
-- [[invariants/the-rc-commits-nothing-until-judged-whole|the-rc-commits-nothing-until-judged-whole]] — The engine judges every rc key and plugin manifest before committing any, so a refused rc commits no setting, binding or plugin.
+- [[invariants/the-rc-commits-nothing-until-judged-whole|the-rc-commits-nothing-until-judged-whole]] — The engine judges the rc, then `plugins.ral`, each whole before committing any of it, so a refused plugins file costs the rc nothing.
 - [[invariants/the-shell-is-the-only-tool|the-shell-is-the-only-tool]] — The model's only effectful tool is the shell: spawning, messaging, scheduling, pinning and replying are ral builtins, answered by the host's enquiry handler.
 
 ## decisions/ — why it changed

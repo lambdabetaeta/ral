@@ -48,6 +48,7 @@ A *table* is the key set of a form's options. Each key has a type, a closed rule
 - **Option names are written.** In `within` and `grant` the parser refuses a spread, a computed key, a bound bundle and a repeated name. In a host file, a tail that is not a written record (a bound, spread, map or computed value) is T0077, a nested partial table that is not a written record is T0079, and the missing keys of a total table are one T0081.
 - **A key whose keys are data is a map; a key whose keys are a closed vocabulary is a table.** `handlers:` and `env:` are maps. A plugin's `adds:` is a list of entries tagged from a closed vocabulary (`handlers`, `key` and the hook events), each tag fixing its payload's type; a tag may be listed any number of times.
 - One instance types every element of a list, so the plugin manifest has a type ground up to grades.
+- A plugin's options are a list of tags too, folded from the defaults: a `case` closes their type, so a misspelled option is refused, and one left out has its default. A record has no optional field, and a map ignores a misspelled key.
 - `()` is empty options for a partial table, not for the rc.
 
 Why a table is not always a record: a row slot is a label and a type and nothing else, so a table whose every key is present is typed exactly by plain rows, while a table whose absent keys mean something would need a presence flag per field, which [[design/row-types|row-types]] rejects. The checking procedure is in [[internals/type-inference|type-inference]]; the rc's loading is in [[map/repl/loop|loop]].

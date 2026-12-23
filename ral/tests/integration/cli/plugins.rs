@@ -1,9 +1,9 @@
-//! Plugins end to end: a plugin is a module the rc links by `use`, applied to
-//! its options in `plugins:`.  Every manifest is judged before the rc is
-//! applied, so a wrong one refuses the whole rc.
+//! Plugins end to end: a plugin is a module that `plugins.ral` links by `use`
+//! and applies to its options.  The file is read after the rc, and judged
+//! whole: a wrong one installs no plugin and costs the rc nothing.
 
-use crate::common::{link, rc_home, repl};
-use ral_core::test_helper::rc_source;
+use crate::common::{diagnostics, link, output, plugins_ral, ral_command, rc_home, repl};
+use ral_core::test_helper::{plugins_source, rc_source};
 use std::path::{Path, PathBuf};
 
 /// The module `dir/name.ral`: `before`, then a `plugin` of its options `o`
@@ -19,18 +19,32 @@ fn module(dir: &Path, name: &str, before: &str, handlers: &str) -> PathBuf {
     path
 }
 
-/// An rc linking each module and applying it to its options, one a line.
-fn rc_listing(plugins: &[(&Path, &str)], overrides: &[(&str, &str)]) -> String {
+/// A plugins file linking each module and applying it to its options, one a
+/// line.
+fn listing(plugins: &[(&Path, &str)]) -> String {
     let (links, elements): (Vec<_>, Vec<_>) = (plugins.iter().enumerate())
         .map(|(i, (path, options))| {
             let name = format!("_p{i}");
-            let element = format!("\n        !{{${name}[plugin] {options}}},");
+            let element = format!("\n    !{{${name}[plugin] {options}}},");
             (link(&name, path), element)
         })
         .unzip();
-    let list = format!("[{}\n    ]", elements.concat());
-    let keys = [&[("plugins", list.as_str())], overrides].concat();
-    format!("{}{}", links.concat(), rc_source(&keys))
+    let list = format!("[{}\n]", elements.concat());
+    format!("{}{}", links.concat(), plugins_source(&list))
+}
+
+type Env = Vec<(&'static str, PathBuf)>;
+
+/// A config directory holding `rc`, and `plugins` as its plugins file.
+fn home(rc: &str, plugins: &str) -> (tempfile::TempDir, Env) {
+    let (dir, env) = rc_home(rc);
+    plugins_ral(&env[0].1, plugins);
+    (dir, env)
+}
+
+/// Where `env`'s plugins file is shown to be.
+fn shown(env: &Env) -> String {
+    ral_core::path::shown(env[0].1.join("ral").join("plugins.ral"))
 }
 
 /// Each plugin's options take the type its own function gives them, and a
@@ -50,13 +64,11 @@ fn listed_plugins_install_their_handlers_at_options_of_their_own_types() {
         "",
         "[:, ping-beta: { |args| echo \"beta $o[depth]\" }]",
     );
-    let (_home, env) = rc_home(&rc_listing(
-        &[
-            (&alpha, "[:, key: ctrl-t]"),
-            (&beta, "[depth: 3, quiet: true]"),
-        ],
-        &[],
-    ));
+    let file = listing(&[
+        (&alpha, "[:, key: ctrl-t]"),
+        (&beta, "[depth: 3, quiet: true]"),
+    ]);
+    let (_home, env) = home(&rc_source(&[]), &file);
     let out = repl(&["-i"], &env, "ping-alpha there\nping-beta\n");
     assert!(
         out.stdout.contains("ctrl-t there") && out.stdout.contains("beta 3"),
@@ -64,18 +76,22 @@ fn listed_plugins_install_their_handlers_at_options_of_their_own_types() {
     );
 }
 
-/// The rc is checked whole, at the element that is wrong, before any of it
-/// runs, a module's top level included.
+/// The file is checked whole, at the element that is wrong, before any of it
+/// runs, a module's top level included; the rc stands.
 #[test]
-fn a_mistyped_manifest_refuses_the_rc_before_anything_runs() {
+fn a_mistyped_manifest_installs_no_plugin_and_keeps_the_rc() {
     const RAN: &str = "echo must-not-run";
     let dir = tempfile::tempdir().unwrap();
     let module = |name, handlers| module(dir.path(), name, RAN, handlers);
-    let whole = module("whole", "[:]");
+    let whole = module("whole", "[:, hail: { |args| echo from-whole }]");
     let mistyped = module("mistyped", "[:, greet: 3]");
     let keyed = module("keyed", "[:, k: { |args| echo !{get $o key none} }]");
     let partial = dir.path().join("partial.ral");
     std::fs::write(&partial, "let plugin = { |_| [name: partial] }").unwrap();
+    let rc = rc_source(&[
+        ("handlers", "[:, mine: { |args| echo from-rc }]"),
+        ("startup", "`set { echo started }"),
+    ]);
     for (plugin, options, says) in [
         (&mistyped, "[:]", "Int"),
         // Options are typed by application: a map is wanted.
@@ -86,53 +102,45 @@ fn a_mistyped_manifest_refuses_the_rc_before_anything_runs() {
         ),
         (&partial, "[:]", "adds: []"),
     ] {
-        let rc = rc_listing(&[(&whole, "[:]"), (plugin, options)], &[]);
-        let line = 1 + rc.lines().position(|l| l.contains("!{$_p1")).unwrap();
-        let (_home, env) = rc_home(&rc);
-        let at = format!("{}:{line}:", ral_core::path::shown(env[0].1.join("ral/rc")));
-        let out = repl(&["-i"], &env, "echo alive\n");
-        for part in ["skipped, since it does not compile", &at, says] {
+        let file = listing(&[(&whole, "[:]"), (plugin, options)]);
+        let line = 1 + file.lines().position(|l| l.contains("!{$_p1")).unwrap();
+        let (_home, env) = home(&rc, &file);
+        let at = format!("{}:{line}:", shown(&env));
+        let out = repl(&["-i"], &env, "mine\nhail\n");
+        for part in [
+            "skipped, since it does not compile; no plugin was installed",
+            &at,
+            says,
+        ] {
             assert!(out.stderr.contains(part), "{plugin:?}, {part}: {out:?}");
         }
+        for part in ["started", "from-rc"] {
+            assert!(out.stdout.contains(part), "{plugin:?}, {part}: {out:?}");
+        }
         assert!(
-            out.stdout.contains("alive") && !out.stdout.contains("must-not-run"),
+            !out.stdout.contains("from-whole") && !out.stdout.contains("must-not-run"),
             "{out:?}"
         );
     }
 }
 
 /// The record that once named plugins by their files, and a plugin left
-/// unapplied, are each refused in a line that says which, at its line.
+/// unapplied, are each refused in words that show how to list one.
 #[test]
 fn a_plugin_list_of_the_wrong_shape_is_told_in_a_short_message() {
     let dir = tempfile::tempdir().unwrap();
     let greeter = module(dir.path(), "greeter", "", "[:]");
     for (plugins, says) in [
-        (
-            "[greeter: [:]]",
-            [
-                "expected a list of plugins, got a record",
-                "plugins: [!{$_shipped[zoxide] [:, key: alt-z]}]",
-            ],
-        ),
-        (
-            "[$_p[plugin]]",
-            [
-                "expected the record `plugin`, got a block",
-                "applied to its arguments: `!{$f …}`",
-            ],
-        ),
+        ("[greeter: [:]]", "expected a list of plugins, got a record"),
+        ("[$_p[plugin]]", "expected the record `plugin`, got a block"),
     ] {
-        let rc = format!(
-            "{}{}",
-            link("_p", &greeter),
-            rc_source(&[("plugins", plugins)])
-        );
-        let line = 1 + rc.lines().position(|l| l.contains("plugins:")).unwrap();
-        let (_home, env) = rc_home(&rc);
-        let at = format!("{}:{line}:", ral_core::path::shown(env[0].1.join("ral/rc")));
+        let file = format!("{}{}", link("_p", &greeter), plugins_source(plugins));
+        let line = 1 + file.lines().position(|l| l.contains("plugins:")).unwrap();
+        let (_home, env) = home(&rc_source(&[]), &file);
+        let at = format!("{}:{line}:", shown(&env));
         let out = repl(&["-i"], &env, "");
-        for part in [says[0], says[1], &at] {
+        let shows = "!{$p[zoxide] [`key alt-z]}";
+        for part in [says, shows, "use plugins/shipped.ral", &at] {
             assert!(out.stderr.contains(part), "{plugins}, {part}: {out:?}");
         }
         assert!(
@@ -142,14 +150,32 @@ fn a_plugin_list_of_the_wrong_shape_is_told_in_a_short_message() {
     }
 }
 
-/// A relative `use` in the rc is read against the rc's own directory, not the
+/// An option the plugin does not take is refused where it is applied, before
+/// anything runs, naming the option meant.
+#[test]
+fn a_misspelled_option_is_refused_naming_the_one_meant() {
+    let zoxide = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins/zoxide.ral");
+    let file = format!(
+        "{}echo must-not-run\n{}",
+        link("_z", &zoxide),
+        plugins_source("[!{$_z[plugin] [`kye alt-z]}]")
+    );
+    let (_home, env) = home(&rc_source(&[]), &file);
+    let out = repl(&["-i"], &env, "");
+    for part in ["`kye", "`key", "no plugin was installed"] {
+        assert!(out.stderr.contains(part), "{part}: {out:?}");
+    }
+    assert!(!out.stdout.contains("must-not-run"), "{out:?}");
+}
+
+/// A relative `use` in the file is read against its own directory, not the
 /// working directory.
 #[test]
-fn a_relative_use_in_the_rc_anchors_at_the_rcs_directory() {
-    let (_home, env) = rc_home(&rc_listing(
-        &[(Path::new("plugins/greeter.ral"), "[:]")],
-        &[],
-    ));
+fn a_relative_use_anchors_at_the_plugins_files_directory() {
+    let (_home, env) = home(
+        &rc_source(&[]),
+        &listing(&[(Path::new("plugins/greeter.ral"), "[:]")]),
+    );
     let plugins = env[0].1.join("ral/plugins");
     std::fs::create_dir(&plugins).unwrap();
     module(
@@ -162,38 +188,91 @@ fn a_relative_use_in_the_rc_anchors_at_the_rcs_directory() {
     assert!(out.stdout.contains("hail-from-plugin"), "{out:?}");
 }
 
-/// A plugin runs while the rc's tail is evaluated, so its failure refuses the
-/// rc before any setting is committed.
+/// A plugin that fails while the file runs, and a command handler that the rc
+/// defines too, each cost the plugins alone.
 #[test]
-fn a_plugin_failing_at_run_time_refuses_the_rc() {
+fn a_plugins_file_refused_at_run_time_keeps_the_rc() {
     let dir = tempfile::tempdir().unwrap();
     let failing = dir.path().join("failing.ral");
     std::fs::write(&failing, "let plugin = { |_| fail plugin-boom }").unwrap();
-    let (_home, env) = rc_home(&rc_listing(
-        &[(&failing, "[:]")],
-        &[(
-            "theme",
-            r#"[value-prefix: `set "» ", value-color: `inherit]"#,
-        )],
-    ));
-    let out = repl(&["-i"], &env, "let n = 41\n$n\n");
-    assert!(
-        out.stderr.contains("plugin-boom") && out.stderr.contains("sourcing stopped"),
-        "{out:?}"
+    let clashing = module(
+        dir.path(),
+        "clashing",
+        "",
+        "[:, mine: { |args| echo theirs }]",
     );
-    assert!(
-        out.stdout.contains("=> 41"),
-        "the theme was committed: {out:?}"
-    );
+    let rc = rc_source(&[("handlers", "[:, mine: { |args| echo from-rc }]")]);
+    for (plugin, says) in [
+        (&failing, &["plugin-boom"][..]),
+        (&clashing, &["plugin 'clashing'", "mine"]),
+    ] {
+        let (_home, env) = home(&rc, &listing(&[(plugin, "[:]")]));
+        let out = repl(&["-i"], &env, "mine\n");
+        for part in says.iter().chain(&["no plugin was installed"]) {
+            assert!(out.stderr.contains(part), "{part}: {out:?}");
+        }
+        assert!(out.stdout.contains("from-rc"), "{out:?}");
+    }
 }
 
-/// The example rc applies as it stands, with ral's plugins where it says.
+/// A refused rc does not stop the plugins file from being read, `exit` in it
+/// ends the session, and `--norc` reads neither.
+#[test]
+fn the_plugins_file_is_read_beside_a_refused_rc_and_not_under_norc() {
+    let dir = tempfile::tempdir().unwrap();
+    let hail = module(dir.path(), "hail", "", "[:, hail: { |args| echo hailed }]");
+    let listed = listing(&[(&hail, "[:]")]);
+    let exiting = format!("exit 23\n{}", plugins_source("[]"));
+    for (args, rc, plugins, hailed, status) in [
+        (&["-i"][..], "return 1", &*listed, true, None),
+        (&["-i"], "", &exiting, false, Some(23)),
+        (&["-i", "--norc"], "", &listed, false, None),
+        (&["-i", "--norc"], "", &exiting, false, None),
+    ] {
+        let (_home, env) = home(rc, plugins);
+        let out = repl(args, &env, "echo alive\nhail\n");
+        assert_eq!(
+            out.stdout.contains("alive"),
+            status.is_none(),
+            "{args:?}: {out:?}"
+        );
+        assert_eq!(out.stdout.contains("hailed"), hailed, "{args:?}: {out:?}");
+        if let Some(status) = status {
+            assert_eq!(out.status, status, "{out:?}");
+        }
+    }
+}
+
+/// No plugins file is no plugins, and nothing is said or made.
+#[test]
+fn a_session_without_a_plugins_file_says_nothing_of_it() {
+    let (_home, env) = rc_home(&rc_source(&[]));
+    let out = output(ral_command().args(["-i"]).envs(env.iter().cloned()), "");
+    assert_eq!(diagnostics(&out.stderr), "");
+    assert!(!env[0].1.join("ral/plugins.ral").exists());
+}
+
+/// An rc that still lists plugins is told where they go.
+#[test]
+fn an_rc_with_a_plugins_key_is_told_of_the_plugins_file() {
+    let rc = rc_source(&[]).replace("return [", "return [\n    plugins: [],");
+    let (_home, env) = rc_home(&rc);
+    let out = repl(&["-i"], &env, "");
+    for part in ["plugins", "listed in `plugins.ral`, beside the rc"] {
+        assert!(out.stderr.contains(part), "{part}: {out:?}");
+    }
+}
+
+/// The example rc and the example plugins file apply as they stand, with ral's
+/// plugins where they say.
 #[cfg(unix)]
 #[test]
-fn the_example_rc_applies() {
+fn the_example_startup_files_apply() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let (_home, env) = rc_home(&std::fs::read_to_string(repo.join("docs/rc.example")).unwrap());
+    let read = |name| std::fs::read_to_string(repo.join("docs").join(name)).unwrap();
+    let (_home, env) = home(&read("rc.example"), &read("plugins.example.ral"));
     std::os::unix::fs::symlink(repo.join("plugins"), env[0].1.join("ral/plugins")).unwrap();
     let out = repl(&["-i"], &env, "");
     assert!(out.stdout.contains("ready"), "{out:?}");
+    assert!(!out.stderr.contains("plugins.ral"), "{out:?}");
 }

@@ -21,13 +21,13 @@ A module cache keyed by canonical path has no invalidation hook, so all it chang
 
 - **Every check reads and links the module again; every evaluation runs the linked body again.** There is no cache and no run-time file read. A thunk already checked keeps the IR it linked.
 - **A module is a closed unit linked statically:** one written path, linked when the importer is checked, checked and run under Σ alone, its refusals compile errors no `try` catches ([[design/modules|modules]], [[invariants/a-module-is-a-closed-unit|a-module-is-a-closed-unit]]).
-- **Hosts reach the same check through three entry points:** a closed unit that yields a value (profiles, exarch's config and net policy, the REPL theme); a session extension whose `let`s join the session (exarch's agent library); and a staged extension whose `let`s join only when the host accepts the result (the rc).
+- **Hosts reach the same check through three entry points:** a closed unit that yields a value (profiles, exarch's config and net policy, the REPL theme); a session extension whose `let`s join the session (exarch's agent library); and a staged extension whose `let`s join only when the host accepts the result (the rc; `plugins.ral`, whose `let`s are never published).
 
 ## Rejected
 
 - **A module cache** keyed by canonical path: it buys nothing in a shell and serves stale bindings in a REPL.
 - **A search path (`RAL_PATH`) or name-based module lookup:** which file a program loads would depend on the host's environment. The written path is the sole candidate.
-- **A plugin loader or plugin directory:** a plugin is a module the rc links by `use`.
+- **A plugin loader or plugin directory:** a plugin is a module `plugins.ral` links by `use`.
 
 ## Where
 

@@ -172,6 +172,11 @@ pub fn rc_source(overrides: &[(&str, &str)]) -> String {
     format!("return [\n{fields}\n]")
 }
 
+/// `plugins.ral` listing `list`.
+pub fn plugins_source(list: &str) -> String {
+    format!("return [plugins: {list}]")
+}
+
 /// Resolve a grant, including paths that do not yet exist.
 ///
 /// # Panics

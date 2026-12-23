@@ -1,29 +1,26 @@
 //! Everything of this binary that runs on a `Shell`: the engine definitions a
 //! session boots into (`repl` for the interactive session, `batch` for a
-//! script), the boot native, rc sourcing, the plugin installer, the `_ed-*`
-//! builtins and the external editor.
+//! script), the boot native, rc sourcing, `plugins.ral`, the `_ed-*` builtins
+//! and the external editor.
 //!
 //! The front-ends reach it only through [`ENGINE_DEFINITIONS`] and the protocol.
 
 mod boot;
 mod ed_builtins;
 mod external_editor;
-mod install;
+mod plugins;
 mod rc;
 
 #[cfg(test)]
-pub(crate) use {ed_builtins::ED_BUILTINS, rc::source::source_rc};
+pub(crate) use {ed_builtins::ED_BUILTINS, plugins::source_plugins, rc::source::source_rc};
 
 use crate::protocol::boot::{BATCH, BatchConfig, REPL};
 use ral_core::Runtime;
 use ral_core::data::datum::Datum as _;
 use ral_core::engine::EngineDefinition;
-use ral_core::err;
 use ral_core::error::Error;
-use ral_core::io::terminal;
 use ral_core::protocol::{EngineSpec, FreshSession};
 use ral_core::shell::boot::boot_runtime;
-use ral_core::shell::load::LoadError;
 
 pub(crate) static ENGINE_DEFINITIONS: [EngineDefinition; 2] = [
     EngineDefinition {
@@ -123,20 +120,6 @@ fn no_child_engines(
     Err(Error::new(ral_core::fact::Reason::State(Box::new(
         ral_core::fact::StateFailure::NoChildEngines,
     ))))
-}
-
-/// Print a failed load's report, then `ral: {what}: …` saying how far it got:
-/// skipped whole if it never compiled, which a compile report cannot say, or
-/// else `ran`, for a caller with that to say.
-fn report_failed_load(shell: &ral_core::Shell, what: &str, e: &LoadError, ran: Option<&str>) {
-    err!("{}", e.render(shell.sources(), shell.exit_hints()));
-    let why = match e {
-        LoadError::Compile { .. } => Some("skipped, since it does not compile"),
-        LoadError::Run(_) => ran,
-    };
-    if let Some(why) = why {
-        terminal::cmd_error("ral", &format!("{what}: {why}"));
-    }
 }
 
 #[cfg(test)]

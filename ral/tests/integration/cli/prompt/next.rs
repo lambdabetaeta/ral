@@ -1,15 +1,17 @@
 //! What a key's handler returns, and what a hook draws, on a pty.
 
 use super::{WAIT, paste, prompt, session, session_args};
+use crate::common::plugins_ral;
 use crate::common::pty::PtySession;
 use ral_core::io::ansi::BOLD_RED;
-use ral_core::test_helper::rc_source;
+use ral_core::test_helper::{plugins_source, rc_source};
 use tempfile::TempDir;
 
 /// A session whose one plugin, `p`, adds `adds`.
 fn adding(dir: &TempDir, adds: &str, overrides: &[(&str, &str)]) -> PtySession {
     let plugins = format!("[[name: p, adds: [{adds}]]]");
-    let mut keys = vec![("prompt", "`set { 'P> ' }"), ("plugins", plugins.as_str())];
+    plugins_ral(dir.path(), &plugins_source(&plugins));
+    let mut keys = vec![("prompt", "`set { 'P> ' }")];
     keys.extend_from_slice(overrides);
     session(dir, 80, &rc_source(&keys))
 }
@@ -249,7 +251,8 @@ fn a_session_that_withholds_the_editor_gives_no_plugin_the_line() {
     ]
     .join(", ");
     let plugins = format!("[[name: p, adds: [{adds}]]]");
-    let rc = rc_source(&[("prompt", "`set { 'P> ' }"), ("plugins", &plugins)]);
+    plugins_ral(dir.path(), &plugins_source(&plugins));
+    let rc = rc_source(&[("prompt", "`set { 'P> ' }")]);
     let mut session = session_args(&dir, 80, &rc, &[], &["--capabilities", "read-only.ral"]);
     session.send("hail\x18\x14");
     enter(&mut session, 2);

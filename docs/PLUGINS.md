@@ -20,15 +20,23 @@ let plugin = [name: status, adds: [
 ]]
 ```
 
-A plugin with options is a function to such a value:
+A plugin with options is a function to such a value. Its options are a list of
+tags, as `adds:` is, and it folds over them from its defaults:
 
 ```ral
-let plugin = { |options| [name: status, adds: [
-    `key [key: !{get $options key 'ctrl-x ctrl-s'}, guard: `always, handler: { |[line: l]|
-        [`run 'git status --short', `edit $l]
-    }],
-]] }
+let plugin = { |options|
+    let key = fold { |_ o| case $o [`key: { |k| $k }] } 'ctrl-x ctrl-s' $options
+    [name: status, adds: [
+        `key [key: $key, guard: `always, handler: { |[line: l]|
+            [`run 'git status --short', `edit $l]
+        }],
+    ]]
+}
 ```
+
+So `[]` gives the defaults, and `` [`key alt-s] `` another key. The `case` has
+an arm for each option and no other, so a misspelled one, or one the plugin
+does not take, is refused before anything runs.
 
 A plugin is ral source and nothing else. It registers nothing: it computes its
 list, and `ral` reads the list once, at startup. So the whole of it is checked
@@ -39,34 +47,36 @@ top-level name, imports included, with `_` (SPEC §10.3).
 
 ## 2 Listing it
 
-The rc links the module with `use` and lists the value in `plugins:`:
+Plugins are listed in a file of their own, `~/.config/ral/plugins.ral`. It links
+each module with `use` and returns the values in `plugins:`:
 
 ```ral
-let _shipped = use xdg:config/ral/plugins/shipped.ral
-let [plugin: _status] = use xdg:config/ral/status.ral
+let p = use plugins/shipped.ral
+let [plugin: _status] = use status.ral
 
-# in the rc's record:
-    plugins: [
-        $_shipped[autosuggestion],
-        !{$_shipped[zoxide] [:, key: alt-z]},
-        $_status,
-    ],
+return [plugins: [
+    $p[autosuggestion],
+    !{$p[zoxide] [`key alt-z]},
+    !{_status []},
+]]
 ```
 
 `!{…}` is a call written in a list; a plugin without options is listed bare.
 `shipped.ral` exports each plugin `ral` ships under its name. A folder of yours
-can have such a module too. A module that does not check is refused whole.
+can have such a module too. A module that does not check is refused whole. A
+path in `use` is read against the folder of the file that writes it.
 
 List order is precedence, for hooks and for keys. A list may be computed, as
 any ral value may. One plugin may be listed twice, say at two keys, unless its
 command handlers then clash.
 
+- The file is read after the rc, and sees its `let`s and `env:`. So an option
+  may use a value from the rc. Its own `let`s stay its own.
 - A wrong manifest is reported at its `plugins:` element: an unknown tag with
   the nearest one, a handler that does not fit its event, a binding without a
   guard. A type error in the plugin's own code is reported under the `use`.
-- A refusal refuses the rc: the shell starts with defaults.
-- A plugin's top level and its function run before the rc's `env:` applies, so
-  configure a plugin with options. Its handlers see `env:`.
+- A refusal refuses this file, and only it: no plugin is installed, `ral` says
+  so, and the rc stands. `--norc` skips both files.
 - A new plugin needs a new session.
 
 ## 3 The two rules
@@ -278,8 +288,8 @@ A plugin declares no authority: a field naming capabilities could not be held
 against its code, and would read as confinement. It may do what the code that
 runs it may do. Hooks and key handlers run under the session's grant
 (`--capabilities`, SPEC §15.3); command handlers under whatever `grant` encloses
-the line that names them. The rc and the plugins it links are trusted: they load
-before that ceiling applies.
+the line that names them. The rc, `plugins.ral` and the plugins it links are trusted:
+they load before that ceiling applies.
 
 The grants that matter here (SPEC §12.8):
 
@@ -313,7 +323,7 @@ let _confined = { |p| [...$p, adds: !{map { |a| case $a [
 ]} $p[adds]}] }
 ```
 
-List `!{_confined $_status}`. Change the `grant` to suit; it is written in the
+List `!{_confined !{_status []}}`. Change the `grant` to suit; it is written in the
 function because a grant is written, not passed. It confines what a handler
 does, not what it returns: a `run` line, or the line a `pre-exec` returns, runs
 under the session's grant, as if you had typed it.

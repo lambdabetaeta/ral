@@ -1,12 +1,15 @@
 # fzf-cd — ALT-C cds into the picked directory, as fzf's key-bindings.zsh
 # does: the line being typed is pushed, and comes back at the next prompt.
-# Reads $FZF_ALT_C_COMMAND and $FZF_ALT_C_OPTS.  Options: key (default alt-c).
+# Reads $FZF_ALT_C_COMMAND and $FZF_ALT_C_OPTS.  Options: `key k (default alt-c).
 
 let [pick: _pick, var: _var] = use 'lib/fzf.ral'
 
-let plugin = { |options| [name: fzf-cd, adds: [`key [
-    key: !{get $options key alt-c}, guard: `always, handler: { |[line: l]|
-        let dirs = _pick '--reverse --walker=dir,follow,hidden --scheme=path' "!{_var FZF_ALT_C_OPTS ''} +m" `walk !{_var FZF_ALT_C_COMMAND ''} []
-        flat-map { |d| [`run "cd !{ral-quote !{absolute-path $d}}", `edit $l] } $dirs
-    },
-]]] }
+let plugin = { |options|
+    let key = fold { |_ o| case $o [`key: { |k| $k }] } alt-c $options
+    [name: fzf-cd, adds: [`key [
+        key: $key, guard: `always, handler: { |[line: l]|
+            let dirs = _pick '--reverse --walker=dir,follow,hidden --scheme=path' "!{_var FZF_ALT_C_OPTS ''} +m" `walk !{_var FZF_ALT_C_COMMAND ''} []
+            flat-map { |d| [`run "cd !{ral-quote !{absolute-path $d}}", `edit $l] } $dirs
+        },
+    ]]]
+}

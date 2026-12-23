@@ -703,7 +703,8 @@ fn spelling(table: &Table) -> String {
     format!("[{fields}]")
 }
 
-/// The hint for `key:`, a list of `table`, given something else.
+/// The hint for `key:`, a list of `table`, or for an element, given something
+/// else.
 fn each_hint(key: &str, table: &Table, written: &str) -> String {
     format!(
         "`{key}:` is a list, each element a `{}`: write `[]` for none, or {written}",
@@ -1045,6 +1046,9 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
             offered,
             unit_ok,
         } => Some(options_not_written_hint(form, found, offered, *unit_ok)),
+        TypeErrorKind::UnknownKey { form, key, .. } if *form == "rc" && key == "plugins" => {
+            Some("plugins are listed in `plugins.ral`, beside the rc".into())
+        }
         TypeErrorKind::OptionsMissing { missing, blanks, .. } => {
             let defaults: Option<Vec<_>> = missing
                 .iter()
@@ -1861,8 +1865,14 @@ impl TypeError {
             return None;
         };
         let wanted = match self.reason {
-            Some(Reason::Each { table, .. }) => format!("a list of {}s", table.form),
-            Some(Reason::Declared(table)) => format!("the record `{}`", table.form),
+            Some(Reason::Each { table, .. })
+                if matches!(types[types.root()[0]].shape, ValShape::List(_)) =>
+            {
+                format!("a list of {}s", table.form)
+            }
+            Some(Reason::Each { table, .. } | Reason::Declared(table)) => {
+                format!("the record `{}`", table.form)
+            }
             _ => return None,
         };
         Some((wanted, describe(&types[types.root()[1]].shape)))

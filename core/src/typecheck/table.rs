@@ -24,6 +24,7 @@ pub enum Form {
     Within,
     Grant,
     Rc,
+    Plugins,
 }
 
 /// What a table holds one of its labels to.
@@ -309,16 +310,6 @@ static RC: Table = Table {
             reason: Some(Reason::Vocabulary(&SETTING_INT)),
         },
         Key {
-            label: "plugins",
-            holds: Holds::Each(
-                &manifest::MANIFEST,
-                "`let _shipped = use xdg:config/ral/plugins/shipped.ral` above the `return`, \
-                 then ``plugins: [!{$_shipped[zoxide] [:, key: alt-z]}]``",
-            ),
-            blank: Some("[]"),
-            reason: None,
-        },
-        Key {
             label: "startup",
             holds: Holds::At(|b| SETTING_BLOCK.ty(b)),
             blank: Some("`inherit"),
@@ -331,6 +322,19 @@ static RC: Table = Table {
             reason: None,
         },
     ],
+    total: true,
+};
+
+/// `plugins.ral`'s table, a file of its own so that a plugin's fault leaves the
+/// rc standing.
+static PLUGINS: Table = Table {
+    form: "plugins file",
+    keys: &[Key {
+        label: "plugins",
+        holds: Holds::Each(&manifest::MANIFEST, manifest::LISTING),
+        blank: Some("[]"),
+        reason: None,
+    }],
     total: true,
 };
 
@@ -418,6 +422,7 @@ pub fn declared(form: Form) -> &'static Table {
         Form::Within => &WITHIN,
         Form::Grant => &grant::GRANT,
         Form::Rc => &RC,
+        Form::Plugins => &PLUGINS,
     }
 }
 
@@ -467,11 +472,15 @@ fn refine(
     found: TyId,
     err: Box<UnifyError>,
 ) -> Clash {
-    let list = |u: &Unifier, ty| u.inspect_ty_head(ty) == Some(Head::List);
     match *why {
         Reason::Declared(table) => table_clash(u, table, declared, found, err),
-        // The element's table words a clash only beneath two lists.
-        Reason::Each { table, .. } if list(u, declared) && list(u, found) => {
+        // The table words a clash inside a list, or inside an element.
+        Reason::Each { table, .. }
+            if matches!(
+                (u.inspect_ty_head(declared), u.inspect_ty_head(found)),
+                (Some(Head::List), Some(Head::List)) | (Some(Head::Record), Some(Head::Record))
+            ) =>
+        {
             table_clash(u, table, declared, found, err)
         }
         Reason::Vocabulary(vocab) => vocab_clash(u, vocab, declared, found, err),
@@ -542,7 +551,7 @@ fn vocab_clash(
 #[cfg(test)]
 mod tests {
     use super::{Form, Holds, Key, Reason, Table, declared};
-    use crate::test_helper::{core_schemes, rc_source};
+    use crate::test_helper::{core_schemes, plugins_source, rc_source};
     use crate::ty::{Binders, Ty};
     use crate::typecheck::tests::{accepts, check, refuses};
     use crate::typecheck::{TypeErrorKind, Unit};
@@ -553,6 +562,10 @@ mod tests {
         Unit::Host(declared(Form::Rc))
     }
 
+    fn plugins_file() -> Unit {
+        Unit::Host(declared(Form::Plugins))
+    }
+
     /// Every table, nested ones included, each once.
     fn all_tables() -> Vec<&'static Table> {
         let mut seen: Vec<&'static Table> = Vec::new();
@@ -560,6 +573,7 @@ mod tests {
             declared(Form::Within),
             declared(Form::Grant),
             declared(Form::Rc),
+            declared(Form::Plugins),
         ];
         while let Some(table) = pending.pop() {
             if seen.iter().any(|t| std::ptr::eq(*t, table)) {
@@ -596,7 +610,7 @@ mod tests {
                 assert_eq!(key.blank, None, "{} {}", table.form, key.label);
             }
         }
-        for key in declared(Form::Rc).keys {
+        for key in (declared(Form::Rc).keys.iter()).chain(declared(Form::Plugins).keys) {
             assert!(key.blank.is_some(), "{}", key.label);
             let Holds::Table(table) = &key.holds else {
                 continue;
@@ -649,16 +663,16 @@ mod tests {
         crate::ty::closed_record(&fields)
     }
 
-    /// The reason the rc's type words its clash with `found` by.
-    fn rc_clash(found: impl FnOnce(&mut Binders) -> Ty) -> Reason {
+    /// The reason `table`'s type words its clash with `found` by.
+    fn clash_with(table: &'static Table, found: impl FnOnce(&mut Binders) -> Ty) -> Reason {
         let mut u = super::Unifier::new();
         let mut draw = |scheme: &crate::ty::Scheme| {
             let id = u.import_scheme(scheme);
             u.instantiate(id)
         };
-        let declared = draw(&Binders::close(|b| super::RC.ty(b)));
+        let declared = draw(&Binders::close(|b| table.ty(b)));
         let found = draw(&Binders::close(found));
-        super::unify_as(&mut u, &Reason::Declared(&super::RC), declared, found)
+        super::unify_as(&mut u, &Reason::Declared(table), declared, found)
             .expect_err("a clash")
             .1
     }
@@ -668,7 +682,7 @@ mod tests {
         use crate::ty::CompTy;
         let (rc, limits, hooks) = (&super::RC, &super::LIMITS, &super::manifest::ADDS);
 
-        let missing = rc_clash(|b| {
+        let missing = clash_with(rc, |b| {
             let partial = with_field(b, limits, "core-bytes", None);
             with_field(b, rc, "limits", Some(&partial))
         });
@@ -677,7 +691,7 @@ mod tests {
             "{missing:?}"
         );
 
-        let payload = rc_clash(|b| {
+        let payload = clash_with(&super::PLUGINS, |b| {
             let ill = Ty::thunk(CompTy::fun(Ty::int(), super::returning(b, Ty::unit())));
             let tags = (hooks.row)(b);
             let tags: Vec<_> = (tags.iter())
@@ -690,14 +704,14 @@ mod tests {
                 .collect();
             let hooks = Ty::list(crate::ty::closed_variant(&tags));
             let manifest = with_field(b, &super::manifest::MANIFEST, "adds", Some(&hooks));
-            with_field(b, rc, "plugins", Some(&Ty::list(manifest)))
+            with_field(b, &super::PLUGINS, "plugins", Some(&Ty::list(manifest)))
         });
         assert!(
             matches!(payload, Reason::Payload(v) if std::ptr::eq(v, hooks)),
             "{payload:?}"
         );
 
-        let labels = rc_clash(|b| with_field(b, rc, "bell", None));
+        let labels = clash_with(rc, |b| with_field(b, rc, "bell", None));
         assert!(
             matches!(labels, Reason::Declared(t) if std::ptr::eq(t, rc)),
             "{labels:?}"
@@ -768,20 +782,23 @@ mod tests {
         use crate::ir::{CompKind, Phrase};
         use crate::shell::runtime::Value;
         use crate::ty::Fixings;
-        for (returned, accepted, (refused, pointer), use_text) in [
+        for (unit, returned, accepted, (refused, pointer), use_text) in [
             (
+                rc_file(),
                 rc_source(&[("umask", "$d")]),
                 Value::variant("set", Some(Value::string("022"))),
                 (Value::int(5), ""),
                 "$d",
             ),
             (
+                rc_file(),
                 rc_source(&[("prompt", "`set { return $d }")]),
                 Value::string("> "),
                 (Value::int(5), ""),
                 "return $d",
             ),
             (
+                rc_file(),
                 rc_source(&[("env", "$d")]),
                 Value::map([("A".into(), Value::string("1"))]),
                 // An outer-map check alone would let this entry through.
@@ -789,14 +806,15 @@ mod tests {
                 "$d",
             ),
             (
-                rc_source(&[("plugins", "[[name: $d, adds: []]]")]),
+                plugins_file(),
+                plugins_source("[[name: $d, adds: []]]"),
                 Value::string("p"),
                 (Value::int(5), ""),
                 "$d",
             ),
         ] {
             let src = format!("let d = echo 5 | from-json; {returned}");
-            let top = check(rc_file(), core_schemes(), &src).unwrap();
+            let top = check(unit, core_schemes(), &src).unwrap();
             let Phrase::Define { comp, .. } = &top.phrases[0].item else {
                 panic!("definition")
             };
@@ -946,16 +964,21 @@ mod tests {
 
     #[test]
     fn a_plugins_value_that_is_no_list_is_worded_as_a_list() {
-        let rc = |list: &str| format!("let p = [:]\n{}", rc_source(&[("plugins", list)]));
-        const LIST: &str = "`plugins: [!{$_shipped[zoxide] [:, key: alt-z]}]`";
-        const RECORD: &str = "`plugin` is a record";
+        let file = |list: &str| format!("let p = [:]\n{}", plugins_source(list));
+        const LIST: &str = "`plugins: [!{$p[zoxide] [`key alt-z]}]`";
         refuses(
-            rc_file(),
+            plugins_file(),
             &[
-                (&rc("[:]"), "T0010", LIST, "[:]"),
-                (&rc("$p"), "T0010", LIST, "$p"),
-                (&rc("[zoxide: [:]]"), "T0010", LIST, "[zoxide: [:]]"),
-                (&rc("[[:]]"), "T0010", RECORD, "[:]"),
+                (&file("[:]"), "T0010", LIST, "[:]"),
+                (&file("$p"), "T0010", LIST, "$p"),
+                (&file("[zoxide: [:]]"), "T0010", LIST, "[zoxide: [:]]"),
+                (&file("[[:]]"), "T0010", LIST, "[:]"),
+                (
+                    &file("[{ [name: p, adds: []] }]"),
+                    "T0010",
+                    LIST,
+                    "{ [name: p, adds: []] }",
+                ),
             ],
         );
     }
@@ -975,16 +998,16 @@ mod tests {
             let manifests: Vec<_> = (handlers.iter())
                 .map(|handler| format!("[name: 'p', adds: [`chpwd {handler}]]"))
                 .collect();
-            let rc = rc_source(&[("plugins", &format!("[{}]", manifests.join(", ")))]);
-            format!("let twice = {{ |f| let _ = !$f; !$f }}\n{rc}")
+            let file = plugins_source(&format!("[{}]", manifests.join(", ")));
+            format!("let twice = {{ |f| let _ = !$f; !$f }}\n{file}")
         };
         let (clash, at) = (rc(&[writes, fixed]), format!("`chpwd {fixed}"));
         accepts(
-            rc_file(),
+            plugins_file(),
             &[&rc(&[writes]), &rc(&[fixed]), &rc(&[writes, fresh])],
         );
         for says in ["an event's handlers", REMEDY] {
-            refuses(rc_file(), &[(&clash, "T0011", says, &at)]);
+            refuses(plugins_file(), &[(&clash, "T0011", says, &at)]);
         }
     }
 }

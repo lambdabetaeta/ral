@@ -3,8 +3,9 @@
 
 use super::lifecycle::Screen;
 use super::{WAIT, prompt, session};
+use crate::common::plugins_ral;
 use crate::common::pty::PtySession;
-use ral_core::test_helper::rc_source;
+use ral_core::test_helper::{plugins_source, rc_source};
 use tempfile::TempDir;
 
 /// A session with `files` to complete and `plugins` loaded.
@@ -12,7 +13,8 @@ fn editing(dir: &TempDir, files: &[&str], plugins: &str) -> PtySession {
     for file in files {
         std::fs::write(dir.path().join(file), "").unwrap();
     }
-    let rc = rc_source(&[("prompt", "`set { 'P> ' }"), ("plugins", plugins)]);
+    plugins_ral(dir.path(), &plugins_source(plugins));
+    let rc = rc_source(&[("prompt", "`set { 'P> ' }")]);
     session(dir, 80, &rc)
 }
 

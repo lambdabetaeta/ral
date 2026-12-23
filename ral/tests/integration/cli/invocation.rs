@@ -3,8 +3,8 @@
 //! that are not text.  The unit tests in `ral/src/cli.rs` stop at the parsed
 //! `Mode`.
 
-use crate::common::{link, output, ral, ral_command, rc_home, repl, run_with_env};
-use ral_core::test_helper::rc_source;
+use crate::common::{link, output, plugins_ral, ral, ral_command, rc_home, repl, run_with_env};
+use ral_core::test_helper::{plugins_source, rc_source};
 
 /// `args` holds the positionals alone, flag-shaped ones forwarded rather than
 /// eaten, and a lone hyphen names a script like any other.
@@ -166,15 +166,14 @@ fn a_prompt_hooks_styled_text_takes_the_terminals_colour() {
     let path = dir.path().join("p.ral");
     let manifest = "[name: p, adds: [`prompt { |p| return \"Q[!{styled blue y}]$p\" }]]";
     std::fs::write(&path, format!("let plugin = {{ |_| {manifest} }}\n")).unwrap();
-    let rc = format!(
+    let rc = rc_source(&[("prompt", "`set { return \"P[!{styled red x}]\" }")]);
+    let (_home, mut env) = rc_home(&rc);
+    let file = format!(
         "{}{}",
         link("_p", &path),
-        rc_source(&[
-            ("prompt", "`set { return \"P[!{styled red x}]\" }"),
-            ("plugins", "[!{$_p[plugin] [:]}]"),
-        ])
+        plugins_source("[!{$_p[plugin] [:]}]")
     );
-    let (_home, mut env) = rc_home(&rc);
+    plugins_ral(&env[0].1, &file);
     env.push(("RAL_INTERACTIVE_MODE", "full".into()));
     for (no_color, prompt) in [
         ("", "Q[\x1b[0;34my\x1b[0m]P[\x1b[0;31mx\x1b[0m]"),

@@ -4,11 +4,7 @@
 # telnet, PIDs after kill, paths elsewhere.  Reads $FZF_COMPLETION_OPTS,
 # $FZF_COMPLETION_PATH_OPTS and $FZF_COMPLETION_DIR_OPTS.
 #
-# Options:
-#   trigger   the text before tab that asks for fzf.  Its default is
-#             $FZF_COMPLETION_TRIGGER from the environment ral started in,
-#             since a plugin loads before the rc's `env:` applies, else `**`;
-#             set it here to choose it from the rc.
+# Options: `trigger t, the text before tab that asks for fzf (default $FZF_COMPLETION_TRIGGER, else `**`).
 
 let [pick: _pick, var: _var] = use 'lib/fzf.ral'
 
@@ -68,7 +64,7 @@ let _by_cmd = [:,
 ]
 
 let plugin = { |options|
-    let trigger = get $options trigger !{get !{env} FZF_COMPLETION_TRIGGER '**'}
+    let trigger = fold { |_ o| case $o [`trigger: { |t| $t }] } !{get !{env} FZF_COMPLETION_TRIGGER '**'} $options
     let suffix = intercalate '' [!{re-replace-all '[.^$*+?()\[\]{}|\\]' '\$0' $trigger}, '$']
     [name: fzf-completion, adds: [`key [
         key: tab,

@@ -1,9 +1,9 @@
 //! The stock pickers on a pty, with argv and editor state observed off-screen.
 
 use super::{paste, prompt, session};
-use crate::common::{executable, link};
+use crate::common::{executable, link, plugins_ral};
 use ral_core::syntax::quote_word;
-use ral_core::test_helper::rc_source;
+use ral_core::test_helper::{plugins_source, rc_source};
 use std::fs;
 use std::path::Path;
 use tempfile::TempDir;
@@ -67,23 +67,25 @@ exit {status}
     let (name, options, key) = match widget {
         Widget::Completion(trigger) => (
             "fzf-completion",
-            format!("[:, trigger: {}]", quote_word(trigger)),
+            format!("[`trigger {}]", quote_word(trigger)),
             "\t",
         ),
-        Widget::Cd => ("fzf-cd", "[:]".to_owned(), "\x1bc"),
+        Widget::Cd => ("fzf-cd", "[]".to_owned(), "\x1bc"),
         // The observer has ctrl-t.
-        Widget::Files => ("fzf-files", "[:, key: alt-t]".to_owned(), "\x1bt"),
-        Widget::History => ("fzf-history", "[:]".to_owned(), "\x12"),
-        Widget::Zoxide => ("zoxide", "[:]".to_owned(), "\x1bz"),
+        Widget::Files => ("fzf-files", "[`key alt-t]".to_owned(), "\x1bt"),
+        Widget::History => ("fzf-history", "[]".to_owned(), "\x12"),
+        Widget::Zoxide => ("zoxide", "[]".to_owned(), "\x1bz"),
     };
     let stock = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../plugins/{name}.ral"));
     let plugins = format!("[!{{$_stock[plugin] {options}}}, !{{$_observer[plugin] [:]}}]");
-    let rc = format!(
+    let file = format!(
         "{}{}{}",
         link("_stock", &stock),
         link("_observer", &observer),
-        rc_source(&[("prompt", "`set { 'P> ' }"), ("plugins", &plugins)])
+        plugins_source(&plugins)
     );
+    plugins_ral(dir.path(), &file);
+    let rc = rc_source(&[("prompt", "`set { 'P> ' }")]);
     let mut pty = session(dir, 80, &rc);
     let (left, right) = input.split_once('▮').unwrap();
     paste(&mut pty, &format!("{left}{right}"));

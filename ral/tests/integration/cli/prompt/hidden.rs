@@ -1,8 +1,9 @@
 //! The line editor sends the terminal no character it would act on.
 
 use super::{WAIT, prompt, session, session_with};
+use crate::common::plugins_ral;
 use crate::common::pty::PtySession;
-use ral_core::test_helper::rc_source;
+use ral_core::test_helper::{plugins_source, rc_source};
 use tempfile::TempDir;
 
 #[track_caller]
@@ -64,7 +65,8 @@ fn without_colour_no_colour_is_sent_and_hidden_characters_stay_out() {
     remember(&dir, "echo r\x1bQs\u{9b}t\u{202e}u");
     let plugin = "[[name: p, adds: [`buffer-change { |_| \
                   [`ghost 'GHOST', `paint [start: 0, end: 4, style: `comment]] }]]]";
-    let rc = rc_source(&[("prompt", "`set { \"\\e[31mP> \" }"), ("plugins", plugin)]);
+    plugins_ral(dir.path(), &plugins_source(plugin));
+    let rc = rc_source(&[("prompt", "`set { \"\\e[31mP> \" }")]);
     let mut session = session_with(&dir, 80, &rc, &[("NO_COLOR", "1")]);
     prompt(&mut session, 1);
     session.send("\x1b[A");

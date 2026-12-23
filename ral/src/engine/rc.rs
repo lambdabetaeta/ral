@@ -1,15 +1,13 @@
 //! RC file discovery, parsing, and application.
 //!
-//! An rc file ends in a value of the rc's type, a record of all twelve keys
+//! An rc file ends in a value of the rc's type, a record of all eleven keys
 //! (SPEC §15.3), so every shape is guaranteed.  [`RcPlan::decode`] checks the
 //! domains the type cannot, and the installation gates.
 //!
-//! The rc is a plan, judged whole, then committed: `decode`, and
-//! `add_plugins` over the `plugins:` manifests, make every fallible judgement
-//! reading the shell only, so a refused rc has changed nothing; `apply` then
-//! commits it.  All of it runs engine-side, inside the boot hook; the host is
-//! told only the [`RcSettings`] its frontend needs, the plugins' hooks among
-//! them.
+//! The rc is a plan, judged whole, then committed: `decode` makes every
+//! fallible judgement reading the shell only, so a refused rc has changed
+//! nothing; `apply` then commits it.  All of it runs engine-side, inside the
+//! boot hook; the host is told only the [`RcSettings`] its frontend needs.
 
 pub(super) mod source;
 
@@ -29,7 +27,7 @@ use crate::protocol::{PROMPT_HOOK, STARTUP_HOOK};
 // ── Default RC skeleton ──────────────────────────────────────────────────
 
 const DEFAULT_RC: &str = "\
-# ~/.config/ral/rc: ral shell configuration
+# ~/.config/ral/rc: ral shell configuration; plugins.ral beside it lists plugins
 # Write every key. `inherit keeps the current value; `set v replaces it.
 return [
     umask: `inherit, # Set octal permission bits, e.g. `set '022'.
@@ -41,7 +39,6 @@ return [
     bell: false, # Ring on readline errors.
     surface: readline, # readline or minimal; the command-line flag wins.
     recursion-limit: `inherit, # Set a positive machine-frame limit.
-    plugins: [], # Manifests: let [plugin: _p] = use xdg:config/ral/plugins/p.ral above, then [!{_p [:]}].
     startup: `inherit, # Set a block to run once before the first prompt.
     theme: [value-prefix: `inherit, value-color: `inherit], # Set text and a colour name or none.
 ]
@@ -73,18 +70,18 @@ fn decode_setting(value: &Value) -> Option<&Value> {
 /// is not the session, before committing anything.
 #[derive(Default)]
 pub(crate) struct RcPlan {
-    pub(super) settings: RcSettings,
+    settings: RcSettings,
     stack_limit: Option<usize>,
     #[cfg(unix)]
     umask: Option<rustix::fs::Mode>,
     child_limits: ral_core::process::ChildLimits,
     env: EnvVars,
-    pub(super) handlers: Vec<HandlerEntry>,
-    pub(super) hooks: Vec<(HookName, Hook)>,
+    handlers: Vec<HandlerEntry>,
+    hooks: Vec<(HookName, Hook)>,
 }
 
 impl RcPlan {
-    /// Judge the settings; the `plugins:` manifests are [`Self::add_plugins`]'s.
+    /// Judge the settings.
     pub(crate) fn decode(pairs: MapRef<'_>) -> Result<Self, String> {
         let mut plan = Self::default();
         for (key, value) in pairs.iter() {
@@ -106,7 +103,6 @@ impl RcPlan {
                         .read_env("rc")
                         .map_err(|e| not_applied(e.describe()))?;
                 }
-                ("plugins", _) => {}
                 ("theme", View::Map(m)) => {
                     plan.settings.theme = decode_theme(m).map_err(refuse)?;
                 }

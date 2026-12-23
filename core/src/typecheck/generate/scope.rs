@@ -245,19 +245,17 @@ impl Generator {
         why: &Reason,
         owed: &mut Vec<Owed>,
     ) -> Val {
-        match value {
-            Val::Record(_) | Val::Unit if let &Reason::Declared(table) = why => {
-                self.written_options(value, table, Some(declared))
-            }
-            Val::List(entries) if let Some(elem) = self.u.inspect_list(declared) => {
-                // A list of tables words each element's clash by its table.
-                let each = match *why {
-                    Reason::Each { table, .. } => Reason::Declared(table),
-                    _ => why.clone(),
-                };
+        let elem = self.u.inspect_list(declared);
+        match (value, why) {
+            // An element of a list of tables is a table.
+            (
+                Val::Record(_) | Val::Unit,
+                &(Reason::Declared(table) | Reason::Each { table, .. }),
+            ) if elem.is_none() => self.written_options(value, table, Some(declared)),
+            (Val::List(entries), _) if let Some(elem) = elem => {
                 Val::list(entries.iter().map(|entry| {
                     let node = self.with_span(entry.span, |this| {
-                        this.check_val(&entry.item, entry.span, elem, &each, owed)
+                        this.check_val(&entry.item, entry.span, elem, why, owed)
                     });
                     Spanned::with_span(entry.span, node)
                 }))
@@ -380,7 +378,7 @@ impl Generator {
 mod tests {
     use super::*;
     use crate::source::FileId;
-    use crate::test_helper::{core_schemes, rc_source};
+    use crate::test_helper::{core_schemes, plugins_source, rc_source};
     use crate::ty::Ty;
     use crate::typecheck::Unit;
     use crate::typecheck::tests::{accepts, check, refuses};
@@ -642,18 +640,18 @@ mod tests {
     fn a_plugin_list_is_blamed_at_the_element_it_writes() {
         let good = "[name: 'a', adds: []]";
         let short = "[name: 'b']";
-        let rc = |list: &str| rc_source(&[("plugins", list)]);
+        let rc = |list: &str| plugins_source(list);
         let spread = format!("let bads = [{short}]\n{}", rc("[...$bads]"));
         let blank = "adds: []";
         refuses(
-            rc_file(),
+            Unit::Host(declared(Form::Plugins)),
             &[
                 (&rc(&format!("[{good}, {short}]")), "T0081", blank, short),
                 (&spread, "T0021", blank, "[...$bads]"),
             ],
         );
         accepts(
-            rc_file(),
+            Unit::Host(declared(Form::Plugins)),
             &[&format!(
                 "let good = [{good}]\n{}",
                 rc(&format!("[...$good, {good}]"))

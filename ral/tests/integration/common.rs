@@ -202,6 +202,12 @@ pub fn rc_home(rc: &str) -> (tempfile::TempDir, Vec<(&'static str, PathBuf)>) {
     (dir, vec![("XDG_CONFIG_HOME", config), ("HOME", home)])
 }
 
+/// Write `source` as `plugins.ral` under the config directory `config`.
+pub fn plugins_ral(config: &Path, source: &str) {
+    std::fs::create_dir_all(config.join("ral")).unwrap();
+    std::fs::write(config.join("ral").join("plugins.ral"), source).unwrap();
+}
+
 /// The rc phrase linking the module at `path` as `name`.
 pub fn link(name: &str, path: &Path) -> String {
     let path = ral_core::path::shown(path);

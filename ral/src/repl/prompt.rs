@@ -102,6 +102,7 @@ mod tests {
     use super::*;
     use crate::testkit::{booted, dressed};
     use ral_core::shell::runtime::HookEvent;
+    use ral_core::test_helper::plugins_source;
 
     #[test]
     fn strips_sgr_sequences_from_prompt_width() {
@@ -117,7 +118,7 @@ mod tests {
             "{lets}\n{}",
             ral_core::test_helper::rc_source(&[("prompt", &prompt)])
         );
-        let (t, host, _) = booted(&rc);
+        let (t, host, _) = booted(&rc, &plugins_source("[]"));
         render(&t, &host, true).styled
     }
 
@@ -156,7 +157,10 @@ mod tests {
 
     #[test]
     fn an_unset_prompt_renders_the_default_without_a_dispatch() {
-        let (t, host, _) = booted(&ral_core::test_helper::rc_source(&[]));
+        let (t, host, _) = booted(
+            &ral_core::test_helper::rc_source(&[]),
+            &plugins_source("[]"),
+        );
         assert_eq!(
             compose(&t, &host, false),
             (DEFAULT_PROMPT.to_string(), vec![])

@@ -74,7 +74,7 @@ pub enum Reason {
     /// worded here (`table_clash`).
     Declared(&'static Table),
     /// `key`, held to a list of a total table's type, against a value that is
-    /// no list; `written` is how to write one.
+    /// no list, or an element that is no record; `written` is how to write one.
     Each {
         key: &'static str,
         table: &'static Table,

@@ -2,8 +2,8 @@
 //! incomplete input, and accepting a key plugin's selection.
 
 use super::{WAIT, paste, prompt, session};
-use crate::common::{executable, link};
-use ral_core::test_helper::rc_source;
+use crate::common::{executable, link, plugins_ral};
+use ral_core::test_helper::{plugins_source, rc_source};
 use std::path::Path;
 use tempfile::TempDir;
 use unicode_width::UnicodeWidthStr;
@@ -134,15 +134,16 @@ fn plugin_reedit_erases_the_old_drawing_but_not_previous_output() {
         "#,
         )
         .unwrap();
-        let rc = format!(
+        let file = format!(
             "{}{}",
             link("_reedit", &dir.path().join("reedit.ral")),
-            rc_source(&[
-                ("prompt", "`set { 'P> ' }"),
-                ("startup", "`set { echo KEEP }"),
-                ("plugins", "[!{$_reedit[plugin] [:]}]"),
-            ])
+            plugins_source("[!{$_reedit[plugin] [:]}]")
         );
+        plugins_ral(dir.path(), &file);
+        let rc = rc_source(&[
+            ("prompt", "`set { 'P> ' }"),
+            ("startup", "`set { echo KEEP }"),
+        ]);
         let mut session = session(&dir, COLS, &rc);
         paste(&mut session, &buffer);
         session.send([20]);
@@ -166,7 +167,8 @@ fn a_key_that_sets_and_accepts_a_line_shows_the_line_that_runs() {
     let plugin = "[[name: p, adds: [`key [key: 'ctrl-t', \
                   guard: `always, handler: { |_| \
                   [`run 'echo ran'] }]]]]";
-    let rc = rc_source(&[("prompt", "`set { 'P> ' }"), ("plugins", plugin)]);
+    plugins_ral(dir.path(), &plugins_source(plugin));
+    let rc = rc_source(&[("prompt", "`set { 'P> ' }")]);
     let mut session = session(&dir, 80, &rc);
     paste(&mut session, "echo typed");
     session.send([20]);
@@ -219,14 +221,13 @@ fn stock_zoxide_key_accepts_a_crlf_selector_path() {
         ),
     );
     let stock = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins/zoxide.ral");
-    let rc = format!(
+    let file = format!(
         "{}{}",
         link("_zoxide", &stock),
-        rc_source(&[
-            ("prompt", "`set { 'P> ' }"),
-            ("plugins", "[!{$_zoxide[plugin] [:]}]"),
-        ])
+        plugins_source("[!{$_zoxide[plugin] []}]")
     );
+    plugins_ral(dir.path(), &file);
+    let rc = rc_source(&[("prompt", "`set { 'P> ' }")]);
     let mut session = session(&dir, 80, &rc);
     session.send("\x1bz");
     prompt(&mut session, 2);

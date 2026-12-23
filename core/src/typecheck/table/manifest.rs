@@ -1,5 +1,5 @@
-//! The plugin manifest, a total table used as the type of the rc's
-//! `plugins:` elements, and the vocabulary of what a plugin adds.  The hook
+//! The plugin manifest, a total table used as the type of the elements of
+//! `plugins.ral`'s list, and the vocabulary of what a plugin adds.  The hook
 //! events, their payloads and results, and a keybinding's guard are the
 //! host's, so a handler is checked against what the dispatcher passes it and
 //! reads back.
@@ -9,6 +9,10 @@ use crate::fact::{Guard, HookPayload, KeyPress, Vocabulary, hook_events};
 use crate::ty::{Binders, CompTy, Ty, Typed, closed_record};
 use crate::typecheck::builtins::handlers_ty;
 use crate::typecheck::error::{Collection, Reason};
+
+/// How a plugin with options is listed, in `plugins.ral`.
+pub(super) const LISTING: &str = "`let p = use plugins/shipped.ral` above the `return`, then \
+    ``plugins: [!{$p[zoxide] [`key alt-z]}]``";
 
 pub(super) static MANIFEST: Table = Table {
     form: "plugin",
@@ -65,14 +69,14 @@ hook_events!(adds);
 #[cfg(test)]
 mod tests {
     use super::{ADDS, MANIFEST};
-    use crate::test_helper::rc_source;
+    use crate::test_helper::plugins_source;
     use crate::typecheck::Unit;
     use crate::typecheck::table::{Form, declared};
     use crate::typecheck::tests::{accepts, refuses};
 
-    /// An rc whose one plugin adds `adds`.
-    fn rc(adds: &str) -> String {
-        rc_source(&[("plugins", &format!("[[name: 'p', adds: {adds}]]"))])
+    /// A file whose one plugin adds `adds`.
+    fn listing(adds: &str) -> String {
+        plugins_source(&format!("[[name: 'p', adds: {adds}]]"))
     }
 
     #[test]
@@ -88,61 +92,63 @@ mod tests {
 
     #[test]
     fn an_entry_is_held_to_its_payload_and_result() {
-        let file = Unit::Host(declared(Form::Rc));
+        let file = Unit::Host(declared(Form::Plugins));
         let payload = ADDS.payload;
         refuses(
             file,
             &[
                 (
-                    &rc("[`post-exec { |ev| echo $ev[stauts] }]"),
+                    &listing("[`post-exec { |ev| echo $ev[stauts] }]"),
                     "T0020",
                     "stauts",
                     "`post-exec { |ev| echo $ev[stauts] }",
                 ),
                 (
-                    &rc("[`post-exec { |a b| echo }]"),
+                    &listing("[`post-exec { |a b| echo }]"),
                     "T0011",
                     payload,
                     "`post-exec { |a b| echo }",
                 ),
                 (
-                    &rc("[`pre-exec { |ev| echo $ev[src] }]"),
+                    &listing("[`pre-exec { |ev| echo $ev[src] }]"),
                     "T0011",
                     payload,
                     "`pre-exec { |ev| echo $ev[src] }",
                 ),
                 (
-                    &rc("[`post-exce { |ev| echo }]"),
+                    &listing("[`post-exce { |ev| echo }]"),
                     "T0020",
                     "did you mean `` `post-exec ``?",
                     "`post-exce { |ev| echo }",
                 ),
                 (
-                    &rc("[`key [key: alt-q, handler: { |e| [] }]]"),
+                    &listing("[`key [key: alt-q, handler: { |e| [] }]]"),
                     "T0021",
                     "every binding states its guard",
                     "`key [key: alt-q, handler: { |e| [] }]",
                 ),
                 (
-                    &rc("[`key [key: alt-q, guard: `always, handler: { |e| 1 }]]"),
+                    &listing("[`key [key: alt-q, guard: `always, handler: { |e| 1 }]]"),
                     "T0011",
                     "what the session does next",
                     "`key [key: alt-q, guard: `always, handler: { |e| 1 }]",
                 ),
                 (
-                    &rc("[`handlers [:, x: { |a| return 1 }]]"),
+                    &listing("[`handlers [:, x: { |a| return 1 }]]"),
                     "T0011",
                     "a handler stands in for a command",
                     "`handlers [:, x: { |a| return 1 }]",
                 ),
                 (
-                    &rc("[`handlers [x: { |a| echo }]]"),
+                    &listing("[`handlers [x: { |a| echo }]]"),
                     "T0010",
                     "`handlers:` is a map",
                     "`handlers [x: { |a| echo }]",
                 ),
                 (
-                    &rc("[`buffer-change { |_| [`paint [start: 0, end: 1, style: `coment]] }]"),
+                    &listing(
+                        "[`buffer-change { |_| [`paint [start: 0, end: 1, style: `coment]] }]",
+                    ),
                     "T0020",
                     "comment",
                     "`buffer-change { |_| [`paint [start: 0, end: 1, style: `coment]] }",
@@ -151,7 +157,7 @@ mod tests {
         );
         accepts(
             file,
-            &[&rc(
+            &[&listing(
                 "[`post-exec { |ev| echo $ev[src] $[$ev[status] + 1] }, `pre-exec { |ev| return $ev[src] }, \
                  `handlers [:, x: { |a| echo }], `key [key: a, guard: `when '\\S$', handler: { |p| [`say \"$p[key] $p[mode] $p[keymap]\", `edit [...$p[line], left: 'x']] }]]",
             )],
@@ -160,8 +166,8 @@ mod tests {
 
     #[test]
     fn a_manifest_is_checked_key_by_key() {
-        let file = Unit::Host(declared(Form::Rc));
-        let manifest = |fields: &str| rc_source(&[("plugins", &format!("[[{fields}]]"))]);
+        let file = Unit::Host(declared(Form::Plugins));
+        let manifest = |fields: &str| plugins_source(&format!("[[{fields}]]"));
         refuses(
             file,
             &[

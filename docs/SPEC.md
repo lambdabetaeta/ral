@@ -1386,7 +1386,7 @@ bind a function with `let`. Handled names inform diagnostics, not typing.
 
 ral checks a handler's arity, which is its type and not its spelling,
 statically: in `within` and the rc's `handlers:` where it is written, and in a
-manifest at the rc's `plugins:` element that receives it (§15.5). A written
+manifest at the `plugins:` element that receives it (§15.5). A written
 `within` map entry is also checked as an arm standing in for the head it names
 (§9.4). A handler for `echo`, for example, stands in for a command, so its
 value is its output.
@@ -2655,7 +2655,7 @@ The number of parameters is the arm's type, not its spelling: with
 `let forward = { |tool args| echo $tool ...$args }`, `{ forward 'git' }` is an
 arm, while `{ echo hi }` and `{ |a b| … }` are not. Every handler is checked
 statically: `within`'s named handlers and catch-all and the rc's `handlers:`
-where they are written, and a manifest's handlers at the rc's `plugins:`
+where they are written, and a manifest's handlers at the `plugins:`
 element that receives the manifest (§15.5). Installation performs neither
 check: it trusts them and refuses only a value that is not a block.
 
@@ -2946,7 +2946,8 @@ the POSIX login profiles (§16.4). The rc ends in a value of the rc's type
 (§15.3), checked before it runs. Its `let`s join the session only when the rc
 is applied; effects completed before a runtime failure or `exit` are not
 rolled back. Applied rc bindings, handlers, environment configuration, hooks,
-and startup behavior belong to the session.
+and startup behavior belong to the session. `plugins.ral` is read after the rc
+and under the same switch (§15.5).
 
 ## 11. Concurrency and process lifetime
 
@@ -5058,7 +5059,7 @@ more names before user code is typechecked; those names then appear in that
 shell's `help` and `explain` output.
 
 The ral command-line host provides `watch`. Its interactive form also supplies
-private editor builtins. Plugins load only from rc during startup and may install
+private editor builtins. Plugins load only from `plugins.ral` during startup and may install
 validated handlers, hooks, and keybindings; those are session
 extensions, not portable standard names.
 
@@ -5200,16 +5201,17 @@ Every interactive session then reads the first existing RC file:
 2. `~/.ralrc`
 
 If neither exists, ral attempts to create a documented skeleton at the first
-available location. `--norc`, also accepted as `--noprofile`, skips both login
-environment adoption and the RC file.
+available location. `<config>/ral/plugins.ral`, the plugins file (§15.5), is
+read after the RC file if it exists. `--norc`, also accepted as `--noprofile`,
+skips login environment adoption, the RC file and the plugins file.
 
-**Host files.** The rc and a capability profile (§12.12) are host files: each
-ends in a value of its declared table. A declared table is a closed keyset,
+**Host files.** The rc, the plugins file (§15.5) and a capability profile
+(§12.12) are host files: each ends in a value of its declared table. A declared table is a closed keyset,
 and it is total or partial:
 
 - A **total** table has every key present. It is a closed record type, so a
-  value of it may be computed. The rc, its `limits:` and `theme:`, and the
-  plugin manifest (§15.5) are total.
+  value of it may be computed. The rc, its `limits:` and `theme:`, the plugins
+  file, and the plugin manifest (§15.5) are total.
 - A **partial** table makes every key optional, its absence meaningful to the
   form that reads it. It has no type, so it is written. `within`'s and
   `grant`'s options are partial, and so are `grant`'s `exec:` and `fs:`.
@@ -5272,8 +5274,8 @@ rule: `handlers:` (command names) and `env:` (variable names). A list written
 at a key is checked element by element against the key's element type, so a
 clash is reported at its element and worded by the key: a grant's `allow:`, a
 manifest's `adds:`. A list with a spread is computed: it
-meets the key's type whole, at the list. `plugins:` is a list of manifests
-(§15.5).
+meets the key's type whole, at the list. The plugins file's `plugins:` is a
+list of manifests (§15.5).
 
 All these checks precede execution. Field types are ordinary uses during
 inference: they may reach decoder admission sites before end-of-unit sealing
@@ -5282,7 +5284,7 @@ domain checks a type cannot state; every shape and keyset is the type's.
 Grant's decoder also handles grants received as data and keeps its runtime
 shape and keyset checks.
 
-**The rc is total.** Its type is the closed record of the twelve keys below,
+**The rc is total.** Its type is the closed record of the eleven keys below,
 and `limits:` and `theme:` are total nested tables. There are no hidden
 defaults: the skeleton writes every key at its empty value.
 
@@ -5303,7 +5305,6 @@ keeps what ral or the system already has; `` `set v `` overrides it.
 | `bell` | `false` | `Bool`: enable or disable the audible line-editor bell. |
 | `surface` | `readline` | `String`: `minimal` or `readline`. |
 | `recursion-limit` | `` `inherit `` | `Setting(Int)`: keep `--recursion-limit`, else `DEFAULT_STACK_LIMIT` (`100000`), or set a positive function-call recursion limit. |
-| `plugins` | `[]` | `[Manifest]`: the plugins' manifests (§15.5), installed before the first prompt. |
 | `startup` | `` `inherit `` | `Setting(Block)`: no startup block, or `` `set { … } `` to run a block once after the configuration is applied. |
 | `theme` | `` [value-prefix: `inherit, value-color: `inherit] `` | Both keys are `Setting(String)`: keep `"=> "` and yellow respectively, or set a prefix and a colour (`black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, or `none`). |
 
@@ -5319,12 +5320,11 @@ base prompt is itself a host-made thunk, not a declared native. Windows
 accepts `` umask: `inherit `` and an all-`` `inherit `` `limits:`, refusing
 only actual settings.
 Top-level `let`s above the `return` install session bindings with their checked,
-generalised schemes. They are published once every setting and manifest is
-accepted; an rc that fails or is refused publishes none. For example, a complete rc can choose:
+generalised schemes. They are published once every setting is accepted; an rc
+that fails or is refused publishes none. For example, a complete rc can choose:
 
 ```ral
 let work = '/srv/work'
-let [plugin: _zoxide] = use xdg:config/ral/plugins/zoxide.ral
 return [
     umask: `inherit,
     limits: [open-files: `inherit, core-bytes: `inherit, stack-bytes: `inherit],
@@ -5335,7 +5335,6 @@ return [
     bell: false,
     surface: readline,
     recursion-limit: `set 1024,
-    plugins: [!{_zoxide [:, key: alt-z]}],
     startup: `set { echo 'ready' },
     theme: [value-prefix: `set '⇒ ', value-color: `set cyan],
 ]
@@ -5354,13 +5353,12 @@ are captured, so they never reach the terminal. A failing prompt is reported
 and falls back to `❯ `. Plugin `prompt` hooks then transform the base prompt
 in list order (§15.6).
 
-The rc is judged whole before any setting or plugin is committed: it is
-evaluated, its settings are decoded, and its plugins' manifests are judged
-(§15.5); only then are the settings and the plugins committed. Parse,
-type, read, and runtime failures in a startup file, and a refused setting or
-manifest, are reported without preventing the interactive shell from
-starting: a refused rc commits no setting and no plugin, and the shell starts
-with defaults. `exit` ends the session with its status.
+The rc is judged whole before any setting is committed: it is evaluated and
+its settings are decoded; only then are they committed. Parse, type, read, and
+runtime failures in a startup file, and a refused setting or manifest, are
+reported without preventing the interactive shell from starting: a refused rc
+commits no setting, and the shell starts with defaults. `exit` ends the
+session with its status.
 
 RC evaluation is trusted session bootstrap. Command-line
 `--recursion-limit`, `--surface`, and capability profiles are applied
@@ -5390,7 +5388,7 @@ A plugin is a module (§10.3). By convention it exports `plugin`, a function
 from its options to its manifest, or, where it takes no options, the manifest
 itself, and every other top-level name begins with `_`, its imports' included,
 so `plugin` is its one export. Nothing enforces the convention: ral knows plugins
-only through the manifest's type, the hook events, and the rc's `plugins:`.
+only through the manifest's type, the hook events, and the plugins file.
 
 ```ral
 # hello.ral
@@ -5398,18 +5396,21 @@ let _change = { |[line: [left: l]]|
     if $[$l == ''] { [] } else { [`ghost ' …'] }
 }
 
-let plugin = { |options| [
-    name: hello,
-    adds: [
-        `handlers [:, hi: { |args| echo 'hello' ...$args }],
-        `buffer-change $_change,
-        `key [
-            key: !{get $options key ctrl-t},
-            guard: `always,
-            handler: { |[line: l]| [`edit [...$l, left: "$l[left]hello"]] },
+let plugin = { |options|
+    let key = fold { |_ o| case $o [`key: { |k| $k }] } ctrl-t $options
+    [
+        name: hello,
+        adds: [
+            `handlers [:, hi: { |args| echo 'hello' ...$args }],
+            `buffer-change $_change,
+            `key [
+                key: $key,
+                guard: `always,
+                handler: { |[line: l]| [`edit [...$l, left: "$l[left]hello"]] },
+            ],
         ],
-    ],
-] }
+    ]
+}
 ```
 
 The manifest is a total table (§15.3), so its type is:
@@ -5442,31 +5443,32 @@ free, because one instance of the type serves every element of `plugins:`: if
 a hook's result were free, two plugins valid alone could clash when listed
 together.
 
-**The rc links a plugin by `use` and lists its manifest.** `plugins:` holds
-`[Manifest]`, and a plugin is configured by applying its function:
+**The plugins file lists them.** `<config>/ral/plugins.ral` is a host file of
+one key, `plugins`, a `[Manifest]` (§15.3). It links each plugin by `use` and
+configures it by applying its function:
 
 ```ral
-let _shipped = use xdg:config/ral/plugins/shipped.ral
+let p = use plugins/shipped.ral
 let [plugin: _hello] = use 'plugins/hello.ral'
-return [
-    …,
-    plugins: [
-        !{$_shipped[zoxide] [:, key: alt-z]},
-        $_shipped[autosuggestion],
-        !{_hello [:]},
-    ],
-    …,
-]
+return [plugins: [
+    !{$p[zoxide] [`key alt-z]},
+    $p[autosuggestion],
+    !{_hello []},
+]]
 ```
 
 `shipped.ral` is an ordinary module beside the plugins ral ships, exporting
 each one's `plugin` under the plugin's name. ral itself knows nothing of it.
 
+The file is read after the rc is applied, so it sees the rc's `let`s and
+`env:`. It is checked against the session and its own `let`s stay its own.
+Absent, it means no plugins, and ral neither creates it nor says anything.
+`--norc` skips it with the rc; a refused rc does not.
+
 Resolution, the check-time grant, cycles, depth, and module errors are
-`use`'s (§10.3, §10.4). A relative path is read against the rc's directory,
-which differs between `~/.ralrc` and `<config>/ral/rc`; an `xdg:` path does
-not. A `_` name stays out of `help`. A computed or conditional list is
-ordinary rc code.
+`use`'s (§10.3, §10.4). A relative path is read against the file's directory,
+`<config>/ral`. A `_` name stays out of `help`. A computed or conditional list
+is ordinary ral.
 
 A written `plugins:` list without a spread is checked element by element
 (§15.3) against one instance of the manifest's type, so a wrong manifest is
@@ -5478,38 +5480,38 @@ missing key with its empty value, and an unknown key or tag with the nearest
 one. A `plugins:` value or element of the wrong shape is named by what it is,
 as in `expected a list of plugins, got a record`.
 
-**Options are typed by application.** A plugin's parameter type is whatever
-its function infers, and the rc's application holds the options to it. A
-plugin that reads `get $options key ctrl-t` takes a map, so a record given to
-it is refused at the application. Options may hold blocks.
+**Options are a list of tags**, by the convention `adds:` follows. A plugin's
+function folds over the list from its defaults, with a `case` of one arm per
+option it takes, so an option left out has its default and `[]` gives them
+all. The `case` is closed, so a misspelled option, or one the plugin does not
+take, is a static refusal where the function is applied. An option may hold a
+block.
 
 **Errors are located as `use` locates them.** A manifest written inside a
 plugin's function is not checked against the manifest's type in the plugin's
 file: the function's type is inferred there and met with the manifest's where
-the rc applies it. A wrong manifest is therefore reported at its `plugins:`
-element. A type error inside the plugin's own code is the module's, reported
-at the rc's `use`.
+the plugins file applies it. A wrong manifest is therefore reported at its
+`plugins:` element. A type error inside the plugin's own code is the module's,
+reported at the `use`.
 
 **Every judgement precedes the commit.** A plugin's top level runs at its
-`use`, and its function runs when the rc's tail is evaluated. Both happen
-before any setting, binding or plugin is committed and before the rc's
-`env:` applies, so options, not `env:`, configure a plugin at load. After the rc's settings
-are decoded, every manifest is judged in list order, reading the shell only:
+`use`, and its function runs when the file's tail is evaluated. Then every
+manifest is judged in list order, reading the shell only:
 
-- no session handler, rc `handlers:` entry, or earlier `` `handlers `` entry
-  defines one of its command handlers;
+- no session handler, the rc's `handlers:` entries included, or earlier
+  `` `handlers `` entry defines one of its command handlers;
 - its key notations, sequences, and guards are valid (§15.6);
 - each command handler is a block, and each event's and binding's handler a
-  block or a native of one parameter; the rc's check stands for their types.
+  block or a native of one parameter; the file's check stands for their types.
 
-A failure refuses the whole rc, naming its plugin; no setting, binding or
-plugin is committed, and the shell starts with defaults (§15.3). Otherwise
-the settings, bindings, hooks, and command handlers are committed together.
-The host is told the hooks once, in the answer to the boot run, and refuses
-none. Where the session, after its capability profiles, lacks `editor`
-`` `read `` or `` `write `` (§12.8), the keybindings and the `buffer-change` and
-`complete` hooks are left out, and ral says so. One plugin may be listed twice,
-say at two keys, unless its command handlers then clash. Plugins remain installed for the session. A new plugin
+A failure refuses the whole file, naming its plugin: no plugin is installed,
+ral says so, and the rc stands. `exit` ends the session. Otherwise the hooks
+and command handlers are committed together. The host is told the hooks once,
+in the answer to the boot run, and refuses none. Where the session, after its
+capability profiles, lacks `editor` `` `read `` or `` `write `` (§12.8), the
+keybindings and the `buffer-change` and `complete` hooks are left out, and ral
+says so. One plugin may be listed twice, say at two keys, unless its command
+handlers then clash. Plugins remain installed for the session. A new plugin
 requires a new session.
 
 Plugin handlers occupy the handler namespace. A lexical or native command with
@@ -5525,8 +5527,8 @@ returns its event's result. In particular, lifecycle fields are not passed as
 separate positional arguments: `pre-exec`, `post-exec`, and `chpwd` each
 receive one event record. `adds:` lists an event's handler tagged with the
 event, `` `event handler ``, as in `` [`chpwd $h, `prompt $p] ``. The manifest's type
-fixes each payload and result, so a hook is checked against them where the rc
-applies its plugin (§15.5), before anything runs: an unknown event, a wrong
+fixes each payload and result, so a hook is checked against them where the
+plugins file applies its plugin (§15.5), before anything runs: an unknown event, a wrong
 arity, a read of a payload field that does not exist, and a result of another
 type are static refusals. The recognized hooks are:
 
@@ -5867,19 +5869,21 @@ or `~/.bashrc` are not seen. A profile's umask and resource limits are not
 adopted; use the rc's `umask:` and `limits:` instead. Windows adopts nothing.
 
 Every interactive session then reads `$XDG_CONFIG_HOME/ral/rc` or `~/.ralrc`.
-The rc writes all its options under §15.3, checked before it runs. If neither
+The rc writes all its options under §15.3, checked before it runs, and
+`plugins.ral` follows it (§15.5). If neither
 file exists, ral may create a complete default rc skeleton and reports the
 created path. Read, parse, type, runtime, and configuration-value errors are
 reported; no invalid configuration is applied, and the user still receives a
 shell. An `exit` in the rc ends the session with its status.
 
 A read, parse, or type error prevents the rc from running, and an invalid
-setting or a refused manifest prevents its application. The rc's `let`s join
+setting prevents its application, and a refused `plugins.ral` installs no
+plugin. The rc's `let`s join
 the session only with its settings, when the whole rc is applied; effects
 before a runtime failure, `exit`, or a refusal are not rolled back. Boot
 continues after errors; `exit` ends the session.
 
-`--norc`, also accepted as `--noprofile`, skips POSIX login environment adoption and the rc file. Command-line `--recursion-limit` and `--surface` values are applied after the rc and therefore override it. Session `--capabilities` profiles are also applied after startup files: startup is operator-trusted setup, and the capability profile becomes the ceiling for subsequent work. A relative profile path names a file in the directory ral was started in, even when a startup file or an earlier profile changes directory.
+`--norc`, also accepted as `--noprofile`, skips POSIX login environment adoption, the rc file and `plugins.ral`. Command-line `--recursion-limit` and `--surface` values are applied after the rc and therefore override it. Session `--capabilities` profiles are also applied after startup files: startup is operator-trusted setup, and the capability profile becomes the ceiling for subsequent work. A relative profile path names a file in the directory ral was started in, even when a startup file or an earlier profile changes directory.
 
 ### 16.5. Interactive surfaces
 
@@ -6985,7 +6989,7 @@ value binding wins. Stub `detach` by binding its name (§11.5). A call through
 an arm types as its head does. The catch-all has the same command result,
 so `{ |name args| cd $name }` is valid. A persistent arm is checked by the
 same rule: in the rc's `handlers:` where it is written, and in a manifest at
-the rc's `plugins:` element that receives it (§15.5). Inference first
+the `plugins:` element that receives it (§15.5). Inference first
 equates the arm with a thunk taking the slot's parameters and producing a fresh
 result, then equates that result with `Command`. The name affects diagnostics only.
 Handler arms are never coerced. An equation's

@@ -4,7 +4,7 @@
 # most recent history entry that starts with the current buffer contents.
 # The ghost text is a display artifact only; pressing the right-arrow key
 # at end-of-line accepts it.  It takes no options, so `plugin` is the plugin
-# itself: `$_shipped[autosuggestion]`.
+# itself.
 
 let _suggest = { |[line: [left: typed, right: after]]|
     if $[$typed == '' || $after != ''] { [] } else {

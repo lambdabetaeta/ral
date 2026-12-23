@@ -1,6 +1,6 @@
 //! Test engines, hosts and rc benches that both halves of the binary share.
 
-use crate::engine::{ED_BUILTINS, source_rc};
+use crate::engine::{ED_BUILTINS, source_plugins, source_rc};
 use crate::repl::{ReplHost, line_run};
 use ral_core::Value;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
@@ -176,24 +176,30 @@ pub(crate) fn unit_thunk(_: &mut ral_core::ty::Binders) -> ral_core::ty::Ty {
     thunk(pure(ral_core::ty::Ty::unit()))
 }
 
-/// An engine carrying the sink builtin, its rc `rc` sourced inside a
-/// dispatch to a REPL host, which is told of its plugins' hooks; and the sink
-/// the builtin appends every call to.
-pub(crate) fn booted(rc: &str) -> (IdentityTransport, Arc<ReplHost>, Arc<Mutex<Vec<Value>>>) {
+/// An engine carrying the sink builtin, its rc `rc` and then `plugins.ral`,
+/// `plugins`, sourced inside a dispatch to a REPL host, which is told of the
+/// plugins' hooks; and the sink the builtin appends every call to.
+pub(crate) fn booted(
+    rc: &str,
+    plugins: &str,
+) -> (IdentityTransport, Arc<ReplHost>, Arc<Mutex<Vec<Value>>>) {
     let sink = Arc::new(Mutex::new(Vec::new()));
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rc");
     std::fs::write(&path, rc).unwrap();
     let text = rc.to_owned();
+    let plugins_path = dir.path().join("plugins.ral");
+    std::fs::write(&plugins_path, plugins).unwrap();
+    let plugins = plugins.to_owned();
     let told = Arc::new(Mutex::new(Vec::new()));
     let seat = told.clone();
     let source = BuiltinEntry::new(
         Cow::Borrowed("_source-rc"),
         unit_thunk,
-        "_source-rc  — test builtin sourcing the bench's rc.",
+        "_source-rc  — test builtin sourcing the bench's startup files.",
         BuiltinBody::Captured(Arc::new(move |_, mooring, shell| {
-            let settings = source_rc(&path, text.clone(), mooring, shell)?;
-            *seat.lock().unwrap() = settings.plugins;
+            source_rc(&path, text.clone(), mooring, shell)?;
+            *seat.lock().unwrap() = source_plugins(&plugins_path, plugins.clone(), mooring, shell)?;
             Ok(Value::UNIT)
         })),
     );
@@ -206,7 +212,7 @@ pub(crate) fn booted(rc: &str) -> (IdentityTransport, Arc<ReplHost>, Arc<Mutex<V
     (t, host, sink)
 }
 
-/// [`booted`] from an rc listing the plugins `hooks` name, in
+/// [`booted`] listing the plugins `hooks` name, in
 /// first-appearance order, each handler written from its source.
 pub(crate) fn dressed(
     hooks: &[(&str, HookEvent, &str)], // (plugin, event, handler source)
@@ -224,5 +230,8 @@ pub(crate) fn dressed(
         .map(|(name, hooks)| format!("[name: {name}, adds: [{}]]", hooks.join(", ")))
         .collect::<Vec<_>>();
     let plugins = format!("[{}]", manifests.join(", "));
-    booted(&ral_core::test_helper::rc_source(&[("plugins", &plugins)]))
+    booted(
+        &ral_core::test_helper::rc_source(&[]),
+        &ral_core::test_helper::plugins_source(&plugins),
+    )
 }

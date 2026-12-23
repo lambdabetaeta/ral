@@ -1,0 +1,27 @@
+# ~/.config/ral/plugins.ral — the plugins of an interactive ral
+#
+# Copy to $XDG_CONFIG_HOME/ral/plugins.ral (normally ~/.config/ral/plugins.ral),
+# and ral's plugins/ to the folder plugins/ beside it.
+#
+# It is read after the rc, whose `env:` and `let`s it sees, and ends in a record
+# of the one key `plugins`. A file that is refused installs no plugin, and the rc
+# stands. Adding a plugin requires a new session.
+
+# shipped.ral exports each of ral's plugins by name. A relative path is read
+# against this file's folder.
+let p = use plugins/shipped.ral
+
+# A plugin with options is applied to a list of them, `[]` for the defaults:
+# `!{…}` is a call written in a list. One without options is listed bare.
+return [plugins: [
+    # The last history entry that starts with the line, shown after it.
+    $p[autosuggestion],
+    # `**` then Tab picks with fzf.
+    !{$p[fzf-completion] []},
+    # CTRL-T, ALT-C and CTRL-R, as fzf's shell bindings.
+    !{$p[fzf-files]      []},
+    !{$p[fzf-cd]         []},
+    !{$p[fzf-history]    []},
+    # z, zi and a picker, here on alt-z.
+    !{$p[zoxide]         [`key alt-z]},
+]]
