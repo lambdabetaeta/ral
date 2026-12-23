@@ -141,8 +141,7 @@ fn forensic(role: Role, forensic: &Forensic) -> Option<DesktopEvent> {
         Forensic::UsageDelta { usage, .. } if usage.unreported == 0 => Some(DesktopEvent::Usage {
             input: usage.input,
             output: usage.output,
-            dollars: usage.dollars,
-            unmetered: usage.unmetered,
+            dollars: usage.exact_dollars().filter(|_| !usage.unmetered),
         }),
         Forensic::EngineReplacing { cause } => Some(DesktopEvent::Warning {
             message: format!(
@@ -553,6 +552,28 @@ mod tests {
             for agent in [ROOT, HELPER] {
                 assert_eq!(wire(router.route_fact(agent, &fact))["input"], input);
             }
+        }
+    }
+
+    #[test]
+    fn a_turn_on_a_plan_or_without_a_price_is_told_without_a_cost() {
+        let mut router = router();
+        for (unmetered, unpriced, dollars) in [
+            (false, 0, json!(0.0)),
+            (true, 0, Value::Null),
+            (false, 1, Value::Null),
+        ] {
+            let usage = Usage {
+                unmetered,
+                unpriced,
+                ..Usage::default()
+            };
+            let fact = Record::Forensic(Forensic::UsageDelta {
+                usage,
+                generation: None,
+                provider: None,
+            });
+            assert_eq!(wire(router.route_fact(ROOT, &fact))["dollars"], dollars);
         }
     }
 

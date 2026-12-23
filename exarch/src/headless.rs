@@ -315,7 +315,7 @@ fn result_json(h: &Headless, r: &Result<(), String>, elapsed: std::time::Duratio
         }),
         num_turns: h.turns,
         duration_ms,
-        total_cost_usd: (u.unreported == 0).then_some(u.dollars),
+        total_cost_usd: u.exact_dollars(),
         usage: TokenUsage {
             input_tokens: u.input,
             output_tokens: u.output,

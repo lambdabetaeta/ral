@@ -37,7 +37,13 @@ impl ModelPricing {
     /// [`super::usage::usage_from`] already clamps: `saturating_sub` floors the
     /// uncached term at `0` rather than panicking. The cache terms still bill
     /// at their own rates, so the turn undercounts rather than reads as free.
-    pub fn dollars(&self, input: u64, output: u64, cache_creation: u64, cache_read: u64) -> f64 {
+    pub fn dollars(
+        &self,
+        input: u64,
+        output: u64,
+        cache_creation: u64,
+        cache_read: u64,
+    ) -> Option<f64> {
         let uncached_input = input
             .saturating_sub(cache_creation)
             .saturating_sub(cache_read);
@@ -63,7 +69,7 @@ impl ModelPricing {
             ),
         );
         // A log line holds no non-finite number; such a cost is unpriced.
-        if cost.is_finite() { cost } else { 0.0 }
+        cost.is_finite().then_some(cost)
     }
 }
 
@@ -251,24 +257,22 @@ fn build_snapshot(data: Vec<ModelEntry>) -> Snapshot {
     let mut prices = HashMap::with_capacity(data.len());
     let mut caps = HashMap::with_capacity(data.len());
     for entry in data {
-        let p = ModelPricing {
-            input: parse_price(&entry.pricing.prompt),
-            output: parse_price(&entry.pricing.completion),
-            cache_read: entry
-                .pricing
-                .input_cache_read
-                .as_deref()
-                .map_or(0.0, parse_price),
-            cache_write: entry
-                .pricing
-                .input_cache_write
-                .as_deref()
-                .map_or(0.0, parse_price),
-        };
-        // An entry whose base rates didn't parse would bill at $0; leaving it
-        // out makes it a miss instead, which renders honestly as `—`.
-        if p.input > 0.0 || p.output > 0.0 {
-            prices.insert(entry.id.clone(), p);
+        let Pricing {
+            prompt,
+            completion,
+            input_cache_read,
+            input_cache_write,
+        } = entry.pricing;
+        let cache_rate = |rate: Option<String>| rate.as_deref().and_then(parse_price);
+        // Without both base rates the model is a miss, for a free one states `0`.
+        if let (Some(input), Some(output)) = (parse_price(&prompt), parse_price(&completion)) {
+            let rates = ModelPricing {
+                input,
+                output,
+                cache_read: cache_rate(input_cache_read).unwrap_or_default(),
+                cache_write: cache_rate(input_cache_write).unwrap_or_default(),
+            };
+            prices.insert(entry.id.clone(), rates);
         }
         // Caps outlive a failed pricing parse — the window is still usable.
         let context_window = entry.context_length;
@@ -343,11 +347,10 @@ fn add_bare_aliases<V: Clone>(map: &mut HashMap<String, V>) {
     map.extend(aliases);
 }
 
-/// `OpenRouter` posts prices as decimal strings in $/token.  Anything
-/// unparseable becomes `0.0`: dropped by `build_snapshot` for a base rate,
-/// read as "no separate rate" for a cache rate.
-fn parse_price(s: &str) -> f64 {
-    s.parse().unwrap_or(0.0)
+/// `OpenRouter` posts prices as decimal strings in $/token, and `-1` for a
+/// model whose price depends on where it is routed.
+fn parse_price(s: &str) -> Option<f64> {
+    s.parse().ok().filter(|rate| *rate >= 0.0)
 }
 
 #[derive(Deserialize)]
@@ -408,22 +411,32 @@ mod tests {
                 cache_read,
                 cache_write,
             };
-            let dollars = pricing.dollars(1000, 100, 300, 500);
+            let dollars = pricing.dollars(1000, 100, 300, 500).unwrap();
             assert!((dollars - expected).abs() < 1e-12, "{dollars}");
         }
     }
 
-    /// A rate may parse as infinite or NaN, which the run log cannot hold.
+    /// A cost that is not finite is no price, and the run log cannot hold it.
     #[test]
-    fn a_cost_that_is_not_finite_is_unpriced() {
-        for rate in ["inf", "NaN", "1e999"] {
-            let pricing = ModelPricing {
-                input: parse_price(rate),
-                output: 75e-6,
-                ..ModelPricing::default()
-            };
-            assert!(
-                pricing.dollars(1000, 100, 0, 0).abs() < f64::EPSILON,
+    fn a_model_is_free_only_where_the_catalog_says_so() {
+        for (rate, cost) in [
+            ("0", Some(0.0)),
+            ("0.5", Some(500.0)),
+            ("-1", None),
+            ("ask us", None),
+            ("inf", None),
+            ("NaN", None),
+            ("1e999", None),
+        ] {
+            let listing = serde_json::json!({"data": [
+                {"id": "m", "pricing": {"prompt": rate, "completion": "0"}},
+            ]});
+            let listing: ModelsResponse = serde_json::from_value(listing).unwrap();
+            let snapshot = build_snapshot(listing.data);
+            let priced = snapshot.prices.get("m");
+            assert_eq!(
+                priced.and_then(|p| p.dollars(1000, 0, 0, 0)),
+                cost,
                 "{rate}"
             );
         }

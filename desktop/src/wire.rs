@@ -529,8 +529,8 @@ pub(crate) enum DesktopEvent {
     Usage {
         input: u64,
         output: u64,
-        dollars: f64,
-        unmetered: bool,
+        /// What the turn cost; `None` on a plan, and where no price is known.
+        dollars: Option<f64>,
     },
     StopReason {
         reason: String,

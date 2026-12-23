@@ -163,8 +163,8 @@ function formatK(n) {
 
 function formatUsage(p) {
   let s = formatK(p.input ?? 0) + " in · " + formatK(p.output ?? 0) + " out";
-  if (!p.unmetered && p.dollars !== undefined && p.dollars !== null) {
-    s += " · $" + Number(p.dollars).toFixed(2);
+  if (p.dollars !== null) {
+    s += " · $" + p.dollars.toFixed(2);
   }
   return s;
 }

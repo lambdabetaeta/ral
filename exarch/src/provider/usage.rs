@@ -21,6 +21,10 @@ pub struct Usage {
     /// `End` without usage); the other fields cover only the rest, so a total
     /// with any is a lower bound.
     pub unreported: u32,
+    /// Metered turns whose price is not known; `dollars` leaves them out, so
+    /// it is a lower bound with any.
+    #[serde(default)]
+    pub unpriced: u32,
 }
 
 /// Sum two per-turn counts, yielding `None` only when both sides are: a total
@@ -43,6 +47,7 @@ impl std::ops::AddAssign for Usage {
         self.dollars += rhs.dollars;
         self.unmetered = self.unmetered || rhs.unmetered;
         self.unreported += rhs.unreported;
+        self.unpriced += rhs.unpriced;
     }
 }
 
@@ -104,6 +109,11 @@ impl Usage {
         (self.unreported == 0).then_some(self.input)
     }
 
+    /// The dollars spent; `None` when they are only a lower bound.
+    pub fn exact_dollars(&self) -> Option<f64> {
+        (self.unreported == 0 && self.unpriced == 0).then_some(self.dollars)
+    }
+
     pub fn parts(&self) -> UsageParts {
         let field = |value: Option<u64>| match value {
             Some(n) => humanize_tokens(n),
@@ -119,16 +129,17 @@ impl Usage {
             // No known rate is not evidence that a metered turn was free.
             (false, false) => "—".into(),
         };
-        let cost = match self.unreported {
-            0 => known,
-            _ if self.unmetered => format!("{known} (usage unknown)"),
-            _ => format!("{known} + ?"),
+        let rest = match (self.unreported > 0, self.unpriced > 0) {
+            (true, _) if self.unmetered => " (usage unknown)",
+            (true, _) => " + ?",
+            (false, true) if self.dollars > 0.0 || self.unmetered => " + ?",
+            (false, _) => "",
         };
         UsageParts {
             input: humanize_tokens(self.input),
             output: humanize_tokens(self.output),
             cache: show_cache.then(|| (field(self.cache_creation), field(self.cache_read))),
-            cost,
+            cost: format!("{known}{rest}"),
         }
     }
 }
@@ -166,7 +177,7 @@ pub(super) fn usage_from(
         .and_then(|details| details.cached_tokens)
         .map(|n| u64::try_from(n).unwrap_or(0));
     let dollars = if metered {
-        super::pricing::lookup_for(model, adapter).map_or(0.0, |pricing| {
+        super::pricing::lookup_for(model, adapter).and_then(|pricing| {
             pricing.dollars(
                 input,
                 output,
@@ -175,16 +186,17 @@ pub(super) fn usage_from(
             )
         })
     } else {
-        0.0
+        Some(0.0)
     };
     Usage {
         input,
         output,
         cache_creation,
         cache_read,
-        dollars,
+        dollars: dollars.unwrap_or_default(),
         unmetered: !metered,
         unreported: 0,
+        unpriced: u32::from(dollars.is_none()),
     }
 }
 
@@ -236,5 +248,14 @@ mod tests {
             assert_eq!(usage.parts().cost, "—");
             assert_eq!(usage.parts().cache, None);
         }
+        let priced = spent(100, 0.01, None);
+        assert_eq!(priced.exact_dollars(), Some(0.01));
+        let total = priced + unpriced;
+        assert_eq!(total.parts().cost, "$0.0100 + ?");
+        assert_eq!(
+            (unpriced.exact_dollars(), total.exact_dollars()),
+            (None, None)
+        );
+        assert_eq!(total.measured_input(), Some(200));
     }
 }

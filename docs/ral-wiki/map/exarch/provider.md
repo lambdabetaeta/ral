@@ -37,7 +37,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 - `allowance.rs`: `Allowance`, `Scope`, `Consumption`, the `MeterSource` seam, `LiveMeters`, `Survey`; `allowance/meters/`: `codex.rs` and `openrouter.rs`, one module per `Meter` variant.
 - `rations.rs`: `Rations::{check, meter, settle}` for deferred holds, meter reads and accounting.
 - `pricing.rs`: the OpenRouter catalog fetched once per process, `ModelPricing::dollars`, `ModelCaps`, and the native DeepSeek rate table.
-- `usage.rs`: `Usage` (with `unreported`, `measured_input`), `UsageParts` and `humanize_tokens`, the one token formatter.
+- `usage.rs`: `Usage` (with `unreported`, `unpriced`, `measured_input`, `exact_dollars`), `UsageParts` and `humanize_tokens`, the one token formatter.
 
 ## Streaming, retry and errors
 

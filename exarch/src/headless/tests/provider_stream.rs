@@ -620,7 +620,6 @@ fn retried_generated_streams_record_one_unknown_attempt_and_meter_it_once() {
         assert_eq!(usage.unreported, unknown);
         assert_eq!(ran.result["usage"]["unreported_turns"], unknown);
         assert_eq!(ran.result["usage"]["input_tokens"], 16);
-        assert_eq!(ran.result["total_cost_usd"].is_null(), unknown > 0);
         let unreported = |record: &Record| match record {
             Record::Forensic(Forensic::UsageDelta { usage, .. }) => Some(usage.unreported),
             _ => None,
@@ -683,14 +682,19 @@ fn a_generated_attempt_that_ends_the_call_is_accounted() {
 
 #[test]
 fn a_completed_stream_accounts_only_the_end_report_or_its_absence() {
-    for (billing, reported) in [(Billing::Metered, true), (Billing::FlatRate, false)] {
+    for (billing, reported, cost) in [
+        // No catalog prices the fixture's model.
+        (Billing::Metered, true, Value::Null),
+        (Billing::FlatRate, true, json!(0.0)),
+        (Billing::FlatRate, false, Value::Null),
+    ] {
         let ran = run_over(vec![reply(reported)], billing);
         let unreported = u32::from(!reported);
         assert_eq!(ran.usage.unreported, unreported);
         assert_eq!(ran.usage.unmetered, billing == Billing::FlatRate);
         assert_eq!(ran.usage.input, if reported { 16 } else { 0 });
         assert_eq!(ran.result["usage"]["unreported_turns"], unreported);
-        assert_eq!(ran.result["total_cost_usd"].is_null(), !reported);
+        assert_eq!(ran.result["total_cost_usd"], cost);
         let delta = |r: &Record| matches!(r, Record::Forensic(Forensic::UsageDelta { .. }));
         assert_eq!(count(&ran.records, delta), 1);
         assert_eq!(ran.requests.len(), 1);
