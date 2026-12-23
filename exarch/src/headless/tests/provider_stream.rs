@@ -3,7 +3,7 @@ use crate::agent::outcome::Fault;
 use crate::agent::{Admission, LaunchConfig, LaunchEngine, Prompt};
 use crate::app::{EXARCH, RunLock, Scratch};
 use crate::host::Stage;
-use crate::provider::{Billing, Delta, Pool, ProviderError, Toolset};
+use crate::provider::{Billing, Delta, Pool, Prices, ProviderError, Toolset};
 use crate::record::recover;
 use genai::chat::{ChatMessage, ContentPart};
 use ral_core::own::OwnDir;
@@ -86,7 +86,8 @@ impl Sse {
     }
 
     pub(super) fn model(&self, model: &str) -> Arc<Provider> {
-        let provider = Pool::loopback_for_test(self.endpoint.clone(), Billing::Metered);
+        let provider =
+            Pool::loopback_for_test(self.endpoint.clone(), Billing::Metered(Prices::Catalog));
         Arc::new(provider.of_model(model))
     }
 
@@ -374,7 +375,7 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
         reply(true),
         reply(true),
     ]);
-    let provider = server.provider(Billing::Metered);
+    let provider = server.provider(Billing::Metered(Prices::Catalog));
     let run_dir = OwnDir::for_test("signed-stream").unwrap();
     let lock = RunLock::try_acquire(&run_dir).unwrap();
     let scratch = Arc::new(Scratch::found(EXARCH, &run_dir, lock).unwrap());
@@ -475,7 +476,10 @@ fn an_s1_failure_prevents_the_initial_or_retried_http_request() {
         } else {
             Sse::serve(vec![reply(true)])
         };
-        set_provider(&mut root, server.provider(Billing::Metered));
+        set_provider(
+            &mut root,
+            server.provider(Billing::Metered(Prices::Catalog)),
+        );
         if !retry {
             fail_s1(&recorder);
         }
@@ -563,7 +567,7 @@ fn admitted_call_ids_and_raw_input_diagnostics_reach_the_next_http_request() {
     let next = completed(&[], "dup", "exarch-agents `reply 'safe'", true);
     let Ran {
         records, requests, ..
-    } = run_over(vec![sse, next], Billing::Metered);
+    } = run_over(vec![sse, next], Billing::Metered(Prices::Catalog));
     assert_eq!(requests.len(), 2);
     let parts: Vec<_> = requests[1]["messages"]
         .as_array()
@@ -637,7 +641,7 @@ fn retried_generated_streams_record_one_unknown_attempt_and_meter_it_once() {
             true,
         );
         let replies = failures.iter().copied().map(failed).chain([last]);
-        let ran = run_over(replies.collect(), Billing::Metered);
+        let ran = run_over(replies.collect(), Billing::Metered(Prices::Catalog));
         let usage = ran.usage;
         assert_eq!((usage.input, usage.output), (16, 3));
         assert_eq!((usage.cache_creation, usage.cache_read), (Some(2), Some(4)));
@@ -680,7 +684,7 @@ fn a_generated_attempt_that_ends_the_call_is_accounted() {
         let server = Sse::serve(vec![reply.clone()]);
         let scope = ral_core::process::SessionScope::default().child();
         let mut lost = Vec::new();
-        let ended = server.provider(Billing::Metered).complete(
+        let ended = server.provider(Billing::Metered(Prices::Catalog)).complete(
             crate::provider::Request {
                 system: "system",
                 transcript: &[ChatMessage::user("think")],
@@ -708,7 +712,7 @@ fn a_generated_attempt_that_ends_the_call_is_accounted() {
 fn a_completed_stream_accounts_only_the_end_report_or_its_absence() {
     for (billing, reported, cost) in [
         // No catalog prices the fixture's model.
-        (Billing::Metered, true, Value::Null),
+        (Billing::Metered(Prices::Catalog), true, Value::Null),
         (Billing::FlatRate, true, json!(0.0)),
         (Billing::FlatRate, false, Value::Null),
     ] {
@@ -738,7 +742,10 @@ fn a_run_that_recorded_a_redacted_thinking_block_can_be_resumed() {
     sse.push_str(&tool_end(true));
     let server = Sse::serve(vec![sse]);
     let mut root = testkit::trunk(true);
-    set_provider(&mut root, server.provider(Billing::Metered));
+    set_provider(
+        &mut root,
+        server.provider(Billing::Metered(Prices::Catalog)),
+    );
     let seed = stage(&root, "finish safely");
     let id = root.id();
     let host = testkit::host(root);

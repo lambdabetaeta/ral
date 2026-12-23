@@ -1,6 +1,6 @@
 //! Token counts and dollar cost for one turn, and the shared rendering of both.
 
-use genai::adapter::AdapterKind;
+use super::identity::Billing;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -155,15 +155,9 @@ impl fmt::Display for Usage {
     }
 }
 
-/// A turn's [`Usage`] from genai's raw counts, priced only when `metered` (as
-/// `Service::metered` decides): a subscription turn reports tokens but never
-/// a cost.  A negative raw count — a provider bug — clamps to `0`.
-pub(super) fn usage_from(
-    model: &str,
-    raw: &genai::chat::Usage,
-    metered: bool,
-    adapter: AdapterKind,
-) -> Usage {
+/// A turn's [`Usage`] from genai's raw counts, priced as its service's
+/// `billing` says: a subscription turn reports tokens but never a cost.  A negative raw count — a provider bug — clamps to `0`.
+pub(super) fn usage_from(model: &str, raw: &genai::chat::Usage, billing: Billing) -> Usage {
     let input = u64::try_from(raw.prompt_tokens.unwrap_or(0)).unwrap_or(0);
     let output = u64::try_from(raw.completion_tokens.unwrap_or(0)).unwrap_or(0);
     let cache_creation = raw
@@ -176,17 +170,16 @@ pub(super) fn usage_from(
         .as_ref()
         .and_then(|details| details.cached_tokens)
         .map(|n| u64::try_from(n).unwrap_or(0));
-    let dollars = if metered {
-        super::pricing::lookup_for(model, adapter).and_then(|pricing| {
+    let dollars = match billing {
+        Billing::FlatRate => Some(0.0),
+        Billing::Metered(prices) => super::pricing::price(model, prices).and_then(|pricing| {
             pricing.dollars(
                 input,
                 output,
                 cache_creation.unwrap_or(0),
                 cache_read.unwrap_or(0),
             )
-        })
-    } else {
-        Some(0.0)
+        }),
     };
     Usage {
         input,
@@ -194,7 +187,7 @@ pub(super) fn usage_from(
         cache_creation,
         cache_read,
         dollars: dollars.unwrap_or_default(),
-        unmetered: !metered,
+        unmetered: !billing.metered(),
         unreported: 0,
         unpriced: u32::from(dollars.is_none()),
     }
@@ -203,7 +196,7 @@ pub(super) fn usage_from(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{Account, Login};
+    use crate::provider::{Account, Login, Prices};
 
     fn spent(input: u64, dollars: f64, cache_read: Option<u64>) -> Usage {
         Usage {
@@ -244,7 +237,7 @@ mod tests {
             completion_tokens: Some(20),
             ..Default::default()
         };
-        let unpriced = usage_from("unpriced-fixture", &raw, true, AdapterKind::Anthropic);
+        let unpriced = usage_from("unpriced-fixture", &raw, Billing::Metered(Prices::Catalog));
         for usage in [Usage::default(), unpriced] {
             assert_eq!(usage.parts().cost, "—");
             assert_eq!(usage.parts().cache, None);
@@ -272,9 +265,7 @@ mod tests {
             (Account::built_in("opencode-go").service, false),
             (Account::built_in("anthropic").service, true),
         ] {
-            assert_eq!(service.metered(), metered);
-            let adapter = service.model_protocol.adapter_for_model("m");
-            let usage = usage_from("m", &raw, service.metered(), adapter);
+            let usage = usage_from("m", &raw, service.billing);
             assert_eq!(usage.parts().input, "1000");
             assert_eq!(usage.parts().cost == "subscription", !metered);
         }

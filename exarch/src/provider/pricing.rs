@@ -6,6 +6,7 @@
 //! entries there are third-party routes at their own rates, and its own API
 //! bills by a clock, so native `DeepSeek` traffic prices off `deepseek_price`.
 
+use super::identity::Prices;
 use crate::site::{Silent, site};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -127,13 +128,6 @@ pub(super) async fn ensure_loaded() {
         .await;
 }
 
-/// Catalog pricing for `model`, `None` before [`ensure_loaded`] finishes or on
-/// a miss.  A caller that knows the wire adapter wants [`lookup_for`], which
-/// routes `DeepSeek` away from the catalog.
-pub(crate) fn lookup(model: &str) -> Option<ModelPricing> {
-    CATALOG.get()?.prices.get(model).copied()
-}
-
 /// A `DeepSeek` rate card in dollars per 1M tokens, quoted off-peak; every
 /// figure doubles inside a peak window.  `input` is the cache-miss rate, the
 /// cache-hit tokens billing at `cache_read` instead.
@@ -193,13 +187,14 @@ fn deepseek_price(model: &str) -> Option<ModelPricing> {
     })
 }
 
-/// Pricing for `model` from whichever source is authoritative for `adapter`:
-/// the native rates first for `DeepSeek`, the catalog for everyone else.
-pub fn lookup_for(model: &str, adapter: genai::adapter::AdapterKind) -> Option<ModelPricing> {
-    if adapter == genai::adapter::AdapterKind::DeepSeek {
-        deepseek_price(model).or_else(|| lookup(model))
-    } else {
-        lookup(model)
+/// What `model` costs where `prices` are stated; `None` if they don't say, or
+/// before [`ensure_loaded`] finishes.
+pub(super) fn price(model: &str, prices: Prices) -> Option<ModelPricing> {
+    let catalog = || CATALOG.get()?.prices.get(model).copied();
+    match prices {
+        Prices::Catalog => catalog(),
+        Prices::DeepSeek => deepseek_price(model).or_else(catalog),
+        Prices::Unknown => None,
     }
 }
 
@@ -369,6 +364,28 @@ struct Pricing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::Account;
+    use crate::provider::usage::usage_from;
+
+    /// A declared endpoint may serve a model the catalog prices for others.
+    #[test]
+    fn a_declared_endpoint_has_no_price() {
+        ral_core::isolated!(a_declared_endpoint_has_no_price, || {
+            let listing = serde_json::json!({"data": [
+                {"id": "m", "pricing": {"prompt": "1", "completion": "1"}},
+            ]});
+            let listing: ModelsResponse = serde_json::from_value(listing).unwrap();
+            assert!(CATALOG.set(build_snapshot(listing.data)).is_ok());
+            for (account, priced) in [
+                (Account::built_in("anthropic"), true),
+                (Account::declared("local"), false),
+            ] {
+                let raw = genai::chat::Usage::default();
+                let usage = usage_from("m", &raw, account.service.billing);
+                assert_eq!(usage.unpriced == 0, priced, "{}", account.id);
+            }
+        });
+    }
 
     #[test]
     fn a_listing_yields_each_models_rates() {

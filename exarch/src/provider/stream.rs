@@ -7,10 +7,9 @@ use super::retry::{Attempt, retry_with_backoff, wait_for_cancel};
 use super::thinking::{Order, keep_thoughts};
 use super::usage::{Usage, usage_from};
 use super::wire::{manufacture, tool_defs};
-use super::{Admission, Backend, Provider, ProviderError, Submission};
+use super::{Admission, Backend, Billing, Provider, ProviderError, Submission};
 use crate::failure::ServiceFailure;
 use futures_util::StreamExt;
-use genai::adapter::AdapterKind;
 use genai::chat::{
     ChatFrameSink, ChatMessage, ChatStreamEvent, FrameCtx, RawFrameRef, StopReason, StreamEnd,
 };
@@ -125,7 +124,7 @@ impl Provider {
         let selected = &self.selected;
         let model = self.model();
         let service = &self.account.service;
-        let metered = service.metered();
+        let billing = service.billing;
         let adapter = service.model_protocol.adapter_for_model(model);
         let tools = tool_defs(adapter, service.hosted_search, request);
         let options = complete_options(engine.cache_key(), service.routes, selected);
@@ -233,7 +232,7 @@ impl Provider {
                 let served = frames.served();
                 match attempt_result {
                     Ok(end) => {
-                        let mut step = step_out_from_end(model, end, served, metered, adapter);
+                        let mut step = step_out_from_end(model, end, served, billing);
                         frames.settle(&mut step.assistant_message);
                         Attempt::Done(step)
                     }
@@ -242,12 +241,12 @@ impl Provider {
                         &streamed_reasoning,
                         &error,
                         served,
-                        metered,
+                        billing.metered(),
                     )),
                     Err(error) => {
                         credential.settle(model, &error);
                         if heard {
-                            on_delta(Delta::Lost(Usage::unreported(metered)));
+                            on_delta(Delta::Lost(Usage::unreported(billing.metered())));
                         }
                         Attempt::Failed(error)
                     }
@@ -257,16 +256,10 @@ impl Provider {
     }
 }
 
-fn step_out_from_end(
-    model: &str,
-    end: StreamEnd,
-    served: Served,
-    metered: bool,
-    adapter: AdapterKind,
-) -> StepOut {
+fn step_out_from_end(model: &str, end: StreamEnd, served: Served, billing: Billing) -> StepOut {
     let usage = end.captured_usage.as_ref().map_or_else(
-        || Usage::unreported(metered),
-        |raw| usage_from(model, raw, metered, adapter),
+        || Usage::unreported(billing.metered()),
+        |raw| usage_from(model, raw, billing),
     );
     let stop_reason = end.captured_stop_reason;
     let content = end.captured_content.unwrap_or_default();
@@ -313,6 +306,7 @@ fn stalled_step_out(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use genai::adapter::AdapterKind;
     use genai::chat::{ContentPart, MessageContent, ToolCall};
 
     fn frame(data: &str) -> RawFrameRef<'_> {
@@ -345,7 +339,7 @@ mod tests {
     }
 
     fn step(end: StreamEnd) -> StepOut {
-        step_out_from_end("m", end, Served::default(), true, AdapterKind::DeepSeek)
+        step_out_from_end("m", end, Served::default(), Billing::FlatRate)
     }
 
     /// The aggregate counts only where the parts carry no reasoning.

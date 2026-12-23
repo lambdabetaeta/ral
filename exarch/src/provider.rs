@@ -37,7 +37,7 @@ mod wire;
 pub use bureau::{Bureau, Choice, Holdings, Pick};
 pub use error::{CutShort, Limit, ProviderError, Refusal};
 pub use identity::{
-    Account, AccountId, Auth, Billing, HostedSearch, Login, Meter, ModelProtocol, Service,
+    Account, AccountId, Auth, Billing, HostedSearch, Login, Meter, ModelProtocol, Prices, Service,
     ServiceName,
 };
 pub use identity::{built_in, built_in_services, scripted_service};

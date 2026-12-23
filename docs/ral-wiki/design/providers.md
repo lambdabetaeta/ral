@@ -13,7 +13,7 @@
 ## Cost is billing alone
 
 - The service's billing alone decides whether a turn costs money. A subscription turn reports tokens and never a cost.
-- A metered turn whose price no catalog states is counted as unpriced, not as free. A total that holds one, or an attempt the provider never reported, is a lower bound: a terminal says so (`+ ?`, or `—` with no known part) and a headless result states no cost. A model the catalog lists at zero is free.
+- A metered turn whose price no catalog states is counted as unpriced, not as free. A total that holds one, or an attempt the provider never reported, is a lower bound: a terminal says so (`+ ?`, or `—` with no known part) and a headless result states no cost. A model the catalog lists at zero is free. A declared endpoint has no price at all, whatever its models are called: nobody but whoever runs it knows what it charges.
 - A meter is a separate fact: whether the account publishes what is left of its allowance. A metered service may publish none (a declared local endpoint) and a flat-rate one may publish windows (Codex), so every service row states both.
 - What a meter reads is one value, an `Allowance`: a quantity consumed against a bound, with a typed scope and reset. Warnings and the `/limits` card read that value and do no budget arithmetic of their own.
 

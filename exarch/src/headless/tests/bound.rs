@@ -6,7 +6,7 @@
 use super::provider_stream::{Sse, end, event, start, thinking, tool_block};
 use super::*;
 use crate::agent::{Prompt, testkit::human_child};
-use crate::provider::Billing;
+use crate::provider::{Billing, Prices};
 use crate::record::Memory;
 use serde_json::{Value, json};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -177,7 +177,10 @@ fn an_eviction_takes_the_thoughts_after_it_and_a_rewind_none() {
         &[Think, Say("four")],
     ]);
     let mut root = testkit::trunk(false);
-    set_provider(&mut root, server.provider(Billing::Metered));
+    set_provider(
+        &mut root,
+        server.provider(Billing::Metered(Prices::Catalog)),
+    );
     say(&mut root, "one");
     say(&mut root, "two");
     root.body.log.rewind(6).unwrap();
@@ -195,7 +198,10 @@ fn a_branch_sends_only_the_thoughts_it_had_itself() {
         &[Think, Say("three")],
     ]);
     let mut root = Agent::for_test("You are '@@EXARCH_AGENT_NAME@@'.").unwrap();
-    set_provider(&mut root, server.provider(Billing::Metered));
+    set_provider(
+        &mut root,
+        server.provider(Billing::Metered(Prices::Catalog)),
+    );
     say(&mut root, "one");
     let mut child = human_child(&mut root, Memory::Mnemon, Some("branch".into())).unwrap();
     set_provider(&mut child, root.body.client.clone());
@@ -229,7 +235,10 @@ fn a_thought_that_followed_another_block_is_not_sent_back() {
         let reply: &'static [Block] = Box::leak(Box::new([Think, between, Think, Call("echo hi")]));
         let server = claude([reply, &[Think, Say("one")], &[Think, Say("two")]]);
         let mut root = testkit::trunk(false);
-        set_provider(&mut root, server.provider(Billing::Metered));
+        set_provider(
+            &mut root,
+            server.provider(Billing::Metered(Prices::Catalog)),
+        );
         say(&mut root, "one");
         say(&mut root, "two");
         assert_eq!(thoughts(&server.finish()), [0, 1, 2]);

@@ -1,7 +1,7 @@
 //! The provider stream survives an engine disconnect.
 
 use super::*;
-use crate::provider::{Billing, Pool};
+use crate::provider::{Billing, Pool, Prices};
 use serde_json::json;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -54,7 +54,10 @@ fn an_engine_lost_during_provider_streaming_cancels_nothing() {
 
     set_provider(
         &mut session,
-        Arc::new(Pool::loopback_for_test(endpoint, Billing::Metered)),
+        Arc::new(Pool::loopback_for_test(
+            endpoint,
+            Billing::Metered(Prices::Catalog),
+        )),
     );
     session.address().steer("go".into(), None).unwrap();
     let exchange = session.take_exchange().expect("the prompt is taken");

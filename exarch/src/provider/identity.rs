@@ -311,9 +311,28 @@ pub fn key_var(name: &ServiceName) -> String {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Billing {
-    Metered,
+    /// Turns cost money, at these prices.
+    Metered(Prices),
     /// A subscription: turns report tokens but never a cost.
     FlatRate,
+}
+
+impl Billing {
+    /// Whether turns cost money.
+    pub fn metered(self) -> bool {
+        self != Self::FlatRate
+    }
+}
+
+/// Where a metered service's prices are stated.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Prices {
+    /// `OpenRouter`'s catalog, which states the makers' own.
+    Catalog,
+    /// `DeepSeek`'s table and clock, and the catalog for what it leaves out.
+    DeepSeek,
+    /// Nowhere we know of: an address the user declared.
+    Unknown,
 }
 
 impl Service {
@@ -321,11 +340,6 @@ impl Service {
     /// route, which refuses sampling controls and an output cap.
     pub fn shares_a_plan(&self) -> bool {
         matches!(self.auth, Auth::OAuth(Login::Chatgpt))
-    }
-
-    /// Whether turns on this service cost money.
-    pub fn metered(&self) -> bool {
-        self.billing == Billing::Metered
     }
 
     /// An endpoint the user declared, its address as typed: metered, unrouted,
@@ -349,7 +363,7 @@ impl Service {
             model_protocol: ModelProtocol::Fixed(adapter),
             hosted_search: HostedSearch::None,
             auth,
-            billing: Billing::Metered,
+            billing: Billing::Metered(Prices::Unknown),
             routes: false,
             meter: Meter::Unpublished,
         })
@@ -523,7 +537,7 @@ pub fn built_in_services() -> Vec<Service> {
             "https://api.anthropic.com/v1/",
             ModelProtocol::Fixed(AdapterKind::Anthropic),
             "ANTHROPIC_API_KEY",
-            Billing::Metered,
+            Billing::Metered(Prices::Catalog),
             Meter::Unpublished,
             HostedSearch::Native,
         ),
@@ -532,7 +546,7 @@ pub fn built_in_services() -> Vec<Service> {
             "https://api.openai.com/v1/",
             ModelProtocol::OpenAI,
             "OPENAI_API_KEY",
-            Billing::Metered,
+            Billing::Metered(Prices::Catalog),
             Meter::Unpublished,
             HostedSearch::Native,
         ),
@@ -543,7 +557,7 @@ pub fn built_in_services() -> Vec<Service> {
                 "https://openrouter.ai/api/v1/",
                 ModelProtocol::Fixed(AdapterKind::OpenAI),
                 "OPENROUTER_API_KEY",
-                Billing::Metered,
+                Billing::Metered(Prices::Catalog),
                 Meter::OpenRouterBudget,
                 HostedSearch::None,
             )
@@ -553,7 +567,7 @@ pub fn built_in_services() -> Vec<Service> {
             "https://api.deepseek.com/v1/",
             ModelProtocol::Fixed(AdapterKind::DeepSeek),
             "DEEPSEEK_API_KEY",
-            Billing::Metered,
+            Billing::Metered(Prices::DeepSeek),
             Meter::Unpublished,
             HostedSearch::None,
         ),
@@ -562,7 +576,7 @@ pub fn built_in_services() -> Vec<Service> {
             "https://generativelanguage.googleapis.com/v1beta/",
             ModelProtocol::Fixed(AdapterKind::Gemini),
             "GEMINI_API_KEY",
-            Billing::Metered,
+            Billing::Metered(Prices::Catalog),
             Meter::Unpublished,
             HostedSearch::Native,
         ),
@@ -572,7 +586,7 @@ pub fn built_in_services() -> Vec<Service> {
             "https://opencode.ai/zen/v1/",
             ModelProtocol::Fixed(AdapterKind::OpenAI),
             "OPENCODE_API_KEY",
-            Billing::Metered,
+            Billing::Metered(Prices::Catalog),
             Meter::Unpublished,
             HostedSearch::None,
         ),
@@ -590,7 +604,7 @@ pub fn built_in_services() -> Vec<Service> {
             "https://api.x.ai/v1/",
             ModelProtocol::Fixed(AdapterKind::Xai),
             "XAI_API_KEY",
-            Billing::Metered,
+            Billing::Metered(Prices::Catalog),
             Meter::Unpublished,
             HostedSearch::None,
         ),
@@ -599,7 +613,7 @@ pub fn built_in_services() -> Vec<Service> {
             "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/",
             ModelProtocol::Fixed(AdapterKind::OpenAI),
             "DASHSCOPE_API_KEY",
-            Billing::Metered,
+            Billing::Metered(Prices::Catalog),
             Meter::Unpublished,
             HostedSearch::None,
         ),
@@ -608,7 +622,7 @@ pub fn built_in_services() -> Vec<Service> {
             "https://api.meta.ai/v1/",
             ModelProtocol::Fixed(AdapterKind::OpenAIResp),
             "META_API_KEY",
-            Billing::Metered,
+            Billing::Metered(Prices::Catalog),
             Meter::Unpublished,
             HostedSearch::None,
         ),
@@ -630,7 +644,7 @@ pub fn scripted_service() -> Service {
         model_protocol: ModelProtocol::Fixed(AdapterKind::OpenAIResp),
         hosted_search: HostedSearch::None,
         auth: Auth::Keyless,
-        billing: Billing::Metered,
+        billing: Billing::Metered(Prices::Catalog),
         routes: false,
         meter: Meter::Unpublished,
     }
