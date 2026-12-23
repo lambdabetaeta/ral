@@ -890,8 +890,10 @@ fn a_walled_gather_drains_its_children_within_the_grace() {
     };
     let ending = shell.run(run).expect_ran();
     assert!(matches!(ending, End::Stopped(stop) if stop.cause == CancelCause::TimedOut));
-    assert!(shell.session.workers.is_drained());
     assert_eq!(shell.session.workers.count(), 0);
+    // The gather waits for its child's ending, which the thread outlives.
+    let drained = || shell.session.workers.is_drained().then_some(());
+    eventually(WITHIN, drained).expect("the child's thread ends");
 }
 
 /// A child hangs under the scope its gather was entered in, so a stop of the

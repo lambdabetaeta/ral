@@ -64,6 +64,8 @@ When the worker's base ends, its thread runs these steps in order, a gather's ch
 2. The permit publishes the ending: `ready`, or `consumed` if the worker was `stopping`.
 3. Only then does a session worker's `DeferredSurface` flush its buffered events with one `done` record to the session's deferred sink ([[invariants/a-worker-never-holds-the-live-sink|a-worker-never-holds-the-live-sink]], [[decisions/260622_surface-delivers-itself|surface-delivers-itself]]). The buffer holds a bounded number of events and ends in an overflow marker past it.
 
+The thread drops its shell and returns its live-thread ticket last. So `await`, `race` and a gather's drain mean that the worker has ended, not that its thread is gone; only the registry's `cancel_all` waits for that.
+
 A gather's child flushes no `done`: its result reaches the session through its enclosing frame. Exarch decodes a delivery before locking the cell and appends its records with the post on one line, if its generation is current. The completion itself rides take-up only if the worker probe still shows an unclaimed row. The engine fence and the record's deferred marking keep old deliveries and foreground call evidence separate ([[internals/agent-lifecycle|agent-lifecycle]], [[internals/session-record|session-record]]). The batch frontend announces no completion.
 
 ## The session's workers
