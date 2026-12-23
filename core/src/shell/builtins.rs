@@ -119,7 +119,7 @@ builtin_registry! {
         doc: "sort-indices <list>  — the positions of the list's elements in stable ascending order (numbers numerically, strings lexicographically): `nth` them in turn to sort the list.",
         call: |args, _, _| collections::builtin_sort_indices(args), },
     Range { names: ["range"], ty: scheme::range,
-        doc: "range <start> <end>  — generate a list of integers from start (inclusive) to end (exclusive).",
+        doc: "range <start> <end>  — generate a list of integers from start (inclusive) to end (exclusive), at most 10 000 000 of them.",
         call: |args, _, shell| collections::builtin_range(args, shell), },
     Fail { names: ["fail"], ty: scheme::fail,
         doc: "fail <String>  — raise a fresh failure. Use `raise $e` to re-raise an error record.",

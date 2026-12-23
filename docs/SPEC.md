@@ -4687,6 +4687,10 @@ exclusive), `keys`, `has`, and `sort-indices`. The last has type
 in stable ascending order: `sort-indices [3, 1, 1]` returns `[1, 2, 0]`.
 Numbers compare numerically, strings lexicographically.
 
+`range` builds at most 10 000 000 integers. A longer span fails before any of
+the list is built; the failure is ordinary, and `try` catches the error. To
+count further, let a block call itself last (§5): it holds one number at a time.
+
 The prelude defines the list combinators:
 
 - `each f xs` runs `f` on each element in order, passes its output through,

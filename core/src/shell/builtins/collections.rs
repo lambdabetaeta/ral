@@ -10,8 +10,8 @@ use crate::shell::runtime::{Break, Mooring, Settled, Shell, Value, View};
 /// `range` pays one poll per chunk: a poll would dominate a single push.
 const INTERRUPT_POLL_CHUNK: usize = 1024;
 
-/// Bound initial allocation for a `range` interrupted before it fills.
-const RANGE_INITIAL_CAP: usize = 1 << 16;
+/// The longest list `range` builds, about 0.7 GB.
+const RANGE_LIMIT: usize = 10_000_000;
 
 /// `nth i xs`: the position read, at a position computed at run time.
 pub(super) fn builtin_nth(args: &[Value]) -> Settled<Value> {
@@ -64,23 +64,17 @@ pub(super) fn builtin_range(args: &[Value], shell: &Shell) -> Settled<Value> {
     };
     let start = integer(0)?;
     let end = integer(1)?;
-    let count = if end > start {
-        end.checked_sub(start)
-            .and_then(|span| usize::try_from(span).ok())
-            .ok_or_else(|| Error::invalid("range", InvalidCause::AddressableRange { start, end }))?
-    } else {
-        0
+    let span = if end > start { end.abs_diff(start) } else { 0 };
+    let Some(count) = usize::try_from(span).ok().filter(|&n| n <= RANGE_LIMIT) else {
+        let limit = RANGE_LIMIT.into();
+        let cause = InvalidCause::RangeTooLong { start, end, limit };
+        return Err(Error::invalid("range", cause).into());
     };
-    let mut out = Vec::with_capacity(count.min(RANGE_INITIAL_CAP));
-    let mut i = start;
-    let mut since_poll = 0usize;
-    while i < end {
+    let mut out = Vec::with_capacity(count);
+    for i in start..end {
         out.push(Value::int(i));
-        i += 1;
-        since_poll += 1;
-        if since_poll == INTERRUPT_POLL_CHUNK {
+        if out.len().is_multiple_of(INTERRUPT_POLL_CHUNK) {
             shell.poll()?;
-            since_poll = 0;
         }
     }
     Ok(Value::list(out))
@@ -158,5 +152,19 @@ mod tests {
         let range = |end| builtin_range(&[Value::int(0), Value::int(end)], &shell);
         assert_eq!(range(4096).unwrap_err().code(), 130);
         assert_eq!(range(10).unwrap().as_list("range").unwrap().len(), 10);
+    }
+
+    #[test]
+    fn range_refuses_a_span_past_its_limit() {
+        let shell = crate::test_helper::core_shell();
+        let past = i64::try_from(RANGE_LIMIT).unwrap() + 1;
+        for (start, end) in [(0, past), (i64::MIN, i64::MAX)] {
+            let err = builtin_range(&[Value::int(start), Value::int(end)], &shell).unwrap_err();
+            assert!(
+                matches!(&err, Break::Error(e) if matches!(&e.reason, Reason::Invalid(f)
+                    if matches!(f.detail.cause, InvalidCause::RangeTooLong { .. }))),
+                "{err:?}"
+            );
+        }
     }
 }

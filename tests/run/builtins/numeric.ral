@@ -30,7 +30,7 @@ refusal { int 3.7; return () }
 # A position counts from 0
 refusal { nth -1 [1]; return () }
 
-# range checks its arithmetic
+# range refuses a span too long to hold as a list
 refusal { range -2 9223372036854775807; return () }
 
 # The largest status, one byte, survives a raise and a catch unchanged.

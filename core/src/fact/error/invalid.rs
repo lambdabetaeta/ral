@@ -39,9 +39,10 @@ pub enum InvalidCause {
         minimum: Number,
         maximum: Number,
     },
-    AddressableRange {
+    RangeTooLong {
         start: i64,
         end: i64,
+        limit: Count,
     },
     HalfOpenRange {
         start: Count,
@@ -77,7 +78,7 @@ label!(RefusedArg);
 variant!(InvalidCause {
     Arity { expected: "expected", got: "got" }: "arity",
     Range { value: "value", minimum: "minimum", maximum: "maximum" }: "range",
-    AddressableRange { start: "start", end: "end" }: "addressable-range",
+    RangeTooLong { start: "start", end: "end", limit: "limit" }: "range-too-long",
     HalfOpenRange { start: "start", end: "end" }: "half-open-range",
     NonData(NotData): "non-data",
     TitleRequired: "title-required",
@@ -502,9 +503,10 @@ impl InvalidCause {
                     number_description(*maximum)
                 ),
             },
-            Self::AddressableRange { start, end } => {
-                format!("range {start}..{end} cannot be addressed")
-            }
+            Self::RangeTooLong { start, end, limit } => format!(
+                "{start}..{end} holds {} integers, over the limit of {limit}",
+                end.abs_diff(*start)
+            ),
             Self::HalfOpenRange { start, end } => format!(
                 "end must be greater than start (the range [start, end) is half-open), got start={start}, end={end}"
             ),
@@ -1556,6 +1558,10 @@ impl InvalidCause {
                     .into(),
             ],
             Self::EchoUnit => vec![RefusedArg::Unit.remedy("echo")],
+            Self::RangeTooLong { .. } => vec![
+                "to count further without a list, let a block call itself last: `let go = { |i| if $[$i < $end] { …; go $[$i + 1] } else { () } }`"
+                    .into(),
+            ],
             Self::Decode(DecodeCause::Host(host)) => host.advice().to_vec(),
             Self::Grant(cause) => cause.advice(),
             Self::Codec(cause) => cause.advice(),
