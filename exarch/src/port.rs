@@ -9,19 +9,19 @@ pub use crate::bus::{
 };
 pub(crate) use crate::bus::{MERGE_TEXT_CAP, WORKER_PANIC_PREFIX};
 
-use crate::agent::fleet::Registry;
-use crate::bus::{AgentAddress, UsageMeter};
+use crate::bus::{AgentAddress, Run, View};
 use crate::provider::{Selected, Usage};
 use crate::record::{AgentId, Cause, JobId, PostId, Unavailable};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Agents by id, through what their mailboxes publish; retaining one never
-/// retains the launch.
+/// Agents by id, through what their mailboxes publish.
+///
+/// The run holds nothing of the launch, so a port kept past the end keeps no
+/// engine factory alive.
 #[derive(Clone)]
 pub struct Port {
-    registry: Arc<Registry>,
-    meter: UsageMeter,
+    run: Arc<Run>,
 }
 
 /// One live agent, as its mailbox publishes it.
@@ -72,18 +72,22 @@ impl std::fmt::Display for EndRefused {
 impl std::error::Error for EndRefused {}
 
 impl Port {
-    pub(crate) fn new(registry: Arc<Registry>, meter: UsageMeter) -> Self {
-        Self { registry, meter }
+    pub(crate) fn new(run: Arc<Run>) -> Self {
+        Self { run }
     }
 
     /// The live agents, in id order.
     pub fn roster(&self) -> Vec<AgentRow> {
-        self.registry.live().iter().filter_map(row_of).collect()
+        self.run.survey(|view| Some(row_of(view)))
     }
 
     /// `agent`'s row while it lives.
     pub fn row(&self, agent: AgentId) -> Option<AgentRow> {
-        self.registry.get(agent).as_ref().and_then(row_of)
+        let address = self.run.address(agent).ok()?;
+        address
+            .inspect(|view| view.is_live().then(|| row_of(view)))
+            .ok()
+            .flatten()
     }
 
     /// Whether `agent` still lives, without reading its status.
@@ -101,10 +105,7 @@ impl Port {
         text: String,
         preface: Option<String>,
     ) -> Result<PostId, Refused> {
-        self.registry
-            .get(agent)
-            .ok_or(Refused::Ended)?
-            .steer(text, preface)
+        self.run.address(agent)?.steer(text, preface)
     }
 
     /// The human prompts and the commands still queued, oldest first.
@@ -152,10 +153,7 @@ impl Port {
     /// # Errors
     /// Returns `Ended` once the agent has ended.
     pub fn command(&self, agent: AgentId, command: Command) -> Result<PostId, Refused> {
-        self.registry
-            .get(agent)
-            .ok_or(Refused::Ended)?
-            .command(command)
+        self.run.address(agent)?.command(command)
     }
 
     /// Cut a human root and its descendants without writing a close. Their owners join them.
@@ -167,7 +165,7 @@ impl Port {
         if address.parent().is_some() {
             return Err(EndRefused::Helper(agent));
         }
-        self.registry.exit_root(agent, Cause::Cancelled);
+        self.run.exit_root(agent, Cause::Cancelled);
         Ok(())
     }
 
@@ -177,17 +175,18 @@ impl Port {
     /// # Errors
     /// The line could not be certified.
     pub fn certify(&self, line: u64) -> Result<(), Unavailable> {
-        self.registry.certify(line)
+        self.run.certify(line)
     }
 
     /// This run's spend, metered at the seam.
     pub fn usage(&self) -> Usage {
-        self.meter.total()
+        self.run.publisher().meter().total()
     }
 
     fn live(&self, agent: AgentId) -> Result<AgentAddress, Ended> {
-        self.registry
-            .get(agent)
+        self.run
+            .address(agent)
+            .ok()
             .filter(AgentAddress::is_live)
             .ok_or(Ended(agent))
     }
@@ -200,20 +199,15 @@ fn withdrawal_error(agent: AgentId, error: Unavailable) -> WithdrawalFailed {
     }
 }
 
-fn row_of(address: &AgentAddress) -> Option<AgentRow> {
-    address
-        .inspect(|view| {
-            view.is_live().then(|| AgentRow {
-                id: address.id(),
-                waiting_for_input: view.waiting_for_input(),
-                idle: view
-                    .last_exchange()
-                    .map_or_else(|| view.elapsed(), |at| at.elapsed()),
-                selected: view.selected().clone(),
-            })
-        })
-        .ok()
-        .flatten()
+fn row_of(view: &View<'_>) -> AgentRow {
+    AgentRow {
+        id: view.who().id,
+        waiting_for_input: view.waiting_for_input(),
+        idle: view
+            .last_exchange()
+            .map_or_else(|| view.elapsed(), |at| at.elapsed()),
+        selected: view.selected().clone(),
+    }
 }
 
 #[cfg(test)]

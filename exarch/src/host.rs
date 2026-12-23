@@ -1,7 +1,7 @@
 //! The fleet's owner: launch the human's children, carry their signals, and join them.
 
+use crate::agent::fleet::Fleet;
 pub use crate::agent::fleet::HELPER_IDLE;
-use crate::agent::fleet::{Fleet, Registry};
 use crate::agent::recover::{self as owners, Assembled, PreparedRun};
 pub use crate::agent::{
     Admission, Dialled, EngineLost, Factory, LaunchConfig, LaunchEngine, LocationError,
@@ -62,14 +62,14 @@ impl Host {
     }
 
     #[cfg(test)]
-    pub(crate) fn claim(fleet: Arc<Fleet>) -> io::Result<Self> {
-        let bus = claim_feed(&fleet)?;
-        let signals = crate::signals::face(&fleet.registry);
-        Ok(Self {
+    pub(crate) fn claim(fleet: Arc<Fleet>) -> Self {
+        let bus = fleet.take_feed().expect("an unclaimed feed");
+        let signals = crate::signals::face(&fleet.log);
+        Self {
             bus,
             signals: Some(signals),
             fleet,
-        })
+        }
     }
 
     /// Every child the human adopted, in birth order, joined or not.
@@ -87,15 +87,15 @@ impl Host {
     }
 
     pub fn port(&self) -> Port {
-        Port::new(self.fleet.registry.clone(), self.fleet.bus.meter())
+        Port::new(Arc::clone(&self.fleet.log))
     }
 
     /// Admit one job on a gated child of the human; `false` once it has ended.
     pub fn release(&self, root: AgentId) -> bool {
         self.fleet
-            .registry
-            .get(root)
-            .is_some_and(|handle| handle.release())
+            .log
+            .address(root)
+            .is_ok_and(|handle| handle.release())
     }
 
     /// Withdraw a gated root's unused release, unless an input that may open a
@@ -105,8 +105,9 @@ impl Host {
     /// Returns `Ended` once the root has ended.
     pub fn revoke(&self, root: AgentId) -> Result<Gate, Ended> {
         self.fleet
-            .registry
-            .get(root)
+            .log
+            .address(root)
+            .ok()
             .and_then(|handle| handle.revoke())
             .ok_or(Ended(root))
     }
@@ -135,8 +136,9 @@ impl Host {
         );
         let address = self
             .fleet
-            .registry
-            .get(root)
+            .log
+            .address(root)
+            .ok()
             .filter(AgentAddress::is_live)
             .ok_or(Ended(root))?;
         if address.parent().is_some() {
@@ -145,7 +147,7 @@ impl Host {
                 address.name()
             )));
         }
-        let roots = self.fleet.registry.human_children();
+        let roots = self.fleet.log.roots();
         if roots.len() > 1 {
             return Ok(RebindOutcome::Failed(format!(
                 "cannot rebind agent '{}': {} roots share this fleet, and launch grants belong to the whole fleet",
@@ -178,7 +180,7 @@ impl Host {
     }
 
     fn finish(&mut self) -> Vec<String> {
-        self.fleet.registry.exit_run(RootCause::Cancelled);
+        self.fleet.log.exit_run(RootCause::Cancelled);
         drop(self.signals.take());
         self.fleet.join_children()
     }
@@ -194,6 +196,7 @@ impl Drop for Host {
 struct Launch {
     assembled: Assembled,
     signals: AmbientForward,
+    bus: FleetBus,
     /// The submissions the run records.
     staged: Vec<(AgentId, PostId)>,
 }
@@ -227,7 +230,6 @@ impl Launch {
             let (fleet, engine) =
                 Fleet::prepare(cfg, system, engine, &crate::ENGINE_DEFINITIONS, recorded)?;
             let prepared = fleet.found(engine, provider)?;
-            let signals = crate::signals::face(prepared.registry());
             let founder = AgentId::new(0);
             let mut draft = Draft::founding(&dir, crate::app::now_unix_ms());
             let _ = draft
@@ -244,13 +246,13 @@ impl Launch {
                     .map_err(io::Error::other)?;
                 seeds.push((founder, PostId::of(&commits[0])));
             }
-            check_stop(prepared.registry())?;
-            Ok((prepared, signals, draft, seeds))
+            check_stop(None)?;
+            Ok((prepared, draft, seeds))
         };
-        let (prepared, signals, draft, seeds) =
+        let (prepared, draft, seeds) =
             prepare().map_err(|error| launch_error(error, before, Vec::new()))?;
         let recovered = draft.publish().map_err(|error| unwritten(error, before))?;
-        Ok(Self::assemble(prepared, signals, recovered, seeds))
+        Ok(Self::assemble(prepared, recovered, seeds))
     }
 
     fn resumption(
@@ -266,34 +268,35 @@ impl Launch {
         let prepare = || {
             let (prepared, outcomes) =
                 owners::preflight(cfg, system, engine, provider, &tree, options)?;
-            let signals = crate::signals::face(prepared.registry());
             prepared.publisher().meter().add(tree.usage);
             let recovery = recover::plan(tree, admitted, options, &outcomes)?;
-            check_stop(prepared.registry())?;
-            Ok((prepared, signals, recovery))
+            check_stop(None)?;
+            Ok((prepared, recovery))
         };
-        let (prepared, signals, recovery) =
+        let (prepared, recovery) =
             prepare().map_err(|error| launch_error(error, before, Vec::new()))?;
         let seeds = recovery.seeds().to_vec();
         let recovered = recovery
             .commit()
             .map_err(|error| unwritten(error, before))?;
         crate::crash::hit(crate::crash::Point::ResumeSynced);
-        Ok(Self::assemble(prepared, signals, recovered, seeds))
+        Ok(Self::assemble(prepared, recovered, seeds))
     }
 
     /// Start a run over the written log, and assemble its owners.
     fn assemble(
         prepared: PreparedRun,
-        signals: AmbientForward,
         Recovered { log, contexts }: Recovered,
         staged: Vec<(AgentId, PostId)>,
     ) -> Self {
         let run = Run::new(log, prepared.root_scope(), prepared.publisher().clone());
-        let assembled = prepared.assemble(run, contexts);
+        // Faced before any owner exists. A shutdown already raised is replayed.
+        let signals = crate::signals::face(&run);
+        let (assembled, bus) = prepared.assemble(run, contexts);
         Self {
             assembled,
             signals,
+            bus,
             staged,
         }
     }
@@ -308,6 +311,7 @@ impl Launch {
         let Self {
             mut assembled,
             signals,
+            bus,
             mut staged,
         } = self;
         let fleet = Arc::clone(assembled.fleet());
@@ -317,8 +321,7 @@ impl Launch {
         assembled
             .restore_timers()
             .map_err(|error| failed(&mut assembled, error))?;
-        check_stop(&fleet.registry).map_err(|error| failed(&mut assembled, error))?;
-        let bus = claim_feed(&fleet).map_err(|error| failed(&mut assembled, error))?;
+        check_stop(Some(&fleet.log)).map_err(|error| failed(&mut assembled, error))?;
         // Born carries the cursor covering startup, so nothing before it need stay queued.
         drop(bus.rx().drain_pending());
         assembled
@@ -336,15 +339,10 @@ impl Launch {
     }
 }
 
-fn claim_feed(fleet: &Fleet) -> io::Result<FleetBus> {
-    fleet
-        .take_feed()
-        .ok_or_else(|| io::Error::other("this fleet's feed has already been claimed"))
-}
-
 /// Refuse to carry a launch past a stop; its forwarded cause may not have landed yet.
-fn check_stop(registry: &Registry) -> io::Result<()> {
-    if registry.root.is_cancelled() || ral_core::process::escalation_pending() {
+fn check_stop(run: Option<&Run>) -> io::Result<()> {
+    if run.is_some_and(|run| run.scope().is_cancelled()) || ral_core::process::escalation_pending()
+    {
         Err(io::Error::new(
             io::ErrorKind::Interrupted,
             "a shutdown signal stopped the launch",

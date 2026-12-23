@@ -138,5 +138,5 @@ fn a_hatch_that_cannot_open_a_session_reports_and_opens_nothing() {
             .map(|(id, _)| id)
             .eq([session.id()])
     );
-    assert_eq!(session.fleet.registry.live().len(), 1);
+    assert_eq!(session.fleet.log.living().len(), 1);
 }

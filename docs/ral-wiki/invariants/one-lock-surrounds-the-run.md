@@ -3,10 +3,9 @@
 **One mutex holds the run's log and the volatile state beside it, only its guard reaches them, and a panic under it ends the whole run.**
 
 - The run lock is a leaf but for the failure latch, the publisher's channel and the usage meter, which take no other lock.
-- The registry's directory is a separate mutex and the two are never nested: a name is bound after the birth returns.
 - A line is written under the lock. A sync, engine work, provider work and a join never run under it.
-- Nothing that relocks is dropped under it: no `Hold`, `AgentMailbox` or `Hand`.
-- A closure run under it (an `inspect`, an admission, the rows of an operation) never calls back into `bus`.
+- Nothing that relocks is dropped under it: no `Hold`, `AgentMailbox`, `Hand` or `Name`, nor the signal guard, which joins a thread that may be waiting for the lock.
+- A closure run under it (an `inspect`, a `survey`, an admission, the rows of an operation) never calls back into `bus`.
 - A borrow that mutates marks the guard changed, and dropping or waiting on a marked guard wakes every waiter; nothing notifies by hand.
 - A cancellation a parked owner must see is made under the lock, or followed by `Run::wake`.
 - Owners share one condvar, so an owner writes its own marks only when they change.

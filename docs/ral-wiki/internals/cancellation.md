@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 4ed1aba61e8438a1e44efe6efa0a4225cb82e89c
-verified_at_date: 2026-12-21
-anchors: [Scope::poll, ScopeNode::cancel, SessionScope, CancelCause, POLL_SLICE, Shell::shield, final_poll, signal_before_kill, WaitOutcome::cancelled_by, FirstFailure::bind_root, Registry::exit_root, Registry::exit_run]
+verified_at_commit: a444d56cf
+verified_at_date: 2026-12-23
+anchors: [Scope::poll, ScopeNode::cancel, SessionScope, CancelCause, POLL_SLICE, Shell::shield, final_poll, signal_before_kill, WaitOutcome::cancelled_by, FirstFailure::bind_root, Run::exit_root, Run::exit_run]
 ---
 
 # Cancellation
@@ -61,8 +61,8 @@ The owner's node is run-invariant and lives on `Mooring::home`, a `ScopeNode`; w
 **A scope strike stops work; only an accepted decision can close a durable life.** Human-root homes descend from the fleet root, and helper homes nest under their parent's.
 
 - An *orderly end* decides the close of precisely the affected subtree, sealing it against new work while appending. It unlocks, certifies, then cancels the affected homes before joining. An observer of the close joins certification of that line before teardown; it does not flush an unrelated suffix. Clear and rebind use the same order to end superseded descendants.
-- A *cut* seals a human-root tree or the entire run in memory, detaches it and cancels scopes without writing or syncing a close. A newly compromised cell or a terminal human-root failure cuts its tree; a writer fault cuts the run. `Port::end` cuts a human root; host shutdown cuts the run. The cut leaves the record as a possible crash prefix, so a still-open life can be [[internals/resume|resumed]].
-- The seal already excludes new work before a polling owner feels cancellation. Ports and signal forwarding do not own joins. The remaining retirement is local to the owners and cannot supply a durable report ([[internals/agent-lifecycle|agent lifecycle]]). SIGINT targets running work rather than closing or cutting the fleet.
+- A *cut* bars a human-root tree from the log in memory and cancels its home, in one critical section, without writing or syncing a close. The run as a whole is cut by cancelling its root scope: that cancellation is what "ended" means, so nothing can be ended and still running, or the reverse. A newly compromised cell or a terminal human-root failure cuts its tree; a writer fault cuts the run. `Port::end` cuts a human root; host shutdown cuts the run. The cut leaves the record as a possible crash prefix, so a still-open life can be [[internals/resume|resumed]].
+- New work is excluded before a polling owner feels the cancellation. Ports and signal forwarding do not own joins. The remaining retirement is local to the owners and cannot supply a durable report ([[internals/agent-lifecycle|agent lifecycle]]). SIGINT targets running work rather than closing or cutting the fleet.
 
 ## Where cancellation is observed
 

@@ -41,8 +41,9 @@ pub use factory::{Dialled, Factory, Reaper};
 pub(crate) use shell::Evaluated;
 
 use crate::agent::engine::Engine;
-use crate::agent::fleet::{Fleet, Name};
+use crate::agent::fleet::Fleet;
 use crate::agent::nursery::Nursery;
+use crate::bus::Name;
 use crate::bus::{AgentAddress, AgentLog, AgentMailbox};
 use crate::card::Card;
 use crate::provider::Provider;

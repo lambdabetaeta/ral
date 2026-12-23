@@ -1,7 +1,7 @@
 //! Request codecs and answer validation for the exarch harness.
 
 use crate::card::{Card, encode_card, value_to_card};
-use crate::failure::{CardFailure, DecodeRefusal, NoteFailure};
+use crate::failure::{CardFailure, DecodeRefusal, NoteFailure, check_name};
 use crate::record::context::ContextSurvey;
 use crate::record::{Location, Memory, Span, SpanRow, TranscriptPart};
 use crate::schedule::{Asked, CronSchedule, ScheduleInfo, fmt_duration, parse_duration};
@@ -171,23 +171,6 @@ record!(Spec {
     memory: "type",
     model: "model",
 });
-
-/// Check that a name fits in a single tab-bar token: 1–24 ASCII letters,
-/// digits, hyphens or underscores.
-///
-/// # Errors
-/// The name that violates the tab-bar contract.
-pub fn check_name(name: &str) -> Result<(), String> {
-    if !name.is_empty()
-        && name.len() <= 24
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
-        return Ok(());
-    }
-    Err(name.into())
-}
 
 /// An agent name validated by [`check_name`].
 pub(crate) struct Name(pub(crate) String);

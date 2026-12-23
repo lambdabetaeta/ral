@@ -260,9 +260,9 @@ fn steering_context_and_hatch_take_in_order_between_requests() {
     let before = session.seam().sync_count();
     let feed = observe(&session);
     let outcome = session.deliberate(&exchange);
-    let hatched = session.fleet.registry.resolve("walk-child");
+    let hatched = session.fleet.log.named("walk-child");
     let hatched = hatched.expect("the hatch starts a root");
-    session.fleet.registry.exit_root(hatched.id(), Cause::Ended);
+    session.fleet.log.exit_root(hatched.id(), Cause::Ended);
     assert_eq!(session.fleet.join_children(), [] as [String; 0]);
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
     assert_eq!(

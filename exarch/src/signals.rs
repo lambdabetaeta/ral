@@ -29,21 +29,21 @@
 //! On both, [`crate::boot::face_process_signals`] owns the install
 //! ceremony, once per process.
 
-use crate::agent::fleet::Registry;
+use crate::bus::Run;
 use ral_core::process::{Ambient, AmbientForward};
 use std::sync::Arc;
 
-/// Forward this process's signals to every live root of `registry` for as long
-/// as the guard lives: an interrupt stops each root, a shutdown ends the fleet.
-pub(crate) fn face(registry: &Arc<Registry>) -> AmbientForward {
-    let registry = Arc::clone(registry);
+/// Forward this process's signals to every live root of `run` for as long as
+/// the guard lives: an interrupt stops each root, a shutdown ends the run.
+pub(crate) fn face(run: &Arc<Run>) -> AmbientForward {
+    let run = Arc::clone(run);
     ral_core::process::forward_ambient(move |ambient| match ambient {
         Ambient::Interrupt => {
-            for root in registry.human_children() {
+            for root in run.roots() {
                 let _ = root.stop_current();
             }
         }
-        Ambient::Root(cause) => registry.exit_run(cause),
+        Ambient::Root(cause) => run.exit_run(cause),
     })
 }
 
@@ -162,7 +162,7 @@ mod tests {
         let (_, exchange) =
             take_job(&mut trunk.mailbox).expect("the queued prompt must mint an exchange");
         trunk.steer("queued human text".into(), None).unwrap();
-        let _signals = face(&fleet.registry);
+        let _signals = face(&fleet.log);
 
         assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0, "raise SIGINT");
         assert!(

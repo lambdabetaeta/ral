@@ -14,6 +14,7 @@ mod emitter;
 mod hold;
 mod lease;
 mod mailbox;
+mod name;
 mod post;
 mod run;
 mod seam;
@@ -37,13 +38,15 @@ pub use signal::Signal;
 pub use sink::Sink;
 
 pub(crate) use channel::MERGE_TEXT_CAP;
-pub(crate) use emitter::{FleetBus, Publisher, UsageMeter};
+pub(crate) use desk::View;
+pub(crate) use emitter::{FleetBus, Publisher};
 pub(crate) use lease::Lease;
 pub(crate) use mailbox::joined;
 pub(crate) use mailbox::{
     AgentIdentity, AgentMailbox, Answers, DismissError, Extra, Hand, Next, RebindRequest,
     ScheduleBookError, StopAttempt, Then, Unit,
 };
+pub(crate) use name::Name;
 pub(crate) use post::surface_notice;
 pub(crate) use run::Run;
 #[cfg(test)]

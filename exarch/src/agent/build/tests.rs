@@ -282,11 +282,11 @@ fn a_fork_inherits_from_memory_without_reading_the_record() {
     assert!(parent.address().is_live());
     let child = parent
         .fleet
-        .registry
-        .resolve("branch")
+        .log
+        .named("branch")
         .expect("the hatch starts a root")
         .id();
-    parent.fleet.registry.exit_root(child, Cause::Ended);
+    parent.fleet.log.exit_root(child, Cause::Ended);
     assert_eq!(parent.fleet.join_children(), [] as [String; 0]);
     let after = run.read(RECORD).unwrap();
     assert!(after.len() > before.len() && after.starts_with(&before));

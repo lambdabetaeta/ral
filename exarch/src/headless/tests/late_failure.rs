@@ -106,7 +106,7 @@ fn a_helpers_failed_teardown_reaches_the_host_but_neither_the_verdict_nor_the_lo
     let failures = host.end();
     drop(release);
     assert!(!helper.is_live());
-    assert!(!fleet.registry.is_empty(), "a cut releases no name");
+    assert!(!fleet.log.all_names_free(), "a cut releases no name");
     assert_eq!(failures.len(), 1, "{failures:?}");
     assert!(!commits(&recorder).iter().any(|commit| {
         let failed =

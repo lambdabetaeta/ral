@@ -70,7 +70,7 @@ fn report_of(session: &mut Agent, name: &str, command: &str) -> Status<FOValue> 
         panic!("expected a child report");
     };
     assert_eq!(&*from, name);
-    let helper = session.fleet.registry.resolve(name).expect("a live helper");
+    let helper = session.fleet.log.named(name).expect("a live helper");
     let rests = || helper.inspect(|view| !view.working()).unwrap();
     eventually(WAIT, || rests().then_some(())).expect("the helper rests");
     outcome

@@ -1,7 +1,8 @@
-use super::{Fleet, Unborn};
+use super::Fleet;
 use crate::agent::testkit::{TestAgent, helper_of, marshalled_child, test_agent};
 use crate::agent::{Agent, TestLaunch};
 use crate::bus::Next;
+use crate::failure::AgentFailure;
 use crate::record::Status;
 use ral_core::data::FOValue;
 use ral_core::process::CancelCause;

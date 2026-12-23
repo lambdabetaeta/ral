@@ -329,7 +329,7 @@ fn live_and_scan_refuse_forged_inheritance_of_departed_turns() {
             Err(Unavailable::Ended)
         ));
         assert_eq!(dir.read(RECORD).unwrap(), before);
-        assert!(!run.has_head(child));
+        assert!(run.last(child).is_err());
         let fault = parent.seam().fault().unwrap();
         assert!(matches!(fault.cause(), Cause::Refused(_)));
     }

@@ -1,11 +1,11 @@
 //! A birth prepares the engine and thread before it changes the run.
 
 use super::build::{FIRST_ID, FIRST_NAME, PreparedAgent};
-use super::fleet::{Fleet, Name, PreparedFleet};
+use super::fleet::{Fleet, PreparedFleet};
 use super::nursery::Joined;
 use super::{Agent, Body, EngineState, engine::Engine};
 use crate::bus::{
-    AgentAddress, AgentLog, DismissError, Hand, InheritanceSeeds, Then, WORKER_PANIC_PREFIX,
+    AgentAddress, AgentLog, DismissError, Hand, InheritanceSeeds, Name, Then, WORKER_PANIC_PREFIX,
     panic_msg,
 };
 use crate::enquiry::{Selection, Start};
@@ -128,17 +128,11 @@ impl PreparedFleet {
         first: Engine,
         provider: Arc<Provider>,
     ) -> io::Result<super::recover::PreparedRun> {
-        let name = self
-            .registry
-            .name(FIRST_NAME)
-            .map_err(|why| io::Error::other(why.to_string()))?;
-        let who = self
-            .launch
-            .root(FIRST_ID, Arc::clone(name.as_arc()), &self.registry.root);
+        let who = self.launch.root(FIRST_ID, FIRST_NAME.into(), &self.scope);
         let grants = first.read(|t| t.recorded_grants()).map_err(|why| {
             io::Error::other(super::EngineLost::starting(&why, self.launch.run_dir()))
         })?;
-        let root = PreparedAgent::new(&self.launch, name, who, first, provider, grants)
+        let root = PreparedAgent::new(&self.launch, who, first, provider, grants)
             .map_err(io::Error::other)?;
         Ok(super::recover::PreparedRun::found(self, root))
     }
@@ -159,7 +153,7 @@ fn live(mut agent: Agent) -> Vec<String> {
 fn finish(mut agent: Agent, mut reason: Cause) -> Vec<String> {
     let address = agent.address().clone();
     let writer = agent.seam().clone();
-    let publisher = Arc::clone(&agent.fleet.bus);
+    let publisher = Arc::clone(address.run().publisher());
     let mut failures = agent.end(reason.clone());
     if let Some(fault) = writer.fault() {
         reason = fault.cause().clone();
@@ -203,8 +197,7 @@ fn unavailable(why: &Unavailable) -> Error {
 fn prepare(
     fleet: &Fleet,
     parent: Option<&AgentAddress>,
-    id: AgentId,
-    name: Name,
+    name: &Name,
     provider: Arc<Provider>,
     origin: Origin,
 ) -> Result<PreparedAgent, Error> {
@@ -212,12 +205,12 @@ fn prepare(
     let grants = engine
         .read(|t| t.recorded_grants())
         .map_err(|why| super::engine::failure(crate::failure::EngineStep::Starting, &why))?;
-    let called = Arc::clone(name.as_arc());
+    let (id, called) = (name.id(), Arc::clone(name.as_arc()));
     let who = match parent {
-        None => fleet.launch.root(id, called, &fleet.registry.root),
+        None => fleet.launch.root(id, called, fleet.log.scope()),
         Some(parent) => fleet.launch.helper(parent.who(), id, called),
     };
-    PreparedAgent::new(&fleet.launch, name, who, engine, provider, grants)
+    PreparedAgent::new(&fleet.launch, who, engine, provider, grants)
 }
 
 /// Child construction runs on the actor's thread without borrowing its engine.
@@ -228,23 +221,23 @@ pub(crate) fn helper(
     Start { spec, parent }: Start,
     rows: impl FnOnce(AgentId) -> Vec<Presentation>,
 ) -> Result<AgentAddress, BirthError> {
-    let (child, inheritance) = (|| {
+    let (name, child, inheritance) = (|| {
         if actor.who().fuel == 0 {
             return Err(agent_failure(AgentFailure::NoFuel));
         }
-        let id = fleet.log.allocate().map_err(|why| unavailable(&why))?;
         let name = fleet
-            .registry
-            .name(&spec.name.0)
-            .map_err(|why| agent_failure(why.failure()))?;
+            .log
+            .reserve(Some(&spec.name.0))
+            .map_err(|why| unavailable(&why))?
+            .map_err(agent_failure)?;
         let provider = match &spec.model {
             Selection::Inherit => body.client.clone(),
             Selection::Role(role) => fleet.launch.policy.roles.get(role).map_err(agent_failure)?,
         };
         let inheritance = (spec.memory == Memory::Mnemon).then(|| body.log.prepare_inheritance());
         let origin = Origin::Child(parent);
-        let child = prepare(fleet, Some(actor), id, name, provider, origin)?;
-        Ok((child, inheritance))
+        let child = prepare(fleet, Some(actor), &name, provider, origin)?;
+        Ok((name, child, inheritance))
     })()
     .map_err(BirthError::Refused)?;
     let (inherited, seeds) = inheritance.unzip();
@@ -253,7 +246,7 @@ pub(crate) fn helper(
         inherited,
     };
     let rows = rows(child.who.id);
-    birth(fleet, actor, body, child, kind, seeds, rows).map_err(|why| match why {
+    birth(fleet, actor, body, (name, child), kind, seeds, rows).map_err(|why| match why {
         BirthError::Refused(why) => BirthError::Refused(unavailable(&why)),
         BirthError::Committed { id, cause } => BirthError::Committed { id, cause },
     })
@@ -264,25 +257,20 @@ pub(super) fn human_child(
     hand: &mut Hand<'_>,
     body: &mut Body,
     memory: Memory,
-    requested: Option<String>,
+    requested: Option<&str>,
 ) -> Result<(), Unavailable> {
-    let id = fleet.log.allocate()?;
-    let prepared = requested
-        .map_or_else(
-            || Ok(fleet.registry.unnamed()),
-            |name| {
-                fleet
-                    .registry
-                    .name(&name)
-                    .map_err(|why| agent_failure(why.failure()))
-            },
-        )
+    let prepared = fleet
+        .log
+        .reserve(requested)?
+        .map_err(agent_failure)
         .and_then(|name| {
             let origin = fleet.launch.recipe().fresh(RecordedGrants::default(), true);
-            prepare(fleet, None, id, name, body.client.clone(), origin)
+            let child = prepare(fleet, None, &name, body.client.clone(), origin)?;
+            Ok((name, child))
         });
     let refused = match prepared {
-        Ok(child) => {
+        Ok((name, child)) => {
+            let id = name.id();
             let born = hand.take_by(|actor, command| {
                 let (kind, seeds) = match memory {
                     Memory::Amnemon => (BirthKind::New { command }, None),
@@ -291,21 +279,21 @@ pub(super) fn human_child(
                         (BirthKind::Branch { command, inherited }, Some(seeds))
                     }
                 };
-                let (verb, name) = (kind.act(), &child.started.name);
+                let (verb, called) = (kind.act(), &child.started.name);
                 let rows = vec![
                     Display::HarnessCall {
                         verb,
-                        subject: Some(name.clone()),
+                        subject: Some(called.clone()),
                         payload: String::new(),
                         failed: false,
                     }
                     .into(),
                     Forensic::HarnessResult {
-                        text: act_line(verb, Some(name), Some(id), false),
+                        text: act_line(verb, Some(called), Some(id), false),
                     }
                     .into(),
                 ];
-                birth(fleet, actor, body, child, kind, seeds, rows)
+                birth(fleet, actor, body, (name, child), kind, seeds, rows)
             });
             match born {
                 Ok(_) => return Ok(()),
@@ -330,14 +318,13 @@ fn birth(
     fleet: &Arc<Fleet>,
     actor: &AgentAddress,
     body: &mut Body,
-    child: PreparedAgent,
+    (name, child): (Name, PreparedAgent),
     kind: BirthKind,
     seeds: Option<InheritanceSeeds>,
     rows: Vec<Presentation>,
 ) -> Result<AgentAddress, BirthError<Unavailable>> {
     let id = child.who.id;
     let helper = child.who.parent().is_some();
-    child.attempt();
     let context = kind.inherited().map(|_| body.log.context_mut());
     let (mailbox, commit) = actor
         .birth(
@@ -356,7 +343,7 @@ fn birth(
         &commit,
         seeds,
     );
-    let (owner, thread) = child.into_owner(fleet.clone(), mailbox, log);
+    let (owner, thread) = child.into_owner(fleet.clone(), mailbox, log, name);
     let address = owner.agent().address().clone();
     if helper {
         body.nursery.adopt(address.clone(), thread);

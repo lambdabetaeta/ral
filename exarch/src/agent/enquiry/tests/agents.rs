@@ -96,7 +96,7 @@ fn agent_start_records_the_parent_task_and_reports_its_reply() {
 
         let reply = Status::Replied(text("hi from child"));
         assert_eq!(next_report(agent, &fleet), reply);
-        let helper = fleet.registry.resolve("helper").unwrap();
+        let helper = fleet.log.named("helper").unwrap();
         let records = agent_records(&fleet.log.emitter(helper.id()));
         let mut controls = records.iter().filter_map(|record| match record {
             Record::Control(control) => Some(control),
@@ -137,12 +137,12 @@ fn a_birth_overtaken_after_adoption_neither_attaches_nor_takes_its_task() {
                 let (actor, fleet) = (&actor, &fleet);
                 let overtaker = scope.spawn(move || {
                     at_sync.recv_timeout(WAIT).unwrap();
-                    let helper = fleet.registry.resolve("overtaken").expect("a bound helper");
+                    let helper = fleet.log.named("overtaken").expect("a bound helper");
                     let child = fleet.log.emitter(helper.id());
                     assert!(!child.is_synced());
                     assert!(matches!(child.admit(), Err(Unavailable::Ended)));
                     if cut {
-                        fleet.registry.exit_root(actor.id(), Cause::Cancelled);
+                        fleet.log.exit_root(actor.id(), Cause::Cancelled);
                         sealed.send(()).unwrap();
                     } else {
                         assert!(
@@ -231,7 +231,7 @@ fn read_answers_a_reply_until_a_follow_up_works_and_after_the_helper_ends() {
         helper.deliver_report(reply).unwrap();
         helper.close(Cause::Ended, None).unwrap();
         drop(helper);
-        assert!(enquiries.fleet.registry.resolve("helper").is_none());
+        assert!(enquiries.fleet.log.named("helper").is_err());
         assert_answers(enquiries);
     });
 }
@@ -300,7 +300,7 @@ fn read_refuses_each_status_that_is_no_reply() {
         assert!(error.plain().contains("reads only your own helpers"));
 
         let _silent = own_helper(enquiries, "silent");
-        fleet.registry.exit_root(agent.address().id(), Cause::Ended);
+        fleet.log.exit_root(agent.address().id(), Cause::Ended);
         let error = enquiries.ask(read("silent")).unwrap_err();
         assert_eq!(
             error.reason,
@@ -334,7 +334,7 @@ fn inherit_is_the_parents_provider_and_a_role_the_bound_one() {
                     enquiries.ask(start(parent, spec))
                 })
                 .unwrap();
-                let child = fleet.registry.resolve(name).unwrap();
+                let child = fleet.log.named(name).unwrap();
                 let model = child.inspect(|view| view.selected().model.clone());
                 assert_eq!(model.unwrap(), expected);
                 assert_eq!(next_report(root, &fleet), Status::Replied(text(name)));
@@ -376,7 +376,7 @@ fn fuel_bounds_depth_not_fanout() {
         for (started, name) in [(1, "t1"), (2, "t2")] {
             let answer = start_named(enquiries, name).unwrap();
             assert_eq!(summary_counts(&answer).0, started);
-            assert_eq!(fleet.registry.resolve(name).unwrap().who().fuel, 0);
+            assert_eq!(fleet.log.named(name).unwrap().who().fuel, 0);
         }
         assert_eq!(enquiries.address.who().fuel, 1);
         for (name, says) in [
@@ -517,7 +517,7 @@ fn dismiss_joins_an_own_helper_and_takes_on_its_failures() {
         assert_eq!(enquiries.body.failures, ["helper's teardown failure"]);
         assert!(!handle.is_live() && !grandchild.is_live());
         assert_eq!(enquiries.body.nursery.unjoined_names(), [] as [String; 0]);
-        assert!(enquiries.fleet.registry.resolve("helper").is_none());
+        assert!(enquiries.fleet.log.named("helper").is_err());
         let audit = enquiries.audit();
 
         let (_, syncs) = cursor(enquiries);
@@ -565,16 +565,16 @@ fn dismiss_joins_a_resting_helper_and_reuses_its_name() {
         set_enquiries_provider(enquiries, replying(&["'one'", "'two'"]));
         start_named(enquiries, "helper").unwrap();
         assert_eq!(next_report(agent, &fleet), Status::Replied(text("one")));
-        let old = fleet.registry.resolve("helper").unwrap();
+        let old = fleet.log.named("helper").unwrap();
         wait_at_rest(&old);
         enquiries.ask(dismiss("helper")).unwrap();
         assert!(!old.is_live());
         assert!(
-            fleet.registry.resolve("helper").is_none(),
+            fleet.log.named("helper").is_err(),
             "dismiss returns only after the name is released"
         );
         start_named(enquiries, "helper").unwrap();
-        let newest = fleet.registry.resolve("helper").unwrap();
+        let newest = fleet.log.named("helper").unwrap();
         assert_ne!(old.id(), newest.id());
         let Next::Hand(mut hand) = agent.next() else {
             panic!("the dismissed helper's join precedes the new helper's report");

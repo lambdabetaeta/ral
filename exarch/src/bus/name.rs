@@ -1,0 +1,135 @@
+//! The names of the run's agents: each held by one, and free once it is gone for good.
+
+use super::run::{Guard, Run};
+use crate::failure::{AgentFailure, check_name};
+use crate::record::{AgentId, End, Unavailable};
+use std::sync::Arc;
+
+pub(super) struct Holder {
+    id: AgentId,
+    gone: bool,
+}
+
+/// An agent's hold on its name. Dropping it takes the run lock.
+#[must_use = "a name is held only until it is dropped"]
+pub(crate) struct Name {
+    run: Arc<Run>,
+    held: Arc<str>,
+    id: AgentId,
+}
+
+impl Name {
+    pub(crate) fn id(&self) -> AgentId {
+        self.id
+    }
+
+    pub(crate) fn as_arc(&self) -> &Arc<str> {
+        &self.held
+    }
+
+    #[cfg(test)]
+    pub(crate) fn name(&self) -> &str {
+        &self.held
+    }
+}
+
+impl Drop for Name {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.run.lock() {
+            guard.names.get_mut(&self.held).expect("a held name").gone = true;
+        }
+    }
+}
+
+impl Guard<'_> {
+    pub(super) fn holder(&self, name: &str) -> Option<AgentId> {
+        self.names.get(name).map(|holder| holder.id)
+    }
+
+    /// Whether nothing bars another agent from `name`.
+    fn free(&self, name: &str) -> bool {
+        self.names
+            .get(name)
+            .is_none_or(|holder| holder.gone && self.releasable(holder.id))
+    }
+
+    /// Whether `id` was never born, or its close is certified, in a healthy run.
+    fn releasable(&self, id: AgentId) -> bool {
+        self.health().is_ok()
+            && self.log.node(id).is_none_or(
+                |node| matches!(node.end, End::Closed(line) if line <= self.certified.commit),
+            )
+    }
+}
+
+impl Run {
+    /// A new agent's ID and name, `wanted` or else the first free `agent-N`.
+    /// A refused name spends no ID.
+    pub(crate) fn reserve(
+        self: &Arc<Self>,
+        wanted: Option<&str>,
+    ) -> Result<Result<Name, AgentFailure>, Unavailable> {
+        let mut guard = self.lock()?;
+        guard.going()?;
+        let name: Arc<str> = match wanted {
+            Some(wanted) => {
+                if let Err(malformed) = check_name(wanted) {
+                    return Ok(Err(AgentFailure::NameMalformed(malformed)));
+                }
+                if !guard.free(wanted) {
+                    return Ok(Err(AgentFailure::NameTaken(wanted.to_owned())));
+                }
+                wanted.into()
+            }
+            None => (1..=guard.names.len() + 1)
+                .map(|n| format!("agent-{n}"))
+                .find(|name| guard.free(name))
+                .expect("a finite table leaves an unused name")
+                .into(),
+        };
+        let id = guard.allocate()?;
+        let holder = Holder { id, gone: false };
+        let _ = guard.names.insert(Arc::clone(&name), holder);
+        drop(guard);
+        Ok(Ok(Name {
+            run: Arc::clone(self),
+            held: name,
+            id,
+        }))
+    }
+
+    /// The hold of a founded or resumed agent on its recorded name, which no
+    /// other open agent bears.
+    pub(crate) fn hold_name(self: &Arc<Self>, id: AgentId, name: &Arc<str>) -> Name {
+        if let Ok(mut guard) = self.lock() {
+            let holder = Holder { id, gone: false };
+            let _ = guard.names.insert(Arc::clone(name), holder);
+        }
+        Name {
+            run: Arc::clone(self),
+            held: Arc::clone(name),
+            id,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Run {
+    pub(crate) fn name(self: &Arc<Self>, wanted: &str) -> Result<Name, AgentFailure> {
+        self.reserve(Some(wanted)).expect("the run goes on")
+    }
+
+    pub(crate) fn unnamed(self: &Arc<Self>) -> Name {
+        let reserved = self.reserve(None).expect("the run goes on");
+        reserved.expect("a free name is never refused")
+    }
+
+    pub(crate) fn all_names_free(&self) -> bool {
+        let guard = self.lock().expect("run lock intact");
+        guard.names.keys().all(|name| guard.free(name))
+    }
+
+    pub(super) fn releasable(&self, id: AgentId) -> bool {
+        self.lock().is_ok_and(|guard| guard.releasable(id))
+    }
+}

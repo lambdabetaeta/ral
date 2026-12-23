@@ -18,7 +18,7 @@ fn job(agent: &AgentAddress) -> Option<crate::record::JobId> {
 
 fn root_of(host: &Host) -> AgentAddress {
     let root = host.children()[0];
-    host.fleet().registry.get(root).expect("a live root")
+    host.fleet().log.address(root).expect("a live root")
 }
 
 /// Whether `agent` wrote a row that satisfies `wanted`.
@@ -130,7 +130,10 @@ fn verdict_after_fault(
     let seed = stage(&root, "please work");
     let address = root.address().clone();
     let text = "earlier channel fault".into();
-    root.fleet.bus.transient(id, Transient::Fault { text });
+    root.fleet
+        .log
+        .publisher()
+        .transient(id, Transient::Fault { text });
     let host = testkit::host(root);
     let port = host.port();
     let watchdog = watch(port.clone(), id);

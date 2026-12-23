@@ -18,18 +18,18 @@ fn a_run_cut_ends_every_tree_and_refuses_new_roots_without_writing() {
     let child = agent(&fleet, "child", Some(&root));
     let other = agent(&fleet, "other", None);
     let before = fleet.log.written().unwrap();
-    fleet.registry.exit_run(RootCause::Terminated);
+    fleet.log.exit_run(RootCause::Terminated);
     for owner in [&root, &child, &other] {
         assert!(!owner.is_live());
         assert_eq!(owner.mailbox.home().cause(), Some(CancelCause::Terminated));
     }
     assert!(matches!(fleet.log.allocate(), Err(Unavailable::Ended)));
-    assert!(fleet.registry.live().is_empty());
-    assert!(fleet.registry.human_children().is_empty());
+    assert_eq!(fleet.log.living(), []);
+    assert!(fleet.log.roots().is_empty());
     drop((root, child, other));
     assert_eq!(fleet.log.written().unwrap(), before);
     assert!(
-        !fleet.registry.is_empty(),
+        !fleet.log.all_names_free(),
         "teardown cannot reclaim cut names"
     );
 }
@@ -57,7 +57,7 @@ fn joining_roots_collects_each_failure_and_waits_for_each_thread() {
         resume.recv_timeout(TIMEOUT).unwrap();
         "late"
     });
-    fleet.registry.exit_run(RootCause::Cancelled);
+    fleet.log.exit_run(RootCause::Cancelled);
     std::thread::scope(|scope| {
         let joining = scope.spawn(|| fleet.join_children());
         wait_until_drained(&fleet);
@@ -89,7 +89,7 @@ fn joining_roots_also_joins_a_root_adopted_during_the_join() {
         launching.adopt((*racing).clone(), torn_down(&["racing root"]));
         "initial root"
     });
-    fleet.registry.exit_run(RootCause::Cancelled);
+    fleet.log.exit_run(RootCause::Cancelled);
     std::thread::scope(|scope| {
         let joining = scope.spawn(|| fleet.join_children());
         wait_until_drained(&fleet);
@@ -146,8 +146,8 @@ fn a_launched_root_announces_birth_input_and_death_on_the_original_feed() {
     recorder.assert_synced_through(closed.expect("the close lands before death is told"));
     assert_eq!(failures, [] as [String; 0]);
     assert_eq!(fleet.join_children(), Vec::<String>::new());
-    assert!(fleet.registry.is_empty());
-    assert!(fleet.registry.resolve(handle.name()).is_none());
-    assert!(fleet.registry.name(handle.name()).is_ok());
+    assert!(fleet.log.all_names_free());
+    assert!(fleet.log.named(handle.name()).is_err());
+    assert!(fleet.log.name(handle.name()).is_ok());
     assert!(rx.drain_pending().is_empty(), "nothing follows the death");
 }

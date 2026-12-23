@@ -1,18 +1,21 @@
 //! Preflight reads and boots; assembly wires owners without releasing them.
 
 use super::build::{FIRST_ID, PreparedAgent, unstarted};
-use super::fleet::{Fleet, PreparedFleet, Registry};
+use super::fleet::{Fleet, PreparedFleet};
 use super::location::Location;
 use super::nursery::Joined;
 use super::spawn::PendingOwner;
 use super::{LaunchConfig, LaunchEngine};
-use crate::bus::{AgentAddress, AgentLog, AgentMailbox, Publisher, Run};
+use crate::bus::{AgentAddress, AgentLog, AgentMailbox, FleetBus, Publisher, Run};
+use crate::failure::{check_name, describe_invalid_agent_name};
 use crate::provider::Provider;
 use crate::record::context::Context;
 use crate::record::recover::{Due, Outcome, ResumeOptions, ValidatedTree, instant};
 use crate::record::{AgentId, Cause, Decision, Replay, Resumed, ScheduleOrigin, Unavailable};
 use crate::schedule::{CronSchedule, Trigger};
 use ral_core::process::{RootCause, SessionScope};
+#[cfg(test)]
+use ral_core::sync::LockExt as _;
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
@@ -94,6 +97,12 @@ pub(crate) fn reopenable(id: AgentId, replay: &Replay, options: &ResumeOptions) 
             .transpose()?;
         due.push((label.into(), next));
     }
+    check_name(&started.name).map_err(|name| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            describe_invalid_agent_name(&name),
+        )
+    })?;
     Ok(due)
 }
 
@@ -142,10 +151,6 @@ pub(crate) fn preflight(
         let opened = reopenable(id, replay, options)
             .map_err(|why| why.to_string())
             .and_then(|due| {
-                let name = fleet
-                    .registry
-                    .name(&started.name)
-                    .map_err(|why| why.to_string())?;
                 let saved = replay.control(id).model().selected();
                 let chosen = if above.is_none() || saved == provider.selected() {
                     provider.clone()
@@ -161,12 +166,12 @@ pub(crate) fn preflight(
                         .make(recipe.fresh(grants.clone(), above.is_none()))
                         .map_err(|why| unstarted(why, fleet.launch.run_dir()).to_string())?,
                 };
-                let called = Arc::clone(name.as_arc());
+                let called = started.name.as_str().into();
                 let who = match &above {
-                    None => fleet.launch.root(id, called, &fleet.registry.root),
+                    None => fleet.launch.root(id, called, &fleet.scope),
                     Some(above) => fleet.launch.helper(above, id, called),
                 };
-                let owner = PreparedAgent::new(&fleet.launch, name, who, engine, chosen, grants)
+                let owner = PreparedAgent::new(&fleet.launch, who, engine, chosen, grants)
                     .map_err(|why| why.plain())?;
                 Ok((owner, due))
             });
@@ -219,16 +224,12 @@ impl PreparedRun {
         }
     }
 
-    pub(crate) fn registry(&self) -> &Arc<Registry> {
-        &self.fleet.registry
-    }
-
     pub(crate) fn publisher(&self) -> &Arc<Publisher> {
-        &self.fleet.bus
+        &self.fleet.publisher
     }
 
     pub(crate) fn root_scope(&self) -> &SessionScope {
-        &self.fleet.registry.root
+        &self.fleet.scope
     }
 
     pub(crate) fn founding(&self) -> Decision {
@@ -261,10 +262,11 @@ impl PreparedRun {
         let dir = self.fleet.launch.run_dir();
         let (run, commit) = Run::found(dir, self.root_scope(), self.publisher().clone(), founding)?;
         let log = AgentLog::born(run.emitter(FIRST_ID), dir, &owner.started, &commit, None);
-        let fleet = self.fleet.install(run);
-        owner.attempt();
+        let (fleet, feed) = self.fleet.install(run);
+        *fleet.feed.lock_ignore_poison() = Some(feed);
+        let name = fleet.log.hold_name(FIRST_ID, &owner.who.name);
         let mailbox = AgentMailbox::new(Arc::clone(&owner.who), Arc::clone(&fleet.log));
-        let (pending, thread) = owner.into_owner(fleet, mailbox, log);
+        let (pending, thread) = owner.into_owner(fleet, mailbox, log, name);
         let (mut agent, engine) = pending.unlaunched();
         drop(thread);
         super::testkit::attach(&agent);
@@ -278,13 +280,13 @@ impl PreparedRun {
         self,
         run: Arc<Run>,
         mut contexts: BTreeMap<AgentId, Context>,
-    ) -> Assembled {
+    ) -> (Assembled, FleetBus) {
         let Self {
             fleet,
             owners,
             names,
         } = self;
-        let fleet = fleet.install(run);
+        let (fleet, feed) = fleet.install(run);
         // Declared first, so that unwinding drops every owner before joining a thread.
         let mut threads = BTreeMap::<AgentId, (AgentAddress, Joined)>::new();
         let mut assembled = Assembled {
@@ -297,9 +299,9 @@ impl PreparedRun {
                 &prepared.started,
                 contexts.remove(&id).expect("an open life has a context"),
             );
-            prepared.attempt();
+            let name = fleet.log.hold_name(id, &prepared.who.name);
             let mailbox = AgentMailbox::new(Arc::clone(&prepared.who), Arc::clone(&fleet.log));
-            let (owner, thread) = prepared.into_owner(fleet.clone(), mailbox, log);
+            let (owner, thread) = prepared.into_owner(fleet.clone(), mailbox, log, name);
             threads.insert(id, (owner.agent().address().clone(), thread));
             assembled.owners.insert(id, owner);
         }
@@ -335,7 +337,7 @@ impl PreparedRun {
         for (address, thread) in threads.into_values() {
             fleet.adopt(address, thread);
         }
-        assembled
+        (assembled, feed)
     }
 }
 
@@ -373,7 +375,7 @@ impl Assembled {
         if self.owners.is_empty() {
             return Vec::new();
         }
-        self.fleet.registry.exit_run(RootCause::Cancelled);
+        self.fleet.log.exit_run(RootCause::Cancelled);
         let mut failures = Vec::new();
         // Children first: a parent's teardown joins its children's threads.
         while let Some((_, owner)) = self.owners.pop_last() {

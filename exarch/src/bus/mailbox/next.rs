@@ -180,7 +180,7 @@ impl AgentMailbox {
     /// Wait for what the owner does next.
     pub(crate) fn next(&mut self) -> Next<'_> {
         let address = self.address();
-        let me = &*address.who;
+        let me = &address.who;
         let run = address.run();
         let Ok(mut guard) = run.lock() else {
             return Next::Ended;

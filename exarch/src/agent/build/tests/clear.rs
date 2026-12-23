@@ -133,7 +133,7 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
     assert_eq!(child_engine.session_ended().unwrap(), Some(143));
     assert!(parent.body.nursery.named("helper").is_none());
     assert!(
-        parent.fleet.registry.name("helper").is_ok(),
+        parent.fleet.log.name("helper").is_ok(),
         "the joined helper releases its name"
     );
     assert_eq!(peer.address().queued_posts(), [theirs]);

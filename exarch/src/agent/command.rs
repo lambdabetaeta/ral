@@ -135,7 +135,7 @@ pub(super) fn take_front(
         }
         Command::Read(Read::Hatch { memory, name }) => {
             let (memory, name) = (*memory, name.clone());
-            spawn::human_child(fleet, hand, body, memory, name)?;
+            spawn::human_child(fleet, hand, body, memory, name.as_deref())?;
         }
         Command::Rewrite(Rewrite::Clear) => {
             let launch = &fleet.launch;

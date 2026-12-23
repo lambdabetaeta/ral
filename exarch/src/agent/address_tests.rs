@@ -33,7 +33,7 @@ fn an_accepted_message_survives_its_senders_end() {
     let (fleet, parent, sender) = family();
     let mut receiver = root(&fleet, "receiver");
     message(&sender, &receiver, "already said");
-    fleet.registry.exit_root(parent.id(), Cause::Cancelled);
+    fleet.log.exit_root(parent.id(), Cause::Cancelled);
     assert!(!sender.is_live());
     assert!(
         matches!(drain_one(&mut receiver.mailbox), (Post { sender: Sender::Agent { from }, text }, _)

@@ -294,7 +294,7 @@ fn a_drained_hatch_leaves_the_hand_with_its_post() {
         assert_eq!(passes, 1, "{memory:?}: the hand is drained");
         drop(hand);
         assert_eq!(run.allocate().unwrap().get(), newborn + 1);
-        let children = session.fleet.registry.human_children();
+        let children = session.fleet.log.roots();
         assert!(children.iter().any(|child| child.id().get() == newborn));
         assert!(commits_after(&recorder, Some(before)).iter().all(|commit| {
             commit

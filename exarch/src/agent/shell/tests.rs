@@ -97,10 +97,10 @@ fn a_cut_during_dispatch_certification_does_not_admit_the_shell_effect() {
     let call = writing("cut-dispatch", &dir.path().join("effect"));
     open_tool_batch(&mut session, vec![call.clone()]);
     let seam = session.seam().clone();
-    let registry = session.fleet.registry.clone();
+    let run = session.fleet.log.clone();
     let root = session.id();
     seam.before_sync(move || {
-        registry.exit_root(root, Cause::Cancelled);
+        run.exit_root(root, Cause::Cancelled);
         Ok(())
     });
     assert!(matches!(

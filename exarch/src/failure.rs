@@ -19,7 +19,7 @@ pub use engine::{EngineFactoryFailure, FactoryBackend, LocationError, ReapRefusa
 pub use recording::RecordingFailure;
 pub use response::ServiceFailure;
 
-pub(crate) use agent::{AgentFailure, describe_invalid_agent_name, notice};
+pub(crate) use agent::{AgentFailure, check_name, describe_invalid_agent_name, notice};
 pub(crate) use context::{ContextOperation, ContextState, WithdrawalEvidence};
 pub(crate) use credential::{
     CredentialStoreOperation, RefreshFailure, RefreshOutcome, RefreshTokenField,

@@ -304,10 +304,10 @@ fn a_close_detaches_but_its_line_still_certifies() {
     let close = run.write(close, None).unwrap().commits.pop().unwrap();
     assert_eq!(root.closed_at(), Some(close.number()));
     assert!(matches!(root.admit(), Err(Unavailable::Ended)));
-    assert!(!run.name_releasable(ROOT));
+    assert!(!run.releasable(ROOT));
     root.transient(Transient::Boundary);
     run.certify(close.number()).unwrap();
-    assert!(run.name_releasable(ROOT));
+    assert!(run.releasable(ROOT));
     assert!(matches!(capture.drain().as_slice(), [Event::Commit(slices)]
         if slices.first.number() == close.number()));
 }

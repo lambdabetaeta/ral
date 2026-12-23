@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 41f7f1303
-generated_at_date: 2026-12-22
+generated_at_commit: a444d56cf
+generated_at_date: 2026-12-23
 covers_paths: [exarch/src/bus.rs, exarch/src/bus/channel.rs, exarch/src/bus/channel/, exarch/src/bus/emitter.rs, exarch/src/bus/post.rs, exarch/src/bus/run.rs, exarch/src/bus/seam.rs, exarch/src/bus/seam/, exarch/src/bus/session.rs, exarch/src/bus/session/, exarch/src/bus/stream.rs, exarch/src/bus/stream/, exarch/src/bus/signal.rs, exarch/src/bus/sink.rs, exarch/src/bus/sink/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
 ---
 
@@ -13,7 +13,7 @@ covers_paths: [exarch/src/bus.rs, exarch/src/bus/channel.rs, exarch/src/bus/chan
 The flow is [[internals/session-record|session-record]]; the decisions are [[decisions/260814_one-seam-one-log|one-seam-one-log]] and [[decisions/261029_a-line-is-a-commit|a-line-is-a-commit]].
 
 - `bus.rs`: the agent/frontend boundary, inbound posts and outbound signals.
-- `bus/run.rs`: `Run`, one lock over the `Log`, the desks of the living ([[map/exarch/agent|agent]]), root seals, feed attachments and the certified cursor; `Guard::{append, decide, local}` and `Run::{certify, attach, with_admission, seal_root, seal_run}`.
+- `bus/run.rs`: `Run`, one lock over the `Log`, the desks of the living ([[map/exarch/agent|agent]]) and their names, the cut roots and the certified cursor, with the root scope and the publisher beside it; `Guard::{append, decide, local, desk, cut}` and `Run::{certify, attach, with_admission, address, named, survey, exit_root, exit_run}`.
 - `bus/seam.rs`: `Emitter`, `Reader` and `Born`, the handles on the `Run`, fixed to one agent: `Emitter::{emit, commit, transcribe, attach, certify, with_admission}` and `Reader::{since, snapshot}`.
 - `bus/session.rs`: `AgentLog`, one agent's authoring handle and owner-local transcript fold: `prepare_inheritance`, `begin_tool_call`, `complete_tool_call`, `quiesce`; `Uncommitted`.
 - `bus/stream.rs`: `Stream`, the prose and reasoning deltas cut into records.

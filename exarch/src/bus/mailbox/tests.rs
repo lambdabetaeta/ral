@@ -119,7 +119,9 @@ fn peer_message(target: &AgentAddress, text: &str) -> AgentMailbox {
 }
 
 fn cut(address: &AgentAddress) {
-    address.run().cut(address.who().root().id, Cause::Cancelled);
+    address
+        .run()
+        .exit_root(address.who().root().id, Cause::Cancelled);
 }
 
 /// The address's own handle on the writer.

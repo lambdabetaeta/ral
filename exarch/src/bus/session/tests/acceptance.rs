@@ -553,7 +553,7 @@ impl Live {
                 End::Open => None,
                 End::Closed(line) => Some(line),
             };
-            assert!(self.run.has_head(id), "head of agent {id}");
+            assert!(self.run.last(id).is_ok(), "head of agent {id}");
             assert_eq!(self.run.closed_at(id), ended, "end of agent {id}");
             assert_eq!(
                 self.run.subtree(id),

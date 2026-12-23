@@ -2,7 +2,7 @@
 status: active
 verified_at_commit: c4651e40e
 verified_at_date: 2026-12-22
-anchors: [Run, Line, Decision, Line::apply, Forest, AgentAddress::close, Registry::exit_root, recover::scan, recover::admit, recover::plan]
+anchors: [Run, Line, Decision, Line::apply, Forest, AgentAddress::close, Run::exit_root, recover::scan, recover::admit, recover::plan]
 ---
 
 # One log per run
@@ -30,5 +30,5 @@ One host process owns every agent of a run, even when its engines live elsewhere
 ## Where
 
 - `exarch/src/record/{decision,log,forest}.rs`: `Line`, `Decision`, `Line::apply`, `Log`, `Forest`.
-- `exarch/src/bus/run.rs`: `Run`; `exarch/src/bus/mailbox/decision.rs`: `AgentAddress::close`; `exarch/src/agent/fleet.rs`: `Registry::exit_root`.
+- `exarch/src/bus/run.rs`: `Run`, `Run::exit_root`; `exarch/src/bus/mailbox/decision.rs`: `AgentAddress::close`.
 - `exarch/src/record/recover.rs`: `scan`, `admit`, `plan`; `exarch/src/host.rs`: `Host::resume`.

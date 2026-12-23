@@ -4,13 +4,14 @@ mod lifecycle;
 
 use crate::agent::engine::Engine;
 use crate::agent::factory::{Dialled, Factory};
-use crate::agent::fleet::{Fleet, Launch, Name, PreparedFleet, Recipe};
+use crate::agent::fleet::{Fleet, Launch, PreparedFleet, Recipe};
 use crate::agent::index::BuiltinIndex;
 use crate::agent::location::{self, Location, Unbooted};
 use crate::agent::nursery::{Joined, Nursery};
 use crate::agent::spawn::{PendingOwner, park};
 use crate::agent::{Admission, Agent, Body, EngineState, gauge, nudge};
 use crate::app::{SCRATCH_VAR, Scratch, guest_scratch_env};
+use crate::bus::Name;
 use crate::bus::{AgentIdentity, AgentLog, AgentMailbox};
 use crate::failure::EngineStep;
 use crate::provider::{Provider, Toolset};
@@ -224,7 +225,6 @@ pub(super) struct PreparedAgent {
     pub(super) started: Started,
     pub(super) system: String,
     pub(super) resumed: Option<Resumed>,
-    name: Name,
     pub(super) engine: Engine,
     pub(super) provider: Arc<Provider>,
     // Declared before `thread`: dropping the sender is what lets the join return.
@@ -235,7 +235,6 @@ pub(super) struct PreparedAgent {
 impl PreparedAgent {
     pub(super) fn new(
         launch: &Launch,
-        name: Name,
         who: Arc<AgentIdentity>,
         engine: Engine,
         provider: Arc<Provider>,
@@ -252,24 +251,19 @@ impl PreparedAgent {
             )
         })?;
         Ok(Self {
-            who,
             started: Started {
-                name: name.name().to_owned(),
+                name: who.name.to_string(),
                 selected: provider.selected().clone(),
                 grants,
             },
+            who,
             system,
             resumed: None,
-            name,
             engine,
             provider,
             sender,
             thread,
         })
-    }
-
-    pub(super) fn attempt(&self) {
-        self.name.attempt(self.who.id);
     }
 
     /// Infallible: everything fallible was acquired before the head was written.
@@ -278,8 +272,8 @@ impl PreparedAgent {
         fleet: Arc<Fleet>,
         mailbox: AgentMailbox,
         log: AgentLog,
+        name: Name,
     ) -> (PendingOwner, Joined) {
-        fleet.registry.bind(&self.name, mailbox.address());
         let agent = Agent {
             mailbox,
             body: Body {
@@ -296,7 +290,7 @@ impl PreparedAgent {
             state: EngineState::Absent,
             losses: 0,
             fleet,
-            _name: self.name,
+            _name: name,
         };
         (
             PendingOwner::new(agent, self.engine, self.sender, self.resumed),

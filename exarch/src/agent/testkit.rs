@@ -2,13 +2,15 @@
 //! one of them needs belongs in that file instead.
 
 use crate::agent::build::PreparedAgent;
-use crate::agent::fleet::{Fleet, Name, Unborn};
+use crate::agent::fleet::Fleet;
 use crate::agent::nursery::Joined;
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{Agent, LaunchConfig, LaunchEngine, Prompt, TestLaunch, WireLaunch};
 use crate::bus::{
-    AgentAddress, AgentLog, AgentMailbox, Extra, FleetBus, Lease, Next, Signal, Then, Unit, joined,
+    AgentAddress, AgentLog, AgentMailbox, Extra, FleetBus, Lease, Name, Next, Signal, Then, Unit,
+    joined,
 };
+use crate::failure::AgentFailure;
 use crate::host::Host;
 use crate::provider::Toolset;
 use crate::provider::scripted::{Reply, Script};
@@ -141,9 +143,7 @@ impl TestAgent {
 impl Drop for TestAgent {
     fn drop(&mut self) {
         if self.fleet.log.closed_at(self.id()).is_none() {
-            self.fleet
-                .registry
-                .exit_root(self.who().root().id, Cause::Ended);
+            self.fleet.log.exit_root(self.who().root().id, Cause::Ended);
         }
     }
 }
@@ -157,17 +157,16 @@ impl std::ops::Deref for TestAgent {
 }
 
 /// A synthetic mailbox owner, without an engine or session log, using the
-/// production name directory: a root, or a helper of `parent`.
+/// production names: a root, or a helper of `parent`.
 pub(crate) fn test_agent(
     fleet: &Arc<Fleet>,
     name: &str,
     parent: Option<&AgentAddress>,
-) -> Result<TestAgent, Unborn> {
-    let reserved = fleet.registry.name(name)?;
-    let id = fleet.log.allocate().expect("test ID space");
-    let called = Arc::clone(reserved.as_arc());
+) -> Result<TestAgent, AgentFailure> {
+    let reserved = fleet.log.name(name)?;
+    let (id, called) = (reserved.id(), Arc::clone(reserved.as_arc()));
     let who = match parent {
-        None => fleet.launch.root(id, called, &fleet.registry.root),
+        None => fleet.launch.root(id, called, fleet.log.scope()),
         Some(parent) => fleet.launch.helper(parent.who(), id, called),
     };
     let mut fixture = parent.is_none().then(|| {
@@ -195,7 +194,6 @@ pub(crate) fn test_agent(
             .expect("fixture hatch posts");
         BirthKind::New { command }
     };
-    reserved.attempt(id);
     let started = Started {
         name: name.into(),
         selected: crate::provider::Selected::for_test("test-model"),
@@ -220,7 +218,6 @@ pub(crate) fn test_agent(
         birth(&actor)
     }
     .expect("a synthetic agent's head records");
-    fleet.registry.bind(&reserved, mailbox.address());
     fleet
         .log
         .certify(commit.number())
@@ -437,7 +434,7 @@ pub(crate) fn trunk(returns: bool) -> Agent {
 }
 
 pub(crate) fn host(root: Agent) -> Host {
-    let host = Host::claim(root.fleet.clone()).expect("test host claims its feed");
+    let host = Host::claim(root.fleet.clone());
     super::spawn::launch_test(root).expect("test host launches its root");
     host
 }
@@ -500,7 +497,7 @@ pub(crate) fn marshalled_child(parent: &Agent, name: &str, grant: &str) -> Agent
         }
     }
 
-    let reserved = parent.fleet.registry.name(name).expect("a free child name");
+    let reserved = parent.fleet.log.name(name).expect("a free child name");
     let mut host = Capture {
         fleet: &parent.fleet,
         child: None,
@@ -531,11 +528,8 @@ pub(crate) fn human_child(
     let fleet = session.fleet.clone();
     let name = requested
         .as_ref()
-        .map_or_else(
-            || Ok(fleet.registry.unnamed()),
-            |name| fleet.registry.name(name),
-        )
-        .map_err(|why| why.to_string())?;
+        .map_or_else(|| Ok(fleet.log.unnamed()), |name| fleet.log.name(name))
+        .map_err(|why| format!("{why:?}"))?;
     let recipe = fleet.launch.recipe();
     let engine = fleet
         .launch
@@ -579,18 +573,18 @@ fn prepare_fixture(
     engine: super::engine::Engine,
     parent: Option<&AgentAddress>,
     provider: Arc<Provider>,
-) -> Result<PreparedAgent, String> {
-    let id = fleet.log.allocate().map_err(|why| why.to_string())?;
+) -> Result<(Name, PreparedAgent), String> {
     let grants = engine
         .read(|transport| transport.recorded_grants())
         .map_err(|why| why.to_string())?;
-    let called = Arc::clone(name.as_arc());
+    let (id, called) = (name.id(), Arc::clone(name.as_arc()));
     let who = match parent {
-        None => fleet.launch.root(id, called, &fleet.registry.root),
+        None => fleet.launch.root(id, called, fleet.log.scope()),
         Some(parent) => fleet.launch.helper(parent.who(), id, called),
     };
-    PreparedAgent::new(&fleet.launch, name, who, engine, provider, grants)
-        .map_err(|why| why.plain())
+    let prepared = PreparedAgent::new(&fleet.launch, who, engine, provider, grants)
+        .map_err(|why| why.plain())?;
+    Ok((name, prepared))
 }
 
 fn drive_birth(
@@ -623,7 +617,7 @@ fn drive_birth(
 fn bind_fixture(
     fleet: &Arc<Fleet>,
     (actor, context): (&AgentAddress, &mut crate::record::context::Context),
-    prepared: PreparedAgent,
+    (name, prepared): (Name, PreparedAgent),
     kind: BirthKind,
     seeds: Option<crate::bus::InheritanceSeeds>,
 ) -> Result<Agent, crate::record::Unavailable> {
@@ -634,7 +628,6 @@ fn bind_fixture(
         }
         .into(),
     ];
-    prepared.attempt();
     let context = kind.inherited().map(|_| context);
     let (mailbox, commit) = actor.birth(
         Arc::clone(&prepared.who),
@@ -651,7 +644,7 @@ fn bind_fixture(
         &commit,
         seeds,
     );
-    let (pending, thread) = prepared.into_owner(fleet.clone(), mailbox, log);
+    let (pending, thread) = prepared.into_owner(fleet.clone(), mailbox, log, name);
     let (mut owner, engine) = pending.unlaunched();
     drop(thread);
     fleet.log.certify(commit.number())?;
@@ -747,16 +740,16 @@ impl Agent {
     }
 
     pub(crate) fn fresh_child(&self) -> Result<Self, String> {
-        let name = self.fleet.registry.unnamed();
+        let name = self.fleet.log.unnamed();
         self.fresh_named(name)
     }
 
     pub(crate) fn fresh_child_named(&self, name: &str) -> Result<Self, String> {
         let name = self
             .fleet
-            .registry
+            .log
             .name(name)
-            .map_err(|why| why.to_string())?;
+            .map_err(|why| format!("{why:?}"))?;
         self.fresh_named(name)
     }
 

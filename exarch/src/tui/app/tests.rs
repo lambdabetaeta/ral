@@ -2,7 +2,7 @@ use super::*;
 use crate::agent::fleet::Fleet;
 use crate::agent::testkit::{TestAgent, single_input, take_job, take_task, test_agent};
 use crate::bus::Extra;
-use crate::bus::{FleetBus, Next, Signal, Then, Unit, UsageMeter};
+use crate::bus::{FleetBus, Next, Signal, Then, Unit};
 use crate::record::AgentState;
 use crate::record::{Control, Record};
 use crate::record::{Post, Sender};
@@ -32,7 +32,7 @@ fn app_in_fleet(born: &Born) -> (App, FleetBus, TestAgent, Arc<Fleet>) {
     let fleet = Fleet::for_test();
     let feed = fleet.take_feed().unwrap();
     let root = test_agent(&fleet, "main", None).unwrap();
-    let port = Port::new(fleet.registry.clone(), UsageMeter::default());
+    let port = Port::new(fleet.log.clone());
     let mut app = app_on(root.id(), born, port);
     app.copy_sink = Some(Box::new(|_| Ok(clipboard::Copied::Whole)));
     (app, feed, root, fleet)
@@ -183,7 +183,7 @@ fn catch_up_before_epoch(clear: bool) {
             _ => None,
         })
         .unwrap();
-    let port = Port::new(root.fleet.registry.clone(), UsageMeter::default());
+    let port = Port::new(root.fleet.log.clone());
     let mut app = app_on(id, &born, port);
     let helper = root.fresh_child_named("helper").unwrap();
     let child = helper.id();
@@ -627,7 +627,7 @@ fn popup_and_overlay_own_escape_before_stop() {
 
     let mut root = crate::agent::Agent::for_test("system").unwrap();
     let born = crate::tui::test_born(root.seam(), "main", None, None);
-    let port = Port::new(root.fleet.registry.clone(), UsageMeter::default());
+    let port = Port::new(root.fleet.log.clone());
     let mut app = app_on(root.id(), &born, port);
     let feed = crate::agent::testkit::observe(&root);
     let rx = feed.rx();

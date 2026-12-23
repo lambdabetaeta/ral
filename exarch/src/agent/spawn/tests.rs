@@ -26,10 +26,10 @@ fn calls(session: &mut Agent, sources: &[&str]) {
 }
 
 fn next(parent: &mut Agent) -> Next<'_> {
-    let registry = parent.fleet.registry.clone();
+    let run = parent.fleet.log.clone();
     let root = parent.id();
     let _timeout =
-        ral_core::process::arm_callback(WAIT, move || registry.exit_root(root, Cause::Cancelled));
+        ral_core::process::arm_callback(WAIT, move || run.exit_root(root, Cause::Cancelled));
     parent.mailbox.next()
 }
 
@@ -127,7 +127,7 @@ fn a_panicking_helper_closes_its_subtree_and_reports_on_one_line() {
     assert_eq!(parent.body.nursery.join(helper.id()), [] as [String; 0]);
     assert!(!grandchild.is_live());
     assert!(
-        parent.fleet.registry.name("grandchild").is_ok(),
+        parent.fleet.log.name("grandchild").is_ok(),
         "the grandchild was joined and retired"
     );
 
@@ -215,7 +215,7 @@ fn a_closed_helpers_name_is_reusable_when_died_is_published() {
     let helper = launch_child(&mut parent, child, None);
     let (_, reason, _) = until_died(feed.rx(), helper.id());
     assert_eq!(reason, Cause::Ended);
-    assert!(parent.fleet.registry.name("helper").is_ok());
+    assert!(parent.fleet.log.name("helper").is_ok());
     let closed = parent.fleet.log.closed_at(helper.id()).unwrap();
     parent.seam().assert_synced_through(closed);
     assert_eq!(parent.body.nursery.join(helper.id()), [] as [String; 0]);
@@ -345,8 +345,8 @@ fn a_cut_helper_retires_while_the_run_flush_is_stalled() {
         });
         let flush = scope.spawn(|| recorder.certify());
         at_sync.recv_timeout(WAIT).unwrap();
-        let registry = &parent.fleet.registry;
-        registry.exit_root(parent.id(), Cause::Cancelled);
+        let run = &parent.fleet.log;
+        run.exit_root(parent.id(), Cause::Cancelled);
         let owner = attend_test(child).unwrap();
         let (_, reason, failures) = until_died(feed.rx(), id);
         assert_eq!((reason, failures), (Cause::Cancelled, vec![]));

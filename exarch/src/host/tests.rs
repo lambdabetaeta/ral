@@ -27,7 +27,7 @@ fn dropping_a_host_cuts_and_joins_every_root_without_closing_their_lives() {
     assert!(!first.is_live() && !second.is_live());
     assert!(engine.upgrade().is_none());
     assert!(
-        !fleet.registry.is_empty(),
+        !fleet.log.all_names_free(),
         "a cut does not release committed names"
     );
     assert_eq!(Arc::strong_count(&fleet), 1);
@@ -82,14 +82,14 @@ fn open_unnamed(host: &Host, expected_name: &str) -> AgentAddress {
         }
         _ => None,
     });
-    host.fleet().registry.get(child).unwrap()
+    host.fleet().log.address(child).unwrap()
 }
 
 #[test]
 fn unnamed_children_are_adopted_in_order_and_end_joins_all_three() {
     let host = testkit::host(trunk(false));
     let fleet = host.fleet().clone();
-    let main = fleet.registry.get(host.children()[0]).unwrap();
+    let main = fleet.log.address(host.children()[0]).unwrap();
     assert_eq!(main.name(), "main");
     let first = open_unnamed(&host, "agent-1");
     assert_eq!(host.children(), [main.id(), first.id()]);
@@ -116,7 +116,7 @@ fn unnamed_children_are_adopted_in_order_and_end_joins_all_three() {
         assert!(root.steer("too late".into(), None).is_err());
     }
     assert!(
-        !fleet.registry.is_empty(),
+        !fleet.log.all_names_free(),
         "the cut roots are still open on disk"
     );
     assert_eq!(Arc::strong_count(&fleet), 1);
@@ -299,8 +299,8 @@ fn clear_through_the_host_ends_helpers_drops_reports_and_keeps_human_text() {
     let host = testkit::host(root);
     let root = host
         .fleet()
-        .registry
-        .get(host.children()[0])
+        .log
+        .address(host.children()[0])
         .expect("a live root");
     let id = root.id();
     loop {
@@ -563,7 +563,7 @@ fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
 fn rebind_engine_on_ended_root_returns_ended() {
     let host = testkit::host(trunk(false));
     let root_id = host.children()[0];
-    let handle = host.fleet().registry.get(root_id).unwrap();
+    let handle = host.fleet().log.address(root_id).unwrap();
     host.port()
         .command(root_id, Command::Rewrite(Rewrite::Close))
         .unwrap();
@@ -616,7 +616,7 @@ fn rebind_engine_ends_a_root_whose_log_refuses_the_new_prompt() {
     let recorder = root.seam().clone();
     let host = testkit::host(root);
     let root_id = host.children()[0];
-    let handle = host.fleet().registry.get(root_id).unwrap();
+    let handle = host.fleet().log.address(root_id).unwrap();
     let outcome = {
         let mut hold = idle_hold(&host);
         recorder.fail_after(0);

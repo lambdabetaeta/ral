@@ -270,7 +270,7 @@ pub(super) fn scripted_child() {
         Action::Batch | Action::DressedBatch | Action::Term | Action::Spawn => {
             if matches!(action, Action::Term) {
                 let deadline = Instant::now() + WAIT;
-                while host.fleet().registry.root.cause() != Some(CancelCause::Terminated) {
+                while host.fleet().log.scope().cause() != Some(CancelCause::Terminated) {
                     assert!(Instant::now() < deadline, "Host did not forward SIGTERM");
                     std::thread::sleep(POLL);
                 }

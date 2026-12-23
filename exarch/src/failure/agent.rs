@@ -134,6 +134,23 @@ impl fmt::Display for Cause {
     }
 }
 
+/// Check that a name fits in a single tab-bar token: 1–24 ASCII letters,
+/// digits, hyphens or underscores.
+///
+/// # Errors
+/// The name that violates the tab-bar contract.
+pub(crate) fn check_name(name: &str) -> Result<(), String> {
+    if !name.is_empty()
+        && name.len() <= 24
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Ok(());
+    }
+    Err(name.into())
+}
+
 pub(crate) fn describe_invalid_agent_name(name: &str) -> String {
     format!("invalid agent name {name:?}: use 1–24 ASCII letters, digits, '-' or '_'")
 }

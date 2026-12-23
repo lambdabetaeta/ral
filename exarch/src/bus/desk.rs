@@ -79,7 +79,7 @@ impl Desk {
 /// owner lives, its desk.
 pub(crate) struct View<'a> {
     pub(super) log: &'a Log,
-    pub(super) who: &'a AgentIdentity,
+    pub(super) who: &'a Arc<AgentIdentity>,
     pub(super) node: &'a Node,
     pub(super) control: &'a ControlState,
     pub(super) desk: Option<&'a Desk>,
@@ -87,6 +87,9 @@ pub(crate) struct View<'a> {
 }
 
 impl<'a> View<'a> {
+    pub(crate) fn who(&self) -> &'a Arc<AgentIdentity> {
+        self.who
+    }
     pub(crate) fn mail(&self) -> &'a Mail {
         self.control.mail()
     }

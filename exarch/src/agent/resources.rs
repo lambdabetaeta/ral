@@ -218,19 +218,12 @@ fn resource_rows(
 
     let idle = fleet.launch.policy.helper_idle;
     let nearest = fleet
-        .registry
-        .live()
-        .iter()
-        .filter(|agent| agent.parent().is_some())
-        .filter_map(|agent| {
-            agent
-                .inspect(|view| {
-                    view.rest_since()
-                        .map(|rest| idle.saturating_sub(rest.elapsed()))
-                })
-                .ok()
-                .flatten()
+        .log
+        .survey(|view| {
+            let rest = view.who().parent().and_then(|_| view.rest_since())?;
+            Some(idle.saturating_sub(rest.elapsed()))
         })
+        .into_iter()
         .min();
     rows.push(ProbeRow::new(
         "agents.idle",

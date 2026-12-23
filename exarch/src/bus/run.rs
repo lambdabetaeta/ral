@@ -2,11 +2,11 @@
 
 use super::desk::{Desk, View};
 use super::emitter::Publisher;
-use super::mailbox::{AgentIdentity, Extra};
+use super::mailbox::{AgentAddress, AgentIdentity, Extra};
+use super::name::Holder;
 use super::seam::{Born, Emitter, Reader};
 use crate::app::now_unix_ms;
 use crate::failure::{ExarchFailure, RecordingFailure, RecordingStage};
-use crate::provider::Usage;
 use crate::record::context::Context;
 use crate::record::{
     AgentId, AppendError, Appended, Cause, Commit, ControlState, Cursor, Decision, End, Failure,
@@ -46,6 +46,7 @@ pub(crate) struct Run {
 pub(super) struct State {
     pub(super) log: Log,
     pub(super) desks: BTreeMap<AgentId, Desk>,
+    pub(super) names: BTreeMap<Arc<str>, Holder>,
     /// Roots cut in memory; the first cause stands.
     cuts: BTreeMap<AgentId, Arc<Failure>>,
     pub(super) certified: Cursor,
@@ -73,12 +74,9 @@ impl State {
     }
 
     fn publish(&self, publisher: &Publisher, commits: &[Commit]) {
-        publisher
-            .meter()
-            .add(commits.iter().fold(Usage::default(), |mut usage, slice| {
-                usage += slice.usage();
-                usage
-            }));
+        for slice in commits {
+            publisher.meter().add(slice.usage());
+        }
         let attached = commits.iter().filter(|slice| {
             self.desks
                 .get(&slice.agent())
@@ -129,6 +127,31 @@ impl Guard<'_> {
         self.run.latch(stage, error)
     }
 
+    pub(super) fn health(&self) -> Result<(), Unavailable> {
+        self.run.health()
+    }
+
+    /// Health first: a failed run is told as failed, not as ended.
+    pub(super) fn going(&self) -> Result<(), Unavailable> {
+        self.health()?;
+        if self.run.root.is_cancelled() {
+            Err(Unavailable::Ended)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(super) fn allocate(&mut self) -> Result<AgentId, Unavailable> {
+        self.going()?;
+        match self.log.allocate() {
+            Ok(id) => Ok(id),
+            Err(refusal) => Err(self.latch(
+                RecordingStage::Append,
+                io::Error::other(refusal.to_string()),
+            )),
+        }
+    }
+
     /// Whether the run goes on and `agent` is open under an uncut root.
     fn writable(&self, agent: AgentId) -> bool {
         !self.run.root.is_cancelled()
@@ -170,7 +193,7 @@ impl Guard<'_> {
         Ok(self.desks.get_mut(&agent).expect("read above"))
     }
 
-    pub(super) fn view<'a>(&'a self, who: &'a AgentIdentity) -> Result<View<'a>, Unavailable> {
+    pub(super) fn view<'a>(&'a self, who: &'a Arc<AgentIdentity>) -> Result<View<'a>, Unavailable> {
         let (Some(node), Some(control)) = (self.log.node(who.id), self.log.control(who.id)) else {
             return Err(Unavailable::Ended);
         };
@@ -367,6 +390,7 @@ impl Run {
             state: Mutex::new(State {
                 log,
                 desks: BTreeMap::new(),
+                names: BTreeMap::new(),
                 cuts: BTreeMap::new(),
                 certified,
                 syncing: false,
@@ -531,21 +555,6 @@ impl Run {
         Ok(())
     }
 
-    pub(crate) fn allocate(&self) -> Result<AgentId, Unavailable> {
-        let mut guard = self.lock()?;
-        self.health()?;
-        if self.root.is_cancelled() {
-            return Err(Unavailable::Ended);
-        }
-        match guard.log.allocate() {
-            Ok(id) => Ok(id),
-            Err(refusal) => Err(guard.latch(
-                RecordingStage::Append,
-                io::Error::other(refusal.to_string()),
-            )),
-        }
-    }
-
     pub(crate) fn written(&self) -> Result<Cursor, Unavailable> {
         let guard = self.lock()?;
         self.health()?;
@@ -559,11 +568,6 @@ impl Run {
         Ok(guard.log.retained_helpers())
     }
 
-    pub(crate) fn has_head(&self, agent: AgentId) -> bool {
-        self.lock()
-            .is_ok_and(|guard| guard.log.node(agent).is_some())
-    }
-
     pub(crate) fn closed_at(&self, agent: AgentId) -> Option<u64> {
         let end = self.lock().ok()?.log.node(agent)?.end;
         match end {
@@ -572,24 +576,16 @@ impl Run {
         }
     }
 
-    pub(crate) fn name_releasable(&self, agent: AgentId) -> bool {
-        self.lock().is_ok_and(|guard| {
-            self.health().is_ok()
-                && guard.log.node(agent).is_some_and(
-                    |node| matches!(node.end, End::Closed(line) if line <= guard.certified.commit),
-                )
-        })
-    }
-
     pub(crate) fn check_available(&self) -> Result<(), Unavailable> {
         self.health()
     }
 
     /// Cut `root`, whatever its agents are doing.
-    pub(crate) fn cut(&self, root: AgentId, cause: Cause) {
+    pub(crate) fn exit_root(&self, root: AgentId, cause: Cause) {
         if let Ok(mut guard) = self.lock() {
             guard.cut(root, stopped(cause));
         }
+        crate::crash::hit(crate::crash::Point::RootCut);
     }
 
     /// Cut `agent`'s root if the agent is still open under it.
@@ -606,6 +602,61 @@ impl Run {
     pub(crate) fn exit_run(&self, cause: RootCause) {
         self.root.cancel(cause);
         self.wake();
+    }
+
+    /// The scope every home is below; cancelled, the run has ended.
+    pub(crate) fn scope(&self) -> &SessionScope {
+        &self.root
+    }
+
+    pub(crate) fn publisher(&self) -> &Arc<Publisher> {
+        &self.publisher
+    }
+
+    /// The address of the agent at desk `id`.
+    pub(crate) fn address(self: &Arc<Self>, id: AgentId) -> Result<AgentAddress, Unavailable> {
+        let guard = self.lock()?;
+        guard.health()?;
+        let desk = guard.desks.get(&id).ok_or(Unavailable::Ended)?;
+        let who = Arc::clone(&desk.who);
+        drop(guard);
+        Ok(AgentAddress::new(who, Arc::clone(self)))
+    }
+
+    /// The address of the live agent named `name`.
+    pub(crate) fn named(self: &Arc<Self>, name: &str) -> Result<AgentAddress, Unavailable> {
+        let guard = self.lock()?;
+        guard.health()?;
+        let id = guard.holder(name).ok_or(Unavailable::Ended)?;
+        let desk = guard.desk(id)?;
+        let who = Arc::clone(&desk.who);
+        drop(guard);
+        Ok(AgentAddress::new(who, Arc::clone(self)))
+    }
+
+    /// `f` of every live agent, in ID order, under one lock: `f` never calls
+    /// back into the bus.
+    pub(crate) fn survey<T>(&self, mut f: impl FnMut(&View<'_>) -> Option<T>) -> Vec<T> {
+        let Ok(guard) = self.lock() else {
+            return Vec::new();
+        };
+        guard
+            .desks
+            .values()
+            .filter_map(|desk| guard.view(&desk.who).ok())
+            .filter(View::is_live)
+            .filter_map(|view| f(&view))
+            .collect()
+    }
+
+    /// The live human roots, in ID order.
+    pub(crate) fn roots(self: &Arc<Self>) -> Vec<AgentAddress> {
+        self.survey(|view| {
+            let who = view.who();
+            who.parent()
+                .is_none()
+                .then(|| AgentAddress::new(Arc::clone(who), Arc::clone(self)))
+        })
     }
 
     pub(super) fn with_admission<T>(
@@ -717,6 +768,15 @@ impl Run {
 
 #[cfg(test)]
 impl Run {
+    pub(crate) fn allocate(&self) -> Result<AgentId, Unavailable> {
+        self.lock()?.allocate()
+    }
+
+    /// The IDs of the live agents, in order.
+    pub(crate) fn living(&self) -> Vec<AgentId> {
+        self.survey(|view| Some(view.who().id))
+    }
+
     /// Write `decision` as one line.
     pub(super) fn write(
         &self,

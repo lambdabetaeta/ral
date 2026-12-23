@@ -50,7 +50,7 @@ impl Dispatch<'_> {
     pub(super) fn agent_stop(&mut self, name: &str) -> Result<FOValue, Error> {
         let act = EnquiryAction::Stop;
         let subject = Some(name);
-        match self.fleet.registry.resolve(name) {
+        match self.fleet.log.named(name).ok() {
             None => {
                 Self::decline(
                     &mut self.body.log,
@@ -124,7 +124,7 @@ impl Dispatch<'_> {
     ) -> Result<FOValue, Error> {
         let act = EnquiryAction::Message;
         let subject = Some(name.as_str());
-        let Some(to) = self.fleet.registry.resolve(&name) else {
+        let Ok(to) = self.fleet.log.named(&name) else {
             let why = agent_failure(AgentFailure::NoLiveAgent(name.clone()));
             return Err(refuse(&mut self.body.log, act, subject, why));
         };

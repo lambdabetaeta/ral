@@ -42,7 +42,7 @@ fn with_fleet_enquiries<R>(
     let address = agent.address().clone();
     let mut dispatch = Dispatch::new(&mut agent.body, &address, &fleet);
     let answer = f(&mut dispatch, Arc::clone(&fleet), &mut agent.mailbox);
-    fleet.registry.exit_root(address.id(), Cause::Ended);
+    fleet.log.exit_root(address.id(), Cause::Ended);
     let failures = agent.body.nursery.join_all();
     assert!(failures.is_empty(), "helper teardown failed: {failures:?}");
     answer
@@ -184,11 +184,11 @@ fn with_spawnable_enquiries<R>(
 
 fn next_input(mailbox: &mut AgentMailbox, fleet: &Fleet) -> (Post, Option<crate::bus::Extra>) {
     let root = mailbox.address().who().root().id;
-    let registry = fleet.registry.clone();
+    let run = fleet.log.clone();
     let (done, wait) = std::sync::mpsc::channel();
     let watchdog = std::thread::spawn(move || {
         if wait.recv_timeout(Duration::from_secs(10)).is_err() {
-            registry.exit_root(root, Cause::Cancelled);
+            run.exit_root(root, Cause::Cancelled);
         }
     });
     let next = mailbox.next();

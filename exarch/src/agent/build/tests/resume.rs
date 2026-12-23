@@ -89,7 +89,7 @@ fn recover(
         prepared.root_scope(),
         prepared.publisher().clone(),
     );
-    (outcomes, prepared.assemble(run, recovered.contexts))
+    (outcomes, prepared.assemble(run, recovered.contexts).0)
 }
 
 fn openrouter(model: &str) -> Selected {
@@ -146,9 +146,9 @@ fn a_lost_helpers_descendants_are_closed_and_never_booted() {
     }
     assert!(!outcomes.contains_key(&under), "no outcome: never booted");
     let lost = [ids.as_slice(), &[under]].concat();
-    let registry = &assembled.fleet().registry;
-    assert!(lost.iter().all(|&id| registry.get(id).is_none()));
-    assert!(registry.resolve("main").is_some() && registry.resolve("kept").is_some());
+    let run = &assembled.fleet().log;
+    assert!(lost.iter().all(|&id| run.address(id).is_err()));
+    assert!(run.named("main").is_ok() && run.named("kept").is_ok());
     drop(assembled);
     let tree = scan_run(&dir);
     let open = |id| tree.replay.forest().get(id).unwrap().is_open();
@@ -273,7 +273,7 @@ fn a_poisoned_rebind_cuts_without_an_epoch_and_the_tree_resumes() {
 
     let host = resume(&dir, "resume-poisoned-rebind");
     for id in ids {
-        let address = host.fleet().registry.get(id).unwrap();
+        let address = host.fleet().log.address(id).unwrap();
         assert!(address.is_live());
         assert_eq!(address.who().root().id, ids[0]);
     }
@@ -295,7 +295,7 @@ fn resumed_root_keeps_the_seed_reply_without_reporting_again() {
         .unwrap();
     drop(root);
     let host = resume(&dir, "resume-published-status");
-    let addr = host.fleet().registry.get(AgentId::new(0)).unwrap();
+    let addr = host.fleet().log.address(AgentId::new(0)).unwrap();
     assert!(
         addr.inspect(|view| view.status_at() == Some((before, &status)))
             .unwrap()

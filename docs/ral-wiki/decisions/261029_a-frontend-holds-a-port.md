@@ -1,9 +1,9 @@
 ---
 status: active
 amended_by: [decisions/261221_one-log-per-run]
-verified_at_commit: c4651e40e
-verified_at_date: 2026-12-22
-anchors: [Port, Port::end, Port::certify, AgentRow, Registry, Host::end, Selected, take_front, Tabs::settled, tui_loop::run, tui_loop::report]
+verified_at_commit: a444d56cf
+verified_at_date: 2026-12-23
+anchors: [Port, Port::end, Port::certify, AgentRow, Run, Host::end, Selected, take_front, Tabs::settled, tui_loop::run, tui_loop::report]
 ---
 
 # A frontend holds a port
@@ -19,7 +19,7 @@ exarch has two frontends, the TUI and Synod, and both outlive individual agents.
 - **One reach.** Frontends name agents by `AgentId` and act only through `Port`. The reach is pinned by [[invariants/exarch-is-a-dag|exarch-is-a-dag]].
 - **Folded, not copied.** The agent owns the provider client. The port projects the run's live state and model selection, never the client. Model, account and tuning come from the fold, so a frontend has no second source of selection.
 - **Frontends never write the log.** A birth supplies a read-only projection for catch-up, not a writer. Before releasing a durable result, a frontend asks the port to certify its line ([[internals/session-record|session record]]).
-- **A port never retains a launch.** It holds the registry and usage meter, not the fleet or launch, so retaining it across the joined end cannot keep Synod's engine factory alive.
+- **A port never retains a launch.** It holds the run alone, and the run holds nothing of the launch, so retaining a port across the joined end cannot keep Synod's engine factory alive.
 - **A frontend observes completion.** The TUI drains the feed before checking that all root tabs have received death notifications. A later root's birth precedes its creator's death; helper death precedes root death because teardown joins helpers first.
 
 ## Rejected
@@ -38,7 +38,7 @@ exarch has two frontends, the TUI and Synod, and both outlive individual agents.
 
 ## Where
 
-- `exarch/src/{lib,host,port}.rs`, `exarch/src/agent/fleet.rs`: `Port`, `AgentRow`, `Port::end`, `Registry`, `Host::end` and the joined-end reporting order.
+- `exarch/src/{lib,host,port}.rs`, `exarch/src/bus/run.rs`: `Port`, `AgentRow`, `Port::end`, `Run`, `Host::end` and the joined-end reporting order.
 - `exarch/src/agent/{command,recover}.rs`: `take_front`, `preflight`; `exarch/src/provider/bureau.rs`: `Bureau::reopen`; `exarch/src/bus/seam.rs`: `Reader`.
 - `exarch/src/tui/{app,tabs,tui_loop}.rs`: selection persistence, `Tabs::settled`, `tui_loop::{run, report}`.
 - `desktop/src/assistant/runtime.rs`, `desktop/src/window/{state,conversation}.rs`: root IDs, root cuts and launch-independent inlets. `lint/tests/arch/exarch_layering.rs`: frontend reach checks.

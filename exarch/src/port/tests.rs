@@ -11,11 +11,11 @@ const WAIT: Duration = Duration::from_secs(10);
 fn ended_agents_refuse_every_port_operation_even_while_their_names_remain() {
     let fleet = Fleet::for_test();
     let agent = test_agent(&fleet, "ended", None).unwrap();
-    let port = Port::new(fleet.registry.clone(), UsageMeter::default());
+    let port = Port::new(fleet.log.clone());
     let id = agent.id();
     port.submit(id, "queued before end".into(), None).unwrap();
     port.end(id).unwrap();
-    assert!(!fleet.registry.is_empty());
+    assert!(!fleet.log.all_names_free());
     assert!(matches!(
         port.submit(id, "late".into(), None),
         Err(Refused::Ended)
@@ -32,7 +32,7 @@ fn ended_agents_refuse_every_port_operation_even_while_their_names_remain() {
     assert_eq!(port.end(id), Err(EndRefused::Ended(Ended(id))));
     assert!(port.row(id).is_none());
     assert!(!port.is_live(id));
-    assert!(port.roster().is_empty());
+    assert!(port.roster().iter().all(|row| row.id != id));
 }
 
 #[test]
@@ -40,7 +40,7 @@ fn submit_and_command_preserve_post_commit_sync_failures_through_address_and_por
     for command in [false, true] {
         let agent = crate::agent::Agent::for_test("system").unwrap();
         let recorder = agent.seam();
-        let port = Port::new(agent.fleet.registry.clone(), UsageMeter::default());
+        let port = Port::new(agent.fleet.log.clone());
         recorder.before_sync(|| Err(std::io::Error::other("port sync failure")));
         let result = if command {
             port.command(agent.id(), Command::Read(Read::Context))
@@ -63,14 +63,15 @@ fn roster_orders_live_mailbox_rows_by_id_with_their_recorded_selection_and_waiti
     let first = test_agent(&fleet, "z-first", None).unwrap();
     let mut second = test_agent(&fleet, "a-second", None).unwrap();
     let ended = test_agent(&fleet, "ended", None).unwrap();
-    fleet.registry.exit_root(ended.id(), Cause::Cancelled);
+    fleet.log.exit_root(ended.id(), Cause::Cancelled);
     let selected = Selected::for_test("published-model");
     second.set_model_for_test(selected.clone()).unwrap();
-    let port = Port::new(fleet.registry.clone(), UsageMeter::default());
+    let port = Port::new(fleet.log.clone());
     port.submit(second.id(), "working".into(), None).unwrap();
     let (_, exchange) =
         testkit::take_job(&mut second.mailbox).expect("the second agent takes its queued prompt");
-    let rows = port.roster();
+    // Past the fixture fleet's own agent.
+    let rows = port.roster().split_off(1);
     assert_eq!(
         rows.iter().map(|row| row.id).collect::<Vec<_>>(),
         [first.id(), second.id()]
@@ -134,4 +135,21 @@ fn a_port_retained_across_host_end_keeps_final_run_usage_but_no_live_rows() {
         serde_json::to_value(final_usage).unwrap(),
         serde_json::to_value(expected).unwrap()
     );
+}
+
+#[test]
+fn a_failed_run_refuses_a_post_as_failed_after_its_owners_are_gone() {
+    let fleet = Fleet::for_test();
+    let agent = test_agent(&fleet, "gone", None).unwrap();
+    let (id, seam) = (agent.id(), agent.seam());
+    let port = Port::new(fleet.log.clone());
+    drop(agent);
+    assert!(matches!(
+        port.submit(id, "late".into(), None),
+        Err(Refused::Ended)
+    ));
+    drop(seam.fail(std::io::Error::other("injected")));
+    let failed = |refused| matches!(refused, Err(Refused::Failed(_)));
+    assert!(failed(port.submit(id, "late".into(), None)));
+    assert!(failed(port.command(id, Command::Rewrite(Rewrite::Clear))));
 }

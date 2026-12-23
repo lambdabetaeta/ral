@@ -50,7 +50,7 @@ impl Guard<'_> {
     /// What the parent of `who` is told, and what that text cannot say.
     fn report(
         &self,
-        who: &AgentIdentity,
+        who: &Arc<AgentIdentity>,
         status: Status<FOValue>,
     ) -> Result<(String, Extra), Unavailable> {
         let elapsed = self.view(who)?.elapsed();

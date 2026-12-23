@@ -39,10 +39,7 @@ fn the_root_cut_cancels_both_helpers_before_the_first_join() {
             vec![owner.address().name().into()]
         }))
     };
-    parent
-        .fleet
-        .registry
-        .exit_root(parent.id(), Cause::Cancelled);
+    parent.fleet.log.exit_root(parent.id(), Cause::Cancelled);
     nursery.adopt(first_address.clone(), run(first, sibling));
     nursery.adopt(second_address, run(second, first_address));
     assert_eq!(nursery.join_all(), ["first", "second"]);

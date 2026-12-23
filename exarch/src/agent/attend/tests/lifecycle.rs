@@ -18,10 +18,10 @@ fn poll_until(mut ready: impl FnMut() -> bool) {
 }
 
 fn next_child(parent: &mut Agent) -> (crate::record::AgentId, Status<FOValue>) {
-    let registry = parent.fleet.registry.clone();
+    let run = parent.fleet.log.clone();
     let root = parent.id();
     let _deadline =
-        ral_core::process::arm_callback(WAIT, move || registry.exit_root(root, Cause::Cancelled));
+        ral_core::process::arm_callback(WAIT, move || run.exit_root(root, Cause::Cancelled));
     let Next::Take {
         mut hand,
         exchange: _exchange,

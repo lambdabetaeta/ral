@@ -2,13 +2,12 @@ use super::super::block::Chrome;
 use super::*;
 use crate::agent::fleet::Fleet;
 use crate::agent::testkit::{TestAgent, test_agent};
-use crate::bus::UsageMeter;
 
 /// A live root's tab and that of a child whose agent has already settled.
 fn family() -> (TestAgent, Tabs, AgentId) {
     let fleet = Fleet::for_test();
     let root = test_agent(&fleet, "main", None).unwrap();
-    let port = Port::new(fleet.registry.clone(), UsageMeter::default());
+    let port = Port::new(fleet.log.clone());
     let mut tabs = Tabs::new(root.id(), &Born::for_test("main", None), port, None);
     let child = AgentId::new(root.id().get() + 1);
     tabs.born(child, &Born::for_test("child", Some(root.id())), None);

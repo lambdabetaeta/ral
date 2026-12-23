@@ -1149,8 +1149,8 @@ mod tests {
         let host = host(agent);
         let address = host
             .fleet()
-            .registry
-            .get(host.children()[0])
+            .log
+            .address(host.children()[0])
             .expect("a live root");
         let first_job = wait_for_scheduled_rest(&host);
         address

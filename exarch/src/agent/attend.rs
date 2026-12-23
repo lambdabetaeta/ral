@@ -166,7 +166,7 @@ impl Agent {
         }
         if self.fleet.log.closed_at(id).is_none() {
             self.fleet
-                .registry
+                .log
                 .exit_root(self.address().who().root().id, reason);
         }
     }
