@@ -11,7 +11,7 @@
 //! every wake re-reads the wall clock: after a suspend a fire is at most that
 //! late, and a clock step moves it with the clock.
 
-use crate::bus::{AgentAddress, ScheduleBookError, ScheduleId, WeakAgentAddress};
+use crate::bus::{AgentAddress, ScheduleBookError, ScheduleId};
 use crate::clock;
 use crate::failure::{
     CronCause, CronFailure, CronField, CronFieldCause, DecodeRefusal, DurationCause,
@@ -26,6 +26,7 @@ use ral_core::fact::{HostCause, NumberFault};
 use ral_core::process::{Deadline, arm_callback};
 use std::collections::HashMap;
 use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The longest the reaper sleeps toward a wall-clock instant. Its clock
@@ -597,7 +598,7 @@ impl ScheduleRegistry {
                 next
             };
             if let Some(next) = next {
-                timer.deadline = Self::arm_deadline(address.weak(), label, id, next);
+                timer.deadline = Self::arm_deadline(address, label, id, next);
             } else {
                 drop(self.by_label.remove(&label));
             }
@@ -618,7 +619,7 @@ impl ScheduleRegistry {
             .next_id
             .checked_add(1)
             .expect("runtime timer IDs exhausted");
-        let deadline = Self::arm_deadline(address.weak(), label.clone(), id, at);
+        let deadline = Self::arm_deadline(address, label.clone(), id, at);
         drop(self.by_label.insert(
             label,
             Timer {
@@ -636,16 +637,18 @@ impl ScheduleRegistry {
     }
 
     fn arm_deadline(
-        address: WeakAgentAddress,
+        address: &AgentAddress,
         label: String,
         id: ScheduleId,
         next_unix_ms: u64,
     ) -> Deadline {
         let delay = Duration::from_millis(next_unix_ms.saturating_sub(unix_ms(Timestamp::now())))
             .min(WALL_CHECK);
+        // A timer must not keep the run alive.
+        let (who, run) = (Arc::clone(address.who()), Arc::downgrade(address.run()));
         arm_callback(delay, move || {
-            if let Some(address) = address.upgrade() {
-                address.ring(label, id);
+            if let Some(run) = run.upgrade() {
+                AgentAddress::new(who, run).ring(label, id);
             }
         })
     }
@@ -668,7 +671,8 @@ mod tests {
         drain_one, host, ral_call, scripted, set_provider, take_job, take_task, trunk,
     };
     use crate::bus::{
-        Admission, AgentIdentity, AgentLog, AgentMailbox, Command, Extra, Next, Rewrite, Signal,
+        Admission, AgentIdentity, AgentLog, AgentMailbox, Answers, Command, Extra, Next, Rewrite,
+        Signal,
     };
     use crate::provider::scripted::{Reply, Script};
     use crate::record::{
@@ -677,7 +681,6 @@ mod tests {
     };
     use jiff::civil::date;
     use ral_core::process::SessionScope;
-    use std::time::Instant;
 
     fn mailbox() -> (AgentMailbox, AgentLog) {
         let id = AgentId::new(0);
@@ -685,17 +688,19 @@ mod tests {
         let home = SessionScope::default().child();
         let journal = log.seam().clone();
         (
-            AgentMailbox::new(AgentIdentity {
-                id,
-                name: "test".into(),
-                started: Instant::now(),
-                parent: None,
-                fuel: 0,
-                home,
-                admission: Admission::Free,
-                returns: false,
-                journal,
-            }),
+            AgentMailbox::new(
+                Arc::new(AgentIdentity {
+                    id,
+                    name: "test".into(),
+                    fuel: 0,
+                    home,
+                    answers: Answers::Human {
+                        admission: Admission::Free,
+                        returns: false,
+                    },
+                }),
+                journal.run().clone(),
+            ),
             log,
         )
     }

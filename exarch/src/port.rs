@@ -208,7 +208,7 @@ fn row_of(address: &AgentAddress) -> Option<AgentRow> {
                 waiting_for_input: view.waiting_for_input(),
                 idle: view
                     .last_exchange()
-                    .map_or_else(|| address.elapsed(), |at| at.elapsed()),
+                    .map_or_else(|| view.elapsed(), |at| at.elapsed()),
                 selected: view.selected().clone(),
             })
         })

@@ -167,7 +167,7 @@ impl Agent {
         if self.fleet.log.closed_at(id).is_none() {
             self.fleet
                 .registry
-                .exit_root(self.address().root().id(), reason);
+                .exit_root(self.address().who().root().id, reason);
         }
     }
 
@@ -198,7 +198,7 @@ impl Agent {
             if matches!(self.state, EngineState::Lost(_)) {
                 return final_outcome;
             }
-            let returns = self.address().parent().is_some() || self.fleet.launch.policy.returns;
+            let returns = self.address().who().returns();
             let Ok((must_reply, schedules, waits, has_input)) = self.address().inspect(|view| {
                 (
                     view.owes(),

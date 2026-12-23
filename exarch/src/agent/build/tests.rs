@@ -65,7 +65,7 @@ fn branch_is_an_independent_root_whose_inherited_context_survives_resume() {
         branch.engine().read(|t| t.grants()).unwrap(),
         parent.engine().read(|t| t.grants()).unwrap()
     );
-    assert_eq!(branch.address().fuel(), parent.address().fuel());
+    assert_eq!(branch.address().who().fuel, parent.address().who().fuel);
     let (actor, id) = (parent.id(), branch.id());
     assert_eq!(actor, FIRST_ID);
     drop((branch, parent));

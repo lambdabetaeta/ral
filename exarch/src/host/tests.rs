@@ -142,7 +142,7 @@ fn end_preserves_join_failures() {
     let fleet = Fleet::for_test();
     let bus = fleet.take_feed().expect("the unclaimed feed");
     let (release, gate) = mpsc::channel();
-    let owner = testkit::test_agent(&fleet, testkit::TestAgentSpec::new("retained")).unwrap();
+    let owner = testkit::test_agent(&fleet, "retained", None).unwrap();
     fleet.adopt(
         (*owner).clone(),
         Joined::new(std::thread::spawn(move || {

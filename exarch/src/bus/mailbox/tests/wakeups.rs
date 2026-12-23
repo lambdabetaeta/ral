@@ -34,7 +34,7 @@ pub(super) fn park<T: Send + 'static>(
 
 #[test]
 fn a_cut_root_or_an_ended_run_wakes_a_parked_owner() {
-    let seal_run: fn(&AgentAddress) = |address| address.0.journal.run().seal_run();
+    let seal_run: fn(&AgentAddress) = |address| address.run().seal_run();
     for end in [cut, seal_run] {
         let (_dir, root) = mailbox(Admission::Free);
         let address = root.address().clone();
@@ -54,7 +54,7 @@ fn a_failed_sync_wakes_a_parked_owner() {
     let (_dir, journal, root) = journaled(Admission::Free, "wake-on-sync-failure");
     let writer = helper_of(root.address(), "writer", WAIT);
     let woken = park(root, |next| matches!(next, Next::Ended));
-    let sibling = &writer.address().0.journal;
+    let sibling = &journal_of(writer.address());
     let _ = sibling.emit(Forensic::Cancelled).unwrap();
     journal.before_sync(|| Err(std::io::Error::other("injected sync failure")));
     assert!(sibling.certify().is_err());
@@ -75,7 +75,7 @@ fn settled_owners_stay_parked_without_waking_each_other() {
     settled(&mut root, false);
     let root = park(root, |next| matches!(next, Next::Ended));
     let helper = park(helper, |next| matches!(next, Next::Ended));
-    let run = address.0.journal.run();
+    let run = address.run();
     let parked = run.notifications();
     run.wake();
     assert!(
@@ -172,7 +172,7 @@ fn a_cut_mailbox_neither_rings_nor_fires() {
 /// Let `owner` wait on its one `booking`, then fire that; what it then takes.
 fn wait_out(mut owner: AgentMailbox, booking: u64) -> (AgentMailbox, String) {
     let address = owner.address().clone();
-    let journal = address.0.journal.clone();
+    let journal = journal_of(&address);
     assert!(!journal.is_synced(), "the owner certifies the booking");
     let waiting = std::thread::spawn(move || {
         let Next::Take {
@@ -215,7 +215,7 @@ fn a_resting_helper_takes_its_wakeup_and_expires_once_the_booking_is_spent() {
     ));
     assert!(matches!(helper.next(), Next::Ended));
     assert_eq!(address.home().cause(), Some(CancelCause::TimedOut));
-    assert!(address.0.journal.closed_at().is_some());
+    assert!(journal_of(&address).closed_at().is_some());
     assert_eq!(parent.address().queued_posts().len(), 1, "only the report");
 }
 

@@ -141,7 +141,7 @@ mod tests {
     //! `SetConsoleCtrlHandler` invoke.
 
     use super::*;
-    use crate::agent::testkit::{TestAgentSpec, take_job, test_agent};
+    use crate::agent::testkit::{take_job, test_agent};
     use ral_core::test_helper::eventually;
     use std::time::Duration;
 
@@ -157,7 +157,7 @@ mod tests {
         ral_core::process::install_handlers();
         crate::boot::face_process_signals(&ral_core::io::terminal::TerminalState::default());
         let fleet = crate::agent::fleet::Fleet::for_test();
-        let mut trunk = test_agent(&fleet, TestAgentSpec::new("trunk")).expect("a fresh trunk");
+        let mut trunk = test_agent(&fleet, "trunk", None).expect("a fresh trunk");
         trunk.steer("open an exchange".into(), None).unwrap();
         let (_, exchange) =
             take_job(&mut trunk.mailbox).expect("the queued prompt must mint an exchange");

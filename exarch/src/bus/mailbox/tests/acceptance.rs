@@ -88,7 +88,11 @@ fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
         },
     )
     .unwrap();
-    let mut first = attach(run.emitter(AgentId::new(0)), Admission::Free, scope.child());
+    let mut first = attach(
+        &run.emitter(AgentId::new(0)),
+        Admission::Free,
+        scope.child(),
+    );
     let actor = first.address().clone();
     let command = actor
         .command(Command::Read(Read::Hatch {
@@ -100,21 +104,15 @@ fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
         panic!("expected a command")
     };
     let id = run.allocate().unwrap();
-    let identity = AgentIdentity {
-        id,
-        name: "second".into(),
-        started: Instant::now(),
-        parent: None,
-        fuel: 0,
-        home: scope.child(),
+    let answers = Answers::Human {
         admission: Admission::Free,
         returns: false,
-        journal: run.emitter(id),
     };
+    let who = identity(id, "second", scope.child(), answers);
     let kind = BirthKind::New { command };
     let (second, _) = actor
         .birth(
-            identity,
+            who,
             started("second"),
             kind,
             "system".into(),
@@ -142,7 +140,7 @@ fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
         ));
     }
     assert!(matches!(
-        second.0.journal.fault().unwrap().cause(),
+        journal_of(second).fault().unwrap().cause(),
         Cause::Recording(RecordingFailure::Recording {
             stage: RecordingStage::Append,
             ..
@@ -164,7 +162,7 @@ fn dismissal_reports_the_written_decision_before_sync_failure() {
         Err(DismissError::Uncertified(Unavailable::Failed(_)))
     ));
     assert!(!helper.is_live());
-    assert!(helper.0.journal.closed_at().is_some());
+    assert!(journal_of(helper).closed_at().is_some());
     assert!(actor.inspect(|_| ()).is_ok());
 }
 
@@ -172,7 +170,7 @@ fn dismissal_reports_the_written_decision_before_sync_failure() {
 fn inspection_does_not_notify_but_poison_does() {
     let (_dir, root) = mailbox(Admission::Free);
     let address = root.address();
-    let notifications = || address.0.journal.run().notifications();
+    let notifications = || address.run().notifications();
     let before = notifications();
     address.inspect(|_| ()).unwrap();
     assert_eq!(notifications(), before);
@@ -203,26 +201,21 @@ fn acquiring_and_releasing_during_an_existing_unwind_does_not_poison() {
 /// A helper just born to `parent`, neither certified nor attached, under a home
 /// that no ancestor's cancellation reaches: only its desk leads there.
 fn newborn(parent: &AgentAddress) -> AgentMailbox {
-    let run = parent.0.journal.run();
+    let run = parent.run();
     let id = run.allocate().unwrap();
-    let identity = AgentIdentity {
-        id,
-        name: "newborn".into(),
-        started: Instant::now(),
-        parent: Some(parent.clone()),
-        fuel: 0,
-        home: SessionScope::default().child(),
-        admission: Admission::Parent { idle: WAIT },
-        returns: true,
-        journal: run.emitter(id),
+    let answers = Answers::Parent {
+        parent: parent.who().clone(),
+        idle: WAIT,
     };
+    let home = SessionScope::default().child();
+    let who = identity(id, "newborn", home, answers);
     let kind = BirthKind::Helper {
         task: "task".into(),
         inherited: None,
     };
     let (child, _) = parent
         .birth(
-            identity,
+            who,
             started("newborn"),
             kind,
             "system".into(),
@@ -266,7 +259,7 @@ fn a_newborn_is_closed_by_its_parents_close_clear_or_rebind() {
         let mut child = newborn(root.address());
         let below = newborn(child.address());
         let [above, under] = [&child, &below].map(|of| of.address().clone());
-        let closed = |of: &AgentAddress| of.0.journal.closed_at();
+        let closed = |of: &AgentAddress| journal_of(of).closed_at();
         let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
         let watch = (above.clone(), seen.clone());
         let early = move || {

@@ -61,10 +61,10 @@ impl Dispatch<'_> {
                 )?;
             }
             Some(found) => {
-                let target = self.address.descendant(&found).ok_or_else(|| {
+                if !found.who().is_below(self.address.id()) {
                     let error = agent_failure(AgentFailure::NotDescendant(name.into()));
-                    refuse(&mut self.body.log, act, subject, error)
-                })?;
+                    return Err(refuse(&mut self.body.log, act, subject, error));
+                }
                 let text = |attempt| match attempt {
                     StopAttempt::Stopped => format!(
                         "stopped agent '{name}': its current exchange is cancelled; \
@@ -75,7 +75,7 @@ impl Dispatch<'_> {
                 };
                 let attempt = self
                     .address
-                    .stop_descendant(&target, |attempt| {
+                    .stop_descendant(&found, |attempt| {
                         let text = text(attempt);
                         let failed = attempt != StopAttempt::Stopped;
                         Self::row(act, subject, text.clone(), failed, text)
@@ -218,8 +218,8 @@ fn message_error(to: &AgentAddress, why: &Refused) -> Error {
             parent: to
                 .parent()
                 .expect("a resting helper has a parent")
-                .name()
-                .to_owned(),
+                .name
+                .to_string(),
         },
     })
 }

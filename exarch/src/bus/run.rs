@@ -575,7 +575,8 @@ impl Run {
         Ok(guard.log.written())
     }
 
-    pub(crate) fn retained_helpers(&self) -> Result<Vec<AgentId>, Unavailable> {
+    /// Each retained helper, with its parent.
+    pub(crate) fn retained_helpers(&self) -> Result<Vec<(AgentId, AgentId)>, Unavailable> {
         let guard = self.lock()?;
         self.health()?;
         Ok(guard.log.retained_helpers())

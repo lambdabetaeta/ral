@@ -199,7 +199,7 @@ fn a_second_root_is_outside_the_first_roots_tree_and_roots_are_sorted() {
         .map(|row| row.name)
         .collect();
     assert_eq!(names, ["root", "child"]);
-    assert!(root.descendant(&branch).is_none());
+    assert!(!branch.who().is_below(root.id()));
     assert_eq!(
         fleet
             .registry

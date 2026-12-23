@@ -3,7 +3,7 @@
 use super::desk::{Desk, View};
 use super::run::{Guard, Run};
 use super::seam::rows_of;
-use super::{Emitter as Recorder, Read, Rewrite};
+use super::{Read, Rewrite};
 use crate::provider::Pick;
 use crate::record::{
     AgentId, Authored, Cause, Commit, LocalControl, LocalRow, Memory, NonEmpty, Presentation,
@@ -15,8 +15,8 @@ use ral_core::path::CwdPath;
 use ral_core::process::{CancelCause, Scope, ScopeNode};
 use ral_core::shell::runtime::DoneEvent;
 use std::fmt;
-use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 mod decision;
 mod hand;
@@ -93,22 +93,61 @@ pub(crate) struct AgentMailbox(AgentAddress);
 
 /// Identity and the one way to address an agent; retaining it never retains the owner.
 #[derive(Clone)]
-pub struct AgentAddress(Arc<AgentIdentity>);
+pub struct AgentAddress {
+    who: Arc<AgentIdentity>,
+    run: Arc<Run>,
+}
 
+/// What an agent is, fixed before its birth is written.
 pub(crate) struct AgentIdentity {
     pub(crate) id: AgentId,
     pub(crate) name: Arc<str>,
-    pub(crate) started: Instant,
-    pub(crate) parent: Option<AgentAddress>,
     pub(crate) fuel: u32,
     pub(crate) home: ScopeNode,
-    pub(crate) admission: Admission,
-    pub(crate) returns: bool,
-    pub(crate) journal: Recorder,
+    pub(crate) answers: Answers,
 }
 
-#[derive(Clone)]
-pub(crate) struct WeakAgentAddress(Weak<AgentIdentity>);
+/// Whom an agent answers.
+pub(crate) enum Answers {
+    Human {
+        admission: Admission,
+        returns: bool,
+    },
+    /// A helper: it always returns.
+    Parent {
+        parent: Arc<AgentIdentity>,
+        idle: Duration,
+    },
+}
+
+impl AgentIdentity {
+    pub(crate) fn parent(&self) -> Option<&Arc<Self>> {
+        match &self.answers {
+            Answers::Human { .. } => None,
+            Answers::Parent { parent, .. } => Some(parent),
+        }
+    }
+
+    pub(crate) fn parent_id(&self) -> Option<AgentId> {
+        self.parent().map(|parent| parent.id)
+    }
+
+    pub(crate) fn returns(&self) -> bool {
+        match self.answers {
+            Answers::Human { returns, .. } => returns,
+            Answers::Parent { .. } => true,
+        }
+    }
+
+    pub(crate) fn root(&self) -> &Self {
+        self.parent().map_or(self, |parent| parent.root())
+    }
+
+    pub(crate) fn is_below(&self, above: AgentId) -> bool {
+        self.parent()
+            .is_some_and(|parent| parent.id == above || parent.is_below(above))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RebindMode {
@@ -148,7 +187,6 @@ pub(crate) struct RebindRequest {
 pub enum Admission {
     Free,
     Gated,
-    Parent { idle: Duration },
 }
 
 /// A gated root's release, as revoking it found it.
@@ -223,11 +261,11 @@ impl Guard<'_> {
 
 impl AgentMailbox {
     /// The owner's end of a founded or resumed agent; a birth returns its newborn's.
-    pub(crate) fn new(identity: AgentIdentity) -> Self {
-        let address = AgentAddress::new(identity);
+    pub(crate) fn new(who: Arc<AgentIdentity>, run: Arc<Run>) -> Self {
+        let address = AgentAddress::new(who, run);
         // A run whose lock is poisoned refuses every use of a desk.
         if let Ok(mut guard) = address.run().lock() {
-            guard.seat(&address.0);
+            guard.seat(&address.who);
         }
         Self(address)
     }
@@ -250,7 +288,7 @@ impl AgentMailbox {
         let address = self.address();
         let id = address.id();
         let mut guard = address.run().lock()?;
-        match guard.owner(&address.0) {
+        match guard.owner(&address.who) {
             Ok(_) => {}
             Err(Unavailable::Ended) => return Ok(None),
             Err(failure) => return Err(failure),
@@ -280,9 +318,9 @@ impl AgentMailbox {
     /// Cut this agent's root, if the agent is still open under it.
     pub(crate) fn cut(&self, cause: Cause) {
         let address = self.address();
-        let root = address.root();
-        if address.run().cut_open(address.id(), root.id(), cause) {
-            root.scope_node().cancel(CancelCause::Cancelled);
+        let root = address.who().root();
+        if address.run().cut_open(address.id(), root.id, cause) {
+            root.home.cancel(CancelCause::Cancelled);
             address.wake();
         }
     }
@@ -301,84 +339,49 @@ impl Drop for AgentMailbox {
     }
 }
 
-impl WeakAgentAddress {
-    pub(crate) fn upgrade(&self) -> Option<AgentAddress> {
-        self.0.upgrade().map(AgentAddress)
-    }
-}
-
 impl AgentAddress {
     /// An address with no desk: nobody owns it yet, or ever again.
-    pub(crate) fn new(identity: AgentIdentity) -> Self {
-        Self(Arc::new(identity))
+    pub(crate) fn new(who: Arc<AgentIdentity>, run: Arc<Run>) -> Self {
+        Self { who, run }
     }
 
-    fn run(&self) -> &Arc<Run> {
-        self.0.journal.run()
+    pub(crate) fn who(&self) -> &Arc<AgentIdentity> {
+        &self.who
+    }
+
+    pub(crate) fn run(&self) -> &Arc<Run> {
+        &self.run
     }
 
     pub(crate) fn id(&self) -> AgentId {
-        self.0.id
+        self.who.id
     }
     pub(crate) fn name(&self) -> &str {
         self.name_arc()
     }
     pub(crate) fn name_arc(&self) -> &Arc<str> {
-        &self.0.name
+        &self.who.name
     }
-    pub(crate) fn started(&self) -> Instant {
-        self.0.started
-    }
-    pub(crate) fn elapsed(&self) -> Duration {
-        self.started().elapsed()
-    }
-    pub(crate) fn parent(&self) -> Option<&Self> {
-        self.0.parent.as_ref()
-    }
-    fn parent_id(&self) -> Option<AgentId> {
-        self.parent().map(Self::id)
-    }
-    pub(crate) fn fuel(&self) -> u32 {
-        self.0.fuel
+    pub(crate) fn parent(&self) -> Option<&Arc<AgentIdentity>> {
+        self.who.parent()
     }
     pub(crate) fn home(&self) -> &Scope {
         self.scope_node()
     }
     pub(crate) fn scope_node(&self) -> &ScopeNode {
-        &self.0.home
-    }
-    pub(crate) fn root(&self) -> &Self {
-        let mut here = self;
-        while let Some(parent) = here.parent() {
-            here = parent;
-        }
-        here
-    }
-    pub(crate) fn descendant(&self, target: &Self) -> Option<Self> {
-        let mut above = target.parent();
-        while let Some(node) = above {
-            if node.id() == self.id() {
-                return Some(target.clone());
-            }
-            above = node.parent();
-        }
-        None
+        &self.who.home
     }
 
     /// Read the agent as it stands, under the run lock: `f` must not call back
     /// into the bus.
     pub(crate) fn inspect<T>(&self, f: impl FnOnce(&View<'_>) -> T) -> Result<T, Unavailable> {
         let guard = self.run().lock()?;
-        Ok(f(&guard.view(&self.0)?))
+        Ok(f(&guard.view(&self.who)?))
     }
 
     /// Wake the parked owners, to see a scope cancelled outside the lock.
     pub(crate) fn wake(&self) {
         self.run().wake();
-    }
-
-    pub(crate) fn weak(&self) -> WeakAgentAddress {
-        WeakAgentAddress(Arc::downgrade(&self.0))
     }
 
     pub(crate) fn ensure_synced(&self, line: u64) -> Result<(), Unavailable> {
@@ -402,7 +405,7 @@ impl AgentAddress {
     pub(crate) fn queued_posts(&self) -> Vec<crate::record::PostId> {
         self.run().lock().map_or_else(
             |_| Vec::new(),
-            |guard| match guard.view(&self.0) {
+            |guard| match guard.view(&self.who) {
                 Ok(view) if view.desk.is_some() => {
                     view.mail().pending().map(|(id, _)| id).collect()
                 }

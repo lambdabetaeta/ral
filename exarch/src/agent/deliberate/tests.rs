@@ -653,8 +653,8 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
                     let text = "fixture message".into();
                     crate::record::NonEmpty::one(Forensic::SystemNote { text }.into())
                 };
-                let parent = recipient.parent().unwrap();
-                parent
+                let parent = recipient.parent().unwrap().clone();
+                crate::bus::AgentAddress::new(parent, recipient.run().clone())
                     .message(&recipient, "boundary delivery", note)
                     .unwrap();
             }

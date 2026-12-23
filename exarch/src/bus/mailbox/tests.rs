@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::testkit::{input, owes};
 use crate::bus::post::Source;
-use crate::bus::{FleetBus, Lease, Run, ScheduleId, commits};
+use crate::bus::{Emitter as Recorder, FleetBus, Lease, Run, ScheduleId, commits};
 use crate::failure::{RecordingFailure, RecordingStage};
 use crate::provider::Selected;
 use crate::record::{
@@ -57,22 +57,26 @@ fn journaled(admission: Admission, label: &str) -> (TestDir, Recorder, AgentMail
     )
     .unwrap();
     let journal = run.emitter(AgentId::new(0));
-    let mailbox = attach(journal.clone(), admission, scope.child());
+    let mailbox = attach(&journal, admission, scope.child());
     (dir, journal, mailbox)
 }
 
-fn attach(journal: Recorder, admission: Admission, home: ScopeNode) -> AgentMailbox {
+fn attach(journal: &Recorder, admission: Admission, home: ScopeNode) -> AgentMailbox {
     journal.attach("root".into(), None, None, &home).unwrap();
-    AgentMailbox::new(AgentIdentity {
-        id: AgentId::new(0),
-        name: "root".into(),
-        started: Instant::now(),
-        parent: None,
+    let returns = false;
+    let answers = Answers::Human { admission, returns };
+    let who = identity(AgentId::new(0), "root", home, answers);
+    AgentMailbox::new(who, journal.run().clone())
+}
+
+/// An identity without spawn fuel.
+fn identity(id: AgentId, name: &str, home: ScopeNode, answers: Answers) -> Arc<AgentIdentity> {
+    Arc::new(AgentIdentity {
+        id,
+        name: name.into(),
         fuel: 0,
         home,
-        admission,
-        returns: false,
-        journal,
+        answers,
     })
 }
 
@@ -81,35 +85,28 @@ fn rows(text: &str) -> NonEmpty<Presentation> {
 }
 
 fn helper_of(parent: &AgentAddress, text: &str, idle: Duration) -> AgentMailbox {
-    let run = parent.0.journal.run();
+    let run = parent.run();
     let id = run.allocate().unwrap();
-    let journal = run.emitter(id);
-    let terms = AgentIdentity {
-        id,
-        name: "helper".into(),
-        started: Instant::now(),
-        parent: Some(parent.clone()),
-        fuel: 0,
-        home: parent.home().child(),
-        admission: Admission::Parent { idle },
-        returns: true,
-        journal: journal.clone(),
+    let answers = Answers::Parent {
+        parent: parent.who().clone(),
+        idle,
     };
+    let who = identity(id, "helper", parent.home().child(), answers);
     let kind = BirthKind::Helper {
         task: text.into(),
         inherited: None,
     };
     let rows = rows("spawn").into_iter().collect();
     let (helper, commit) = parent
-        .birth(terms, started("helper"), kind, "system".into(), rows, None)
+        .birth(who, started("helper"), kind, "system".into(), rows, None)
         .unwrap();
     run.certify(commit.number()).unwrap();
-    journal
+    run.emitter(id)
         .attach(
             "helper".into(),
             Some(parent.id()),
             None,
-            &helper.address().0.home,
+            helper.address().scope_node(),
         )
         .unwrap();
     helper
@@ -128,14 +125,15 @@ fn peer_message(target: &AgentAddress, text: &str) -> AgentMailbox {
 }
 
 fn cut(address: &AgentAddress) {
-    let root = address.root();
-    address
-        .0
-        .journal
-        .run()
-        .seal_root(root.id(), Cause::Cancelled);
-    root.scope_node().cancel(CancelCause::Cancelled);
+    let root = address.who().root();
+    address.run().seal_root(root.id, Cause::Cancelled);
+    root.home.cancel(CancelCause::Cancelled);
     address.wake();
+}
+
+/// The address's own handle on the writer.
+fn journal_of(address: &AgentAddress) -> Recorder {
+    address.run().emitter(address.id())
 }
 
 fn booking_of(address: &AgentAddress, post: PostId) -> Option<u64> {

@@ -30,7 +30,7 @@ fn a_staged_seed_precedes_a_ring_but_a_hold_still_allows_draining_the_ring() {
         address
             .stage_for_test(SeedKind::Continue, "continue".into())
             .unwrap();
-        let hold = held.then(|| address.0.journal.run().try_hold().unwrap());
+        let hold = held.then(|| address.run().try_hold().unwrap());
         address.ring("timer".into(), ScheduleId::new(1));
         if hold.is_some() {
             assert!(matches!(root.next(), Next::Rung));
@@ -92,8 +92,8 @@ fn idle_expiry_decides_after_settlement_and_refuses_later_input() {
         address.steer("too late".into(), None),
         Err(Refused::Ended)
     ));
-    let close = address.0.journal.closed_at().unwrap();
-    address.0.journal.assert_synced_through(close);
+    let close = journal_of(&address).closed_at().unwrap();
+    journal_of(&address).assert_synced_through(close);
 }
 
 #[test]

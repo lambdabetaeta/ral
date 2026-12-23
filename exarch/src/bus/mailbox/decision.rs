@@ -3,7 +3,7 @@
 
 use super::super::run::Guard;
 use super::super::seam::rows_of;
-use super::{Admission, AgentAddress, AgentIdentity, AgentMailbox, Extra, Refused};
+use super::{AgentAddress, AgentIdentity, AgentMailbox, Extra, Refused};
 use crate::app::now_unix_ms;
 use crate::bus::AgentLog;
 use crate::failure::notice;
@@ -47,6 +47,22 @@ impl Guard<'_> {
             .collect()
     }
 
+    /// What the parent of `who` is told, and what that text cannot say.
+    fn report(
+        &self,
+        who: &AgentIdentity,
+        status: Status<FOValue>,
+    ) -> Result<(String, Extra), Unavailable> {
+        let elapsed = self.view(who)?.elapsed();
+        let text = notice(&who.name, &status, elapsed);
+        let extra = Extra::Ended {
+            name: Arc::clone(&who.name),
+            outcome: status,
+            elapsed,
+        };
+        Ok((text, extra))
+    }
+
     /// Write `actor`'s close, posting what it owes its parent: the line, and the
     /// homes of those it closed.
     pub(super) fn write_close(
@@ -56,13 +72,13 @@ impl Guard<'_> {
         take: Option<PostId>,
     ) -> Result<(u64, Vec<ScopeNode>), Unavailable> {
         let id = actor.id();
-        self.live(&actor.0)?;
+        self.live(&actor.who)?;
         if let Some(take) = take {
             self.in_hand(id, take)?;
         }
         let closed = self.log.subtree(id);
-        let (text, extra) = actor.report(Status::Failed(cause.clone()));
-        let arrival = actor.parent_id().map(|parent| (parent, extra));
+        let (text, extra) = self.report(&actor.who, Status::Failed(cause.clone()))?;
+        let arrival = actor.who.parent_id().map(|parent| (parent, extra));
         let line = self
             .decide(id, None, arrival, now_unix_ms(), |pre| {
                 pre.close(id, take, cause, text)
@@ -79,7 +95,7 @@ impl Guard<'_> {
         helper: AgentId,
         rows: impl FnOnce(bool) -> NonEmpty<Presentation>,
     ) -> Result<Option<(u64, Vec<ScopeNode>)>, Unavailable> {
-        self.live(&actor.0)?;
+        self.live(&actor.who)?;
         let id = actor.id();
         let closed = self.log.subtree(helper);
         if closed.is_empty() {
@@ -104,7 +120,7 @@ impl Guard<'_> {
         context: &mut Context,
     ) -> Result<(u64, u64, Vec<ScopeNode>), Unavailable> {
         let id = owner.id();
-        let _ = self.owner(&owner.0)?;
+        let _ = self.owner(&owner.who)?;
         let mut closed = self.log.subtree(id);
         closed.retain(|&agent| agent != id);
         let line = self
@@ -144,7 +160,7 @@ impl AgentAddress {
     /// line. `context` is this agent's, which a birth that inherits needs.
     pub(crate) fn birth(
         &self,
-        child: AgentIdentity,
+        child: Arc<AgentIdentity>,
         started: Started,
         kind: BirthKind,
         system: String,
@@ -161,7 +177,7 @@ impl AgentAddress {
         };
         let born = {
             let mut guard = self.run().lock()?;
-            guard.live(&self.0)?;
+            guard.live(&self.who)?;
             if let Some(command) = birth.command() {
                 guard.in_hand(self.id(), command)?;
             }
@@ -175,7 +191,7 @@ impl AgentAddress {
             guard.seat(&child);
             born
         };
-        Ok((AgentMailbox(Self::new(child)), born))
+        Ok((AgentMailbox(Self::new(child, Arc::clone(&self.run))), born))
     }
 
     /// Post one seed and certify it.
@@ -187,7 +203,7 @@ impl AgentAddress {
     ) -> Result<PostId, Refused> {
         let (line, post) = {
             let mut guard = self.run().lock()?;
-            guard.live(&self.0)?;
+            guard.live(&self.who)?;
             let decision = Decision::Stage(NonEmpty::one((self.id(), kind, text)));
             let appended = guard.append(Line::Decision(decision), None, None)?;
             drop(guard);
@@ -211,18 +227,16 @@ impl AgentAddress {
                 let _ = guard.local(self.id(), presentation(rows(false)), None, None)?;
                 return Err(Refused::SelfTarget);
             }
-            guard.live(&self.0)?;
+            guard.live(&self.who)?;
             let at_work = guard
                 .log
                 .control(target.id())
                 .is_some_and(|control| control.mail().job().is_some());
-            let refused = match guard.live(&target.0) {
+            let refused = match guard.live(&target.who) {
                 Err(Unavailable::Ended) => Some(Refused::Ended),
                 Err(failure) => return Err(failure.into()),
                 Ok(())
-                    if matches!(target.0.admission, Admission::Parent { .. })
-                        && !at_work
-                        && target.parent_id() != Some(self.id()) =>
+                    if !at_work && target.parent().is_some_and(|parent| parent.id != self.id()) =>
                 {
                     Some(Refused::Resting)
                 }
@@ -248,28 +262,16 @@ impl AgentAddress {
         self.run().certify(line).map_err(Refused::Unsynced)
     }
 
-    /// What the parent is told, and what that text cannot say.
-    fn report(&self, status: Status<FOValue>) -> (String, Extra) {
-        let elapsed = self.elapsed();
-        let text = notice(self.name(), &status, elapsed);
-        let extra = Extra::Ended {
-            name: Arc::clone(self.name_arc()),
-            outcome: status,
-            elapsed,
-        };
-        (text, extra)
-    }
-
     pub(crate) fn deliver_report(&self, status: Status<FOValue>) -> Result<(), Unavailable> {
         let line = {
             let mut guard = self.run().lock()?;
-            guard.live(&self.0)?;
-            if self.parent().is_none() && !guard.view(&self.0)?.mail().answering() {
+            guard.live(&self.who)?;
+            if self.parent().is_none() && !guard.view(&self.who)?.mail().answering() {
                 return Ok(());
             }
-            let (text, extra) = self.report(status.clone());
+            let (text, extra) = guard.report(&self.who, status.clone())?;
             let id = self.id();
-            let arrival = self.parent_id().map(|parent| (parent, extra));
+            let arrival = self.who.parent_id().map(|parent| (parent, extra));
             guard
                 .decide(id, None, arrival, now_unix_ms(), |pre| {
                     pre.pay(id, status, text)
@@ -295,7 +297,7 @@ impl AgentAddress {
         rows: impl FnOnce(bool) -> NonEmpty<Presentation>,
     ) -> Result<bool, DismissError> {
         assert_eq!(
-            helper.parent_id(),
+            helper.who.parent_id(),
             Some(self.id()),
             "dismiss requires a direct helper"
         );
@@ -325,9 +327,9 @@ impl AgentAddress {
         assert_eq!(log.id(), self.id(), "a clear requires its owner's context");
         let (line, generation, homes) = {
             let mut guard = self.run().lock()?;
-            guard.live(&self.0)?;
+            guard.live(&self.who)?;
             guard.in_hand(self.id(), take)?;
-            if self.parent().is_some() && guard.view(&self.0)?.mail().answering() {
+            if self.parent().is_some() && guard.view(&self.who)?.mail().answering() {
                 let taken = LocalControl::Taken {
                     posts: NonEmpty::one(take),
                 };

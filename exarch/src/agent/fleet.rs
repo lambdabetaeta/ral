@@ -5,7 +5,7 @@ use crate::agent::engine::Engine;
 use crate::agent::index::{BuiltinIndex, Grants};
 use crate::agent::location::Location;
 use crate::agent::nursery::{Joined, Nursery};
-use crate::bus::{AgentAddress, FleetBus, Publisher, Run};
+use crate::bus::{AgentAddress, AgentIdentity, Answers, FleetBus, Publisher, Run};
 use crate::enquiry::check_name;
 use crate::failure::{AgentFailure, describe_invalid_agent_name};
 use crate::record::{AgentId, Cause, Unavailable};
@@ -60,14 +60,47 @@ impl Launch {
         self.recipe.lock_ignore_poison().clone()
     }
 
+    pub(crate) fn root(
+        &self,
+        id: AgentId,
+        name: Arc<str>,
+        scope: &SessionScope,
+    ) -> Arc<AgentIdentity> {
+        Arc::new(AgentIdentity {
+            id,
+            name,
+            fuel: self.policy.fuel,
+            home: scope.child(),
+            answers: Answers::Human {
+                admission: self.policy.admission,
+                returns: self.policy.returns,
+            },
+        })
+    }
+
+    pub(crate) fn helper(
+        &self,
+        parent: &Arc<AgentIdentity>,
+        id: AgentId,
+        name: Arc<str>,
+    ) -> Arc<AgentIdentity> {
+        Arc::new(AgentIdentity {
+            id,
+            name,
+            fuel: parent.fuel.saturating_sub(1),
+            home: parent.home.child(),
+            answers: Answers::Parent {
+                parent: Arc::clone(parent),
+                idle: self.policy.helper_idle,
+            },
+        })
+    }
+
     pub(crate) fn prompt_for(
         &self,
         template: &str,
         engine: &Engine,
-        name: &str,
-        spawned: bool,
-        returns: bool,
-        fuel: u32,
+        who: &AgentIdentity,
     ) -> Result<String, Disconnect> {
         let own = crate::prompt::with_grant(
             &template.replace(crate::prompt::SCRATCH_PLACEHOLDER, &self.scratch),
@@ -79,12 +112,12 @@ impl Launch {
             self.index.apply(
                 &own,
                 &Grants {
-                    spawned,
-                    returns,
-                    spawns: fuel > 0,
+                    spawned: who.parent().is_some(),
+                    returns: who.returns(),
+                    spawns: who.fuel > 0,
                     roles: &self.policy.roles,
                 },
-                name,
+                &who.name,
             )
         })
     }
@@ -230,12 +263,15 @@ impl Drop for Name {
 impl Fleet {
     #[cfg(test)]
     pub(crate) fn for_test() -> Arc<Self> {
-        use crate::bus::{AgentIdentity, AgentMailbox};
+        use crate::bus::{Admission, AgentMailbox};
         use crate::record::{Decision, Selected, Started};
         let scratch = OwnDir::for_test("fixture-fleet").expect("fixture run directory");
         let cwd = ral_core::host::cwd().expect("fixture cwd");
         let prepared = PreparedFleet::new(Launch {
-            policy: LaunchConfig::for_test(&scratch),
+            policy: LaunchConfig {
+                admission: Admission::Free,
+                ..LaunchConfig::for_test(&scratch)
+            },
             location: Location::for_test(),
             scratch: Arc::from(""),
             recipe: Mutex::new(Recipe {
@@ -263,17 +299,10 @@ impl Fleet {
         )
         .expect("fixture founding line");
         let fleet = prepared.install(log);
-        let mailbox = AgentMailbox::new(AgentIdentity {
-            id: founder,
-            name: name.clone().into(),
-            started: std::time::Instant::now(),
-            parent: None,
-            fuel: 0,
-            home: fleet.registry.root.child(),
-            admission: crate::bus::Admission::Free,
-            returns: false,
-            journal: fleet.log.emitter(founder),
-        });
+        let who = fleet
+            .launch
+            .root(founder, name.as_str().into(), &fleet.registry.root);
+        let mailbox = AgentMailbox::new(who, Arc::clone(&fleet.log));
         fleet
             .log
             .emitter(founder)

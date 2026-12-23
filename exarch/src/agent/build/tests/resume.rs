@@ -275,7 +275,7 @@ fn a_poisoned_rebind_cuts_without_an_epoch_and_the_tree_resumes() {
     for id in ids {
         let address = host.fleet().registry.get(id).unwrap();
         assert!(address.is_live());
-        assert_eq!(address.root().id(), ids[0]);
+        assert_eq!(address.who().root().id, ids[0]);
     }
     assert_eq!(host.end(), [] as [String; 0]);
 }

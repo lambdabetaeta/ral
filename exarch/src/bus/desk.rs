@@ -7,7 +7,7 @@ use crate::record::{AgentId, ControlState, Log, Mail, Model, Node, PostId, Sched
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, ScopeNode};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[allow(
     clippy::struct_excessive_bools,
@@ -32,6 +32,7 @@ pub(super) struct Desk {
     pub(super) released: bool,
     pub(super) waiting_for_input: bool,
     pub(super) since: Instant,
+    started: Instant,
     pub(super) last_exchange: Option<Instant>,
 }
 
@@ -51,6 +52,7 @@ impl Desk {
             released: false,
             waiting_for_input,
             since: Instant::now(),
+            started: Instant::now(),
             last_exchange: None,
         }
     }
@@ -89,6 +91,11 @@ impl<'a> View<'a> {
     }
     pub(crate) fn model(&self) -> &'a Model {
         self.control.model()
+    }
+    /// Since its birth; zero once it has no desk.
+    pub(crate) fn elapsed(&self) -> Duration {
+        self.desk
+            .map_or(Duration::ZERO, |desk| desk.started.elapsed())
     }
     pub(crate) fn generation(&self) -> u64 {
         self.desk.map_or(0, |desk| desk.generation)

@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 1ea1f119e
+generated_at_commit: 665c01e17
 generated_at_date: 2026-12-23
 covers_paths: [exarch/src/agent.rs, exarch/src/agent/address_tests.rs, exarch/src/agent/arrival.rs, exarch/src/agent/arrival/, exarch/src/agent/attend.rs, exarch/src/agent/attend/, exarch/src/agent/build.rs, exarch/src/agent/build/, exarch/src/agent/command.rs, exarch/src/agent/command/, exarch/src/agent/deliberate.rs, exarch/src/agent/deliberate/, exarch/src/agent/digest.rs, exarch/src/agent/digest/, exarch/src/agent/engine.rs, exarch/src/agent/engine/, exarch/src/agent/engine_lost.rs, exarch/src/agent/engine_lost/, exarch/src/agent/factory.rs, exarch/src/agent/fleet.rs, exarch/src/agent/fleet/, exarch/src/agent/gauge.rs, exarch/src/agent/gauge/, exarch/src/agent/index.rs, exarch/src/agent/index/, exarch/src/agent/location.rs, exarch/src/agent/location/, exarch/src/agent/nudge.rs, exarch/src/agent/nudge/, exarch/src/agent/nursery.rs, exarch/src/agent/nursery/, exarch/src/agent/outcome.rs, exarch/src/agent/recover.rs, exarch/src/agent/resources.rs, exarch/src/agent/resources/, exarch/src/agent/roster.rs, exarch/src/agent/shell.rs, exarch/src/agent/shell/, exarch/src/agent/testkit.rs, exarch/src/bus/mailbox.rs, exarch/src/bus/mailbox/, exarch/src/bus/desk.rs, exarch/src/bus/hold.rs, exarch/src/bus/lease.rs, exarch/src/host.rs, exarch/src/host/, exarch/src/schedule.rs]
 ---
@@ -18,7 +18,7 @@ covers_paths: [exarch/src/agent.rs, exarch/src/agent/address_tests.rs, exarch/sr
 The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 
 - `bus/desk.rs`: `Desk`, the volatile part of one living agent, its lent marks and `Extra`s, and `View`, a borrow of one agent's node, folds and desk.
-- `bus/mailbox.rs`: `AgentAddress`, `AgentIdentity`, `AgentMailbox` (the owner's end; dropping it takes the desk away, and cuts the root if the agent is still open), `Extra`, `Command`, `Admission`, `Gate`, `Refused` and the `Rebind{Request, Mode, Outcome}` types; `AgentAddress::inspect` lends a `View`.
+- `bus/mailbox.rs`: `AgentIdentity` (what an agent is; `Answers`, whom it answers), `AgentAddress` (an identity and the run), `AgentMailbox` (the owner's end; dropping it takes the desk away, and cuts the root if the agent is still open), `Extra`, `Command`, `Admission`, `Gate`, `Refused` and the `Rebind{Request, Mode, Outcome}` types; `AgentAddress::inspect` lends a `View`.
 - `bus/mailbox/next.rs`: `AgentMailbox::{next, drain}` and `Next`, what the owner does next.
 - `bus/mailbox/hand.rs`: `Hand`, `Unit` and `Then`, items lent from a desk. `bus/mailbox/queue.rs`: pending posts grouped into items, a run of human posts being one.
 - `bus/mailbox/ops.rs`: one agent's operations on itself and its descendants, each locking once: `command`, `steer`, `recall`, `stop`, `release`, `revoke`, `rebind`, `schedule`, `fire_schedule`.
@@ -39,9 +39,9 @@ The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 ## Children
 
 - `agent/nursery.rs`: `Nursery` tracks adopted and retained helpers; `Joined`, a thread that yields its teardown failures; `Nursery::join_all`.
-- `agent/build.rs`: `LaunchConfig`, `LaunchEngine`, `WireLaunch`, `Parent::terms`, `Fleet::prepare` and `PreparedAgent::assemble`.
+- `agent/build.rs`: `LaunchConfig`, `LaunchEngine`, `WireLaunch`, `Fleet::prepare` and `PreparedAgent::assemble`.
 - `agent/build/lifecycle.rs`: `Agent::{end, replace_engine, lose, rebind, apply_clear}` and `swap_engine`.
-- `agent/recover.rs`: `preflight`, `reopenable`, `PreparedRun::assemble`, `Assembled::{restore_timers, activate, abort}` and `retained_address` ([[internals/resume|resume]]).
+- `agent/recover.rs`: `preflight`, `reopenable`, `PreparedRun::assemble` and `Assembled::{restore_timers, activate, abort}` ([[internals/resume|resume]]).
 - `agent/spawn.rs` is on [[map/exarch/tools|tools]].
 
 ## Engines, fleet, host
@@ -49,7 +49,7 @@ The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 - `agent/location.rs`: `Location` (`Identity`, `Wire`), where engines are made (`make`, from an `Origin`; `attach`, for a dialled wire engine, the guest's first included); `Unbooted`, why none came up: a refusal, or a wire lost before attach.
 - `agent/engine.rs`: `Engine` (`Identity`, `Wire { transport, reaper }`), `Engine::{install, end}`; `deferred_sink` makes a generation-bound `SurfacePoster` that posts worker surface to the address ([[decisions/260622_surface-delivers-itself|surface-delivers-itself]]). `agent/engine_lost.rs`: `EngineLost`, its `run_dir` and replacement notices.
 - `agent/factory.rs`: `Factory`, `Dialled`, `Reaper`, the wire location seam; `exarch/src/vm.rs` implements it for a guest ([[map/exarch|exarch]]).
-- `agent/fleet.rs`: `PreparedFleet`, `Fleet` (the `Run`, root nursery, publisher and feed), `Launch`, `Recipe::fresh`, `Registry::{certify, exit_root, exit_run}` and `Name`; `HELPER_IDLE` (five hours).
+- `agent/fleet.rs`: `PreparedFleet`, `Fleet` (the `Run`, root nursery, publisher and feed), `Launch` (`Launch::{root, helper}` make every identity), `Recipe::fresh`, `Registry::{certify, exit_root, exit_run}` and `Name`; `HELPER_IDLE` (five hours).
 - `host.rs`: `Host::{start, resume}` and `claim_feed`; `Host::{release, revoke, rebind_engine, try_hold, end}` own fleet lifecycle operations ([[map/exarch|exarch]]).
 - `agent/testkit.rs` and `agent/address_tests.rs`: shared agent fixtures and address tests.
 

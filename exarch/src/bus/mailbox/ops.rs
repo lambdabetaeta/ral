@@ -5,8 +5,8 @@ use super::super::seam::rows_of;
 use super::super::{ScheduleId, surface_notice};
 use super::queue::{grouped, joined};
 use super::{
-    Admission, AgentAddress, Command, Ended, Extra, Gate, RebindMode, RebindOutcome, RebindRequest,
-    Refused,
+    Admission, AgentAddress, Answers, Command, Ended, Extra, Gate, RebindMode, RebindOutcome,
+    RebindRequest, Refused,
 };
 use crate::record::{
     Authored, JobId, LocalControl, LocalPost, LocalRow, LocalSender, NonEmpty, PostId,
@@ -46,7 +46,7 @@ fn line(control: LocalControl, tail: Vec<Presentation>) -> NonEmpty<LocalRow> {
 impl Guard<'_> {
     /// Withdraw the pending human runs, lent ones too: their texts and the line.
     fn recall(&mut self, owner: &AgentAddress) -> Result<(Vec<String>, Option<u64>), Unavailable> {
-        let mail = self.view(&owner.0)?.control.mail();
+        let mail = self.view(&owner.who)?.control.mail();
         let runs: Vec<_> = grouped(mail.pending())
             .filter(|run| matches!(run.first.1.sender, Sender::Human { .. }))
             .collect();
@@ -67,7 +67,7 @@ impl Guard<'_> {
 
     /// Whether `job`, or whichever job is open when `None`, can be stopped.
     fn stoppable(&self, target: &AgentAddress, job: Option<JobId>) -> bool {
-        self.owner(&target.0).is_ok()
+        self.owner(&target.who).is_ok()
             && self
                 .log
                 .control(target.id())
@@ -87,7 +87,7 @@ impl AgentAddress {
     fn queue_external(&self, post: LocalPost, extra: Option<Extra>) -> Result<PostId, Refused> {
         let commit = {
             let mut guard = self.run().lock()?;
-            let _ = guard.owner(&self.0)?;
+            let _ = guard.owner(&self.who)?;
             let posted = line(LocalControl::Posted(post), Vec::new());
             guard.local(self.id(), posted, None, extra)?
         };
@@ -122,7 +122,7 @@ impl AgentAddress {
             return;
         };
         if guard
-            .owner(&self.0)
+            .owner(&self.who)
             .is_ok_and(|desk| desk.generation == generation)
         {
             let post = LocalPost {
@@ -142,7 +142,7 @@ impl AgentAddress {
     pub(crate) fn recall(&self) -> Result<Vec<String>, Unavailable> {
         let (texts, written) = {
             let mut guard = self.run().lock()?;
-            match guard.live(&self.0) {
+            match guard.live(&self.who) {
                 Ok(()) => guard.recall(self)?,
                 Err(Unavailable::Ended) => (Vec::new(), None),
                 Err(failure) => return Err(failure),
@@ -159,7 +159,7 @@ impl AgentAddress {
         let Ok(mut guard) = self.run().lock() else {
             return;
         };
-        let Ok(desk) = guard.owner_mut(&self.0) else {
+        let Ok(desk) = guard.owner_mut(&self.who) else {
             return;
         };
         let rung = desk.rung.entry(label).or_insert(id);
@@ -188,7 +188,7 @@ impl AgentAddress {
         let Ok(mut guard) = self.run().lock() else {
             return;
         };
-        let Ok(desk) = guard.owner_mut(&self.0) else {
+        let Ok(desk) = guard.owner_mut(&self.who) else {
             return;
         };
         desk.joins.push_back(helper);
@@ -210,7 +210,7 @@ impl AgentAddress {
     pub(crate) fn stop(&self, job: JobId) -> Result<Option<Vec<String>>, Unavailable> {
         let (texts, written) = {
             let mut guard = self.run().lock()?;
-            match guard.live(&self.0) {
+            match guard.live(&self.who) {
                 Ok(()) => {}
                 Err(Unavailable::Ended) => return Ok(None),
                 Err(failure) => return Err(failure),
@@ -235,7 +235,7 @@ impl AgentAddress {
         rows: impl FnOnce(StopAttempt) -> Vec<Presentation>,
     ) -> Result<StopAttempt, Unavailable> {
         let mut guard = self.run().lock()?;
-        let attempt = match guard.live(&target.0) {
+        let attempt = match guard.live(&target.who) {
             Ok(()) if guard.stoppable(target, None) => StopAttempt::Stopped,
             Ok(()) => StopAttempt::AtRest,
             Err(Unavailable::Ended) => StopAttempt::Ended,
@@ -257,16 +257,21 @@ impl AgentAddress {
         let Ok(mut guard) = self.run().lock() else {
             return false;
         };
-        if guard.owner(&self.0).is_err() {
+        if guard.owner(&self.who).is_err() {
             return false;
         }
         let job_open = guard
             .log
             .control(self.id())
             .is_some_and(|control| control.mail().job().is_some());
-        if self.0.admission == Admission::Gated
-            && !job_open
-            && let Ok(desk) = guard.owner_mut(&self.0)
+        if matches!(
+            self.who.answers,
+            Answers::Human {
+                admission: Admission::Gated,
+                ..
+            }
+        ) && !job_open
+            && let Ok(desk) = guard.owner_mut(&self.who)
         {
             desk.released = true;
         }
@@ -276,7 +281,7 @@ impl AgentAddress {
     /// Withdraws a gated root's unused release; `None` once it has ended.
     pub(crate) fn revoke(&self) -> Option<Gate> {
         let mut guard = self.run().lock().ok()?;
-        let desk = guard.owner(&self.0).ok()?;
+        let desk = guard.owner(&self.who).ok()?;
         let job_open = guard
             .log
             .control(self.id())
@@ -311,7 +316,7 @@ impl AgentAddress {
         };
         {
             let mut guard = self.run().lock().map_err(|_| ended())?;
-            let desk = guard.owner_mut(&self.0).map_err(|_| ended())?;
+            let desk = guard.owner_mut(&self.who).map_err(|_| ended())?;
             assert!(desk.rebind.is_none(), "rebind request already pending");
             desk.rebind = Some(request);
             drop(guard);
@@ -322,14 +327,14 @@ impl AgentAddress {
     /// Record the provider's smaller window for `model`, where it is smaller.
     pub(crate) fn narrow_window(&self, model: &str, limit: u64) -> Result<bool, Unavailable> {
         let mut guard = self.run().lock()?;
-        if !guard.view(&self.0)?.model().narrows(model, limit) {
+        if !guard.view(&self.who)?.model().narrows(model, limit) {
             return Ok(false);
         }
         let narrowed = LocalControl::WindowNarrowed {
             model: model.to_string(),
             context_window: limit,
         };
-        guard.live(&self.0)?;
+        guard.live(&self.who)?;
         let _ = guard.local(self.id(), line(narrowed, Vec::new()), None, None)?;
         drop(guard);
         Ok(true)
@@ -344,7 +349,7 @@ impl AgentAddress {
         tail: Vec<Presentation>,
     ) -> Result<u64, ScheduleBookError> {
         let mut guard = self.run().lock()?;
-        schedule.fires = match guard.view(&self.0)?.schedules().get(label) {
+        schedule.fires = match guard.view(&self.who)?.schedules().get(label) {
             None => 0,
             Some(current)
                 if current.origin == ScheduleOrigin::ProviderReset
@@ -354,13 +359,13 @@ impl AgentAddress {
             }
             Some(_) => return Err(ScheduleBookError::Duplicate),
         };
-        guard.live(&self.0)?;
+        guard.live(&self.who)?;
         let booked = LocalControl::Scheduled {
             label: label.to_string(),
             schedule,
         };
         let _ = guard.local(self.id(), line(booked, tail), None, None)?;
-        let booking = guard.view(&self.0)?.schedules().booked(label);
+        let booking = guard.view(&self.who)?.schedules().booked(label);
         drop(guard);
         Ok(booking.expect("the committed schedule has a booking"))
     }
@@ -372,10 +377,10 @@ impl AgentAddress {
         tail: Vec<Presentation>,
     ) -> Result<bool, Unavailable> {
         let mut guard = self.run().lock()?;
-        if guard.view(&self.0)?.schedules().get(label).is_none() {
+        if guard.view(&self.who)?.schedules().get(label).is_none() {
             return Ok(false);
         }
-        guard.live(&self.0)?;
+        guard.live(&self.who)?;
         let removed = LocalControl::Unscheduled {
             label: label.to_string(),
         };
@@ -395,8 +400,8 @@ impl AgentAddress {
         text: String,
     ) -> Result<bool, Unavailable> {
         let mut guard = self.run().lock()?;
-        guard.live(&self.0)?;
-        let schedules = guard.view(&self.0)?.schedules();
+        guard.live(&self.who)?;
+        let schedules = guard.view(&self.who)?.schedules();
         if schedules.booked(label) != Some(booking)
             || schedules
                 .get(label)

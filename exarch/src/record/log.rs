@@ -739,7 +739,7 @@ impl Log {
         })
     }
 
-    pub(crate) fn retained_helpers(&self) -> Vec<AgentId> {
+    pub(crate) fn retained_helpers(&self) -> Vec<(AgentId, AgentId)> {
         self.ledger.forest.retained_helpers().collect()
     }
 

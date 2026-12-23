@@ -16,10 +16,7 @@ fn parking_certifies_the_dirty_local_prefix_but_not_a_clean_siblings_stream() {
     assert!(wait_until(|| journal.is_synced()));
     assert_eq!(journal.sync_count(), before + 1);
     journal.assert_synced_through(local_line);
-    let _ = child
-        .address()
-        .0
-        .journal
+    let _ = journal_of(child.address())
         .emit(Forensic::SystemNote {
             text: "only the sibling is dirty".into(),
         })

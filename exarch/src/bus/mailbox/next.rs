@@ -3,7 +3,7 @@
 use super::super::Lease;
 use super::super::run::{Guard, State};
 use super::queue::{grouped, waiting};
-use super::{Admission, AgentIdentity, AgentMailbox, Hand, RebindRequest, Unit};
+use super::{Admission, AgentIdentity, AgentMailbox, Answers, Hand, RebindRequest, Unit};
 use crate::record::{AgentId, Cause, JobId, LocalControl, LocalRow, Mail, NonEmpty, Post, Sender};
 use ral_core::process::CancelCause;
 use std::collections::VecDeque;
@@ -53,12 +53,18 @@ fn admits(me: &AgentIdentity, mail: &Mail, released: bool, post: &Post) -> bool 
     match post.sender {
         Sender::Command(_) | Sender::Report { .. } | Sender::Seed(_) => true,
         Sender::Human { .. } | Sender::Agent { .. } | Sender::Wakeup { .. } | Sender::Surface => {
-            match me.admission {
-                Admission::Free => true,
-                Admission::Gated => released,
-                Admission::Parent { .. } => {
+            match &me.answers {
+                Answers::Human {
+                    admission: Admission::Free,
+                    ..
+                } => true,
+                Answers::Human {
+                    admission: Admission::Gated,
+                    ..
+                } => released,
+                Answers::Parent { parent, .. } => {
                     matches!(post.sender, Sender::Human { .. } | Sender::Wakeup { .. })
-                        || Mail::by_parent(me.parent.as_ref().map(super::AgentAddress::id), post)
+                        || Mail::by_parent(Some(parent.id), post)
                 }
             }
         }
@@ -110,17 +116,20 @@ fn poll(state: &State, me: &AgentIdentity, live: bool) -> Step {
     // Nothing is queued behind a hold, and no helper is owed.
     let idle = !queued && !state.log.waits(me.id);
     // Schedules hold a returning agent's job open.
-    let scheduled =
-        me.returns && (me.parent.is_some() || mail.answering()) && !control.schedules().is_empty();
+    let scheduled = !control.schedules().is_empty()
+        && match me.answers {
+            Answers::Human { returns, .. } => returns && mail.answering(),
+            Answers::Parent { .. } => true,
+        };
     let mut timeout = None;
-    match (mail.job(), me.admission) {
+    match (mail.job(), &me.answers) {
         (Some(job), _) if idle && !scheduled => {
             return Step::Settle {
                 job,
                 stopped: desk.stopped,
             };
         }
-        (None, Admission::Parent { idle: limit }) if idle && control.schedules().is_empty() => {
+        (None, &Answers::Parent { idle: limit, .. }) if idle && control.schedules().is_empty() => {
             let remaining = limit.saturating_sub(desk.since.elapsed());
             if remaining.is_zero() {
                 return Step::Expire;
@@ -173,7 +182,7 @@ impl AgentMailbox {
     /// Wait for what the owner does next.
     pub(crate) fn next(&mut self) -> Next<'_> {
         let address = self.address();
-        let me = &*address.0;
+        let me = &*address.who;
         let run = address.run();
         let Ok(mut guard) = run.lock() else {
             return Next::Ended;
@@ -260,7 +269,7 @@ impl AgentMailbox {
         let address = self.address();
         let id = address.id();
         let units = address.run().lock().ok().and_then(|mut guard| {
-            guard.owner(&address.0).ok()?;
+            guard.owner(&address.who).ok()?;
             guard.attached(id).then(|| guard.lend_prefix(id))
         });
         Hand {

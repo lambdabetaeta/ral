@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::fleet::Fleet;
-use crate::agent::testkit::{TestAgentSpec, test_agent};
+use crate::agent::testkit::test_agent;
 use crossterm::event::{KeyEvent, KeyModifiers};
 
 /// A key routed as `App::key` routes it past searches to the draft.
@@ -60,7 +60,7 @@ fn queued_recall_preserves_coalesced_text() {
     for vi in [false, true] {
         let mut prompt = new(vi);
         let fleet = Fleet::for_test();
-        let agent = test_agent(&fleet, TestAgentSpec::new("main")).expect("a fresh root");
+        let agent = test_agent(&fleet, "main", None).expect("a fresh root");
         agent.steer("one".into(), None).unwrap();
         agent.steer("two\n\n界\n".into(), None).unwrap();
         let expected = "one\ntwo\n\n界\n";

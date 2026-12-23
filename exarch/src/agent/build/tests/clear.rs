@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::nudge::Facts;
-use crate::bus::{Command, Next, Rewrite, Signal, Then, Unit};
+use crate::bus::{AgentAddress, Command, Next, Rewrite, Signal, Then, Unit};
 use crate::card::testkit::card_value;
 use crate::record::{
     Commit, Control, Display, NonEmpty, PostId, Sender, Status, Transcript, Voice,

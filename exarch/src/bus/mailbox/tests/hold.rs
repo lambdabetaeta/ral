@@ -5,7 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 fn an_item_in_hand_bars_a_hold_and_a_hold_bars_the_next_item() {
     let (_dir, journal, mut mailbox) = journaled(Admission::Free, "hold-in-hand");
     let address = mailbox.address().clone();
-    let run = address.0.journal.run();
+    let run = address.run();
     let exchange = start(&mut mailbox);
     assert!(run.try_hold().is_none(), "the owner holds a lease");
     drop(exchange);
@@ -40,7 +40,7 @@ fn an_item_in_hand_bars_a_hold_and_a_hold_bars_the_next_item() {
 fn a_cut_during_held_park_certification_refuses_the_first_lend() {
     let (_dir, journal, mut root) = journaled(Admission::Free, "seal-held-park");
     let address = root.address().clone();
-    let run = address.0.journal.run().clone();
+    let run = address.run().clone();
     let hold = run.try_hold().unwrap();
     let post = address.steer("not lent".into(), None).unwrap();
     let dirty = journal.commit(rows("dirty before park")).unwrap().number();
@@ -83,7 +83,7 @@ fn revoking_a_release_reports_the_gate_as_it_stood() {
         panic!("expected input")
     };
     assert_eq!(address.revoke(), Some(Gate::Busy));
-    assert!(address.0.journal.run().try_hold().is_none());
+    assert!(address.run().try_hold().is_none());
     let _input = take_input(hand, Then::Job);
     drop(exchange);
     settled(&mut root, false);
@@ -109,7 +109,7 @@ fn only_an_input_in_hand_or_an_open_job_makes_a_gate_busy() {
         panic!("expected a join")
     };
     assert!(matches!(hand.front(), Some(Unit::Join(_))));
-    assert!(address.0.journal.run().try_hold().is_none());
+    assert!(address.run().try_hold().is_none());
     assert_eq!(address.revoke(), Some(Gate::Revoked));
     assert_eq!(hand.join().unwrap(), Some(AgentId::new(8)));
     drop(hand);

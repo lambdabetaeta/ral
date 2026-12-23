@@ -1,6 +1,6 @@
 //! A birth prepares the engine and thread before it changes the run.
 
-use super::build::{FIRST_ID, FIRST_NAME, Parent, PreparedAgent};
+use super::build::{FIRST_ID, FIRST_NAME, PreparedAgent};
 use super::fleet::{Fleet, Name, PreparedFleet};
 use super::nursery::Joined;
 use super::{Agent, Body, EngineState, engine::Engine};
@@ -85,7 +85,7 @@ impl PendingOwner {
         let address = self.agent.address();
         self.agent.seam().attach(
             address.name().to_owned(),
-            address.parent().map(AgentAddress::id),
+            address.who().parent_id(),
             self.resumed,
             address.scope_node(),
         )
@@ -138,22 +138,14 @@ impl PreparedFleet {
             .registry
             .name(FIRST_NAME)
             .map_err(|why| io::Error::other(why.to_string()))?;
-        let terms = Parent::Human.terms(&self.launch.policy, &self.registry.root);
+        let who = self
+            .launch
+            .root(FIRST_ID, Arc::clone(name.as_arc()), &self.registry.root);
         let grants = first.read(|t| t.recorded_grants()).map_err(|why| {
             io::Error::other(super::EngineLost::starting(&why, self.launch.run_dir()))
         })?;
-        let root = PreparedAgent::new(
-            &self.launch,
-            &self.launch.recipe(),
-            name,
-            FIRST_ID,
-            false,
-            terms,
-            first,
-            provider,
-            grants,
-        )
-        .map_err(io::Error::other)?;
+        let root = PreparedAgent::new(&self.launch, name, who, first, provider, grants)
+            .map_err(io::Error::other)?;
         Ok(super::recover::PreparedRun::found(self, root))
     }
 }
@@ -194,7 +186,7 @@ fn finish(mut agent: Agent, mut reason: Cause) -> Vec<String> {
         },
     );
     if let Some(parent) = address.parent() {
-        parent.queue_join(address.id());
+        AgentAddress::new(Arc::clone(parent), Arc::clone(address.run())).queue_join(address.id());
     }
     failures
 }
@@ -222,25 +214,16 @@ fn prepare(
     provider: Arc<Provider>,
     origin: Origin,
 ) -> Result<PreparedAgent, Error> {
-    let recipe = fleet.launch.recipe();
     let engine = fleet.launch.location.make(origin).map_err(Error::from)?;
     let grants = engine
         .read(|t| t.recorded_grants())
         .map_err(|why| super::engine::failure(crate::failure::EngineStep::Starting, &why))?;
-    let terms = parent
-        .map_or(Parent::Human, Parent::of)
-        .terms(&fleet.launch.policy, &fleet.registry.root);
-    PreparedAgent::new(
-        &fleet.launch,
-        &recipe,
-        name,
-        id,
-        parent.is_some(),
-        terms,
-        engine,
-        provider,
-        grants,
-    )
+    let called = Arc::clone(name.as_arc());
+    let who = match parent {
+        None => fleet.launch.root(id, called, &fleet.registry.root),
+        Some(parent) => fleet.launch.helper(parent.who(), id, called),
+    };
+    PreparedAgent::new(&fleet.launch, name, who, engine, provider, grants)
 }
 
 /// Child construction runs on the actor's thread without borrowing its engine.
@@ -252,7 +235,7 @@ pub(crate) fn helper(
     rows: impl FnOnce(AgentId) -> Vec<Presentation>,
 ) -> Result<AgentAddress, BirthError> {
     let (child, inheritance) = (|| {
-        if actor.fuel() == 0 {
+        if actor.who().fuel == 0 {
             return Err(agent_failure(AgentFailure::NoFuel));
         }
         let id = fleet.log.allocate().map_err(|why| unavailable(&why))?;
@@ -275,7 +258,7 @@ pub(crate) fn helper(
         task: spec.prompt,
         inherited,
     };
-    let rows = rows(child.id);
+    let rows = rows(child.who.id);
     birth(fleet, actor, body, child, kind, seeds, rows).map_err(|why| match why {
         BirthError::Refused(why) => BirthError::Refused(unavailable(&why)),
         BirthError::Committed { id, cause } => BirthError::Committed { id, cause },
@@ -358,14 +341,13 @@ fn birth(
     seeds: Option<InheritanceSeeds>,
     rows: Vec<Presentation>,
 ) -> Result<AgentAddress, BirthError<Unavailable>> {
-    let id = child.id;
-    let helper = matches!(kind, BirthKind::Helper { .. });
+    let id = child.who.id;
+    let helper = child.who.parent().is_some();
     child.attempt();
-    let identity = child.identity(fleet, helper.then(|| actor.clone()));
     let context = kind.inherited().map(|_| body.log.context_mut());
     let (mailbox, commit) = actor
         .birth(
-            identity,
+            Arc::clone(&child.who),
             child.started.clone(),
             kind,
             child.system.clone(),
@@ -380,7 +362,7 @@ fn birth(
         &commit,
         seeds,
     );
-    let (owner, thread) = child.into_owner(fleet.clone(), mailbox, log, None);
+    let (owner, thread) = child.into_owner(fleet.clone(), mailbox, log);
     let address = owner.agent().address().clone();
     if helper {
         body.nursery.adopt(address.clone(), thread);

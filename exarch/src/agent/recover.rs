@@ -1,32 +1,28 @@
 //! Preflight reads and boots; assembly wires owners without releasing them.
 
-use super::build::{FIRST_ID, Parent, PreparedAgent, unstarted};
+use super::build::{FIRST_ID, PreparedAgent, unstarted};
 use super::fleet::{Fleet, PreparedFleet, Registry};
 use super::location::Location;
 use super::nursery::Joined;
 use super::spawn::PendingOwner;
 use super::{LaunchConfig, LaunchEngine};
-use crate::bus::{AgentAddress, AgentIdentity, AgentLog, AgentMailbox, Publisher, Run};
+use crate::bus::{AgentAddress, AgentLog, AgentMailbox, Publisher, Run};
 use crate::provider::Provider;
 use crate::record::context::Context;
 use crate::record::recover::{Due, Outcome, ResumeOptions, ValidatedTree, instant};
-use crate::record::{
-    AgentId, Cause, Decision, Replay, Resumed, ScheduleOrigin, Started, Unavailable,
-};
+use crate::record::{AgentId, Cause, Decision, Replay, Resumed, ScheduleOrigin, Unavailable};
 use crate::schedule::{CronSchedule, Trigger};
 use ral_core::process::{RootCause, SessionScope};
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
-use std::time::Instant;
 
 /// Everything acquired before the run's head is written.
 pub(crate) struct PreparedRun {
     fleet: PreparedFleet,
     owners: BTreeMap<AgentId, PreparedAgent>,
-    resumed: BTreeMap<AgentId, Resumed>,
-    /// Every recorded helper's birth line, parent and head, to address the retained ones.
-    helpers: BTreeMap<AgentId, (u64, AgentId, Started)>,
+    /// Every recorded agent's name, to address the retained helpers.
+    names: BTreeMap<AgentId, Arc<str>>,
 }
 
 /// Whether `agent` can be reopened, and which of its bookings are due.
@@ -132,22 +128,16 @@ pub(crate) fn preflight(
     let recipe = fleet.launch.recipe();
     let mut first_engine = Some(first_engine);
     let mut owners = BTreeMap::<AgentId, PreparedAgent>::new();
-    let mut resumed = BTreeMap::new();
     let mut outcomes = BTreeMap::new();
     // Ascending ID: a parent comes before its children.
     for (id, node) in open() {
-        let parent = node.lineage.parent();
-        let above = match parent {
-            None => Parent::Human,
+        let above = match node.lineage.parent() {
+            None => None,
             Some(parent) => match owners.get(&parent) {
-                Some(owner) => Parent::Helper {
-                    home: &owner.terms.home,
-                    fuel: owner.terms.fuel,
-                },
+                Some(owner) => Some(Arc::clone(&owner.who)),
                 None => continue,
             },
         };
-        let terms = above.terms(&fleet.launch.policy, &fleet.registry.root);
         let started = &replay.head(id).started;
         let opened = reopenable(id, replay, options)
             .map_err(|why| why.to_string())
@@ -157,7 +147,7 @@ pub(crate) fn preflight(
                     .name(&started.name)
                     .map_err(|why| why.to_string())?;
                 let saved = replay.control(id).model().selected();
-                let chosen = if parent.is_none() || saved == provider.selected() {
+                let chosen = if above.is_none() || saved == provider.selected() {
                     provider.clone()
                 } else {
                     fleet.launch.policy.bureau.reopen(saved)?
@@ -168,25 +158,20 @@ pub(crate) fn preflight(
                     None => fleet
                         .launch
                         .location
-                        .make(recipe.fresh(grants.clone(), parent.is_none()))
+                        .make(recipe.fresh(grants.clone(), above.is_none()))
                         .map_err(|why| unstarted(why, fleet.launch.run_dir()).to_string())?,
                 };
-                let owner = PreparedAgent::new(
-                    &fleet.launch,
-                    &recipe,
-                    name,
-                    id,
-                    parent.is_some(),
-                    terms,
-                    engine,
-                    chosen,
-                    grants,
-                )
-                .map_err(|why| why.plain())?;
+                let called = Arc::clone(name.as_arc());
+                let who = match &above {
+                    None => fleet.launch.root(id, called, &fleet.registry.root),
+                    Some(above) => fleet.launch.helper(above, id, called),
+                };
+                let owner = PreparedAgent::new(&fleet.launch, name, who, engine, chosen, grants)
+                    .map_err(|why| why.plain())?;
                 Ok((owner, due))
             });
         match opened {
-            Ok((owner, due)) => {
+            Ok((mut owner, due)) => {
                 outcomes.insert(
                     id,
                     Outcome::Ready {
@@ -196,16 +181,13 @@ pub(crate) fn preflight(
                     },
                 );
                 let turn = replay.context(id).and_then(Context::current_turn);
-                resumed.insert(
-                    id,
-                    Resumed {
-                        turn: turn.unwrap_or(0),
-                        bytes: replay.written().end,
-                    },
-                );
+                owner.resumed = Some(Resumed {
+                    turn: turn.unwrap_or(0),
+                    bytes: replay.written().end,
+                });
                 owners.insert(id, owner);
             }
-            Err(why) if parent.is_some() => {
+            Err(why) if above.is_some() => {
                 outcomes.insert(id, Outcome::Lost(why));
             }
             Err(why) => {
@@ -213,20 +195,16 @@ pub(crate) fn preflight(
             }
         }
     }
-    let helpers = replay
+    let names = replay
         .forest()
         .iter()
-        .filter_map(|(id, node)| {
-            let parent = node.lineage.parent()?;
-            Some((id, (node.birth, parent, replay.head(id).started.clone())))
-        })
+        .map(|(id, _)| (id, replay.head(id).started.name.as_str().into()))
         .collect();
     Ok((
         PreparedRun {
             fleet,
             owners,
-            resumed,
-            helpers,
+            names,
         },
         outcomes,
     ))
@@ -237,8 +215,7 @@ impl PreparedRun {
         Self {
             fleet,
             owners: BTreeMap::from([(FIRST_ID, root)]),
-            resumed: BTreeMap::new(),
-            helpers: BTreeMap::new(),
+            names: BTreeMap::new(),
         }
     }
 
@@ -286,8 +263,8 @@ impl PreparedRun {
         let log = AgentLog::born(run.emitter(FIRST_ID), dir, &owner.started, &commit, None);
         let fleet = self.fleet.install(run);
         owner.attempt();
-        let mailbox = AgentMailbox::new(owner.identity(&fleet, None));
-        let (pending, thread) = owner.into_owner(fleet, mailbox, log, None);
+        let mailbox = AgentMailbox::new(Arc::clone(&owner.who), Arc::clone(&fleet.log));
+        let (pending, thread) = owner.into_owner(fleet, mailbox, log);
         let (mut agent, engine) = pending.unlaunched();
         drop(thread);
         super::testkit::attach(&agent);
@@ -305,8 +282,7 @@ impl PreparedRun {
         let Self {
             fleet,
             owners,
-            resumed,
-            helpers,
+            names,
         } = self;
         let fleet = fleet.install(run);
         // Declared first, so that unwinding drops every owner before joining a thread.
@@ -316,50 +292,43 @@ impl PreparedRun {
             owners: BTreeMap::new(),
         };
         for (id, prepared) in owners {
-            let parent = helpers.get(&id).map(|&(_, parent, _)| {
-                fleet
-                    .registry
-                    .get(parent)
-                    .expect("parents are assembled first")
-            });
             let log = AgentLog::recovered(
                 fleet.log.emitter(id),
                 &prepared.started,
                 contexts.remove(&id).expect("an open life has a context"),
             );
             prepared.attempt();
-            let mailbox = AgentMailbox::new(prepared.identity(&fleet, parent));
-            let (owner, thread) =
-                prepared.into_owner(fleet.clone(), mailbox, log, resumed.get(&id).copied());
+            let mailbox = AgentMailbox::new(Arc::clone(&prepared.who), Arc::clone(&fleet.log));
+            let (owner, thread) = prepared.into_owner(fleet.clone(), mailbox, log);
             threads.insert(id, (owner.agent().address().clone(), thread));
             assembled.owners.insert(id, owner);
         }
-        let retained = fleet
+        // A nursery lists in birth order, so that a name finds the newest: a parent's
+        // births are sequential and IDs only rise.
+        let children: BTreeMap<AgentId, AgentId> = fleet
             .log
             .retained_helpers()
-            .expect("a newly installed run is readable");
-        let mut children: Vec<_> = threads
-            .keys()
-            .copied()
-            .chain(retained)
-            .filter_map(|id| {
-                helpers
-                    .get(&id)
-                    .map(|(birth, parent, started)| (*birth, id, *parent, started))
-            })
+            .expect("a newly installed run is readable")
+            .into_iter()
+            .chain(
+                threads
+                    .iter()
+                    .filter_map(|(&id, (address, _))| Some((id, address.who().parent_id()?))),
+            )
             .collect();
-        // A nursery lists in birth order, so that a name finds the newest.
-        children.sort_unstable_by_key(|&(birth, ..)| birth);
-        for (_, id, parent_id, started) in children {
+        for (id, parent) in children {
             let parent = assembled
                 .owners
-                .get_mut(&parent_id)
+                .get_mut(&parent)
                 .expect("a live or retained helper's parent is open")
                 .agent_mut();
             if let Some((address, thread)) = threads.remove(&id) {
                 parent.body.nursery.adopt(address, thread);
             } else {
-                let address = retained_address(&fleet, parent.address(), id, started);
+                let who = fleet
+                    .launch
+                    .helper(parent.address().who(), id, Arc::clone(&names[&id]));
+                let address = AgentAddress::new(who, Arc::clone(&fleet.log));
                 parent.body.nursery.retain(address);
             }
         }
@@ -368,26 +337,6 @@ impl PreparedRun {
         }
         assembled
     }
-}
-
-fn retained_address(
-    fleet: &Fleet,
-    parent: &AgentAddress,
-    id: AgentId,
-    started: &Started,
-) -> AgentAddress {
-    let terms = Parent::of(parent).terms(&fleet.launch.policy, &fleet.registry.root);
-    AgentAddress::new(AgentIdentity {
-        id,
-        name: started.name.as_str().into(),
-        started: Instant::now(),
-        parent: Some(parent.clone()),
-        fuel: terms.fuel,
-        home: terms.home,
-        admission: terms.admission,
-        returns: terms.returns,
-        journal: fleet.log.emitter(id),
-    })
 }
 
 /// A fleet whose owners are assembled but not started, keyed so that parents

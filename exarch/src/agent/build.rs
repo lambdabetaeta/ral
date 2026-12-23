@@ -11,7 +11,7 @@ use crate::agent::nursery::{Joined, Nursery};
 use crate::agent::spawn::{PendingOwner, park};
 use crate::agent::{Admission, Agent, Body, EngineState, gauge, nudge};
 use crate::app::{SCRATCH_VAR, Scratch, guest_scratch_env};
-use crate::bus::{AgentAddress, AgentIdentity, AgentLog, AgentMailbox};
+use crate::bus::{AgentIdentity, AgentLog, AgentMailbox};
 use crate::failure::EngineStep;
 use crate::provider::{Provider, Toolset};
 use crate::record::{AgentId, Resumed, Started};
@@ -23,13 +23,12 @@ use ral_core::engine::EngineDefinition;
 use ral_core::error::Error;
 use ral_core::own::OwnDir;
 use ral_core::path::{CwdPath, EnginePath, GuestPath};
-use ral_core::process::{Scope, ScopeNode, SessionScope};
 use ral_core::protocol::{Attach, EngineSpec, FreshSession, RecordedGrants};
 use std::{
     collections::BTreeMap,
     io,
     sync::{Arc, Mutex, mpsc::SyncSender},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 pub(crate) const FIRST_NAME: &str = "main";
@@ -40,47 +39,6 @@ pub(super) fn unstarted(unbooted: Unbooted, run_dir: &OwnDir) -> io::Error {
         &unbooted.disconnect_cause(),
         run_dir,
     ))
-}
-
-/// Whom the agent answers, independently of whether the parent's address exists yet.
-pub(super) enum Parent<'a> {
-    Human,
-    Helper { home: &'a Scope, fuel: u32 },
-}
-
-pub(super) struct Terms {
-    pub(super) home: ScopeNode,
-    pub(super) fuel: u32,
-    pub(super) admission: Admission,
-    pub(super) returns: bool,
-}
-
-impl Parent<'_> {
-    pub(super) fn of(parent: &AgentAddress) -> Parent<'_> {
-        Parent::Helper {
-            home: parent.home(),
-            fuel: parent.fuel(),
-        }
-    }
-
-    pub(super) fn terms(self, policy: &LaunchConfig, root: &SessionScope) -> Terms {
-        match self {
-            Self::Human => Terms {
-                home: root.child(),
-                fuel: policy.fuel,
-                admission: policy.admission,
-                returns: policy.returns,
-            },
-            Self::Helper { home, fuel } => Terms {
-                home: home.child(),
-                fuel: fuel.saturating_sub(1),
-                admission: Admission::Parent {
-                    idle: policy.helper_idle,
-                },
-                returns: true,
-            },
-        }
-    }
 }
 
 pub struct LaunchConfig {
@@ -262,10 +220,10 @@ impl Fleet {
 
 /// Everything fallibly acquired before a head is attempted. The engine is uninstalled.
 pub(super) struct PreparedAgent {
-    pub(super) id: AgentId,
+    pub(super) who: Arc<AgentIdentity>,
     pub(super) started: Started,
     pub(super) system: String,
-    pub(super) terms: Terms,
+    pub(super) resumed: Option<Resumed>,
     name: Name,
     pub(super) engine: Engine,
     pub(super) provider: Arc<Provider>,
@@ -275,47 +233,33 @@ pub(super) struct PreparedAgent {
 }
 
 impl PreparedAgent {
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "preflight takes the acquired resources separately"
-    )]
     pub(super) fn new(
         launch: &Launch,
-        recipe: &Recipe,
         name: Name,
-        id: AgentId,
-        helper: bool,
-        terms: Terms,
+        who: Arc<AgentIdentity>,
         engine: Engine,
         provider: Arc<Provider>,
         grants: RecordedGrants,
     ) -> Result<Self, Error> {
         let system = launch
-            .prompt_for(
-                &recipe.template,
-                &engine,
-                name.name(),
-                helper,
-                terms.returns,
-                terms.fuel,
-            )
+            .prompt_for(&launch.recipe().template, &engine, &who)
             .map_err(|why| super::engine::failure(EngineStep::Starting, &why))?;
-        let (sender, thread) = park(id).map_err(|why| {
+        let (sender, thread) = park(who.id).map_err(|why| {
             Error::io(
                 ral_core::fact::IoOperation::StartThread,
-                ral_core::fact::IoSubject::Thread(id.to_string()),
+                ral_core::fact::IoSubject::Thread(who.id.to_string()),
                 &why,
             )
         })?;
         Ok(Self {
-            id,
+            who,
             started: Started {
                 name: name.name().to_owned(),
                 selected: provider.selected().clone(),
                 grants,
             },
             system,
-            terms,
+            resumed: None,
             name,
             engine,
             provider,
@@ -325,22 +269,7 @@ impl PreparedAgent {
     }
 
     pub(super) fn attempt(&self) {
-        self.name.attempt(self.id);
-    }
-
-    /// What the bus knows of this owner, born now.
-    pub(super) fn identity(&self, fleet: &Fleet, parent: Option<AgentAddress>) -> AgentIdentity {
-        AgentIdentity {
-            id: self.id,
-            name: Arc::clone(self.name.as_arc()),
-            started: Instant::now(),
-            parent,
-            fuel: self.terms.fuel,
-            home: self.terms.home.clone(),
-            admission: self.terms.admission,
-            returns: self.terms.returns,
-            journal: fleet.log.emitter(self.id),
-        }
+        self.name.attempt(self.who.id);
     }
 
     /// Infallible: everything fallible was acquired before the head was written.
@@ -349,7 +278,6 @@ impl PreparedAgent {
         fleet: Arc<Fleet>,
         mailbox: AgentMailbox,
         log: AgentLog,
-        resumed: Option<Resumed>,
     ) -> (PendingOwner, Joined) {
         fleet.registry.bind(&self.name, mailbox.address());
         let agent = Agent {
@@ -371,7 +299,7 @@ impl PreparedAgent {
             _name: self.name,
         };
         (
-            PendingOwner::new(agent, self.engine, self.sender, resumed),
+            PendingOwner::new(agent, self.engine, self.sender, self.resumed),
             self.thread,
         )
     }

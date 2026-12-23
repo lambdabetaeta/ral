@@ -183,7 +183,7 @@ fn with_spawnable_enquiries<R>(
 }
 
 fn next_input(mailbox: &mut AgentMailbox, fleet: &Fleet) -> (Post, Option<crate::bus::Extra>) {
-    let root = mailbox.address().root().id();
+    let root = mailbox.address().who().root().id;
     let registry = fleet.registry.clone();
     let (done, wait) = std::sync::mpsc::channel();
     let watchdog = std::thread::spawn(move || {

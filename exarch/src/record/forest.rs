@@ -66,14 +66,15 @@ impl Forest {
             .map_or(0, |node| std::mem::replace(&mut node.last_slice, line))
     }
 
-    /// Closed helpers of an open parent's current epoch.
-    pub(crate) fn retained_helpers(&self) -> impl Iterator<Item = AgentId> {
+    /// Closed helpers of an open parent's current epoch, each with that parent.
+    pub(crate) fn retained_helpers(&self) -> impl Iterator<Item = (AgentId, AgentId)> {
         self.iter().filter_map(|(id, node)| {
             let End::Closed(line) = node.end else {
                 return None;
             };
-            let parent = self.get(node.lineage.parent()?)?;
-            (parent.is_open() && line > parent.epoch).then_some(id)
+            let above = node.lineage.parent()?;
+            let parent = self.get(above)?;
+            (parent.is_open() && line > parent.epoch).then_some((id, above))
         })
     }
 

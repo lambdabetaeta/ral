@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::fleet::Fleet;
-use crate::agent::testkit::{self, TestAgentSpec, scripted, set_provider, test_agent};
+use crate::agent::testkit::{self, scripted, set_provider, test_agent};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{Control, Forensic, Record, Selected};
 use std::time::Instant;
@@ -10,7 +10,7 @@ const WAIT: Duration = Duration::from_secs(10);
 #[test]
 fn ended_agents_refuse_every_port_operation_even_while_their_names_remain() {
     let fleet = Fleet::for_test();
-    let agent = test_agent(&fleet, TestAgentSpec::new("ended")).unwrap();
+    let agent = test_agent(&fleet, "ended", None).unwrap();
     let port = Port::new(fleet.registry.clone(), UsageMeter::default());
     let id = agent.id();
     port.submit(id, "queued before end".into(), None).unwrap();
@@ -60,9 +60,9 @@ fn submit_and_command_preserve_post_commit_sync_failures_through_address_and_por
 #[test]
 fn roster_orders_live_mailbox_rows_by_id_with_their_recorded_selection_and_waiting_state() {
     let fleet = Fleet::for_test();
-    let first = test_agent(&fleet, TestAgentSpec::new("z-first")).unwrap();
-    let mut second = test_agent(&fleet, TestAgentSpec::new("a-second")).unwrap();
-    let ended = test_agent(&fleet, TestAgentSpec::new("ended")).unwrap();
+    let first = test_agent(&fleet, "z-first", None).unwrap();
+    let mut second = test_agent(&fleet, "a-second", None).unwrap();
+    let ended = test_agent(&fleet, "ended", None).unwrap();
     fleet.registry.exit_root(ended.id(), Cause::Cancelled);
     let selected = Selected::for_test("published-model");
     second.set_model_for_test(selected.clone()).unwrap();

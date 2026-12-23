@@ -379,9 +379,9 @@ fn fuel_bounds_depth_not_fanout() {
         for (started, name) in [(1, "t1"), (2, "t2")] {
             let answer = start_named(enquiries, name).unwrap();
             assert_eq!(summary_counts(&answer).0, started);
-            assert_eq!(fleet.registry.resolve(name).unwrap().fuel(), 0);
+            assert_eq!(fleet.registry.resolve(name).unwrap().who().fuel, 0);
         }
-        assert_eq!(enquiries.address.fuel(), 1);
+        assert_eq!(enquiries.address.who().fuel, 1);
         for (name, says) in [
             ("t1", "already bears the name 't1'"),
             ("help/er", "ASCII letters"),

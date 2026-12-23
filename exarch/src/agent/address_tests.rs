@@ -1,11 +1,11 @@
 use super::*;
 use crate::agent::fleet::Fleet;
-use crate::agent::testkit::{TestAgent, TestAgentSpec, drain_one, helper_of, test_agent};
+use crate::agent::testkit::{TestAgent, drain_one, helper_of, test_agent};
 use crate::bus::Extra;
 use crate::record::{Cause, Control, Forensic, NonEmpty, Post, Record, Sender, Status};
 
 fn root(fleet: &Arc<Fleet>, name: &str) -> TestAgent {
-    test_agent(fleet, TestAgentSpec::new(name)).unwrap()
+    test_agent(fleet, name, None).unwrap()
 }
 
 fn family() -> (Arc<Fleet>, TestAgent, TestAgent) {

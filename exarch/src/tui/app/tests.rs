@@ -1,8 +1,6 @@
 use super::*;
 use crate::agent::fleet::Fleet;
-use crate::agent::testkit::{
-    TestAgent, TestAgentSpec, single_input, take_job, take_task, test_agent,
-};
+use crate::agent::testkit::{TestAgent, single_input, take_job, take_task, test_agent};
 use crate::bus::Extra;
 use crate::bus::{FleetBus, Next, Signal, Then, Unit, UsageMeter};
 use crate::record::AgentState;
@@ -33,7 +31,7 @@ pub(in crate::tui) fn app_born(born: &Born) -> (App, FleetBus, TestAgent) {
 fn app_in_fleet(born: &Born) -> (App, FleetBus, TestAgent, Arc<Fleet>) {
     let fleet = Fleet::for_test();
     let feed = fleet.take_feed().unwrap();
-    let root = test_agent(&fleet, TestAgentSpec::new("main")).unwrap();
+    let root = test_agent(&fleet, "main", None).unwrap();
     let port = Port::new(fleet.registry.clone(), UsageMeter::default());
     let mut app = app_on(root.id(), born, port);
     app.copy_sink = Some(Box::new(|_| Ok(clipboard::Copied::Whole)));
@@ -457,11 +455,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
     for helper_focused in [false, true] {
         for key in STOPS {
             let (mut app, _feed, mut root, fleet) = app_in_fleet(&Born::for_test("main", None));
-            let mut child = test_agent(
-                &fleet,
-                TestAgentSpec::child("child", &root, root.mailbox.home().child()),
-            )
-            .unwrap();
+            let mut child = test_agent(&fleet, "child", Some(&root)).unwrap();
             born(&mut app, child.id(), "child", root.id());
             // A root settles only once no helper owes it.
             take_task(&mut child.mailbox);
@@ -551,11 +545,7 @@ fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_contin
     use ral_core::process::CancelCause;
 
     let (mut app, _rx, mut root, fleet) = app_in_fleet(&Born::for_test("main", None));
-    let mut helper = test_agent(
-        &fleet,
-        TestAgentSpec::child("helper", &root, root.mailbox.home().child()),
-    )
-    .unwrap();
+    let mut helper = test_agent(&fleet, "helper", Some(&root)).unwrap();
     crate::agent::testkit::take_task(&mut helper.mailbox);
     born(&mut app, helper.id(), "helper", root.id());
     let root_exchange = open_exchange(&mut app, &mut root);

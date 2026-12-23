@@ -259,15 +259,7 @@ impl Agent {
                 ));
             }
         };
-        // Only a root is rebound (`Host::rebind_engine`), and a root returns as its launch says.
-        let system = match launch.prompt_for(
-            &recipe.template,
-            &fresh,
-            self.address().name(),
-            false,
-            launch.policy.returns,
-            self.address().fuel(),
-        ) {
+        let system = match launch.prompt_for(&recipe.template, &fresh, self.address().who()) {
             Ok(system) => system,
             Err(lost) => {
                 return RebindOutcome::Failed(format!(
