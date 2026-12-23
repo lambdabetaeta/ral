@@ -276,7 +276,7 @@ mod tests {
         assert_eq!(answer.expect("read"), "");
     }
 
-    #[cfg(unix)]
+    #[cfg(all(test, unix))]
     #[allow(clippy::disallowed_methods, reason = "test code")]
     mod at_the_terminal {
         use crate::fact::{IoOperation, Reason, StateFailure};
