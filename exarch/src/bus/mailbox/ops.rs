@@ -67,7 +67,7 @@ impl Guard<'_> {
 
     /// Whether `job`, or whichever job is open when `None`, can be stopped.
     fn stoppable(&self, target: &AgentAddress, job: Option<JobId>) -> bool {
-        self.owner(&target.who).is_ok()
+        self.desk(target.id()).is_ok()
             && self
                 .log
                 .control(target.id())
@@ -87,7 +87,7 @@ impl AgentAddress {
     fn queue_external(&self, post: LocalPost, extra: Option<Extra>) -> Result<PostId, Refused> {
         let commit = {
             let mut guard = self.run().lock()?;
-            let _ = guard.owner(&self.who)?;
+            let _ = guard.desk(self.id())?;
             let posted = line(LocalControl::Posted(post), Vec::new());
             guard.local(self.id(), posted, None, extra)?
         };
@@ -122,7 +122,7 @@ impl AgentAddress {
             return;
         };
         if guard
-            .owner(&self.who)
+            .desk(self.id())
             .is_ok_and(|desk| desk.generation == generation)
         {
             let post = LocalPost {
@@ -142,8 +142,8 @@ impl AgentAddress {
     pub(crate) fn recall(&self) -> Result<Vec<String>, Unavailable> {
         let (texts, written) = {
             let mut guard = self.run().lock()?;
-            match guard.live(&self.who) {
-                Ok(()) => guard.recall(self)?,
+            match guard.desk(self.id()) {
+                Ok(_) => guard.recall(self)?,
                 Err(Unavailable::Ended) => (Vec::new(), None),
                 Err(failure) => return Err(failure),
             }
@@ -159,7 +159,7 @@ impl AgentAddress {
         let Ok(mut guard) = self.run().lock() else {
             return;
         };
-        let Ok(desk) = guard.owner_mut(&self.who) else {
+        let Ok(desk) = guard.desk_mut(self.id()) else {
             return;
         };
         let rung = desk.rung.entry(label).or_insert(id);
@@ -188,7 +188,7 @@ impl AgentAddress {
         let Ok(mut guard) = self.run().lock() else {
             return;
         };
-        let Ok(desk) = guard.owner_mut(&self.who) else {
+        let Ok(desk) = guard.desk_mut(self.id()) else {
             return;
         };
         desk.joins.push_back(helper);
@@ -210,8 +210,8 @@ impl AgentAddress {
     pub(crate) fn stop(&self, job: JobId) -> Result<Option<Vec<String>>, Unavailable> {
         let (texts, written) = {
             let mut guard = self.run().lock()?;
-            match guard.live(&self.who) {
-                Ok(()) => {}
+            match guard.desk(self.id()) {
+                Ok(_) => {}
                 Err(Unavailable::Ended) => return Ok(None),
                 Err(failure) => return Err(failure),
             }
@@ -235,9 +235,9 @@ impl AgentAddress {
         rows: impl FnOnce(StopAttempt) -> Vec<Presentation>,
     ) -> Result<StopAttempt, Unavailable> {
         let mut guard = self.run().lock()?;
-        let attempt = match guard.live(&target.who) {
-            Ok(()) if guard.stoppable(target, None) => StopAttempt::Stopped,
-            Ok(()) => StopAttempt::AtRest,
+        let attempt = match guard.desk(target.id()) {
+            Ok(_) if guard.stoppable(target, None) => StopAttempt::Stopped,
+            Ok(_) => StopAttempt::AtRest,
             Err(Unavailable::Ended) => StopAttempt::Ended,
             Err(failure) => return Err(failure),
         };
@@ -257,7 +257,7 @@ impl AgentAddress {
         let Ok(mut guard) = self.run().lock() else {
             return false;
         };
-        if guard.owner(&self.who).is_err() {
+        if guard.desk(self.id()).is_err() {
             return false;
         }
         let job_open = guard
@@ -271,7 +271,7 @@ impl AgentAddress {
                 ..
             }
         ) && !job_open
-            && let Ok(desk) = guard.owner_mut(&self.who)
+            && let Ok(desk) = guard.desk_mut(self.id())
         {
             desk.released = true;
         }
@@ -281,7 +281,7 @@ impl AgentAddress {
     /// Withdraws a gated root's unused release; `None` once it has ended.
     pub(crate) fn revoke(&self) -> Option<Gate> {
         let mut guard = self.run().lock().ok()?;
-        let desk = guard.owner(&self.who).ok()?;
+        let desk = guard.desk(self.id()).ok()?;
         let job_open = guard
             .log
             .control(self.id())
@@ -316,7 +316,7 @@ impl AgentAddress {
         };
         {
             let mut guard = self.run().lock().map_err(|_| ended())?;
-            let desk = guard.owner_mut(&self.who).map_err(|_| ended())?;
+            let desk = guard.desk_mut(self.id()).map_err(|_| ended())?;
             assert!(desk.rebind.is_none(), "rebind request already pending");
             desk.rebind = Some(request);
             drop(guard);
@@ -334,7 +334,7 @@ impl AgentAddress {
             model: model.to_string(),
             context_window: limit,
         };
-        guard.live(&self.who)?;
+        let _ = guard.desk(self.id())?;
         let _ = guard.local(self.id(), line(narrowed, Vec::new()), None, None)?;
         drop(guard);
         Ok(true)
@@ -359,7 +359,7 @@ impl AgentAddress {
             }
             Some(_) => return Err(ScheduleBookError::Duplicate),
         };
-        guard.live(&self.who)?;
+        let _ = guard.desk(self.id())?;
         let booked = LocalControl::Scheduled {
             label: label.to_string(),
             schedule,
@@ -380,7 +380,7 @@ impl AgentAddress {
         if guard.view(&self.who)?.schedules().get(label).is_none() {
             return Ok(false);
         }
-        guard.live(&self.who)?;
+        let _ = guard.desk(self.id())?;
         let removed = LocalControl::Unscheduled {
             label: label.to_string(),
         };
@@ -400,7 +400,7 @@ impl AgentAddress {
         text: String,
     ) -> Result<bool, Unavailable> {
         let mut guard = self.run().lock()?;
-        guard.live(&self.who)?;
+        let _ = guard.desk(self.id())?;
         let schedules = guard.view(&self.who)?.schedules();
         if schedules.booked(label) != Some(booking)
             || schedules

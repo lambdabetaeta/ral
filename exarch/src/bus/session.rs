@@ -13,6 +13,7 @@ use crate::record::{
 };
 use genai::chat::{ChatMessage, ChatRole};
 use ral_core::own::OwnDir;
+#[cfg(test)]
 use ral_core::process::ScopeNode;
 use ral_core::protocol::RecordedGrants;
 use std::collections::BTreeMap;
@@ -131,26 +132,10 @@ impl AgentLog {
             run.certify(commit.number())?;
         }
         let seam = run.emitter(id);
-        seam.attach(started.name.clone(), None, None, &home)?;
+        seam.attach_for_test(&started.name, None, &home)?;
         let mut log = Self::born(seam, &dir, &started, &commit, None);
         log.fixture = Some((dir, home));
         Ok(log)
-    }
-
-    #[cfg(test)]
-    fn begin_for_test(
-        &mut self,
-        id: String,
-        cmd: String,
-        intent: String,
-    ) -> Result<(), Uncommitted> {
-        let home = self
-            .fixture
-            .as_ref()
-            .expect("fixture owns its attached home")
-            .1
-            .clone();
-        self.begin_tool_call(id, cmd, intent, &home)
     }
 
     pub(crate) fn seam(&self) -> &Emitter {
@@ -309,7 +294,6 @@ impl AgentLog {
         id: String,
         cmd: String,
         intent: String,
-        scope: &ScopeNode,
     ) -> Result<(), Uncommitted> {
         self.expect_call(&id, ContextOperation::DispatchCall, false)?;
         let line = self.record_line(NonEmpty {
@@ -325,7 +309,7 @@ impl AgentLog {
         })?;
         self.seam.run().certify(line.number())?;
         crate::crash::hit(crate::crash::Point::DispatchSynced);
-        self.seam.admit(scope).map_err(Uncommitted::from)
+        self.seam.admit().map_err(Uncommitted::from)
     }
 
     /// Commit the shell call's result and its verdict together.

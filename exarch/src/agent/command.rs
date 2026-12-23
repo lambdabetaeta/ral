@@ -41,10 +41,9 @@ pub(super) fn take_front(
             let Pick { choice, tuning } = pick.clone();
             let model = choice.model.clone();
             let policy = &fleet.launch.policy;
-            let home = hand.address().scope_node().clone();
             let writer = body.log.seam().clone();
             let admit: crate::provider::Admission =
-                Arc::new(move |_| writer.admit(&home).map_err(|why| why.failure()));
+                Arc::new(move |_| writer.admit().map_err(|why| why.failure()));
             match policy
                 .bureau
                 .build_admitted(choice, &tuning, policy.max_tokens, &admit)

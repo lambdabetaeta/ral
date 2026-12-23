@@ -7,9 +7,8 @@ use crate::record::{
     AgentId, Authored, Commit, Cursor, Failure, LocalControl, LocalRow, NonEmpty, Presentation,
     ReadStep, Record, Recorded, Resumed, Snapshot, Transient, Unavailable,
 };
-use ral_core::process::ScopeNode;
 #[cfg(test)]
-use ral_core::process::SessionScope;
+use ral_core::process::{ScopeNode, SessionScope};
 use std::{io, sync::Arc};
 #[cfg(test)]
 use {
@@ -138,14 +137,8 @@ impl Emitter {
         }
     }
 
-    pub(crate) fn attach(
-        &self,
-        name: String,
-        parent: Option<AgentId>,
-        resumed: Option<Resumed>,
-        scope: &ScopeNode,
-    ) -> Result<(), Unavailable> {
-        self.run.attach(scope, self.reader(), name, parent, resumed)
+    pub(crate) fn attach(&self, resumed: Option<Resumed>) -> Result<(), Unavailable> {
+        self.run.attach(self.reader(), resumed)
     }
 
     /// Check the writer alone. A closed agent can still certify its final line.
@@ -156,16 +149,12 @@ impl Emitter {
         self.run.check_available()
     }
 
-    pub(crate) fn admit(&self, scope: &ScopeNode) -> Result<(), Unavailable> {
-        self.with_admission(scope, || ())
+    pub(crate) fn admit(&self) -> Result<(), Unavailable> {
+        self.with_admission(|| ())
     }
 
-    pub(crate) fn with_admission<T>(
-        &self,
-        scope: &ScopeNode,
-        admit: impl FnOnce() -> T,
-    ) -> Result<T, Unavailable> {
-        self.run.with_admission(self.agent, scope, admit)
+    pub(crate) fn with_admission<T>(&self, admit: impl FnOnce() -> T) -> Result<T, Unavailable> {
+        self.run.with_admission(self.agent, admit)
     }
 
     #[cfg(test)]
@@ -261,6 +250,18 @@ impl Emitter {
         )
         .expect("a founding line");
         (dir, run.emitter(AgentId::new(0)))
+    }
+
+    /// [`Self::attach`], for an agent no mailbox owns: seat it under `home` first.
+    #[cfg(test)]
+    pub(crate) fn attach_for_test(
+        &self,
+        name: &str,
+        parent: Option<AgentId>,
+        home: &ScopeNode,
+    ) -> Result<(), Unavailable> {
+        self.run.seat_for_test(self.agent, name, parent, home);
+        self.attach(None)
     }
 
     #[cfg(test)]

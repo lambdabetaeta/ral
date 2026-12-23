@@ -12,7 +12,7 @@ use crate::record::{
 use ral_core::authority::policy::GrantStack;
 use ral_core::data::FOValue;
 use ral_core::path::CwdPath;
-use ral_core::process::{CancelCause, Scope, ScopeNode};
+use ral_core::process::{Scope, ScopeNode};
 use ral_core::shell::runtime::DoneEvent;
 use std::fmt;
 use std::sync::Arc;
@@ -250,12 +250,56 @@ impl From<Unavailable> for Refused {
 
 impl Guard<'_> {
     /// Give a born agent its desk.
-    fn seat(&mut self, identity: &AgentIdentity) {
+    fn seat(&mut self, identity: &Arc<AgentIdentity>) {
         let waiting_for_input = self.log.control(identity.id).is_some_and(|control| {
             control.mail().pending().next().is_none() && control.schedules().is_empty()
         });
-        let desk = Desk::new(identity.home.clone(), waiting_for_input);
+        let desk = Desk::new(Arc::clone(identity), waiting_for_input);
         let _ = self.desks.insert(identity.id, desk);
+    }
+}
+
+#[cfg(test)]
+impl Run {
+    /// Seat `id`, a root or `parent`'s helper, unless it has a desk.
+    pub(super) fn seat_for_test(
+        &self,
+        id: AgentId,
+        name: &str,
+        parent: Option<AgentId>,
+        home: &ScopeNode,
+    ) {
+        let identity = |id, name: &str, answers| {
+            Arc::new(AgentIdentity {
+                id,
+                name: name.into(),
+                fuel: 0,
+                home: home.clone(),
+                answers,
+            })
+        };
+        let root = |id, name| {
+            let answers = Answers::Human {
+                admission: Admission::Free,
+                returns: false,
+            };
+            identity(id, name, answers)
+        };
+        let who = match parent {
+            None => root(id, name),
+            Some(parent) => identity(
+                id,
+                name,
+                Answers::Parent {
+                    parent: root(parent, "parent"),
+                    idle: Duration::MAX,
+                },
+            ),
+        };
+        let mut guard = self.lock().expect("run lock intact");
+        if !guard.desks.contains_key(&id) {
+            guard.seat(&who);
+        }
     }
 }
 
@@ -288,7 +332,7 @@ impl AgentMailbox {
         let address = self.address();
         let id = address.id();
         let mut guard = address.run().lock()?;
-        match guard.owner(&address.who) {
+        match guard.desk(id) {
             Ok(_) => {}
             Err(Unavailable::Ended) => return Ok(None),
             Err(failure) => return Err(failure),
@@ -317,12 +361,7 @@ impl AgentMailbox {
 
     /// Cut this agent's root, if the agent is still open under it.
     pub(crate) fn cut(&self, cause: Cause) {
-        let address = self.address();
-        let root = address.who().root();
-        if address.run().cut_open(address.id(), root.id, cause) {
-            root.home.cancel(CancelCause::Cancelled);
-            address.wake();
-        }
+        self.address().run().cut_open(self.address().id(), cause);
     }
 
     pub(crate) fn retire(&self) {

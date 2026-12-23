@@ -1,5 +1,6 @@
 use super::*;
 use crate::record::{Schedule, ScheduleOrigin};
+use ral_core::process::RootCause;
 
 /// How long parked owners are watched for a wake-up that should not come.
 const QUIET: Duration = Duration::from_millis(50);
@@ -34,8 +35,8 @@ pub(super) fn park<T: Send + 'static>(
 
 #[test]
 fn a_cut_root_or_an_ended_run_wakes_a_parked_owner() {
-    let seal_run: fn(&AgentAddress) = |address| address.run().seal_run();
-    for end in [cut, seal_run] {
+    let exit: fn(&AgentAddress) = |address| address.run().exit_run(RootCause::Cancelled);
+    for end in [cut, exit] {
         let (_dir, root) = mailbox(Admission::Free);
         let address = root.address().clone();
         let _helper = helper_of(&address, "task", WAIT);

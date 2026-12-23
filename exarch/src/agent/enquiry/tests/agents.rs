@@ -140,10 +140,7 @@ fn a_birth_overtaken_after_adoption_neither_attaches_nor_takes_its_task() {
                     let helper = fleet.registry.resolve("overtaken").expect("a bound helper");
                     let child = fleet.log.emitter(helper.id());
                     assert!(!child.is_synced());
-                    assert!(matches!(
-                        child.admit(helper.scope_node()),
-                        Err(Unavailable::Ended)
-                    ));
+                    assert!(matches!(child.admit(), Err(Unavailable::Ended)));
                     if cut {
                         fleet.registry.exit_root(actor.id(), Cause::Cancelled);
                         sealed.send(()).unwrap();

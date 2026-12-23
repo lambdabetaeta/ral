@@ -249,7 +249,7 @@ impl Hand<'_> {
         address.run().check_available()?;
         let owner = address.id();
         let mut guard = address.run().lock()?;
-        let decided = match guard.owner(&address.who) {
+        let decided = match guard.desk(owner) {
             Ok(desk) if !desk.exchange_cancelled() => decide(&mut self.units, &mut guard, owner),
             Ok(_) | Err(_) => {
                 guard.restore(owner, &mut self.units);

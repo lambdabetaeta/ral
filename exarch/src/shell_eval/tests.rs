@@ -612,7 +612,7 @@ fn with_surface_feed<T>(observe: impl FnOnce(Emitter, &FleetBus) -> T) -> T {
     let (run, _) = Run::found(&dir, &root, publisher, founding).unwrap();
     let recorder = run.emitter(AgentId::new(0));
     recorder
-        .attach("surface".into(), None, None, &root.child())
+        .attach_for_test("surface", None, &root.child())
         .unwrap();
     observe(recorder, &feed)
 }

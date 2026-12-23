@@ -11,7 +11,7 @@ use crate::failure::{AgentFailure, describe_invalid_agent_name};
 use crate::record::{AgentId, Cause, Unavailable};
 use ral_core::carrier::Disconnect;
 use ral_core::own::OwnDir;
-use ral_core::process::{CancelCause, RootCause, SessionScope};
+use ral_core::process::{RootCause, SessionScope};
 use ral_core::protocol::{FreshSession, Origin, RecordedGrants};
 use ral_core::sync::LockExt;
 use std::{
@@ -306,7 +306,7 @@ impl Fleet {
         fleet
             .log
             .emitter(founder)
-            .attach(name, None, None, mailbox.address().scope_node())
+            .attach(None)
             .expect("fixture founder attaches");
         assert!(fleet.fixture.set(Mutex::new(mailbox)).is_ok());
         fleet
@@ -450,21 +450,15 @@ impl Registry {
 
     pub(crate) fn exit_root(&self, root: AgentId, cause: Cause) {
         if let Some(run) = self.log.get() {
-            run.seal_root(root, cause);
-        }
-        if let Some(address) = self.get(root) {
-            address.scope_node().cancel(CancelCause::Cancelled);
-        }
-        if let Some(run) = self.log.get() {
-            run.wake();
+            run.cut(root, cause);
         }
         crate::crash::hit(crate::crash::Point::RootCut);
     }
 
     pub(crate) fn exit_run(&self, cause: RootCause) {
-        self.root.cancel(cause);
-        if let Some(run) = self.log.get() {
-            run.seal_run();
+        match self.log.get() {
+            Some(run) => run.exit_run(cause),
+            None => self.root.cancel(cause),
         }
     }
 

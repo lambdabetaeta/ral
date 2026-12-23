@@ -7,8 +7,7 @@ use crate::record::{AgentId, Record};
 fn recorded(deltas: &[Delta<'_>]) -> Vec<Vec<String>> {
     let (_dir, scope, feed, run) = founded("stream");
     let emit = run.emitter(AgentId::new(0));
-    emit.attach("root".into(), None, None, &scope.child())
-        .unwrap();
+    emit.attach_for_test("root", None, &scope.child()).unwrap();
     let drain = || {
         crate::bus::drain_records(feed.rx())
             .into_iter()

@@ -7,6 +7,7 @@ use crate::record::{AgentId, ControlState, Log, Mail, Model, Node, PostId, Sched
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, ScopeNode};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[allow(
@@ -20,7 +21,9 @@ pub(super) struct Desk {
     pub(super) extras: BTreeMap<PostId, Extra>,
     /// Helpers whose threads have ended.
     pub(super) joins: VecDeque<AgentId>,
-    pub(super) home: ScopeNode,
+    pub(super) who: Arc<AgentIdentity>,
+    /// The feed has its birth, and takes its lines.
+    pub(super) attached: bool,
     /// The exchange of an input in hand.
     pub(super) exchange: Option<ScopeNode>,
     pub(super) rung: BTreeMap<String, ScheduleId>,
@@ -37,12 +40,13 @@ pub(super) struct Desk {
 }
 
 impl Desk {
-    pub(super) fn new(home: ScopeNode, waiting_for_input: bool) -> Self {
+    pub(super) fn new(who: Arc<AgentIdentity>, waiting_for_input: bool) -> Self {
         Self {
             lent: BTreeSet::new(),
             extras: BTreeMap::new(),
             joins: VecDeque::new(),
-            home,
+            who,
+            attached: false,
             exchange: None,
             rung: BTreeMap::new(),
             rebind: None,

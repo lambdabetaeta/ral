@@ -1,6 +1,7 @@
 use super::*;
 use crate::bus::AgentLog;
 use crate::record::BirthKind;
+use ral_core::process::RootCause;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -224,6 +225,54 @@ fn newborn(parent: &AgentAddress) -> AgentMailbox {
         )
         .unwrap();
     child
+}
+
+/// The newborns' homes are below no scope, so only the desk's removal reaches them.
+#[test]
+fn a_desk_is_taken_away_only_once_its_home_is_cancelled() {
+    let (_dir, root) = mailbox(Admission::Free);
+    let [retired, dropped, poisoned] = std::array::from_fn(|_| newborn(root.address()));
+    let homes = [retired.home(), dropped.home(), poisoned.home()];
+    assert!(homes.iter().all(|home| !home.is_cancelled()));
+
+    retired.retire();
+    assert!(homes[0].is_cancelled());
+    drop(dropped);
+    assert!(homes[1].is_cancelled());
+    root.address().run().poison();
+    poisoned.retire();
+    assert!(homes[2].is_cancelled());
+}
+
+#[test]
+fn a_refused_line_cuts_its_root() {
+    let (_dir, root) = mailbox(Admission::Free);
+    let address = root.address();
+    let helper = helper_of(address, "task", WAIT);
+    let refused = address.run().write_built(address.id(), None, 0, |_| {
+        Err(crate::record::Refusal {
+            line: 0,
+            slot: 0,
+            reason: "injected".into(),
+        })
+    });
+    assert!(matches!(refused, Err(Unavailable::Ended)));
+    assert!(address.home().is_cancelled() && helper.home().is_cancelled());
+    assert!(matches!(
+        journal_of(address).emit(Forensic::Cancelled),
+        Err(Unavailable::Failed(_))
+    ));
+}
+
+#[test]
+fn an_ended_run_attaches_nothing_and_a_failed_one_says_why() {
+    let (_dir, journal, root) = journaled(Admission::Free, "attach-after-end");
+    let child = newborn(root.address());
+    let attach = || journal_of(child.address()).attach(None);
+    root.address().run().exit_run(RootCause::Cancelled);
+    assert!(matches!(attach(), Err(Unavailable::Ended)));
+    drop(journal.fail(std::io::Error::other("injected")));
+    assert!(matches!(attach(), Err(Unavailable::Failed(_))));
 }
 
 /// Ends a life above the given newborn.

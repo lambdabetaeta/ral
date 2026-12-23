@@ -17,7 +17,7 @@ use crate::record::{
 use crate::record::{Draft, recover::Unwritten};
 use ral_core::fact::Reason;
 use ral_core::own::OwnDir;
-use ral_core::process::{CancelCause, FirstFailure, ScopeNode, SessionScope};
+use ral_core::process::{CancelCause, FirstFailure, RootCause, SessionScope};
 use ral_core::sync::{CondvarExt as _, LockExt as _};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Deref, DerefMut};
@@ -33,6 +33,8 @@ pub(crate) struct Run {
     /// First cause wins; latching cancels the root scope. A leaf lock.
     failure: FirstFailure<Arc<Failure>>,
     publisher: Arc<Publisher>,
+    /// Cancelled, the run has ended; every home is below it.
+    root: SessionScope,
     /// The log's directory, readable without the lock.
     dir: OwnDir,
     #[cfg(test)]
@@ -44,57 +46,19 @@ pub(crate) struct Run {
 pub(super) struct State {
     pub(super) log: Log,
     pub(super) desks: BTreeMap<AgentId, Desk>,
-    /// Human roots: the live scope, or the cause of a volatile cut.
-    roots: BTreeMap<AgentId, RootSeal>,
-    attached: BTreeSet<AgentId>,
+    /// Roots cut in memory; the first cause stands.
+    cuts: BTreeMap<AgentId, Arc<Failure>>,
     pub(super) certified: Cursor,
     syncing: bool,
     /// A [`super::Hold`] lives: no owner takes up an item.
     pub(super) held: bool,
-    ended: bool,
     #[cfg(test)]
     before_sync: Option<Box<dyn FnOnce() -> io::Result<()> + Send>>,
 }
 
-enum RootSeal {
-    Live(ScopeNode),
-    Cut(Arc<Failure>),
-}
-
 impl State {
-    pub(super) fn attached(&self, agent: AgentId) -> bool {
-        self.attached.contains(&agent)
-    }
-
-    fn writable(&self, agent: AgentId) -> bool {
-        !self.ended
-            && self.log.node(agent).is_some_and(|node| {
-                node.is_open() && !matches!(self.roots.get(&node.root), Some(RootSeal::Cut(_)))
-            })
-    }
-
     fn cut_of(&self, agent: AgentId) -> Option<&Arc<Failure>> {
-        match self.roots.get(&self.log.node(agent)?.root)? {
-            RootSeal::Cut(cut) => Some(cut),
-            RootSeal::Live(_) => None,
-        }
-    }
-
-    /// A run that has ended takes no line, nor does an agent that is closed or cut.
-    /// A newborn is not an agent yet.
-    fn admit(&self, agents: &[AgentId]) -> Result<(), Unavailable> {
-        if self.ended {
-            return Err(Unavailable::Ended);
-        }
-        for &id in agents {
-            if self.log.node(id).is_some_and(|node| !node.is_open()) {
-                return Err(Unavailable::Ended);
-            }
-            if let Some(cut) = self.cut_of(id) {
-                return Err(Unavailable::Failed(cut.clone()));
-            }
-        }
-        Ok(())
+        self.cuts.get(&self.log.node(agent)?.root)
     }
 
     /// Posts that left the mail take their marks and extras with them.
@@ -108,37 +72,19 @@ impl State {
         }
     }
 
-    fn seal_root(&mut self, root: AgentId, failure: Arc<Failure>) -> Option<ScopeNode> {
-        if matches!(self.roots.get(&root), Some(RootSeal::Cut(_))) {
-            return None;
-        }
-        let log = &self.log;
-        self.attached
-            .retain(|&id| log.node(id).is_some_and(|node| node.root != root));
-        match self.roots.insert(root, RootSeal::Cut(failure)) {
-            Some(RootSeal::Live(scope)) => Some(scope),
-            Some(RootSeal::Cut(_)) | None => None,
-        }
-    }
-
-    fn publish(&mut self, publisher: &Publisher, commits: &[Commit]) {
-        let mut published = Vec::new();
-        let mut usage = Usage::default();
-        for slice in commits {
-            let agent = slice.agent();
-            usage += slice.usage();
-            if self.attached.contains(&agent) {
-                published.push(slice.clone());
-                if self.log.node(agent).is_some_and(|node| !node.is_open()) {
-                    let _ = self.attached.remove(&agent);
-                    if matches!(self.roots.get(&agent), Some(RootSeal::Live(_))) {
-                        drop(self.roots.remove(&agent));
-                    }
-                }
-            }
-        }
-        publisher.meter().add(usage);
-        if let Some(published) = NonEmpty::collect(published) {
+    fn publish(&self, publisher: &Publisher, commits: &[Commit]) {
+        publisher
+            .meter()
+            .add(commits.iter().fold(Usage::default(), |mut usage, slice| {
+                usage += slice.usage();
+                usage
+            }));
+        let attached = commits.iter().filter(|slice| {
+            self.desks
+                .get(&slice.agent())
+                .is_some_and(|desk| desk.attached)
+        });
+        if let Some(published) = NonEmpty::collect(attached.cloned()) {
             publisher.commit(published);
         }
     }
@@ -183,31 +129,45 @@ impl Guard<'_> {
         self.run.latch(stage, error)
     }
 
-    /// Whether `who` still takes work.
-    pub(super) fn live(&self, who: &AgentIdentity) -> Result<(), Unavailable> {
-        self.live_under(who.id, &who.home)
+    /// Whether the run goes on and `agent` is open under an uncut root.
+    fn writable(&self, agent: AgentId) -> bool {
+        !self.run.root.is_cancelled()
+            && self
+                .log
+                .node(agent)
+                .is_some_and(|node| node.is_open() && !self.cuts.contains_key(&node.root))
     }
 
-    /// Whether `agent` still takes work under `scope`, which need not be its home.
-    fn live_under(&self, agent: AgentId, scope: &ScopeNode) -> Result<(), Unavailable> {
-        self.run.health()?;
-        if self.writable(agent) && !scope.is_cancelled() {
-            Ok(())
-        } else {
-            Err(Unavailable::Ended)
+    /// A run that has ended takes no line, nor does an agent that is closed or cut.
+    /// A newborn is not an agent yet.
+    fn admit(&self, agents: &[AgentId]) -> Result<(), Unavailable> {
+        if self.run.root.is_cancelled() {
+            return Err(Unavailable::Ended);
         }
+        for &id in agents {
+            if self.log.node(id).is_some_and(|node| !node.is_open()) {
+                return Err(Unavailable::Ended);
+            }
+            if let Some(cut) = self.cut_of(id) {
+                return Err(Unavailable::Failed(cut.clone()));
+            }
+        }
+        Ok(())
     }
 
-    /// The desk of a live `who`.
-    pub(super) fn owner(&self, who: &AgentIdentity) -> Result<&Desk, Unavailable> {
-        self.live(who)?;
-        self.desks.get(&who.id).ok_or(Unavailable::Ended)
+    /// The desk of a live `agent`.
+    pub(super) fn desk(&self, agent: AgentId) -> Result<&Desk, Unavailable> {
+        self.run.health()?;
+        self.desks
+            .get(&agent)
+            .filter(|desk| self.writable(agent) && !desk.who.home.is_cancelled())
+            .ok_or(Unavailable::Ended)
     }
 
-    /// As [`Self::owner`], to change it.
-    pub(super) fn owner_mut(&mut self, who: &AgentIdentity) -> Result<&mut Desk, Unavailable> {
-        self.live(who)?;
-        self.desks.get_mut(&who.id).ok_or(Unavailable::Ended)
+    /// As [`Self::desk`], to change it.
+    pub(super) fn desk_mut(&mut self, agent: AgentId) -> Result<&mut Desk, Unavailable> {
+        let _ = self.desk(agent)?;
+        Ok(self.desks.get_mut(&agent).expect("read above"))
     }
 
     pub(super) fn view<'a>(&'a self, who: &'a AgentIdentity) -> Result<View<'a>, Unavailable> {
@@ -220,7 +180,7 @@ impl Guard<'_> {
             node,
             control,
             desk: self.desks.get(&who.id),
-            live: self.live(who).is_ok(),
+            live: self.desk(who.id).is_ok(),
         })
     }
 
@@ -286,7 +246,7 @@ impl Guard<'_> {
                 state.publish(&run.publisher, &appended.commits);
                 Ok(appended)
             }
-            Err(AppendError::Refused(refusal)) => Err(self.cut(&named, &refusal)),
+            Err(AppendError::Refused(refusal)) => Err(self.refuse(&named, &refusal)),
             // Latched under this lock, so `health` refuses every later append.
             Err(AppendError::Failed(error)) => Err(self.latch(RecordingStage::Append, error)),
         }
@@ -308,12 +268,12 @@ impl Guard<'_> {
         let built = build(&self.log.pre(at, context.as_deref()));
         match built {
             Ok(decision) => self.append_at(Line::Decision(decision), context, arrival, at),
-            Err(refusal) => Err(self.cut(&[agent], &refusal)),
+            Err(refusal) => Err(self.refuse(&[agent], &refusal)),
         }
     }
 
-    /// A refused line cuts every root it touched, and cancels their work.
-    fn cut(&mut self, named: &[AgentId], refusal: &Refusal) -> Unavailable {
+    /// A refused line cuts every root it touched.
+    fn refuse(&mut self, named: &[AgentId], refusal: &Refusal) -> Unavailable {
         let roots: BTreeSet<_> = named
             .iter()
             .filter_map(|&id| self.log.node(id).map(|node| node.root))
@@ -325,11 +285,18 @@ impl Guard<'_> {
             io::ErrorKind::InvalidData,
         ));
         for root in roots {
-            if let Some(scope) = self.seal_root(root, failure.clone()) {
-                scope.cancel(CancelCause::Cancelled);
-            }
+            self.cut(root, failure.clone());
         }
         Unavailable::Ended
+    }
+
+    /// Cut `root`'s work out of the log, and cancel it.
+    fn cut(&mut self, root: AgentId, why: Arc<Failure>) {
+        let _ = self.cuts.entry(root).or_insert(why);
+        // A root with no desk had its home cancelled as the desk was taken.
+        if let Some(desk) = self.desks.get(&root) {
+            desk.who.home.cancel(CancelCause::Cancelled);
+        }
     }
 }
 
@@ -359,6 +326,11 @@ impl Drop for Guard<'_> {
             self.run.notify();
         }
     }
+}
+
+/// The cause of a cut that no line records.
+fn stopped(cause: Cause) -> Arc<Failure> {
+    Arc::new(Failure::new(cause, io::ErrorKind::BrokenPipe))
 }
 
 /// The one sync in flight. Dropping it lets the next begin, latching the
@@ -395,18 +367,17 @@ impl Run {
             state: Mutex::new(State {
                 log,
                 desks: BTreeMap::new(),
-                roots: BTreeMap::new(),
-                attached: BTreeSet::new(),
+                cuts: BTreeMap::new(),
                 certified,
                 syncing: false,
                 held: false,
-                ended: false,
                 #[cfg(test)]
                 before_sync: None,
             }),
             changed: Condvar::new(),
             failure: FirstFailure::default(),
             publisher,
+            root: scope.clone(),
             dir,
             #[cfg(test)]
             syncs: Mutex::default(),
@@ -475,10 +446,16 @@ impl Run {
         }
     }
 
-    /// Take `agent`'s desk away, for its owner to drop unlocked. A poisoned lock
-    /// still yields it, so that whoever waits on its contents is released.
+    /// Cancel `agent`'s home and take its desk away, for its owner to drop
+    /// unlocked. A poisoned lock still yields it, so that whoever waits on its
+    /// contents is released.
     pub(super) fn unseat(&self, agent: AgentId) -> Option<Desk> {
-        self.state.lock_ignore_poison().desks.remove(&agent)
+        let mut state = self.state.lock_ignore_poison();
+        let desk = state.desks.remove(&agent)?;
+        desk.who.home.cancel(CancelCause::Cancelled);
+        drop(state);
+        self.wake();
+        Some(desk)
     }
 
     fn latch(&self, stage: RecordingStage, error: io::Error) -> Unavailable {
@@ -557,7 +534,7 @@ impl Run {
     pub(crate) fn allocate(&self) -> Result<AgentId, Unavailable> {
         let mut guard = self.lock()?;
         self.health()?;
-        if guard.ended {
+        if self.root.is_cancelled() {
             return Err(Unavailable::Ended);
         }
         match guard.log.allocate() {
@@ -608,46 +585,36 @@ impl Run {
         self.health()
     }
 
-    /// Cut `root`'s work out of the log. The caller cancels its scope, then wakes.
-    pub(crate) fn seal_root(&self, root: AgentId, cause: Cause) {
+    /// Cut `root`, whatever its agents are doing.
+    pub(crate) fn cut(&self, root: AgentId, cause: Cause) {
         if let Ok(mut guard) = self.lock() {
-            drop(guard.seal_root(
-                root,
-                Arc::new(Failure::new(cause, io::ErrorKind::BrokenPipe)),
-            ));
+            guard.cut(root, stopped(cause));
         }
     }
 
-    /// Cut `root` if `agent` is still open under it.
-    pub(super) fn cut_open(&self, agent: AgentId, root: AgentId, cause: Cause) -> bool {
-        let Ok(mut guard) = self.lock() else {
-            return false;
-        };
-        let open = guard.writable(agent);
-        if open {
-            let cut = Failure::new(cause, io::ErrorKind::BrokenPipe);
-            drop(guard.seal_root(root, Arc::new(cut)));
+    /// Cut `agent`'s root if the agent is still open under it.
+    pub(super) fn cut_open(&self, agent: AgentId, cause: Cause) {
+        if let Ok(mut guard) = self.lock()
+            && guard.writable(agent)
+            && let Some(root) = guard.log.node(agent).map(|node| node.root)
+        {
+            guard.cut(root, stopped(cause));
         }
-        drop(guard);
-        open
     }
 
-    pub(crate) fn seal_run(&self) {
-        if let Ok(mut guard) = self.lock() {
-            guard.ended = true;
-            guard.attached.clear();
-        }
+    /// End the run: it takes no further line, and every home is cancelled.
+    pub(crate) fn exit_run(&self, cause: RootCause) {
+        self.root.cancel(cause);
+        self.wake();
     }
 
     pub(super) fn with_admission<T>(
         &self,
         agent: AgentId,
-        scope: &ScopeNode,
         admit: impl FnOnce() -> T,
     ) -> Result<T, Unavailable> {
         let guard = self.lock()?;
-        guard.live_under(agent, scope)?;
-        if guard.attached(agent) {
+        if guard.desk(agent)?.attached {
             Ok(admit())
         } else {
             Err(Unavailable::Ended)
@@ -656,45 +623,38 @@ impl Run {
 
     pub(super) fn attach(
         &self,
-        scope: &ScopeNode,
         reader: Reader,
-        name: String,
-        parent: Option<AgentId>,
         resumed: Option<Resumed>,
     ) -> Result<(), Unavailable> {
         let agent = reader.agent();
         let mut guard = self.lock()?;
-        self.health()?;
-        if !guard.writable(agent) || scope.is_cancelled() || guard.attached.contains(&agent) {
+        let desk = guard.desk(agent)?;
+        let birth = guard
+            .log
+            .node(agent)
+            .expect("a live agent has a node")
+            .birth;
+        if desk.attached || birth > guard.certified.commit {
             return Err(Unavailable::Ended);
-        }
-        let node = guard.log.node(agent).expect("writable agent exists");
-        let (root, birth) = (node.root, node.birth);
-        if birth > guard.certified.commit {
-            return Err(Unavailable::Ended);
-        }
-        if agent == root {
-            let _ = guard.roots.insert(agent, RootSeal::Live(scope.clone()));
         }
         self.publisher.born(
             agent,
             Born {
                 cursor: guard.log.written(),
-                name,
-                parent,
+                name: desk.who.name.to_string(),
+                parent: desk.who.parent_id(),
                 resumed,
                 reader,
             },
         );
-        let _ = guard.attached.insert(agent);
+        guard.desk_mut(agent)?.attached = true;
         drop(guard);
         Ok(())
     }
 
     pub(super) fn transient(&self, agent: AgentId, event: Transient) {
         if let Ok(guard) = self.lock()
-            && self.health().is_ok()
-            && guard.attached.contains(&agent)
+            && guard.desk(agent).is_ok_and(|desk| desk.attached)
         {
             self.publisher.transient(agent, event);
         }

@@ -31,7 +31,7 @@ fn assert_line(commit: &Commit, expected: &[Record]) {
 }
 
 fn begin(log: &mut AgentLog, id: &str) -> BlockId {
-    log.begin_for_test(id.into(), "pwd".into(), format!("run {id}"))
+    log.begin_tool_call(id.into(), "pwd".into(), format!("run {id}"))
         .unwrap();
     let lines = commits(log.seam());
     let line = lines.last().unwrap();

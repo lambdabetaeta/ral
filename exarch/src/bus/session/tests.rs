@@ -193,7 +193,7 @@ fn complete_round(s: &mut AgentLog, user: &str, answer: &str) {
 }
 
 fn complete_tool(log: &mut AgentLog, id: &str, content: &str) {
-    log.begin_for_test(id.into(), "pwd".into(), "test call".into())
+    log.begin_tool_call(id.into(), "pwd".into(), "test call".into())
         .unwrap();
     log.complete_tool_call(
         ToolResult {
@@ -767,7 +767,7 @@ fn dispatch_leaves_no_material_and_rewind_restores_the_completed_batch_state() {
     let shown = |log: &AgentLog| serde_json::to_vec(&log.context().rendered()).unwrap();
     let (before, rows) = (shown(&log), log.context().transcript_index());
 
-    log.begin_for_test("a".into(), "pwd".into(), "locate".into())
+    log.begin_tool_call("a".into(), "pwd".into(), "locate".into())
         .unwrap();
     let lines = commits(log.seam());
     let dispatch = lines.last().unwrap().records().first.locus();
@@ -971,7 +971,7 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
     })) if pending.to_u64() == 2)
     );
     for refused in [
-        log.begin_for_test("b".into(), "pwd".into(), "working".into()),
+        log.begin_tool_call("b".into(), "pwd".into(), "working".into()),
         log.answer_call(shown(), result("b")),
     ] {
         assert!(
@@ -986,14 +986,14 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
     );
     assert!(log.context().in_flight().is_none());
 
-    log.begin_for_test("a".into(), "pwd".into(), "working".into())
+    log.begin_tool_call("a".into(), "pwd".into(), "working".into())
         .unwrap();
     let bytes = log.context().run_dir().read(RECORD).unwrap();
     let dispatch = log.context().in_flight().unwrap().clone();
     for (operation, refused) in [
         (
             ContextOperation::DispatchCall,
-            log.begin_for_test("a".into(), "pwd".into(), "working".into()),
+            log.begin_tool_call("a".into(), "pwd".into(), "working".into()),
         ),
         (
             ContextOperation::AnswerCall,

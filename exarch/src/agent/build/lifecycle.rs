@@ -13,7 +13,6 @@ use ral_core::authority::policy::GrantStack;
 use ral_core::carrier::Disconnect;
 use ral_core::error::Error;
 use ral_core::path::{CwdPath, EnginePath};
-use ral_core::process::CancelCause;
 use ral_core::protocol::Origin;
 use ral_core::sync::LockExt;
 use std::mem;
@@ -29,11 +28,9 @@ impl Agent {
         } else {
             self.mailbox.cut(reason);
         }
-        self.address().scope_node().cancel(CancelCause::Cancelled);
-        self.address().wake();
+        self.mailbox.retire();
         let released = panic::catch_unwind(AssertUnwindSafe(|| {
             self.body.schedules.clear();
-            self.mailbox.retire();
             self.join_helpers();
             let displaced = mem::replace(&mut self.state, EngineState::Absent);
             self.retire(displaced);
@@ -107,9 +104,7 @@ impl Agent {
             self.record_disconnect();
             return Err(failure);
         }
-        self.seam()
-            .admit(self.address().scope_node())
-            .map_err(|why| why.to_string())?;
+        self.seam().admit().map_err(|why| why.to_string())?;
         fresh.install(self.address(), generation);
         self.body.gauges.reset_engine_local();
         self.state = EngineState::Live { engine: fresh };

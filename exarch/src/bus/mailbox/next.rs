@@ -1,6 +1,7 @@
 //! The owner's loop: a poll of the state, then one act on it.
 
 use super::super::Lease;
+use super::super::desk::Desk;
 use super::super::run::{Guard, State};
 use super::queue::{grouped, waiting};
 use super::{Admission, AgentIdentity, AgentMailbox, Answers, Hand, RebindRequest, Unit};
@@ -71,14 +72,11 @@ fn admits(me: &AgentIdentity, mail: &Mail, released: bool, post: &Post) -> bool 
     }
 }
 
-/// What `me`, `live` or not, does next.
-fn poll(state: &State, me: &AgentIdentity, live: bool) -> Step {
-    let (true, Some(desk), Some(node), Some(control)) = (
-        live,
-        state.desks.get(&me.id),
-        state.log.node(me.id),
-        state.log.control(me.id),
-    ) else {
+/// What `me` does next, at `desk` while it lives.
+fn poll(state: &State, me: &AgentIdentity, desk: Option<&Desk>) -> Step {
+    let (Some(desk), Some(node), Some(control)) =
+        (desk, state.log.node(me.id), state.log.control(me.id))
+    else {
         return Step::Ended;
     };
     if desk.rebind.is_some() {
@@ -104,7 +102,7 @@ fn poll(state: &State, me: &AgentIdentity, live: bool) -> Step {
         && (seed || !rung)
         && !state.held
     {
-        return if state.attached(me.id) {
+        return if desk.attached {
             Step::Lend(Box::new(front))
         } else {
             Step::Ended
@@ -189,8 +187,7 @@ impl AgentMailbox {
         };
         guard.rest(me.id);
         loop {
-            let live = guard.live(me).is_ok();
-            match poll(&guard, me, live) {
+            match poll(&guard, me, guard.desk(me.id).ok()) {
                 Step::Ended => {
                     // Dropping the request tells its sender the agent ended.
                     if guard.desks.get(&me.id).is_some_and(|d| d.rebind.is_some()) {
@@ -268,10 +265,11 @@ impl AgentMailbox {
     pub(crate) fn drain(&mut self) -> Hand<'_> {
         let address = self.address();
         let id = address.id();
-        let units = address.run().lock().ok().and_then(|mut guard| {
-            guard.owner(&address.who).ok()?;
-            guard.attached(id).then(|| guard.lend_prefix(id))
-        });
+        let units = address
+            .run()
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.desk(id).ok()?.attached.then(|| guard.lend_prefix(id)));
         Hand {
             mailbox: self,
             units: units.unwrap_or_default(),

@@ -101,14 +101,13 @@ impl Agent {
         let mut stream = Stream::default();
         let admit: Admission = Arc::new({
             let recorder = recorder.clone();
-            let home = self.address().scope_node().clone();
             let exchange = exchange.clone();
             move |request| {
                 if matches!(request, Submission::Model) {
                     recorder.certify().map_err(|why| why.failure())?;
                 }
                 let active = recorder
-                    .with_admission(&home, || !exchange.is_cancelled())
+                    .with_admission(|| !exchange.is_cancelled())
                     .map_err(|why| why.failure())?;
                 if active {
                     Ok(())

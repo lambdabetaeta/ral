@@ -82,18 +82,12 @@ impl PendingOwner {
     }
 
     pub(crate) fn attach(&self) -> Result<(), Unavailable> {
-        let address = self.agent.address();
-        self.agent.seam().attach(
-            address.name().to_owned(),
-            address.who().parent_id(),
-            self.resumed,
-            address.scope_node(),
-        )
+        self.agent.seam().attach(self.resumed)
     }
 
     /// Whether the agent may still start: asked just before [`Self::activate`].
     pub(crate) fn admit(&self) -> Result<(), Unavailable> {
-        self.agent.seam().admit(self.agent.address().scope_node())
+        self.agent.seam().admit()
     }
 
     /// Install the engine and hand the agent to its thread.

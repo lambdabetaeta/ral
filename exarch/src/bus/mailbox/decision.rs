@@ -43,7 +43,7 @@ impl Guard<'_> {
     fn homes(&self, agents: &[AgentId]) -> Vec<ScopeNode> {
         agents
             .iter()
-            .filter_map(|agent| self.desks.get(agent).map(|desk| desk.home.clone()))
+            .filter_map(|agent| self.desks.get(agent).map(|desk| desk.who.home.clone()))
             .collect()
     }
 
@@ -72,7 +72,7 @@ impl Guard<'_> {
         take: Option<PostId>,
     ) -> Result<(u64, Vec<ScopeNode>), Unavailable> {
         let id = actor.id();
-        self.live(&actor.who)?;
+        let _ = self.desk(id)?;
         if let Some(take) = take {
             self.in_hand(id, take)?;
         }
@@ -95,8 +95,8 @@ impl Guard<'_> {
         helper: AgentId,
         rows: impl FnOnce(bool) -> NonEmpty<Presentation>,
     ) -> Result<Option<(u64, Vec<ScopeNode>)>, Unavailable> {
-        self.live(&actor.who)?;
         let id = actor.id();
+        let _ = self.desk(id)?;
         let closed = self.log.subtree(helper);
         if closed.is_empty() {
             let _ = self.local(id, presentation(rows(false)), None, None)?;
@@ -120,7 +120,7 @@ impl Guard<'_> {
         context: &mut Context,
     ) -> Result<(u64, u64, Vec<ScopeNode>), Unavailable> {
         let id = owner.id();
-        let _ = self.owner(&owner.who)?;
+        let _ = self.desk(id)?;
         let mut closed = self.log.subtree(id);
         closed.retain(|&agent| agent != id);
         let line = self
@@ -177,7 +177,7 @@ impl AgentAddress {
         };
         let born = {
             let mut guard = self.run().lock()?;
-            guard.live(&self.who)?;
+            let _ = guard.desk(self.id())?;
             if let Some(command) = birth.command() {
                 guard.in_hand(self.id(), command)?;
             }
@@ -203,7 +203,7 @@ impl AgentAddress {
     ) -> Result<PostId, Refused> {
         let (line, post) = {
             let mut guard = self.run().lock()?;
-            guard.live(&self.who)?;
+            let _ = guard.desk(self.id())?;
             let decision = Decision::Stage(NonEmpty::one((self.id(), kind, text)));
             let appended = guard.append(Line::Decision(decision), None, None)?;
             drop(guard);
@@ -227,20 +227,20 @@ impl AgentAddress {
                 let _ = guard.local(self.id(), presentation(rows(false)), None, None)?;
                 return Err(Refused::SelfTarget);
             }
-            guard.live(&self.who)?;
+            let _ = guard.desk(self.id())?;
             let at_work = guard
                 .log
                 .control(target.id())
                 .is_some_and(|control| control.mail().job().is_some());
-            let refused = match guard.live(&target.who) {
+            let refused = match guard.desk(target.id()) {
                 Err(Unavailable::Ended) => Some(Refused::Ended),
                 Err(failure) => return Err(failure.into()),
-                Ok(())
+                Ok(_)
                     if !at_work && target.parent().is_some_and(|parent| parent.id != self.id()) =>
                 {
                     Some(Refused::Resting)
                 }
-                Ok(()) => None,
+                Ok(_) => None,
             };
             if let Some(refused) = refused {
                 let _ = guard.local(self.id(), presentation(rows(false)), None, None)?;
@@ -265,7 +265,7 @@ impl AgentAddress {
     pub(crate) fn deliver_report(&self, status: Status<FOValue>) -> Result<(), Unavailable> {
         let line = {
             let mut guard = self.run().lock()?;
-            guard.live(&self.who)?;
+            let _ = guard.desk(self.id())?;
             if self.parent().is_none() && !guard.view(&self.who)?.mail().answering() {
                 return Ok(());
             }
@@ -327,7 +327,7 @@ impl AgentAddress {
         assert_eq!(log.id(), self.id(), "a clear requires its owner's context");
         let (line, generation, homes) = {
             let mut guard = self.run().lock()?;
-            guard.live(&self.who)?;
+            let _ = guard.desk(self.id())?;
             guard.in_hand(self.id(), take)?;
             if self.parent().is_some() && guard.view(&self.who)?.mail().answering() {
                 let taken = LocalControl::Taken {

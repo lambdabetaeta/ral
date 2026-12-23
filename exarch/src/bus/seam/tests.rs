@@ -108,11 +108,11 @@ fn attachment_is_ordered_with_its_cursor_and_certificate() {
     let child_emit = run.emitter(child);
     let child_home = home.child();
     assert!(matches!(
-        child_emit.attach("helper".into(), Some(ROOT), None, &child_home),
+        child_emit.attach_for_test("helper", Some(ROOT), &child_home),
         Err(Unavailable::Ended)
     ));
     assert!(capture.drain().is_empty());
-    root.attach("root".into(), None, None, &home).unwrap();
+    root.attach_for_test("root", None, &home).unwrap();
     assert!(
         matches!(capture.drain().as_slice(), [Event::Born(id, cursor)]
         if *id == ROOT && cursor.commit == born.number() && cursor.end == born.bytes().end)
@@ -120,7 +120,7 @@ fn attachment_is_ordered_with_its_cursor_and_certificate() {
     root.assert_synced_through(first.number());
     run.certify(born.number()).unwrap();
     child_emit
-        .attach("helper".into(), Some(ROOT), None, &child_home)
+        .attach_for_test("helper", Some(ROOT), &child_home)
         .unwrap();
     child_emit.transient(Transient::Boundary);
     assert!(matches!(capture.drain().as_slice(),
@@ -133,12 +133,12 @@ fn a_line_publishes_once_with_ordered_participants_and_distinct_previous_touches
     let (_dir, scope, capture, run, _) = found("publication");
     let root = run.emitter(ROOT);
     let home = scope.child();
-    root.attach("root".into(), None, None, &home).unwrap();
+    root.attach_for_test("root", None, &home).unwrap();
     let (child, birth) = helper(&run);
     let child_emit = run.emitter(child);
     run.certify(birth.number()).unwrap();
     child_emit
-        .attach("helper".into(), Some(ROOT), None, &home.child())
+        .attach_for_test("helper", Some(ROOT), &home.child())
         .unwrap();
     drop(capture.drain());
     let child_row = child_emit.emit(Forensic::Cancelled).unwrap();
@@ -217,7 +217,7 @@ fn a_refused_control_does_not_touch_the_file_or_the_fold_and_cuts_only_its_tree(
     let (dir, scope, capture, run, head) = found("refusal");
     let root = run.emitter(ROOT);
     let home = scope.child();
-    root.attach("root".into(), None, None, &home).unwrap();
+    root.attach_for_test("root", None, &home).unwrap();
     let before = run.control(ROOT);
     let settled = LocalControl::JobSettled {
         job: 99.into(),
@@ -292,7 +292,7 @@ fn a_close_detaches_but_its_line_still_certifies() {
     let (_dir, scope, capture, run, _) = found("detach-at-close");
     let root = run.emitter(ROOT);
     let home = scope.child();
-    root.attach("root".into(), None, None, &home).unwrap();
+    root.attach_for_test("root", None, &home).unwrap();
     drop(capture.drain());
     let close = Decision::Close {
         target: ROOT,
@@ -303,7 +303,7 @@ fn a_close_detaches_but_its_line_still_certifies() {
     };
     let close = run.write(close, None).unwrap().commits.pop().unwrap();
     assert_eq!(root.closed_at(), Some(close.number()));
-    assert!(matches!(root.admit(&home), Err(Unavailable::Ended)));
+    assert!(matches!(root.admit(), Err(Unavailable::Ended)));
     assert!(!run.name_releasable(ROOT));
     root.transient(Transient::Boundary);
     run.certify(close.number()).unwrap();

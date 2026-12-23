@@ -62,11 +62,12 @@ fn journaled(admission: Admission, label: &str) -> (TestDir, Recorder, AgentMail
 }
 
 fn attach(journal: &Recorder, admission: Admission, home: ScopeNode) -> AgentMailbox {
-    journal.attach("root".into(), None, None, &home).unwrap();
     let returns = false;
     let answers = Answers::Human { admission, returns };
     let who = identity(AgentId::new(0), "root", home, answers);
-    AgentMailbox::new(who, journal.run().clone())
+    let mailbox = AgentMailbox::new(who, journal.run().clone());
+    journal.attach(None).unwrap();
+    mailbox
 }
 
 /// An identity without spawn fuel.
@@ -101,14 +102,7 @@ fn helper_of(parent: &AgentAddress, text: &str, idle: Duration) -> AgentMailbox 
         .birth(who, started("helper"), kind, "system".into(), rows, None)
         .unwrap();
     run.certify(commit.number()).unwrap();
-    run.emitter(id)
-        .attach(
-            "helper".into(),
-            Some(parent.id()),
-            None,
-            helper.address().scope_node(),
-        )
-        .unwrap();
+    run.emitter(id).attach(None).unwrap();
     helper
 }
 
@@ -125,10 +119,7 @@ fn peer_message(target: &AgentAddress, text: &str) -> AgentMailbox {
 }
 
 fn cut(address: &AgentAddress) {
-    let root = address.who().root();
-    address.run().seal_root(root.id, Cause::Cancelled);
-    root.home.cancel(CancelCause::Cancelled);
-    address.wake();
+    address.run().cut(address.who().root().id, Cause::Cancelled);
 }
 
 /// The address's own handle on the writer.

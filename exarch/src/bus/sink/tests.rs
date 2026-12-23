@@ -41,7 +41,7 @@ fn accept_routes_birth_commit_records_and_transient_in_feed_order() {
     let (_dir, scope, feed, run) = founded("bus-sink");
     let recorder = run.emitter(ROOT);
     recorder
-        .attach("root".into(), None, None, &scope.child())
+        .attach_for_test("root", None, &scope.child())
         .unwrap();
     let note = |text: &str| Forensic::SystemNote { text: text.into() }.into();
     let committed = recorder

@@ -687,22 +687,22 @@ mod tests {
         let log = AgentLog::for_test(id, "test-model").unwrap();
         let home = SessionScope::default().child();
         let journal = log.seam().clone();
-        (
-            AgentMailbox::new(
-                Arc::new(AgentIdentity {
-                    id,
-                    name: "test".into(),
-                    fuel: 0,
-                    home,
-                    answers: Answers::Human {
-                        admission: Admission::Free,
-                        returns: false,
-                    },
-                }),
-                journal.run().clone(),
-            ),
-            log,
-        )
+        let mailbox = AgentMailbox::new(
+            Arc::new(AgentIdentity {
+                id,
+                name: "test".into(),
+                fuel: 0,
+                home,
+                answers: Answers::Human {
+                    admission: Admission::Free,
+                    returns: false,
+                },
+            }),
+            journal.run().clone(),
+        );
+        // The mailbox's desk replaces the fixture log's.
+        journal.attach(None).unwrap();
+        (mailbox, log)
     }
 
     fn book(

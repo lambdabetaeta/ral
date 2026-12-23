@@ -225,16 +225,10 @@ pub(crate) fn test_agent(
         .log
         .certify(commit.number())
         .expect("fixture head certifies");
-    let address = mailbox.address();
     fleet
         .log
         .emitter(id)
-        .attach(
-            address.name().to_owned(),
-            address.who().parent_id(),
-            None,
-            address.scope_node(),
-        )
+        .attach(None)
         .expect("fixture attaches");
     Ok(TestAgent {
         mailbox,
@@ -458,17 +452,8 @@ pub(crate) fn observe(agent: &Agent) -> FleetBus {
 
 /// Attach another directly driven log to its fleet.
 pub(crate) fn attach(agent: &Agent) {
-    let address = agent.address();
-    if agent.seam().admit(address.scope_node()).is_err() {
-        agent
-            .seam()
-            .attach(
-                address.name().to_owned(),
-                address.who().parent_id(),
-                None,
-                address.scope_node(),
-            )
-            .expect("test owner attaches");
+    if agent.seam().admit().is_err() {
+        agent.seam().attach(None).expect("test owner attaches");
     }
 }
 

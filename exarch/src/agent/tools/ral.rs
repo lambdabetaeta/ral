@@ -85,11 +85,10 @@ pub(super) fn dispatch(
             );
         }
     };
-    let home = session.mailbox.address().scope_node();
     session
         .body
         .log
-        .begin_tool_call(id.clone(), command.clone(), description, home)?;
+        .begin_tool_call(id.clone(), command.clone(), description)?;
     let crate::agent::Evaluated { text, failed } = session.ral(exchange, &command, timeout_secs);
     session
         .body
