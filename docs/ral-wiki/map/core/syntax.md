@@ -1,6 +1,6 @@
 ---
-generated_at_commit: f225ea134d480e4cc922b7b9d520f957599d6229
-generated_at_date: 2026-12-20
+generated_at_commit: bd2827016
+generated_at_date: 2026-12-23
 covers_paths: [core/src/syntax.rs, core/src/syntax/ast.rs, core/src/syntax/highlight.rs, core/src/syntax/lexer.rs, core/src/syntax/numeral.rs, core/src/syntax/op.rs, core/src/syntax/parser.rs, core/src/syntax/parser/, core/src/syntax/pattern.rs, core/src/syntax/quote.rs, core/src/syntax/redirect.rs, editors/]
 ---
 
@@ -19,7 +19,7 @@ covers_paths: [core/src/syntax.rs, core/src/syntax/ast.rs, core/src/syntax/highl
   - Bare words are shaped once, by `Word::{Tilde, Path, Plain}`, under `PathRules`.
 - `parser.rs`, `parser/` — `parse` and `parse_with` return source-borrowing statement lists; `Parser<'s, 't>` borrows token slices separately, including expression and splice substreams.
   - Form readers: `parse_control_op`, `parse_options`, `parse_index_key`, `parse_entry_value`, `parse_binder`. `parse_expr_prec` is the Pratt parser for `$[…]`.
-  - `glued` is the one adjacency primitive; `end_unit` applies the words rule once per unit and raises `ParseErrorKind::Touching` ([[design/words|words]], [[invariants/atoms-never-touch|atoms-never-touch]]).
+  - `glued` is the one adjacency primitive; `end_unit` applies the words rule once per unit and raises `ParseErrorKind::Touching`; `eat_comma` applies it to a separating `,` ([[design/words|words]], [[invariants/atoms-never-touch|atoms-never-touch]]).
   - `signed_numeral` slices the source across a touching sign and numeral inside `$[…]`.
   - `require_continuation` is the one place a missing stage, branch or body is reported, incomplete only at end of input; `eat_continuation` skips newlines after a trailing `|` or `?`.
   - `collect_trailing_redirects` gathers a stage's redirects into one `Ast::Redirected`; `Redirects::bind` (`redirect.rs`) refuses a second binding of a stream ([[decisions/260930_redirects-are-bindings|redirects-are-bindings]]).

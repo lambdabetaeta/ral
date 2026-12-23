@@ -107,7 +107,7 @@
   },
   {
     "name": "numerals next to real delimiters",
-    "source": "[1,-2,.5,2.] {return +3}; 4|cat; 5: x\n",
+    "source": "[1, -2, .5, 2.] {return +3}; 4|cat; 5: x\n",
     "scopes": {
       "constant.numeric.ral": ["1", "-2", ".5", "2.", "+3", "4", "5"]
     }

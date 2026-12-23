@@ -122,7 +122,7 @@ Bindings are immutable but shadowable. Blocks capture lexically: earlier blocks 
 - Words never glue: `$dir/file`, `-j!{nproc}` and `--format=#'%H'#` are parse errors. Quote the whole word: `"$dir/file"`, `"-j!{nproc}"`, `#'--format=%(refname:short)'#`.
 - In double quotes, a leading `~` or `~/` expands to the home directory, e.g. `ls "~/Work Invoices"`. `!{home}` is the same value.
 - Double quotes process escapes such as `\n`, `\t`, `\\`, `\"`, `\$`, and `\!`; any other, like `\|`, is an error. Escapes belong to the literal: `echo` writes the strings it is given, so the tab in `echo "a\tb"` is already in the string.
-- Write literal text as a raw string, `#'…'#`, with no escapes or interpolation. The delimiters are mirror images: `#'` opens, `'#` closes, touching: `#'…'` and `#'…' #` never close. Any other word starting with `#` begins a comment, so `#/app/x#` is no string. A bare word is already a string value, so paths, flags and names need no quotes: `[--out, /app/x.whl, RowParallelLinear]`. If the text contains `'#` or `#'`, use more hashes on both sides: `###'…'###`. Use raw strings for literal payloads passed to external tools, e.g. `sed -i #'s|^old_value$|new_value|'# config.txt`. Pass computed values directly as `$arg`, or interpolate when constructing text.
+- Write literal text as a raw string, `#'…'#`, with no escapes or interpolation. The delimiters are mirror images: `#'` opens, `'#` closes, touching: `#'…'` and `#'…' #` never close. Any other word starting with `#` begins a comment, so `#/app/x#` is no string. A bare word is already a string value, so paths, flags and names need no quotes: `[--out, /app/x.whl, RowParallelLinear]`. Inside `[…]` a flag that holds a comma does: `[#'-Wl,--as-needed'#, a.c]`. If the text contains `'#` or `#'`, use more hashes on both sides: `###'…'###`. Use raw strings for literal payloads passed to external tools, e.g. `sed -i #'s|^old_value$|new_value|'# config.txt`. Pass computed values directly as `$arg`, or interpolate when constructing text.
 - `dedent` strips the common leading indentation from a multiline string.
 - There are no heredocs. `cmd << $body` or `python3 << #'…'#` feeds a string to stdin; the raw string is the whole body, with no `EOF` label. One newline at the very start of the string is dropped, so the body can start on the line under the command.
 - Split captured text explicitly with `lines $text`.
@@ -155,7 +155,7 @@ Arithmetic and Boolean expressions must be in `$[…]` blocks: `$[$x == 0]`, `$[
 
 Every element of a list shares one type; use a record for fields of different types:
 
-    let xs = [a, b, c]                   # list, with elements separated by commas
+    let xs = [a, b, c]                   # list; a space follows each comma
     $xs[0]                               # #'a'#
     let r = [host: #'h'#, port: 80]        # record — fixed, heterogeneous fields
     $r[host]                             # bare-key indexing

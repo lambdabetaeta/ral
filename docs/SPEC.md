@@ -415,8 +415,9 @@ Some characters depend on their position:
   directory, which `home` returns (§10.2): `~/src` is `"!{home}/src"`.
   Anywhere else `~` is an ordinary character, so neither `foo~bar` nor
   `~bob/x` names a home directory.
-- `,` separates items while `[...]` is the innermost form. Outside brackets,
-  it can be part of a word, as in `--features=a,b`.
+- `,` separates items while `[...]` is the innermost form, and no item may
+  touch the `,` before it: write `[a, b]`, not `[a,b]`. Outside brackets, it
+  can be part of a word, as in `--features=a,b`.
 - `:` is punctuation before whitespace, a newline, `]`, or the end of input.
   It remains part of forms such as `localhost:5432`.
 - `?` and `&` are punctuation where a new word can start. They can occur
@@ -445,8 +446,8 @@ or a forced block (`$h[k]`, `!{f}[k]`), a spread before its list (`...$xs`),
 and a redirect before its target (`>file`). Except for redirects, these
 attachments must touch: `^ls`, `...$xs`, `!$x`, `$h[k]`. A space after `^`,
 `...`, or `!` is an error. The rule holds in every position, not only in a
-command's arguments: `if $c{a}`, `try{a}{b}`, `let x =$y`, `2>&1x`, and
-`[a'b']` are errors like `--prefix=$d`.
+command's arguments: `if $c{a}`, `try{a}{b}`, `let x =$y`, `2>&1x`,
+`[a'b']`, and `[a,b]` are errors like `--prefix=$d`.
 
 Backslash escapes nothing in a bare word. For example, `C:\Users\name` is one
 bare word. A dot is also ordinary, so `.env` and `archive.tar` are bare words.
@@ -683,11 +684,13 @@ performs a strict UTF-8 decode and fails on invalid input.
 ### 4.4. Lists
 
 A list is ordered. Its elements must have compatible types. Use commas between
-elements. A trailing comma is allowed.
+elements, each followed by a space (§3.5). A trailing comma is allowed.
 
 ```ral
 let names = ['Ada', 'Grace', 'Edsger']
 let empty = []
+let two_flags = [-Wl, --as-needed]
+let one_flag = ['-Wl,--as-needed']
 ```
 
 `...` inserts the elements of another list at that position. It creates a new
@@ -5868,6 +5871,7 @@ redirect      ::= fd? ">" atom
                 | fd? "<<" atom
 ```
 
+No entry of a `[...]` begins where the `,` before it ends (§3.5).
 A redirect list binds each stream at most once (§7.4); the parser refuses a second binding.
 For `<<`, an explicit descriptor, if present, must be 0. For `>&`, the source
 descriptor must not be 1 when the target is 2: `1>&2` and its short spelling

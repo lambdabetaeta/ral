@@ -335,8 +335,8 @@ fn an_undecided_result_beneath_a_thunk_stays_in_its_unit() {
             spawned,
             "h",
             "case !{poll $h} [\
-                `running: { |_| return 0 }, `stopping: { |_| return 0 },\
-                `consumed: { |_| return 0 },\
+                `running: { |_| return 0 }, `stopping: { |_| return 0 }, \
+                `consumed: { |_| return 0 }, \
                 `ready: { |d| case $d[outcome] [\
                     `ok: { |n| return $[$n + 1] }, `err: { |_| return 0 }\
                 ] }\

@@ -674,7 +674,7 @@ return !'text'[0]
 all ordinary primaries take adjacent nonempty word keys
 ================================================================================
 return 'abc'[0]
-return [a,b][0]
+return [a, b][0]
 return $[1+1][0]
 return [a: 1][a]
 return foo[bar]

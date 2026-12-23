@@ -1027,3 +1027,57 @@ fn a_reflex_is_refused_with_its_ral_spelling() {
         ("{ sleep 10 & }", "spawn"),
     ]);
 }
+
+#[test]
+fn no_entry_touches_the_comma_before_it() {
+    for src in [
+        "[a,b]",
+        "[$a,$b]",
+        "['a','b']",
+        "[[a],[b]]",
+        "[a,...$xs]",
+        "[a: 1,b: 2]",
+        "[a, b,c]",
+        "[:,a: 1]",
+        "let [x,y] = $p",
+        "let [a: x,b: y] = $p",
+        "f { |[x,y]| g }",
+        "case $x [`a: $f,`b: $g]",
+        "within [dir: a,env: $e] { f }",
+        "\"!{f [a,b]}\"",
+    ] {
+        let err = parse(src).expect_err(src);
+        assert!(
+            err.message.contains("touches the"),
+            "{src:?}: {}",
+            err.message
+        );
+        assert_eq!(text(src, err.span), ",", "{src:?}");
+    }
+    for src in [
+        "[a, b]",
+        "[a,\n b]",
+        "[a,\tb]",
+        "[a,\r\nb]",
+        "[a,]",
+        "[a ,\n]",
+        "[a,# c\n b]",
+        "[:, a: 1]",
+        "['a,b']",
+        "[{ echo a,b }]",
+        "echo a,b",
+        "let [x, ...ys,] = $p",
+    ] {
+        parse(src).unwrap_or_else(|e| panic!("{src:?}: {e}"));
+    }
+    for (src, says) in [
+        ("[a,,b]", "follows no entry"),
+        ("$[1,2]", "one expression"),
+        ("$m[a,b]", "expected `]`"),
+    ] {
+        let err = parse(src).expect_err(src);
+        assert!(err.message.contains(says), "{src:?}: {}", err.message);
+    }
+    assert!(needs_continuation("return [a,"));
+    assert!(needs_continuation("return [a,b"));
+}

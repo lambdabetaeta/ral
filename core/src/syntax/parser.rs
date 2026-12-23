@@ -449,7 +449,7 @@ impl<'s, 't> Parser<'s, 't> {
             }
             match item(self)? {
                 SepFlow::Cont => {
-                    if !self.eat(&Token::Comma) && self.peek() != &Token::RBracket {
+                    if !self.eat_comma(what)? && self.peek() != &Token::RBracket {
                         return Err(self
                             .error(format!("expected `,` or `]` after the {}", what.item()))
                             .with_hint(format!(
@@ -466,6 +466,31 @@ impl<'s, 't> Parser<'s, 't> {
                 }
             }
         }
+    }
+
+    /// Eat a separating `,` if it is next, which the item after it may not touch.
+    fn eat_comma(&mut self, what: Bracketed) -> Result<bool, ParseError> {
+        let comma = self.span();
+        if !self.eat(&Token::Comma) {
+            return Ok(false);
+        }
+        if !self.glued_atom(0) {
+            return Ok(true);
+        }
+        let quoting = match what {
+            Bracketed::Collection | Bracketed::Options => {
+                "; if the `,` is part of a word, quote the whole word: `'a,b'`"
+            }
+            Bracketed::CaseArms | Bracketed::ListPattern | Bracketed::RecordPattern => "",
+        };
+        Err(ParseError::new(
+            Some(comma),
+            format!("this `,` touches the {} after it", what.item()),
+        )
+        .with_hint(format!(
+            "put a space after the `,`, as in {}{quoting}",
+            what.example()
+        )))
     }
 
     // ── Grammar productions ──────────────────────────────────────────
@@ -1850,7 +1875,7 @@ impl<'s, 't> Parser<'s, 't> {
             if self.eat(&Token::RBracket) {
                 return Ok(Ast::Map(vec![]));
             }
-            if !self.eat(&Token::Comma) {
+            if !self.eat_comma(Bracketed::Collection)? {
                 return Err(self.error(
                     "`[:]` is the empty map; a map on keys written out opens with `[:,`, \
                      as in `[:, a: 1, b: 2]`",

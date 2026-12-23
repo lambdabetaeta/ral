@@ -21,6 +21,7 @@ An atom is a bare word, a literal `'…'`, an interpolation `"…"`, or a splice
 - **A comment obeys it.** A `#` begins a comment only where a word could begin; where a unit has just ended it is refused, because read as a comment it would silently drop what looks like the rest of the word (`$url#top`). A `#` that is text is quoted with its word. The mistyped raw-string opener `#\'` still reads as a comment; a diagnostic for it is proposed in [[decisions/260608_raw-delimiter-near-miss|raw-delimiter-near-miss]].
 - **The grammar's attachments touch by rule.** An index, a spread, `^` and `!` must touch what they mark (`^ ls` is an error), and a redirect operator may touch its target.
 - **A collection entry is one atom.** A second atom after a list element, entry value or spread is refused with its own diagnostic that offers `!{…}` or a missing `,`.
+- **An entry never touches the `,` before it.** Outside brackets `a,b` is one word, so `[a,b]` has two readings and is refused, whatever the entries are.
 
 ## One reading per spelling
 
