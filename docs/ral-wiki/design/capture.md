@@ -43,6 +43,7 @@ One rule governs local `let`s, top-level definitions, hoisted `!{…}` and a `gu
 - The whole body of `!{…}` is the buffer. An inner `let` and a command `guard` acquisition capture for themselves; every other write goes to the enclosing sink. `let x = !{ echo a; echo b }` binds `"a\nb"`; `let x = !{ let y = echo a; echo b }` binds `"b"` with `y = "a"`.
 - Decoding drops one trailing LF or CRLF and requires UTF-8; invalid text fails and points at `from-bytes`.
 - A capture that fails to become its value commits nothing: on a halt its buffer is dropped, so `let x = try { return !{ cmd } } { |_| return 'x' }` writes nothing. A capture that overflows its buffer fails rather than bind a prefix.
+- **A buffer's total counts the bytes written to its stream, wherever along the way they were lost.** So a capture of `await $h` fails when the worker's own buffer dropped bytes, and a nested worker's loss reaches every buffer it is replayed into (`Sink::lose`). A pipe or a file gets the prefix, and a note on stderr tells.
 - A stand-in handler arm runs whole under its caller's capture; a fresh unit-returning stub for an external captures `""`.
 - What a discarded capture reports is in [[design/failure|failure]].
 

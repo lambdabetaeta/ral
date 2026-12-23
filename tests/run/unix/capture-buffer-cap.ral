@@ -37,6 +37,20 @@ to-bytes $res[stdout] | wc -c | tr -d ' '
 # poll leaves the result unclaimed; discard its bytes before the script returns.
 cancel $h
 
+# `await` is the block run here: a worker's loss travels with its bytes, so a
+# capture of one that wrote exactly the cap binds, and one byte more is refused,
+# through a nested worker too.
+let fits = spawn { yes ral | head -c 16777216 }
+let kept = await $fits
+echo bound
+let over = spawn { yes ral | head -c 16777217 }
+try { let lost = await $over; echo bound } { |e| echo $e[message] }
+let outer = spawn {
+    let inner = spawn { yes ral | head -c 16777217 }
+    await $inner
+}
+try { let lost = await $outer; echo bound } { |e| echo $e[message] }
+
 # Audit retains this smaller stderr stream in full
 let noisy = audit { /bin/sh -c 'head -c 80000 /dev/zero >&2' } 2> /dev/null
 to-bytes !{commands $noisy}[0][stderr] | wc -c | tr -d ' '

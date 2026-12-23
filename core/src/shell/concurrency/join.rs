@@ -13,10 +13,13 @@ use crate::shell::runtime::{Owner, Settled, Shell, Value};
 use std::borrow::Borrow;
 use std::time::Duration;
 
-/// Replay stdout, stderr, then truncation notices to the awaiter's sinks.
+/// Replay stdout, stderr, then truncation notices to the awaiter's sinks. Each
+/// stream's loss goes with its bytes, before the next stream can share a sink.
 fn replay(handle: &HandleInner, written: &Streams<Retained>, shell: &mut Shell) -> Settled<()> {
     shell.write_stdout(&written.stdout.bytes)?;
+    shell.io.stdout.lose(written.stdout.dropped());
     shell.write_stderr(&written.stderr.bytes)?;
+    shell.io.stderr.lose(written.stderr.dropped());
     for (stream, retained) in written.as_ref().named() {
         if !retained.is_whole() {
             shell.write_stderr(cut_note(handle.title(), stream, retained).as_bytes())?;

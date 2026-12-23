@@ -1705,7 +1705,7 @@ the value, so a `try` handler's value is all a failed capture leaves behind. A
 failure's report gives one summed, saturating count of discarded bytes across
 nested captures (§13.1); `audit` keeps a command's output.
 
-An in-memory capture keeps at most 16 MiB. A capture that reaches the cap fails rather than bind a truncated value — the bytes captured *are* the value, so a prefix would be the wrong one. The failure is ordinary: nothing the capture held is kept, and `try` catches the error. Redirect output to a file when it may be larger.
+An in-memory capture keeps at most 16 MiB. A capture that reaches the cap fails rather than bind a truncated value — the bytes captured *are* the value, so a prefix would be the wrong one. The count is of the bytes written to the stream, wherever they were lost: `let x = await $h` fails too when the worker's own buffer (§11.1) dropped some. The failure is ordinary: nothing the capture held is kept, and `try` catches the error. Redirect output to a file when it may be larger, inside the block for a worker.
 
 ### 7.3. Explicit codecs
 
@@ -3046,7 +3046,10 @@ is written into the stream. Draining continues so a chatty child cannot
 deadlock on a full kernel pipe, while memory remains bounded. `poll` returns
 the kept prefix. A replay (`await`, or a loose worker's at the end) writes it,
 then one note per cut stream to stderr, naming the worker, the bytes written
-and the bytes kept.
+and the bytes kept. The loss is replayed with the bytes: a buffer they are
+written into, a capture's or another worker's, counts the lost bytes as written
+and keeps nothing after them, so `let x = await $h` fails rather than bind a
+prefix (§7.2). Any other destination, a pipe included, gets the prefix.
 Redirect high-volume output inside the spawned block when the full stream
 matters:
 

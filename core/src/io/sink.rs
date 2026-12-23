@@ -50,12 +50,22 @@ impl CapturedBytes {
         self.bytes.lock_ignore_poison().bytes.clone()
     }
 
-    /// Count every byte; retain the first `cap`.
+    /// Count every byte; retain up to `cap`, and nothing past a loss, so what
+    /// is kept is a prefix.
     pub(crate) fn append(&self, bytes: &[u8]) {
         let mut g = self.bytes.lock_ignore_poison();
+        let room = if g.is_whole() {
+            self.cap.saturating_sub(g.bytes.len())
+        } else {
+            0
+        };
         g.total += bytes.len() as u64;
-        let keep = bytes.len().min(self.cap.saturating_sub(g.bytes.len()));
-        g.bytes.extend_from_slice(&bytes[..keep]);
+        g.bytes.extend_from_slice(&bytes[..bytes.len().min(room)]);
+    }
+
+    /// Count `n` bytes that never arrived.
+    fn lose(&self, n: u64) {
+        self.bytes.lock_ignore_poison().total += n;
     }
 }
 
@@ -306,6 +316,19 @@ impl Sink {
         }
     }
 
+    /// A buffer's total counts the bytes written to its stream, wherever along
+    /// the way they were lost.
+    pub(crate) fn lose(&self, n: u64) {
+        match self {
+            Self::Buffer(b) => b.lose(n),
+            Self::Tee(a, b) => {
+                a.lose(n);
+                b.lose(n);
+            }
+            _ => {}
+        }
+    }
+
     /// Flush streams without completing partial `Watch` lines. Use
     /// [`Sink::flush_pending`] at EOF.
     pub(crate) fn flush(&mut self) -> io::Result<()> {
@@ -416,6 +439,21 @@ mod tests {
         assert!(!cut.is_whole());
         let drained = buf.take();
         assert_eq!((drained.bytes.len(), drained.total), (0, 8));
+    }
+
+    #[test]
+    fn a_loss_reaches_every_buffer_of_a_tee_and_ends_its_prefix() {
+        let node = SessionScope::default().child();
+        let under = Arc::new(CapturedBytes::new(4));
+        let (mut sink, over) = tee_with_buffer(Sink::Buffer(under.clone()), 4);
+        sink.write_under(&node, b"ab").unwrap();
+        sink.lose(2);
+        sink.write_under(&node, b"c").unwrap();
+        let cut = Retained {
+            bytes: b"ab".to_vec(),
+            total: 5,
+        };
+        assert_eq!((over.take(), under.take()), (cut.clone(), cut));
     }
 
     #[test]

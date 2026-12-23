@@ -426,27 +426,32 @@ fn a_worker_converts_only_a_stop_from_inside_the_session() {
     }
 }
 
-/// `await` replays the prefix a cut stream kept, then notes on stderr what
-/// was lost; the whole stream earns no note.
+/// `await` replays the prefix a cut stream kept and its loss, then notes on
+/// stderr what was lost; the whole stream earns neither.
 #[test]
 fn await_replays_a_cut_stream_then_notes_the_cut() {
     let mut shell = core_shell();
-    let buffers = Streams {
-        stdout: Arc::new(CapturedBytes::new(4)),
-        stderr: ByteBuffer::default(),
+    let mut awaited = |stdout_cap, stderr_cap| {
+        let buffers = Streams {
+            stdout: Arc::new(CapturedBytes::new(stdout_cap)),
+            stderr: Arc::new(CapturedBytes::new(stderr_cap)),
+        };
+        buffers.stdout.append(b"abcdefgh");
+        buffers.stderr.append(b"err\n");
+        let (handle, finish) = unborn(buffers);
+        finish(End::Ok(Value::UNIT));
+        let (sinks, written) = Streams::both(new_buffer).unzip();
+        (shell.io.stdout, shell.io.stderr) = (sinks.stdout, sinks.stderr);
+        await_handle(&handle, "await", &mut shell).expect("awaited");
+        written.map(|buf| buf.take())
     };
-    buffers.stdout.append(b"abcdefgh");
-    buffers.stderr.append(b"err\n");
-    let (handle, finish) = unborn(buffers);
-    finish(End::Ok(Value::UNIT));
-    let (sinks, written) = Streams::both(new_buffer).unzip();
-    (shell.io.stdout, shell.io.stderr) = (sinks.stdout, sinks.stderr);
-    await_handle(&handle, "await", &mut shell).expect("awaited");
-    assert_eq!(written.stdout.take().bytes, b"abcd");
-    let err = String::from_utf8(written.stderr.take().bytes).unwrap();
+    let cut = awaited(4, 8);
+    assert_eq!((&*cut.stdout.bytes, cut.stdout.total), (&b"abcd"[..], 8));
+    let err = String::from_utf8(cut.stderr.bytes).unwrap();
     let note = "err\nnote: worker 'w' wrote 8 bytes to stdout; only the first 4 were kept.";
     assert!(err.starts_with(note), "{err}");
     assert_eq!(err.matches("note:").count(), 1, "{err}");
+    assert!(awaited(8, 1).stdout.is_whole());
 }
 
 // ── waits ────────────────────────────────────────────────────────────

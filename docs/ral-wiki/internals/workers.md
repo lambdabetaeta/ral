@@ -43,7 +43,7 @@ Clones of a live handle compare by the identity of the shared allocation that ho
 - **Cancel strikes the node before the state becomes `stopping`**, under the state lock, so an observer of `stopping` always finds the cancel signalled.
 - **The permit** moves the buffers out, stamps the end and installs the result in one locked step. A permit dropped unfinished publishes a panic ending, so no handle stays `running` over a dead thread.
 - **Time** is two stamps, birth and end; `elapsed` is read off them and freezes at the end stamp.
-- **Buffers** keep an exact prefix up to the sink buffer cap and count the rest ([[map/core/io|io]]). `await` replays the prefix, then a note on stderr saying how much was cut.
+- **Buffers** keep an exact prefix up to the sink buffer cap and count the rest ([[map/core/io|io]]). `await` replays the prefix and the count of what was cut, so a capture of it fails rather than bind the prefix ([[design/capture|capture]]), then a note on stderr.
 - **Lock order** is registry or worker group, then handle state, then buffers.
 
 ## Claiming and observing

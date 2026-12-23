@@ -243,7 +243,10 @@ impl StateFailure {
             Self::HookRegistration(HookRegistrationFailure::NoSession) => vec!["did you mean to register it from the rc or the prompt itself?".into()],
             Self::Depth { kind: DepthKind::EvalStack, .. } => vec!["usually a runaway recursive function: raise via rc recursion-limit: or --recursion-limit".into()],
             Self::Depth { kind: DepthKind::NativeReentry, .. } => vec!["a callback re-entered `fold-lines` or a host builtin too deeply: move the recursion into a separate ral function".into()],
-            Self::CaptureLimit(_) => vec!["did you mean to write this to a file? `cmd > out.txt` keeps every byte".into()],
+            Self::CaptureLimit(_) => vec![
+                "did you mean to write this to a file? `cmd > out.txt` keeps every byte".into(),
+                "for a worker, redirect inside its block: `spawn { cmd > out.log }`".into(),
+            ],
             Self::NoByteInput(_) => vec!["pipe bytes or redirect a file".into()],
             Self::TerminalDenied => vec!["ask in the foreground, before the pipeline or worker that needs the answer, or take the answer from an argument or from stdin (`from-line`, `from-string`)".into()],
             _ => Vec::new(),
@@ -283,7 +286,10 @@ mod tests {
                 &format!(
                     "capture exceeded {written} and nothing was kept: a prefix is not what the command wrote"
                 ),
-                &["did you mean to write this to a file? `cmd > out.txt` keeps every byte"],
+                &[
+                    "did you mean to write this to a file? `cmd > out.txt` keeps every byte",
+                    "for a worker, redirect inside its block: `spawn { cmd > out.log }`",
+                ],
             );
         }
     }
