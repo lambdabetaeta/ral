@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 /// whose manifest has `handlers`.
 fn module(dir: &Path, name: &str, before: &str, handlers: &str) -> PathBuf {
     let path = dir.join(format!("{name}.ral"));
-    let manifest = format!("[name: {name}, handlers: {handlers}, hooks: [], keybindings: []]");
+    let manifest = format!("[name: {name}, adds: [`handlers {handlers}]]");
     std::fs::write(
         &path,
         format!("{before}\nlet plugin = {{ |o| {manifest} }}\n"),
@@ -75,11 +75,7 @@ fn a_mistyped_manifest_refuses_the_rc_before_anything_runs() {
     let mistyped = module("mistyped", "[:, greet: 3]");
     let keyed = module("keyed", "[:, k: { |args| echo !{get $o key none} }]");
     let partial = dir.path().join("partial.ral");
-    std::fs::write(
-        &partial,
-        "let plugin = { |_| [name: partial, handlers: [:], hooks: []] }",
-    )
-    .unwrap();
+    std::fs::write(&partial, "let plugin = { |_| [name: partial] }").unwrap();
     for (plugin, options, says) in [
         (&mistyped, "[:]", "Int"),
         // Options are typed by application: a map is wanted.
@@ -88,7 +84,7 @@ fn a_mistyped_manifest_refuses_the_rc_before_anything_runs() {
             "[key: alt-q]",
             "a record and a map are different types",
         ),
-        (&partial, "[:]", "keybindings: []"),
+        (&partial, "[:]", "adds: []"),
     ] {
         let rc = rc_listing(&[(&whole, "[:]"), (plugin, options)], &[]);
         let line = 1 + rc.lines().position(|l| l.contains("!{$_p1")).unwrap();
@@ -100,6 +96,47 @@ fn a_mistyped_manifest_refuses_the_rc_before_anything_runs() {
         }
         assert!(
             out.stdout.contains("alive") && !out.stdout.contains("must-not-run"),
+            "{out:?}"
+        );
+    }
+}
+
+/// The record that once named plugins by their files, and a plugin left
+/// unapplied, are each refused in a line that says which, at its line.
+#[test]
+fn a_plugin_list_of_the_wrong_shape_is_told_in_a_short_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let greeter = module(dir.path(), "greeter", "", "[:]");
+    for (plugins, says) in [
+        (
+            "[greeter: [:]]",
+            [
+                "expected a list of plugins, got a record",
+                "plugins: [!{$_shipped[zoxide] [:, key: alt-z]}]",
+            ],
+        ),
+        (
+            "[$_p[plugin]]",
+            [
+                "expected the record `plugin`, got a block",
+                "applied to its arguments: `!{$f …}`",
+            ],
+        ),
+    ] {
+        let rc = format!(
+            "{}{}",
+            link("_p", &greeter),
+            rc_source(&[("plugins", plugins)])
+        );
+        let line = 1 + rc.lines().position(|l| l.contains("plugins:")).unwrap();
+        let (_home, env) = rc_home(&rc);
+        let at = format!("{}:{line}:", ral_core::path::shown(env[0].1.join("ral/rc")));
+        let out = repl(&["-i"], &env, "");
+        for part in [says[0], says[1], &at] {
+            assert!(out.stderr.contains(part), "{plugins}, {part}: {out:?}");
+        }
+        assert!(
+            !out.stderr.contains("thunk") && !out.stderr.contains("U("),
             "{out:?}"
         );
     }

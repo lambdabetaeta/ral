@@ -11,17 +11,18 @@ use tempfile::TempDir;
 const OBSERVER: &str = r"
 let plugin = { |_| [
     name: observer,
-    handlers: [:],
-    hooks: [`pre-exec { |ev|
-        to-string $ev[src] > ~/submitted
-        return $ev[src]
-    }],
-    keybindings: [[key: 'ctrl-t', guard: `always, handler: { |_|
-        let st = _ed-get
-        to-string $st[text] > ~/draft
-        to-string $st[cursor] > ~/cursor
-        return ()
-    }]],
+    adds: [
+        `pre-exec { |ev|
+            to-string $ev[src] > ~/submitted
+            return $ev[src]
+        },
+        `key [key: 'ctrl-t', guard: `always, handler: { |_|
+            let st = _ed-get
+            to-string $st[text] > ~/draft
+            to-string $st[cursor] > ~/cursor
+            return ()
+        }],
+    ],
 ] }
 ";
 
@@ -90,7 +91,7 @@ exit {status}
     assert_eq!(faults.len(), usize::from(status == 2), "{at}: {faults:?}");
     for fault in faults {
         assert!(
-            fault.contains("plugin 'fzf-completion' hook 'key#0'") && fault.contains("fzf:"),
+            fault.contains("plugin 'fzf-completion' hook 'key tab'") && fault.contains("fzf:"),
             "{at}: {fault}"
         );
     }

@@ -54,7 +54,9 @@ let _chpwd = { |ev|
 
 let plugin = { |options| [
     name: zoxide,
-    handlers: [:, z: $_z, zi: $_zi_cmd],
-    hooks: [`chpwd $_chpwd],
-    keybindings: [[key: !{get $options key alt-z}, guard: `always, handler: $_zi]],
+    adds: [
+        `handlers [:, z: $_z, zi: $_zi_cmd],
+        `chpwd $_chpwd,
+        `key [key: !{get $options key alt-z}, guard: `always, handler: $_zi],
+    ],
 ] }

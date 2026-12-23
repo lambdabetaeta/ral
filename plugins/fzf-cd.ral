@@ -10,9 +10,7 @@ let [pick: _pick, var: _var] = use 'lib/fzf.ral'
 
 let plugin = { |options| [
     name: fzf-cd,
-    handlers: [:],
-    hooks: [],
-    keybindings: [[key: !{get $options key alt-c}, guard: `always, handler: { |_|
+    adds: [`key [key: !{get $options key alt-c}, guard: `always, handler: { |_|
         _pick '--reverse --walker=dir,follow,hidden --scheme=path' "!{_var FZF_ALT_C_OPTS ''} +m" `walk !{_var FZF_ALT_C_COMMAND ''} [] { |[d]|
             _ed-push
             _ed-set [text: `set "cd !{ral-quote !{absolute-path $d}}", cursor: `keep]

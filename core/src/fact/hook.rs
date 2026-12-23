@@ -1,5 +1,5 @@
-//! The hook events a plugin manifest names, what each passes its handler and
-//! what the handler returns, and a keybinding's guard.
+//! What a plugin adds to a session: the hook events, its keybindings, what
+//! each passes its handler and what the handler returns.
 
 use crate::data::FOValue;
 use crate::data::datum::{Datum, UnsignedInt, exact_keys, field, record_map};
@@ -8,11 +8,14 @@ use crate::ty::{Ty, Typed, closed_record};
 use crate::{label, record, variant};
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
-/// A hook event's argument and result types.
+/// What a handler is passed, and what it returns.
 pub trait HookPayload: Typed {
-    const EVENT: HookEvent;
-    /// What the event's handler returns.
     type Result: Typed;
+}
+
+/// The payload of a hook event.
+pub trait EventPayload: HookPayload {
+    const EVENT: HookEvent;
 }
 
 /// Hook variants, argument types, result types, and manifest labels.
@@ -42,14 +45,16 @@ macro_rules! hook_event_enum {
         }
 
         $(impl HookPayload for $payload {
-            const EVENT: HookEvent = HookEvent::$event;
             type Result = $result;
+        }
+        impl EventPayload for $payload {
+            const EVENT: HookEvent = HookEvent::$event;
         })+
     };
 }
 
 hook_events!(hook_event_enum);
-label!(HookEvent);
+label!(typed HookEvent);
 
 #[derive(Clone, Debug)]
 pub struct BufferChange {
@@ -156,6 +161,10 @@ record!(typed KeyPress {
     key: "key",
     mode: "mode",
 });
+
+impl HookPayload for KeyPress {
+    type Result = ();
+}
 
 /// Where a binding claims its key: always, or only where the regex matches
 /// left of the cursor.

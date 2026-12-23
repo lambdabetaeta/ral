@@ -10,9 +10,7 @@ let [pick: _pick, var: _var] = use 'lib/fzf.ral'
 
 let plugin = { |options| [
     name: fzf-history,
-    handlers: [:],
-    hooks: [],
-    keybindings: [[key: !{get $options key ctrl-r}, guard: `always, handler: { |_|
+    adds: [`key [key: !{get $options key ctrl-r}, guard: `always, handler: { |_|
         let st = _ed-get
         _pick '' "--scheme=history --bind=ctrl-r:toggle-sort,alt-r:toggle-raw --wrap-sign '\\t↳ ' --highlight-line --multi !{_var FZF_CTRL_R_OPTS ''}" `items !{_ed-history '' 0} [--query, !{slice $st[text] 0 $st[cursor]}] { |ps|
             let t = intercalate "\n" !{map { |p| re-replace-all '\n+$' '' $p } $ps}

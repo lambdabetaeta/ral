@@ -640,11 +640,11 @@ mod tests {
     /// computed, so its key meets it whole.
     #[test]
     fn a_plugin_list_is_blamed_at_the_element_it_writes() {
-        let good = "[name: 'a', handlers: [:], hooks: [], keybindings: []]";
-        let short = "[name: 'b', handlers: [:], hooks: []]";
+        let good = "[name: 'a', adds: []]";
+        let short = "[name: 'b']";
         let rc = |list: &str| rc_source(&[("plugins", list)]);
         let spread = format!("let bads = [{short}]\n{}", rc("[...$bads]"));
-        let blank = "keybindings: []";
+        let blank = "adds: []";
         refuses(
             rc_file(),
             &[

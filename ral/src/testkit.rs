@@ -177,7 +177,7 @@ pub(crate) fn unit_thunk(_: &mut ral_core::ty::Binders) -> ral_core::ty::Ty {
 }
 
 /// An engine carrying the sink builtin, its rc `rc` sourced inside a
-/// dispatch to a REPL host, which is told of its plugins; and the sink
+/// dispatch to a REPL host, which is told of its plugins' hooks; and the sink
 /// the builtin appends every call to.
 pub(crate) fn booted(rc: &str) -> (IdentityTransport, Arc<ReplHost>, Arc<Mutex<Vec<Value>>>) {
     let sink = Arc::new(Mutex::new(Vec::new()));
@@ -185,20 +185,24 @@ pub(crate) fn booted(rc: &str) -> (IdentityTransport, Arc<ReplHost>, Arc<Mutex<V
     let path = dir.path().join("rc");
     std::fs::write(&path, rc).unwrap();
     let text = rc.to_owned();
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let seat = told.clone();
     let source = BuiltinEntry::new(
         Cow::Borrowed("_source-rc"),
         unit_thunk,
         "_source-rc  — test builtin sourcing the bench's rc.",
         BuiltinBody::Captured(Arc::new(move |_, mooring, shell| {
-            source_rc(&path, text.clone(), mooring, shell)?;
+            let settings = source_rc(&path, text.clone(), mooring, shell)?;
+            *seat.lock().unwrap() = settings.plugins;
             Ok(Value::UNIT)
         })),
     );
     let mut runtime = prelude_runtime();
     runtime.install_builtins(ED_BUILTINS);
     runtime.install_captured_builtins(&vec![sink_builtin(sink.clone())].into());
-    let host = ReplHost::new(Arc::default());
+    let host = ReplHost::new();
     let t = dispatch_native_hook(&host, runtime, |_| source);
+    host.install(std::mem::take(&mut *told.lock().unwrap()));
     (t, host, sink)
 }
 
@@ -217,12 +221,7 @@ pub(crate) fn dressed(
     }
     let manifests = plugins
         .iter()
-        .map(|(name, hooks)| {
-            format!(
-                "[name: {name}, handlers: [:], hooks: [{}], keybindings: []]",
-                hooks.join(", ")
-            )
-        })
+        .map(|(name, hooks)| format!("[name: {name}, adds: [{}]]", hooks.join(", ")))
         .collect::<Vec<_>>();
     let plugins = format!("[{}]", manifests.join(", "));
     booted(&ral_core::test_helper::rc_source(&[("plugins", &plugins)]))

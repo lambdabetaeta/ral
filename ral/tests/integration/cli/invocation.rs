@@ -164,8 +164,7 @@ cat '{at}'
 fn a_prompt_hooks_styled_text_takes_the_terminals_colour() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("p.ral");
-    let manifest = "[name: p, handlers: [:], keybindings: [], \
-        hooks: [`prompt { |p| return \"Q[!{styled blue y}]$p\" }]]";
+    let manifest = "[name: p, adds: [`prompt { |p| return \"Q[!{styled blue y}]$p\" }]]";
     std::fs::write(&path, format!("let plugin = {{ |_| {manifest} }}\n")).unwrap();
     let rc = format!(
         "{}{}",

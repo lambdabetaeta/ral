@@ -10,8 +10,7 @@
 //! `command` or `replace`).
 
 use ral_core::carrier::Transport;
-use ral_core::data::datum::Datum as _;
-use ral_core::shell::runtime::{HookName, KeyPress};
+use ral_core::shell::runtime::KeyPress;
 use std::sync::Arc;
 
 use super::frontend::EditBuffer;
@@ -42,10 +41,6 @@ pub(super) fn dispatch_keybinding(
     keymap: Keymap,
 ) -> KeybindingOutcome {
     let unchanged = || KeybindingOutcome::Edit(current.to_string(), current.chars().count());
-    let state_cell = lock(&host.runtime).state_cell(&pk.plugin);
-
-    // The plugin's persistent cell rides the context and is saved back, so a
-    // handler's `_ed-state` survives between keypresses.
     let ctx = PluginContext {
         // rustyline supplied `pk.cursor_byte` in bytes; the plugin surface
         // speaks chars throughout.
@@ -54,22 +49,13 @@ pub(super) fn dispatch_keybinding(
             byte_to_char(current, pk.cursor_byte),
             keymap,
         ),
-        state_cell,
         ..PluginContext::default()
     };
-    let hr = host.run_hook(
-        t,
-        HookName::plugin(pk.plugin.clone(), format!("key#{}", pk.binding_idx)),
-        vec![
-            KeyPress {
-                key: pk.key.clone(),
-                mode: pk.mode.to_owned(),
-            }
-            .encode(),
-        ],
-        None,
-        Some(ctx),
-    );
+    let press = KeyPress {
+        key: pk.key.clone(),
+        mode: pk.mode.to_owned(),
+    };
+    let hr = host.run_plugin_hook(t, host.plugins().at(pk.hook), press, None, Some(ctx));
 
     if let Outcome::Faulted(fault) | Outcome::Walled(fault) | Outcome::Stopped(fault) = hr.outcome {
         // Deferred: the editor erases the drawn line next, and what stands
@@ -79,12 +65,10 @@ pub(super) fn dispatch_keybinding(
     let Some(ctx) = hr.ctx else {
         return unchanged();
     };
-    let mut rt = lock(&host.runtime);
-    rt.write_back_state_cell(&pk.plugin, ctx.state_cell);
     if let Some((text, cursor)) = ctx.outputs.pushed_buffer {
-        rt.keybindings.buffers.push(EditBuffer { text, cursor });
+        let buffer = EditBuffer { text, cursor };
+        lock(&host.runtime).keybindings.buffers.push(buffer);
     }
-    drop(rt);
     let EditBuffer { text, cursor } = ctx.editor_state.into();
     if ctx.outputs.accept_line {
         KeybindingOutcome::Accept(text)

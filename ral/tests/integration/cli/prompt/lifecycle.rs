@@ -127,7 +127,7 @@ fn plugin_reedit_erases_the_old_drawing_but_not_previous_output() {
         std::fs::write(
             dir.path().join("reedit.ral"),
             r"
-            let plugin = { |_| [name: reedit, handlers: [:], hooks: [], keybindings: [[key: 'ctrl-t', guard: `always, handler: { |_|
+            let plugin = { |_| [name: reedit, adds: [`key [key: 'ctrl-t', guard: `always, handler: { |_|
                 let st = _ed-get
                 to-string $st[text] > received
                 _ed-set [text: `set 'NEW', cursor: `set 3]
@@ -165,7 +165,7 @@ fn plugin_reedit_erases_the_old_drawing_but_not_previous_output() {
 #[test]
 fn a_key_that_sets_and_accepts_a_line_shows_the_line_that_runs() {
     let dir = TempDir::new().unwrap();
-    let plugin = "[[name: p, handlers: [:], hooks: [], keybindings: [[key: 'ctrl-t', \
+    let plugin = "[[name: p, adds: [`key [key: 'ctrl-t', \
                   guard: `always, handler: { |_| \
                   _ed-set [text: `set 'echo ran', cursor: `set 8]; _ed-accept }]]]]";
     let rc = rc_source(&[("prompt", "`set { 'P> ' }"), ("plugins", plugin)]);

@@ -1,6 +1,6 @@
-//! The REPL's [`Host`]: it answers the engine's `` `repl-editor ``,
-//! `` `repl-plugin `` and `` `repl-clipboard `` enquiries, renders what the engine surfaces, and is
-//! the one place every plugin hook's dispatch goes through.
+//! The REPL's [`Host`]: it answers the engine's editor, plugin-state and
+//! clipboard enquiries, renders what the engine surfaces, and is the one place
+//! every plugin hook's dispatch goes through.
 
 use clipboard::{Clipboard, Copied};
 use ral_core::RequestedTerminalAccess;
@@ -19,18 +19,21 @@ use ral_core::shell::runtime::{DeferredSink, DoneEvent, HookName, HookPayload};
 use ral_core::source::SourceOrigin;
 use ral_core::sync::LockExt as _;
 use ral_core::text::plural;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use super::above::Above;
 use super::history::History;
-use super::plugin::PluginRuntime;
 use super::plugin::editor::PluginContext;
+use super::plugin::{Hook, PluginRuntime, Plugins};
 use crate::protocol::enquiry::{ClipboardReq, Enquiry};
 use crate::protocol::failure::{EditorFailure, RalFailure};
+use crate::protocol::plugin::PluginHook;
 
 pub(crate) struct ReplHost {
-    pub(crate) runtime: Arc<Mutex<PluginRuntime>>,
+    pub(crate) runtime: Mutex<PluginRuntime>,
+    /// Told once, in the boot answer.
+    plugins: OnceLock<Plugins>,
     pub(super) above: Above,
     pub(super) history: Mutex<History>,
     /// The session prompt's latest fault, so a broken prompt says so once.
@@ -83,9 +86,10 @@ pub(super) fn hook_run(program: Program, wall: Option<Duration>) -> Run {
 }
 
 impl ReplHost {
-    pub(crate) fn new(runtime: Arc<Mutex<PluginRuntime>>) -> Arc<Self> {
+    pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
-            runtime,
+            runtime: Mutex::default(),
+            plugins: OnceLock::new(),
             above: Above::default(),
             history: Mutex::default(),
             prompt_fault: Mutex::default(),
@@ -107,6 +111,17 @@ impl ReplHost {
         fault
     }
 
+    /// Seat the plugins' hooks, warning of the keys that can never fire.
+    pub(crate) fn install(&self, told: Vec<PluginHook>) {
+        for warning in self.plugins.get_or_init(|| Plugins::new(told)).shadowed() {
+            errln!("{warning}");
+        }
+    }
+
+    pub(super) fn plugins(&self) -> &Plugins {
+        self.plugins.get_or_init(Plugins::default)
+    }
+
     /// Dispatch `run` and return its updated editor context.
     pub(crate) fn dispatch(
         &self,
@@ -114,8 +129,20 @@ impl ReplHost {
         run: Run,
         ctx: Option<PluginContext>,
     ) -> (Result<Report, Disconnect>, Option<PluginContext>) {
+        self.dispatch_for(t, run, None, ctx)
+    }
+
+    /// [`Self::dispatch`], of a plugin's `hook` if one is given.
+    fn dispatch_for(
+        &self,
+        t: &dyn Transport,
+        run: Run,
+        hook: Option<&Hook>,
+        ctx: Option<PluginContext>,
+    ) -> (Result<Report, Disconnect>, Option<PluginContext>) {
         let mut call = ReplCall {
             host: self,
+            hook,
             editor: ctx,
         };
         let report =
@@ -123,18 +150,18 @@ impl ReplHost {
         (report, call.editor)
     }
 
-    /// Run plugin `plugin`'s handler for `P`'s event on `payload`, settling
-    /// on its event's result.
+    /// Run a plugin's `hook` on `payload`, settling on its payload's result.
     pub(super) fn run_plugin_hook<P: HookPayload>(
         &self,
         t: &dyn Transport,
-        plugin: &str,
+        hook: &Hook,
         payload: P,
         wall: Option<Duration>,
         ctx: Option<PluginContext>,
     ) -> HookResult<P::Result> {
-        let name = HookName::plugin(plugin, <&str>::from(P::EVENT));
-        let HookResult { outcome, ctx } = self.run_hook(t, name, vec![payload.encode()], wall, ctx);
+        let name = hook.name.clone();
+        let args = vec![payload.encode()];
+        let HookResult { outcome, ctx } = self.run_hook_for(t, Some(hook), name, args, wall, ctx);
         HookResult {
             outcome: outcome.decode(),
             ctx,
@@ -149,7 +176,20 @@ impl ReplHost {
         wall: Option<Duration>,
         ctx: Option<PluginContext>,
     ) -> HookResult {
-        let (report, ctx) = self.dispatch(t, hook_run(Program::Hook { name, args }, wall), ctx);
+        self.run_hook_for(t, None, name, args, wall, ctx)
+    }
+
+    fn run_hook_for(
+        &self,
+        t: &dyn Transport,
+        hook: Option<&Hook>,
+        name: HookName,
+        args: Vec<FOValue>,
+        wall: Option<Duration>,
+        ctx: Option<PluginContext>,
+    ) -> HookResult {
+        let run = hook_run(Program::Hook { name, args }, wall);
+        let (report, ctx) = self.dispatch_for(t, run, hook, ctx);
         let mut outcome = match report {
             Err(cause) => Outcome::Faulted(format!("ral: {cause}")),
             Ok(Report::Checked { .. }) => {
@@ -208,7 +248,18 @@ impl ReplHost {
 
 struct ReplCall<'a> {
     host: &'a ReplHost,
+    /// The plugin hook being run, if it is one.
+    hook: Option<&'a Hook>,
     editor: Option<PluginContext>,
+}
+
+impl ReplCall<'_> {
+    /// The running plugin's name, which its state cell goes by.
+    fn plugin(&self) -> Result<String, Error> {
+        self.hook
+            .map(|hook| hook.plugin.clone())
+            .ok_or_else(|| Error::new(Reason::host(&RalFailure::Editor(EditorFailure::NoPlugin))))
+    }
 }
 
 impl Host for ReplCall<'_> {
@@ -233,9 +284,18 @@ impl Host for ReplCall<'_> {
                     )))
                 })?
                 .apply(op, &self.host.history.lock_ignore_poison()),
-            Enquiry::Plugin(manifest) => super::plugin::lock(&self.host.runtime)
-                .admit(manifest)
-                .map(|()| FOValue::Unit),
+            Enquiry::State => {
+                let plugin = self.plugin()?;
+                let cells = &self.host.plugins().cells;
+                let cell = cells.lock_ignore_poison().get(&plugin).cloned();
+                Ok(cell.encode())
+            }
+            Enquiry::SetState(value) => {
+                let plugin = self.plugin()?;
+                let cells = &self.host.plugins().cells;
+                cells.lock_ignore_poison().insert(plugin, value);
+                Ok(FOValue::Unit)
+            }
             Enquiry::Clipboard(ClipboardReq { text, osc52 }) => {
                 let whole = matches!(
                     self.host.clipboard.lock_ignore_poison().copy(&text, osc52),
@@ -314,7 +374,7 @@ mod tests {
     /// when it differs, and again after a render that did not fail.
     #[test]
     fn a_prompt_fault_prints_when_it_changes() {
-        let host = ReplHost::new(Arc::default());
+        let host = ReplHost::new();
         let boom = || Some("prompt: boom".to_string());
         assert_eq!(host.prompt_fault(boom()), boom());
         assert_eq!(host.prompt_fault(boom()), None);
@@ -327,29 +387,36 @@ mod tests {
     }
 
     #[test]
-    fn an_editor_op_outside_a_handler_is_refused() {
-        let host = ReplHost::new(Arc::default());
+    fn an_editor_op_or_state_outside_a_handler_is_refused() {
+        let host = ReplHost::new();
         let mut call = ReplCall {
             host: &host,
+            hook: None,
             editor: None,
         };
-        let req = Enquiry::Editor(crate::protocol::enquiry::EditorOp::Get).encode();
-        let err = call.enquire(req).expect_err("no context installed");
-        assert_eq!(
-            err.reason,
-            Reason::host(&RalFailure::Editor(EditorFailure::NoPluginContext))
-        );
+        for (request, failure) in [
+            (
+                Enquiry::Editor(crate::protocol::enquiry::EditorOp::Get),
+                EditorFailure::NoPluginContext,
+            ),
+            (Enquiry::State, EditorFailure::NoPlugin),
+            (Enquiry::SetState(FOValue::Unit), EditorFailure::NoPlugin),
+        ] {
+            let err = call.enquire(request.encode()).expect_err("no plugin");
+            assert_eq!(err.reason, Reason::host(&RalFailure::Editor(failure)));
+        }
     }
 
     /// The host searches: only what was asked for crosses to the engine.
     #[test]
     fn a_history_enquiry_is_answered_with_its_matches_alone() {
-        let host = ReplHost::new(Arc::default());
+        let host = ReplHost::new();
         for line in ["git a", "git b", "ls"] {
             host.history.lock_ignore_poison().record(line).unwrap();
         }
         let mut call = ReplCall {
             host: &host,
+            hook: None,
             editor: Some(PluginContext::default()),
         };
         let op = crate::protocol::enquiry::EditorOp::History {
@@ -358,48 +425,5 @@ mod tests {
         };
         let answer = call.enquire(Enquiry::Editor(op).encode()).unwrap();
         assert_eq!(answer, vec!["git b".to_owned()].encode());
-    }
-
-    #[test]
-    fn a_refused_plugin_leaves_the_admitted_ones() {
-        use crate::protocol::failure::{KeyNotationFailure, KeybindingFailure, PluginFailure};
-        use crate::protocol::manifest::{KeySpec, Manifest};
-        let host = ReplHost::new(Arc::default());
-        let admit = |name: &str, keys: &[&str]| {
-            let manifest = Manifest {
-                name: name.into(),
-                hooks: vec![],
-                keybindings: (keys.iter())
-                    .map(|key| KeySpec {
-                        key: (*key).into(),
-                        guard: ral_core::shell::runtime::Guard::Always,
-                    })
-                    .collect(),
-            };
-            let mut call = ReplCall {
-                host: &host,
-                editor: None,
-            };
-            call.enquire(Enquiry::Plugin(manifest).encode())
-                .map_err(|error| error.reason)
-        };
-        assert_eq!(admit("p", &[]), Ok(FOValue::Unit));
-        assert_eq!(
-            admit("p", &[]),
-            Err(Reason::host(&RalFailure::Plugin(
-                PluginFailure::AlreadyLoaded("p".into())
-            )))
-        );
-        assert_eq!(
-            admit("bad", &[""]),
-            Err(Reason::host(&RalFailure::Keybinding(
-                KeybindingFailure::Notation {
-                    key: String::new(),
-                    cause: KeyNotationFailure::Empty,
-                }
-            )))
-        );
-        let runtime = super::super::plugin::lock(&host.runtime);
-        assert_eq!(runtime.plugins.len(), 1);
     }
 }

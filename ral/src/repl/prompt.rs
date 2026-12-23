@@ -7,11 +7,10 @@
 
 use ral_core::carrier::Transport;
 use ral_core::errln;
-use ral_core::shell::runtime::{HookName, HookPayload};
+use ral_core::shell::runtime::{EventPayload, HookName};
 use std::sync::Arc;
 
 use super::host::{Outcome, ReplHost};
-use super::plugin::lock;
 use crate::protocol::PROMPT_HOOK;
 
 /// The prompt of an rc that sets none.  A failing prompt falls back to it
@@ -80,9 +79,8 @@ fn compose(t: &dyn Transport, host: &Arc<ReplHost>, rc_prompt: bool) -> (String,
     } else {
         DEFAULT_PROMPT.to_string()
     };
-    let plugins = lock(&host.runtime).with_hook(String::EVENT);
-    for name in plugins {
-        let hr = host.run_plugin_hook(t, &name, prompt.clone(), None, None);
+    for hook in host.plugins().on(String::EVENT) {
+        let hr = host.run_plugin_hook(t, hook, prompt.clone(), None, None);
         match hr.outcome {
             Outcome::Settled(text) => prompt = text,
             Outcome::Exited => {}

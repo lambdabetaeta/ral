@@ -55,9 +55,8 @@ pub struct Vocab {
     pub untagged: &'static str,
     /// Advice for a tag whose payload is the wrong type.
     pub payload: &'static str,
-    /// Tags whose payload is a vocabulary of its own, so a clash inside it is
-    /// worded by the row it met.
-    pub within: &'static [(&'static str, &'static Self)],
+    /// Tags whose payload words its own clash.
+    pub within: &'static [(&'static str, Reason)],
 }
 
 impl fmt::Debug for Vocab {
@@ -313,7 +312,8 @@ static RC: Table = Table {
             label: "plugins",
             holds: Holds::Each(
                 &manifest::MANIFEST,
-                "`[!{_p [:]}]` after `let [plugin: _p] = use 'p.ral'`",
+                "`let _shipped = use xdg:config/ral/plugins/shipped.ral` above the `return`, \
+                 then ``plugins: [!{$_shipped[zoxide] [:, key: alt-z]}]``",
             ),
             blank: Some("[]"),
             reason: None,
@@ -514,10 +514,10 @@ fn vocab_clash(
     vocab
         .within
         .iter()
-        .find_map(|&(tag, inner)| {
+        .find_map(|(tag, inner)| {
             let (inner_decl, inner_found) = u.variant_payload_at(declared, found, tag)?;
             let err = u.probe(|u| u.unify_ty(inner_decl, inner_found).err())?;
-            Some(vocab_clash(u, inner, inner_decl, inner_found, err))
+            Some(refine(u, inner, inner_decl, inner_found, err))
         })
         .unwrap_or_else(|| Box::new((*outer, Reason::Vocabulary(vocab))))
 }
@@ -649,7 +649,7 @@ mod tests {
     #[test]
     fn a_clash_with_a_total_table_is_worded_by_the_key_that_clashed() {
         use crate::ty::CompTy;
-        let (rc, limits, hooks) = (&super::RC, &super::LIMITS, &super::manifest::HOOKS);
+        let (rc, limits, hooks) = (&super::RC, &super::LIMITS, &super::manifest::ADDS);
 
         let missing = rc_clash(|b| {
             let partial = with_field(b, limits, "core-bytes", None);
@@ -672,7 +672,7 @@ mod tests {
                 })
                 .collect();
             let hooks = Ty::list(crate::ty::closed_variant(&tags));
-            let manifest = with_field(b, &super::manifest::MANIFEST, "hooks", Some(&hooks));
+            let manifest = with_field(b, &super::manifest::MANIFEST, "adds", Some(&hooks));
             with_field(b, rc, "plugins", Some(&Ty::list(manifest)))
         });
         assert!(
@@ -772,10 +772,7 @@ mod tests {
                 "$d",
             ),
             (
-                rc_source(&[(
-                    "plugins",
-                    "[[name: $d, handlers: [:], hooks: [], keybindings: []]]",
-                )]),
+                rc_source(&[("plugins", "[[name: $d, adds: []]]")]),
                 Value::string("p"),
                 (Value::int(5), ""),
                 "$d",
@@ -933,8 +930,8 @@ mod tests {
     #[test]
     fn a_plugins_value_that_is_no_list_is_worded_as_a_list() {
         let rc = |list: &str| format!("let p = [:]\n{}", rc_source(&[("plugins", list)]));
-        const LIST: &str = "write `[]` for none, or `[!{_p [:]}]` after `let";
-        const RECORD: &str = "`plugin manifest` is a record";
+        const LIST: &str = "`plugins: [!{$_shipped[zoxide] [:, key: alt-z]}]`";
+        const RECORD: &str = "`plugin` is a record";
         refuses(
             rc_file(),
             &[
@@ -958,19 +955,17 @@ mod tests {
             "{ |e| twice { return () } }",
             "{ |e| twice { return () }; return () }",
         );
-        for (blank, entry, sharers) in [
-            ("hooks: []", "`chpwd H", "an event's handlers"),
+        for (entry, sharers) in [
+            ("`chpwd H", "an event's handlers"),
             (
-                "keybindings: []",
-                "[key: alt-z, guard: `always, handler: H]",
+                "`key [key: alt-z, guard: `always, handler: H]",
                 "every listed binding",
             ),
         ] {
             let rc = |handlers: &[&str]| {
                 let manifest = |handler: &&str| {
-                    let written = format!("[{}]", entry.replace('H', handler));
-                    "[name: 'p', handlers: [:], hooks: [], keybindings: []]"
-                        .replace(blank, &blank.replace("[]", &written))
+                    let adds = entry.replace('H', handler);
+                    format!("[name: 'p', adds: [{adds}]]")
                 };
                 let manifests: Vec<_> = handlers.iter().map(manifest).collect();
                 let plugins = format!("[{}]", manifests.join(", "));

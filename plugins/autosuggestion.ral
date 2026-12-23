@@ -21,9 +21,4 @@ let _handler = { |_|
     }
 }
 
-let plugin = { |_| [
-    name: autosuggestion,
-    handlers: [:],
-    hooks: [`buffer-change $_handler],
-    keybindings: [],
-] }
+let plugin = { |_| [name: autosuggestion, adds: [`buffer-change $_handler]] }

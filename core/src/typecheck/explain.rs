@@ -663,23 +663,12 @@ fn option_field_hint(form: &str, key: &str) -> String {
     format!("{form} {key}: wrong value type")
 }
 
-/// The hint for `keybindings:`: a record where the list is wanted, a binding
-/// without its guard, else the key's.
-fn keybindings_hint(kind: &TypeErrorKind) -> String {
+/// The hint for a `` `key `` entry: a binding without its guard, else the whole.
+fn keybinding_hint(kind: &TypeErrorKind) -> String {
     if let Some(hint) = unit_grades_hint("the handlers of every listed binding", kind) {
         return hint;
     }
     match kind {
-        TypeErrorKind::TyMismatch { types }
-            if matches!(
-                types.root().map(|v| &types[v].shape),
-                [ValShape::List(_), ValShape::Record(_)]
-            ) =>
-        {
-            "`keybindings:` is a list of bindings: write \
-             ``[[key: …, guard: `always, handler: …]]``"
-                .into()
-        }
         TypeErrorKind::RowMissingField {
             label: Label::Field(label),
         } if label.as_ref() == "guard" => {
@@ -688,7 +677,7 @@ fn keybindings_hint(kind: &TypeErrorKind) -> String {
              cursor"
                 .into()
         }
-        _ => "a binding is ``[key: …, guard: `always, handler: { |press| … }]``, its \
+        _ => "a binding is `` `key [key: …, guard: `always, handler: { |press| … }] ``, its \
               handler taking the key press and returning `()`"
             .into(),
     }
@@ -735,7 +724,17 @@ fn declared_hint(table: &Table, kind: &TypeErrorKind) -> String {
         | TypeErrorKind::RowMissingField {
             label: Label::Field(label),
         } => label.as_ref(),
-        _ => return format!("`{}` is a record, {}", table.form, code(&spelling(table))),
+        _ => {
+            let record = format!("`{}` is a record, {}", table.form, code(&spelling(table)));
+            return match kind {
+                TypeErrorKind::TyMismatch { types }
+                    if matches!(types[types.root()[1]].shape, ValShape::Thunk(_)) =>
+                {
+                    format!("{record}; a function to one is applied to its arguments: `!{{$f …}}`")
+                }
+                _ => record,
+            };
+        }
     };
     let form = table.form;
     match table.keys.iter().find(|key| key.label == label) {
@@ -1016,7 +1015,7 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
                     return Some(hint);
                 }
             }
-            TypeErrorKind::CompTyMismatch { .. } if vocab.id == Vocabulary::HookEvent => {
+            TypeErrorKind::CompTyMismatch { .. } if vocab.id == Vocabulary::PluginAdds => {
                 return Some(
                     unit_grades_hint("an event's handlers, across every listed plugin,", kind)
                         .unwrap_or_else(|| vocab.payload.to_string()),
@@ -1325,7 +1324,7 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         ),
         Reason::OptionField { form, key } => Some(option_field_hint(form, key)),
         Reason::Collection(collection) => Some(collection_hint(*collection, kind)),
-        Reason::Keybindings => Some(keybindings_hint(kind)),
+        Reason::Keybinding => Some(keybinding_hint(kind)),
         Reason::Declared(table) => Some(declared_hint(table, kind)),
         Reason::Each {
             key,
@@ -1859,11 +1858,28 @@ impl TypeError {
         )
     }
 
+    /// What a declared table, or a list of them, was given in its place: what
+    /// was wanted and what was found, the types left unprinted.
+    fn table_mismatch(&self) -> Option<(String, &'static str)> {
+        let TypeErrorKind::TyMismatch { types } = &self.kind else {
+            return None;
+        };
+        let wanted = match self.reason {
+            Some(Reason::Each { table, .. }) => format!("a list of {}s", table.form),
+            Some(Reason::Declared(table)) => format!("the record `{}`", table.form),
+            _ => return None,
+        };
+        Some((wanted, describe(&types[types.root()[1]].shape)))
+    }
+
     /// The headline: the kind's own, or its vocabulary's when the failed
     /// constraint was against one, or the redirect's when a function met one.
     pub fn message(&self) -> String {
         if self.is_redirect_shape() {
             return "a redirect was applied to a function that still waits for arguments".into();
+        }
+        if let Some((wanted, found)) = self.table_mismatch() {
+            return format!("expected {wanted}, got {found}");
         }
         match (&self.kind, &self.reason) {
             (
@@ -1895,6 +1911,9 @@ impl TypeError {
     fn label(&self) -> String {
         if self.is_redirect_shape() {
             return "this still needs arguments".into();
+        }
+        if let Some((_, found)) = self.table_mismatch() {
+            return found.into();
         }
         // The unifier does not say which side was `()`, so these are true of either.
         match (&self.kind, &self.reason) {

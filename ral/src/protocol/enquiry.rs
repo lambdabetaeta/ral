@@ -1,4 +1,4 @@
-//! REPL editor, plugin installation and clipboard enquiries.
+//! REPL editor, plugin state and clipboard enquiries.
 
 use ral_core::authority::policy::{EditorVerb, Flag};
 use ral_core::data::FOValue;
@@ -7,7 +7,6 @@ use ral_core::fact::DecodeFailure;
 use ral_core::ty::{Ty, Typed, closed_record};
 use ral_core::{memoized_ty, record, variant};
 
-use super::manifest::Manifest;
 use super::rc::Keymap;
 
 /// One request to the host's editor context.
@@ -29,38 +28,7 @@ pub(crate) enum EditorOp {
         prefix: String,
         limit: Option<usize>,
     },
-    StateGet,
-    StateSet(FOValue),
     Parse,
-}
-
-/// A request an `_ed-*` builtin puts to the host, and the grant it needs.
-pub(crate) trait Gated: Into<Enquiry> {
-    fn flag(&self) -> Flag;
-}
-
-impl Gated for EditorOp {
-    fn flag(&self) -> Flag {
-        match self {
-            Self::Get | Self::History { .. } | Self::StateGet | Self::Parse => {
-                Flag::Editor(EditorVerb::Read)
-            }
-            Self::Set { .. }
-            | Self::SetLbuffer(_)
-            | Self::Insert(_)
-            | Self::Push
-            | Self::Accept
-            | Self::Ghost(_)
-            | Self::Highlight(_)
-            | Self::StateSet(_) => Flag::Editor(EditorVerb::Write),
-        }
-    }
-}
-
-impl Gated for ClipboardReq {
-    fn flag(&self) -> Flag {
-        Flag::Editor(EditorVerb::Write)
-    }
 }
 
 /// A span as a plugin asked for it: `start`/`end` floored at zero, clamped by
@@ -131,8 +99,24 @@ record!(ClipboardReq {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Enquiry {
     Editor(EditorOp),
-    Plugin(Manifest),
+    /// The running plugin's state cell: read, then written.
+    State,
+    SetState(FOValue),
     Clipboard(ClipboardReq),
+}
+
+impl Enquiry {
+    /// The grant the builtin putting it needs.
+    pub(crate) fn flag(&self) -> Flag {
+        let verb = match self {
+            Self::State
+            | Self::Editor(EditorOp::Get | EditorOp::History { .. } | EditorOp::Parse) => {
+                EditorVerb::Read
+            }
+            Self::Editor(_) | Self::SetState(_) | Self::Clipboard(_) => EditorVerb::Write,
+        };
+        Flag::Editor(verb)
+    }
 }
 
 impl From<EditorOp> for Enquiry {
@@ -157,14 +141,13 @@ variant!(EditorOp {
     Ghost(String): "ghost",
     Highlight(Vec<HighlightReq>): "highlight",
     History { prefix: "prefix", limit: "limit" }: "history",
-    StateGet: "state-get",
-    StateSet(FOValue): "state-set",
     Parse: "parse",
 });
 
 variant!(Enquiry {
     Editor(EditorOp): "repl-editor",
-    Plugin(Manifest): "repl-plugin",
+    State: "repl-state",
+    SetState(FOValue): "repl-set-state",
     Clipboard(ClipboardReq): "repl-clipboard",
 });
 
@@ -187,16 +170,12 @@ mod tests {
                 end: 2,
                 style: "command".into(),
             }])),
-            Enquiry::Editor(EditorOp::StateSet(FOValue::Unit)),
-            Enquiry::Editor(EditorOp::StateSet(FOValue::Int { value: 3 })),
+            Enquiry::State,
+            Enquiry::SetState(FOValue::Unit),
+            Enquiry::SetState(FOValue::Int { value: 3 }),
             Enquiry::Clipboard(ClipboardReq {
                 text: "hi".into(),
                 osc52: true,
-            }),
-            Enquiry::Plugin(Manifest {
-                name: "p".into(),
-                hooks: vec![],
-                keybindings: vec![],
             }),
         ] {
             assert_eq!(Enquiry::decode(&request.clone().encode()), Ok(request));
@@ -220,8 +199,8 @@ mod tests {
     #[test]
     fn only_the_state_cell_takes_unit() {
         for payload in [None, Some(FOValue::Unit)] {
-            let state = EditorOp::decode(&tag("state-set", payload.clone()));
-            assert_eq!(state, Ok(EditorOp::StateSet(FOValue::Unit)));
+            let state = Enquiry::decode(&tag("repl-set-state", payload.clone()));
+            assert_eq!(state, Ok(Enquiry::SetState(FOValue::Unit)));
             for label in ["set", "set-lbuffer", "insert", "ghost", "highlight"] {
                 assert_eq!(
                     EditorOp::decode(&tag(label, payload.clone())),

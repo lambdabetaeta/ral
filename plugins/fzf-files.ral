@@ -10,9 +10,7 @@ let [pick: _pick, var: _var] = use 'lib/fzf.ral'
 
 let plugin = { |options| [
     name: fzf-files,
-    handlers: [:],
-    hooks: [],
-    keybindings: [[key: !{get $options key ctrl-t}, guard: `always, handler: { |_|
+    adds: [`key [key: !{get $options key ctrl-t}, guard: `always, handler: { |_|
         _pick '--reverse --walker=file,dir,follow,hidden --scheme=path' "!{_var FZF_CTRL_T_OPTS ''} -m" `walk !{_var FZF_CTRL_T_COMMAND ''} [] { |ps|
             _ed-insert "!{intercalate ' ' !{map $ral-quote $ps}} "
         }

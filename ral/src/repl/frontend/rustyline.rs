@@ -81,7 +81,7 @@ impl RustylineFrontend {
         // Plugins install at boot, before any frontend exists, so their keys
         // bind once.
         let pressed = Arc::default();
-        keys::bind(&mut rl, &host.runtime, &pressed);
+        keys::bind(&mut rl, &host, &pressed);
         rl.set_helper(Some(RalHelper::new(engine.clone(), host.clone(), terminal)));
         for entry in host.history.lock_ignore_poison().entries() {
             rl.add_history_entry(entry)?;

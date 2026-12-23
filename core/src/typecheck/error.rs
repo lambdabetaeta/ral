@@ -68,8 +68,8 @@ pub enum Reason {
     HandlerParams(Standing),
     /// A map key's value against the map it declares.
     Collection(Collection),
-    /// `keybindings:` against its list of bindings; a list, so no `Collection`.
-    Keybindings,
+    /// A plugin's `` `key `` entry against its binding.
+    Keybinding,
     /// Held to a total table's record type; only a clash of its label set is
     /// worded here (`table_clash`).
     Declared(&'static Table),

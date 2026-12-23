@@ -101,7 +101,7 @@ fn a_long_list_is_cut_off_asks_nothing_and_leaves_signals_heard() {
 
 /// A plugin whose `event` hook runs `body`.
 fn hook(event: &str, body: &str) -> String {
-    format!("[[name: p, handlers: [:], hooks: [`{event} {{ |_| {body} }}], keybindings: []]]")
+    format!("[[name: p, adds: [`{event} {{ |_| {body} }}]]]")
 }
 
 const THREE: &str = "let h = watch 'k' { echo one; echo two; echo three }; await $h";

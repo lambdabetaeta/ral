@@ -119,12 +119,11 @@ pub struct PluginOutputs {
 }
 
 /// The editor context of one plugin hook's dispatch: the live buffer, what
-/// the handler may read, what it produced, and the plugin's state cell.
+/// the handler may read, and what it produced.
 #[derive(Debug, Clone, Default)]
 pub struct PluginContext {
     pub editor_state: EditorState,
     pub outputs: PluginOutputs,
-    pub state_cell: Option<FOValue>,
 }
 
 /// Split `text` at a character-offset `cursor` into the substrings left and
@@ -164,7 +163,6 @@ impl PluginContext {
             EditorOp::History { prefix, limit } => {
                 return Ok(history.matching(&prefix, limit).encode());
             }
-            EditorOp::StateGet => return Ok(self.state_cell.clone().encode()),
             EditorOp::Parse => {
                 return Ok(parse_at(&st.text, st.cursor).unwrap_or_default().encode());
             }
@@ -202,7 +200,6 @@ impl PluginContext {
                     })
                     .collect::<Result<_, Error>>()?;
             }
-            EditorOp::StateSet(v) => self.state_cell = Some(v),
         }
         st.cursor = st.cursor.min(st.text.chars().count());
         Ok(FOValue::Unit)

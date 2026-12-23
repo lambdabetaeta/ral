@@ -9,7 +9,6 @@ use ral_core::source::{SourceFile, SourceOrigin};
 use ral_core::{Shell, Value, View, io::terminal};
 use std::path::Path;
 
-use super::super::install;
 use super::super::report_failed_load;
 use super::{RcPlan, rc};
 use crate::protocol::rc::RcSettings;
@@ -72,18 +71,15 @@ fn apply_rc(
     let View::Map(pairs) = rc.view() else {
         unreachable!("the rc's type is a record (SPEC §15.3)")
     };
-    let plan =
+    let mut plan =
         RcPlan::decode(pairs).map_err(|msg| Stop::Failed(format!("{}: {msg}", shown(path))))?;
     let Some(View::List(manifests)) = pairs.get("plugins").map(Value::view) else {
         unreachable!("the rc's type holds a list of manifests (SPEC §15.3)")
     };
-    let plugins = install::vet(manifests, &plan.handlers, shell)
+    plan.add_plugins(manifests, shell)
         .map_err(|e| Stop::Refused(Box::new(e.into()), NOT_APPLIED))?;
-    plan.apply(scope, plugins, mooring, shell)
-        .map_err(|b| match b {
-            Break::Escape(Escape::Exit(code)) => Stop::Exit(code),
-            halt => Stop::Failed(format!("{}: {halt}", shown(path))),
-        })
+    plan.apply(scope, shell)
+        .map_err(|e| Stop::Failed(format!("{}: {e}", shown(path))))
 }
 
 /// Run the rc against the live session and the rc's type, its `let`s
@@ -138,7 +134,7 @@ mod tests {
         let held = [
             shell.scope_lookup("rc-began").is_some(),
             shell.has_hook(&HookName::session(STARTUP_HOOK)),
-            shell.has_hook(&HookName::plugin("p", "chpwd")),
+            shell.has_hook(&HookName::plugin("p", "chpwd", 0)),
         ];
         (outcome, held)
     }
@@ -154,8 +150,8 @@ mod tests {
     /// manifest, an rc commits nothing.
     #[test]
     fn a_refused_rc_commits_no_let_setting_or_plugin() {
-        let hook = "`chpwd { |_e| return () }";
-        let twice = format!("[[name: p, handlers: [:], hooks: [{hook}, {hook}], keybindings: []]]");
+        let unkeyed = "[[name: p, adds: [`chpwd { |_| return () }, \
+                       `key [key: shift-a, guard: `always, handler: { |_| return () }]]]]";
         let purple = "[value-prefix: `inherit, value-color: `set 'purple']";
         for (src, as_expected) in [
             (
@@ -176,7 +172,7 @@ mod tests {
                 rc_with("", &[("theme", purple)]),
                 |stop| matches!(stop, Stop::Failed(why) if why.contains("value-color")),
             ),
-            (rc_with("", &[("plugins", &twice)]), |stop| {
+            (rc_with("", &[("plugins", unkeyed)]), |stop| {
                 matches!(stop, Stop::Refused(_, NOT_APPLIED))
             }),
         ] {

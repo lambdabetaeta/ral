@@ -62,7 +62,7 @@ fn a_name_a_paste_and_a_recalled_line_send_no_hidden_character() {
 fn without_colour_no_colour_is_sent_and_hidden_characters_stay_out() {
     let dir = TempDir::new().unwrap();
     remember(&dir, "echo r\x1bQs\u{9b}t\u{202e}u");
-    let plugin = "[[name: p, handlers: [:], keybindings: [], hooks: [`buffer-change { |_| \
+    let plugin = "[[name: p, adds: [`buffer-change { |_| \
                   _ed-ghost 'GHOST'; _ed-highlight [[start: 0, end: 4, style: 'comment']] }]]]";
     let rc = rc_source(&[("prompt", "`set { \"\\e[31mP> \" }"), ("plugins", plugin)]);
     let mut session = session_with(&dir, 80, &rc, &[("NO_COLOR", "1")]);

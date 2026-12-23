@@ -142,7 +142,7 @@ pub enum Vocabulary {
     Editor,
     Shell,
     Setting,
-    HookEvent,
+    PluginAdds,
 }
 label!(Vocabulary);
 
@@ -616,7 +616,7 @@ impl Vocabulary {
             Self::Gpu => "GPU mode",
             Self::Editor | Self::Shell => "verb",
             Self::Setting => "setting",
-            Self::HookEvent => "hook event",
+            Self::PluginAdds => "plugin entry",
         }
     }
 
@@ -649,7 +649,7 @@ impl Vocabulary {
             | Self::Editor
             | Self::Shell
             | Self::Setting
-            | Self::HookEvent => None,
+            | Self::PluginAdds => None,
         }
     }
 }

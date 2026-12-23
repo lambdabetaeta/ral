@@ -117,7 +117,7 @@ pub(crate) static EXEC_TARGET: Vocab = Vocab {
     row: exec_target_row,
     untagged: "an exec target is tagged: write `` `name git `` for a command found on the PATH, or a place such as `` `absolute /bin/sh `` or `` `cwd tools/build ``",
     payload: "`` `name `` takes a command name and a place takes a path: `` `name git ``, `` `cwd tools/build ``; `` `dir `` takes a place or a selector with no payload of its own",
-    within: &[("dir", &DIR_TARGET)],
+    within: &[("dir", Reason::Vocabulary(&DIR_TARGET))],
 };
 
 pub(crate) static DIR_TARGET: Vocab = Vocab {
@@ -183,11 +183,8 @@ fn dir_target_row(b: &mut Binders) -> Tags {
 fn exec_target_row(b: &mut Binders) -> Tags {
     let name = ("name".to_string(), Ty::string());
     let paths = written_path_row(b);
-    let nested = EXEC_TARGET
-        .within
-        .iter()
-        .map(|&(tag, v)| (tag.to_string(), v.ty(b)));
-    std::iter::once(name).chain(paths).chain(nested).collect()
+    let dir = ("dir".to_string(), DIR_TARGET.ty(b));
+    std::iter::once(name).chain(paths).chain([dir]).collect()
 }
 
 fn net(b: &mut Binders) -> Ty {

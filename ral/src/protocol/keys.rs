@@ -45,8 +45,8 @@ pub(crate) const CTRL_X: KeyChord = ctrl('x');
 /// notation := chord (' '+ chord)*
 /// chord    := (modifier '-')* key        each modifier at most once, any order
 /// modifier := ctrl | alt | shift
-/// key      := one character | f1…f12 | tab | enter | escape | up | down
-///           | left | right | home | end | delete | backspace
+/// key      := one character | f1…f12 | space | tab | enter | escape | up
+///           | down | left | right | home | end | delete | backspace
 /// ```
 ///
 /// A modifier is stripped only while something follows its dash, so `ctrl--`
@@ -58,6 +58,7 @@ pub(crate) const CTRL_X: KeyChord = ctrl('x');
 pub(crate) fn parse_key_notation(key: &str) -> Result<Vec<KeyChord>, KeyNotationFailure> {
     const MODIFIERS: [&str; 3] = ["ctrl", "alt", "shift"];
     const NAMED: &[(&str, KeyName)] = &[
+        ("space", KeyName::Char(' ')),
         ("tab", KeyName::Tab),
         ("enter", KeyName::Enter),
         ("escape", KeyName::Escape),
@@ -258,6 +259,7 @@ mod tests {
             ("ctrl-alt-x", Char('x'), true, true, false),
             ("alt-ctrl-x", Char('x'), true, true, false),
             ("ctrl--", Char('-'), true, false, false),
+            ("space", Char(' '), false, false, false),
         ] {
             let chord = KeyChord {
                 name,

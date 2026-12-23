@@ -38,10 +38,10 @@ fn vocab_at(path: &[Projection]) -> Option<&'static Vocab> {
 
 /// The vocabulary a member's payload is in, for the members that have one.
 fn within(vocab: &'static Vocab, tag: &str) -> Option<&'static Vocab> {
-    vocab
-        .within
-        .iter()
-        .find_map(|&(label, inner)| (label == tag).then_some(inner))
+    vocab.within.iter().find_map(|(label, inner)| match inner {
+        Clash::Vocabulary(own) if *label == tag => Some(*own),
+        _ => None,
+    })
 }
 
 /// What a grant author is told beyond the cause: the vocabulary's advice for

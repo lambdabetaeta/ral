@@ -10,13 +10,12 @@ use ral_core::carrier::Transport;
 use ral_core::data::FOValue;
 use ral_core::data::print::{PrintParams, pretty_print};
 use ral_core::protocol::{Ending, Ran, Report, Run};
-use ral_core::shell::runtime::{Chpwd, HookPayload, PostExec, PreExec};
+use ral_core::shell::runtime::{Chpwd, EventPayload, PostExec, PreExec};
 use ral_core::source::SourceOrigin;
 use ral_core::{err, errln, outln};
 use std::sync::Arc;
 
 use super::host::{Outcome, ReplHost};
-use super::plugin::lock;
 use crate::protocol::rc::OutputTheme;
 
 pub(super) enum Step {
@@ -64,10 +63,9 @@ pub(crate) fn line_run(src: &str) -> Run {
 }
 
 /// Fire `payload`'s lifecycle event on every plugin that registers it.
-fn fire<P: HookPayload + Clone>(t: &dyn Transport, host: &Arc<ReplHost>, payload: &P) {
-    let names = lock(&host.runtime).with_hook(P::EVENT);
-    for name in names {
-        let hr = host.run_plugin_hook(t, &name, payload.clone(), None, None);
+fn fire<P: EventPayload + Clone>(t: &dyn Transport, host: &Arc<ReplHost>, payload: &P) {
+    for hook in host.plugins().on(P::EVENT) {
+        let hr = host.run_plugin_hook(t, hook, payload.clone(), None, None);
         // Printed, not deferred: a lifecycle hook runs with the terminal
         // already stable, and a deferred message would wait for a next prompt
         // the last command before exit never reaches.
@@ -83,10 +81,9 @@ fn fire<P: HookPayload + Clone>(t: &dyn Transport, host: &Arc<ReplHost>, payload
 /// the line to run.  A fault is reported and passed over, so a faulty hook
 /// cannot stop every line.
 fn pre_exec(t: &dyn Transport, host: &Arc<ReplHost>, src: String) -> String {
-    let names = lock(&host.runtime).with_hook(PreExec::EVENT);
-    names.into_iter().fold(src, |src, name| {
+    host.plugins().on(PreExec::EVENT).fold(src, |src, hook| {
         match host
-            .run_plugin_hook(t, &name, PreExec { src: src.clone() }, None, None)
+            .run_plugin_hook(t, hook, PreExec { src: src.clone() }, None, None)
             .outcome
         {
             Outcome::Settled(line) => line,
@@ -114,7 +111,7 @@ pub(super) fn step(
     let src = pre_exec(t, host, trimmed.to_owned());
     let before = t.cwd().ok().flatten();
 
-    let (report, _) = host.dispatch(t, line_run(&src), None);
+    let report = host.dispatch(t, line_run(&src), None).0;
     let report = match report {
         Ok(report) => report,
         Err(cause) => {
@@ -217,6 +214,33 @@ mod tests {
             recorded(&[refuse, post], "record never"),
             [Value::string("fail 'no'"), Value::int(1)]
         );
+    }
+
+    /// Two handlers of one plugin for one event both run, in the order listed.
+    #[test]
+    fn two_handlers_of_one_event_run_in_order() {
+        let first = ("p", HookEvent::PostExec, "{ |_| record first }");
+        let second = ("p", HookEvent::PostExec, "{ |_| record second }");
+        assert_eq!(
+            recorded(&[first, second], "return ()"),
+            [Value::string("first"), Value::string("second")]
+        );
+    }
+
+    /// `_ed-state` is the plugin's in any of its hooks, and lasts the session.
+    #[test]
+    fn a_state_cell_keeps_its_value_from_one_chpwd_to_the_next() {
+        let (t, host, sink) = dressed(&[(
+            "p",
+            HookEvent::Chpwd,
+            "{ |_| record !{_ed-state 0 { |n| return $[$n + 1] }} }",
+        )]);
+        let dir = tempfile::tempdir().unwrap();
+        let there = ral_core::path::shown(dir.path());
+        let there = ral_core::syntax::quote_word(&there);
+        run(&format!("cd {there}"), &t, &host);
+        run("cd /", &t, &host);
+        assert_eq!(*sink.lock().unwrap(), [Value::int(1), Value::int(2)]);
     }
 
     /// Each `pre-exec` hook sees the line the one before it returned, and one

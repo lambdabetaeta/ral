@@ -1,6 +1,7 @@
 //! What the rc settles for a front-end: its knobs, its keymap, its output
 //! theme.
 
+use super::plugin::PluginHook;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::fact::{DecodeCause, DecodeFailure, Expected, Found};
@@ -8,9 +9,9 @@ use ral_core::io::ansi::YELLOW;
 use ral_core::record;
 use ral_core::ty::{Ty, Typed};
 
-/// What the rc settles for the host: its frontend knobs, its output theme,
-/// and whether it registered a `prompt` and a `startup` block for the host to
-/// dispatch.  Everything else the rc configures lands on the engine's shell.
+/// What the rc settles for the host: its frontend knobs, its output theme, its
+/// plugins' hooks, and whether it registered a `prompt` and a `startup` block
+/// for the host to dispatch.  Everything else the rc configures lands on the engine's shell.
 #[derive(Clone, Default)]
 pub(crate) struct RcSettings {
     pub(crate) edit_mode: Keymap,
@@ -19,6 +20,7 @@ pub(crate) struct RcSettings {
     pub(crate) theme: OutputTheme,
     pub(crate) prompt: bool,
     pub(crate) startup: bool,
+    pub(crate) plugins: Vec<PluginHook>,
 }
 
 record!(typed RcSettings {
@@ -28,6 +30,7 @@ record!(typed RcSettings {
     theme: "theme",
     prompt: "prompt",
     startup: "startup",
+    plugins: "plugins",
 });
 
 /// Which interactive surface the REPL presents, chosen by the `--surface`

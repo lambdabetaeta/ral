@@ -72,9 +72,7 @@ let plugin = { |options|
     let suffix = intercalate '' [!{re-replace-all '[.^$*+?()\[\]{}|\\]' '\$0' $trigger}, '$']
     [
         name: fzf-completion,
-        handlers: [:],
-        hooks: [],
-        keybindings: [[
+        adds: [`key [
             key: tab,
             guard: `when !{intercalate '' ['\S\s+\S*', $suffix]},
             handler: { |_|

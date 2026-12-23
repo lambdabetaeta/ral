@@ -42,7 +42,7 @@ fn a_termination_during_a_hook_under_reverse_search_ends_the_session() {
     let dir = TempDir::new().unwrap();
     std::fs::create_dir(dir.path().join("ral")).unwrap();
     std::fs::write(dir.path().join("ral/history"), "\necho remembered").unwrap();
-    let plugin = "[[name: p, handlers: [:], keybindings: [], hooks: [`buffer-change { |_| \
+    let plugin = "[[name: p, adds: [`buffer-change { |_| \
                   to-string ran > ran; sleep 0.08 }]]]";
     let rc = rc_source(&[("prompt", "`set { 'P> ' }"), ("plugins", plugin)]);
     let mut session = session(&dir, 80, &rc);

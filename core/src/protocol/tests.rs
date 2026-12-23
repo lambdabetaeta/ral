@@ -50,7 +50,7 @@ fn frames() -> Vec<Frame> {
         origin: Origin::Child(Marshalled(b"not read here".to_vec().into())),
     };
     let hook = Program::Hook {
-        name: HookName::plugin("plugin", "hook"),
+        name: HookName::plugin("plugin", "hook", 0),
         args: vec![FOValue::Int { value: 1 }],
     };
     let run = Run {

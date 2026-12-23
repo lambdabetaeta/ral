@@ -4,8 +4,8 @@
 //! type checker sees the actual return type, arity is fixed per op, and the
 //! `_` prefix hides them from `help`.  Each is a thin engine-side wrapper: it
 //! keeps its capability and argument checks, and puts the rest to the host
-//! as a `` `repl-editor `` enquiry, which the host answers only while an
-//! editor context is installed for the dispatch — inside a plugin handler.
+//! as an enquiry.  An editor operation is answered only while an editor context
+//! is installed for the dispatch, the state cell only inside a plugin's hook.
 
 use ral_core::authority::policy::{EditorVerb, Flag};
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
@@ -26,18 +26,24 @@ use ral_core::{Shell, Value, View};
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use crate::protocol::enquiry::{ClipboardReq, EditorOp, EditorSnapshot, Gated, HighlightReq};
+use crate::protocol::enquiry::{ClipboardReq, EditorOp, EditorSnapshot, Enquiry, HighlightReq};
 
 /// Put `op` to the host, which `name` may do under `op`'s grant only.
-fn ask(shell: &Shell, mooring: &Mooring, name: &str, op: impl Gated) -> Settled<Value> {
+fn ask(shell: &Shell, mooring: &Mooring, name: &str, op: impl Into<Enquiry>) -> Settled<Value> {
     answer::<FOValue>(shell, mooring, name, op).map(Value::from)
 }
 
 /// `op`'s answer, decoded as a `T`.
-fn answer<T: Datum>(shell: &Shell, mooring: &Mooring, name: &str, op: impl Gated) -> Settled<T> {
-    shell.check(op.flag(), name)?;
+fn answer<T: Datum>(
+    shell: &Shell,
+    mooring: &Mooring,
+    name: &str,
+    op: impl Into<Enquiry>,
+) -> Settled<T> {
+    let request = op.into();
+    shell.check(request.flag(), name)?;
     Ok(
-        T::decode(&shell.enquire(mooring, op.into().encode())?).map_err(|cause| {
+        T::decode(&shell.enquire(mooring, request.encode())?).map_err(|cause| {
             Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
                 kind: ProtocolData::Answer,
                 operation: name.into(),
@@ -367,8 +373,7 @@ pub fn builtin_ed_state(
 ) -> Settled<Value> {
     // Write is checked before the updater runs, not after it.
     shell.check(Flag::Editor(EditorVerb::Write), "_ed-state")?;
-    let current = match answer::<Option<FOValue>>(shell, mooring, "_ed-state", EditorOp::StateGet)?
-    {
+    let current = match answer::<Option<FOValue>>(shell, mooring, "_ed-state", Enquiry::State)? {
         Some(stored) => {
             let stored = Value::from(stored);
             // The cell outlives each run, so what it holds was decided by
@@ -384,7 +389,7 @@ pub fn builtin_ed_state(
         Error::invalid("_ed-state", InvalidCause::NonData(e))
             .with_hint("the plugin's persistent state cell holds only data")
     })?;
-    ask(shell, mooring, "_ed-state", EditorOp::StateSet(data))?;
+    ask(shell, mooring, "_ed-state", Enquiry::SetState(data))?;
     Ok(new_val)
 }
 
@@ -557,7 +562,6 @@ pub static ED_BUILTINS: &[BuiltinEntry] = &ED_BUILTINS_ARR;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::enquiry::Enquiry;
     use crate::repl::line_run;
     use crate::testkit::eval;
     use ral_core::fact::{AdmissionCause, AdmissionFailure, Found, StateFailure};
@@ -602,7 +606,7 @@ mod tests {
         fn enquire(&self, request: FOValue, _: &Scope) -> Settled<FOValue> {
             self.asked.set(self.asked.get() + 1);
             match Enquiry::decode(&request) {
-                Ok(Enquiry::Editor(EditorOp::StateSet(_))) => Ok(FOValue::Unit),
+                Ok(Enquiry::SetState(_)) => Ok(FOValue::Unit),
                 _ => self.answer.clone(),
             }
         }

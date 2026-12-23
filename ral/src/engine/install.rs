@@ -1,376 +1,197 @@
-//! The plugin installer: the rc's manifests judged, then committed.
+//! The plugin installer: the rc's manifests judged into its plan.
 //!
 //! A manifest is an element of the rc's `plugins:` list, of the manifest's
-//! type (SPEC §15.5). It parses into the first-order [`Manifest`] the host is
-//! told, plus the closures the installer vets and commits itself.
-//!
-//! [`vet`] makes every fallible judgement of every manifest, reading the
-//! shell only, before the rc commits anything.  [`commit`] then tells the
-//! host of each plugin and commits its hooks and handlers, none of which can
-//! fail on the session.  Committed plugins live for the session.
+//! type (SPEC §15.5), so only what the type cannot say is judged here.
 
 use ral_core::data::FOValue;
-use ral_core::data::datum::Datum as _;
+use ral_core::data::datum::{Datum as _, UnsignedInt};
 use ral_core::error::Error;
 use ral_core::fact::{Reason, StateFailure};
-use ral_core::shell::runtime::{
-    Break, DefaultPolicy, Guard, HandlerEntry, Hook, HookEvent, HookName, HookSig, Mooring, Settled,
-};
-use ral_core::{ListRef, RegisterError, Shell, Value, View};
+use ral_core::shell::runtime::{DefaultPolicy, Guard, HandlerEntry, Hook, HookEvent, HookSig};
+use ral_core::{ListRef, MapRef, RegisterError, Shell, Value, View};
 
-use super::report_failed_load;
-use crate::protocol::enquiry::Enquiry;
-use crate::protocol::failure::PluginFailure;
-use crate::protocol::manifest::{KeySpec, Manifest, keybinding_refusal, refusal};
+use super::rc::RcPlan;
+use crate::protocol::plugin::{KeySpec, PluginHook, Trigger, keybinding_refusal};
 
 /// Why a manifest's shape needs no check here.
 const TYPED: &str = "the rc's type holds every manifest (SPEC §15.5)";
 
-/// A manifest's handlers, unvetted: its hooks' and its keybindings' in the
-/// order of [`Manifest::hooks`] and [`Manifest::keybindings`], then its named
-/// handlers.
-type Closures = (Vec<Value>, Vec<Value>, Vec<(String, Value)>);
-
-/// Split a manifest into the first-order part the host is told and its
-/// closures, refusing an event listed twice and an ill-formed keybinding.
-fn parse(value: &Value) -> Result<(Manifest, Closures), Error> {
-    let View::Map(fields) = value.view() else {
-        unreachable!("{TYPED}")
-    };
-    let field = |label| fields.get(label).unwrap_or_else(|| unreachable!("{TYPED}"));
-    let View::String(name) = field("name").view() else {
-        unreachable!("{TYPED}")
-    };
-    let name = name.to_string();
-    let (hooks, hook_closures) = parse_hooks(&name, field("hooks"))?;
-    let (keybindings, keybinding_closures) = parse_keybindings(field("keybindings"))
-        .map_err(|e| e.with_context(format!("plugin '{name}'")))?;
-    let View::Map(handlers) = field("handlers").view() else {
-        unreachable!("{TYPED}")
-    };
-    let handlers = handlers
-        .iter()
-        .map(|(handler, value)| (handler.to_owned(), value.clone()))
-        .collect();
-    let manifest = Manifest {
-        name,
-        hooks,
-        keybindings,
-    };
-    Ok((manifest, (hook_closures, keybinding_closures, handlers)))
-}
-
-/// Each `` `event handler `` of `hooks:`, an event at most once.
-fn parse_hooks(plugin: &str, hooks: &Value) -> Result<(Vec<HookEvent>, Vec<Value>), Error> {
-    let View::List(hooks) = hooks.view() else {
-        unreachable!("{TYPED}")
-    };
-    hooks.iter().try_fold(
-        (Vec::new(), Vec::new()),
-        |(mut events, mut closures), hook| {
-            let View::Variant { label, payload } = hook.view() else {
+impl RcPlan {
+    /// Add what `manifests` list to the plan, in list order, reading `shell`
+    /// only.  A refusal names its plugin.
+    pub(crate) fn add_plugins(
+        &mut self,
+        manifests: ListRef<'_>,
+        shell: &Shell,
+    ) -> Result<(), Error> {
+        for manifest in manifests.iter() {
+            let View::Map(manifest) = manifest.view() else {
                 unreachable!("{TYPED}")
             };
-            let event = label
-                .as_ref()
-                .parse::<HookEvent>()
-                .unwrap_or_else(|_| unreachable!("{TYPED}"));
-            if events.contains(&event) {
-                return Err(refusal(PluginFailure::RepeatedHook {
-                    plugin: plugin.into(),
-                    event: <&str>::from(event).into(),
-                }));
+            let plugin = text(manifest, "name");
+            let View::List(adds) = field(manifest, "adds").view() else {
+                unreachable!("{TYPED}")
+            };
+            for entry in adds.iter() {
+                self.add(&plugin, entry, shell)
+                    .map_err(|e| e.with_context(format!("plugin '{plugin}'")))?;
             }
-            events.push(event);
-            closures.push(payload.clone());
-            Ok((events, closures))
-        },
-    )
+        }
+        Ok(())
+    }
+
+    /// One tagged entry of `plugin`'s `adds:`.
+    fn add(&mut self, plugin: &str, entry: &Value, shell: &Shell) -> Result<(), Error> {
+        let View::Variant { label, payload } = entry.view() else {
+            unreachable!("{TYPED}")
+        };
+        let (on, handler, policy) = match (label.as_ref(), payload.view()) {
+            ("handlers", View::Map(handlers)) => {
+                return handlers
+                    .iter()
+                    .try_for_each(|(name, handler)| self.handle(name, handler, shell));
+            }
+            ("key", View::Map(binding)) => {
+                let spec = KeySpec {
+                    key: text(binding, "key"),
+                    guard: FOValue::try_from(field(binding, "guard"))
+                        .ok()
+                        .and_then(|data| Guard::decode(&data).ok())
+                        .unwrap_or_else(|| unreachable!("{TYPED}")),
+                };
+                spec.bind().map_err(keybinding_refusal)?;
+                let handler = field(binding, "handler");
+                (Trigger::Key(spec), handler, DefaultPolicy::leased())
+            }
+            (event, _) => {
+                let event = event
+                    .parse::<HookEvent>()
+                    .unwrap_or_else(|_| unreachable!("{TYPED}"));
+                (Trigger::Event(event), payload, event_policy(event))
+            }
+        };
+        let hook = PluginHook {
+            plugin: plugin.into(),
+            at: UnsignedInt(self.settings.plugins.len() as u64),
+            on,
+        };
+        let name = hook.name();
+        let sig = HookSig::Hook {
+            kind: label.to_string(),
+        };
+        let vetted =
+            Hook::vet(&name, handler.clone(), sig, policy).map_err(RegisterError::into_error)?;
+        self.hooks.push((name, vetted));
+        self.settings.plugins.push(hook);
+        Ok(())
+    }
+
+    /// Take the command handler `name`, which nothing else may define.
+    fn handle(&mut self, name: &str, handler: &Value, shell: &Shell) -> Result<(), Error> {
+        if shell.has_handler(name) || self.handlers.iter().any(|entry| entry.name == name) {
+            return Err(Error::new(Reason::State(Box::new(
+                StateFailure::HandlerConflict(name.into()),
+            ))));
+        }
+        let entry = HandlerEntry::vet(name.into(), handler.clone())
+            .map_err(|e| e.with_context(format!("handler '{name}'")))?;
+        self.handlers.push(entry);
+        Ok(())
+    }
 }
 
-/// Each binding of `keybindings:`, its key and guard bound as the host will.
-fn parse_keybindings(entries: &Value) -> Result<(Vec<KeySpec>, Vec<Value>), Error> {
-    let View::List(entries) = entries.view() else {
+fn field<'a>(record: MapRef<'a>, label: &str) -> &'a Value {
+    record.get(label).unwrap_or_else(|| unreachable!("{TYPED}"))
+}
+
+fn text(record: MapRef<'_>, label: &str) -> String {
+    let View::String(text) = field(record, label).view() else {
         unreachable!("{TYPED}")
     };
-    entries
-        .iter()
-        .map(|entry| {
-            let View::Map(entry) = entry.view() else {
-                unreachable!("{TYPED}")
-            };
-            let field = |label| entry.get(label).unwrap_or_else(|| unreachable!("{TYPED}"));
-            let View::String(key) = field("key").view() else {
-                unreachable!("{TYPED}")
-            };
-            let guard = FOValue::try_from(field("guard"))
-                .ok()
-                .and_then(|data| Guard::decode(&data).ok())
-                .unwrap_or_else(|| unreachable!("{TYPED}"));
-            let spec = KeySpec {
-                key: key.to_string(),
-                guard,
-            };
-            spec.bind().map_err(keybinding_refusal)?;
-            Ok((spec, field("handler").clone()))
-        })
-        .collect()
+    text.to_string()
 }
 
-/// A vetted plugin: what the host is told, and what the engine commits.
-pub(crate) struct Plugin {
-    manifest: Manifest,
-    hooks: Vec<(HookName, Hook)>,
-    handlers: Vec<HandlerEntry>,
-}
-
-/// Judge the rc's manifests in list order, reading `shell` only.  Each must
-/// parse, take a name no plugin holds, define no handler the session, the
-/// rc's `handlers:` or an earlier manifest defines, and pass the hook and
-/// handler gates.  Every refusal names its plugin.
-pub(crate) fn vet(
-    manifests: ListRef<'_>,
-    rc_handlers: &[HandlerEntry],
-    shell: &Shell,
-) -> Result<Vec<Plugin>, Error> {
-    manifests
-        .iter()
-        .try_fold(Vec::new(), |mut plugins: Vec<Plugin>, value| {
-            let (manifest, (hook_closures, keybinding_closures, handlers)) = parse(value)?;
-            let name = &manifest.name;
-            if plugins.iter().any(|p| p.manifest.name == *name) {
-                return Err(refusal(PluginFailure::AlreadyLoaded(name.clone())));
-            }
-            let named = |e: Error| e.with_context(format!("plugin '{name}'"));
-            let defined = |handler: &str| {
-                shell.has_handler(handler)
-                    || rc_handlers
-                        .iter()
-                        .chain(plugins.iter().flat_map(|p| &p.handlers))
-                        .any(|entry| entry.name == handler)
-            };
-            if let Some((handler, _)) = handlers.iter().find(|(handler, _)| defined(handler)) {
-                return Err(named(Error::new(Reason::State(Box::new(
-                    StateFailure::HandlerConflict(handler.clone()),
-                )))));
-            }
-            let events = manifest
-                .hooks
-                .iter()
-                .zip(hook_closures)
-                .map(|(&event, value)| {
-                    let label = <&str>::from(event);
-                    let (kind, policy) = hook_policy(event);
-                    gate(shell, HookName::plugin(name, label), value, kind, policy)
-                        .map_err(|e| named(e.with_context(format!("hook '{label}'"))))
-                });
-            let keybindings = manifest
-                .keybindings
-                .iter()
-                .zip(keybinding_closures)
-                .enumerate()
-                .map(|(index, (spec, value))| {
-                    let hook = HookName::plugin(name, format!("key#{index}"));
-                    gate(shell, hook, value, "keybinding", DefaultPolicy::leased())
-                        .map_err(|e| named(e.with_context(format!("keybinding '{}'", spec.key))))
-                });
-            let hooks = events.chain(keybindings).collect::<Result<_, _>>()?;
-            let handlers = handlers
-                .into_iter()
-                .map(|(handler, value)| {
-                    HandlerEntry::vet(handler.clone(), value)
-                        .map_err(|e| named(e.with_context(format!("handler '{handler}'"))))
-                })
-                .collect::<Result<_, _>>()?;
-            plugins.push(Plugin {
-                manifest,
-                hooks,
-                handlers,
-            });
-            Ok(plugins)
-        })
-}
-
-/// A hook's kind, as its faults name it, and its default policy.  A
-/// buffer-change or complete hook runs aside: nothing it does flows back into
-/// the session.
-fn hook_policy(event: HookEvent) -> (&'static str, DefaultPolicy) {
+/// A hook on the editing path runs aside: nothing it does flows back into the
+/// session.
+fn event_policy(event: HookEvent) -> DefaultPolicy {
     match event {
-        HookEvent::BufferChange | HookEvent::Complete => {
-            (event.into(), DefaultPolicy::denied().aside())
-        }
-        HookEvent::Prompt => ("prompt hook", DefaultPolicy::prompt()),
-        HookEvent::PreExec | HookEvent::PostExec | HookEvent::Chpwd => {
-            (event.into(), DefaultPolicy::denied())
-        }
+        HookEvent::BufferChange | HookEvent::Complete => DefaultPolicy::denied().aside(),
+        HookEvent::Prompt => DefaultPolicy::prompt(),
+        HookEvent::PreExec | HookEvent::PostExec | HookEvent::Chpwd => DefaultPolicy::denied(),
     }
-}
-
-/// The hook gate, read-only: `value` vetted as the hook `name`, which no
-/// hook holds, as [`Shell::set_hooks`] would replace it.
-fn gate(
-    shell: &Shell,
-    name: HookName,
-    value: Value,
-    kind: &str,
-    policy: DefaultPolicy,
-) -> Result<(HookName, Hook), Error> {
-    if shell.has_hook(&name) {
-        return Err(RegisterError::AlreadyRegistered { name }.into_error());
-    }
-    Hook::vet(&name, value, HookSig::Hook { kind: kind.into() }, policy)
-        .map(|hook| (name, hook))
-        .map_err(RegisterError::into_error)
-}
-
-/// Install `plugins` in list order, each told to the host before it is
-/// committed.  A host refusal is reported and ends the installation: that
-/// plugin and those after it are not installed, and the rc's settings stay.
-pub(crate) fn commit(plugins: Vec<Plugin>, mooring: &Mooring, shell: &mut Shell) -> Settled<()> {
-    for plugin in plugins {
-        let note = Enquiry::Plugin(plugin.manifest.clone()).encode();
-        match shell.enquire(mooring, note) {
-            Ok(_) => settle(plugin, shell).map_err(RegisterError::into_error)?,
-            Err(Break::Error(e)) => {
-                let what = format!("plugin '{}'", plugin.manifest.name);
-                let fate = "it and the plugins after it were not installed";
-                report_failed_load(shell, &what, &e.into(), Some(fate));
-                return Ok(());
-            }
-            Err(escape) => return Err(escape),
-        }
-    }
-    Ok(())
-}
-
-/// The committing half: fails only on a shell that is not the session.
-fn settle(plugin: Plugin, shell: &mut Shell) -> Result<(), RegisterError> {
-    shell.set_hooks(plugin.hooks)?;
-    for entry in plugin.handlers {
-        shell.commit_handler(entry);
-    }
-    Ok(())
 }
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::protocol::failure::{BuiltinKeyAction, KeybindingFailure, RalFailure};
-    use crate::repl::{PluginRuntime, ReplHost, lock};
-    use crate::testkit::{booted, dispatch_native_hook, eval, prelude_runtime, unit_thunk};
-    use ral_core::builtin::{BuiltinBody, BuiltinEntry};
-    use ral_core::shell::runtime::Env;
-    use std::borrow::Cow;
-    use std::sync::{Arc, Mutex};
+    use crate::engine::source_rc;
+    use crate::protocol::failure::KeybindingFailure;
+    use crate::testkit::{booted, eval, run_line};
+    use ral_core::protocol::{Program, Run};
+    use ral_core::shell::runtime::{HookName, KeyPress, Mooring};
+    use ral_core::source::SourceOrigin;
 
-    /// `vet` of the manifests `list` evaluates to, beside an rc whose
-    /// `handlers:` defines `ll`.  `vet` reads the shell only, so a refusal
-    /// leaves it as it was.
-    fn vetted(list: &str) -> Result<Vec<Plugin>, Error> {
-        vetted_on(ral_core::test_helper::core_shell(), list)
-    }
-
-    /// [`vetted`], on `shell`.
-    fn vetted_on(mut shell: Shell, list: &str) -> Result<Vec<Plugin>, Error> {
+    /// The plan of the manifests `list` evaluates to, beside an rc whose
+    /// `handlers:` defines `ll`, on a shell that holds `kk`.
+    fn planned(list: &str) -> Result<RcPlan, Error> {
+        let mut shell = ral_core::test_helper::core_shell();
+        let mut entry = |name: &str| {
+            let arm = eval(&mut shell, "{ |args| echo $args }");
+            HandlerEntry::vet(name.into(), arm).expect("an arm")
+        };
+        let (kk, ll) = (entry("kk"), entry("ll"));
+        shell.commit_handler(kk);
         let manifests = eval(&mut shell, list);
-        let ll = eval(&mut shell, "{ |args| echo $args }");
-        let rc = HandlerEntry::vet("ll".into(), ll).expect("an arm");
         let View::List(manifests) = manifests.view() else {
             panic!("a list of manifests")
         };
-        vet(manifests, &[rc], &shell)
+        let mut plan = RcPlan::default();
+        plan.handlers.push(ll);
+        plan.add_plugins(manifests, &shell)?;
+        Ok(plan)
     }
 
-    fn manifest(name: &str, handlers: &str, hooks: &str, keybindings: &str) -> String {
-        format!("[name: {name}, handlers: {handlers}, hooks: {hooks}, keybindings: {keybindings}]")
-    }
-
+    /// A command handler that something else defines, the session, the rc or a
+    /// plugin before, and a key that is none.
     #[test]
-    fn vet_refuses_each_judgement_naming_its_plugin() {
-        let refused = |manifests: &[&str]| {
-            vetted(&format!("[{}]", manifests.join(", ")))
-                .err()
-                .unwrap_or_else(|| panic!("accepted: {manifests:?}"))
+    fn a_refused_manifest_names_its_plugin() {
+        let handler = |plugin, name| {
+            format!("[name: {plugin}, adds: [`handlers [:, {name}: {{ |args| echo $args }}]]]")
         };
-        let p = manifest("p", "[:]", "[]", "[]");
-        assert_eq!(
-            refused(&[&p, &p]).reason,
-            refusal(PluginFailure::AlreadyLoaded("p".into())).reason
-        );
-        let hook = "`chpwd { |_e| return () }";
-        assert_eq!(
-            refused(&[&manifest("p", "[:]", &format!("[{hook}, {hook}]"), "[]")]).reason,
-            refusal(PluginFailure::RepeatedHook {
-                plugin: "p".into(),
-                event: "chpwd".into(),
-            })
-            .reason
-        );
-        let mut holding = ral_core::test_helper::core_shell();
-        let kk = eval(&mut holding, "{ |args| echo $args }");
-        holding.commit_handler(HandlerEntry::vet("kk".into(), kk).expect("an arm"));
-        let kk = manifest("p", "[:, kk: { |args| echo $args }]", "[]", "[]");
-        let held = vetted_on(holding, &format!("[{kk}]")).err().unwrap();
-        // The session's handler, the rc's own, then another plugin's.
-        let ll = manifest("p", "[:, ll: { |args| echo $args }]", "[]", "[]");
-        let mm = |name| manifest(name, "[:, mm: { |args| echo $args }]", "[]", "[]");
-        for error in [held, refused(&[&ll]), refused(&[&mm("q"), &mm("p")])] {
-            assert!(
-                matches!(&error.reason, Reason::State(failure)
-                    if matches!(failure.as_ref(), StateFailure::HandlerConflict(_))),
-                "{error:?}"
-            );
+        let two = format!("{}, {}", handler("q", "mm"), handler("p", "mm"));
+        let conflict =
+            |name: &str| Reason::State(Box::new(StateFailure::HandlerConflict(name.into())));
+        let shifted = KeybindingFailure::Notation {
+            key: "shift-a".into(),
+            cause: crate::protocol::keys::parse_key_notation("shift-a").unwrap_err(),
+        };
+        let key =
+            "[name: p, adds: [`key [key: shift-a, guard: `always, handler: { |_| return () }]]]";
+        for (manifests, reason) in [
+            (&*handler("p", "kk"), conflict("kk")),
+            (&*handler("p", "ll"), conflict("ll")),
+            (&*two, conflict("mm")),
+            (key, keybinding_refusal(shifted).reason),
+        ] {
+            let error = planned(&format!("[{manifests}]")).err();
+            let error = error.unwrap_or_else(|| panic!("accepted: {manifests}"));
+            assert_eq!(error.reason, reason);
             assert_eq!(error.context(), Some("plugin 'p'"));
         }
-        let binding = "[[key: shift-a, guard: `always, handler: { |_e| return () }]]";
-        let error = refused(&[&manifest("p", "[:]", "[]", binding)]);
-        assert_eq!(
-            error.reason,
-            keybinding_refusal(KeybindingFailure::Notation {
-                key: "shift-a".into(),
-                cause: crate::protocol::keys::parse_key_notation("shift-a").unwrap_err(),
-            })
-            .reason
-        );
-        assert_eq!(error.context(), Some("plugin 'p'"));
     }
 
-    /// A hook the engine already holds is not replaced: an event's and a
-    /// keybinding's alike.
+    /// One plugin twice, with two hooks on one event: each hook has a name of
+    /// its own, in list order.
     #[test]
-    fn vet_refuses_a_hook_name_the_engine_holds() {
-        let binding = "[[key: alt-q, guard: `always, handler: { |_e| return () }]]";
-        for (held, manifest, at) in [
-            (
-                "prompt",
-                manifest("p", "[:]", "[`prompt { |s| return $s }]", "[]"),
-                "hook 'prompt'",
-            ),
-            (
-                "key#0",
-                manifest("p", "[:]", "[]", binding),
-                "keybinding 'alt-q'",
-            ),
-        ] {
-            let mut shell = ral_core::test_helper::core_shell();
-            let name = HookName::plugin("p", held);
-            let value = eval(&mut shell, "{ |_| return () }");
-            let sig = HookSig::Hook { kind: held.into() };
-            shell
-                .register_hook(name.clone(), value, sig, DefaultPolicy::denied())
-                .expect("a free name");
-            let Err(error) = vetted_on(shell, &format!("[{manifest}]")) else {
-                panic!("a held hook name is refused: {held}")
-            };
-            assert_eq!(
-                error.reason,
-                RegisterError::AlreadyRegistered { name }
-                    .into_error()
-                    .reason
-            );
-            assert_eq!(error.context(), Some(format!("plugin 'p': {at}").as_str()));
-        }
+    fn hooks_are_told_in_list_order_under_names_of_their_own() {
+        let p = "[name: p, adds: [`prompt { |s| return $s }, `prompt { |s| return $s }]]";
+        let plan = planned(&format!("[{p}, {p}]")).unwrap();
+        let told: Vec<_> = plan.settings.plugins.iter().map(PluginHook::name).collect();
+        let held: Vec<_> = plan.hooks.into_iter().map(|(name, _)| name).collect();
+        assert_eq!(told, held);
+        assert_eq!(held.len(), 4);
+        assert!((1..4).all(|i| !held[..i].contains(&held[i])), "{held:?}");
     }
 
     /// `shipped.ral` exports each plugin beside it under the plugin's name,
@@ -393,211 +214,57 @@ mod tests {
             .collect::<Vec<_>>()
             .join(", ");
         let shipped = ral_core::path::shown(folder.join("shipped.ral"));
-        let (_t, host, _) = booted(&format!(
+        let rc = format!(
             "let _shipped = use {}\n{}",
             ral_core::syntax::quote_word(&shipped),
             ral_core::test_helper::rc_source(&[("plugins", &format!("[{list}]"))])
-        ));
-        let installed = lock(&host.runtime)
-            .plugins
-            .iter()
-            .map(|p| p.name.clone())
-            .collect::<Vec<_>>();
+        );
+        let mut shell = ral_core::shell::boot::boot_shell(
+            ral_core::io::terminal::TerminalState::default(),
+            &crate::PRELUDE,
+            &super::super::repl_surface(),
+            ral_core::test_helper::process_cwd(),
+        )
+        .expect("a test host resolves its baseline");
+        let path = folder.join("rc");
+        let settings = source_rc(&path, rc, &Mooring::adrift(), &mut shell).unwrap();
+        let mut installed: Vec<_> = settings.plugins.into_iter().map(|h| h.plugin).collect();
+        installed.dedup();
         assert_eq!(installed, names);
-    }
-
-    /// What of a plugin the engine holds: its `chpwd` hook, its handler `<name>-h`.
-    type Held = (bool, bool);
-
-    /// Vet and commit plugins `names`, each with a `chpwd` hook and a
-    /// handler, inside a dispatch to a REPL host already holding a plugin
-    /// named `held`: the host's plugins after, and what of each of `names`
-    /// the engine holds.
-    fn committed(names: &'static [&'static str], held: &str) -> (Vec<String>, Vec<Held>) {
-        let list = names
-            .iter()
-            .map(|name| {
-                let handlers = format!("[:, {name}-h: {{ |args| echo $args }}]");
-                manifest(name, &handlers, "[`chpwd { |_e| return () }]", "[]")
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        let held = Manifest {
-            name: held.into(),
-            hooks: Vec::new(),
-            keybindings: Vec::new(),
-        };
-        let host_runtime = Arc::new(Mutex::new(PluginRuntime::default()));
-        lock(&host_runtime).admit(held).expect("admit");
-        let host = ReplHost::new(host_runtime);
-        let installed: Arc<Mutex<Vec<Held>>> = Arc::default();
-        dispatch_native_hook(&host, prelude_runtime(), {
-            let installed = installed.clone();
-            move |shell| {
-                let value = eval(shell, &format!("[{list}]"));
-                BuiltinEntry::new(
-                    Cow::Borrowed("_commit"),
-                    unit_thunk,
-                    "_commit  — test hook vetting and committing manifests.",
-                    BuiltinBody::Captured(Arc::new(move |_, mooring, shell| {
-                        let View::List(list) = value.view() else {
-                            panic!("a list of manifests")
-                        };
-                        let plugins = vet(list, &[], shell).expect("sound manifests");
-                        commit(plugins, mooring, shell)?;
-                        *installed.lock().unwrap() = names
-                            .iter()
-                            .map(|name| {
-                                (
-                                    shell.has_hook(&HookName::plugin(*name, "chpwd")),
-                                    shell.has_handler(&format!("{name}-h")),
-                                )
-                            })
-                            .collect();
-                        Ok(Value::UNIT)
-                    })),
-                )
-            }
-        });
-        let plugins = lock(&host.runtime)
-            .plugins
-            .iter()
-            .map(|p| p.name.clone())
-            .collect();
-        (plugins, installed.lock().unwrap().clone())
-    }
-
-    #[test]
-    fn commit_installs_in_list_order() {
-        assert_eq!(
-            committed(&["p", "q"], "x"),
-            (
-                vec!["x".into(), "p".into(), "q".into()],
-                vec![(true, true); 2]
-            )
-        );
-    }
-
-    #[test]
-    fn a_host_refusal_leaves_its_plugin_and_those_after_it_uninstalled() {
-        assert_eq!(
-            committed(&["p", "q", "r"], "q"),
-            (
-                vec!["q".into(), "p".into()],
-                vec![(true, true), (false, false), (false, false)]
-            )
-        );
     }
 
     #[test]
     fn a_literal_manifest_keeps_its_handlers_captures() {
-        let mut shell = ral_core::test_helper::core_shell();
-        let value = eval(
-            &mut shell,
-            "let message = 'kept'; return [name: p, handlers: [:, custom: { |args| return $message }], hooks: [`prompt { |_event| return $message }], keybindings: [[key: ctrl-t, guard: `always, handler: { |_event| return $message }]]]",
-        );
-        let (manifest, (hooks, keybindings, handlers)) = parse(&value).unwrap();
-        assert_eq!(manifest.name, "p");
-        assert_eq!(manifest.hooks, [HookEvent::Prompt]);
-        assert_eq!(manifest.keybindings.len(), 1);
-        let mut shell = ral_core::test_helper::core_shell();
-        for handler in hooks
-            .into_iter()
-            .chain(keybindings)
-            .chain(handlers.into_iter().map(|(_, handler)| handler))
-        {
-            let result = ral_core::shell::evaluator::apply(
-                &handler,
-                vec![Value::UNIT],
-                &ral_core::shell::runtime::Mooring::adrift(),
-                &mut shell,
-            )
-            .unwrap();
-            assert_eq!(result, Value::string("kept"));
-        }
-    }
-
-    /// A closed block handler for well-formed keybinding entries.
-    fn dummy_block() -> Value {
-        Value::thunk(
-            Arc::new(ral_core::source::Spanned::synthetic(
-                ral_core::ir::CompKind::Return(ral_core::ir::Val::Unit),
-            )),
-            &Env::EMPTY,
-        )
-    }
-
-    /// The specs of one binding of `key`, guarded by the pattern `when` if any.
-    fn bound(key: &str, when: Option<&str>) -> Result<Vec<KeySpec>, Error> {
-        let guard = when.map_or(Guard::Always, |pattern| Guard::When(pattern.into()));
-        let entry = Value::map(vec![
-            ("key".into(), Value::string(key)),
-            ("handler".into(), dummy_block()),
-            ("guard".into(), Value::from(guard.encode())),
-        ]);
-        parse_keybindings(&Value::list(vec![entry])).map(|(specs, _)| specs)
-    }
-
-    #[test]
-    fn a_binding_may_take_what_the_editor_leaves_or_guards() {
-        for (key, when) in [
-            ("ctrl-t", None),
-            ("enter", Some("^git ")),
-            ("shift-f5", None),
-            // Another modifier frees a reserved chord, and plain ctrl-x opens a
-            // sequence.
-            ("ctrl-alt-c", None),
-            ("ctrl-x ctrl-f", None),
+        let adds = "`handlers [:, custom: { |args| record $message }], \
+                    `prompt { |_| return $message }, \
+                    `key [key: ctrl-t, guard: `always, handler: { |_| record $message }]";
+        let (t, host, sink) = booted(&format!(
+            "let message = 'kept'\n{}",
+            ral_core::test_helper::rc_source(&[(
+                "plugins",
+                &format!("[[name: p, adds: [{adds}]]]")
+            )])
+        ));
+        run_line(&t, "custom");
+        let press = KeyPress {
+            key: "ctrl-t".into(),
+            mode: "insert".into(),
+        };
+        for (hook, at, arg) in [
+            ("prompt", 0, String::new().encode()),
+            ("key ctrl-t", 1, press.encode()),
         ] {
-            let specs = bound(key, when).unwrap_or_else(|e| panic!("{key}: {e}"));
-            assert_eq!(specs.len(), 1, "{key}");
-        }
-    }
-
-    /// Interrupt, EOF and the frontend's own keys, and the sequences that
-    /// extend or are extended by them, are reserved, guard or not.
-    #[test]
-    fn a_binding_that_shadows_the_editor_is_refused_naming_its_key() {
-        for (key, action) in [
-            ("tab", BuiltinKeyAction::Completion),
-            ("enter", BuiltinKeyAction::AcceptLine),
-            ("up", BuiltinKeyAction::HistoryNavigation),
-            ("t", BuiltinKeyAction::TextInsertion),
-        ] {
-            let error = bound(key, None).unwrap_err();
-            let expected = KeybindingFailure::UnguardedBuiltinShadow {
-                key: key.into(),
-                action,
+            let program = Program::Hook {
+                name: HookName::plugin("p", hook, at),
+                args: vec![arg],
             };
-            assert_eq!(
-                error.reason,
-                Reason::host(&RalFailure::Keybinding(expected))
-            );
+            let run = Run::foreground(program, SourceOrigin::named("<test hook>"));
+            let report = host.dispatch(&t, run, None).0.expect("attached");
+            assert_eq!(report.code(), 0, "{report:?}");
         }
-        for (key, when, says) in [
-            ("ctrl-c", Some("x"), "reserved"),
-            ("ctrl-d", None, "reserved"),
-            ("ctrl-g", None, "reserved"),
-            ("shift-enter", None, "reserved"),
-            ("ctrl-x", Some("x"), "reserved"),
-            ("ctrl-x ctrl-e", None, "reserved"),
-            ("ctrl-x ctrl-e ctrl-f", None, "reserved"),
-            ("ctrl-t", Some("("), "guard"),
-        ] {
-            let error = bound(key, when).unwrap_err();
-            let error = error.describe();
-            assert!(
-                error.contains(key) && error.contains(says),
-                "{key}: {error}"
-            );
-        }
-        for key in ["escape escape", "ctrl-alt-x y"] {
-            let error = bound(key, Some("x")).unwrap_err();
-            let expected = KeybindingFailure::SequencePrefix(key.into());
-            assert_eq!(
-                error.reason,
-                Reason::host(&RalFailure::Keybinding(expected))
-            );
-        }
+        assert_eq!(
+            *sink.lock().unwrap(),
+            [Value::string("kept"), Value::string("kept")]
+        );
     }
 }

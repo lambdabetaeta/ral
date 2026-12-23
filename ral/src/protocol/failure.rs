@@ -8,7 +8,6 @@ use ral_core::path::Kind as EntryKind;
 pub(crate) enum RalFailure {
     Boot(BootFailure),
     Editor(EditorFailure),
-    Plugin(PluginFailure),
     Keybinding(KeybindingFailure),
 }
 
@@ -19,7 +18,6 @@ impl HostCause for RalFailure {
         match self {
             Self::Boot(value) => value.describe(),
             Self::Editor(value) => value.describe(),
-            Self::Plugin(value) => value.describe(),
             Self::Keybinding(value) => value.describe(),
         }
     }
@@ -28,7 +26,6 @@ impl HostCause for RalFailure {
         match self {
             Self::Boot(_) => Vec::new(),
             Self::Editor(value) => value.advice(),
-            Self::Plugin(value) => value.advice(),
             Self::Keybinding(value) => value.advice(),
         }
     }
@@ -42,6 +39,7 @@ pub(crate) enum BootFailure {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EditorFailure {
     NoPluginContext,
+    NoPlugin,
     UnknownStyle {
         style: String,
         offered: Vec<String>,
@@ -81,12 +79,6 @@ pub(crate) enum EditorWorkspaceStep {
 pub(crate) enum EditorWorkspaceFailure {
     Io(IoCause),
     ExpectedRegularFile(Option<EntryKind>),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PluginFailure {
-    AlreadyLoaded(String),
-    RepeatedHook { plugin: String, event: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,6 +178,7 @@ impl EditorFailure {
     fn describe(&self) -> String {
         match self {
             Self::NoPluginContext => "no plugin context (not inside a plugin handler)".into(),
+            Self::NoPlugin => "`_ed-state` is a plugin's own cell, and no plugin is running".into(),
             Self::UnknownStyle { style, offered } => format!(
                 "unknown style '{}'; available styles: {}",
                 style.escape_debug(),
@@ -216,7 +209,9 @@ impl EditorFailure {
         let mut advice = match self {
             Self::Command(command) => command.advice(),
             Self::Draft { .. } | Self::Workspace { .. } => Vec::new(),
-            Self::NoPluginContext | Self::UnknownStyle { .. } => return Vec::new(),
+            Self::NoPluginContext | Self::NoPlugin | Self::UnknownStyle { .. } => {
+                return Vec::new();
+            }
         };
         advice.push("the input buffer was not changed".into());
         advice
@@ -253,28 +248,6 @@ impl EditorWorkspaceFailure {
                 };
                 format!("expected a regular draft file, got {found}")
             }
-        }
-    }
-}
-
-impl PluginFailure {
-    fn describe(&self) -> String {
-        match self {
-            Self::AlreadyLoaded(name) => {
-                format!("plugin '{}' is already loaded", name.escape_debug())
-            }
-            Self::RepeatedHook { plugin, event } => {
-                format!("plugin '{}' handles `{event}` twice", plugin.escape_debug())
-            }
-        }
-    }
-
-    fn advice(&self) -> Vec<String> {
-        match self {
-            Self::RepeatedHook { .. } => {
-                vec!["a manifest lists each event once; one handler can do both jobs".into()]
-            }
-            Self::AlreadyLoaded(_) => Vec::new(),
         }
     }
 }
@@ -359,7 +332,7 @@ impl KeyNotationFailure {
             Self::Empty => vec!["name a key such as 'ctrl-r'".into()],
             Self::DuplicateModifier { .. } => Vec::new(),
             Self::UnknownKey(_) => vec![
-                "a key is one character, f1 to f12, or one of tab, enter, escape, up, down, left, right, home, end, delete, backspace".into(),
+                "a key is one character, f1 to f12, or one of space, tab, enter, escape, up, down, left, right, home, end, delete, backspace".into(),
             ],
             Self::ControlCharacter(_) => {
                 vec!["name the key that sends it, e.g. 'ctrl-c' or 'escape'".into()]

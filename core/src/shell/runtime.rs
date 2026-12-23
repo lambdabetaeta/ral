@@ -52,8 +52,8 @@ pub use audit::{Audit, TrailScope, epoch_us, report_envelope, report_value};
 
 pub use crate::fact::{
     BufferChange, Candidate, Check, Chpwd, CommandAt, CommandOrigin, Decision, Done, ErrorFact,
-    Guard, HookEvent, HookName, HookPayload, KeyPress, Observation, Observed, PostExec, PreExec,
-    Reason, Resource, WorkerId, WriteOutcome,
+    EventPayload, Guard, HookEvent, HookName, HookPayload, KeyPress, Observation, Observed,
+    PostExec, PreExec, Reason, Resource, WorkerId, WriteOutcome,
 };
 pub use crate::protocol::{CapturePolicy, TitlePolicy};
 

@@ -25,15 +25,17 @@ label!(DepthKind);
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum HookName {
     Session(String),
-    /// `plugin` is the unique name the plugin was loaded under.
+    /// `at` is the hook's place among all the plugins' hooks; the names are for
+    /// messages.
     Plugin {
         plugin: String,
         hook: String,
+        at: u64,
     },
 }
 variant!(HookName {
     Session(String): "session",
-    Plugin { plugin: "plugin", hook: "hook" }: "plugin",
+    Plugin { plugin: "plugin", hook: "hook", at: "at" }: "plugin",
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,25 +116,26 @@ impl HookName {
         Self::Session(name.into())
     }
 
-    pub fn plugin(plugin: impl Into<String>, hook: impl Into<String>) -> Self {
+    pub fn plugin(plugin: impl Into<String>, hook: impl Into<String>, at: u64) -> Self {
         Self::Plugin {
             plugin: plugin.into(),
             hook: hook.into(),
+            at,
         }
     }
 
     /// How a fault in this hook's run is attributed.
-    pub(crate) fn fault_label(&self) -> String {
+    pub fn fault_label(&self) -> String {
         match self {
             Self::Session(hook) => hook.clone(),
-            Self::Plugin { plugin, hook } => format!("plugin '{plugin}' hook '{hook}'"),
+            Self::Plugin { plugin, hook, .. } => format!("plugin '{plugin}' hook '{hook}'"),
         }
     }
 
     fn describe(&self) -> String {
         match self {
             Self::Session(value) => format!("{value:?}"),
-            Self::Plugin { plugin, hook } => format!("{hook:?} from plugin {plugin:?}"),
+            Self::Plugin { plugin, hook, .. } => format!("{hook:?} from plugin {plugin:?}"),
         }
     }
 }
@@ -141,7 +144,7 @@ impl fmt::Display for HookName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Session(hook) => f.write_str(hook),
-            Self::Plugin { plugin, hook } => write!(f, "{plugin}/{hook}"),
+            Self::Plugin { plugin, hook, .. } => write!(f, "{plugin}/{hook}"),
         }
     }
 }

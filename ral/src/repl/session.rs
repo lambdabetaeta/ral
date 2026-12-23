@@ -82,7 +82,7 @@ impl Session {
             })?,
         );
         let signals = transport.control().forward_signals();
-        let host = ReplHost::new(Arc::default());
+        let host = ReplHost::new();
         transport.set_deferred_sink(host.clone());
 
         let boot = Boot {
@@ -95,6 +95,7 @@ impl Session {
         };
         let (report, _) = host.dispatch(&*transport, hook_run(boot.program(), None), None);
         let mut settings = settle(report).map_err(ExitCode::from)?;
+        host.install(std::mem::take(&mut settings.plugins));
         if let Some(surface) = opts.surface {
             settings.surface = surface;
         }

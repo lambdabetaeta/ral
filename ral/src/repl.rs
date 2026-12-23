@@ -17,7 +17,7 @@
 //! - [`history`] -- The lines entered, and their file.
 //! - [`host`]     -- The REPL's `Host`: enquiries, surfaces, hook dispatch.
 //! - [`keybinding`] -- Plugin keybinding dispatch.
-//! - [`plugin`]   -- Plugin runtime state and hook machinery, host-side.
+//! - [`plugin`]   -- The plugins' hooks and the editor's side of them.
 //! - [`prompt`]   -- Prompt rendering.
 //! - [`session`]  -- The REPL state machine driving the loop.
 
@@ -38,11 +38,7 @@ mod session;
 use session::Session;
 use std::process::ExitCode;
 #[cfg(test)]
-pub(crate) use {
-    exec::line_run,
-    host::ReplHost,
-    plugin::{PluginRuntime, lock},
-};
+pub(crate) use {exec::line_run, host::ReplHost};
 
 /// Enter the interactive REPL, returning the exit code to hand the OS.
 pub(crate) fn run_interactive(opts: &crate::cli::InteractiveOpts) -> ExitCode {

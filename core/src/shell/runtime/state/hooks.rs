@@ -276,10 +276,10 @@ mod tests {
             let body = block_over(&shell.env);
             shell.register_hook(name.clone(), body, HookSig::Block, DefaultPolicy::denied())
         };
-        let gone = HookName::plugin("p", "key#0");
+        let gone = HookName::plugin("p", "key tab", 0);
         let kept = [
-            HookName::plugin("p", "prompt"),
-            HookName::plugin("q", "prompt"),
+            HookName::plugin("p", "prompt", 1),
+            HookName::plugin("q", "prompt", 2),
             HookName::session("prompt"),
         ];
         for name in kept.iter().chain([&gone]) {

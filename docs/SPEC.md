@@ -2698,8 +2698,8 @@ one, then bundled or `PATH` lookup.
 
 Caret and path heads bypass bindings and the entire handler stack (§6.2).
 
-The host installs persistent handlers from the rc's or manifest's `handlers:`
-field. It cannot install, replace or remove persistent handlers while an
+The host installs persistent handlers from the rc's `handlers:` field and from
+a plugin manifest's `` `handlers `` entries. It cannot install, replace or remove persistent handlers while an
 evaluator machine is running. Scoped frames are removed when their `within`
 ends. For an interactive helper, bind a function:
 
@@ -5271,7 +5271,7 @@ keys and compute only the values: `grant [exec: [allow: $targets]]`, not
 rule: `handlers:` (command names) and `env:` (variable names). A list written
 at a key is checked element by element against the key's element type, so a
 clash is reported at its element and worded by the key: a grant's `allow:`, a
-manifest's `hooks:` and `keybindings:`. A list with a spread is computed: it
+manifest's `adds:`. A list with a spread is computed: it
 meets the key's type whole, at the list. `plugins:` is a list of manifests
 (§15.5).
 
@@ -5342,8 +5342,8 @@ return [
 ```
 
 A written `handlers:` map, in a written rc record or in `within`, is checked
-arm by arm, with duplicates refused. Any other value, a manifest's included,
-is constrained as a whole to `Map(U([String] → Command))`.
+arm by arm, with duplicates refused. Any other value, and the map of a
+manifest's `` `handlers `` entry, written or not, is constrained as a whole to `Map(U([String] → Command))`.
 Write `[:, ll: { |args| ls -lh ...$args }]`, or `[:]` for none; a record such
 as `[ll: …]` is refused with the map spelling. These uses reach decoder
 admission sites inside locally checked handlers. Installation trusts this
@@ -5356,7 +5356,7 @@ in list order (§15.6).
 
 The rc is judged whole before any setting or plugin is committed: it is
 evaluated, its settings are decoded, and its plugins' manifests are judged
-(§15.5); only then are the settings committed, and then the plugins. Parse,
+(§15.5); only then are the settings and the plugins committed. Parse,
 type, read, and runtime failures in a startup file, and a refused setting or
 manifest, are reported without preventing the interactive shell from
 starting: a refused rc commits no setting and no plugin, and the shell starts
@@ -5401,13 +5401,15 @@ let _change = { |_ev|
 
 let plugin = { |options| [
     name: hello,
-    handlers: [:, hi: { |args| echo 'hello' ...$args }],
-    hooks: [`buffer-change $_change],
-    keybindings: [[
-        key: !{get $options key ctrl-t},
-        guard: `always,
-        handler: { |_press| _ed-insert 'hello' },
-    ]],
+    adds: [
+        `handlers [:, hi: { |args| echo 'hello' ...$args }],
+        `buffer-change $_change,
+        `key [
+            key: !{get $options key ctrl-t},
+            guard: `always,
+            handler: { |_press| _ed-insert 'hello' },
+        ],
+    ],
 ] }
 ```
 
@@ -5415,19 +5417,22 @@ The manifest is a total table (§15.3), so its type is:
 
 ```text
 [
-    name:        String,
-    handlers:    Map(U([String] → Command)),
-    hooks:       [Hook],
-    keybindings: [[key: String, guard: `always | `when String,
-                   handler: U([key: String, mode: String] → F ())]],
+    name: String,
+    adds: [Add],
 ]
+
+Add = `handlers Map(U([String] → Command))
+    | `key [key: String, guard: `always | `when String,
+            handler: U([key: String, mode: String] → F ())]
+    | `buffer-change H | `complete H | `pre-exec H
+    | `post-exec H | `chpwd H | `prompt H
 ```
 
-A `Hook` is the closed variant of the six hook events, each tagged with its
-handler: `` `chpwd $h `` lists `$h` for `chpwd`. A handler is
-`U(P → F R)`, a block of one parameter, its event fixing the payload `P` and
-the result `R` (§15.6). Every key is written: an empty collection is
-`handlers: [:]`, `hooks: []`, or `keybindings: []`.
+`adds:` lists what the plugin adds, each entry tagged: command handlers, a
+keybinding, or a hook on one of the six events. A tag may be listed any number
+of times. An event's handler `H` is `U(P → F R)`, a block of one parameter, its
+event fixing the payload `P` and the result `R` (§15.6). Both keys are written;
+a plugin that adds nothing has `adds: []`.
 
 Grades are the only free part of the manifest's type. A handler ending in a
 fresh unit producer, such as `return ()`, joins either grade; two handlers of
@@ -5465,11 +5470,13 @@ ordinary rc code.
 
 A written `plugins:` list without a spread is checked element by element
 (§15.3) against one instance of the manifest's type, so a wrong manifest is
-reported at its element. A literal manifest is checked key by key: its
-handler arms, and its missing keys in one T0081. A clash is worded by the
-key whose value clashed (§15.3): a hook's payload or result by the hook
-events, a binding by `keybindings:`, a handler by the handler map, a missing
-key with its empty value, and an unknown key with the nearest key.
+reported at its element. A literal manifest is checked key by key, its missing
+keys in one T0081, and a written `adds:` entry by entry. A clash is worded by
+what clashed (§15.3): an event's payload or result by the events, a `` `key ``
+entry by the binding's form, a `` `handlers `` entry by the handler map, a
+missing key with its empty value, and an unknown key or tag with the nearest
+one. A `plugins:` value or element of the wrong shape is named by what it is,
+as in `expected a list of plugins, got a record`.
 
 **Options are typed by application.** A plugin's parameter type is whatever
 its function infers, and the rc's application holds the options to it. A
@@ -5489,24 +5496,19 @@ before any setting, binding or plugin is committed and before the rc's
 `env:` applies, so options, not `env:`, configure a plugin at load. After the rc's settings
 are decoded, every manifest is judged in list order, reading the shell only:
 
-- no loaded or earlier plugin holds its name;
-- no session handler, rc `handlers:` entry, or earlier manifest defines one
-  of its handlers;
-- it lists each event once, so `` [`chpwd $a, `chpwd $b] `` is refused (one
-  handler can do both jobs);
+- no session handler, rc `handlers:` entry, or earlier `` `handlers `` entry
+  defines one of its command handlers;
 - its key notations, sequences, and guards are valid (§15.6);
-- it claims no hook name the engine already holds in the plugin's
-  namespace (its events and `key#N` keybinding hooks);
-- each handler is a block, and each hook and binding handler a block or a
-  native of its event's arity; the rc's check stands for their types.
+- each command handler is a block, and each event's and binding's handler a
+  block or a native of one parameter; the rc's check stands for their types.
 
 A failure refuses the whole rc, naming its plugin; no setting, binding or
 plugin is committed, and the shell starts with defaults (§15.3). Otherwise
-the settings and bindings are committed, then each plugin in list order: the
-host is told of it first, then its hooks, handlers, and name are committed.
-A refusal by the host is reported, and that plugin and those after it are
-not installed; the settings and bindings stay. Plugins remain installed for the session. A new plugin requires a new
-session.
+the settings, bindings, hooks, and command handlers are committed together.
+The host is told the hooks once, in the answer to the boot run, and refuses
+none. One plugin may be listed twice, say at two keys, unless its command
+handlers then clash. Plugins remain installed for the session. A new plugin
+requires a new session.
 
 Plugin handlers occupy the handler namespace. A lexical or native command with
 the same name is permitted, but the handler underneath it is then unreachable:
@@ -5519,8 +5521,8 @@ under `shadows:`.
 Every plugin hook takes exactly one argument, its event's payload, and
 returns its event's result. In particular, lifecycle fields are not passed as
 separate positional arguments: `pre-exec`, `post-exec`, and `chpwd` each
-receive one event record. `hooks:` lists each event tagged with its handler,
-`` `event handler ``, as in `` [`chpwd $h, `prompt $p] ``. The manifest's type
+receive one event record. `adds:` lists an event's handler tagged with the
+event, `` `event handler ``, as in `` [`chpwd $h, `prompt $p] ``. The manifest's type
 fixes each payload and result, so a hook is checked against them where the rc
 applies its plugin (§15.5), before anything runs: an unknown event, a wrong
 arity, a read of a payload field that does not exist, and a result of another
@@ -5535,9 +5537,11 @@ type are static refusals. The recognized hooks are:
 | `chpwd` | `[old: String, new: String]` | `()` | After an input line that leaves the session working directory changed. |
 | `prompt` | The current prompt, a `String` | `String`, the next prompt. | Before each prompt render. |
 
-Hooks run in plugin list order. A failed lifecycle hook is reported but does
-not prevent later plugins' hooks from running or replace the command's status.
-A fault is attributed `plugin 'name' hook 'event'`.
+An event may have any number of hooks, from one plugin or several. They run in
+plugin list order, and within a plugin in `adds:` order. A failed lifecycle
+hook is reported but does not prevent later hooks from running or replace the
+command's status. A fault is attributed `plugin 'name' hook 'event'`, and a
+key handler's `plugin 'name' hook 'key ctrl-t'`.
 
 The `prompt` hook is a string transformer, run like the session prompt
 (§15.3): its writes are captured, so they never reach the terminal. Prompt
@@ -5555,19 +5559,20 @@ through the ordinary evaluation. `post-exec`'s `src` is the line that ran.
 `complete` receives the same record as `_ed-parse` (§15.7). If the full buffer
 fails to lex under the editor's rules, no `complete` hook runs. A `Candidate`
 is the closed record `[replacement: String, display: String]`: `replacement`
-is source text to insert, and `display` is shown in the menu. The first plugin
-in list order whose hook returns a non-empty list claims the word: its
+is source text to insert, and `display` is shown in the menu. The first hook
+in order to return a non-empty list claims the word: its
 candidates are offered unfiltered, and no later hook runs. A chosen candidate
 replaces the text from `offset` up to the cursor, not up to `end`. An empty
-list, or a failed hook, passes to the next plugin and finally to the editor's
+list, or a failed hook, passes to the next hook and finally to the editor's
 own completion. The hook runs aside: its writes to the buffer, ghost text,
 and highlights are discarded.
 
 `buffer-change` and `complete` run on the editing path, so ral protects the
-session from a persistently bad handler, braked separately for each plugin and
-hook. A single invocation that exceeds its budget (100 milliseconds for
-`buffer-change`, 500 for `complete`), or three consecutive failures, disables
-that plugin's hook for the rest of the session and prints a notice.
+session from a persistently bad handler, braking each such hook on its own.
+Three failures in a row, an invocation that exceeds its budget (100
+milliseconds for `buffer-change`, 500 for `complete`) being one, turn the hook
+off for the rest of the session and print a notice. Any other ending starts the
+count again.
 
 A keybinding handler receives `[key: String, mode: String]`: the binding's key
 notation, and the editor's input mode at the press, `insert`, `command`, or
@@ -5581,8 +5586,8 @@ A key notation is one or more chords separated by spaces:
 notation := chord (' '+ chord)*
 chord    := (modifier '-')* key        each modifier at most once, any order
 modifier := ctrl | alt | shift
-key      := one character | f1…f12 | tab | enter | escape | up | down
-          | left | right | home | end | delete | backspace
+key      := one character | f1…f12 | space | tab | enter | escape | up
+          | down | left | right | home | end | delete | backspace
 ```
 
 A modifier is a modifier only while something follows its dash, so `ctrl--` is
@@ -5601,7 +5606,7 @@ external editor. A sequence that one of these begins, or that begins one of
 them, such as `ctrl-x` alone, is refused too, since the shorter would shadow
 the longer.
 
-Keybindings form one ordered table: plugin list order, then manifest order,
+Keybindings form one ordered table: plugin list order, then `adds:` order,
 then the frontend's built-in action. Every binding states its `guard`, and a
 missing one is a static refusal. `` `always `` claims the binding's keys
 unconditionally; `` `when '<regex>' `` claims them only where the regular
@@ -5622,10 +5627,13 @@ facilities and do not depend on raw-mode editing.
 The `_ed-*` builtins are installed only by the interactive `ral` host and are
 hidden from `help`. Except for the pure `_ed-hyperlink` formatter, they require
 the corresponding `editor.read`, `editor.write`, or `editor.tui` authority.
-They also require an editor context, which only a `buffer-change` hook, a
-`complete` hook, or a keybinding handler carries; calling one from any other
-hook (`pre-exec`, `post-exec`, `chpwd`, `prompt`), at an ordinary prompt, or
-from a batch host is an error.
+Those that read or change the buffer, search history, parse, or set ghost text
+and highlights also require an editor context, which only a `buffer-change`
+hook, a `complete` hook, or a keybinding handler carries; calling one from any
+other hook (`pre-exec`, `post-exec`, `chpwd`, `prompt`) or at an ordinary
+prompt is an error. `_ed-state` works in every plugin hook and nowhere else.
+`_ed-tui` needs the terminal (below); `_ed-clipboard` and `_ed-hyperlink` need
+neither.
 
 Cursor and span offsets count Unicode characters, not UTF-8 bytes.
 
@@ -5641,7 +5649,7 @@ Cursor and span offsets count Unicode characters, not UTF-8 bytes.
 | `_ed-parse` | Return `[words, current, offset, prefix, end]` for the simple command at the cursor, as described below. |
 | `_ed-ghost text` | Set suggestion text; an empty string clears it. |
 | `_ed-highlight spans` | Replace highlight spans of shape `[start, end, style]`; an empty list clears them. |
-| `_ed-state default updater` | Read, transform, store, and return one persistent cell belonging to the plugin. |
+| `_ed-state default updater` | Read, transform, store, and return one persistent cell belonging to the plugin, by its name. |
 | `_ed-tui block` | Suspend the editor, run the block, and return `[output: String, status: Int]`. |
 | `_ed-clipboard text` | Copy `text` to the system clipboard, natively when local, else by OSC 52; return whether all of it landed. |
 | `_ed-hyperlink uri text` | Return an OSC 8 hyperlink where supported, otherwise return plain `text`. |
@@ -6923,7 +6931,7 @@ checking the body for diagnostics alone; a computed map imports none. The
 catch-all is checked by the same arm rule. Other
 `handlers:` values take one equation against `Map(U([String] → Command))`.
 The rc's `handlers:` takes the same arm-by-arm or whole-map check, and a
-manifest's the whole-map equation (§15.3, §15.5).
+manifest's `` `handlers `` entry the whole-map equation (§15.3, §15.5).
 `env:` takes one equation against `Map String` (§9.3). `grant` checks known
 capability fields.
 

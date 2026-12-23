@@ -1,8 +1,8 @@
 # ral plugins
 
 A plugin extends an interactive `ral` session. It is a module exporting
-`plugin`, a function from its options to its manifest: a record naming the
-handlers, hooks, and keybindings it contributes. The rc links it by `use`
+`plugin`, a function from its options to its manifest: a record of its name
+and a list of what it adds, command handlers, hooks, and keybindings. The rc links it by `use`
 and lists its manifest in `plugins:`; plugins remain installed for the
 session. A new plugin requires a new session.
 
@@ -23,9 +23,9 @@ Four consequences follow.
   form, no magic config binding, and the checker does not know plugins. A
   plugin is a module, linked by `use` and configured by application. Its
   manifest has the manifest's type (SPEC §15.5), so a misspelled key, a
-  missing collection, or a handler that does not fit its event refuses the
+  missing key, or a handler that does not fit its event refuses the
   rc before anything runs. Quoted constant keys are names too:
-  `["name": 'example', "handlers": [:], "hooks": [], "keybindings": []]`
+  `["name": 'example', "adds": []]`
   is a record and may be a manifest. `[:, name: 'example']` is a map and
   cannot stand for one.
 - **Installation is judged whole.** Every manifest is judged before the rc
@@ -47,21 +47,24 @@ included, begins with `_`, so it stays out of the record `use` returns
 ```
 let plugin = { |options| [
     name: fzf-files,
-    handlers: [:],
-    hooks: [],
-    keybindings: [[key: !{get $options key ctrl-t}, guard: `always, handler: { |_| … }]],
+    adds: [`key [key: !{get $options key ctrl-t}, guard: `always, handler: { |_| … }]],
 ] }
 ```
 
-The manifest is a closed record of four keys, every one written; a
-collection with nothing in it is its blank.
+The manifest is a closed record of two keys, both written.
 
 | Field | Meaning | Blank |
 |---|---|---|
-| `name` | `Str`, unique among plugins | none |
-| `handlers` | `[:, name: handler, …]` (SPEC §9.4) | `[:]` |
-| `hooks` | `` [`event handler, …] ``, a list of the six events (section 5) | `[]` |
-| `keybindings` | `` [[key: Str, guard: `always \| `when Str, handler: block], …] `` (section 6) | `[]` |
+| `name` | `Str`, used in messages and to find the plugin's state cell | none |
+| `adds` | a list of what the plugin adds, each entry tagged | `[]` |
+
+The entries of `adds:` are these, any of them any number of times:
+
+| Entry | Adds |
+|---|---|
+| `` `handlers [:, name: handler, …] `` | command handlers (SPEC §9.4) |
+| `` `key [key: Str, guard: `always \| `when Str, handler: block] `` | a keybinding (section 6) |
+| `` `event handler `` | a hook on one of the six events (section 5) |
 
 The keyset is closed: any other key is an unknown key.
 
@@ -73,15 +76,14 @@ the rc: a module may not export an undecided shape (SPEC §10.3), so a
 decoded value in the manifest `plugin` returns must be used at its type
 inside the plugin's own file.
 
-`handlers:` is a map, as in the rc, of type `Map(U([String] → Command))`.
-Its keys are data, not table keys. A record such as `[hi: …]` is refused;
-write `[:, hi: { |args| … }]`, or `[:]` for none. Each handler is checked
-against this type at the rc's `plugins:` element, as below; installation
-does not check it again.
+A `` `handlers `` entry holds a map, as the rc's `handlers:` does, of type
+`Map(U([String] → Command))`. Its keys are data, not table keys. A record such
+as `[hi: …]` is refused; write `[:, hi: { |args| … }]`. The map is checked
+against this type at the rc's `plugins:` element, as below; installation does
+not check it again.
 
-`hooks:` is a list of hook events, each tagged with its handler:
-`` [`chpwd $handler] ``. The events are a closed vocabulary, so a
-misspelled event is refused naming the nearest one. Each hook handler is
+The tags are a closed vocabulary, so a misspelled one is refused naming the
+nearest. Each hook handler is
 held to its event's payload and result (section 5), and each keybinding
 handler to `[key: Str, mode: Str]` and `()`. A handler of the wrong arity,
 one reading a field its payload lacks, one returning the wrong result, or a
@@ -93,7 +95,7 @@ A manifest is not checked in the plugin's file. ral has no signature
 ascription, so the plugin's function is inferred there and its result met
 with the manifest's type where the rc applies it. A wrong manifest is
 reported at its `plugins:` element, worded by the key whose field clashed:
-a hook's payload or result by the hook events, a missing key with its
+an event's payload or result by the events, a missing key with its
 blank. A type error in the plugin's own code is the module's, reported
 under the rc's `use` (U0002).
 
@@ -150,22 +152,23 @@ two. The split is chosen so that the engine keeps no editor state and the
 host keeps no ral values.
 
 - **Engine side.** Hooks, keybinding handlers, and command handlers are ral values
-  and live in the shell: the hook table and persistent handler frames,
-  under a per-plugin namespace. Handlers never cross to the host.
-- **Host side.** The editor state, the keybinding router, the per-plugin
-  state cells, and the first-order part of each manifest (name, which
-  events, the key notations and guards) live in the REPL's plugin
-  runtime. Only data crosses.
+  and live in the shell: the hook table, each hook under its plugin's name and
+  its place among all hooks, and persistent handler frames. Handlers never
+  cross to the host.
+- **Host side.** The editor state, the per-plugin state cells, and one table
+  of hooks (plugin name, and the event or the key notation and guard) live in
+  the REPL. Only data crosses.
 - **Between them.** The host drives a handler by dispatching a hook run
   to the engine. A handler reaches the editor by calling an `_ed-*`
   builtin, which puts the request to the host as an enquiry.
 
-The consequence for plugin authors is a single rule: **the `_ed-*`
-builtins work only inside a handler that carries an editor context**. That
-is a `buffer-change` hook, a `complete` hook, or a keybinding handler.
-Lifecycle hooks (`pre-exec`, `post-exec`, `chpwd`) and `prompt` carry
-none, and an `_ed-*` call there, or at an ordinary prompt, or in a batch
-host, is refused with a message saying so.
+The consequence for plugin authors: **the `_ed-*` builtins that read or
+change the line, search history, parse, or set ghost text and highlights work
+only inside a handler that carries an editor context**. That is a
+`buffer-change` hook, a `complete` hook, or a keybinding handler. Lifecycle
+hooks (`pre-exec`, `post-exec`, `chpwd`) and `prompt` carry none, and such a
+call there, or at an ordinary prompt, is refused with a message saying so.
+`_ed-state` needs only a running plugin hook, so it works in every one.
 
 ## 4 Loading
 
@@ -210,20 +213,16 @@ top level runs at its `use`, and its function when the rc's tail is
 evaluated: both before the rc commits anything, and before its `env:`
 applies; the rc's top-level bindings are not yet published either. The
 rc's settings are judged, then every manifest in list order, reading the
-shell only: key notation and guard regexes, each event listed once, a name
-no plugin holds, no hook the engine already holds in that plugin's
-namespace, no handler the session, the rc's `handlers:`, or an earlier
-plugin defines. Each hook and command handler was already checked at the
+shell only: key notation and guard regexes, and no command handler that the
+session, the rc's `handlers:`, or an earlier entry defines. Each hook and command handler was already checked at the
 manifest's `plugins:` element. A refusal is reported as `plugin 'NAME': …` and
 refuses the rc; the shell starts with defaults and none of the rc's bindings.
 
-Once every manifest passes, the rc's bindings are published and its
-settings committed, then each plugin in list order: the host is told of
-it, then its hooks, handlers, and name are committed. List order is load
-order, and with it hook and keybinding precedence. A host refusal is reported and ends the
-installation: that plugin and those after it are not installed, and the
-settings stay. Nothing of the refused plugin was committed, so nothing is
-rolled back.
+Once every manifest passes, the rc's bindings, settings, hooks, and command
+handlers are committed together, and the host is told the hooks. List order,
+then the order within `adds:`, is hook and keybinding precedence. One plugin
+may be listed twice, say at two keys, unless its command handlers then
+clash.
 
 There is no run-time loading or unloading command; changing the plugin set
 requires a new session.
@@ -231,7 +230,7 @@ requires a new session.
 ## 5 Hooks
 
 A hook is a handler for one of six events, listed in the manifest's
-`hooks:` as `` `event handler ``, each event at most once. Hooks are
+`adds:` as `` `event handler ``. An event may have any number. Hooks are
 registered statically from the manifest and are never added at run time.
 The events, their records, and their exact semantics are SPEC §15.6; the
 design points are these.
@@ -258,7 +257,7 @@ fix it for every other, and two plugins valid alone could be refused
 together. A `pre-exec` hook that only observes returns `$ev[src]`.
 
 **Three shapes of composition.** Observers (`buffer-change`, `post-exec`,
-`chpwd`) run for every plugin, in load order, and return `()`.
+`chpwd`) all run, in order, and return `()`.
 Transformers (`pre-exec`, `prompt`) fold: each handler receives what the
 previous one returned. Claimants (`complete`) are tried in order and the
 first non-empty answer wins, passing to ral's own completion when none
@@ -271,7 +270,7 @@ line. A line is refused by rewriting it to one
 that fails, and its status reaches `post-exec` through the ordinary run:
 
 ```
-hooks: [
+adds: [
     `pre-exec { |ev|
         if !{re-match '^rm -rf /' $ev[src]} {
             return "fail 'refused'"
@@ -284,8 +283,8 @@ hooks: [
 so nothing they do flows back into the session. A `buffer-change` hook's
 ghost text and highlights are its output and are kept; a `complete` hook's
 writes to the buffer, ghost text, and highlights are discarded. They are
-braked per plugin and event. A run that overruns its budget (100ms,
-500ms), or three failures in a row, disables that hook for the rest of
+braked hook by hook. Three failures in a row, a run that overruns its
+budget (100ms, 500ms) being one, disable that hook for the rest of
 the session with one notice. A fault and that notice are printed above the
 prompt as they happen.
 
@@ -295,7 +294,7 @@ Its handler returns the next prompt, as the session prompt's block does
 (SPEC §15.3).
 
 ```
-hooks: [
+adds: [
     `prompt { |base|
         let b = try { return !{git branch --show-current | from-line} } { |_| return '' }
         if $[$b == ''] { return $base } else { return "$base [$b] " }
@@ -312,7 +311,7 @@ cursor were still inside the word. This Git branch completer filters by
 replacement with `ral-quote` and displays the branch name unchanged:
 
 ```
-hooks: [`complete { |[words: ws, current: i, prefix: p, end: e]|
+adds: [`complete { |[words: ws, current: i, prefix: p, end: e]|
     let st = _ed-get
     let head = intercalate ' ' !{take 2 $ws}
     if $[$e == $st[cursor] && $i == 2 && !{elem $head ['git checkout', 'git switch']}] {
@@ -331,11 +330,12 @@ depend on raw-mode editing and work there (SPEC §15.6).
 
 ## 6 Keybindings
 
-A keybinding is ``[key: Str, guard: `always | `when Str, handler: block]``,
+A keybinding is a `` `key `` entry,
+``[key: Str, guard: `always | `when Str, handler: block]``,
 and every binding states its guard. The design
 is one ordered dispatch table shared by every frontend, so that
 precedence is decided once and the frontends cannot disagree: plugins in
-load order, manifest order within a plugin, and the editor's built-in
+load order, `adds:` order within a plugin, and the editor's built-in
 action as the tail.
 
 **A guard decides, not the handler.** A press runs the first entry whose
@@ -403,9 +403,9 @@ to know that the table does not say:
   The pushed buffer returns at the next prompt, so a handler can run a
   generated command and give the user back the line they were typing.
 - **`_ed-ghost` and `_ed-highlight`** set display state, not input. Among
-  plugins the last in load order with non-empty ghost text wins. Each
+  hooks the last in order with non-empty ghost text wins. Each
   highlight call replaces the spans that run had set, spans from several
-  plugins are composited with the later plugin on top, and out-of-range
+  hooks are composited with the later hook on top, and out-of-range
   offsets are clamped. The style names are a fixed vocabulary (`command`,
   `builtin`, `prelude`, `argument`, `option`, `path-exists`,
   `path-missing`, `string`, `number`, `comment`, `error`, `match`,
@@ -425,7 +425,7 @@ to know that the table does not say:
 - **`_ed-history`** returns entries most recent first, deduplicated;
   limit `0` means all.
 - **`_ed-state`** is the plugin's one persistent cell, held by the host
-  for the session. The first call runs the updater on the default,
+  for the session under the plugin's name, and open to each of its hooks. The first call runs the updater on the default,
   later calls on the stored value; to read without changing, return the
   argument. The cell is a boundary: what it holds was written by an
   earlier run, so it is admitted against the type this call uses it at,
@@ -511,9 +511,7 @@ let [pick: _pick, var: _var] = use 'lib/fzf.ral'
 
 let plugin = { |options| [
     name: fzf-cd,
-    handlers: [:],
-    hooks: [],
-    keybindings: [[key: !{get $options key alt-c}, guard: `always, handler: { |_|
+    adds: [`key [key: !{get $options key alt-c}, guard: `always, handler: { |_|
         _pick '--reverse --walker=dir,follow,hidden --scheme=path' "!{_var FZF_ALT_C_OPTS ''} +m" `walk !{_var FZF_ALT_C_COMMAND ''} [] { |[d]|
             _ed-push
             _ed-set [text: `set "cd !{ral-quote !{absolute-path $d}}", cursor: `keep]
@@ -535,7 +533,7 @@ let _dim = { |_|
     }
 }
 
-let plugin = { |_| [name: dim-comment, handlers: [:], hooks: [`buffer-change $_dim], keybindings: []] }
+let plugin = { |_| [name: dim-comment, adds: [`buffer-change $_dim]] }
 ```
 
 ## 10 Deliberately not supported
@@ -559,9 +557,6 @@ Wanted, not built:
 - **Left and right prompt hooks.** `prompt` transforms the whole prompt
   string, which suffices for decorating the left and leaves no clean way
   to contribute to a right-hand prompt.
-- **Several handlers for one event.** A manifest lists each event once,
-  since the host dispatches and brakes a plugin's hooks by event; one
-  handler can do both jobs.
 - **Asynchronous prompt segments.** A `prompt` handler runs to
   completion before the prompt draws; slow work such as VCS queries
   wants a cached result.

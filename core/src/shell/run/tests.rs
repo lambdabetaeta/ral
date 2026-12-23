@@ -390,7 +390,7 @@ fn a_hook_fault_names_its_hook_at_its_origins_base() {
     let mut shell = shell_on(runtime);
     for (name, label) in [
         (HookName::session("prompt"), "prompt"),
-        (HookName::plugin("p", "h"), "plugin 'p' hook 'h'"),
+        (HookName::plugin("p", "h", 0), "plugin 'p' hook 'h'"),
     ] {
         let refuse = shell.scope_lookup("refuse").expect("a native").clone();
         shell
@@ -435,7 +435,7 @@ fn an_aside_hook_leaves_the_session_where_it_was() {
 
 #[test]
 fn a_missing_hook_is_refused_before_evaluation() {
-    let name = HookName::plugin("editor", "change");
+    let name = HookName::plugin("editor", "change", 0);
     let RunReport::Static {
         diagnostics: StaticDiagnostics::Host(error),
         ..

@@ -5,11 +5,11 @@
 //! domains the type cannot, and the installation gates.
 //!
 //! The rc is a plan, judged whole, then committed: `decode`, and
-//! [`install::vet`] over the `plugins:` manifests, make every fallible
-//! judgement reading the shell only, so a refused rc has changed nothing;
-//! `apply` then commits the settings, then each plugin.  All of it runs
-//! engine-side, inside the boot hook; the host is told only the
-//! [`RcSettings`] its frontend needs, and each plugin's manifest.
+//! `add_plugins` over the `plugins:` manifests, make every fallible judgement
+//! reading the shell only, so a refused rc has changed nothing; `apply` then
+//! commits it.  All of it runs engine-side, inside the boot hook; the host is
+//! told only the [`RcSettings`] its frontend needs, the plugins' hooks among
+//! them.
 
 pub(super) mod source;
 
@@ -19,13 +19,10 @@ use ral_core::io::ansi::named_color;
 use ral_core::own::UserFile;
 use ral_core::path::{XdgKind, shown};
 use ral_core::shell::load::Staged;
-use ral_core::shell::runtime::{
-    DefaultPolicy, HandlerEntry, Hook, HookName, HookSig, Mooring, Settled,
-};
+use ral_core::shell::runtime::{DefaultPolicy, HandlerEntry, Hook, HookName, HookSig};
 use ral_core::text::code;
 use ral_core::{MapRef, RegisterError, Shell, Value, View, io::terminal};
 
-use super::install;
 use crate::protocol::rc::{Keymap, OutputTheme, RcSettings, Surface};
 use crate::protocol::{PROMPT_HOOK, STARTUP_HOOK};
 
@@ -76,18 +73,18 @@ fn decode_setting(value: &Value) -> Option<&Value> {
 /// is not the session, before committing anything.
 #[derive(Default)]
 pub(crate) struct RcPlan {
-    settings: RcSettings,
+    pub(super) settings: RcSettings,
     stack_limit: Option<usize>,
     #[cfg(unix)]
     umask: Option<rustix::fs::Mode>,
     child_limits: ral_core::process::ChildLimits,
     env: EnvVars,
-    handlers: Vec<HandlerEntry>,
-    hooks: Vec<(HookName, Hook)>,
+    pub(super) handlers: Vec<HandlerEntry>,
+    pub(super) hooks: Vec<(HookName, Hook)>,
 }
 
 impl RcPlan {
-    /// Judge the settings; the `plugins:` manifests are [`install::vet`]'s.
+    /// Judge the settings; the `plugins:` manifests are [`Self::add_plugins`]'s.
     pub(crate) fn decode(pairs: MapRef<'_>) -> Result<Self, String> {
         let mut plan = Self::default();
         for (key, value) in pairs.iter() {
@@ -162,21 +159,14 @@ impl RcPlan {
         Ok(plan)
     }
 
-    /// Commit the plan, with the rc's `let`s, `scope`, then install
-    /// `plugins`, as [`install::vet`] judged the rc's manifests, under
-    /// `mooring`.  The one refusal (a non-session shell) comes before
-    /// anything is committed; after it, only the host may refuse a plugin,
-    /// which [`install::commit`] reports.
+    /// Commit the plan, with the rc's `let`s, `scope`.  The one refusal (a
+    /// non-session shell) comes before anything is committed.
     pub(crate) fn apply(
         self,
         scope: Staged,
-        plugins: Vec<install::Plugin>,
-        mooring: &Mooring,
         shell: &mut Shell,
-    ) -> Settled<RcSettings> {
-        shell
-            .set_hooks(self.hooks)
-            .map_err(RegisterError::into_error)?;
+    ) -> Result<RcSettings, RegisterError> {
+        shell.set_hooks(self.hooks)?;
         scope.publish(shell);
         #[cfg(unix)]
         if let Some(mask) = self.umask {
@@ -190,7 +180,6 @@ impl RcPlan {
         if let Some(n) = self.stack_limit {
             shell.set_stack_limit(n);
         }
-        install::commit(plugins, mooring, shell)?;
         Ok(self.settings)
     }
 }
@@ -341,6 +330,7 @@ pub(super) fn rc() -> Option<(UserFile, String)> {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
+    use ral_core::shell::runtime::Mooring;
 
     use ral_core::fact::{InvalidCause, Reason};
     use ral_core::io::ansi::YELLOW;
@@ -386,7 +376,7 @@ mod tests {
         let (scope, rc) = evaluated(shell, src);
         decode(&rc)
             .expect("test rc must satisfy the keyset")
-            .apply(scope, Vec::new(), &Mooring::adrift(), shell)
+            .apply(scope, shell)
             .expect("a test shell is a session")
     }
 
