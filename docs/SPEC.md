@@ -2389,10 +2389,10 @@ comes back to ral when it takes the terminal back. A command that dies of
 the key is stopped with that key's cause, and the run it belongs to is
 stopped: `try` never sees it. A pipeline hears the key itself,
 whatever its stages do with it. A command that catches the key and carries
-on, or exits, has handled it. The command holds the terminal before its program
-runs, so a key pressed once it has started is the command's; on macOS, a command
-confined by a grant may start a moment before it holds the terminal. A signal
-from anywhere else is the command's
+on, or exits, has handled it. An unconfined command holds the terminal before its
+program runs, so a key pressed once it has started is the command's. A command
+confined by a grant holds it from a moment after its start on macOS, and never
+under bubblewrap, where a key is ral's. A signal from anywhere else is the command's
 own failure (`` `process [..., failure: `signaled s] ``), and so is any other death, such as SIGSEGV.
 Ctrl-\\ on a lent terminal aborts the job it was lent to, and the session
 lives on. A command sharing ral's own process group, such as a capture, is
@@ -5672,11 +5672,12 @@ duplicate ordinary diagnostic.
 A batch that starts in the foreground of its controlling terminal may lend that
 terminal to a command that writes to ral's own standard output, for as long as the
 command runs; the terminal's modes are restored after it. Redirecting ral's
-standard input changes nothing: under `ral script.ral < data`, a command may still
-read the keyboard from `/dev/tty`. On Unix the terminal is lent only if ral's
-standard input was a terminal at startup or ral leads its process group. In
-`p | ral script.ral`, `p` is in ral's group, and a loan would put `p` in the
-background; `ask` (§14.6) lends nothing, and works there too. A batch in the
+standard input changes nothing: under `ral script.ral < data`, a command that no
+grant confines may still read the keyboard from `/dev/tty`. On Unix, a ral whose
+standard input was no terminal at startup lends only if it leads its process group
+and its standard output was a terminal. In `p | ral script.ral` and
+`ral script.ral < data | p`, `p` is in ral's group, and a loan would put `p` in
+the background; `ask` (§14.6) lends nothing, and works there too. A batch in the
 background, or without a controlling terminal, may neither lend nor ask. ral looks
 at each command: a batch stopped with Ctrl-Z and resumed with `bg` stops lending,
 and lends again after `fg`.

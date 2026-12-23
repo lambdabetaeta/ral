@@ -18,13 +18,12 @@ impl Launch {
         placement: Placement,
         scope: &Scope,
     ) -> Result<Spawned<Group>, Unstarted> {
-        let step = placement.step();
-        #[cfg(unix)]
-        let (step, claimed) = match &placement {
+        let step = match &placement {
+            #[cfg(unix)]
             Placement::Tenant(snapshot) if self.launcher.is_none() => {
-                (Step::Foreground(snapshot.terminal()), true)
+                Step::Foreground(snapshot.terminal())
             }
-            _ => (step, false),
+            _ => placement.step(),
         };
         self.born(
             &step,
@@ -32,7 +31,9 @@ impl Launch {
             scope,
             |placement, leader, _| match placement {
                 #[cfg(unix)]
-                Placement::Tenant(snapshot) if claimed => Ok((Group::Owns, snapshot.lent())),
+                Placement::Tenant(snapshot) if matches!(step, Step::Foreground(_)) => {
+                    Ok((Group::Owns, snapshot.lent()))
+                }
                 placement => placement.land(leader),
             },
         )

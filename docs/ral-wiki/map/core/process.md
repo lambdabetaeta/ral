@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 3872a6475
+generated_at_commit: 33317f517
 generated_at_date: 2026-12-23
 covers_paths: [core/src/process/, core/src/process.rs]
 ---
@@ -33,7 +33,7 @@ covers_paths: [core/src/process/, core/src/process.rs]
 
 ## Cancellation and signals
 
-- `cancel.rs` — `Scope`, `ScopeNode`, `SessionScope`, `CancelCause`, `Cancellation`, `forward_ambient`. Constants: `POLL_SLICE` 10 ms, `TEARDOWN_GRACE` 500 ms, `DEFAULT_CLEANUP_GRACE` 5 s ([[invariants/cancellation-is-monotone|cancellation-is-monotone]]).
+- `cancel.rs` — `Scope`, `ScopeNode`, `SessionScope`, `CancelCause`, `Cancellation`, `forward_ambient`; the waits, `wait_ended` and the count of endings (`note_ending`, `endings`, `sleep_past`). Constants: `POLL_SLICE` 10 ms, `TEARDOWN_GRACE` 500 ms, `DEFAULT_CLEANUP_GRACE` 5 s ([[invariants/cancellation-is-monotone|cancellation-is-monotone]]).
 - `signal.rs`, `signal/unix.rs`, `signal/windows.rs` — platform handlers that only raise ambient causes, the escalation ladder, and `signal_before_kill`, `signals_of` ([[internals/signals-and-gestures|signals-and-gestures]], [[invariants/a-signal-only-raises-a-cause|a-signal-only-raises-a-cause]]).
 - `deadline.rs` — one daemon over a heap of armed deadlines: `arm_lifetime`, `arm_callback`, `Deadline`.
 - `first_failure.rs` — `FirstFailure<T>` latches once and cancels a bound `ScopeNode` (`bind`) or `SessionScope` (`bind_root`).

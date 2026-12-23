@@ -4,25 +4,25 @@ use std::sync::Arc;
 
 use strum::{IntoStaticStr, VariantArray};
 
-use crate::io::terminal::ControllingTerminal;
+use crate::io::terminal::{ControllingTerminal, TerminalState};
 use crate::process::ScopeNode;
 
 /// The session's controlling terminal, and the authority to use it.
 #[derive(Debug)]
 pub(crate) struct TerminalLease {
     terminal: Arc<ControllingTerminal>,
-    /// False if ral's group may hold a stranger, which a loan would put in the
-    /// background: stdin was no terminal at startup and ral does not lead.
+    /// False if ral's group may hold a peer that a loan would put in the background.
     lends: bool,
 }
 
 impl TerminalLease {
-    /// Open the terminal only when `offered`: no other session may touch it.
-    pub(crate) fn mint_at_startup(offered: bool, stdin_tty: bool) -> Option<Self> {
+    /// Open the terminal only for a `console` session: no other may touch it.
+    pub(crate) fn mint_at_startup(console: bool, startup: &TerminalState) -> Option<Self> {
+        let offered = console && startup.startup_foreground;
         let terminal = offered.then(ControllingTerminal::open)?.ok()?;
         Some(Self {
             terminal: Arc::new(terminal),
-            lends: may_lend(stdin_tty),
+            lends: may_lend(startup),
         })
     }
 
@@ -49,14 +49,17 @@ impl TerminalLease {
     }
 }
 
+/// A redirected stdin may be a pipe from a peer in ral's group. There is none
+/// if ral leads the group, so that none came before it, and writes to no pipe.
 #[cfg(unix)]
-fn may_lend(stdin_tty: bool) -> bool {
-    stdin_tty || rustix::process::getpgrp() == rustix::process::getpid()
+fn may_lend(startup: &TerminalState) -> bool {
+    startup.startup_stdin_tty
+        || (startup.startup_stdout_tty && rustix::process::getpgrp() == rustix::process::getpid())
 }
 
 /// Windows hands no foreground over: only the console's modes are at stake.
 #[cfg(windows)]
-const fn may_lend(_stdin_tty: bool) -> bool {
+const fn may_lend(_startup: &TerminalState) -> bool {
     true
 }
 

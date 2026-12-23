@@ -228,31 +228,38 @@ fn a_ral_outside_the_foreground_lends_nothing() {
     );
 }
 
-/// In `peer | ral script`, `peer` shares ral's group: a loan would put it in
-/// the background, and its read of the terminal would fail. `ask` lends
-/// nothing, and is answered.
+/// In `peer | ral script` and `ral script < data | peer`, `peer` shares ral's
+/// group: a loan would put it in the background, and its read of the terminal
+/// would fail. `ask` lends nothing, and is answered.
 #[test]
 fn a_ral_sharing_its_group_leaves_the_terminal_to_its_peer() {
-    let dir = tempfile::tempdir().unwrap();
-    let (up, read) = (dir.path().join("up"), dir.path().join("read"));
-    mkfifo(&up);
-    mkfifo(&read);
-    // Were the external lent the terminal, it would say `up` only once it held it.
-    let mut session = under_sh(
-        dir.path(),
-        r#"{ : < up; IFS= read -r x </dev/tty; echo "peer:$x" >/dev/tty; : > read; } | "$0" "$1""#,
-        "sh -c #'if true 3</dev/tty; then until [ $(ps -o tpgid= -p $$) -eq $$ ]; do :; done; fi 2>/dev/null\n\
-         echo up; : > up; : < read'#\n\
-         let answer = !{ask \"name? \"}\n\
-         echo \"asked:$answer\"",
-    );
-    let ran = session.wait_until(WAIT, |t| printed(t, "up"));
-    assert!(ran, "{}", session.finish());
-    session.send_line("typed");
-    let read = session.wait_until(WAIT, |t| printed(t, "peer:typed") && t.contains("name? "));
-    assert!(read, "{}", session.finish());
-    session.send_line("ada");
-    let answered = session.wait_until(WAIT, |t| printed(t, "asked:ada"));
-    let text = session.finish();
-    assert!(answered, "{text}");
+    const PEER: &str = r#": < up; echo up >/dev/tty; IFS= read -r x </dev/tty
+        echo "peer:$x" >/dev/tty; : > read"#;
+    for line in [
+        format!(r#"{{ {PEER}; }} | "$0" "$1""#),
+        // Job control, as at a prompt: ral, the first of the pipeline, leads it.
+        format!(r#"set -m; "$0" "$1" < "$2" | {{ {PEER}; cat >/dev/tty; }}"#),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        mkfifo(&dir.path().join("up"));
+        mkfifo(&dir.path().join("read"));
+        // Were the external lent the terminal, it would open `up` only once it held it.
+        let mut session = under_sh(
+            dir.path(),
+            &line,
+            "sh -c #'if true 3</dev/tty; then until [ $(ps -o tpgid= -p $$) -eq $$ ]; do :; done; fi 2>/dev/null\n\
+             : > up; : < read'#\n\
+             let answer = !{ask \"name? \"}\n\
+             echo \"asked:$answer\"",
+        );
+        let ran = session.wait_until(WAIT, |t| printed(t, "up"));
+        assert!(ran, "{line}: {}", session.finish());
+        session.send_line("typed");
+        let read = session.wait_until(WAIT, |t| printed(t, "peer:typed") && t.contains("name? "));
+        assert!(read, "{line}: {}", session.finish());
+        session.send_line("ada");
+        let answered = session.wait_until(WAIT, |t| printed(t, "asked:ada"));
+        let text = session.finish();
+        assert!(answered, "{line}: {text}");
+    }
 }
