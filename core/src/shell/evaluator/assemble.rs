@@ -34,14 +34,10 @@ pub(super) fn eval_update(
     env: &Env,
     sig: &Signature,
 ) -> Result<Value, Error> {
-    let mut seen = HashSet::with_capacity(fields.len());
-    let mut updates = Vec::with_capacity(fields.len());
-    for (key, value) in fields {
-        if !seen.insert(key.as_ref()) {
-            return Err(duplicate_key(key));
-        }
-        updates.push((key.clone(), Value::close(&value.item, env, sig)?));
-    }
+    let updates = fields
+        .iter()
+        .map(|(key, value)| Ok((key.clone(), Value::close(&value.item, env, sig)?)))
+        .collect::<Result<Vec<_>, Error>>()?;
     let base = Value::close(&base.item, env, sig)?;
     Ok(base.as_map("spread")?.insert_many(updates))
 }

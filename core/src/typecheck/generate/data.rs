@@ -33,20 +33,6 @@ fn spell_key(key: &Key) -> String {
 }
 
 impl Generator {
-    pub(super) fn diagnose_if_duplicate<'a>(
-        &mut self,
-        key: &str,
-        existing: impl Iterator<Item = &'a str>,
-    ) -> bool {
-        let duplicate = existing.into_iter().any(|seen| seen == key);
-        if duplicate {
-            self.diagnose(TypeErrorKind::DuplicateField {
-                label: key.to_string(),
-            });
-        }
-        duplicate
-    }
-
     // Last-declared fields are innermost.
     fn fields_row(&mut self, fields: Vec<(Name, TyId)>, tail: RowId) -> RowId {
         fields.into_iter().rev().fold(tail, |rest, (key, ty)| {
@@ -79,18 +65,13 @@ impl Generator {
     fn update(&mut self, base: &Spanned<Val>, entries: &UpdateFields) -> (TyId, Prim) {
         let (base_ty, base_node) =
             self.with_span(base.span, |this| this.val(&base.item, base.span));
-        let mut fields: Vec<(Name, TyId)> = Vec::new();
-        let mut nodes = Vec::new();
-        for (key, value) in entries {
-            let duplicate = self.with_span(value.span, |this| {
-                this.diagnose_if_duplicate(key, fields.iter().map(|(seen, _)| seen.as_ref()))
-            });
-            let (ty, node) = self.field_val(value);
-            if !duplicate {
-                fields.push((key.clone(), ty));
-            }
-            nodes.push((key.clone(), node));
-        }
+        let (fields, nodes): (Vec<_>, Vec<_>) = entries
+            .iter()
+            .map(|(key, value)| {
+                let (ty, node) = self.field_val(value);
+                ((key.clone(), ty), (key.clone(), node))
+            })
+            .unzip();
         let tail = self.u.fresh_row();
         let probe = fields.iter().rev().fold(tail, |rest, (key, _)| {
             let old = self.u.fresh_ty();
@@ -129,30 +110,25 @@ impl Generator {
 
     fn map(&mut self, entries: &[MapEntryV]) -> (TyId, Prim) {
         let elem = self.u.fresh_ty();
-        let mut seen: Vec<&str> = Vec::new();
-        let mut nodes = Vec::new();
-        for entry in entries {
-            match entry {
+        let nodes: Vec<_> = entries
+            .iter()
+            .map(|entry| match entry {
                 MapEntryV::Entry(key, value) => {
                     let (key_ty, key_node) =
                         self.with_span(key.span, |this| this.val(&key.item, key.span));
                     self.with_span(key.span, |this| {
                         let string = this.u.string();
                         this.equate(key_ty, string, &Reason::MapKey);
-                        if let Val::String(label) = &key.item {
-                            this.diagnose_if_duplicate(label.as_str(), seen.iter().copied());
-                            seen.push(label.as_str());
-                        }
                     });
                     let (value_ty, value_node) =
                         self.with_span(value.span, |this| this.val(&value.item, value.span));
                     self.with_span(value.span, |this| {
                         this.equate(value_ty, elem, &Reason::MapElem);
                     });
-                    nodes.push(MapEntryV::Entry(
+                    MapEntryV::Entry(
                         Spanned::with_span(key.span, key_node),
                         Spanned::with_span(value.span, value_node),
-                    ));
+                    )
                 }
                 MapEntryV::Spread(value) => {
                     let (spread_ty, value_node) =
@@ -161,12 +137,10 @@ impl Generator {
                         let map_ty = this.u.map(elem);
                         this.equate(spread_ty, map_ty, &Reason::MapSpread);
                     });
-                    nodes.push(MapEntryV::Spread(Spanned::with_span(
-                        value.span, value_node,
-                    )));
+                    MapEntryV::Spread(Spanned::with_span(value.span, value_node))
                 }
-            }
-        }
+            })
+            .collect();
         (self.u.map(elem), Prim::Map(nodes.into()))
     }
 

@@ -79,9 +79,6 @@ impl TypeErrorKind {
                     format!("this variant lacks the tag {}", code(&tag.to_string()))
                 }
             },
-            Self::DuplicateField { label } => {
-                format!("this record literal writes the field '{label}' twice")
-            }
             Self::UnknownKey { form, key, offered } => unknown_key_message(form, key, offered),
             Self::OptionsNotWritten { form, offered, .. } => format!(
                 "this file is read as `{form}`'s options, so it must end in them, {}",
@@ -191,7 +188,6 @@ impl TypeErrorKind {
                 Label::Field(field) => format!("this record needs field '{field}'"),
                 tag @ Label::Case(_) => format!("no tag {} here", code(&tag.to_string())),
             },
-            Self::DuplicateField { label } => format!("'{label}' was already given above"),
             Self::UnknownKey { key, .. } => format!("no such key: '{key}'"),
             Self::OptionsNotWritten { found, .. } | Self::TableNotWritten { found, .. } => {
                 found.label()
@@ -1149,11 +1145,6 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         TypeErrorKind::TableNotWritten { key, first, .. } => Some(format!(
             "write the keys and compute only the values, `{key}: {}`",
             written_record(*first, "$v")
-        )),
-        TypeErrorKind::DuplicateField { label } => Some(format!(
-            "a record has one value per field, so keep whichever '{label}' you meant; \
-             to update a field a spread supplies, write it once after the spread, \
-             as in `[...$m, {label}: …]`"
         )),
         // The remedy is the shape's own, and the shape's own is where the
         // spawn-time refusal reads it too.

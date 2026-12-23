@@ -1066,7 +1066,7 @@ mod tests {
         let mut generator = generator();
         for start in [1, 1, 2] {
             generator.with_span(Some(at(start)), |this| {
-                this.diagnose(TypeErrorKind::DuplicateField { label: "a".into() });
+                this.diagnose(TypeErrorKind::ControlOperatorAsValue { name: "a".into() });
             });
         }
         let errors = refused(generator).1;

@@ -282,10 +282,6 @@ pub enum TypeErrorKind {
     RowMissingField {
         label: Label,
     },
-    /// A duplicate label in a record literal, blamed at its later occurrence.
-    DuplicateField {
-        label: String,
-    },
     /// A written options key that its table does not name.
     UnknownKey {
         form: &'static str,
@@ -503,7 +499,6 @@ impl TypeErrorKind {
             Self::CompTyMismatch { .. } | Self::CommandNotFunction { .. } => "T0011",
             Self::RowExtraField { .. } => "T0020",
             Self::RowMissingField { .. } => "T0021",
-            Self::DuplicateField { .. } => "T0022",
             Self::UnknownKey { .. } => "T0076",
             Self::OptionsNotWritten { .. } => "T0077",
             Self::TableNotWritten { .. } => "T0079",
