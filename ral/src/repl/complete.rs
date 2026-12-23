@@ -4,18 +4,14 @@
 //! [`RalHelper`] implements rustyline's `Completer`, `Hinter`, and
 //! `Highlighter`.  Completion itself is the frontend-neutral
 //! [`super::completion`] engine, unless a plugin's `complete` hook claims the
-//! word first; this type only holds the [`SourceCache`] the engine ranks
-//! against, and either hands rustyline the one text to insert or lists the
+//! word first; this type hands rustyline the one text to insert, or lists the
 //! winning [`Candidate`]s above the prompt.
 //! Highlighting and ghost text come from plugin buffer-change hooks, which it
 //! dispatches through the engine it holds and records in
 //! [`super::plugin::PluginRuntime`].
 //!
-//! Of the traits this helper implements, only `Completer` reads the cache, and
-//! that is load-bearing: the cache enumerates `PATH` on first use, while
-//! `Hinter` and `Highlighter` run on every keystroke.  A future hint or
-//! highlight rule wanting a command list must not reach for `sources()`, or it
-//! puts a disk walk between a keypress and the character appearing.
+//! `Completer` alone may walk `PATH`: `Hinter` and `Highlighter` run on every
+//! keystroke.
 
 use ral_core::carrier::Transport;
 use ral_core::io::ansi;
@@ -31,7 +27,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use super::above::listed;
-use super::completion::{self, SourceCache};
+use super::completion::{self, PathScan};
 use super::cursor;
 use super::host::ReplHost;
 use super::plugin::editor::HighlightSpan;
@@ -42,36 +38,24 @@ use super::plugin::{lock, run_buffer_change_hooks, run_complete_hooks};
 /// rustyline calls back into this outside any `read` argument list, so it
 /// holds its own handle on the engine.
 pub(super) struct RalHelper {
-    /// The command/variable names and cwd the completion engine ranks
-    /// against, kept across prompts and aged by [`RalHelper::refresh`].
-    sources: SourceCache,
+    scan: PathScan,
     engine: Arc<dyn Transport>,
     host: Arc<ReplHost>,
     terminal: ral_core::io::terminal::TerminalState,
 }
 
 impl RalHelper {
-    /// Starts with a cold cache, so constructing the line editor reads no
-    /// directories; the first Tab pays for what it needs.
     pub(super) fn new(
         engine: Arc<dyn Transport>,
         host: Arc<ReplHost>,
         terminal: ral_core::io::terminal::TerminalState,
     ) -> Self {
         Self {
-            sources: SourceCache::new(),
+            scan: PathScan::default(),
             engine,
             host,
             terminal,
         }
-    }
-
-    /// Refresh completion state from the engine.  Called once per prompt so
-    /// new `let` bindings, `within [shell: PATH=…]` overrides, and
-    /// `cd`-tracked cwd changes appear immediately — and cheaply enough that
-    /// the prompt is not held up by it.
-    pub(super) fn refresh(&mut self) {
-        self.sources.refresh(&*self.engine);
     }
 }
 
@@ -87,9 +71,7 @@ impl Completer for RalHelper {
         _ctx: &Context<'_>,
     ) -> rustyline::Result<(usize, Vec<String>)> {
         let (start, candidates) = run_complete_hooks(&*self.engine, &self.host, line, pos)
-            .unwrap_or_else(|| {
-                completion::complete(line, pos, &self.sources.sources(&*self.engine))
-            });
+            .unwrap_or_else(|| completion::complete(line, pos, &*self.engine, &self.scan));
         let (shown, texts): (Vec<_>, Vec<_>) = candidates
             .into_iter()
             .map(

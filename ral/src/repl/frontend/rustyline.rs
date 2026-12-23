@@ -110,10 +110,6 @@ impl RustylineFrontend {
 
     /// One read, of the buffer on top of the stack if there is one.
     fn edit(&mut self, prompt: &PromptText) -> rustyline::Result<String> {
-        // Cheap engine state only: the `PATH` enumeration waits for the first Tab.
-        if let Some(h) = self.rl.helper_mut() {
-            h.refresh();
-        }
         reset_editor_hooks(&self.host.runtime, self.keymap);
         let buffer = lock(&self.host.runtime)
             .keybindings

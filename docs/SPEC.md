@@ -5077,14 +5077,17 @@ or a standard input or output that is not a terminal forces the minimal surface
 even when another surface was requested. A dumb terminal is sent no title.
 
 The full frontends complete variables, command-position names, and paths.
-Variable candidates come from live non-private bindings. Command candidates
-also include installed builtins, handlers, and executables on `PATH`, and the
-working directory's subdirectories, offered with a trailing `/`. Relative
-paths are resolved from ral's logical working directory. Matching is by
-prefix, ignoring case unless the typed text has a capital; candidates
-extending the typed text are listed alphabetically; only when none does in the
-whole request does matching fall back to fuzzy, best first.
-A new binding is visible at the next prompt.
+Completion reaches inside an open `$[…]`, and inside the splice that an open
+`"…"` ends with. A quoted word completes as a path; a `"…"` that holds a splice
+is otherwise offered nothing. Variable candidates come from live non-private
+bindings. Command candidates also include installed builtins, handlers, and
+executables on `PATH`, and the working directory's subdirectories, offered with
+a trailing `/`. Relative paths are resolved from ral's logical working
+directory. Matching is by prefix, ignoring case unless the typed text has a
+capital; candidates extending the typed text are listed alphabetically; only
+when none does in the whole request does matching fall back to fuzzy, best
+first. The names in scope are read at each Tab; the executables found on `PATH`
+are remembered for a minute, for that `PATH` and working directory.
 
 Tab inserts the only candidate's replacement, or the longest common start of all
 replacements when that is longer than what was typed. Otherwise it lists the

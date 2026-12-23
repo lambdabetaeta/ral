@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 0faedf92056f18d60f3963378c0ac9cdf3056862
+generated_at_commit: 4c4ba29b6208a095c9017345f80c61e5591789af
 generated_at_date: 2026-12-23
 covers_paths: [ral/src/repl.rs, ral/src/repl/session.rs, ral/src/repl/session/, ral/src/repl/exec.rs, ral/src/repl/host.rs, ral/src/repl/history.rs, ral/src/repl/above.rs, ral/src/repl/prompt.rs, ral/src/surface.rs, ral/src/protocol/enquiry.rs, ral/src/protocol/rc.rs, ral/src/engine/boot.rs, ral/src/engine/rc.rs, ral/src/engine/rc/]
 ---

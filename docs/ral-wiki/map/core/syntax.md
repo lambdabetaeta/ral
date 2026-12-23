@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 0faedf92056f18d60f3963378c0ac9cdf3056862
+generated_at_commit: 4c4ba29b6208a095c9017345f80c61e5591789af
 generated_at_date: 2026-12-23
 covers_paths: [core/src/syntax.rs, core/src/syntax/ast.rs, core/src/syntax/highlight.rs, core/src/syntax/lexer.rs, core/src/syntax/numeral.rs, core/src/syntax/op.rs, core/src/syntax/parser.rs, core/src/syntax/parser/, core/src/syntax/pattern.rs, core/src/syntax/quote.rs, core/src/syntax/redirect.rs, editors/]
 ---

@@ -2,20 +2,8 @@
 //!
 //! The completion *engine*, owned by no frontend: it classifies the token
 //! under the cursor (a `$`-variable, a command-position name, or a path),
-//! gathers candidates from a [`Sources`] view the engine's probes answer,
-//! and matches them.  The rustyline helper ([`super::complete::RalHelper`]) calls [`complete`] against a shared
-//! [`SourceCache`]; neither owns the classification, the candidate sources,
-//! or the matching.
-//!
-//! The sources are split in two by cost.  The cheap half — bindings,
-//! builtins, handlers, the logical cwd — is recomputed once per prompt, so a
-//! new `let` binding is offerable on the next line.  The expensive half is the
-//! `PATH` enumeration, which lists every entry on the search list; that
-//! one is lazy, taken on the first completion request that needs it and reused
-//! until [`SCAN_TTL`] runs out or the search list moves.  A prompt therefore
-//! reaches the screen without touching the disk, which where `PATH` holds
-//! thousands of files is the difference between a prompt that appears and one
-//! that arrives.
+//! asks the engine for what that position offers, and matches.  Only the
+//! `PATH` enumeration is kept between requests, in a [`PathScan`].
 //!
 //! A request gathers one pool of names and [`matching`] runs once over it:
 //! names extending the typed text, alphabetically, else fuzzy matches.
@@ -25,114 +13,62 @@ use ral_core::path::CwdPath;
 use ral_core::path::complete::{PartialPath, TildeReading, spell_entry};
 use ral_core::protocol::probe::PathEntry;
 use ral_core::shell::runtime::{Candidate, CommandAt};
-use ral_core::source::Span as ByteSpan;
-use ral_core::syntax::lexer::{Lexeme, Token, lex_open};
+use ral_core::source::{Span as ByteSpan, Spanned};
+use ral_core::syntax::lexer::{Lexeme, StringPart, Token, lex_open};
 use ral_core::syntax::quote_word;
 use ral_core::text::{byte_to_char, char_to_byte, rank};
 use std::borrow::Cow;
-use std::cell::OnceCell;
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::site::{Silent, site};
 
-// ── Sources ──────────────────────────────────────────────────────────────────
+// ── Commands ─────────────────────────────────────────────────────────────────
 
-/// What one completion request draws on: the [`SourceCache`] and the engine
-/// whose filesystem path completion lists — relative directories anchored
-/// against its logical cwd, since `cd` moves only that.
-///
-/// Borrowed rather than owned, because the `PATH` half runs to thousands of
-/// names and an owned merge would clone every one of them per Tab.
-pub(super) struct Sources<'a> {
-    cache: &'a SourceCache,
-    engine: &'a dyn Transport,
-}
-
-impl Sources<'_> {
-    /// Every name offerable at command position, deduplicated across the two
-    /// halves as well as within them: a binding name is also a command-position
-    /// name, and the `PATH` scan repeats a name once per directory holding it.
-    /// Only the references are sorted, and that order is not load-bearing —
-    /// [`matching`] re-sorts.
-    ///
-    /// The one place `PATH` is enumerated, if this is the first request since
-    /// the scan was dropped.  It walks `locate`'s own directory list, read
-    /// against the engine's cwd, and requires the executable bit.  Dispatch
-    /// still goes through the fresh `locate`, so a scan gone stale can only
-    /// misinform a menu, never misdirect a spawn.
-    fn command_names(&self) -> Vec<&String> {
-        let scan = self.cache.scan.get_or_init(|| PathScan {
-            names: self.cache.key.path.as_deref().map_or_default(|path| {
-                let cwd = CwdPath::new(self.cache.key.cwd.clone()).ok();
-                ral_core::path::path_dirs(path, cwd.as_ref())
-                    .into_iter()
-                    .flat_map(|dir| entries(self.engine, &dir))
-                    .filter_map(|e| e.exec.then_some(e.name))
-                    .collect()
-            }),
-            taken: Instant::now(),
-        });
-        let mut names: Vec<&String> = scan
-            .names
-            .iter()
-            .chain(&self.cache.shell_commands)
-            .collect();
-        names.sort_unstable();
-        names.dedup();
-        names
-    }
-}
-
-/// How long an enumeration of `PATH` is trusted.
-///
-/// Not forever, because `cargo install foo` then `foo<Tab>` has to start
-/// working without restarting the shell; not shorter, because the walk costs
-/// hundreds of milliseconds on a large `PATH`.  Ageing is *checked* at a prompt
-/// refresh and the re-walk happens at the next completion request, so the cost
-/// lands on a Tab the user asked for rather than on a prompt they are waiting
-/// for.
+/// How long an enumeration of `PATH` is trusted: `cargo install foo` then
+/// `foo<Tab>` has to work, and each entry of the walk is judged.
 const SCAN_TTL: Duration = Duration::from_mins(1);
 
-/// The completion sources a frontend owns across prompts: the cheap engine
-/// state, refreshed every prompt, and the lazily-taken `PATH` enumeration.
-///
-/// One type shared by both frontends, so the two cannot drift on the freshness
-/// contract.
-pub(super) struct SourceCache {
-    shell_commands: Vec<String>,
-    variables: Vec<String>,
-    /// What the scan was taken against, captured at refresh.
-    key: PathKey,
-    /// The `PATH` walk, absent until the first request that needs it.
-    ///
-    /// A [`OnceCell`] and not a `RefCell`: `get_or_init` hands back a plain
-    /// reference tied to `&self`, so the borrowed [`Sources`] composes with no
-    /// guard to keep alive and no `BorrowMutError` however the line editor
-    /// chooses to call in.  Invalidation happens only under the `&mut self` of
-    /// [`SourceCache::refresh_at`], which installs a fresh cell, so the cell's
-    /// lack of a shared-reference reset costs nothing.
-    scan: OnceCell<PathScan>,
-}
+/// The executables on `PATH`, kept from the last Tab that asked.  A stale scan
+/// misinforms a menu and never a spawn, which looks its command up afresh.
+#[derive(Default)]
+pub(super) struct PathScan(RefCell<Option<Scanned>>);
 
-/// Everything an enumeration of `PATH` depends on.
-///
-/// `path` is the whole effective search list, which makes a
-/// `within [shell: PATH=…]` override correct by construction: a block with its
-/// own list asks a different question and gets its own answer.  It is an
-/// `Option` so that an unset `PATH` is a key of its own rather than a hole that
-/// looks cold on every Tab.  `cwd` is here because the walk anchors relative
-/// entries (`./bin`) against it.
-#[derive(Default, PartialEq, Eq)]
-struct PathKey {
-    path: Option<String>,
-    cwd: PathBuf,
-}
-
-/// One enumeration of `PATH`, stamped so [`SCAN_TTL`] can age it out.
-struct PathScan {
-    names: Vec<String>,
+struct Scanned {
+    /// The search list, and the cwd its relative entries are read from.
+    key: (String, PathBuf),
+    names: Rc<[String]>,
     taken: Instant,
+}
+
+impl PathScan {
+    fn names(&self, engine: &dyn Transport, now: Instant) -> Rc<[String]> {
+        let key = (
+            engine.env_var("PATH").ok().flatten().unwrap_or_default(),
+            engine.cwd().ok().flatten().unwrap_or_default(),
+        );
+        let mut scan = self.0.borrow_mut();
+        if let Some(scan) = scan
+            .as_ref()
+            .filter(|scan| scan.key == key && now.duration_since(scan.taken) < SCAN_TTL)
+        {
+            return scan.names.clone();
+        }
+        let cwd = CwdPath::new(key.1.clone()).ok();
+        let names: Rc<[String]> = ral_core::path::path_dirs(&key.0, cwd.as_ref())
+            .into_iter()
+            .flat_map(|dir| entries(engine, &dir))
+            .filter_map(|e| e.exec.then_some(e.name))
+            .collect();
+        *scan = Some(Scanned {
+            key,
+            names: names.clone(),
+            taken: now,
+        });
+        names
+    }
 }
 
 /// The names not hidden behind a leading `_`.
@@ -140,80 +76,20 @@ fn public(names: Vec<String>) -> impl Iterator<Item = String> {
     names.into_iter().filter(|name| !name.starts_with('_'))
 }
 
-impl SourceCache {
-    /// A cache that has touched no disk: constructing a frontend must not walk
-    /// `PATH`, or startup pays the disk-walk cost each prompt otherwise avoids.
-    pub(super) fn new() -> Self {
-        Self {
-            shell_commands: Vec::new(),
-            variables: Vec::new(),
-            key: PathKey::default(),
-            scan: OnceCell::new(),
-        }
-    }
-
-    /// Recompute the cheap completion state from the engine, and age the
-    /// `PATH` scan.  Called once per prompt.
-    pub(super) fn refresh(&mut self, engine: &dyn Transport) {
-        self.refresh_at(engine, Instant::now());
-    }
-
-    /// [`SourceCache::refresh`] with the clock passed in, so [`SCAN_TTL`] is
-    /// testable without sleeping through it.
-    fn refresh_at(&mut self, engine: &dyn Transport, now: Instant) {
-        // The cheap half, eagerly: no I/O, so "a new binding completes
-        // immediately" stays true for free.  Holding it in its own fields is
-        // also what makes it impossible for a binding change to invalidate a
-        // `PATH` enumeration.
-        let (bindings, handlers) = engine
-            .completion_names()
-            .map_or_else(|_| Default::default(), |n| (n.bindings, n.handlers));
-        self.variables = public(bindings).collect();
-        let mut shell_commands: Vec<String> = self
-            .variables
-            .iter()
-            .cloned()
-            .chain(public(engine.builtin_names().unwrap_or_default()))
-            .chain(public(handlers))
-            .collect();
-        shell_commands.sort();
-        shell_commands.dedup();
-        self.shell_commands = shell_commands;
-
-        // The expensive half is only invalidated here, never taken: a prompt
-        // must not read a directory.  The search list comes through the dynamic
-        // env overlay, so a `within [shell: PATH=…]` override keys differently
-        // and drops the enclosing scope's answer.
-        let key = PathKey {
-            path: engine.env_var("PATH").ok().flatten(),
-            cwd: engine.cwd().ok().flatten().unwrap_or_default(),
-        };
-        let aged = self
-            .scan
-            .get()
-            .is_some_and(|scan| now.duration_since(scan.taken) >= SCAN_TTL);
-        if key != self.key || aged {
-            self.key = key;
-            self.scan = OnceCell::new();
-        }
-    }
-    /// The view one completion request ranks against.  Reads nothing: the
-    /// `PATH` walk waits for [`Sources::command_names`].
-    pub(super) fn sources<'a>(&'a self, engine: &'a dyn Transport) -> Sources<'a> {
-        Sources {
-            cache: self,
-            engine,
-        }
-    }
-
-    /// Whether the `PATH` walk has been paid since the scan was last dropped.
-    /// The cell's occupancy *is* the enumeration counter, so a test can assert
-    /// "this read no directories" without timing anything and without
-    /// instrumentation in the shipped binary.
-    #[cfg(test)]
-    fn has_scanned(&self) -> bool {
-        self.scan.get().is_some()
-    }
+/// Every name offerable at command position, once each.
+fn command_names(engine: &dyn Transport, scan: &PathScan) -> Vec<String> {
+    let (bindings, handlers) = engine
+        .completion_names()
+        .map_or_else(|_| Default::default(), |n| (n.bindings, n.handlers));
+    let builtins = engine.builtin_names().unwrap_or_default();
+    let mut names: Vec<String> = [bindings, handlers, builtins]
+        .into_iter()
+        .flat_map(public)
+        .chain(scan.names(engine, Instant::now()).iter().cloned())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
 }
 
 /// `dir`'s entries in the engine's filesystem; none, if it will not say or
@@ -227,26 +103,27 @@ fn entries(engine: &dyn Transport, dir: &Path) -> Vec<PathEntry> {
 
 // ── The entry point ──────────────────────────────────────────────────────────
 
-/// Complete the atom under the cursor at byte offset `pos` in `line`.  Returns
-/// the byte offset the replacement starts at (where a frontend splices the
-/// chosen `replacement`) and the matching candidates.
+/// Complete the atom under the cursor at byte offset `pos` in `line`: the byte
+/// offset the replacement starts at, and the matching candidates.
 ///
-/// Classification reads the lexer's own tokens of `line[..pos]`: the atom is
-/// the last lexeme touching `pos`, and it is at command position when what
-/// precedes it is nothing or a separator.  A path candidate replaces the whole
-/// atom, so it is one atom again — words that touch do not parse.
-pub(super) fn complete(line: &str, pos: usize, sources: &Sources<'_>) -> (usize, Vec<Candidate>) {
+/// The atom is the last lexeme of `line[..pos]` touching `pos`, within the
+/// `$[…]` and `"…"` open there; it is at command position when what precedes it
+/// is nothing or a separator.  A path candidate replaces the whole atom, so it
+/// is one atom again — words that touch do not parse.
+pub(super) fn complete(
+    line: &str,
+    pos: usize,
+    engine: &dyn Transport,
+    scan: &PathScan,
+) -> (usize, Vec<Candidate>) {
+    let nothing = (pos, vec![]);
     let Some((tokens, _)) = lex_open(&line[..pos]) else {
-        return (pos, vec![]);
+        return nothing;
     };
     let seen = &tokens[..tokens.len() - 1]; // Exclude EOF.
-    let atom = seen
-        .last()
-        .filter(|l| l.span.end as usize >= pos && !separates(&l.token));
-    let at_command = seen
-        .len()
-        .checked_sub(1 + usize::from(atom.is_some()))
-        .is_none_or(|i| separates(&seen[i].token));
+    let (atom, before) =
+        innermost(seen, pos).map_or((None, seen), |(atom, before)| (Some(atom), before));
+    let at_command = before.last().is_none_or(|l| separates(&l.token));
     let home = home();
     // A quoted atom does not expand `~`.
     let (start, partial) = match atom.map(|l| (&l.token, l.span)) {
@@ -262,20 +139,38 @@ pub(super) fn complete(line: &str, pos: usize, sources: &Sources<'_>) -> (usize,
             span.start as usize,
             PartialPath::of(body, TildeReading::Literal),
         ),
+        // A splice's value is not known here.
+        Some((Token::DoubleQuoted(parts), span)) => {
+            let body = match &parts[..] {
+                [] => "",
+                [
+                    Spanned {
+                        item: StringPart::Literal(body),
+                        ..
+                    },
+                ] => body,
+                _ => return nothing,
+            };
+            (
+                span.start as usize,
+                PartialPath::of(body, TildeReading::Literal),
+            )
+        }
         Some((Token::Variable { name, delimited }, span)) => {
-            let pool = sources.cache.variables.iter().map(|v| Item::Name(v));
+            let bindings = engine.completion_names().map_or_default(|n| n.bindings);
+            let bindings: Vec<String> = public(bindings).collect();
             return (
                 span.start as usize + 1 + usize::from(*delimited),
-                offer(name, pool),
+                offer(name, bindings.iter().map(|v| Item::Name(v))),
             );
         }
-        Some(_) => return (pos, vec![]),
+        Some(_) => return nothing,
     };
     let Some(listing) = partial.listing() else {
         return (start, vec![]);
     };
     // The engine anchors a relative directory against its logical cwd.
-    let found = entries(sources.engine, &listing);
+    let found = entries(engine, &listing);
     let command = at_command && partial.is_bare();
     // At command position, only a directory: it may lead to an executable (`dir/cmd`).
     let paths = found
@@ -286,12 +181,35 @@ pub(super) fn complete(line: &str, pos: usize, sources: &Sources<'_>) -> (usize,
             entry,
         });
     let names = if command {
-        sources.command_names()
+        command_names(engine, scan)
     } else {
         Vec::new()
     };
     let pool = names.iter().map(|n| Item::Name(n)).chain(paths);
     (start, offer(partial.needle(), pool))
+}
+
+/// The lexeme touching `pos` and those before it, among those of the innermost
+/// open `$[…]` or string splice around it.
+fn innermost<'t, 's>(
+    seen: &'t [Lexeme<'s>],
+    pos: usize,
+) -> Option<(&'t Lexeme<'s>, &'t [Lexeme<'s>])> {
+    let (last, before) = seen
+        .split_last()
+        .filter(|(l, _)| l.span.end as usize >= pos && !separates(&l.token))?;
+    let inner = match &last.token {
+        Token::Expr(inner) => Some(inner),
+        Token::DoubleQuoted(parts) => match parts.last().map(|p| &p.item) {
+            Some(StringPart::Splice(inner)) => Some(inner),
+            _ => None,
+        },
+        _ => None,
+    };
+    // Nothing inside a closed one touches `pos`.
+    inner
+        .and_then(|inner| innermost(inner, pos))
+        .or(Some((last, before)))
 }
 
 /// The launching user's home, for a typed `~`.
@@ -530,15 +448,9 @@ mod tests {
         }
     }
 
-    /// The names a command-position completion of `planted` offers after a
-    /// prompt on `engine`.
-    fn planted(cache: &mut SourceCache, engine: &IdentityTransport) -> Vec<String> {
-        cache.refresh(engine);
-        assert!(
-            !cache.has_scanned(),
-            "a prompt read PATH, or kept a stale scan"
-        );
-        let found = complete("planted", 7, &cache.sources(engine)).1;
+    /// The names a command-position completion of `planted` offers on `engine`.
+    fn planted(scan: &PathScan, engine: &IdentityTransport) -> Vec<String> {
+        let found = complete("planted", 7, engine, scan).1;
         found.into_iter().map(|c| c.display).collect()
     }
 
@@ -551,15 +463,15 @@ mod tests {
         plant(&a.join("bin"), "planted-a");
         plant(&b.join("bin"), "planted-b");
         let whole = a.join("bin").to_str().unwrap().to_owned();
-        let mut cache = SourceCache::new();
-        assert_eq!(planted(&mut cache, &engine_at(&whole, &b)), ["planted-a"]);
-        assert_eq!(planted(&mut cache, &engine_at("./bin", &b)), ["planted-b"]);
-        assert_eq!(planted(&mut cache, &engine_at("./bin", &a)), ["planted-a"]);
+        let scan = PathScan::default();
+        assert_eq!(planted(&scan, &engine_at(&whole, &b)), ["planted-a"]);
+        assert_eq!(planted(&scan, &engine_at("./bin", &b)), ["planted-b"]);
+        assert_eq!(planted(&scan, &engine_at("./bin", &a)), ["planted-a"]);
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(b.join("bin"), a.join("link")).unwrap();
             let engine = engine_at("./link/../bin", &a);
-            assert_eq!(planted(&mut cache, &engine), ["planted-a"]);
+            assert_eq!(planted(&scan, &engine), ["planted-a"]);
         }
     }
 
@@ -568,81 +480,110 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         plant(tmp.path(), "planted");
         let engine = engine_at(tmp.path().to_str().unwrap(), tmp.path());
-        let mut cache = SourceCache::new();
-        assert_eq!(planted(&mut cache, &engine), ["planted"]);
+        let scan = PathScan::default();
+        assert_eq!(planted(&scan, &engine), ["planted"]);
         // No earlier than the scan's own stamp.
         let taken = Instant::now();
 
         crate::testkit::run_line(&engine, "let planted-too = ()\nlet planted = ()");
-        cache.refresh_at(&engine, taken + SCAN_TTL / 2);
-        assert!(cache.has_scanned());
-        let (_, both) = complete("planted", 7, &cache.sources(&engine));
+        let (_, both) = complete("planted", 7, &engine, &scan);
         assert_eq!(
             displays(&both),
             ["planted", "planted-too"],
             "one of each name"
         );
 
-        cache.refresh_at(&engine, taken + SCAN_TTL);
-        assert!(!cache.has_scanned());
+        plant(tmp.path(), "planted-later");
+        assert_eq!(scan.names(&engine, taken + SCAN_TTL / 2).len(), 1);
+        assert_eq!(scan.names(&engine, taken + SCAN_TTL).len(), 2);
     }
 
     #[test]
     fn variable_and_path_completion_do_not_walk_path() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut cache = SourceCache::new();
+        let scan = PathScan::default();
         let engine = engine_at(tmp.path().to_str().unwrap(), tmp.path());
-        cache.refresh(&engine);
-        for line in ["echo $da", "ls al", "ls ./al", "ls 'al"] {
-            complete(line, line.len(), &cache.sources(&engine));
-            assert!(!cache.has_scanned(), "{line:?} walked PATH");
+        for line in ["echo $da", "ls al", "ls ./al", "ls 'al", "ls \"al"] {
+            complete(line, line.len(), &engine, &scan);
+            assert!(scan.0.borrow().is_none(), "{line:?} walked PATH");
         }
     }
 
     // ── What is offered, and where it is spliced ────────────────────────
 
-    /// Complete at the end of `line` where the commands are `commands`, the
-    /// variables `dirs` and `data`, and the cwd holds `files`, a directory
-    /// where the name ends in `/`.
-    fn completed(commands: &[&str], files: &[&str], line: &str) -> (usize, Vec<Candidate>) {
-        let cwd = tempfile::tempdir().unwrap();
-        for file in files {
-            let path = cwd.path().join(file);
-            if file.ends_with('/') {
-                std::fs::create_dir_all(path).unwrap();
-            } else {
-                std::fs::write(path, "").unwrap();
+    // The engine's own names are offered too, so those of a test begin `zz`,
+    // as none of them does.
+
+    /// An engine with the variables `zzdirs` and `zzdata`, in a cwd that holds
+    /// `files`, a directory where the name ends in `/`; and a scan of `PATH`
+    /// that found `commands`.
+    struct Fixture {
+        cwd: tempfile::TempDir,
+        engine: IdentityTransport,
+        scan: PathScan,
+    }
+
+    impl Fixture {
+        fn new(commands: &[&str], files: &[&str]) -> Self {
+            let cwd = tempfile::tempdir().unwrap();
+            for file in files {
+                let path = cwd.path().join(file);
+                if file.ends_with('/') {
+                    std::fs::create_dir_all(path).unwrap();
+                } else {
+                    std::fs::write(path, "").unwrap();
+                }
             }
+            let engine = engine_at("", cwd.path());
+            crate::testkit::run_line(&engine, "let zzdirs = 1\nlet zzdata = 2");
+            let scan = PathScan(RefCell::new(Some(Scanned {
+                key: (String::new(), cwd.path().to_owned()),
+                names: commands.iter().map(ToString::to_string).collect(),
+                taken: Instant::now(),
+            })));
+            Self { cwd, engine, scan }
         }
-        let line = line.replace("CWD", &ral_core::path::shown(cwd.path()));
-        let cache = SourceCache {
-            shell_commands: commands.iter().map(ToString::to_string).collect(),
-            variables: vec!["dirs".into(), "data".into()],
-            ..SourceCache::new()
-        };
-        let engine = engine_at("", cwd.path());
-        complete(&line, line.len(), &cache.sources(&engine))
+
+        /// Complete at the end of `line`, `CWD` standing for the cwd.
+        fn completed(&self, line: &str) -> (usize, Vec<Candidate>) {
+            let line = line.replace("CWD", &ral_core::path::shown(self.cwd.path()));
+            complete(&line, line.len(), &self.engine, &self.scan)
+        }
     }
 
     /// Command position is nothing before the atom, or a separator; there a
     /// name is a command or a directory, and anywhere else a path.
     #[test]
     fn complete_classifies_the_atom_by_its_position() {
-        let files = ["gizmo", "gdir/", "sub/", "sub/gamma"];
+        let fixture = Fixture::new(&["zzgit"], &["zzgizmo", "zzgdir/", "sub/", "sub/gamma"]);
+        let command = &["zzgdir/", "zzgit"][..];
+        let path = &["zzgdir/", "zzgizmo"][..];
+        let variable = &["zzdata"][..];
         for (line, start, offered) in [
-            ("g", 0, &["gdir/", "git"][..]),
-            ("foo | g", 6, &["gdir/", "git"]),
-            ("if true { g", 10, &["gdir/", "git"]),
-            ("foo; g", 5, &["gdir/", "git"]),
-            ("foo g", 4, &["gdir/", "gizmo"]),
+            ("zzg", 0, command),
+            ("foo | zzg", 6, command),
+            ("if true { zzg", 10, command),
+            ("foo; zzg", 5, command),
+            ("foo zzg", 4, path),
             ("ls sub/", 3, &["gamma"]),
             ("ls CWD/sub/", 3, &["gamma"]),
             // The splice is after the `$`.
-            ("echo $da", 6, &["data"]),
+            ("echo $zzda", 6, variable),
+            // An open string or `$[…]` is entered.
+            ("cat \"zzg", 4, path),
+            ("cat \"", 4, &["sub/", "zzgdir/", "zzgizmo"]),
+            ("echo \"$zzda", 7, variable),
+            ("echo $[$zzda", 8, variable),
+            ("echo \"$[$zzda", 9, variable),
+            ("echo \"!{zzg", 8, command),
+            ("echo \"$zzdirs/zzg", 17, &[]),
+            // A closed one is not.
+            ("echo \"$zzdirs\"", 14, &[]),
+            ("echo $[$zzdirs]", 15, &[]),
             // The lexer refuses U+2003, and no offset may split it.
-            ("\u{2003}g", 4, &[]),
+            ("\u{2003}zzg", 6, &[]),
         ] {
-            let (at, found) = completed(&["git"], &files, line);
+            let (at, found) = fixture.completed(line);
             assert_eq!(
                 (at, displays(&found)),
                 (start, offered.to_vec()),
@@ -654,21 +595,25 @@ mod tests {
     /// A capital makes the match exact, and one prefix match anywhere in the
     /// pool leaves the fuzzy ones out, which rank the whole pool as one.
     #[test]
-    fn complete_prefers_prefixes_and_ranks_what_is_left() {
-        let commands = [
+    fn matching_prefers_prefixes_and_ranks_what_is_left() {
+        let names = [
             "Foobar", "aFoobar", "foobaz", "ripgrep", "grep", "carbonic", "sorcery",
         ];
-        for (needle, files, offered) in [
+        for (needle, more, offered) in [
             ("foo", &[][..], &["Foobar", "foobaz"][..]),
             ("Foo", &[], &["Foobar"]),
             ("gr", &[], &["grep"]),
             ("rgp", &[], &["ripgrep"]),
             ("src", &[], &["sorcery"]),
-            ("src", &["src/"], &["src/"]),
-            ("rc", &["src/"], &["sorcery", "src/", "carbonic"]),
+            ("src", &["src"], &["src"]),
+            ("rc", &["src"], &["sorcery", "src", "carbonic"]),
         ] {
-            let (_, found) = completed(&commands, files, needle);
-            assert_eq!(displays(&found), offered, "{needle:?} beside {files:?}");
+            let pool = [&names[..], more].concat();
+            assert_eq!(
+                matching(needle, pool),
+                offered,
+                "{needle:?} beside {more:?}"
+            );
         }
     }
 
@@ -682,11 +627,11 @@ mod tests {
             ("sub/", "ls ", "sub/"),
             ("my dir/", "ls 'my di", "'my dir/'"),
         ] {
-            let (start, found) = completed(&[], &[file], line);
+            let (start, found) = Fixture::new(&[], &[file]).completed(line);
             assert_eq!((start, displays(&found)), (3, vec![file]), "{line:?}");
             assert_eq!(found[0].replacement, replacement, "{line:?}");
         }
-        let (start, found) = completed(&[], &["dir/", "dir/a b"], "ls dir/a");
+        let (start, found) = Fixture::new(&[], &["dir/", "dir/a b"]).completed("ls dir/a");
         assert_eq!((start, displays(&found)), (3, vec!["a b"]));
         assert_eq!(found[0].replacement, "'dir/a b'");
     }
