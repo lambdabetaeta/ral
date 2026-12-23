@@ -1,7 +1,7 @@
 //! Advisory file locks between processes.
 
 use std::fs::{File, TryLockError};
-use std::io;
+use std::time::{Duration, Instant};
 
 /// An exclusive lock on an open file. Dropping it unlocks explicitly: a close
 /// would leave the lock with the copy a forked child holds until its `execve`.
@@ -9,9 +9,18 @@ use std::io;
 pub(crate) struct FileLock(File);
 
 impl FileLock {
-    pub(crate) fn wait(file: File) -> io::Result<Self> {
-        file.lock()?;
-        Ok(Self(file))
+    /// Wait at most `limit`: whatever can read a lock's file, a restricted
+    /// agent too, can hold it.
+    pub(crate) fn within(limit: Duration, file: File) -> Result<Self, TryLockError> {
+        let deadline = Instant::now() + limit;
+        loop {
+            match file.try_lock() {
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                answer => return answer.map(|()| Self(file)),
+            }
+        }
     }
 
     pub(crate) fn attempt(file: File) -> Result<Self, TryLockError> {
@@ -39,6 +48,8 @@ mod tests {
         let _copy = file.try_clone().unwrap();
         let held = FileLock::attempt(file).unwrap();
         assert!(FileLock::attempt(open()).is_err());
+        let late = FileLock::within(Duration::from_millis(30), open());
+        assert!(matches!(late, Err(TryLockError::WouldBlock)));
         drop(held);
         assert!(FileLock::attempt(open()).is_ok());
     }

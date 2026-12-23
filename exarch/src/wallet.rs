@@ -200,6 +200,11 @@ mod tests {
             let names: Vec<_> = kept.iter().map(|service| service.name.as_str()).collect();
             assert_eq!(names, ["first", "second"]);
 
+            let held = wallet.keychain.lock().unwrap();
+            let refusal = add(&one, "third").unwrap_err();
+            assert!(refusal.contains("another program"), "{refusal}");
+            drop(held);
+
             let half = "return [providers: [";
             std::fs::write(wallet.declarations.path(), half).unwrap();
             assert!(add(&one, "third").is_err());

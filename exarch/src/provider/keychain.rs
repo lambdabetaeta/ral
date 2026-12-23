@@ -24,11 +24,14 @@ use crate::file_lock::FileLock;
 use crate::provider::credential::{Secret, SecretVault};
 use crate::provider::identity::Account;
 use ral_core::own::{OwnDir, OwnError};
-use ral_core::path::{Visibility, XdgKind};
+use ral_core::path::{Visibility, XdgKind, shown};
 use std::collections::BTreeMap;
+use std::fs::TryLockError;
 use std::path::PathBuf;
+use std::time::Duration;
 
 const FALLBACK_FILE: &str = "keys.json";
+const LOCK_FILE: &str = "accounts.lock";
 
 /// Where this computer's secrets actually land.  The window shows this
 /// verbatim, so both arms read as the end of the sentence "kept in …".
@@ -180,8 +183,16 @@ impl Keychain {
     /// Keep every other process from this app's account files, each of which is
     /// read, changed and written back whole.
     pub(crate) fn lock(self) -> Result<FileLock, String> {
-        FileLock::wait(self.state()?.open_write("accounts.lock")?)
-            .map_err(|error| format!("could not lock the account files: {error}"))
+        let state = self.state()?;
+        // A window waits meanwhile, and a change takes no time.
+        let limit = Duration::from_secs(1);
+        FileLock::within(limit, state.open_write(LOCK_FILE)?).map_err(|error| match error {
+            TryLockError::WouldBlock => format!(
+                "another program is changing the accounts, or holds {}: try again, or close it",
+                shown(state.path().join(LOCK_FILE))
+            ),
+            TryLockError::Error(error) => format!("could not lock the account files: {error}"),
+        })
     }
 
     /// Where the fallback file lives: this app's state directory.

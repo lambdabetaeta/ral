@@ -12,6 +12,7 @@ use std::convert::Infallible;
 use std::fs::TryLockError;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const BINDING: &str = "scratch";
 const NAMESPACE_LOCK: &str = ".scratch.lock";
@@ -281,11 +282,20 @@ fn lock_name(item: &str) -> String {
 }
 
 fn lock_namespace(root: &OwnDir) -> io::Result<FileLock> {
-    FileLock::wait(root.open_write(NAMESPACE_LOCK)?).map_err(|error| {
-        io::Error::new(
+    // Its holder may be deleting gigabytes of a dead run's caches.
+    let limit = Duration::from_mins(1);
+    FileLock::within(limit, root.open_write(NAMESPACE_LOCK)?).map_err(|error| match error {
+        TryLockError::WouldBlock => io::Error::new(
+            io::ErrorKind::WouldBlock,
+            format!(
+                "another exarch is still clearing old scratch directories, or a program holds \
+                 {root}/{NAMESPACE_LOCK}: try again in a while, or close it"
+            ),
+        ),
+        TryLockError::Error(error) => io::Error::new(
             error.kind(),
             format!("cannot lock scratch namespace {root}/{NAMESPACE_LOCK}: {error}"),
-        )
+        ),
     })
 }
 
