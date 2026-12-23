@@ -40,7 +40,7 @@ struct GuestSide {
 impl GuestSide {
     fn new(guest_end: UnixStream) -> Self {
         let (mut device, _stop) =
-            netgate::spawn_device(guest_end, Arc::new(|| {})).expect("reader starts");
+            netgate::spawn_device(guest_end.into(), Arc::new(|| {})).expect("reader starts");
         let mut config = IfaceConfig::new(HardwareAddress::Ip);
         config.random_seed = 1;
         let mut iface = Interface::new(config, &mut device, Instant::now());
@@ -297,7 +297,7 @@ fn harness_with(dialer: TestDialer, state: TestDir, audit: AuditLog) -> (GuestSi
         dialer: dialer.clone(),
     };
     let host = Gate {
-        session: Some(netgate::run(host_end, config).unwrap()),
+        session: Some(netgate::run(host_end.into(), config).unwrap()),
         state,
         dialer,
     };

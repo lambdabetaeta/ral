@@ -7,19 +7,117 @@ use super::Frame;
 use super::frame;
 use crate::fact::{FrameFailure, FrameTooLarge};
 use crate::sync::LockExt as _;
-use std::io;
+use std::io::{self, Read, Write};
+use std::net::Shutdown;
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// An owned connected socket for [`WireChannel`]. Adopted VM sockets may use
-/// another address family.
 #[cfg(unix)]
-pub type WireStream = std::os::unix::net::UnixStream;
+type Socket = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+type Socket = std::net::TcpStream;
 
 /// An owned connected socket for [`WireChannel`]. Adopted VM sockets may use
 /// another address family.
-#[cfg(windows)]
-pub type WireStream = std::net::TcpStream;
+///
+/// A type of its own, so that a shutdown through any clone ends every read.
+#[derive(Debug)]
+pub struct WireStream(Socket);
+
+impl<S: Into<Socket>> From<S> for WireStream {
+    fn from(socket: S) -> Self {
+        Self(socket.into())
+    }
+}
+
+impl WireStream {
+    /// A second handle on the connection, which no process a run spawns receives.
+    ///
+    /// # Errors
+    /// Returns the duplication error.
+    pub fn try_clone(&self) -> io::Result<Self> {
+        self.0.try_clone().map(Self)
+    }
+
+    /// End reads, writes or both, for every clone.
+    ///
+    /// # Errors
+    /// Returns the socket error, as when the peer has already gone.
+    pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
+        self.0.shutdown(how)
+    }
+
+    /// Bound each read, for every clone.
+    ///
+    /// # Errors
+    /// Returns the socket error if the timeout cannot be set.
+    pub fn set_read_timeout(&self, limit: Option<Duration>) -> io::Result<()> {
+        self.0.set_read_timeout(limit)
+    }
+
+    /// The bound on each read, if any.
+    ///
+    /// # Errors
+    /// Returns the socket error if the timeout cannot be read.
+    pub fn read_timeout(&self) -> io::Result<Option<Duration>> {
+        self.0.read_timeout()
+    }
+
+    /// Bound each write, for every clone.
+    ///
+    /// # Errors
+    /// Returns the socket error if the timeout cannot be set.
+    pub fn set_write_timeout(&self, limit: Option<Duration>) -> io::Result<()> {
+        self.0.set_write_timeout(limit)
+    }
+
+    /// Wait for incoming bytes or a hangup; return `false` on timeout.
+    /// `None` waits indefinitely.
+    #[cfg(unix)]
+    fn poll_readable(&self, timeout: Option<Duration>) -> io::Result<bool> {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        use rustix::io::Errno;
+        use std::time::Instant;
+        let deadline = timeout.map(|t| Instant::now() + t);
+        loop {
+            // An unrepresentable remainder waits indefinitely, as `None` does.
+            let left = deadline
+                .and_then(|d| Timespec::try_from(d.saturating_duration_since(Instant::now())).ok());
+            let mut fds = [PollFd::new(&self.0, PollFlags::IN)];
+            match poll(&mut fds, left.as_ref()) {
+                Ok(ready) => return Ok(ready > 0),
+                Err(Errno::INTR) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+}
+
+impl Read for WireStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        // On macOS a `read` that begins to wait can miss a shutdown landing just
+        // then, and wait on; `poll` cannot.
+        #[cfg(unix)]
+        if cfg!(target_os = "macos") {
+            // A shut socket may not tell its timeout, and needs none.
+            let limit = self.read_timeout().unwrap_or_default();
+            if !self.poll_readable(limit)? {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+        }
+        self.0.read(buf)
+    }
+}
+
+impl Write for WireStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
 
 pub struct WireChannel {
     stream: WireStream,
@@ -34,7 +132,7 @@ impl WireChannel {
     #[cfg(all(unix, test))]
     pub(crate) fn pair() -> io::Result<(Self, Self)> {
         let (a, b) = crate::process::cloexec_socketpair()?;
-        Ok((Self { stream: a }, Self { stream: b }))
+        Ok((Self::from_stream(a), Self::from_stream(b)))
     }
 
     /// Two ends of one connection, for a front-end and an engine that share a
@@ -58,7 +156,7 @@ impl WireChannel {
         let (b, _peer) = listener.accept()?;
         a.set_nodelay(true)?;
         b.set_nodelay(true)?;
-        Ok((Self { stream: a }, Self { stream: b }))
+        Ok((Self::from_stream(a), Self::from_stream(b)))
     }
 
     /// Frame over an already-connected stream: one end of a `Self::pair`, or
@@ -118,27 +216,13 @@ impl WireChannel {
     /// caller's own timeout.
     #[cfg(unix)]
     pub(crate) fn poll_readable(&self, timeout: Option<Duration>) -> io::Result<bool> {
-        use rustix::event::{PollFd, PollFlags, Timespec, poll};
-        use rustix::io::Errno;
-        use std::time::Instant;
-        let deadline = timeout.map(|t| Instant::now() + t);
-        loop {
-            // An unrepresentable remainder waits indefinitely, as `None` does.
-            let left = deadline
-                .and_then(|d| Timespec::try_from(d.saturating_duration_since(Instant::now())).ok());
-            let mut fds = [PollFd::new(&self.stream, PollFlags::IN)];
-            match poll(&mut fds, left.as_ref()) {
-                Ok(ready) => return Ok(ready > 0),
-                Err(Errno::INTR) => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
+        self.stream.poll_readable(timeout)
     }
 
     /// Shut down both directions and wake blocked reads and polls, including
     /// on cloned handles.
     pub(crate) fn shutdown(&self) {
-        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        let _ = self.stream.shutdown(Shutdown::Both);
     }
 
     /// Bound how long a single `put` may block on this socket.
@@ -255,7 +339,7 @@ mod tests {
     #[test]
     fn a_failed_write_is_recorded_once_and_shuts_the_channel() {
         let (channel, _peer) = WireChannel::pair().unwrap();
-        channel.stream.shutdown(std::net::Shutdown::Write).unwrap();
+        channel.stream.shutdown(Shutdown::Write).unwrap();
         let writer = Mutex::new(channel);
         let recorded = std::cell::Cell::new(0);
         let error = write_or_disconnect(&writer, Frame::Ping(7), |_| {
@@ -265,6 +349,50 @@ mod tests {
         assert_eq!(recorded.get(), 1);
         let next = frame::encode(Frame::Ping(8)).unwrap();
         assert!(writer.lock().unwrap().put(&next).is_err());
+    }
+
+    /// The shutdown lands before, while and after the reader begins to wait.
+    #[cfg(unix)]
+    #[test]
+    fn a_shutdown_ends_a_read_whenever_it_lands() {
+        use std::sync::mpsc;
+        use std::time::Instant;
+        let (hand, streams) = mpsc::channel::<WireStream>();
+        let (reading, began) = mpsc::channel();
+        let (ended, end) = mpsc::channel();
+        std::thread::spawn(move || {
+            for mut stream in streams {
+                reading.send(()).unwrap();
+                ended.send(stream.read(&mut [0])).unwrap();
+            }
+        });
+        let start = Instant::now();
+        for spins in (0..4096).step_by(61).cycle() {
+            if start.elapsed() > Duration::from_millis(200) {
+                break;
+            }
+            let (near, _peer) = WireChannel::pair().unwrap();
+            hand.send(near.stream.try_clone().unwrap()).unwrap();
+            began.recv().unwrap();
+            (0..spins).for_each(|_| std::hint::spin_loop());
+            near.shutdown();
+            let read = end.recv_timeout(Duration::from_secs(5));
+            assert_eq!(read.expect("the read missed the shutdown").unwrap(), 0);
+        }
+    }
+
+    /// The bound that a guest's prologue is read under.
+    #[test]
+    fn a_read_ends_at_its_timeout() {
+        let (channel, _peer) = WireChannel::pair().unwrap();
+        let mut stream = channel.stream;
+        let limit = Duration::from_millis(5);
+        stream.set_read_timeout(Some(limit)).unwrap();
+        let kind = stream.read(&mut [0]).unwrap_err().kind();
+        assert!(matches!(
+            kind,
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+        ));
     }
 
     #[cfg(unix)]

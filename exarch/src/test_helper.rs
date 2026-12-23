@@ -71,7 +71,7 @@ impl Factory for FakeFactory {
         let child =
             matches!(self.guest, Guest::Spawns | Guest::Lingers).then(|| spawn_engine_on(&guest));
         Ok(Dialled {
-            stream,
+            stream: stream.into(),
             reaper: Box::new(FakeReaper {
                 child: Mutex::new(child),
                 certifies: !matches!(self.guest, Guest::Lingers),

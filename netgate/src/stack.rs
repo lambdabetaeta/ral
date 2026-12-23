@@ -596,8 +596,9 @@ mod tests {
         impl Harness {
             fn new() -> Self {
                 let (host, guest) = UnixStream::pair().unwrap();
-                let (host_device, host_stop) = device::spawn(host, Arc::new(|| {})).unwrap();
-                let (mut guest_device, guest_stop) = device::spawn(guest, Arc::new(|| {})).unwrap();
+                let (host_device, host_stop) = device::spawn(host.into(), Arc::new(|| {})).unwrap();
+                let (mut guest_device, guest_stop) =
+                    device::spawn(guest.into(), Arc::new(|| {})).unwrap();
                 let mut config = IfaceConfig::new(HardwareAddress::Ip);
                 config.random_seed = 1;
                 let mut guest_iface = Interface::new(config, &mut guest_device, Instant::now());

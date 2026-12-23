@@ -1,5 +1,5 @@
 ---
-generated_at_commit: d73d3b176
+generated_at_commit: bc3ecf6bc
 generated_at_date: 2026-12-23
 covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/src/protocol/, core/src/carrier.rs, core/src/carrier/, core/src/shell/run/report.rs]
 ---
@@ -18,7 +18,7 @@ covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/
 - `protocol.rs` — `Frame` and its payloads, including `Attach::{new, fresh}`, `EngineSpec::definition`, `Origin::{Fresh, Child}`, `FreshSession { cwd, ceiling, recorded, env, host_config, console }`, `Run`, `Event`, `Control` and `Report`. `RecordedGrants::seal` consumes a `GrantStack`; `PROTOCOL_VERSION` is checked at attach ([[invariants/boot-media-skew-fails-packaging|boot-media-skew-fails-packaging]]).
 - `protocol/probe.rs` — probe records, including `Grants::of` (written layers, `gpu_unheld`, `exec_spawn_only`), `fact::{WorkerRow, WorkerState}` and `process::domain::RetainedCgroupRow`. The vocabulary is `fact::Probe`; a path in a probe is the engine's own spelling, a `String`.
 - `protocol/frame.rs` — length-prefixed `Datum` frames: `encode`, `put`, `read_frame`, and `MAX_FRAME_LEN` (256 MiB). A frame that is refused is reported by its typed `FrameFailure` alone, which names the place of the fault: a frame carries environments and program text, so its body is never written to disk.
-- `protocol/channel.rs` — `WireStream`, `WireChannel`, `write_or_disconnect`, `Liveness`, and `HOST_SILENCE_DEADLINE` (six ping intervals) ([[invariants/silence-is-counted-in-probes|silence-is-counted-in-probes]]).
+- `protocol/channel.rs` — `WireStream` (the one way to read a wire: a shutdown through any clone ends the read), `WireChannel`, `write_or_disconnect`, `Liveness`, and `HOST_SILENCE_DEADLINE` (six ping intervals) ([[invariants/silence-is-counted-in-probes|silence-is-counted-in-probes]]).
 - `Ending` (`fact/ending.rs`, [[design/endings|endings]]) encodes through `Datum` as a variant labelled by its tag, so a Unit outcome is `{"variant":{"label":"ok","payload":null}}`.
 - Every open payload is first-order: [[invariants/protocol-payloads-are-first-order|protocol-payloads-are-first-order]].
 

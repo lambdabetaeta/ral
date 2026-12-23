@@ -173,7 +173,7 @@ mod tests {
     #[test]
     fn frames_arrive_whole_and_in_order() {
         let (a, mut b) = UnixStream::pair().unwrap();
-        let (mut device, _stop) = spawn(a, Arc::new(|| {})).unwrap();
+        let (mut device, _stop) = spawn(a.into(), Arc::new(|| {})).unwrap();
         let sent: Vec<u32> = (0..200).collect();
         for i in &sent {
             packet::write_frame(&mut b, &i.to_le_bytes()).unwrap();
@@ -197,7 +197,7 @@ mod tests {
     #[test]
     fn an_oversize_frame_fails_the_device() {
         let (a, mut b) = UnixStream::pair().unwrap();
-        let (mut device, _stop) = spawn(a, Arc::new(|| {})).unwrap();
+        let (mut device, _stop) = spawn(a.into(), Arc::new(|| {})).unwrap();
         b.write_all(&(u32::try_from(guest_abi::link::MTU).unwrap() + 1).to_le_bytes())
             .unwrap();
         assert!(wait_failed(&mut device));
@@ -206,7 +206,7 @@ mod tests {
     #[test]
     fn a_closed_wire_fails_the_device() {
         let (a, b) = UnixStream::pair().unwrap();
-        let (mut device, _stop) = spawn(a, Arc::new(|| {})).unwrap();
+        let (mut device, _stop) = spawn(a.into(), Arc::new(|| {})).unwrap();
         drop(b);
         assert!(wait_failed(&mut device));
     }
@@ -215,7 +215,7 @@ mod tests {
     fn a_failed_transmit_fails_the_device() {
         use phy::TxToken as _;
         let (a, b) = UnixStream::pair().unwrap();
-        let (mut device, _stop) = spawn(a, Arc::new(|| {})).unwrap();
+        let (mut device, _stop) = spawn(a.into(), Arc::new(|| {})).unwrap();
         drop(b);
         assert!(!device.failed());
         device
@@ -228,7 +228,7 @@ mod tests {
     #[test]
     fn stop_unsticks_a_reader_blocked_on_an_empty_socket() {
         let (a, _b) = UnixStream::pair().unwrap();
-        let (_device, stop) = spawn(a, Arc::new(|| {})).unwrap();
+        let (_device, stop) = spawn(a.into(), Arc::new(|| {})).unwrap();
         stop.stop();
         let (done, exited) = mpsc::channel();
         thread::spawn(move || {
