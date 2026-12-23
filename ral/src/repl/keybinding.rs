@@ -42,10 +42,7 @@ pub(super) fn dispatch_keybinding(
     keymap: Keymap,
 ) -> KeybindingOutcome {
     let unchanged = || KeybindingOutcome::Edit(current.to_string(), current.chars().count());
-    let (state_cell, history) = {
-        let rt = lock(&host.runtime);
-        (rt.state_cell(&pk.plugin), rt.hooks.history.clone())
-    };
+    let state_cell = lock(&host.runtime).state_cell(&pk.plugin);
 
     // The plugin's persistent cell rides the context and is saved back, so a
     // handler's `_ed-state` survives between keypresses.
@@ -57,7 +54,6 @@ pub(super) fn dispatch_keybinding(
             byte_to_char(current, pk.cursor_byte),
             keymap,
         ),
-        history,
         state_cell,
         ..PluginContext::default()
     };

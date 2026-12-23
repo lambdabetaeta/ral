@@ -7,7 +7,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use rustyline::history::{DefaultHistory, History};
+use rustyline::history::MemHistory;
 use rustyline::{
     Cmd, ConditionalEventHandler, Editor, Event, EventContext, InputMode, KeyCode, KeyEvent,
     Modifiers, Movement, RepeatCount,
@@ -120,7 +120,7 @@ fn chord_to_key_event(chord: KeyChord) -> KeyEvent {
 /// `Event::KeySeq`.
 pub(super) fn bind_plugin_keys(
     runtime: &Arc<Mutex<PluginRuntime>>,
-    rl: &mut Editor<RalHelper, DefaultHistory>,
+    rl: &mut Editor<RalHelper, MemHistory>,
 ) {
     let keys = lock(runtime).router.bound_keys();
     for chords in keys {
@@ -132,24 +132,6 @@ pub(super) fn bind_plugin_keys(
             })),
         );
     }
-}
-
-/// Snapshot rustyline history (most-recent-first) into the runtime so plugin
-/// hooks can read it via `_ed-history`.
-pub(super) fn snapshot_history(
-    rl: &Editor<RalHelper, DefaultHistory>,
-    runtime: &Arc<Mutex<PluginRuntime>>,
-) {
-    let entries: Arc<[String]> = (0..rl.history().len())
-        .rev()
-        .filter_map(|i| {
-            rl.history()
-                .get(i, rustyline::history::SearchDirection::Forward)
-                .ok()?
-                .map(|e| e.entry.to_string())
-        })
-        .collect();
-    lock(runtime).hooks.history = entries;
 }
 
 #[cfg(test)]

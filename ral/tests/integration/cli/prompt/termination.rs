@@ -80,6 +80,28 @@ fn idle_termination_saves_history() {
     }
 }
 
+/// A line is in the file before it has run, after a longer history than
+/// rustyline would keep, and the next session recalls it.
+#[test]
+fn a_killed_session_keeps_its_history() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("ral/history");
+    let old = format!("#V2\n{}", "echo old\n".repeat(1000));
+    std::fs::create_dir(dir.path().join("ral")).unwrap();
+    std::fs::write(&file, &old).unwrap();
+    let mut killed = session(&dir, "readline");
+    type_line(&mut killed, "readline", "sleep 5");
+    let entered = eventually(WAIT, || {
+        let kept = std::fs::read_to_string(&file).unwrap();
+        (kept == format!("{old}\nsleep 5")).then_some(())
+    });
+    killed.signal(libc::SIGKILL);
+    assert!(entered.is_some(), "{}", killed.text());
+    let mut next = session(&dir, "readline");
+    next.send("\x1b[A");
+    assert!(next.wait_until(WAIT, |text| text.contains("sleep 5")));
+}
+
 #[test]
 fn termination_survives_an_inherited_sigint_mask() {
     for surface in ["minimal", "readline"] {

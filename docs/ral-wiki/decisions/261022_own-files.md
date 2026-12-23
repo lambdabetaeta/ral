@@ -51,7 +51,7 @@ anchors: [OwnDir, OwnDir::xdg_existing, OwnDir::create_dir, OwnDir::try_stat, Ow
 - **Limits:**
   - On Unix, unlink and rename address names under the held directory: a writer to that directory can swap an entry between walk and call. Own directories are `0700`. Windows renames by handle; it cannot certify the ordering of directory entries across power loss.
   - A replace through a link is atomic in the target's directory; a link retargeted meanwhile gets the change where it pointed when walked.
-  - Names leave the handle where a consumer needs one (reedline's history file, vm-manager's targets, the editor's argv, `$EXARCH_SCRATCH`); `OwnDir::path` is that boundary, a spelling, not the walked position.
+  - Names leave the handle where a consumer needs one (vm-manager's targets, the editor's argv, `$EXARCH_SCRATCH`); `OwnDir::path` is that boundary, a spelling, not the walked position.
   - On Windows a held directory and its ancestors are pinned against deletion while held, for a root the life of the process.
   - `MarkOfTheWeb` keeps its own site: an NTFS stream, which `EntryName` cannot name.
 

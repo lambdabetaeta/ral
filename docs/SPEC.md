@@ -5065,9 +5065,14 @@ A new binding is visible at the next prompt.
 
 History is persisted in ral's state directory, `$XDG_STATE_HOME/ral/history`,
 normally `~/.local/state/ral/history`; a host with no such directory keeps
-none. Consecutive duplicate entries are omitted. Saving
-appends the current session's new entries instead of replacing the file, so
-concurrent sessions do not erase each other's history.
+none. An input is appended to the file as it is entered, before it runs, and the
+file is never rewritten, so a session that is killed loses nothing and concurrent
+sessions do not erase each other's history. A session starts from the last
+megabyte of the file and sees no other session's later entries; an input that
+repeats the last entry it knows is omitted. If the file cannot be read, ral says
+so and the session keeps its history to itself. If it cannot be written, ral says
+so once, and still tries each new input. The file holds one entry a line, with
+`\` written `\\` and a newline `\n`; ral creates it readable by its user alone.
 
 Ctrl-C at the prompt abandons the whole current input, including continuation
 lines, and presents a fresh prompt without waiting for Enter (also on the Unix
@@ -5525,7 +5530,7 @@ Cursor and span offsets count Unicode characters, not UTF-8 bytes.
 | `_ed-insert text` | Insert at the cursor and advance past the insertion. |
 | `_ed-push` | Save the current buffer on a stack and clear it for another command. |
 | `_ed-accept` | Execute the resulting buffer immediately when the handler returns. |
-| `_ed-history prefix limit` | Return matching history, most recent first; zero means no limit. |
+| `_ed-history prefix limit` | Return the history that starts with `prefix`, most recent first and once each; zero means no limit. |
 | `_ed-parse` | Return `[words, current, offset, prefix, end]` for the simple command at the cursor, as described below. |
 | `_ed-ghost text` | Set suggestion text; an empty string clears it. |
 | `_ed-highlight spans` | Replace highlight spans of shape `[start, end, style]`; an empty list clears them. |

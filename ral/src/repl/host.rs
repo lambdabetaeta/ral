@@ -21,6 +21,7 @@ use ral_core::{errln, outln};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use super::history::History;
 use super::plugin::PluginRuntime;
 use super::plugin::editor::PluginContext;
 use crate::protocol::enquiry::{ClipboardReq, Enquiry};
@@ -32,6 +33,7 @@ pub(super) type Printer = Box<dyn rustyline::ExternalPrinter + Send>;
 pub(crate) struct ReplHost {
     pub(crate) runtime: Arc<Mutex<PluginRuntime>>,
     printer: Mutex<Option<Printer>>,
+    pub(super) history: Mutex<History>,
     /// The session prompt's latest fault, so a broken prompt says so once.
     prompt_fault: Mutex<Option<String>>,
     clipboard: Mutex<Clipboard>,
@@ -86,6 +88,7 @@ impl ReplHost {
         Arc::new(Self {
             runtime,
             printer: Mutex::default(),
+            history: Mutex::default(),
             prompt_fault: Mutex::default(),
             clipboard: Mutex::new(Clipboard::new(
                 ral_core::host::var("SSH_CONNECTION").is_some(),
@@ -241,7 +244,7 @@ impl Host for ReplCall<'_> {
                         EditorFailure::NoPluginContext,
                     )))
                 })?
-                .apply(op),
+                .apply(op, &self.host.history.lock_ignore_poison()),
             Enquiry::Plugin(manifest) => super::plugin::lock(&self.host.runtime)
                 .admit(manifest)
                 .map(|()| FOValue::Unit),
@@ -349,6 +352,26 @@ mod tests {
             Reason::host(&RalFailure::Editor(EditorFailure::NoPluginContext))
         );
     }
+
+    /// The host searches: only what was asked for crosses to the engine.
+    #[test]
+    fn a_history_enquiry_is_answered_with_its_matches_alone() {
+        let host = ReplHost::new(Arc::default());
+        for line in ["git a", "git b", "ls"] {
+            host.history.lock_ignore_poison().record(line).unwrap();
+        }
+        let mut call = ReplCall {
+            host: &host,
+            editor: Some(PluginContext::default()),
+        };
+        let op = crate::protocol::enquiry::EditorOp::History {
+            prefix: "git".into(),
+            limit: Some(1),
+        };
+        let answer = call.enquire(Enquiry::Editor(op).encode()).unwrap();
+        assert_eq!(answer, vec!["git b".to_owned()].encode());
+    }
+
     #[test]
     fn a_refused_plugin_leaves_the_admitted_ones() {
         use crate::protocol::failure::{KeyNotationFailure, KeybindingFailure, PluginFailure};

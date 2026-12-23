@@ -14,6 +14,7 @@ mod boot;
 use ral_core::carrier::{IdentityTransport, Transport};
 use ral_core::errln;
 use ral_core::io::terminal::TerminalState;
+use ral_core::sync::LockExt as _;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -36,9 +37,9 @@ pub(super) enum Flow {
 
 /// Long-lived interactive shell state.
 ///
-/// Teardown (history flush, worker sweep) lives in [`Drop`] so it runs on
-/// an unwinding panic too, not only on the orderly `run` exit — a crash
-/// must not orphan a running worker or lose the session's history.
+/// Teardown (the worker sweep) lives in [`Drop`] so it runs on an unwinding
+/// panic too, not only on the orderly `run` exit — a crash must not orphan a
+/// running worker.
 pub(super) struct Session {
     transport: Arc<IdentityTransport>,
     /// The process's signals, heard as the engine's `Control`.
@@ -127,13 +128,13 @@ impl Session {
             }
         }
 
+        *host.history.lock_ignore_poison() = boot::open_history();
         let mut frontend = boot::create_frontend(
             interactive_mode,
             &settings,
             transport.clone(),
             host.clone(),
             terminal,
-            boot::dirs_history(),
         );
         host.set_printer(frontend.printer());
 
@@ -154,8 +155,8 @@ impl Session {
     }
 
     /// Drive the loop until a frontend ends the session or `exit` escapes the
-    /// evaluator.  History flush and the worker sweep happen in [`Drop`], so
-    /// they cover a panic-unwind exit as well as this orderly one.
+    /// evaluator.  The worker sweep happens in [`Drop`], so it covers a
+    /// panic-unwind exit as well as this orderly one.
     pub(super) fn run(mut self) -> ExitCode {
         ral_core::dbg_trace!("repl", "entering REPL loop");
         while matches!(self.iterate(), Flow::Continue) {}
@@ -205,7 +206,10 @@ impl Session {
                 if trimmed.is_empty() {
                     return Flow::Continue;
                 }
-                self.frontend.add_history(trimmed);
+                let kept = self.host.history.lock_ignore_poison().record(trimmed);
+                if let Err(why) = kept {
+                    errln!("ral: new history is not being kept: {why}");
+                }
                 self.eval(trimmed)
             }
             Read::Edit(buf) => {
@@ -234,10 +238,8 @@ impl Session {
 }
 
 impl Drop for Session {
-    /// Flush history and take down remaining workers.  Runs on both the
-    /// orderly `run` return and a panic unwinding through the owned
-    /// `Session`, so a crash mid-iteration does not lose the session's
-    /// history.
+    /// Take down remaining workers, on the orderly `run` return and on a panic
+    /// unwinding through the owned `Session`.
     ///
     /// Name, then sweep: a still-running worker is announced here, once, and
     /// taken down — external children and all — when the transport's shell
@@ -245,9 +247,6 @@ impl Drop for Session {
     fn drop(&mut self) {
         let workers = self.transport.workers().unwrap_or_default();
         flush_pending_messages(&self.host.runtime);
-        if let Err(e) = self.frontend.save_history() {
-            errln!("ral: {e}");
-        }
         if let Some(notice) = teardown_notice(&workers) {
             errln!("{notice}");
         }

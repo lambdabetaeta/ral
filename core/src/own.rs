@@ -664,13 +664,13 @@ impl OwnDir {
             .map_err(|error| self.failed(OwnAct::Open, &name, error))
     }
 
-    /// `name` for appending, made where absent: each write lands whole at the
-    /// end, whoever else appends.
+    /// `name` for appending, made owner-only where absent: each write lands whole
+    /// at the end, whoever else appends.
     ///
     /// # Errors
     /// [`OwnError::Linked`]; the open's.
     pub fn append(&self, name: &str) -> Result<File, OwnError> {
-        self.open_made(name, Access::Append)
+        self.open_made(name, Access::Append, Visibility::Secret)
     }
 
     /// Open `name` for writing in place, creating it if absent without truncating.
@@ -678,7 +678,7 @@ impl OwnDir {
     /// # Errors
     /// [`OwnError::Linked`]; the open's.
     pub fn open_write(&self, name: &str) -> Result<File, OwnError> {
-        self.open_made(name, Access::Write)
+        self.open_made(name, Access::Write, Visibility::Public)
     }
 
     /// A file made now for writing under an invented name: `prefix`, sixteen
@@ -871,12 +871,16 @@ impl OwnDir {
     }
 
     /// The entry `name` opened for `access`, made where absent.
-    fn open_made(&self, name: &str, access: Access) -> Result<File, OwnError> {
+    fn open_made(
+        &self,
+        name: &str,
+        access: Access,
+        visibility: Visibility,
+    ) -> Result<File, OwnError> {
         let name = self.entry(OwnAct::Open, name)?;
         let mut tries = 1;
         loop {
-            let opened =
-                (self.unlinked(OwnAct::Open, &name)?).open_data(access, Visibility::Public);
+            let opened = (self.unlinked(OwnAct::Open, &name)?).open_data(access, visibility);
             match opened {
                 // Another process made it between the walk and the make.
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < MAKE_TRIES => {

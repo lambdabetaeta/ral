@@ -24,7 +24,11 @@ pub(crate) enum EditorOp {
     Accept,
     Ghost(String),
     Highlight(Vec<HighlightReq>),
-    History,
+    /// The entries that start with `prefix`, latest first and once each.
+    History {
+        prefix: String,
+        limit: Option<usize>,
+    },
     StateGet,
     StateSet(FOValue),
     Parse,
@@ -38,7 +42,7 @@ pub(crate) trait Gated: Into<Enquiry> {
 impl Gated for EditorOp {
     fn flag(&self) -> Flag {
         match self {
-            Self::Get | Self::History | Self::StateGet | Self::Parse => {
+            Self::Get | Self::History { .. } | Self::StateGet | Self::Parse => {
                 Flag::Editor(EditorVerb::Read)
             }
             Self::Set { .. }
@@ -152,7 +156,7 @@ variant!(EditorOp {
     Accept: "accept",
     Ghost(String): "ghost",
     Highlight(Vec<HighlightReq>): "highlight",
-    History: "history",
+    History { prefix: "prefix", limit: "limit" }: "history",
     StateGet: "state-get",
     StateSet(FOValue): "state-set",
     Parse: "parse",

@@ -236,19 +236,11 @@ pub fn builtin_ed_history(args: &[Value], mooring: &Mooring, shell: &mut Shell) 
                 .into());
         }
     };
-    let history: Vec<String> = answer(shell, mooring, "_ed-history", EditorOp::History)?;
-    let mut results: Vec<Value> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for entry in history {
-        if !entry.starts_with(prefix) || !seen.insert(entry.clone()) {
-            continue;
-        }
-        results.push(Value::string(entry));
-        if limit > 0 && results.len() >= limit {
-            break;
-        }
-    }
-    Ok(Value::list(results))
+    let op = EditorOp::History {
+        prefix: prefix.to_owned(),
+        limit: (limit > 0).then_some(limit),
+    };
+    answer::<Vec<String>>(shell, mooring, "_ed-history", op).map(|found| found.encode().into())
 }
 
 /// `_ed-parse` → `[words: [Str], current: Int, offset: Int, prefix: Str, end: Int]`

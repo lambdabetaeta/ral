@@ -12,9 +12,8 @@ use ral_core::shell::runtime::HookName;
 use ral_core::sync::LockExt as _;
 use rustyline::config::{BellStyle, Builder, CompletionType, EditMode};
 use rustyline::error::ReadlineError;
-use rustyline::history::DefaultHistory;
+use rustyline::history::MemHistory;
 use rustyline::{Cmd, Editor, Event, EventHandler, KeyCode, KeyEvent, Modifiers};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use super::super::complete::RalHelper;
@@ -27,7 +26,7 @@ use super::{EditBuffer, Frontend, Read, report_invalid_utf8};
 use crate::protocol::EDITOR_HOOK;
 use crate::protocol::keys::{FRONTEND_KEYS, FrontendKeyAction};
 use crate::protocol::rc::Keymap;
-use keys::{CtrlDHandler, bind_plugin_keys, key_seq, snapshot_history};
+use keys::{CtrlDHandler, bind_plugin_keys, key_seq};
 use ral_core::text::char_to_byte;
 
 impl From<Keymap> for EditMode {
@@ -40,12 +39,11 @@ impl From<Keymap> for EditMode {
 }
 
 pub(in crate::repl) struct RustylineFrontend {
-    rl: Editor<RalHelper, DefaultHistory>,
+    rl: Editor<RalHelper, MemHistory>,
     config: rustyline::Config,
     host: Arc<ReplHost>,
     keymap: Keymap,
     terminal: TerminalState,
-    history_path: Option<PathBuf>,
     printer: Option<Printer>,
     /// The cursor, in bytes, where the external-editor key fired during the
     /// read in flight.
@@ -59,7 +57,6 @@ impl RustylineFrontend {
         terminal: TerminalState,
         keymap: Keymap,
         bell: BellStyle,
-        history_path: Option<PathBuf>,
     ) -> Result<Self, ReadlineError> {
         let config = Builder::new()
             .edit_mode(keymap.into())
@@ -67,9 +64,12 @@ impl RustylineFrontend {
             .completion_type(CompletionType::List)
             .completion_show_all_if_ambiguous(false)
             .completion_prompt_limit(30)
+            .max_history_size(usize::MAX)
+            .expect("a history of any size")
             .build();
 
-        let mut rl: Editor<RalHelper, DefaultHistory> = Editor::with_config(config.clone())?;
+        let mut rl: Editor<RalHelper, MemHistory> =
+            Editor::with_history(config.clone(), MemHistory::with_config(&config))?;
         // Unix's printer requires the TTY path whose reader handles SIGINT.
         #[cfg(unix)]
         let printer = Some(Box::new(rl.create_external_printer()?) as Printer);
@@ -103,8 +103,8 @@ impl RustylineFrontend {
             }
         }
         rl.set_helper(Some(RalHelper::new(engine, host.clone(), terminal)));
-        if let Some(path) = &history_path {
-            let _ = rl.load_history(path);
+        for entry in host.history.lock_ignore_poison().entries() {
+            rl.add_history_entry(entry)?;
         }
 
         Ok(Self {
@@ -113,7 +113,6 @@ impl RustylineFrontend {
             host,
             keymap,
             terminal,
-            history_path,
             printer,
             external_editor,
         })
@@ -168,7 +167,7 @@ impl Frontend for RustylineFrontend {
     ) -> Read {
         // Pre-readline housekeeping: partial-line marker, helper refresh
         // (cheap engine state only — the `PATH` enumeration waits for the
-        // first Tab, so nothing here delays the prompt), history snapshot,
+        // first Tab, so nothing here delays the prompt),
         // editor-hook reset.
         if self.terminal.ui_controls_ok() {
             partial_line_marker();
@@ -177,7 +176,6 @@ impl Frontend for RustylineFrontend {
             h.refresh();
         }
         let runtime = &self.host.runtime;
-        snapshot_history(&self.rl, runtime);
         reset_editor_hooks(runtime, self.keymap);
 
         // Caller-supplied pending wins; otherwise fall through to a buffer
@@ -244,36 +242,21 @@ impl Frontend for RustylineFrontend {
         // A plugin key submits via `AcceptLine`, so it sees the full buffer.
         // No pending key: the line is ready; Accept likewise; Edit re-queues
         // the buffer for the next read.
-        let Some(pk) = lock(runtime).keybindings.pending.take() else {
-            return Read::Line(raw);
-        };
-        match dispatch_keybinding(&pk, &raw, engine, &self.host, self.keymap) {
-            KeybindingOutcome::Accept(line) => Read::Line(line),
-            KeybindingOutcome::Edit(text, cursor) => {
-                if self.terminal.ui_controls_ok() {
-                    erase_drawn(prompt.raw(), &raw, &self.config);
+        let pending = lock(runtime).keybindings.pending.take();
+        let line = match pending {
+            None => raw,
+            Some(pk) => match dispatch_keybinding(&pk, &raw, engine, &self.host, self.keymap) {
+                KeybindingOutcome::Accept(line) => line,
+                KeybindingOutcome::Edit(text, cursor) => {
+                    if self.terminal.ui_controls_ok() {
+                        erase_drawn(prompt.raw(), &raw, &self.config);
+                    }
+                    return Read::Edit(EditBuffer { text, cursor });
                 }
-                Read::Edit(EditBuffer { text, cursor })
-            }
-        }
-    }
-
-    fn add_history(&mut self, entry: &str) {
-        let _ = self.rl.add_history_entry(entry);
-    }
-
-    /// Appends only this session's entries, so concurrent sessions do not
-    /// clobber each other's history.
-    fn save_history(&mut self) -> Result<(), String> {
-        let Some(path) = &self.history_path else {
-            return Ok(());
+            },
         };
-        self.rl.append_history(path).map_err(|e| {
-            format!(
-                "could not save history to {}: {e}",
-                ral_core::path::shown(path)
-            )
-        })
+        let _ = self.rl.add_history_entry(line.trim());
+        Read::Line(line)
     }
 
     fn printer(&mut self) -> Option<Printer> {

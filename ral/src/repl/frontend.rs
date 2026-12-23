@@ -10,7 +10,7 @@
 //!   terminals and `RAL_INTERACTIVE_MODE=minimal`.  No raw mode, no
 //!   plugin features.
 //! - [`rustyline::RustylineFrontend`] — full editor with completion,
-//!   plugin keybindings, ghost text, highlights, and rustyline history.
+//!   plugin keybindings, ghost text, and highlights.
 //!
 //! Every frontend reads the engine only through the transport — probes, and
 //! hook dispatches — never a `Shell`.
@@ -80,9 +80,6 @@ pub(super) trait Frontend {
         pending: Option<EditBuffer>,
         #[cfg(unix)] input: &mut Input,
     ) -> Read;
-
-    fn add_history(&mut self, entry: &str);
-    fn save_history(&mut self) -> Result<(), String>;
 
     /// Where a line printed while the user edits should go, if this frontend
     /// can put it above the prompt.

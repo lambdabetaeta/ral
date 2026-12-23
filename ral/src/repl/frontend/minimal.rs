@@ -10,27 +10,12 @@ use ral_core::carrier::Transport;
 use ral_core::io::terminal;
 use ral_core::process::interrupt_epoch;
 use ral_core::syntax::parser::needs_continuation;
-use rustyline::history::{FileHistory, History};
 use std::io::Write;
-use std::path::PathBuf;
 
 use super::super::prompt::PromptText;
 use super::{EditBuffer, Frontend, Read, report_invalid_utf8};
 
-pub(in crate::repl) struct MinimalFrontend {
-    history: FileHistory,
-    path: Option<PathBuf>,
-}
-
-impl MinimalFrontend {
-    pub(in crate::repl) fn new(path: Option<PathBuf>) -> Self {
-        let mut history = FileHistory::new();
-        if let Some(p) = &path {
-            let _ = history.load(p);
-        }
-        Self { history, path }
-    }
-}
+pub(in crate::repl) struct MinimalFrontend;
 
 /// One backend-supplied continuation read, classified for [`join_continuation`].
 enum Continuation {
@@ -130,22 +115,6 @@ impl Frontend for MinimalFrontend {
             }
         })
         .map_or(Read::Interrupt, Read::Line)
-    }
-
-    fn add_history(&mut self, entry: &str) {
-        let _ = self.history.add(entry);
-    }
-
-    fn save_history(&mut self) -> Result<(), String> {
-        let Some(path) = &self.path else {
-            return Ok(());
-        };
-        self.history.append(path).map_err(|e| {
-            format!(
-                "could not save history to {}: {e}",
-                ral_core::path::shown(path)
-            )
-        })
     }
 }
 

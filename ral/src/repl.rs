@@ -13,6 +13,7 @@
 //! - [`exec`]     -- One input line's dispatch and its lifecycle hooks.
 //! - [`frontend`] -- The `Frontend` trait and its implementations.
 //! - [`highlight_style`] -- The named highlight styles a plugin may paint with.
+//! - [`history`] -- The lines entered, and their file.
 //! - [`host`]     -- The REPL's `Host`: enquiries, surfaces, hook dispatch.
 //! - [`keybinding`] -- Plugin keybinding dispatch.
 //! - [`plugin`]   -- Plugin runtime state and hook machinery, host-side.
@@ -25,6 +26,7 @@ mod cursor;
 mod exec;
 mod frontend;
 mod highlight_style;
+mod history;
 mod host;
 mod keybinding;
 mod plugin;

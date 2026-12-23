@@ -3,13 +3,15 @@
 //! claim, panic hook — and the frontend the rc settles on after it.
 
 use ral_core::carrier::Transport;
+use ral_core::errln;
 use ral_core::io::terminal::{self, InteractiveMode, TerminalState};
-use ral_core::own::OwnDir;
+use ral_core::own::{OwnDir, OwnError};
 use ral_core::path::{Visibility, XdgKind};
 use rustyline::config::BellStyle;
 use std::sync::Arc;
 
 use super::super::frontend::{Frontend, MinimalFrontend, RustylineFrontend};
+use super::super::history::History;
 use super::super::host::ReplHost;
 use crate::protocol::rc::{RcSettings, Surface};
 
@@ -225,11 +227,17 @@ fn write_crash_log(dir: Option<&OwnDir>, info: &std::panic::PanicHookInfo<'_>) {
     };
 }
 
-/// The history file, `history` in ral's state directory; `None` where the host
-/// has no state base, and a session without one keeps no history.
-pub(super) fn dirs_history() -> Option<std::path::PathBuf> {
-    let state = OwnDir::xdg("ral", XdgKind::State).ok()?;
-    Some(state.path().join("history"))
+/// The history in ral's state directory; empty, and kept nowhere, where the host
+/// has no state base or the file cannot be read, which is told.
+pub(super) fn open_history() -> History {
+    let opened = match OwnDir::xdg("ral", XdgKind::State) {
+        Err(OwnError::NoXdgBaseDir(_)) => return History::default(),
+        dir => dir.map_err(Into::into).and_then(History::open),
+    };
+    opened.unwrap_or_else(|e| {
+        errln!("ral: this session's history is not kept: {e}");
+        History::default()
+    })
 }
 
 /// Build the line-editing frontend from the resolved [`RcSettings`] —
@@ -246,7 +254,6 @@ pub(super) fn create_frontend(
     engine: Arc<dyn Transport>,
     host: Arc<ReplHost>,
     terminal: TerminalState,
-    history: Option<std::path::PathBuf>,
 ) -> Box<dyn Frontend> {
     if !matches!(interactive_mode, InteractiveMode::Minimal)
         && matches!(settings.surface, Surface::Readline)
@@ -256,14 +263,7 @@ pub(super) fn create_frontend(
         } else {
             BellStyle::None
         };
-        let editor = RustylineFrontend::new(
-            engine,
-            host,
-            terminal,
-            settings.edit_mode,
-            bell,
-            history.clone(),
-        );
+        let editor = RustylineFrontend::new(engine, host, terminal, settings.edit_mode, bell);
         match editor {
             Ok(editor) => return Box::new(editor),
             Err(e) => terminal::shell_warning(&format!(
@@ -271,5 +271,5 @@ pub(super) fn create_frontend(
             )),
         }
     }
-    Box::new(MinimalFrontend::new(history))
+    Box::new(MinimalFrontend)
 }

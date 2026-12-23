@@ -15,11 +15,11 @@ use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
 use ral_core::error::Error;
 use ral_core::fact::Reason;
-use std::sync::Arc;
 
 use super::super::completion::parse_at;
 use super::super::frontend::EditBuffer;
 use super::super::highlight_style::{style_ansi, style_names};
+use super::super::history::History;
 use crate::protocol::enquiry::{EditorOp, EditorSnapshot};
 use crate::protocol::failure::{EditorFailure, RalFailure};
 use crate::protocol::rc::Keymap;
@@ -123,7 +123,6 @@ pub struct PluginOutputs {
 #[derive(Debug, Clone, Default)]
 pub struct PluginContext {
     pub editor_state: EditorState,
-    pub history: Arc<[std::string::String]>,
     pub outputs: PluginOutputs,
     pub state_cell: Option<FOValue>,
 }
@@ -147,7 +146,11 @@ fn unknown_style(style: std::string::String) -> Error {
 
 impl PluginContext {
     /// Answer one request, refusing a highlight span of an unknown style.
-    pub(crate) fn apply(&mut self, op: EditorOp) -> Result<FOValue, Error> {
+    pub(in crate::repl) fn apply(
+        &mut self,
+        op: EditorOp,
+        history: &History,
+    ) -> Result<FOValue, Error> {
         let st = &mut self.editor_state;
         match op {
             EditorOp::Get => {
@@ -158,7 +161,9 @@ impl PluginContext {
                 }
                 .encode());
             }
-            EditorOp::History => return Ok(self.history.to_vec().encode()),
+            EditorOp::History { prefix, limit } => {
+                return Ok(history.matching(&prefix, limit).encode());
+            }
             EditorOp::StateGet => return Ok(self.state_cell.clone().encode()),
             EditorOp::Parse => {
                 return Ok(parse_at(&st.text, st.cursor).unwrap_or_default().encode());
@@ -222,10 +227,13 @@ mod tests {
     fn set_clamps_the_cursor_to_the_new_text() {
         for (text, cursor, at) in [("abc", Some(99), 3), ("é", None, 1), ("abc", Some(1), 1)] {
             let mut pc = editing("hello world");
-            pc.apply(EditorOp::Set {
-                text: Some(text.into()),
-                cursor,
-            })
+            pc.apply(
+                EditorOp::Set {
+                    text: Some(text.into()),
+                    cursor,
+                },
+                &History::default(),
+            )
             .unwrap();
             assert_eq!(pc.editor_state.cursor, at, "{text:?} at {cursor:?}");
         }
@@ -236,7 +244,9 @@ mod tests {
     #[test]
     fn parse_answers_the_command_at_the_cursor() {
         for (text, words) in [("git ch", &["git", "ch"][..]), (r#"ls "bad\q**"#, &[])] {
-            let answer = editing(text).apply(EditorOp::Parse).unwrap();
+            let answer = editing(text)
+                .apply(EditorOp::Parse, &History::default())
+                .unwrap();
             let at = parse_at(text, text.len()).unwrap_or_default();
             assert_eq!(at.words, words);
             assert_eq!(answer, at.encode(), "{text}");
@@ -247,11 +257,14 @@ mod tests {
     fn a_highlight_is_painted_in_a_known_style_or_refused_whole() {
         let highlight = |style: &str| {
             let mut pc = editing("ls");
-            let outcome = pc.apply(EditorOp::Highlight(vec![HighlightReq {
-                start: 0,
-                end: 2,
-                style: style.into(),
-            }]));
+            let outcome = pc.apply(
+                EditorOp::Highlight(vec![HighlightReq {
+                    start: 0,
+                    end: 2,
+                    style: style.into(),
+                }]),
+                &History::default(),
+            );
             let spans = pc.outputs.highlight_spans;
             let painted: Vec<_> = spans.iter().map(|s| (s.span.range(), s.ansi)).collect();
             (outcome.map_err(|error| error.reason), painted)

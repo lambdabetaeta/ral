@@ -8,8 +8,8 @@
 //! substructs so each call site reaches for only the slice it owns:
 //!
 //! - [`EditorHooks`] — prev-buffer change-detection state, the most recent
-//!   hook outputs (ghost text, highlights), the keymap, and the history
-//!   snapshot.  Touched by Hinter/Highlighter callbacks.
+//!   hook outputs (ghost text, highlights), and the keymap.  Touched by
+//!   Hinter/Highlighter callbacks.
 //! - [`Keybindings`] — pending keybinding flagged by rustyline's event
 //!   handler and the buffer stack populated by `_ed-push`.
 //! - [`DeferredDiagnostics`] — plugin error/warning messages buffered
@@ -63,8 +63,6 @@ pub(super) struct EditorHooks {
     /// Latest highlight spans, composited across all plugins.
     pub(super) highlights: Vec<HighlightSpan>,
     keymap: Keymap,
-    /// History snapshot for `_ed-history`, most recent first.
-    pub(super) history: Arc<[String]>,
 }
 
 /// Keybinding-side state.  `pending` is the keybinding rustyline flagged
@@ -246,17 +244,12 @@ fn run_braked<P: HookPayload>(
     line: &str,
     pos: usize,
 ) -> HookResult<P::Result> {
-    let (state_cell, history, keymap) = {
+    let (state_cell, keymap) = {
         let rt = lock(&host.runtime);
-        (
-            rt.state_cell(name),
-            rt.hooks.history.clone(),
-            rt.hooks.keymap,
-        )
+        (rt.state_cell(name), rt.hooks.keymap)
     };
     let ctx = PluginContext {
         editor_state: EditorState::new(line.to_owned(), pos, keymap),
-        history,
         state_cell,
         ..PluginContext::default()
     };
