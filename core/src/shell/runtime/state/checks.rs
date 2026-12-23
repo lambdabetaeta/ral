@@ -203,6 +203,13 @@ impl Shell {
         self.audit_deputy_prefixes();
     }
 
+    /// Push `grants` for the remainder of the session, peers side by side:
+    /// the first chain continues the session's, the rest are independent.
+    pub fn push_session_stack(&mut self, grants: GrantStack) {
+        self.dynamic_env.grants.push_stack(grants);
+        self.audit_deputy_prefixes();
+    }
+
     /// Meet `grants` with the session's as independent chains: like
     /// [`Shell::push_session_capabilities`], they survive to process exit.
     pub(crate) fn meet_session_capabilities(&mut self, grants: GrantStack) {

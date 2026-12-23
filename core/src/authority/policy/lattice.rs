@@ -3,7 +3,7 @@
 //! Omission denotes `t` in a layer and `⊥` in an extension. The guard and sandbox
 //! fold the layers before turning [`Evidence`] into a decision.
 
-use super::exec::{ExecRules, rules};
+use super::exec::{ExecRules, nest};
 use super::fs::FsLayer;
 use crate::authority::grant::value::{ExtendedGrant, Grant, Resolved};
 use crate::data::FOValue;
@@ -356,16 +356,22 @@ impl Grant<Resolved> {
     }
 }
 
+/// Layers pushed at once, none beneath another: they mean the meet of what
+/// each means alone, so their order says nothing.
+pub(crate) type Peers = Vec<Grant<Resolved>>;
+
 /// A shell's stack holds independent lexical chains of attenuating layers.
 ///
 /// Within one lexical chain (`grant { ... }` nesting), `fs::region` pairs each
-/// `fs` layer with the running `exec` meet up to that layer; across independent
-/// chains ([`Meet::meet`]), each chain's `fs::region` is computed over its own
-/// `exec` scan and the resulting regions are met.
+/// `fs` layer with the running `exec` meet up to that layer, once over each of
+/// the [`Peers`] beneath it; across independent chains ([`Meet::meet`]), each
+/// chain's `fs::region` is computed over its own `exec` scan and the resulting
+/// regions are met.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GrantStack {
-    layers: Vec<Grant<Resolved>>,
-    /// Strictly increasing internal chain boundaries (`0 < cut < layers.len()`).
+    /// Oldest first; a layer pushed alone is its own only peer.
+    peers: Vec<Peers>,
+    /// Strictly increasing internal chain boundaries (`0 < cut < peers.len()`).
     cuts: Vec<usize>,
 }
 
@@ -373,12 +379,12 @@ impl GrantStack {
     /// Where every shell starts; `grant { ... }` blocks and the session-wide
     /// `--capabilities` ceiling push attenuating layers on top.
     pub fn root() -> Self {
-        Self::of_chain(vec![Grant::<Resolved>::root()])
+        Self::of_chain(vec![vec![Grant::<Resolved>::root()]])
     }
 
-    pub(crate) fn of_chain(layers: Vec<Grant<Resolved>>) -> Self {
+    pub(crate) fn of_chain(peers: Vec<Peers>) -> Self {
         Self {
-            layers,
+            peers,
             cuts: Vec::new(),
         }
     }
@@ -386,13 +392,13 @@ impl GrantStack {
     /// True iff some layer restricts (denotes other than `t`): what
     /// `Shell::has_active_capabilities` reports.
     pub fn is_restrictive(&self) -> bool {
-        self.layers.iter().any(Grant::<Resolved>::is_restrictive)
+        self.layers().any(Grant::<Resolved>::is_restrictive)
     }
 
     /// Whether every layer is the ambient root: a stack that holds no position
     /// and no identity, so means the same on every host.
     pub fn is_root(&self) -> bool {
-        self.layers.iter().all(|l| *l == Grant::<Resolved>::root())
+        self.layers().all(|l| *l == Grant::<Resolved>::root())
     }
 
     /// Whether exec denotes `t` in every layer.
@@ -407,34 +413,50 @@ impl GrantStack {
 
     /// Push `layer` onto the last chain.
     pub fn push(&mut self, layer: Grant<Resolved>) {
-        self.layers.push(layer);
+        self.push_peers(vec![layer]);
     }
 
-    /// Remove the layer pushed at `at`, keeping any session layer or chain
-    /// pushed above it meanwhile.
+    /// Push `layers` onto the last chain side by side.
+    pub fn push_peers(&mut self, layers: Vec<Grant<Resolved>>) {
+        if !layers.is_empty() {
+            self.peers.push(layers);
+        }
+    }
+
+    /// Push `above`: its first chain continues the last one here, the rest
+    /// stay independent.
+    pub(crate) fn push_stack(&mut self, above: Self) {
+        let base = self.peers.len();
+        self.cuts.extend(above.cuts.into_iter().map(|c| base + c));
+        self.peers.extend(above.peers);
+    }
+
+    /// Remove the peers pushed at `at`, keeping any session layer or chain
+    /// pushed above them meanwhile.
     pub(crate) fn remove(&mut self, at: usize) {
-        self.layers.remove(at);
+        self.peers.remove(at);
         for cut in self.cuts.iter_mut().filter(|cut| **cut > at) {
             *cut -= 1;
         }
-        let len = self.layers.len();
+        let len = self.peers.len();
         self.cuts.retain(|&cut| 0 < cut && cut < len);
         self.cuts.dedup();
     }
 
+    /// The stack's depth: peers count once.
     pub fn len(&self) -> usize {
-        self.layers.len()
+        self.peers.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.layers.is_empty()
+        self.peers.is_empty()
     }
 
     pub fn layers(&self) -> impl Iterator<Item = &Grant<Resolved>> {
-        self.layers.iter()
+        self.peers.iter().flatten()
     }
 
-    /// Each chain's span of `layers`, oldest first.
+    /// Each chain's span of `peers`, oldest first.
     fn spans(cuts: &[usize], len: usize) -> impl Iterator<Item = Range<usize>> {
         let starts = std::iter::once(0).chain(cuts.iter().copied());
         let ends = cuts.iter().copied().chain([len]);
@@ -444,15 +466,15 @@ impl GrantStack {
             .filter(|span| !span.is_empty())
     }
 
-    /// Each independent lexical chain of layers, oldest first.
-    pub(crate) fn chains(&self) -> impl Iterator<Item = &[Grant<Resolved>]> {
-        Self::spans(&self.cuts, self.layers.len()).map(move |span| &self.layers[span])
+    /// Each independent lexical chain, oldest first.
+    pub(crate) fn chains(&self) -> impl Iterator<Item = &[Peers]> {
+        Self::spans(&self.cuts, self.peers.len()).map(move |span| &self.peers[span])
     }
 
     /// Move out each independent lexical chain, oldest first.
-    pub(crate) fn into_chains(self) -> impl Iterator<Item = Vec<Grant<Resolved>>> {
-        let mut layers = self.layers.into_iter();
-        let len = layers.len();
+    fn into_chains(self) -> impl Iterator<Item = Vec<Peers>> {
+        let mut peers = self.peers.into_iter();
+        let len = peers.len();
         let mut start = 0;
         self.cuts
             .into_iter()
@@ -460,29 +482,35 @@ impl GrantStack {
             .map(move |end| {
                 let count = end - start;
                 start = end;
-                layers.by_ref().take(count).collect()
+                peers.by_ref().take(count).collect()
             })
     }
 
-    /// The layers from `offset` on, chain by chain, less the ambient
-    /// [`Grant::<Resolved>::root`].
+    /// The peers from `offset` on, chain by chain, less those that are all the
+    /// ambient [`Grant::<Resolved>::root`].
     #[must_use]
     pub(crate) fn slice_from(&self, offset: usize) -> Self {
-        Self::spans(&self.cuts, self.layers.len())
+        Self::spans(&self.cuts, self.peers.len())
             .filter(|span| span.end > offset)
             .filter_map(|span| {
                 let (below, above) =
-                    self.layers[span.clone()].split_at(offset.saturating_sub(span.start));
-                let above: Vec<Grant<Resolved>> = above
+                    self.peers[span.clone()].split_at(offset.saturating_sub(span.start));
+                let above: Vec<Peers> = above
                     .iter()
-                    .filter(|l| **l != Grant::<Resolved>::root())
+                    .filter(|peers| peers.iter().any(|l| *l != Grant::<Resolved>::root()))
                     .cloned()
                     .collect();
-                // `fs::region` paired `above` with the exec met `below`; seeding
-                // it makes a replacement read exactly what its original did.
-                let seed = rules(below).map(|exec| Grant::<Resolved> {
-                    exec: Some(exec),
-                    ..Grant::<Resolved>::root()
+                // `fs::region` paired `above` with each exec meet `below`; seeding
+                // them makes a replacement read exactly what its original did.
+                let runs = below.iter().fold(vec![None], |runs, peers| {
+                    nest(&runs, peers).into_iter().map(|(_, r)| r).collect()
+                });
+                let seed = runs.iter().any(Option::is_some).then(|| {
+                    let only = |exec| Grant::<Resolved> {
+                        exec,
+                        ..Grant::<Resolved>::root()
+                    };
+                    runs.into_iter().map(only).collect()
                 });
                 (!above.is_empty()).then(|| Self::of_chain(seed.into_iter().chain(above).collect()))
             })
@@ -491,7 +519,7 @@ impl GrantStack {
 
     /// Reacquire exclusions' handles on this host; absent objects stay unheld.
     pub fn rehold(&mut self) {
-        self.layers.iter_mut().for_each(Grant::<Resolved>::rehold);
+        (self.peers.iter_mut().flatten()).for_each(Grant::<Resolved>::rehold);
     }
 
     /// The identity of every object the fs exclusions hold, `None` where one
@@ -507,37 +535,37 @@ impl GrantStack {
     /// Layers with no opinion are skipped, here and in `fs` below: the folds
     /// intersect what remains, and an empty run means no attenuation.
     pub(crate) fn exec(&self) -> impl Iterator<Item = &ExecRules> {
-        self.layers.iter().filter_map(|l| l.exec.as_ref())
+        self.layers().filter_map(|l| l.exec.as_ref())
     }
 
     pub(crate) fn fs(&self) -> impl Iterator<Item = &FsLayer> {
-        self.layers.iter().filter_map(|l| l.fs.as_ref())
+        self.layers().filter_map(|l| l.fs.as_ref())
     }
 
     /// The stack's network veto: any layer's binds the whole stack.
     pub fn net(&self) -> Option<Net> {
-        self.layers.iter().find_map(|l| l.net)
+        self.layers().find_map(|l| l.net)
     }
 
     /// The stack's GPU veto: any layer's binds the whole stack.
     pub fn gpu(&self) -> Option<Gpu> {
-        self.layers.iter().find_map(|l| l.gpu)
+        self.layers().find_map(|l| l.gpu)
     }
 
     /// Any layer can withhold `flag`; omitted axes abstain.
     pub fn permits(&self, flag: Flag) -> bool {
-        self.layers.iter().all(|l| flag.vote(l) != Some(false))
+        self.layers().all(|l| flag.vote(l) != Some(false))
     }
 }
 
-/// The independent chains, oldest first.
+/// The independent chains, each a list of peers, oldest first.
 impl Datum for GrantStack {
     fn encode(self) -> FOValue {
         self.into_chains().collect::<Vec<_>>().encode()
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        let chains: Vec<Vec<Grant<Resolved>>> = Datum::decode(v)?;
+        let chains: Vec<Vec<Peers>> = Datum::decode(v)?;
         Ok(chains
             .into_iter()
             .map(Self::of_chain)
@@ -547,25 +575,15 @@ impl Datum for GrantStack {
 
 impl Meet for GrantStack {
     fn meet(mut self, other: Self) -> Self {
-        if other.layers.is_empty() {
+        if other.is_empty() {
             return self;
         }
-        if self.layers.is_empty() {
+        if self.is_empty() {
             return other;
         }
-        let base = self.layers.len();
-        self.cuts.push(base);
-        self.cuts.extend(other.cuts.into_iter().map(|c| base + c));
-        self.layers.extend(other.layers);
+        self.cuts.push(self.peers.len());
+        self.push_stack(other);
         self
-    }
-}
-
-impl IntoIterator for GrantStack {
-    type Item = Grant<Resolved>;
-    type IntoIter = std::vec::IntoIter<Grant<Resolved>>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.layers.into_iter()
     }
 }
 

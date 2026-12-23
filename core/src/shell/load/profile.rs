@@ -7,7 +7,7 @@ use std::path::Path;
 
 use super::LoadError;
 use crate::authority::grant::freeze::GrantResolver;
-use crate::authority::policy::{Extension, Grant, Resolved};
+use crate::authority::policy::{Extension, Grant, GrantStack, Resolved};
 use crate::data::FOValue;
 use crate::fact::{InvalidCause, IoOperation, IoSubject};
 use crate::path::Reading;
@@ -109,7 +109,8 @@ pub fn load_extension_from_path(
     load_capabilities_from_path(mooring, shell, path, resolver).map(Extension::of)
 }
 
-/// Load each profile in `paths` and push each as its own permanent, session-wide layer.
+/// Load each profile in `paths` and push them as permanent, session-wide
+/// peers: none restricts how another loads or what it means.
 ///
 /// A front-end passes its command-line paths already anchored at the
 /// invocation cwd: by the time they load, the startup files and every earlier
@@ -130,10 +131,12 @@ pub fn apply_session_profiles(
         return Ok(());
     }
     let resolver = shell.grant_resolver();
-    for path in paths {
-        let layer = load_capabilities_from_path(mooring, shell, path, &resolver)?;
-        shell.push_session_capabilities(layer);
-    }
+    let layers = (paths.iter())
+        .map(|path| load_capabilities_from_path(mooring, shell, path, &resolver))
+        .collect::<Result<_, _>>()?;
+    let mut peers = GrantStack::default();
+    peers.push_peers(layers);
+    shell.push_session_stack(peers);
     Ok(())
 }
 

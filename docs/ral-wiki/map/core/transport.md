@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 69977adfa
+generated_at_commit: 7337c4afee3f757a5456433e6cc95842d704c75e
 generated_at_date: 2026-12-23
 covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spawn.rs, core/src/data.rs, core/src/data/]
 ---
@@ -37,5 +37,5 @@ covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spaw
 ## Frames
 
 - `protocol/frame.rs` — `encode`, `put`, `read_frame` and the `MAX_FRAME_LEN` fuse ([[map/core/engine-protocol|engine-protocol]]). A frame body is a `Datum` in `JsonDialect::Transport`: `json::to_datum_vec` writes it, `json::from_datum_slice` walks the text to an `FOValue` and decodes it.
-- A core type that crosses a process boundary implements `Datum`, whose `decode` makes each semantic refusal a typed `DecodeFailure` at its path; a serde graph that embeds one names `RawDatum<T>` or `as_datum`. `GrantStack` crosses as its independent chains, `DynamicEnv<()>` and `SpawnGrant` as the marshalled parent's `context` and `grant`. A path leaf is its type's `Datum`, an OS string crossing losslessly as a `unix` (bytes) or `windows` (UTF-16 units) variant that the other platform refuses; a data position is a `RawFOValue`, read by an arena walk.
+- A core type that crosses a process boundary implements `Datum`, whose `decode` makes each semantic refusal a typed `DecodeFailure` at its path; a serde graph that embeds one names `RawDatum<T>` or `as_datum`. `GrantStack` crosses as its independent chains of peers, `DynamicEnv<()>` and `SpawnGrant` as the marshalled parent's `context` and `grant`. A path leaf is its type's `Datum`, an OS string crossing losslessly as a `unix` (bytes) or `windows` (UTF-16 units) variant that the other platform refuses; a data position is a `RawFOValue`, read by an arena walk.
 - A run's captured stream, `Retained`, is a `Datum` of its kept prefix and its total; a prefix longer than the total is refused as `CaptureOverrun`, so none is read as whole.

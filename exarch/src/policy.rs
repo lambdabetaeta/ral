@@ -2,10 +2,11 @@
 //!
 //! ```text
 //!   ceiling = profile ◁ extend?
-//!   stack   = [ceiling, restrict₁, restrict₂, ..., deny(restricts)?, deny(credentials)?, self?]
+//!   stack   = [ceiling, {restrict₁, restrict₂, ...}, deny(restricts)?, deny(credentials)?, self?]
 //! ```
 //!
-//! The optional extension widens the ceiling. Restrictions and exclusions are separate layers.
+//! The optional extension widens the ceiling. Restrictions are peers under it, in no order;
+//! exclusions are separate layers.
 
 mod load;
 mod profile;
@@ -86,15 +87,18 @@ fn compose(
     stack.push(ceiling);
 
     let restricts: Vec<PathBuf> = restrict_files.iter().map(|p| absolute_in(cwd, p)).collect();
-    for path in &restricts {
-        stack.push(load_capabilities_ral(
-            &ral_core::shell::runtime::Mooring::adrift(),
-            &mut load_shell,
-            path,
-            "--restrict",
-            resolver,
-        )?);
-    }
+    let peers = (restricts.iter())
+        .map(|path| {
+            load_capabilities_ral(
+                &ral_core::shell::runtime::Mooring::adrift(),
+                &mut load_shell,
+                path,
+                "--restrict",
+                resolver,
+            )
+        })
+        .collect::<Result<_, _>>()?;
+    stack.push_peers(peers);
 
     let stack = secure_host_stack_with(stack, &restricts, resolver, credentials, own)?;
 
@@ -396,9 +400,7 @@ mod tests {
         let Invocation { stack, .. } =
             invocation(dir.path(), "dangerous", &[restrict], Some(&own)).unwrap();
         let mut shell = ral_core::test_helper::core_shell();
-        for layer in stack.layers() {
-            shell.push_session_capabilities(layer.clone());
-        }
+        shell.push_session_stack(stack);
         let mut check =
             |file| ral_core::test_access::check_file(&mut shell, &ral_core::path::shown(file));
         check(&own).unwrap_err();

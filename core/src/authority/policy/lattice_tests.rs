@@ -561,6 +561,59 @@ fn law_10_restriction_attenuates() {
     }
 }
 
+/// Peers mean the meet of what each means alone, beneath a later layer too: so
+/// their order and a repeated one say nothing, and a further one only narrows.
+/// A later layer replayed over them means what it did.
+#[test]
+fn peers_mean_the_meet_of_each_alone() {
+    let (u, mut rng) = (Universe::lay(), Rng(0x1234_8765_0fed_cba9));
+    let verdicts = |stack: &GrantStack| -> Vec<[bool; 3]> {
+        let baseline = Baseline::default();
+        let judge = |(f, access): &(String, Trace)| {
+            [
+                stack.admit(&baseline, file(f)).is_ok(),
+                stack.read(&baseline, access).is_ok(),
+                stack.write(&baseline, access).is_ok(),
+            ]
+        };
+        u.files.iter().map(judge).collect()
+    };
+    for _ in 0..ROUNDS {
+        let beneath = u.stack(&mut rng);
+        let [a, b, c] = [(); 3].map(|()| u.layer(&mut rng));
+        let later = one_in(&mut rng, 2).then(|| u.layer(&mut rng));
+        let under = |peers: &[&super::Grant<Resolved>]| {
+            let mut stack = beneath.clone();
+            stack.push_peers(peers.iter().copied().cloned().collect());
+            let ceiling = stack.clone();
+            stack.push_peers(later.iter().cloned().collect());
+            let replayed = ceiling.clone().meet(stack.slice_from(ceiling.len()));
+            assert_eq!(verdicts(&replayed), verdicts(&stack), "{stack:?}");
+            stack
+        };
+        let shown = || format!("{:?}\n{later:?}", under(&[&a, &b, &c]));
+        let all = verdicts(&under(&[&a, &b, &c]));
+        for permuted in [
+            [&a, &c, &b],
+            [&b, &a, &c],
+            [&b, &c, &a],
+            [&c, &a, &b],
+            [&c, &b, &a],
+        ] {
+            assert_eq!(verdicts(&under(&permuted)), all, "{}", shown());
+        }
+        assert_eq!(verdicts(&under(&[&a, &b, &a, &c])), all, "{}", shown());
+        let each = [&a, &b, &c].map(|peer| under(&[peer]));
+        let met = each.into_iter().reduce(Meet::meet).unwrap();
+        assert_eq!(verdicts(&met), all, "{}", shown());
+        for fewer in [&[&a, &b][..], &[&a], &[]] {
+            let fewer = verdicts(&under(fewer));
+            let mut both = (fewer.iter().flatten()).zip(all.iter().flatten());
+            assert!(both.all(|(&fewer, &all)| fewer || !all), "{}", shown());
+        }
+    }
+}
+
 /// A bundled tool runs ral's image: only an fs exclusion of it, under any
 /// name, refuses the tool.
 #[test]
@@ -644,12 +697,12 @@ mod datum {
         }
     }
 
-    /// Every axis of a chain, a second chain, and the grant's own words.
+    /// Every axis of a chain, two peers above it, a second chain, and the grant's own words.
     #[test]
     fn a_fresh_sessions_ceiling_round_trips() {
         let (read, both) = (allowing(&at("/read-only")), allowing(&at("/both")));
         let secret = excluding(&at("/both/secret"));
-        let populated = GrantStack::of_chain(vec![super::super::Grant::<Resolved> {
+        let mut populated = GrantStack::of_chain(vec![vec![super::super::Grant::<Resolved> {
             exec: Some(ExecRules::new(
                 [
                     ExecAllow::Any,
@@ -664,12 +717,14 @@ mod datum {
             editor: Some([EditorVerb::Read].into()),
             shell: Some([ShellVerb::Chdir].into()),
             ..with_fs(FsLayer::new([read, both.clone()], [both], [secret]))
-        }]);
-        let offline = GrantStack::of_chain(vec![super::super::Grant::<Resolved> {
+        }]]);
+        let peers = ["/a", "/b"].map(|p| with_fs(FsLayer::new([allowing(&at(p))], [], [])));
+        populated.push_peers(peers.into());
+        let offline = GrantStack::of_chain(vec![vec![super::super::Grant::<Resolved> {
             net: Some(Net::Offline),
             gpu: Some(Gpu::Withheld),
             ..super::super::Grant::<Resolved>::root()
-        }]);
+        }]]);
         let cwd = crate::path::EnginePath::Host(std::env::temp_dir());
         let session = crate::protocol::FreshSession {
             ceiling: populated.meet(offline),
@@ -777,9 +832,11 @@ mod datum {
             ),
         ];
         for (wire, within, cause) in cases {
-            let wire = vec![vec![record_map(vec![("fs".into(), wire)])]].encode();
+            let wire = vec![vec![vec![record_map(vec![("fs".into(), wire)])]]].encode();
             let failure = GrantStack::decode(&wire).unwrap_err();
-            let path = [index(0), index(0), field("fs")].into_iter().chain(within);
+            let path = [index(0), index(0), index(0), field("fs")]
+                .into_iter()
+                .chain(within);
             assert_eq!(failure.path, path.collect::<Vec<_>>());
             assert!(cause(&failure.cause), "{failure:?}");
         }

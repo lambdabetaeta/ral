@@ -148,11 +148,12 @@ pub struct Cli {
     pub extend: Option<std::path::PathBuf>,
     /// Reduce the agent's permissions using a ral file.
     ///
-    /// Repeat this option to apply more restrictions, in argument order: a
-    /// restriction can never add permission, but what a run allowance makes
-    /// readable reaches only the restrictions applied after it. Exarch also denies
-    /// the agent access to each restriction file, so the agent cannot change
-    /// its own permissions.
+    /// Repeat this option to apply more restrictions; their order does not
+    /// matter. Each means what it would mean alone on the starting permission
+    /// set, and the agent may do only what every one of them allows. A program
+    /// named under `exec` becomes readable for its own file, not for the others.
+    /// Exarch also denies the agent access to each restriction file, so the
+    /// agent cannot change its own permissions.
     #[arg(long = "restrict", value_name = "FILE")]
     pub restrict: Vec<std::path::PathBuf>,
     /// Limit the number of output tokens in each model request.

@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
-generated_at_date: 2026-12-20
+generated_at_commit: 7337c4afee3f757a5456433e6cc95842d704c75e
+generated_at_date: 2026-12-23
 covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exarch/data/dangerous.exarch.ral, exarch/data/reasonable.exarch.ral, exarch/data/edit-only.exarch.ral, exarch/data/read-only.exarch.ral, exarch/data/minimal.exarch.ral, exarch/data/confined.exarch.ral]
 ---
 
@@ -10,7 +10,7 @@ covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exa
 
 ```text
   ceiling = profile ◁ extension?
-  stack   = [ceiling, restrict₁, …, restrictₙ, deny(restricts)?, deny(credentials)?, self?]
+  stack   = [ceiling, {restrict₁, …, restrictₙ}, deny(restricts)?, deny(credentials)?, self?]
 ```
 
 ## Composition: `policy.rs`
@@ -18,7 +18,7 @@ covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exa
 - `for_invocation(cwd, scratch, profile_name, extension, restrict_files, own)` resolves grants against the cwd and scratch, reads `provider::credential_files()` and returns `Invocation { stack, restricts }`. `lib.rs::run` passes `sandbox::pinned_arg0()` as `own`.
 - `for_workspace(profile, folders, scratch)` is exarch-gui's host stack and cwd. Below `dangerous` it extends the ceiling over the shared folders and pushes a shell layer admitting only `ShellVerb::Chdir`, each resolved from typed `Grant`, so no child outlives a folder's withdrawal through `detach`; `secure_host_stack` adds the carve-outs below.
 - **Ceiling.** `profile::resolve` loads the named profile; an `--extend` file loads as an `Extension` and `Grant<Resolved>::extend` adds it, still one layer ([[decisions/261012_authority-is-belnap-evidence|authority-is-belnap-evidence]]).
-- **Restricts.** Each `--restrict` file is pushed as its own layer.
+- **Restricts.** The `--restrict` files are pushed as peers (`GrantStack::push_peers`), so their order says nothing ([[design/authority-tables|authority-tables]]).
 - **Deny layers**, only when `!stack.fs_is_top()`: one over the restrict files' paths (if any), one over every product's credential files. They are separate layers so no profile can omit them and no `--extend` can widen them; the `--extend` file is not denied.
 - **Self layer**, only when `!stack.exec_is_top()`: `self_layer` excludes the binary `own` names from exec. `own: None` refuses as `PolicyFailure::OwnBinaryUnpinned`.
 - Without a restrict or extension, `dangerous` pushes a neutral ceiling and imposes no confinement.

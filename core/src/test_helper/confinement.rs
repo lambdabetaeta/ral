@@ -99,9 +99,7 @@ fn run_report(grants: GrantStack, source: &str) -> RunReport {
         super::process_cwd(),
     )
     .expect("a test host resolves its baseline");
-    for layer in grants {
-        shell.push_session_capabilities(layer);
-    }
+    shell.push_session_stack(grants);
     shell.run(Run::captured(
         source,
         SourceOrigin::named("<enforcement probe>"),

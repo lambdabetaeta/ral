@@ -4063,11 +4063,16 @@ under it.
 
 All listed profiles use the same load-time home and working directory. They
 are decoded by the same strict decoder as inline grants. Each decoded profile
-already contains frozen paths; the profiles are then pushed onto the session's
-capability stack in listed order, each its own permanent layer above the
-ambient root, rather than flattened into one composite policy — the ceiling
-they form is whatever the ordinary per-check fold of that stack decides. Later
-inline grants may narrow that ceiling but cannot widen it.
+already contains frozen paths; the profiles then stand side by side on the
+session's capability stack, each its own permanent layer above the ambient root,
+rather than flattened into one composite policy. Each means what it would mean
+alone, and the session may do what every one of them admits, so their order says
+nothing, listing one twice changes nothing, and no profile restricts the loading
+of another. In particular, a profile that supplies `fs` reads what its own `exec`
+lets run (§12.3), not what only another profile's does: where one profile
+restricts `exec` alone and another `fs` alone, a program runs only if the second
+reads it. Later inline grants nest in each profile alike, and may narrow that
+ceiling but cannot widen it.
 
 Profile field values may be computed, as at inline grants:
 ``grant [fs: [read: $paths], net: `offline] { … }``. A bound bundle in place

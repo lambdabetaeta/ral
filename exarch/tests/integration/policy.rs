@@ -48,9 +48,7 @@ fn compose(
     let Invocation { stack, .. } =
         for_invocation(&cwd, dir.spelling(), profile, extension, restricts, own)?;
     let mut shell = ral_core::test_helper::core_shell();
-    for layer in stack.layers() {
-        shell.push_session_capabilities(layer.clone());
-    }
+    shell.push_session_stack(stack.clone());
     Ok(Session { stack, shell })
 }
 
@@ -70,6 +68,11 @@ fn judged<T>(verdict: Settled<T>) -> Result<(), String> {
 impl Session {
     fn runs(&mut self, real: &str) -> Result<(), String> {
         judged(check_file(&mut self.shell, real))
+    }
+
+    fn reads(&mut self, path: &Path) -> Result<(), String> {
+        let path = self.shell.anchor(path);
+        judged(self.shell.locate::<Reading>(&path))
     }
 
     fn writes(&mut self, path: &Path) -> Result<(), String> {
@@ -144,21 +147,47 @@ fn two_restrictions_meet_in_either_order() {
     }
 }
 
-/// A layer reads the programs that the layers beneath it run.
+/// Each restriction reads the programs that the ceiling beneath them all runs,
+/// and none that only another restriction names.
 #[test]
-fn restrictions_apply_in_argument_order() {
+fn restrictions_mean_the_same_in_every_order() {
     let dir = dir("restrict-order");
     let bin = tempfile::tempdir().unwrap();
-    let program = bin.path().join("prog");
-    std::fs::write(&program, "#!/bin/sh\n").unwrap();
-    let program = shown(std::fs::canonicalize(program).unwrap());
+    let [kept, dropped] = ["kept", "dropped"].map(|name| {
+        let program = bin.path().join(name);
+        std::fs::write(&program, "#!/bin/sh\n").unwrap();
+        shown(std::fs::canonicalize(program).unwrap())
+    });
+    let exec = |name, programs: &[&String]| {
+        let allow: Vec<_> = programs
+            .iter()
+            .map(|p| format!("`absolute '{p}'"))
+            .collect();
+        let source = format!("return [exec: [allow: [{}]]]\n", allow.join(", "));
+        file(&dir, name, &source)
+    };
+    let extend = exec("extend.ral", &[&kept, &dropped]);
+    let runs = exec("runs.ral", &[&kept]);
     let blind = file(&dir, "blind.ral", "return [fs: [read: []]]\n");
-    let runs = format!("return [exec: [allow: [`absolute {program}]]]\n");
-    let runs = file(&dir, "runs.ral", &runs);
-    let verdict =
-        |files: [&PathBuf; 2]| dangerous(&dir, None, &files.map(PathBuf::clone)).runs(&program);
-    verdict([&blind, &runs]).unwrap_err();
-    verdict([&runs, &blind]).unwrap();
+    let offline = file(&dir, "offline.ral", "return [net: `offline]\n");
+    for order in [
+        [&runs, &blind, &offline],
+        [&runs, &offline, &blind],
+        [&blind, &runs, &offline],
+        [&blind, &offline, &runs],
+        [&offline, &runs, &blind],
+        [&offline, &blind, &runs],
+    ] {
+        let files = order.map(PathBuf::clone);
+        let mut session = compose(&dir, "minimal", Some(&extend), &files).unwrap();
+        session.runs(&kept).unwrap();
+        session.runs(&dropped).unwrap_err();
+        session.reads(Path::new(&dropped)).unwrap();
+
+        let mut session = dangerous(&dir, None, &files);
+        session.runs(&kept).unwrap_err();
+        session.reads(Path::new(&kept)).unwrap_err();
+    }
 }
 
 /// The file lies in the directory it opens, so only its own exclusion can

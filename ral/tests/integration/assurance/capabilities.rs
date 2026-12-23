@@ -1,5 +1,5 @@
-//! `ral --capabilities a.ral[,b.ral...]` pushes each profile as a permanent
-//! session layer; and what the kernel makes of a grant's exclusions, reads and
+//! `ral --capabilities a.ral[,b.ral...]` pushes the profiles as permanent
+//! session peers; and what the kernel makes of a grant's exclusions, reads and
 //! process budget.
 
 use crate::common::{self, ral};
@@ -52,6 +52,35 @@ fn profiles_compose_by_the_meet_of_their_layers() {
         admitted(&proof, &control, "caps-ran");
         common::denied_by_active_grant(&proof, &control, &profiled(&one_sided, cat), "caps-ran");
         one_sided.reverse();
+    }
+}
+
+/// A profile that reads nothing refuses what only another profile runs, and
+/// restricts no other's loading, wherever it stands among them.
+#[test]
+fn profiles_mean_the_same_in_every_order() {
+    let dir = common::Scratch::new("caps-order");
+    let at = dir.join("read-me");
+    std::fs::write(&at, "caps-read\n").unwrap();
+    let place = common::places(&[&at]);
+    let runs = format!("[exec: [allow: [`name cat, {place}]]]");
+    let (blind, offline) = ("[fs: [read: []]]", "[net: `offline]");
+    let script = format!("echo booted; echo !{{from-string < '{}'}}", at.display());
+    for order in [
+        [&*runs, blind, offline],
+        [&runs, offline, blind],
+        [blind, &runs, offline],
+        [blind, offline, &runs],
+        [offline, &runs, blind],
+        [offline, blind, &runs],
+    ] {
+        let out = profiled(&order, &script);
+        assert_eq!(
+            (out.status, out.stdout.as_str()),
+            (1, "booted\n"),
+            "{out:?}"
+        );
+        assert!(out.stderr.contains("does not allow read access"), "{out:?}");
     }
 }
 

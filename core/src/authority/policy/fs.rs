@@ -1,11 +1,12 @@
 //! Filesystem rules shared by the guard and sandbox projection.
 //!
 //! Each layer's read region includes its write prefixes and the run places
-//! of its chain's exec meet through that layer. The [`Baseline`] is joined
-//! after meeting the layers; exclusions still apply to it.
+//! of its chain's exec meet through that layer, over each peer beneath it
+//! apart ([`nest`]). The [`Baseline`] is joined after meeting the layers;
+//! exclusions still apply to it.
 
-use super::exec::ExecRules;
-use super::lattice::{Extent, GrantPath};
+use super::exec::{ExecRules, nest};
+use super::lattice::{Extent, GrantPath, Peers};
 use super::table::{Allows, Denies, Table, Withheld, rehold_each};
 use super::{Grant, GrantStack, Join, Meet, Resolved};
 use crate::authority::grant::freeze::WrittenPath;
@@ -276,28 +277,28 @@ impl Baseline {
     }
 }
 
-fn chain_region(chain: &[Grant<Resolved>], op: FsOp) -> Option<FsRules> {
+fn chain_region(chain: &[Peers], op: FsOp) -> Option<FsRules> {
     match op {
         FsOp::Write => chain
             .iter()
+            .flatten()
             .filter_map(Grant::<Resolved>::fs)
             .map(|fs| fs.table(FsOp::Write))
             .reduce(Meet::meet),
         FsOp::Read => {
-            let last = chain.iter().rposition(|l| l.fs().is_some())?;
+            let last = (chain.iter()).rposition(|peers| peers.iter().any(|l| l.fs().is_some()))?;
             chain[..=last]
                 .iter()
-                .scan(None::<ExecRules>, |run, layer| {
-                    if let Some(exec) = layer.exec().cloned() {
-                        *run = Some(match run.take() {
-                            Some(held) => held.meet(exec),
-                            None => exec,
-                        });
-                    }
-                    Some(layer.fs().map(|fs| {
-                        fs.table(FsOp::Read)
-                            .join(Table::new(run.iter().flat_map(ExecRules::places), []))
-                    }))
+                .scan(vec![None], |runs, peers| {
+                    let paired = nest(runs, peers);
+                    let reads = (paired.iter())
+                        .filter_map(|(layer, runs)| {
+                            let places = runs.iter().flat_map(ExecRules::places);
+                            Some(layer.fs()?.table(FsOp::Read).join(Table::new(places, [])))
+                        })
+                        .reduce(Meet::meet);
+                    *runs = paired.into_iter().map(|(_, runs)| runs).collect();
+                    Some(reads)
                 })
                 .flatten()
                 .reduce(Meet::meet)
@@ -957,7 +958,7 @@ mod tests {
         let fs = grant(None, Some(FsTable::default()));
         // Within one chain, an outer exec allowance feeds an inner fs layer.
         assert!(reads(&stack([exec.clone(), fs.clone()]), &secret));
-        let [exec, fs] = [exec, fs].map(|layer| GrantStack::of_chain(vec![layer]));
+        let [exec, fs] = [exec, fs].map(|layer| GrantStack::of_chain(vec![vec![layer]]));
         assert!(!reads(&exec.clone().meet(fs.clone()), &secret));
         assert!(!reads(&fs.meet(exec), &secret));
     }

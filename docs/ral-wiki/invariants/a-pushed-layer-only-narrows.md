@@ -1,6 +1,6 @@
 # A pushed layer only narrows
 
-**Pushing a layer onto a grant stack permits nothing the stack did not already permit, for running, reading and writing alike, a spawn's layer included.**
+**Pushing layers onto a grant stack, one or several as peers, permits nothing the stack did not already permit, for running, reading and writing alike, a spawn's layer included.**
 
 ## Why
 
@@ -8,8 +8,8 @@ Delegation and nesting are safe only if authority is monotone: a `grant` block o
 
 ## Where
 
-- `GrantStack::push` is the one way to add a layer, and the stack's field is `pub(super)` to `authority::policy` (`core/src/authority/policy/lattice.rs`); `SpawnGrant::push_onto` pushes a spawn's layer (`core/src/shell/grant/spawn.rs`).
-- Pinned by `law_10_restriction_attenuates` (`core/src/authority/policy/lattice_tests.rs`) and `a_looser_profile_cannot_widen_a_restricted_parent` (`exarch/src/policy.rs`).
+- `GrantStack::push`, `push_peers`, `push_stack` and `Meet::meet` are the ways to add layers, and the stack's fields are private (`core/src/authority/policy/lattice.rs`); `SpawnGrant::push_onto` pushes a spawn's layer (`core/src/shell/grant/spawn.rs`).
+- Pinned by `law_10_restriction_attenuates` and `peers_mean_the_meet_of_each_alone` (`core/src/authority/policy/lattice_tests.rs`) and `a_looser_profile_cannot_widen_a_restricted_parent` (`exarch/src/policy.rs`).
 
 ## See also
 

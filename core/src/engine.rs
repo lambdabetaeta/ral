@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::authority::policy::{Grant, GrantStack, Resolved};
+use crate::authority::policy::{Grant, Resolved};
 use crate::data::FOValue;
 use crate::error::Error;
 use crate::fact::{InvalidCause, InvalidFailure, PathFailure, ProtocolFailure, Reason};
@@ -138,14 +138,7 @@ impl Engine {
         // Filesystem holds do not cross the wire.
         let mut ceiling = session.ceiling;
         ceiling.rehold();
-        // The first chain continues the host ceiling; the rest are independent.
-        let mut chains = ceiling.into_chains();
-        for layer in chains.next().into_iter().flatten() {
-            shell.push_session_capabilities(layer);
-        }
-        for chain in chains {
-            shell.meet_session_capabilities(GrantStack::of_chain(chain));
-        }
+        shell.push_session_stack(ceiling);
         shell.session.ceiling_len = shell.dynamic_env.grants.len();
         if !session.recorded.is_empty() {
             let mut recorded = session.recorded.open()?;
@@ -283,6 +276,7 @@ mod tests {
     #[test]
     fn a_fresh_sessions_ceiling_is_reheld() {
         use crate::authority::grant::value::FsTable;
+        use crate::authority::policy::GrantStack;
         use crate::data::json;
 
         let tmp = tempfile::NamedTempFile::new().unwrap();

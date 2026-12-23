@@ -226,13 +226,22 @@ restricts. The file's allowances and exclusions join the base's before any
   the base lacks, a base cannot withhold a verb (`detach` included) against
   an extension, and a base that omits a verb list keeps every verb.
 
-Any number of `--restrict` files then narrow the result. Each is a layer
-pushed on a stack, in argument order, and a layer reads the run places of the
-layers beneath it, so order matters:
+Any number of `--restrict` files then narrow the result. They are peers under
+one ceiling, `base ◁ extension`: each means what it would mean alone on that
+ceiling, and the agent may do only what every one of them allows, so their order
+does not matter and repeating one changes nothing:
 
 ```text
-stack = [ base ◁ extension, restriction₁, restriction₂, …, exarch's own layers ]
+stack = [ base ◁ extension, { restriction₁, restriction₂, … }, exarch's own layers ]
 ```
+
+A restriction that supplies `fs` can read the programs that the ceiling and its
+own `exec` let run, never those that only another restriction names. Over
+`--base dangerous`, whose ceiling names no program, a file that restricts only
+`exec` and another that restricts only `fs` therefore refuse every program that
+the second does not read: put the two in one file. A grant nested later
+narrows each restriction alike: running makes a program readable to it only
+where the ceiling or every restriction names the program.
 
 A refusal that cites an exclusion says that an allowance cannot override it
 and points at the policy that imposes it; `--extend` cannot lift it.

@@ -170,9 +170,11 @@ struct Cli {
 
     /// Restrict the session by loading one or more ral capability profiles.
     ///
-    /// Separate paths with commas or repeat this option. Ral combines the
-    /// profiles from left to right and applies them before running code. A
-    /// relative path names a file in the directory ral starts in, even when a
+    /// Separate paths with commas or repeat this option; the order does not
+    /// matter. Each profile means what it would mean alone, and the session may
+    /// do only what every one of them allows. A program named under `exec`
+    /// becomes readable for its own profile, not for the others. Ral applies
+    /// them before running code. A relative path names a file in the directory ral starts in, even when a
     /// start-up file changes directory. The same profiles apply under `--check`.
     #[arg(long, value_name = "PATHS", value_delimiter = ',',
           action = clap::ArgAction::Append)]

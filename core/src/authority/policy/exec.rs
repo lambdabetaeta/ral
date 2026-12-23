@@ -565,6 +565,22 @@ pub(crate) fn rules<'a>(
         .reduce(Meet::meet)
 }
 
+/// Each of `peers` over each exec meet in `beneath`, with the meet it makes
+/// there; `None` where nothing yet holds an exec opinion.
+pub(super) fn nest<'a>(
+    beneath: &[Option<ExecRules>],
+    peers: &'a [Grant<Resolved>],
+) -> Vec<(&'a Grant<Resolved>, Option<ExecRules>)> {
+    (beneath.iter())
+        .flat_map(|held| {
+            peers.iter().map(move |layer| {
+                let runs = held.iter().chain(layer.exec()).cloned();
+                (layer, runs.reduce(Meet::meet))
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 pub(super) mod tests {
