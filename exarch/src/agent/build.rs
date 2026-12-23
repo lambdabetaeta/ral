@@ -290,7 +290,7 @@ impl PreparedAgent {
         provider: Arc<Provider>,
         grants: RecordedGrants,
     ) -> Result<Self, Error> {
-        let acquired = launch
+        let system = launch
             .prompt_for(
                 &recipe.template,
                 &engine,
@@ -299,28 +299,14 @@ impl PreparedAgent {
                 terms.returns,
                 terms.fuel,
             )
-            .map_err(|why| super::engine::failure(EngineStep::Starting, &why))
-            .and_then(|system| {
-                let parked = park(id).map_err(|why| {
-                    Error::io(
-                        ral_core::fact::IoOperation::StartThread,
-                        ral_core::fact::IoSubject::Thread(id.to_string()),
-                        &why,
-                    )
-                })?;
-                Ok((system, parked))
-            });
-        let (system, (sender, thread)) = match acquired {
-            Ok(acquired) => acquired,
-            Err(why) => {
-                return Err(match engine.end() {
-                    Ok(()) => why,
-                    Err(left) => {
-                        why.with_hint(format!("its engine could not be ended either: {left}"))
-                    }
-                });
-            }
-        };
+            .map_err(|why| super::engine::failure(EngineStep::Starting, &why))?;
+        let (sender, thread) = park(id).map_err(|why| {
+            Error::io(
+                ral_core::fact::IoOperation::StartThread,
+                ral_core::fact::IoSubject::Thread(id.to_string()),
+                &why,
+            )
+        })?;
         Ok(Self {
             id,
             started: Started {
@@ -379,7 +365,7 @@ impl PreparedAgent {
                 gauges: gauge::Gauges::default(),
                 nudges: nudge::Nudges::new(!fleet.launch.policy.tools.is_empty()),
             },
-            state: EngineState::Replacing,
+            state: EngineState::Absent,
             losses: 0,
             fleet,
             _name: self.name,

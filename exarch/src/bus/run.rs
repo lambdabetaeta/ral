@@ -617,14 +617,14 @@ impl Run {
         }
     }
 
-    /// Cut `root` if `agent`, whose owner is going, is still open under it.
-    pub(super) fn cut_abandoned(&self, agent: AgentId, root: AgentId) -> bool {
+    /// Cut `root` if `agent` is still open under it.
+    pub(super) fn cut_open(&self, agent: AgentId, root: AgentId, cause: Cause) -> bool {
         let Ok(mut guard) = self.lock() else {
             return false;
         };
         let open = guard.writable(agent);
         if open {
-            let cut = Failure::new(Cause::Ended, io::ErrorKind::BrokenPipe);
+            let cut = Failure::new(cause, io::ErrorKind::BrokenPipe);
             drop(guard.seal_root(root, Arc::new(cut)));
         }
         drop(guard);

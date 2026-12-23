@@ -6,8 +6,8 @@ use super::seam::rows_of;
 use super::{Emitter as Recorder, Read, Rewrite};
 use crate::provider::Pick;
 use crate::record::{
-    AgentId, Authored, Commit, LocalControl, LocalRow, Memory, NonEmpty, Presentation, Sender,
-    Status, Unavailable, Verb,
+    AgentId, Authored, Cause, Commit, LocalControl, LocalRow, Memory, NonEmpty, Presentation,
+    Sender, Status, Unavailable, Verb,
 };
 use ral_core::authority::policy::GrantStack;
 use ral_core::data::FOValue;
@@ -277,6 +277,16 @@ impl AgentMailbox {
         Ok(Some((commit, generation)))
     }
 
+    /// Cut this agent's root, if the agent is still open under it.
+    pub(crate) fn cut(&self, cause: Cause) {
+        let address = self.address();
+        let root = address.root();
+        if address.run().cut_open(address.id(), root.id(), cause) {
+            root.scope_node().cancel(CancelCause::Cancelled);
+            address.wake();
+        }
+    }
+
     pub(crate) fn retire(&self) {
         let desk = self.address().run().unseat(self.address().id());
         drop(desk);
@@ -286,12 +296,7 @@ impl AgentMailbox {
 /// An open agent has an owner: dropping the end of one cuts its root.
 impl Drop for AgentMailbox {
     fn drop(&mut self) {
-        let address = self.address();
-        let root = address.root();
-        if address.run().cut_abandoned(address.id(), root.id()) {
-            root.scope_node().cancel(CancelCause::Cancelled);
-            address.wake();
-        }
+        self.cut(Cause::Ended);
         self.retire();
     }
 }

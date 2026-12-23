@@ -63,10 +63,9 @@ pub(crate) enum EngineState {
     Live {
         engine: Engine,
     },
-    /// Between engines: the outgoing one ended, its successor not yet installed.
-    Replacing,
     Lost(Loss),
-    Retired,
+    /// No engine: not yet one, or no longer.
+    Absent,
 }
 
 /// Why an agent's engine is gone for good.
@@ -85,9 +84,7 @@ impl EngineState {
             Self::Lost(Loss::Disconnected(cause)) => {
                 Err(EngineLost::running(cause, run_dir).to_string())
             }
-            Self::Lost(Loss::Uncertified) | Self::Replacing | Self::Retired => {
-                Err(ENGINE_ENDED.into())
-            }
+            Self::Lost(Loss::Uncertified) | Self::Absent => Err(ENGINE_ENDED.into()),
         }
     }
 }
@@ -135,7 +132,7 @@ impl Agent {
     pub(crate) fn live_engine(&self) -> Option<&Engine> {
         match &self.state {
             EngineState::Live { engine } => Some(engine),
-            EngineState::Replacing | EngineState::Lost(_) | EngineState::Retired => None,
+            EngineState::Lost(_) | EngineState::Absent => None,
         }
     }
     #[cfg(test)]

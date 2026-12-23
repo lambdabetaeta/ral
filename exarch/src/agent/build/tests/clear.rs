@@ -507,9 +507,9 @@ fn a_failed_clear_commit_keeps_the_outgoing_engine_and_ends_the_life() {
     assert!(!address.is_live());
     assert_eq!(address.queued_posts(), queued);
     let fault = seeded.agent.seam().fault().expect("the writer failed");
-    assert_eq!(seeded.agent.teardown().failures, [fault.to_string()]);
+    assert_eq!(seeded.agent.end(Cause::Ended), [fault.to_string()]);
     assert_eq!(seeded.outgoing.session_ended().unwrap(), Some(143));
-    assert_eq!(seeded.agent.teardown().failures, [] as [String; 0]);
+    assert_eq!(seeded.agent.end(Cause::Ended), [] as [String; 0]);
 }
 
 #[test]
@@ -563,13 +563,13 @@ fn clear_cancels_workers_and_ends_the_agent_when_outgoing_retirement_is_uncertif
     assert!(!agent.address().is_live());
     assert_eq!(outgoing.session_ended().unwrap(), Some(143));
     assert!(worker_is_cancelled(&worker.handle));
-    let failures = agent.teardown().failures;
+    let failures = agent.end(Cause::Ended);
     assert!(
         matches!(failures.as_slice(), [failure] if failure.contains(UNCERTIFIED)),
         "{failures:?}"
     );
     assert!(
-        agent.teardown().failures.is_empty(),
+        agent.end(Cause::Ended).is_empty(),
         "teardown does not retire an engine twice"
     );
     let told = |row: &Forensic| matches!(row, Forensic::TeardownFailed { failure } if *failure == failures[0]);

@@ -4,31 +4,59 @@ use crate::agent::engine::Engine;
 use crate::agent::fleet::Recipe;
 use crate::agent::location::Location;
 use crate::agent::{
-    Agent, EngineLost, EngineState, Loss, MAX_CONSECUTIVE_LOSSES, RebindMode, RebindOutcome, gauge,
+    Agent, ENGINE_ENDED, EngineLost, EngineState, Loss, MAX_CONSECUTIVE_LOSSES, RebindMode,
+    RebindOutcome, gauge,
 };
+use crate::bus::panic_msg;
 use crate::record::{Cause, Forensic, NonEmpty, Presentation, Unavailable};
 use ral_core::authority::policy::GrantStack;
 use ral_core::carrier::Disconnect;
 use ral_core::error::Error;
 use ral_core::path::{CwdPath, EnginePath};
+use ral_core::process::CancelCause;
 use ral_core::protocol::Origin;
 use ral_core::sync::LockExt;
 use std::mem;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 
 impl Agent {
-    /// Lose the engine without foreclosing repair of an in-flight batch.
-    pub(in crate::agent) fn lose(&mut self, loss: Loss) {
-        let displaced = mem::replace(&mut self.state, EngineState::Replacing);
-        self.retire(displaced);
-        if let Loss::Disconnected(cause) = &loss {
-            self.record_disconnect(cause);
+    /// End this agent's life, and yield its failures: certify its written close,
+    /// else cut its root if it is still open under it; then release what it holds.
+    pub(crate) fn end(&mut self, reason: Cause) -> Vec<String> {
+        if let Some(close) = self.fleet.log.closed_at(self.id()) {
+            let _certified = self.fleet.log.certify(close);
+        } else {
+            self.mailbox.cut(reason);
         }
-        self.state = EngineState::Lost(loss);
+        self.address().scope_node().cancel(CancelCause::Cancelled);
+        self.address().wake();
+        let released = panic::catch_unwind(AssertUnwindSafe(|| {
+            self.body.schedules.clear();
+            self.mailbox.retire();
+            self.join_helpers();
+            let displaced = mem::replace(&mut self.state, EngineState::Absent);
+            self.retire(displaced);
+        }));
+        if let Err(payload) = released {
+            let why = format!("agent teardown panicked: {}", panic_msg(&payload));
+            self.body.failures.push(why);
+        }
+        mem::take(&mut self.body.failures)
     }
 
-    /// Record the engine's death, and tell its location.
-    pub(in crate::agent) fn record_disconnect(&self, cause: &Disconnect) {
+    /// Lose the engine without foreclosing repair of an in-flight batch.
+    pub(in crate::agent) fn lose(&mut self, loss: Loss) {
+        let displaced = mem::replace(&mut self.state, EngineState::Lost(loss));
+        self.retire(displaced);
+        self.record_disconnect();
+    }
+
+    /// Record the engine's death, if that is how it was lost, and tell its location.
+    fn record_disconnect(&self) {
+        let EngineState::Lost(Loss::Disconnected(cause)) = &self.state else {
+            return;
+        };
         self.fleet
             .launch
             .location
@@ -40,7 +68,7 @@ impl Agent {
 
     /// End the engine `displaced` holds, if any: its end's line, recorded, if
     /// that could not be certified.
-    pub(in crate::agent) fn retire(&mut self, displaced: EngineState) -> Option<String> {
+    fn retire(&mut self, displaced: EngineState) -> Option<String> {
         let EngineState::Live { engine } = displaced else {
             return None;
         };
@@ -70,23 +98,25 @@ impl Agent {
     /// Install `fresh` at the fenced generation once the live engine's end is
     /// certified; else end the agent with `loss`, `fresh` dropped unused.
     fn swap_engine(&mut self, fresh: Engine, generation: u64, loss: Loss) -> Result<(), String> {
-        assert!(matches!(self.state, EngineState::Live { .. }));
-        let outgoing = mem::replace(&mut self.state, EngineState::Replacing);
+        let outgoing @ EngineState::Live { .. } =
+            mem::replace(&mut self.state, EngineState::Lost(loss))
+        else {
+            return Err(ENGINE_ENDED.into());
+        };
         if let Some(failure) = self.retire(outgoing) {
-            self.lose(loss);
+            self.record_disconnect();
             return Err(failure);
         }
-        if let Err(why) = self.seam().admit(self.address().scope_node()) {
-            self.state = EngineState::Lost(loss);
-            return Err(why.to_string());
-        }
+        self.seam()
+            .admit(self.address().scope_node())
+            .map_err(|why| why.to_string())?;
         fresh.install(self.address(), generation);
         self.body.gauges.reset_engine_local();
         self.state = EngineState::Live { engine: fresh };
         Ok(())
     }
 
-    pub(in crate::agent) fn join_helpers(&mut self) {
+    fn join_helpers(&mut self) {
         let failures = mem::take(&mut self.body.nursery).join_all();
         self.body.failures.extend(failures);
     }
@@ -287,20 +317,6 @@ impl Agent {
 
 impl Drop for Agent {
     fn drop(&mut self) {
-        if matches!(self.state, EngineState::Retired) {
-            return;
-        }
-        if let Some(close) = self.fleet.log.closed_at(self.id()) {
-            let _certified = self.fleet.log.certify(close);
-            self.address()
-                .scope_node()
-                .cancel(ral_core::process::CancelCause::Cancelled);
-            self.address().wake();
-        } else {
-            self.fleet
-                .registry
-                .exit_root(self.address().root().id(), Cause::Ended);
-        }
-        let _teardown = self.teardown();
+        let _failures = self.end(Cause::Ended);
     }
 }

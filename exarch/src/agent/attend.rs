@@ -2,7 +2,6 @@
 
 use crate::agent::arrival::prepare;
 use crate::agent::command::{Decision, take_front};
-use crate::agent::nursery::Teardown;
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{Agent, Body, EngineState, Loss, nudge};
 use crate::bus::{
@@ -279,18 +278,6 @@ impl Agent {
         }
     }
 
-    /// Retire resources after the life's seal and cancellation.
-    pub(crate) fn teardown(&mut self) -> Teardown {
-        self.body.schedules.clear();
-        self.mailbox.retire();
-        self.join_helpers();
-        let displaced = std::mem::replace(&mut self.state, EngineState::Retired);
-        self.retire(displaced);
-        Teardown {
-            failures: std::mem::take(&mut self.body.failures),
-        }
-    }
-
     fn pinned_digest(&self) -> Option<String> {
         let lines: Vec<_> = self
             .body
@@ -361,9 +348,6 @@ impl Agent {
     }
 
     pub(super) fn abort_unready(&mut self) -> Result<(), Unavailable> {
-        if matches!(self.state, EngineState::Replacing) {
-            self.lose(Loss::Uncertified);
-        }
         if !self.body.log.context().is_ready() {
             self.body.log.quiesce(QuiesceReason::Aborted)?;
         }

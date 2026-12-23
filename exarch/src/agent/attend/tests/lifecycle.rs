@@ -104,10 +104,10 @@ fn a_root_cuts_and_joins_helper_engines_before_ending_its_own() {
         helper.clone(),
         Joined::new(std::thread::spawn(move || {
             poll_until(|| child.address().home().is_cancelled());
-            let teardown = child.teardown();
+            let failures = child.end(Cause::Ended);
             assert!(engine.session_ended().unwrap().is_none());
             ended.store(true, Ordering::Release);
-            teardown
+            Teardown { failures }
         })),
     );
     drop(parent);
@@ -201,4 +201,16 @@ fn a_queued_report_survives_its_join_and_shares_the_payment_line() {
             ..
         })
     )));
+}
+
+#[test]
+fn a_second_end_keeps_the_first_cut_and_writes_nothing() {
+    let mut agent = trunk(false);
+    let seam = agent.seam().clone();
+    assert_eq!(agent.end(Cause::Cancelled), [] as [String; 0]);
+    let written = agent.run_dir().read(RECORD).unwrap();
+    assert_eq!(agent.end(Cause::Ended), [] as [String; 0]);
+    let fault = seam.fault().expect("the root was cut");
+    assert_eq!(*fault.cause(), Cause::Cancelled);
+    assert_eq!(agent.run_dir().read(RECORD).unwrap(), written);
 }

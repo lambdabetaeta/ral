@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 34426634a
+verified_at_commit: 01ddab741
 verified_at_date: 2026-12-23
-anchors: [Fleet, Agent, AgentAddress, AgentMailbox::next, Run, Parent::terms, Dispatch, Agent::teardown, Agent::replace_engine, Host::try_hold, Registry::exit_root, AgentAddress::deliver_report]
+anchors: [Fleet, Agent, AgentAddress, AgentMailbox::next, Run, Parent::terms, Dispatch, Agent::end, Agent::replace_engine, Host::try_hold, Registry::exit_root, AgentAddress::deliver_report]
 ---
 
 # An agent's life
@@ -40,4 +40,4 @@ anchors: [Fleet, Agent, AgentAddress, AgentMailbox::next, Run, Parent::terms, Di
 
 - Stop addresses a job, not the life. It interrupts the exchange without ending helpers, armed bookings or loose shell workers; the frontend's job-scoped stop can also recall queued human input. A stopped job settles with `Stopped` if it owes an answer.
 - `/close`, idle expiry and dismissal decide an orderly close. A self-close pays the closing agent's owed report; dismissal and supersession do not post descendant reports. A root or run cut is a distinct volatile seal. An open agent has an owner: dropping the mailbox of one whose root is uncut cuts that root. See [[internals/cancellation|cancellation]] for the order of certification, cancellation and joining.
-- Teardown retires the mailbox and timers, joins helpers, then retires a live engine once. It does not append a report or flush the writer. Uncertified retirement after the seal is a teardown failure, not a durable status. The terminal path publishes `Died` with failures before queuing the parent's `Join`; the host joins the human roots and collects their failures.
+- `Agent::end` is the one ending: certify the written close, or cut the root if the agent is still open under it, the first cause standing; cancel and wake; then retire the timers and mailbox, join helpers, and retire a live engine once. It appends no report and flushes no suffix, and a second call finds nothing left. Uncertified retirement after the seal is a teardown failure, not a durable status. The terminal path publishes `Died` with failures before queuing the parent's `Join`; the host joins the human roots and collects their failures.

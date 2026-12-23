@@ -32,7 +32,7 @@ fn context_survey_records_a_display_commit() {
     let post = handle.command(Command::Read(Read::Context)).unwrap();
     handle.command(Command::Rewrite(Rewrite::Close)).unwrap();
     assert_eq!(session.run(), crate::record::Cause::Ended);
-    assert_eq!(session.teardown().failures, [] as [String; 0]);
+    assert_eq!(session.end(crate::record::Cause::Ended), [] as [String; 0]);
     let commits = crate::bus::commits(session.seam());
     let survey = commits.iter().find_map(|commit| match commit.values()[..] {
         [

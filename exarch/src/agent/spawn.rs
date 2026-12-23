@@ -125,12 +125,6 @@ impl PendingOwner {
         } = self;
         drop(sender);
         drop(engine);
-        if agent.fleet.log.closed_at(agent.id()).is_none() && agent.seam().fault().is_none() {
-            agent
-                .fleet
-                .registry
-                .exit_root(agent.address().root().id(), cause.clone());
-        }
         finish(agent, cause).failures
     }
 
@@ -187,24 +181,14 @@ fn finish(mut agent: Agent, mut reason: Cause) -> Teardown {
     let address = agent.address().clone();
     let writer = agent.seam().clone();
     let publisher = Arc::clone(&agent.fleet.bus);
-    if let Some(close) = agent.fleet.log.closed_at(address.id()) {
-        let _certified = agent.fleet.log.certify(close);
-    }
-    address.scope_node().cancel(CancelCause::Cancelled);
-    address.wake();
-    let mut teardown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| agent.teardown()))
-        .unwrap_or_else(|payload| {
-            let mut failures = std::mem::take(&mut agent.body.failures);
-            failures.push(format!("agent teardown panicked: {}", panic_msg(&payload)));
-            Teardown { failures }
-        });
+    let mut failures = agent.end(reason.clone());
     if let Some(fault) = writer.fault() {
         reason = fault.cause().clone();
         if !matches!(reason, Cause::Ended | Cause::Cancelled) {
             let text = fault.to_string();
             publisher.transient(address.id(), Transient::Fault { text: text.clone() });
-            if !teardown.failures.contains(&text) {
-                teardown.failures.push(text);
+            if !failures.contains(&text) {
+                failures.push(text);
             }
         }
     }
@@ -213,13 +197,13 @@ fn finish(mut agent: Agent, mut reason: Cause) -> Teardown {
         address.id(),
         Transient::Died {
             reason,
-            failures: teardown.failures.clone(),
+            failures: failures.clone(),
         },
     );
     if let Some(parent) = address.parent() {
         parent.queue_join(address.id());
     }
-    teardown
+    Teardown { failures }
 }
 
 /// `E` is why a birth wrote nothing.

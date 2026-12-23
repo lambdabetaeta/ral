@@ -419,7 +419,7 @@ fn uncertified_wire_reap_refuses_replacement_and_ends_cleanly() {
     root.end_after_work(Cause::Ended);
     assert!(!root.address().is_live());
     assert!(seam.closed_at().is_none(), "terminal loss cuts the root");
-    assert_eq!(root.teardown().failures.len(), 1);
+    assert_eq!(root.end(Cause::Ended).len(), 1);
     assert_eq!(outgoing.reaped(), 1);
     let teardown = forensics(&seam, |f| matches!(f, Forensic::TeardownFailed { .. }));
     let disconnected = forensics(&seam, |f| matches!(f, Forensic::EngineDisconnected { .. }));
