@@ -391,7 +391,7 @@ impl App {
 
     /// Draw one live-only transient directly, with no log-backed fold: the
     /// mirror of [`Self::commit`] for [`crate::port::Signal::Transient`].
-    /// Every variant is routed here: to the tabs, the tab's [`Status`], or its
+    /// Every variant is routed here: to the tabs, the tab's [`StateSpan`], or its
     /// scrollback.
     pub fn transient(&mut self, id: AgentId, t: Transient, bus: &BusReceiver) {
         if self.tabs.lingering(id) && !matches!(t, Transient::Died { .. }) {
