@@ -256,7 +256,7 @@ fn switching_from_a_shared_plan_records_the_launch_cap_not_the_old_clients_cap()
         via: None,
     };
     let old = Bureau::scripted([Script::new()])
-        .build(plan, &Tuning::default(), Some(731))
+        .build(&plan, &Tuning::default(), Some(731))
         .unwrap();
     assert_eq!(old.selected().max_tokens, None);
     set_provider(&mut session, old);

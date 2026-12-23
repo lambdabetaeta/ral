@@ -224,7 +224,7 @@ impl Conversation {
             holdings: holdings.clone(),
         });
         let provider = bureau.build(
-            provider::Choice {
+            &provider::Choice {
                 account,
                 model,
                 via: None,

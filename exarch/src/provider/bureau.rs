@@ -21,6 +21,7 @@ use super::allowance::{LiveMeters, Survey};
 use super::credential::{Credential, CredentialStore, Roster};
 use super::identity::{self, Auth, scripted_service};
 use super::models::{Listed, LiveSource, ModelCatalog, ProviderEndpoint, listing_with};
+use super::pricing::ModelCaps;
 use super::{
     Account, Admission, Backend, Pool, Provider, Rations, Selected, Tuning, Via, accounts, oauth,
     pricing,
@@ -252,35 +253,40 @@ fn window_via(
         .map_err(|why| format!("'{model}' via {via}: {why}"))
 }
 
-/// The selection `account` can carry: a plan refuses sampling and an output
-/// cap, so neither rides one; effort does.
+/// The selection `choice` can carry: `tuning` as `caps` admits it, and on a
+/// plan, which refuses sampling and an output cap, its effort alone.
 fn selection(
-    account: &Account,
-    model: String,
+    choice: &Choice,
     label: String,
     context_window: Option<u64>,
+    caps: &ModelCaps,
     tuning: &Tuning,
-    via: Option<Via>,
     max_tokens: Option<u32>,
 ) -> Selected {
+    let Choice {
+        account,
+        model,
+        via,
+    } = choice;
+    let tuning = tuning.clone().masked(caps);
     let (tuning, max_tokens) = if account.service.shares_a_plan() {
         (
             Tuning {
-                effort: tuning.effort.clone(),
+                effort: tuning.effort,
                 ..Tuning::default()
             },
             None,
         )
     } else {
-        (tuning.clone(), max_tokens)
+        (tuning, max_tokens)
     };
     Selected {
-        model,
+        model: model.clone(),
         context_window,
         label,
         service: account.service.name.as_str().to_string(),
         account: account.id.as_str().to_string(),
-        via,
+        via: via.clone(),
         tuning,
         max_tokens,
     }
@@ -330,7 +336,7 @@ impl Bureau {
     /// naming an upstream the model's endpoints do not list.
     pub fn build(
         &self,
-        choice: Choice,
+        choice: &Choice,
         tuning: &Tuning,
         max_tokens: Option<u32>,
     ) -> Result<Arc<Provider>, String> {
@@ -339,7 +345,7 @@ impl Bureau {
 
     pub(crate) fn build_admitted(
         &self,
-        choice: Choice,
+        choice: &Choice,
         tuning: &Tuning,
         max_tokens: Option<u32>,
         admit: &Admission,
@@ -380,7 +386,7 @@ impl Bureau {
 
     fn build_with(
         &self,
-        choice: Choice,
+        choice: &Choice,
         tuning: &Tuning,
         max_tokens: Option<u32>,
         admission: Option<&Admission>,
@@ -393,26 +399,20 @@ impl Bureau {
         let (engine, holdings) = match self {
             Self::Live { engine, holdings } => (engine, holdings),
             Self::Scripted(scripts) => {
-                let script = next_script(scripts, &model)?;
+                let script = next_script(scripts, model)?;
+                let label = identity::label(account, &[]);
+                let caps = ModelCaps::default();
                 return Ok(Arc::new(Provider::build(
                     Backend::Scripted(script),
-                    &account,
-                    selection(
-                        &account,
-                        model,
-                        identity::label(&account, &[]),
-                        None,
-                        tuning,
-                        via,
-                        max_tokens,
-                    ),
+                    account,
+                    selection(choice, label, None, &caps, tuning, max_tokens),
                 )));
             }
         };
         // Locked only long enough to clone the roster out; the reads the meter
         // later runs have the lock long released.
         let roster = holdings.store.lock_ignore_poison().roster();
-        let label = roster.label(&account);
+        let label = roster.label(account);
         let credential = roster
             .credential(&account.id)
             .cloned()
@@ -421,27 +421,20 @@ impl Bureau {
             source.list_admitted(id, admission)
         })
         .map_err(|why| format!("{label} could not list its models: {why}"))?;
-        let listed = window_of(&listing, &model, &label, pricing::context_window)?;
-        let context_window = match &via {
+        let listed = window_of(&listing, model, &label, pricing::context_window)?;
+        let context_window = match via {
             None => listed,
-            Some(via) => window_via(&account, &label, &model, via, listed, || {
-                holdings.endpoints_of(&model, admission)
+            Some(via) => window_via(account, &label, model, via, listed, || {
+                holdings.endpoints_of(model, admission)
             })?,
         };
-        let selected = selection(
-            &account,
-            model,
-            label,
-            context_window,
-            tuning,
-            via,
-            max_tokens,
-        );
+        let caps = pricing::caps_or_default(model);
+        let selected = selection(choice, label, context_window, &caps, tuning, max_tokens);
         Ok(live(
             engine,
             &holdings.rations,
             roster,
-            &account,
+            account,
             &credential,
             selected,
         ))
@@ -594,17 +587,22 @@ mod tests {
     }
 
     #[test]
-    fn only_a_chatgpt_selection_carries_effort_alone() {
+    fn a_selection_carries_only_what_its_plan_and_its_model_take() {
         let tuning = Tuning {
             effort: Some(ReasoningEffort::Medium),
             temperature: Some(0.5),
             top_p: Some(0.9),
         };
-        let pick = |account: &Account| {
-            let label = identity::label(account, &[]);
-            selection(account, "m".into(), label, None, &tuning, None, Some(10))
+        let pick_under = |account: Account, caps: &ModelCaps| {
+            let choice = Choice {
+                account,
+                model: "m".into(),
+                via: None,
+            };
+            selection(&choice, String::new(), None, caps, &tuning, Some(10))
         };
-        let plan = pick(&Account::login(Login::Chatgpt, "a", "a@x"));
+        let pick = |account| pick_under(account, &ModelCaps::default());
+        let plan = pick(Account::login(Login::Chatgpt, "a", "a@x"));
         let effort_alone = Tuning {
             effort: tuning.effort.clone(),
             ..Tuning::default()
@@ -614,11 +612,21 @@ mod tests {
             Account::built_in("openai"),
             Account::login(Login::Codex, "a", "a@x"),
         ] {
-            let picked = pick(&account);
+            let picked = pick(account);
             assert_eq!(
                 (picked.tuning, picked.max_tokens),
                 (tuning.clone(), Some(10))
             );
         }
+        let unreasoning = ModelCaps {
+            supported_parameters: vec!["temperature".into(), "top_p".into()],
+            ..ModelCaps::default()
+        };
+        let picked = pick_under(Account::built_in("openai"), &unreasoning);
+        let sampling_alone = Tuning {
+            effort: None,
+            ..tuning.clone()
+        };
+        assert_eq!(picked.tuning, sampling_alone);
     }
 }

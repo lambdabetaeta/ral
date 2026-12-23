@@ -814,7 +814,7 @@ fn open(
     bureau: &Bureau,
     max_tokens: Option<u32>,
 ) -> Result<(Arc<provider::Provider>, Option<tui::TerminalGuard>), String> {
-    let build = |choice: Choice| bureau.build(choice, tuning, max_tokens);
+    let build = |choice: &Choice| bureau.build(choice, tuning, max_tokens);
     let choose = |among, why: Option<String>| {
         if mode.is_headless() {
             return Err(format!(
@@ -825,12 +825,12 @@ fn open(
         let mut screen = tui::TerminalGuard::picker()
             .map_err(|e| format!("could not open model picker: {e}"))?;
         let pick = tui::choose(&mut screen, bureau, among, tuning, why)?;
-        let provider = bureau.build(pick.choice, &pick.tuning, max_tokens)?;
+        let provider = bureau.build(&pick.choice, &pick.tuning, max_tokens)?;
         Ok((provider, Some(screen)))
     };
     match opening {
-        Opening::Named(choice) => Ok((build(choice)?, None)),
-        Opening::Restored(choice, among) => match build(choice) {
+        Opening::Named(choice) => Ok((build(&choice)?, None)),
+        Opening::Restored(choice, among) => match build(&choice) {
             Ok(provider) => Ok((provider, None)),
             Err(why) => choose(
                 among,

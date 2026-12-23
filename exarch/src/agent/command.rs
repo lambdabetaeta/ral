@@ -38,15 +38,14 @@ pub(super) fn take_front(
     };
     match command {
         Command::Model(pick) => {
-            let Pick { choice, tuning } = pick.clone();
-            let model = choice.model.clone();
+            let Pick { choice, tuning } = pick;
             let policy = &fleet.launch.policy;
             let writer = body.log.seam().clone();
             let admit: crate::provider::Admission =
                 Arc::new(move |_| writer.admit().map_err(|why| why.failure()));
             match policy
                 .bureau
-                .build_admitted(choice, &tuning, policy.max_tokens, &admit)
+                .build_admitted(choice, tuning, policy.max_tokens, &admit)
             {
                 Ok(client) => {
                     let then = Then::Model(client.selected().clone());
@@ -58,7 +57,7 @@ pub(super) fn take_front(
                 Err(error) => refuse(
                     hand,
                     &mut body.log,
-                    format!("could not switch to {model}: {error}"),
+                    format!("could not switch to {}: {error}", choice.model),
                 )?,
             }
         }
