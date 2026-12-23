@@ -23,6 +23,7 @@ pub mod config;
 mod crash;
 pub(crate) mod enquiry;
 pub mod failure;
+mod file_lock;
 pub(crate) mod headless;
 pub mod host;
 pub(crate) mod latch;
@@ -1270,7 +1271,7 @@ mod tests {
         .unwrap();
         assert!(matches!(locked_scan(&run), Ok(Err(RunDeclined::Held))));
         drop(lock);
-        app::tests::relock(&run);
+        app::RunLock::try_existing(&run).unwrap();
         assert!(
             locked_scan(&run).is_err(),
             "a torn published head is damage"

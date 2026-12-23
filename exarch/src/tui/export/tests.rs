@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::{RunLock, tests::relock};
+use crate::app::RunLock;
 use crate::record::{
     Authored, Decision, Display, Line, LocalControl, LocalPost, LocalRow, LocalSender,
     LocalTranscript, NonEmpty, PostId, Presentation, Selected, Started, Verb, Voice, commit_line,
@@ -119,7 +119,7 @@ fn inactive_export_keeps_the_preclear_transcript_and_ignores_a_torn_tail_without
         "{text:?}"
     );
     assert_eq!(held.run.read(RECORD).unwrap(), before);
-    relock(&held.run);
+    RunLock::try_existing(&held.run).unwrap();
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn inactive_export_never_creates_a_lock_or_destination_on_refusal() {
     let locked = export_held(&held, None, Some(&dest)).unwrap_err();
     assert!(locked.contains("lock"), "{locked}");
     drop(lock);
-    relock(&held.run);
+    RunLock::try_existing(&held.run).unwrap();
     assert!(export_held(&held, None, Some(&dest)).is_err());
     assert!(held.run.stat(RECORD).is_none());
     assert!(!dest.exists());
@@ -162,7 +162,7 @@ fn invalid_source_and_failed_sync_refuse_before_opening_the_destination() {
         assert!(export_held(&held, None, Some(&dest)).is_err());
         assert!(!dest.exists());
         assert_eq!(held.run.read(RECORD).unwrap(), before);
-        relock(&held.run);
+        RunLock::try_existing(&held.run).unwrap();
     }
 }
 

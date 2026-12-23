@@ -1,6 +1,7 @@
 //! The per-run host scratch, its binding, and its two locks.
 
 use super::{App, RunLock};
+use crate::file_lock::FileLock;
 use ral_core::data::json::{from_datum_slice, to_datum_vec};
 use ral_core::environ::EnvVars;
 #[cfg(any(test, feature = "test-util"))]
@@ -8,7 +9,7 @@ use ral_core::own::TestDir;
 use ral_core::own::{Entry, OwnDir};
 use ral_core::path::{GuestPath, Kind, NotUtf8, Visibility, XdgKind, join_slash, shown};
 use std::convert::Infallible;
-use std::fs::{File, TryLockError};
+use std::fs::TryLockError;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -32,7 +33,7 @@ enum Hold {
     Run {
         root: OwnDir,
         item: String,
-        lock: Option<File>,
+        lock: Option<FileLock>,
         _run: RunLock,
     },
     #[cfg(any(test, feature = "test-util"))]
@@ -279,22 +280,19 @@ fn lock_name(item: &str) -> String {
     format!("{item}{LOCK_SUFFIX}")
 }
 
-fn lock_namespace(root: &OwnDir) -> io::Result<File> {
-    let file = root.open_write(NAMESPACE_LOCK)?;
-    file.lock().map_err(|error| {
+fn lock_namespace(root: &OwnDir) -> io::Result<FileLock> {
+    FileLock::wait(root.open_write(NAMESPACE_LOCK)?).map_err(|error| {
         io::Error::new(
             error.kind(),
             format!("cannot lock scratch namespace {root}/{NAMESPACE_LOCK}: {error}"),
         )
-    })?;
-    Ok(file)
+    })
 }
 
-fn lock_item(root: &OwnDir, item: &str) -> io::Result<File> {
+fn lock_item(root: &OwnDir, item: &str) -> io::Result<FileLock> {
     let name = lock_name(item);
-    let file = root.open_write(&name)?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
+    match FileLock::attempt(root.open_write(&name)?) {
+        Ok(lock) => Ok(lock),
         Err(TryLockError::WouldBlock) => Err(io::Error::new(
             io::ErrorKind::WouldBlock,
             format!("scratch {root}/{item} is held by another exarch"),
@@ -374,7 +372,12 @@ fn is_item(name: &str) -> bool {
 fn sweep_item(root: &OwnDir, item: &str) {
     let name = lock_name(item);
     let lock = match root.open_update(&name) {
-        Ok(file) if file.try_lock().is_ok() => Some(file),
+        Ok(file) => {
+            let Ok(lock) = FileLock::attempt(file) else {
+                return;
+            };
+            Some(lock)
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         _ => return,
     };
@@ -577,7 +580,7 @@ mod tests {
         drop(scratch);
         assert!(root.try_stat(&item).unwrap().is_none());
         assert!(root.try_stat(&lock_name(&item)).unwrap().is_none());
-        crate::app::tests::relock(&run);
+        RunLock::try_existing(&run).unwrap();
         let _ns = lock_namespace(&root).unwrap();
         sweep(&root, "");
         assert_eq!(root.list().unwrap().len(), 1);

@@ -6,6 +6,7 @@ mod slug;
 pub(crate) use scratch::{CheckedScratch, guest_scratch_env};
 pub use scratch::{SCRATCH_VAR, Scratch};
 
+use crate::file_lock::FileLock;
 use ral_core::own::{Entry, OwnDir, OwnError};
 use ral_core::path::{Kind, XdgKind, app_dir, file_name, shown, spelled_parent};
 use std::fs::{File, TryLockError};
@@ -20,7 +21,7 @@ pub const RECORD: &str = "record.jsonl";
 
 /// A running launcher's advisory lock. It says nothing about its surviving tools.
 pub struct RunLock {
-    _lock: File,
+    _lock: FileLock,
 }
 
 impl RunLock {
@@ -38,8 +39,8 @@ impl RunLock {
     }
 
     fn acquire(run: &OwnDir, lock: File) -> io::Result<Self> {
-        match lock.try_lock() {
-            Ok(()) => Ok(Self { _lock: lock }),
+        match FileLock::attempt(lock) {
+            Ok(lock) => Ok(Self { _lock: lock }),
             Err(TryLockError::WouldBlock) => Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 format!("{run} is in use by another exarch"),
@@ -284,23 +285,8 @@ pub(crate) fn now_unix_ms() -> u64 {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
-
-    /// Takes `run`'s released lock. A process another test forks shares its
-    /// descriptor until it execs, and may so hold it a moment longer.
-    pub(crate) fn relock(run: &OwnDir) -> RunLock {
-        let free = || RunLock::try_existing(run).ok();
-        ral_core::test_helper::eventually(std::time::Duration::from_secs(10), free)
-            .expect("the lock was released")
-    }
-
-    /// As [`relock`], with what the run holds.
-    pub(crate) fn rescan(run: &OwnDir) -> (RunLock, crate::record::recover::ValidatedTree) {
-        let free = || crate::locked_scan(run).unwrap().ok();
-        ral_core::test_helper::eventually(std::time::Duration::from_secs(10), free)
-            .expect("the lock was released")
-    }
 
     #[test]
     fn run_names_round_trip_and_sort_a_same_second_suffix_numerically() {
@@ -340,6 +326,6 @@ pub(crate) mod tests {
         let first = RunLock::try_acquire(&run).unwrap();
         assert_eq!(lock_error(), io::ErrorKind::WouldBlock);
         drop(first);
-        relock(&run);
+        RunLock::try_existing(&run).unwrap();
     }
 }

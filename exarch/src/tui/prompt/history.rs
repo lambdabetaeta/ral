@@ -1,3 +1,4 @@
+use crate::file_lock::FileLock;
 use ral_core::data::json;
 use ral_core::own::OwnDir;
 use ral_core::path::{Visibility, XdgKind};
@@ -113,11 +114,11 @@ impl Persistence {
     }
 
     fn record(&self, prompt: &str) -> Result<Vec<String>, String> {
-        let lock = self
+        let file = self
             .0
             .open_write("prompt-history.lock")
             .map_err(|e| format!("Cannot open prompt history lock: {e}"))?;
-        lock.try_lock().map_err(|e| {
+        let _lock = FileLock::attempt(file).map_err(|e| {
             format!("Cannot lock prompt history; this submission was not saved: {e}")
         })?;
         let mut entries = self.load()?;
@@ -240,8 +241,7 @@ mod tests {
     fn lock_contention_is_reported_and_can_be_retried() {
         let dir = OwnDir::for_test("prompt-history-locked").unwrap();
         let persistence = Persistence(OwnDir::clone(&dir));
-        let lock = dir.open_write("prompt-history.lock").unwrap();
-        lock.try_lock().unwrap();
+        let lock = FileLock::attempt(dir.open_write("prompt-history.lock").unwrap()).unwrap();
         assert!(persistence.record("retry me").is_err());
         drop(lock);
         assert_eq!(persistence.record("retry me").unwrap(), ["retry me"]);

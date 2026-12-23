@@ -9,12 +9,13 @@ use crate::failure::{
     CredentialCause, CredentialFailure, CredentialService, CredentialStoreOperation,
     RecordingFailure, RefreshFailure, RefreshOutcome,
 };
+use crate::file_lock::FileLock;
 use crate::provider::identity::AccountId;
 use crate::provider::{Admission, Submission, admit};
 use ral_core::own::OwnDir;
 use ral_core::sync::LockExt;
 use std::collections::BTreeMap;
-use std::fs::{File, TryLockError};
+use std::fs::TryLockError;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -344,7 +345,7 @@ impl CredentialHandle {
 /// All credential publishers hold this lease through durable commit.
 pub(super) struct StoreLease {
     store: OwnDir,
-    _file: File,
+    _lock: FileLock,
     _gate: tokio::sync::MutexGuard<'static, ()>,
 }
 
@@ -463,17 +464,17 @@ impl StoreLease {
 async fn lease(store: &OwnDir, deadline: Instant) -> Result<StoreLease, CredentialCause> {
     timeout_at(deadline, async {
         let gate = GATE.lock().await;
-        // Never replace or unlink this rendezvous file.
-        let file = store
-            .open_write("oauth.lock")
-            .map_err(|error| store_cause(CredentialStoreOperation::OpenLease, (&error).into()))?;
         loop {
-            match file.try_lock() {
-                Ok(()) => {
+            // Never replace or unlink this rendezvous file.
+            let file = store.open_write("oauth.lock").map_err(|error| {
+                store_cause(CredentialStoreOperation::OpenLease, (&error).into())
+            })?;
+            match FileLock::attempt(file) {
+                Ok(lock) => {
                     return Ok(StoreLease {
                         store: store.clone(),
                         _gate: gate,
-                        _file: file,
+                        _lock: lock,
                     });
                 }
                 Err(TryLockError::WouldBlock) => sleep(Duration::from_millis(25)).await,

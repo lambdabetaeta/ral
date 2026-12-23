@@ -21,25 +21,8 @@ const POST: &str = "remember this pending post";
 const SEED: &str = "resume this run";
 const LATER: &str = "appended after capture";
 
-/// A sibling test's `fork` may still hold our just-closed lock descriptor
-/// until its `exec`, so a refusal is retried briefly.
-fn lock_existing(run: &OwnDir) -> RunLock {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        match RunLock::try_existing(run) {
-            Err(error)
-                if error.kind() == std::io::ErrorKind::WouldBlock
-                    && std::time::Instant::now() < deadline =>
-            {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            locked => return locked.unwrap(),
-        }
-    }
-}
-
 fn scan(run: &OwnDir) -> recover::ValidatedTree {
-    let _lock = lock_existing(run);
+    let _lock = RunLock::try_existing(run).unwrap();
     recover::scan(run.open_update(RECORD).unwrap(), run)
         .unwrap_or_else(|error| panic!("cannot scan {run}: {error}"))
 }
@@ -156,7 +139,7 @@ fn kill_during_scratch_binding_leaves_an_unpublished_run() {
     assert!(run.try_stat("scratch").unwrap().is_some());
     assert!(run.try_stat(RECORD).unwrap().is_none());
     assert!(run.try_stat(SIDECAR).unwrap().is_none());
-    drop(lock_existing(&run)); // SIGKILL releases the run lock
+    drop(RunLock::try_existing(&run).unwrap()); // SIGKILL releases the run lock
 }
 
 #[test]

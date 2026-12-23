@@ -1,7 +1,7 @@
 ---
-generated_at_commit: c592b19a6
-generated_at_date: 2026-12-22
-covers_paths: [exarch/src/lib.rs, exarch/src/main.rs, exarch/src/cli.rs, exarch/src/app.rs, exarch/src/app/, exarch/src/boot.rs, exarch/src/clock.rs, exarch/src/config.rs, exarch/src/crash.rs, exarch/src/crash/, exarch/src/failure.rs, exarch/src/failure/, exarch/src/latch.rs, exarch/src/signals.rs, exarch/src/site.rs, exarch/src/net_policy.rs, exarch/src/net_policy/, exarch/src/port.rs, exarch/src/port/, exarch/src/prompt.rs, exarch/src/prompt/, exarch/src/vm.rs, exarch/src/test_helper.rs, exarch/data/system.md, exarch/data/ral.md, exarch/data/context.md, exarch/data/tasks.md, exarch/data/surface.md, exarch/data/grant-legend.md, exarch/data/edit-hash.md, exarch/data/edit-replace.md, exarch/data/agents.md, exarch/data/spawned.md, exarch/data/reply.md, exarch/data/roles.md, exarch/data/skills/, exarch-gui/]
+generated_at_commit: 2c89942e0
+generated_at_date: 2026-12-23
+covers_paths: [exarch/src/lib.rs, exarch/src/main.rs, exarch/src/cli.rs, exarch/src/app.rs, exarch/src/app/, exarch/src/boot.rs, exarch/src/clock.rs, exarch/src/config.rs, exarch/src/crash.rs, exarch/src/crash/, exarch/src/failure.rs, exarch/src/failure/, exarch/src/file_lock.rs, exarch/src/latch.rs, exarch/src/signals.rs, exarch/src/site.rs, exarch/src/net_policy.rs, exarch/src/net_policy/, exarch/src/port.rs, exarch/src/port/, exarch/src/prompt.rs, exarch/src/prompt/, exarch/src/vm.rs, exarch/src/test_helper.rs, exarch/data/system.md, exarch/data/ral.md, exarch/data/context.md, exarch/data/tasks.md, exarch/data/surface.md, exarch/data/grant-legend.md, exarch/data/edit-hash.md, exarch/data/edit-replace.md, exarch/data/agents.md, exarch/data/spawned.md, exarch/data/reply.md, exarch/data/roles.md, exarch/data/skills/, exarch-gui/]
 ---
 
 # Map: exarch
@@ -31,6 +31,7 @@ The module order is in `LAYERED` (`lint/tests/arch/exarch_layering.rs`); see [[i
 - Not layered: `policy` ([[map/exarch/policy|policy]]); `card` ([[map/exarch/cards|cards]]); `enquiry`, `skill`, `library` ([[map/exarch/builtins|builtins]]).
 - `failure.rs` and `failure/`: `ExarchFailure` and `DecodeRefusal` (`ral_core::fact::HostCause`); `agent.rs` defines durable `Status<V>`, `Cause` and report `notice`; `record.rs` and `recording.rs` name record and writer failures; `engine.rs` defines `LocationError` and `ReapRefusal`.
 - `app.rs`: `App::{xdg_dir, own, project, new_run}`, `run_name`, `parse_run_name`, `resume_candidates`, `ManagedRun::named`, `RunLock` and `RECORD` (`record.jsonl`); `app/slug.rs` supplies `project_slug` ([[design/exarch-config-dir|exarch-config-dir]], [[decisions/261022_own-files|own-files]]).
+- `file_lock.rs`: `FileLock`, the exclusive lock on a file under `RunLock`, the scratch locks, the OAuth store's lease and the prompt history. Its drop unlocks explicitly: a child forked anywhere in the process shares the open file until its `execve`, and a close alone would leave it the lock.
 - `app/scratch.rs`: `Scratch::{found, resumed}` hold the `RunLock` and manage the run's `EXARCH_SCRATCH` directory; `TOOL_HOMES`, `scratch_env` and `guest_scratch_env` supply its environment. `Scratch::spelling` anchors the grant's `scratch` place.
 - `boot.rs`: `engine_runtime` builds the host surface; `boot_engine` resolves any host-authored ceiling and installs the agent library, environment, exit hints and session ledgers. `face_process_signals` installs signal handling.
 - `signals.rs`: `face` forwards ral's ambient stops and shutdown to the run's roots ([[internals/signals-and-gestures|signals-and-gestures]]).
