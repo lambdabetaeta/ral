@@ -147,12 +147,18 @@ impl Listing {
 mod tests {
     use super::*;
     use crate::provider::Admission;
+    use crate::provider::credential::Credential;
 
     /// Lists for `deepseek` and `anthropic`, and refuses any other.
     struct Anthropic;
 
     impl ModelSource for Anthropic {
-        fn list(&self, account: &Account, _: &Admission) -> Result<Vec<Listed>, String> {
+        fn list(
+            &self,
+            account: &Account,
+            _: &Credential,
+            _: &Admission,
+        ) -> Result<Vec<Listed>, String> {
             match account.id.as_str() {
                 "deepseek" => Ok(vec![Listed::bare("cached")]),
                 "anthropic" => Ok(vec![Listed::bare("fetched")]),

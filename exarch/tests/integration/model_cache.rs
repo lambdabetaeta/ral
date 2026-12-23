@@ -5,6 +5,7 @@
 //! stages share one file: fetch, serve from disk, upsert, expire, move.
 
 use exarch::app::App;
+use exarch::provider::credential::Credential;
 use exarch::provider::identity::{Auth, ServiceName, built_in};
 use exarch::provider::models::{Listed, ModelCatalog, ModelSource, ProviderEndpoint};
 use exarch::provider::{Account, Admission, unrecorded};
@@ -24,7 +25,7 @@ fn account(name: &str) -> Account {
 struct FakeSource(Arc<AtomicUsize>);
 
 impl ModelSource for FakeSource {
-    fn list(&self, _account: &Account, _: &Admission) -> Result<Vec<Listed>, String> {
+    fn list(&self, _: &Account, _: &Credential, _: &Admission) -> Result<Vec<Listed>, String> {
         self.0.fetch_add(1, Ordering::Relaxed);
         Ok(listed())
     }

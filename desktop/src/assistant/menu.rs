@@ -96,13 +96,19 @@ fn provider_choice(
 mod tests {
     use super::*;
     use exarch::provider::Admission;
+    use exarch::provider::credential::Credential;
     use exarch::provider::models::{Listed, ProviderEndpoint};
 
     /// Lists a model for `anthropic` alone.
     struct Anthropic;
 
     impl ModelSource for Anthropic {
-        fn list(&self, account: &Account, _: &Admission) -> Result<Vec<Listed>, String> {
+        fn list(
+            &self,
+            account: &Account,
+            _: &Credential,
+            _: &Admission,
+        ) -> Result<Vec<Listed>, String> {
             if account.id.as_str() == "anthropic" {
                 Ok(vec![Listed::bare("model-a")])
             } else {

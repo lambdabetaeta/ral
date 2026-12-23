@@ -12,7 +12,7 @@
 //! and `tests/model_cache.rs` drives the disk cache and its staleness path
 //! against a real `XDG_CACHE_HOME`.
 
-use crate::provider::credential::{Kind, NO_AUTH_PLACEHOLDER, Secret};
+use crate::provider::credential::{Credential, Kind, NO_AUTH_PLACEHOLDER, Secret};
 use crate::provider::identity::{self, Account, Login};
 use crate::provider::{Admission, fetch_json, oauth, tls};
 use native::Native;
@@ -69,7 +69,12 @@ pub trait ModelSource {
     ///
     /// # Errors
     /// Returns `Err` saying why the fetch failed, never which account.
-    fn list(&self, account: &Account, admit: &Admission) -> Result<Vec<Listed>, String>;
+    fn list(
+        &self,
+        account: &Account,
+        credential: &Credential,
+        admit: &Admission,
+    ) -> Result<Vec<Listed>, String>;
 
     /// The upstream serving providers `account`'s service lists for `model`.
     /// Only a routing service reaches this, so the picker calls it for nothing
@@ -99,8 +104,12 @@ pub(super) fn blocking_runtime(what: &str) -> Result<tokio::runtime::Runtime, St
 }
 
 impl ModelSource for LiveSource {
-    fn list(&self, account: &Account, admit: &Admission) -> Result<Vec<Listed>, String> {
-        let credential = account.credential().ok_or("no resolved credential")?;
+    fn list(
+        &self,
+        account: &Account,
+        credential: &Credential,
+        admit: &Admission,
+    ) -> Result<Vec<Listed>, String> {
         // Not kept: a pooled connection dies with the runtime that drives it.
         let http = &tls::client();
         blocking_runtime("listing")?.block_on(async {
@@ -345,7 +354,7 @@ impl<S: ModelSource> ModelCatalog<S> {
     fn listing_afresh(&self, account: &Account, admit: &Admission) -> Result<Vec<Listed>, String> {
         // Taken before the fetch: an answer is never kept on a later credential.
         let credential = account.credential().ok_or("no resolved credential")?;
-        let models = self.source.list(account, admit)?;
+        let models = self.source.list(account, &credential, admit)?;
         let entry = CacheEntry {
             endpoint: account.service.endpoint.clone(),
             fetched_at: crate::app::now_secs(),
@@ -548,7 +557,12 @@ mod tests {
     struct Naming(RefCell<Vec<AccountId>>);
 
     impl ModelSource for &Naming {
-        fn list(&self, account: &Account, _: &Admission) -> Result<Vec<Listed>, String> {
+        fn list(
+            &self,
+            account: &Account,
+            _: &Credential,
+            _: &Admission,
+        ) -> Result<Vec<Listed>, String> {
             self.0.borrow_mut().push(account.id.clone());
             if account == &Account::built_in("deepseek") {
                 return Err("no resolved credential".into());
@@ -605,7 +619,12 @@ mod tests {
     }
 
     impl ModelSource for &Rekeying {
-        fn list(&self, account: &Account, _: &Admission) -> Result<Vec<Listed>, String> {
+        fn list(
+            &self,
+            account: &Account,
+            _: &Credential,
+            _: &Admission,
+        ) -> Result<Vec<Listed>, String> {
             if let Some(key) = self.key.take() {
                 account.save(key.into());
             }
