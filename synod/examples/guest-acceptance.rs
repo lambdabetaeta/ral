@@ -87,8 +87,8 @@ fn accept(product: &Product) -> Result<Vec<String>, String> {
     })?;
     let net = netgate::run(
         wires.net.into(),
+        policy.hosts,
         netgate::Config {
-            policy: Arc::new(policy),
             audit,
             dialer: Arc::new(netgate::System),
         },

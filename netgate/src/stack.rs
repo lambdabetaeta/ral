@@ -1,10 +1,6 @@
 //! The core alone owns smoltcp and the gateway's single CONNECT endpoint.
-//! Workers decode, vet, audit and copy; the core never reads application data.
+//! A judge's worker serves each connection; the core never reads application data.
 
-use std::borrow::Cow;
-use std::io::Write;
-use std::net::{Shutdown, TcpStream};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant as StdInstant};
@@ -15,23 +11,13 @@ use smoltcp::time::Instant;
 use smoltcp::wire::{HardwareAddress, IpCidr, IpListenEndpoint};
 
 use guest_abi::link::{LINK, PROXY_PORT};
-use ral_core::egress::NetPolicy;
+use ral_core::egress::Hosts;
 use ral_core::protocol::channel::WireStream;
 use ral_core::sync::{CondvarExt as _, LockExt as _};
 
-use crate::connect;
 use crate::device::{self, TunDevice};
-use crate::ledger::{AuditLog, Record};
-use crate::pipe::{self, CoreSide, ProxyPipe, Wake};
-use crate::refusal::Refusal;
-use crate::vet;
-
-#[derive(Clone)]
-pub struct Config {
-    pub policy: Arc<NetPolicy>,
-    pub audit: AuditLog,
-    pub dialer: Arc<dyn vet::Dialer>,
-}
+use crate::judge::{Config, HANDSHAKE_DEADLINE, Judge, Origin, TUNNEL_CAP};
+use crate::pipe::{self, CoreSide, Wake};
 
 const SOCKET_BUF: usize = 16 * 1024;
 const WORKER_PANICKED: &str = "a netgate worker panicked";
@@ -39,32 +25,12 @@ const WORKER_PANICKED: &str = "a netgate worker panicked";
 /// A listener becomes its accepted connection; the pool bounds half-open handshakes.
 const LISTENER_POOL: usize = 8;
 
-/// Bounds both opening and open tunnels, independently of half-open handshakes.
-const TUNNEL_CAP: usize = 32;
-
-const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
-
-const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
-
 /// Retirement grace starts after worker completion and output drain, never during tunnelling.
 const FIN_GRACE: Duration = Duration::from_secs(30);
 
 fn reap_now(socket_open: bool, worker_done: bool, since_finished: Option<Duration>) -> bool {
     worker_done && (!socket_open || since_finished.is_some_and(|d| d > FIN_GRACE))
 }
-
-const HANDSHAKE_TOO_LARGE: Refusal = Refusal {
-    status: 431,
-    reason: Cow::Borrowed("CONNECT head exceeded 8 KiB"),
-};
-const HANDSHAKE_EOF: Refusal = Refusal {
-    status: 400,
-    reason: Cow::Borrowed("connection closed before a complete CONNECT head"),
-};
-const HANDSHAKE_TIMEOUT: Refusal = Refusal {
-    status: 408,
-    reason: Cow::Borrowed("CONNECT head deadline exceeded"),
-};
 
 /// A dirty flag the core thread sleeps on, raised by whatever wakes it.
 struct Signal {
@@ -98,7 +64,7 @@ impl Signal {
 struct Connection {
     handle: SocketHandle,
     core: CoreSide,
-    origin: Arc<Mutex<Option<TcpStream>>>,
+    origin: Arc<Origin>,
     worker: thread::JoinHandle<()>,
     finished_at: Option<StdInstant>,
 }
@@ -107,9 +73,7 @@ impl Connection {
     fn wake_for_stop(&self) {
         self.core.abandon();
         self.core.guest_closed();
-        if let Some(origin) = self.origin.lock_ignore_poison().as_ref() {
-            let _ = origin.shutdown(Shutdown::Both);
-        }
+        self.origin.close();
     }
 }
 
@@ -154,7 +118,12 @@ impl Session {
 
 /// # Errors
 /// Reports wire cloning or thread startup failure.
-pub fn run(wire: WireStream, config: Config) -> std::io::Result<Session> {
+pub fn run(wire: WireStream, hosts: Hosts, config: Config) -> std::io::Result<Session> {
+    let judge = Arc::new(Judge {
+        hosts,
+        unlisted: refusal,
+        config,
+    });
     let signal = Signal::new();
     let wake: Wake = {
         let signal = signal.clone();
@@ -170,15 +139,7 @@ pub fn run(wire: WireStream, config: Config) -> std::io::Result<Session> {
     let core = thread::Builder::new()
         .name("netgate-core".to_string())
         .spawn(move || {
-            Core::new(
-                device,
-                config,
-                signal,
-                wake,
-                core_connections,
-                core_failures,
-            )
-            .run();
+            Core::new(device, judge, signal, wake, core_connections, core_failures).run();
         })
         .map_err(|e| std::io::Error::other(format!("could not start the netgate core: {e}")))?;
 
@@ -194,7 +155,7 @@ struct Core {
     iface: Interface,
     device: TunDevice,
     sockets: SocketSet<'static>,
-    config: Config,
+    judge: Arc<Judge>,
     pool: Vec<SocketHandle>,
     connections: Arc<Mutex<Vec<Connection>>>,
     failures: Arc<Mutex<Vec<&'static str>>>,
@@ -207,7 +168,7 @@ struct Core {
 impl Core {
     fn new(
         mut device: TunDevice,
-        config: Config,
+        judge: Arc<Judge>,
         signal: Arc<Signal>,
         wake: Wake,
         connections: Arc<Mutex<Vec<Connection>>>,
@@ -231,7 +192,7 @@ impl Core {
             iface,
             device,
             sockets,
-            config,
+            judge,
             pool,
             connections,
             failures,
@@ -295,13 +256,13 @@ impl Core {
         }
 
         let (core_side, worker_pipe) = pipe::new_pipe(self.wake.clone());
-        let origin = Arc::new(Mutex::new(None));
+        let origin = Arc::new(Origin::default());
         let worker_origin = origin.clone();
-        let config = self.config.clone();
+        let judge = self.judge.clone();
         let deadline = StdInstant::now() + HANDSHAKE_DEADLINE;
         if let Ok(worker) = thread::Builder::new()
             .name("netgate-worker".to_string())
-            .spawn(move || worker(worker_pipe, deadline, &config, &worker_origin))
+            .spawn(move || judge.serve(worker_pipe, deadline, &worker_origin, |_| {}))
         {
             self.connections.lock_ignore_poison().push(Connection {
                 handle,
@@ -420,396 +381,254 @@ pub fn refusal(host: &str) -> String {
     )
 }
 
-/// Ledger the refusal before returning its HTTP status.
-fn refuse(pipe: &mut ProxyPipe, audit: &AuditLog, host: &str, r: &Refusal) {
-    let _ = audit.record(Record::Tunnel {
-        host,
-        addr: None,
-        allowed: false,
-        note: Some(&r.reason),
-        up: None,
-        down: None,
-    });
-    let _ = write!(pipe, "HTTP/1.1 {} {}\r\n\r\n", r.status, r.reason);
-}
-
-/// Audit admission before 200; tunnel bytes remain opaque. A request must be
-/// whole by `deadline`.
-fn worker(
-    mut pipe: ProxyPipe,
-    deadline: StdInstant,
-    config: &Config,
-    origin_slot: &Mutex<Option<TcpStream>>,
-) {
-    let mut buf = [0u8; connect::HEAD_MAX];
-    let mut len = 0usize;
-    let connect = loop {
-        match connect::decode(&buf[..len]) {
-            Ok(Some(c)) => break c,
-            Ok(None) => {}
-            Err(r) => return refuse(&mut pipe, &config.audit, "", &r),
-        }
-        if len == buf.len() {
-            return refuse(&mut pipe, &config.audit, "", &HANDSHAKE_TOO_LARGE);
-        }
-        match pipe.read_deadline(&mut buf[len..], deadline) {
-            Ok(0) => return refuse(&mut pipe, &config.audit, "", &HANDSHAKE_EOF),
-            Ok(n) => len += n,
-            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
-                return refuse(&mut pipe, &config.audit, "", &HANDSHAKE_TIMEOUT);
-            }
-            Err(_) => return,
-        }
-    };
-
-    let host = connect.host.as_str().to_string();
-    if !config.policy.admits(&connect.host) {
-        return refuse(
-            &mut pipe,
-            &config.audit,
-            &host,
-            &Refusal {
-                status: 403,
-                reason: Cow::Owned(refusal(&host)),
-            },
-        );
-    }
-
-    let (origin, addr) = match vet::open(&connect.host, &*config.dialer, DIAL_TIMEOUT) {
-        Ok(ok) => ok,
-        Err(r) => return refuse(&mut pipe, &config.audit, &host, &r),
-    };
-    let Ok(watch) = origin.try_clone() else {
-        return;
-    };
-    *origin_slot.lock_ignore_poison() = Some(watch);
-
-    if config
-        .audit
-        .record(Record::Tunnel {
-            host: &host,
-            addr: Some(addr),
-            allowed: true,
-            note: None,
-            up: None,
-            down: None,
-        })
-        .is_err()
-    {
-        return; // an unauditable proxy does not proxy
-    }
-    if pipe
-        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-        .is_err()
-    {
-        return;
-    }
-
-    let abort = pipe.abort_handle();
-    let (mut reader, mut writer) = pipe.split();
-    let Ok(mut origin_write) = origin.try_clone() else {
-        return;
-    };
-    let mut origin_read = origin;
-    let up = AtomicU64::new(0);
-    let down = AtomicU64::new(0);
-    thread::scope(|scope| {
-        let up = &up;
-        let down = &down;
-        let upload_abort = abort.clone();
-        scope.spawn(move || {
-            if let Ok(n) = std::io::copy(&mut reader, &mut origin_write) {
-                up.store(n, Ordering::Relaxed);
-                let _ = origin_write.shutdown(Shutdown::Write);
-            } else {
-                upload_abort.abort();
-                let _ = origin_write.shutdown(Shutdown::Both);
-            }
-        });
-        scope.spawn(move || {
-            if let Ok(n) = std::io::copy(&mut origin_read, &mut writer) {
-                down.store(n, Ordering::Relaxed);
-            } else {
-                abort.abort();
-                let _ = origin_read.shutdown(Shutdown::Both);
-            }
-        });
-    });
-
-    let _ = config.audit.record(Record::Tunnel {
-        host: &host,
-        addr: Some(addr),
-        allowed: true,
-        note: Some("closed"),
-        up: Some(up.load(Ordering::Relaxed)),
-        down: Some(down.load(Ordering::Relaxed)),
-    });
-}
-
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
+    use crate::ledger::AuditLog;
+    use crate::vet;
+    use smoltcp::wire::IpAddress;
+    use std::net::Ipv4Addr;
+    use std::os::unix::net::UnixStream;
+    use std::sync::mpsc::{self, Receiver, Sender};
 
-    #[test]
-    fn a_request_unfinished_at_the_deadline_is_refused() {
-        let config = Config {
-            policy: Arc::new(NetPolicy::for_test(&["a.example"])),
-            audit: AuditLog::in_scratch(),
-            dialer: Arc::new(vet::System),
-        };
-        let (core, pipe) = pipe::new_pipe(Arc::new(|| {}));
-        worker(pipe, StdInstant::now(), &config, &Mutex::new(None));
-        let mut head = [0; 12];
-        core.pull_for_guest(&mut head);
-        assert_eq!(&head, b"HTTP/1.1 408");
-        assert!(!core.output_finished(), "the reason follows");
+    const WAIT: Duration = Duration::from_secs(5);
+    const GUEST: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 15);
+
+    struct Tunnel {
+        host: SocketHandle,
+        guest: SocketHandle,
+        uploaded: Receiver<Vec<u8>>,
+        finish: Sender<()>,
     }
 
-    #[cfg(unix)]
-    mod pump {
-        use super::*;
-        use smoltcp::wire::IpAddress;
-        use std::net::Ipv4Addr;
-        use std::os::unix::net::UnixStream;
-        use std::sync::mpsc::{self, Receiver, Sender};
+    struct Harness {
+        core: Core,
+        guest_device: TunDevice,
+        guest_iface: Interface,
+        guest_sockets: SocketSet<'static>,
+        stops: Vec<device::Stop>,
+        now: StdInstant,
+    }
 
-        const WAIT: Duration = Duration::from_secs(5);
-        const GUEST: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 15);
-
-        struct Tunnel {
-            host: SocketHandle,
-            guest: SocketHandle,
-            uploaded: Receiver<Vec<u8>>,
-            finish: Sender<()>,
-        }
-
-        struct Harness {
-            core: Core,
-            guest_device: TunDevice,
-            guest_iface: Interface,
-            guest_sockets: SocketSet<'static>,
-            stops: Vec<device::Stop>,
-            now: StdInstant,
-        }
-
-        impl Harness {
-            fn new() -> Self {
-                let (host, guest) = UnixStream::pair().unwrap();
-                let (host_device, host_stop) = device::spawn(host.into(), Arc::new(|| {})).unwrap();
-                let (mut guest_device, guest_stop) =
-                    device::spawn(guest.into(), Arc::new(|| {})).unwrap();
-                let mut config = IfaceConfig::new(HardwareAddress::Ip);
-                config.random_seed = 1;
-                let mut guest_iface = Interface::new(config, &mut guest_device, Instant::now());
-                guest_iface.update_ip_addrs(|addrs| {
-                    addrs.push(IpCidr::new(IpAddress::Ipv4(GUEST), 24)).unwrap();
-                });
-                let core = Core::new(
-                    host_device,
-                    Config {
-                        policy: Arc::new(NetPolicy::for_test(&["example.com", "a.example"])),
+    impl Harness {
+        fn new() -> Self {
+            let (host, guest) = UnixStream::pair().unwrap();
+            let (host_device, host_stop) = device::spawn(host.into(), Arc::new(|| {})).unwrap();
+            let (mut guest_device, guest_stop) =
+                device::spawn(guest.into(), Arc::new(|| {})).unwrap();
+            let mut config = IfaceConfig::new(HardwareAddress::Ip);
+            config.random_seed = 1;
+            let mut guest_iface = Interface::new(config, &mut guest_device, Instant::now());
+            guest_iface.update_ip_addrs(|addrs| {
+                addrs.push(IpCidr::new(IpAddress::Ipv4(GUEST), 24)).unwrap();
+            });
+            let core = Core::new(
+                host_device,
+                Arc::new(Judge {
+                    hosts: Hosts::default(),
+                    unlisted: refusal,
+                    config: Config {
                         audit: AuditLog::in_scratch(),
                         dialer: Arc::new(vet::System),
                     },
-                    Signal::new(),
-                    Arc::new(|| {}),
-                    Arc::new(Mutex::new(Vec::new())),
-                    Arc::new(Mutex::new(Vec::new())),
-                );
-                Self {
-                    core,
-                    guest_device,
-                    guest_iface,
-                    guest_sockets: SocketSet::new(Vec::new()),
-                    stops: vec![host_stop, guest_stop],
-                    now: StdInstant::now(),
-                }
+                }),
+                Signal::new(),
+                Arc::new(|| {}),
+                Arc::new(Mutex::new(Vec::new())),
+                Arc::new(Mutex::new(Vec::new())),
+            );
+            Self {
+                core,
+                guest_device,
+                guest_iface,
+                guest_sockets: SocketSet::new(Vec::new()),
+                stops: vec![host_stop, guest_stop],
+                now: StdInstant::now(),
             }
+        }
 
-            fn step(&mut self) {
-                self.guest_iface.poll(
-                    Instant::now(),
-                    &mut self.guest_device,
-                    &mut self.guest_sockets,
-                );
-                self.core.iface.poll(
-                    Instant::now(),
-                    &mut self.core.device,
-                    &mut self.core.sockets,
-                );
-                for handle in self.core.pending_removal.drain(..) {
-                    self.core.sockets.remove(handle);
-                }
-                self.core.pump_connections_at(self.now);
+        fn step(&mut self) {
+            self.guest_iface.poll(
+                Instant::now(),
+                &mut self.guest_device,
+                &mut self.guest_sockets,
+            );
+            self.core.iface.poll(
+                Instant::now(),
+                &mut self.core.device,
+                &mut self.core.sockets,
+            );
+            for handle in self.core.pending_removal.drain(..) {
+                self.core.sockets.remove(handle);
             }
+            self.core.pump_connections_at(self.now);
+        }
 
-            fn until(&mut self, mut done: impl FnMut(&mut Self) -> bool) {
+        fn until(&mut self, mut done: impl FnMut(&mut Self) -> bool) {
+            let deadline = StdInstant::now() + WAIT;
+            loop {
+                self.step();
+                if done(self) {
+                    return;
+                }
+                assert!(StdInstant::now() < deadline, "pump fixture timed out");
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        // Only the worker is controlled: handshake, rings, FIN and reaping are real.
+        fn tunnel(&mut self, port: u16, expected: &[u8]) -> Tunnel {
+            let guest = self.guest_sockets.add(tcp::Socket::new(
+                tcp::SocketBuffer::new(vec![0; SOCKET_BUF]),
+                tcp::SocketBuffer::new(vec![0; SOCKET_BUF]),
+            ));
+            self.guest_sockets
+                .get_mut::<tcp::Socket>(guest)
+                .connect(
+                    self.guest_iface.context(),
+                    (IpAddress::Ipv4(LINK.gateway), PROXY_PORT),
+                    port,
+                )
+                .unwrap();
+            self.until(|h| {
+                h.core.pool.iter().any(|&handle| {
+                    h.core.sockets.get::<tcp::Socket>(handle).state() == tcp::State::Established
+                })
+            });
+            let index = self
+                .core
+                .pool
+                .iter()
+                .position(|&handle| {
+                    self.core.sockets.get::<tcp::Socket>(handle).state() == tcp::State::Established
+                })
+                .unwrap();
+            let host = self.core.pool.swap_remove(index);
+            self.core.pool.push(fresh_listener(&mut self.core.sockets));
+            let (core, pipe) = pipe::new_pipe(Arc::new(|| {}));
+            let (uploaded_tx, uploaded) = mpsc::channel();
+            let (finish, finish_rx) = mpsc::channel();
+            let size = expected.len();
+            let worker = thread::spawn(move || {
+                let (reader, writer) = pipe.split();
+                drop(writer);
                 let deadline = StdInstant::now() + WAIT;
-                loop {
-                    self.step();
-                    if done(self) {
+                let mut bytes = vec![0; size];
+                let mut offset = 0;
+                while offset < size {
+                    let Ok(n) = reader.read_deadline(&mut bytes[offset..], deadline) else {
+                        return;
+                    };
+                    if n == 0 {
                         return;
                     }
-                    assert!(StdInstant::now() < deadline, "pump fixture timed out");
-                    thread::sleep(Duration::from_millis(1));
+                    offset += n;
                 }
-            }
-
-            // Only the worker is controlled: handshake, rings, FIN and reaping are real.
-            fn tunnel(&mut self, port: u16, expected: &[u8]) -> Tunnel {
-                let guest = self.guest_sockets.add(tcp::Socket::new(
-                    tcp::SocketBuffer::new(vec![0; SOCKET_BUF]),
-                    tcp::SocketBuffer::new(vec![0; SOCKET_BUF]),
-                ));
-                self.guest_sockets
-                    .get_mut::<tcp::Socket>(guest)
-                    .connect(
-                        self.guest_iface.context(),
-                        (IpAddress::Ipv4(LINK.gateway), PROXY_PORT),
-                        port,
-                    )
-                    .unwrap();
-                self.until(|h| {
-                    h.core.pool.iter().any(|&handle| {
-                        h.core.sockets.get::<tcp::Socket>(handle).state() == tcp::State::Established
-                    })
-                });
-                let index = self
-                    .core
-                    .pool
-                    .iter()
-                    .position(|&handle| {
-                        self.core.sockets.get::<tcp::Socket>(handle).state()
-                            == tcp::State::Established
-                    })
-                    .unwrap();
-                let host = self.core.pool.swap_remove(index);
-                self.core.pool.push(fresh_listener(&mut self.core.sockets));
-                let (core, pipe) = pipe::new_pipe(Arc::new(|| {}));
-                let (uploaded_tx, uploaded) = mpsc::channel();
-                let (finish, finish_rx) = mpsc::channel();
-                let size = expected.len();
-                let worker = thread::spawn(move || {
-                    let (reader, writer) = pipe.split();
-                    drop(writer);
-                    let deadline = StdInstant::now() + WAIT;
-                    let mut bytes = vec![0; size];
-                    let mut offset = 0;
-                    while offset < size {
-                        let Ok(n) = reader.read_deadline(&mut bytes[offset..], deadline) else {
-                            return;
-                        };
-                        if n == 0 {
-                            return;
-                        }
-                        offset += n;
-                    }
-                    if uploaded_tx.send(bytes).is_ok() {
-                        let _ = finish_rx.recv_timeout(WAIT);
-                    }
-                });
-                self.core.connections.lock_ignore_poison().push(Connection {
-                    handle: host,
-                    core,
-                    origin: Arc::new(Mutex::new(None)),
-                    worker,
-                    finished_at: None,
-                });
-                self.until(|h| {
-                    h.guest_sockets.get::<tcp::Socket>(guest).state() == tcp::State::CloseWait
-                });
-                Tunnel {
-                    host,
-                    guest,
-                    uploaded,
-                    finish,
+                if uploaded_tx.send(bytes).is_ok() {
+                    let _ = finish_rx.recv_timeout(WAIT);
                 }
-            }
-
-            fn upload(&mut self, tunnel: &Tunnel, bytes: &[u8]) {
-                assert_eq!(
-                    self.guest_sockets
-                        .get_mut::<tcp::Socket>(tunnel.guest)
-                        .send_slice(bytes)
-                        .unwrap(),
-                    bytes.len(),
-                );
-                self.until(|_| match tunnel.uploaded.try_recv() {
-                    Ok(received) => {
-                        assert_eq!(received, bytes);
-                        true
-                    }
-                    Err(mpsc::TryRecvError::Empty) => false,
-                    Err(mpsc::TryRecvError::Disconnected) => panic!("upload worker ended early"),
-                });
+            });
+            self.core.connections.lock_ignore_poison().push(Connection {
+                handle: host,
+                core,
+                origin: Arc::default(),
+                worker,
+                finished_at: None,
+            });
+            self.until(|h| {
+                h.guest_sockets.get::<tcp::Socket>(guest).state() == tcp::State::CloseWait
+            });
+            Tunnel {
+                host,
+                guest,
+                uploaded,
+                finish,
             }
         }
 
-        impl Drop for Harness {
-            fn drop(&mut self) {
-                let connections = std::mem::take(&mut *self.core.connections.lock_ignore_poison());
-                for conn in &connections {
-                    conn.wake_for_stop();
-                }
-                let deadline = StdInstant::now() + WAIT + WAIT;
-                for conn in connections {
-                    while !conn.worker.is_finished() && StdInstant::now() < deadline {
-                        thread::sleep(Duration::from_millis(1));
-                    }
-                    assert!(
-                        conn.worker.is_finished(),
-                        "pump fixture worker did not stop"
-                    );
-                    conn.worker.join().unwrap();
-                }
-                let stops = std::mem::take(&mut self.stops);
-                for stop in &stops {
-                    stop.stop();
-                }
-                let readers = thread::spawn(move || {
-                    for stop in stops {
-                        stop.join();
-                    }
-                });
-                let deadline = StdInstant::now() + WAIT;
-                while !readers.is_finished() && StdInstant::now() < deadline {
-                    thread::sleep(Duration::from_millis(1));
-                }
-                assert!(readers.is_finished(), "pump fixture readers did not stop");
-                readers.join().unwrap();
-            }
-        }
-
-        #[test]
-        fn a_connection_ages_only_once_its_worker_ends_and_is_reaped_after_the_grace() {
-            let mut h = Harness::new();
-            let tunnel = h.tunnel(42000, b"upload after FIN");
-            h.now += FIN_GRACE + Duration::from_secs(1);
-            h.step();
-            {
-                let connections = h.core.connections.lock_ignore_poison();
-                assert!(connections[0].core.output_finished());
-                assert!(!connections[0].worker.is_finished());
-                assert_eq!(connections[0].finished_at, None);
-            }
-            h.upload(&tunnel, b"upload after FIN");
-
-            tunnel.finish.send(()).unwrap();
-            let completed = h.now;
-            h.until(|h| h.core.connections.lock_ignore_poison()[0].finished_at == Some(completed));
-            h.core.pump_connections_at(completed + FIN_GRACE);
-            assert_eq!(h.core.connections.lock_ignore_poison().len(), 1);
-            assert_eq!(h.core.pending_removal, []);
-            h.core
-                .pump_connections_at(completed + FIN_GRACE + Duration::from_nanos(1));
-            assert!(h.core.connections.lock_ignore_poison().is_empty());
-            assert_eq!(h.core.pending_removal, [tunnel.host]);
+        fn upload(&mut self, tunnel: &Tunnel, bytes: &[u8]) {
             assert_eq!(
-                h.core.sockets.get::<tcp::Socket>(tunnel.host).state(),
-                tcp::State::Closed
+                self.guest_sockets
+                    .get_mut::<tcp::Socket>(tunnel.guest)
+                    .send_slice(bytes)
+                    .unwrap(),
+                bytes.len(),
             );
-            assert!(h.core.failures.lock_ignore_poison().is_empty());
+            self.until(|_| match tunnel.uploaded.try_recv() {
+                Ok(received) => {
+                    assert_eq!(received, bytes);
+                    true
+                }
+                Err(mpsc::TryRecvError::Empty) => false,
+                Err(mpsc::TryRecvError::Disconnected) => panic!("upload worker ended early"),
+            });
         }
+    }
+
+    impl Drop for Harness {
+        fn drop(&mut self) {
+            let connections = std::mem::take(&mut *self.core.connections.lock_ignore_poison());
+            for conn in &connections {
+                conn.wake_for_stop();
+            }
+            let deadline = StdInstant::now() + WAIT + WAIT;
+            for conn in connections {
+                while !conn.worker.is_finished() && StdInstant::now() < deadline {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                assert!(
+                    conn.worker.is_finished(),
+                    "pump fixture worker did not stop"
+                );
+                conn.worker.join().unwrap();
+            }
+            let stops = std::mem::take(&mut self.stops);
+            for stop in &stops {
+                stop.stop();
+            }
+            let readers = thread::spawn(move || {
+                for stop in stops {
+                    stop.join();
+                }
+            });
+            let deadline = StdInstant::now() + WAIT;
+            while !readers.is_finished() && StdInstant::now() < deadline {
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert!(readers.is_finished(), "pump fixture readers did not stop");
+            readers.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_connection_ages_only_once_its_worker_ends_and_is_reaped_after_the_grace() {
+        let mut h = Harness::new();
+        let tunnel = h.tunnel(42000, b"upload after FIN");
+        h.now += FIN_GRACE + Duration::from_secs(1);
+        h.step();
+        {
+            let connections = h.core.connections.lock_ignore_poison();
+            assert!(connections[0].core.output_finished());
+            assert!(!connections[0].worker.is_finished());
+            assert_eq!(connections[0].finished_at, None);
+        }
+        h.upload(&tunnel, b"upload after FIN");
+
+        tunnel.finish.send(()).unwrap();
+        let completed = h.now;
+        h.until(|h| h.core.connections.lock_ignore_poison()[0].finished_at == Some(completed));
+        h.core.pump_connections_at(completed + FIN_GRACE);
+        assert_eq!(h.core.connections.lock_ignore_poison().len(), 1);
+        assert_eq!(h.core.pending_removal, []);
+        h.core
+            .pump_connections_at(completed + FIN_GRACE + Duration::from_nanos(1));
+        assert!(h.core.connections.lock_ignore_poison().is_empty());
+        assert_eq!(h.core.pending_removal, [tunnel.host]);
+        assert_eq!(
+            h.core.sockets.get::<tcp::Socket>(tunnel.host).state(),
+            tcp::State::Closed
+        );
+        assert!(h.core.failures.lock_ignore_poison().is_empty());
     }
 }

@@ -502,8 +502,8 @@ fn start_vm(
         system,
         ceiling,
         provider,
+        policy.hosts,
         netgate::Config {
-            policy: Arc::new(policy),
             audit,
             dialer: Arc::new(netgate::System),
         },

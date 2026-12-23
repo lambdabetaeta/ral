@@ -11,7 +11,7 @@
 
 A tunnel opens only if every step holds; the first failure is a refusal with an HTTP status and a reason naming the check.
 
-- *Decode*, with no I/O: `CONNECT` over HTTP/1.1, a head of at most 8 KiB, no `@` in the raw target (an authority parser accepts userinfo, so `a.example@169.254.169.254:443` would name the IP), no IP literal, port 443 only, one `Host` header agreeing with the target.
+- *Decode*, with no I/O: `CONNECT`, a head of at most 8 KiB, no `@` in the raw target (an authority parser accepts userinfo, so `a.example@169.254.169.254:443` would name the IP), no IP literal, port 443 only, one `Host` header agreeing with the target, which HTTP/1.0 may leave out.
 - *Policy*: the lowercased name is a member of the exact host list. Wildcards, Unicode names, trailing dots and IP literals cannot be members, so every admitted name is a string an operator wrote.
 - *Resolve once, on the host*, and discard every address that is not public: unspecified, loopback, private, link-local, carrier-grade NAT, documentation, benchmarking, multicast, reserved, and their IPv4-mapped forms.
 - *Dial* the vetted addresses in order. The name is never resolved again, so a second answer cannot reopen DNS rebinding or host-side SSRF.

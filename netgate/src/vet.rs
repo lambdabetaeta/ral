@@ -99,12 +99,15 @@ impl Dialer for System {
     }
 }
 
+/// Dials nothing once `wanted` says no.
+///
 /// # Errors
 /// Refuses resolution failure, no public addresses, or failure of every vetted dial.
 pub fn open(
     host: &Host,
     dialer: &dyn Dialer,
     timeout: Duration,
+    wanted: impl Fn() -> bool,
 ) -> Result<(TcpStream, SocketAddr), Refusal> {
     let addrs = dialer
         .resolve(host)
@@ -123,10 +126,15 @@ pub fn open(
     }
     public
         .iter()
+        .take_while(|_| wanted())
         .find_map(|&addr| dialer.dial(addr, timeout).ok().map(|stream| (stream, addr)))
-        .ok_or(Refusal {
+        .ok_or_else(|| Refusal {
             status: 502,
-            reason: Cow::Borrowed("no address answered"),
+            reason: Cow::Borrowed(if wanted() {
+                "no address answered"
+            } else {
+                "closed before an address answered"
+            }),
         })
 }
 
@@ -248,7 +256,7 @@ mod tests {
             "93.184.216.35:443".parse().unwrap(),
         ]);
         let host = Host::parse("example.com").unwrap();
-        let refusal = open(&host, &dialer, Duration::from_millis(50)).unwrap_err();
+        let refusal = open(&host, &dialer, Duration::from_millis(50), || true).unwrap_err();
         assert_eq!(refusal.status, 502);
         assert_eq!(
             *dialer.dial_calls.lock().unwrap(),
@@ -260,10 +268,23 @@ mod tests {
     }
 
     #[test]
+    fn no_address_is_dialled_once_the_tunnel_is_unwanted() {
+        let dialer = FakeDialer::returning(vec![
+            "93.184.216.34:443".parse().unwrap(),
+            "93.184.216.35:443".parse().unwrap(),
+        ]);
+        let host = Host::parse("example.com").unwrap();
+        let wanted = || dialer.dial_calls.lock().unwrap().is_empty();
+        let refusal = open(&host, &dialer, Duration::from_millis(50), wanted).unwrap_err();
+        assert_eq!(refusal.reason, "closed before an address answered");
+        assert_eq!(dialer.dial_calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
     fn an_empty_answer_refuses_with_502_and_never_dials() {
         let dialer = FakeDialer::returning(vec![]);
         let host = Host::parse("example.com").unwrap();
-        let refusal = open(&host, &dialer, Duration::from_millis(50)).unwrap_err();
+        let refusal = open(&host, &dialer, Duration::from_millis(50), || true).unwrap_err();
         assert_eq!(refusal.status, 502);
         assert!(dialer.dial_calls.lock().unwrap().is_empty());
     }
@@ -276,7 +297,7 @@ mod tests {
         ];
         let dialer = FakeDialer::returning(addrs);
         let host = Host::parse("example.com").unwrap();
-        let refusal = open(&host, &dialer, Duration::from_millis(50)).unwrap_err();
+        let refusal = open(&host, &dialer, Duration::from_millis(50), || true).unwrap_err();
         assert_eq!(
             refusal,
             Refusal {
@@ -291,7 +312,7 @@ mod tests {
     fn resolver_error_refuses_and_never_dials() {
         let dialer = FakeDialer::erroring();
         let host = Host::parse("example.com").unwrap();
-        let refusal = open(&host, &dialer, Duration::from_millis(50)).unwrap_err();
+        let refusal = open(&host, &dialer, Duration::from_millis(50), || true).unwrap_err();
         assert_eq!(
             refusal,
             Refusal {
@@ -341,7 +362,7 @@ mod tests {
             fail_first: "93.184.216.1:443".parse().unwrap(),
         };
         let host = Host::parse("example.com").unwrap();
-        let (_, answered) = open(&host, &dialer, Duration::from_millis(200)).unwrap();
+        let (_, answered) = open(&host, &dialer, Duration::from_millis(200), || true).unwrap();
         assert_eq!(answered, "93.184.216.2:443".parse::<SocketAddr>().unwrap());
         assert_eq!(dialer.inner.resolve_calls.load(Ordering::SeqCst), 1);
         assert_eq!(

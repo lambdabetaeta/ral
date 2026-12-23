@@ -22,6 +22,7 @@ use guest_abi::init::{
 };
 use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::Ungoverned;
+use ral_core::egress::Hosts;
 use ral_core::own::OwnDir;
 use ral_core::path::{GuestPath, RealPath, XdgKind, shown, spelled, walk_dir};
 use ral_core::protocol::channel::WireStream;
@@ -411,6 +412,7 @@ impl Guest {
         system: String,
         ceiling: Grant,
         provider: Arc<Provider>,
+        hosts: Hosts,
         net: netgate::Config,
         folders: impl IntoIterator<Item = (&'a FolderName, &'a Share)>,
         stage: Option<Stage>,
@@ -420,7 +422,7 @@ impl Guest {
             Ok(pair) => pair,
             Err(why) => return Err(amid(not_staged(why, stage.as_ref()), halt(machine).err())),
         };
-        let net = match netgate::run(wires.net.into(), net) {
+        let net = match netgate::run(wires.net.into(), hosts, net) {
             Ok(net) => net,
             Err(why) => {
                 drop(control);
@@ -683,7 +685,6 @@ mod tests {
 
     fn net_config(run_dir: &OwnDir) -> netgate::Config {
         netgate::Config {
-            policy: Arc::new(ral_core::egress::NetPolicy::for_test(&[])),
             audit: netgate::AuditLog::open(run_dir.make_dir("network").expect("audit directory"))
                 .expect("audit ledger"),
             dialer: Arc::new(netgate::System),
@@ -736,7 +737,8 @@ mod tests {
         )
         .expect("host launches its root");
         let (_net_peer, net_wire) = local_pair().expect("network wire");
-        let net = netgate::run(net_wire.into(), net_config(&run_dir)).expect("network session");
+        let net = netgate::run(net_wire.into(), Hosts::default(), net_config(&run_dir))
+            .expect("network session");
         let guest = Guest { factory, host, net };
         let (port, root) = (guest.host().port(), guest.root());
         assert!(port.is_live(root) && !machine.shutdown.load(Ordering::SeqCst));
@@ -772,6 +774,7 @@ mod tests {
             "system".into(),
             Grant::default(),
             provider(),
+            Hosts::default(),
             net_config(&run_dir),
             [],
             None,

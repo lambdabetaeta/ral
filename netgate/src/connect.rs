@@ -1,5 +1,6 @@
 //! Pure CONNECT decoding: no I/O, DNS or policy lookup.
-//! Only `host:443` with one agreeing `Host` header is admitted.
+//! Only `host:443` is admitted, with one agreeing `Host` header, which
+//! HTTP/1.0 may omit.
 
 use std::borrow::Cow;
 
@@ -48,12 +49,6 @@ pub fn decode(buf: &[u8]) -> Result<Option<Connect>, Refusal> {
         return Err(Refusal {
             status: 400,
             reason: Cow::Borrowed("surplus bytes after CONNECT head"),
-        });
-    }
-    if req.version != Some(1) {
-        return Err(Refusal {
-            status: 400,
-            reason: Cow::Borrowed("HTTP/1.1 required"),
         });
     }
     if req.method != Some("CONNECT") {
@@ -130,15 +125,21 @@ pub fn decode(buf: &[u8]) -> Result<Option<Connect>, Refusal> {
             );
         }
     }
-    let host_header = host_header.ok_or(Refusal {
-        status: 400,
-        reason: Cow::Borrowed("missing Host header"),
-    })?;
-    if host_header != target_host && host_header != format!("{target_host}:443") {
-        return Err(Refusal {
-            status: 400,
-            reason: Cow::Borrowed("Host header disagrees with target"),
-        });
+    match host_header {
+        Some(named) if named != target_host && named != format!("{target_host}:443") => {
+            return Err(Refusal {
+                status: 400,
+                reason: Cow::Borrowed("Host header disagrees with target"),
+            });
+        }
+        // `httparse` admits no version but 1.0 and 1.1.
+        None if req.version == Some(1) => {
+            return Err(Refusal {
+                status: 400,
+                reason: Cow::Borrowed("missing Host header"),
+            });
+        }
+        _ => {}
     }
 
     let host = Host::parse(&target_host).map_err(|_| Refusal {
@@ -318,11 +319,32 @@ mod tests {
     }
 
     #[test]
-    fn http_1_0_is_refused() {
-        let buf = head(&["CONNECT example.com:443 HTTP/1.0", "Host: example.com:443"]);
-        let e = decode(&buf).unwrap_err();
-        assert_eq!(e.status, 400);
-        assert_eq!(e.reason, "HTTP/1.1 required");
+    fn http_1_0_is_admitted_with_no_host_header_or_an_agreeing_one() {
+        for lines in [
+            &["CONNECT example.com:443 HTTP/1.0"][..],
+            &["CONNECT example.com:443 HTTP/1.0", "Host: example.com:443"],
+        ] {
+            let c = decode(&head(lines)).unwrap().unwrap();
+            assert_eq!(c.host.as_str(), "example.com");
+        }
+    }
+
+    #[test]
+    fn http_1_0_refuses_a_disagreeing_or_repeated_host_header() {
+        for (hosts, reason) in [
+            (
+                &["Host: other.example"][..],
+                "Host header disagrees with target",
+            ),
+            (
+                &["Host: example.com", "Host: example.com"],
+                "repeated Host header",
+            ),
+        ] {
+            let lines = [&["CONNECT example.com:443 HTTP/1.0"], hosts].concat();
+            let e = decode(&head(&lines)).unwrap_err();
+            assert_eq!((e.status, e.reason.as_ref()), (400, reason));
+        }
     }
 
     #[test]
