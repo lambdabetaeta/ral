@@ -7,8 +7,8 @@
 #   chpwd hook  record each directory change in the zoxide database
 #
 # Load in rc:
-#   let _zoxide = use xdg:config/ral/plugins/zoxide.ral
-#   plugins: [!{$_zoxide[plugin] [:, key: alt-z]}],
+#   let _shipped = use xdg:config/ral/plugins/shipped.ral
+#   plugins: [!{$_shipped[zoxide] [:, key: alt-z]}],
 #
 # Options:
 #   key   keybinding for the interactive picker (default "alt-z")

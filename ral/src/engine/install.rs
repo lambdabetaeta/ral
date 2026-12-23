@@ -258,9 +258,7 @@ mod tests {
     use super::*;
     use crate::protocol::failure::{BuiltinKeyAction, KeybindingFailure, RalFailure};
     use crate::repl::{PluginRuntime, ReplHost, lock};
-    use crate::testkit::{
-        booted, dispatch_native_hook, eval, listing, prelude_runtime, unit_thunk,
-    };
+    use crate::testkit::{booted, dispatch_native_hook, eval, prelude_runtime, unit_thunk};
     use ral_core::builtin::{BuiltinBody, BuiltinEntry};
     use ral_core::shell::runtime::Env;
     use std::borrow::Cow;
@@ -375,31 +373,35 @@ mod tests {
         }
     }
 
-    /// Every plugin ral ships installs, at no options, beside the others,
-    /// in list order.
+    /// `shipped.ral` exports each plugin beside it under the plugin's name,
+    /// and all of them install together, at no options, in list order.
     #[test]
     fn every_shipped_plugin_installs_in_list_order() {
-        let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins");
-        let mut paths = std::fs::read_dir(&shipped)
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins");
+        let mut names = std::fs::read_dir(&folder)
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .filter(|path| path.extension().is_some_and(|e| e == "ral"))
+            .map(|path| path.file_stem().unwrap().to_string_lossy().into_owned())
+            .filter(|name| name != "shipped")
             .collect::<Vec<_>>();
-        paths.sort();
-        assert!(!paths.is_empty(), "no plugins in {}", shipped.display());
-        let options = paths
+        names.sort();
+        assert!(!names.is_empty(), "no plugins in {}", folder.display());
+        let list = names
             .iter()
-            .map(|p| (p.as_path(), "[:]"))
-            .collect::<Vec<_>>();
-        let (_t, host, _) = booted(&listing(&options));
+            .map(|name| format!("!{{$_shipped[{name}] [:]}}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let shipped = ral_core::path::shown(folder.join("shipped.ral"));
+        let (_t, host, _) = booted(&format!(
+            "let _shipped = use {}\n{}",
+            ral_core::syntax::quote_word(&shipped),
+            ral_core::test_helper::rc_source(&[("plugins", &format!("[{list}]"))])
+        ));
         let installed = lock(&host.runtime)
             .plugins
             .iter()
             .map(|p| p.name.clone())
-            .collect::<Vec<_>>();
-        let names = paths
-            .iter()
-            .map(|p| p.file_stem().unwrap().to_string_lossy().into_owned())
             .collect::<Vec<_>>();
         assert_eq!(installed, names);
     }

@@ -3,8 +3,8 @@
 # Options: key (default ctrl-t).
 #
 # Load in rc:
-#   let _fzf_files = use xdg:config/ral/plugins/fzf-files.ral
-#   plugins: [!{$_fzf_files[plugin] [:, key: ctrl-t]}],
+#   let _shipped = use xdg:config/ral/plugins/shipped.ral
+#   plugins: [!{$_shipped[fzf-files] [:, key: ctrl-t]}],
 
 let [pick: _pick, var: _var] = use 'lib/fzf.ral'
 

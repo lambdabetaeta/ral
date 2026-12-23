@@ -3,8 +3,8 @@
 # Reads $FZF_ALT_C_COMMAND and $FZF_ALT_C_OPTS.  Options: key (default alt-c).
 #
 # Load in rc:
-#   let _fzf_cd = use xdg:config/ral/plugins/fzf-cd.ral
-#   plugins: [!{$_fzf_cd[plugin] [:, key: alt-c]}],
+#   let _shipped = use xdg:config/ral/plugins/shipped.ral
+#   plugins: [!{$_shipped[fzf-cd] [:, key: alt-c]}],
 
 let [pick: _pick, var: _var] = use 'lib/fzf.ral'
 

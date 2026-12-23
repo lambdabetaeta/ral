@@ -202,22 +202,6 @@ pub(crate) fn booted(rc: &str) -> (IdentityTransport, Arc<ReplHost>, Arc<Mutex<V
     (t, host, sink)
 }
 
-/// An rc linking each module of `plugins` and listing its manifest at
-/// its options, in order.
-pub(crate) fn listing(plugins: &[(&std::path::Path, &str)]) -> String {
-    let (links, elements): (String, Vec<_>) = (plugins.iter().enumerate())
-        .map(|(i, (path, options))| {
-            let shown = ral_core::path::shown(path);
-            (
-                format!("let _p{i} = use {}\n", ral_core::syntax::quote_word(&shown)),
-                format!("!{{$_p{i}[plugin] {options}}}"),
-            )
-        })
-        .unzip();
-    let list = format!("[{}]", elements.join(", "));
-    links + &ral_core::test_helper::rc_source(&[("plugins", &list)])
-}
-
 /// [`booted`] from an rc listing the plugins `hooks` name, in
 /// first-appearance order, each handler written from its source.
 pub(crate) fn dressed(

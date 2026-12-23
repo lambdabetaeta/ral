@@ -5212,7 +5212,7 @@ accepted; an rc that fails or is refused publishes none. For example, a complete
 
 ```ral
 let work = '/srv/work'
-let _zoxide = use xdg:config/ral/plugins/zoxide.ral
+let [plugin: _zoxide] = use xdg:config/ral/plugins/zoxide.ral
 return [
     umask: `inherit,
     limits: [open-files: `inherit, core-bytes: `inherit, stack-bytes: `inherit],
@@ -5223,7 +5223,7 @@ return [
     bell: false,
     surface: readline,
     recursion-limit: `set 1024,
-    plugins: [!{$_zoxide[plugin] [:, key: alt-z]}],
+    plugins: [!{_zoxide [:, key: alt-z]}],
     startup: `set { echo 'ready' },
     theme: [value-prefix: `set '⇒ ', value-color: `set cyan],
 ]
@@ -5329,23 +5329,27 @@ together.
 `[Manifest]`, and a plugin is configured by applying its function:
 
 ```ral
-let _zoxide = use xdg:config/ral/plugins/zoxide.ral
-let _hello = use 'plugins/hello.ral'
+let _shipped = use xdg:config/ral/plugins/shipped.ral
+let [plugin: _hello] = use 'plugins/hello.ral'
 return [
     …,
     plugins: [
-        !{$_zoxide[plugin] [:, key: alt-z]},
-        !{$_hello[plugin] [:]},
+        !{$_shipped[zoxide] [:, key: alt-z]},
+        !{$_shipped[autosuggestion] [:]},
+        !{_hello [:]},
     ],
     …,
 ]
 ```
 
+`shipped.ral` is an ordinary module beside the plugins ral ships, exporting
+each one's `plugin` under the plugin's name. ral itself knows nothing of it.
+
 Resolution, the check-time grant, cycles, depth, and module errors are
 `use`'s (§10.3, §10.4). A relative path is read against the rc's directory,
 which differs between `~/.ralrc` and `<config>/ral/rc`; an `xdg:` path does
-not. A `_` name keeps the module out of `help`. A computed or conditional
-list is ordinary rc code.
+not. A `_` name stays out of `help`. A computed or conditional list is
+ordinary rc code.
 
 A written `plugins:` list without a spread is checked element by element
 (§15.3) against one instance of the manifest's type, so a wrong manifest is

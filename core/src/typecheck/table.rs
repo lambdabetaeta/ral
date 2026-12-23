@@ -38,8 +38,9 @@ pub enum Holds {
     /// A nested table: a total one's type, or a partial one written as a
     /// record. A written record is checked key by key as its parent is.
     Table(&'static Table),
-    /// A list of a total table; a written list is checked element by element.
-    Each(&'static Table),
+    /// A list of a total table, and how to write one; a written list is checked
+    /// element by element.
+    Each(&'static Table, &'static str),
 }
 
 /// The tags one closed variant row offers, as the words a clash with it uses.
@@ -129,7 +130,7 @@ impl Key {
         match self.holds {
             Holds::At(rule) => rule(b),
             Holds::Table(sub) => sub.ty(b),
-            Holds::Each(sub) => Ty::list(sub.ty(b)),
+            Holds::Each(sub, _) => Ty::list(sub.ty(b)),
             Holds::Handlers => handlers_ty(),
             Holds::CatchAll => unreachable!("only within's partial table holds a catch-all"),
         }
@@ -139,9 +140,10 @@ impl Key {
     pub(super) fn why(&self, table: &Table) -> Reason {
         match self.holds {
             Holds::Table(sub) => Reason::Declared(sub),
-            Holds::Each(sub) => Reason::Each {
+            Holds::Each(sub, written) => Reason::Each {
                 key: self.label,
                 table: sub,
+                written,
             },
             _ => self.reason.clone().unwrap_or(Reason::OptionField {
                 form: table.form,
@@ -309,7 +311,10 @@ static RC: Table = Table {
         },
         Key {
             label: "plugins",
-            holds: Holds::Each(&manifest::MANIFEST),
+            holds: Holds::Each(
+                &manifest::MANIFEST,
+                "`[!{_p [:]}]` after `let [plugin: _p] = use 'p.ral'`",
+            ),
             blank: Some("[]"),
             reason: None,
         },
@@ -545,7 +550,7 @@ mod tests {
             }
             seen.push(table);
             pending.extend(table.keys.iter().filter_map(|key| match key.holds {
-                Holds::Table(sub) | Holds::Each(sub) => Some(sub),
+                Holds::Table(sub) | Holds::Each(sub, _) => Some(sub),
                 _ => None,
             }));
         }
@@ -559,7 +564,7 @@ mod tests {
                 match key.holds {
                     Holds::CatchAll => assert!(!table.total, "{}: {}", table.form, key.label),
                     Holds::Table(sub) if table.total => assert!(sub.total, "{}", sub.form),
-                    Holds::Each(sub) => assert!(sub.total, "{}", sub.form),
+                    Holds::Each(sub, _) => assert!(sub.total, "{}", sub.form),
                     _ => {}
                 }
             }
@@ -930,13 +935,14 @@ mod tests {
     #[test]
     fn a_plugins_value_that_is_no_list_is_worded_as_a_list() {
         let rc = |list: &str| format!("let p = [:]\n{}", rc_source(&[("plugins", list)]));
-        const LIST: &str = "[[name: …, handlers: [:]";
+        const LIST: &str = "write `[]` for none, or `[!{_p [:]}]` after `let";
         const RECORD: &str = "`plugin manifest` is a record";
         refuses(
             rc_file(),
             &[
                 (&rc("[:]"), "T0010", LIST, "[:]"),
                 (&rc("$p"), "T0010", LIST, "$p"),
+                (&rc("[zoxide: [:]]"), "T0010", LIST, "[zoxide: [:]]"),
                 (&rc("[[:]]"), "T0010", RECORD, "[:]"),
             ],
         );

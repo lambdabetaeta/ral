@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
-generated_at_date: 2026-12-20
+generated_at_commit: d768176441b0848f62facf025bf28075640aa4db
+generated_at_date: 2026-12-23
 covers_paths: [plugins/, ral/src/repl/plugin.rs, ral/src/repl/plugin/, ral/src/repl/keybinding.rs, ral/src/protocol/keys.rs, ral/src/protocol/manifest.rs, ral/src/engine/install.rs, ral/src/engine/ed_builtins.rs]
 ---
 
@@ -16,7 +16,7 @@ covers_paths: [plugins/, ral/src/repl/plugin.rs, ral/src/repl/plugin/, ral/src/r
 - `plugin/router.rs` — `KeyRouter` owns every binding as a `RouterEntry` (plugin, binding index, `KeyBinding`) in load order and only grows: `admit` appends, `resolve` answers the first allowing entry as `Option<&RouterEntry>`, where `None` is the editor's built-in action, and `bound_keys` lists the distinct sequences. `dead_entries` pairs a binding with the unguarded entry that shadows it.
 - `keybinding.rs` — `dispatch_keybinding` dispatches a claimed binding's handler outside the readline borrow with a fresh context; `PendingKeybinding` names the plugin, the binding's index within it and its notation. The rustyline side, `frontend/rustyline/keys.rs`, is on [[map/repl/frontend|frontend]].
 - `plugin/editor.rs` — host-side editor types: `PluginContext` for one hook dispatch ([[map/repl/loop|loop]]), `EditorState`, and `PluginContext::apply` for one `EditorOp`. `apply` answers `parse` with `completion::parse_at`, and refuses a highlight span of an unknown style, so a `HighlightSpan` carries its resolved escape. All offsets are character offsets.
-- `plugins/` (repo root) — shipped plugin modules (`autosuggestion`, `fzf-*`, `zoxide`) and `lib/fzf.ral`.
+- `plugins/` (repo root) — shipped plugin modules (`autosuggestion`, `fzf-*`, `zoxide`), `lib/fzf.ral`, and `shipped.ral`, a plain module exporting each one's `plugin` under the plugin's name, so an rc takes one `use` and an element `!{$_shipped[zoxide] [:, key: alt-z]}` each. The engine knows nothing of it. A plugin elsewhere is bound by `let [plugin: _p] = use …` and listed as `!{_p [:]}`.
 
 ## Hook events
 
@@ -24,7 +24,7 @@ The six events (`HookEvent`, declared once by `hook_events!` in core's `fact/hoo
 
 ## Tests
 
-`booted` in `ral/src/testkit.rs` ([[map/repl|repl]]) sources an rc through a native hook with a `ReplHost`, and `dressed` builds that rc from hook handlers. `ral/tests/integration/cli/plugins.rs` drives plugins through a real rc.
+`booted` in `ral/src/testkit.rs` ([[map/repl|repl]]) sources an rc through a native hook with a `ReplHost`, and `dressed` builds that rc from hook handlers. `ral/tests/integration/cli/plugins.rs` drives plugins through a real rc and applies `docs/rc.example`; `install.rs`'s own tests hold `shipped.ral` to the files beside it.
 
 ## See also
 

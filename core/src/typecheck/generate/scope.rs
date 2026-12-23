@@ -208,7 +208,7 @@ impl Generator {
                 });
                 self.val(value, at).1
             }
-            Holds::At(_) | Holds::Handlers | Holds::Table(_) | Holds::Each(_) => {
+            Holds::At(_) | Holds::Handlers | Holds::Table(_) | Holds::Each(..) => {
                 let declared = self.key_ty(instance, key);
                 let mut owed = Vec::new();
                 let node = self.check_val(value, at, declared, &key.why(table), &mut owed);

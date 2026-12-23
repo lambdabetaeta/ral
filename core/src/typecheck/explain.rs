@@ -707,11 +707,10 @@ fn spelling(table: &Table) -> String {
 }
 
 /// The hint for `key:`, a list of `table`, given something else.
-fn each_hint(key: &str, table: &Table) -> String {
+fn each_hint(key: &str, table: &Table, written: &str) -> String {
     format!(
-        "`{key}:` is a list, each element a `{}`: write `[]` for none, or {}",
+        "`{key}:` is a list, each element a `{}`: write `[]` for none, or {written}",
         table.form,
-        code(&format!("[{}]", spelling(table)))
     )
 }
 
@@ -1263,7 +1262,11 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         Reason::Collection(collection) => Some(collection_hint(*collection, kind)),
         Reason::Keybindings => Some(keybindings_hint(kind)),
         Reason::Declared(table) => Some(declared_hint(table, kind)),
-        Reason::Each { key, table } => Some(each_hint(key, table)),
+        Reason::Each {
+            key,
+            table,
+            written,
+        } => Some(each_hint(key, table, written)),
         Reason::HandlerArm => Some(
             "a handler installed under a name stands in for that command, so it is a block \
              the call runs: `[handlers: [:, deploy: { |args| … }]]`, or a name bound to one"

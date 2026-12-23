@@ -44,7 +44,7 @@ return [
     bell: false, # Ring on readline errors.
     surface: readline, # readline or minimal; the command-line flag wins.
     recursion-limit: `inherit, # Set a positive machine-frame limit.
-    plugins: [], # Manifests: let _p = use xdg:config/ral/plugins/p.ral above, then !{$_p[plugin] [:]}.
+    plugins: [], # Manifests: let [plugin: _p] = use xdg:config/ral/plugins/p.ral above, then [!{_p [:]}].
     startup: `inherit, # Set a block to run once before the first prompt.
     theme: [value-prefix: `inherit, value-color: `inherit], # Set text and a colour name or none.
 ]

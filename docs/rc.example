@@ -20,11 +20,13 @@ let reset = "\e[0m"
 # published only once every setting and plugin manifest is accepted.
 let proj = return ~/src/project
 
-# Plugins are modules, each exporting `plugin`, a function from its options to
-# its manifest. Copy them from ral's plugins/ to ~/.config/ral/plugins/.
-# A `_` name keeps the module out of `help`.
-let _zoxide = use xdg:config/ral/plugins/zoxide.ral
-let _autosuggestion = use xdg:config/ral/plugins/autosuggestion.ral
+# A plugin is a function from its options to its manifest. Copy ral's plugins/ to
+# $XDG_CONFIG_HOME/ral/plugins/ (normally ~/.config/ral/plugins/); its shipped.ral
+# exports each plugin there by name.
+# A plugin of your own is a module exporting `plugin`, linked as
+#   let [plugin: _mine] = use xdg:config/ral/mine.ral
+# and listed below as `!{_mine [:]}`. A `_` name stays out of `help`.
+let _shipped = use xdg:config/ral/plugins/shipped.ral
 
 return [
     # Line-editing mode: emacs (default) or vi.
@@ -44,7 +46,7 @@ return [
 
     # Child soft limits: `inherit keeps ral's limit; `set takes bytes/count (Unix only).
     limits: [
-        open-files: `set 4096,
+        open-files: `set 1024,
         core-bytes: `set 0,
         stack-bytes: `inherit,
     ],
@@ -72,11 +74,11 @@ return [
         g:  { |args| git ...$args },
     ],
 
-    # Plugin manifests, installed in this order: each module's `plugin`
-    # applied to its options. Adding a plugin requires a new session.
+    # Plugin manifests, installed in this order: each plugin applied to its
+    # options, `[:]` for its defaults. Adding a plugin requires a new session.
     plugins: [
-        !{$_zoxide[plugin] [:, key: alt-z]},
-        !{$_autosuggestion[plugin] [:]},
+        !{$_shipped[zoxide] [:, key: alt-z]},
+        !{$_shipped[autosuggestion] [:]},
     ],
 
     # `inherit runs no startup block; `set takes a block of no parameters,

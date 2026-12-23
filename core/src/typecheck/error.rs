@@ -71,10 +71,11 @@ pub enum Reason {
     /// worded here (`table_clash`).
     Declared(&'static Table),
     /// `key`, held to a list of a total table's type, against a value that is
-    /// no list.
+    /// no list; `written` is how to write one.
     Each {
         key: &'static str,
         table: &'static Table,
+        written: &'static str,
     },
     /// A pipeline stage forced to `Return` shape: a stage still waiting for an
     /// argument is not a computation that can run.

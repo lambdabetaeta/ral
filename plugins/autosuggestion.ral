@@ -6,8 +6,8 @@
 # at end-of-line accepts it.  It takes no options.
 #
 # Load in rc:
-#   let _autosuggestion = use xdg:config/ral/plugins/autosuggestion.ral
-#   plugins: [!{$_autosuggestion[plugin] [:]}],
+#   let _shipped = use xdg:config/ral/plugins/shipped.ral
+#   plugins: [!{$_shipped[autosuggestion] [:]}],
 
 let _handler = { |_|
     let [text: buf, cursor: c] = _ed-get

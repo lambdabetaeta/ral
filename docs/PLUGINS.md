@@ -173,27 +173,36 @@ A plugin is linked by the rc's `use` and configured by application in its
 `plugins:`, a list of manifests (SPEC §15.5):
 
 ```
-let _zoxide = use xdg:config/ral/plugins/zoxide.ral
-let _autosuggestion = use xdg:config/ral/plugins/autosuggestion.ral
+let _shipped = use xdg:config/ral/plugins/shipped.ral
+let [plugin: _hello] = use xdg:config/ral/hello.ral
 
 return [
     …,
     plugins: [
-        !{$_zoxide[plugin] [:, key: alt-z]},
-        !{$_autosuggestion[plugin] [:]},
+        !{$_shipped[zoxide] [:, key: alt-z]},
+        !{$_shipped[autosuggestion] [:]},
+        !{_hello [:]},
     ],
     …,
 ]
 ```
 
+A plugin of your own takes one `use` line, its pattern naming the function,
+and one element. The plugins ral ships take one `use` between them:
+`plugins/shipped.ral` is an ordinary module that exports each one's `plugin`
+under the plugin's name, `let [plugin: zoxide] = use zoxide.ral`. A folder of
+your own plugins can have such a module too. A misspelled plugin is then a
+missing field, and the refusal lists the names there are. A plugin that does
+not check refuses the whole module, whether or not the rc lists that plugin.
+
 Resolution, cycles, and depth are `use`'s (SPEC §10.3, §10.4). There is no
 plugins directory, search list, or implicit `.ral`. A relative path is read
 against the rc's directory, which differs between `~/.ralrc` and
-`<config>/ral/rc`; an `xdg:` path does not. Binding the module to a `_`
-name keeps it out of `help`. A module is checked against Σ
-(natives and the prelude) and runs under Σ: it sees neither rc helpers nor
-session bindings, and its own `let`s never reach the session. A helper
-shared with the rc belongs in a module; either file may `use` it.
+`<config>/ral/rc`; an `xdg:` path does not. A `_` name stays out of
+`help`. A module is checked against Σ (natives and the prelude) and runs
+under Σ: it sees neither rc helpers nor session bindings, and its own
+`let`s never reach the session. A helper shared with the rc belongs in a
+module; either file may `use` it.
 
 The rc is a plan, judged whole. Its `use`s are linked when it is checked,
 so a plugin's type error refuses the rc before anything runs. A plugin's
@@ -459,13 +468,11 @@ has every key (SPEC §15.3), so the lines below belong in a complete rc,
 such as [rc.example](rc.example), not a file on their own:
 
 ```
-let _autosuggestion = use xdg:config/ral/plugins/autosuggestion.ral
-let _fzf_files = use xdg:config/ral/plugins/fzf-files.ral
-let _fzf_history = use xdg:config/ral/plugins/fzf-history.ral
+let _shipped = use xdg:config/ral/plugins/shipped.ral
 let _plugins = if !{succeeds { which fzf > /dev/null }} {
-    return [!{$_autosuggestion[plugin] [:]}, !{$_fzf_files[plugin] [:]}, !{$_fzf_history[plugin] [:]}]
+    return [!{$_shipped[autosuggestion] [:]}, !{$_shipped[fzf-files] [:]}, !{$_shipped[fzf-history] [:]}]
 } else {
-    return [!{$_autosuggestion[plugin] [:]}]
+    return [!{$_shipped[autosuggestion] [:]}]
 }
 ```
 

@@ -5,8 +5,8 @@
 # $FZF_COMPLETION_PATH_OPTS and $FZF_COMPLETION_DIR_OPTS.
 #
 # Load in rc:
-#   let _fzf_completion = use xdg:config/ral/plugins/fzf-completion.ral
-#   plugins: [!{$_fzf_completion[plugin] [:, trigger: '**']}],
+#   let _shipped = use xdg:config/ral/plugins/shipped.ral
+#   plugins: [!{$_shipped[fzf-completion] [:, trigger: '**']}],
 #
 # Options:
 #   trigger   the text before tab that asks for fzf.  Its default is

@@ -3,8 +3,8 @@
 # query.  Reads $FZF_CTRL_R_OPTS.  Options: key (default ctrl-r).
 #
 # Load in rc:
-#   let _fzf_history = use xdg:config/ral/plugins/fzf-history.ral
-#   plugins: [!{$_fzf_history[plugin] [:, key: ctrl-r]}],
+#   let _shipped = use xdg:config/ral/plugins/shipped.ral
+#   plugins: [!{$_shipped[fzf-history] [:, key: ctrl-r]}],
 
 let [pick: _pick, var: _var] = use 'lib/fzf.ral'
 

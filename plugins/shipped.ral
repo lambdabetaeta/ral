@@ -1,0 +1,12 @@
+# shipped — the plugins of this folder, each exported under its own name.
+#
+# Load in rc:
+#   let _shipped = use xdg:config/ral/plugins/shipped.ral
+#   plugins: [!{$_shipped[autosuggestion] [:]}, !{$_shipped[zoxide] [:, key: alt-z]}],
+
+let [plugin: autosuggestion] = use autosuggestion.ral
+let [plugin: fzf-cd]         = use fzf-cd.ral
+let [plugin: fzf-completion] = use fzf-completion.ral
+let [plugin: fzf-files]      = use fzf-files.ral
+let [plugin: fzf-history]    = use fzf-history.ral
+let [plugin: zoxide]         = use zoxide.ral

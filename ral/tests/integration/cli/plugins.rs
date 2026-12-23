@@ -149,3 +149,14 @@ fn a_plugin_failing_at_run_time_refuses_the_rc() {
         "the theme was committed: {out:?}"
     );
 }
+
+/// The example rc applies as it stands, with ral's plugins where it says.
+#[cfg(unix)]
+#[test]
+fn the_example_rc_applies() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let (_home, env) = rc_home(&std::fs::read_to_string(repo.join("docs/rc.example")).unwrap());
+    std::os::unix::fs::symlink(repo.join("plugins"), env[0].1.join("ral/plugins")).unwrap();
+    let out = repl(&["-i"], &env, "");
+    assert!(out.stdout.contains("ready"), "{out:?}");
+}
