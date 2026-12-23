@@ -2,7 +2,7 @@ use super::*;
 use crate::bus::AgentLog;
 use crate::record::{LocalTranscript, Transcript, Voice};
 
-fn owner_log(dir: &OwnDir, journal: &Recorder) -> AgentLog {
+pub(super) fn owner_log(dir: &OwnDir, journal: &Recorder) -> AgentLog {
     let slices = commits(journal);
     AgentLog::born(journal.clone(), dir, &started("root"), &slices[0], None)
 }

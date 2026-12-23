@@ -2,8 +2,11 @@
 
 use crate::agent::arrival::prepare;
 use crate::agent::command::{Decision, take_front};
+use crate::agent::gauge::judge::{UNATTENDED_REQUESTS, asks_in, judge};
+use crate::agent::nudge::ask_at_rest;
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{Agent, Body, EngineState, Loss, nudge};
+use crate::app::now_unix_ms;
 use crate::bus::{
     AgentOutcome, Hand, Lease, Next, RebindOutcome, RebindRequest, Then, Unit, WORKER_PANIC_PREFIX,
     panic_msg,
@@ -17,11 +20,17 @@ use crate::record::{
 };
 use crate::schedule::{RESUME_LABEL, Trigger};
 use ral_core::process::Scope;
+use std::time::Instant;
 
 // Effects run after `Next` releases the mailbox borrow.
 enum Work {
     Fire,
-    Settle { stopped: bool, owes: bool },
+    /// Ask an agent at rest for gists.
+    Ask,
+    Settle {
+        stopped: bool,
+        owes: bool,
+    },
     Exchange(Lease),
     Command(Decision),
     Rebind(RebindRequest),
@@ -49,9 +58,13 @@ pub(super) fn take_input(
         hand.take(Then::Nothing, vec![], None)?;
         return Ok(false);
     }
-    Ok(hand
+    let taken = hand
         .take(Then::Job, tail, Some(body.log.context_mut()))?
-        .is_some())
+        .is_some();
+    if taken {
+        body.nudges.attended();
+    }
+    Ok(taken)
 }
 
 impl Agent {
@@ -76,6 +89,7 @@ impl Agent {
                     AgentState::Ready
                 }));
             }
+            self.mailbox.wake_at(self.asks_at());
             let work = match self.mailbox.next() {
                 Next::Ended => break,
                 Next::Take { mut hand, exchange } => {
@@ -95,6 +109,7 @@ impl Agent {
                     }
                 }
                 Next::Rung => Work::Fire,
+                Next::Rested => Work::Ask,
                 Next::Settled { stopped, owes } => Work::Settle { stopped, owes },
                 Next::Rebind(request) => Work::Rebind(request),
             };
@@ -114,6 +129,14 @@ impl Agent {
                         break;
                     }
                 }
+                Work::Ask => match self.ask_at_rest() {
+                    Ok(Some(exchange)) => {
+                        last = Some(self.exchange(&exchange));
+                        self.seam().transient(Transient::ExchangeEnded);
+                    }
+                    Ok(None) => {}
+                    Err(_) => break,
+                },
                 Work::Settle { stopped, owes } => self.settled(stopped, owes, last.take()),
                 Work::Rebind(RebindRequest {
                     grants,
@@ -166,6 +189,51 @@ impl Agent {
         self.mailbox.cut(reason);
     }
 
+    /// When to ask for gists if nobody comes: once in a rest, of an agent that
+    /// converses, holds a tool and has a cache worth keeping.
+    fn asks_at(&self) -> Option<Instant> {
+        let Body {
+            nudges,
+            log,
+            client,
+            ..
+        } = &self.body;
+        if nudges.asked_at_rest || !nudges.steers || !self.lasting() {
+            return None;
+        }
+        let answered = log.context().answered_at()?;
+        let wait = asks_in(answered, now_unix_ms(), client.cache_life(true)?)?;
+        Instant::now().checked_add(wait)
+    }
+
+    /// Open an exchange that asks for gists, if they are still worth asking for.
+    fn ask_at_rest(&mut self) -> Result<Option<Lease>, Unavailable> {
+        self.body.nudges.asked_at_rest = true;
+        let reading = self.body.reading(self.window()?);
+        // The machine may have slept past the cache's life.
+        if self.body.cache_lost(true, now_unix_ms())
+            || self.body.client.on_hold()
+            || !reading.worth_asking()
+        {
+            return Ok(None);
+        }
+        let rate = self.body.gauges.rate();
+        let context = self.body.log.context();
+        let outline = context.outline(|bytes| rate.tokens(bytes), reading.aim());
+        let rows = ask_at_rest(reading, &outline, &self.body.log);
+        let Some(exchange) = self.mailbox.open_own(rows, self.body.log.context_mut())? else {
+            return Ok(None);
+        };
+        self.seam().emit_or_end(Forensic::Nudge {
+            cause: "context at rest".into(),
+            spent: None,
+        });
+        self.body.nudges.unattended = Some(UNATTENDED_REQUESTS);
+        // Past the mark this was the excursion's nudge.
+        self.body.nudges.told = judge(reading, false, self.body.nudges.told).1;
+        Ok(Some(exchange))
+    }
+
     fn exchange(&mut self, exchange: &Scope) -> AgentOutcome {
         self.body.nudges.reset();
         let mut attempted = self.attempt(exchange);
@@ -190,7 +258,8 @@ impl Agent {
                 }
             };
             let final_outcome = agent_outcome(&outcome);
-            if matches!(self.state, EngineState::Lost(_)) {
+            // One that nobody asked for is not carried on.
+            if matches!(self.state, EngineState::Lost(_)) || self.body.nudges.unattended.is_some() {
                 return final_outcome;
             }
             let returns = self.address().who().returns();
@@ -265,6 +334,7 @@ impl Agent {
             error: error.clone(),
         });
         if let ProviderError::Refused(refusal) = error
+            && self.body.nudges.unattended.is_none()
             && self.resumes_at_reset()
             && let Recovery::Deferred(at) = refusal.recovery()
         {

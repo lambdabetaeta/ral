@@ -96,6 +96,8 @@ impl Dispatch<'_> {
             taken.clone(),
             taken.clone(),
         )?;
+        // An exchange that nobody asked for ends with its list.
+        self.body.nudges.unattended = self.body.nudges.unattended.map(|_| 0);
         sync_answer(&self.body.log)?;
         let mut answer = self.reckoning(&taken)?;
         if let Some((count, span)) = under {

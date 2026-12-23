@@ -1,4 +1,4 @@
-use super::judge::{Nudge, Reading, Step, Told, judge, outlived, same_cache};
+use super::judge::{Nudge, Reading, Step, Told, asks_in, judge, outlived, same_cache};
 use crate::provider::Selected;
 use std::time::Duration;
 
@@ -126,4 +126,20 @@ fn a_cache_is_lost_with_the_selection_or_by_its_age() {
     ] {
         assert_eq!(outlived(1_000, now, life), gone, "{now}");
     }
+}
+
+#[test]
+fn an_agent_is_asked_while_its_cache_lives() {
+    let (hour, minute) = (Duration::from_hours(1), 60_000);
+    for (gone, wait) in [
+        (0, Some(25)),
+        (20, Some(5)),
+        (30, Some(0)),
+        (60, Some(0)),
+        (61, None),
+    ] {
+        let wait = wait.map(Duration::from_mins);
+        assert_eq!(asks_in(1_000, 1_000 + gone * minute, hour), wait, "{gone}");
+    }
+    assert_eq!(asks_in(1_000, 999, hour), None, "a clock that went back");
 }

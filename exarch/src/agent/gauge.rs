@@ -7,7 +7,7 @@ pub(crate) mod judge;
 pub(crate) mod ration;
 
 use crate::agent::engine::Engine;
-use crate::agent::gauge::judge::{Reading, outlived, same_cache};
+use crate::agent::gauge::judge::{Reading, UNSAID_LIFE, outlived, same_cache};
 use crate::agent::{Agent, Body};
 use crate::bus::AgentLog;
 use crate::latch::Latch;
@@ -165,7 +165,7 @@ impl Body {
     pub(super) fn cache_lost(&self, lasting: bool, now: u64) -> bool {
         let next = self.client.selected();
         let elsewhere = (self.gauges.answered.as_ref()).is_some_and(|last| !same_cache(last, next));
-        let life = self.client.cache_life(lasting);
+        let life = self.client.cache_life(lasting).unwrap_or(UNSAID_LIFE);
         elsewhere || (self.log.context().answered_at()).is_some_and(|at| outlived(at, now, life))
     }
 }

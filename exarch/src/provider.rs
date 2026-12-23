@@ -283,15 +283,19 @@ impl Provider {
         &self.account
     }
 
-    /// How long the service keeps the beginning of a request after its last use;
-    /// a `lasting` one asks a Claude's to keep it for an hour. No other is asked,
-    /// and most say half an hour or less.
-    pub(crate) fn cache_life(&self, lasting: bool) -> Duration {
-        Duration::from_mins(match (self.binds_thinking(), lasting) {
-            (true, true) => 60,
-            (true, false) => 5,
-            (false, _) => 30,
-        })
+    /// How long the service says it keeps the beginning of a request after its
+    /// last use, where it does; a `lasting` one asks a Claude's for an hour
+    /// (<https://platform.claude.com/docs/en/build-with-claude/prompt-caching>,
+    /// <https://platform.openai.com/docs/guides/prompt-caching>).
+    pub(crate) fn cache_life(&self, lasting: bool) -> Option<Duration> {
+        let minutes = if self.binds_thinking() {
+            if lasting { 60 } else { 5 }
+        } else if identity::gpt_version(self.model()) >= Some((5, 6)) {
+            30
+        } else {
+            return None;
+        };
+        Some(Duration::from_mins(minutes))
     }
 
     /// Whether the account is held for longer than a request would wait out.
@@ -359,6 +363,23 @@ pub fn admit_login(
 mod tests {
     use super::*;
     use crate::provider::fixture::{Peer, client};
+
+    #[test]
+    fn a_cache_lives_as_long_as_its_service_says() {
+        for (model, lasting, minutes) in [
+            ("claude-opus-5-6", true, Some(60)),
+            ("anthropic/claude-opus-5.6", true, Some(60)),
+            ("anthropic/claude-opus-5.6", false, Some(5)),
+            ("gpt-5.6", true, Some(30)),
+            ("openai/gpt-6.3-astra", false, Some(30)),
+            ("gpt-5.5-codex", true, None),
+            ("gpt-oss-120b", true, None),
+            ("qwen/qwen3-max", true, None),
+        ] {
+            let life = Provider::scripted(model, scripted::Script::new()).cache_life(lasting);
+            assert_eq!(life, minutes.map(Duration::from_mins), "{model}");
+        }
+    }
 
     #[tokio::test]
     async fn a_refused_connection_says_so() {

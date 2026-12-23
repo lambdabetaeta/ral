@@ -167,6 +167,14 @@ pub(super) fn is_claude(model: &str) -> bool {
         .any(|word| word.eq_ignore_ascii_case("claude"))
 }
 
+/// The version of `model` if it is a GPT: `(5, 6)` for `openai/gpt-5.6-codex`.
+pub(super) fn gpt_version(model: &str) -> Option<(u32, u32)> {
+    let (_, name) = model.rsplit_once('/').unwrap_or(("", model));
+    let version = name.strip_prefix("gpt-")?.split('-').next()?;
+    let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
+    Some((major.parse().ok()?, minor.parse().ok()?))
+}
+
 /// Whether `model` is a Claude that refuses to have its thinking turned off
 /// (<https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration>).
 pub(super) fn always_thinks(model: &str) -> bool {

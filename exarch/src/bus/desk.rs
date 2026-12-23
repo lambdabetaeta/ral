@@ -1,5 +1,6 @@
 //! The volatile part of one living agent, and a borrowed view of the whole of it.
 
+use super::Lease;
 use super::mailbox::{AgentIdentity, Extra, RebindRequest, waiting};
 use super::post::{ScheduleId, Source};
 use crate::provider::Selected;
@@ -36,6 +37,8 @@ pub(super) struct Desk {
     pub(super) stopped: bool,
     pub(super) released: bool,
     pub(super) waiting_for_input: bool,
+    /// When a rest is to end by itself.
+    pub(super) wake: Option<Instant>,
     pub(super) since: Instant,
     started: Instant,
     pub(super) last_exchange: Option<Instant>,
@@ -57,10 +60,18 @@ impl Desk {
             stopped: false,
             released: false,
             waiting_for_input,
+            wake: None,
             since: Instant::now(),
             started: Instant::now(),
             last_exchange: None,
         }
+    }
+
+    /// Work is in hand, under `exchange` if it is one.
+    pub(super) fn begin(&mut self, exchange: Option<&Lease>) {
+        self.exchange = exchange.map(Lease::node);
+        self.active = true;
+        self.waiting_for_input = false;
     }
 
     pub(super) fn interrupt(&mut self) {

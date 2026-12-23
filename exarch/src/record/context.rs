@@ -220,11 +220,13 @@ impl Context {
         self.tree.newest().map(|turn| turn.id)
     }
 
-    /// When the newest reply was recorded, in Unix milliseconds; `None` if a gist
-    /// is over it or there is none.
+    /// When the newest reply was recorded, in Unix milliseconds; `None` if it is
+    /// not this agent's, a gist is over it or there is none.
     pub(crate) fn answered_at(&self) -> Option<u64> {
         let mut newest_first = self.tree.turns().rev();
-        let reply = newest_first.find(|turn| turn.kind == Kind::Own)?;
+        let reply = newest_first
+            .find(|turn| turn.kind == Kind::Own)
+            .filter(|turn| turn.agent == self.agent)?;
         reply.records().first().map(Recorded::at_unix_ms)
     }
 
@@ -241,8 +243,7 @@ impl Context {
     pub fn current_prompt(&self) -> Option<u64> {
         self.tree
             .turns()
-            .filter(|turn| turn.kind != Kind::Own)
-            .next_back()
+            .rfind(|turn| turn.kind != Kind::Own)
             .map(|turn| turn.id)
     }
 

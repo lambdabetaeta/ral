@@ -1,4 +1,7 @@
+use super::hands::owner_log;
 use super::*;
+use crate::record::{LocalTranscript, Voice};
+use std::time::Instant;
 
 #[test]
 fn parking_certifies_the_dirty_local_prefix_but_not_a_clean_siblings_stream() {
@@ -56,4 +59,27 @@ fn a_failed_park_sync_ends_without_another_line_or_retry() {
     assert!(matches!(root.next(), Next::Ended));
     assert_eq!(journal.sync_count(), syncs + 1);
     assert_eq!(dir.read(crate::record::RECORD).unwrap(), before);
+}
+
+/// An exchange of exarch's own needs the release and the free fleet that any
+/// job does.
+#[test]
+fn a_rest_ends_by_itself_only_where_a_job_may_open() {
+    let (dir, journal, mut root) = journaled(Admission::Gated, "rested");
+    let mut log = owner_log(&dir, &journal);
+    let mut open = |root: &AgentMailbox| {
+        let notice = NonEmpty::one(LocalTranscript::UserPrompt {
+            turn: log.context().next_id(),
+            text: "table".into(),
+            voice: Voice::Relay,
+            preface: None,
+        });
+        root.open_own(notice, log.context_mut()).unwrap().is_some()
+    };
+    root.wake_at(Some(Instant::now()));
+    assert!(!open(&root), "not released");
+    assert!(root.address().release());
+    assert!(matches!(root.next(), Next::Rested));
+    assert!(open(&root));
+    assert!(!open(&root), "a job is open");
 }

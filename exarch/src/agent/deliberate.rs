@@ -66,6 +66,16 @@ impl Agent {
             if exchange.is_cancelled() {
                 return self.halted();
             }
+            if let Some(left) = self.body.nudges.unattended {
+                // Whoever has come is answered by an exchange of their own.
+                if self
+                    .address()
+                    .inspect(|view| left == 0 || view.has_input())?
+                {
+                    return Ok(Outcome::Complete);
+                }
+                self.body.nudges.unattended = Some(left - 1);
+            }
             self.fold_on_changed_tools()?;
             self.mind_context()?;
             match self.round_trip(exchange, retried)? {
@@ -278,7 +288,9 @@ impl Agent {
             return self.replied(payload).map(ControlFlow::Break);
         }
         self.fire_schedules()?;
-        self.steer()?;
+        if self.body.nudges.unattended.is_none() {
+            self.steer()?;
+        }
         if exchange.is_cancelled() {
             return self.halted().map(ControlFlow::Break);
         }
@@ -353,11 +365,11 @@ impl Agent {
     }
 
     /// Whether the agent converses, and so may rest between its requests.
-    fn lasting(&self) -> bool {
+    pub(super) fn lasting(&self) -> bool {
         !self.address().who().returns()
     }
 
-    fn window(&self) -> Result<Option<u64>, Unavailable> {
+    pub(super) fn window(&self) -> Result<Option<u64>, Unavailable> {
         self.address().inspect(|view| view.model().window())
     }
 

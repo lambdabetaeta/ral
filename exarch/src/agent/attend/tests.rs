@@ -307,3 +307,126 @@ fn a_panic_under_the_run_lock_cannot_replace_an_earlier_writer_failure() {
     let now = handle.inspect(|_| ()).unwrap_err();
     assert_eq!(now.to_string(), fault.to_string());
 }
+
+/// A conversing root whose context fills four tenths of its window, answered now
+/// by a model whose cache would live an hour.
+fn full(script: Script) -> Agent {
+    let mut launch = TestLaunch::new("system");
+    launch.policy.returns = false;
+    launch.policy.resume_on_reset = true;
+    let mut agent = Agent::for_test_with(launch).unwrap();
+    set_provider(&mut agent, scripted("claude-opus-5-6", script));
+    agent
+        .mailbox
+        .narrow_window("claude-opus-5-6", 64_000)
+        .unwrap();
+    close_exchange(&mut agent, &"x".repeat(100_000), "read");
+    agent.seam().certify().unwrap();
+    assert!(agent.asks_at().is_none(), "whoever opens a run is there");
+    agent.body.nudges.asked_at_rest = false;
+    // A gated root's next job is released by its gate.
+    let _ = agent.address().release();
+    agent.mailbox.wake_at(Some(Instant::now()));
+    agent
+}
+
+fn requests(agent: &Agent) -> usize {
+    let started =
+        |record: &&Record| matches!(record, Record::Forensic(Forensic::TurnStarted { .. }));
+    let commits = crate::bus::commits(agent.seam());
+    let records = commits.iter().flat_map(crate::record::Commit::values);
+    records.filter(started).count()
+}
+
+fn echoes(times: usize) -> Script {
+    (0..times).fold(Script::new(), |script, i| {
+        script.then(Reply::tool_calls(vec![ral_call(
+            &format!("c{i}"),
+            "echo hi",
+        )]))
+    })
+}
+
+#[test]
+fn an_agent_at_rest_gives_its_list_and_makes_no_request_after_it() {
+    let call = "exarch-context `gist [[from: 1, to: 2, text: 'the x']]";
+    let script = Script::new().then(Reply::tool_calls(vec![ral_call("c", call)]));
+    let mut agent = full(script);
+    assert!(agent.asks_at().is_some());
+    let exchange = agent.ask_at_rest().unwrap().expect("worth asking");
+    let _ = agent.exchange(&exchange);
+    assert_eq!(requests(&agent), 1);
+    assert!(agent.body.log.context().any_waiting());
+    assert!(agent.asks_at().is_none(), "once in a rest");
+    let reading = agent.body.reading(Some(64_000));
+    assert!(!reading.worth_asking(), "the gists suffice");
+}
+
+#[test]
+fn a_stubborn_agent_at_rest_is_left_after_three_requests() {
+    let mut agent = full(echoes(5));
+    let exchange = agent.ask_at_rest().unwrap().expect("worth asking");
+    let _ = agent.exchange(&exchange);
+    assert_eq!(requests(&agent), 3);
+}
+
+#[test]
+fn a_person_who_comes_meanwhile_is_answered_without_a_bound() {
+    let mut agent = full(echoes(4).then(Reply::text("hello")));
+    let nudged = agent.ask_at_rest().unwrap().expect("worth asking");
+    let _ = agent.address().steer("I am back".into(), None).unwrap();
+    let _ = agent.exchange(&nudged);
+    assert_eq!(requests(&agent), 0);
+    let theirs = agent.take_exchange().expect("the prompt is taken up");
+    let _ = agent.exchange(&theirs);
+    assert_eq!(requests(&agent), 5);
+    assert!(agent.asks_at().is_some(), "a new rest");
+}
+
+#[test]
+fn a_limit_met_unattended_books_no_resume() {
+    let hours = Duration::from_hours(5);
+    let limit = || {
+        ProviderError::Refused(crate::provider::Refusal {
+            resets_at: Some(jiff::Timestamp::now().checked_add(hours).unwrap()),
+            ..crate::provider::Refusal::for_test(Limit::Allowance, None)
+        })
+    };
+    let mut agent = full(Script::new().then(Reply::error(limit())));
+    let exchange = agent.ask_at_rest().unwrap().expect("worth asking");
+    let _ = agent.exchange(&exchange);
+    let booked = |agent: &Agent| {
+        let booked = agent
+            .address()
+            .inspect(|view| view.schedules().booked(RESUME_LABEL));
+        booked.unwrap().is_some()
+    };
+    assert!(!booked(&agent));
+    agent.body.nudges.attended();
+    agent.record_failure(&limit()).unwrap();
+    assert!(booked(&agent), "as it would for a person");
+}
+
+#[test]
+fn nobody_is_asked_without_a_cache_a_tool_or_a_need() {
+    let parent = trunk(false);
+    for mut agent in [trunk(true), chat_trunk(), parent.fresh_child().unwrap()] {
+        set_provider(&mut agent, scripted("claude-opus-5-6", Script::new()));
+        close_exchange(&mut agent, "one", "two");
+        agent.body.nudges.asked_at_rest = false;
+        assert!(agent.asks_at().is_none());
+    }
+    let mut unsaid = full(Script::new());
+    set_provider(&mut unsaid, scripted("glm-6", Script::new()));
+    assert!(unsaid.asks_at().is_none(), "no service says how long");
+
+    let mut small = full(Script::new());
+    small.body.log.rewind(1).unwrap();
+    close_exchange(&mut small, "one", "two");
+    small.seam().certify().unwrap();
+    assert!(small.ask_at_rest().unwrap().is_none(), "little to shorten");
+
+    let mut met = full(Script::new());
+    let _ = met.address().steer("I am back".into(), None).unwrap();
+    assert!(met.ask_at_rest().unwrap().is_none(), "somebody has come");
+}

@@ -11,6 +11,10 @@ const UNKNOWN_WINDOW: u64 = 128_000;
 /// The least room past the brink: a command's output, some 12K tokens, and a
 /// short answer.
 const BRINK_ROOM: u64 = 16_384;
+/// How long a cache is taken to live where its service does not say.
+pub(crate) const UNSAID_LIFE: Duration = Duration::from_mins(30);
+/// The most requests of an exchange that nobody asked for.
+pub(crate) const UNATTENDED_REQUESTS: u8 = 3;
 /// Turns between reminders, so one is seen and does not nag.
 const REMIND_EVERY: u64 = 5;
 /// Nudges at the brink before lines are copied: one may be missed.
@@ -48,6 +52,12 @@ impl Reading {
     pub(crate) fn brink(&self) -> u64 {
         self.window
             .saturating_sub((self.window / 20).max(BRINK_ROOM))
+    }
+
+    /// Whether a rest is worth shortening the context for: more than three
+    /// tenths of the window, waiting gists counted as shown.
+    pub(crate) fn worth_asking(&self) -> bool {
+        self.folded.unwrap_or(self.used) > self.window / 10 * 3
     }
 
     pub(crate) fn past_brink(&self) -> bool {
@@ -138,6 +148,15 @@ pub(crate) fn same_cache(one: &Selected, other: &Selected) -> bool {
 pub(crate) fn outlived(at: u64, now: u64, life: Duration) -> bool {
     now.checked_sub(at)
         .is_none_or(|elapsed| Duration::from_millis(elapsed) > life)
+}
+
+/// How long after `now` to ask an agent at rest for gists, its last request
+/// answered at `at`: once five twelfths of the cache's `life` have gone, so that
+/// a person who is quick finds every word, and there is time left to answer.
+/// `None` once the cache is gone.
+pub(crate) fn asks_in(at: u64, now: u64, life: Duration) -> Option<Duration> {
+    (!outlived(at, now, life))
+        .then(|| (life / 12 * 5).saturating_sub(Duration::from_millis(now - at)))
 }
 
 /// `812K`, or the number itself under a thousand.

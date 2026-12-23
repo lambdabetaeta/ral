@@ -3,9 +3,14 @@
 use super::super::Lease;
 use super::super::desk::Desk;
 use super::super::run::{Guard, State};
+use super::super::seam::rows_of;
 use super::queue::{grouped, waiting};
 use super::{Admission, AgentIdentity, AgentMailbox, Answers, Hand, RebindRequest, Unit};
-use crate::record::{AgentId, Cause, JobId, LocalControl, LocalRow, Mail, NonEmpty, Post, Sender};
+use crate::record::context::Context;
+use crate::record::{
+    AgentId, Authored, Cause, JobId, LocalControl, LocalRow, LocalTranscript, Mail, NonEmpty, Post,
+    Sender, Unavailable,
+};
 use ral_core::process::CancelCause;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -19,6 +24,8 @@ pub(crate) enum Next<'a> {
     /// A lent command or join.
     Hand(Hand<'a>),
     Rung,
+    /// Nobody came until the desk's `wake`.
+    Rested,
     Settled {
         stopped: bool,
         owes: bool,
@@ -38,6 +45,8 @@ enum Step {
     },
     /// A resting helper has spent its idle limit.
     Expire,
+    /// The desk's `wake` has come at rest.
+    Rested,
     /// The owner's last line is to be certified before it parks.
     Certify(u64),
     Park {
@@ -120,7 +129,18 @@ fn poll(state: &State, me: &AgentIdentity, desk: Option<&Desk>) -> Step {
             Answers::Parent { .. } => true,
         };
     let mut timeout = None;
+    let mut rested = false;
     match (mail.job(), &me.answers) {
+        // An exchange of exarch's own needs what any job does to open.
+        (None, &Answers::Human { admission, .. })
+            if idle
+                && desk.attached
+                && !state.held
+                && (admission == Admission::Free || desk.released) =>
+        {
+            timeout = (desk.wake).map(|at| at.saturating_duration_since(Instant::now()));
+            rested = timeout.is_some_and(|left| left.is_zero());
+        }
         (Some(job), _) if idle && !scheduled => {
             return Step::Settle {
                 job,
@@ -138,6 +158,8 @@ fn poll(state: &State, me: &AgentIdentity, desk: Option<&Desk>) -> Step {
     }
     if node.last > state.certified.commit {
         Step::Certify(node.last)
+    } else if rested {
+        Step::Rested
     } else {
         Step::Park {
             waiting_for_input: idle && !scheduled,
@@ -169,9 +191,7 @@ impl Guard<'_> {
             .expect("a live owner has its desk");
         desk.lent.extend(unit.posts());
         let exchange = matches!(unit, Unit::Input { .. }).then(|| Lease::under(&me.home));
-        desk.exchange = exchange.as_ref().map(Lease::node);
-        desk.active = true;
-        desk.waiting_for_input = false;
+        desk.begin(exchange.as_ref());
         exchange
     }
 }
@@ -212,6 +232,7 @@ impl AgentMailbox {
                     };
                 }
                 Step::Rung => return Next::Rung,
+                Step::Rested => return Next::Rested,
                 Step::Settle { job, stopped } => {
                     let settled = LocalRow::Control(LocalControl::JobSettled { job, stopped });
                     if guard
@@ -259,6 +280,41 @@ impl AgentMailbox {
                 }
             }
         }
+    }
+
+    /// When [`Next::Rested`] is to end a rest, if nothing else has.
+    pub(crate) fn wake_at(&self, at: Option<Instant>) {
+        if let Ok(mut guard) = self.run().lock()
+            && let Some(desk) = guard.desks.get_mut(&self.id())
+        {
+            desk.wake = at;
+        }
+    }
+
+    /// Open a job and an exchange of exarch's own with `rows`; `None` if the
+    /// rest has ended otherwise, or may not end yet.
+    pub(crate) fn open_own(
+        &self,
+        rows: NonEmpty<LocalTranscript>,
+        context: &mut Context,
+    ) -> Result<Option<Lease>, Unavailable> {
+        let me = &self.address().who;
+        let mut guard = self.run().lock()?;
+        if !matches!(poll(&guard, me, guard.desk(me.id).ok()), Step::Rested) {
+            return Ok(None);
+        }
+        let opened = NonEmpty::one(LocalControl::JobOpened);
+        let rows = rows_of(opened, rows.map(Authored::from));
+        let _ = guard.local(me.id, rows, Some(context), None)?;
+        let exchange = Lease::under(&me.home);
+        let desk = guard.desk_mut(me.id)?;
+        desk.wake = None;
+        desk.stopped = false;
+        desk.released = false;
+        desk.last_exchange = Some(Instant::now());
+        desk.begin(Some(&exchange));
+        drop(guard);
+        Ok(Some(exchange))
     }
 
     /// Lend every waiting item that does not rewrite the context.
