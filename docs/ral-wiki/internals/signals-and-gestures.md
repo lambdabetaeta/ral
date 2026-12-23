@@ -22,7 +22,7 @@ What each host does with an ambient cause:
 - **ral (REPL, batch):** one `ControlSender` per session hears every cause. A root cause becomes `Control::End(cause)`, which cancels the session scope; an interrupt becomes `Control::Strike(id, Interrupted)` for the dispatch in flight.
 - **exarch:** `signals::face` forwards an interrupt to every live root's current job and a root cause to the fleet's end, so every owner and dispatch observes the same cause.
 - **A wire engine** hears only its own process's shutdown; an interrupt is aimed by the front-end that sent the dispatch. A process hosting many engines, exarch or a test binary, therefore never has one signal reach them all.
-- **An idle Unix REPL** is woken after its root is cancelled: its forwarder calls `hear`, then ends the line editor's read, which returns through the session's normal cleanup. A user interrupt instead changes the logical prompt's epoch: the reader returns `Interrupted` and the frontend discards primary or continuation input at once, without ending the session ([[map/repl/frontend|frontend]]).
+- **An idle Unix REPL** hears causes in its frontends, apart from the session's forwarder; a read that a cause ends comes to `Read::Again`, and the session loop asks `session_ended`, which alone ends the session with the cause's status. The line editor's `Wake` hears root causes: rustyline's read is cut short only by a SIGINT, so it strikes the reading thread with one every 20 ms until the editor is dropped, while a read is registered, since a strike that falls before rustyline's handler, or between a redraw and the wait for a key, is lost. The minimal reader waits for its pipe from `forward_ambient` beside stdin, so every cause reaches it. A user interrupt changes the logical prompt's epoch: the minimal reader discards primary or continuation input at once, without ending the session ([[map/repl/frontend|frontend]]).
 
 ## Dispositions
 
@@ -45,7 +45,7 @@ What each host does with an ambient cause:
 **No disposition restarts a call it cuts.** Every disposition is installed without `SA_RESTART`, pinned by `no_disposition_restarts_a_syscall`. A signal lands on whichever thread does not block it, so any blocked call in the process may return `EINTR`, a child's exit included, and every blocked call ral makes retries it.
 
 - A poll slice retries against its slice's own deadline; a sliced read or write ends its slice unlanded; the reaper retries `waitpid`; a lent terminal's restoring `tcsetpgrp` and `tcsetattr` use `retry_on_intr`.
-- The minimal REPL reader relies on `EINTR` to hear a SIGINT at all.
+- rustyline relies on `EINTR` and its own handler to hear a SIGINT; the REPL unblocks it once, in `setup_signals`, for itself and its children.
 
 ## The escalation ladder
 
@@ -63,7 +63,7 @@ What each host does with an ambient cause:
 |---|---|---|
 | Ctrl-C | REPL, mid-evaluation, terminal not lent | SIGINT, `Interrupt`: `request_interrupt`, forwarded as `Strike(_, Interrupted)`; no ladder |
 | Ctrl-C | REPL, idle, line editor | read as a byte; abandons the partial buffer; nothing is sent |
-| Ctrl-C | REPL, idle minimal prompt | the tty drops the line and raises SIGINT; the changed prompt epoch wakes a fresh prompt and discards continuation input; no later dispatch is struck |
+| Ctrl-C | REPL, idle minimal prompt | the tty drops the line and raises SIGINT; the reader hears it on its pipe, discards continuation input and prompts afresh; no later dispatch is struck |
 | Ctrl-`\` | REPL, terminal not lent | SIGQUIT, `Abort`: `request_root_cancel(Aborted)`, forwarded as `End(Aborted)`; reaps the foreground and every worker, and the REPL loop exits |
 | Ctrl-C, Ctrl-`\`, hangup | any ral host, terminal lent to a command or pipeline | the tty signals the foreground group; a reported signal raises `Interrupted`, `Aborted` or `Terminated` on the run's node: the job stops, no `try` sees it, the session lives |
 | Ctrl-C | batch, `-c` | SIGINT, `Shutdown`: forwarded as `Strike(_, Interrupted)`, ladder +1 |

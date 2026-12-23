@@ -123,10 +123,14 @@ impl TerminalState {
         let _ = SEATED.set(self);
     }
 
-    /// Probe in the mode selected by `RAL_INTERACTIVE_MODE`.
+    /// Probe in the mode selected by `RAL_INTERACTIVE_MODE`; `TERM=dumb` makes
+    /// `Auto` `Minimal`.
     pub fn probe_from_env() -> (InteractiveMode, Self, Option<String>) {
         let raw = host::var("RAL_INTERACTIVE_MODE");
-        let (mode, warn) = InteractiveMode::parse(raw.as_deref());
+        let (mut mode, warn) = InteractiveMode::parse(raw.as_deref());
+        if mode == InteractiveMode::Auto && host::var("TERM").as_deref() == Some("dumb") {
+            mode = InteractiveMode::Minimal;
+        }
         (mode, Self::probe_with_mode(mode), warn)
     }
 

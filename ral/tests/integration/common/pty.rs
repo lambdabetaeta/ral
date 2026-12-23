@@ -80,6 +80,12 @@ impl PtySession {
         self.child.id().cast_signed()
     }
 
+    /// Close the terminal, as a closed window does.
+    pub fn hang_up(&mut self) {
+        self.master = File::open("/dev/null").expect("open /dev/null");
+        self.slave = None;
+    }
+
     pub fn signal(&self, signal: i32) {
         assert_eq!(unsafe { libc::kill(self.pid(), signal) }, 0);
     }

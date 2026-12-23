@@ -4,6 +4,7 @@
 
 mod above;
 mod editor;
+mod ending;
 mod fzf;
 mod hidden;
 mod lifecycle;

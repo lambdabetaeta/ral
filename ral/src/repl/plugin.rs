@@ -10,8 +10,7 @@
 //! - [`EditorHooks`] — prev-buffer change-detection state, the most recent
 //!   hook outputs (ghost text, highlights), and the keymap.  Touched by
 //!   Hinter/Highlighter callbacks.
-//! - [`Keybindings`] — pending keybinding flagged by rustyline's event
-//!   handler and the buffer stack populated by `_ed-push`.
+//! - [`Keybindings`] — the stack of buffers to edit on.
 //! - [`DeferredDiagnostics`] — a key handler's faults, buffered for later
 //!   flushing past line-erase escapes.
 //!
@@ -65,12 +64,10 @@ pub(super) struct EditorHooks {
     keymap: Keymap,
 }
 
-/// Keybinding-side state.  `pending` is the keybinding rustyline flagged
-/// inside its event handler; the REPL drains it after readline returns.
-/// `buffers` is the stack populated by `_ed-push`.
+/// Keybinding-side state.  `buffers` is the stack of what the next reads edit,
+/// pushed by `_ed-push` and by a key that leaves a line to edit on.
 #[derive(Default)]
 pub(super) struct Keybindings {
-    pub(super) pending: Option<PendingKeybinding>,
     pub(super) buffers: Vec<EditBuffer>,
 }
 
@@ -136,13 +133,6 @@ pub(crate) fn flush_pending_messages(runtime: &Arc<Mutex<PluginRuntime>>) {
     for m in msgs {
         errln!("{m}");
     }
-}
-
-/// Drain one entry from the plugin buffer stack (`_ed-push`).  Both editor
-/// backends pop a pushed buffer when the session hands them no pending one,
-/// so the pop lives here rather than being duplicated per frontend.
-pub(super) fn pop_buffer_stack(runtime: &Arc<Mutex<PluginRuntime>>) -> Option<EditBuffer> {
-    lock(runtime).keybindings.buffers.pop()
 }
 
 /// Format the circuit-breaker's disable notice: `plugin '<name>': hook

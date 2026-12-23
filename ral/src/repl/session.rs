@@ -2,8 +2,8 @@
 //!
 //! [`Session`] owns the long-lived state of an interactive shell — the
 //! engine's transport, the REPL [`Host`](super::host::ReplHost), the
-//! line-editing [`Frontend`], any pending buffer queued for re-edit, and the
-//! exit code that will be returned to the OS. It holds no `Shell`.
+//! line-editing [`Frontend`], and the exit code that will be returned to the
+//! OS. It holds no `Shell`.
 //!
 //! Process setup (signals, terminal claim, panic hook) and frontend
 //! construction live in the [`boot`] submodule; this file holds the state
@@ -19,7 +19,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use super::exec::{Step, step};
-use super::frontend::{EditBuffer, Frontend, Read};
+use super::frontend::{Frontend, Read};
 use super::host::{Outcome, ReplHost, hook_run, teardown_notice};
 use super::plugin::flush_pending_messages;
 use super::prompt::{render as render_prompt, write_terminal_title};
@@ -44,18 +44,12 @@ pub(super) struct Session {
     transport: Arc<IdentityTransport>,
     /// The process's signals, heard as the engine's `Control`.
     _signals: ral_core::process::AmbientForward,
-    #[cfg(unix)]
-    input: super::frontend::Input,
     host: Arc<ReplHost>,
     theme: OutputTheme,
     /// Whether the rc registered a `prompt` hook.
     rc_prompt: bool,
     frontend: Box<dyn Frontend>,
     terminal: TerminalState,
-    /// Buffer the previous `read` asked us to re-feed (a plugin keybinding
-    /// handler that returned [`Read::Edit`]).  The frontend may still drain
-    /// its own internal stack when this is `None`.
-    pending: Option<EditBuffer>,
     /// Exit status to return when the loop ends.  Set by `exit` inside
     /// the evaluator; otherwise stays 0 on a clean EOF.
     exit_code: u8,
@@ -87,20 +81,6 @@ impl Session {
                 ExitCode::from(2)
             })?,
         );
-        #[cfg(unix)]
-        let input = super::frontend::Input::default();
-        #[cfg(unix)]
-        let signals = {
-            let control = transport.control().clone();
-            let input = input.shutdown();
-            ral_core::process::forward_ambient(move |ambient| {
-                control.hear(ambient);
-                if matches!(ambient, ral_core::process::Ambient::Root(_)) {
-                    input.end();
-                }
-            })
-        };
-        #[cfg(windows)]
         let signals = transport.control().forward_signals();
         let host = ReplHost::new(Arc::default());
         transport.set_deferred_sink(host.clone());
@@ -140,14 +120,11 @@ impl Session {
         Ok(Self {
             transport,
             _signals: signals,
-            #[cfg(unix)]
-            input,
             host,
             theme: settings.theme,
             rc_prompt: settings.prompt,
             frontend,
             terminal,
-            pending: None,
             exit_code: 0,
             _claim: claim,
         })
@@ -185,13 +162,7 @@ impl Session {
         self.host.announce_settled(t);
         let prompt = render_prompt(t, &self.host, self.rc_prompt);
 
-        let read = self.frontend.read(
-            t,
-            &prompt,
-            self.pending.take(),
-            #[cfg(unix)]
-            &mut self.input,
-        );
+        let read = self.frontend.read(&prompt);
         // The one boundary at which deferred plugin diagnostics land: the
         // editor has already erased whatever it drew.
         flush_pending_messages(&self.host.runtime);
@@ -211,11 +182,7 @@ impl Session {
                 }
                 self.eval(trimmed)
             }
-            Read::Edit(buf) => {
-                self.pending = Some(buf);
-                Flow::Continue
-            }
-            Read::Interrupt => Flow::Continue,
+            Read::Again => Flow::Continue,
             Read::End(code) => {
                 self.exit_code = code;
                 Flow::Break

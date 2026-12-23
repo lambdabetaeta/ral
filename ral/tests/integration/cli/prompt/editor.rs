@@ -1,9 +1,10 @@
 //! The external editor handoff on a pty: a key edits the line without
 //! submitting it, and the terminal modes survive every way the editor can exit.
 
-use super::{WAIT, paste, prompt};
+use super::{WAIT, paste, prompt, session_with};
 use crate::common::pty::PtySession;
 use crate::common::{executable, ral_command};
+use ral_core::test_helper::rc_source;
 use rustix::termios::SpecialCodeIndex;
 
 /// An editor's part: to write another draft where it was told to wait.
@@ -87,4 +88,20 @@ fn a_failed_or_interrupted_edit_keeps_the_draft() {
     editor_handoff("\x07", &failed, false, "typed");
     let blocked = format!("{DRAFT}\n{CHANGE_MODES}\nprintf CHANGED; exec sleep 60");
     editor_handoff("\x07", &blocked, true, "typed");
+}
+
+#[test]
+fn the_newline_an_editor_ends_its_file_with_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let editor = dir.path().join("editor");
+    executable(&editor, "#!/bin/sh\nprintf 'echo edited\\n' > \"$1\"\n");
+    let rc = rc_source(&[("prompt", "`set { 'P> ' }")]);
+    let env = [("VISUAL", editor.to_str().unwrap())];
+    let mut session = session_with(&dir, 80, &rc, &env);
+    session.send([7]);
+    prompt(&mut session, 2);
+    session.send(" > out\r");
+    prompt(&mut session, 3);
+    let out = std::fs::read_to_string(dir.path().join("out")).unwrap();
+    assert_eq!(out, "edited\n", "{:?}", session.text());
 }

@@ -5067,9 +5067,10 @@ The `ral` executable provides two interactive frontends:
 | `minimal` | Canonical standard-input reads and a `> ` continuation prompt; no raw mode, completion, editor keybindings, ghost text, or highlighting. |
 | `readline` | The default full editor, with history, completion, vi or Emacs editing, plugin keybindings, ghost text, and highlighting. |
 
-Terminal capability is stronger than preference. A dumb terminal, or
-`RAL_INTERACTIVE_MODE=minimal`, forces the minimal surface even when another
-surface was requested.
+Terminal capability is stronger than preference. A dumb terminal
+(`TERM=dumb`, unless `RAL_INTERACTIVE_MODE=full`), `RAL_INTERACTIVE_MODE=minimal`,
+or a standard input or output that is not a terminal forces the minimal surface
+even when another surface was requested. A dumb terminal is sent no title.
 
 The full frontends complete variables, command-position names, and paths.
 Variable candidates come from live non-private bindings. Command candidates

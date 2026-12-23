@@ -62,6 +62,7 @@ pub(super) fn setup_signals() -> std::io::Result<TerminalClaim> {
         // commands, and a cancel of the foreground scope — whence the
         // pipeline's own teardown — during a run.
         install(libc::SIGINT, Disposition::Interrupt)?;
+        unblock_interrupt()?;
         // Ctrl-\ ends the session scope — the reap-everything gesture.
         install(libc::SIGQUIT, Disposition::Abort)?;
         install(libc::SIGTERM, Disposition::Shutdown)?;
@@ -77,6 +78,23 @@ pub(super) fn setup_signals() -> std::io::Result<TerminalClaim> {
     {
         ral_core::process::install_interrupt_handler();
         Ok(TerminalClaim::default())
+    }
+}
+
+/// Hear SIGINT though the parent blocked it: every thread and child takes this
+/// thread's mask.
+#[cfg(unix)]
+fn unblock_interrupt() -> std::io::Result<()> {
+    // SAFETY: `set` is initialised by `sigemptyset` before it is read.
+    let error = unsafe {
+        let mut set = std::mem::zeroed();
+        libc::sigemptyset(&raw mut set);
+        libc::sigaddset(&raw mut set, libc::SIGINT);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const set, std::ptr::null_mut())
+    };
+    match error {
+        0 => Ok(()),
+        error => Err(std::io::Error::from_raw_os_error(error)),
     }
 }
 
@@ -244,9 +262,9 @@ pub(super) fn open_history() -> History {
 /// whose `surface` the caller has already overridden with the `--surface`
 /// flag, if given.
 ///
-/// The capability gate comes first: a terminal resolved to
-/// [`InteractiveMode::Minimal`] — a dumb terminal or
-/// `RAL_INTERACTIVE_MODE=minimal` — can only do the canonical-stdin editor,
+/// The capability gate comes first: unless stdin and stdout are terminals, and
+/// the mode is not [`InteractiveMode::Minimal`] — a dumb terminal or
+/// `RAL_INTERACTIVE_MODE=minimal` — only the canonical-stdin reader will do,
 /// whatever surface was asked for.  Otherwise the surface preference decides.
 pub(super) fn create_frontend(
     interactive_mode: InteractiveMode,
@@ -255,7 +273,10 @@ pub(super) fn create_frontend(
     host: Arc<ReplHost>,
     terminal: TerminalState,
 ) -> Box<dyn Frontend> {
-    if !matches!(interactive_mode, InteractiveMode::Minimal)
+    use std::io::IsTerminal as _;
+    if std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal()
+        && !matches!(interactive_mode, InteractiveMode::Minimal)
         && matches!(settings.surface, Surface::Readline)
     {
         let bell = if settings.bell {

@@ -7,20 +7,21 @@
 
 use std::sync::{Arc, Mutex};
 
+use ral_core::sync::LockExt as _;
 use rustyline::history::MemHistory;
 use rustyline::{
-    Cmd, ConditionalEventHandler, Editor, Event, EventContext, InputMode, KeyCode, KeyEvent,
-    Modifiers, Movement, RepeatCount,
+    Cmd, ConditionalEventHandler, Editor, Event, EventContext, EventHandler, InputMode, KeyCode,
+    KeyEvent, Modifiers, Movement, RepeatCount,
 };
 
-use crate::protocol::keys::{KeyChord, KeyName};
+use crate::protocol::keys::{FRONTEND_KEYS, FrontendKeyAction, KeyChord, KeyName};
 use crate::repl::complete::RalHelper;
 use crate::repl::plugin::{PendingKeybinding, PluginRuntime, lock};
 
 /// Ctrl-D: EOF on an empty line; delete-char otherwise.
 /// Overrides rustyline's Vi-mode default of submitting the line, matching
 /// the bash/zsh convention in every edit mode.
-pub(super) struct CtrlDHandler;
+struct CtrlDHandler;
 
 impl ConditionalEventHandler for CtrlDHandler {
     fn handle(
@@ -42,6 +43,24 @@ impl ConditionalEventHandler for CtrlDHandler {
     }
 }
 
+/// A key that ends the read, for [`super::RustylineFrontend`] to answer.
+pub(super) enum Pressed {
+    Plugin(PendingKeybinding),
+    /// `cursor` in bytes.
+    ExternalEditor {
+        cursor: usize,
+    },
+}
+
+struct ExternalEditorKey(Arc<Mutex<Option<Pressed>>>);
+
+impl ConditionalEventHandler for ExternalEditorKey {
+    fn handle(&self, _: &Event, _: RepeatCount, _: bool, ctx: &EventContext) -> Option<Cmd> {
+        *self.0.lock_ignore_poison() = Some(Pressed::ExternalEditor { cursor: ctx.pos() });
+        Some(Cmd::AcceptLine)
+    }
+}
+
 /// The one rustyline handler per distinct bound sequence.  It consults the
 /// router, so several entries on one sequence resolve in table order; `None`,
 /// when no entry claims the key, runs rustyline's own action for it.
@@ -50,6 +69,7 @@ impl ConditionalEventHandler for CtrlDHandler {
 struct RouterKeyHandler {
     runtime: Arc<Mutex<PluginRuntime>>,
     chords: Vec<KeyChord>,
+    pressed: Arc<Mutex<Option<Pressed>>>,
 }
 
 impl ConditionalEventHandler for RouterKeyHandler {
@@ -60,7 +80,7 @@ impl ConditionalEventHandler for RouterKeyHandler {
         _positive: bool,
         ctx: &EventContext,
     ) -> Option<Cmd> {
-        let mut rt = lock(&self.runtime);
+        let rt = lock(&self.runtime);
         let entry = rt.router.resolve(&self.chords, ctx.line(), ctx.pos())?;
         let pending = PendingKeybinding {
             plugin: entry.plugin.clone(),
@@ -73,15 +93,15 @@ impl ConditionalEventHandler for RouterKeyHandler {
                 InputMode::Replace => "replace",
             },
         };
-        rt.keybindings.pending = Some(pending);
         drop(rt);
+        *self.pressed.lock_ignore_poison() = Some(Pressed::Plugin(pending));
         Some(Cmd::AcceptLine)
     }
 }
 
 /// The rustyline event for a chord sequence, as both the plugins' keys and the
 /// frontend's own keys bind it.
-pub(super) fn key_seq(chords: &[KeyChord]) -> Event {
+fn key_seq(chords: &[KeyChord]) -> Event {
     Event::KeySeq(chords.iter().copied().map(chord_to_key_event).collect())
 }
 
@@ -113,25 +133,38 @@ fn chord_to_key_event(chord: KeyChord) -> KeyEvent {
     KeyEvent(code, mods)
 }
 
-/// Bind the plugins' keys with rustyline.
+/// Bind Ctrl-D, the plugins' keys and then the frontend's own.
 ///
-/// rustyline owns its binding table but the router owns precedence, so
-/// registration is one [`RouterKeyHandler`] per distinct bound sequence, as
-/// `Event::KeySeq`.
-pub(super) fn bind_plugin_keys(
-    runtime: &Arc<Mutex<PluginRuntime>>,
+/// rustyline owns its binding table but the router owns precedence, so a
+/// sequence that plugins bind has one [`RouterKeyHandler`].
+pub(super) fn bind(
     rl: &mut Editor<RalHelper, MemHistory>,
+    runtime: &Arc<Mutex<PluginRuntime>>,
+    pressed: &Arc<Mutex<Option<Pressed>>>,
 ) {
-    let keys = lock(runtime).router.bound_keys();
-    for chords in keys {
+    rl.bind_sequence(KeyEvent::ctrl('d'), conditional(CtrlDHandler));
+    let bound = lock(runtime).router.bound_keys();
+    for chords in bound {
         rl.bind_sequence(
             key_seq(&chords),
-            rustyline::EventHandler::Conditional(Box::new(RouterKeyHandler {
+            conditional(RouterKeyHandler {
                 runtime: runtime.clone(),
                 chords,
-            })),
+                pressed: pressed.clone(),
+            }),
         );
     }
+    for (chords, action) in FRONTEND_KEYS {
+        let handler = match action {
+            FrontendKeyAction::Newline => EventHandler::Simple(Cmd::Newline),
+            FrontendKeyAction::ExternalEditor => conditional(ExternalEditorKey(pressed.clone())),
+        };
+        rl.bind_sequence(key_seq(chords), handler);
+    }
+}
+
+fn conditional(handler: impl ConditionalEventHandler + 'static) -> EventHandler {
+    EventHandler::Conditional(Box::new(handler))
 }
 
 #[cfg(test)]

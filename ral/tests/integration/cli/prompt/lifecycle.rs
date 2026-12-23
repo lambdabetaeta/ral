@@ -162,6 +162,23 @@ fn plugin_reedit_erases_the_old_drawing_but_not_previous_output() {
     }
 }
 
+#[test]
+fn a_key_that_sets_and_accepts_a_line_shows_the_line_that_runs() {
+    let dir = TempDir::new().unwrap();
+    let plugin = "[[name: p, handlers: [:], hooks: [], keybindings: [[key: 'ctrl-t', \
+                  guard: `always, handler: { |_| \
+                  _ed-set [text: `set 'echo ran', cursor: `set 8]; _ed-accept }]]]]";
+    let rc = rc_source(&[("prompt", "`set { 'P> ' }"), ("plugins", plugin)]);
+    let mut session = session(&dir, 80, &rc);
+    paste(&mut session, "echo typed");
+    session.send([20]);
+    prompt(&mut session, 2);
+    let shown = session.wait_until(WAIT, |text| {
+        Screen::read(text, 80).lines() == ["P> echo ran", "ran", "P>"]
+    });
+    assert!(shown, "{:?}", session.text());
+}
+
 /// Draft `first`, `key` it and draft `second`: both lines stay on the screen
 /// and unrun until an Enter runs them; return what they wrote to `out`.
 fn drafted_over_two_lines(first: &str, key: u8, second: &str) -> String {

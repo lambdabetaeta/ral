@@ -1,91 +1,55 @@
-//! Line-editing frontends.
-//!
-//! The [`Frontend`] trait exposes one read method that returns typed
-//! [`Read`] events; the REPL session never sees keybindings, plugin
-//! messages, escape sequences, or the internal buffer stack — each
-//! backend owns those concerns itself.
-//!
-//! Two implementations live in submodules:
-//! - [`minimal::MinimalFrontend`] — canonical-stdin fallback for dumb
-//!   terminals and `RAL_INTERACTIVE_MODE=minimal`.  No raw mode, no
-//!   plugin features.
-//! - [`rustyline::RustylineFrontend`] — full editor with completion,
-//!   plugin keybindings, ghost text, and highlights.
-//!
-//! Every frontend reads the engine only through the transport — probes, and
-//! hook dispatches — never a `Shell`.
+//! Where a line comes from: rustyline on a terminal it can drive, and the
+//! terminal's own line mode elsewhere.
 
-#[cfg(unix)]
-mod input;
 mod minimal;
 mod rustyline;
 
-#[cfg(unix)]
-pub(super) use input::Input;
-
+pub(super) use self::rustyline::RustylineFrontend;
 pub(super) use minimal::MinimalFrontend;
-pub(super) use rustyline::RustylineFrontend;
 
-use ral_core::carrier::Transport;
 use ral_core::io::terminal;
+use std::io;
 
 use super::prompt::PromptText;
 
-// ── Event types ───────────────────────────────────────────────────────────
-
-/// Buffer state to pre-fill the editor with on the next [`Frontend::read`].
-///
-/// `cursor` is a **character** offset into `text` — matching the units
-/// [`crate::repl::plugin::editor::EditorState`] uses on the plugin surface.  The
-/// frontend converts to a byte offset at the rustyline boundary;
-/// out-of-range values are clamped.
+/// A buffer to edit; `cursor` counts characters, and is clamped at the
+/// rustyline boundary.
 #[derive(Clone, Debug, Default)]
 pub(super) struct EditBuffer {
     pub(super) text: String,
     pub(super) cursor: usize,
 }
 
-/// What [`Frontend::read`] returns to the session loop.
-///
-/// `Line` is a complete logical input ready to evaluate; the frontend
-/// has already handled any plugin keybinding that accepted.  `Edit` is
-/// a buffer the session should re-feed to the next `read` call (a plugin
-/// keybinding handler asked to re-edit, or `_ed-push` queued a buffer).
-/// `Interrupt` discards the whole pending input and re-prompts (Ctrl-C, or
-/// input that is not UTF-8); `End` ends the session with that exit status
-/// (0 on Ctrl-D at an empty prompt, 1 on a read error).
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) enum Read {
     Line(String),
-    Edit(EditBuffer),
-    Interrupt,
+    /// Prompt again: Ctrl-C, input that is not UTF-8, or a key that ran a hook.
+    Again,
+    /// The session ends with this status.
     End(u8),
 }
 
-// ── Trait ─────────────────────────────────────────────────────────────────
-
 pub(super) trait Frontend {
-    /// Read one logical input from the user.
-    ///
-    /// `pending` is the buffer state the session received as a previous
-    /// [`Read::Edit`] (and now wants to re-feed) — when `None`, the
-    /// frontend may still draw initial state from its own internal queue
-    /// (e.g. `_ed-push`).  The frontend is responsible for plugin sync,
-    /// keybinding dispatch and line-erase escapes before returning; the session
-    /// flushes deferred plugin diagnostics afterwards.
-    fn read(
-        &mut self,
-        engine: &dyn Transport,
-        prompt: &PromptText,
-        pending: Option<EditBuffer>,
-        #[cfg(unix)] input: &mut Input,
-    ) -> Read;
+    fn read(&mut self, prompt: &PromptText) -> Read;
 }
 
-/// Report input that is not UTF-8 text: the frontend drops it and prompts
-/// again, as after an interrupt. The decoder's error names the offending offset.
-fn report_invalid_utf8(error: &std::io::Error) {
-    terminal::cmd_error(
-        "ral",
-        &format!("input is not valid UTF-8 and was discarded: {error}"),
-    );
+/// What a failed read comes to.
+fn failed(error: &io::Error) -> Read {
+    match error.kind() {
+        io::ErrorKind::Interrupted => Read::Again,
+        io::ErrorKind::InvalidData => {
+            terminal::cmd_error(
+                "ral",
+                &format!("input is not valid UTF-8 and was discarded: {error}"),
+            );
+            Read::Again
+        }
+        // The terminal has gone: the status of a SIGHUP, whichever is heard first.
+        #[cfg(unix)]
+        _ if error.raw_os_error() == Some(libc::EIO) => Read::End(143),
+        _ => {
+            terminal::cmd_error("ral", &error.to_string());
+            Read::End(1)
+        }
+    }
 }
