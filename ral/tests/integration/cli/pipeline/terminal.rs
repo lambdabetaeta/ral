@@ -3,7 +3,7 @@
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
-use super::{probe, tagged};
+use super::{probe, report, tagged};
 use crate::common::pty::PtySession;
 use crate::common::{mkfifo, output, ral_command};
 use std::io::Write;
@@ -27,14 +27,19 @@ fn prompted_again(session: &mut PtySession) -> bool {
 }
 
 #[test]
-fn a_foreground_pipeline_owns_the_terminal_before_its_stages_run() {
-    let mut session = PtySession::spawn();
-    session.send_line(&format!("printf \"\" | {}", probe("post")));
-    let returned = prompted_again(&mut session);
-    let text = session.finish();
-    assert!(returned, "{text}");
-    let pgid = tagged(&text, "pgid:post").expect("the stage reports its group");
-    assert_eq!(tagged(&text, "tcpgrp:post"), Some(pgid), "{text}");
+fn a_foreground_job_owns_the_terminal_before_its_program_runs() {
+    for job in [
+        format!("printf \"\" | {}", probe("post")),
+        format!("sh -c '{}'", report("post")),
+    ] {
+        let mut session = PtySession::spawn();
+        session.send_line(&job);
+        let returned = prompted_again(&mut session);
+        let text = session.finish();
+        assert!(returned, "{text}");
+        let pgid = tagged(&text, "pgid:post").expect("the program reports its group");
+        assert_eq!(tagged(&text, "tcpgrp:post"), Some(pgid), "{text}");
+    }
 }
 
 /// The key pressed on a lent terminal is the run's: `attempt` cannot swallow
@@ -73,7 +78,8 @@ fn a_key_on_a_lent_terminal_stops_the_line_and_not_the_shell() {
     }
 }
 
-/// A command that catches the key and carries on has handled it.
+/// A command that catches the key and carries on has handled it, however soon
+/// after its first word the key comes.
 #[test]
 fn a_key_the_lent_command_handles_does_not_stop_the_line() {
     let mut session = PtySession::spawn();
@@ -81,7 +87,6 @@ fn a_key_the_lent_command_handles_does_not_stop_the_line() {
         "sh -c #'trap \"echo caught$((6*7))\" INT; echo set$((6*7)); read x; echo alive$((6*7))'#; echo $[1234*2]",
     );
     assert!(session.wait_until(WAIT, |t| t.contains("set42")));
-    session.wait_for_lent_terminal(WAIT);
     session.send([CTRL_C]);
     let caught = session.wait_until(WAIT, |t| t.contains("caught42"));
     // The key ends a `read` it finds waiting; one it preceded wants a line.

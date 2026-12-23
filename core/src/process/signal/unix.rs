@@ -106,6 +106,8 @@ extern "C" fn shutdown(sig: libc::c_int) {
     asked.raise();
 }
 
+extern "C" fn absorb(_: libc::c_int) {}
+
 fn asked(sig: libc::c_int) -> Ambient {
     terminal_request(sig).unwrap_or(Ambient::Root(RootCause::Terminated))
 }
@@ -156,13 +158,15 @@ fn was_inherited_ignored(sig: libc::c_int) -> bool {
 
 /// Restore dispositions overridden by ral in the post-fork `pre_exec` hook.
 /// Preserve inherited `SIG_IGN` for managed signals; reset the others and
-/// SIGPIPE to `SIG_DFL`.
+/// SIGPIPE to `SIG_DFL`. A child stopped before `execve` would leave ral
+/// waiting for the spawn, so until then a handler absorbs SIGTSTP; `execve`
+/// resets it.
 pub(crate) fn reset_child_signals() {
     for &sig in MANAGED_SIGNALS {
-        let target = if was_inherited_ignored(sig) {
-            libc::SIG_IGN
-        } else {
-            libc::SIG_DFL
+        let target = match sig {
+            _ if was_inherited_ignored(sig) => libc::SIG_IGN,
+            libc::SIGTSTP => absorb as *const () as libc::sighandler_t,
+            _ => libc::SIG_DFL,
         };
         let _ = set(sig, target);
     }

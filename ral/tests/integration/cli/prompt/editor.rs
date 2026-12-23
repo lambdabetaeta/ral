@@ -35,7 +35,8 @@ fn editor_handoff(keys: &str, program: &str, interrupted: bool, wins: &str) {
     paste(&mut session, "^touch typed");
     session.send(keys);
     if interrupted {
-        assert!(session.wait_until(WAIT, |text| text.contains("CHANGED")));
+        let changed = session.wait_until(WAIT, |text| text.contains("CHANGED"));
+        assert!(changed, "{}", session.text());
         assert_ne!(session.termios().output_modes, before.output_modes);
         session.send([0x1d]);
     }
@@ -70,8 +71,8 @@ fn a_successful_edit_replaces_the_draft_without_submitting_it() {
     }
 }
 
-/// An editor ignoring SIGTTOU may change the modes before it is lent the
-/// terminal: a race, run a few times.
+/// An editor ignoring SIGTTOU could change the modes in the background: were it
+/// lent the terminal only after it started, a race, run a few times.
 #[test]
 fn rapid_editor_ignoring_sigttou_restores_pre_spawn_modes() {
     for _ in 0..4 {

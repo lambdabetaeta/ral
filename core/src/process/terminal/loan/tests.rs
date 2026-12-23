@@ -33,7 +33,7 @@ fn reclaim_reports_the_final_terminal_signal() {
             for last in [None, Some(interrupt())] {
                 let home = SessionScope::default().child();
                 let stand_in = tempfile::tempfile().expect("a stand-in");
-                let terminal = capture_terminal(stand_in, &home).assumed();
+                let terminal = capture_terminal(stand_in, &home).lent();
                 assert!(matches!(terminal.0, RestoreTerminal::Foreground { .. }));
                 assert_eq!(terminal.reported_cause(), None);
                 assert_eq!(home.cause(), None);

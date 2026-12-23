@@ -16,7 +16,7 @@ impl Step {
         let rc = unsafe {
             match self {
                 Self::Inherit => 0,
-                Self::NewLeader => libc::setpgid(0, 0),
+                Self::NewLeader | Self::Foreground(_) => libc::setpgid(0, 0),
                 Self::NewSession => libc::setsid(),
                 Self::Join(group) => libc::setpgid(0, group.as_raw()),
             }
@@ -110,6 +110,10 @@ where
         PrepareStep::ReadinessMark,
         PrepareSubject::Child,
     ));
+    let handover = evidence.check(Context::Prepare(
+        PrepareStep::TerminalHandover,
+        PrepareSubject::Child,
+    ));
     let placed = step.clone();
     // SAFETY: async-signal-safe throughout; the closure owns `mark`, so the
     // fd it writes is open for as long as `cmd` lives.
@@ -117,6 +121,10 @@ where
         cmd.pre_exec(move || {
             group.run(placed.apply())?;
             reset_child_signals();
+            // After the reset: a key from here on is the program's, not a ral handler's.
+            if let Step::Foreground(terminal) = &placed {
+                handover.run(crate::process::terminal::claim(terminal))?;
+            }
             after()?;
             let byte = 0u8;
             if libc::write(mark.as_raw_fd(), (&raw const byte).cast(), 1) == -1 {
@@ -130,7 +138,7 @@ where
     // policy, and a failure here is the benign post-`execve` `EACCES` race, or
     // its `pre_exec` failed and the spawn above already returned that error.
     match step {
-        Step::NewLeader => {
+        Step::NewLeader | Step::Foreground(_) => {
             let pid = Pid::from_child(&child);
             let _ = rustix::process::setpgid(Some(pid), Some(pid));
         }
@@ -330,6 +338,59 @@ mod tests {
             matches!(&err, SpawnError::Exec(e) if e.kind() == std::io::ErrorKind::NotFound),
             "{err:?}"
         );
+    }
+
+    /// The child holds the terminal once it is spawned, by no act of ral's.
+    #[test]
+    fn a_foreground_leader_takes_the_terminal_itself() {
+        use crate::test_helper::terminal::{self, Mode};
+        terminal::isolated(
+            "process::group::unix::tests::a_foreground_leader_takes_the_terminal_itself",
+            Mode::Controlling,
+            |pty| {
+                let step = Step::Foreground(std::sync::Arc::new(
+                    crate::io::terminal::ControllingTerminal {
+                        input: pty.slave().try_clone().unwrap(),
+                        output: pty.slave().try_clone().unwrap(),
+                    },
+                ));
+                let mut sleep = std::process::Command::new("sleep");
+                let mut child = spawn_with_pgid(sleep.arg("30"), &step).expect("leader");
+                let foreground = rustix::termios::tcgetpgrp(pty.slave());
+                let _ = child.kill();
+                let _ = child.wait();
+                assert_eq!(foreground, Ok(rustix::process::Pid::from_child(&child)));
+            },
+        );
+    }
+
+    /// Ctrl-Z between the claim and `execve` neither stops the spawn nor
+    /// reaches the program's disposition.
+    #[test]
+    fn a_child_is_not_stopped_before_its_program_runs() {
+        crate::isolated!(a_child_is_not_stopped_before_its_program_runs, || {
+            let mut sh = std::process::Command::new("/bin/sh");
+            sh.args(["-c", "kill -TSTP $$; exit 7"]);
+            let mut evidence = crate::process::launch::setup::Evidence::new().unwrap();
+            let mut child =
+                super::spawn_with_pgid_after(&mut sh, &Step::NewLeader, &mut evidence, || {
+                    // SAFETY: async-signal-safe.
+                    unsafe { libc::raise(libc::SIGTSTP) };
+                    Ok(())
+                })
+                .expect("the spawn is not held up");
+            let mut status = 0;
+            let pid = child.id().cast_signed();
+            // SAFETY: our own unreaped child.
+            unsafe { libc::waitpid(pid, &raw mut status, libc::WUNTRACED) };
+            let stopped = libc::WIFSTOPPED(status);
+            let _ = child.kill();
+            let _ = child.wait();
+            assert!(
+                stopped,
+                "the program's own SIGTSTP is at its default: {status}"
+            );
+        });
     }
 
     /// The platform applies the requested step before returning the child.

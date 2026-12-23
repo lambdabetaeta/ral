@@ -4,17 +4,21 @@ use std::io;
 
 use super::keys::TerminalCancellation;
 use super::lease::TerminalPermit;
+#[cfg(unix)]
+use crate::io::terminal::ControllingTerminal;
 use crate::process::cancel::{CancelCause, ScopeNode};
 use crate::process::{LeaderGroup, Signal};
 
 #[cfg(unix)]
 #[path = "loan/unix.rs"]
 mod sys;
+#[cfg(unix)]
+pub(in crate::process) use sys::claim;
 #[cfg(windows)]
 #[path = "loan/windows.rs"]
 mod sys;
 
-/// State captured before spawn: even a background child can change modes.
+/// State captured before spawn: the child may hold the terminal at once.
 #[derive(Debug)]
 pub(crate) struct TerminalSnapshot {
     saved: sys::Saved,
@@ -33,7 +37,7 @@ impl TerminalSnapshot {
     /// Refusal retains state until any mode-changing child is torn down.
     pub(crate) fn lend(self, leader: LeaderGroup<'_>) -> Result<TerminalGuard, (Self, io::Error)> {
         match self.saved.hand_over(leader) {
-            Ok(()) => Ok(self.into_lent()),
+            Ok(()) => Ok(self.lent()),
             Err(error) => Err((self, error)),
         }
     }
@@ -44,13 +48,14 @@ impl TerminalSnapshot {
         TerminalGuard(RestoreTerminal::Modes(self.saved))
     }
 
-    /// Simulate a successful foreground transfer in tests.
-    #[cfg(test)]
-    pub(crate) fn assumed(self) -> TerminalGuard {
-        self.into_lent()
+    /// The terminal a child takes for its own group.
+    #[cfg(unix)]
+    pub(in crate::process) fn terminal(&self) -> std::sync::Arc<ControllingTerminal> {
+        self.saved.terminal()
     }
 
-    fn into_lent(self) -> TerminalGuard {
+    /// The foreground is the child's already.
+    pub(crate) fn lent(self) -> TerminalGuard {
         TerminalGuard(RestoreTerminal::Foreground {
             cancellation: TerminalCancellation::new(self.home),
             saved: self.saved,

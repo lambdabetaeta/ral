@@ -40,11 +40,11 @@ A fourth place that raises is a defect. A lone command, a direct pipeline stage 
 
 ### The terminal handoff
 
-**The terminal is lent after the exec, to a group whose leader is ral's unreaped child** ([[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]]).
+**The terminal is lent to a group whose leader is ral's unreaped child, and before that child's program runs** ([[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]]).
 
 - The owner decision (`Shell::group_owner`) gathers stage membership or the session's permit once. `Placement::command` turns it into `Join`, `Tenant`, `Inherit` or `NewSession`, and `Placement::input` fixes whether terminal stdin is readable before the source is wired.
-- A permit is captured before the spawn, because even a background child can change modes. `Placement::land` lends the foreground to the fresh group, borrowing the leader's pin so no number stands in for it.
-- A direct tenant is lent after its report is heard. A Linux envelope's payload lands in a session of its own: it keeps readable stdin and a restoration-only hold, with no handoff and no key attribution.
+- A permit is captured before the spawn, because the child holds the terminal once it is born.
+- A direct tenant takes the foreground itself, as the last step but the exec marker (`Step::Foreground`); an `execve` that then fails drops the snapshot, which gives the foreground back. A trampoline is not yet the program, so `Placement::land` lends to it after its report is heard, borrowing the leader's pin so no number stands in for it. A Linux envelope's payload lands in a session of its own: it keeps readable stdin and a restoration-only hold, with no handoff and no key attribution.
 - A pipeline captures before spawning its anchor and lends once the anchor reports readiness. Success selects readable input for every stage, and no permit withheld input. A refusal refuses the pipeline with the tenant's own `TerminalHandover` refusal (`handover_refused`), restored at once because only the anchor exists ([[design/exec|exec]]).
 - **A refused handoff may follow effects.** It is `Unstarted::Refused` naming the operation and the OS error; the command may already have written output. It is settled in the order above, with the saved state released after the child is reaped.
 - **A failed start owns the drains it already started.** `Prepared::start` returns a `StartFailure` carrying the reason and those drains. A lone run settles them before propagating the reason. A pipeline first rolls back its owner and joins, then settles them, so a surviving descendant never holds a join open. No kill callback retains a reaped group id.

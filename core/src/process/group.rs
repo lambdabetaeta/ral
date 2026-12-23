@@ -232,6 +232,9 @@ pub(crate) type Joined = GroupHandle;
 pub(super) enum Step {
     Inherit,
     NewLeader,
+    /// Lead a fresh group and make it the terminal's foreground.
+    #[cfg(unix)]
+    Foreground(Arc<crate::io::terminal::ControllingTerminal>),
     NewSession,
     Join(Joined),
 }
@@ -239,7 +242,7 @@ pub(super) enum Step {
 impl Step {
     /// Whether a failed birth must kill the child's whole fresh group.
     pub(super) const fn leads(&self) -> bool {
-        matches!(self, Self::NewLeader | Self::NewSession)
+        !matches!(self, Self::Inherit | Self::Join(_))
     }
 }
 

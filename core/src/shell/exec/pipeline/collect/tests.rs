@@ -37,7 +37,7 @@ pub(in super::super) fn assumed_terminal(
     let permit = crate::process::TerminalAccess::Leased
         .reach(Some(&lease), home, true)
         .expect("permit");
-    crate::process::TerminalSnapshot::capture(permit).assumed()
+    crate::process::TerminalSnapshot::capture(permit).lent()
 }
 
 fn stage_frame(shell: &Shell, record: CommandRecord) -> StageFrame {

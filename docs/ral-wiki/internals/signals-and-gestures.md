@@ -26,7 +26,7 @@ What each host does with an ambient cause:
 
 ## Dispositions
 
-`install(sig, Disposition)` is the only way a disposition changes; it first snapshots the inherited `SIG_IGN`s once, so children get them back (the nohup rule). SIGWINCH is never named: crossterm owns it.
+`install(sig, Disposition)` is the only way a disposition changes; it first snapshots the inherited `SIG_IGN`s once, so children get them back (the nohup rule). Between fork and `execve` a child holds a handler on SIGTSTP that does nothing, since a child stopped there would leave ral waiting for the spawn; `execve` drops it. SIGWINCH is never named: crossterm owns it.
 
 | `Disposition` | effect |
 |---|---|

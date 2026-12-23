@@ -115,6 +115,23 @@ fn a_successful_loan_restores_a_foreground_other_than_the_helpers_group() {
     );
 }
 
+/// The child took the foreground before its `execve` failed.
+#[test]
+fn a_program_that_cannot_start_leaves_the_terminal_to_ral() {
+    terminal::isolated(
+        "process::terminal::loan::tests::unix::a_program_that_cannot_start_leaves_the_terminal_to_ral",
+        Mode::Controlling,
+        |pty| {
+            let home = SessionScope::default().child();
+            let snapshot = capture_terminal(pty.slave().try_clone().unwrap(), &home);
+            let started = Launch::new("/ral-no-such-program-exists")
+                .spawn(crate::process::Placement::Tenant(snapshot), &home);
+            assert!(started.is_err());
+            assert_eq!(tcgetpgrp(pty.slave()).unwrap(), rustix::process::getpgrp());
+        },
+    );
+}
+
 #[test]
 fn lending_the_terminal_resumes_a_group_stopped_before_the_loan() {
     terminal::isolated(

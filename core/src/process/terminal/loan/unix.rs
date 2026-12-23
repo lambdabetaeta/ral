@@ -27,12 +27,25 @@ impl Saved {
         }
     }
 
+    pub(super) fn terminal(&self) -> Arc<ControllingTerminal> {
+        Arc::clone(&self.terminal)
+    }
+
     pub(super) fn hand_over(&self, leader: LeaderGroup<'_>) -> io::Result<()> {
         rustix::termios::tcsetpgrp(&self.terminal.input, leader.label().as_pid())?;
         // A pre-handoff tty access can stop descendants as well as the leader.
         leader.signal(Signal::new(libc::SIGCONT));
         Ok(())
     }
+}
+
+/// Take the foreground for the caller's own group. Post-fork: async-signal-safe.
+pub(in crate::process) fn claim(terminal: &ControllingTerminal) -> io::Result<()> {
+    let _sigttou = SigttouBlock::new();
+    Ok(rustix::termios::tcsetpgrp(
+        &terminal.input,
+        rustix::process::getpgrp(),
+    )?)
 }
 
 impl Drop for Saved {
@@ -60,7 +73,7 @@ impl Drop for Saved {
     }
 }
 
-/// Block SIGTTOU while restoring from a background group, then restore the mask.
+/// Block SIGTTOU while a background group sets the terminal, then restore the mask.
 struct SigttouBlock {
     old: Option<SigSet>,
 }

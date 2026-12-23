@@ -6,7 +6,9 @@ use crate::process::group::Step;
 use crate::process::{Group, LeaderGroup, Placement, Scope, TerminalGuard};
 
 impl Launch {
-    /// Spawn under the requested placement. Wait for startup before terminal handoff.
+    /// Spawn under the requested placement. A program takes the terminal it is
+    /// lent before `execve`, so no key pressed once it runs is ral's. To a
+    /// trampoline ral hands it over, after the startup report.
     #[allow(
         clippy::result_large_err,
         reason = "the request retains captured terminal state until the failed child is reaped"
@@ -16,11 +18,23 @@ impl Launch {
         placement: Placement,
         scope: &Scope,
     ) -> Result<Spawned<Group>, Unstarted> {
+        let step = placement.step();
+        #[cfg(unix)]
+        let (step, claimed) = match &placement {
+            Placement::Tenant(snapshot) if self.launcher.is_none() => {
+                (Step::Foreground(snapshot.terminal()), true)
+            }
+            _ => (step, false),
+        };
         self.born(
-            &placement.step(),
+            &step,
             placement,
             scope,
-            |placement, leader, _| placement.land(leader),
+            |placement, leader, _| match placement {
+                #[cfg(unix)]
+                Placement::Tenant(snapshot) if claimed => Ok((Group::Owns, snapshot.lent())),
+                placement => placement.land(leader),
+            },
         )
     }
 

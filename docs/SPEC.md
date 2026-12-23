@@ -2389,7 +2389,10 @@ comes back to ral when it takes the terminal back. A command that dies of
 the key is stopped with that key's cause, and the run it belongs to is
 stopped: `try` never sees it. A pipeline hears the key itself,
 whatever its stages do with it. A command that catches the key and carries
-on, or exits, has handled it. A signal from anywhere else is the command's
+on, or exits, has handled it. The command holds the terminal before its program
+runs, so a key pressed once it has started is the command's; on macOS, a command
+confined by a grant may start a moment before it holds the terminal. A signal
+from anywhere else is the command's
 own failure (`` `process [..., failure: `signaled s] ``), and so is any other death, such as SIGSEGV.
 Ctrl-\\ on a lent terminal aborts the job it was lent to, and the session
 lives on. A command sharing ral's own process group, such as a capture, is
