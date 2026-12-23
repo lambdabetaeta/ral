@@ -105,7 +105,7 @@ fn a_mnemon_child_reads_an_ancestors_gisted_turns_and_mints_ids_above_it() {
         .read_transcript(span(3, 4))
         .expect("an ancestor's gisted turns are in the lineage's transcript");
     assert_eq!(
-        read.iter().map(|turn| turn.turn).collect::<Vec<_>>(),
+        read.iter().map(|turn| turn.turn.0).collect::<Vec<_>>(),
         vec![3, 4]
     );
     assert_eq!(
@@ -196,7 +196,7 @@ fn grep_walks_ancestors_gisted_and_resident_turns_newest_first() {
     let the = |over: Option<Span>| {
         let answer = child.context().grep_transcript(&regex(r"\bthe\b"), over);
         let answer = answer.unwrap();
-        assert_eq!(answer.total, answer.hits.len());
+        assert_eq!(answer.total.0, answer.hits.len());
         answer.hits.into_iter().map(at).collect::<Vec<_>>()
     };
     let turn =

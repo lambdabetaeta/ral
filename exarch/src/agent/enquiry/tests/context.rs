@@ -169,7 +169,7 @@ fn grep_finds_a_word_in_text_program_result_and_gist_newest_first() {
             (span(1, 1), NodeKind::Person, Some(span(1, 2))),
         ]
     );
-    assert_eq!(found.total, 5, "a line each: {found:?}");
+    assert_eq!(found.total.0, 5, "a line each: {found:?}");
 }
 
 /// One exchange whose calls are `programs`, then a closing reply; what they

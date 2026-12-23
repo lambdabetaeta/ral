@@ -397,7 +397,7 @@ fn a_transcript_read_answers_each_closed_turn_and_never_the_one_being_written() 
             let [TranscriptPart::Text { content: text }] = message.parts.as_slice() else {
                 panic!("one part, got {:?}", message.parts)
             };
-            (turn.turn, turn.kind, message.role, text.as_str())
+            (turn.turn.0, turn.kind, message.role, text.as_str())
         })
         .collect();
     assert_eq!(
@@ -427,7 +427,7 @@ fn a_transcript_read_answers_each_closed_turn_and_never_the_one_being_written() 
     }
     assert_eq!(s.context().read_transcript(span(3, 3)).unwrap().len(), 1);
     let found = s.context().grep_transcript(&regex("answer"), None).unwrap();
-    assert_eq!(found.total, 1, "the open turn is not searched");
+    assert_eq!(found.total.0, 1, "the open turn is not searched");
 }
 
 /// A clear is a rewind to the start that keeps the system prompt: one file,
@@ -538,10 +538,10 @@ fn grep_caps_hits_and_reports_total() {
         .context()
         .grep_transcript(&regex("matches"), None)
         .expect("the whole transcript is searchable");
-    assert_eq!(answer.total, 150);
+    assert_eq!(answer.total.0, 150);
     assert_eq!(answer.hits.len(), 100);
-    assert_eq!(answer.hits[0].line, 1);
-    assert_eq!(answer.hits[99].line, 100);
+    assert_eq!(answer.hits[0].line.0, 1);
+    assert_eq!(answer.hits[99].line.0, 100);
 }
 
 /// What was rewound or cleared away no verb finds: in the live agent, after a
@@ -562,7 +562,7 @@ fn a_word_of_the_withdrawn_turns_is_found_nowhere() {
         }
         let unknown = |context: &Context, when: &str| {
             let found = context.grep_transcript(&regex("zyzzyva"), None).unwrap();
-            assert_eq!(found.total, 0, "{when}");
+            assert_eq!(found.total.0, 0, "{when}");
             assert_eq!(
                 context.read_transcript(span(3, 3)).unwrap_err(),
                 ContextFailure::NoTurn(3u64.into()),

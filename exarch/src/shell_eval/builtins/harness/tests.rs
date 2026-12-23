@@ -110,6 +110,22 @@ fn the_context_helps_own_examples_decode() {
     }
 }
 
+/// What the help writes as `Int` is one a script reckons with.
+#[test]
+fn the_contexts_numbers_are_integers() {
+    let (_feed, mut session) = trunk();
+    close_exchange(&mut session, "prompt", "noted");
+    let sum = ok(
+        &mut session,
+        r#"let row = !{exarch-context `list}[0]
+         let found = !{exarch-context `grep [pattern: 'prompt', over: `all]}
+         let turn = !{exarch-context `read [from: 1, to: 1]}[0]
+         let sum = $[$row[tokens] * 0 + $found[total] + $found[hits][0][line] + $turn[turn]]
+         echo "the sum is $sum""#,
+    );
+    assert_shows(&sum, &["the sum is 3"]);
+}
+
 /// What the type of a request already rules out is refused where it is
 /// written, naming it, and nothing is started or booked.
 #[test]

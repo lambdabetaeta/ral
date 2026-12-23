@@ -55,7 +55,7 @@ pub struct Entry {
     pub span: Span,
     pub kind: NodeKind,
     /// An estimate, of the turns the node stands for.
-    pub tokens: u64,
+    pub tokens: UnsignedInt<u64>,
     /// The gist, or the start of the turn's first line.
     pub text: String,
 }
@@ -69,7 +69,7 @@ pub struct Hit {
     /// The innermost gist over it.
     pub under: Option<Span>,
     /// 1-based, within that message's or that gist's searched text.
-    pub line: usize,
+    pub line: UnsignedInt<usize>,
     pub text: String,
 }
 
@@ -78,13 +78,13 @@ pub struct Hit {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Found {
     pub hits: Vec<Hit>,
-    pub total: usize,
+    pub total: UnsignedInt<usize>,
 }
 
 /// One turn read back.
 #[derive(Clone, Debug)]
 pub struct TranscriptTurn {
-    pub turn: u64,
+    pub turn: UnsignedInt<u64>,
     pub kind: NodeKind,
     pub messages: Vec<TranscriptMessage>,
 }
@@ -242,7 +242,7 @@ impl Context {
         Entry {
             span: node.span(),
             kind,
-            tokens: tokens(node.bytes()),
+            tokens: UnsignedInt(tokens(node.bytes())),
             text,
         }
     }
@@ -274,7 +274,7 @@ impl Context {
             .within(of)
             .map(|turn| {
                 Ok(TranscriptTurn {
-                    turn: turn.id,
+                    turn: UnsignedInt(turn.id),
                     kind: turn.kind.into(),
                     messages: log.messages(turn)?.iter().map(transcript_message).collect(),
                 })
@@ -348,13 +348,13 @@ impl Context {
             for text in &texts {
                 for (index, line) in text.lines().enumerate() {
                     if pattern.is_match(line) {
-                        found.total += 1;
+                        found.total.0 += 1;
                         if found.hits.len() < GREP_HITS {
                             found.hits.push(Hit {
                                 span: node.span(),
                                 kind,
                                 under,
-                                line: index + 1,
+                                line: UnsignedInt(index + 1),
                                 text: line[..line.floor_char_boundary(GREP_TEXT_BYTES)].into(),
                             });
                         }

@@ -451,12 +451,13 @@ fn binary_reads_are_total_metadata_and_grep_never_reads_payloads() {
         );
         let over = Some(Span::single(2));
         let answer = ctx.grep_transcript(&regex("needle"), over).unwrap();
-        assert_eq!(answer.total, 1);
+        assert_eq!(answer.total.0, 1);
         assert_eq!(answer.hits[0].text, "needle next to malformed attachment");
         assert_eq!(
             ctx.grep_transcript(&regex("=|Zg|Zm|https://|part-"), over)
                 .unwrap()
-                .total,
+                .total
+                .0,
             0
         );
     };
