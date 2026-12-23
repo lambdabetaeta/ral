@@ -11,7 +11,6 @@ use crate::ir::{
     CaseArm, CommandName, CommandWord, Comp, CompKind, Exec, GroupNode, MapEntryV, Module, Phrase,
     Unchecked, Val, ValListElem, synthetic,
 };
-use crate::prelude_manifest;
 use crate::source::Span;
 use crate::source::Spanned;
 use crate::source::WithSpan;
@@ -23,10 +22,7 @@ use crate::syntax::{Name, Pattern, Redirects};
 use group::Def;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, LazyLock};
-
-static PRELUDE: LazyLock<HashSet<&'static str>> =
-    LazyLock::new(|| prelude_manifest::PRELUDE_EXPORTS.iter().copied().collect());
+use std::sync::Arc;
 
 /// Links the module a written `use` path names. `at` is the path's span;
 /// `script` is the containing file, if any.
@@ -183,7 +179,6 @@ impl<'a, 's, E> Elaborator<'a, E> {
             .iter()
             .rev()
             .any(|scope| scope.contains(name))
-            || PRELUDE.contains(name)
     }
 
     /// Note a reference to `name`: refused if a block further down the list
@@ -266,11 +261,11 @@ pub(crate) fn word_val(s: &str) -> Val {
 /// Each `let` becomes a `Define`, the members of a recursive group sharing
 /// one `Rec` group, and everything else a `Run`.
 ///
-/// `bindings` are the names already live in the calling environment (a REPL's
-/// accumulated definitions, say); the prelude is always in scope.  `script` is
-/// the file the source was read from, `None` for a virtual source; shown, it
-/// is the value `$SCRIPT` resolves to. `loader` links each written `use` path,
-/// anchored at the native `script` path.
+/// The names in scope are exactly `bindings`, those live in the calling
+/// environment (the prelude's and a REPL's accumulated definitions, say).
+/// `script` is the file the source was read from, `None` for a virtual source;
+/// shown, it is the value `$SCRIPT` resolves to. `loader` links each written
+/// `use` path, anchored at the native `script` path.
 ///
 /// # Errors
 /// An invalid binding or operand, or a module the loader refuses.

@@ -28,8 +28,7 @@ pub mod ir;
 pub mod marshal;
 pub mod own;
 pub mod path;
-/// Names exported by `prelude.ral`, harvested from its top-level `let`
-/// bindings by `build.rs`.
+/// The documented names of `prelude.ral`, harvested by `build.rs`.
 pub(crate) mod prelude_manifest {
     include!(concat!(env!("OUT_DIR"), "/prelude_manifest.rs"));
 }

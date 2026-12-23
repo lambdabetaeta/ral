@@ -164,6 +164,8 @@ fn a_statement_elaborates_to_its_computation() {
             "home:~/.local/bin/claude \"update\"",
         ),
         ("$map $upper ['a']", "(!$map)($upper, [\"a\"])"),
+        // The prelude's names are bound only where the caller binds them.
+        ("retry 3 { echo a }", "retry 3 {echo \"a\"}"),
         // A trailing redirect sits on the command, where a stage finds it.
         ("^cat < in", "^cat with 1 redirects"),
         ("cmd < in > out 2> err", "cmd with 3 redirects"),
@@ -345,8 +347,8 @@ fn definitions_are_ordered_by_what_they_name() {
 }
 
 /// A block that names a block defined past its stretch is refused at the
-/// reference, though the session or the prelude binds the name; one bound
-/// above in the same body is that binding.
+/// reference, though the session binds the name; one bound above in the same
+/// body is that binding.
 #[test]
 fn a_block_naming_a_block_past_its_stretch_is_refused() {
     for (src, at) in [
@@ -357,10 +359,6 @@ fn a_block_naming_a_block_past_its_stretch_is_refused() {
         (
             "let main = { return $helper }\necho x\nlet helper = { 1 }",
             "$helper",
-        ),
-        (
-            "let main = { last [1] }\necho x\nlet last = { |xs| 0 }",
-            "last",
         ),
         ("{ let a = { f }\necho x\nlet f = { 2 } }", "f"),
     ] {
