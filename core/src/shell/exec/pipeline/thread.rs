@@ -154,23 +154,46 @@ fn a_locally_struck_stage_is_interrupted_without_a_sentinel() {
     use super::stage::{StageHandle, StageKind};
     use crate::shell::runtime::{End, Value};
     use std::io::Read as _;
+    use std::sync::mpsc::RecvTimeoutError;
 
     crate::isolated!(
         a_locally_struck_stage_is_interrupted_without_a_sentinel,
         || {
+            // What each wait below is for, in order: the helper's own deadline
+            // then shows the one that did not end.
+            const STEPS: [&str; 5] = [
+                "the stage thread to reach its first read",
+                "an interrupt to abort the first read",
+                "another interrupt to abort the second read",
+                "the collector to join the stage",
+                "the collector to fold",
+            ];
+            let (step, steps) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let patience = std::time::Duration::from_secs(5);
+                let late = (STEPS.iter())
+                    .find(|_| steps.recv_timeout(patience) == Err(RecvTimeoutError::Timeout));
+                if let Some(late) = late {
+                    eprintln!("still waiting after {patience:?} for {late}");
+                }
+            });
+
             let home = SessionScope::default().child();
             let (mut idle, _keep_open) = crate::process::cloexec_pipe().unwrap();
             let (mut collect, tx) = CollectState::for_step_test();
             let slot = Slot { ix: 0, tx };
             let returned = SettleOnDrop::new(slot.clone());
             let scope = Scope::clone(&home);
+            let read = step.clone();
             let join = std::thread::spawn(move || {
+                read.send(()).unwrap();
                 // A retried synchronous request requires another interrupt.
                 for _ in 0..2 {
                     let err = idle
                         .read(&mut [0])
                         .expect_err("the idle read must be interrupted");
                     assert!(crate::io::aborted(&err), "unexpected read failure: {err}");
+                    read.send(()).unwrap();
                 }
                 returned.send(StageObservation {
                     end: End::settled(scope.poll().map(|()| Value::UNIT).map_err(Into::into)),
@@ -197,9 +220,11 @@ fn a_locally_struck_stage_is_interrupted_without_a_sentinel() {
             sink.write_under(&home, b"x").expect_err("dead edge");
             assert_eq!(home.cause(), Some(CancelCause::ReaderGone));
             collect.drive();
+            step.send(()).unwrap();
             collect
                 .fold(&Mooring::adrift(), &mut crate::test_helper::core_shell())
                 .expect("the collector forgives the stage's own stop");
+            step.send(()).unwrap();
         }
     );
 }
