@@ -246,7 +246,7 @@ fn a_recording_failure_before_the_start_or_at_rest_reaches_died_and_the_join() {
         }
         // Joined elsewhere, so that an owner which never ends fails the test.
         let (tell, told) = std::sync::mpsc::channel();
-        std::thread::spawn(move || tell.send(attend_test(agent).unwrap().join().unwrap().failures));
+        std::thread::spawn(move || tell.send(attend_test(agent).unwrap().join()));
         let joined = told.recv_timeout(WAIT).expect("the owner ends");
         assert!(
             matches!(joined.as_slice(), [failure] if failure.contains(says)),
@@ -274,7 +274,7 @@ fn failed_close_certification_certifies_nothing_new_and_reaches_died_and_join() 
     let paid = recorder.sync_count();
     drop(feed.rx().drain_pending());
     recorder.before_sync(|| Err(std::io::Error::other("close sync failed")));
-    let failures = attend_test(agent).unwrap().join().unwrap().failures;
+    let failures = attend_test(agent).unwrap().join();
     assert_eq!(failures.len(), 1);
     assert!(failures[0].contains("close sync failed"));
     assert_eq!(
@@ -351,7 +351,7 @@ fn a_cut_helper_retires_while_the_run_flush_is_stalled() {
         let (_, reason, failures) = until_died(feed.rx(), id);
         assert_eq!((reason, failures), (Cause::Cancelled, vec![]));
         release.send(()).unwrap();
-        assert_eq!(owner.join().unwrap().failures, [] as [String; 0]);
+        assert_eq!(owner.join(), [] as [String; 0]);
         flush.join().unwrap().unwrap();
     });
     assert!(engine.session_ended().unwrap().is_some());

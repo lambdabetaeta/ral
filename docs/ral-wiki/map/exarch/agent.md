@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 01ddab741
+generated_at_commit: 1ea1f119e
 generated_at_date: 2026-12-23
 covers_paths: [exarch/src/agent.rs, exarch/src/agent/address_tests.rs, exarch/src/agent/arrival.rs, exarch/src/agent/arrival/, exarch/src/agent/attend.rs, exarch/src/agent/attend/, exarch/src/agent/build.rs, exarch/src/agent/build/, exarch/src/agent/command.rs, exarch/src/agent/command/, exarch/src/agent/deliberate.rs, exarch/src/agent/deliberate/, exarch/src/agent/digest.rs, exarch/src/agent/digest/, exarch/src/agent/engine.rs, exarch/src/agent/engine/, exarch/src/agent/engine_lost.rs, exarch/src/agent/engine_lost/, exarch/src/agent/factory.rs, exarch/src/agent/fleet.rs, exarch/src/agent/fleet/, exarch/src/agent/gauge.rs, exarch/src/agent/gauge/, exarch/src/agent/index.rs, exarch/src/agent/index/, exarch/src/agent/location.rs, exarch/src/agent/location/, exarch/src/agent/nudge.rs, exarch/src/agent/nudge/, exarch/src/agent/nursery.rs, exarch/src/agent/nursery/, exarch/src/agent/outcome.rs, exarch/src/agent/recover.rs, exarch/src/agent/resources.rs, exarch/src/agent/resources/, exarch/src/agent/roster.rs, exarch/src/agent/shell.rs, exarch/src/agent/shell/, exarch/src/agent/testkit.rs, exarch/src/bus/mailbox.rs, exarch/src/bus/mailbox/, exarch/src/bus/desk.rs, exarch/src/bus/hold.rs, exarch/src/bus/lease.rs, exarch/src/host.rs, exarch/src/host/, exarch/src/schedule.rs]
 ---
@@ -32,13 +32,13 @@ The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 - `agent/arrival.rs`: `prepare`, `admit` and `vet`, for prompts and completion notices.
 - `agent/deliberate.rs`: `deliberate`, `round_trip` (provider admission), `run_batch` and `answer`; `agent/outcome.rs`: `Outcome` and `Fault`.
 - `agent/nudge.rs`: `Nudges`, `Facts`, `BUDGET`, `REPLY_MESSAGE`. `agent/gauge.rs`: `Gauges`, `Measure` and context-pressure rungs. `agent/digest.rs`: caps on model-visible results.
-- `agent/command.rs`: `take_front`, `take_command` and `Decision`, the attending loop's command projection.
+- `agent/command.rs`: `take_front` and `Decision`, the attending loop's command projection.
 - `agent/resources.rs`: the agent's `/resources` probe rows (reading `ral_core::protocol::probe::{RetainedCgroupRow, WorkerState}`). `agent/roster.rs`: roster and summary projections. `agent/index.rs`: `BuiltinIndex`, `Grants`, the prompt's builtin index filtered by grants.
 - The enquiry handler (`agent/enquiry.rs`, `agent/enquiry/`) and tool dispatch (`agent/tools.rs`) are on [[map/exarch/tools|tools]].
 
 ## Children
 
-- `agent/nursery.rs`: `Nursery` tracks adopted and retained helpers; `Joined`, `Teardown`, `Nursery::join_all`.
+- `agent/nursery.rs`: `Nursery` tracks adopted and retained helpers; `Joined`, a thread that yields its teardown failures; `Nursery::join_all`.
 - `agent/build.rs`: `LaunchConfig`, `LaunchEngine`, `WireLaunch`, `Parent::terms`, `Fleet::prepare` and `PreparedAgent::assemble`.
 - `agent/build/lifecycle.rs`: `Agent::{end, replace_engine, lose, rebind, apply_clear}` and `swap_engine`.
 - `agent/recover.rs`: `preflight`, `reopenable`, `PreparedRun::assemble`, `Assembled::{restore_timers, activate, abort}` and `retained_address` ([[internals/resume|resume]]).

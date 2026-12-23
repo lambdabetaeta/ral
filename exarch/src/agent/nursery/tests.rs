@@ -15,6 +15,7 @@ fn joined_waits_on_drop_even_during_unwind() {
             // Long enough for an owner that does not wait to be seen.
             std::thread::sleep(Duration::from_millis(10));
             done.store(true, Ordering::Release);
+            Vec::new()
         }));
         panic!("unwind the owner");
     }));
@@ -35,9 +36,7 @@ fn the_root_cut_cancels_both_helpers_before_the_first_join() {
         Joined::new(std::thread::spawn(move || {
             assert!(owner.address().home().is_cancelled());
             assert!(other.home().is_cancelled());
-            Teardown {
-                failures: vec![owner.address().name().into()],
-            }
+            vec![owner.address().name().into()]
         }))
     };
     parent
@@ -61,9 +60,9 @@ fn newest_name_shadows_retained_old_members() {
     let mut nursery = Nursery::default();
     nursery.retain(old_address.clone());
     nursery.retain(new.address().clone());
-    assert!(nursery.contains(old_address.id()));
+    assert!(nursery.children().any(|a| a.id() == old_address.id()));
     assert_eq!(nursery.named("helper").unwrap().id(), new.id());
-    assert!(!nursery.holds(new.id()));
+    assert_eq!(nursery.unjoined_names(), [] as [std::string::String; 0]);
     assert!(nursery.named("missing").is_none());
 }
 

@@ -269,7 +269,7 @@ fn a_fork_inherits_from_memory_without_reading_the_record() {
     let result = {
         let mut hand = parent.mailbox.drain();
         fs::rename(&source, &moved).unwrap();
-        let result = crate::agent::command::take_command(
+        let result = crate::agent::command::take_front(
             &mut hand,
             &mut parent.body,
             &parent.state,

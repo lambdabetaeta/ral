@@ -51,7 +51,7 @@ fn take(session: &mut Agent, command: Command) -> (PostId, u64, Vec<Commit>) {
         panic!("a queued command lends a hand");
     };
     assert!(
-        super::take_command(&mut hand, &mut session.body, &session.state, &session.fleet)
+        super::take_front(&mut hand, &mut session.body, &session.state, &session.fleet)
             .unwrap()
             .is_none()
     );
@@ -80,7 +80,7 @@ fn clear_and_close_commit_each_take_with_its_effect() {
     let rx = feed.rx();
     drop(rx.drain_pending());
     assert_eq!(
-        attend_test(session).unwrap().join().unwrap().failures,
+        attend_test(session).unwrap().join(),
         [] as [std::string::String; 0]
     );
     let signals = rx.drain_pending();
@@ -135,8 +135,8 @@ fn resources_command_runs_at_gated_rest_once_without_opening_a_job() {
     let before = recorder.sync_count();
     let feed = testkit::observe(&session);
     drop(feed.rx().drain_pending());
-    let teardown = attend_test(session).unwrap().join().unwrap();
-    assert_eq!(teardown.failures, [] as [String; 0]);
+    let teardown = attend_test(session).unwrap().join();
+    assert_eq!(teardown, [] as [String; 0]);
     assert_eq!(recorder.sync_count() - before, 1, "only the close syncs");
     let mut signals = feed.rx().drain_pending().into_iter().filter(|signal| {
         matches!(

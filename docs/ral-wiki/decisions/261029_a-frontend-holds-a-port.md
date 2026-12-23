@@ -3,7 +3,7 @@ status: active
 amended_by: [decisions/261221_one-log-per-run]
 verified_at_commit: c4651e40e
 verified_at_date: 2026-12-22
-anchors: [Port, Port::end, Port::certify, AgentRow, Registry, Host::end, Selected, take_command, Tabs::settled, tui_loop::run, tui_loop::report]
+anchors: [Port, Port::end, Port::certify, AgentRow, Registry, Host::end, Selected, take_front, Tabs::settled, tui_loop::run, tui_loop::report]
 ---
 
 # A frontend holds a port
@@ -39,6 +39,6 @@ exarch has two frontends, the TUI and Synod, and both outlive individual agents.
 ## Where
 
 - `exarch/src/{lib,host,port}.rs`, `exarch/src/agent/fleet.rs`: `Port`, `AgentRow`, `Port::end`, `Registry`, `Host::end` and the joined-end reporting order.
-- `exarch/src/agent/{command,recover}.rs`: `take_command`, `preflight`; `exarch/src/provider/bureau.rs`: `Bureau::reopen`; `exarch/src/bus/seam.rs`: `Reader`.
+- `exarch/src/agent/{command,recover}.rs`: `take_front`, `preflight`; `exarch/src/provider/bureau.rs`: `Bureau::reopen`; `exarch/src/bus/seam.rs`: `Reader`.
 - `exarch/src/tui/{app,tabs,tui_loop}.rs`: selection persistence, `Tabs::settled`, `tui_loop::{run, report}`.
 - `desktop/src/assistant/runtime.rs`, `desktop/src/window/{state,conversation}.rs`: root IDs, root cuts and launch-independent inlets. `lint/tests/arch/exarch_layering.rs`: frontend reach checks.

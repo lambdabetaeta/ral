@@ -245,7 +245,7 @@ impl Hand<'_> {
             AgentId,
         ) -> Result<Option<T>, Unavailable>,
     ) -> Result<Option<T>, Unavailable> {
-        let address = self.mailbox.address().clone();
+        let address = self.mailbox.address();
         address.0.journal.check_available()?;
         let owner = address.id();
         let mut guard = address.run().lock()?;
@@ -263,7 +263,7 @@ impl Hand<'_> {
 
 impl Drop for Hand<'_> {
     fn drop(&mut self) {
-        let address = self.mailbox.address().clone();
+        let address = self.mailbox.address();
         if let Ok(mut guard) = address.run().lock() {
             guard.restore(address.id(), &mut self.units);
         }

@@ -25,27 +25,16 @@ pub(super) fn take_front(
     state: &EngineState,
     fleet: &Arc<Fleet>,
 ) -> Result<Option<Decision>, Unavailable> {
-    match hand.front() {
-        Some(Unit::Command(..)) => take_command(hand, body, state, fleet),
+    let command = match hand.front() {
+        Some(Unit::Command(_, command)) => command,
         Some(Unit::Join(_)) => {
             if let Some(id) = hand.join()? {
                 join(body, id);
             }
-            Ok(None)
+            return Ok(None);
         }
         Some(Unit::Input { .. }) => unreachable!("inputs are taken by the caller"),
-        None => Ok(None),
-    }
-}
-
-pub(super) fn take_command(
-    hand: &mut Hand<'_>,
-    body: &mut Body,
-    state: &EngineState,
-    fleet: &Arc<Fleet>,
-) -> Result<Option<Decision>, Unavailable> {
-    let Some(Unit::Command(_, command)) = hand.front() else {
-        unreachable!("take_command requires a command at the front of the hand");
+        None => return Ok(None),
     };
     match command {
         Command::Model(pick) => {

@@ -1,6 +1,5 @@
 //! Admitting a lent input before committing what it becomes.
 
-use crate::agent::nursery::Nursery;
 use crate::agent::{Body, EngineState};
 use crate::bus::{Extra, joined};
 use crate::record::{
@@ -41,7 +40,6 @@ fn vet(state: &EngineState, extra: Option<&Extra>) -> bool {
 /// The rows a lent run becomes, its prompt cast by `into`; none when declined.
 pub(super) fn prepare(
     state: &EngineState,
-    nursery: &Nursery,
     posts: &NonEmpty<(PostId, Post)>,
     extra: Option<&Extra>,
     into: impl FnOnce(String, Voice, Option<String>) -> LocalTranscript,
@@ -57,7 +55,7 @@ pub(super) fn prepare(
             voice,
             preface,
         },
-    )) = admit(nursery, &posts.first.1.sender, text, extra)
+    )) = admit(&posts.first.1.sender, text, extra)
     else {
         return Vec::new();
     };
@@ -70,14 +68,12 @@ pub(super) fn prepare(
 
 /// The prompt `text` makes, and what to show with it; `None` declines it.
 fn admit(
-    nursery: &Nursery,
     sender: &Sender,
     text: String,
     extra: Option<&Extra>,
 ) -> Option<(Option<Display>, Prompt)> {
     let voice = match sender {
         Sender::Human { .. } | Sender::Seed(SeedKind::Prompt) => Voice::Human,
-        Sender::Report { child } if !nursery.contains(*child) => return None,
         Sender::Seed(SeedKind::Continue) | Sender::Report { .. } | Sender::Surface => {
             Voice::Harness
         }
@@ -123,7 +119,7 @@ impl crate::agent::Agent {
         if !vet(&self.state, extra) {
             return None;
         }
-        admit(&self.body.nursery, sender, text.into(), extra).map(|(_, prompt)| prompt)
+        admit(sender, text.into(), extra).map(|(_, prompt)| prompt)
     }
 }
 

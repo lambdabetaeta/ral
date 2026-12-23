@@ -2,7 +2,7 @@
 
 use super::build::{FIRST_ID, FIRST_NAME, Parent, PreparedAgent};
 use super::fleet::{Fleet, Name, PreparedFleet};
-use super::nursery::{Joined, Teardown};
+use super::nursery::Joined;
 use super::{Agent, Body, EngineState, engine::Engine};
 use crate::bus::{
     AgentAddress, AgentLog, DismissError, Hand, InheritanceSeeds, Then, WORKER_PANIC_PREFIX,
@@ -27,19 +27,12 @@ use std::sync::{
 use std::thread;
 
 /// A thread awaiting the agent it will attend; dropping the sender ends it.
-pub(super) fn park(id: AgentId) -> io::Result<(SyncSender<Agent>, Joined<Teardown>)> {
+pub(super) fn park(id: AgentId) -> io::Result<(SyncSender<Agent>, Joined)> {
     let (sender, receipt) = sync_channel(1);
     let thread = thread::Builder::new()
         .name(format!("exarch-agent-{id}"))
         .stack_size(8 * 1024 * 1024)
-        .spawn(move || {
-            receipt.recv().map_or_else(
-                |_| Teardown {
-                    failures: Vec::new(),
-                },
-                live,
-            )
-        })?;
+        .spawn(move || receipt.recv().map_or_else(|_| Vec::new(), live))?;
     Ok((sender, Joined::new(thread)))
 }
 
@@ -125,7 +118,7 @@ impl PendingOwner {
         } = self;
         drop(sender);
         drop(engine);
-        finish(agent, cause).failures
+        finish(agent, cause)
     }
 
     /// The agent and its uninstalled engine, for a test that drives them itself.
@@ -165,7 +158,7 @@ impl PreparedFleet {
     }
 }
 
-fn live(mut agent: Agent) -> Teardown {
+fn live(mut agent: Agent) -> Vec<String> {
     let reason = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| agent.run()))
         .unwrap_or_else(|payload| {
             let failure = format!("{WORKER_PANIC_PREFIX}{}", panic_msg(&payload));
@@ -177,7 +170,7 @@ fn live(mut agent: Agent) -> Teardown {
     finish(agent, reason)
 }
 
-fn finish(mut agent: Agent, mut reason: Cause) -> Teardown {
+fn finish(mut agent: Agent, mut reason: Cause) -> Vec<String> {
     let address = agent.address().clone();
     let writer = agent.seam().clone();
     let publisher = Arc::clone(&agent.fleet.bus);
@@ -203,7 +196,7 @@ fn finish(mut agent: Agent, mut reason: Cause) -> Teardown {
     if let Some(parent) = address.parent() {
         parent.queue_join(address.id());
     }
-    Teardown { failures }
+    failures
 }
 
 /// `E` is why a birth wrote nothing.
@@ -418,17 +411,7 @@ pub(crate) fn dismiss(
     rows: impl FnOnce(bool) -> NonEmpty<Presentation>,
 ) -> Result<bool, DismissError> {
     let id = helper.id();
-    let dismissed = if body.nursery.holds(id) {
-        actor.dismiss(helper, rows)?
-    } else {
-        drop(
-            body.log
-                .seam()
-                .commit(rows(false))
-                .map_err(DismissError::NotDismissed)?,
-        );
-        false
-    };
+    let dismissed = actor.dismiss(helper, rows)?;
     if !dismissed && let Some(close) = fleet.log.closed_at(id) {
         fleet
             .log
@@ -442,7 +425,7 @@ pub(crate) fn dismiss(
 }
 
 #[cfg(test)]
-pub(super) fn attend_test(agent: Agent) -> io::Result<Joined<Teardown>> {
+pub(super) fn attend_test(agent: Agent) -> io::Result<Joined> {
     let (sender, thread) = park(agent.id())?;
     hand_off(&sender, agent);
     Ok(thread)

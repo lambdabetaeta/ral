@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::Admission;
-use crate::agent::nursery::{Joined, Teardown};
+use crate::agent::nursery::Joined;
 use crate::agent::testkit::{torn_down, until_died};
 use crate::bus::{Command, Rewrite, Signal, WORKER_PANIC_PREFIX};
 use crate::record::{AgentId, Control, PostId, Record, Unavailable};
@@ -40,9 +40,7 @@ fn adopt(fleet: &Arc<Fleet>, name: &str, body: impl FnOnce() -> &'static str + S
     let handle = (*owner).clone();
     let joined = Joined::new(std::thread::spawn(move || {
         drop(owner);
-        Teardown {
-            failures: vec![body().into()],
-        }
+        vec![body().into()]
     }));
     fleet.adopt(handle, joined);
 }

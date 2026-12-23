@@ -172,7 +172,7 @@ impl Guard<'_> {
 impl AgentMailbox {
     /// Wait for what the owner does next.
     pub(crate) fn next(&mut self) -> Next<'_> {
-        let address = self.address().clone();
+        let address = self.address();
         let me = &*address.0;
         let run = address.run();
         let Ok(mut guard) = run.lock() else {
@@ -221,7 +221,7 @@ impl AgentMailbox {
                     return Next::Settled { stopped, owes };
                 }
                 Step::Expire => {
-                    if let Ok((line, homes)) = guard.write_close(&address, Cause::Ended, None) {
+                    if let Ok((line, homes)) = guard.write_close(address, Cause::Ended, None) {
                         drop(guard);
                         // A failed certification has ended the run.
                         let _ = address.finish_close(line, &homes, CancelCause::TimedOut);

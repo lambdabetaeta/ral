@@ -302,7 +302,6 @@ impl Agent {
                     };
                     prepare(
                         &self.state,
-                        &self.body.nursery,
                         posts,
                         extra.as_ref(),
                         |text, voice, preface| LocalTranscript::Steering {

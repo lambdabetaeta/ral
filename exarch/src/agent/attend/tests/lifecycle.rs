@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::agent::arrival::join;
-use crate::agent::nursery::{Joined, Teardown};
+use crate::agent::nursery::Joined;
 use crate::bus::Extra;
 use crate::record::Post;
 use crate::record::{PostId, RECORD, Sender};
@@ -107,7 +107,7 @@ fn a_root_cuts_and_joins_helper_engines_before_ending_its_own() {
             let failures = child.end(Cause::Ended);
             assert!(engine.session_ended().unwrap().is_none());
             ended.store(true, Ordering::Release);
-            Teardown { failures }
+            failures
         })),
     );
     drop(parent);
@@ -169,14 +169,12 @@ fn a_queued_report_survives_its_join_and_shares_the_payment_line() {
         handle.clone(),
         Joined::new(std::thread::spawn(move || {
             drop(helper);
-            Teardown {
-                failures: Vec::new(),
-            }
+            Vec::new()
         })),
     );
     join(&mut parent.body, handle.id());
-    assert!(!parent.body.nursery.holds(handle.id()));
-    assert!(parent.body.nursery.contains(handle.id()));
+    assert_eq!(parent.body.nursery.unjoined_names(), [] as [String; 0]);
+    assert!(parent.body.nursery.named("helper").is_some());
     let commits = reader.since(None, 0, Some(line)).unwrap();
     let projected = commits
         .filter_map(|commit| commit.unwrap().1)

@@ -76,7 +76,7 @@ fn drive_clear(
     agent: &mut Agent,
     after_lend: impl FnOnce(&AgentAddress, &Body),
 ) -> Result<(), String> {
-    use crate::agent::command::{Decision, take_command};
+    use crate::agent::command::{Decision, take_front};
 
     let decision = {
         let Next::Hand(mut hand) = agent.mailbox.next() else {
@@ -87,7 +87,7 @@ fn drive_clear(
             Some(Unit::Command(_, Command::Rewrite(Rewrite::Clear)))
         ));
         after_lend(hand.address(), &agent.body);
-        take_command(&mut hand, &mut agent.body, &agent.state, &agent.fleet)
+        take_front(&mut hand, &mut agent.body, &agent.state, &agent.fleet)
             .map_err(|why| why.to_string())?
     };
     match decision {

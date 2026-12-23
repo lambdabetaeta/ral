@@ -3,7 +3,7 @@
 
 use crate::agent::build::{Parent, PreparedAgent};
 use crate::agent::fleet::{Fleet, Name, Unborn};
-use crate::agent::nursery::{Joined, Teardown};
+use crate::agent::nursery::Joined;
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{Admission, Agent, LaunchConfig, LaunchEngine, Prompt, TestLaunch, WireLaunch};
 use crate::bus::{
@@ -349,9 +349,9 @@ pub(crate) fn has_input(agent: &AgentAddress) -> bool {
 }
 
 /// A joined thread that has nothing left to do but tell `failures`.
-pub(crate) fn torn_down(failures: &[&str]) -> Joined<Teardown> {
+pub(crate) fn torn_down(failures: &[&str]) -> Joined {
     let failures = failures.iter().map(ToString::to_string).collect();
-    Joined::new(std::thread::spawn(|| Teardown { failures }))
+    Joined::new(std::thread::spawn(|| failures))
 }
 
 /// How an engine whose transport was dropped is lost.
@@ -876,7 +876,7 @@ impl Agent {
             let Next::Hand(mut hand) = self.mailbox.next() else {
                 return Err("the fixture did not lend the clear command".into());
             };
-            super::command::take_command(&mut hand, &mut self.body, &self.state, &self.fleet)
+            super::command::take_front(&mut hand, &mut self.body, &self.state, &self.fleet)
                 .map_err(|why| why.to_string())?
         };
         match decision {

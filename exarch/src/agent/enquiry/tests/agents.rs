@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::agent::gauge::Gauges;
-use crate::agent::nursery::{Joined, Nursery, Teardown};
+use crate::agent::nursery::{Joined, Nursery};
 use crate::agent::testkit::{helper_of, replying, take_job, take_task, torn_down};
 use crate::failure::AgentFailure;
 use crate::record::Control;
@@ -184,7 +184,7 @@ fn a_birth_overtaken_after_adoption_neither_attaches_nor_takes_its_task() {
             assert!(helper.home().is_cancelled());
             assert_eq!(fleet.log.closed_at(id).is_some(), !cut);
             assert!(
-                enquiries.body.nursery.holds(id),
+                !enquiries.body.nursery.unjoined_names().is_empty(),
                 "the parked thread was adopted"
             );
             let mut hand = mailbox.drain();
@@ -498,9 +498,7 @@ fn dismiss_joins_an_own_helper_and_takes_on_its_failures() {
             let ended = || (!helper.is_live()).then_some(());
             ral_core::test_helper::eventually(Duration::from_secs(10), ended)
                 .expect("the helper is ended");
-            Teardown {
-                failures: vec!["helper's teardown failure".into()],
-            }
+            vec!["helper's teardown failure".into()]
         }));
         enquiries.body.nursery.adopt(handle.clone(), joined);
 
@@ -521,7 +519,7 @@ fn dismiss_joins_an_own_helper_and_takes_on_its_failures() {
         assert_eq!(cursor(enquiries).1, syncs + 1);
         assert_eq!(enquiries.body.failures, ["helper's teardown failure"]);
         assert!(!handle.is_live() && !grandchild.is_live());
-        assert!(!enquiries.body.nursery.holds(handle.id()));
+        assert_eq!(enquiries.body.nursery.unjoined_names(), [] as [String; 0]);
         assert!(enquiries.fleet.registry.resolve("helper").is_none());
         let audit = enquiries.audit();
 

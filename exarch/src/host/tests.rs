@@ -2,7 +2,7 @@ mod crash;
 mod resume;
 
 use super::*;
-use crate::agent::nursery::{Joined, Teardown};
+use crate::agent::nursery::Joined;
 use crate::agent::testkit::{self, ral_call, scripted, set_provider, trunk};
 use crate::agent::{Admission, Agent, TestLaunch};
 use crate::bus::{Command, Read, Rewrite, Signal};
@@ -149,9 +149,7 @@ fn end_preserves_join_failures() {
             drop(owner);
             gate.recv_timeout(WAIT)
                 .expect("release the retained root thread");
-            Teardown {
-                failures: vec!["uncertified teardown".into()],
-            }
+            vec!["uncertified teardown".into()]
         })),
     );
     let host = Host {

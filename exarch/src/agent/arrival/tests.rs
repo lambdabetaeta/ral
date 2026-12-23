@@ -49,7 +49,7 @@ fn take_line(session: &mut Agent, rx: &crate::bus::BusReceiver, accepted: bool) 
 }
 
 #[test]
-fn a_child_report_is_taken_alone_or_with_its_display_and_prompt() {
+fn a_child_report_is_taken_with_its_display_and_prompt() {
     let mut session = Agent::for_test("system").unwrap();
     let feed = attach_sink(&session);
     let rx = feed.rx();
@@ -61,21 +61,6 @@ fn a_child_report_is_taken_alone_or_with_its_display_and_prompt() {
             .unwrap();
     };
     let address = session.mailbox.address().clone();
-    report();
-    let declined = address.queued_posts();
-    drop(rx.drain_pending());
-    let take = take_line(&mut session, rx, false);
-    assert!(matches!(take.values().as_slice(),
-        [Record::Control(Control::Taken { posts })] if posts.iter().copied().eq(declined)
-    ));
-    assert!(
-        session
-            .address()
-            .inspect(|view| view.mail().job())
-            .unwrap()
-            .is_none()
-    );
-    session.body.nursery.retain(helper.address().clone());
     report();
     let accepted = address.queued_posts();
     drop(rx.drain_pending());

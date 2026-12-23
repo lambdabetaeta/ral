@@ -7,7 +7,7 @@ use crate::agent::factory::{Dialled, Factory};
 use crate::agent::fleet::{Fleet, Launch, Name, PreparedFleet, Recipe};
 use crate::agent::index::BuiltinIndex;
 use crate::agent::location::{self, Location, Unbooted};
-use crate::agent::nursery::{Joined, Nursery, Teardown};
+use crate::agent::nursery::{Joined, Nursery};
 use crate::agent::spawn::{PendingOwner, park};
 use crate::agent::{Admission, Agent, Body, EngineState, gauge, nudge};
 use crate::app::{SCRATCH_VAR, Scratch, guest_scratch_env};
@@ -271,7 +271,7 @@ pub(super) struct PreparedAgent {
     pub(super) provider: Arc<Provider>,
     // Declared before `thread`: dropping the sender is what lets the join return.
     sender: SyncSender<Agent>,
-    thread: Joined<Teardown>,
+    thread: Joined,
 }
 
 impl PreparedAgent {
@@ -350,7 +350,7 @@ impl PreparedAgent {
         mailbox: AgentMailbox,
         log: AgentLog,
         resumed: Option<Resumed>,
-    ) -> (PendingOwner, Joined<Teardown>) {
+    ) -> (PendingOwner, Joined) {
         fleet.registry.bind(&self.name, mailbox.address());
         let agent = Agent {
             mailbox,

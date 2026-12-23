@@ -5,13 +5,13 @@ use crate::record::AgentId;
 use std::thread::JoinHandle;
 
 #[derive(Default)]
-pub(crate) struct Nursery(Vec<(AgentAddress, Option<Joined<Teardown>>)>);
+pub(crate) struct Nursery(Vec<(AgentAddress, Option<Joined>)>);
 impl Nursery {
     pub(crate) fn children(&self) -> impl Iterator<Item = &AgentAddress> {
         self.0.iter().map(|(address, _)| address)
     }
 
-    pub(crate) fn adopt(&mut self, address: AgentAddress, thread: Joined<Teardown>) {
+    pub(crate) fn adopt(&mut self, address: AgentAddress, thread: Joined) {
         self.0.push((address, Some(thread)));
     }
 
@@ -19,21 +19,11 @@ impl Nursery {
         self.0.push((address, None));
     }
 
-    pub(crate) fn contains(&self, id: AgentId) -> bool {
-        self.0.iter().any(|(address, _)| address.id() == id)
-    }
-
     pub(crate) fn named(&self, name: &str) -> Option<&AgentAddress> {
         self.0
             .iter()
             .rev()
             .find_map(|(address, _)| (address.name() == name).then_some(address))
-    }
-
-    pub(crate) fn holds(&self, id: AgentId) -> bool {
-        self.0
-            .iter()
-            .any(|(handle, thread)| handle.id() == id && thread.is_some())
     }
 
     pub(crate) fn join(&mut self, id: AgentId) -> Vec<String> {
@@ -45,7 +35,7 @@ impl Nursery {
         else {
             return Vec::new();
         };
-        Teardown::from_join(thread.join()).failures
+        thread.join()
     }
 
     pub(super) fn unjoined_names(&self) -> Vec<String> {
@@ -60,39 +50,31 @@ impl Nursery {
         self.0
             .iter_mut()
             .filter_map(|(_, thread)| thread.take())
-            .flat_map(|thread| Teardown::from_join(thread.join()).failures)
+            .flat_map(Joined::join)
             .collect()
     }
 }
 
+/// A thread yielding its teardown failures.
 #[must_use]
-pub(crate) struct Joined<T>(Option<JoinHandle<T>>);
-impl<T> Joined<T> {
-    pub(crate) fn new(thread: JoinHandle<T>) -> Self {
+pub(crate) struct Joined(Option<JoinHandle<Vec<String>>>);
+impl Joined {
+    pub(crate) fn new(thread: JoinHandle<Vec<String>>) -> Self {
         Self(Some(thread))
     }
 
-    pub(crate) fn join(mut self) -> std::thread::Result<T> {
-        self.0.take().expect("a thread is joined once").join()
+    pub(crate) fn join(mut self) -> Vec<String> {
+        let thread = self.0.take().expect("a thread is joined once");
+        thread
+            .join()
+            .unwrap_or_else(|payload| vec![format!("{WORKER_PANIC_PREFIX}{}", panic_msg(&payload))])
     }
 }
-impl<T> Drop for Joined<T> {
+impl Drop for Joined {
     fn drop(&mut self) {
         if let Some(thread) = self.0.take() {
             let _ = thread.join();
         }
-    }
-}
-
-pub(crate) struct Teardown {
-    pub(crate) failures: Vec<String>,
-}
-
-impl Teardown {
-    pub(crate) fn from_join(result: std::thread::Result<Self>) -> Self {
-        result.unwrap_or_else(|payload| Self {
-            failures: vec![format!("{WORKER_PANIC_PREFIX}{}", panic_msg(&payload))],
-        })
     }
 }
 

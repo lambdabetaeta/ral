@@ -36,21 +36,15 @@ pub(super) fn take_input(
         unreachable!("Next::Take lends an input");
     };
     let context = body.log.context();
-    let tail = prepare(
-        state,
-        &body.nursery,
-        posts,
-        extra.as_ref(),
-        |text, voice, preface| {
-            assert!(context.is_ready(), "take-up requires a ready context");
-            LocalTranscript::UserPrompt {
-                turn: context.next_id(),
-                text,
-                voice,
-                preface,
-            }
-        },
-    );
+    let tail = prepare(state, posts, extra.as_ref(), |text, voice, preface| {
+        assert!(context.is_ready(), "take-up requires a ready context");
+        LocalTranscript::UserPrompt {
+            turn: context.next_id(),
+            text,
+            voice,
+            preface,
+        }
+    });
     if tail.is_empty() {
         hand.take(Then::Nothing, vec![], None)?;
         return Ok(false);

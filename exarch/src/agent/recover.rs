@@ -3,7 +3,7 @@
 use super::build::{FIRST_ID, Parent, PreparedAgent, unstarted};
 use super::fleet::{Fleet, PreparedFleet, Registry};
 use super::location::Location;
-use super::nursery::{Joined, Teardown};
+use super::nursery::Joined;
 use super::spawn::PendingOwner;
 use super::{LaunchConfig, LaunchEngine};
 use crate::bus::{AgentAddress, AgentIdentity, AgentLog, AgentMailbox, Publisher, Run};
@@ -310,7 +310,7 @@ impl PreparedRun {
         } = self;
         let fleet = fleet.install(run);
         // Declared first, so that unwinding drops every owner before joining a thread.
-        let mut threads = BTreeMap::<AgentId, (AgentAddress, Joined<Teardown>)>::new();
+        let mut threads = BTreeMap::<AgentId, (AgentAddress, Joined)>::new();
         let mut assembled = Assembled {
             fleet: fleet.clone(),
             owners: BTreeMap::new(),

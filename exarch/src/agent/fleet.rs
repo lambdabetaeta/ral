@@ -4,7 +4,7 @@ use crate::agent::LaunchConfig;
 use crate::agent::engine::Engine;
 use crate::agent::index::{BuiltinIndex, Grants};
 use crate::agent::location::Location;
-use crate::agent::nursery::{Joined, Nursery, Teardown};
+use crate::agent::nursery::{Joined, Nursery};
 use crate::bus::{AgentAddress, FleetBus, Publisher, Run};
 use crate::enquiry::check_name;
 use crate::failure::{AgentFailure, describe_invalid_agent_name};
@@ -287,7 +287,7 @@ impl Fleet {
         self.feed.lock_ignore_poison().take()
     }
 
-    pub(crate) fn adopt(&self, address: AgentAddress, thread: Joined<Teardown>) {
+    pub(crate) fn adopt(&self, address: AgentAddress, thread: Joined) {
         self.human.lock_ignore_poison().adopt(address, thread);
     }
 
