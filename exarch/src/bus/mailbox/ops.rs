@@ -64,9 +64,7 @@ impl Guard<'_> {
     fn stoppable(&self, target: &AgentAddress, job: Option<JobId>) -> bool {
         self.desk(target.id()).is_ok()
             && self
-                .log
-                .control(target.id())
-                .and_then(|control| control.mail().job())
+                .job(target.id())
                 .is_some_and(|open| job.is_none_or(|job| job == open))
     }
 
@@ -137,10 +135,9 @@ impl AgentAddress {
     pub(crate) fn recall(&self) -> Result<Vec<String>, Unavailable> {
         let (texts, written) = {
             let mut guard = self.run().lock()?;
-            match guard.desk(self.id()) {
-                Ok(_) => guard.recall(self)?,
-                Err(Unavailable::Ended) => (Vec::new(), None),
-                Err(failure) => return Err(failure),
+            match guard.living(self.id())? {
+                Some(_) => guard.recall(self)?,
+                None => (Vec::new(), None),
             }
         };
         if let Some(line) = written {
@@ -190,11 +187,7 @@ impl AgentAddress {
     pub(crate) fn stop(&self, job: JobId) -> Result<Option<Vec<String>>, Unavailable> {
         let (texts, written) = {
             let mut guard = self.run().lock()?;
-            match guard.desk(self.id()) {
-                Ok(_) => {}
-                Err(Unavailable::Ended) => return Ok(None),
-                Err(failure) => return Err(failure),
-            }
+            guard.health()?;
             if !guard.stoppable(self, Some(job)) {
                 return Ok(None);
             }
@@ -215,17 +208,13 @@ impl AgentAddress {
         if guard.desk(self.id()).is_err() {
             return false;
         }
-        let job_open = guard
-            .log
-            .control(self.id())
-            .is_some_and(|control| control.mail().job().is_some());
         if matches!(
             self.who.answers,
             Answers::Human {
                 admission: Admission::Gated,
                 ..
             }
-        ) && !job_open
+        ) && guard.job(self.id()).is_none()
             && let Ok(desk) = guard.desk_mut(self.id())
         {
             desk.released = true;
@@ -237,11 +226,7 @@ impl AgentAddress {
     pub(crate) fn revoke(&self) -> Option<Gate> {
         let mut guard = self.run().lock().ok()?;
         let desk = guard.desk(self.id()).ok()?;
-        let job_open = guard
-            .log
-            .control(self.id())
-            .is_some_and(|control| control.mail().job().is_some());
-        let gate = if desk.exchange.is_some() || job_open {
+        let gate = if desk.exchange.is_some() || guard.job(self.id()).is_some() {
             Gate::Busy
         } else if desk.released {
             guard.desks.get_mut(&self.id())?.released = false;
@@ -278,11 +263,10 @@ impl AgentMailbox {
         rows: impl FnOnce(StopAttempt) -> Vec<Presentation>,
     ) -> Result<StopAttempt, Unavailable> {
         let mut guard = self.run().lock()?;
-        let attempt = match guard.desk(target.id()) {
-            Ok(_) if guard.stoppable(target, None) => StopAttempt::Stopped,
-            Ok(_) => StopAttempt::AtRest,
-            Err(Unavailable::Ended) => StopAttempt::Ended,
-            Err(failure) => return Err(failure),
+        let attempt = match guard.living(target.id())? {
+            Some(_) if guard.stoppable(target, None) => StopAttempt::Stopped,
+            Some(_) => StopAttempt::AtRest,
+            None => StopAttempt::Ended,
         };
         if let Some(shown) = NonEmpty::collect(rows(attempt)) {
             let shown = shown.map(|row| LocalRow::Authored(row.into()));

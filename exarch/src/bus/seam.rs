@@ -146,7 +146,7 @@ impl Emitter {
     /// # Errors
     /// Returns the latched writer failure, if any.
     pub fn check_available(&self) -> Result<(), Unavailable> {
-        self.run.check_available()
+        self.run.health()
     }
 
     pub(crate) fn admit(&self) -> Result<(), Unavailable> {

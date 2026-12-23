@@ -12,14 +12,14 @@ use crate::failure::{ExarchFailure, RecordingFailure, RecordingStage};
 use crate::record::context::Context;
 use crate::record::{
     AgentId, AppendError, Appended, Cause, Commit, ControlState, Cursor, Decision, End, Failure,
-    Line, LocalRow, Log, NonEmpty, PostId, Pre, ReadStep, Refusal, Resumed, Snapshot, Transient,
-    Unavailable,
+    JobId, Line, LocalRow, Log, NonEmpty, PostId, Pre, ReadStep, Refusal, Resumed, Snapshot,
+    Transient, Unavailable,
 };
 #[cfg(test)]
 use crate::record::{Draft, recover::Unwritten};
 use ral_core::fact::Reason;
 use ral_core::own::OwnDir;
-use ral_core::process::{CancelCause, FirstFailure, RootCause, SessionScope};
+use ral_core::process::{CancelCause, FirstFailure, RootCause, Scope, SessionScope};
 use ral_core::sync::{CondvarExt as _, LockExt as _};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Deref, DerefMut};
@@ -180,19 +180,29 @@ impl Guard<'_> {
         Ok(())
     }
 
+    /// The desk of `agent`, or `None` once it has ended.
+    pub(super) fn living(&self, agent: AgentId) -> Result<Option<&Desk>, Unavailable> {
+        self.health()?;
+        Ok(self
+            .desks
+            .get(&agent)
+            .filter(|desk| self.writable(agent) && !desk.who.home.is_cancelled()))
+    }
+
     /// The desk of a live `agent`.
     pub(super) fn desk(&self, agent: AgentId) -> Result<&Desk, Unavailable> {
-        self.run.health()?;
-        self.desks
-            .get(&agent)
-            .filter(|desk| self.writable(agent) && !desk.who.home.is_cancelled())
-            .ok_or(Unavailable::Ended)
+        self.living(agent)?.ok_or(Unavailable::Ended)
     }
 
     /// As [`Self::desk`], to change it.
     pub(super) fn desk_mut(&mut self, agent: AgentId) -> Result<&mut Desk, Unavailable> {
         let _ = self.desk(agent)?;
         Ok(self.desks.get_mut(&agent).expect("read above"))
+    }
+
+    /// The job `agent` has open.
+    pub(super) fn job(&self, agent: AgentId) -> Option<JobId> {
+        self.log.control(agent)?.mail().job()
     }
 
     pub(super) fn view<'a>(&'a self, who: &'a Arc<AgentIdentity>) -> Result<View<'a>, Unavailable> {
@@ -495,7 +505,7 @@ impl Run {
         }
     }
 
-    fn health(&self) -> Result<(), Unavailable> {
+    pub(crate) fn health(&self) -> Result<(), Unavailable> {
         if self.state.is_poisoned() {
             return Err(self.poisoned());
         }
@@ -574,10 +584,6 @@ impl Run {
         }
     }
 
-    pub(crate) fn check_available(&self) -> Result<(), Unavailable> {
-        self.health()
-    }
-
     /// Cut `root`, whatever its agents are doing.
     pub(crate) fn exit_root(&self, root: AgentId, cause: Cause) {
         if let Ok(mut guard) = self.lock() {
@@ -603,7 +609,7 @@ impl Run {
     }
 
     /// The scope every home is below; cancelled, the run has ended.
-    pub(crate) fn scope(&self) -> &SessionScope {
+    pub(crate) fn scope(&self) -> &Scope {
         &self.root
     }
 
@@ -611,12 +617,10 @@ impl Run {
         &self.publisher
     }
 
-    /// The address of the agent at desk `id`.
+    /// The address of the live agent `id`.
     pub(crate) fn address(self: &Arc<Self>, id: AgentId) -> Result<AgentAddress, Unavailable> {
         let guard = self.lock()?;
-        guard.health()?;
-        let desk = guard.desks.get(&id).ok_or(Unavailable::Ended)?;
-        let who = Arc::clone(&desk.who);
+        let who = Arc::clone(&guard.desk(id)?.who);
         drop(guard);
         Ok(AgentAddress::new(who, Arc::clone(self)))
     }
@@ -626,8 +630,7 @@ impl Run {
         let guard = self.lock()?;
         guard.health()?;
         let id = guard.holder(name).ok_or(Unavailable::Ended)?;
-        let desk = guard.desk(id)?;
-        let who = Arc::clone(&desk.who);
+        let who = Arc::clone(&guard.desk(id)?.who);
         drop(guard);
         Ok(AgentAddress::new(who, Arc::clone(self)))
     }

@@ -246,15 +246,16 @@ impl Hand<'_> {
         ) -> Result<Option<T>, Unavailable>,
     ) -> Result<Option<T>, Unavailable> {
         let address = self.mailbox.address();
-        address.run().check_available()?;
         let owner = address.id();
         let mut guard = address.run().lock()?;
-        let decided = match guard.desk(owner) {
-            Ok(desk) if !desk.exchange_cancelled() => decide(&mut self.units, &mut guard, owner),
-            Ok(_) | Err(_) => {
-                guard.restore(owner, &mut self.units);
-                Ok(None)
-            }
+        let decided = if guard
+            .living(owner)?
+            .is_some_and(|desk| !desk.exchange_cancelled())
+        {
+            decide(&mut self.units, &mut guard, owner)
+        } else {
+            guard.restore(owner, &mut self.units);
+            Ok(None)
         };
         drop(guard);
         decided

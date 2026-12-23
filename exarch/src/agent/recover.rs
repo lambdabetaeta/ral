@@ -98,10 +98,10 @@ pub(crate) fn reopenable(id: AgentId, replay: &Replay, options: &ResumeOptions) 
         due.push((label.into(), next));
     }
     check_name(&started.name).map_err(|name| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            describe_invalid_agent_name(&name),
-        )
+        unusable(format!(
+            "cannot be reopened: {}",
+            describe_invalid_agent_name(&name)
+        ))
     })?;
     Ok(due)
 }
@@ -360,7 +360,7 @@ impl Assembled {
 
     /// Attach parents first, then start children first.
     pub(crate) fn activate(&mut self) -> Result<(), Unavailable> {
-        self.fleet.log.check_available()?;
+        self.fleet.log.health()?;
         self.owners.values().try_for_each(PendingOwner::attach)?;
         while let Some(owner) = self.owners.last_entry() {
             owner.get().admit()?;

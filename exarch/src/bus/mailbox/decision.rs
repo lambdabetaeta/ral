@@ -235,19 +235,14 @@ impl AgentMailbox {
                 return Err(Refused::SelfTarget);
             }
             let _ = guard.desk(self.id())?;
-            let at_work = guard
-                .log
-                .control(target.id())
-                .is_some_and(|control| control.mail().job().is_some());
-            let refused = match guard.desk(target.id()) {
-                Err(Unavailable::Ended) => Some(Refused::Ended),
-                Err(failure) => return Err(failure.into()),
-                Ok(_)
-                    if !at_work && target.parent().is_some_and(|parent| parent.id != self.id()) =>
-                {
-                    Some(Refused::Resting)
-                }
-                Ok(_) => None,
+            let refused = if guard.living(target.id())?.is_none() {
+                Some(Refused::Ended)
+            } else if guard.job(target.id()).is_none()
+                && target.parent().is_some_and(|parent| parent.id != self.id())
+            {
+                Some(Refused::Resting)
+            } else {
+                None
             };
             if let Some(refused) = refused {
                 let _ = guard.local(self.id(), presentation(rows(false)), None, None)?;

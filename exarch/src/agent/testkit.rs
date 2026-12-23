@@ -139,14 +139,6 @@ impl TestAgent {
     }
 }
 
-impl Drop for TestAgent {
-    fn drop(&mut self) {
-        if self.fleet.log.closed_at(self.id()).is_none() {
-            self.fleet.log.exit_root(self.who().root().id, Cause::Ended);
-        }
-    }
-}
-
 impl std::ops::Deref for TestAgent {
     type Target = AgentAddress;
 

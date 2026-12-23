@@ -387,10 +387,8 @@ impl AgentMailbox {
     ) -> Result<Option<(Commit, u64)>, Unavailable> {
         let id = self.id();
         let mut guard = self.run().lock()?;
-        match guard.desk(id) {
-            Ok(_) => {}
-            Err(Unavailable::Ended) => return Ok(None),
-            Err(failure) => return Err(failure),
+        if guard.living(id)?.is_none() {
+            return Ok(None);
         }
         let surfaces = NonEmpty::collect(
             guard

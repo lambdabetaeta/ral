@@ -127,9 +127,9 @@ impl Port {
     /// # Errors
     /// Returns `Ended` once the agent has ended.
     pub fn recall(&self, agent: AgentId) -> Result<Vec<String>, WithdrawalFailed> {
-        self.live(agent)
-            .map_err(WithdrawalFailed::Ended)?
-            .recall()
+        self.run
+            .address(agent)
+            .and_then(|address| address.recall())
             .map_err(|error| withdrawal_error(agent, error))
     }
 
@@ -142,9 +142,9 @@ impl Port {
         agent: AgentId,
         job: JobId,
     ) -> Result<Option<Vec<String>>, WithdrawalFailed> {
-        self.live(agent)
-            .map_err(WithdrawalFailed::Ended)?
-            .stop(job)
+        self.run
+            .address(agent)
+            .and_then(|address| address.stop(job))
             .map_err(|error| withdrawal_error(agent, error))
     }
 
@@ -184,11 +184,7 @@ impl Port {
     }
 
     fn live(&self, agent: AgentId) -> Result<AgentAddress, Ended> {
-        self.run
-            .address(agent)
-            .ok()
-            .filter(AgentAddress::is_live)
-            .ok_or(Ended(agent))
+        self.run.address(agent).map_err(|_| Ended(agent))
     }
 }
 

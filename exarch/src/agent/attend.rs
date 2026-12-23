@@ -153,8 +153,7 @@ impl Agent {
     }
 
     pub(super) fn end_after_work(&mut self, reason: Cause) {
-        let id = self.id();
-        if self.fleet.log.closed_at(id).is_some() || self.seam().fault().is_some() {
+        if self.fleet.log.closed_at(self.id()).is_some() || self.seam().fault().is_some() {
             return;
         }
         if self.address().parent().is_some()
@@ -164,11 +163,7 @@ impl Agent {
         {
             return;
         }
-        if self.fleet.log.closed_at(id).is_none() {
-            self.fleet
-                .log
-                .exit_root(self.address().who().root().id, reason);
-        }
+        self.mailbox.cut(reason);
     }
 
     fn exchange(&mut self, exchange: &Scope) -> AgentOutcome {

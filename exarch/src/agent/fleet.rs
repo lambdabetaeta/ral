@@ -9,7 +9,7 @@ use crate::bus::{AgentAddress, AgentIdentity, Answers, FleetBus, Publisher, Run}
 use crate::record::AgentId;
 use ral_core::carrier::Disconnect;
 use ral_core::own::OwnDir;
-use ral_core::process::SessionScope;
+use ral_core::process::{Scope, SessionScope};
 use ral_core::protocol::{FreshSession, Origin, RecordedGrants};
 use ral_core::sync::LockExt;
 #[cfg(test)]
@@ -59,12 +59,7 @@ impl Launch {
         self.recipe.lock_ignore_poison().clone()
     }
 
-    pub(crate) fn root(
-        &self,
-        id: AgentId,
-        name: Arc<str>,
-        scope: &SessionScope,
-    ) -> Arc<AgentIdentity> {
+    pub(crate) fn root(&self, id: AgentId, name: Arc<str>, scope: &Scope) -> Arc<AgentIdentity> {
         let answers = Answers::Human {
             admission: self.policy.admission,
             returns: self.policy.returns,

@@ -19,7 +19,7 @@ One lock makes an agent's mail, its desk and every cross-agent decision one stat
 
 ## Where
 
-- `Run`, `State` and `Guard` (`exarch/src/bus/run.rs`): the state is private to the module, `Run::lock` takes it with `lock_strict`, and `Guard`'s drop latches the failure, cancelling the root scope, before it unlocks. `Run::unseat` alone takes the lock ignoring poison, so that a dead run still releases whoever waits on a desk. `Guard::desk` is the one look-up of a living agent, and `Guard::cut` the one way a root is cut.
+- `Run`, `State` and `Guard` (`exarch/src/bus/run.rs`): the state is private to the module, `Run::lock` takes it with `lock_strict`, and `Guard`'s drop latches the failure, cancelling the root scope, before it unlocks. `Run::unseat` alone takes the lock ignoring poison, so that a dead run still releases whoever waits on a desk. `Guard::living` is the one look-up of a living agent, on which `Guard::desk` rests, and `Guard::cut` the one way a root is cut.
 - The owner's loop: `poll` and `AgentMailbox::next` (`exarch/src/bus/mailbox/next.rs`). Each other operation locks once (`exarch/src/bus/mailbox/{ops,decision}.rs`).
 - Tests: `a_panic_under_the_run_lock_ends_every_root_without_appending` (`exarch/src/bus/mailbox/tests/acceptance.rs`), `settled_owners_stay_parked_without_waking_each_other` (`exarch/src/bus/mailbox/tests/wakeups.rs`), `a_newborn_is_closed_by_its_parents_close_clear_or_rebind` (`exarch/src/bus/mailbox/tests/acceptance.rs`), and there too the tests that a desk goes only with its home cancelled.
 - The nesting, drop and callback rules are not mechanically enforced: a review rule.

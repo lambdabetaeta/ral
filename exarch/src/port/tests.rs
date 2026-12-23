@@ -138,7 +138,7 @@ fn a_port_retained_across_host_end_keeps_final_run_usage_but_no_live_rows() {
 }
 
 #[test]
-fn a_failed_run_refuses_a_post_as_failed_after_its_owners_are_gone() {
+fn a_failed_run_answers_as_failed_after_its_owners_are_gone() {
     let fleet = Fleet::for_test();
     let agent = test_agent(&fleet, "gone", None).unwrap();
     let (id, seam) = (agent.id(), agent.seam());
@@ -152,4 +152,7 @@ fn a_failed_run_refuses_a_post_as_failed_after_its_owners_are_gone() {
     let failed = |refused| matches!(refused, Err(Refused::Failed(_)));
     assert!(failed(port.submit(id, "late".into(), None)));
     assert!(failed(port.command(id, Command::Rewrite(Rewrite::Clear))));
+    let unavailable = |why| matches!(why, WithdrawalFailed::Unavailable(_));
+    assert!(unavailable(port.recall(id).unwrap_err()));
+    assert!(unavailable(port.stop(id, 1.into()).unwrap_err()));
 }

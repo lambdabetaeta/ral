@@ -237,7 +237,7 @@ fn a_refused_control_does_not_touch_the_file_or_the_fold_and_cuts_only_its_tree(
     assert_eq!(run.written().unwrap().commit, head.number());
     assert!(!scope.child().is_cancelled());
     assert!(matches!(root.fault().unwrap().cause(), Cause::Refused(_)));
-    assert!(run.check_available().is_ok());
+    assert!(run.health().is_ok());
     assert!(matches!(capture.drain().as_slice(), [Event::Born(..)]));
 }
 
