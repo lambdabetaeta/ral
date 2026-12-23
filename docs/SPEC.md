@@ -5028,7 +5028,10 @@ prefix. Other values are displayed with the REPL renderer: a `String` prints as
 its text, and every other value prints through the bounded pretty-printer in
 ral's own syntax. A string inside it is spelled as source reads it back,
 raw-quoted, or double-quoted with `\u{…}` escapes where it holds a
-bidirectional control, so a value printed whole pastes back as itself. A list
+bidirectional control, so a value printed whole pastes back as itself. Text is
+printed whole only when it is the result: a `String` or `Bytes` inside a list, a
+map or a tag loses its middle past 72 characters, to a mark that counts what was
+left out. A list
 of two or more records sharing one field sequence prints one record per line,
 each field padded to its column's width, so a `workers` result reads as a table
 and still pastes back as the same list. The

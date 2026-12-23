@@ -189,7 +189,7 @@ const PRINT: PrintParams = PrintParams {
 
 /// A grant value, or a part of one, as ral prints a value.
 fn printed(value: &FOValue) -> String {
-    pretty_print(value, 0, &PRINT)
+    pretty_print(value, &PRINT)
 }
 
 /// As [`printed`]: `` `dir `absolute '/opt/bin' ``.

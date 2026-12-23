@@ -43,7 +43,7 @@ fn print_result(value: &FOValue, theme: &OutputTheme) {
             return;
         }
         FOValue::String { value } => value.clone(),
-        other => pretty_print(other, 0, &PRINT),
+        other => pretty_print(other, &PRINT),
     };
     if ral_core::io::terminal::ui_color()
         && let Some(color) = &theme.value_color
@@ -179,6 +179,21 @@ mod tests {
         let (t, host, sink) = dressed(hooks);
         run(line, &t, &host);
         sink.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn long_bytes_in_a_record_are_elided() {
+        let bytes = FOValue::Bytes {
+            value: vec![b'a'; 200],
+        };
+        let record = FOValue::Map {
+            entries: std::iter::once(("out".into(), bytes)).collect(),
+        };
+        let half = "a".repeat(36);
+        assert_eq!(
+            pretty_print(&record, &PRINT),
+            format!("[\n  out: {half} […elided 128 characters…] {half}\n]")
+        );
     }
 
     /// `post-exec` closes every line, run or refused, with the line as run and

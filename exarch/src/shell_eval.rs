@@ -127,7 +127,7 @@ pub(crate) fn ral_value_to_text(value: &FOValue) -> Option<String> {
         FOValue::Unit => None,
         FOValue::String { value } => Some(value.clone()),
         FOValue::Bytes { value } => Some(String::from_utf8_lossy(value).into_owned()),
-        other => Some(pretty_print(other, 0, &VALUE_PRINT_PARAMS)),
+        other => Some(pretty_print(other, &VALUE_PRINT_PARAMS)),
     }
 }
 

@@ -1,7 +1,7 @@
 //! A value as bracketed, quote-fenced ral surface syntax.
 //!
 //! At the depth limit, children render shallowly; beneath them containers
-//! render as counts. Long nested strings retain both ends, and a spent byte
+//! render as counts. Long nested text retains both ends, and a spent byte
 //! budget reports how many children were omitted.
 //!
 //! Two or more records with identical key order and single-line cells can
@@ -20,8 +20,8 @@ pub struct PrintParams {
     /// Char width above which a bracketed `List`/`Map` breaks across lines; the
     /// leading indent does not count toward it.
     pub max_width: usize,
-    /// Elide the middle of a string held *inside* a structure past this many
-    /// characters; `0` keeps them whole.
+    /// Elide the middle of a string or bytes held *inside* a structure past
+    /// this many characters; `0` keeps them whole.
     pub max_string: usize,
     /// `List`/`Map` nesting depth past which a container renders its children
     /// in shallow form: keys and heads, and counts below them.
@@ -116,12 +116,19 @@ pub(crate) fn tag_run(labels: impl IntoIterator<Item = impl std::fmt::Display>) 
         .join(" ")
 }
 
-pub fn pretty_print<V: Printable + ?Sized>(val: &V, indent: usize, params: &PrintParams) -> String {
-    full(val, indent, params, &Cell::new(params.max_bytes))
+pub fn pretty_print<V: Printable + ?Sized>(val: &V, params: &PrintParams) -> String {
+    // Text is whole only when it is the value printed.
+    let whole = PrintParams {
+        max_string: 0,
+        ..*params
+    };
+    match val.shape() {
+        Shape::String(_) | Shape::Bytes(_) => shallow(val, &whole),
+        _ => full(val, 0, params, &Cell::new(params.max_bytes)),
+    }
 }
 
-/// Expands containers and keeps strings whole at zero indent. Other leaves
-/// use [`shallow`].
+/// Expands containers. Other leaves use [`shallow`].
 fn full<V: Printable + ?Sized>(
     val: &V,
     indent: usize,
@@ -129,10 +136,6 @@ fn full<V: Printable + ?Sized>(
     budget: &Cell<usize>,
 ) -> String {
     match val.shape() {
-        Shape::String(s) if indent == 0 => quoted(s, params.min_quote_hashes),
-        Shape::Bytes(b) if indent == 0 && params.quote_bytes => {
-            quoted(&String::from_utf8_lossy(b), params.min_quote_hashes)
-        }
         Shape::List { len, items } if len > 0 => {
             if len < 2 || indent >= params.max_depth {
                 return list(len, items, indent, params, budget);
@@ -270,7 +273,7 @@ fn shallow<V: Printable + ?Sized>(val: &V, params: &PrintParams) -> String {
             &elide(&String::from_utf8_lossy(b), params.max_string),
             params.min_quote_hashes,
         ),
-        Shape::Bytes(b) => String::from_utf8_lossy(b).into_owned(),
+        Shape::Bytes(b) => elide(&String::from_utf8_lossy(b), params.max_string),
         Shape::List { len: 0, .. } => "[]".into(),
         Shape::List { len, .. } => format!("[...{}]", plural(len, "item")),
         Shape::Map { len: 0, .. } => "[:]".into(),
@@ -423,7 +426,7 @@ mod tests {
                 let value = tag("tag", payload.clone());
                 let value = (0..depth).fold(value, |inner, _| tag("outer", Some(inner)));
                 let prefix = "`outer ".repeat(depth);
-                let printed = pretty_print(&value, 0, &params());
+                let printed = pretty_print(&value, &params());
                 assert_eq!(printed, format!("{prefix}{full}"));
                 let printed = shallow(&value, &params());
                 assert_eq!(printed, format!("{prefix}{shallow_text}"));
@@ -432,14 +435,43 @@ mod tests {
     }
 
     #[test]
+    fn text_is_whole_only_when_it_is_the_value_printed() {
+        let long = "a".repeat(40);
+        let cut = "aa […elided 36 characters…] aa";
+        let bytes = |text: &str| FOValue::Bytes {
+            value: text.as_bytes().to_vec(),
+        };
+        for (quote_bytes, q) in [(false, ""), (true, "'")] {
+            let params = PrintParams {
+                quote_bytes,
+                ..params()
+            };
+            for (text, inside) in [("abc", "abc"), (long.as_str(), cut)] {
+                for (value, shown) in [
+                    (string(text), format!("'{inside}'")),
+                    (bytes(text), format!("{q}{inside}{q}")),
+                ] {
+                    let tagged = tag("t", Some(value.clone()));
+                    assert_eq!(pretty_print(&tagged, &params), format!("`t {shown}"));
+                    let nested = list(vec![value]);
+                    assert_eq!(pretty_print(&nested, &params), format!("[{shown}]"));
+                }
+                assert_eq!(pretty_print(&string(text), &params), format!("'{text}'"));
+                let bare = pretty_print(&bytes(text), &params);
+                assert_eq!(bare, format!("{q}{text}{q}"));
+            }
+        }
+    }
+
+    #[test]
     fn labels_are_quoted_not_elided_and_keep_the_layouts() {
         let long = "x y".repeat(20);
-        let printed = pretty_print(&map(vec![(&long, int(1))]), 0, &params());
+        let printed = pretty_print(&map(vec![(&long, int(1))]), &params());
         assert_eq!(printed, format!("['{long}': 1]"));
         let row = |n| map(vec![("x: 1, y", int(n)), ("z", int(2))]);
-        assert_eq!(pretty_print(&row(1), 0, &params()), "['x: 1, y': 1, z: 2]");
+        assert_eq!(pretty_print(&row(1), &params()), "['x: 1, y': 1, z: 2]");
         assert_eq!(
-            pretty_print(&list(vec![row(1), row(12)]), 0, &params()),
+            pretty_print(&list(vec![row(1), row(12)]), &params()),
             "[\n  ['x: 1, y': 1,  z: 2],\n  ['x: 1, y': 12, z: 2]\n]"
         );
         let floored = PrintParams {
@@ -447,7 +479,7 @@ mod tests {
             ..params()
         };
         assert_eq!(
-            pretty_print(&map(vec![("a.b", int(1))]), 0, &floored),
+            pretty_print(&map(vec![("a.b", int(1))]), &floored),
             "[##'a.b'##: 1]"
         );
     }
@@ -550,7 +582,7 @@ mod tests {
                     min_quote_hashes,
                     ..params()
                 };
-                let printed = pretty_print(&value, 0, &params);
+                let printed = pretty_print(&value, &params);
                 let source = format!("return {printed}");
                 let back = crate::shell::evaluator::run_source(&source, &mut shell)
                     .unwrap_or_else(|_| panic!("{printed:?} runs"));
@@ -564,7 +596,11 @@ mod tests {
     fn a_long_fence_prints_in_linear_time() {
         let value = string(&format!("'{}", "#".repeat(1 << 20)));
         let fence = "#".repeat((1 << 20) + 1);
-        let printed = pretty_print(&tag("some", Some(value)), 0, &params());
+        let whole = PrintParams {
+            max_string: 0,
+            ..params()
+        };
+        let printed = pretty_print(&tag("some", Some(value)), &whole);
         assert!(printed.ends_with(&format!("'{fence}")));
     }
 

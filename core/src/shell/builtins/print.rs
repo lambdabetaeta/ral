@@ -52,7 +52,7 @@ mod tests {
     }
 
     fn print(items: Vec<Value>) -> String {
-        pretty_print(&Value::list(items), 0, &PARAMS)
+        pretty_print(&Value::list(items), &PARAMS)
     }
 
     /// Records of one shape print as rows; keys that differ, a lone record
@@ -83,7 +83,7 @@ mod tests {
             ..PARAMS
         };
         assert_eq!(
-            pretty_print(&Value::list(vec![tagged(), tagged()]), 0, &narrow),
+            pretty_print(&Value::list(vec![tagged(), tagged()]), &narrow),
             "[\n  `row [id: 7, title: 'x'],\n  `row [id: 7, title: 'x']\n]"
         );
     }
@@ -107,13 +107,13 @@ mod tests {
             let some = Value::variant("some", payload);
             let deep = (0..TAGS).fold(some, |inner, _| Value::variant("outer", Some(inner)));
             let prefix = "`outer ".repeat(TAGS);
-            assert_eq!(pretty_print(&deep, 0, &PARAMS), format!("{prefix}{full}"));
+            assert_eq!(pretty_print(&deep, &PARAMS), format!("{prefix}{full}"));
             let shallowest = PrintParams {
                 max_depth: 0,
                 ..PARAMS
             };
             assert_eq!(
-                pretty_print(&Value::list(vec![deep]), 0, &shallowest),
+                pretty_print(&Value::list(vec![deep]), &shallowest),
                 format!("[\n  {prefix}{shallow}\n]")
             );
         }
