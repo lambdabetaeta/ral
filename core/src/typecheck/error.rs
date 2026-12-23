@@ -280,7 +280,7 @@ pub enum TypeErrorKind {
         known: Vec<String>,
     },
     RowMissingField {
-        label: String,
+        label: Label,
     },
     /// A duplicate label in a record literal, blamed at its later occurrence.
     DuplicateField {
@@ -445,11 +445,12 @@ impl TypeErrorKind {
                 },
                 kind @ (Self::RowExtraField { .. } | Self::RowMissingField { .. }),
             ) => {
-                let missing: Vec<_> = produced
+                let mut missing: Vec<_> = produced
                     .iter()
                     .filter(|label| !arms.contains(label))
                     .map(ToString::to_string)
                     .collect();
+                missing.sort_unstable();
                 let extra: Vec<_> = if *open {
                     Vec::new()
                 } else {
@@ -723,7 +724,7 @@ mod tests {
             assert!(matches!(kept, TypeErrorKind::TyMismatch { .. }));
             assert_eq!(
                 kept.render_message(),
-                "couldn't match type Integer with type String"
+                "couldn't match type Int with type String"
             );
             assert!(matches!(
                 TypeErrorKind::CyclicType {

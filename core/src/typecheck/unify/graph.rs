@@ -528,7 +528,7 @@ mod tests {
             let site = u.snapshot_site(bound, UnitId::fresh());
             let scheme = u.import_scheme(&site.graph);
             let copy = u.instantiate(scheme);
-            assert_eq!(u.shown_ty(copy).matches("Integer").count(), integers);
+            assert_eq!(u.shown_ty(copy).matches("Int").count(), integers);
         }
     }
 }

@@ -92,14 +92,17 @@ pub struct Fields {
 }
 
 impl Fields {
-    /// Distinct label names in spine order.
+    /// Each label once, sorted; a repeated one keeps its first in the spine.
+    pub(crate) fn unique_labels(&self) -> Vec<&(String, ValIx)> {
+        let mut labels: Vec<_> = self.labels.iter().collect();
+        labels.sort_by(|(a, _), (b, _)| a.cmp(b));
+        labels.dedup_by(|(a, _), (b, _)| a == b);
+        labels
+    }
+
     pub(crate) fn unique_names(&self) -> Vec<&str> {
-        let mut seen = HashSet::with_capacity(self.labels.len());
-        self.labels
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .filter(|&name| seen.insert(name))
-            .collect()
+        let labels = self.unique_labels().into_iter();
+        labels.map(|(name, _)| name.as_str()).collect()
     }
 }
 

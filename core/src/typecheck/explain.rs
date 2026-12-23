@@ -73,9 +73,12 @@ impl TypeErrorKind {
                     format!("this value cannot be the tag {}", code(&tag.to_string()))
                 }
             },
-            Self::RowMissingField { label } => {
-                format!("this record is missing a field named '{label}'")
-            }
+            Self::RowMissingField { label } => match label {
+                Label::Field(field) => format!("this record is missing a field named '{field}'"),
+                tag @ Label::Case(_) => {
+                    format!("this variant lacks the tag {}", code(&tag.to_string()))
+                }
+            },
             Self::DuplicateField { label } => {
                 format!("this record literal writes the field '{label}' twice")
             }
@@ -193,7 +196,10 @@ impl TypeErrorKind {
                 Label::Field(field) => format!("no field '{field}' in this record"),
                 tag @ Label::Case(_) => format!("no tag {tag} here"),
             },
-            Self::RowMissingField { label } => format!("this record needs field '{label}'"),
+            Self::RowMissingField { label } => match label {
+                Label::Field(field) => format!("this record needs field '{field}'"),
+                tag @ Label::Case(_) => format!("no tag {} here", code(&tag.to_string())),
+            },
             Self::DuplicateField { label } => format!("'{label}' was already given above"),
             Self::UnknownKey { key, .. } => format!("no such key: '{key}'"),
             Self::OptionsNotWritten { found, .. } | Self::TableNotWritten { found, .. } => {
@@ -672,7 +678,9 @@ fn keybindings_hint(kind: &TypeErrorKind) -> String {
              ``[[key: …, guard: `always, handler: …]]``"
                 .into()
         }
-        TypeErrorKind::RowMissingField { label } if label == "guard" => {
+        TypeErrorKind::RowMissingField {
+            label: Label::Field(label),
+        } if label.as_ref() == "guard" => {
             "every binding states its guard: `` `always `` claims its key \
              unconditionally, `` `when '<regex>' `` only where the regex matches left of the \
              cursor"
@@ -721,8 +729,10 @@ fn declared_hint(table: &Table, kind: &TypeErrorKind) -> String {
         TypeErrorKind::RowExtraField {
             label: Label::Field(label),
             ..
+        }
+        | TypeErrorKind::RowMissingField {
+            label: Label::Field(label),
         } => label.as_ref(),
-        TypeErrorKind::RowMissingField { label } => label.as_str(),
         _ => return format!("`{}` is a record, {}", table.form, code(&spelling(table))),
     };
     let form = table.form;
@@ -1443,7 +1453,7 @@ fn argument_hint(kind: &TypeErrorKind) -> Option<String> {
                     "a record is not a list: it has named fields, not ordered elements".to_string(),
                 ),
                 (ValShape::Record(fields), ValShape::String) => {
-                    let (text, _) = (fields.labels.iter())
+                    let (text, _) = (fields.unique_labels().into_iter())
                         .find(|&&(_, ty)| nodes[ty].shape == ValShape::String)?;
                     Some(format!(
                         "this is a record {}: did you mean one of its fields, \
@@ -2067,7 +2077,7 @@ mod tests {
                 known: vec!["name".into()],
             },
             TypeErrorKind::RowMissingField {
-                label: label.into(),
+                label: Label::Field(label.into()),
             },
         ]
     }

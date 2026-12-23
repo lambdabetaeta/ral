@@ -1467,10 +1467,12 @@ impl Unifier {
         if tail_a.is_none()
             && let Some(&j) = right.first()
         {
+            let mut known: Vec<_> = links_a.iter().map(|(_, l, _)| l.to_string()).collect();
+            known.sort_unstable();
             return Err(self.clash(
                 TypeErrorKind::RowExtraField {
                     label: links_b[j].1.clone(),
-                    known: links_a.iter().map(|(_, l, _)| l.to_string()).collect(),
+                    known,
                 },
                 [ra, rb],
             ));
@@ -1480,7 +1482,7 @@ impl Unifier {
         {
             return Err(self.clash(
                 TypeErrorKind::RowMissingField {
-                    label: links_a[i].1.to_string(),
+                    label: links_a[i].1.clone(),
                 },
                 [ra, rb],
             ));
@@ -1825,7 +1827,7 @@ mod tests {
         assert!(matches!(err, TypeErrorKind::TyMismatch { .. }));
         assert_eq!(
             err.render_message(),
-            "couldn't match type Integer with type String"
+            "couldn't match type Int with type String"
         );
         assert_eq!(u.slots(), slots_setup);
         assert!(slots_setup > slots_before);
@@ -1842,7 +1844,7 @@ mod tests {
         assert!(matches!(err, TypeErrorKind::CompTyMismatch { .. }));
         assert_eq!(
             err.render_message(),
-            "couldn't match type [Integer] with type [String]"
+            "couldn't match type [Int] with type [String]"
         );
     }
 
@@ -1855,7 +1857,7 @@ mod tests {
         let r1 = closed_record_id(&mut u, &[("x", a), ("y", boolean), ("x", b)]);
         let r2 = closed_record_id(&mut u, &[("x", int), ("x", string), ("y", c)]);
         u.unify_ty(r1, r2).unwrap();
-        assert_eq!(u.shown_ty(a), "Integer");
+        assert_eq!(u.shown_ty(a), "Int");
         assert_eq!(u.shown_ty(b), "String");
         assert_eq!(u.shown_ty(c), "Bool");
 
@@ -2044,7 +2046,7 @@ mod tests {
         };
         let int = next.int();
         next.unify_ty(wa, int).unwrap();
-        assert_eq!(next.shown_ty(wb), "Integer");
+        assert_eq!(next.shown_ty(wb), "Int");
         assert_eq!(next.undecided_source_in_scheme(imported), None);
         assert_eq!(
             next.weak_source_in([imported.0]),
@@ -2053,7 +2055,7 @@ mod tests {
 
         let mono = next.monomorphic(int);
         let inst = next.instantiate(mono);
-        assert_eq!(next.shown_ty(inst), "Integer");
+        assert_eq!(next.shown_ty(inst), "Int");
         assert_eq!(next.snapshot_scheme(mono).weak(), []);
     }
 

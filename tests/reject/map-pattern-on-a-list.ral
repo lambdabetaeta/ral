@@ -1,5 +1,5 @@
 # codes: T0010
 # status: 1
 # at: 5:14
-# contains: couldn't match type [Integer]
+# contains: couldn't match type [Int]
 let [a: x] = [1, 2]

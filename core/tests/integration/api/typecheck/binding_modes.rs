@@ -185,10 +185,7 @@ fn number_kind_joins_keep_the_value_grade_in_both_orders() {
 /// A handle pairs its grade with its payload, as a producer does.
 #[test]
 fn numeric_spawn_handle_lists_keep_grade_type_pairing_in_both_orders() {
-    for (number, value) in [
-        ("1", "Handle (Returns Integer)"),
-        ("$n", "Handle (Returns α)"),
-    ] {
+    for (number, value) in [("1", "Handle (Returns Int)"), ("$n", "Handle (Returns α)")] {
         for handles in ["[$value, $command]", "[$command, $value]"] {
             let src = format!(
                 "let f = {{ |n| let value = spawn {{ return $[$n - {number}] }}; \
@@ -284,7 +281,7 @@ fn a_let_commits_what_it_ran_to_return() {
         );
     }
     let top = checked("let g = { |f| let b = f 1; let a = !$f; return $b }");
-    assert!(scheme(&top, "g").contains("{Integer → Returns"));
+    assert!(scheme(&top, "g").contains("{Int → Returns"));
     for (src, code) in [
         (
             "let app = { |k mk| let t = !$mk; k $t }; app { |f| let y = !$f; $y } { return { echo hi } }",

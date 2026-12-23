@@ -31,7 +31,7 @@ fn a_prelude_binding_colliding_with_a_native_survives_the_harvest() {
 fn prelude_schemes_carry_their_grades() {
     let schemes = bake(include_str!("../../../../src/shell/prelude.ral"));
     for (name, want) in [
-        ("retry", "∀ϕ. Integer → {ϕ} → ϕ"),
+        ("retry", "∀ϕ. Int → {ϕ} → ϕ"),
         ("attempt", "∀α ν ξ. {Command[ν] α} → Command[ξ] Unit"),
         ("succeeds", "∀α ν. {Command[ν] α} → Returns Bool"),
         ("is-empty", "∀α. [α] → Returns Bool"),
@@ -62,7 +62,7 @@ fn prelude_schemes_carry_their_grades() {
             "each-line",
             "∀α ν ξ. {String → Command[ν] α} → Command[ξ] Unit",
         ),
-        ("par", "∀α β. {α → Returns β} → [α] → Integer → Returns [β]"),
+        ("par", "∀α β. {α → Returns β} → [α] → Int → Returns [β]"),
         (
             "both",
             "∀α β. {Returns α} → {Returns β} → Returns [fst: α, snd: β]",
@@ -91,7 +91,7 @@ fn builtin_schemes_carry_their_grades() {
         ),
         ("fail", "∀α ν. String → Command[ν] α"),
         ("cd", "∀ν. String → Command[ν] Unit"),
-        ("length", "∀α. [α] → Returns Integer"),
+        ("length", "∀α. [α] → Returns Int"),
         ("chars", "String → Returns [String]"),
         ("bytes-to-string", "Bytes → Returns String"),
     ] {

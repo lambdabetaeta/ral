@@ -81,7 +81,7 @@ fn a_mistyped_manifest_refuses_the_rc_before_anything_runs() {
     )
     .unwrap();
     for (plugin, options, says) in [
-        (&mistyped, "[:]", "Integer"),
+        (&mistyped, "[:]", "Int"),
         // Options are typed by application: a map is wanted.
         (
             &keyed,

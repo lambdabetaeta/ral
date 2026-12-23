@@ -40,15 +40,6 @@ fn letters(alphabet: &'static [&'static str]) -> impl Iterator<Item = Cow<'stati
     })
 }
 
-/// The labels a row shows: each name once, at its first occurrence.
-fn shown_labels(fields: &Fields) -> impl Iterator<Item = &(String, ValIx)> {
-    let mut seen = HashSet::new();
-    fields
-        .labels
-        .iter()
-        .filter(move |(label, _)| seen.insert(label.as_str()))
-}
-
 /// Whether `id` can never be `Unit`, which hides a free grade over it.
 fn excludes_unit(nodes: &Nodes, id: ValIx) -> bool {
     nodes[id].shape.excludes_unit()
@@ -142,7 +133,7 @@ impl<'a> Scan<'a> {
                         self.edge(Ix::Val(*a));
                     }
                     ValShape::Record(fields) | ValShape::Variant(fields) => {
-                        for &(_, field) in shown_labels(fields) {
+                        for &(_, field) in fields.unique_labels() {
                             self.edge(Ix::Val(field));
                         }
                         if let Tail::Open { var, deep, weak } = fields.tail {
@@ -288,7 +279,7 @@ impl<'a> Renderer<'a> {
                 ValShape::Unit => "Unit".into(),
                 ValShape::Bytes => "Bytes".into(),
                 ValShape::Bool => "Bool".into(),
-                ValShape::Int => "Integer".into(),
+                ValShape::Int => "Int".into(),
                 ValShape::Float => "Float".into(),
                 ValShape::String => "String".into(),
                 ValShape::List(a) => format!("[{}]", self.val(*a, open)),
@@ -359,7 +350,7 @@ impl<'a> Renderer<'a> {
         } else {
             (", ", String::new())
         };
-        let parts = shown_labels(fields)
+        let parts = (fields.unique_labels().into_iter())
             .map(|(label, ty)| format!("{sigil}{label}: {}", self.val(*ty, open)));
         let tail = match fields.tail {
             Tail::Closed => None,
@@ -528,7 +519,7 @@ mod tests {
                 CompShape::Return(GradeShape::Value, ValIx(2)),
             ],
         );
-        assert_eq!(s.to_string(), "(μα. [α]) → Returns Integer");
+        assert_eq!(s.to_string(), "(μα. [α]) → Returns Int");
     }
 
     #[test]
@@ -567,6 +558,6 @@ mod tests {
             .collect();
         comps.push(CompShape::Return(GradeShape::Value, ValIx(1)));
         let shown = scheme(vec![ValShape::Thunk(CompIx(0)), ValShape::Int], comps).to_string();
-        assert_eq!(shown.matches("Integer").count(), n + 1);
+        assert_eq!(shown.matches("Int").count(), n + 1);
     }
 }

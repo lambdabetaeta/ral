@@ -97,17 +97,17 @@ fn a_binding_closes_at_its_principal_type() {
         ),
         (
             "let h = spawn \"t\" { 1 }; let n = await $h",
-            &[("h", "Handle (Returns Integer)"), ("n", "Integer")],
+            &[("h", "Handle (Returns Int)"), ("n", "Int")],
         ),
         (
             "let c = { gather { echo hi } }; let n = { gather { 1 } }",
-            &[("c", "Command"), ("n", "Returns Integer")],
+            &[("c", "Command"), ("n", "Returns Int")],
         ),
         // A scope produces what its body does; a guard's release is discarded.
         (
             "let a = { within [] { echo hi } }; let b = { grant [] { 1 } }\n\
              let c = { guard { () } { |_| echo hi } { |_ _| 7 } }",
-            &[("a", "Command"), ("b", "Returns Integer"), ("c", "Command")],
+            &[("a", "Command"), ("b", "Returns Int"), ("c", "Command")],
         ),
         // A redirected stdout leaves unit at any grade, a fed stdin a command.
         (
@@ -117,19 +117,20 @@ fn a_binding_closes_at_its_principal_type() {
         (
             "let f = { |x| let _ = $[$x + 1]; let _ = !{g \"s\"}; return true }\n\
              let g = { |y| let _ = !{upper $y}; let _ = !{f 1}; return 1 }",
-            &[
-                ("f", "Integer → Returns Bool"),
-                ("g", "String → Returns Integer"),
-            ],
+            &[("f", "Int → Returns Bool"), ("g", "String → Returns Int")],
         ),
         (
             "let id = { |x| return $x }; let [f, g] = [$id, $id]\n\
              let a = f 1; let b = f 's'; let c = g 2; let d = g 't'",
+            &[("a", "Int"), ("b", "String"), ("c", "Int"), ("d", "String")],
+        ),
+        // Rows print sorted by label, whatever order the body read them in.
+        (
+            "let ab = { |r| let a = $r[a]; let b = $r[b]; return [x: $a, y: $b] }\n\
+             let ba = { |r| let b = $r[b]; let a = $r[a]; return [x: $a, y: $b] }",
             &[
-                ("a", "Integer"),
-                ("b", "String"),
-                ("c", "Integer"),
-                ("d", "String"),
+                ("ab", "∀α β ρ. [a: α, b: β, ...ρ] → Returns [x: α, y: β]"),
+                ("ba", "∀α β ρ. [a: α, b: β, ...ρ] → Returns [x: α, y: β]"),
             ],
         ),
         (
@@ -142,7 +143,7 @@ fn a_binding_closes_at_its_principal_type() {
         ),
         (
             "let pick = { |xs i| let j = $[$i + 1]; nth $j $xs }",
-            &[("pick", "∀α ν. [α] → Integer → Command[ν] α")],
+            &[("pick", "∀α ν. [α] → Int → Command[ν] α")],
         ),
         (
             "let walk = { |doc keys| fold { |node key| return $node[$key] } $doc $keys }",
@@ -157,17 +158,17 @@ fn a_binding_closes_at_its_principal_type() {
             &[
                 ("f", "∀α ν ξ. {Command[ν] α} → Command[ξ] α"),
                 ("x", "Unit"),
-                ("n", "Integer"),
+                ("n", "Int"),
             ],
         ),
         (
             "let direct = { |f| let a = $f; let b = f 1; return $b }\n\
              let returned = { |f| let h = !$f; let b = h 1; return $b }",
             &[
-                ("direct", "∀α ν. {Integer → Returns α} → Command[ν] α"),
+                ("direct", "∀α ν. {Int → Returns α} → Command[ν] α"),
                 (
                     "returned",
-                    "∀α ν. {Returns {Integer → Returns α}} → Command[ν] α",
+                    "∀α ν. {Returns {Int → Returns α}} → Command[ν] α",
                 ),
             ],
         ),
@@ -503,7 +504,7 @@ fn detach_is_a_value_taking_its_argv_as_one_list() {
         Unit::Script,
     )
     .expect("detach is bound, partly applied and spread into");
-    let receipt = "Returns [desc: String, pid: Integer]";
+    let receipt = "Returns [desc: String, pid: Int]";
     assert_eq!(
         scheme(&top, "f"),
         format!("String → String → [String] → {receipt}")
@@ -658,7 +659,7 @@ fn a_rejected_equation_does_not_poison_what_follows() {
         );
         let message = err.message();
         assert!(
-            message.contains("Integer") && message.contains("Command[ν] Unit"),
+            message.contains("Int") && message.contains("Command[ν] Unit"),
             "{message}"
         );
     }

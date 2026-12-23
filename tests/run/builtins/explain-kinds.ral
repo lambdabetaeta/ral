@@ -19,7 +19,7 @@ assert_eq 'conditional form' true !{headed elsif 'language syntax'}
 # A binding of the session is explained as itself, with its type
 let double = { |x| return $[$x * 2] }
 assert_eq 'session binding' true !{headed double session}
-assert_eq 'session type' true !{re-match 'type +Integer → Returns Integer' !{explain double}}
+assert_eq 'session type' true !{re-match 'type +Int → Returns Int' !{explain double}}
 
 # A rebinding shadows the prelude's function: explain describes what applies
 let sum = { |xs| return 0 }

@@ -1,0 +1,7 @@
+# codes: T0021
+# status: 1
+# at: 7:6
+# contains: this variant lacks the tag `` `gone ``
+let read = { |o| case $o [`ok: { |_| () }, `err: { |_| () }, `gone: { |_| () }] }
+let report = audit { echo hi }
+read $report[outcome]

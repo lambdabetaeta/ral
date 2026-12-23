@@ -814,7 +814,7 @@ from zero. Negative and fractional numerals are parse errors, with a hint to
 quote a numeric field name: `$r['1.5']`. Path and tilde words must likewise
 be quoted as field names, as in `$r['a/b']`; tags are not keys.
 
-For a position computed at runtime, use `nth : ∀α ν. Integer → [α] → Command[ν] α`:
+For a position computed at runtime, use `nth : ∀α ν. Int → [α] → Command[ν] α`:
 `nth $i $xs`. It has the same bounds checks as a written list position.
 A helper `{ |m k| $m[$k] }` is polymorphic over map element types; indexing
 neither defers a constraint nor makes a type variable weak. The prelude's
@@ -1488,7 +1488,7 @@ execution, so nothing is started:
 
 ```ral
 let r = [a: 1]
-cat $r                        # error: cannot pass [a: Integer] as an argument to `cat`
+cat $r                        # error: cannot pass [a: Int] as an argument to `cat`
 ```
 
 A head still free at unit closure leaves the shape to runtime; being a
@@ -2748,7 +2748,7 @@ The live shell is read by six nullary builtins:
 | `cwd` | `Returns String` | The logical working directory, absolute, `/`-separated on Windows (§14.4). |
 | `home` | `Returns String` | `HOME`, or `USERPROFILE` where appropriate, from the effective environment, `/`-separated on Windows; the directory `~` abbreviates. |
 | `user` | `Returns String` | `USER`, or `USERNAME` where appropriate, from the effective environment. |
-| `nproc` | `Returns Integer` | Available processor parallelism, never less than 1. |
+| `nproc` | `Returns Int` | Available processor parallelism, never less than 1. |
 | `args` | `Returns [String]` | The current program's argument strings. |
 
 Each is a computation: a `let` of one binds what it returns, and `!{…}` splices it. Each is also an ordinary native: a lexical binding of the same name shadows it, and `^env` runs the program of that name.
@@ -4639,7 +4639,7 @@ For example:
 
 ```text
 cd     : ∀ν. String → Command[ν] Unit
-length : ∀α. [α] → Returns Integer
+length : ∀α. [α] → Returns Int
 map    : ∀α β. {α → Returns β} → [α] → Returns [β]
 fold   : ∀α β ν. {α → β → Returns α} → α → [β] → Command[ν] α
 both   : ∀α β. {Returns α} → {Returns β} → Returns [fst: α, snd: β]
@@ -4664,7 +4664,7 @@ programs should not.
 
 The collection builtins include `length`, `nth`, `range start end` (end
 exclusive), `keys`, `has`, and `sort-indices`. The last has type
-`∀κ:comparable. [κ] → Returns [Integer]` and returns the zero-based positions
+`∀κ:comparable. [κ] → Returns [Int]` and returns the zero-based positions
 in stable ascending order: `sort-indices [3, 1, 1]` returns `[1, 2, 0]`.
 Numbers compare numerically, strings lexicographically.
 
@@ -5571,7 +5571,7 @@ and zero `current`, `offset`, and `end`.
 running a generated command. Ghost text and highlights are display state; they
 do not become part of the input buffer.
 
-`_ed-tui : ∀α ν. {Command[ν] α} -> Returns [output: String, status: Integer]` runs the body with its
+`_ed-tui : ∀α ν. {Command[ν] α} -> Returns [output: String, status: Int]` runs the body with its
 standard output captured while allowing an interactive child to use the
 terminal. The body's value is ignored; the captured bytes are decoded as text,
 lossily after removing exactly one trailing LF or CRLF, and supply `output`.
@@ -6241,7 +6241,7 @@ unification rule (§4.7): a written label requires `[label: α | ρ]`, a written
 position requires `[α]`, and a computed key requires `Map α` with a `String`
 key. These are the core's `proj`, `index` and `lookup`, respectively.
 There is no deferred read constraint, shape default or index-made weak
-variable. `nth : ∀α ν. Integer → [α] → Command[ν] α` reads a computed list position without
+variable. `nth : ∀α ν. Int → [α] → Command[ν] α` reads a computed list position without
 sacrificing polymorphism.
 
 A stored `Scheme`, a boundary `Site` and the types a diagnostic shows are one
@@ -6563,8 +6563,8 @@ Application has no split or defaulting rule: `apply_args` applies plain CBPV
 forced or bound explicitly:
 
 ```ral
-{ |f| let a = $f; let b = f 1; return $b }   # f : {Integer -> Returns α}
-{ |f| let h = !$f; let b = h 1; return $b }  # f : {Returns {Integer -> Returns α}}
+{ |f| let a = $f; let b = f 1; return $b }   # f : {Int -> Returns α}
+{ |f| let h = !$f; let b = h 1; return $b }  # f : {Returns {Int -> Returns α}}
 { |f| let b = !{!$f} 1; return $b }          # inline force of the returned block
 ```
 

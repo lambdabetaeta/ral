@@ -61,7 +61,7 @@ One rule governs local `let`s, top-level definitions, hoisted `!{…}` and a `gu
 
 - `w` prints `Command` and `p` prints `Returns A`.
 - A free grade prints `Returns A` when its paired type cannot be `Unit`: a concrete non-unit type, or a variable whose kind excludes it. Otherwise it prints `Command[ν] A` from the alphabet `ν ξ ο π`. A scheme quantifies only the grades it prints.
-- `echo : [String] → Command`; `cd : ∀ν. String → Command[ν] Unit`; `length : ∀α. [α] → Returns Integer`; `{ |x| return $x } : ∀α ν. {α → Command[ν] α}`; `await : ∀α ν. Handle (Command[ν] α) → Command[ν] α`.
+- `echo : [String] → Command`; `cd : ∀ν. String → Command[ν] Unit`; `length : ∀α. [α] → Returns Int`; `{ |x| return $x } : ∀α ν. {α → Command[ν] α}`; `await : ∀α ν. Handle (Command[ν] α) → Command[ν] α`.
 
 ## Programs
 

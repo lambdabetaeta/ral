@@ -1,7 +1,7 @@
 # codes: T0011
 # status: 1
 # at: 6:26
-# contains: couldn't match type Returns Integer with type Command
+# contains: couldn't match type Returns Int with type Command
 let h = { |v| try { !{f $v} } { |_| return 5 } }
 let f = { |n| return $h; echo x }
 return ()

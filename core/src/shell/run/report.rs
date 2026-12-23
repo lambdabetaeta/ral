@@ -178,7 +178,7 @@ mod tests {
             (
                 "$[1 + true]",
                 1,
-                ["[T0010]", "Integer doesn't match Bool", "Help:"],
+                ["[T0010]", "Int doesn't match Bool", "Help:"],
             ),
         ] {
             let [run, check] =
