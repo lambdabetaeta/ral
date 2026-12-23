@@ -789,7 +789,7 @@ mod process {
         use super::*;
         use crate::io::child::Connection;
         use crate::io::{Sink, Source};
-        use crate::test_helper::{copy_program, plant_program};
+        use crate::test_helper::plant_program;
         use std::os::unix::fs::symlink;
 
         /// A scratch directory holding `tools/`, as the shell's cwd.
@@ -892,7 +892,7 @@ mod process {
         fn a_native_elf_replaced_at_its_name_after_admit_runs_the_replacement() {
             let (tmp, mut shell) = workdir();
             let tool = tmp.path().join("tools/build");
-            copy_program(Path::new("/bin/sh"), &tool);
+            crate::test_helper::copy_program(Path::new("/bin/sh"), &tool);
             let plan = judge(&mut shell, &["-c", "echo admitted"]);
             let replacement = plant(tmp.path(), "replacement", "echo replacement");
             std::fs::rename(replacement, &tool).unwrap();
