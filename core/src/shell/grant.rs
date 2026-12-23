@@ -10,17 +10,13 @@ pub use spawn::{ProfileResolver, SpawnGrant};
 use crate::authority::grant::freeze::GrantResolver;
 use crate::authority::grant::value::Grant;
 use crate::authority::policy::Resolved;
-use crate::environ::EnvVars;
 use crate::error::Error;
 use crate::shell::runtime::Shell;
 
 impl Shell {
     /// The environment overlay, logical cwd and session scratch used by grant resolution.
     pub(crate) fn grant_resolver(&self) -> GrantResolver {
-        self.grant_resolver_with_env(self.dynamic_env.env_overrides().clone())
-    }
-
-    fn grant_resolver_with_env(&self, env: EnvVars) -> GrantResolver {
+        let env = self.dynamic_env.env_overrides().clone();
         GrantResolver::at(env, self.dynamic_env.cwd().clone()).with_scratch(self.scratch())
     }
 
@@ -30,20 +26,6 @@ impl Shell {
     /// As [`Grant::resolve`].
     pub fn resolve_grant(&self, grant: &Grant, err_prefix: &str) -> Result<Grant<Resolved>, Error> {
         grant.resolve(err_prefix, &self.grant_resolver())
-    }
-
-    /// Resolve using `env` as the overlay without installing it. Host fallback,
-    /// cwd and scratch are unchanged.
-    ///
-    /// # Errors
-    /// As [`Grant::resolve`].
-    pub fn resolve_grant_with_env(
-        &self,
-        grant: &Grant,
-        err_prefix: &str,
-        env: EnvVars,
-    ) -> Result<Grant<Resolved>, Error> {
-        grant.resolve(err_prefix, &self.grant_resolver_with_env(env))
     }
 }
 

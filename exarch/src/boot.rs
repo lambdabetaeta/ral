@@ -42,7 +42,7 @@ pub fn engine_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
     Ok(runtime)
 }
 
-/// Install the agent library, hints, environment overlay and session ledgers.
+/// Install the agent library, hints and session ledgers.
 /// Resolve the host-authored ceiling against the receiving engine's paths.
 /// Grant resolution uses the scratch path from the attach, even if a run overrides its environment.
 ///
@@ -66,13 +66,10 @@ pub fn boot_engine(
     let ceiling = if matches!(session.host_config, FOValue::Unit) {
         None
     } else {
-        // Resolve with the startup overlay before installing it on the shell.
-        let mut env = shell.env_overrides().clone();
-        env.overlay(&session.env);
         let what = "the root's ceiling";
         Some(
             read_grant(&session.host_config, what)
-                .and_then(|grant| shell.resolve_grant_with_env(&grant, what, env))
+                .and_then(|grant| shell.resolve_grant(&grant, what))
                 .map_err(|e| e.with_context("exarch engine"))?,
         )
     };
@@ -82,7 +79,6 @@ pub fn boot_engine(
     shell.set_exit_hints(ral_core::shell::runtime::ExitHints::from_text(
         include_str!("../../data/exit-hints.txt"),
     ));
-    shell.overlay_env(&session.env);
     shell_eval::arm_session_ledgers(shell);
     Ok(ceiling)
 }
@@ -140,6 +136,7 @@ mod testkit {
             true,
         );
         ral_core::shell::boot::seed_host_env(&mut shell);
+        shell.overlay_env(&session.env);
         if let Some(layer) =
             boot_engine(&session, &mut shell).expect("test_attach names the scratch")
         {
@@ -275,9 +272,8 @@ mod tests {
         assert!(!reads(&tmp.join("elsewhere")), "nothing else is");
     }
 
-    /// A full attach resolves home and command names in the root's effective
-    /// environment, not the overlay the session starts with. No process env is
-    /// mutated, and the program fixtures are resolved but never executed.
+    /// A full attach resolves home and command names in the session's own
+    /// environment. The program fixture is resolved but never executed.
     #[cfg(unix)]
     #[test]
     fn a_fresh_session_resolves_its_ceiling_in_the_effective_environment() {
@@ -289,9 +285,7 @@ mod tests {
         use ral_core::test_helper::Tree;
         use std::os::unix::fs::PermissionsExt;
 
-        // Supply a deterministic initial overlay at the session boundary,
-        // after core has seeded the host env, without mutating process state.
-        fn boot_with_initial_env(
+        fn boot_checked(
             session: &FreshSession,
             shell: &mut Shell,
         ) -> Result<
@@ -301,12 +295,6 @@ mod tests {
             let ral_core::path::EnginePath::Host(cwd) = &session.cwd else {
                 panic!("the fixture attaches on the host");
             };
-            for (name, dir) in [("HOME", "initial-home"), ("PATH", "initial-bin")] {
-                let path = cwd.join(dir);
-                shell
-                    .set_env_var(name, ral_core::path::utf8(&path).expect("a Unicode path"))
-                    .unwrap();
-            }
             let ceiling = boot_engine(session, shell)?;
             // Running reads its program. These files are outside both the
             // home read prefix and the scratch write prefix, so this observes
@@ -314,42 +302,31 @@ mod tests {
             // outward grant value deliberately preserves a `name` spelling.
             let layer = ceiling.clone().expect("the fixture carries a ceiling");
             shell.with_layer(layer, |shell| {
-                for (bin, admitted) in [("root-bin", true), ("initial-bin", false)] {
-                    let program = cwd.join(bin).join("root-ceiling-tool");
-                    assert_eq!(
-                        shell.admits_fs(FsOp::Read, &ral_core::test_helper::trace(program)),
-                        admitted,
-                        "only the root PATH's program is granted"
-                    );
-                }
+                let program = cwd.join("root-bin").join("root-ceiling-tool");
+                assert!(
+                    shell.admits_fs(FsOp::Read, &ral_core::test_helper::trace(program)),
+                    "the root PATH's program is granted"
+                );
             });
             Ok(ceiling)
         }
         static ENGINE_DEFINITIONS: [EngineDefinition; 1] = [EngineDefinition {
             tag: crate::shell_eval::builtins::ENGINE_TAG,
             runtime: engine_runtime,
-            boot: boot_with_initial_env,
+            boot: boot_checked,
             resolve_profile: crate::policy::resolve_profile,
         }];
 
         let tmp = tempfile::tempdir().expect("a temp dir");
         let tree = Tree::lay(
             tmp.path(),
-            [
-                "/initial-home/",
-                "/root-home/",
-                "/initial-bin/root-ceiling-tool",
-                "/root-bin/root-ceiling-tool",
-                "/scratch/",
-            ],
+            ["/root-home/", "/root-bin/root-ceiling-tool", "/scratch/"],
         );
-        for bin in ["initial-bin", "root-bin"] {
-            std::fs::set_permissions(
-                tree.path(&format!("/{bin}/root-ceiling-tool")),
-                std::fs::Permissions::from_mode(0o755),
-            )
-            .expect("an executable fixture");
-        }
+        std::fs::set_permissions(
+            tree.path("/root-bin/root-ceiling-tool"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .expect("an executable fixture");
         let ceiling: Grant = Grant {
             exec: Some(ExecTable {
                 allow: vec![Target::Name("root-ceiling-tool".into())],
@@ -405,7 +382,7 @@ mod tests {
                 grant: expected,
                 extension: None,
             }],
-            "neither the initial home nor its same-named program is granted"
+            "the home is the session's, not the process's"
         );
     }
 

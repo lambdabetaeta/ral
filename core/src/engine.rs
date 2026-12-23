@@ -19,7 +19,8 @@ use crate::sync::LockExt as _;
 
 pub(crate) mod probe;
 
-/// Boot a fresh session and return the host's optional ceiling layer.
+/// Boot a fresh session, whose environment `shell` already has, and return the
+/// host's optional ceiling layer.
 pub type Boot = fn(&FreshSession, &mut Shell) -> Result<Option<Grant<Resolved>>, Error>;
 
 /// An engine definition compiled into its host binary and selected by tag.
@@ -129,8 +130,8 @@ impl Engine {
         })?;
         let mut shell = Shell::fresh(runtime, cwd, session.console);
         crate::shell::boot::seed_host_env(&mut shell);
-        let host_ceiling = (definition.boot)(&session, &mut shell)?;
         shell.dynamic_env.overlay_env(&session.env);
+        let host_ceiling = (definition.boot)(&session, &mut shell)?;
         if let Some(layer) = host_ceiling {
             shell.push_session_capabilities(layer);
         }

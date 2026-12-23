@@ -1,6 +1,6 @@
 ---
-generated_at_commit: c4651e40e
-generated_at_date: 2026-12-22
+generated_at_commit: 46866aa95
+generated_at_date: 2026-12-23
 covers_paths: [exarch/src/shell_eval.rs, exarch/src/shell_eval/clip.rs, exarch/src/shell_eval/clip/, exarch/src/shell_eval/report.rs, exarch/src/shell_eval/report/, exarch/src/shell_eval/surface.rs, exarch/src/shell_eval/tests.rs]
 ---
 
@@ -12,7 +12,7 @@ covers_paths: [exarch/src/shell_eval.rs, exarch/src/shell_eval/clip.rs, exarch/s
 
 - `run_shell` builds a captured `Run` and calls `dispatch_to_report` with the engine transport, `&mut dyn Host` and the exchange scope. It returns `Report` or `DispatchLoss` ([[map/core/engine-protocol|engine-protocol]]).
 - Run fields exarch sets: `wall` (`timeout_secs`), `cleanup_grace` (2 s), `worker_cap` (`LIVE_WORKER_CAP`, 64), `worker_title: TitlePolicy::Required`, and `trail: Some(CapturePolicy::Off)`; the surface already carries every observation. The run holds no terminal and reads an empty stdin.
-- Session grants are boot inputs, not `Run` fields ([[map/exarch/policy|policy]], [[design/engine-protocol|engine protocol]]). `boot::boot_engine` installs the scratch overlay from `FreshSession::env`.
+- Session grants are boot inputs, not `Run` fields ([[map/exarch/policy|policy]], [[design/engine-protocol|engine protocol]]). Core lays `FreshSession::env` on the shell before `boot::boot_engine`, which takes the scratch directory from it and resolves the root's ceiling in it.
 - `arm_session_ledgers` is the one site of ledger policy, called from `boot::boot_engine`: `BINDING_IDLE_CALLS` (256, [[internals/binding-leases|binding-leases]]), `LARGE_BINDING_BYTES` (1 MiB) and `SETTLED_WORKER_RETENTION` (256 ral calls, the figure `BINDING_IDLE_CALLS` shares). The worker lifecycle is [[internals/workers|workers]].
 - `ToolResult` is the model's sections, `ral_value_to_text` renders the `VALUE` section with `VALUE_PRINT_PARAMS`, and `user_json` is the JSON of a headless `reply`: core's writer in `JsonDialect::Conventional`, a variant keyed by its label and bytes in base64.
 - `PRELUDE` is the baked prelude both carriers boot with.
