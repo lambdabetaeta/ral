@@ -7,7 +7,7 @@
 - A claim is one transition under the handle's state lock, so of two claimers exactly one wins, and the winner moves the result out instead of copying it from a cache every reader could reach.
 - Bytes therefore leave a handle once: a worker's output is replayed by the one claimer and by no other.
 - A claim can precede the end: `cancel` on a `running` worker moves it to `stopping`, discarding its result when it ends.
-- A loser's behaviour is fixed: a second `await` replays nothing and fails (`await: worker was already claimed`); `race` and `first-settled` skip a claimed handle and fail only when every handle is claimed; a second `cancel` does nothing; the gather's join skips it.
+- A loser's behaviour is fixed: a second `await` replays nothing and fails (`await: already claimed`); `race` and `first-settled` skip a claimed handle and fail only when every handle is claimed; a second `cancel` does nothing; the gather's join skips it.
 
 ## Where
 

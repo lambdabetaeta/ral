@@ -1,14 +1,14 @@
 hi
 out
 4
-await: worker was already claimed
+await: already claimed: a worker's result can be claimed once, by `await`, `race`, `cancel` or its `gather`
 partial
 message= boom
 [hi]
 polled
 3
 cancelled-nothing
-await: worker was already claimed
+await: already claimed: a worker's result can be claimed once, by `await`, `race`, `cancel` or its `gather`
 2
 to-out
 to-err

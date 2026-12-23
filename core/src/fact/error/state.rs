@@ -185,9 +185,10 @@ impl HookRegistrationFailure {
 impl StateFailure {
     pub(super) fn describe(&self) -> String {
         match self {
-            Self::WorkerClaimed(operation) => {
-                format!("{operation}: worker was already claimed")
-            }
+            Self::WorkerClaimed(operation) => format!(
+                "{operation}: already claimed: a worker's result can be claimed once, by \
+                 `await`, `race`, `cancel` or its `gather`"
+            ),
             Self::EmptyWait(operation) => {
                 format!("{operation}: cannot wait on an empty set of workers")
             }

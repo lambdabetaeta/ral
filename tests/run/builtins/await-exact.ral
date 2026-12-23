@@ -11,7 +11,7 @@ let v = spawn { echo out; return 4 }
 let n = await $v
 echo $n
 try { let _ = await $v } { |e| echo $e[message] }
-# Expected: out, 4, await: worker was already claimed
+# Expected: out, 4, await: already claimed
 
 # A failed block's bytes replay before its failure is raised
 let f = spawn { echo partial; fail boom }
@@ -50,7 +50,7 @@ echo cancelled-nothing
 let z = spawn { sleep 30 }
 cancel $z
 try { await $z } { |e| echo $e[message] }
-# Expected: await: worker was already claimed
+# Expected: await: already claimed
 
 # A value block's await is its value
 let k = spawn { 1 }

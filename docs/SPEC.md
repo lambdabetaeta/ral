@@ -3156,10 +3156,10 @@ worker's own shell. It does not hold for:
 
 A result is claimed once. `await` of a handle in `` `stopping `` or
 `` `consumed `` — claimed by an earlier `await`, by `race`, by `cancel`, or by
-an enclosing gather — writes nothing and fails with
-`await: this worker's result was already claimed`, an ordinary failure that
-`try` recovers; the block is not run again. `await` polls for caller
-cancellation at the start of each availability sweep before inspecting the
+an enclosing gather — writes nothing and fails with ``await: already claimed: a
+worker's result can be claimed once, by `await`, `race`, `cancel` or its
+`gather` ``, an ordinary failure that `try` recovers; the block is not run
+again. `await` polls for caller cancellation at the start of each availability sweep before inspecting the
 handle, so a foreground cancellation already pending at the sweep boundary
 unwinds the wait without claiming an already-`` `ready `` result. An
 interrupted `await` interrupts the wait, not the worker, and claims nothing;
@@ -3244,8 +3244,8 @@ list in order:
 - if no handle is `` `ready `` and at least one is `` `running ``,
   `first-settled` waits and sweeps again;
 - if every handle is `` `stopping `` or `` `consumed `` so none can ever
-  provide a result, `first-settled` fails with
-  `first-settled: this worker's result was already claimed`.
+  provide a result, `first-settled` fails with `first-settled: already claimed`
+  and the words `await` adds.
 
 An empty list is an error.
 
@@ -3254,7 +3254,7 @@ An empty list is an error.
 `race handles` uses the same cancel-aware availability sweep as `first-settled`
 to claim the first `` `ready `` handle: it skips `` `stopping `` and
 `` `consumed `` handles, waits while at least one handle is `` `running ``, and
-fails with `race: this worker's result was already claimed` if no handle can
+fails with `race: already claimed`, and the words `await` adds, if no handle can
 provide a result. Once it atomically claims a `` `ready `` winner, it claims and
 cancels every remaining unclaimed handle and drains all non-terminal losers —
 including arguments that were already `` `stopping `` — within a single host
