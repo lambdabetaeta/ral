@@ -30,7 +30,7 @@ anchors: [Unifier, Generator, Rank, SchemeId, Graph, Site, SiteMap, bind_rhs, su
 - Compound constructors union their roots before recursing on children, so a class is removed per step and equi-recursive types terminate.
 - A cycle crossing only thunks, arrows, `F` and handles is refused; one through a list, map, record or variant is admitted ([[decisions/260930_recursion-is-guarded-by-data|recursion-is-guarded-by-data]]).
 - Rows unify in one pass with scoped labels; leftovers over a shared tail are refused ([[design/row-types|row-types]]).
-- Kinds unite at the smaller; a deep kind (`data`) constrains every reachable type and row ([[decisions/260930_operators-are-kinded|operators-are-kinded]]).
+- Kinds unite at the smaller; a deep kind (`nonunit`, `data`) constrains every reachable type and row ([[decisions/260930_operators-are-kinded|operators-are-kinded]]).
 - Producers unify payloads first and refuse an output grade against a type that excludes `Unit`. A free grade whose payload's head or kind excludes `Unit` is entailed to `p` by a grade watch ([[invariants/output-grade-pairs-only-with-unit|output-grade-pairs-only-with-unit]]).
 - **Only unification carries a depth budget**, `MAX_UNIFY_DEPTH`, reported as `TypeTooDeep`. Every other walk runs on the compile stack ([[invariants/a-term-walk-runs-on-the-compile-stack|a-term-walk-runs-on-the-compile-stack]]).
 

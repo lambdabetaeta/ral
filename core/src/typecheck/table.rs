@@ -761,8 +761,8 @@ mod tests {
                 "$d",
             ),
             (
-                rc_source(&[("handlers", "[:, foo: { |a| return $d }]")]),
-                Value::UNIT,
+                rc_source(&[("prompt", "`set { return $d }")]),
+                Value::string("> "),
                 (Value::int(5), ""),
                 "return $d",
             ),

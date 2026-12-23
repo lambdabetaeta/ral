@@ -134,6 +134,10 @@ fn a_binding_closes_at_its_principal_type() {
             ],
         ),
         (
+            "let f = { |g| !$g | cat }",
+            &[("f", "∀ν. {Command[ν] Unit} → Command")],
+        ),
+        (
             "let pick = { |m k| $m[$k] }",
             &[("pick", "∀α ν. Map α → String → Command[ν] α")],
         ),

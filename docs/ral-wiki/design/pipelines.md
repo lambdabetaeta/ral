@@ -25,7 +25,7 @@ Each rule constrains one stage, never a pair of neighbours.
 
 - **A stage is ready to run.** It has shape `F A`, never a function awaiting an argument: `echo hi | !{ |x| echo $x }` is T0011, whose help says to apply the function rather than pipe into it.
 - **A non-final stage returns `Unit`,** in any grade: its contribution is what it writes. A value or block literal in that position writes nothing and is refused (T0011, "a stage feeds the next by writing"). `each { … } $xs | cat` is accepted: `each` streams what its body writes.
-- **A decoder stands only last.** `from-json` and the other `from-*` decoders return a value and write nothing, so a decoder before a `|` is T0078, with the help to bind the value first.
+- **A decoder stands only last.** `from-json` and the other `from-*` decoders return a value and write nothing, and no decoder's result can be `Unit`: that of `from-lines` is known, and that of `from-json` has the kind `nonunit` ([[invariants/no-use-takes-decoded-data-as-unit|no-use-takes-decoded-data-as-unit]]).
 - **A stage after `|` does not bind its own stdin.** `a | b < f` and `a | b << w` are T0070: the redirect would answer every read `b` makes and leave `a` writing for nobody. Drop the pipe, run the producer as its own statement, or `spawn` it. The check reads the stage's root command (the tail of any leading `let` or sequence) and nothing deeper, so a redirect on one command inside a block stays legal.
 
 ## The last stage

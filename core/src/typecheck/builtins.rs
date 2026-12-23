@@ -534,20 +534,20 @@ pub mod scheme {
     scheme!(from_bytes: pure Ty::bytes());
     scheme!(from_string: pure Ty::string());
     scheme!(from_lines: pure Ty::list(Ty::string()));
-    /// `from-json`, `env` :: ∀α:data. F α.
+    /// `from-json`, `env` :: ∀α:nonunit. F α.
     pub fn from_json(binders: &mut Binders) -> Ty {
-        thunk(pure(Ty::var(binders.ty(Kind::Data))))
+        thunk(pure(Ty::var(binders.ty(Kind::Nonunit))))
     }
 
-    /// `from-json-at` :: ∀α:data. [String] → F α.
+    /// `from-json-at` :: ∀α:nonunit. [String] → F α.
     pub fn from_json_at(binders: &mut Binders) -> Ty {
         let tokens = Ty::list(Ty::string());
-        thunk(fun(tokens, pure(Ty::var(binders.ty(Kind::Data)))))
+        thunk(fun(tokens, pure(Ty::var(binders.ty(Kind::Nonunit)))))
     }
 
-    /// `from-jsonl`, `from-csv` :: ∀α:data. F \[α\].
+    /// `from-jsonl`, `from-csv` :: ∀α:nonunit. F \[α\].
     pub fn from_jsonl(binders: &mut Binders) -> Ty {
-        thunk(pure(Ty::list(Ty::var(binders.ty(Kind::Data)))))
+        thunk(pure(Ty::list(Ty::var(binders.ty(Kind::Nonunit)))))
     }
 
     scheme!(bytes_to_string: [Ty::bytes()] -> Ty::string());

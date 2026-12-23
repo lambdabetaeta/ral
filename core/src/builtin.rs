@@ -267,6 +267,10 @@ mod tests {
         for entry in sets.into_iter().flatten().chain(detach) {
             let name = entry.decl.name.as_ref();
             let scheme = entry.decl.scheme();
+            assert!(
+                !scheme.has_nonunit_argument(),
+                "{name}: a `nonunit` argument"
+            );
             let casts = scheme.has_result_only_var();
             let allowed = entry.decl.is_boundary() || DIVERGENT.contains(&name);
             assert!(

@@ -335,6 +335,12 @@ impl<'a> Walk<'a> {
         value: &'a Value,
         at: Option<Span>,
     ) -> Result<(), Mismatch> {
+        // `nonunit` bounds the type a use may give, not a value that no use judged.
+        let kind = if kind == Kind::Nonunit {
+            Kind::Data
+        } else {
+            kind
+        };
         if !value.heads().iter().any(|&head| kind.admits(head)) {
             return Err(self.uses(value, kind.into(), at));
         }

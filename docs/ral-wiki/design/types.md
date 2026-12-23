@@ -19,8 +19,8 @@
 
 ## Kinds
 
-- A type variable carries a kind on the chain **number ⊂ comparable ⊂ scalar ⊂ data ⊂ any**. A kind admits the heads whose least kind lies at or below it; two variables unite at the smaller kind.
-- Each operator states the kind it takes: arithmetic `number`, ordering `comparable`, interpolation `scalar`, `==` and the encoders `data`. A helper over them keeps its generality: `let log = { |n| echo "n: $n" }` is `∀α:scalar`.
+- A type variable carries a kind on the chain **number ⊂ comparable ⊂ scalar ⊂ nonunit ⊂ data ⊂ any**. A kind admits the heads whose least kind lies at or below it; two variables unite at the smaller kind.
+- Each operator states the kind it takes: arithmetic `number`, ordering `comparable`, interpolation `scalar`, `==` and the encoders `data`. A boundary's result has the kind `nonunit`. A helper over them keeps its generality: `let log = { |n| echo "n: $n" }` is `∀α:scalar`.
 - `data` is deep: no function or handle occurs at any depth.
 - There are no dictionaries ([[decisions/260930_operators-are-kinded|operators-are-kinded]]).
 

@@ -4,7 +4,7 @@
 
 ## Why
 
-A decoded value is admitted against the type its unit solved, and admission can state only data shapes ([[decisions/260930_a-boundary-is-checked-against-its-type|a-boundary-is-checked-against-its-type]]). Every type variable in a boundary's result has kind `data` and every row variable is deep, so no field or payload it acquires is a block or handle; using one as a function is a kind error (T0074) at the use, before the run. The result is weak, so no `let` quantifies it ([[decisions/260930_a-let-generalises-what-is-not-weak|a-let-generalises-what-is-not-weak]]).
+A decoded value is admitted against the type its unit solved, and admission can state only data shapes ([[decisions/260930_a-boundary-is-checked-against-its-type|a-boundary-is-checked-against-its-type]]). Every type variable in a boundary's result has the kind `nonunit` (`data` where an argument mentions it too) and every row variable is deep, so no field or payload it acquires is a block or handle; using one as a function is a kind error (T0074) at the use, before the run. The result is weak, so no `let` quantifies it ([[decisions/260930_a-let-generalises-what-is-not-weak|a-let-generalises-what-is-not-weak]]).
 
 ## Where
 
@@ -13,4 +13,4 @@ A decoded value is admitted against the type its unit solved, and admission can 
 
 ## See also
 
-[[invariants/only-a-boundary-decides-a-type|only-a-boundary-decides-a-type]], [[design/codecs|codecs]], [[decisions/260930_operators-are-kinded|operators-are-kinded]].
+[[invariants/no-use-takes-decoded-data-as-unit|no-use-takes-decoded-data-as-unit]], [[invariants/only-a-boundary-decides-a-type|only-a-boundary-decides-a-type]], [[design/codecs|codecs]], [[decisions/260930_operators-are-kinded|operators-are-kinded]].

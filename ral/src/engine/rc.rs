@@ -636,7 +636,10 @@ mod tests {
         let source = format!(
             "let d = from-json << '5'\necho ran > {}\n{}",
             ral_core::syntax::quote_word(&ral_core::path::shown(&marker)),
-            rc_source(&[("handlers", "[:, foo: { |args| return $d }]")])
+            rc_source(&[
+                ("handlers", "[:, foo: { |args| return () }]"),
+                ("prompt", "`set { return $d }"),
+            ])
         );
         let mut shell = prelude_shell();
         let LoadError::Run(Break::Error(error)) = refused(&mut shell, &source) else {

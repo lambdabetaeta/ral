@@ -136,12 +136,6 @@ impl TypeErrorKind {
             Self::DecoderTakesNoArgument { name } => {
                 format!("`{name}` takes no argument: it reads the byte channel")
             }
-            Self::DecoderMidPipeline { name, next } => format!(
-                "a decoder ends the byte pipeline: `{name}` returns a value and writes \
-                 nothing, so nothing reaches {}",
-                next.as_ref()
-                    .map_or_else(|| "the next stage".to_string(), |next| format!("`{next}`"))
-            ),
             Self::SpreadIntoApplication { head } => {
                 let takes = match head {
                     SpreadHead::Builtin { name, arity, .. } => {
@@ -222,9 +216,6 @@ impl TypeErrorKind {
                 "an external's arguments are words, and this is not one".into()
             }
             Self::DeadPipeEdge { .. } => "this stage reads here, not from the pipe".into(),
-            Self::DecoderMidPipeline { name, .. } => {
-                format!("`{name}` writes nothing to the pipe")
-            }
             Self::CaseOnNonVariant { .. }
             | Self::ControlOperatorAsValue { .. }
             | Self::HandlerNotFirstClass { .. }
@@ -244,7 +235,11 @@ impl TypeErrorKind {
 
 impl TypeErrorKind {
     /// A related use, unless the error already stands there.
-    pub(crate) fn witness(&self, at: Option<Span>) -> Option<(Span, String)> {
+    pub(crate) fn witness(
+        &self,
+        at: Option<Span>,
+        weak: Option<&WeakSource>,
+    ) -> Option<(Span, String)> {
         if let Self::UndecidedExport { source, .. } = self {
             return weak_witness(source, at);
         }
@@ -252,7 +247,12 @@ impl TypeErrorKind {
             return None;
         };
         let span = witness.filter(|&span| Some(span) != at)?;
-        Some((span, format!("used as {} here", role(*kind))))
+        let text = if reads_unit(self) {
+            format!("`{}` reads here", boundary_name(weak)?)
+        } else {
+            format!("used as {} here", role(*kind))
+        };
+        Some((span, text))
     }
 }
 
@@ -292,7 +292,7 @@ fn needs(kind: Kind) -> &'static str {
         Kind::Number => "a number (Int or Float)",
         Kind::Comparable => "a number or text",
         Kind::Scalar => "text, a number or a Bool",
-        Kind::Data => "data (no blocks or handles)",
+        Kind::Nonunit | Kind::Data => "data (no blocks or handles)",
         Kind::Any => "any value",
     }
 }
@@ -303,7 +303,7 @@ fn role(kind: Kind) -> &'static str {
         Kind::Number => "a number",
         Kind::Comparable => "something ordered with `<`",
         Kind::Scalar => "something interpolated into a string",
-        Kind::Data => "data",
+        Kind::Nonunit | Kind::Data => "data",
         Kind::Any => "a value",
     }
 }
@@ -361,10 +361,10 @@ fn kind_hint(found: &ValShape, required: Kind, reason: Option<&Reason>) -> Optio
             Some("a block names no file: redirect to what it returns, as in `< !{…}`")
         }
         (Some(Reason::RedirectOperand), ValShape::Unit) => Some("`()` names no file"),
-        (_, ValShape::Thunk(_)) if required == Kind::Data => {
+        (_, ValShape::Thunk(_)) if required.is_deep() => {
             Some("a block has no equality and no encoding: use what it computes, `!$f`")
         }
-        (_, ValShape::Handle(..)) if required == Kind::Data => {
+        (_, ValShape::Handle(..)) if required.is_deep() => {
             Some("a handle has no equality and no encoding: use what `await` gives")
         }
         _ => None,
@@ -841,7 +841,7 @@ impl TypeError {
             at: self.pos.map(|sp| at(sp, self.label())),
             also: self.pos.and_then(|pos| {
                 self.kind
-                    .witness(Some(pos))
+                    .witness(Some(pos), self.weak.as_ref())
                     .into_iter()
                     .chain(
                         self.committed
@@ -854,6 +854,7 @@ impl TypeError {
                     .chain(
                         self.weak
                             .as_ref()
+                            .filter(|_| !reads_unit(&self.kind))
                             .and_then(|source| weak_witness(source, Some(pos))),
                     )
                     .find(|(span, _)| span.file == pos.file)
@@ -876,9 +877,10 @@ pub(super) fn hint(
 ) -> Option<String> {
     let lines: Vec<String> = committed
         .and_then(|commitment| commitment_note(commitment, kind))
+        .or_else(|| reads_unit(kind).then(|| unit_read_hint(boundary_name(weak), reason)))
         .or_else(|| guidance(kind, reason))
         .into_iter()
-        .chain(weak.map(weak_note))
+        .chain(weak.filter(|_| !reads_unit(kind)).map(weak_note))
         .chain(unit.filter(|_| concerns_unit(kind)).map(unit_note))
         .collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
@@ -914,6 +916,58 @@ fn commitment_note(commitment: &Commitment, kind: &TypeErrorKind) -> Option<Stri
              and the binding will capture its output"
         )
     })
+}
+
+/// Whether a boundary's result was to be `()`.
+fn reads_unit(kind: &TypeErrorKind) -> bool {
+    matches!(
+        kind,
+        TypeErrorKind::KindMismatch { found, kind: Kind::Nonunit, .. }
+            if *head(found) == ValShape::Unit
+    )
+}
+
+/// The boundary's name, unless an earlier unit did the reading.
+fn boundary_name(weak: Option<&WeakSource>) -> Option<&str> {
+    match weak {
+        Some(WeakSource::Boundary { name, .. }) => Some(name),
+        Some(WeakSource::Residual) | None => None,
+    }
+}
+
+/// The ways out of a boundary's result having to be `()`.
+fn unit_read_hint(name: Option<&str>, reason: Option<&Reason>) -> String {
+    match (reason, name) {
+        (Some(Reason::PipelineStageWrites { .. }), Some("env")) => {
+            "ral's `env` returns a record and writes nothing: `^env | …` runs the program of that \
+             name, and `let e = env` binds the record"
+                .into()
+        }
+        (Some(Reason::PipelineStageWrites { .. }), Some(name)) => format!(
+            "a stage feeds the next by writing, and `{name}` writes nothing: bind its value and \
+             use it, or drop `{name}` if the next stage can read the bytes as they are"
+        ),
+        (Some(Reason::PipelineStageWrites { .. }), None) => {
+            "a stage feeds the next by writing, and a value writes nothing: write it with an \
+             encoder, as in `to-json $x | …`"
+                .into()
+        }
+        (Some(Reason::IfBranches | Reason::CaseArms | Reason::TryArms), Some(name)) => format!(
+            "the arms give one result, and one of them returns `()`: let it return a value of the \
+             shape you expect from `{name}`, or end it in `fail`; to drop what `{name}` reads, \
+             write `let _ = {name} …`"
+        ),
+        (Some(Reason::IfBranches | Reason::CaseArms | Reason::TryArms), None) => {
+            "the arms give one result, and one of them returns `()`: let it return a value of the \
+             shape you expect of the data, or end it in `fail`"
+                .into()
+        }
+        (_, Some(name)) => format!(
+            "to drop what `{name}` reads, write `let _ = {name} …`; to keep it, use it where a \
+             value is wanted"
+        ),
+        (_, None) => "use what was read where a value is wanted".into(),
+    }
 }
 
 /// Whether an error is about `()` being used as something.
@@ -1080,10 +1134,6 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
              `to-string $x | from-json`"
                 .to_string(),
         ),
-        TypeErrorKind::DecoderMidPipeline { name, .. } => Some(format!(
-            "bind the value first (`let v = … | {name}`) and work on `$v`, or drop the \
-             decoder to keep the bytes flowing"
-        )),
         // Phrased as the runtime phrases its own missing-key hint, so a reader
         // meeting the two errors meets one language.
         TypeErrorKind::RowExtraField { label, known }
@@ -1843,7 +1893,18 @@ impl TypeError {
             }
             _ => None,
         }
-        .unwrap_or_else(|| self.kind.render_message())
+        .unwrap_or_else(|| {
+            if !reads_unit(&self.kind) {
+                return self.kind.render_message();
+            }
+            match boundary_name(self.weak.as_ref()) {
+                Some(name) => format!(
+                    "`{name}` returns what it reads, but its result must be `()` here, \
+                     and no data is `()`"
+                ),
+                None => "data read earlier must be `()` here, and no data is `()`".into(),
+            }
+        })
     }
 
     /// The caret label, specialised for a redirect.
@@ -1851,7 +1912,18 @@ impl TypeError {
         if self.is_redirect_shape() {
             return "this still needs arguments".into();
         }
-        self.kind.render_label()
+        if !reads_unit(&self.kind) {
+            return self.kind.render_label();
+        }
+        // The unifier does not say which side was `()`, so these are true of either.
+        match self.reason {
+            Some(Reason::PipelineStageWrites { .. }) => "piped on here",
+            Some(Reason::IfBranches | Reason::CaseArms | Reason::TryArms) => {
+                "the arms disagree here"
+            }
+            _ => "wanted as `()` here",
+        }
+        .into()
     }
 }
 

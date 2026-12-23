@@ -1,9 +1,10 @@
 //! Kinds: the chain of predicates a type variable may carry.
 //!
-//! number ⊂ comparable ⊂ scalar ⊂ data ⊂ any. Each head has a least kind and
+//! number ⊂ comparable ⊂ scalar ⊂ nonunit ⊂ data ⊂ any. Each head has a least kind and
 //! a kind admits the heads at or below it, so the admitted sets nest and two
 //! kinds meet at the smaller. Binding a kinded variable checks the head, and
-//! `data` imposes itself on every component (see `typecheck::unify`).
+//! `nonunit` and `data` impose `data` on every component (see
+//! `typecheck::unify`).
 
 use crate::label;
 use std::fmt;
@@ -52,9 +53,8 @@ impl Head {
             Self::Int | Self::Float => Kind::Number,
             Self::String => Kind::Comparable,
             Self::Bool => Kind::Scalar,
-            Self::Unit | Self::Bytes | Self::List | Self::Map | Self::Record | Self::Variant => {
-                Kind::Data
-            }
+            Self::Bytes | Self::List | Self::Map | Self::Record | Self::Variant => Kind::Nonunit,
+            Self::Unit => Kind::Data,
             Self::Thunk | Self::Handle => Kind::Any,
         }
     }
@@ -84,6 +84,9 @@ pub enum Kind {
     Comparable,
     /// Each interpolation part.
     Scalar,
+    /// A boundary's result. Of a type: it is not `()`. Of a value whose type
+    /// no use has decided: only what `data` claims.
+    Nonunit,
     /// No block or handle at any depth: `==`, `str`, the encoders, and the
     /// host builtins that serialise their argument.
     Data,
@@ -96,10 +99,10 @@ impl Kind {
         head.least() <= self
     }
 
-    /// Whether every component must be data too: only `data` both admits
-    /// structure and constrains it.
+    /// Whether every component must be data too: `nonunit` and `data` both
+    /// admit structure and constrain it.
     pub(crate) fn is_deep(self) -> bool {
-        self == Self::Data
+        matches!(self, Self::Nonunit | Self::Data)
     }
 }
 
@@ -141,12 +144,16 @@ mod tests {
     }
 
     #[test]
-    fn the_four_named_kinds_keep_their_heads() {
+    fn the_bounded_kinds_keep_their_heads() {
         use Head::*;
         for (kind, heads) in [
             (Kind::Number, vec![Int, Float]),
             (Kind::Comparable, vec![Int, Float, String]),
             (Kind::Scalar, vec![Bool, Int, Float, String]),
+            (
+                Kind::Nonunit,
+                vec![Bool, Int, Float, String, Bytes, List, Map, Record, Variant],
+            ),
             (
                 Kind::Data,
                 vec![

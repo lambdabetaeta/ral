@@ -130,6 +130,24 @@ impl Scheme {
             .is_some_and(|(_, ret)| is_data(self, ret, &mut vec![false; self.vals().len()]))
     }
 
+    /// Whether a parameter mentions a `nonunit` variable, through which an
+    /// undecided `()` would reach the builtin unjudged.
+    #[cfg(any(test, feature = "test-util"))]
+    pub(crate) fn has_nonunit_argument(&self) -> bool {
+        let Some((params, _)) = self.result() else {
+            return false;
+        };
+        params
+            .into_iter()
+            .flat_map(|param| self.reach(Ix::Val(param)))
+            .any(|ix| {
+                matches!(ix, Ix::Val(v) if matches!(
+                    self[v].shape,
+                    ValShape::Free { kind: Kind::Nonunit, .. }
+                ))
+            })
+    }
+
     /// Whether the declared result quantifies a `TyVar` or `RowVar` not
     /// mentioned in any parameter.
     #[cfg(any(test, feature = "test-util"))]

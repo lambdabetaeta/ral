@@ -1,6 +1,6 @@
-# codes: T0078
+# codes: T0074
 # status: 1
 # at: 6:17
-# contains: a decoder ends the byte pipeline: `from-json` returns a value and writes nothing, so nothing reaches `wc`
-# contains: bind the value first
+# contains: `from-json` returns what it reads, but its result must be `()` here, and no data is `()`
+# contains: `from-json` writes nothing
 cat data.json | from-json | wc -l

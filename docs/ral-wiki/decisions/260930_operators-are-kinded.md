@@ -8,7 +8,7 @@ anchors: [Kind, Unifier::admit, meet_kind, KindMismatch]
 
 # Operators are kinded
 
-**A type variable carries a kind on the chain `number ⊂ comparable ⊂ scalar ⊂ data ⊂ any`, and each operator states the kind it takes; there are no dictionaries.**
+**A type variable carries a kind on the chain `number ⊂ comparable ⊂ scalar ⊂ nonunit ⊂ data ⊂ any`, and each operator states the kind it takes; there are no dictionaries.**
 
 ## Context
 
@@ -25,12 +25,13 @@ anchors: [Kind, Unifier::admit, meet_kind, KindMismatch]
   | `number` | Int, Float | `+ - * /`, unary `-` |
   | `comparable` | the above and String | `< > <= >=` (hence the prelude's `lt`, `gt`, `sort-list`), `sort-list-by`'s key, `int`, `float` |
   | `scalar` | the above and Bool | each interpolation part |
+  | `nonunit` (deep) | the above, bytes, lists, maps, records and tags | a boundary's result ([[invariants/no-use-takes-decoded-data-as-unit|no-use-takes-decoded-data-as-unit]]) |
   | `data` (deep) | everything but a block and a handle | `==`, `!=`, `str`, the encoders, host builtins that serialise their argument |
   | `any` | every head | what nothing constrains |
 
   `%` is `Int → Int → Int`. `Unit` is in no kind below `data`, so it is neither a word nor an interpolant.
 - **Two variables unite at the smaller kind.** Because the kinds form a chain, the meet is the lesser, and no meet binds a variable to a head.
-- **Binding checks the head.** `data` is deep: it imposes `data` on every component of a list, map, record or variant, and on the tail row's deep bit, so each field added later through the tail is data too.
+- **Binding checks the head.** `nonunit` and `data` are deep: each imposes `data` on every component of a list, map, record or variant, and on the tail row's deep bit, so each field added later through the tail is data too.
 - **A kind remembers where it was imposed.** The span that last narrowed a free variable's kind rides on its root, and a refusal draws a second caret there: *used as a number here*.
 - **A scheme carries its kinds,** on the free nodes of its graph, so a stored name refuses in the next unit what it refused in its own.
 - **One error code, `T0074` (`KindMismatch`),** serves a head the kind does not admit. The headline is the kind's; the guidance is the operator's: *to join text, interpolate*; *sort with `sort-list-by` and a key*.

@@ -1,0 +1,6 @@
+# codes: T0074
+# status: 1
+# at: 6:37
+# contains: `from-json` returns what it reads
+# contains: or end it in `fail`
+try { from-json < data.json } { |e| warn no }

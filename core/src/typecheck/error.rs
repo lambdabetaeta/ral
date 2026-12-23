@@ -359,12 +359,6 @@ pub enum TypeErrorKind {
     DecoderTakesNoArgument {
         name: String,
     },
-    /// A decoder before a pipeline's last stage: it returns a value and
-    /// writes nothing, so `next` is fed by nobody.
-    DecoderMidPipeline {
-        name: String,
-        next: Option<String>,
-    },
     /// `...` in the argument list of a value.  A spread is the notation of an
     /// argv, which only a command, an external, or a handler has; a value takes
     /// its arguments by application, at an arity its own type declares.
@@ -527,7 +521,6 @@ impl TypeErrorKind {
             Self::DeadPipeEdge { .. } => "T0070",
             Self::UnboundVariable { .. } => "T0071",
             Self::HeadBoundToValue { .. } => "T0072",
-            Self::DecoderMidPipeline { .. } => "T0078",
         }
     }
 }

@@ -125,6 +125,11 @@ fn a_result_only_variable_in_the_exarch_tables_is_a_boundary() {
     for entry in EXARCH_BUILTINS.iter().chain(harness::HARNESS_BUILTINS) {
         let scheme = ral_core::test_access::builtin_scheme(entry);
         assert!(
+            !ral_core::test_access::has_nonunit_argument(scheme),
+            "{}: a `nonunit` argument",
+            entry.decl.name
+        );
+        assert!(
             !ral_core::test_access::has_result_only_var(scheme) || entry.decl.is_boundary(),
             "{}: a result only its own call determines, and it is no boundary",
             entry.decl.name

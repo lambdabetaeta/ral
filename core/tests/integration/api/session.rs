@@ -456,6 +456,32 @@ fn weak_data_beside_a_decided_function_is_legal_and_readmitted_before_use() {
     assert!(sh.scope_lookup("marker").is_none());
 }
 
+#[test]
+fn a_later_unit_cannot_use_decoded_data_as_unit() {
+    let mut sh = fresh_shell();
+    top_level(&mut sh, "let x = !{to-string '1' | from-json}").unwrap();
+    let later = "let y = if true { return $x } else { return () }";
+    let [error] = &check_errors(&sh, later)[..] else {
+        panic!("{later}: one refusal");
+    };
+    assert_eq!(error.kind.code(), "T0074");
+    let message = error.message();
+    assert!(message.contains("data read earlier"), "{message}");
+}
+
+/// `()` is no type of decoded data, but a `null` no use has judged is read.
+#[test]
+fn an_undecided_null_is_read_until_a_use_judges_it() {
+    let mut sh = fresh_shell();
+    top_level(&mut sh, "let x = !{to-string 'null' | from-json}").unwrap();
+    top_level(&mut sh, "to-json [id: $x]").unwrap();
+    let message = refusal(top_level(&mut sh, "return $[$x + 1]"));
+    assert!(message.starts_with("$x: "), "{message}");
+    let compared = "let n = !{echo null | from-json}; let c = $[$n < $n]";
+    let message = refusal(top_level(&mut fresh_shell(), compared));
+    assert!(message.contains("from-json"), "{message}");
+}
+
 /// What the defining unit's own uses fixed stays fixed.
 #[test]
 fn a_later_line_cannot_use_decoded_data_at_a_type_its_unit_did_not() {

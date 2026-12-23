@@ -152,9 +152,8 @@ travels through `|`. Compose values by ordinary application, such as
 non-final stage must be a command that writes, so `[1, 2, 3] | length` is a
 type error: a value in stage position writes nothing to the pipe. Codecs such
 as `from-json` and `to-json` cross explicitly between bytes and values. A
-decoder ends the byte pipeline: `from-json` returns a value and writes nothing,
-so it may be the final stage, as in `cat data.json | from-json`, but never a
-non-final one.
+decoder returns a value and writes nothing, so it may be the final stage, as in
+`cat data.json | from-json`, but never a non-final one.
 
 ### 2.5. Failure is not false
 
@@ -1611,14 +1610,14 @@ cat notes.txt | fold-lines $step 0      # runs
 
 **(pipe).** A stage feeds the next by writing, so every stage but the last is
 a command: an external, a builtin that writes, or ral code that writes. A
-stage of any producer kind is accepted, but a decoder such as `from-json`
-returns a value and writes nothing, so it ends the byte pipeline, and a value
-is no stage. The pipeline's value is its final stage's. The checker refuses a
-stage that cannot feed the next before anything starts:
+decoder such as `from-json` returns a value and writes nothing, so it can only
+be the last stage, and a value is no stage. The pipeline's value is its final
+stage's. The checker refuses a stage that cannot feed the next before anything
+starts:
 
 ```ral
 echo !{length $xs} | cat    # runs: the count is written, then piped
-from-json | cat             # error: a decoder ends the byte pipeline; nothing reaches `cat`
+from-json | cat             # error: `from-json` returns what it reads, and writes nothing
 [1, 2, 3] | cat             # error: a value in stage position writes nothing to the pipe
 ```
 
@@ -1753,15 +1752,16 @@ A mismatch names an RFC 6901 pointer into the value, what was found, what the sc
 The closed set of checked boundaries is `from-json`, `from-jsonl`,
 `from-json-at`, `from-csv`, `env`, `exarch-agents`,
 `exarch-pins`, `exarch-transcript`, and `_ed-state`. Each call admits its own
-result. `from-csv : ∀α:data. Returns [α]` checks rows against their use;
-`env : ∀α:data. Returns α` checks the environment as a record or a map.
+result. `from-csv : ∀α:nonunit. Returns [α]` checks rows against their use;
+`env : ∀α:nonunit. Returns α` checks the environment as a record or a map.
 Neither converts text to numbers.
 
 Every registered boundary returns first-order data. Its declared result
-constrains every type variable to `data` and every row variable to be deep,
-excluding functions and handles at every depth (§17.3). Using decoded data
-as a function or handle is therefore a kind error at the use, before execution,
-not a runtime admission refusal.
+constrains every type variable to `nonunit`, or to `data` where an argument
+mentions it too (`_ed-state`), and every row variable to be deep, excluding
+functions and handles at every depth (§17.3). Using decoded data as a function
+or handle is therefore a kind error at the use, before execution, not a runtime
+admission refusal.
 
 A decoder is a legal pipeline tail:
 
@@ -1773,9 +1773,9 @@ length $document
 The decoder consumes bytes and returns a value as the pipeline's result.
 A decoder writes nothing, so it cannot feed a further stage:
 `cat data.json | from-json | wc -l` is a type error, since a stage feeds the
-next by writing and `from-json` returns a value. Bind the decoded value and use
-ordinary application, or encode it again explicitly before another byte
-pipeline.
+next by writing, so its result would have to be `()`, which a boundary's never
+is (§17.3). Bind the decoded value and use ordinary application, or encode it
+again explicitly before another byte pipeline.
 
 An encoder takes its value as an ordinary argument and writes bytes:
 
@@ -6136,9 +6136,11 @@ are atomic, and a free grade is quantified in every stored scheme.
 
 - Commands introduce `w`.
 - A binding fixes an undecided grade to `p` as soon as its right-hand side
-  finishes (§17.5). A non-unit payload entails `p` immediately through grade
-  watchers on its value variable. A parameter demanding a value, such as
-  the predicate of `filter` or the step of `fold-lines`, requires `p`.
+  finishes (§17.5). A payload that excludes unit, by its type or its kind,
+  entails `p` immediately through grade watchers on its value variable: a block
+  that returns what `from-json` read never joins a command. A parameter
+  demanding a value, such as the predicate of `filter` or the step of
+  `fold-lines`, requires `p`.
 - Boundary results are `p`: checked-boundary JSON/CSV decoders and
   other checked boundaries supply data. A free boundary grade would let a command
   join type that data `Unit` and admit a program whose supplied value then
@@ -6234,15 +6236,21 @@ later units.
 
 A row variable carries a *deep* bit and a value-type variable a *kind*.
 The kinds form a chain under inclusion of the heads they admit:
-`number ⊂ comparable ⊂ scalar ⊂ data ⊂ any`. The unconstrained kind `any`
-admits every head and is not printed; the other four print as `∀α:number. …`:
+`number ⊂ comparable ⊂ scalar ⊂ nonunit ⊂ data ⊂ any`. The unconstrained kind
+`any` admits every head and is not printed; the other five print as
+`∀α:number. …`:
 
 ```text
-number       Int, Float                          + - * /, unary -
-comparable   Int, Float, String                  < > <= >=, lt, gt, sort-indices, sort-list, int, float
-scalar       Bool, Int, Float, String            each interpolation part
-data (deep)  every head but U and Handle         == !=, str, the encoders
+number          Int, Float                          + - * /, unary -
+comparable      Int, Float, String                  < > <= >=, lt, gt, sort-indices, sort-list, int, float
+scalar          Bool, Int, Float, String            each interpolation part
+nonunit (deep)  data's heads but Unit               a boundary's result
+data (deep)     every head but U and Handle         == !=, str, the encoders
 ```
+
+`nonunit` says two things. Of a type, that it is not `()`, so no use reads a
+boundary at `()`. Of a value whose type no use has decided, only what `data`
+claims: an undecided `null` is read.
 
 `%` is `Int -> Int -> Int`. Two variables unite at the smaller of their kinds,
 so no meet is empty, and since every kind admits at least two heads, none
@@ -6434,24 +6442,21 @@ redirects, and `2>&1`, leave the grade alone.
 
 A `|` is an operating-system byte wire fixed by stage position. A stage feeds
 the next by writing, so every stage but the last has type `F_ε Unit` for some
-grade ε, and is not a decoder; the pipeline's value is the final stage's. A
-stage after a pipe binds no standard input at its own root.
+grade ε; the pipeline's value is the final stage's. A stage after a pipe binds
+no standard input at its own root.
 
 ```text
-Γ ⊢c Mi : F_εi Unit    Mi is no decoder    (1 ≤ i < n)    Γ ⊢c Mn : F_ε A
+Γ ⊢c Mi : F_εi Unit    (1 ≤ i < n)    Γ ⊢c Mn : F_ε A
 Mi binds no stdin at its root, for 1 < i ≤ n
 ------------------------------------------------------------------------------ Pipe
 Γ ⊢c M1 | ... | Mn : F_ε A
 ```
 
-A decoder (`from-bytes`, `from-string`, `from-line`, `from-lines`, `from-json`,
-`from-jsonl`, `from-csv`, `from-json-at`) returns a value and writes nothing,
-so it ends the byte pipeline. It is refused as a non-final stage by its own
-mark, before its type is read: for a boundary `∀α. Returns α` unification would
-otherwise set `α := Unit` and let `cat data.json | from-json | wc -l` through to
-fail at the decode. `'3' | cat` and `[1, 2, 3] | f` are refused because a value
-in stage position writes nothing to the pipe; `each { |x| echo $x } $xs | cat`
-is accepted, since `each` streams what its body writes. A stage whose type is
+A decoder's result is never `Unit`, whether its type is fixed, as that of
+`from-lines` is, or a boundary's (§17.3), so a decoder is never a non-final
+stage. `'3' | cat` and `[1, 2, 3] | f` are refused because a value in stage
+position writes nothing to the pipe; `each { |x| echo $x } $xs | cat` is
+accepted, since `each` streams what its body writes. A stage whose type is
 `A -> C` is still waiting for an argument and is rejected as well, and the
 diagnostic says to apply it rather than pipe into it. Each stage C satisfies `C ≐ F_ε A` with fresh ε and A; a non-final stage's
 payload additionally satisfies `A ≐ Unit`.

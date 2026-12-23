@@ -150,7 +150,7 @@ fn argument_row(binders: &mut Binders) -> RowVar {
     binders.row(true)
 }
 
-/// `exarch-agents :: ∀β:data α:data ρ1^d ρ2^d ρ3^d ρ4^d. <list | start [prompt: Str, name: Str, type: Variant ρ1, grant: Variant ρ2, model: Variant ρ3] | message [to: Str, text: Str] | stop Str | dismiss Str | reply β | read Str | ρ4> → F α`
+/// `exarch-agents :: ∀β:data α:nonunit ρ1^d ρ2^d ρ3^d ρ4^d. <list | start [prompt: Str, name: Str, type: Variant ρ1, grant: Variant ρ2, model: Variant ρ3] | message [to: Str, text: Str] | stop Str | dismiss Str | reply β | read Str | ρ4> → F α`
 ///
 /// Open variant rows leave unknown-label diagnostics to the decoder.
 /// [`Request::owed`] checks the answer shape selected by the request.
@@ -160,7 +160,7 @@ fn scheme_agents(binders: &mut Binders) -> Ty {
     let model_row = argument_row(binders);
     let tag_row = argument_row(binders);
     let reply_ty = binders.ty(Kind::Data);
-    let answer_ty = binders.ty(Kind::Data);
+    let answer_ty = binders.ty(Kind::Nonunit);
     thunk(fun(
         open_variant(
             &[
@@ -214,11 +214,11 @@ fn scheme_schedules(binders: &mut Binders) -> Ty {
     ))
 }
 
-/// `exarch-pins :: ∀α:data ρ1^d ρ2^d. <set [key: Str, body: <| ρ1>] | clear Str | read Str | list | ρ2> → F α`
+/// `exarch-pins :: ∀α:nonunit ρ1^d ρ2^d. <set [key: Str, body: <| ρ1>] | clear Str | read Str | list | ρ2> → F α`
 fn scheme_pins(binders: &mut Binders) -> Ty {
     let card_row = argument_row(binders);
     let tag_row = argument_row(binders);
-    let answer_ty = binders.ty(Kind::Data);
+    let answer_ty = binders.ty(Kind::Nonunit);
     thunk(fun(
         open_variant(
             &[
@@ -248,10 +248,10 @@ fn scheme_context(binders: &mut Binders) -> Ty {
     ))
 }
 
-/// `exarch-transcript :: ∀α:data ρ^d. <index | read [turns: [Int]] | grep [pattern: Str, turns: <all | only [Int]>] | ρ> → F α`
+/// `exarch-transcript :: ∀α:nonunit ρ^d. <index | read [turns: [Int]] | grep [pattern: Str, turns: <all | only [Int]>] | ρ> → F α`
 fn scheme_transcript(binders: &mut Binders) -> Ty {
     let tag_row = argument_row(binders);
-    let answer_ty = binders.ty(Kind::Data);
+    let answer_ty = binders.ty(Kind::Nonunit);
     thunk(fun(
         open_variant(
             &[

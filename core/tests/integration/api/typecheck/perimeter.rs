@@ -36,7 +36,7 @@ fn decoded_data_cannot_be_a_function_or_handle_in_its_unit() {
                 matches!(
                     err.kind,
                     TypeErrorKind::KindMismatch {
-                        kind: Kind::Data,
+                        kind: Kind::Data | Kind::Nonunit,
                         ..
                     }
                 ),

@@ -333,7 +333,8 @@ fn a_weak_payload_does_not_hold_its_producers_grade() {
         let weak = |name| weak_residuals(define(&after, name).1);
         assert_eq!(weak("f"), weak("x"));
     }
-    let definition = "let f = { return !{from-json << \"null\"} }";
+    // A decoder's field may be `()`, as its result may not.
+    let definition = "let f = { return !{from-json << '{\"a\": null}'}[a] }";
     for uses in [
         "let x = f; if true { f } else { echo ignored }; to-json $x",
         "if true { f } else { echo ignored }; let x = f; to-json $x",

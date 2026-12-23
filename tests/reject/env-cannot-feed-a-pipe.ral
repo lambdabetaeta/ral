@@ -1,0 +1,6 @@
+# codes: T0074
+# status: 1
+# at: 6:1
+# contains: `env` returns what it reads
+# contains: `^env | …` runs the program of that name
+env | cat

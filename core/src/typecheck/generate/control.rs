@@ -6,7 +6,6 @@ use crate::ir::{CaseArm, Comp, CompKind, Val};
 use crate::source::{Span, Spanned, WithSpan};
 use crate::syntax::{Redirects, StdinSource};
 use crate::ty::{Head, Kind, Label, Typed as _};
-use crate::typecheck::builtins::BuiltinDiagnostic;
 use crate::typecheck::error::{Reason, StdinFeed, TypeErrorKind};
 use crate::typecheck::unify::{CompHead, CompId, GradeId, TyId};
 use std::sync::Arc;
@@ -350,25 +349,12 @@ impl Generator {
     }
 
     fn stage_writes(&mut self, stage: &Comp, next: &Comp, grade: GradeId, producer: CompId) {
-        if let Some(name) = self.stage_decoder(stage) {
-            return self.diagnose(TypeErrorKind::DecoderMidPipeline {
-                name,
-                next: called_head(next),
-            });
-        }
         let unit = self.u.unit();
         let expected = self.u.ret(grade, unit);
         self.equate_comp_with(producer, expected, || Reason::PipelineStageWrites {
             stage: called_head(stage),
             next: called_head(next),
         });
-    }
-
-    fn stage_decoder(&self, stage: &Comp) -> Option<String> {
-        self.direct_builtin(Self::discard_tail(stage))
-            .and_then(|(_, entry)| {
-                (entry.diagnostic == BuiltinDiagnostic::Decoder).then(|| entry.name.to_string())
-            })
     }
 
     pub(super) fn redirected(&mut self, cty: CompId, stdout: bool) -> CompId {
@@ -645,10 +631,10 @@ mod tests {
                     "from-json-at",
                 ),
                 (
-                    "echo hi | from-json | cat",
-                    "T0078",
-                    "nothing reaches `cat`",
-                    "from-json",
+                    "echo hi | from-lines | cat",
+                    "T0011",
+                    "returns a list instead",
+                    "from-lines",
                 ),
                 ("echo hi | cat << 'x'", "T0070", "replaces", "cat << 'x'"),
                 (
@@ -664,6 +650,81 @@ mod tests {
             &[
                 "let from-json = { echo x }; from-json | cat",
                 "echo hi | !{ cat < f; cat }",
+            ],
+        );
+    }
+
+    /// A boundary's result is never `()`: the source, the blamed text, what
+    /// the second label stands on, and words of the hint.
+    #[test]
+    fn no_use_reads_a_boundary_at_unit() {
+        for (src, at, also, hint) in [
+            (
+                "echo '3' | from-json | cat",
+                "from-json",
+                None,
+                "`from-json` writes nothing",
+            ),
+            (
+                "let d = { from-json }; echo '3' | d | cat",
+                "d",
+                Some("from-json"),
+                "`from-json` writes nothing",
+            ),
+            ("env | cat", "env", None, "`^env | …`"),
+            (
+                "if true { from-json < f } else { warn no }",
+                "warn no",
+                Some("from-json < f"),
+                "end it in `fail`",
+            ),
+            (
+                "if true { warn no } else { from-json < f }",
+                "from-json < f",
+                None,
+                "end it in `fail`",
+            ),
+            (
+                "try { from-json < f } { |e| warn no }",
+                "warn no",
+                Some("from-json < f"),
+                "`let _ = from-json …`",
+            ),
+            (
+                "let run = { |g| !$g | cat }; run { from-json < f }",
+                "from-json < f",
+                None,
+                "to drop what `from-json` reads",
+            ),
+        ] {
+            let errors = check(Unit::Script, core_schemes(), src).expect_err(src);
+            let [error] = &errors[..] else {
+                panic!("{src}: one error expected: {errors:?}");
+            };
+            let report = error.report();
+            assert_eq!(error.kind.code(), "T0074", "{src}: {error:?}");
+            assert!(
+                report.message.contains("no data is `()`"),
+                "{src}: {report:?}"
+            );
+            let blamed = &src[error.pos.expect("a located error").range()];
+            assert_eq!(blamed, at, "{src}: {error:?}");
+            let second = (report.also.as_ref())
+                .map(|label| &src[label.span.expect("a located label").range()]);
+            assert_eq!(second, also, "{src}: {error:?}");
+            assert!(
+                report.hint.as_deref().is_some_and(|h| h.contains(hint)),
+                "{src}: {report:?}"
+            );
+        }
+        accepts(
+            Unit::Script,
+            &[
+                "from-json < f; echo hi",
+                "spawn { from-json < f }",
+                "if true { from-json < f }",
+                "let _ = from-json < f",
+                "let run = { |g| !$g | cat }; run { return () }",
             ],
         );
     }

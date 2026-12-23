@@ -34,6 +34,11 @@ pub fn boundary_result_is_data(scheme: &Scheme) -> bool {
     scheme.boundary_result_is_data()
 }
 
+/// Whether a parameter mentions a `nonunit` variable.
+pub fn has_nonunit_argument(scheme: &Scheme) -> bool {
+    scheme.has_nonunit_argument()
+}
+
 /// The real paths the fs projection reads, baseline, run places and support
 /// among them; `None` at the unrestricted top.
 pub fn fs_read_paths<A, X>(projection: &FsProjection<A, X>) -> Option<Vec<String>>
