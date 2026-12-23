@@ -537,3 +537,26 @@ fn a_matching_non_utf8_name_is_refused_and_a_sibling_is_harmless() {
     assert!(refused.to_string().contains("is not UTF-8"), "{refused}");
     assert_eq!(shown(tmp.path(), "glob 'ok*'"), "[ok.txt]");
 }
+
+/// A name no string holds fails the listing: altered, it could name another file.
+#[cfg(target_os = "linux")]
+#[test]
+fn list_dir_refuses_a_non_utf8_entry() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join(OsStr::from_bytes(b"caf\xE9.txt")), "x").unwrap();
+    let refused = run_in(tmp.path(), "list-dir '.'").expect_err("a name that is no text");
+    let refused = refused.to_string();
+    assert!(
+        refused.contains(r#"caf\xE9.txt" is not UTF-8"#),
+        "{refused}"
+    );
+}
+
+#[test]
+fn glob_spells_a_leading_dash_as_a_path() {
+    let (_tmp, dir) = fixture();
+    std::fs::write(dir.join("-rf"), "").unwrap();
+    for pattern in ["-*", "./*f"] {
+        assert_eq!(shown(&dir, &format!("glob '{pattern}'")), "[./-rf]");
+    }
+}

@@ -4883,7 +4883,9 @@ A grant's written value and a refusal that quotes its spelling preserve the
 frozen namespace head, folding separators only where reversible so that the
 spelling can be read back.
 
-`list-dir` returns records rather than formatted columns. `file-info` uses
+`list-dir` returns records rather than formatted columns; an entry whose name
+is not valid UTF-8 fails the listing, naming it, since a string that altered it
+could name another file. `file-info` uses
 link metadata and reports fields including name, type, size, timestamps,
 readonly state, and symbolic-link target. `type` is a tag, `` `file ``,
 `` `dir ``, `` `symlink ``, or `` `other ``; `target` is `` `some `` the link's
@@ -4896,7 +4898,10 @@ that could match only such names, such as `.h*`, `[.]env` or `{.env,.git}`, is
 refused. A glob answers for every directory its pattern reaches beneath: one it
 cannot enter, or an entry it cannot examine, fails the glob, naming it, rather
 than leave out what lies there. An entry removed while the glob runs is absent,
-and one the active grant withholds is not listed, as in `list-dir`.
+and one the active grant withholds is not listed, as in `list-dir`. A matching
+name that is not valid UTF-8 fails the glob. A relative match beginning with `-`,
+`~` or `xdg:` is returned as `./-…`, `./~…` or `./xdg:…`, so that it is read as
+the file's name, not as an option or an abbreviation.
 
 `exists`, `is-link`, and `file-info` judge a symbolic link at the link itself,
 never at the name it points to: a dangling link is judged and reported there,

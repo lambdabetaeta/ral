@@ -1,11 +1,8 @@
 //! Filesystem query records and their pure construction from observed metadata.
 
 use crate::data::datum::UnsignedInt;
-use crate::path::EntryName;
-use crate::path::shown;
 use crate::path::{Kind, Stat};
 use crate::record;
-use std::ffi::OsStr;
 use std::time::SystemTime;
 
 /// Seconds since the epoch, or 0 when the field is unrecorded or pre-epoch.
@@ -29,12 +26,12 @@ record!(typed DirEntry {
 });
 
 impl DirEntry {
-    pub(crate) fn of(name: &EntryName, stat: &Stat) -> Self {
+    pub(crate) fn of(name: String, stat: &Stat) -> Self {
         let Stat {
             kind, len, mtime, ..
         } = *stat;
         Self {
-            name: shown(name.as_os_str()),
+            name,
             kind,
             size: UnsignedInt(len),
             mtime: secs_since_epoch(mtime),
@@ -70,9 +67,9 @@ record!(typed FileInfo {
 });
 
 impl FileInfo {
-    pub(crate) fn of(name: &OsStr, stat: &Stat, target: Option<String>) -> Self {
+    pub(crate) fn of(name: String, stat: &Stat, target: Option<String>) -> Self {
         Self {
-            name: shown(name),
+            name,
             kind: stat.kind,
             size: UnsignedInt(stat.len),
             mtime: secs_since_epoch(stat.mtime),
@@ -105,7 +102,7 @@ mod tests {
             #[cfg(windows)]
             hidden: false,
         };
-        let record = FileInfo::of(OsStr::new("file"), &stat, None).encode();
+        let record = FileInfo::of("file".into(), &stat, None).encode();
         assert_eq!(record.field("size"), Some(&i64::MAX.encode()));
     }
 }

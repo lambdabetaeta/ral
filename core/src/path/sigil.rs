@@ -60,13 +60,15 @@ impl<'a> SigilHead<'a> {
     }
 }
 
-/// A relative `name` spelled so [`expand_path_prefix`] leaves it as it is:
-/// `./~/x` for a directory named `~`.
+/// A relative `name` spelled so that neither [`expand_path_prefix`] nor a
+/// program's option parser reads its head: `./~/x`, `./-rf`.
 pub(crate) fn literal_relative(name: &str) -> String {
-    if matches!(
-        SigilHead::of(name),
-        Some(SigilHead::Tilde(_) | SigilHead::Xdg(..))
-    ) {
+    if name.starts_with('-')
+        || matches!(
+            SigilHead::of(name),
+            Some(SigilHead::Tilde(_) | SigilHead::Xdg(..))
+        )
+    {
         format!("./{name}")
     } else {
         name.to_owned()

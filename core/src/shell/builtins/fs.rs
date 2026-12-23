@@ -27,7 +27,8 @@ pub(super) fn builtin_list_dir(args: &[Value], shell: &mut Shell) -> Settled<Val
         // An admitted directory's entries are judged individually.
         let Ok(stat) = entry.stat() else { continue };
         if region.admits(&entry) {
-            entries.push(DirEntry::of(entry.name(), &stat.stat));
+            let name = text("list-dir", entry.name().as_os_str().as_ref())?;
+            entries.push(DirEntry::of(name, &stat.stat));
         }
     }
     entries.sort_by(|a, b| a.name().cmp(b.name()));
@@ -212,6 +213,7 @@ pub(super) fn builtin_file_info(args: &[Value], shell: &mut Shell) -> Settled<Va
         .map(|p| text("file-info", &p))
         .transpose()?;
     let name = file_name(&path).unwrap_or(path.as_os_str());
+    let name = text("file-info", name.as_ref())?;
     Ok(Value::from_datum(FileInfo::of(name, stat, target)))
 }
 

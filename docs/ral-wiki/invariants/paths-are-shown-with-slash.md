@@ -4,7 +4,7 @@
 
 ## Why
 
-A script's `glob` or `cwd` then yields the same string on every host, so a test or a prompt need not know the host, and a printed path pasted into a `"…"` literal is not corrupted by escapes (`C:\new`). Input reads either separator, so nothing is lost. `shown` is display only: it is not injective, so a path that must travel as text is `to_text`, which refuses what `shown` would lose.
+A script's `glob` or `cwd` then yields the same string on every host, so a test or a prompt need not know the host, and a printed path pasted into a `"…"` literal is not corrupted by escapes (`C:\new`). Input reads either separator, so nothing is lost. `shown` is display only: it is not injective, so a path that must travel as text is `to_text`, which refuses what `shown` would lose. So a name read from disk and handed back denotes the file it came from: `list-dir`, `file-info` and `glob` refuse a name that is not UTF-8, and `glob` spells a relative match that would read as an option or an abbreviation with `./`.
 
 - Ordinary display may simplify a droppable Windows namespace head; a head only the OS can read literally (`\\?\UNC\…`, `\\.\pipe\…`) is shown as given. A grant's written form, including the spelling quoted in a refusal, keeps the frozen namespace head and folds separators only where reversible.
 - Exception: a native operand in an error is quoted once with `text::quote_native`, keeping invalid bytes distinct.
