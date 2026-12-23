@@ -35,9 +35,8 @@ fn context_survey_rows_every_item_in_the_context() {
                 EditAuthority::Model,
             )
             .expect("evict");
-            log.import_note(genai::chat::ChatMessage::user("inherited\ncontext"))
-                .expect("import");
-            log.append_user("live".into(), None, Voice::Human, None)
+            log.resume_note("inherited\ncontext", "").expect("import");
+            log.append_user("live".into(), Voice::Human, None)
                 .expect("live prompt");
         }
         let expected_bytes = enquiries.body.log.context().history_bytes();
@@ -61,7 +60,7 @@ fn context_survey_rows_every_item_in_the_context() {
                 (1, 2, "eviction"),
                 (3, 3, "own"),
                 (4, 4, "own"),
-                (5, 5, "import"),
+                (5, 5, "resumed"),
                 (6, 6, "own")
             ]
         );
@@ -278,7 +277,7 @@ fn context_requests_keep_refusal_separate_from_recording_unavailability() {
     with_enquiries(|enquiries, _| {
         let log = &mut enquiries.body.log;
         append_prompt_and_answer(log, "complete", "answer");
-        log.append_user("currently written".into(), None, Voice::Human, None)
+        log.append_user("currently written".into(), Voice::Human, None)
             .unwrap();
         let empty = ContextFailure::EmptySelection;
         let writing = ContextFailure::CurrentlyWritten(3u64.into());

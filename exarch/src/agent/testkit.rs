@@ -351,7 +351,7 @@ pub(crate) fn view_text(session: &mut Agent, path: &std::path::Path) -> Result<S
 /// Seed one closed exchange for context and transcript tests.
 pub(crate) fn close_exchange(session: &mut Agent, prompt: &str, answer: &str) {
     let log = &mut session.body.log;
-    log.append_user(prompt.to_string(), None, Voice::Human, None)
+    log.append_user(prompt.to_string(), Voice::Human, None)
         .expect("a test prompt");
     log.append_assistant(genai::chat::ChatMessage::assistant(answer), None, None)
         .expect("a test answer");
@@ -360,7 +360,7 @@ pub(crate) fn close_exchange(session: &mut Agent, prompt: &str, answer: &str) {
 /// Leave the supplied calls pending for a dispatch test.
 pub(crate) fn open_tool_batch(session: &mut Agent, calls: Vec<ToolCall>) {
     let log = &mut session.body.log;
-    log.append_user("run the tools".into(), None, Voice::Human, None)
+    log.append_user("run the tools".into(), Voice::Human, None)
         .expect("a test prompt");
     log.append_assistant(genai::chat::ChatMessage::assistant(calls), None, None)
         .expect("a test tool batch");
@@ -779,7 +779,7 @@ impl Agent {
             voice,
             preface,
         } = prompt;
-        if let Err(refused) = self.body.log.append_user(text, None, voice, preface) {
+        if let Err(refused) = self.body.log.append_user(text, voice, preface) {
             self.body.reply = None;
             self.abort_unready()?;
             return Err(refused.into());

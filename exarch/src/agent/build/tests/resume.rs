@@ -4,6 +4,7 @@ use crate::provider::credential::CredentialStore;
 use crate::provider::{Bureau, Holdings};
 use crate::record::recover::{Admitted, Outcome, ResumeOptions, ValidatedTree, admit, plan, scan};
 use crate::record::{Schedule, ScheduleOrigin, Selected, Status};
+use genai::chat::ChatRole;
 use std::collections::BTreeMap;
 
 pub(super) fn scan_run(dir: &OwnDir) -> ValidatedTree {
@@ -217,9 +218,16 @@ fn resumed_agent_keeps_completed_turns_and_adds_an_opening_note() {
         serde_json::to_vec(&after[..before.len()]).unwrap(),
         serde_json::to_vec(&before).unwrap()
     );
-    assert_eq!(after.len(), before.len() + 1);
-    let note = after.last().unwrap().content.first_text().unwrap();
-    assert!(note.contains("Pins: tasks."), "{note}");
+    let [note, passed_on] = &after[before.len()..] else {
+        panic!("a note, and what it passes on: {after:?}");
+    };
+    assert_eq!(
+        [&note.role, &passed_on.role],
+        [&ChatRole::System, &ChatRole::User]
+    );
+    let [note, passed_on] = [note, passed_on].map(|m| m.content.first_text().unwrap());
+    assert!(passed_on.contains("Pins: tasks."), "{passed_on}");
+    assert!(!note.contains("tasks"), "{note}");
     for loss in ["bindings", "cwd", "scratch", "workers"] {
         assert!(
             note.to_lowercase().contains(loss),

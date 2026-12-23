@@ -1,5 +1,6 @@
 //! The sentences every edge and tool notice says about a disconnected engine.
 
+use crate::record::{LocalTranscript, Voice};
 use ral_core::carrier::Disconnect;
 use ral_core::own::OwnDir;
 
@@ -91,18 +92,37 @@ impl EngineLost {
         replaced("between commands", cause, "")
     }
 
+    /// The rows telling of an engine replaced at rest. The cause's words may be
+    /// a guest's, so they are relayed apart from the notice.
+    pub(crate) fn told_at_rest(cause: &Disconnect) -> [LocalTranscript; 2] {
+        [
+            LocalTranscript::Notice {
+                text: format!(
+                    "The ral engine was lost between commands ({}). {FRESH_SHELL}",
+                    cause.code()
+                ),
+            },
+            LocalTranscript::Steering {
+                text: format!("[EXARCH // The engine's failure: {cause}]"),
+                voice: Voice::Relay,
+                preface: None,
+            },
+        ]
+    }
+
     pub(crate) const UNRUN_AFTER_REPLACEMENT: &str = "[EXARCH // This tool call did not run \
         because an earlier call in this batch lost and replaced the ral engine. Re-issue against \
         the fresh shell after re-establishing any needed bindings or working directory.]";
 }
 
+const FRESH_SHELL: &str = "A fresh shell has replaced it under your grants: \
+    shell bindings, workers, and cwd/env changes from before are gone; \
+    pins, schedules, sub-agents, and files on disk stand.";
+
 /// The model's notice of an engine lost `when` and replaced in place.
 fn replaced(when: &str, cause: &Disconnect, aftermath: &str) -> String {
     format!(
-        "[EXARCH // The ral engine was lost {when} ({}): {cause}. {aftermath}\
-         A fresh shell has replaced it under your grants: \
-         shell bindings, workers, and cwd/env changes from before are gone; \
-         pins, schedules, sub-agents, and files on disk stand.]",
+        "[EXARCH // The ral engine was lost {when} ({}): {cause}. {aftermath}{FRESH_SHELL}]",
         cause.code()
     )
 }

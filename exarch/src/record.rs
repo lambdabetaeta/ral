@@ -402,21 +402,28 @@ pub enum Transcript {
         turn: u64,
         text: String,
         voice: Voice,
-        /// The harness's, read by the model ahead of `text`; no view shows it.
+        /// exarch's, read by the model after `text`; no view shows it.
         preface: Option<String>,
     },
-    /// A user line extending the newest turn: a steering line, or a nudge
-    /// continuing the prompt in hand.
+    /// A user line extending the newest turn: a steering line, or what exarch
+    /// passes on.
     Steering {
         text: String,
         voice: Voice,
         /// As a prompt's.
         preface: Option<String>,
     },
-    /// A harness-authored message opening a turn of its own: the resume note.
-    Import {
+    /// exarch's own words, extending the newest turn as steering does; no view
+    /// shows them.
+    Notice {
+        text: String,
+    },
+    /// A resume, opening a turn of its own: exarch's note, then what it passes
+    /// on: what the agent still holds, and what others sent before the restart.
+    Resumed {
         turn: u64,
-        message: ChatMessage,
+        note: String,
+        received: String,
     },
     /// The message's tool-call parts are the calls owed answers.
     AssistantMessage {
@@ -449,9 +456,9 @@ pub enum Voice {
     Human,
     Wakeup,
     Peer,
-    /// Nudges, the harness's own reminders, child results and surface notices:
-    /// everything the screen already speaks for elsewhere or not at all.
-    Harness,
+    /// What exarch passes on: a child's report, a worker's output, a model's
+    /// own words.
+    Relay,
 }
 
 /// Agent operations recorded in the display and dispatch audit.
@@ -735,6 +742,9 @@ pub enum LocalTranscript {
         voice: Voice,
         preface: Option<String>,
     },
+    Notice {
+        text: String,
+    },
     AssistantMessage {
         turn: u64,
         #[serde(with = "message")]
@@ -854,6 +864,7 @@ impl From<LocalTranscript> for Transcript {
                 voice,
                 preface,
             },
+            LocalTranscript::Notice { text } => Self::Notice { text },
             LocalTranscript::AssistantMessage {
                 turn,
                 message,
@@ -983,7 +994,7 @@ pub enum QuiesceReason {
     Engine(String),
 }
 
-/// Who took a turn: a prompt (or an import's opening) is the user's; the
+/// Who took a turn: a prompt (or a resume's opening) is the user's; the
 /// assistant message, its tool results and any steering are the assistant's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1002,13 +1013,13 @@ impl Role {
     }
 }
 
-/// Where a turn came from: this session's own work, a harness-authored
-/// import, or a turn a fork inherited from its parent's table.
+/// Where a turn came from: this session's own work, a resume's opening,
+/// or a turn a fork inherited from its parent's table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnKind {
     Own,
-    Import,
+    Resumed,
     Inherited,
 }
 
@@ -1016,7 +1027,7 @@ impl TurnKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Own => "own",
-            Self::Import => "import",
+            Self::Resumed => "resumed",
             Self::Inherited => "inherited",
         }
     }

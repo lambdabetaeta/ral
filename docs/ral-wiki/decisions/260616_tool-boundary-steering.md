@@ -2,7 +2,7 @@
 status: active
 verified_at_commit: c4651e40e
 verified_at_date: 2026-12-22
-anchors: [AgentMailbox::drain, AgentMailbox::next, Hand::take_steering, Agent::answer, AgentLog::append_steering, run_batch]
+anchors: [AgentMailbox::drain, AgentMailbox::next, Hand::take_steering, Agent::answer, AgentLog::extend_turn, run_batch]
 ---
 
 # Tool-boundary steering for the prompt queue
@@ -31,5 +31,5 @@ A human types while the agent works. The provider protocol requires every tool c
 
 - `exarch/src/bus/mailbox/next.rs`: `AgentMailbox::drain` lends reads and deliveries in typed order and stops at a rewrite; `AgentMailbox::next` is the exchange boundary. `exarch/src/bus/mailbox/hand.rs`: `Hand::take_steering`.
 - `exarch/src/agent/deliberate.rs`: `Agent::answer` runs the batch, returns on loss, cancellation or reply, then walks the drained arrivals in order, running a read and taking a delivery as steering.
-- `exarch/src/bus/session.rs`: `AgentLog::append_steering` carries the harness's own notices. A steering row is admitted only while an assistant reply is awaited; the final tool result makes that state available.
+- `exarch/src/bus/session.rs`: `AgentLog::extend_turn` carries exarch's own notices. No row is admitted while tool results are outstanding.
 - Tests: `steering_context_and_hatch_take_in_order_between_requests` (`exarch/src/agent/deliberate/tests.rs`); `a_cancelled_exchange_does_not_take_steering` (`exarch/src/bus/mailbox/tests/queue.rs`).

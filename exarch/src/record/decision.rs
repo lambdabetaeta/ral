@@ -13,7 +13,6 @@ use super::{
     NonEmpty, Post, PostId, Presentation, Record, Schedule, ScheduleOrigin, SeedKind, Sender, Seq,
     Started, Status, Transcript, Verb,
 };
-use genai::chat::{ChatMessage, ChatRole};
 use ral_core::data::FOValue;
 use serde::{Deserialize, Serialize};
 use std::collections::btree_map::Entry;
@@ -189,8 +188,8 @@ pub(crate) enum Decision {
         imported: Vec<PostId>,
         discarded: Vec<PostId>,
         reserved: Option<PostId>,
-        #[serde(with = "super::message")]
-        note: ChatMessage,
+        note: String,
+        received: String,
         rows: Vec<Presentation>,
         /// A helper's owed reply, paid `Failed(Restarted)`.
         report: Option<(AgentId, String)>,
@@ -447,6 +446,7 @@ impl Decision {
                 discarded,
                 reserved: _,
                 note,
+                received,
                 rows,
                 report,
             } => report
@@ -463,9 +463,10 @@ impl Decision {
                 .chain(withdrawn_row(*agent, discarded))
                 .chain([(
                     *agent,
-                    Transcript::Import {
+                    Transcript::Resumed {
                         turn: *turn,
-                        message: note.clone(),
+                        note: note.clone(),
+                        received: received.clone(),
                     }
                     .into(),
                 )])
@@ -1050,7 +1051,8 @@ impl Stepped {
                 imported,
                 discarded,
                 reserved,
-                note,
+                note: _,
+                received: _,
                 rows: _,
                 report,
             } => {
@@ -1066,9 +1068,6 @@ impl Stepped {
                     )
                 }) {
                     return Err(pre.refuse("opening: field `reserved` names no pending seed"));
-                }
-                if note.role != ChatRole::User {
-                    return Err(pre.refuse("opening: field `note` must be a user message"));
                 }
                 pre.accounts_for(
                     "opening",

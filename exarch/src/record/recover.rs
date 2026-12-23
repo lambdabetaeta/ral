@@ -16,7 +16,6 @@ use super::{
 };
 use crate::failure::RecordingStage;
 use crate::provider::Usage;
-use genai::chat::ChatMessage;
 use ral_core::own::OwnDir;
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -581,15 +580,19 @@ fn opening(
             .map(|(label, schedule)| format!("{label} at {}", timestamp(schedule.next_unix_ms)))
             .collect(),
     );
-    let pins = shown(state.pins().keys().cloned().collect());
-    let mut text = format!(
-        "[EXARCH // Resumed at {}; last active at {}.\nSurviving helpers: {helpers}. Armed wakeups: {bookings}. Pins: {pins}.\nShell bindings, cwd and background workers were not restored. $EXARCH_SCRATCH is a fresh directory at the same path. Surviving host processes may still run. Old descriptors still refer to the retired objects, even after sweeping; reopening the path reaches the new directory.]\n",
+    let note = format!(
+        "Resumed at {}; last active at {}.\nShell bindings, cwd and background workers were not restored. $EXARCH_SCRATCH is a fresh directory at the same path. Surviving host processes may still run. Old descriptors still refer to the retired objects, even after sweeping; reopening the path reaches the new directory.",
         timestamp(now),
         timestamp(replay.head(id).last_activity),
     );
+    // Names, labels and keys are a model's words, so they are passed on too.
+    let pins = shown(state.pins().keys().cloned().collect());
+    let mut received = format!(
+        "[EXARCH // Surviving helpers: {helpers}. Armed wakeups: {bookings}. Pins: {pins}.]"
+    );
     if !arrived.is_empty() {
-        text.push_str("\nInput received before restart:\n");
-        text.push_str(&arrived.join("\n\n"));
+        received.push_str("\n\nInput received before restart:\n");
+        received.push_str(&arrived.join("\n\n"));
     }
     let rows = (!withdrawn.is_empty())
         .then(|| {
@@ -602,7 +605,7 @@ fn opening(
     let report = restarted_notice(replay.head(id), now);
     draft
         .pre(id)
-        .open(id, reserved, ChatMessage::user(text), rows, report)
+        .open(id, reserved, note, received, rows, report)
         .map(Some)
         .map_err(invalid)
 }

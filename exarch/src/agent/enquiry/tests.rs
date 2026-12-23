@@ -95,7 +95,7 @@ fn post_message(actor: &AgentMailbox, target: &AgentAddress, text: &str) {
 }
 
 fn append_prompt_and_answer(log: &mut AgentLog, prompt: &str, answer: &str) {
-    log.append_user(prompt.to_string(), None, Voice::Human, None)
+    log.append_user(prompt.to_string(), Voice::Human, None)
         .expect("prompt");
     log.append_assistant(genai::chat::ChatMessage::assistant(answer), None, None)
         .expect("answer");

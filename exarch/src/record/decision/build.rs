@@ -8,7 +8,6 @@ use super::{Decision, Pre, Refusal};
 use crate::record::{
     AgentId, Cause, ControlState, Life, Mail, PostId, Presentation, SeedKind, Sender, Status,
 };
-use genai::chat::ChatMessage;
 use ral_core::data::FOValue;
 
 impl Pre<'_> {
@@ -116,7 +115,8 @@ impl Pre<'_> {
         &self,
         agent: AgentId,
         reserved: Option<PostId>,
-        note: ChatMessage,
+        note: String,
+        received: String,
         rows: Vec<Presentation>,
         report: String,
     ) -> Result<Decision, Refusal> {
@@ -129,6 +129,7 @@ impl Pre<'_> {
             discarded,
             reserved,
             note,
+            received,
             rows,
             report: self.owed(agent, report)?,
         })

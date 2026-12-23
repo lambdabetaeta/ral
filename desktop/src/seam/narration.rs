@@ -70,7 +70,8 @@ fn project_transcript(role: Role, transcript: &Transcript) -> Option<DesktopEven
         Transcript::UserPrompt { .. }
         | Transcript::Steering { .. }
         | Transcript::System { .. }
-        | Transcript::Import { .. }
+        | Transcript::Notice { .. }
+        | Transcript::Resumed { .. }
         | Transcript::AssistantMessage { .. }
         | Transcript::ToolDispatched { .. }
         | Transcript::ToolResult(_)

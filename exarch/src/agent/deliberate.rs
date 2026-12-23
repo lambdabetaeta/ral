@@ -3,7 +3,7 @@
 //! [`Agent::deliberate`] drives one round-trip at a time until the model
 //! stops calling tools.  A forced eviction is weighed at every turn boundary,
 //! against the thresholds in [`gauge`](super::gauge); the standing-condition
-//! warnings ride the steering channel at a tool boundary.
+//! warnings are notices at a tool boundary.
 //! The owner loop runs one exchange per accepted input.
 
 use crate::agent::arrival::prepare;
@@ -17,8 +17,8 @@ use crate::bus::{Unit, stream::Stream};
 use crate::failure::RecordingFailure;
 use crate::provider::{Admission, Delta, ProviderError, StepOut, StopReason, Submission, ToolCall};
 use crate::record::{
-    AgentState, EditAuthority, Forensic, LocalTranscript, QuiesceReason, Transient, Unavailable,
-    Voice,
+    AgentState, EditAuthority, Forensic, LocalTranscript, NonEmpty, QuiesceReason, Transient,
+    Unavailable,
 };
 use genai::chat::{ChatMessage, ContentPart, MessageContent};
 use ral_core::data::FOValue;
@@ -54,10 +54,8 @@ impl Agent {
         if self.live_engine().is_none() {
             return self.halted();
         }
-        if let Some(notice) = self.replace_disconnected_engine()? {
-            self.body
-                .log
-                .append_steering(notice, Voice::Harness, None)?;
+        if let Some(rows) = NonEmpty::collect(self.replace_disconnected_engine()?) {
+            self.body.log.extend_turn(rows)?;
         }
         let mut retried = false;
         loop {
@@ -283,15 +281,10 @@ impl Agent {
         }
         let climbed = self.climbed()?;
         // After the gauges, whose probes may meet the loss.
-        let steering: Vec<_> = self
-            .replace_disconnected_engine()?
-            .into_iter()
-            .chain(self.tell(climbed))
-            .collect();
-        if !steering.is_empty() {
-            self.body
-                .log
-                .append_steering(steering.join("\n"), Voice::Harness, None)?;
+        let mut rows = self.replace_disconnected_engine()?;
+        rows.extend(self.tell(climbed));
+        if let Some(rows) = NonEmpty::collect(rows) {
+            self.body.log.extend_turn(rows)?;
         }
         Ok(ControlFlow::Continue(()))
     }
@@ -329,21 +322,21 @@ impl Agent {
         Ok(())
     }
 
-    /// Replace an engine found disconnected at rest: the model's notice of it.
+    /// Replace an engine found disconnected at rest: the rows that tell of it,
+    /// none if it stands.
     ///
     /// # Errors
     /// The disconnect cause, where the agent has ended instead.
-    fn replace_disconnected_engine(&mut self) -> Result<Option<String>, Fault> {
+    fn replace_disconnected_engine(&mut self) -> Result<Vec<LocalTranscript>, Fault> {
         let Some(cause) = self.live_engine().and_then(Engine::disconnect_cause) else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         self.replace_engine(cause.clone())?;
-        Ok(Some(EngineLost::replaced_at_rest(&cause)))
+        Ok(EngineLost::told_at_rest(&cause).into())
     }
 
-    /// Note each user line; word each model one as a reminder, returned as
-    /// steering.
-    fn tell(&self, warnings: Vec<Warning>) -> Vec<String> {
+    /// Note each user line; word each model one as a notice.
+    fn tell(&self, warnings: Vec<Warning>) -> Vec<LocalTranscript> {
         warnings
             .into_iter()
             .filter_map(|warning| match warning {

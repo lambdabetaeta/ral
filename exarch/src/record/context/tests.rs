@@ -1,6 +1,7 @@
 use super::*;
 use crate::failure::{ContextFailure, WithdrawalEvidence};
 use crate::record::{AgentId, Refusal, Seq, ToolResult, Voice, fixture_dir};
+use genai::chat::ChatRole;
 
 /// A turn in the context. Its records are elided: every fold under test
 /// here reads `bytes`, never the material.
@@ -515,9 +516,9 @@ fn a_span_may_cover_a_withdrawn_run() {
     assert_eq!(locations(&context)[4], (5, Location::Withdrawn));
 }
 
-/// The prompt a turn belongs to is read off role and order.
+/// The prompt in hand is the newest user turn's.
 #[test]
-fn a_prompt_is_read_off_role_and_order() {
+fn the_current_prompt_is_read_off_role_and_order() {
     let context = context(
         vec![
             here(1, Role::User, "one", 10),
@@ -529,11 +530,6 @@ fn a_prompt_is_read_off_role_and_order() {
         ],
         Vec::new(),
     );
-    assert_eq!(
-        (1..=6).map(|id| context.prompt_of(id)).collect::<Vec<_>>(),
-        vec![Some(1), Some(1), Some(1), Some(4), Some(4), Some(6)]
-    );
-    assert_eq!(context.prompt_of(9), None, "turn 9 is not recorded");
     assert_eq!(context.current_prompt(), Some(6));
     assert_eq!(context.current_turn(), Some(6));
 }
@@ -554,9 +550,9 @@ fn a_system_prompt_replaces_the_last_and_leaves_an_open_batch_alone() {
     assert_eq!(context.state, awaiting());
 }
 
-/// A stale import is refused; a fresh one opens a turn under its own id.
+/// A stale resume is refused; a fresh one opens a turn under its own id.
 #[test]
-fn an_import_must_be_fresh() {
+fn a_resume_must_be_fresh() {
     let mut context = context(
         vec![
             here(1, Role::User, "one", 10),
@@ -565,22 +561,23 @@ fn an_import_must_be_fresh() {
         Vec::new(),
     );
     assert!(matches!(
-        step(&mut context, Transcript::Import { turn: 2, message: ChatMessage::user("again") }),
+        step(&mut context, Transcript::Resumed { turn: 2, note: "again".into(), received: String::new() }),
         Err(Refusal { reason, .. }) if reason.contains("moved past")
     ));
     step(
         &mut context,
-        Transcript::Import {
+        Transcript::Resumed {
             turn: 3,
-            message: ChatMessage::user("fresh"),
+            note: "fresh".into(),
+            received: String::new(),
         },
     )
-    .expect("a fresh import");
+    .expect("a fresh resume");
     assert_eq!(context.current_turn(), Some(3));
 }
 
 #[test]
-fn a_preface_reaches_the_model_wrapped_ahead_of_the_human_text_and_never_the_label() {
+fn a_preface_reaches_the_model_as_a_system_message_after_the_text_and_never_the_label() {
     let mut context = Context::new(AgentId::new(0), fixture_dir());
     let turn = context.next_id();
     step(
@@ -593,10 +590,9 @@ fn a_preface_reaches_the_model_wrapped_ahead_of_the_human_text_and_never_the_lab
         },
     )
     .expect("a prompt at rest");
-    assert_eq!(
-        texts(&context),
-        [format!("{}\n\nhello", wrap_reminder("the folders changed"))]
-    );
+    let roles: Vec<_> = context.rendered().into_iter().map(|m| m.role).collect();
+    assert_eq!(roles, [ChatRole::User, ChatRole::System]);
+    assert_eq!(texts(&context), ["hello", "the folders changed"]);
     assert_eq!(
         context
             .transcript_index()

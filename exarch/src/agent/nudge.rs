@@ -1,15 +1,15 @@
-//! The lines the harness speaks to the model in its own voice.
+//! What exarch tells the model unasked.
 //!
-//! Two kinds of nudge, one message: a **repair** (`Empty`, `Stopped`,
+//! Two kinds of nudge: a **repair** (`Empty`, `Stopped`,
 //! `Truncated`, a returning agent's un-replied `Complete`) is event-shaped,
 //! exceptional, and spends the consecutive-repair [`BUDGET`]; a **standing
 //! condition** — the pin register here, the ladders of
 //! [`gauge`](crate::agent::gauge) — is a fact about the agent's own live
 //! state, told once when it changes and never re-told while it holds,
-//! budget-free.  An edge is consumed in the same act as the part's emission,
+//! budget-free.  An edge is consumed in the same act as the row's emission,
 //! so "told but not sent" and "sent but not told" are inexpressible.
 //!
-//! The pin register joins [`Nudges::react`]'s post-deliberation message.  The
+//! The pin register joins [`Nudges::react`]'s post-deliberation rows.  The
 //! ladder conditions are told at the tool boundary through
 //! [`Nudges::remind`], since an agentic run takes one prompt and then two
 //! hundred tool turns, and a warning that waited for the next exchange would
@@ -28,8 +28,7 @@ use crate::agent::gauge::{Load, Reminder, Unit};
 use crate::agent::outcome::Outcome;
 use crate::bus::AgentLog;
 use crate::provider::{CutShort, ProviderError};
-use crate::record::context::wrap_reminder;
-use crate::record::{Forensic, Spent};
+use crate::record::{Forensic, LocalTranscript, NonEmpty, Spent, Voice};
 
 /// Consecutive model-visible repairs, distinct from the provider's transport
 /// retries.
@@ -186,10 +185,10 @@ impl Nudges {
         self.used = 0;
     }
 
-    /// A standing condition's reminder for the tool boundary, its breadcrumb
+    /// A standing condition's notice for the tool boundary, its breadcrumb
     /// recorded.  Budget-free: the condition, not the exchange, decides when
     /// it is owed.
-    pub fn remind(&self, reminder: &Reminder, log: &AgentLog) -> Option<String> {
+    pub fn remind(&self, reminder: &Reminder, log: &AgentLog) -> Option<LocalTranscript> {
         if !self.steers {
             return None;
         }
@@ -197,17 +196,17 @@ impl Nudges {
             cause: reminder.cause(),
             spent: None,
         });
-        Some(wrap_reminder(&reminder.body()))
+        Some(notice(reminder.body()))
     }
 
-    /// Decide the exchange-local continuation prompt, or `None` to
-    /// accept the attempt as it stands.
+    /// Decide the rows that continue the turn, or `None` to accept the attempt
+    /// as it stands.
     pub fn react(
         &mut self,
         attempt: Result<&Outcome, &ProviderError>,
         facts: &Facts,
         log: &AgentLog,
-    ) -> Option<String> {
+    ) -> Option<NonEmpty<LocalTranscript>> {
         if !self.steers || !facts.quiet {
             return None;
         }
@@ -236,7 +235,12 @@ impl Nudges {
         }
     }
 
-    fn repair(&mut self, cause: String, message: &str, log: &AgentLog) -> Option<String> {
+    fn repair(
+        &mut self,
+        cause: String,
+        message: &str,
+        log: &AgentLog,
+    ) -> Option<NonEmpty<LocalTranscript>> {
         if self.used >= BUDGET {
             log.seam().emit_or_end(Forensic::Error {
                 text: format!("nudge budget exhausted ({BUDGET} attempts; last cause: {cause})"),
@@ -248,11 +252,11 @@ impl Nudges {
             cause,
             spent: Some(self.spent()),
         });
-        Some(wrap_reminder(message))
+        Some(NonEmpty::one(notice(message.into())))
     }
 
-    fn on_complete(&mut self, facts: &Facts, log: &AgentLog) -> Option<String> {
-        let mut parts = Vec::new();
+    fn on_complete(&mut self, facts: &Facts, log: &AgentLog) -> Option<NonEmpty<LocalTranscript>> {
+        let mut rows = Vec::new();
         if facts.must_reply {
             if self.used >= BUDGET {
                 // The un-replied finish is accepted; `agent_outcome` maps it
@@ -269,9 +273,9 @@ impl Nudges {
                 cause: "no-reply finish (returning agent)".into(),
                 spent: Some(self.spent()),
             });
-            parts.push(REPLY_MESSAGE.to_string());
+            rows.push(notice(REPLY_MESSAGE.into()));
         }
-        // Edge-triggered: the edge is consumed in the same act as the part's
+        // Edge-triggered: the edge is consumed in the same act as the row's
         // emission, so "told but not sent" and "sent but not told" are
         // inexpressible.
         match &facts.pinned {
@@ -281,14 +285,23 @@ impl Nudges {
                     cause: "pinned-state reminder".into(),
                     spent: None,
                 });
-                parts.push(format!("There is pinned state: {pinned}"));
+                // The digest quotes the model.
+                rows.push(LocalTranscript::Steering {
+                    text: format!("[EXARCH // There is pinned state: {pinned}]"),
+                    voice: Voice::Relay,
+                    preface: None,
+                });
             }
             Some(_) => {}
             // An emptied register re-arms even an identical future digest.
             None => self.pinned_told = None,
         }
-        (!parts.is_empty()).then(|| wrap_reminder(&parts.join(" ")))
+        NonEmpty::collect(rows)
     }
+}
+
+fn notice(text: String) -> LocalTranscript {
+    LocalTranscript::Notice { text }
 }
 
 // ── Messages ─────────────────────────────────────────────────────────

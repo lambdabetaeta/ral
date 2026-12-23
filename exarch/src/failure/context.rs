@@ -77,7 +77,6 @@ variant!(ContextFailure {
 #[strum(serialize_all = "kebab-case")]
 pub enum ContextOperation {
     RenderRequest,
-    Import,
     AcceptUser,
     AcceptSteering,
     AppendAssistant,
@@ -181,9 +180,6 @@ impl ContextFailure {
                 match operation {
                     ContextOperation::RenderRequest => {
                         format!("cannot render request while the session is {state_text}")
-                    }
-                    ContextOperation::Import => {
-                        format!("cannot import context while the session is {state_text}")
                     }
                     ContextOperation::AcceptUser => {
                         format!("cannot accept a new user prompt while the session is {state_text}")

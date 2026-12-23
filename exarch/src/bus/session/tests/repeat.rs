@@ -158,9 +158,7 @@ fn every_prefix_of_the_recovery_batch_converges() {
     let below = mnemon(&lost, below_id);
     take_task(&child);
     take_task(&lost);
-    child
-        .append_user("work".into(), None, Voice::Peer, None)
-        .unwrap();
+    child.append_user("work".into(), Voice::Peer, None).unwrap();
     child
         .append_assistant(assistant_with_tool("in-flight"), None, None)
         .unwrap();

@@ -1253,7 +1253,7 @@ mod tests {
 
         let mut log = AgentLog::for_test(AgentId::new(0), "m").unwrap();
         for _ in 0..15 {
-            log.append_user("earlier".into(), None, Voice::Human, None)
+            log.append_user("earlier".into(), Voice::Human, None)
                 .unwrap();
             log.append_assistant(ChatMessage::assistant("noted"), None, None)
                 .unwrap();
@@ -1269,7 +1269,7 @@ mod tests {
             ("check".into(), "checked"),
             ("review".into(), "reviewed"),
         ] {
-            log.append_user(prompt, None, Voice::Human, None).unwrap();
+            log.append_user(prompt, Voice::Human, None).unwrap();
             log.append_assistant(ChatMessage::assistant(answer), None, None)
                 .unwrap();
         }

@@ -16,6 +16,27 @@ fn facts(must_reply: bool, pinned: Option<&str>) -> Facts {
     }
 }
 
+/// Every word of the rows, and of those the notices alone.
+fn said(rows: &NonEmpty<LocalTranscript>) -> (String, String) {
+    let mut all = String::new();
+    let mut system = String::new();
+    for row in rows {
+        match row {
+            LocalTranscript::Notice { text } => {
+                all.push_str(text);
+                system.push_str(text);
+            }
+            LocalTranscript::Steering {
+                text,
+                voice: Voice::Relay,
+                preface: None,
+            } => all.push_str(text),
+            other => panic!("not a nudge's row: {other:?}"),
+        }
+    }
+    (all, system)
+}
+
 fn timed_out() -> ProviderError {
     ProviderError::Transient {
         cause: crate::failure::ServiceFailure::new("timed out"),
@@ -48,9 +69,9 @@ fn what_a_nudge_cannot_mend_is_left_alone() {
     ] {
         let mut nudges = Nudges::new(steers);
         let nudged = nudges.react(outcome, facts, &log);
-        assert_eq!((nudged, nudges.used), (None, 0), "{outcome:?}");
+        assert!(nudged.is_none() && nudges.used == 0, "{outcome:?}");
         if steers {
-            let nudge = nudges.react(COMPLETE, &due, &log).unwrap();
+            let (nudge, _) = said(&nudges.react(COMPLETE, &due, &log).unwrap());
             assert!(
                 nudge.contains("There is pinned state: unfinished"),
                 "{nudge}"
@@ -68,7 +89,7 @@ fn a_stalled_truncation_gets_its_own_message_and_cause() {
         cause: Box::new(CutShort::Stalled(stall)),
     };
     let nudge = nudges.react(Err(&error), &facts(false, None), &fresh_log());
-    assert_eq!(nudge, Some(wrap_reminder(STALLED_MESSAGE)));
+    assert_eq!(said(&nudge.unwrap()).1, STALLED_MESSAGE);
     assert_eq!(nudges.used, 1);
 }
 
@@ -80,17 +101,18 @@ fn no_reply_finish_re_nudges_up_to_budget_then_fails() {
     let log = fresh_log();
     for _ in 0..BUDGET {
         let nudge = nudges.react(COMPLETE, &facts(true, None), &log);
-        assert!(nudge.is_some_and(|nudge| nudge.contains("`reply`")));
+        assert!(nudge.is_some_and(|rows| said(&rows).1.contains("`reply`")));
     }
     let due = facts(true, Some("tasks 3/8"));
-    assert_eq!(nudges.react(COMPLETE, &due, &log), None);
-    assert_eq!(nudges.react(EMPTY, &due, &log), None);
+    assert!(nudges.react(COMPLETE, &due, &log).is_none());
+    assert!(nudges.react(EMPTY, &due, &log).is_none());
     nudges.reset();
-    let nudge = nudges.react(COMPLETE, &due, &log).unwrap();
+    let (nudge, system) = said(&nudges.react(COMPLETE, &due, &log).unwrap());
     assert!(
-        nudge.contains("`reply`") && nudge.contains("There is pinned state: tasks 3/8"),
+        system.contains("`reply`") && nudge.contains("There is pinned state: tasks 3/8"),
         "{nudge}"
     );
+    assert!(!system.contains("tasks 3/8"), "{system}");
     assert_eq!(nudges.used, 1);
 }
 
@@ -103,7 +125,7 @@ fn pin_reminder_fires_once_per_register_change() {
     let told = |nudges: &mut Nudges, pinned| {
         let nudge = nudges.react(COMPLETE, &facts(false, pinned), &log);
         assert_eq!(nudges.used, 0);
-        nudge.is_some_and(|nudge| nudge.contains(pinned.unwrap()))
+        nudge.is_some_and(|rows| said(&rows).0.contains(pinned.unwrap()))
     };
     for (pinned, tells) in [
         (Some("tasks 3/8"), true),

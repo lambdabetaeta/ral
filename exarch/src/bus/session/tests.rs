@@ -187,8 +187,7 @@ fn assistant_with_tool(id: &str) -> ChatMessage {
 }
 
 fn complete_round(s: &mut AgentLog, user: &str, answer: &str) {
-    s.append_user(user.into(), None, Voice::Human, None)
-        .unwrap();
+    s.append_user(user.into(), Voice::Human, None).unwrap();
     s.append_assistant(ChatMessage::assistant(answer), None, None)
         .unwrap();
 }
@@ -299,9 +298,9 @@ fn turn_partition_joins_steering_and_opens_one_turn_per_id() {
     s.seam().emit_or_end(Forensic::Error {
         text: "before the first prompt".into(),
     });
-    s.import_note(ChatMessage::user("inherited")).unwrap();
+    s.resume_note("inherited", "").unwrap();
     complete_round(&mut s, "prompt", "answer");
-    s.append_user("tool prompt".into(), None, Voice::Human, None)
+    s.append_user("tool prompt".into(), Voice::Human, None)
         .unwrap();
     s.append_assistant(assistant_with_tool("call"), None, None)
         .unwrap();
@@ -328,7 +327,7 @@ fn turn_partition_joins_steering_and_opens_one_turn_per_id() {
     );
     assert_eq!(
         s.context().transcript_index()[0].kind,
-        ItemKind::Turn(TurnKind::Import)
+        ItemKind::Turn(TurnKind::Resumed)
     );
     assert!(
         !s.context()
@@ -363,8 +362,7 @@ fn ids_mint_monotonically_across_edits() {
 #[test]
 fn evict_refuses_the_unclosed_turn_the_unknown_and_a_run_cutting_an_eviction() {
     let mut log = fresh_root();
-    log.append_user("live".into(), None, Voice::Human, None)
-        .unwrap();
+    log.append_user("live".into(), Voice::Human, None).unwrap();
     let refused = |log: &mut AgentLog, from, to, message: &str| {
         let failure = log
             .evict(span(from, to), None, EditAuthority::Model)
@@ -426,45 +424,11 @@ fn assert_same_context(live: &Context, scanned: &Context, when: &str) {
     assert_eq!(shown(live), shown(scanned), "{when}");
 }
 
-#[test]
-fn a_nudge_continues_only_the_live_prompt() {
-    type Before = fn(&mut AgentLog);
-    let cases: [(&str, Before, u64); 4] = [
-        ("the prompt is live", |_| {}, 1),
-        (
-            "the prompt has left",
-            |log| log.evict(span(1, 2), None, EditAuthority::Model).unwrap(),
-            3,
-        ),
-        (
-            "another prompt came",
-            |log| complete_round(log, "two", "two"),
-            5,
-        ),
-        (
-            "another prompt came and left",
-            |log| {
-                complete_round(log, "two", "two");
-                log.evict(span(3, 4), None, EditAuthority::Model).unwrap();
-            },
-            5,
-        ),
-    ];
-    for (case, before, prompt) in cases {
-        let mut log = fresh_root();
-        complete_round(&mut log, "one", "one");
-        before(&mut log);
-        log.append_user("nudge".into(), Some(1), Voice::Human, None)
-            .unwrap();
-        assert_eq!(log.context().current_prompt(), Some(prompt), "{case}");
-    }
-}
-
 /// A turn marker carries no model content, so it contributes no message.
 #[test]
 fn a_transcript_read_answers_each_closed_turn_and_never_the_one_being_written() {
     let mut s = fresh_root();
-    s.append_user("first prompt".into(), None, Voice::Human, None)
+    s.append_user("first prompt".into(), Voice::Human, None)
         .unwrap();
     s.seam().emit_or_end(Forensic::TurnStarted {
         turn: s.context().next_id(),
@@ -494,8 +458,7 @@ fn a_transcript_read_answers_each_closed_turn_and_never_the_one_being_written() 
         ]
     );
 
-    s.append_user("work".into(), None, Voice::Human, None)
-        .unwrap();
+    s.append_user("work".into(), Voice::Human, None).unwrap();
     s.append_assistant(assistant_with_tool("call"), None, None)
         .unwrap();
     complete_tool(&mut s, "call", "an answer still open");
@@ -552,8 +515,7 @@ fn a_clear_withdraws_every_turn_in_the_same_file() {
     complete_round(&mut s, "fresh", "fresh");
     assert_eq!(s.context().current_prompt(), Some(5));
 
-    s.append_user("work".into(), None, Voice::Human, None)
-        .unwrap();
+    s.append_user("work".into(), Voice::Human, None).unwrap();
     s.append_assistant(assistant_with_tool("call"), None, None)
         .unwrap();
     assert!(matches!(
@@ -571,7 +533,7 @@ fn a_clear_withdraws_every_turn_in_the_same_file() {
 #[test]
 fn the_newest_withdrawn_turn_reads_back() {
     let mut s = fresh_root();
-    s.append_user("abandoned".into(), None, Voice::Human, None)
+    s.append_user("abandoned".into(), Voice::Human, None)
         .unwrap();
     s.quiesce(QuiesceReason::Cancelled).unwrap();
     complete_round(&mut s, "next", "answer");
@@ -704,11 +666,11 @@ fn grep_finds_a_note_and_names_its_span() {
 #[test]
 fn abandoned_work_is_kept_whole_and_read_whole() {
     let mut s = fresh_root();
-    s.append_user("interrupted".into(), None, Voice::Human, None)
+    s.append_user("interrupted".into(), Voice::Human, None)
         .unwrap();
     s.quiesce(QuiesceReason::Cancelled).unwrap();
     assert!(s.context().is_ready());
-    s.append_user("run the tools".into(), None, Voice::Human, None)
+    s.append_user("run the tools".into(), Voice::Human, None)
         .unwrap();
     let calls = vec![tool_call("ran"), tool_call("never")];
     s.append_assistant(ChatMessage::assistant(calls), None, None)
@@ -751,7 +713,7 @@ fn abandoned_work_is_kept_whole_and_read_whole() {
 fn dispatch_leaves_no_material_and_rewind_restores_the_completed_batch_state() {
     let ids = ["a", "c", "b"];
     let mut log = fresh_root();
-    log.append_user("where?".into(), None, Voice::Human, None)
+    log.append_user("where?".into(), Voice::Human, None)
         .unwrap();
     let batch = ChatMessage::assistant(ids.map(tool_call).to_vec());
     log.append_assistant(batch, None, None).unwrap();
@@ -805,8 +767,7 @@ fn dispatch_leaves_no_material_and_rewind_restores_the_completed_batch_state() {
 fn failed_required_repair_preserves_the_fold_until_resume_commits_it() {
     for bytes in [0, 17] {
         let mut log = fresh_root();
-        log.append_user("run".into(), None, Voice::Human, None)
-            .unwrap();
+        log.append_user("run".into(), Voice::Human, None).unwrap();
         log.append_assistant(assistant_with_tool("owed"), None, None)
             .unwrap();
         let before = serde_json::to_value(log.context().rendered()).unwrap();
@@ -831,7 +792,7 @@ fn failed_required_repair_preserves_the_fold_until_resume_commits_it() {
         );
         assert_eq!(format!("{:?}", records(&log)), format!("{prefix:?}"));
         assert!(
-            log.append_user("must refuse".into(), None, Voice::Human, None)
+            log.append_user("must refuse".into(), Voice::Human, None)
                 .is_err()
         );
 
@@ -860,8 +821,7 @@ fn failed_required_repair_preserves_the_fold_until_resume_commits_it() {
 #[test]
 fn a_failed_capstone_keeps_the_committed_result() {
     let mut log = fresh_root();
-    log.append_user("run".into(), None, Voice::Human, None)
-        .unwrap();
+    log.append_user("run".into(), Voice::Human, None).unwrap();
     log.append_assistant(assistant_with_tool("reply"), None, None)
         .unwrap();
     complete_tool(&mut log, "reply", "done");
@@ -880,7 +840,7 @@ fn a_failed_capstone_keeps_the_committed_result() {
         before
     );
     assert!(
-        log.append_user("must refuse".into(), None, Voice::Human, None)
+        log.append_user("must refuse".into(), Voice::Human, None)
             .is_err()
     );
     let resumed = recover_root(&log);
@@ -898,7 +858,7 @@ fn a_failed_capstone_keeps_the_committed_result() {
 #[test]
 fn a_reply_keeps_its_capstone_and_stays_visible() {
     let mut s = fresh_root();
-    s.append_user("do the work".into(), None, Voice::Human, None)
+    s.append_user("do the work".into(), Voice::Human, None)
         .unwrap();
     s.append_assistant(assistant_with_tool("call"), None, None)
         .unwrap();
@@ -926,7 +886,7 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
             state: ContextState::ReadyForUser,
         }
     );
-    log.append_user("question".into(), None, Voice::Human, None)
+    log.append_user("question".into(), Voice::Human, None)
         .unwrap();
     let bytes = log.context().run_dir().read(RECORD).unwrap();
     let syncs = log.seam().sync_count();

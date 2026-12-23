@@ -14,8 +14,7 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
     let mut log = owner_log(&dir, &journal);
     let address = mailbox.address().clone();
     let exchange = start(&mut mailbox);
-    log.append_user("start".into(), None, Voice::Human, None)
-        .unwrap();
+    log.append_user("start".into(), Voice::Human, None).unwrap();
     address.steer("A".into(), None).unwrap();
     let _peer1 = peer_message(&mailbox, "B");
     address.steer("C".into(), None).unwrap();
@@ -81,8 +80,7 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
     let mut log = owner_log(&dir, &journal);
     let address = mailbox.address().clone();
     let exchange = start(&mut mailbox);
-    log.append_user("start".into(), None, Voice::Human, None)
-        .unwrap();
+    log.append_user("start".into(), Voice::Human, None).unwrap();
     let job = address.inspect(|view| view.mail().job()).unwrap().unwrap();
     let peer = peer_message(&mailbox, "peer");
     let pending = address.queued_posts();

@@ -372,7 +372,7 @@ fn retries_at_truncation_and_after_the_sync_preserve_recovered_facts() {
     assert_eq!(post.sender, Sender::Seed(SeedKind::Prompt));
     assert_eq!(post.text, SEED);
     assert!(records(&expected).iter().any(|row| matches!(row,
-        Record::Transcript(Transcript::Import { message, .. }) if message.content.first_text().is_some_and(|text| text.contains(POST))
+        Record::Transcript(Transcript::Resumed { received, .. }) if received.contains(POST)
     )));
     for point in [Point::ResumeTruncated, Point::ResumeSynced] {
         let name = point.as_ref();
@@ -471,7 +471,7 @@ fn scratch_rotation_retries_after_rename_and_make_without_reusing_the_old_direct
     assert_eq!(
         records(&recovered)
             .iter()
-            .filter(|row| matches!(row, Record::Transcript(Transcript::Import { .. })))
+            .filter(|row| matches!(row, Record::Transcript(Transcript::Resumed { .. })))
             .count(),
         1
     );

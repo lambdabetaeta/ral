@@ -32,7 +32,7 @@ The layers depend downward only: folder < wire < assistant < seam < window. `sit
 - `assistant/conversation.rs`: `Conversation::begin` and `start_vm` open a fresh run ([[map/exarch|exarch]]); `Tenure`, `Ledger` and the `Seat` implementation account for shared folders.
 - `assistant/runtime.rs`: `Runtime` and `HostRuntime` hold the guest with its `RunLock` or the host with its `Scratch`; `Runtime::end` orders shutdown. `Proof`, `Unmade` and `apply_rebind_outcome` project folder changes.
 - `assistant/gate.rs`: `run`, `Seat`, `Stage` and `Order` for ingress; `Seat::certify` certifies a settled job's line before its folders are walked.
-- `assistant/prompt.rs`: `preface`, the harness note ahead of a human message.
+- `assistant/prompt.rs`: `preface`, exarch's note beside a human message.
 - `assistant/baseline.rs`: `Baseline`, one opening walk's thread; `take`.
 
 How a change flows through these is [[internals/a-folder-change|a-folder-change]].

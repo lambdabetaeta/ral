@@ -290,6 +290,7 @@ Six layers, each with a different relationship to staleness:
 
 - [[invariants/a-commit-is-published-under-its-append|a-commit-is-published-under-its-append]] — An append with attached participants publishes their slices as one event under the run lock, in record order.
 - [[invariants/a-committed-message-is-admissible-to-every-provider|a-committed-message-is-admissible-to-every-provider]] — Every message committed to the model projection is repaired or refused at the commit boundary so that every supported provider accepts the request.
+- [[invariants/only-exarchs-own-words-take-the-system-voice|only-exarchs-own-words-take-the-system-voice]] — In mid-conversation a system message holds only what exarch itself says; whatever another agent, a worker, a guest or a model said is a user message.
 - [[invariants/only-a-final-tear-permits-tail-repair|only-a-final-tear-permits-tail-repair]] — Only an unterminated final fragment or a final syntax or sum failure after a valid founding line is cut from the record.
 - [[invariants/a-writer-failure-cuts-the-run|a-writer-failure-cuts-the-run]] — The first writer failure is sticky and cuts the entire run without deciding a close or report.
 - [[invariants/a-lease-is-renewed-by-mention-alone|a-lease-is-renewed-by-mention-alone]] — A leased name is renewed only by appearing in a successfully compiled program or by being rebound; evaluation and enumeration renew nothing.

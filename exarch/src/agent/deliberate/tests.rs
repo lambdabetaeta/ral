@@ -7,6 +7,7 @@ use crate::agent::gauge::EVICT_THRESHOLD;
 use crate::agent::testkit::*;
 use crate::bus::{AgentLog, Command, Lease, Read, Signal, commits};
 use crate::provider::scripted::{Reply, Script};
+use crate::record::Voice;
 use crate::record::{
     Cause, Commit, Control, Decision, Display, EnquiryAction, Line, Memory, PostId, Record, Sender,
     Status, Transcript,
@@ -562,7 +563,7 @@ fn a_mid_exchange_input_segment_commits_all_steering_on_one_line() {
             display @ ..,
             Record::Transcript(Transcript::Steering {
                 text: notice,
-                voice: Voice::Harness,
+                voice: Voice::Relay,
                 ..
             }),
             Record::Transcript(Transcript::Steering {

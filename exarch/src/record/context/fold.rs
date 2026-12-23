@@ -4,7 +4,7 @@ use super::state::{State, resting, transition};
 use super::table::Item;
 use super::{
     Context, Span, Turn, chat_messages, checked_call_ids, message_bytes, message_label,
-    message_role, not_recorded_refusal_turn, opened_turn, opening_line,
+    not_recorded_refusal_turn, opened_turn, opening_line,
 };
 use crate::failure::{ContextFailure, ContextOperation, WithdrawalEvidence};
 use crate::record::inflight::UNRUN_TOOL_CALL;
@@ -170,7 +170,8 @@ impl Context {
             }
             Transcript::UserPrompt { .. }
             | Transcript::Steering { .. }
-            | Transcript::Import { .. }
+            | Transcript::Notice { .. }
+            | Transcript::Resumed { .. }
             | Transcript::AssistantMessage { .. }
             | Transcript::ToolDispatched { .. }
             | Transcript::ToolResult(_) => {}
@@ -219,15 +220,16 @@ impl Context {
                 reason.describe()
             )));
         }
-        if matches!(protocol, Transcript::Steering { .. }) && self.table.turns().is_empty() {
+        if matches!(
+            protocol,
+            Transcript::Steering { .. } | Transcript::Notice { .. }
+        ) && self.table.turns().is_empty()
+        {
             return Err(foreign(format!(
                 "record {n} steers a turn, but no turn has been recorded; was record.jsonl hand-edited?"
             )));
         }
-        if let Some(turn) = self
-            .extends(protocol)
-            .filter(|turn| !turn.is_resident() || turn.kind == TurnKind::Inherited)
-        {
+        if let Some(turn) = self.extends(protocol).filter(|turn| !turn.is_extensible()) {
             return Err(foreign(format!(
                 "record {n} extends turn {}, which is not an own resident turn",
                 turn.id
@@ -236,7 +238,7 @@ impl Context {
         Ok(state)
     }
 
-    /// An id the log had already moved past: a prompt, an import and an
+    /// An id the log had already moved past: a prompt, a resume and an
     /// assistant message each open a turn under a freshly minted id.
     fn stale(&self, protocol: &Transcript) -> Option<u64> {
         opened_turn(protocol).filter(|&id| id <= self.last)
@@ -246,11 +248,13 @@ impl Context {
     /// newest row.
     fn extends(&self, protocol: &Transcript) -> Option<&Turn> {
         match protocol {
-            Transcript::Steering { .. } | Transcript::ToolResult(_) => self.table.turns().last(),
+            Transcript::Steering { .. } | Transcript::Notice { .. } | Transcript::ToolResult(_) => {
+                self.table.turns().last()
+            }
             Transcript::System { .. }
             | Transcript::ToolDispatched { .. }
             | Transcript::UserPrompt { .. }
-            | Transcript::Import { .. }
+            | Transcript::Resumed { .. }
             | Transcript::AssistantMessage { .. }
             | Transcript::Evicted(_)
             | Transcript::Rewound { .. }
@@ -261,8 +265,8 @@ impl Context {
     /// Which row a record's material lands on, opening one where the record
     /// bears an id the structure has not reached.
     ///
-    /// A prompt or an import opens a turn of its own; a steering line extends
-    /// the newest.
+    /// A prompt or a resume opens a turn of its own; a steering line or a
+    /// notice extends the newest.
     fn place(&mut self, protocol: &Transcript) -> Option<usize> {
         let agent = self.agent;
         match protocol {
@@ -279,14 +283,14 @@ impl Context {
                 TurnKind::Own,
                 message_label(message),
             )),
-            Transcript::Import { turn, message } => Some(self.table.open(
+            Transcript::Resumed { turn, note, .. } => Some(self.table.open(
                 *turn,
                 agent,
-                message_role(message),
-                TurnKind::Import,
-                message_label(message),
+                Role::User,
+                TurnKind::Resumed,
+                opening_line(note),
             )),
-            Transcript::Steering { .. } | Transcript::ToolResult(_) => {
+            Transcript::Steering { .. } | Transcript::Notice { .. } | Transcript::ToolResult(_) => {
                 self.table.turns().len().checked_sub(1)
             }
             Transcript::System { .. }

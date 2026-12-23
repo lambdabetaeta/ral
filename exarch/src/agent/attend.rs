@@ -13,7 +13,7 @@ use crate::failure::ScheduleFailure;
 use crate::provider::{Limit, ProviderError, Recovery};
 use crate::record::{
     AgentState, Cause, Forensic, LocalTranscript, Pins, QuiesceReason, ScheduleOrigin, Status,
-    Transient, Unavailable, Voice,
+    Transient, Unavailable,
 };
 use crate::schedule::{RESUME_LABEL, Trigger};
 use ral_core::process::Scope;
@@ -221,18 +221,12 @@ impl Agent {
                 quiet: !waits && !schedules && (must_reply || workers_idle),
             };
             let body = &mut self.body;
-            let Some(text) = body.nudges.react(outcome.as_ref(), &facts, &body.log) else {
-                return final_outcome;
-            };
-            let Some(continues) = body.log.context().current_prompt() else {
-                self.note_error(&format!(
-                    "a nudge has no prompt to continue: dropping it: {text}"
-                ));
+            let Some(rows) = body.nudges.react(outcome.as_ref(), &facts, &body.log) else {
                 return final_outcome;
             };
             attempted = body
                 .log
-                .append_user(text, Some(continues), Voice::Harness, None)
+                .extend_turn(rows)
                 .map_err(Fault::from)
                 .and_then(|()| self.attempt(exchange));
         }

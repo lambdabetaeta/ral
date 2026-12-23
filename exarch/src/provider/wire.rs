@@ -8,7 +8,22 @@
 use super::identity::HostedSearch;
 use super::request::Request;
 use genai::adapter::AdapterKind;
-use genai::chat::{CacheControl, ChatMessage, ChatRequest, MessageOptions, Tool, ToolConfig};
+use genai::chat::{
+    CacheControl, ChatMessage, ChatRequest, ChatRole, MessageOptions, Tool, ToolConfig,
+};
+
+const REMINDER_OPEN: &str = "[EXARCH_REMINDER // Do not mention to user.] ";
+const REMINDER_CLOSE: &str = " [/EXARCH_REMINDER]";
+
+/// `message` as it is sent where it stands. A system message goes as a
+/// bracketed user one, because genai lifts system messages to the top.
+fn in_place(message: &ChatMessage) -> ChatMessage {
+    if message.role != ChatRole::System {
+        return message.clone();
+    }
+    let text = message.content.first_text().unwrap_or_default();
+    ChatMessage::user(format!("{REMINDER_OPEN}{text}{REMINDER_CLOSE}"))
+}
 
 /// A wire request: one manufacture, one send.
 pub(super) struct Sealed(ChatRequest); // deliberately not Clone
@@ -38,7 +53,7 @@ pub(super) fn manufacture(
     transcript: &[ChatMessage],
     tools: &[Tool],
 ) -> Sealed {
-    let mut owned: Vec<ChatMessage> = transcript.to_vec();
+    let mut owned: Vec<ChatMessage> = transcript.iter().map(in_place).collect();
     let mut request = if adapter == AdapterKind::Anthropic {
         for message in owned.iter_mut().rev().take(2) {
             message.options = Some(MessageOptions::from(CacheControl::Ephemeral));
@@ -97,7 +112,7 @@ pub(super) fn tool_defs(
 mod tests {
     use super::*;
     use crate::provider::{Account, Login, Toolset, scripted_service};
-    use genai::chat::{ChatRole, ToolName};
+    use genai::chat::ToolName;
 
     #[test]
     fn anthropic_marks_the_system_prompt_and_the_last_two_messages() {
@@ -127,6 +142,40 @@ mod tests {
         let request = manufacture(AdapterKind::OpenAIResp, "SYS", &transcript, &[]).into_request();
         assert_eq!(request.system.as_deref(), Some("SYS"));
         assert!(request.messages[0].options.is_none());
+    }
+
+    #[test]
+    fn a_system_message_is_sent_in_place_as_a_bracketed_user_one() {
+        let transcript = [
+            ChatMessage::user("one"),
+            ChatMessage::system("notice"),
+            ChatMessage::assistant("two"),
+            ChatMessage::user("three"),
+        ];
+        let noticed = format!("{REMINDER_OPEN}notice{REMINDER_CLOSE}");
+        let expected = [
+            (ChatRole::User, "one"),
+            (ChatRole::User, noticed.as_str()),
+            (ChatRole::Assistant, "two"),
+            (ChatRole::User, "three"),
+        ];
+        for adapter in [
+            AdapterKind::Anthropic,
+            AdapterKind::Gemini,
+            AdapterKind::OpenAI,
+            AdapterKind::OpenAIResp,
+        ] {
+            let request = manufacture(adapter, "SYS", &transcript, &[]).into_request();
+            let anthropic = adapter == AdapterKind::Anthropic;
+            let messages = &request.messages[usize::from(anthropic)..];
+            assert_eq!(request.system.is_some(), !anthropic, "{adapter:?}");
+            let sent: Vec<_> = (messages.iter())
+                .map(|m| (m.role.clone(), m.content.first_text().unwrap()))
+                .collect();
+            assert_eq!(sent, expected, "{adapter:?}");
+            let marked: Vec<_> = (messages.iter()).map(|m| m.options.is_some()).collect();
+            assert_eq!(marked, [false, false, anthropic, anthropic], "{adapter:?}");
+        }
     }
 
     #[test]

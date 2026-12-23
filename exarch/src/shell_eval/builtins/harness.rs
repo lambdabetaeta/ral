@@ -450,7 +450,7 @@ command from the foreground; inside spawn { … } every tag errors.
 
 Turns and ids
 
-A user turn contains a prompt (or an import's opening). An assistant turn contains
+A user turn contains a prompt (or a resume's note). An assistant turn contains
 one assistant message, its tool results, and any steering before the next request.
 Ids rise per lineage and are never reused; every tool result ends with TURN: <id>,
 the assistant turn it closes. Use those ids, not positions in a list.
@@ -472,7 +472,7 @@ first, from == to for a turn, kind #'eviction'# for an eviction and its note as 
     [rows: [[from: Int, to: Int, role: Str, kind: Str, label: Str, bytes: Int]], total-bytes: Int]
 
 role is #'user'# or #'assistant'#; an eviction's is #'user'#. kind is #'own'#,
-#'import'# (imported by the harness), #'inherited'# (recorded by an ancestor
+#'resumed'# (the opening of a resume), #'inherited'# (recorded by an ancestor
 before your fork), or #'eviction'#. A turn's label is its first 50 characters,
 or its first tool call's description. bytes is the item's serialized size;
 total-bytes measures the current conversation. These are byte counts, not

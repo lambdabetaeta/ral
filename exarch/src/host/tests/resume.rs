@@ -140,7 +140,7 @@ fn the_host_resumes_a_crashed_run_and_stages_the_interrupted_root() {
     assert_eq!(second_born.cursor, born.cursor);
     let live = until_settled(&host);
     assert!(live.iter().any(|row| matches!(row, Record::Control(Control::Taken { posts }) if posts.first == seed && posts.rest.is_empty())));
-    assert!(live.iter().any(|row| matches!(row, Record::Transcript(Transcript::UserPrompt { voice: record::Voice::Harness, text, .. }) if text == "Carry on where you left off.")));
+    assert!(live.iter().any(|row| matches!(row, Record::Transcript(Transcript::UserPrompt { voice: record::Voice::Relay, text, .. }) if text == "Carry on where you left off.")));
     assert!(live.iter().any(|row| matches!(row, Record::Display(record::Display::Answer { text }) if text == "continued")));
     assert_eq!(host.end(), [] as [std::string::String; 0]);
 
@@ -149,7 +149,7 @@ fn the_host_resumes_a_crashed_run_and_stages_the_interrupted_root() {
     assert!(
         records
             .iter()
-            .any(|row| matches!(row, Record::Transcript(Transcript::Import { .. })))
+            .any(|row| matches!(row, Record::Transcript(Transcript::Resumed { .. })))
     );
 }
 

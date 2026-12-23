@@ -613,11 +613,11 @@ impl<S: Default> Blocks<S> {
         match p {
             Transcript::UserPrompt {
                 turn, text, voice, ..
-            } if *voice != Voice::Harness => self.open(BlockKind::Prompt {
+            } if *voice != Voice::Relay => self.open(BlockKind::Prompt {
                 text: text.clone(),
                 turn: Some(*turn),
             }),
-            Transcript::Steering { text, voice, .. } if *voice != Voice::Harness => {
+            Transcript::Steering { text, voice, .. } if *voice != Voice::Relay => {
                 self.open(BlockKind::Prompt {
                     text: text.clone(),
                     turn: None,
@@ -660,7 +660,8 @@ impl<S: Default> Blocks<S> {
             | Transcript::UserPrompt { .. }
             | Transcript::Steering { .. }
             | Transcript::System { .. }
-            | Transcript::Import { .. }
+            | Transcript::Notice { .. }
+            | Transcript::Resumed { .. }
             | Transcript::AssistantMessage { .. }
             | Transcript::ToolDispatched { .. }
             | Transcript::ToolResult(_) => Delta::Quiet,

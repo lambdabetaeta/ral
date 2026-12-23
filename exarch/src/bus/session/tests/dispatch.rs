@@ -15,7 +15,7 @@ fn assistant_batch() -> ChatMessage {
 
 fn batch() -> AgentLog {
     let mut log = fresh_root();
-    log.append_user("run the batch".into(), None, Voice::Human, None)
+    log.append_user("run the batch".into(), Voice::Human, None)
         .unwrap();
     log.append_assistant(assistant_batch(), None, None).unwrap();
     log
@@ -153,7 +153,7 @@ fn assert_settled(log: &AgentLog, answers: [&str; 3]) {
 fn assert_resume_line(commit: &Commit) {
     assert!(matches!(commit.values().as_slice(),
         [Record::Control(Control::SessionResumed { interrupted: false, imported }),
-         Record::Transcript(Transcript::Import { .. })] if imported.is_empty()));
+         Record::Transcript(Transcript::Resumed { .. })] if imported.is_empty()));
 }
 
 #[derive(Debug)]

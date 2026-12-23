@@ -388,7 +388,7 @@ exarch-pins `set [key: "goal", body: `text [spans: [[text: "keep this pin"]]]]"#
     assert!(agent.body.gauges.disk(2, 1).is_some());
     assert!(nudged(&mut agent));
     let prompt = "keep history".into();
-    let recorded = agent.body.log.append_user(prompt, None, Voice::Human, None);
+    let recorded = agent.body.log.append_user(prompt, Voice::Human, None);
     recorded.unwrap();
     let mut seeded = Seeded {
         outgoing: identity(&agent),

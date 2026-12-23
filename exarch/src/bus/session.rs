@@ -5,13 +5,13 @@ use crate::failure::{ContextFailure, ContextOperation};
 use crate::provider::tools::RAL_TOOL;
 use crate::provider::{Provider, Thinker};
 use crate::record::context::{Context, Eviction, Span, checked_call_ids};
-#[cfg(test)]
-use crate::record::fold_transcripts;
 use crate::record::{
     AgentId, Authored, Commit, Display, EditAuthority, LocalTranscript, Locus, NonEmpty,
-    Presentation, QuiesceReason, RECORD, Started, ToolResult, Unavailable, Voice, completion,
-    evidence, quiesce_rows,
+    Presentation, QuiesceReason, RECORD, Started, ToolResult, Unavailable, completion, evidence,
+    quiesce_rows,
 };
+#[cfg(test)]
+use crate::record::{Voice, fold_transcripts};
 use genai::chat::{ChatMessage, ChatRole};
 use ral_core::own::OwnDir;
 #[cfg(test)]
@@ -179,16 +179,15 @@ impl AgentLog {
 
     // ── Transcript mutations ────────────────────────────────────────────────
 
-    /// Commit a top-level user prompt, opening a turn of its own — or
-    /// extending the turn `continues` names, where that prompt is still the
-    /// live one. Only the model reads `preface`.
+    /// Commit a top-level user prompt, opening a turn of its own. Only the
+    /// model reads `preface`.
     ///
     /// # Errors
     /// Refused as mid-turn (`Refused`), or the writer failed (`Unavailable`).
-    pub fn append_user(
+    #[cfg(test)]
+    pub(crate) fn append_user(
         &mut self,
         text: String,
-        continues: Option<u64>,
         voice: Voice,
         preface: Option<String>,
     ) -> Result<(), Uncommitted> {
@@ -197,34 +196,46 @@ impl AgentLog {
                 self.context.mutation_failure(ContextOperation::AcceptUser),
             ));
         }
-        // A continuation is honoured only while the turn it names is in the
-        // context and is the prompt it answers.
-        let record = if continues.is_some_and(|id| self.context.live_prompt() == Some(id)) {
-            LocalTranscript::Steering {
-                text,
-                voice,
-                preface,
-            }
-        } else {
-            LocalTranscript::UserPrompt {
-                turn: self.context.next_id(),
-                text,
-                voice,
-                preface,
-            }
-        };
-        self.record_transcript(record).map_err(Uncommitted::from)
+        self.record_transcript(LocalTranscript::UserPrompt {
+            turn: self.context.next_id(),
+            text,
+            voice,
+            preface,
+        })
+        .map_err(Uncommitted::from)
     }
 
-    /// Append a user message between a complete tool-result batch and the next
-    /// provider request — the only mid-turn user ingress there is.  One record
-    /// per message, so a run of arrivals keeps the order it was typed in; the
-    /// provider reads consecutive user messages as one turn. Only the model
-    /// reads `preface`.
+    /// Commit `rows` onto the newest turn, on one line: between a complete
+    /// tool-result batch and the next request, or after the reply that
+    /// finished it.
     ///
     /// # Errors
     /// Refused as incomplete or turnless (`Refused`), or the writer failed (`Unavailable`).
-    pub fn append_steering(
+    pub(crate) fn extend_turn(
+        &mut self,
+        rows: NonEmpty<LocalTranscript>,
+    ) -> Result<(), Uncommitted> {
+        if !self.context.is_ready() {
+            return Err(Uncommitted::Refused(
+                self.context
+                    .mutation_failure(ContextOperation::AcceptSteering),
+            ));
+        }
+        if !self.context.extensible() {
+            return Err(Uncommitted::Refused(ContextFailure::SteeringWithoutTurn));
+        }
+        self.record_line(rows.map(Authored::from))
+            .map(drop)
+            .map_err(Uncommitted::from)
+    }
+
+    /// Commit a steering line between a complete tool-result batch and the
+    /// next provider request. Only the model reads `preface`.
+    ///
+    /// # Errors
+    /// Refused as incomplete or turnless (`Refused`), or the writer failed (`Unavailable`).
+    #[cfg(test)]
+    pub(crate) fn append_steering(
         &mut self,
         text: String,
         voice: Voice,
@@ -411,14 +422,21 @@ impl AgentLog {
             .unwrap_or_else(|why| panic!("model fold refused a recorded slice: {why}"));
     }
 
-    /// An opening that imports `note`.
+    /// A resume's opening.
     #[cfg(test)]
-    pub(crate) fn import_note(&mut self, note: ChatMessage) -> Result<(), Unavailable> {
+    pub(crate) fn resume_note(&mut self, note: &str, received: &str) -> Result<(), Unavailable> {
         let id = self.id();
         let run = self.seam.run().clone();
         let at = crate::app::now_unix_ms();
         drop(run.write_built(id, Some(&mut self.context), at, |pre| {
-            pre.open(id, None, note, Vec::new(), String::new())
+            pre.open(
+                id,
+                None,
+                note.into(),
+                received.into(),
+                Vec::new(),
+                String::new(),
+            )
         })?);
         Ok(())
     }

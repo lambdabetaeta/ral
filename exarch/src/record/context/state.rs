@@ -24,10 +24,10 @@ pub(super) enum State {
 impl Context {
     /// Whether a record that opens or extends a turn — a
     /// [`Transcript::UserPrompt`], a [`Transcript::Steering`] line, a
-    /// [`Transcript::Import`] — is admissible here. Weaker than [`State::ReadyForUser`]: work that
-    /// never reached a reply is abandoned by the next prompt rather than
-    /// closed by a fabricated one, so only outstanding tool calls hold the
-    /// log.
+    /// [`Transcript::Notice`], a [`Transcript::Resumed`] — is admissible here.
+    /// Weaker than [`State::ReadyForUser`]: work that never reached a reply is
+    /// abandoned by the next prompt rather than closed by a fabricated one, so
+    /// only outstanding tool calls hold the log.
     pub fn is_ready(&self) -> bool {
         admits_new_turn(&self.state)
     }
@@ -108,7 +108,7 @@ impl Context {
 
 pub(super) fn transition(state: &State, record: &Recorded<Transcript>) -> Option<State> {
     match record.value() {
-        Transcript::UserPrompt { .. } | Transcript::Steering { .. } => {
+        Transcript::UserPrompt { .. } | Transcript::Steering { .. } | Transcript::Notice { .. } => {
             admits_new_turn(state).then_some(State::AwaitingAssistantAfterUser)
         }
         Transcript::AssistantMessage { message, .. } => {
@@ -161,7 +161,7 @@ pub(super) fn transition(state: &State, record: &Recorded<Transcript>) -> Option
                 }
             })
         }
-        Transcript::Import { .. } | Transcript::Rewound { .. } | Transcript::Cleared => {
+        Transcript::Resumed { .. } | Transcript::Rewound { .. } | Transcript::Cleared => {
             admits_new_turn(state).then(|| state.clone())
         }
         Transcript::System { .. } | Transcript::Evicted(_) => Some(state.clone()),

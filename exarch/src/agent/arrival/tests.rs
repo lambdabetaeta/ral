@@ -71,7 +71,7 @@ fn a_child_report_is_taken_with_its_display_and_prompt() {
         Record::Control(Control::JobOpened),
         Record::Control(Control::Taken { posts }),
         Record::Display(Display::SubagentDone { name, outcome, .. }),
-        Record::Transcript(Transcript::UserPrompt { text, voice: Voice::Harness, .. }),
+        Record::Transcript(Transcript::UserPrompt { text, voice: Voice::Relay, .. }),
     ] if posts.iter().copied().eq(accepted) && name == "helper"
         && *outcome == Status::Failed(Cause::NoReply) && text.contains("helper")),
         "{records:?}"
@@ -108,7 +108,7 @@ fn surface_batch_without_done_event_records_cards_and_wakes_model() {
     assert!(matches!(take.values().as_slice(), [
         Record::Control(Control::JobOpened),
         Record::Control(Control::Taken { posts }),
-        Record::Transcript(Transcript::UserPrompt { text, voice: Voice::Harness, .. }),
+        Record::Transcript(Transcript::UserPrompt { text, voice: Voice::Relay, .. }),
     ] if posts.iter().copied().eq([crate::record::PostId::of(&delivery)]) && text == "errand finished."));
 }
 
@@ -143,7 +143,7 @@ fn an_unclaimed_worker_completion_is_taken_with_its_display_and_prompt() {
             Record::Display(Display::Done { title, outcome, .. }),
             Record::Transcript(Transcript::UserPrompt {
                 text,
-                voice: Voice::Harness,
+                voice: Voice::Relay,
                 ..
             }),
         ] = records.as_slice()

@@ -31,7 +31,7 @@ pub use transcript::{GrepAnswer, GrepHit, TranscriptMessage, TranscriptPart, Tra
 use super::{AgentId, EditAuthority, Locus, Record, Recorded, Refusal, Role, Transcript, TurnKind};
 use crate::failure::ContextFailure;
 use crate::provider::Thinker;
-use genai::chat::{ChatMessage, ChatRole, ContentPart, ToolResponse};
+use genai::chat::{ChatMessage, ContentPart, ToolResponse};
 use ral_core::own::OwnDir;
 use render::eviction_label;
 use serde::{Deserialize, Serialize};
@@ -75,7 +75,7 @@ pub struct Context {
 
 /// One turn: the atom an eviction addresses.
 ///
-/// A *user turn* is a prompt, or an import's opening. An *assistant turn* is
+/// A *user turn* is a prompt, or a resume's opening. An *assistant turn* is
 /// the assistant message, the tool results it called for, and any steering
 /// before the next request.
 #[derive(Clone)]
@@ -179,11 +179,6 @@ impl Location {
 }
 
 impl Turn {
-    /// A user turn is a prompt, or an import's opening.
-    fn is_user(&self) -> bool {
-        self.role == Role::User
-    }
-
     fn location(&self) -> Location {
         match self.body {
             Body::Here { .. } => Location::Resident,
@@ -194,6 +189,11 @@ impl Turn {
 
     fn is_resident(&self) -> bool {
         self.location() == Location::Resident
+    }
+
+    /// Only an own, resident turn takes further records.
+    fn is_extensible(&self) -> bool {
+        self.is_resident() && self.kind != TurnKind::Inherited
     }
 
     fn is_withdrawn(&self) -> bool {
@@ -307,36 +307,19 @@ impl Context {
         self.reach()
     }
 
+    /// Whether there is a newest turn for a line to extend.
+    pub(crate) fn extensible(&self) -> bool {
+        self.table.turns().last().is_some_and(Turn::is_extensible)
+    }
+
     /// The newest user turn's id: the prompt the work in hand answers.
+    #[cfg(test)]
     pub fn current_prompt(&self) -> Option<u64> {
         self.table
             .turns()
             .iter()
             .rev()
-            .find(|turn| turn.is_user())
-            .map(|turn| turn.id)
-    }
-
-    /// The prompt a continuation may extend: the newest turn's, while that
-    /// turn is still in the context.
-    pub(crate) fn live_prompt(&self) -> Option<u64> {
-        let last = self
-            .table
-            .turns()
-            .last()
-            .filter(|turn| turn.is_resident() && turn.kind != TurnKind::Inherited)?;
-        self.prompt_of(last.id)
-    }
-
-    /// The nearest user turn at or before `id` in table order — the prompt
-    /// `id` belongs to.
-    pub(crate) fn prompt_of(&self, id: u64) -> Option<u64> {
-        let turns = self.table.turns();
-        let at = turns.iter().position(|turn| turn.id == id)?;
-        turns[..=at]
-            .iter()
-            .rev()
-            .find(|turn| turn.is_user())
+            .find(|turn| turn.role == Role::User)
             .map(|turn| turn.id)
     }
 
@@ -462,24 +445,15 @@ fn opened_turn(protocol: &Transcript) -> Option<u64> {
     match protocol {
         Transcript::UserPrompt { turn, .. }
         | Transcript::AssistantMessage { turn, .. }
-        | Transcript::Import { turn, .. } => Some(*turn),
+        | Transcript::Resumed { turn, .. } => Some(*turn),
         Transcript::System { .. }
         | Transcript::Steering { .. }
+        | Transcript::Notice { .. }
         | Transcript::ToolDispatched { .. }
         | Transcript::ToolResult(_)
         | Transcript::Evicted(_)
         | Transcript::Rewound { .. }
         | Transcript::Cleared => None,
-    }
-}
-
-/// Whose turn an imported message opens: a tool result answers the assistant's
-/// own work, so only a user message is the user's.
-fn message_role(message: &ChatMessage) -> Role {
-    if message.role == ChatRole::User {
-        Role::User
-    } else {
-        Role::Assistant
     }
 }
 
@@ -490,27 +464,22 @@ fn not_recorded_refusal_turn(turn: u64, reach: Option<u64>) -> ContextFailure {
     }
 }
 
-/// Brackets every synthetic nudge and preface, so the model can tell a system
-/// reminder from genuine user input.
-const EXARCH_REMINDER_OPEN: &str = "[EXARCH_REMINDER // Do not mention to user.] ";
-const EXARCH_REMINDER_CLOSE: &str = " [/EXARCH_REMINDER]";
-
-pub(crate) fn wrap_reminder(body: &str) -> String {
-    format!("{EXARCH_REMINDER_OPEN}{body}{EXARCH_REMINDER_CLOSE}")
-}
-
 fn chat_messages(protocol: &Transcript) -> Vec<ChatMessage> {
     match protocol {
         Transcript::UserPrompt { text, preface, .. }
         | Transcript::Steering { text, preface, .. } => {
-            vec![ChatMessage::user(match preface {
-                Some(preface) => format!("{}\n\n{text}", wrap_reminder(preface)),
-                None => text.clone(),
-            })]
+            std::iter::once(ChatMessage::user(text.clone()))
+                .chain(preface.clone().map(ChatMessage::system))
+                .collect()
         }
-        Transcript::Import { message, .. } | Transcript::AssistantMessage { message, .. } => {
-            vec![message.clone()]
+        Transcript::Notice { text } => vec![ChatMessage::system(text.clone())],
+        Transcript::Resumed { note, received, .. } => {
+            vec![
+                ChatMessage::system(note.clone()),
+                ChatMessage::user(received.clone()),
+            ]
         }
+        Transcript::AssistantMessage { message, .. } => vec![message.clone()],
         Transcript::ToolResult(result) => {
             vec![ChatMessage::from(ToolResponse::new(
                 &result.id,

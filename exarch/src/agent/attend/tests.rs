@@ -42,14 +42,17 @@ fn close(agent: &Agent) {
     agent.mailbox.close(Cause::Ended, None).unwrap();
 }
 
-/// Whether `record` is told by the harness in the middle of a prompt.
+/// Whether `record` is told by exarch in the middle of a prompt.
 fn is_nudge(record: &Record) -> bool {
     matches!(
         record,
-        Record::Transcript(Transcript::Steering {
-            voice: Voice::Harness,
-            ..
-        })
+        Record::Transcript(
+            Transcript::Notice { .. }
+                | Transcript::Steering {
+                    voice: Voice::Relay,
+                    ..
+                }
+        )
     )
 }
 
@@ -161,7 +164,7 @@ fn an_interactive_root_cannot_reply_without_a_taken_seed() {
     );
 }
 
-/// The nudges continue the one prompt: they are steering, not new prompts.
+/// The nudges continue the one prompt: they are notices, not new prompts.
 #[test]
 fn a_helper_without_a_reply_nudges_then_fails_at_rest() {
     let parent = trunk(false);

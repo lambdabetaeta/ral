@@ -37,7 +37,8 @@ impl Context {
     }
 
     /// Approximate context size in serialised bytes — the fallback eviction
-    /// trigger when the model's context window is unknown. Renders no turn.
+    /// trigger when the model's context window is unknown. Renders no turn, and
+    /// leaves out the brackets the wire adds.
     pub(crate) fn history_bytes(&self) -> usize {
         self.table
             .frontier()

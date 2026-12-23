@@ -104,7 +104,7 @@ fn every_local_row_reads_back() {
             },
             LocalTranscript::Steering {
                 text: "steer".into(),
-                voice: Voice::Harness,
+                voice: Voice::Relay,
                 preface: Some("changed".into()),
             },
             assistant(says(parts)),
@@ -577,7 +577,8 @@ fn every_decision_reads_back() {
             imported: vec![PostId(1)],
             discarded: vec![],
             reserved: Some(PostId(7)),
-            note: ChatMessage::user("resumed"),
+            note: "resumed".into(),
+            received: "sent".into(),
             rows: row(),
             report: report(),
         },
@@ -700,8 +701,8 @@ fn a_refused_line_names_the_path_and_the_rule() {
             r#"field "line": tag "local": field "rows": element 0: tag "control": unknown tag "session_started"; expected "job_opened", "job_settled", "posted", "taken", "withdrawn", "scheduled", "unscheduled", "model_changed", "pinned", "window_narrowed""#,
         ),
         (
-            transcript(r#"{"import":{}}"#),
-            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "transcript": unknown tag "import"; expected "system", "user_prompt", "steering", "assistant_message", "tool_dispatched", "tool_result", "evicted", "rewound""#,
+            transcript(r#"{"resumed":{}}"#),
+            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "transcript": unknown tag "resumed"; expected "system", "user_prompt", "steering", "notice", "assistant_message", "tool_dispatched", "tool_result", "evicted", "rewound""#,
         ),
         (
             control(r#"{"posted":{"sender":{"agent":{"from":1}},"text":""}}"#),

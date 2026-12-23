@@ -79,7 +79,7 @@ fn replay_refuses_invalid_call_sequences_as_foreign_without_touching_the_file() 
         ),
     ] {
         let mut log = fresh_root();
-        log.append_user("where?".into(), None, Voice::Human, None)
+        log.append_user("where?".into(), Voice::Human, None)
             .unwrap();
         let dir = log.context().run_dir().clone();
         let (last, accepted) = rows.split_last().unwrap();
@@ -283,7 +283,7 @@ fn closing_a_helper_in_flight_patches_its_resident_call_without_a_result() {
     let root = fresh_root();
     let mut child = mnemon(&root, AgentId::new(1));
     child
-        .append_user("do something".into(), None, Voice::Peer, None)
+        .append_user("do something".into(), Voice::Peer, None)
         .unwrap();
     child
         .append_assistant(assistant_with_tool("in-flight"), None, None)
@@ -402,7 +402,7 @@ fn recovery_preserves_narrowing_and_only_records_a_changed_system() {
 }
 
 #[test]
-fn imported_binary_reads_are_total_metadata_and_grep_never_reads_payloads() {
+fn binary_reads_are_total_metadata_and_grep_never_reads_payloads() {
     let mut log = fresh_root();
     let padding = "=".repeat(4096);
     let fixtures = [
@@ -431,10 +431,12 @@ fn imported_binary_reads_are_total_metadata_and_grep_never_reads_payloads() {
         "https://example.invalid/payload",
         Some("remote.png".into()),
     )));
-    log.import_note(ChatMessage::user(parts)).unwrap();
+    log.append_user("parts".into(), Voice::Human, None).unwrap();
+    log.append_assistant(ChatMessage::assistant(parts), None, None)
+        .unwrap();
     complete_round(&mut log, "next", "done");
     let check = |ctx: &Context| {
-        let read = ctx.read_transcript(&[1]).unwrap();
+        let read = ctx.read_transcript(&[2]).unwrap();
         let parts = &read[0].messages[0].parts;
         assert_eq!(parts.len(), fixtures.len() + 2);
         for (index, (_, expected)) in fixtures.iter().enumerate() {
@@ -447,18 +449,18 @@ fn imported_binary_reads_are_total_metadata_and_grep_never_reads_payloads() {
             matches!(parts.last(), Some(TranscriptPart::Binary { content_type, name, bytes: UnsignedInt(0) })
             if content_type == "image/png" && name == "remote.png")
         );
-        let answer = ctx.grep_transcript(&regex("needle"), Some(&[1])).unwrap();
+        let answer = ctx.grep_transcript(&regex("needle"), Some(&[2])).unwrap();
         assert_eq!(answer.total, 1);
         assert_eq!(answer.hits[0].text, "needle next to malformed attachment");
         assert_eq!(
-            ctx.grep_transcript(&regex("=|Zg|Zm|https://|part-"), Some(&[1]))
+            ctx.grep_transcript(&regex("=|Zg|Zm|https://|part-"), Some(&[2]))
                 .unwrap()
                 .total,
             0
         );
     };
     check(log.context());
-    log.evict(Span::single(1), None, EditAuthority::Harness)
+    log.evict(Span::single(2), None, EditAuthority::Harness)
         .unwrap();
     check(log.context());
     check(&read_context(&log));
@@ -704,8 +706,7 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
         [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(AgentId::new);
     let mut live = Live::found();
     live.log(root, |log| {
-        log.append_user("one".into(), None, Voice::Human, None)
-            .unwrap();
+        log.append_user("one".into(), Voice::Human, None).unwrap();
     });
     live.log(root, |log| {
         log.append_assistant(ChatMessage::assistant("answer"), None, None)
@@ -806,7 +807,8 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
                 pre.open(
                     agent,
                     None,
-                    ChatMessage::user("resumed"),
+                    "resumed".into(),
+                    String::new(),
                     Vec::new(),
                     "restarted".into(),
                 )
@@ -828,7 +830,8 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
             pre.open(
                 root,
                 Some(seed),
-                ChatMessage::user("resumed"),
+                "resumed".into(),
+                String::new(),
                 vec![usage_row()],
                 "restarted".into(),
             )

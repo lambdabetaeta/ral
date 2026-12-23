@@ -12,8 +12,9 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Context::res
 
 `Context` folds only `Transcript` records; control, display and forensic records pass through it untouched.
 
-- `UserPrompt`, `Import` and `AssistantMessage` each open a turn under the id they carry. A turn has a `Role` (`user` or `assistant`) and a `TurnKind` (`own`, `import`, `inherited`).
-- `Steering` and each `ToolResult` extend the newest turn. A result contributes one tool response.
+- `UserPrompt`, `Resumed` and `AssistantMessage` each open a turn under the id they carry. A turn has a `Role` (`user` or `assistant`) and a `TurnKind` (`own`, `resumed`, `inherited`). `Resumed` asks for no reply.
+- `Steering`, `Notice` and each `ToolResult` extend the newest turn. A result contributes one tool response.
+- `Notice`, a preface and a resume's note are exarch's own words, and render as system messages ([[invariants/only-exarchs-own-words-take-the-system-voice|only-exarchs-own-words-take-the-system-voice]]).
 - `ToolDispatched` marks the front pending call by its locus without taking space in the turn, its byte count or the provider request.
 - `System` sets the prompt every request goes out under and enters no message. `Evicted`, `Rewound` and `Cleared` open no turn.
 - Ids are minted by the log as one more than the last given out (`next_id`), never chosen by a caller, so no id recurs. A newborn counts on from its actor's last.
@@ -22,7 +23,7 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Context::res
 
 - `Context::step_transcript` admits a record before applying it. One partial `transition` both admits a transcript record and supplies its next sequencing state, live and during replay. `Log::append` checks a line's transcript rows against the context it is given before writing, and folds them into it after.
 - An assistant message supplies distinct, nonempty call ids in order. The state holds the unanswered suffix and at most one dispatch locus. Only the front call can dispatch or receive a result; a result pops it and clears the dispatch. The last result unblocks the next turn ([[invariants/an-exchange-ends-ready|an-exchange-ends-ready]]).
-- The context refuses a record the sequencing automaton does not admit, a prompt, import or assistant message under an id the log has passed, a steering line with no turn, a record extending a turn that has left, a `Rewound` anchor that is unknown, withdrawn or inside an eviction, and an `Evicted` that `resolve_cut` refuses.
+- The context refuses a record the sequencing automaton does not admit, a prompt, resume or assistant message under an id the log has passed, a steering line or notice with no turn, a record extending a turn that has left, a `Rewound` anchor that is unknown, withdrawn or inside an eviction, and an `Evicted` that `resolve_cut` refuses.
 
 ## 3. The table
 
@@ -52,7 +53,7 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Context::res
 - Before a provider round trip, the gauge checks whether the last input-token count has grown into the reserve, unless an edit has made that count stale. With an unknown window it uses the size of the rendered history without rendering it.
 - Forced eviction runs only at a ready boundary with a usable span. It records the span as a harness edit.
 - A provider overflow error triggers one `force_eviction` and one retry; a second overflow in a row is returned.
-- The soft line, `pressure_due`, lies one reserve before the trigger. Crossing it raises the pressure reminder once per excursion, naming the span a forced eviction would take, so the model can evict first with `EditAuthority::Model`. The reminder rides the steering that follows a tool batch.
+- The soft line, `pressure_due`, lies one reserve before the trigger. Crossing it raises the pressure reminder once per excursion, naming the span a forced eviction would take, so the model can evict first with `EditAuthority::Model`. The reminder is a notice after a tool batch.
 
 ## 6. Render and read-back
 

@@ -542,7 +542,8 @@ fn every_field_that_restates_the_pre_state_is_checked_and_nothing_is_written() {
         .open(
             ROOT,
             Some(run.seed),
-            ChatMessage::user("note"),
+            "note".into(),
+            String::new(),
             Vec::new(),
             String::new(),
         )
@@ -786,10 +787,16 @@ type Choose = fn(&mut Seeded) -> Decision;
 
 /// The root's opening as built today, then changed by `edit`.
 fn opening(run: &Seeded, edit: impl FnOnce(&mut Decision)) -> Decision {
-    let note = ChatMessage::user("note");
     let pre = run.log.pre(AT, Some(&run.context));
     let mut open = pre
-        .open(ROOT, Some(run.seed), note, Vec::new(), String::new())
+        .open(
+            ROOT,
+            Some(run.seed),
+            "note".into(),
+            String::new(),
+            Vec::new(),
+            String::new(),
+        )
         .unwrap();
     edit(&mut open);
     open
@@ -1133,8 +1140,15 @@ fn a_decision_line_has_one_physical_order_and_its_presentation_no_authority() {
     };
     let dismiss = |rows| pre.dismiss(ROOT, CHILD, rows);
     let open = |rows| {
-        pre.open(ROOT, None, ChatMessage::user("note"), rows, String::new())
-            .unwrap()
+        pre.open(
+            ROOT,
+            None,
+            "note".into(),
+            String::new(),
+            rows,
+            String::new(),
+        )
+        .unwrap()
     };
     let cases: [(Build<'_>, &[AgentId]); 5] = [
         (

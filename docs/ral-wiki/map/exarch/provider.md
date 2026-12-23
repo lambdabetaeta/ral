@@ -44,7 +44,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 - `transport.rs`: `Pool`, the process-wide tokio runtime, the one HTTP client, genai over it, and the prompt-cache key; `await_pricing`.
 - `stream.rs`: `Provider::complete`, the admitted streaming attempt loop; `Delta`, `StepOut`, `Served`, `step_out_from_end` and `stalled_step_out`.
 - `thinking.rs`: `Provider::screen`, which thoughts of a past turn the model asked takes back, by its `Thinker`; `keep_thoughts` and `Order`, which of a Claude's own reply can ever be.
-- `wire.rs`: `manufacture` and `Sealed`, the one builder of an owned `genai::ChatRequest`; `tool_defs`.
+- `wire.rs`: `manufacture` and `Sealed`, the one builder of an owned `genai::ChatRequest`, which sends exarch's system messages in place as bracketed user ones; `tool_defs`.
 - `retry.rs`: `retry_with_backoff`, `Attempt`, `budget`, `Wait`, `Recovery`, the attempt and delay constants.
 - `error.rs`: `ProviderError`, `Refusal`, `Limit`, `CutShort`, `Fault`, `from_genai`; `error/wording.rs`: the one wording of a library error into `crate::failure::ServiceFailure` (`chat_failure`, `worded`, `worded_struck`); `failure/response.rs` reads response bodies, OpenRouter's relay envelope included, and `failure/credential.rs` holds `CredentialFailure` ([[map/exarch|exarch]]); `reset.rs`: `at`, `unwaitable`, `limit`, `BODY_KEYS`.
 - `tls.rs`: bundled-root `client` with redirects and transport retries disabled; `STREAM_HEADER_TIMEOUT`, `STREAM_READ_TIMEOUT` and the keepalive bounds.
