@@ -301,7 +301,7 @@ mod tests {
             Mode::NonControlling,
             |pty| {
                 let home = SessionScope::default().child();
-                let lease = TerminalLease::mint_at_startup(true).expect("lease");
+                let lease = TerminalLease::over(pty.slave().try_clone().unwrap());
                 let permit = TerminalAccess::Leased
                     .reach(Some(&lease), &home, true)
                     .expect("permit");

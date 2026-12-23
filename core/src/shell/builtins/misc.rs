@@ -12,9 +12,9 @@ use crate::fact::{
 };
 use crate::fact::{ErrorFact, ErrorRecord};
 use crate::io::SourceReader;
+use crate::io::terminal::ControllingTerminal;
 use crate::process::Scope;
 use crate::shell::runtime::{Break, Escape, Mooring, Settled, Shell, Value, View};
-use crate::site::{Silent, site};
 use std::fs::File;
 use std::io::{self, BufRead as _, BufReader};
 
@@ -153,27 +153,13 @@ pub(super) fn builtin_ask(args: &[Value], shell: &Shell) -> Settled<Value> {
             },
         )
     })?;
-    #[cfg(unix)]
-    const CON_OUT: &str = "/dev/tty";
-    #[cfg(unix)]
-    const CON_IN: &str = "/dev/tty";
-    #[cfg(not(unix))]
-    const CON_OUT: &str = "CONOUT$";
-    #[cfg(not(unix))]
-    const CON_IN: &str = "CONIN$";
-
     use std::io::Write;
-    let mut out = site!(
-        Silent::AskTty,
-        std::fs::OpenOptions::new().write(true) => open(CON_OUT)
-    )
-    .map_err(|e| Error::io(IoOperation::Open, IoSubject::Terminal, &e).with_context("ask"))?;
-    write!(out, "{prompt}").ok();
-    out.flush().ok();
-    drop(out);
-    let inp = site!(Silent::AskTty, std::fs::File::open(CON_IN))
+    let ControllingTerminal { input, mut output } = ControllingTerminal::open()
         .map_err(|e| Error::io(IoOperation::Open, IoSubject::Terminal, &e).with_context("ask"))?;
-    let mut line = read_answer(inp, &shell.scope)
+    write!(output, "{prompt}").ok();
+    output.flush().ok();
+    drop(output);
+    let mut line = read_answer(input, &shell.scope)
         .map_err(|e| Error::io(IoOperation::Read, IoSubject::Terminal, &e).with_context("ask"))?;
     // A cause on the scope ends the read as EOF, perhaps mid-line: it is that stop.
     shell.poll()?;

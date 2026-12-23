@@ -5660,7 +5660,15 @@ Windows `NTSTATUS` therefore cannot turn a failed external into success.
 field: it represents the dispatch outcome in `outcome` (§13.4) and suppresses the
 duplicate ordinary diagnostic.
 
-A foreground batch launched from a terminal may lend that terminal to an interactive child. A backgrounded or non-terminal batch has no such authority.
+A batch that starts in the foreground of its controlling terminal may lend that
+terminal to a command that writes to ral's own standard output, for as long as the
+command runs; the terminal's modes are restored after it. Redirecting ral's
+standard input changes nothing: under `ral script.ral < data`, a command may still
+read the keyboard from `/dev/tty`. On Unix the terminal is lent only if ral's
+standard input was a terminal at startup or ral leads its process group. In
+`p | ral script.ral`, `p` is in ral's group, and a loan would put `p` in the
+background. A batch in the background, or without a controlling terminal, lends
+nothing.
 
 ### 16.4. Interactive startup
 

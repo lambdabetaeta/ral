@@ -62,7 +62,7 @@ fn successful_loan(pty: &PrivatePty, foreign_foreground: bool) {
     };
     let captured_foreground = tcgetpgrp(pty.slave()).unwrap();
     let home = SessionScope::default().child();
-    let snapshot = capture_terminal(&home);
+    let snapshot = capture_terminal(pty.slave().try_clone().unwrap(), &home);
     let terminal; // Drop the child before restoring, including on panic.
     let (mut child, mut checkpoint) = ModeChild::spawn(
         pty,
@@ -125,7 +125,7 @@ fn lending_the_terminal_resumes_a_group_stopped_before_the_loan() {
             use std::time::{Duration, Instant};
 
             let home = SessionScope::default().child();
-            let snapshot = capture_terminal(&home);
+            let snapshot = capture_terminal(pty.slave().try_clone().unwrap(), &home);
             let terminal;
             let (mut child, mut checkpoint) = ModeChild::spawn(
                 pty,
@@ -164,7 +164,7 @@ fn a_refused_loan_retains_the_snapshot_until_the_child_is_reaped() {
         |pty| {
             let before = pty.cooked_modes();
             let home = SessionScope::default().child();
-            let mut retained = Some(capture_terminal(&home));
+            let mut retained = Some(capture_terminal(pty.slave().try_clone().unwrap(), &home));
             let (mut child, mut checkpoint) = ModeChild::spawn(
                 pty,
                 "set -e; stty -echo; printf A; IFS= read -r release <&1; \
@@ -215,7 +215,7 @@ fn modes_only_guard_restores_modes_without_cancelling_the_run() {
             let before = pty.cooked_modes();
             let foreground = tcgetpgrp(pty.slave()).unwrap();
             let home = SessionScope::default().child();
-            let mut terminal = capture_terminal(&home).guard();
+            let mut terminal = capture_terminal(pty.slave().try_clone().unwrap(), &home).guard();
             assert!(matches!(terminal.0, RestoreTerminal::Modes(_)));
             let mut changed = before.clone();
             changed.make_raw();

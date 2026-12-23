@@ -1,21 +1,63 @@
 //! Session terminal authority and per-run access.
 
+use std::sync::Arc;
+
 use strum::{IntoStaticStr, VariantArray};
 
+use crate::io::terminal::ControllingTerminal;
 use crate::process::ScopeNode;
 
-/// The session's authority to lend the terminal and restore its state.
-#[derive(Debug, PartialEq, Eq)]
+/// The session's controlling terminal, and the authority to use it.
+#[derive(Debug)]
 pub(crate) struct TerminalLease {
-    _seal: (),
+    terminal: Arc<ControllingTerminal>,
+    /// False if ral's group may hold a stranger, which a loan would put in the
+    /// background: stdin was no terminal at startup and ral does not lead.
+    lends: bool,
 }
 
 impl TerminalLease {
-    /// Grant a lease when ral starts in the terminal foreground. On Windows,
-    /// console attachment suffices for preserving console modes.
-    pub(crate) fn mint_at_startup(startup_foreground: bool) -> Option<Self> {
-        startup_foreground.then_some(Self { _seal: () })
+    /// Open the terminal only when `offered`: no other session may touch it.
+    pub(crate) fn mint_at_startup(offered: bool, stdin_tty: bool) -> Option<Self> {
+        let terminal = offered.then(ControllingTerminal::open)?.ok()?;
+        Some(Self {
+            terminal: Arc::new(terminal),
+            lends: may_lend(stdin_tty),
+        })
     }
+
+    /// A lease on `file`, such as a private PTY's slave.
+    #[cfg(test)]
+    pub(crate) fn over(file: std::fs::File) -> Self {
+        let terminal = ControllingTerminal {
+            input: file.try_clone().expect("duplicate the test terminal"),
+            output: file,
+        };
+        Self {
+            terminal: Arc::new(terminal),
+            lends: true,
+        }
+    }
+
+    /// The same lease, not to be lent.
+    #[cfg(test)]
+    pub(crate) fn unlent(self) -> Self {
+        Self {
+            lends: false,
+            ..self
+        }
+    }
+}
+
+#[cfg(unix)]
+fn may_lend(stdin_tty: bool) -> bool {
+    stdin_tty || rustix::process::getpgrp() == rustix::process::getpid()
+}
+
+/// Windows hands no foreground over: only the console's modes are at stake.
+#[cfg(windows)]
+const fn may_lend(_stdin_tty: bool) -> bool {
+    true
 }
 
 /// Whether a host requests access to the session's terminal lease.
@@ -53,9 +95,13 @@ pub(crate) struct TerminalPermit<'a> {
 }
 
 impl TerminalPermit<'_> {
-    pub(super) fn into_home(self) -> ScopeNode {
-        let _ = self.lease;
-        self.home.clone()
+    /// Whether the terminal may be lent to another process group.
+    pub(crate) fn lends(&self) -> bool {
+        self.lease.lends
+    }
+
+    pub(super) fn into_parts(self) -> (Arc<ControllingTerminal>, ScopeNode) {
+        (Arc::clone(&self.lease.terminal), self.home.clone())
     }
 }
 

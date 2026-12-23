@@ -1,34 +1,38 @@
 //! Unix terminal state capture, handoff, and restoration.
 
 use std::io;
+use std::sync::Arc;
 
 use nix::sys::signal::{SigSet, SigmaskHow};
 use rustix::process::Pid;
 use rustix::termios::{OptionalActions, Termios};
 
+use crate::io::terminal::ControllingTerminal;
 use crate::process::{LeaderGroup, Signal};
 
 #[derive(Debug)]
 pub(super) struct Saved {
+    terminal: Arc<ControllingTerminal>,
     foreground: Option<Pid>,
     termios: Option<Termios>,
 }
 
 impl Saved {
-    pub(super) fn capture() -> Self {
-        // Save modes even when stdin is not the controlling terminal.
+    pub(super) fn capture(terminal: Arc<ControllingTerminal>) -> Self {
+        // Modes are saved even where the foreground cannot be read.
         Self {
-            foreground: rustix::termios::tcgetpgrp(rustix::stdio::stdin()).ok(),
-            termios: rustix::termios::tcgetattr(rustix::stdio::stdin()).ok(),
+            foreground: rustix::termios::tcgetpgrp(&terminal.input).ok(),
+            termios: rustix::termios::tcgetattr(&terminal.input).ok(),
+            terminal,
         }
     }
-}
 
-pub(super) fn hand_over(leader: LeaderGroup<'_>) -> io::Result<()> {
-    rustix::termios::tcsetpgrp(rustix::stdio::stdin(), leader.label().as_pid())?;
-    // A pre-handoff tty access can stop descendants as well as the leader.
-    leader.signal(Signal::new(libc::SIGCONT));
-    Ok(())
+    pub(super) fn hand_over(&self, leader: LeaderGroup<'_>) -> io::Result<()> {
+        rustix::termios::tcsetpgrp(&self.terminal.input, leader.label().as_pid())?;
+        // A pre-handoff tty access can stop descendants as well as the leader.
+        leader.signal(Signal::new(libc::SIGCONT));
+        Ok(())
+    }
 }
 
 impl Drop for Saved {
@@ -37,7 +41,7 @@ impl Drop for Saved {
         // Foreground first; drain under the child's modes without flushing input.
         if let Some(foreground) = self.foreground
             && let Err(err) = rustix::io::retry_on_intr(|| {
-                rustix::termios::tcsetpgrp(rustix::stdio::stdin(), foreground)
+                rustix::termios::tcsetpgrp(&self.terminal.input, foreground)
             })
         {
             crate::dbg_trace!(
@@ -48,7 +52,7 @@ impl Drop for Saved {
         }
         if let Some(termios) = self.termios.as_ref()
             && let Err(err) = rustix::io::retry_on_intr(|| {
-                rustix::termios::tcsetattr(rustix::stdio::stdin(), OptionalActions::Drain, termios)
+                rustix::termios::tcsetattr(&self.terminal.input, OptionalActions::Drain, termios)
             })
         {
             crate::dbg_trace!("fg", "release: tcsetattr failed: {err}");

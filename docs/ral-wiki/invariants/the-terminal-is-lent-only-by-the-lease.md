@@ -1,10 +1,11 @@
 # The terminal is lent only by the lease
 
-**A child is handed the terminal only through the session's terminal lease, minted once at startup iff ral owned the foreground, and only as a group whose leader is ral's unreaped child.**
+**A child is handed the terminal only through the session's terminal lease, minted once at startup iff ral owned the foreground of its controlling terminal, and only as a group whose leader is ral's unreaped child.**
 
-- `TerminalLease` is sealed (`_seal: ()`), neither `Clone` nor `Copy`, and has one constructor, `mint_at_startup`, called once while the session is built. It mints iff `startup_foreground`, that is, ral's process group owned the terminal's foreground at startup: an interactive REPL or a script launched at a terminal gets one, a piped `ral -c` or a backgrounded `ral …&` does not. A child shell has none. On Windows, console attachment is the mint condition and only console modes are preserved.
-- A host cannot mint or forge a lease; it requests `Denied` or `Leased` access for a run, and a run reaches the lease only through `TerminalAccess::reach`, which yields a permit. Only a within-run lend (`Mooring::lend_terminal`) raises access to `ExplicitLoan`. Stdin is a separate request (`RunStdin`): a piped `ral -c` is `Denied` yet reads its pipe.
-- A permit alone captures the terminal's state (`TerminalSnapshot::capture`); the handoff is `TerminalSnapshot::lend(self, leader: LeaderGroup)`, and a `LeaderGroup` borrows its leader's unreaped pin and is minted only inside `process` ([[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]]), so the foreground never names a stranger's group.
+- `TerminalLease` holds the controlling terminal itself, opened by name (`ControllingTerminal`), whatever the standard streams are. It is neither `Clone` nor `Copy`, and `mint_at_startup` is its one constructor, called once while a console session is built. It mints iff `startup_foreground`: the terminal opened and ral's process group was its foreground group. A REPL gets one, and a script at a terminal, `ral s < data` and `p | ral s` too; a backgrounded `ral …&` or a ral with no controlling terminal does not, and a child shell has none. On Windows an attached console is the condition, and only its modes are preserved.
+- **A lease lends only where ral's group holds no stranger**: stdin was a terminal at startup, or ral leads its group. In `p | ral s`, `p` is in ral's group; lending would put that group in the background, and if `p` then read the terminal the kernel would stop the whole job. It is a fact of startup, settled at the mint, and `Shell::group_owner`, the one place a loan is decided, applies it. On Windows, which hands no foreground over, it is always true.
+- A host cannot mint or forge a lease; it requests `Denied` or `Leased` access for a run, and a run reaches the lease only through `TerminalAccess::reach`, which yields a permit. Only a within-run lend (`Mooring::lend_terminal`) raises access to `ExplicitLoan`. Stdin is a separate request (`RunStdin`).
+- A permit alone captures the terminal's state (`TerminalSnapshot::capture`) and restores it, through the lease's terminal and never through stdin; the handoff is `TerminalSnapshot::lend(self, leader: LeaderGroup)`, and a `LeaderGroup` borrows its leader's unreaped pin and is minted only inside `process` ([[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]]), so the foreground never names a stranger's group.
 
 ## Why
 
@@ -12,8 +13,8 @@ The authority to lend the terminal is a value the session holds, not a predicate
 
 ## Where
 
-- `TerminalLease`, `mint_at_startup`, `TerminalAccess::reach` in `core/src/process/terminal/lease.rs`; `TerminalSnapshot::lend` in `core/src/process/terminal/loan.rs`; `LeaderGroup::pinned`, `pub(in crate::process)`, in `core/src/process/group.rs`; the mint in `core/src/shell/runtime/state/construct.rs`.
-- Pinned by `group_owner_gates_the_session_lease_and_preserves_stages` (`core/src/shell/runtime/state/host.rs`), `a_direct_tenants_refused_report_reaps_and_restores_modes` (`core/src/process/launch/regression_tests.rs`) and the loan tests in `core/src/process/terminal/loan/tests/unix.rs`, among them `a_refused_loan_retains_the_snapshot_until_the_child_is_reaped`.
+- `ControllingTerminal::open`, the one place `core` or `ral` opens a terminal, in `core/src/io/terminal.rs`; `TerminalLease`, `mint_at_startup`, `TerminalAccess::reach` in `core/src/process/terminal/lease.rs`; `TerminalSnapshot::lend` in `core/src/process/terminal/loan.rs`; `LeaderGroup::pinned`, `pub(in crate::process)`, in `core/src/process/group.rs`; the mint in `core/src/shell/runtime/state/construct.rs`.
+- Pinned by `group_owner_gates_the_session_lease_and_preserves_stages` (`core/src/shell/runtime/state/host.rs`), `a_direct_tenants_refused_report_reaps_and_restores_modes` (`core/src/process/launch/regression_tests.rs`), `a_ral_sharing_its_group_leaves_the_terminal_to_its_peer` and its neighbours (`ral/tests/integration/cli/pipeline/terminal.rs`), and the loan tests in `core/src/process/terminal/loan/tests/unix.rs`, among them `a_refused_loan_retains_the_snapshot_until_the_child_is_reaped`.
 
 ## See also
 

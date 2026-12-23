@@ -23,15 +23,16 @@ pub(crate) struct TerminalSnapshot {
 
 impl TerminalSnapshot {
     pub(crate) fn capture(permit: TerminalPermit<'_>) -> Self {
+        let (terminal, home) = permit.into_parts();
         Self {
-            saved: sys::Saved::capture(),
-            home: permit.into_home(),
+            saved: sys::Saved::capture(terminal),
+            home,
         }
     }
 
     /// Refusal retains state until any mode-changing child is torn down.
     pub(crate) fn lend(self, leader: LeaderGroup<'_>) -> Result<TerminalGuard, (Self, io::Error)> {
-        match sys::hand_over(leader) {
+        match self.saved.hand_over(leader) {
             Ok(()) => Ok(self.into_lent()),
             Err(error) => Err((self, error)),
         }

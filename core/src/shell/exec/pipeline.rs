@@ -378,7 +378,7 @@ mod tests {
                 rx,
                 group.group(),
                 group.owned(),
-                super::collect::tests::assumed_terminal(&frame),
+                super::collect::tests::assumed_terminal(super::collect::tests::stand_in(), &frame),
                 shell.scope.clone(),
                 mooring.cleanup_grace,
             );

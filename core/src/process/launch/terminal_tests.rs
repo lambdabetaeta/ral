@@ -39,7 +39,7 @@ fn bwrap_restores_modes(pty: &PrivatePty, cancel: bool) {
     let foreground = rustix::termios::tcgetpgrp(pty.slave()).unwrap();
     // A separate node exposes any erroneous cancellation by the guard.
     let home = SessionScope::default().child();
-    let lease = TerminalLease::mint_at_startup(true).unwrap();
+    let lease = TerminalLease::over(pty.slave().try_clone().unwrap());
     let permit = TerminalAccess::ExplicitLoan
         .reach(Some(&lease), &home, false)
         .unwrap();

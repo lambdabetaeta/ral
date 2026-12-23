@@ -4,11 +4,11 @@ use ral_core::carrier::{DispatchLoss, IdentityTransport, Transport as _, dispatc
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
 use ral_core::data::json::{self, write::JsonDialect};
+use ral_core::io::terminal;
 use ral_core::own;
 use ral_core::protocol::{Program, Ran, Report, Run};
 use ral_core::shell::runtime::{CapturePolicy, DeferredSink, DoneEvent};
 use ral_core::source::{SourceFile, SourceOrigin};
-use ral_core::{RequestedTerminalAccess, io::terminal};
 use ral_core::{err, errln, outln};
 use serde_json::ser::{CompactFormatter, PrettyFormatter};
 use std::path::Path;
@@ -147,11 +147,6 @@ pub(crate) fn run_source(
         }
     };
 
-    let terminal_access = if terminal.startup_foreground {
-        RequestedTerminalAccess::Leased
-    } else {
-        RequestedTerminalAccess::Denied
-    };
     let attach = match local_attach(BATCH, terminal, BatchConfig { args: script_args }.encode()) {
         Ok(attach) => attach,
         Err(why) => {
@@ -169,7 +164,6 @@ pub(crate) fn run_source(
     let _signals = transport.control().forward_signals();
     transport.set_deferred_sink(Arc::new(Stdout));
     let run = |program, trail| Run {
-        terminal: terminal_access,
         trail,
         ..Run::foreground(program, origin.clone())
     };

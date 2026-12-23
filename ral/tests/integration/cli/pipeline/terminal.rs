@@ -4,9 +4,12 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use super::{probe, tagged};
-use crate::common::mkfifo;
 use crate::common::pty::PtySession;
+use crate::common::{mkfifo, output, ral_command};
 use std::io::Write;
+use std::os::unix::process::CommandExt as _;
+use std::path::Path;
+use std::process::Command;
 use std::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(8);
@@ -136,4 +139,100 @@ fn a_workers_external_cannot_open_the_terminal() {
     let settled = session.poll_until(WAIT, |_| reach.exists() || apart.exists());
     let text = session.finish();
     assert!(settled && apart.exists() && !reach.exists(), "{text}");
+}
+
+/// `/bin/sh` leading a session on a terminal, running `line` with `$0` as ral,
+/// `$1` a file holding `script`, and `$2` one holding two lines of data.
+fn under_sh(dir: &Path, line: &str, script: &str) -> PtySession {
+    let (program, data) = (dir.join("script.ral"), dir.join("data"));
+    std::fs::write(&program, script).unwrap();
+    std::fs::write(&data, "first\nsecond\n").unwrap();
+    let mut sh = Command::new("/bin/sh");
+    sh.args(["-c", line])
+        .arg(ral_command().get_program())
+        .args([program, data])
+        .current_dir(dir)
+        .env("PATH", "/usr/bin:/bin")
+        .env("RAL_INTERACTIVE_MODE", "minimal");
+    PtySession::spawn_command(sh)
+}
+
+/// stdin being data takes nothing from the terminal: a ral that leads its group
+/// lends it, and restores its modes.
+#[test]
+fn an_external_of_a_script_reading_a_file_is_lent_the_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = under_sh(
+        dir.path(),
+        r#"exec "$0" "$1" < "$2""#,
+        "sh -c #'stty -echo </dev/tty; echo up; IFS= read -r x </dev/tty; echo got:$x'#\n\
+         let data = !{from-string}\n\
+         echo \"data:$data\"",
+    );
+    let up = session.wait_until(WAIT, |t| printed(t, "up"));
+    assert!(up, "{}", session.finish());
+    session.send_line("typed");
+    let status = session.wait_for_exit(WAIT);
+    let echoes = session
+        .termios()
+        .local_modes
+        .contains(rustix::termios::LocalModes::ECHO);
+    let text = session.finish();
+    assert!(status.success() && echoes, "{status}, {echoes}: {text}");
+    for line in ["got:typed", "data:first", "second"] {
+        assert!(printed(&text, line), "{line}: {text}");
+    }
+}
+
+/// Without a controlling terminal, or in its background, ral lends nothing and
+/// runs to its end.
+#[test]
+fn a_ral_outside_the_foreground_lends_nothing() {
+    const SCRIPT: &str = "sh -c #'true 3</dev/tty && echo reached || echo apart'#\necho done";
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = under_sh(dir.path(), r#"set -m; "$0" "$1" < "$2" & wait"#, SCRIPT);
+    let done = session.wait_until(WAIT, |t| printed(t, "done"));
+    let text = session.finish();
+    assert!(done && printed(&text, "apart"), "background: {text}");
+
+    let mut alone = ral_command();
+    alone.args(["-c", SCRIPT]);
+    unsafe {
+        alone.pre_exec(|| {
+            if libc::setsid() < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let out = output(&mut alone, "");
+    assert_eq!(
+        (out.status, out.stdout.as_str()),
+        (0, "apart\ndone\n"),
+        "no terminal: {out:?}"
+    );
+}
+
+/// In `peer | ral script`, `peer` shares ral's group: a loan would put it in
+/// the background, and its read of the terminal would fail.
+#[test]
+fn a_ral_sharing_its_group_leaves_the_terminal_to_its_peer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (up, read) = (dir.path().join("up"), dir.path().join("read"));
+    mkfifo(&up);
+    mkfifo(&read);
+    // Were the external lent the terminal, it would say `up` only once it held it.
+    let mut session = under_sh(
+        dir.path(),
+        r#"{ : < up; IFS= read -r x </dev/tty; echo "peer:$x" >/dev/tty; : > read; } | "$0" "$1""#,
+        "sh -c #'if true 3</dev/tty; then until [ $(ps -o tpgid= -p $$) -eq $$ ]; do :; done; fi 2>/dev/null\n\
+         echo up; : > up; : < read'#",
+    );
+    let ran = session.wait_until(WAIT, |t| printed(t, "up"));
+    assert!(ran, "{}", session.finish());
+    session.send_line("typed");
+    let answered = session.wait_until(WAIT, |t| printed(t, "peer:typed"));
+    let text = session.finish();
+    assert!(answered, "{text}");
 }

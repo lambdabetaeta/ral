@@ -197,7 +197,7 @@ fn tenant_report_failure(pty: &PrivatePty, wrapped: bool) {
     let (cmd, pid, mut ready) = waiting_child(Some(pty));
     let (report, startup) = report();
     let scope = SessionScope::default().child();
-    let lease = crate::process::TerminalLease::mint_at_startup(true).unwrap();
+    let lease = crate::process::TerminalLease::over(pty.slave().try_clone().unwrap());
     let permit = crate::process::TerminalAccess::ExplicitLoan
         .reach(Some(&lease), &scope, false)
         .unwrap();

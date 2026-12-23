@@ -6,8 +6,8 @@ use crate::test_helper::subprocess;
 #[path = "tests/unix.rs"]
 mod unix;
 
-fn capture_terminal(home: &ScopeNode) -> TerminalSnapshot {
-    let lease = TerminalLease::mint_at_startup(true).unwrap();
+fn capture_terminal(terminal: std::fs::File, home: &ScopeNode) -> TerminalSnapshot {
+    let lease = TerminalLease::over(terminal);
     let permit = TerminalAccess::ExplicitLoan
         .reach(Some(&lease), home, false)
         .unwrap();
@@ -32,7 +32,8 @@ fn reclaim_reports_the_final_terminal_signal() {
         || {
             for last in [None, Some(interrupt())] {
                 let home = SessionScope::default().child();
-                let terminal = capture_terminal(&home).assumed();
+                let stand_in = tempfile::tempfile().expect("a stand-in");
+                let terminal = capture_terminal(stand_in, &home).assumed();
                 assert!(matches!(terminal.0, RestoreTerminal::Foreground { .. }));
                 assert_eq!(terminal.reported_cause(), None);
                 assert_eq!(home.cause(), None);

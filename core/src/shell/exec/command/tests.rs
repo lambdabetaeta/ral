@@ -689,10 +689,11 @@ mod foreground {
         terminal::isolated(
             "shell::exec::command::tests::foreground::a_refused_start_waits_for_its_blocked_stderr_drain",
             Mode::NonControlling,
-            |_pty| {
+            |pty| {
                 const MARKER: &[u8] = b"stderr written before spawn returns\n";
                 let mut shell = crate::test_helper::core_shell();
-                shell.session.terminal_lease = TerminalLease::mint_at_startup(true);
+                shell.session.terminal_lease =
+                    Some(TerminalLease::over(pty.slave().try_clone().unwrap()));
                 shell.io.stdin = Source::Terminal;
                 shell.io.stdout = Sink::Stdout;
                 let mooring = Mooring {

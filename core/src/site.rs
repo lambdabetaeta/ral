@@ -115,11 +115,12 @@ pub(crate) enum Silent {
     WirePairWindows,
 
     // The terminal device, bootstrap and bundled tools.
-    /// The `ask` builtin's controlling-terminal device (`/dev/tty`, or
-    /// `CONIN$` and `CONOUT$` on Windows), opened to prompt and read one line
-    /// directly from the user, bypassing redirection.  It raises no card: a
-    /// terminal-device interaction, not turn-time model data I/O.
-    AskTty,
+    /// The controlling-terminal device (`/dev/tty`, or `CONIN$` and `CONOUT$`
+    /// on Windows), which reaches the user past any redirection: probed at
+    /// startup, held by the terminal lease, and prompted and read by `ask`.
+    /// It raises no card: a terminal-device interaction, not turn-time model
+    /// data I/O.
+    ControllingTerminal,
     /// The kernel's copy of this process's own argv (`/proc/self/cmdline`),
     /// read before `main` on a non-glibc Linux, where std has captured none.
     /// It raises no card: process bootstrap, not model data I/O.

@@ -9,7 +9,7 @@ use crate::environ::Reserved;
 use crate::fact::unix_secs;
 use crate::io::Sink;
 use crate::io::terminal::TerminalState;
-use crate::process::{GroupOwner, ScopeNode, SessionScope};
+use crate::process::{GroupOwner, ScopeNode, SessionScope, TerminalPermit};
 use crate::protocol::probe::{WorkerRow, WorkerState};
 use crate::shell::concurrency::Sample;
 use crate::shell::runtime::ExitHints;
@@ -173,11 +173,14 @@ impl Shell {
         match &self.local.stage {
             Some(stage) => GroupOwner::Stage(stage.clone()),
             None => GroupOwner::Session {
-                permit: mooring.terminal_access.reach(
-                    self.session.terminal_lease.as_ref(),
-                    &mooring.home,
-                    matches!(self.io.stdout, Sink::Stdout),
-                ),
+                permit: mooring
+                    .terminal_access
+                    .reach(
+                        self.session.terminal_lease.as_ref(),
+                        &mooring.home,
+                        matches!(self.io.stdout, Sink::Stdout),
+                    )
+                    .filter(TerminalPermit::lends),
                 interactive: self.local.interactive,
             },
         }
@@ -247,8 +250,8 @@ mod tests {
     use crate::process::{TerminalAccess, TerminalLease};
     use crate::shell::runtime::{End, Owner, Value, WorkerId};
 
-    /// A session launch borrows the terminal if the session holds the lease
-    /// and the run was lent it, for output going there unless lent outright;
+    /// A session launch borrows the terminal if the session holds a lease that
+    /// lends and the run was lent it, for output going there unless lent outright;
     /// a stage's mooring never does, and a stage launches in its own group.
     #[test]
     fn group_owner_gates_the_session_lease_and_preserves_stages() {
@@ -257,16 +260,20 @@ mod tests {
             group_owner_gates_the_session_lease_and_preserves_stages,
             || {
                 let mut shell = crate::test_helper::core_shell();
-                for (leased, access, to_terminal, permitted) in [
-                    (true, Leased, true, true),
-                    (true, Leased, false, false),
-                    (true, ExplicitLoan, true, true),
-                    (true, ExplicitLoan, false, true),
-                    (true, Denied, true, false),
-                    (false, Leased, true, false),
-                    (false, ExplicitLoan, true, false),
+                let lease = || TerminalLease::over(tempfile::tempfile().expect("a stand-in"));
+                for (lends, access, to_terminal, permitted) in [
+                    (Some(true), Leased, true, true),
+                    (Some(true), Leased, false, false),
+                    (Some(true), ExplicitLoan, true, true),
+                    (Some(true), ExplicitLoan, false, true),
+                    (Some(true), Denied, true, false),
+                    (Some(false), Leased, true, false),
+                    (Some(false), ExplicitLoan, true, false),
+                    (None, Leased, true, false),
+                    (None, ExplicitLoan, true, false),
                 ] {
-                    shell.session.terminal_lease = TerminalLease::mint_at_startup(leased);
+                    shell.session.terminal_lease =
+                        lends.map(|lends| if lends { lease() } else { lease().unlent() });
                     shell.io.stdout = if to_terminal {
                         Sink::Stdout
                     } else {
@@ -288,7 +295,7 @@ mod tests {
                             else {
                                 panic!("the session owns a launch outside a stage")
                             };
-                            let case = (leased, access, to_terminal, interactive);
+                            let case = (lends, access, to_terminal, interactive);
                             assert_eq!(
                                 (permit.is_some(), seen),
                                 (permitted, interactive),
@@ -301,7 +308,7 @@ mod tests {
                 #[cfg(unix)]
                 {
                     let group = crate::process::Pgid::from_raw(1).expect("positive group");
-                    shell.session.terminal_lease = TerminalLease::mint_at_startup(true);
+                    shell.session.terminal_lease = Some(lease());
                     let membership = crate::process::Membership::new(group, shell.scope.clone());
                     shell.local.stage = Some(membership);
                     let mooring = Mooring {

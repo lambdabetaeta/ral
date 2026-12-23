@@ -279,8 +279,10 @@ impl Shell {
             ceiling_len,
         } = terms;
         let hooks = console.then(HashMap::new);
-        let terminal_lease =
-            TerminalLease::mint_at_startup(console && runtime.terminal.startup_foreground);
+        let terminal_lease = TerminalLease::mint_at_startup(
+            console && runtime.terminal.startup_foreground,
+            runtime.terminal.startup_stdin_tty,
+        );
         let root = SessionScope::new();
         let workers = WorkerRegistryHandle::default();
         if let Some(retention) = retention {

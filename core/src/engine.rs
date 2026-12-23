@@ -302,26 +302,25 @@ mod tests {
         assert_eq!(grants.len(), depth);
     }
 
-    #[test]
-    fn fresh_session_console_gates_hooks_terminal_lease_and_inherited_stdin() {
+    /// A session's shell on `terminal`, its inherited stdin holding one line.
+    fn session_on(terminal: crate::io::terminal::TerminalState, console: bool) -> Shell {
         use crate::authority::policy::Baseline;
-        use crate::io::{Source, SourceReader, terminal::TerminalState};
+        use crate::io::{Source, SourceReader};
 
-        let make = |console: bool| {
-            let terminal = TerminalState {
-                startup_foreground: true,
-                ..TerminalState::default()
-            };
-            let stdin = SourceReader::from_bytes(b"hello\n".to_vec()).unwrap();
-            let runtime = crate::HostSurface::default().install(Runtime::bare_on(
-                Baseline::of_host().unwrap(),
-                terminal,
-                Source::Reader(stdin),
-            ));
-            let origin = fresh(|session| session.console = console).origin;
-            let engine = Engine::make(Arc::new(runtime), &BARE[0], origin);
-            engine.unwrap().shell
-        };
+        let stdin = SourceReader::from_bytes(b"hello\n".to_vec()).unwrap();
+        let runtime = crate::HostSurface::default().install(Runtime::bare_on(
+            Baseline::of_host().unwrap(),
+            terminal,
+            Source::Reader(stdin),
+        ));
+        let origin = fresh(|session| session.console = console).origin;
+        let engine = Engine::make(Arc::new(runtime), &BARE[0], origin);
+        engine.unwrap().shell
+    }
+
+    #[test]
+    fn fresh_session_console_gates_hooks_and_inherited_stdin() {
+        let make = |console| session_on(crate::io::terminal::TerminalState::default(), console);
         let gates = |shell: &Shell| {
             let session = &shell.session;
             let joined = shell.join_session().session.console_stdin;
@@ -329,17 +328,35 @@ mod tests {
         };
         let mut headless = make(false);
         assert_eq!(gates(&headless), (false, false, false));
-        assert!(headless.session.terminal_lease.is_none());
         let report = headless.run(Run {
             stdin: crate::io::RunStdin::Inherit,
             ..Run::captured("from-bytes", crate::source::SourceOrigin::named("<test>"))
         });
         let nothing = crate::shell::runtime::Value::bytes(Vec::new());
         assert_eq!(report.expect_ran().into_settled().unwrap(), nothing);
-        let console = make(true);
-        assert_eq!(gates(&console), (true, true, true));
-        #[cfg(unix)]
-        assert!(console.session.terminal_lease.is_some());
+        assert_eq!(gates(&make(true)), (true, true, true));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_console_session_takes_the_terminal_lease() {
+        use crate::io::terminal::TerminalState;
+        use crate::test_helper::terminal::{self, Mode};
+
+        terminal::isolated(
+            "engine::tests::only_a_console_session_takes_the_terminal_lease",
+            Mode::Controlling,
+            |_pty| {
+                let foreground = TerminalState {
+                    startup_foreground: true,
+                    ..TerminalState::default()
+                };
+                for console in [false, true] {
+                    let shell = session_on(foreground, console);
+                    assert_eq!(shell.session.terminal_lease.is_some(), console);
+                }
+            },
+        );
     }
 
     #[test]

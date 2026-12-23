@@ -2,7 +2,10 @@
 
 use crate::data::FOValue;
 use crate::host;
+use crate::site::{Silent, site};
 use crate::ty::{Binders, Scheme, Ty, closed_record};
+use std::fs::{File, OpenOptions};
+use std::io;
 use std::sync::{Arc, OnceLock};
 use strum::{IntoStaticStr, VariantArray};
 
@@ -78,9 +81,10 @@ pub struct TerminalState {
     pub(crate) startup_stdin_tty: bool,
     pub(crate) startup_stdout_tty: bool,
     pub(crate) startup_stderr_tty: bool,
-    /// Whether ral started in the foreground with terminal input, the condition
-    /// for a [`TerminalLease`](crate::process::TerminalLease).
-    pub startup_foreground: bool,
+    /// Whether the controlling terminal opened at startup with ral in its
+    /// foreground, the condition for a
+    /// [`TerminalLease`](crate::process::TerminalLease).
+    pub(crate) startup_foreground: bool,
     /// stdout is a tty and TERM says ANSI works, or the mode is `Full`.
     pub(crate) supports_ansi: bool,
     /// Whether TERM indicated ANSI support on stderr at startup.
@@ -130,7 +134,7 @@ impl TerminalState {
     /// so process-wide colour gating agrees with this snapshot.
     pub(crate) fn probe_with_mode(mode: InteractiveMode) -> Self {
         let (startup_stdin_tty, startup_stdout_tty, startup_stderr_tty) = probe_isatty();
-        let startup_foreground = probe_foreground(startup_stdin_tty);
+        let startup_foreground = probe_foreground();
 
         let supports_ansi = ansi_supported(mode, startup_stdout_tty);
         let stderr_ansi_capable =
@@ -347,21 +351,50 @@ fn probe_isatty() -> (bool, bool, bool) {
     }
 }
 
-/// `tcgetpgrp(stdin) == getpgrp()`, and `false` whenever stdin is not a tty.
-///
-/// Windows has no `tcsetpgrp` and shares a console between attached processes,
-/// so a console-attached shell counts as owning the foreground there.
-fn probe_foreground(stdin_tty: bool) -> bool {
+/// The controlling terminal, whatever the standard streams are.
+#[derive(Debug)]
+pub(crate) struct ControllingTerminal {
+    pub(crate) input: File,
+    pub(crate) output: File,
+}
+
+impl ControllingTerminal {
+    pub(crate) fn open() -> io::Result<Self> {
+        #[cfg(unix)]
+        const DEVICES: [&str; 2] = ["/dev/tty", "/dev/tty"];
+        #[cfg(windows)]
+        const DEVICES: [&str; 2] = ["CONIN$", "CONOUT$"];
+        let open = |device| {
+            site!(
+                Silent::ControllingTerminal,
+                OpenOptions::new().read(true).write(true) => open(device)
+            )
+        };
+        let [input, output] = DEVICES;
+        Ok(Self {
+            input: open(input)?,
+            output: open(output)?,
+        })
+    }
+
+    /// Whether ral's group is the terminal's foreground group now.
     #[cfg(unix)]
-    {
-        stdin_tty
-            && rustix::termios::tcgetpgrp(rustix::stdio::stdin())
-                .is_ok_and(|fg| fg == rustix::process::getpgrp())
+    pub(crate) fn in_foreground(&self) -> bool {
+        rustix::termios::tcgetpgrp(&self.input).is_ok_and(|fg| fg == rustix::process::getpgrp())
     }
-    #[cfg(not(unix))]
-    {
-        stdin_tty
+
+    #[cfg(windows)]
+    #[expect(
+        clippy::unused_self,
+        reason = "a shared console has no foreground group"
+    )]
+    pub(crate) const fn in_foreground(&self) -> bool {
+        true
     }
+}
+
+fn probe_foreground() -> bool {
+    ControllingTerminal::open().is_ok_and(|terminal| terminal.in_foreground())
 }
 
 /// ANSI styling is acceptable on stdout: `Full` forces it on even when piped,

@@ -16,6 +16,12 @@ use crate::shell::runtime::{Error, Escape, Observed, Stop};
 #[cfg(unix)]
 use crate::test_helper::eventually;
 
+/// For a guard whose test looks at no modes.
+#[cfg(unix)]
+pub(in super::super) fn stand_in() -> std::fs::File {
+    tempfile::tempfile().expect("a stand-in terminal")
+}
+
 #[cfg(unix)]
 fn joining(group: &PipelineGroup) -> Placement {
     Placement::Join(group.membership(&Scope::clone(&SessionScope::default().child())))
@@ -23,8 +29,11 @@ fn joining(group: &PipelineGroup) -> Placement {
 
 /// Terminal capture requires an isolated helper.
 #[cfg(unix)]
-pub(in super::super) fn assumed_terminal(home: &crate::process::ScopeNode) -> TerminalGuard {
-    let lease = crate::process::TerminalLease::mint_at_startup(true).expect("lease");
+pub(in super::super) fn assumed_terminal(
+    terminal: std::fs::File,
+    home: &crate::process::ScopeNode,
+) -> TerminalGuard {
+    let lease = crate::process::TerminalLease::over(terminal);
     let permit = crate::process::TerminalAccess::Leased
         .reach(Some(&lease), home, true)
         .expect("permit");
@@ -258,7 +267,7 @@ fn a_heard_key_strikes_the_node_and_tears_nothing_down() {
     crate::isolated!(a_heard_key_strikes_the_node_and_tears_nothing_down, || {
         let frame = SessionScope::new().child();
         let (mut state, _tx) = CollectState::for_step_test();
-        state.terminal = assumed_terminal(&frame);
+        state.terminal = assumed_terminal(stand_in(), &frame);
         for (signal, struck) in [
             (libc::SIGTERM, None),
             (libc::SIGINT, Some(CancelCause::Interrupted)),
@@ -269,7 +278,7 @@ fn a_heard_key_strikes_the_node_and_tears_nothing_down() {
         // A report that arrives after the last stage ended still counts.
         let late = SessionScope::new().child();
         let (mut state, tx) = CollectState::for_step_test();
-        state.terminal = assumed_terminal(&late);
+        state.terminal = assumed_terminal(stand_in(), &late);
         tx.send(Event::Heard(Signal::new(libc::SIGINT)))
             .expect("queue");
         state.vacate();
@@ -1125,7 +1134,7 @@ fn a_lone_foreground_childs_terminal_cancellation_precedes_drain_joins() {
             let shell = lone_shell(&frame);
             let (mut lone, drains, mut descendant) =
                 captured_descendant("kill -INT $$", &frame, spawned);
-            lone.terminal = assumed_terminal(&frame);
+            lone.terminal = assumed_terminal(stand_in(), &frame);
             let mut collect = CollectState::lone(unconfined(lone, "sh", drains), &shell);
             descendant.expect(b'R').expect("descendant holds stdout");
             let started = Instant::now();
@@ -1154,7 +1163,7 @@ fn a_pipelines_terminal_returns_before_its_pumps_are_joined() {
             let (mut group, mut collect, tx) = owning_pipeline();
             collect.scope = Scope::clone(&frame);
             let before = tcgetattr(pty.slave()).expect("initial modes");
-            collect.terminal = assumed_terminal(&frame);
+            collect.terminal = assumed_terminal(pty.slave().try_clone().unwrap(), &frame);
             let mut changed = before.clone();
             changed.local_modes.toggle(LocalModes::ECHO);
             tcsetattr(pty.slave(), OptionalActions::Now, &changed).expect("change modes");

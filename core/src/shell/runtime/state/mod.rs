@@ -76,8 +76,9 @@ pub struct SessionState {
     /// Process-local runtime shared by the engine's sessions. A receiver
     /// installs its own runtime when decoding a session image.
     pub(crate) runtime: Arc<Runtime>,
-    /// Minted only when ral owns the foreground at startup and lent only when
-    /// the run's [`TerminalAccess`](crate::process::TerminalAccess) permits.
+    /// Minted only for a console session of a ral that started in the
+    /// foreground, and used only as the run's
+    /// [`TerminalAccess`](crate::process::TerminalAccess) permits.
     pub(crate) terminal_lease: Option<crate::process::TerminalLease>,
     /// Whether [`RunStdin::Inherit`](crate::io::RunStdin::Inherit) reads the
     /// process's stdin: only a console-owning session and its asides do.
