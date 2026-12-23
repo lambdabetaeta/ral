@@ -26,7 +26,8 @@ impl Sealed {
 /// Shapes the transcript for prompt caching. Breakpoints are
 /// Anthropic-only: on `OpenAI` the same `CacheControl` selects the
 /// metered explicit cache, which the `ChatGPT` plan route rejects
-/// outright; elsewhere the prompt-cache key carries the intent alone.
+/// outright; a Claude behind `OpenRouter` is marked by the request's options,
+/// and elsewhere the prompt-cache key carries the intent alone.
 /// Marking the system prompt and the last two messages leaves two anchors
 /// of different depths: the shallower is free (it writes the same
 /// tokens), and it saves the rewrite whenever the next tail diverges

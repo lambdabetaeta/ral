@@ -1,8 +1,9 @@
 //! Provider-independent request shaping.
 
+use super::identity::is_claude;
 use super::pricing::{self, ModelCaps, Param};
 use super::tls::{STREAM_HEADER_TIMEOUT, STREAM_READ_TIMEOUT};
-use super::{Selected, Toolset, Via};
+use super::{Selected, Toolset};
 use genai::chat::{ChatMessage, ChatOptions, ReasoningEffort};
 use serde::{Deserialize, Serialize};
 
@@ -138,22 +139,25 @@ impl PartialEq for Tuning {
     }
 }
 
-/// `OpenRouter`'s provider-routing body: `via`'s upstreams in order, and no
-/// others.
-fn via_body(via: &Via) -> serde_json::Value {
-    serde_json::json!({
-        "provider": {
-            "order": via.tags(),
-            "allow_fallbacks": false,
-        }
-    })
+/// `OpenRouter`'s own fields: `via`'s upstreams in order and no others, and for
+/// a Claude the cache mark, which genai can't put on a message there
+/// (<https://openrouter.ai/docs/features/prompt-caching>).
+fn router_body(selected: &Selected) -> serde_json::Value {
+    let mut body = serde_json::json!({});
+    if let Some(via) = &selected.via {
+        body["provider"] = serde_json::json!({ "order": via.tags(), "allow_fallbacks": false });
+    }
+    if is_claude(&selected.model) {
+        body["cache_control"] = serde_json::json!({ "type": "ephemeral" });
+    }
+    body
 }
 
 /// Assemble the per-request `ChatOptions`. The four `capture_*` flags are on
 /// regardless of `tuning`: `step_out_from_end` in `stream.rs` reads usage,
 /// content, tool calls, and reasoning back off every `StreamEnd`. The stream's
 /// liveness bounds are set on every request.
-pub(super) fn complete_options(cache_key: &str, selected: &Selected) -> ChatOptions {
+pub(super) fn complete_options(cache_key: &str, routes: bool, selected: &Selected) -> ChatOptions {
     let mut options = ChatOptions::default()
         .with_capture_usage(true)
         .with_capture_content(true)
@@ -174,8 +178,8 @@ pub(super) fn complete_options(cache_key: &str, selected: &Selected) -> ChatOpti
     if let Some(top_p) = selected.tuning.top_p {
         options = options.with_top_p(top_p);
     }
-    if let Some(via) = &selected.via {
-        options = options.with_extra_body(via_body(via));
+    if routes {
+        options = options.with_extra_body(router_body(selected));
     }
     options
 }
@@ -183,6 +187,10 @@ pub(super) fn complete_options(cache_key: &str, selected: &Selected) -> ChatOpti
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::fixture::Peer;
+    use crate::provider::{Account, Pool, Via, unrecorded};
+    use ral_core::process::SessionScope;
+    use serde_json::json;
 
     #[test]
     fn for_model_auto_is_a_deliberate_none_not_an_absence() {
@@ -232,7 +240,7 @@ mod tests {
             max_tokens: Some(731),
             ..Selected::for_test("m")
         };
-        let options = complete_options("cache", &selected);
+        let options = complete_options("cache", true, &selected);
         assert_eq!(options.max_tokens, Some(731));
         assert_eq!(
             options.extra_body,
@@ -240,5 +248,36 @@ mod tests {
                 "provider": { "order": ["deepinfra/fp8", "novita"], "allow_fallbacks": false }
             }))
         );
+    }
+
+    #[test]
+    fn a_claude_behind_a_router_is_asked_to_cache() {
+        let engine = Pool::direct_for_test();
+        let mut peer = engine.block_on(Peer::start());
+        let mut account = Account::built_in("openrouter");
+        account.service.endpoint = format!("{}/v1/", peer.url);
+        for (model, mark) in [
+            ("anthropic/claude-opus-5.6", json!({"type": "ephemeral"})),
+            ("deepseek/deepseek-v4", json!(null)),
+        ] {
+            peer.reply(400, "{}");
+            let request = Request {
+                system: "system",
+                transcript: &[ChatMessage::user("hello")],
+                tools: Toolset::default(),
+                search: false,
+            };
+            let failed = engine.keyed_for_test(&account, "key", model).complete(
+                request,
+                &mut |_| {},
+                &unrecorded(),
+                &SessionScope::default().child(),
+            );
+            assert!(failed.is_err());
+            let sent = engine.block_on(peer.request()).body;
+            let sent: serde_json::Value = serde_json::from_str(&sent).unwrap();
+            assert_eq!(sent["cache_control"], mark, "{model}");
+            assert_eq!(sent["messages"][1]["content"], "hello");
+        }
     }
 }

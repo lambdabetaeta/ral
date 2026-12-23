@@ -17,7 +17,7 @@
 
 ## Cut seldom and big
 
-- The provider caches the longest unchanged prefix of the request, so an edit at message *k* rewrites everything from *k*. An eviction costs that rewrite and, on a Claude, the thoughts from *k* on, which it refuses behind a changed prefix ([[invariants/a-thought-is-sent-only-behind-its-own-prefix|a-thought-is-sent-only-behind-its-own-prefix]]).
+- The provider caches the longest unchanged prefix of the request, so an edit at message *k* rewrites everything from *k*. A Claude caches only where it is asked to: on Anthropic's own route at the system prompt and the last two messages, and behind OpenRouter by one mark on the whole request, which moves with its end and so leaves no shallower one to fall back on after an edit. An eviction costs that rewrite and, on a Claude, the thoughts from *k* on, which it refuses behind a changed prefix ([[invariants/a-thought-is-sent-only-behind-its-own-prefix|a-thought-is-sent-only-behind-its-own-prefix]]).
 - A forced eviction therefore takes one prefix, the older half of the context by bytes, and fires only when the context has grown into a reserve below the window. The newer half holds the work in hand, and keeping it cached is cheaper than reading it back.
 - A warning one reserve earlier names the cut the harness would make, so the model can evict under its own note first.
 

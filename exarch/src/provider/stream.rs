@@ -128,7 +128,7 @@ impl Provider {
         let metered = service.metered();
         let adapter = service.model_protocol.adapter_for_model(model);
         let tools = tool_defs(adapter, service.hosted_search, request);
-        let options = complete_options(engine.cache_key(), selected);
+        let options = complete_options(engine.cache_key(), service.routes, selected);
 
         engine.block_on(retry_with_backoff(
             cancel,
