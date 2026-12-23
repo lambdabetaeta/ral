@@ -1,7 +1,7 @@
 //! Where the protocol rests and what may follow: the sequencing automaton
 //! [`Context::step_transcript`](super::Context::step_transcript) runs, and the readings of it the agent asks for.
 
-use super::{Context, Role, checked_call_ids, turn_identity};
+use super::{Context, checked_call_ids};
 use crate::failure::{ContextFailure, ContextOperation, ContextState};
 use crate::record::{Locus, Recorded, Transcript};
 use genai::chat::ChatRole;
@@ -164,9 +164,7 @@ pub(super) fn transition(state: &State, record: &Recorded<Transcript>) -> Option
         Transcript::Import { .. } | Transcript::Rewound { .. } | Transcript::Cleared => {
             admits_new_turn(state).then(|| state.clone())
         }
-        Transcript::System { .. } | Transcript::Evicted(_) | Transcript::Inherited { .. } => {
-            Some(state.clone())
-        }
+        Transcript::System { .. } | Transcript::Evicted(_) => Some(state.clone()),
     }
 }
 
@@ -190,41 +188,4 @@ pub(super) fn resting(records: &[Recorded<Transcript>]) -> State {
     records.iter().fold(turn_start(records), |state, record| {
         transition(&state, record).expect("a resident turn holds only admitted records")
     })
-}
-
-/// The longest prefix of a valid turn that owes no tool result, the turn
-/// being opened by `opener` and its records in strictly increasing log order.
-pub(super) fn admissible_prefix(
-    records: &[Recorded<Transcript>],
-    opener: (u64, Role),
-) -> Option<usize> {
-    let mut state = turn_start(records);
-    let mut end = 0;
-    let mut previous = None;
-    for (index, record) in records.iter().enumerate() {
-        let belongs = match record.value() {
-            Transcript::UserPrompt { .. }
-            | Transcript::Import { .. }
-            | Transcript::AssistantMessage { .. } => {
-                index == 0 && turn_identity(record.value()) == Some(opener)
-            }
-            Transcript::Steering { .. } | Transcript::ToolResult(_) => index > 0,
-            Transcript::System { .. }
-            | Transcript::ToolDispatched { .. }
-            | Transcript::Evicted(_)
-            | Transcript::Rewound { .. }
-            | Transcript::Cleared
-            | Transcript::Inherited { .. } => false,
-        };
-        let seq = record.locus().seq();
-        if !belongs || previous.is_some_and(|prev| seq <= prev) {
-            return None;
-        }
-        previous = Some(seq);
-        state = transition(&state, record)?;
-        if admits_new_turn(&state) {
-            end = index + 1;
-        }
-    }
-    Some(end)
 }

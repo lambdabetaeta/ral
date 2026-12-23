@@ -179,7 +179,7 @@ impl AgentAddress {
 impl AgentMailbox {
     /// Write the birth of `child`, by this agent, and give it its desk, in one
     /// critical section: the owner's end of the newborn and its slice of the
-    /// line. `context` is this agent's, which a birth that inherits needs.
+    /// line.
     pub(crate) fn birth(
         &self,
         (name, child): (Name, Arc<AgentIdentity>),
@@ -187,7 +187,6 @@ impl AgentMailbox {
         kind: BirthKind,
         system: String,
         rows: Vec<Presentation>,
-        context: Option<&mut Context>,
     ) -> Result<(Self, Commit), Unavailable> {
         let birth = Birth {
             child: child.id,
@@ -204,7 +203,7 @@ impl AgentMailbox {
                 guard.in_hand(self.id(), command)?;
             }
             let born = guard
-                .append(Line::Decision(Decision::Birth(birth)), context, None)?
+                .append(Line::Decision(Decision::Birth(birth)), None, None)?
                 .commits
                 .into_iter()
                 .find(|commit| commit.agent() == child.id)

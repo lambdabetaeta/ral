@@ -1,17 +1,17 @@
 //! The transcript reader: locate the items a read or grep names under the
-//! session lock, then read turns back through their [`Pointer`]s with the
-//! lock gone — each record checked against its [`Locus`](crate::record::Locus) sum before it
+//! session lock, then read turns back from the run log with the
+//! lock gone — each record checked against its [`Locus`] sum before it
 //! is parsed.
 
 use super::table::Item;
 use super::{
-    Body, Context, ItemKind, Pointer, Span, Turn, chat_messages, not_recorded_refusal_turn,
+    Body, Context, ItemKind, Span, Turn, chat_messages, not_recorded_refusal_turn,
     resident_messages,
 };
 use crate::failure::{ContextFailure, RecordReadFailure};
 use crate::provider::tools::{COMMAND, RAL_TOOL};
 use crate::record::log::LocusReader;
-use crate::record::{AgentId, RECORD, Recorded, Role, Transcript, TurnKind};
+use crate::record::{AgentId, Locus, RECORD, Recorded, Role, Transcript, TurnKind};
 use genai::chat::{Binary, BinarySource, ChatMessage, ChatRole, ContentPart, CustomPart, ToolCall};
 use ral_core::data::datum::UnsignedInt;
 use ral_core::own::OwnDir;
@@ -110,7 +110,7 @@ pub enum TranscriptPart {
 /// back by.
 enum Source {
     Held(Vec<Transcript>),
-    Located(Pointer),
+    Located(AgentId, Vec<Locus>),
 }
 
 /// One turn as a transcript read places it: whose it was, and where its records
@@ -126,20 +126,15 @@ impl Placed {
     /// where they are held, or the address to read them back by.
     fn of(turn: &Turn) -> Self {
         let source = match &turn.body {
-            Body::Here {
-                records,
-                origin: None,
-            } => Source::Held(
+            Body::Here { records } => Source::Held(
                 records
                     .iter()
                     .map(|recorded| recorded.value().clone())
                     .collect(),
             ),
-            Body::Here {
-                origin: Some(at), ..
+            Body::Evicted { at, .. } | Body::Withdrawn { at } => {
+                Source::Located(turn.agent, at.clone())
             }
-            | Body::Evicted { at, .. }
-            | Body::Withdrawn { at } => Source::Located(at.clone()),
         };
         Self {
             id: turn.id,
@@ -167,11 +162,9 @@ fn material(
 ) -> Result<Vec<ChatMessage>, ContextFailure> {
     match &turn.source {
         Source::Held(records) => Ok(turn_messages(records)),
-        Source::Located(pointer) => read_pointer(open, run_dir, pointer)
+        Source::Located(agent, at) => read_located(open, run_dir, *agent, at)
             .map(|records| resident_messages(&records))
-            .map_err(|error| {
-                read_back_refusal(turn.id, pointer.source, &record_name(run_dir), error)
-            }),
+            .map_err(|error| read_back_refusal(turn.id, *agent, &record_name(run_dir), error)),
     }
 }
 
@@ -244,20 +237,17 @@ impl TranscriptSearch {
     }
 }
 
-fn read_pointer(
+fn read_located(
     open: &mut Option<LocusReader>,
     run_dir: &OwnDir,
-    pointer: &Pointer,
+    agent: AgentId,
+    at: &[Locus],
 ) -> Result<Vec<Recorded<Transcript>>, RecordReadFailure> {
     if open.is_none() {
         *open = Some(open_log(run_dir)?);
     }
     let reader = open.as_mut().expect("the pass owns an open reader");
-    pointer
-        .loci
-        .iter()
-        .map(|locus| reader.record(pointer.source, locus))
-        .collect()
+    at.iter().map(|locus| reader.record(agent, locus)).collect()
 }
 
 impl Context {
@@ -265,9 +255,8 @@ impl Context {
     /// each — addressed by its own `turn` field rather than by argument
     /// position.
     ///
-    /// What comes back is each turn's own material, wherever the lineage
-    /// keeps it: in the context, departed to this log's file, or first
-    /// recorded in an ancestor's.
+    /// What comes back is each turn's own material, from the context or from
+    /// the run log.
     ///
     /// Both halves in one call — [`Self::locate_read`] then
     /// [`TranscriptRead::turns`] — for a test; the enquiries keeps them apart so
@@ -297,7 +286,7 @@ impl Context {
                 .into_iter()
                 .filter_map(|id| self.turn(id).map(Placed::of))
                 .collect(),
-            run_dir: self.table.run_dir().clone(),
+            run_dir: self.run_dir.clone(),
         })
     }
 
@@ -384,7 +373,7 @@ impl Context {
             .collect();
         Ok(TranscriptSearch {
             items,
-            run_dir: self.table.run_dir().clone(),
+            run_dir: self.run_dir.clone(),
         })
     }
 }

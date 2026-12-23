@@ -661,7 +661,6 @@ impl<S: Default> Blocks<S> {
             | Transcript::Steering { .. }
             | Transcript::System { .. }
             | Transcript::Import { .. }
-            | Transcript::Inherited { .. }
             | Transcript::AssistantMessage { .. }
             | Transcript::ToolDispatched { .. }
             | Transcript::ToolResult(_) => Delta::Quiet,

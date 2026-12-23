@@ -5,8 +5,7 @@ use super::fleet::{Fleet, PreparedFleet};
 use super::nursery::Joined;
 use super::{Agent, Body, EngineState, engine::Engine};
 use crate::bus::{
-    AgentAddress, AgentLog, AgentMailbox, Hand, InheritanceSeeds, Name, Then, WORKER_PANIC_PREFIX,
-    panic_msg,
+    AgentAddress, AgentLog, AgentMailbox, Hand, Name, Then, WORKER_PANIC_PREFIX, panic_msg,
 };
 use crate::enquiry::{Selection, Start};
 use crate::failure::{AgentFailure, ExarchFailure};
@@ -220,7 +219,7 @@ pub(crate) fn helper(
     Start { spec, parent }: Start,
     rows: impl FnOnce(AgentId) -> Vec<Presentation>,
 ) -> Result<AgentAddress, BirthError> {
-    let (name, child, inheritance) = (|| {
+    let (name, child) = (|| {
         if actor.address().who().fuel == 0 {
             return Err(agent_failure(AgentFailure::NoFuel));
         }
@@ -233,19 +232,17 @@ pub(crate) fn helper(
             Selection::Inherit => body.client.clone(),
             Selection::Role(role) => fleet.launch.policy.roles.get(role).map_err(agent_failure)?,
         };
-        let inheritance = (spec.memory == Memory::Mnemon).then(|| body.log.prepare_inheritance());
         let origin = Origin::Child(parent);
         let child = prepare(fleet, Some(actor.address()), &name, provider, origin)?;
-        Ok((name, child, inheritance))
+        Ok((name, child))
     })()
     .map_err(BirthError::Refused)?;
-    let (inherited, seeds) = inheritance.unzip();
     let kind = BirthKind::Helper {
         task: spec.prompt,
-        inherited,
+        memory: spec.memory,
     };
     let rows = rows(child.who.id);
-    birth(fleet, actor, body, (name, child), kind, seeds, rows).map_err(|why| match why {
+    birth(fleet, actor, body, (name, child), kind, rows).map_err(|why| match why {
         BirthError::Refused(why) => BirthError::Refused(unavailable(&why)),
         BirthError::Committed { id, cause } => BirthError::Committed { id, cause },
     })
@@ -271,12 +268,9 @@ pub(super) fn human_child(
         Ok((name, child)) => {
             let id = name.id();
             let born = hand.take_by(|actor, command| {
-                let (kind, seeds) = match memory {
-                    Memory::Amnemon => (BirthKind::New { command }, None),
-                    Memory::Mnemon => {
-                        let (inherited, seeds) = body.log.prepare_inheritance();
-                        (BirthKind::Branch { command, inherited }, Some(seeds))
-                    }
+                let kind = match memory {
+                    Memory::Amnemon => BirthKind::New { command },
+                    Memory::Mnemon => BirthKind::Branch { command },
                 };
                 let (verb, called) = (kind.act(), &child.started.name);
                 let rows = vec![
@@ -292,7 +286,7 @@ pub(super) fn human_child(
                     }
                     .into(),
                 ];
-                birth(fleet, actor, body, (name, child), kind, seeds, rows)
+                birth(fleet, actor, body, (name, child), kind, rows)
             });
             match born {
                 Ok(_) => return Ok(()),
@@ -319,12 +313,11 @@ fn birth(
     body: &mut Body,
     (name, child): (Name, PreparedAgent),
     kind: BirthKind,
-    seeds: Option<InheritanceSeeds>,
     rows: Vec<Presentation>,
 ) -> Result<AgentAddress, BirthError<Unavailable>> {
     let id = child.who.id;
     let helper = child.who.parent().is_some();
-    let context = kind.inherited().map(|_| body.log.context_mut());
+    let memory = kind.memory();
     let (mailbox, commit) = actor
         .birth(
             (name, Arc::clone(&child.who)),
@@ -332,7 +325,6 @@ fn birth(
             kind,
             child.system.clone(),
             rows,
-            context,
         )
         .map_err(BirthError::Refused)?;
     let log = AgentLog::born(
@@ -340,7 +332,7 @@ fn birth(
         fleet.launch.run_dir(),
         &child.started,
         &commit,
-        seeds,
+        (memory == Memory::Mnemon).then(|| body.log.context()),
     );
     let (owner, thread) = child.into_owner(fleet.clone(), mailbox, log);
     let address = owner.agent().address().clone();

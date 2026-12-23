@@ -294,7 +294,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-writer-failure-cuts-the-run|a-writer-failure-cuts-the-run]] — The first writer failure is sticky and cuts the entire run without deciding a close or report.
 - [[invariants/a-lease-is-renewed-by-mention-alone|a-lease-is-renewed-by-mention-alone]] — A leased name is renewed only by appearing in a successfully compiled program or by being rebound; evaluation and enumeration renew nothing.
 - [[invariants/a-line-is-a-checked-decision-or-local-batch|a-line-is-a-checked-decision-or-local-batch]] — A line is a decision that keeps the run's laws against the state before it, or one agent's rows, which cannot spell a decision's effects.
-- [[invariants/an-agent-inherits-only-at-birth|an-agent-inherits-only-at-birth]] — Inheritance is the newborn's first transcript record and must equal the actor's complete linked context and evictions.
+- [[invariants/an-agent-inherits-only-at-birth|an-agent-inherits-only-at-birth]] — A child inherits its actor's context as it stood before the birth line, less a turn that owes results; nothing enters from another agent afterwards.
 - [[invariants/a-pin-reads-back-as-it-renders|a-pin-reads-back-as-it-renders]] — Reading a pin returns the canonical re-encoding of the stored card, never the authored value.
 - [[invariants/a-provider-key-never-reaches-a-child|a-provider-key-never-reaches-a-child]] — exarch reads each provider key once, while single-threaded, then unsets it and makes the process non-dumpable before any session runs.
 - [[invariants/a-redirect-is-the-models-own-io|a-redirect-is-the-models-own-io]] — Host builtins do their file I/O below the redirect frame, so a redirect observation always means model-written ral.

@@ -1,5 +1,5 @@
 use super::*;
-use crate::bus::{InheritanceSeeds, Publisher};
+use crate::bus::Publisher;
 use crate::provider::Usage;
 use crate::record::tests::{pending_post, sealed};
 use crate::record::{
@@ -609,15 +609,9 @@ impl Live {
     }
 
     /// Write `decision` through the log, then hold the agents it births.
-    /// `context` names the agent whose transcript the line needs; `seeds` are
-    /// the birth's inheritance.
-    fn decide(
-        &mut self,
-        decision: Decision,
-        context: Option<AgentId>,
-        seeds: Option<InheritanceSeeds>,
-    ) {
-        self.decide_by(AgentId::new(0), |_| Ok(decision), context, seeds);
+    /// `context` names the agent whose transcript the line needs.
+    fn decide(&mut self, decision: Decision, context: Option<AgentId>) {
+        self.decide_by(AgentId::new(0), |_| Ok(decision), context);
     }
 
     /// As [`Self::decide`], for a decision built from the state before it.
@@ -626,11 +620,18 @@ impl Live {
         agent: AgentId,
         build: impl FnOnce(&Pre<'_>) -> Result<Decision, Refusal>,
         context: Option<AgentId>,
-        mut seeds: Option<InheritanceSeeds>,
     ) {
         let context = match context {
             Some(id) => self.logs.get_mut(&id).map(AgentLog::context_mut),
             None => None,
+        };
+        let mut inherits_from = None;
+        let build = |pre: &Pre<'_>| {
+            let decision = build(pre)?;
+            if let Decision::Birth(birth) = &decision {
+                inherits_from = birth.inherits_from();
+            }
+            Ok(decision)
         };
         let written = self.run.write_built(agent, context, AT, build).unwrap();
         for commit in written.commits {
@@ -647,7 +648,7 @@ impl Live {
                     &self.dir,
                     started,
                     &commit,
-                    seeds.take(),
+                    inherits_from.map(|actor| self.logs[&actor].context()),
                 );
                 drop(self.logs.insert(agent, log));
             }
@@ -679,19 +680,18 @@ impl Live {
     }
 
     fn spawn(&mut self, parent: AgentId, child: AgentId) {
-        let (link, seeds) = self.logs[&parent].prepare_inheritance();
         let spawn = Decision::Birth(Birth {
             child,
             actor: parent,
             started: started_as("helper"),
             kind: BirthKind::Helper {
                 task: "task".into(),
-                inherited: Some(link),
+                memory: Memory::Mnemon,
             },
             system: String::new(),
             rows: vec![usage_row()],
         });
-        self.decide(spawn, Some(parent), Some(seeds));
+        self.decide(spawn, None);
     }
 }
 
@@ -725,31 +725,23 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
         text: "look at this".into(),
         rows: vec![usage_row()],
     };
-    live.decide(message, None, None);
+    live.decide(message, None);
 
     live.take_first(h1);
-    live.decide_by(
-        h1,
-        |pre| pre.pay(h1, Status::Stopped, "done".into()),
-        None,
-        None,
-    );
+    live.decide_by(h1, |pre| pre.pay(h1, Status::Stopped, "done".into()), None);
     live.decide_by(
         h1,
         |pre| pre.close(h1, None, Cause::Ended, "closed".into()),
-        None,
         None,
     );
     live.decide_by(
         h6,
         |pre| pre.close(h6, None, Cause::Ended, "closed".into()),
         None,
-        None,
     );
     live.decide_by(
         root,
         |pre| Ok(pre.dismiss(root, h2, vec![usage_row()])),
-        None,
         None,
     );
 
@@ -770,11 +762,10 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
             root,
             |pre| pre.fire(root, "cron", Some(next), "tick".into()),
             None,
-            None,
         );
     }
     let stage = Decision::Stage(NonEmpty::one((root, SeedKind::Prompt, "again".into())));
-    live.decide(stage, None, None);
+    live.decide(stage, None);
 
     let new = live.local(root, posted(LocalSender::Command(Verb::New { name: None })));
     let hatch = Decision::Birth(Birth {
@@ -785,36 +776,27 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
         system: "sys".into(),
         rows: Vec::new(),
     });
-    live.decide(hatch, None, None);
+    live.decide(hatch, None);
     let branch = live.local(
         root,
         posted(LocalSender::Command(Verb::Branch { name: None })),
     );
-    let (link, seeds) = live.logs[&root].prepare_inheritance();
     let hatch = Decision::Birth(Birth {
         child: r2,
         actor: root,
         started: started_as("branch"),
-        kind: BirthKind::Branch {
-            command: branch,
-            inherited: link,
-        },
+        kind: BirthKind::Branch { command: branch },
         system: "sys".into(),
         rows: vec![usage_row()],
     });
-    live.decide(hatch, Some(root), Some(seeds));
+    live.decide(hatch, None);
     let stage = Decision::Stage(NonEmpty {
         first: (r1, SeedKind::Continue, "carry on".into()),
         rest: vec![(r2, SeedKind::Prompt, "go".into())],
     });
-    live.decide(stage, None, None);
+    live.decide(stage, None);
     live.take_first(r2);
-    live.decide_by(
-        r2,
-        |pre| pre.pay(r2, Status::Stopped, "done".into()),
-        None,
-        None,
-    );
+    live.decide_by(r2, |pre| pre.pay(r2, Status::Stopped, "done".into()), None);
 
     live.take_first(h5);
     let reopen = |live: &mut Live, agent| {
@@ -830,21 +812,15 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
                 )
             },
             Some(agent),
-            None,
         );
     };
     reopen(&mut live, h5);
     reopen(&mut live, r1);
 
-    live.decide_by(
-        root,
-        |pre| pre.rebind(root, "rebound".into()),
-        Some(root),
-        None,
-    );
+    live.decide_by(root, |pre| pre.rebind(root, "rebound".into()), Some(root));
     live.spawn(root, h7);
     let command = live.local(root, posted(LocalSender::Command(Verb::Clear)));
-    live.decide_by(root, |pre| pre.clear(root, command), Some(root), None);
+    live.decide_by(root, |pre| pre.clear(root, command), Some(root));
     let seed = live.pending(root, |sender| matches!(sender, Sender::Seed(_)));
     live.decide_by(
         root,
@@ -858,7 +834,6 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
             )
         },
         Some(root),
-        None,
     );
 
     let tree = scanned(&live.dir);

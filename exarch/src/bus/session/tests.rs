@@ -8,9 +8,9 @@ use crate::record::context::{ItemKind, Location};
 use crate::record::inflight::UNRUN_TOOL_CALL;
 use crate::record::{
     Birth, BirthKind, BlockId, Cause, Control, Decision, Display, EditAuthority, Forensic, Life,
-    Lineage, LocalControl, LocalPost, LocalSender, Post, PostId, QuiesceReason, Record, Recorded,
-    Role, ScheduleOrigin, SeedKind, Selected, Sender, Spent, Status, ToolResult, Transcript,
-    TranscriptPart, TranscriptTurn, TurnKind, Verb, Verdict, Voice, commit_line,
+    Lineage, LocalControl, LocalPost, LocalSender, Memory, Post, PostId, QuiesceReason, Record,
+    Recorded, Role, ScheduleOrigin, SeedKind, Selected, Sender, Spent, Status, ToolResult,
+    Transcript, TranscriptPart, TranscriptTurn, TurnKind, Verb, Verdict, Voice, commit_line,
     recover::{Outcome, ResumeOptions, ValidatedTree, admit, plan, scan},
 };
 use genai::chat::{ContentPart, ToolCall};
@@ -242,7 +242,7 @@ fn records(log: &AgentLog) -> Vec<Record> {
         .collect()
 }
 
-/// A `mnemon` helper in the parent's run, opened with its witnessed link.
+/// A `mnemon` helper in the parent's run.
 fn mnemon(parent: &AgentLog, child_id: AgentId) -> AgentLog {
     fork_selected(parent, child_id, Selected::for_test("model"))
 }
@@ -253,14 +253,13 @@ fn fork_selected(parent: &AgentLog, child: AgentId, selected: Selected) -> Agent
         selected,
         grants: RecordedGrants::default(),
     };
-    let (link, seeds) = parent.prepare_inheritance();
     let spawn = Decision::Birth(Birth {
         child,
         actor: parent.id(),
         started: started.clone(),
         kind: BirthKind::Helper {
             task: "task".into(),
-            inherited: Some(link),
+            memory: Memory::Mnemon,
         },
         system: String::new(),
         rows: vec![
@@ -271,19 +270,13 @@ fn fork_selected(parent: &AgentLog, child: AgentId, selected: Selected) -> Agent
         ],
     });
     let run = parent.seam().run();
-    let mut actor = parent.context().clone();
-    let birth = run
-        .write(spawn, Some(&mut actor))
-        .unwrap()
-        .commits
-        .pop()
-        .unwrap();
+    let birth = run.write(spawn, None).unwrap().commits.pop().unwrap();
     AgentLog::born(
         run.emitter(child),
         parent.context().run_dir(),
         &started,
         &birth,
-        Some(seeds),
+        Some(parent.context()),
     )
 }
 

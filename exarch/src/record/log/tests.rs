@@ -214,7 +214,7 @@ fn locus_reading_checks_the_global_slot_agent_kind_and_both_seals() {
             },
             kind: BirthKind::Helper {
                 task: "task".into(),
-                inherited: None,
+                memory: crate::record::Memory::Amnemon,
             },
             system: "helper".into(),
             rows: vec![Presentation::Forensic(Forensic::Cancelled)],
@@ -413,7 +413,7 @@ fn helper(child: AgentId, actor: AgentId, rows: Vec<Presentation>) -> Decision {
         started: born(),
         kind: BirthKind::Helper {
             task: "task".into(),
-            inherited: None,
+            memory: crate::record::Memory::Amnemon,
         },
         system: "system".into(),
         rows,
@@ -618,10 +618,6 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
         rest: vec![seed(ROOT)],
     };
     let command = run.new;
-    let inherited = crate::record::Inherited {
-        turns: Vec::new(),
-        evictions: Vec::new(),
-    };
     let forbidden = [
         (
             Decision::Found {
@@ -654,7 +650,7 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
             "not the pending command",
         ),
         (
-            named("requested", BirthKind::Branch { command, inherited }),
+            named("requested", BirthKind::Branch { command }),
             "not the pending command",
         ),
         (

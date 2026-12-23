@@ -452,14 +452,14 @@ impl Replay {
         let writer = act.context_agent().and_then(|id| self.contexts.get(&id));
         let stepped = act.apply(&self.ledger.pre(at, writer))?;
         let newborn = act.newborn();
-        // A birth that needs its actor's transcript is one that inherits, and
-        // its seeds are that transcript as it stood before the line.
-        let seeds = newborn.and(writer).map(Context::fork_seeds);
         let commits = self.ledger.step(line.cursor(), line.records(), stepped);
         if let Some((id, started)) = newborn {
             let rows = commits.iter().filter(|commit| commit.agent() == id);
             let rows = rows.flat_map(Commit::records);
-            let context = Context::born(id, self.run_dir.clone(), rows, seeds)?;
+            // A birth shows its actor no transcript row, so this is the
+            // actor's context as it stood before the line.
+            let actor = act.inherits_from().map(|actor| &self.contexts[&actor]);
+            let context = Context::born(id, self.run_dir.clone(), rows, actor)?;
             let _ = self.contexts.insert(id, context);
             let head = Head {
                 started: started.clone(),
@@ -472,7 +472,7 @@ impl Replay {
             if newborn.is_none_or(|(born, _)| born != id)
                 && let Some(context) = self.contexts.get_mut(&id)
             {
-                fold_transcripts(context, commit.records(), None)?;
+                fold_transcripts(context, commit.records())?;
             }
             if commit.records().iter().any(|row| {
                 matches!(
@@ -700,7 +700,7 @@ impl Log {
         if let Some(context) = context {
             for row in transcripts {
                 context
-                    .step_transcript(row, None)
+                    .step_transcript(row)
                     .expect("the context admitted its rows");
             }
         }

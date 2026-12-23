@@ -35,10 +35,10 @@ pub(crate) use crate::failure::notice;
 pub use crate::failure::{Cause, Status};
 pub use crate::provider::Selected;
 pub use context::{
-    Eviction, GrepAnswer, GrepHit, ItemKind, Linked, Location, Pointer, Span, SpanRow,
-    TranscriptMessage, TranscriptPart, TranscriptTurn, TurnRow,
+    Eviction, GrepAnswer, GrepHit, ItemKind, Location, Span, SpanRow, TranscriptMessage,
+    TranscriptPart, TranscriptTurn,
 };
-pub(crate) use context::{Seeds, completion, fold_transcripts, quiesce_rows, transcript_witness};
+pub(crate) use context::{completion, fold_transcripts, quiesce_rows, transcript_witness};
 pub(crate) use control::{ControlState, Pins};
 pub use decision::Refusal;
 pub(crate) use decision::{Birth, BirthKind, Decision, Line, Pre};
@@ -116,7 +116,8 @@ impl From<u64> for JobId {
 }
 
 /// Whether a child starts blank or inherits its parent's conversation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Memory {
     Amnemon,
     Mnemon,
@@ -416,19 +417,6 @@ pub enum Transcript {
     Import {
         turn: u64,
         message: ChatMessage,
-    },
-    /// The link a `mnemon` child opens with: the parent's whole turn table,
-    /// each row carrying the address its transcript copy lies at, and its
-    /// evictions.
-    Inherited {
-        /// The parent's table at the fork, every row `kind: Inherited` and
-        /// `location` as the parent had it, beside where that turn was first
-        /// recorded.  The child's context, survey and index are the same
-        /// projections of it.
-        turns: Vec<context::Linked>,
-        /// The parent's evictions in creation order: a resident one is
-        /// rendered from its own record, so the link carries nothing rendered.
-        evictions: Vec<context::Eviction>,
     },
     /// The message's tool-call parts are the calls owed answers.
     AssistantMessage {
@@ -919,21 +907,6 @@ pub struct Resumed {
     pub bytes: u64,
 }
 
-/// What a `mnemon` child is forked with: its parent's turn table and evictions.
-///
-/// The table is turn by turn under the parent's own ids, each row carrying
-/// the address that makes it readable whoever recorded it first.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Inherited {
-    /// The parent's table at the fork, each row beside the address its
-    /// transcript copy lies at.
-    pub turns: Vec<Linked>,
-    /// The parent's evictions: the child folds them in, so its context is
-    /// the same projection the parent's was.
-    pub evictions: Vec<Eviction>,
-}
-
 /// The channel's other passenger: content that dies with the channel and
 /// never reaches the log.
 ///
@@ -1136,35 +1109,9 @@ impl fmt::Display for Sum {
     }
 }
 
-impl Serialize for Sum {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
-
-impl<'de> Deserialize<'de> for Sum {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        use serde::de::{Error as _, Unexpected};
-        let text = String::deserialize(deserializer)?;
-        let invalid =
-            || D::Error::invalid_value(Unexpected::Str(&text), &"16 lowercase hex digits");
-        if text.len() != 16
-            || !text
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        {
-            return Err(invalid());
-        }
-        u64::from_str_radix(&text, 16)
-            .map(Self)
-            .map_err(|_| invalid())
-    }
-}
-
 /// Where one record lives: its [`Seq`], and the byte range and [`Sum`] of
 /// its line, so a stale range fails rather than answering with a neighbour.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct Locus {
     seq: Seq,

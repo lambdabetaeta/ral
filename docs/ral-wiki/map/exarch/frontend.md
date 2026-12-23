@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 69977adfa
+generated_at_commit: 4c4ba29b6
 generated_at_date: 2026-12-23
 covers_paths: [exarch/src/bus.rs, exarch/src/bus/channel.rs, exarch/src/bus/channel/, exarch/src/bus/emitter.rs, exarch/src/bus/post.rs, exarch/src/bus/run.rs, exarch/src/bus/seam.rs, exarch/src/bus/seam/, exarch/src/bus/session.rs, exarch/src/bus/session/, exarch/src/bus/stream.rs, exarch/src/bus/stream/, exarch/src/bus/signal.rs, exarch/src/bus/sink.rs, exarch/src/bus/sink/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
 ---
@@ -15,7 +15,7 @@ The flow is [[internals/session-record|session-record]]; the decisions are [[dec
 - `bus.rs`: the agent/frontend boundary, inbound posts and outbound signals.
 - `bus/run.rs`: `Run`, one lock over the `Log`, the desks of the living ([[map/exarch/agent|agent]]) and their names, the cut roots and the certified cursor, with the root scope and the publisher beside it; `Guard::{append, decide, local, desk, cut}` and `Run::{certify, attach, with_admission, address, named, survey, exit_root, exit_run}`.
 - `bus/seam.rs`: `Emitter`, `Reader` and `Born`, the handles on the `Run`, fixed to one agent: `Emitter::{emit, commit, transcribe, attach, certify, with_admission}` and `Reader::{since, snapshot}`.
-- `bus/session.rs`: `AgentLog`, one agent's authoring handle and owner-local transcript fold: `prepare_inheritance`, `begin_tool_call`, `complete_tool_call`, `quiesce`; `Uncommitted`.
+- `bus/session.rs`: `AgentLog`, one agent's authoring handle and owner-local transcript fold: `born`, `begin_tool_call`, `complete_tool_call`, `quiesce`; `Uncommitted`.
 - `bus/stream.rs`: `Stream`, the prose and reasoning deltas cut into records.
 - `bus/signal.rs`: `Signal::{Commit, Born, Transient}`; a commit carries one line's attached agent slices.
 - `bus/sink.rs`: `Sink::accept` routes the feed to `commit` (one agent slice, by default stepping `fact`), `born` and `transient`.
@@ -32,7 +32,7 @@ The flow is [[internals/session-record|session-record]]; the decisions are [[dec
 - `record/forest.rs`: `Forest`, `Node` and `Forest::subtree`, the run's lineage and ID allocation.
 - `record/control.rs`: `ControlState::{open, step_local}`; `record/{mail,schedules,model}.rs` hold its `Mail`, `Schedules` and `Model`, and `control.rs` its `Pins`.
 - `record/recover.rs`: `scan`, `ValidatedTree`, `admit`, `plan` and `Recovery::commit` ([[internals/resume|resume]]).
-- `record/context.rs` and `record/context/`: `Context`, transcript stepping and read-back through `Pointer` ([[internals/context-fold|context-fold]]).
+- `record/context.rs` and `record/context/`: `Context`, transcript stepping and read-back by loci ([[internals/context-fold|context-fold]]).
 - `record/inflight.rs`: `evidence`, `act_line` and `WITNESS_LIMIT` (40 observation or change rows).
 - `record/view.rs`: `Blocks`, `BlockKind`, `Delta` and `BLOCKS_WINDOW` (10,000 blocks). `record/fault.rs`: provider failure readouts. `record/non_empty.rs`: `NonEmpty`.
 

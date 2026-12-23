@@ -173,12 +173,12 @@ pub(crate) fn test_agent(
         .into(),
     ];
     let birth = |actor: &AgentMailbox, kind| {
-        actor.birth((reserved, who), started, kind, String::new(), rows, None)
+        actor.birth((reserved, who), started, kind, String::new(), rows)
     };
     let (mailbox, commit) = if let Some(parent) = parent {
         let kind = BirthKind::Helper {
             task: "task".into(),
-            inherited: None,
+            memory: Memory::Amnemon,
         };
         birth(parent, kind)
     } else {
@@ -539,7 +539,6 @@ pub(crate) fn human_child(
         .make(recipe.fresh(RecordedGrants::default(), true))
         .map_err(|why| ral_core::error::Error::from(why).plain())?;
     let actor = session.address().clone();
-    let inheritance = (memory == Memory::Mnemon).then(|| session.body.log.prepare_inheritance());
     let post = actor
         .command(crate::bus::Command::Read(crate::bus::Read::Hatch {
             memory,
@@ -549,19 +548,13 @@ pub(crate) fn human_child(
     let mut hand = session.mailbox.drain();
     assert!(matches!(hand.front(), Some(Unit::Command(id, _)) if *id == post));
     let owner = prepare_fixture(&fleet, name, engine, None, session.body.client.clone())?;
-    let (kind, seeds) = match inheritance {
-        None => (BirthKind::New { command: post }, None),
-        Some((inherited, seeds)) => {
-            let kind = BirthKind::Branch {
-                command: post,
-                inherited,
-            };
-            (kind, Some(seeds))
-        }
-    };
     hand.take_by(|actor, _| {
-        let context = session.body.log.context_mut();
-        bind_fixture(&fleet, (actor, context), owner, kind, seeds)
+        let kind = match memory {
+            Memory::Amnemon => BirthKind::New { command: post },
+            Memory::Mnemon => BirthKind::Branch { command: post },
+        };
+        let context = session.body.log.context();
+        bind_fixture(&fleet, (actor, context), owner, kind)
     })
     .map_err(|why| why.to_string())
 }
@@ -600,25 +593,19 @@ fn drive_birth(
         Some(actor.address()),
         parent.body.client.clone(),
     )?;
-    let (inherited, seeds) = (memory == Memory::Mnemon)
-        .then(|| parent.body.log.prepare_inheritance())
-        .unzip();
     let kind = BirthKind::Helper {
         task: "task".into(),
-        inherited,
+        memory,
     };
-    // A birth only reads its actor's context, so a copy serves.
-    let mut context = parent.body.log.context().clone();
-    bind_fixture(&parent.fleet, (actor, &mut context), child, kind, seeds)
-        .map_err(|why| why.to_string())
+    let context = parent.body.log.context();
+    bind_fixture(&parent.fleet, (actor, context), child, kind).map_err(|why| why.to_string())
 }
 
 fn bind_fixture(
     fleet: &Arc<Fleet>,
-    (actor, context): (&AgentMailbox, &mut crate::record::context::Context),
+    (actor, context): (&AgentMailbox, &crate::record::context::Context),
     (name, prepared): (Name, PreparedAgent),
     kind: BirthKind,
-    seeds: Option<crate::bus::InheritanceSeeds>,
 ) -> Result<Agent, crate::record::Unavailable> {
     let rows = vec![
         Forensic::SystemNote {
@@ -626,21 +613,20 @@ fn bind_fixture(
         }
         .into(),
     ];
-    let context = kind.inherited().map(|_| context);
+    let memory = kind.memory();
     let (mailbox, commit) = actor.birth(
         (name, Arc::clone(&prepared.who)),
         prepared.started.clone(),
         kind,
         prepared.system.clone(),
         rows,
-        context,
     )?;
     let log = AgentLog::born(
         mailbox.emitter(),
         fleet.launch.run_dir(),
         &prepared.started,
         &commit,
-        seeds,
+        (memory == Memory::Mnemon).then_some(context),
     );
     let (pending, thread) = prepared.into_owner(fleet.clone(), mailbox, log);
     let (mut owner, engine) = pending.unlaunched();

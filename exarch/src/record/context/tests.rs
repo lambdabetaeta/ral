@@ -1,4 +1,3 @@
-use super::table::holder;
 use super::*;
 use crate::failure::{ContextFailure, WithdrawalEvidence};
 use crate::record::{AgentId, Refusal, Seq, ToolResult, Voice, fixture_dir};
@@ -8,13 +7,13 @@ use crate::record::{AgentId, Refusal, Seq, ToolResult, Voice, fixture_dir};
 fn here(id: u64, role: Role, label: &str, bytes: usize) -> Turn {
     Turn {
         id,
+        agent: AgentId::new(0),
         role,
         kind: TurnKind::Own,
         label: label.to_string(),
         bytes,
         body: Body::Here {
             records: Vec::new(),
-            origin: None,
         },
         moved: false,
     }
@@ -43,7 +42,6 @@ fn material_here(id: u64, role: Role, bytes: usize) -> Turn {
                 0,
                 record,
             )],
-            origin: None,
         },
         ..here(id, role, "", bytes)
     }
@@ -53,10 +51,7 @@ fn material_here(id: u64, role: Role, bytes: usize) -> Turn {
 fn there(id: u64, holder: Span, role: Role, label: &str, bytes: usize) -> Turn {
     Turn {
         body: Body::Evicted {
-            at: Pointer {
-                source: AgentId::new(0),
-                loci: Vec::new(),
-            },
+            at: Vec::new(),
             under: holder,
         },
         ..here(id, role, label, bytes)
@@ -65,7 +60,8 @@ fn there(id: u64, holder: Span, role: Role, label: &str, bytes: usize) -> Turn {
 
 fn context(turns: Vec<Turn>, evictions: Vec<Eviction>) -> Context {
     Context {
-        table: Table::seeded(AgentId::new(0), fixture_dir(), turns, evictions),
+        last: turns.last().map_or(0, |turn| turn.id),
+        table: Table::seeded(turns, evictions),
         ..Context::new(AgentId::new(0), fixture_dir())
     }
 }
@@ -100,10 +96,12 @@ fn under(from: u64, to: u64) -> Location {
 fn step(context: &mut Context, protocol: Transcript) -> Result<(), Refusal> {
     let seq = Seq::new(context.log_len() as u64 + 1, 0);
     context
-        .step_transcript(
-            Recorded::new(AgentId::new(0), Locus::placeholder(seq), 0, protocol),
-            None,
-        )
+        .step_transcript(Recorded::new(
+            AgentId::new(0),
+            Locus::placeholder(seq),
+            0,
+            protocol,
+        ))
         .map_err(|reason| Refusal::at(seq, reason))
 }
 
@@ -294,10 +292,6 @@ fn a_larger_run_nests_the_eviction() {
         panic!("two evictions, two evictions")
     };
     assert!(inner.span.within(outer.span), "the evictions are laminar");
-    assert_eq!(
-        holder(Span::single(3), evictions.iter().map(|r| r.span)),
-        Some(span(3, 4))
-    );
     assert_eq!(
         index(&context),
         [
@@ -583,33 +577,6 @@ fn an_import_must_be_fresh() {
     )
     .expect("a fresh import");
     assert_eq!(context.current_turn(), Some(3));
-}
-
-#[test]
-fn the_read_free_live_fold_rejects_inheritance_without_touching_an_ancestor() {
-    let mut context = Context::new(AgentId::new(0), fixture_dir());
-    let protocol = Transcript::Inherited {
-        turns: vec![Linked {
-            row: TurnRow {
-                id: 1,
-                role: Role::User,
-                kind: TurnKind::Inherited,
-                label: "ancestor".into(),
-                bytes: 10,
-                location: Location::Resident,
-            },
-            at: Pointer {
-                source: AgentId::new(u64::MAX),
-                loci: vec![Locus::placeholder(Seq::new(1, 0))],
-            },
-        }],
-        evictions: Vec::new(),
-    };
-    let failure = step(&mut context, protocol).unwrap_err();
-    assert!(failure.reason.contains("witnessed birth"));
-    assert_eq!(context.log_len(), 0);
-    assert_eq!(context.transcript_index(), Vec::<SpanRow>::new());
-    assert_eq!(context.state, State::ReadyForUser);
 }
 
 #[test]

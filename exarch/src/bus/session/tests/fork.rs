@@ -1,76 +1,8 @@
 use super::*;
-use crate::record::tests::assert_sealed_refusal;
-use crate::record::{Eviction, Line};
-use ral_core::path::Visibility;
-
-/// A birth of `child` from `parent`, inheriting `inherited`.
-fn spawn(parent: &AgentLog, child: AgentId, inherited: Inherited) -> Decision {
-    Decision::Birth(Birth {
-        child,
-        actor: parent.id(),
-        started: Started {
-            name: "forger".into(),
-            selected: Selected::for_test("model"),
-            grants: RecordedGrants::default(),
-        },
-        kind: BirthKind::Helper {
-            task: "task".into(),
-            inherited: Some(inherited),
-        },
-        system: String::new(),
-        rows: Vec::new(),
-    })
-}
-
-/// A run extended by a birth that inherits anything but its actor's own linked
-/// rows is refused.
-fn refuses_at_scan(parent: &AgentLog, inherited: Inherited) {
-    let image = fixture_dir("refused-link");
-    let record = parent.context().run_dir().read(RECORD).unwrap();
-    drop(image.publish(RECORD, &record, Visibility::Private).unwrap());
-    let line = Line::Decision(spawn(parent, AgentId::new(9), inherited));
-    assert_sealed_refusal(&image, &line, "exact snapshot");
-}
 
 fn read_openings(log: &AgentLog, turns: &[u64]) -> Vec<String> {
     let read = log.context().read_transcript(turns).unwrap();
     openings(&read).into_iter().map(Into::into).collect()
-}
-
-/// A seed cuts in front of a call that owes its result, whatever edit followed
-/// it; a read of that turn goes to its origin and answers the whole of it.
-#[test]
-fn a_seed_never_owes_a_tool_result_and_its_turn_reads_back_from_its_origin() {
-    let mut parent = fresh_root();
-    complete_round(&mut parent, "one", "one");
-    parent
-        .append_user("two".into(), None, Voice::Human, None)
-        .unwrap();
-    parent
-        .append_assistant(assistant_with_tool("call-1"), None, None)
-        .unwrap();
-    parent
-        .evict(span(1, 2), None, EditAuthority::Model)
-        .unwrap();
-
-    let mut child = mnemon(&parent, AgentId::new(1));
-    let seeded = child.context().rendered();
-    let last = seeded.last().unwrap();
-    assert_eq!(last.content.first_text(), Some("two"), "{seeded:?}");
-    let read = |child: &AgentLog| child.context().read_transcript(&[3, 4]).unwrap();
-    let whole = read(&child);
-    assert!(
-        whole
-            .iter()
-            .flat_map(|turn| &turn.messages)
-            .flat_map(|message| &message.parts)
-            .any(|part| matches!(part, TranscriptPart::Program { source, .. } if source == "pwd"))
-    );
-    complete_round(&mut child, "the child's own", "answer");
-    child
-        .evict(span(1, 4), None, EditAuthority::Harness)
-        .unwrap();
-    assert_eq!(format!("{:?}", read(&child)), format!("{whole:?}"));
 }
 
 #[test]
@@ -93,9 +25,14 @@ fn a_fork_drops_partial_batches_and_keeps_complete_results_in_order() {
         assert_eq!(fork.context().history_bytes(), prompt_bytes);
         assert_eq!(fork.context().pending_calls().next(), None);
         assert_eq!(
-            fork.context().linked()[1].at,
-            parent.context().linked()[1].at
+            fork.context().read_transcript(&[2]).unwrap_err(),
+            ContextFailure::TurnNotRecorded {
+                turn: 2u64.into(),
+                reach: Some(1u64.into()),
+            }
         );
+        assert_eq!(fork.context().next_id(), 3);
+        assert_same_context(fork.context(), &read_context(fork), "born mid-batch");
     }
 
     for id in ["c", "b"] {
@@ -113,13 +50,6 @@ fn a_fork_drops_partial_batches_and_keeps_complete_results_in_order() {
         child.context().history_bytes(),
         parent.context().history_bytes()
     );
-    assert_eq!(
-        child.context().linked()[1].at,
-        parent.context().linked()[1].at
-    );
-    let (mut swapped, _) = parent.prepare_inheritance();
-    swapped.turns[1].at.loci.swap(2, 3);
-    refuses_at_scan(&parent, swapped);
 }
 
 /// The lineage is one address space: what the parent evicted before the
@@ -147,8 +77,8 @@ fn a_mnemon_child_reads_an_ancestors_evicted_turns_and_mints_ids_above_it() {
         1,
         "the actor's row retains global slot zero"
     );
-    let [task, inherited, system] = head.records().rest.as_slice() else {
-        panic!("inheritance and system follow the head");
+    let [task, system] = head.records().rest.as_slice() else {
+        panic!("the task and the system prompt follow the head");
     };
     assert!(matches!(
         head.records().first.value(),
@@ -158,11 +88,6 @@ fn a_mnemon_child_reads_an_ancestors_evicted_turns_and_mints_ids_above_it() {
     assert!(
         matches!(task.value(), Record::Control(Control::Posted(Post { sender: Sender::Agent { from }, .. })) if *from == parent.id())
     );
-    assert!(matches!(
-        inherited.value(),
-        Record::Transcript(Transcript::Inherited { turns, evictions })
-            if turns.iter().map(|link| link.row.id).eq(1..=8) && *evictions == parent.context().evictions()
-    ));
     assert!(
         matches!(system.value(), Record::Transcript(Transcript::System { text }) if text.is_empty())
     );
@@ -171,8 +96,17 @@ fn a_mnemon_child_reads_an_ancestors_evicted_turns_and_mints_ids_above_it() {
         [(1, 6), (7, 7), (8, 8)],
         "the parent's eviction and surviving turns cross under the parent's own ids"
     );
+    let in_context = child.context().read_transcript(&[7, 8]).unwrap();
     complete_round(&mut child, "the child's own", "answer");
     assert_eq!(child.context().current_prompt(), Some(9));
+    child
+        .evict(span(7, 8), None, EditAuthority::Harness)
+        .unwrap();
+    assert_eq!(
+        format!("{:?}", child.context().read_transcript(&[7, 8]).unwrap()),
+        format!("{in_context:?}"),
+        "an inherited turn reads the same from memory and from the file"
+    );
 
     let read = child
         .context()
@@ -284,58 +218,7 @@ fn an_inherited_table_keeps_evictions() {
     );
 }
 
-#[test]
-fn live_and_scan_refuse_forged_inheritance_of_departed_turns() {
-    let forgeries: [fn(&mut Inherited); 3] = [
-        |link| {
-            link.evictions.push(Eviction {
-                span: span(4, 6),
-                note: Some("forged eviction".into()),
-                by: EditAuthority::Model,
-            });
-        },
-        |link| link.turns[2].row.location = under(2, 5),
-        |link| {
-            link.turns
-                .retain(|row| row.row.location != Location::Withdrawn);
-        },
-    ];
-    for forge in forgeries {
-        let mut parent = fresh_root();
-        for prompt in ["one", "two", "three", "four"] {
-            complete_round(&mut parent, prompt, prompt);
-        }
-        for (from, to) in [(3, 4), (2, 5)] {
-            parent
-                .evict(span(from, to), None, EditAuthority::Model)
-                .unwrap();
-        }
-        parent.rewind(7).unwrap();
-        let (actor, _) = parent.prepare_inheritance();
-        assert_eq!(actor.turns[2].row.location, under(3, 4));
-        assert_eq!(actor.turns[6].row.location, Location::Withdrawn);
-        let mut forged = actor.clone();
-        forge(&mut forged);
-        assert_ne!(actor, forged);
-        refuses_at_scan(&parent, forged.clone());
-
-        let child = AgentId::new(1);
-        let dir = parent.context().run_dir();
-        let before = dir.read(RECORD).unwrap();
-        let run = parent.seam().run();
-        let mut context = parent.context().clone();
-        assert!(matches!(
-            run.write(spawn(&parent, child, forged), Some(&mut context)),
-            Err(Unavailable::Ended)
-        ));
-        assert_eq!(dir.read(RECORD).unwrap(), before);
-        assert!(run.last(child).is_err());
-        let fault = parent.seam().fault().unwrap();
-        assert!(matches!(fault.cause(), Cause::Refused(_)));
-    }
-}
-
-/// A pointer whose file will not answer refuses the turn behind it by
+/// A departed turn whose file will not answer refuses the turn behind it by
 /// path and by the fault the read actually met — a line that will not
 /// read back, or a file that will not open — and never by calling an
 /// turn the lineage recorded unrecorded. Nothing remembers the
@@ -344,6 +227,9 @@ fn live_and_scan_refuse_forged_inheritance_of_departed_turns() {
 fn a_broken_ancestry_link_is_refused_by_path_and_fault() {
     let mut parent = fresh_root();
     complete_round(&mut parent, "first", "first");
+    parent
+        .evict(span(1, 2), None, EditAuthority::Harness)
+        .unwrap();
     let child = mnemon(&parent, AgentId::new(1));
     let path = record_path(&parent);
     let bytes = fs::read_to_string(&path).unwrap().replace("first", "other");
@@ -355,16 +241,17 @@ fn a_broken_ancestry_link_is_refused_by_path_and_fault() {
     );
 }
 
-/// A pointer names its session by id and is read back against the run's
-/// `sessions/` directory, so a run moved whole still resumes and its inherited
-/// turns still read back. What resumes is a root that inherited, as `/branch`
-/// makes one: a fork's child is no root, and refuses.
+/// A departed turn is read back from the run directory, so a run moved whole
+/// still resumes and its inherited turns still read back.
 #[test]
 fn a_moved_run_resumes_and_reads_its_inherited_turns_back() {
     let owner = fixture_dir("movable");
     let run = owner.create_dir("original").unwrap();
     let mut parent = founding(&run, "", RecordedGrants::default());
     complete_round(&mut parent, "one", "answer one");
+    parent
+        .evict(span(1, 2), None, EditAuthority::Harness)
+        .unwrap();
     let child = mnemon(&parent, AgentId::new(1));
     let id = child.id();
     drop((child, parent, run));
@@ -420,6 +307,9 @@ fn grep_walks_ancestors_freed_and_resident_turns_in_order() {
 fn an_unnarrowed_grep_refuses_unreadable_inherited_evidence() {
     let mut parent = fresh_root();
     complete_round(&mut parent, "the parser is broken", "I will fix the parser");
+    parent
+        .evict(span(1, 2), None, EditAuthority::Harness)
+        .unwrap();
     let source = record_path(&parent);
     let mut child = mnemon(&parent, AgentId::new(1));
     complete_round(&mut child, "the tests pass", "good");
@@ -434,4 +324,19 @@ fn an_unnarrowed_grep_refuses_unreadable_inherited_evidence() {
             if turn == 1u64.into() && record == ral_core::text::quote_native(source.as_os_str()))
         );
     }
+}
+
+/// A birth records that its child inherits, not what.
+#[test]
+fn a_birth_line_does_not_grow_with_the_parents_turns() {
+    let size = |exchanges| {
+        let mut parent = fresh_root();
+        for _ in 0..exchanges {
+            complete_round(&mut parent, "prompt", "answer");
+        }
+        let child = mnemon(&parent, AgentId::new(1));
+        let bytes = commits(child.seam())[0].records().first.locus().bytes();
+        bytes.end - bytes.start
+    };
+    assert_eq!(size(1), size(30));
 }

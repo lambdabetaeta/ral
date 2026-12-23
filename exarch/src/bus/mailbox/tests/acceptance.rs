@@ -115,7 +115,7 @@ fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
         .take_by(|owner, command| {
             let kind = BirthKind::New { command };
             let called = started("second");
-            owner.birth((name, who), called, kind, "system".into(), Vec::new(), None)
+            owner.birth((name, who), called, kind, "system".into(), Vec::new())
         })
         .unwrap();
     drop(hand);
@@ -209,7 +209,7 @@ fn newborn(parent: &AgentMailbox) -> AgentMailbox {
     let who = identity(id, "newborn", home, answers);
     let kind = BirthKind::Helper {
         task: "task".into(),
-        inherited: None,
+        memory: crate::record::Memory::Amnemon,
     };
     let name = run.hold_name(id, &who.name);
     let (child, _) = parent
@@ -219,7 +219,6 @@ fn newborn(parent: &AgentMailbox) -> AgentMailbox {
             kind,
             "system".into(),
             Vec::new(),
-            None,
         )
         .unwrap();
     child

@@ -9,7 +9,6 @@ use crate::failure::{
     RecordingFailure, RefreshFailure, RefreshOutcome, RefreshTokenField, ServiceFailure,
 };
 use crate::provider::{CutShort, Limit, ProviderError, Refusal, Tuning, Usage, Via};
-use crate::record::context::Linked;
 use crate::record::tests::{DEEP, on_a_tiny_stack};
 use crate::record::*;
 use genai::ModelIden;
@@ -506,27 +505,6 @@ fn every_decision_reads_back() {
         selected: Selected::for_test("m"),
         grants: RecordedGrants::seal(ral_core::authority::policy::GrantStack::root()),
     };
-    let inherited = Inherited {
-        turns: vec![Linked {
-            row: TurnRow {
-                id: u64::MAX,
-                role: Role::Assistant,
-                kind: TurnKind::Inherited,
-                label: "turn".into(),
-                bytes: 1,
-                location: Location::Resident,
-            },
-            at: Pointer {
-                source: id(0),
-                loci: vec![Locus::placeholder(Seq::new(u64::MAX, 2))],
-            },
-        }],
-        evictions: vec![Eviction {
-            span: Span::single(1),
-            note: None,
-            by: EditAuthority::Harness,
-        }],
-    };
     let row = || vec![Presentation::Forensic(Forensic::Cancelled)];
     let report = || Some((id(0), "report".to_owned()));
     let birth = |kind| {
@@ -554,13 +532,10 @@ fn every_decision_reads_back() {
         },
         birth(BirthKind::Helper {
             task: "task".into(),
-            inherited: None,
+            memory: Memory::Mnemon,
         }),
         birth(BirthKind::New { command: PostId(2) }),
-        birth(BirthKind::Branch {
-            command: PostId(2),
-            inherited,
-        }),
+        birth(BirthKind::Branch { command: PostId(2) }),
         Decision::Message {
             actor: id(1),
             target: id(0),
@@ -644,12 +619,6 @@ fn a_refused_line_names_the_path_and_the_rule() {
     let present = |row: &str| local(&format!(r#"{{"authored":{{"present":{row}}}}}"#));
     let forensic = |row: &str| present(&format!(r#"{{"forensic":{row}}}"#));
     let mark = |mark: &str| present(&format!(r#"{{"display":{{"card":{{"card":[{mark}]}}}}}}"#));
-    let pointer = |pointer: &str| {
-        decision(&format!(
-            r#"{{"birth":{{"child":1,"kind":{{"branch":{{"command":1,"inherited":{{"turns":[{{"at":{pointer}}}]}}}}}}}}}}"#
-        ))
-    };
-    let locus = |locus: &str| pointer(&format!(r#"{{"source":0,"loci":[{locus}]}}"#));
     let custom = |data: &str| {
         transcript(&format!(
             r#"{{"assistant_message":{{"turn":1,"message":{{"role":"Assistant","parts":[{{"custom":{{"data":{data}}}}}]}}}}}}"#
@@ -659,12 +628,6 @@ fn a_refused_line_names_the_path_and_the_rule() {
         (
             transcript(r#"{"evicted":{"span":{"from":2,"to":1},"by":"model"}}"#),
             r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "transcript": tag "evicted": field "span": turn span starts at 2 after its end 1"#,
-        ),
-        (
-            locus(
-                r#"{"seq":{"commit":1,"index":0},"bytes":{"start":0,"end":1},"sum":"ABCDEF0000000000"}"#,
-            ),
-            r#"field "line": tag "decision": tag "birth": field "kind": tag "branch": field "inherited": field "turns": element 0: field "at": field "loci": element 0: field "sum": expected 16 lowercase hex digits, got another string"#,
         ),
         (
             forensic(r#"{"turn_started":{"turn":1,"tuning":{},"via":["a","a"]}}"#),
@@ -703,14 +666,6 @@ fn a_refused_line_names_the_path_and_the_rule() {
         (
             decision(r#"{"clear":{"other":0}}"#),
             r#"field "line": tag "decision": tag "clear": unknown field "other"; expected "owner", "command", "closed", "withdrawn" (did you mean "owner"?)"#,
-        ),
-        (
-            locus(r#"{"other":0}"#),
-            r#"field "line": tag "decision": tag "birth": field "kind": tag "branch": field "inherited": field "turns": element 0: field "at": field "loci": element 0: unknown field "other"; expected "seq", "bytes", "sum""#,
-        ),
-        (
-            pointer(r#"{"other":0}"#),
-            r#"field "line": tag "decision": tag "birth": field "kind": tag "branch": field "inherited": field "turns": element 0: field "at": unknown field "other"; expected "source", "loci""#,
         ),
         (
             mark(r#"{"diff":{"path":"p","diff":{"hunks":[{"other":0}]}}}"#),

@@ -189,7 +189,7 @@ fn evidence_uses_the_birth_on_its_line_and_ignores_sibling_rows() {
         },
         kind: BirthKind::Helper {
             task: "task".into(),
-            inherited: None,
+            memory: crate::record::Memory::Amnemon,
         },
         system: "system".into(),
         rows: vec![desk(EnquiryAction::Spawn, "newborn", false)],

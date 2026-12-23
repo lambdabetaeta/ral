@@ -4,10 +4,10 @@
 //!
 //! One structure, one fold, everything else a projection. [`Context`] holds
 //! every turn the lineage has recorded: a turn is either *here* — its records
-//! in memory — or *there* — a [`Pointer`] to the file and byte ranges that
-//! hold them. Each eviction leaves an [`Eviction`] standing for the span it
-//! took. The context sent to the provider, the survey, the transcript index
-//! and the eviction plan are all pure functions of it.
+//! in memory — or *there* — the byte ranges of the run log that hold them. Each
+//! eviction leaves an [`Eviction`] standing for the span it took. The context
+//! sent to the provider, the survey, the transcript index and the eviction plan
+//! are all pure functions of it.
 //!
 //! [`Control`](super::Control), [`Display`](super::Display) and [`Forensic`](super::Forensic) pass
 //! through untouched: this fold projects the protocol subsequence alone.
@@ -16,8 +16,6 @@
 //! context, by eviction or by withdrawal, keeps the address its records were
 //! measured at, and `read_at` reads them back through it one record at a time.
 //! Rows are never removed, so ids stay monotone down the lineage.
-//!
-//! [`Transcript::Inherited`] links previously witnessed ranges of the run log.
 
 mod fold;
 mod render;
@@ -42,8 +40,6 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use table::{Item, Table};
 
-pub(crate) type Seeds = Vec<Vec<Recorded<Transcript>>>;
-
 /// `` exarch-context `survey ``'s answer: one row per frontier item, beside
 /// the truth about what is sent.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -59,7 +55,13 @@ pub struct ContextSurvey {
 /// Invariant: the frontier opens with a user-role item.
 #[derive(Clone)]
 pub struct Context {
+    agent: AgentId,
+    /// Reading a range of the `record.jsonl` still being appended to is safe: a
+    /// [`Locus`] exists only once its whole record is written.
+    run_dir: OwnDir,
     table: Table,
+    /// The highest turn id given out, one left behind at a birth included.
+    last: u64,
     state: State,
     /// The prompt every request goes out under; empty until the first
     /// [`Transcript::System`].
@@ -79,6 +81,8 @@ pub struct Context {
 #[derive(Clone)]
 struct Turn {
     id: u64,
+    /// The agent that recorded it.
+    agent: AgentId,
     role: Role,
     kind: TurnKind,
     /// The turn's opening line, clipped to [`OPENING_CHARS`] as it opens.
@@ -93,20 +97,17 @@ struct Turn {
 /// Where one turn's records are.
 #[derive(Clone)]
 enum Body {
-    /// In the context. `origin` is `Some` for a turn first recorded in an
-    /// ancestor's file: `records` are the admissible prefix read back from it,
-    /// which the model is sent; the transcript's copy is at `origin`.
+    /// In the context.
     Here {
         records: Vec<Recorded<Transcript>>,
-        origin: Option<Pointer>,
     },
     /// The smallest eviction covering this turn, for good (laminarity).
     Evicted {
-        at: Pointer,
+        at: Vec<Locus>,
         under: Span,
     },
     Withdrawn {
-        at: Pointer,
+        at: Vec<Locus>,
     },
 }
 
@@ -120,14 +121,6 @@ pub struct Eviction {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     pub by: EditAuthority,
-}
-
-/// The source agent and whole-line loci of a turn's records.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Pointer {
-    pub source: AgentId,
-    pub loci: Vec<Locus>,
 }
 
 /// What an item is: a turn of some provenance, or an eviction.
@@ -161,18 +154,6 @@ pub struct SpanRow {
     pub location: Location,
 }
 
-/// One turn as a link carries it, `location` kept for the check that admits the link.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TurnRow {
-    pub id: u64,
-    pub role: Role,
-    pub kind: TurnKind,
-    pub label: String,
-    pub bytes: usize,
-    pub location: Location,
-}
-
 /// Whether an item is in the context, and what holds it if not: kept on the
 /// item, stamped as it departs, and never derived.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,15 +176,6 @@ impl Location {
             Self::Withdrawn => "withdrawn",
         }
     }
-}
-
-/// One row of the link a fork carries: the row, and where its transcript copy
-/// lies.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Linked {
-    pub row: TurnRow,
-    pub at: Pointer,
 }
 
 impl Turn {
@@ -231,7 +203,7 @@ impl Turn {
     /// The records this turn holds in memory; empty once it has left.
     fn records(&self) -> &[Recorded<Transcript>] {
         match &self.body {
-            Body::Here { records, .. } => records,
+            Body::Here { records } => records,
             Body::Evicted { .. } | Body::Withdrawn { .. } => &[],
         }
     }
@@ -260,9 +232,12 @@ fn resident_messages(records: &[Recorded<Transcript>]) -> Vec<ChatMessage> {
 }
 
 impl Context {
-    fn new(source: AgentId, run_dir: OwnDir) -> Self {
+    fn new(agent: AgentId, run_dir: OwnDir) -> Self {
         Self {
-            table: Table::new(source, run_dir),
+            agent,
+            run_dir,
+            table: Table::default(),
+            last: 0,
             state: State::default(),
             system: Arc::default(),
             len: 0,
@@ -270,28 +245,34 @@ impl Context {
         }
     }
 
-    /// The context a newborn's own `rows` open; `seeds` are what its actor
-    /// witnessed for it.
+    /// The context a newborn's own `rows` open, after the turns of `actor`
+    /// when it inherits them.
     ///
     /// # Errors
     /// Names the first row no live session could have written there.
     pub(crate) fn born<'a>(
-        source: AgentId,
+        agent: AgentId,
         run_dir: OwnDir,
         rows: impl IntoIterator<Item = &'a Recorded<Record>>,
-        seeds: Option<Seeds>,
+        actor: Option<&Self>,
     ) -> Result<Self, Refusal> {
-        let mut context = Self::new(source, run_dir);
-        fold_transcripts(&mut context, rows, seeds)?;
+        let mut context = Self::new(agent, run_dir);
+        if let Some(actor) = actor {
+            // A turn still owing tool results stays behind.
+            let open = actor.reach().filter(|_| !actor.is_ready());
+            context.table = actor.table.inherited(open);
+            context.last = actor.last;
+        }
+        fold_transcripts(&mut context, rows)?;
         Ok(context)
     }
 
     pub(crate) fn run_dir(&self) -> &OwnDir {
-        self.table.run_dir()
+        &self.run_dir
     }
 
     pub(super) fn agent(&self) -> AgentId {
-        self.table.source()
+        self.agent
     }
 
     /// The prompt every request goes out under.
@@ -300,55 +281,10 @@ impl Context {
         &self.system
     }
 
-    /// Every eviction the lineage's evictions left, in creation order.
+    /// Every eviction the lineage recorded, in creation order.
+    #[cfg(test)]
     pub(crate) fn evictions(&self) -> Vec<Eviction> {
         self.table.evictions().cloned().collect()
-    }
-
-    /// The one way a turn leaves the structure as an address: the link a fork
-    /// carries, one row per turn the lineage recorded.
-    ///
-    /// `at` is `origin` where there is one, the departure address where the
-    /// turn has left, and this log's own file for a turn first recorded here
-    /// and still in the context. Every row's `kind` is `Inherited`, a linked
-    /// row being inherited by construction.
-    pub(crate) fn linked(&self) -> Vec<Linked> {
-        self.table
-            .turns()
-            .iter()
-            .map(|turn| Linked {
-                row: TurnRow {
-                    id: turn.id,
-                    role: turn.role,
-                    kind: TurnKind::Inherited,
-                    label: turn.label.clone(),
-                    bytes: turn.bytes,
-                    location: turn.location(),
-                },
-                at: match &turn.body {
-                    Body::Here {
-                        origin: Some(at), ..
-                    }
-                    | Body::Evicted { at, .. }
-                    | Body::Withdrawn { at } => at.clone(),
-                    Body::Here {
-                        records,
-                        origin: None,
-                    } => self.pointer(records),
-                },
-            })
-            .collect()
-    }
-
-    /// Where records recorded in this log's own file lie.
-    fn pointer(&self, records: &[Recorded<Transcript>]) -> Pointer {
-        Pointer {
-            source: self.table.source(),
-            loci: records
-                .iter()
-                .map(|recorded| recorded.locus().clone())
-                .collect(),
-        }
     }
 
     /// The context, in id order.
@@ -356,9 +292,7 @@ impl Context {
         self.table.turns().iter().filter(|turn| turn.is_resident())
     }
 
-    /// The highest id the structure has reached — every id-bearing record
-    /// past it opens a turn. Departed rows are kept, so an empty table means
-    /// the lineage never minted an id.
+    /// The newest turn in the table, departed rows included.
     fn reach(&self) -> Option<u64> {
         self.table.turns().last().map(|turn| turn.id)
     }
@@ -406,15 +340,10 @@ impl Context {
             .map(|turn| turn.id)
     }
 
-    /// The id the next turn this log opens is minted above.
-    fn id_floor(&self) -> u64 {
-        self.reach().unwrap_or(0)
-    }
-
     /// The id the next prompt or assistant message takes, minted here and
     /// never chosen by a caller.
     pub(crate) fn next_id(&self) -> u64 {
-        self.id_floor().saturating_add(1)
+        self.last.saturating_add(1)
     }
 
     pub fn log_len(&self) -> usize {
@@ -528,19 +457,19 @@ pub(crate) fn checked_call_ids(message: &ChatMessage) -> Result<VecDeque<String>
         .collect()
 }
 
-fn turn_identity(protocol: &Transcript) -> Option<(u64, Role)> {
+/// The id of the turn `protocol` opens, if it opens one.
+fn opened_turn(protocol: &Transcript) -> Option<u64> {
     match protocol {
-        Transcript::UserPrompt { turn, .. } => Some((*turn, Role::User)),
-        Transcript::AssistantMessage { turn, .. } => Some((*turn, Role::Assistant)),
-        Transcript::Import { turn, message } => Some((*turn, message_role(message))),
+        Transcript::UserPrompt { turn, .. }
+        | Transcript::AssistantMessage { turn, .. }
+        | Transcript::Import { turn, .. } => Some(*turn),
         Transcript::System { .. }
         | Transcript::Steering { .. }
         | Transcript::ToolDispatched { .. }
         | Transcript::ToolResult(_)
         | Transcript::Evicted(_)
         | Transcript::Rewound { .. }
-        | Transcript::Cleared
-        | Transcript::Inherited { .. } => None,
+        | Transcript::Cleared => None,
     }
 }
 
@@ -592,8 +521,7 @@ fn chat_messages(protocol: &Transcript) -> Vec<ChatMessage> {
         | Transcript::System { .. }
         | Transcript::Evicted(_)
         | Transcript::Rewound { .. }
-        | Transcript::Cleared
-        | Transcript::Inherited { .. } => Vec::new(),
+        | Transcript::Cleared => Vec::new(),
     }
 }
 

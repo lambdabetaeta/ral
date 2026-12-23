@@ -51,7 +51,7 @@ pub(crate) use post::surface_notice;
 pub(crate) use run::Run;
 #[cfg(test)]
 pub(crate) use seam::{commits, commits_after};
-pub(crate) use session::{InheritanceSeeds, role_label};
+pub(crate) use session::role_label;
 pub(crate) use signal::WORKER_PANIC_PREFIX;
 #[cfg(test)]
 pub(crate) use sink::drain_records;

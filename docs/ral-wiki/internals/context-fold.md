@@ -1,7 +1,7 @@
 ---
-verified_at_commit: c4651e40e
-verified_at_date: 2026-12-22
-anchors: [Context::step_transcript, transition, Context::in_flight, Context::resolve_cut, Context::plan_forced_eviction, Table::frontier, Context::linked, AgentLog::prepare_inheritance, Context::fork_seeds, LocusReader, inflight::evidence]
+verified_at_commit: 4c4ba29b6
+verified_at_date: 2026-12-23
+anchors: [Context::step_transcript, transition, Context::in_flight, Context::resolve_cut, Context::plan_forced_eviction, Table::frontier, Context::born, Table::inherited, LocusReader, inflight::evidence]
 ---
 
 # The context is one table folded from the record
@@ -15,15 +15,14 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Context::res
 - `UserPrompt`, `Import` and `AssistantMessage` each open a turn under the id they carry. A turn has a `Role` (`user` or `assistant`) and a `TurnKind` (`own`, `import`, `inherited`).
 - `Steering` and each `ToolResult` extend the newest turn. A result contributes one tool response.
 - `ToolDispatched` marks the front pending call by its locus without taking space in the turn, its byte count or the provider request.
-- `System` sets the prompt every request goes out under and enters no message. `Inherited`, `Evicted`, `Rewound` and `Cleared` open no turn.
-- Ids are minted by the log as the newest row's id plus one (`next_id`), never chosen by a caller. Departed and withdrawn rows are kept, so no id recurs.
+- `System` sets the prompt every request goes out under and enters no message. `Evicted`, `Rewound` and `Cleared` open no turn.
+- Ids are minted by the log as one more than the last given out (`next_id`), never chosen by a caller, so no id recurs. A newborn counts on from its actor's last.
 
 ## 2. One step admits, then applies
 
 - `Context::step_transcript` admits a record before applying it. One partial `transition` both admits a transcript record and supplies its next sequencing state, live and during replay. `Log::append` checks a line's transcript rows against the context it is given before writing, and folds them into it after.
 - An assistant message supplies distinct, nonempty call ids in order. The state holds the unanswered suffix and at most one dispatch locus. Only the front call can dispatch or receive a result; a result pops it and clears the dispatch. The last result unblocks the next turn ([[invariants/an-exchange-ends-ready|an-exchange-ends-ready]]).
 - The context refuses a record the sequencing automaton does not admit, a prompt, import or assistant message under an id the log has passed, a steering line with no turn, a record extending a turn that has left, a `Rewound` anchor that is unknown, withdrawn or inside an eviction, and an `Evicted` that `resolve_cut` refuses.
-- Inheritance is not an ordinary transcript transition. It installs seeds only on a witnessed birth (below).
 
 ## 3. The table
 
@@ -32,7 +31,7 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Context::res
 - `Table::evict` stamps every resident turn and eviction within the new span `Evicted(span)` and pushes the new eviction resident; an item already departed keeps its holder. `Table::withdraw(from)` stamps every turn from `from` on, and every eviction opening there or later, `Withdrawn`, whatever held it.
 - The holder is the smallest later eviction covering the item. Laminarity makes it final: any later cover contains that one whole.
 - `Table::frontier` is the resident items in id order, and `Table::items` every item by `from`, a wider span first, a later eviction first, a turn last. Both are built on call and memoised nowhere.
-- A departing turn's body becomes a `Pointer` to the agent and record loci that first supplied it, preserving its original source across later forks.
+- A turn names the agent that recorded it, in every lineage that holds it. A departing turn's body becomes the loci of its records.
 
 ## 4. The cut planner
 
@@ -61,13 +60,14 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Context::res
 - It leaves out the thoughts that the model asked can't read, and for a Claude those of every turn that an eviction or another system prompt came before since it was written ([[invariants/a-thought-is-sent-only-behind-its-own-prefix|a-thought-is-sent-only-behind-its-own-prefix]]).
 - `render_eviction` is the sentence naming the span, the note `Debug`-quoted so it adds no line, and the read-back line naming `exarch-transcript` `read`, `index` and `grep`.
 - `history_bytes` sums per-turn weights and eviction message sizes without rendering a turn; `context_survey` reports it beside the rows.
-- A read or search locates the turns before reading the file. Each read, search or live inheritance pass needs at most one read-only `LocusReader` of the run log. It reads the locus's line alone and checks byte range, seal, slot, source agent and transcript kind on dereference. Unreadable evidence is a refusal, not an omitted turn.
+- A read or search locates the turns before reading the file. Each read or search needs at most one read-only `LocusReader` of the run log. It reads the locus's line alone and checks byte range, seal, slot, source agent and transcript kind on dereference. Unreadable evidence is a refusal, not an omitted turn.
 - `readable` refuses a turn never recorded and the unclosed turn. `grep` skips the unclosed turn and returns a bounded prefix of hits in index order, notes included.
 
 ## 7. Forks and withdrawal
 
-- `Inherited` is the first transcript row of a fork's birth. `Line::apply` compares the entire table of links and evictions with the actor's folded context, including evicted and withdrawn rows. A pointer cannot prove its own line number on read-back; exact equality at each birth proves ancestry inductively from the original rows. A transitive ancestor's turn can be inherited, an unrelated agent's cannot.
-- `AgentLog::prepare_inheritance` takes the linked turns and evictions from the context in memory, with `Context::fork_seeds` as the records: each resident turn cut to the prefix that owes no results. It reads no file and cannot fail. `Replay::accept` derives the same seeds from the actor's folded context, and `Context::born` opens a newborn's from its own rows and them, live and replayed alike. The seeds keep their original timestamps; a dangling batch and its partial results never enter the child's request.
+- A birth line records that the child inherits, not what: a `/branch` always does, a helper if its `memory` is `mnemon`.
+- `Context::born` opens the child's context with its actor's turns and evictions, departed ones included, as they stood before the line, and folds the child's own rows after them. Live it is lent the actor's context, in replay the one `Replay` has folded so far.
+- A turn that still owes tool results stays behind, so no dangling batch enters the child's request. The child's ids start above it all the same ([[invariants/an-agent-inherits-only-at-birth|an-agent-inherits-only-at-birth]]).
 - `Rewound { anchor }` is `withdraw(anchor)` and `Cleared` is `withdraw(0)`. `rewindable` refuses an anchor inside an eviction; the state automaton then rests where the newest resident turn leaves it.
 
 ## 8. Interrupted calls

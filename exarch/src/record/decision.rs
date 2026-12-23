@@ -9,9 +9,9 @@ pub(super) mod build;
 use super::context::Context;
 use super::forest::{End, ForestDelta, Node};
 use super::{
-    AgentId, Cause, Control, ControlState, EnquiryAction, Forest, Inherited, Lineage, LocalRow,
-    Mail, NonEmpty, Post, PostId, Presentation, Record, Schedule, ScheduleOrigin, SeedKind, Sender,
-    Seq, Started, Status, Transcript, Verb,
+    AgentId, Cause, Control, ControlState, EnquiryAction, Forest, Lineage, LocalRow, Mail, Memory,
+    NonEmpty, Post, PostId, Presentation, Record, Schedule, ScheduleOrigin, SeedKind, Sender, Seq,
+    Started, Status, Transcript, Verb,
 };
 use genai::chat::{ChatMessage, ChatRole};
 use ral_core::data::FOValue;
@@ -78,17 +78,9 @@ pub(crate) struct Birth {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum BirthKind {
-    Helper {
-        task: String,
-        inherited: Option<Inherited>,
-    },
-    New {
-        command: PostId,
-    },
-    Branch {
-        command: PostId,
-        inherited: Inherited,
-    },
+    Helper { task: String, memory: Memory },
+    New { command: PostId },
+    Branch { command: PostId },
 }
 
 impl BirthKind {
@@ -100,11 +92,12 @@ impl BirthKind {
         }
     }
 
-    pub(crate) fn inherited(&self) -> Option<&Inherited> {
+    /// Whether the child opens with its actor's context.
+    pub(crate) fn memory(&self) -> Memory {
         match self {
-            Self::Helper { inherited, .. } => inherited.as_ref(),
-            Self::Branch { inherited, .. } => Some(inherited),
-            Self::New { .. } => None,
+            Self::Helper { memory, .. } => *memory,
+            Self::Branch { .. } => Memory::Mnemon,
+            Self::New { .. } => Memory::Amnemon,
         }
     }
 }
@@ -121,9 +114,14 @@ impl Birth {
 
     pub(crate) fn command(&self) -> Option<PostId> {
         match self.kind {
-            BirthKind::New { command } | BirthKind::Branch { command, .. } => Some(command),
+            BirthKind::New { command } | BirthKind::Branch { command } => Some(command),
             BirthKind::Helper { .. } => None,
         }
+    }
+
+    /// The agent whose context the child opens with.
+    pub(crate) fn inherits_from(&self) -> Option<AgentId> {
+        (self.kind.memory() == Memory::Mnemon).then_some(self.actor)
     }
 }
 
@@ -229,6 +227,14 @@ impl Line {
         }
     }
 
+    /// The agent whose context a child born on this line opens with.
+    pub(crate) fn inherits_from(&self) -> Option<AgentId> {
+        match self {
+            Self::Decision(Decision::Birth(birth)) => birth.inherits_from(),
+            Self::Decision(_) | Self::Local { .. } => None,
+        }
+    }
+
     /// The agent whose transcript pre-state the line needs, if any.
     pub(crate) fn context_agent(&self) -> Option<AgentId> {
         match self {
@@ -285,15 +291,15 @@ impl Decision {
         }
     }
 
-    /// The actor of a birth that inherits, or the agent of a clear, rebind or
-    /// opening. Every other transcript row of a decision opens a fresh agent's.
+    /// The agent of a clear, rebind or opening. Every other transcript row of a
+    /// decision opens a fresh agent's.
     fn context_agent(&self) -> Option<AgentId> {
         match self {
-            Self::Birth(birth) => birth.kind.inherited().map(|_| birth.actor),
             Self::Clear { owner: agent, .. }
             | Self::Rebind { owner: agent, .. }
             | Self::Open { agent, .. } => Some(*agent),
             Self::Found { .. }
+            | Self::Birth(_)
             | Self::Message { .. }
             | Self::Pay { .. }
             | Self::Close { .. }
@@ -341,7 +347,7 @@ impl Decision {
                     .chain(part(actor, rows.iter().cloned()))
                     .chain([(child, started_row(birth.lineage(), started))])
                     .chain(task)
-                    .chain(born_rows(child, birth.kind.inherited(), system))
+                    .chain([(child, system_row(system))])
                     .collect()
             }
             Self::Message {
@@ -508,24 +514,6 @@ fn failed_row(why: Cause) -> Record {
         status: Status::Failed(why),
     }
     .into()
-}
-
-fn born_rows(
-    child: AgentId,
-    inherited: Option<&Inherited>,
-    system: &str,
-) -> impl Iterator<Item = (AgentId, Record)> {
-    inherited
-        .map(|inherited| {
-            Transcript::Inherited {
-                turns: inherited.turns.clone(),
-                evictions: inherited.evictions.clone(),
-            }
-            .into()
-        })
-        .into_iter()
-        .chain([system_row(system)])
-        .map(move |row| (child, row))
 }
 
 fn closed_rows(closed: &[AgentId]) -> impl Iterator<Item = (AgentId, Record)> {
@@ -780,7 +768,7 @@ impl Stepped {
         Ok(())
     }
 
-    /// A birth: a fresh child of an older, open actor, whose inheritance it witnesses.
+    /// A birth: a fresh child of an older, open actor.
     fn birth(&mut self, pre: &Pre<'_>, birth: &Birth) -> Result<(), Refusal> {
         let Birth {
             child,
@@ -796,14 +784,6 @@ impl Stepped {
                 "a birth needs an actor older than its child, not agent {actor} for agent {child}"
             )));
         }
-        if let Some(inherited) = birth.kind.inherited() {
-            let context = pre.context_of(actor)?;
-            if context.linked() != inherited.turns || context.evictions() != inherited.evictions {
-                return Err(pre.refuse(format!(
-                    "birth: field `inherited` is not the exact snapshot of agent {actor}'s linked rows and evictions"
-                )));
-            }
-        }
         // A helper stays in its actor's tree; a human's child starts its own.
         let root = birth.lineage().parent().map_or(child, |_| root);
         self.newborn(pre, child, birth.lineage(), started, root)?;
@@ -812,7 +792,7 @@ impl Stepped {
                 let _ = self.touch(pre, actor)?;
                 self.post(pre, child, Sender::Agent { from: actor }, task.clone())
             }
-            BirthKind::New { command } | BirthKind::Branch { command, .. } => {
+            BirthKind::New { command } | BirthKind::Branch { command } => {
                 let pending = pre
                     .state(actor)?
                     .mail()

@@ -1,10 +1,10 @@
 //! Transcript transitions, eviction and withdrawal.
 
-use super::state::{State, admissible_prefix, resting, transition};
+use super::state::{State, resting, transition};
 use super::table::Item;
 use super::{
-    Context, Seeds, Span, Turn, chat_messages, checked_call_ids, message_bytes, message_label,
-    message_role, not_recorded_refusal_turn, opening_line, turn_identity,
+    Context, Span, Turn, chat_messages, checked_call_ids, message_bytes, message_label,
+    message_role, not_recorded_refusal_turn, opened_turn, opening_line,
 };
 use crate::failure::{ContextFailure, ContextOperation, WithdrawalEvidence};
 use crate::record::inflight::UNRUN_TOOL_CALL;
@@ -120,17 +120,6 @@ impl Context {
         Some(candidates[0].span().hull(candidates[through].span()))
     }
 
-    pub(crate) fn fork_seeds(&self) -> Seeds {
-        self.resident()
-            .map(|turn| {
-                let records = turn.records();
-                let end = admissible_prefix(records, (turn.id, turn.role))
-                    .expect("resident records already passed the transcript fold");
-                records[..end].to_vec()
-            })
-            .collect()
-    }
-
     pub(crate) fn validate_transcripts(
         &self,
         rows: impl IntoIterator<Item = Recorded<Transcript>>,
@@ -149,35 +138,14 @@ impl Context {
         for row in std::iter::once(first).chain(rows) {
             let seq = row.locus().seq();
             trial
-                .step_transcript(row, None)
+                .step_transcript(row)
                 .map_err(|why| Refusal::at(seq, why))?;
         }
         Ok(())
     }
 
-    pub(crate) fn step_transcript(
-        &mut self,
-        record: Recorded<Transcript>,
-        seeds: Option<Seeds>,
-    ) -> Result<(), String> {
-        let state = self.check(&record)?;
-        match (record.value(), seeds) {
-            (Transcript::Inherited { turns, evictions }, Some(seeds)) if self.len == 0 => {
-                self.table.install(turns, evictions, seeds);
-            }
-            (Transcript::Inherited { .. }, _) => {
-                return Err(
-                    "inheritance requires a witnessed birth and is the first transcript row".into(),
-                );
-            }
-            (_, None) => {}
-            (_, Some(_)) => return Err("inheritance seeds supplied to a non-inherited row".into()),
-        }
-        self.apply_transcript(record, state);
-        Ok(())
-    }
-
-    fn apply_transcript(&mut self, record: Recorded<Transcript>, mut state: State) {
+    pub(crate) fn step_transcript(&mut self, record: Recorded<Transcript>) -> Result<(), String> {
+        let mut state = self.check(&record)?;
         let index = self.len;
         let protocol = record.value();
         match protocol {
@@ -200,8 +168,7 @@ impl Context {
                 state = resting(self.resident().last().map_or(&[], Turn::records));
                 self.newest_edit = Some(index);
             }
-            Transcript::Inherited { .. }
-            | Transcript::UserPrompt { .. }
+            Transcript::UserPrompt { .. }
             | Transcript::Steering { .. }
             | Transcript::Import { .. }
             | Transcript::AssistantMessage { .. }
@@ -210,10 +177,14 @@ impl Context {
         }
         self.len = index + 1;
         self.state = state;
+        if let Some(id) = opened_turn(protocol) {
+            self.last = id;
+        }
         if let Some(at) = self.place(protocol) {
             let bytes = message_bytes(&chat_messages(protocol));
             self.table.absorb(at, record, bytes);
         }
+        Ok(())
     }
 
     /// What no live session could have written here.
@@ -268,9 +239,7 @@ impl Context {
     /// An id the log had already moved past: a prompt, an import and an
     /// assistant message each open a turn under a freshly minted id.
     fn stale(&self, protocol: &Transcript) -> Option<u64> {
-        turn_identity(protocol)
-            .map(|(id, _)| id)
-            .filter(|id| Some(*id) <= self.reach())
+        opened_turn(protocol).filter(|&id| id <= self.last)
     }
 
     /// The turn a record's material would extend, where it opens none: the
@@ -285,8 +254,7 @@ impl Context {
             | Transcript::AssistantMessage { .. }
             | Transcript::Evicted(_)
             | Transcript::Rewound { .. }
-            | Transcript::Cleared
-            | Transcript::Inherited { .. } => None,
+            | Transcript::Cleared => None,
         }
     }
 
@@ -296,21 +264,24 @@ impl Context {
     /// A prompt or an import opens a turn of its own; a steering line extends
     /// the newest.
     fn place(&mut self, protocol: &Transcript) -> Option<usize> {
+        let agent = self.agent;
         match protocol {
             Transcript::UserPrompt { turn, text, .. } => {
                 Some(
                     self.table
-                        .open(*turn, Role::User, TurnKind::Own, opening_line(text)),
+                        .open(*turn, agent, Role::User, TurnKind::Own, opening_line(text)),
                 )
             }
             Transcript::AssistantMessage { turn, message, .. } => Some(self.table.open(
                 *turn,
+                agent,
                 Role::Assistant,
                 TurnKind::Own,
                 message_label(message),
             )),
             Transcript::Import { turn, message } => Some(self.table.open(
                 *turn,
+                agent,
                 message_role(message),
                 TurnKind::Import,
                 message_label(message),
@@ -322,29 +293,23 @@ impl Context {
             | Transcript::ToolDispatched { .. }
             | Transcript::Evicted(_)
             | Transcript::Rewound { .. }
-            | Transcript::Cleared
-            | Transcript::Inherited { .. } => None,
+            | Transcript::Cleared => None,
         }
     }
 }
 
-/// Step `context` over the transcript rows of `records`; `seeds` are what an
-/// inheriting birth witnessed.
+/// Step `context` over the transcript rows of `records`.
 ///
 /// # Errors
 /// Names the first row no live session could have written there.
 pub(crate) fn fold_transcripts<'a>(
     context: &mut Context,
     records: impl IntoIterator<Item = &'a Recorded<Record>>,
-    mut seeds: Option<Seeds>,
 ) -> Result<(), Refusal> {
     for record in records.into_iter().filter_map(transcript_witness) {
         let seq = record.locus().seq();
-        let seeds = matches!(record.value(), Transcript::Inherited { .. })
-            .then(|| seeds.take())
-            .flatten();
         context
-            .step_transcript(record, seeds)
+            .step_transcript(record)
             .map_err(|reason| Refusal::at(seq, reason))?;
     }
     Ok(())

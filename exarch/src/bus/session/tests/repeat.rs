@@ -69,7 +69,7 @@ fn resume(
     let disk = scanned(dir);
     for (id, context) in recovered.contexts {
         assert_eq!(*disk.replay.control(id), run.control(id));
-        assert_eq!(disk.replay.context(id).unwrap().linked(), context.linked(),);
+        assert_same_context(&context, disk.replay.context(id).unwrap(), "after a resume");
     }
     (run, seeds)
 }

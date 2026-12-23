@@ -71,7 +71,6 @@ fn project_transcript(role: Role, transcript: &Transcript) -> Option<DesktopEven
         | Transcript::Steering { .. }
         | Transcript::System { .. }
         | Transcript::Import { .. }
-        | Transcript::Inherited { .. }
         | Transcript::AssistantMessage { .. }
         | Transcript::ToolDispatched { .. }
         | Transcript::ToolResult(_)

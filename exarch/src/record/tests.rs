@@ -1,9 +1,7 @@
 use super::*;
 use ral_core::carrier::Disconnect;
 use ral_core::fact::{ConnectionClosed, ConnectionFailure, ProtocolFailure, Reason};
-use ral_core::own::OwnDir;
 use ral_core::protocol::WireError;
-use std::io::{self, Write as _};
 
 /// The pending post of `state` whose sender `wanted` accepts.
 pub(crate) fn pending_post(state: &ControlState, wanted: impl Fn(&Sender) -> bool) -> PostId {
@@ -21,36 +19,6 @@ pub(crate) fn sealed(body: &str) -> String {
         "{{\"sum\":\"{}\",\"commit\":{body}}}\n",
         Sum::of(body.as_bytes())
     )
-}
-
-/// Seal `line` and append it to the run in `dir`; return the new
-/// image and the line's number.
-fn append_sealed(dir: &OwnDir, line: &Line) -> (Vec<u8>, u64) {
-    let mut image = dir.read(RECORD).unwrap();
-    let number = image.split_inclusive(|b| *b == b'\n').count() as u64 + 1;
-    let mut sealed = commit_line(line);
-    sealed.push(b'\n');
-    dir.append(RECORD).unwrap().write_all(&sealed).unwrap();
-    image.extend_from_slice(&sealed);
-    (image, number)
-}
-
-pub(crate) fn assert_sealed_refusal(dir: &OwnDir, line: &Line, reason: &str) {
-    let (image, number) = append_sealed(dir, line);
-    let error = recover::scan(dir.open_update(RECORD).unwrap(), dir)
-        .err()
-        .expect("a sealed line the state does not allow must refuse");
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-    let refusal = error
-        .get_ref()
-        .and_then(|cause| cause.downcast_ref::<Refusal>())
-        .unwrap_or_else(|| panic!("expected an acceptance refusal: {error}"));
-    assert_eq!(refusal.line, number);
-    assert!(
-        refusal.reason.contains(reason),
-        "wanted {reason:?}: {refusal}"
-    );
-    assert_eq!(dir.read(RECORD).unwrap(), image);
 }
 
 /// Deeper than a recursion over a value survives on [`on_a_tiny_stack`], which

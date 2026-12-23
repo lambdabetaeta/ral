@@ -8,9 +8,9 @@ use crate::record::context::{Context, Eviction, Span, checked_call_ids};
 #[cfg(test)]
 use crate::record::fold_transcripts;
 use crate::record::{
-    AgentId, Authored, Commit, Display, EditAuthority, Inherited, LocalTranscript, Locus, NonEmpty,
-    Presentation, QuiesceReason, RECORD, Seeds, Started, ToolResult, Unavailable, Voice,
-    completion, evidence, quiesce_rows,
+    AgentId, Authored, Commit, Display, EditAuthority, LocalTranscript, Locus, NonEmpty,
+    Presentation, QuiesceReason, RECORD, Started, ToolResult, Unavailable, Voice, completion,
+    evidence, quiesce_rows,
 };
 use genai::chat::{ChatMessage, ChatRole};
 use ral_core::own::OwnDir;
@@ -54,17 +54,15 @@ impl From<Unavailable> for Uncommitted {
     }
 }
 
-pub(crate) type InheritanceSeeds = Seeds;
-
 impl AgentLog {
     pub(crate) fn born(
         seam: Emitter,
         run_dir: &OwnDir,
         started: &Started,
         commit: &Commit,
-        seeds: Option<InheritanceSeeds>,
+        actor: Option<&Context>,
     ) -> Self {
-        let context = Context::born(commit.agent(), run_dir.clone(), commit.records(), seeds)
+        let context = Context::born(commit.agent(), run_dir.clone(), commit.records(), actor)
             .unwrap_or_else(|why| panic!("model fold refused a live birth: {why}"));
         let log = Self::recovered(seam, started, context);
         assert_eq!(commit.agent(), log.id(), "a birth slice is its own agent's");
@@ -177,14 +175,6 @@ impl AgentLog {
                 .mutation_failure(ContextOperation::RenderRequest));
         }
         Ok(self.context.rendered_for(provider))
-    }
-
-    pub(crate) fn prepare_inheritance(&self) -> (Inherited, InheritanceSeeds) {
-        let snapshot = Inherited {
-            turns: self.context.linked(),
-            evictions: self.context.evictions(),
-        };
-        (snapshot, self.context.fork_seeds())
     }
 
     // ── Transcript mutations ────────────────────────────────────────────────
@@ -417,7 +407,7 @@ impl AgentLog {
     /// Fold a committed slice of this agent's, to rebuild a past context.
     #[cfg(test)]
     pub(crate) fn replay(&mut self, commit: &Commit) {
-        fold_transcripts(&mut self.context, commit.records(), None)
+        fold_transcripts(&mut self.context, commit.records())
             .unwrap_or_else(|why| panic!("model fold refused a recorded slice: {why}"));
     }
 

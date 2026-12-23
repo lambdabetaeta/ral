@@ -85,7 +85,7 @@ fn helper(run: &Run) -> (AgentId, Commit) {
         started: head("helper"),
         kind: BirthKind::Helper {
             task: "task".into(),
-            inherited: None,
+            memory: crate::record::Memory::Amnemon,
         },
         system: "system".into(),
         rows: vec![

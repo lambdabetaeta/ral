@@ -32,7 +32,7 @@
 
 - Turns take ids from one sequence minted by the log, monotone down the lineage: a rewind never reuses an id and a forked child's first id lies above its parent's. An id names exactly one turn in a lineage.
 - Every tool result ends with `TURN: N`, the id of the turn it closes, so the model addresses the past without a survey.
-- A child opens with its parent's table and evictions under the parent's ids. Its log copies no records; it reads them through addresses into the parent's record ([[invariants/an-agent-inherits-only-at-birth|an-agent-inherits-only-at-birth]]).
+- A child opens with its parent's table and evictions under the parent's ids. Its birth records only that it inherits; the turns stay where the parent recorded them ([[invariants/an-agent-inherits-only-at-birth|an-agent-inherits-only-at-birth]]).
 - Read-back works for a turn however it left: evicted, withdrawn by `/clear` or `/rewind`, or inherited.
 
 ## An eviction is a span

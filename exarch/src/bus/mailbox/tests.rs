@@ -95,19 +95,12 @@ fn helper_of(parent: &AgentMailbox, text: &str, idle: Duration) -> AgentMailbox 
     let who = identity(id, "helper", parent.home().child(), answers);
     let kind = BirthKind::Helper {
         task: text.into(),
-        inherited: None,
+        memory: crate::record::Memory::Amnemon,
     };
     let rows = rows("spawn").into_iter().collect();
     let name = run.hold_name(id, &who.name);
     let (helper, commit) = parent
-        .birth(
-            (name, who),
-            started("helper"),
-            kind,
-            "system".into(),
-            rows,
-            None,
-        )
+        .birth((name, who), started("helper"), kind, "system".into(), rows)
         .unwrap();
     run.certify(commit.number()).unwrap();
     run.emitter(id).attach(None).unwrap();
