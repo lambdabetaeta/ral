@@ -222,7 +222,7 @@ pub(crate) fn run<S: Seat>(
             }
         };
         if let Some(message) = terminal_failure(&sig, root, |cause| seat.engine_lost(cause)) {
-            sink.accept(sig);
+            show(sig, root, stage, sink);
             stage.failure(message);
             void(seat, stage, ENDED);
             return Err(true);
@@ -249,9 +249,6 @@ pub(crate) fn run<S: Seat>(
                     }
                     Record::Control(Control::JobSettled { job, stopped }) => {
                         settlement = Some((commit.number(), *job, *stopped));
-                    }
-                    Record::Control(Control::ModelChanged { selected }) => {
-                        stage.model_changed(selected.clone());
                     }
                     Record::Control(Control::Taken { posts })
                         if matches!(rewinding, Some(Rewinding::Posted(post))
@@ -291,7 +288,7 @@ pub(crate) fn run<S: Seat>(
                 }
             }
         }
-        sink.accept(sig);
+        show(sig, root, stage, sink);
         if root_died {
             if !stage.current() {
                 return Ok(());
@@ -308,7 +305,7 @@ pub(crate) fn run<S: Seat>(
                 void(seat, stage, ENDED);
                 return Err(true);
             }
-            if let Some(message) = drain_failures(seat, root, sink) {
+            if let Some(message) = drain_failures(seat, root, stage, sink) {
                 stage.failure(message);
                 void(seat, stage, ENDED);
                 return Err(true);
@@ -321,7 +318,7 @@ pub(crate) fn run<S: Seat>(
                 note = Note::Unheard;
             }
             seat.settled();
-            if let Some(message) = drain_failures(seat, root, sink) {
+            if let Some(message) = drain_failures(seat, root, stage, sink) {
                 stage.failure(message);
                 void(seat, stage, ENDED);
                 return Err(true);
@@ -427,15 +424,34 @@ fn terminal_failure(
     }
 }
 
-fn drain_failures(seat: &impl Seat, root: AgentId, sink: &mut impl Sink) -> Option<String> {
-    snapshot_failure(seat.feed().drain_pending(), root, sink, |cause| {
-        seat.engine_lost(cause)
-    })
+/// Hand `signal` to the sink, and tell the window if it changes the root's model.
+fn show(signal: Signal, root: AgentId, stage: &impl Stage, sink: &mut impl Sink) {
+    if let Signal::Commit(commits) = &signal {
+        for commit in commits.iter().filter(|commit| commit.agent() == root) {
+            for rec in commit.records() {
+                if let Record::Control(Control::ModelChanged { selected }) = rec.value() {
+                    stage.model_changed(selected.clone());
+                }
+            }
+        }
+    }
+    sink.accept(signal);
+}
+
+fn drain_failures(
+    seat: &impl Seat,
+    root: AgentId,
+    stage: &impl Stage,
+    sink: &mut impl Sink,
+) -> Option<String> {
+    let signals = seat.feed().drain_pending();
+    snapshot_failure(signals, root, stage, sink, |cause| seat.engine_lost(cause))
 }
 
 fn snapshot_failure(
     signals: Vec<Signal>,
     root: AgentId,
+    stage: &impl Stage,
     sink: &mut impl Sink,
     engine_lost: impl Fn(&Disconnect) -> String,
 ) -> Option<String> {
@@ -449,7 +465,7 @@ fn snapshot_failure(
                 failure = Some("The assistant ended before its job could be certified.".into());
             }
         }
-        sink.accept(signal);
+        show(signal, root, stage, sink);
     }
     failure
 }
@@ -931,6 +947,35 @@ mod tests {
         }
     }
 
+    /// The root takes a model pick at once, though the window is still ending its job.
+    #[test]
+    fn a_model_changed_while_a_job_is_ended_reaches_the_stage() {
+        let root = AgentId::new(1);
+        let settled = Control::JobSettled {
+            job: 1.into(),
+            stopped: false,
+        };
+        let changed = Control::ModelChanged {
+            selected: exarch::provider::Selected::for_test("next"),
+        };
+        let (tx, rx) = exarch::port::channel();
+        for (line, control) in (2..).zip([settled, changed]) {
+            let record = exarch::record::NonEmpty::one(Record::Control(control));
+            let commit = exarch::record::Commit::placeholder(root, line - 1, line, record);
+            tx.send_signal(Signal::Commit(exarch::record::NonEmpty::one(commit)))
+                .unwrap();
+        }
+        drop(tx);
+        let log = Log::default();
+        let mut seat = FakeSeat::new(&rx, &log, || true);
+        let mut stage = FakeStage::new(&log);
+        let current = stage.current.clone();
+        stage.after_done = Box::new(move |_| current.set(false));
+        assert_eq!(run(&mut seat, &stage, &mut Ignore), Ok(()));
+        let ended = ["model_changed", "walk", "done stopped=false"];
+        assert_eq!(log.borrow()[1..4], ended);
+    }
+
     #[test]
     fn a_refused_first_release_fails_before_any_job_begins() {
         let (_tx, rx) = exarch::port::channel();
@@ -968,6 +1013,7 @@ mod tests {
     #[test]
     fn a_snapshot_is_invalidated_by_the_roots_death_or_anyones_failure() {
         let (root, helper) = (AgentId::new(1), AgentId::new(2));
+        let stage = FakeStage::new(&Log::default());
         let elided = || {
             let text = "presentation elided".into();
             Signal::Transient(helper, Transient::Elided { text })
@@ -978,11 +1024,11 @@ mod tests {
             (died(helper, &[]), None),
         ] {
             let signals = vec![elided(), signal];
-            let failure = snapshot_failure(signals, root, &mut Ignore, |_| unreachable!());
+            let failure = snapshot_failure(signals, root, &stage, &mut Ignore, |_| unreachable!());
             assert_eq!(failure.as_deref(), found);
         }
         let ended = vec![died(root, &[])];
-        assert!(snapshot_failure(ended, root, &mut Ignore, |_| unreachable!()).is_some());
+        assert!(snapshot_failure(ended, root, &stage, &mut Ignore, |_| unreachable!()).is_some());
         let ended = terminal_failure(&died(root, &[]), root, |_| unreachable!());
         assert_eq!(ended, None, "alone it is no failure");
     }
