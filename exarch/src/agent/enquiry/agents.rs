@@ -152,13 +152,13 @@ impl Dispatch<'_> {
 
     /// The loop takes the staged reply after this batch returns.
     pub(super) fn agent_reply(&mut self, value: FOValue) -> Result<FOValue, Error> {
-        let returns = self
+        let unowed = self
             .owner
             .address()
-            .inspect(|view| view.who().parent().is_some() || view.mail().answering())
+            .inspect(|view| view.who().parent().is_none() && !view.owes())
             .map_err(|why| recording(&why))?;
         let act = EnquiryAction::Reply;
-        if !returns {
+        if unowed {
             let error = agent_failure(AgentFailure::NoReturnRecipient);
             return Err(refuse(&mut self.body.log, act, None, error));
         }

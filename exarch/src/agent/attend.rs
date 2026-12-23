@@ -253,12 +253,7 @@ impl Agent {
     }
 
     fn settled(&mut self, stopped: bool, owes: bool, last: Option<AgentOutcome>) {
-        let root_seed = self.address().parent().is_none()
-            && self
-                .address()
-                .inspect(|view| view.mail().answering())
-                .unwrap_or(false);
-        if owes || root_seed {
+        if owes {
             self.report(if stopped {
                 Status::Stopped
             } else {

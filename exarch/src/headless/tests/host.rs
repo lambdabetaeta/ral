@@ -117,6 +117,35 @@ fn a_headless_root_that_never_replies_fails_with_a_null_result() {
     assert_eq!(json["is_error"], true);
     assert!(json["result"].is_null());
     assert_eq!(json["stop_reason"], "no_reply");
+    assert_eq!(json["num_turns"], 4, "the first and three nudges");
+    assert_eq!(host.end(), [] as [String; 0]);
+}
+
+#[test]
+fn a_staged_root_that_converses_is_refused_reply_and_settles_without_a_status() {
+    let root = frontend_root(reply_script("'unasked'").then(Reply::text("prose")), false);
+    let _ = stage(&root, "please work");
+    let address = root.address().clone();
+    let host = testkit::host(root);
+    let mut signals = wait_settled(&host);
+    // It is ready again only after it has settled.
+    signals.extend(receive_until(&host, |signal| {
+        matches!(
+            signal,
+            Signal::Transient(_, Transient::State(AgentState::Ready))
+        )
+    }));
+    assert!(wrote(&signals, &address, |record| matches!(
+        record,
+        Record::Display(Display::HarnessCall {
+            verb: crate::record::EnquiryAction::Reply,
+            failed: true,
+            ..
+        })
+    )));
+    assert!(!wrote(&signals, &address, |record| {
+        matches!(record, Record::Control(Control::Status { .. }))
+    }));
     assert_eq!(host.end(), [] as [String; 0]);
 }
 

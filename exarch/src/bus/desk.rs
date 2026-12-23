@@ -110,8 +110,11 @@ impl<'a> View<'a> {
     pub(crate) fn is_live(&self) -> bool {
         self.live
     }
+    /// Whether this agent must still `reply`: a helper to its parent, a returning
+    /// root to its launch.
     pub(crate) fn owes(&self) -> bool {
-        self.mail().owes(self.node.lineage.parent())
+        let mail = self.mail();
+        self.who.returns() && (mail.answering() || mail.owes(self.node.lineage.parent()))
     }
     /// Whether a helper owes this agent a reply.
     pub(crate) fn waits(&self) -> bool {
