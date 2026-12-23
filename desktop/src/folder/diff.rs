@@ -280,11 +280,11 @@ mod tests {
         let root = dir.path();
         let path = root.join("notes.txt");
         let (before, texts) = shared(root, &[("notes.txt", b"one\n")]);
-        std::fs::write(&path, "two\n").expect("edit");
+        std::fs::write(&path, "three\n").expect("edit");
         let first = reviewed(root, &before, &texts, Diffs::new());
         assert_eq!(counts(&first, "notes.txt"), (1, 1));
 
-        // Same size and timestamp, other text: only a reused diff still says `two`.
+        // Same size and timestamp, other text: only a reused diff still says `three`.
         let stamp = std::fs::metadata(&path)
             .and_then(|meta| meta.modified())
             .expect("a timestamp");
@@ -292,14 +292,14 @@ mod tests {
             .write(true)
             .open(&path)
             .expect("open");
-        std::io::Write::write_all(&mut &file, b"one\n").expect("rewrite");
+        std::io::Write::write_all(&mut &file, b"one\n2\n").expect("rewrite");
         file.set_modified(stamp).expect("restore the timestamp");
         let again = reviewed(root, &before, &texts, first);
         assert_eq!(counts(&again, "notes.txt"), (1, 1), "reused, not re-read");
         assert!(again["notes.txt"].0.is_some());
 
         let fresh = reviewed(root, &before, &texts, Diffs::new());
-        assert_eq!(counts(&fresh, "notes.txt"), (0, 0), "read afresh");
+        assert_eq!(counts(&fresh, "notes.txt"), (1, 0), "read afresh");
     }
 
     #[test]
@@ -307,7 +307,7 @@ mod tests {
         let dir = workshop("diff-racy");
         let root = dir.path();
         let (before, texts) = shared(root, &[("notes.txt", b"one\n")]);
-        std::fs::write(root.join("notes.txt"), "two\n").expect("edit");
+        std::fs::write(root.join("notes.txt"), "three\n").expect("edit");
         let after = walked(root);
         let report = job_report(&before, &after);
         let now = SystemTime::now();
