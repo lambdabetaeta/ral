@@ -1,7 +1,7 @@
 //! A value as bracketed, quote-fenced ral surface syntax.
 //!
 //! At the depth limit, children render shallowly; beneath them containers
-//! render as counts. Long nested text retains both ends, and a spent byte
+//! render as counts. Long text retains both ends, and a spent byte
 //! budget reports how many children were omitted.
 //!
 //! Two or more records with identical key order and single-line cells can
@@ -20,8 +20,8 @@ pub struct PrintParams {
     /// Char width above which a bracketed `List`/`Map` breaks across lines; the
     /// leading indent does not count toward it.
     pub max_width: usize,
-    /// Elide the middle of a string or bytes held *inside* a structure past
-    /// this many characters; `0` keeps them whole.
+    /// Elide the middle of a string or bytes past this many characters; `0`
+    /// keeps them whole.
     pub max_string: usize,
     /// `List`/`Map` nesting depth past which a container renders its children
     /// in shallow form: keys and heads, and counts below them.
@@ -117,15 +117,7 @@ pub(crate) fn tag_run(labels: impl IntoIterator<Item = impl std::fmt::Display>) 
 }
 
 pub fn pretty_print<V: Printable + ?Sized>(val: &V, params: &PrintParams) -> String {
-    // Text is whole only when it is the value printed.
-    let whole = PrintParams {
-        max_string: 0,
-        ..*params
-    };
-    match val.shape() {
-        Shape::String(_) | Shape::Bytes(_) => shallow(val, &whole),
-        _ => full(val, 0, params, &Cell::new(params.max_bytes)),
-    }
+    full(val, 0, params, &Cell::new(params.max_bytes))
 }
 
 /// Expands containers. Other leaves use [`shallow`].
@@ -320,13 +312,13 @@ fn budgeted<T, P>(
 }
 
 /// Split the character budget between the head and tail, stopping each at its
-/// first newline. Keep `s` whole if `budget` is zero or the replacement with
-/// its marker would not shorten it.
+/// first newline, final ones aside. Keep `s` whole if `budget` is zero or holds
+/// it, or the replacement with its marker would not shorten it.
 fn elide(s: &str, budget: usize) -> String {
-    if budget == 0 {
+    let total = s.chars().count();
+    if budget == 0 || total <= budget {
         return s.to_string();
     }
-    let total = s.chars().count();
     let head_budget = budget / 2;
     let tail_budget = budget - head_budget;
     let head: String = s
@@ -336,6 +328,7 @@ fn elide(s: &str, budget: usize) -> String {
         .collect();
     let tail: String = {
         let rev: String = s
+            .trim_end_matches(['\r', '\n'])
             .chars()
             .rev()
             .take_while(|&c| c != '\n')
@@ -435,30 +428,30 @@ mod tests {
     }
 
     #[test]
-    fn text_is_whole_only_when_it_is_the_value_printed() {
-        let long = "a".repeat(40);
-        let cut = "aa […elided 36 characters…] aa";
-        let bytes = |text: &str| FOValue::Bytes {
-            value: text.as_bytes().to_vec(),
-        };
+    fn long_text_keeps_both_ends_whatever_its_type() {
+        let ends = "a".repeat(36);
+        let cut = |n| format!("{ends} […elided {n} characters…] {ends}");
+        let fits = format!("{}\n", "a".repeat(71));
+        let (long, line) = ("a".repeat(200), format!("{}\n", "a".repeat(200)));
         for (quote_bytes, q) in [(false, ""), (true, "'")] {
             let params = PrintParams {
+                max_string: 72,
                 quote_bytes,
                 ..params()
             };
-            for (text, inside) in [("abc", "abc"), (long.as_str(), cut)] {
+            for (text, shown) in [(&fits, fits.clone()), (&long, cut(128)), (&line, cut(129))] {
+                let bytes = FOValue::Bytes {
+                    value: text.as_bytes().to_vec(),
+                };
                 for (value, shown) in [
-                    (string(text), format!("'{inside}'")),
-                    (bytes(text), format!("{q}{inside}{q}")),
+                    (string(text), format!("'{shown}'")),
+                    (bytes, format!("{q}{shown}{q}")),
                 ] {
                     let tagged = tag("t", Some(value.clone()));
                     assert_eq!(pretty_print(&tagged, &params), format!("`t {shown}"));
-                    let nested = list(vec![value]);
-                    assert_eq!(pretty_print(&nested, &params), format!("[{shown}]"));
+                    let nested = pretty_print(&list(vec![value]), &params);
+                    assert_eq!(nested, format!("[\n  {shown}\n]"));
                 }
-                assert_eq!(pretty_print(&string(text), &params), format!("'{text}'"));
-                let bare = pretty_print(&bytes(text), &params);
-                assert_eq!(bare, format!("{q}{text}{q}"));
             }
         }
     }

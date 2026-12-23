@@ -109,12 +109,15 @@ impl SourceReader {
 }
 
 impl Read for ScopedReader {
-    /// The scope is polled before each read, even of a ready stream.
+    /// The scope is polled before each read, even of a ready stream, and again
+    /// at an end of file, which the cause may have brought about.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
             // Never `Interrupted`, which readers retry.
             self.scope.poll().map_err(io::Error::other)?;
-            if let Some(n) = try_read(&mut self.file, buf)? {
+            if let Some(n) = try_read(&mut self.file, buf)?
+                && (n > 0 || !self.scope.is_cancelled())
+            {
                 return Ok(n);
             }
         }
@@ -172,20 +175,23 @@ mod tests {
         );
     }
 
+    /// Whether the writer outlives the cause or dies of it.
     #[test]
     fn a_scoped_read_to_end_stops_at_the_cause() {
-        // The writer stays open, so only the cancellation can end the read.
-        let (r, mut w) = crate::process::cloexec_pipe().expect("data pipe");
-        let scope = SessionScope::default().child();
-        let mut reader = SourceReader::pipe(r).interruptible(Scope::clone(&scope));
-        w.write_all(b"hi").expect("write");
-        let canceller = std::thread::spawn(move || {
-            std::thread::sleep(crate::process::POLL_SLICE);
-            scope.cancel(CancelCause::Interrupted);
-        });
-        let error = reader.read_to_end(&mut Vec::new()).expect_err("stopped");
-        assert!(error.downcast::<Cancellation>().is_ok());
-        canceller.join().unwrap();
+        for closes in [false, true] {
+            let (r, mut w) = crate::process::cloexec_pipe().expect("data pipe");
+            let scope = SessionScope::default().child();
+            let mut reader = SourceReader::pipe(r).interruptible(Scope::clone(&scope));
+            w.write_all(b"hi").expect("write");
+            let canceller = std::thread::spawn(move || {
+                std::thread::sleep(crate::process::POLL_SLICE / 2);
+                scope.cancel(CancelCause::Interrupted);
+                (!closes).then_some(w)
+            });
+            let error = reader.read_to_end(&mut Vec::new()).expect_err("stopped");
+            assert!(error.downcast::<Cancellation>().is_ok());
+            canceller.join().unwrap();
+        }
     }
 
     #[test]

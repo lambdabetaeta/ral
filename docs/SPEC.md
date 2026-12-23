@@ -1705,7 +1705,7 @@ the value, so a `try` handler's value is all a failed capture leaves behind. A
 failure's report gives one summed, saturating count of discarded bytes across
 nested captures (§13.1); `audit` keeps a command's output.
 
-An in-memory capture keeps at most 16 MiB. A capture that reaches the cap fails rather than bind a truncated value — the bytes captured *are* the value, so a prefix would be the wrong one. The count is of the bytes written to the stream, wherever they were lost: `let x = await $h` fails too when the worker's own buffer (§11.1) dropped some. The failure is ordinary: nothing the capture held is kept, and `try` catches the error. Redirect output to a file when it may be larger, inside the block for a worker.
+An in-memory capture keeps at most 16 MiB. A capture that exceeds the cap fails rather than bind a truncated value — the bytes captured *are* the value, so a prefix would be the wrong one. The count is of the bytes written to the stream, wherever they were lost: `let x = await $h` fails too when the worker's own buffer (§11.1) dropped some. The failure is ordinary: nothing the capture held is kept, and `try` catches the error. Redirect output to a file when it may be larger, inside the block for a worker.
 
 ### 7.3. Explicit codecs
 
@@ -4253,11 +4253,13 @@ if !{succeeded $r} {
 `trail` is the flat list of every observation the body's dynamic extent
 produced. It is not a tree: an observation carries no children of its own.
 
-Observations appear in **settlement order** — each is appended when the fact it
-records becomes true, not when the construct that produced it began. So a
-command's observation lands *after* any observations produced within its
+One thread's observations appear in **settlement order** — each is appended when
+the fact it records becomes true, not when the construct that produced it began.
+So a command's observation lands *after* any observations produced within its
 extent, and a redirect's `write` lands when the write settles rather than when
 the redirect was parsed. The trail is a post-order traversal of observed facts.
+What a stage or a gather's worker did follows as a fragment, in its own order,
+when the pipeline or the gather ends.
 
 Nesting is recovered from the timestamps, by containment: one observation's
 `start`–`end` interval contains another's exactly when the first's extent
@@ -4731,7 +4733,7 @@ re-lexed automatically.
 `int`, `float`, and `str` convert scalar values; the first two ignore
 whitespace around a string's number. `round x places` returns a
 `Float`, rounds halves away from zero, and accepts 0 through 308 decimal places.
-It answers every `Float`: where `x` has no digits past `places`, the answer is `x`.
+It has an answer for every `Float`.
 `floor`, `ceil`, and `trunc` accept a finite, in-range `Float` and return an
 `Int`; an `Int` is already integral and is rejected at the type level.
 
@@ -5031,7 +5033,7 @@ raw-quoted, or double-quoted with `\u{…}` escapes where it holds a
 bidirectional control, so a value printed whole pastes back as itself. Text is
 printed whole only when it is the result: a `String` or `Bytes` inside a list, a
 map or a tag loses its middle past 72 characters, to a mark that counts what was
-left out. A list
+left out, unless the mark would make it longer. A list
 of two or more records sharing one field sequence prints one record per line,
 each field padded to its column's width, so a `workers` result reads as a table
 and still pastes back as the same list. The

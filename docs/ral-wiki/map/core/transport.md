@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 6e48647c8
-generated_at_date: 2026-12-22
+generated_at_commit: 07d819fe4
+generated_at_date: 2026-12-23
 covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spawn.rs, core/src/data.rs, core/src/data/]
 ---
 
@@ -19,7 +19,7 @@ covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spaw
   - `data/json/write.rs` — `write` drives `serde_json`'s formatter from data tokens in a `JsonDialect`: `Transport`, `Codec` (`to-json`), `Legible` (`--audit`) or `Conventional` (exarch's headless result).
   - `data/json/user.rs` — `read`, any JSON document as data, for `from-json`.
 - `data/bytes.rs`, `data/byte_encoding.rs`, `data/string.rs`, `data/finite.rs` — `Bytes` (base64 in JSON), the shared `Str`, and `Finite`, a float that is neither NaN nor infinite by type (a non-finite one on the wire is `DecodeCause::FiniteBits`).
-- `data/print.rs` — `pretty_print` over `Printable`; the printer, not the codec ([[map/core/builtins|builtins]]). It quotes strings and labels through `syntax/quote.rs`, so a printed value pastes back as itself ([[map/core/syntax|syntax]]). `max_string` elides the middle of a string or bytes anywhere inside a structure, a tag's payload included; text is whole only when it is the value printed.
+- `data/print.rs` — `pretty_print` over `Printable`; the printer, not the codec ([[map/core/builtins|builtins]]). It quotes strings and labels through `syntax/quote.rs`, so a printed value pastes back as itself ([[map/core/syntax|syntax]]). `max_string` elides the middle of a string or bytes wherever it stands, a tag's payload included; the REPL and exarch write a bare string or bytes themselves, whole.
 - Conversion between `Value` and `FOValue` lives in `shell/runtime/value/first_order.rs` ([[map/core/shell-state|shell-state]]).
 
 ## Marshalled parent
