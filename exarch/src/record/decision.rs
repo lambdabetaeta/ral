@@ -417,7 +417,11 @@ impl Decision {
             } => closed_rows(closed)
                 .chain([(*owner, Control::Rebound.into())])
                 .chain(withdrawn_row(*owner, withdrawn))
-                .chain([(*owner, system_row(system))])
+                // The prompt folds by itself; the row says so to readers.
+                .chain([
+                    (*owner, system_row(system)),
+                    (*owner, Transcript::Folded.into()),
+                ])
                 .collect(),
             Self::Fire {
                 agent,

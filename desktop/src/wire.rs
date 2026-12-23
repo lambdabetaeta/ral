@@ -443,7 +443,7 @@ fn hint(remedy: Remedy) -> Option<String> {
     match remedy {
         Remedy::Reroute => Some("start again with a model that has a larger window"),
         Remedy::SignIn => Some("replace the key or sign in again under Accounts"),
-        Remedy::Evict | Remedy::RaiseMaxTokens => None,
+        Remedy::RaiseMaxTokens => None,
     }
     .map(str::to_string)
 }
@@ -455,7 +455,6 @@ pub(crate) enum AgentStateDto {
     Ready,
     AwaitingModel,
     Evaluating,
-    Evicting,
     WaitingOnAgents,
 }
 
@@ -465,7 +464,6 @@ impl From<AgentState> for AgentStateDto {
             AgentState::Ready => Self::Ready,
             AgentState::AwaitingModel => Self::AwaitingModel,
             AgentState::Evaluating => Self::Evaluating,
-            AgentState::Evicting => Self::Evicting,
             AgentState::WaitingOnAgents => Self::WaitingOnAgents,
         }
     }
@@ -1143,12 +1141,7 @@ mod tests {
                     datum: Datum::Text("m".into()),
                 },
             ],
-            remedies: vec![
-                Remedy::Evict,
-                Remedy::Reroute,
-                Remedy::RaiseMaxTokens,
-                Remedy::SignIn,
-            ],
+            remedies: vec![Remedy::Reroute, Remedy::RaiseMaxTokens, Remedy::SignIn],
         };
         let dto = serde_json::to_value(ReadoutDto::new(readout, Severity::Bad)).unwrap();
         assert_eq!(dto["fields"][0]["value"], clock::hms(3725));

@@ -72,7 +72,6 @@ impl Command {
             Self::Read(Read::Context) => Verb::Context,
             Self::Read(Read::Resources) => Verb::Resources,
             Self::Rewrite(Rewrite::Clear) => Verb::Clear,
-            Self::Rewrite(Rewrite::Evict) => Verb::Evict,
             Self::Rewrite(Rewrite::Rewind(turn)) => Verb::Rewind(*turn),
             Self::Rewrite(Rewrite::Close) => Verb::Close,
             Self::Model(_) => Verb::Model,

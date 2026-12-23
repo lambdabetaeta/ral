@@ -88,11 +88,10 @@ fn every_local_row_reads_back() {
         ContentPart::ReasoningContent("reasoning".into()),
         custom(None),
     ];
-    let eviction = Eviction {
+    let gists = NonEmpty::one(Stretch {
         span: Span::new(1, u64::MAX).unwrap(),
-        note: Some("note".into()),
-        by: EditAuthority::Model,
-    };
+        text: "gist".into(),
+    });
     rows(
         [
             LocalTranscript::System { text: "s".into() },
@@ -113,7 +112,15 @@ fn every_local_row_reads_back() {
                 id: "call".into(),
                 content: "result".into(),
             }),
-            LocalTranscript::Evicted(eviction),
+            LocalTranscript::Gisted {
+                by: Author::Agent,
+                gists: gists.clone(),
+            },
+            LocalTranscript::Gisted {
+                by: Author::Copied,
+                gists,
+            },
+            LocalTranscript::Folded,
             LocalTranscript::Rewound { anchor: 1 },
         ]
         .map(Authored::Transcript),
@@ -127,7 +134,6 @@ fn every_local_row_reads_back() {
         Verb::Context,
         Verb::Resources,
         Verb::Clear,
-        Verb::Evict,
         Verb::Rewind(3),
         Verb::Close,
         Verb::Model,
@@ -291,13 +297,11 @@ fn displays() -> Vec<Display> {
         outcome,
     };
     let error = ErrorFact::new(wire().reason, "op".into(), ral_core::test_helper::site());
-    let span_row = |location| SpanRow {
+    let row = |kind| crate::record::Row {
         span: Span::single(1),
-        role: Role::User,
-        kind: ItemKind::Eviction,
+        kind,
         label: "span".into(),
         bytes: usize::MAX,
-        location,
     };
     let mut displays = vec![
         Display::Thinking { text: "t".into() },
@@ -308,7 +312,7 @@ fn displays() -> Vec<Display> {
             summary: None,
         },
         Display::HarnessCall {
-            verb: EnquiryAction::ContextEvict,
+            verb: EnquiryAction::Pin,
             subject: Some("s".into()),
             payload: "p".into(),
             failed: true,
@@ -339,11 +343,12 @@ fn displays() -> Vec<Display> {
         done(Done::Err(error.record())),
         Display::Context {
             rows: [
-                Location::Resident,
-                Location::Evicted(Span::new(1, 9).unwrap()),
-                Location::Withdrawn,
+                NodeKind::Gist,
+                NodeKind::Person,
+                NodeKind::Message,
+                NodeKind::Own,
             ]
-            .map(span_row)
+            .map(row)
             .into(),
         },
     ];
@@ -628,8 +633,10 @@ fn a_refused_line_names_the_path_and_the_rule() {
     };
     for (body, told) in [
         (
-            transcript(r#"{"evicted":{"span":{"from":2,"to":1},"by":"model"}}"#),
-            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "transcript": tag "evicted": field "span": turn span starts at 2 after its end 1"#,
+            transcript(
+                r#"{"gisted":{"by":"agent","gists":[{"span":{"from":2,"to":1},"text":"t"}]}}"#,
+            ),
+            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "transcript": tag "gisted": field "gists": element 0: field "span": turn span starts at 2 after its end 1"#,
         ),
         (
             forensic(r#"{"turn_started":{"turn":1,"tuning":{},"via":["a","a"]}}"#),
@@ -703,7 +710,7 @@ fn a_refused_line_names_the_path_and_the_rule() {
         ),
         (
             transcript(r#"{"resumed":{}}"#),
-            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "transcript": unknown tag "resumed"; expected "system", "user_prompt", "steering", "notice", "assistant_message", "tool_dispatched", "tool_result", "evicted", "rewound""#,
+            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "transcript": unknown tag "resumed"; expected "system", "user_prompt", "steering", "notice", "assistant_message", "tool_dispatched", "tool_result", "gisted", "folded", "rewound""#,
         ),
         (
             control(r#"{"posted":{"sender":{"agent":{"from":1}},"text":""}}"#),
@@ -734,11 +741,10 @@ fn a_deep_datum_before_a_refused_row_does_not_overflow() {
         let first = format!(
             r#"{{"authored":{{"present":{{"display":{{"observation":{{"value":{deep},"deferred":false}}}}}}}}}}"#
         );
-        let second =
-            r#"{"authored":{"transcript":{"evicted":{"span":{"from":2,"to":1},"by":"model"}}}}"#;
+        let second = r#"{"authored":{"transcript":{"gisted":{"by":"agent","gists":[{"span":{"from":2,"to":1},"text":"t"}]}}}}"#;
         assert_eq!(
             refused(&local(&format!("{first},{second}"))),
-            r#"field "line": tag "local": field "rows": element 1: tag "authored": tag "transcript": tag "evicted": field "span": turn span starts at 2 after its end 1"#
+            r#"field "line": tag "local": field "rows": element 1: tag "authored": tag "transcript": tag "gisted": field "gists": element 0: field "span": turn span starts at 2 after its end 1"#
         );
     });
 }

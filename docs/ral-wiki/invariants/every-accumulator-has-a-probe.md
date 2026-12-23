@@ -5,7 +5,7 @@
 ## Why
 
 - A session lasts days, and the context window is not its only bound: heap, queues, shell values and logs grow too. A bound that cannot be inspected is debugged by restarting the process.
-- A row is a name, a current size, an optional cap, a policy (`coalesce`, `queue`, `reject`, `evict`, `reap`, `warn`, `none (unbounded)`) and a note; a multi-figure accumulator has one row per figure.
+- A row is a name, a current size, an optional cap, a policy (`coalesce`, `queue`, `reject`, `fold`, `reap`, `warn`, `none (unbounded)`) and a note; a multi-figure accumulator has one row per figure.
 - An accumulator whose cap is decided but not enforced states its policy with no cap and a note, never a fake cap and never silence.
 
 ## Where

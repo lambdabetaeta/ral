@@ -34,8 +34,9 @@ pub(crate) mod tests;
 pub(crate) use crate::failure::notice;
 pub use crate::failure::{Cause, Status};
 pub use crate::provider::Selected;
+pub(crate) use context::Outlook;
 pub use context::{
-    Eviction, GrepAnswer, GrepHit, ItemKind, Location, Span, SpanRow, TranscriptMessage,
+    Author, Entry, Found, Hit, NodeKind, Row, Span, Speaker, Stretch, TranscriptMessage,
     TranscriptPart, TranscriptTurn,
 };
 pub(crate) use context::{completion, fold_transcripts, quiesce_rows, transcript_witness};
@@ -53,7 +54,7 @@ pub use model::Model;
 pub use non_empty::NonEmpty;
 pub use schedules::Schedules;
 pub(crate) use view::{BLOCKS_WINDOW, Block, BlockKind, Blocks, Burst, Call, Delta, Member};
-pub use view::{Verdict, context_rows_card};
+pub use view::{Verdict, context_rows_card, copied_line};
 
 // Defined in `app`, the layer below, whose `resume_candidates` tells a recorded
 // run by it.
@@ -143,8 +144,6 @@ pub enum AgentState {
     AwaitingModel,
     /// A `ral` call is evaluating.
     Evaluating,
-    /// The momentary state around the eviction edit.
-    Evicting,
     /// Parked on a live child's result: a wait on the fleet, not on the human.
     WaitingOnAgents,
 }
@@ -158,7 +157,6 @@ impl AgentState {
             Self::Ready => "ready",
             Self::AwaitingModel => "awaiting model",
             Self::Evaluating => "evaluating",
-            Self::Evicting => "evicting",
             Self::WaitingOnAgents => "waiting on agents",
         }
     }
@@ -367,7 +365,6 @@ pub enum Verb {
     Context,
     Resources,
     Clear,
-    Evict,
     Rewind(u64),
     Close,
     Model,
@@ -441,8 +438,14 @@ pub enum Transcript {
         id: String,
     },
     ToolResult(ToolResult),
-    /// An eviction as the table keeps it: the span it stands for, and its note.
-    Evicted(context::Eviction),
+    /// Gists over stretches of turns, taken whole: see
+    /// [`context::Stretch`].
+    Gisted {
+        by: Author,
+        gists: NonEmpty<Stretch>,
+    },
+    /// Every gist that waited is shown from now on.
+    Folded,
     /// `/rewind`: turn `anchor` and every turn after it are withdrawn.
     Rewound {
         anchor: u64,
@@ -476,10 +479,9 @@ pub enum EnquiryAction {
     Schedule,
     Unschedule,
     Reply,
-    #[serde(rename = "evict")]
-    ContextEvict,
     Pin,
     Unpin,
+    Gist,
 }
 
 impl EnquiryAction {
@@ -495,9 +497,9 @@ impl EnquiryAction {
             Self::Schedule => "schedule",
             Self::Unschedule => "unschedule",
             Self::Reply => "reply",
-            Self::ContextEvict => "evict",
             Self::Pin => "pin",
             Self::Unpin => "unpin",
+            Self::Gist => "gist",
         }
     }
 }
@@ -580,7 +582,7 @@ pub enum Display {
         outcome: ral_core::fact::Done,
     },
     Context {
-        rows: Vec<context::SpanRow>,
+        rows: Vec<Row>,
     },
 }
 
@@ -759,7 +761,11 @@ pub enum LocalTranscript {
         id: String,
     },
     ToolResult(ToolResult),
-    Evicted(context::Eviction),
+    Gisted {
+        by: Author,
+        gists: NonEmpty<Stretch>,
+    },
+    Folded,
     Rewound {
         anchor: u64,
     },
@@ -880,7 +886,8 @@ impl From<LocalTranscript> for Transcript {
             },
             LocalTranscript::ToolDispatched { id } => Self::ToolDispatched { id },
             LocalTranscript::ToolResult(result) => Self::ToolResult(result),
-            LocalTranscript::Evicted(eviction) => Self::Evicted(eviction),
+            LocalTranscript::Gisted { by, gists } => Self::Gisted { by, gists },
+            LocalTranscript::Folded => Self::Folded,
             LocalTranscript::Rewound { anchor } => Self::Rewound { anchor },
         }
     }
@@ -967,22 +974,6 @@ pub struct ToolResult {
     pub content: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EditAuthority {
-    Model,
-    Harness,
-}
-
-impl EditAuthority {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Model => "model",
-            Self::Harness => "harness",
-        }
-    }
-}
-
 /// Why the work in hand is ending with no real assistant reply: decides whether it
 /// is owed a capstone, and whether it earns a `Forensic::Cancelled`
 /// breadcrumb.
@@ -994,45 +985,6 @@ pub enum QuiesceReason {
     Replied,
     Restarted,
     Engine(String),
-}
-
-/// Who took a turn: a prompt (or a resume's opening) is the user's; the
-/// assistant message, its tool results and any steering are the assistant's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Role {
-    User,
-    Assistant,
-}
-
-impl Role {
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::User => "user",
-            Self::Assistant => "assistant",
-        }
-    }
-}
-
-/// Where a turn came from: this session's own work, a resume's opening,
-/// or a turn a fork inherited from its parent's table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TurnKind {
-    Own,
-    Resumed,
-    Inherited,
-}
-
-impl TurnKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Own => "own",
-            Self::Resumed => "resumed",
-            Self::Inherited => "inherited",
-        }
-    }
 }
 
 /// What a repair spent of the consecutive-repair budget, as the record keeps it.

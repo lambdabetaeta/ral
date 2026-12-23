@@ -5,7 +5,7 @@
 ## Why
 
 - genai consumes a request by value, so any request kept across attempts exists only to be cloned again; a retry storm would multiply whole-history copies.
-- Cache breakpoints (on Anthropic's own protocol only: the system prompt and the last two messages) are marked on that one owned copy, never on the shared messages, so a retry, fork or eviction still lands on a cached prefix.
+- Cache breakpoints (on Anthropic's own protocol only: the system prompt and the last two messages) are marked on that one owned copy, never on the shared messages, so a retry, a fork or a fold still lands on a cached prefix.
 
 ## Where
 

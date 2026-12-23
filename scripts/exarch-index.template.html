@@ -270,13 +270,13 @@ for !{range 0 !{length $dirs}} { |i|
       <div class="column">
         <h2>The model keeps its own context</h2>
         <p>The model edits its own context: once an attempt has failed and
-        been put right, it replaces those turns with a one-line note.</p>
+        been put right, it gives a gist, a short text of its own, for those
+        turns.</p>
 
         <div class="listing">
-          <div class="listing-bar">an eviction</div>
-<pre><code>exarch-context `evict [
-  from: 31, to: 36,
-  note: #'Duplicate check added in parse_options. Regression test needed; checks not run.'#
+          <div class="listing-bar">a gist</div>
+<pre><code>exarch-context `gist [
+  [from: 31, to: 36, text: #'Duplicate check added in parse_options. Regression test needed; checks not run.'#],
 ]</code></pre>
         </div>
 

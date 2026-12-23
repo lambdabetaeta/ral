@@ -1,6 +1,6 @@
 ---
 status: active
-verified_at_commit: c4651e40e
+verified_at_commit: 0854cd8b8
 verified_at_date: 2026-12-22
 anchors: [AgentMailbox::drain, AgentMailbox::next, Hand::take_steering, Agent::answer, AgentLog::extend_turn, run_batch]
 ---
@@ -19,7 +19,7 @@ A human types while the agent works. The provider protocol requires every tool c
 - Queued input steers the next assistant step; it does not stop the later calls of the batch the model already issued. The batch runs in order, with the result of each call recorded before the next starts.
 - Each agent drains its own mailbox; sub-agents never consume another agent's queue.
 - A prompt not drained mid-exchange reaches the model at the exchange boundary (`AgentMailbox::next`), oldest first.
-- A session read (`/new`, `/branch`, `/context`, `/resources`) drains at the same boundary and runs at its place in the typed order, each delivery around it landing as a steering line of its own. A rewrite (`/clear`, `/evict`, `/rewind`, `/close`) waits for the exchange boundary and holds everything typed after it.
+- A session read (`/new`, `/branch`, `/context`, `/resources`) drains at the same boundary and runs at its place in the typed order, each delivery around it landing as a steering line of its own. A rewrite (`/clear`, `/rewind`, `/close`) waits for the exchange boundary and holds everything typed after it.
 - The exchange still ends ready for the user ([[invariants/an-exchange-ends-ready|an-exchange-ends-ready]]).
 
 ## Rejected

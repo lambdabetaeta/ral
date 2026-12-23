@@ -1,5 +1,4 @@
-//! A span of turn ids: what an eviction stands for, what an item is named by,
-//! and what an eviction takes.
+//! A span of turn ids: what a gist stands for, and what a node is named by.
 
 use crate::failure::{InvertedTurnSpan, TurnSpan};
 use serde::{Deserialize, Serialize};

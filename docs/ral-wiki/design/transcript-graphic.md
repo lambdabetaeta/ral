@@ -51,7 +51,7 @@ Variables differ in what they can say.
 **An act changes the world outside the turn; an observation reads it.** An observation is recoverable by asking again; an act is not. The fleet's and the clock's audit trail is the acts, as the diff is the filesystem's.
 
 - An act renders as its own block, in arrival order, and is never folded into a neighbouring run of reads.
-- Acts are enquiry verbs: `spawn`, `stop`, `dismiss`, `message`, `reply`, `schedule`, `unschedule` and `evict`. Reading the record (`exarch-transcript`) is an observation and draws no row.
+- Acts are enquiry verbs: `spawn`, `stop`, `dismiss`, `message`, `reply`, `schedule`, `unschedule` and `gist`. Looking under a gist is an observation and draws no row.
 - Two shapes tell acts apart by when the effect lands: `↗` for a fleet act, which lands at once; `◷` for a time act, on a clock. `↘`, a subagent landing, is the inbound twin of `↗`.
 - **An act carries no magnitude.** Its consequence is not proportional to its argument: a four-word `message` can redirect an agent, while a long prompt may spawn one that does nothing. Its rail sits at the unlightened agent hue, which is the reading "no quantity here" should have.
 - One row reads `verb [subject] payload`. The verb column is pinned, because the verb vocabulary is closed and aligns down the page; the subject is a free name, so it is bracketed rather than given a column. A `reply` payload is ral source, coloured as ral.

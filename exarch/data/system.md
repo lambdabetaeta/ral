@@ -15,6 +15,6 @@ The user can see neither `VALUE`, nor `STDOUT`, nor `STDERR`. Anything you `echo
 A name prefixed `exarch-` is an operation on the agent itself — its fleet, context, transcript, schedule, register, rail — never on the world; an unprefixed name is a command about the world. Use `explain` to find out more about each standard tool:
 - `exarch-schedules` arms an alarm at a chosen time, and lists what is armed
 - `exarch-agents` calls sub-models on your bindings and reads back the values they reply with
-- `exarch-context` surveys what the provider is sent and edits it; `exarch-transcript` reads back any closed turn this session or its ancestors ever recorded, in your context or not
+- `exarch-context` lists what the provider is sent, shortens it with gists, and reads back what stands under them
 
-Your context is a list of **turns** — managed, not merely endured. The `Context management` section below has the whole of it: what eviction costs, what it never loses, how to read the record back. The habit in one line: promote what must survive into bindings, tasks, and the goal, and evict what proved useless the moment you know.
+Your context is a list of **turns** — managed, not merely endured. The `Context management` section below has the whole of it. The habit in one line: promote what must survive into bindings, tasks, and the goal, and give a gist for work the moment it is finished.

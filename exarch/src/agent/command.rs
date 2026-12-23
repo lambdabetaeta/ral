@@ -5,11 +5,9 @@ use crate::agent::engine::Engine;
 use crate::agent::fleet::Fleet;
 use crate::agent::{Body, EngineState, resources, spawn};
 use crate::bus::{AgentLog, Command, Hand, Read, Rewrite, Then, Unit};
+use crate::failure::ContextFailure;
 use crate::provider::Pick;
-use crate::record::{
-    AgentState, Authored, Cause, Display, EditAuthority, Eviction, Forensic, LocalTranscript,
-    Transient, Unavailable,
-};
+use crate::record::{Authored, Cause, Display, Forensic, LocalTranscript, Transient, Unavailable};
 use std::sync::Arc;
 
 /// A committed decision whose resources are applied outside the hand.
@@ -70,53 +68,27 @@ pub(super) fn take_front(
                         body.nudges = body.nudges.reborn();
                     }
                 }
-                Err(error) => refuse(
-                    hand,
-                    &mut body.log,
-                    format!("could not rewind to turn {anchor}: {}", error.describe()),
-                )?,
-            }
-        }
-        Command::Rewrite(Rewrite::Evict) => {
-            let context = body.log.context();
-            if !context.can_evict() {
-                refuse(
-                    hand,
-                    &mut body.log,
-                    "cannot evict while tool results are pending".into(),
-                )?;
-            } else if let Some(span) = body.planned_forced_eviction() {
-                match context.resolve_cut(span) {
-                    Ok(()) => {
-                        let tail = vec![
-                            LocalTranscript::Evicted(Eviction {
-                                span,
-                                note: None,
-                                by: EditAuthority::Harness,
-                            })
-                            .into(),
-                        ];
-                        if take(hand, &mut body.log, Then::Nothing, tail)? {
-                            body.log
-                                .seam()
-                                .transient(Transient::State(AgentState::Evicting));
+                Err(error) => {
+                    let earliest = match (&error, body.log.context().earliest_turn()) {
+                        (ContextFailure::NoTurn(_), Some(turn)) => {
+                            format!("; the earliest turn that stands is {turn}")
                         }
-                    }
-                    Err(error) => refuse(
+                        _ => String::new(),
+                    };
+                    refuse(
                         hand,
                         &mut body.log,
-                        format!("evict failed: {}", error.describe()),
-                    )?,
+                        format!(
+                            "could not rewind to turn {anchor}: {}{earliest}",
+                            error.describe()
+                        ),
+                    )?;
                 }
-            } else {
-                take(hand, &mut body.log, Then::Nothing, Vec::new())?;
             }
         }
         Command::Read(Read::Context) => {
-            let survey = body.log.context().context_survey();
-            let tail = vec![Authored::Present(
-                Display::Context { rows: survey.rows }.into(),
-            )];
+            let rows = body.log.context().rows();
+            let tail = vec![Authored::Present(Display::Context { rows }.into())];
             take(hand, &mut body.log, Then::Nothing, tail)?;
         }
         Command::Read(Read::Resources) => {

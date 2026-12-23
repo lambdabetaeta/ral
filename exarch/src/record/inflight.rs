@@ -191,9 +191,9 @@ pub(crate) fn act_line(
         EnquiryAction::Schedule => "armed the wakeup",
         EnquiryAction::Unschedule => "removed the wakeup",
         EnquiryAction::Reply => return format!("staged your reply{ephemeral}"),
-        EnquiryAction::ContextEvict => "evicted context",
         EnquiryAction::Pin => "set pin",
         EnquiryAction::Unpin => "cleared pin",
+        EnquiryAction::Gist => "given gists over",
     };
     let subject = named(subject);
     let agent = born.map_or_else(String::new, |id| format!(" (agent {id})"));

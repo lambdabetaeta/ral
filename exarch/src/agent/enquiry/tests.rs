@@ -6,23 +6,19 @@ use crate::bus::AgentAddress;
 use crate::bus::{AgentLog, AgentMailbox, Next, Signal, Then, commits};
 use crate::card::Card;
 use crate::enquiry::AgentInfo;
-use crate::enquiry::{
-    Add, Evict, Grep, Message, Name, Note, Pin, Reading, Selection, Spec, Start, Turns,
-};
+use crate::enquiry::{Add, Message, Name, Pin, Selection, Spec, Start};
 use crate::provider::{
     Provider,
     scripted::{Reply, Script},
 };
-use crate::record::EditAuthority;
 use crate::record::Status;
 use crate::record::{Cause, Memory, SeedKind, Voice};
-use crate::record::{Display, Line, Record, Span, Transient};
+use crate::record::{Display, Line, Record, Transient};
 use crate::record::{Post, Sender};
 use crate::schedule::{Asked, parse_duration};
 use ral_core::data::datum::tag;
 use ral_core::fact::{DecodeCause, DecodeFailure};
 use ral_core::protocol::Marshalled;
-use regex::Regex;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -94,41 +90,12 @@ fn post_message(actor: &AgentMailbox, target: &AgentAddress, text: &str) {
         .unwrap();
 }
 
-fn append_prompt_and_answer(log: &mut AgentLog, prompt: &str, answer: &str) {
-    log.append_user(prompt.to_string(), Voice::Human, None)
-        .expect("prompt");
-    log.append_assistant(genai::chat::ChatMessage::assistant(answer), None, None)
-        .expect("answer");
-}
-
 impl Dispatch<'_> {
     /// `request` as a wire peer sends it: encoded by the vocabulary, and
     /// decoded again on arrival.
     pub(super) fn ask(&mut self, request: Request) -> Result<FOValue, Error> {
         self.enquire(request.encode())
     }
-}
-
-fn context_evict_request(from: u64, to: u64, note: &str) -> Request {
-    Request::Context(Context::Evict(Evict {
-        span: Span::new(from, to).expect("a test names a run first turn first"),
-        note: Note(note.to_string()),
-    }))
-}
-
-/// The survey rows an answer carries, in id order.
-fn survey_rows(answer: &FOValue) -> &[FOValue] {
-    answer
-        .field("rows")
-        .and_then(FOValue::as_list)
-        .expect("a context answer carries its survey rows")
-}
-
-fn int_field(value: &FOValue, key: &str) -> i64 {
-    value
-        .field(key)
-        .and_then(FOValue::as_int)
-        .unwrap_or_else(|| panic!("record has no Int field `{key}`"))
 }
 
 fn str_field<'a>(row: &'a FOValue, key: &str) -> Option<&'a str> {
@@ -298,52 +265,19 @@ fn run_start<R>(
 /// An unknown tag is told the written ones, at its class, and a field no tag
 /// reads is refused rather than dropped.
 #[test]
-fn an_unknown_tag_or_field_is_refused_at_its_place_offering_the_written_ones() {
-    let int = |value| FOValue::Int { value };
-    let entries = |entries: &[(&str, FOValue)]| {
-        let entries = entries
-            .iter()
-            .map(|(key, value)| ((*key).into(), value.clone()));
-        Some(FOValue::Map {
-            entries: entries.collect::<Vec<_>>().into(),
-        })
-    };
-    let turn = entries(&[("pattern", text("x")), ("turn", int(1))]);
-    let through = entries(&[("from", int(1)), ("through", int(2))]);
-    for (class, label, payload, offered) in [
-        (
-            "agents",
-            "no-such-tag",
-            None,
-            "list start message stop dismiss reply read",
-        ),
-        ("schedules", "no-such-tag", None, "list add remove"),
-        ("pins", "no-such-tag", None, "set clear read list"),
-        ("context", "no-such-tag", None, "survey evict"),
-        ("transcript", "no-such-tag", None, "index read grep"),
-        ("transcript", "grep", turn, "pattern turns"),
-        ("context", "evict", through, "from to note"),
+fn an_unknown_tag_is_refused_at_its_place_offering_the_written_ones() {
+    for (class, offered) in [
+        ("agents", "list start message stop dismiss reply read"),
+        ("schedules", "list add remove"),
+        ("pins", "set clear read list"),
     ] {
-        let field = match label {
-            "grep" => Some("turn"),
-            "evict" => Some("through"),
-            _ => None,
-        };
-        let offered = offered.split(' ').map(Into::into).collect();
-        let cause = match field {
-            Some(field) => DecodeFailure::new(DecodeCause::UnknownField {
-                field: field.into(),
-                offered,
-            })
-            .payload(label),
-            None => DecodeFailure::new(DecodeCause::UnknownTag {
-                tag: label.into(),
-                offered,
-            }),
-        };
-        let word = tag(class, Some(tag(label, payload)));
+        let cause = DecodeFailure::new(DecodeCause::UnknownTag {
+            tag: "no-such-tag".into(),
+            offered: offered.split(' ').map(Into::into).collect(),
+        });
+        let word = tag(class, Some(tag("no-such-tag", None)));
         let Err(why) = Request::decode(&word) else {
-            panic!("{class} {label} must be refused");
+            panic!("{class} must be refused");
         };
         assert_eq!(why, cause.payload(class));
     }

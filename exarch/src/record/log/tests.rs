@@ -4,8 +4,8 @@ use crate::record::recover::{Outcome, Recovery, ResumeOptions, Unwritten, admit,
 use crate::record::tests::{DEEP, on_a_tiny_stack};
 use crate::record::{
     Birth, BirthKind, Control, Decision, End, Forensic, Lineage, LocalControl, LocalPost, LocalRow,
-    LocalSender, LocalTranscript, Presentation, Schedule, ScheduleOrigin, SeedKind, Selected,
-    Sender, SpanRow, Started, Status, Verb,
+    LocalSender, LocalTranscript, Presentation, Row, Schedule, ScheduleOrigin, SeedKind, Selected,
+    Sender, Started, Status, Verb,
 };
 use genai::chat::ChatMessage;
 use ral_core::protocol::RecordedGrants;
@@ -389,7 +389,7 @@ type Facts = (
     Vec<u8>,
     Cursor,
     [(Option<Node>, Option<ControlState>); 3],
-    Vec<SpanRow>,
+    Vec<Row>,
     String,
 );
 
@@ -501,7 +501,7 @@ impl Seeded {
             self.log.written(),
             [ROOT, CHILD, GRAND]
                 .map(|id| (self.log.node(id).copied(), self.log.control(id).cloned())),
-            self.context.transcript_index(),
+            self.context.rows(),
             format!("{:?}", self.context.rendered()),
         )
     }
@@ -894,7 +894,7 @@ fn a_line_that_chose_otherwise_than_today_is_accepted_and_read_back() {
             );
         }
         let scanned = tree.replay.context(ROOT).expect("an open root");
-        assert_eq!(scanned.transcript_index(), run.context.transcript_index());
+        assert_eq!(scanned.rows(), run.context.rows());
         for commit in written {
             let snapshot = tree.snapshot(commit.agent()).unwrap();
             let read: Vec<_> = snapshot
@@ -1190,7 +1190,7 @@ fn a_refusal_after_encoding_leaves_the_context_ledger_and_file_unchanged() {
         "only the context, which admits after encoding, refuses this line"
     );
     let before = run.facts();
-    run.assert_refused(line, "turn 99 is not recorded");
+    run.assert_refused(line, "there is no turn 99");
     assert_eq!(run.facts(), before);
     let job = || local(ROOT, LocalRow::Control(LocalControl::JobOpened));
     assert!(run.log.append(job(), Some(&mut run.context), AT).is_ok());

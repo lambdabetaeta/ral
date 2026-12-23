@@ -60,7 +60,7 @@ fn unmirror(message: &mut ChatMessage) {
 ///
 /// A thought is a signature and the text after it, or one opaque block.
 /// Reasoning that nobody signed is none that could be sent back.
-pub(super) fn keep_thoughts(message: &mut ChatMessage, kept: usize) {
+pub(crate) fn keep_thoughts(message: &mut ChatMessage, kept: usize) {
     let mut thought = 0;
     unmirror(message);
     let parts = std::mem::take(&mut message.content).into_iter();

@@ -31,7 +31,6 @@ fn text_field(label: impl Into<String>, value: impl Into<String>) -> Field {
 /// way — a slash command in the TUI, a flag headless — or not at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Remedy {
-    Evict,
     Reroute,
     RaiseMaxTokens,
     SignIn,
@@ -75,7 +74,7 @@ impl Readout {
 /// What can be done about `e`, derived from it and never stored.
 fn remedies(e: &ProviderError) -> Vec<Remedy> {
     match e {
-        ProviderError::Overflow { .. } => vec![Remedy::Evict, Remedy::Reroute],
+        ProviderError::Overflow { .. } => vec![Remedy::Reroute],
         ProviderError::Truncated { cause } => match **cause {
             CutShort::OutputCap { .. } => vec![Remedy::RaiseMaxTokens],
             CutShort::Stalled(_) => vec![],

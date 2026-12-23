@@ -323,6 +323,7 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
                 Record::Control(Control::Rebound),
                 Record::Control(Control::Withdrawn { posts }),
                 Record::Transcript(Transcript::System { .. }),
+                Record::Transcript(Transcript::Folded),
             ],
         )
         | (
@@ -416,7 +417,7 @@ impl Seeded {
     fn snapshot(&mut self) {
         let agent = &mut self.agent;
         let at = agent.body.log.context().log_len();
-        agent.body.gauges.record_measure(17, at);
+        agent.body.gauges.record_measure(17, 68, at);
         self.before = serde_json::to_vec(&agent.rendered_messages()).unwrap();
     }
 
@@ -683,7 +684,7 @@ exarch-pins `set [key: "goal", body: `text [spans: [[text: "old goal"]]]]"#,
     assert!(!result.failed, "{}", result.text);
     hourly_ping(&mut agent);
     let at = agent.body.log.context().log_len();
-    agent.body.gauges.record_measure(17, at);
+    agent.body.gauges.record_measure(17, 68, at);
     assert!(agent.body.gauges.disk(2, 1).is_some());
     assert!(nudged(&mut agent));
     let builtins = |agent: &Agent| agent.engine().read(|t| t.builtin_names()).unwrap();

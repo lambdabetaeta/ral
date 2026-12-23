@@ -1,86 +1,30 @@
-//! Transcript transitions, eviction and withdrawal.
+//! Transcript transitions, folds and withdrawal.
 
 use super::state::{State, resting, transition};
-use super::table::Item;
-use super::{
-    Context, Span, Turn, chat_messages, checked_call_ids, message_bytes, message_label,
-    not_recorded_refusal_turn, opened_turn, opening_line,
-};
-use crate::failure::{ContextFailure, ContextOperation, WithdrawalEvidence};
+use super::tree::Tree;
+use super::{Author, Body, Context, Joins, Stretch, Turn, checked_call_ids, joins, weight};
+use crate::failure::{ContextFailure, ContextOperation, GistFault};
 use crate::record::inflight::UNRUN_TOOL_CALL;
 use crate::record::{
     Authored, BlockId, Display, Forensic, LocalTranscript, Locus, NonEmpty, QuiesceReason, Record,
-    Recorded, Refusal, Role, Seq, ToolResult, Transcript, TurnKind, Verdict,
+    Recorded, Refusal, Seq, ToolResult, Transcript, Verdict,
 };
 use genai::chat::ChatMessage;
 
 impl Context {
-    /// Whether an eviction may take the run `span`: the one place its rules
-    /// live, for the writer and the log's acceptance alike.
-    ///
-    /// # Errors
-    /// Refuses an end never recorded or withdrawn, a run holding the turn
-    /// being written now, and one that cuts an eviction.
-    pub(crate) fn resolve_cut(&self, span: Span) -> Result<(), ContextFailure> {
-        for id in [span.from(), span.to()] {
-            let Some(turn) = self.turn(id) else {
-                return Err(not_recorded_refusal_turn(id, self.reach()));
-            };
-            if turn.is_withdrawn() {
-                return Err(ContextFailure::Withdrawn {
-                    turn: id.into(),
-                    evidence: WithdrawalEvidence::Unavailable,
-                });
-            }
-        }
-        if let Some(id) = self.unclosed_turn().filter(|&id| span.contains(id)) {
-            return Err(ContextFailure::CurrentlyWritten(id.into()));
-        }
-        // `to` ends an item exactly when `to + 1` starts one.
-        if let Some(straddled) = self
-            .table
-            .straddling(span.from())
-            .or_else(|| self.table.straddling(span.to().saturating_add(1)))
-            .map(|eviction| eviction.span)
-        {
-            return Err(ContextFailure::StraddledEviction {
-                requested: span.into(),
-                covering: straddled.into(),
-            });
-        }
-        Ok(())
-    }
-
-    /// Whether `/rewind anchor` may be recorded now: the anchor is a turn the
-    /// lineage recorded and has not yet withdrawn, it starts an item, and no
-    /// batch is awaiting results.
+    /// Whether `/rewind anchor` may be recorded now: the anchor is a turn that
+    /// stands, no shown gist is cut by it, and no batch is awaiting results.
     ///
     /// # Errors
     /// Names the bad anchor, or what the session is waiting for.
     pub(crate) fn rewindable(&self, anchor: u64) -> Result<(), ContextFailure> {
-        let Some(turn) = self.turn(anchor) else {
-            return Err(not_recorded_refusal_turn(anchor, self.reach()));
-        };
-        if turn.is_withdrawn() {
-            let evidence = self
-                .table
-                .turns()
-                .iter()
-                .find(|turn| !turn.is_withdrawn())
-                .map_or(WithdrawalEvidence::NothingRetained, |first| {
-                    WithdrawalEvidence::EarliestRetained(first.id.into())
-                });
-            return Err(ContextFailure::Withdrawn {
-                turn: anchor.into(),
-                evidence,
-            });
+        if self.tree.find(anchor).is_none() {
+            return Err(ContextFailure::NoTurn(anchor.into()));
         }
-
-        if let Some(eviction) = self.table.straddling(anchor) {
-            let span = eviction.span;
-            return Err(ContextFailure::StraddledEviction {
-                requested: Span::single(anchor).into(),
-                covering: span.into(),
+        if let Some(gist) = self.tree.cut_by(anchor) {
+            return Err(ContextFailure::RewindIntoGist {
+                turn: anchor.into(),
+                gist: gist.into(),
             });
         }
         if !self.is_ready() {
@@ -89,35 +33,9 @@ impl Context {
         Ok(())
     }
 
-    /// The span a forced eviction would take to spend no more
-    /// than `keep` bytes on what stays; `None` when nothing is old enough to
-    /// shed.
-    ///
-    /// A walk back over the frontier from the newest item, which is never a
-    /// candidate: the first item that does not fit ends a prefix. A prefix
-    /// plans nothing when it holds no material item or its only material item
-    /// is an eviction: rewriting that without a note would save nothing.
-    pub(crate) fn plan_forced_eviction(&self, keep: usize) -> Option<Span> {
-        let items = self.table.frontier();
-        let (last, candidates) = items.split_last()?;
-        let mut spent = last.bytes();
-        let mut through = None;
-        for (index, item) in candidates.iter().enumerate().rev() {
-            spent = spent.saturating_add(item.bytes());
-            if spent > keep {
-                through = Some(index);
-                break;
-            }
-        }
-        let through = through?;
-        let mut material = candidates[..=through]
-            .iter()
-            .filter(|item| item.is_material());
-        match (material.next(), material.next()) {
-            (None, _) | (Some(Item::Eviction(_)), None) => return None,
-            _ => {}
-        }
-        Some(candidates[0].span().hull(candidates[through].span()))
+    /// The earliest turn that stands.
+    pub(crate) fn earliest_turn(&self) -> Option<u64> {
+        self.tree.turns().next().map(|turn| turn.id)
     }
 
     pub(crate) fn validate_transcripts(
@@ -144,17 +62,36 @@ impl Context {
         Ok(())
     }
 
+    /// Whether this list of gists may be recorded now.
+    ///
+    /// # Errors
+    /// Every fault of the list.
+    pub(crate) fn gistable(&self, gists: &NonEmpty<Stretch>) -> Result<(), ContextFailure> {
+        self.gisted(Author::Agent, gists)
+            .map(drop)
+            .map_err(ContextFailure::Gists)
+    }
+
+    fn gisted(&self, by: Author, gists: &NonEmpty<Stretch>) -> Result<Tree, Vec<GistFault>> {
+        let given = self.current_turn().unwrap_or_default();
+        self.tree.gisted(gists, by, given, self.unclosed_turn())
+    }
+
     pub(crate) fn step_transcript(&mut self, record: Recorded<Transcript>) -> Result<(), String> {
-        let mut state = self.check(&record)?;
+        let (mut state, gisted) = self.check(&record)?;
         let index = self.len;
         let protocol = record.value();
         match protocol {
             Transcript::System { text } => {
                 self.system = text.as_str().into();
-                self.table.move_from(0);
+                self.tree.fold(self.last);
+                self.newest_edit = Some(index);
             }
-            Transcript::Evicted(eviction) => {
-                self.table.evict(eviction.clone());
+            Transcript::Gisted { .. } => {
+                self.tree = gisted.expect("a checked list has its tree");
+            }
+            Transcript::Folded => {
+                self.tree.fold(self.last);
                 self.newest_edit = Some(index);
             }
             Transcript::Rewound { .. } | Transcript::Cleared => {
@@ -163,9 +100,11 @@ impl Context {
                 } else {
                     0
                 };
-                self.table.withdraw(from);
-                // The automaton rests where the newest resident turn leaves it.
-                state = resting(self.resident().last().map_or(&[], Turn::records));
+                self.tree
+                    .withdraw(from)
+                    .expect("a checked rewind cuts no shown gist");
+                // The automaton rests where the newest turn leaves it.
+                state = resting(self.tree.newest().map_or(&[], Turn::records));
                 self.newest_edit = Some(index);
             }
             Transcript::UserPrompt { .. }
@@ -178,127 +117,81 @@ impl Context {
         }
         self.len = index + 1;
         self.state = state;
-        if let Some(id) = opened_turn(protocol) {
+        let Some(joined) = joins(protocol) else {
+            return Ok(());
+        };
+        if let Joins::Opened { id, kind, opening } = joined {
             self.last = id;
+            self.tree.open(Turn {
+                id,
+                agent: self.agent,
+                kind,
+                opening,
+                bytes: 0,
+                body: Body::Here {
+                    records: Vec::new(),
+                },
+            });
         }
-        if let Some(at) = self.place(protocol) {
-            let bytes = message_bytes(&chat_messages(protocol));
-            self.table.absorb(at, record, bytes);
+        let bytes = weight(protocol);
+        let turn = self
+            .tree
+            .growable_mut()
+            .expect("a checked record lands on a turn that grows");
+        turn.bytes = turn.bytes.saturating_add(bytes);
+        match &mut turn.body {
+            Body::Here { records } => records.push(record),
+            Body::Gone { .. } => unreachable!("a turn under no gist is here"),
         }
         Ok(())
     }
 
-    /// What no live session could have written here.
-    fn check(&self, record: &Recorded<Transcript>) -> Result<State, String> {
+    /// What no live session could have written here; else where the protocol
+    /// goes, and the tree a list of gists makes.
+    fn check(&self, record: &Recorded<Transcript>) -> Result<(State, Option<Tree>), String> {
         let n = self.len + 1;
         let protocol = record.value();
-        let foreign = |reason: String| reason;
         let state = transition(&self.state, record).ok_or_else(|| {
             if let Transcript::AssistantMessage { message, .. } = protocol
                 && let Err(cause) = checked_call_ids(message)
             {
-                return foreign(format!("record {n} has invalid tool call ids: {}", cause.describe()));
+                return format!("record {n} has invalid tool call ids: {}", cause.describe());
             }
-            foreign(format!(
+            format!(
                 "record {n} is foreign protocol data, not a seam that quiesce can repair; was record.jsonl hand-edited or written by an incompatible exarch?"
-            ))
+            )
         })?;
-        if let Some(id) = self.stale(protocol) {
-            return Err(foreign(format!(
-                "record {n} names turn {id}, which the log had already moved past; no live session records a stale id"
-            )));
+        match joins(protocol) {
+            Some(Joins::Opened { id, .. }) if id <= self.last => {
+                return Err(format!(
+                    "record {n} names turn {id}, which the log had already moved past; no live session records a stale id"
+                ));
+            }
+            Some(Joins::Newest) if !self.extensible() => {
+                return Err(match self.current_turn() {
+                    Some(id) => format!(
+                        "record {n} extends turn {id}, which is not an own turn outside every gist"
+                    ),
+                    None => format!(
+                        "record {n} steers a turn, but no turn has been recorded; was record.jsonl hand-edited?"
+                    ),
+                });
+            }
+            Some(Joins::Opened { .. } | Joins::Newest) | None => {}
         }
         if let Transcript::Rewound { anchor } = protocol {
             self.rewindable(*anchor).map_err(|why| why.describe())?;
         }
-        if let Transcript::Evicted(eviction) = protocol
-            && let Err(reason) = self.resolve_cut(eviction.span)
-        {
-            return Err(foreign(format!(
-                "record {n} evicts {}, which no live session could: {}; was record.jsonl hand-edited?",
-                eviction.span,
-                reason.describe()
-            )));
-        }
-        if matches!(
-            protocol,
-            Transcript::Steering { .. } | Transcript::Notice { .. }
-        ) && self.table.turns().is_empty()
-        {
-            return Err(foreign(format!(
-                "record {n} steers a turn, but no turn has been recorded; was record.jsonl hand-edited?"
-            )));
-        }
-        if let Some(turn) = self.extends(protocol).filter(|turn| !turn.is_extensible()) {
-            return Err(foreign(format!(
-                "record {n} extends turn {}, which is not an own resident turn",
-                turn.id
-            )));
-        }
-        Ok(state)
-    }
-
-    /// An id the log had already moved past: a prompt, a resume and an
-    /// assistant message each open a turn under a freshly minted id.
-    fn stale(&self, protocol: &Transcript) -> Option<u64> {
-        opened_turn(protocol).filter(|&id| id <= self.last)
-    }
-
-    /// The turn a record's material would extend, where it opens none: the
-    /// newest row.
-    fn extends(&self, protocol: &Transcript) -> Option<&Turn> {
-        match protocol {
-            Transcript::Steering { .. } | Transcript::Notice { .. } | Transcript::ToolResult(_) => {
-                self.table.turns().last()
-            }
-            Transcript::System { .. }
-            | Transcript::ToolDispatched { .. }
-            | Transcript::UserPrompt { .. }
-            | Transcript::Resumed { .. }
-            | Transcript::AssistantMessage { .. }
-            | Transcript::Evicted(_)
-            | Transcript::Rewound { .. }
-            | Transcript::Cleared => None,
-        }
-    }
-
-    /// Which row a record's material lands on, opening one where the record
-    /// bears an id the structure has not reached.
-    ///
-    /// A prompt or a resume opens a turn of its own; a steering line or a
-    /// notice extends the newest.
-    fn place(&mut self, protocol: &Transcript) -> Option<usize> {
-        let agent = self.agent;
-        match protocol {
-            Transcript::UserPrompt { turn, text, .. } => {
-                Some(
-                    self.table
-                        .open(*turn, agent, Role::User, TurnKind::Own, opening_line(text)),
+        let gisted = if let Transcript::Gisted { by, gists } = protocol {
+            Some(self.gisted(*by, gists).map_err(|faults| {
+                format!(
+                    "record {n} gives gists that no live session could: {faults:?}; was record.jsonl hand-edited?"
                 )
-            }
-            Transcript::AssistantMessage { turn, message, .. } => Some(self.table.open(
-                *turn,
-                agent,
-                Role::Assistant,
-                TurnKind::Own,
-                message_label(message),
-            )),
-            Transcript::Resumed { turn, note, .. } => Some(self.table.open(
-                *turn,
-                agent,
-                Role::User,
-                TurnKind::Resumed,
-                opening_line(note),
-            )),
-            Transcript::Steering { .. } | Transcript::Notice { .. } | Transcript::ToolResult(_) => {
-                self.table.turns().len().checked_sub(1)
-            }
-            Transcript::System { .. }
-            | Transcript::ToolDispatched { .. }
-            | Transcript::Evicted(_)
-            | Transcript::Rewound { .. }
-            | Transcript::Cleared => None,
-        }
+            })?)
+        } else {
+            None
+        };
+        Ok((state, gisted))
     }
 }
 

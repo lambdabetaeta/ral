@@ -19,8 +19,8 @@
 
 - **A launch does not wait for an answer from the child.** The launch is a tool call whose result must be supplied before the next model request; the child's reply may outlive the turn. The parent keeps working and reads the typed reply by name.
 - The child starts from a snapshot of the parent's shell (bindings, working directory, environment) on its own mailbox, scopes and engine. Nothing the child does to its shell flows back; `reply` is the only return path. A live worker handle crosses only withheld ([[invariants/no-live-handle-reaches-a-child|no-live-handle-reaches-a-child]]).
-- Memory is the launch's `type`: `amnemon` imports no history, so only the snapshot and the prompt cross; `mnemon` imports the parent's turns and evictions and appends the prompt, sharing the provider's cache. Memory changes neither shell isolation nor authority.
-- Selective delegation is data flow: bind a transcript slice, evict the rest under a note, and name the binding in an `amnemon` child's prompt.
+- Memory is the launch's `type`: `amnemon` imports no history, so only the snapshot and the prompt cross; `mnemon` imports the parent's turns and gists and appends the prompt, sharing the provider's cache. Memory changes neither shell isolation nor authority.
+- Selective delegation is data flow: bind what a read answers and name the binding in an `amnemon` child's prompt.
 - A child's model is `inherit` or a `role` the human bound at launch; a role carries a provider, never a grant.
 - Authority is one layer pushed at the spawn ([[decisions/260922_a-spawn-is-one-layer|a-spawn-is-one-layer]]); depth is bounded by fuel ([[invariants/spawn-depth-is-bounded-by-fuel|spawn-depth-is-bounded-by-fuel]]).
 
@@ -34,7 +34,7 @@
 
 - **The shell is the model's only effectful tool** ([[invariants/the-shell-is-the-only-tool|the-shell-is-the-only-tool]]). Spawning, messaging, scheduling, pinning and replying are ral builtins that enquire of the host.
 - `exarch-agents` offers `list`, `start`, `message`, `stop`, `dismiss`, `reply` and `read`. `stop` reaches any descendant; `dismiss` ends only one's own helper. The roster shows the agents descended from the reader's founder, the human's child it descends from.
-- `exarch-schedules`, `exarch-pins`, `exarch-context` and `exarch-transcript` are the other families ([[design/pins|pins]], [[design/context|context]]).
+- `exarch-schedules`, `exarch-pins` and `exarch-context` are the other families ([[design/pins|pins]], [[design/context|context]]).
 
 ## Names
 

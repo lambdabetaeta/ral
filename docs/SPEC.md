@@ -1778,7 +1778,7 @@ A mismatch names an RFC 6901 pointer into the value, what was found, what the sc
 
 The closed set of checked boundaries is `from-json`, `from-jsonl`,
 `from-json-at`, `from-csv`, `env`, `exarch-agents`,
-`exarch-pins`, `exarch-transcript`, and `_ed-state`. Each call admits its own
+`exarch-pins`, `exarch-context`, and `_ed-state`. Each call admits its own
 result. `from-csv : ∀α:nonunit. Returns [α]` checks rows against their use;
 `env : ∀α:nonunit. Returns α` checks the environment as a record or a map.
 Neither converts text to numbers.

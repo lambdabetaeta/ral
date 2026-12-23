@@ -1,7 +1,7 @@
 //! One prompt run to quiescence against the provider.
 //!
 //! [`Agent::deliberate`] drives one round-trip at a time until the model
-//! stops calling tools.  A forced eviction is weighed at every turn boundary,
+//! stops calling tools.  A forced fold is weighed at every turn boundary,
 //! against the thresholds in [`gauge`](super::gauge); the standing-condition
 //! warnings are notices at a tool boundary.
 //! The owner loop runs one exchange per accepted input.
@@ -17,8 +17,7 @@ use crate::bus::{Unit, stream::Stream};
 use crate::failure::RecordingFailure;
 use crate::provider::{Admission, Delta, ProviderError, StepOut, StopReason, Submission, ToolCall};
 use crate::record::{
-    AgentState, EditAuthority, Forensic, LocalTranscript, NonEmpty, QuiesceReason, Transient,
-    Unavailable,
+    AgentState, Forensic, LocalTranscript, NonEmpty, QuiesceReason, Transient, Unavailable,
 };
 use genai::chat::{ChatMessage, ContentPart, MessageContent};
 use ral_core::data::FOValue;
@@ -32,7 +31,7 @@ enum Turn {
     Ends(Outcome),
     /// Results are owed to these before the next round-trip.
     Calls(Vec<ToolCall>),
-    /// An overflow an eviction relieved: the round-trip is taken again.
+    /// An overflow a fold relieved: the round-trip is taken again.
     Retry,
 }
 
@@ -59,14 +58,15 @@ impl Agent {
         }
         let mut retried = false;
         loop {
-            // Every turn boundary is weighed, this one included: the turn a
-            // cut would take is never the one in hand.
+            // Every turn boundary is weighed, this one included: copied lines
+            // never cover the turn in hand.
             if exchange.is_cancelled() {
                 return self.halted();
             }
-            if self.must_force_evict()? {
-                self.force_eviction();
+            if self.must_fold()? {
+                let _ = self.force_fold()?;
             }
+            self.fold_on_changed_tools()?;
             match self.round_trip(exchange, retried)? {
                 Turn::Ends(outcome) => return Ok(outcome),
                 Turn::Retry => retried = true,
@@ -82,7 +82,7 @@ impl Agent {
 
     /// One request to the provider, streamed onto the record as it arrives.
     /// `retried` is whether this round-trip already follows an overflow's
-    /// eviction, which is never taken twice running.
+    /// fold, which is never made twice running.
     fn round_trip(&mut self, exchange: &Scope, retried: bool) -> Result<Turn, Fault> {
         let provider = &self.body.client;
         let (tuning, via) = self.address().inspect(|view| {
@@ -97,6 +97,7 @@ impl Agent {
         let messages = (self.body.log)
             .render_messages(provider)
             .map_err(Fault::Refused)?;
+        let sent = self.body.log.context().request_bytes(&messages);
         recorder.transient(Transient::State(AgentState::AwaitingModel));
         let mut stream = Stream::default();
         let admit: Admission = Arc::new({
@@ -150,19 +151,19 @@ impl Agent {
         stream.close(recorder);
         match taken {
             Ok(step) if cancelled => {
-                self.measure(step.usage, step.served)?;
+                self.measure(step.usage, step.served, sent)?;
                 self.halted().map(Turn::Ends)
             }
             _ if cancelled => self.halted().map(Turn::Ends),
             Err(ProviderError::Unavailable(RecordingFailure::Ended)) => {
                 Err(Unavailable::Ended.into())
             }
-            Ok(step) => self.settle_turn(step),
+            Ok(step) => self.settle_turn(step, sent),
             Err(error) => self.relieve(exchange, error, retried),
         }
     }
 
-    /// A provider failure, unless it is an overflow an eviction relieves.
+    /// A provider failure, unless it is an overflow a fold relieves.
     fn relieve(
         &mut self,
         exchange: &Scope,
@@ -182,18 +183,18 @@ impl Agent {
         if let Some(limit) = *limit {
             self.mailbox.narrow_window(model, limit)?;
         }
-        if retried || exchange.is_cancelled() || !self.force_eviction() {
+        if retried || exchange.is_cancelled() || !self.force_fold()? {
             return Err(error.into());
         }
         self.note(format!(
-            "[{}; evicted the older turns and retrying]",
+            "[{}; folded the older turns and retrying]",
             error.summary()
         ));
         Ok(Turn::Retry)
     }
 
     /// Commit a completed round-trip, and read off what it leaves.
-    fn settle_turn(&mut self, step: StepOut) -> Result<Turn, Fault> {
+    fn settle_turn(&mut self, step: StepOut, sent: usize) -> Result<Turn, Fault> {
         let StepOut {
             mut assistant_message,
             usage,
@@ -209,7 +210,7 @@ impl Agent {
             .content
             .first_text()
             .is_some_and(|text| !text.is_empty());
-        self.measure(usage, served)?;
+        self.measure(usage, served, sent)?;
         // Routine boundaries and `MaxTokens` (handled below) stay silent.
         if let Some(reason) = &stop_reason
             && !matches!(
@@ -349,20 +350,33 @@ impl Agent {
             .collect()
     }
 
-    /// Force-evict the older half of the context, the harness writing no note of its
-    /// own: the model's own `` exarch-context `evict `` is where a note comes
-    /// from. Whether anything was evicted.
-    pub(crate) fn force_eviction(&mut self) -> bool {
-        let Some(span) = self.body.planned_forced_eviction() else {
-            return false;
-        };
-        self.seam()
-            .transient(Transient::State(AgentState::Evicting));
-        if let Err(e) = self.evict_unbidden(span, EditAuthority::Harness) {
-            self.note_error(&format!("evict failed: {e}"));
-            return false;
+    /// Fold what waits; where that relieves nothing, fold copied lines over the
+    /// older half of the context. Whether the context is lighter.
+    pub(crate) fn force_fold(&mut self) -> Result<bool, Unavailable> {
+        let log = &mut self.body.log;
+        if log.context().is_ready() && log.context().any_waiting() {
+            let before = log.context().history_bytes();
+            log.fold(None)?;
+            if log.context().history_bytes() < before {
+                return Ok(true);
+            }
         }
-        true
+        let copied = self.body.planned_copy();
+        copied.map_or(Ok(false), |lines| {
+            self.body.log.fold(Some(lines)).map(|()| true)
+        })
+    }
+
+    /// A Claude refuses a thought signed under other tools than the request
+    /// carries, so a fold first leaves those behind.
+    fn fold_on_changed_tools(&mut self) -> Result<(), Unavailable> {
+        let provider = &self.body.client;
+        let policy = &self.fleet.launch.policy;
+        let tools = provider.tools_digest(policy.tools, policy.search);
+        if (self.body.log.context()).thought_under_other_tools(provider, &tools) {
+            self.body.log.fold(None)?;
+        }
+        Ok(())
     }
 
     /// Answer each call before starting the next, on one engine generation.

@@ -4,13 +4,12 @@ use crate::bus::{FleetBus, Run, commits};
 use crate::failure::{ContextFailure, RecordReadFailure};
 use crate::provider::scripted::Script;
 use crate::provider::{Provider, Tuning};
-use crate::record::context::{ItemKind, Location};
 use crate::record::inflight::UNRUN_TOOL_CALL;
 use crate::record::{
-    Birth, BirthKind, BlockId, Cause, Control, Decision, Display, EditAuthority, Forensic, Life,
-    Lineage, LocalControl, LocalPost, LocalSender, Memory, Post, PostId, QuiesceReason, Record,
-    Recorded, Role, ScheduleOrigin, SeedKind, Selected, Sender, Spent, Status, ToolResult,
-    Transcript, TranscriptPart, TranscriptTurn, TurnKind, Verb, Verdict, Voice, commit_line,
+    Birth, BirthKind, BlockId, Cause, Control, Decision, Display, Forensic, Hit, Life, Lineage,
+    LocalControl, LocalPost, LocalSender, Memory, NodeKind, Post, PostId, QuiesceReason, Record,
+    Recorded, ScheduleOrigin, SeedKind, Selected, Sender, Span, Speaker, Spent, Status, ToolResult,
+    Transcript, TranscriptPart, TranscriptTurn, Verb, Verdict, Voice, commit_line,
     recover::{Outcome, ResumeOptions, ValidatedTree, admit, plan, scan},
 };
 use genai::chat::{ContentPart, ToolCall};
@@ -25,6 +24,7 @@ use std::sync::Arc;
 mod acceptance;
 mod dispatch;
 mod fork;
+mod laws;
 mod repeat;
 
 fn fixture_dir(tag: &str) -> TestDir {
@@ -210,22 +210,20 @@ fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a test pattern is a regex")
 }
 
-/// The context's items by span, oldest first: `(n, n)` for turn `n`.
-fn survey(context: &Context) -> Vec<(u64, u64)> {
-    context
-        .context_survey()
-        .rows
-        .iter()
-        .map(|row| (row.span.from(), row.span.to()))
-        .collect()
+/// The shown nodes by span, oldest first: `(n, n)` for turn `n`.
+fn shown(context: &Context) -> Vec<(u64, u64)> {
+    let ends = |row: &crate::record::Row| (row.span.from(), row.span.to());
+    context.rows().iter().map(ends).collect()
 }
 
 fn span(from: u64, to: u64) -> Span {
     Span::new(from, to).expect("a test names a run first turn first")
 }
 
-fn under(from: u64, to: u64) -> Location {
-    Location::Evicted(span(from, to))
+/// Give the list and fold it in.
+fn gist_and_fold(log: &mut AgentLog, list: &[(u64, u64, &str)]) {
+    log.gist(list).unwrap();
+    log.fold(None).unwrap();
 }
 
 fn record_path(log: &AgentLog) -> PathBuf {
@@ -312,24 +310,17 @@ fn turn_partition_joins_steering_and_opens_one_turn_per_id() {
     s.append_assistant(ChatMessage::assistant("finished"), None, None)
         .unwrap();
 
+    let kinds: Vec<_> = s.context().rows().iter().map(|row| row.kind).collect();
     assert_eq!(
-        s.context()
-            .transcript_index()
-            .iter()
-            .map(|row| (row.span.from(), row.role))
-            .collect::<Vec<_>>(),
-        vec![
-            (1, Role::User),
-            (2, Role::User),
-            (3, Role::Assistant),
-            (4, Role::User),
-            (5, Role::Assistant),
-            (6, Role::Assistant),
+        kinds,
+        [
+            NodeKind::Message,
+            NodeKind::Person,
+            NodeKind::Own,
+            NodeKind::Person,
+            NodeKind::Own,
+            NodeKind::Own,
         ]
-    );
-    assert_eq!(
-        s.context().transcript_index()[0].kind,
-        ItemKind::Turn(TurnKind::Resumed)
     );
     assert!(
         !s.context()
@@ -347,10 +338,10 @@ fn ids_mint_monotonically_across_edits() {
     complete_round(&mut s, "one", "one");
     complete_round(&mut s, "two", "two");
     assert_eq!(s.context().current_prompt(), Some(3));
-    s.evict(span(3, 4), None, EditAuthority::Model).unwrap();
+    gist_and_fold(&mut s, &[(3, 4, "two")]);
     complete_round(&mut s, "three", "three");
     assert_eq!(s.context().current_prompt(), Some(5));
-    s.evict(span(1, 2), None, EditAuthority::Harness).unwrap();
+    gist_and_fold(&mut s, &[(1, 2, "one")]);
     complete_round(&mut s, "four", "four");
     assert_eq!(s.context().current_prompt(), Some(7));
     assert_eq!(
@@ -360,54 +351,10 @@ fn ids_mint_monotonically_across_edits() {
     );
 }
 
-/// The three refusals an eviction makes by name.
-#[test]
-fn evict_refuses_the_unclosed_turn_the_unknown_and_a_run_cutting_an_eviction() {
-    let mut log = fresh_root();
-    log.append_user("live".into(), Voice::Human, None).unwrap();
-    let refused = |log: &mut AgentLog, from, to, message: &str| {
-        let failure = log
-            .evict(span(from, to), None, EditAuthority::Model)
-            .unwrap_err();
-        assert_eq!(failure.to_string(), message);
-        let Uncommitted::Refused(cause) = failure else {
-            panic!("a refusal ends no session")
-        };
-        cause
-    };
-    let cause = refused(&mut log, 1, 1, "turn 1 is being written now");
-    assert_eq!(cause, ContextFailure::CurrentlyWritten(1u64.into()));
-    assert_eq!(cause.advice(), [] as [String; 0]);
-    log.append_assistant(ChatMessage::assistant("one"), None, None)
-        .unwrap();
-    refused(&mut log, 7, 7, "turn 7 is not recorded: the latest is 2");
-
-    complete_round(&mut log, "two", "two");
-    log.evict(span(1, 2), None, EditAuthority::Harness).unwrap();
-    let cause = refused(
-        &mut log,
-        1,
-        1,
-        "turn 1 cuts the eviction over turns 1–2; the covered turns stand together under one note",
-    );
-    assert!(matches!(cause, ContextFailure::StraddledEviction { .. }));
-    assert_eq!(
-        cause.advice(),
-        [
-            "for an eviction, name from: 1, to: 2 whole, or leave it",
-            "to rewind around this note, use its boundaries: turn 1 or turn 3"
-        ]
-    );
-}
-
 /// The context a resume folds from the file is the live one.
 fn assert_same_context(live: &Context, scanned: &Context, when: &str) {
-    assert_eq!(
-        live.transcript_index(),
-        scanned.transcript_index(),
-        "{when}"
-    );
-    assert_eq!(live.evictions(), scanned.evictions(), "{when}");
+    assert_eq!(live.rows(), scanned.rows(), "{when}");
+    assert_eq!(live.any_waiting(), scanned.any_waiting(), "{when}");
     assert_eq!(live.next_id(), scanned.next_id(), "{when}");
     assert_eq!(live.system(), scanned.system(), "{when}");
     assert_eq!(live.history_bytes(), scanned.history_bytes(), "{when}");
@@ -439,7 +386,7 @@ fn a_transcript_read_answers_each_closed_turn_and_never_the_one_being_written() 
     });
     s.append_assistant(ChatMessage::assistant("first answer"), None, None)
         .unwrap();
-    let read = s.context().read_transcript(&[2, 1]).unwrap();
+    let read = s.context().read_transcript(span(1, 2)).unwrap();
     let shown: Vec<_> = read
         .iter()
         .map(|turn| {
@@ -449,14 +396,14 @@ fn a_transcript_read_answers_each_closed_turn_and_never_the_one_being_written() 
             let [TranscriptPart::Text { content: text }] = message.parts.as_slice() else {
                 panic!("one part, got {:?}", message.parts)
             };
-            (turn.turn, turn.role, message.role.clone(), text.as_str())
+            (turn.turn, turn.kind, message.role, text.as_str())
         })
         .collect();
     assert_eq!(
         shown,
         [
-            (1, Role::User, ChatRole::User, "first prompt"),
-            (2, Role::Assistant, ChatRole::Assistant, "first answer"),
+            (1, NodeKind::Person, Speaker::User, "first prompt"),
+            (2, NodeKind::Own, Speaker::Assistant, "first answer"),
         ]
     );
 
@@ -464,56 +411,47 @@ fn a_transcript_read_answers_each_closed_turn_and_never_the_one_being_written() 
     s.append_assistant(assistant_with_tool("call"), None, None)
         .unwrap();
     complete_tool(&mut s, "call", "an answer still open");
-    for (turns, refusal) in [
-        (
-            [3, 4].as_slice(),
-            ContextFailure::CurrentlyWritten(4u64.into()),
-        ),
-        (&[], ContextFailure::EmptySelection),
-        (
-            &[9],
-            ContextFailure::TurnNotRecorded {
-                turn: 9u64.into(),
-                reach: Some(4u64.into()),
-            },
-        ),
+    for (of, refusal) in [
+        (span(3, 4), ContextFailure::CurrentlyWritten(4u64.into())),
+        (span(3, 9), ContextFailure::NoTurn(9u64.into())),
     ] {
         let context = s.context();
-        assert_eq!(context.read_transcript(turns).unwrap_err(), refusal);
+        assert_eq!(context.read_transcript(of).unwrap_err(), refusal);
         assert_eq!(
             context
-                .grep_transcript(&regex("answer"), Some(turns))
+                .grep_transcript(&regex("answer"), Some(of))
                 .unwrap_err(),
             refusal
         );
     }
-    assert_eq!(s.context().read_transcript(&[3]).unwrap().len(), 1);
+    assert_eq!(s.context().read_transcript(span(3, 3)).unwrap().len(), 1);
     let found = s.context().grep_transcript(&regex("answer"), None).unwrap();
     assert_eq!(found.total, 1, "the open turn is not searched");
 }
 
 /// A clear is a rewind to the start that keeps the system prompt: one file,
-/// one `cleared` line, every turn withdrawn and readable, the next prompt
-/// above them all; and it waits for a batch in flight.
+/// one `cleared` line, every turn gone, the next prompt above them all; and it
+/// waits for a batch in flight.
 #[test]
 fn a_clear_withdraws_every_turn_in_the_same_file() {
     let sessions = fixture_dir("clear");
     let mut s = founding(&sessions, "be brief", RecordedGrants::default());
     complete_round(&mut s, "one", "one");
     complete_round(&mut s, "two", "two");
-    s.evict(span(3, 4), None, EditAuthority::Model).unwrap();
+    gist_and_fold(&mut s, &[(3, 4, "two")]);
 
     s.prepare_clear().unwrap();
     clear_root(&mut s);
     assert_eq!(sessions.list().unwrap().len(), 1, "{RECORD} alone");
     let cleared = |r: &Record| matches!(r, Record::Transcript(Transcript::Cleared));
     assert!(records(&s).iter().any(cleared));
-    let index = s.context().transcript_index();
-    assert!(index.iter().all(|row| row.location == Location::Withdrawn));
-    assert_eq!(s.context().rendered().len(), 0, "no eviction survives");
+    assert_eq!(s.context().rendered().len(), 0, "no gist survives");
     assert_eq!(&**s.context().system(), "be brief");
     assert!(s.context().is_ready());
-    assert_eq!(s.context().read_transcript(&[1, 4]).unwrap().len(), 2);
+    assert_eq!(
+        s.context().read_transcript(span(1, 4)).unwrap_err(),
+        ContextFailure::NoTurn(1u64.into())
+    );
     complete_round(&mut s, "fresh", "fresh");
     assert_eq!(s.context().current_prompt(), Some(5));
 
@@ -529,47 +467,19 @@ fn a_clear_withdraws_every_turn_in_the_same_file() {
     ));
 }
 
-/// A rewind landing just past an abandoned exchange leaves a withdrawn row
-/// newest while the automaton still awaits a reply: no turn is being written,
-/// so `read` must not refuse the row.
-#[test]
-fn the_newest_withdrawn_turn_reads_back() {
-    let mut s = fresh_root();
-    s.append_user("abandoned".into(), Voice::Human, None)
-        .unwrap();
-    s.quiesce(QuiesceReason::Cancelled).unwrap();
-    complete_round(&mut s, "next", "answer");
-    s.rewind(2).expect("rewind past the abandoned exchange");
-    assert!(s.context().is_awaiting_assistant());
-    let read = s
-        .context()
-        .read_transcript(&[3])
-        .expect("nothing is being written");
-    assert_eq!(openings(&read), vec!["answer"]);
-    s.append_steering("late".into(), Voice::Human, None)
-        .expect_err("steering cannot extend a withdrawn turn");
-}
-
 #[test]
 fn resume_matches_live_after_every_edit() {
     type Edit = fn(&mut AgentLog);
-    let model = |log: &mut AgentLog, from, to, note: &str| {
-        log.evict(span(from, to), Some(note.into()), EditAuthority::Model)
-            .unwrap();
-    };
     let mut live = fresh_root();
     for prompt in ["one", "two", "three", "four"] {
         complete_round(&mut live, prompt, prompt);
     }
-    model(&mut live, 3, 4, "inner");
-    assert_same_context(live.context(), &read_context(&live), "after an eviction");
-    model(&mut live, 2, 5, "outer");
-    let edits: [(&str, Edit); 8] = [
-        ("a nested eviction", |_| {}),
-        ("a forced eviction", |log| {
-            log.evict(span(1, 6), None, EditAuthority::Harness).unwrap();
-        }),
-        ("a rewind", |log| log.rewind(7).unwrap()),
+    let edits: [(&str, Edit); 10] = [
+        ("a list", |log| log.gist(&[(3, 4, "inner")]).unwrap()),
+        ("a fold", |log| log.fold(None).unwrap()),
+        ("a round", |log| complete_round(log, "five", "five")),
+        ("a wider list", |log| log.gist(&[(2, 5, "outer")]).unwrap()),
+        ("a rewind past a waiting gist", |log| log.rewind(7).unwrap()),
         ("a round after it", |log| {
             complete_round(log, "again", "again");
         }),
@@ -579,10 +489,9 @@ fn resume_matches_live_after_every_edit() {
                 spent: Some(Spent { used: 1, max: 2 }),
             });
         }),
-        ("an eviction of everything", |log| {
-            let last = log.context().current_turn().unwrap();
-            log.evict(span(1, last), None, EditAuthority::Model)
-                .unwrap();
+        ("copied lines", |log| {
+            let copied = log.context().copied(0);
+            log.fold(copied).unwrap();
         }),
         ("a clear", clear_root),
         ("a fresh round", |log| {
@@ -597,20 +506,19 @@ fn resume_matches_live_after_every_edit() {
 }
 
 /// What comes back from the log is what the model was sent, and nothing but
-/// the file carries a departed turn's address.
+/// the file carries a covered turn's address.
 #[test]
-fn an_evicted_turn_reads_back_byte_for_byte_live_and_resumed() {
+fn a_gisted_turn_reads_back_byte_for_byte_live_and_resumed() {
     let mut live = fresh_root();
     complete_round(&mut live, "one", "answer one");
     complete_round(&mut live, "two", "answer two");
-    let read = |context: &Context| format!("{:?}", context.read_transcript(&[1, 2]).unwrap());
+    let read = |context: &Context| format!("{:?}", context.read_transcript(span(1, 2)).unwrap());
     let before = read(live.context());
-    live.evict(span(1, 2), None, EditAuthority::Harness)
-        .unwrap();
-    assert_eq!(live.context().event_count(), 3, "no evicted row stays");
+    gist_and_fold(&mut live, &[(1, 2, "one")]);
+    assert_eq!(live.context().event_count(), 3, "no covered row stays");
     assert_eq!(read(live.context()), before);
     let resumed = read_context(&live);
-    assert_eq!(survey(&resumed), [(1, 2), (3, 3), (4, 4)]);
+    assert_eq!(shown(&resumed), [(1, 2), (3, 3), (4, 4)]);
     assert_eq!(read(&resumed), before);
 }
 
@@ -632,35 +540,82 @@ fn grep_caps_hits_and_reports_total() {
     assert_eq!(answer.total, 150);
     assert_eq!(answer.hits.len(), 100);
     assert_eq!(answer.hits[0].line, 1);
-    assert_eq!(
-        answer.hits[99].line, 100,
-        "the oldest hundred, in transcript order"
-    );
+    assert_eq!(answer.hits[99].line, 100);
 }
 
+/// What was rewound or cleared away no verb finds: in the live agent, after a
+/// resume, and in a child born later.
 #[test]
-fn grep_finds_a_note_and_names_its_span() {
+fn a_word_of_the_withdrawn_turns_is_found_nowhere() {
+    for clear in [false, true] {
+        let mut log = fresh_root();
+        complete_round(&mut log, "one", "one");
+        complete_round(&mut log, "zyzzyva", "zyzzyva");
+        gist_and_fold(&mut log, &[(1, 2, "one")]);
+        complete_round(&mut log, "zyzzyva", "zyzzyva");
+        log.gist(&[(3, 5, "zyzzyva")]).unwrap();
+        if clear {
+            clear_root(&mut log);
+        } else {
+            log.rewind(3).unwrap();
+        }
+        let unknown = |context: &Context, when: &str| {
+            let found = context.grep_transcript(&regex("zyzzyva"), None).unwrap();
+            assert_eq!(found.total, 0, "{when}");
+            assert_eq!(
+                context.read_transcript(span(3, 3)).unwrap_err(),
+                ContextFailure::NoTurn(3u64.into()),
+                "{when}"
+            );
+            assert_eq!(
+                context.opened(span(3, 5), |_| 0).unwrap_err(),
+                ContextFailure::NoTurn(3u64.into()),
+                "{when}"
+            );
+            let seen = format!(
+                "{:?} {:?} {:?}",
+                context.rendered(),
+                context.rows(),
+                context.listed(|_| 0)
+            );
+            assert!(!seen.contains("zyzzyva"), "{when}: {seen}");
+        };
+        unknown(log.context(), "live");
+        unknown(&read_context(&log), "resumed");
+        unknown(mnemon(&log, AgentId::new(1)).context(), "born later");
+    }
+}
+
+/// Newest first, each hit under the innermost gist over it.
+#[test]
+fn grep_finds_a_gist_and_what_lies_under_each() {
     let mut log = fresh_root();
     for round in ["one", "two", "three"] {
         complete_round(&mut log, round, round);
     }
-    let note = "the parser holds the duplicate flag";
-    log.evict(span(3, 4), Some(note.into()), EditAuthority::Model)
+    log.gist(&[(1, 4, "one and two"), (1, 2, "one alone")])
         .unwrap();
-    log.evict(span(1, 2), None, EditAuthority::Harness).unwrap();
-    let noted = |pattern: &str, turns: Option<&[u64]>| {
-        let answer = log.context().grep_transcript(&regex(pattern), turns);
-        let mut hits = answer.unwrap().hits;
-        hits.retain(|hit| hit.kind == ItemKind::Eviction);
-        hits.into_iter()
-            .map(|hit| (hit.span, hit.line, hit.text))
-            .collect::<Vec<_>>()
-    };
-    let found = [(span(3, 4), 1, note.to_owned())];
-    assert_eq!(noted("parser", None), found);
-    assert_eq!(noted("parser", Some(&[3, 4])), found);
-    assert_eq!(noted("parser", Some(&[3])), []);
-    assert_eq!(noted(".", None), found, "a forced eviction has no note");
+    let found = log.context().grep_transcript(&regex("one"), None).unwrap();
+    let hits: Vec<_> = found.hits.into_iter().map(at).collect();
+    let turn = |id, kind, text: &str| (span(id, id), kind, Some(span(1, 2)), text.to_owned());
+    assert_eq!(
+        hits,
+        [
+            (span(1, 4), NodeKind::Waits, None, "one and two".into()),
+            (
+                span(1, 2),
+                NodeKind::Waits,
+                Some(span(1, 4)),
+                "one alone".into()
+            ),
+            turn(2, NodeKind::Own, "one"),
+            turn(1, NodeKind::Person, "one"),
+        ]
+    );
+}
+
+fn at(hit: Hit) -> (Span, NodeKind, Option<Span>, String) {
+    (hit.span, hit.kind, hit.under, hit.text)
 }
 
 /// Abandoned work is closed by the next prompt, not by a fabricated reply:
@@ -723,7 +678,7 @@ fn dispatch_leaves_no_material_and_rewind_restores_the_completed_batch_state() {
         assert_same_context(log.context(), &read_context(log), when);
     };
     let shown = |log: &AgentLog| serde_json::to_vec(&log.context().rendered()).unwrap();
-    let (before, rows) = (shown(&log), log.context().transcript_index());
+    let (before, rows) = (shown(&log), log.context().rows());
 
     log.begin_tool_call("a".into(), "pwd".into(), "locate".into())
         .unwrap();
@@ -732,7 +687,7 @@ fn dispatch_leaves_no_material_and_rewind_restores_the_completed_batch_state() {
     assert_eq!(log.context().in_flight(), Some(dispatch));
     assert!(log.context().pending_calls().eq(ids));
     assert_eq!(shown(&log), before);
-    assert_eq!(log.context().transcript_index(), rows);
+    assert_eq!(log.context().rows(), rows);
     replays(&log, "with a call in flight");
     assert!(matches!(
         log.rewind(2),

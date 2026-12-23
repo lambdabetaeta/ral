@@ -1,0 +1,179 @@
+//! The laws of the context, over random runs of the log: between two folds a
+//! request is the one before it and something more, unless a rewind or a clear
+//! came between; and the context folded from the file is the live one.
+
+use super::*;
+use crate::provider::Thinker;
+use genai::chat::MessageContent;
+
+struct Run {
+    log: AgentLog,
+    /// Their logs share the file, so they stay.
+    ancestors: Vec<AgentLog>,
+    /// The newest turn at the last fold, which a gist must come after.
+    folded: Option<u64>,
+    rng: fastrand::Rng,
+}
+
+/// What an operation may do to what is sent.
+#[derive(PartialEq)]
+enum Sent {
+    Appends,
+    Changes,
+}
+
+fn thought_reply(text: &str) -> (ChatMessage, Option<Thinker>) {
+    let parts = vec![
+        ContentPart::ThoughtSignature("signed".into()),
+        ContentPart::ReasoningContent("thought".into()),
+        ContentPart::Text(text.into()),
+    ];
+    let thinker = Thinker {
+        signer: "key".into(),
+        model: "claude-opus-5-6".into(),
+        tools: "tools".into(),
+    };
+    (
+        ChatMessage::assistant(MessageContent::from(parts)),
+        Some(thinker),
+    )
+}
+
+impl Run {
+    fn new(seed: u64) -> Self {
+        Self {
+            log: fresh_root(),
+            ancestors: Vec::new(),
+            folded: None,
+            rng: fastrand::Rng::with_seed(seed),
+        }
+    }
+
+    fn pending(&self) -> Option<String> {
+        self.log
+            .context()
+            .pending_calls()
+            .next()
+            .map(str::to_string)
+    }
+
+    /// Take the conversation one step on: a prompt, a reply, a call or its end.
+    fn talk(&mut self, step: usize) {
+        let text = format!("step {step}");
+        if let Some(id) = self.pending() {
+            // Not dispatched: a child here has no desk to be admitted at.
+            let result = ToolResult { id, content: text };
+            let shown = Forensic::Cancelled.into();
+            self.log.answer_call(shown, result).unwrap();
+        } else if !self.log.context().is_awaiting_assistant() || self.rng.u8(..6) == 0 {
+            self.log.append_user(text, Voice::Human, None).unwrap();
+        } else if self.log.context().extensible()
+            && self.log.context().unclosed_turn().is_some()
+            && self.rng.u8(..6) == 0
+        {
+            self.log.append_steering(text, Voice::Human, None).unwrap();
+        } else if self.rng.bool() {
+            let (message, thinker) = thought_reply(&text);
+            self.log.append_assistant(message, None, thinker).unwrap();
+        } else {
+            let call = assistant_with_tool(&format!("call-{step}"));
+            self.log.append_assistant(call, None, None).unwrap();
+        }
+    }
+
+    /// Gist a short run of shown nodes, over all of them that are closed.
+    fn gist(&mut self) {
+        let context = self.log.context();
+        let newest = context.current_turn();
+        if context.any_waiting() || newest <= self.folded {
+            return;
+        }
+        let writing = context.unclosed_turn();
+        let ends: Vec<_> = shown(context)
+            .into_iter()
+            .filter(|&(_, to)| writing != Some(to))
+            .collect();
+        if ends.is_empty() {
+            return;
+        }
+        let first = self.rng.usize(..ends.len());
+        let last = (first + self.rng.usize(..6)).min(ends.len() - 1);
+        self.log
+            .gist(&[(ends[first].0, ends[last].1, "a gist")])
+            .unwrap();
+    }
+
+    fn fold(&mut self) {
+        let context = self.log.context();
+        let copied = (!context.any_waiting() && context.is_ready() && self.rng.bool())
+            .then(|| context.copied(self.rng.usize(..2_000)))
+            .flatten();
+        self.folded = context.current_turn();
+        self.log.fold(copied).unwrap();
+    }
+
+    fn step(&mut self, step: usize) -> Sent {
+        match self.rng.u8(..24) {
+            0..14 => self.talk(step),
+            14..18 => self.gist(),
+            18 | 19 => {
+                self.fold();
+                return Sent::Changes;
+            }
+            20 => {
+                let rows = shown(self.log.context());
+                if !rows.is_empty() {
+                    let anchor = rows[self.rng.usize(..rows.len())].0;
+                    if self.log.context().rewindable(anchor).is_ok() {
+                        self.log.rewind(anchor).unwrap();
+                        return Sent::Changes;
+                    }
+                }
+            }
+            21 => {
+                if self.ancestors.is_empty() && self.log.context().is_ready() {
+                    clear_root(&mut self.log);
+                    return Sent::Changes;
+                }
+            }
+            _ => {
+                if self.ancestors.len() < 3 {
+                    let id = AgentId::new(self.log.id().get() + 1);
+                    let child = mnemon(&self.log, id);
+                    self.ancestors.push(std::mem::replace(&mut self.log, child));
+                    self.folded = self.log.context().current_turn();
+                    return Sent::Changes;
+                }
+            }
+        }
+        Sent::Appends
+    }
+}
+
+#[test]
+fn a_request_only_grows_between_folds_and_the_file_folds_to_the_same() {
+    let claude = Provider::scripted("claude-opus-5-6", Script::new());
+    let other = Provider::scripted("glm-6", Script::new());
+    for seed in 0..6 {
+        let mut run = Run::new(seed);
+        let requests = |log: &AgentLog| {
+            [&claude, &other].map(|provider| {
+                let messages = log.context().rendered_for(provider);
+                messages
+                    .iter()
+                    .map(|message| serde_json::to_string(message).unwrap())
+                    .collect::<Vec<_>>()
+            })
+        };
+        for step in 0..120 {
+            let before = requests(&run.log);
+            if run.step(step) == Sent::Appends {
+                for (before, after) in before.iter().zip(requests(&run.log)) {
+                    assert!(after.starts_with(before), "seed {seed}, step {step}");
+                }
+            }
+            let when = format!("seed {seed}, step {step}");
+            assert_same_context(run.log.context(), &read_context(&run.log), &when);
+        }
+    }
+}

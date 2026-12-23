@@ -45,6 +45,7 @@ pub(crate) use request::Request;
 pub use request::{EFFORT_LADDER, Tuning, default_effort_label, effort_by_label, effort_label};
 pub use retry::Recovery;
 pub use stream::{Delta, Served, StepOut};
+pub(crate) use thinking::keep_thoughts;
 pub use tools::Toolset;
 pub use transport::Pool;
 pub use usage::{Usage, UsageParts, humanize_tokens};
@@ -172,13 +173,16 @@ impl Selected {
     }
 }
 
-/// Who wrote a reply, and so can read the signed thoughts in it.
+/// Who wrote a reply, and so can read the signed thoughts in it, and the
+/// tools it was offered.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Thinker {
     /// The credential it was written under.
     pub signer: String,
     pub model: String,
+    /// [`wire::digest`] of the request's tools.
+    pub tools: String,
 }
 
 /// An immutable client minted from a choice.
@@ -225,6 +229,24 @@ impl Provider {
         identity::is_claude(self.model())
     }
 
+    /// The digest of the tools a request under these choices would carry.
+    pub(crate) fn tools_digest(&self, offered: Toolset, search: bool) -> String {
+        let service = &self.account.service;
+        let adapter = service.model_protocol.adapter_for_model(self.model());
+        wire::digest(&wire::tool_defs(
+            adapter,
+            service.hosted_search,
+            offered,
+            search,
+        ))
+    }
+
+    /// Whether this model would refuse a thought of `thinker` for a request
+    /// whose tools have the digest `tools`.
+    pub(crate) fn binds_other_tools(&self, thinker: &Thinker, tools: &str) -> bool {
+        self.binds_thinking() && identity::is_claude(&thinker.model) && thinker.tools != tools
+    }
+
     #[cfg(test)]
     pub(crate) fn of_model(&self, model: &str) -> Self {
         let Backend::Live(engine) = &self.backend else {
@@ -237,6 +259,21 @@ impl Provider {
                 model: model.into(),
                 ..self.selected.clone()
             },
+        }
+    }
+
+    /// The same provider under a service that offers no search of its own.
+    #[cfg(test)]
+    pub(crate) fn without_hosted_search(&self) -> Self {
+        let mut account = self.account.clone();
+        account.service.hosted_search = identity::HostedSearch::None;
+        let Backend::Live(engine) = &self.backend else {
+            panic!("a script offers no search");
+        };
+        Self {
+            backend: Backend::Live(Arc::clone(engine)),
+            account,
+            selected: self.selected.clone(),
         }
     }
 

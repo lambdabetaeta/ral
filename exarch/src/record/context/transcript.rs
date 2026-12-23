@@ -1,44 +1,74 @@
-//! The transcript reader: locate the items a read or grep names under the
-//! session lock, then read turns back from the run log with the
-//! lock gone — each record checked against its [`Locus`] sum before it
-//! is parsed.
+//! What the `exarch-context` verbs read: the nodes of the tree, and turns as
+//! they were, read back from the run log where a fold has let them go — each
+//! record checked against its [`Locus`] sum before it is parsed.
 
-use super::table::Item;
-use super::{
-    Body, Context, ItemKind, Span, Turn, chat_messages, not_recorded_refusal_turn,
-    resident_messages,
-};
+use super::tree::{Gist, Node};
+use super::{Body, Context, Kind, Span, Turn, opening_line, resident_messages};
 use crate::failure::{ContextFailure, RecordReadFailure};
 use crate::provider::tools::{COMMAND, RAL_TOOL};
 use crate::record::log::LocusReader;
-use crate::record::{AgentId, Locus, RECORD, Recorded, Role, Transcript, TurnKind};
+use crate::record::{AgentId, Locus, RECORD, Recorded, Transcript};
 use genai::chat::{Binary, BinarySource, ChatMessage, ChatRole, ContentPart, CustomPart, ToolCall};
 use ral_core::data::datum::UnsignedInt;
-use ral_core::own::OwnDir;
 use regex::Regex;
-use std::collections::BTreeSet;
-use std::path::PathBuf;
+use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
+use strum::{IntoStaticStr, VariantArray};
 
-fn open_log(run_dir: &OwnDir) -> Result<LocusReader, RecordReadFailure> {
-    run_dir
-        .open(RECORD)
-        .map(LocusReader::new)
-        .map_err(|error| RecordReadFailure::Io(ral_core::io::failure(&error.into())))
+/// The most turns one read gives.
+const READ_TURNS: usize = 20;
+
+/// Hits one search answers with; `total` still counts them all.
+const GREP_HITS: usize = 100;
+
+/// What a hit's line is clipped to, in bytes.
+const GREP_TEXT_BYTES: usize = 200;
+
+/// What a node is, as the verbs tell it.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, IntoStaticStr, VariantArray,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "kebab-case")]
+pub enum NodeKind {
+    Gist,
+    /// A gist whose newest words the context does not show yet.
+    Waits,
+    Person,
+    Message,
+    Own,
 }
 
-fn record_name(run_dir: &OwnDir) -> PathBuf {
-    run_dir.path().join(RECORD)
+impl From<Kind> for NodeKind {
+    fn from(kind: Kind) -> Self {
+        match kind {
+            Kind::Person => Self::Person,
+            Kind::Message => Self::Message,
+            Kind::Own => Self::Own,
+        }
+    }
 }
 
-/// One line of one message that matched `` exarch-transcript `grep ``'s pattern.
+/// One node of `list` or `open`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GrepHit {
-    /// The item the line lies in, by `(span, kind)` — the search walks item
-    /// by item, so a hit names one outright.
+pub struct Entry {
     pub span: Span,
-    pub kind: ItemKind,
-    pub role: ChatRole,
-    /// 1-based, within that message's searched text; a note is one line.
+    pub kind: NodeKind,
+    /// An estimate, of the turns the node stands for.
+    pub tokens: u64,
+    /// The gist, or the start of the turn's first line.
+    pub text: String,
+}
+
+/// One line of a turn or of a gist that matched a search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hit {
+    /// The turn or the gist the line stands in.
+    pub span: Span,
+    pub kind: NodeKind,
+    /// The innermost gist over it.
+    pub under: Option<Span>,
+    /// 1-based, within that message's or that gist's searched text.
     pub line: usize,
     pub text: String,
 }
@@ -46,25 +76,45 @@ pub struct GrepHit {
 /// `hits` is capped; `total` is the true count, so a model reading a large
 /// one knows to narrow rather than to page.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GrepAnswer {
-    pub hits: Vec<GrepHit>,
+pub struct Found {
+    pub hits: Vec<Hit>,
     pub total: usize,
 }
 
-/// `` exarch-transcript `read ``'s answer: one element per turn, in transcript
-/// order, each naming whose turn it was.
+/// One turn read back.
 #[derive(Clone, Debug)]
 pub struct TranscriptTurn {
     pub turn: u64,
-    pub role: Role,
+    pub kind: NodeKind,
     pub messages: Vec<TranscriptMessage>,
+}
+
+/// A message's role.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "kebab-case")]
+pub enum Speaker {
+    System,
+    User,
+    Assistant,
+    Tool,
+}
+
+impl From<&ChatRole> for Speaker {
+    fn from(role: &ChatRole) -> Self {
+        match role {
+            ChatRole::System => Self::System,
+            ChatRole::User => Self::User,
+            ChatRole::Assistant => Self::Assistant,
+            ChatRole::Tool => Self::Tool,
+        }
+    }
 }
 
 /// One [`genai::chat::ChatMessage`] as the model actually saw it, narrowed
 /// to [`TranscriptPart`]s rather than the provider's raw content parts.
 #[derive(Clone, Debug)]
 pub struct TranscriptMessage {
-    pub role: ChatRole,
+    pub role: Speaker,
     pub parts: Vec<TranscriptPart>,
 }
 
@@ -106,335 +156,218 @@ pub enum TranscriptPart {
     },
 }
 
-/// Where one turn's records are: in hand, or at the address to read them
-/// back by.
-enum Source {
-    Held(Vec<Transcript>),
-    Located(AgentId, Vec<Locus>),
+/// The turns a fold has let go, read back from the run log, which is opened at
+/// the first of them.
+struct Log<'a> {
+    context: &'a Context,
+    reader: Option<LocusReader>,
 }
 
-/// One turn as a transcript read places it: whose it was, and where its records
-/// lie.
-struct Placed {
-    id: u64,
-    role: Role,
-    source: Source,
-}
+impl Log<'_> {
+    fn messages(&mut self, turn: &Turn) -> Result<Vec<ChatMessage>, ContextFailure> {
+        match &turn.body {
+            Body::Here { records } => Ok(resident_messages(records)),
+            Body::Gone { at } => self
+                .read(turn.agent, at)
+                .map(|records| resident_messages(&records))
+                .map_err(|cause| self.refusal(turn, cause)),
+        }
+    }
 
-impl Placed {
-    /// The whole of "seek in the context, then the file": one turn's records
-    /// where they are held, or the address to read them back by.
-    fn of(turn: &Turn) -> Self {
-        let source = match &turn.body {
-            Body::Here { records } => Source::Held(
-                records
-                    .iter()
-                    .map(|recorded| recorded.value().clone())
-                    .collect(),
-            ),
-            Body::Evicted { at, .. } | Body::Withdrawn { at } => {
-                Source::Located(turn.agent, at.clone())
+    fn read(
+        &mut self,
+        agent: AgentId,
+        at: &[Locus],
+    ) -> Result<Vec<Recorded<Transcript>>, RecordReadFailure> {
+        let reader = match &mut self.reader {
+            Some(reader) => reader,
+            none => {
+                let file =
+                    self.context.run_dir.open(RECORD).map_err(|error| {
+                        RecordReadFailure::Io(ral_core::io::failure(&error.into()))
+                    })?;
+                none.insert(LocusReader::new(file))
             }
         };
-        Self {
-            id: turn.id,
-            role: turn.role,
-            source,
+        at.iter().map(|locus| reader.record(agent, locus)).collect()
+    }
+
+    fn refusal(&self, turn: &Turn, cause: RecordReadFailure) -> ContextFailure {
+        let path = self.context.run_dir.path().join(RECORD);
+        ContextFailure::ReadBack {
+            turn: turn.id.into(),
+            source: turn.agent.get().into(),
+            record: ral_core::text::quote_native(path.as_os_str()),
+            cause,
         }
     }
 }
 
-/// What a search covers: a turn's material, or an eviction's note.
-enum Searchable {
-    Turn(TurnKind, Placed),
-    Note(Span, String),
-}
-
-/// One turn's own material, wherever the lineage keeps it.
-fn turn_messages(records: &[Transcript]) -> Vec<ChatMessage> {
-    records.iter().flat_map(chat_messages).collect()
-}
-
-fn material(
-    open: &mut Option<LocusReader>,
-    run_dir: &OwnDir,
-    turn: &Placed,
-) -> Result<Vec<ChatMessage>, ContextFailure> {
-    match &turn.source {
-        Source::Held(records) => Ok(turn_messages(records)),
-        Source::Located(agent, at) => read_located(open, run_dir, *agent, at)
-            .map(|records| resident_messages(&records))
-            .map_err(|error| read_back_refusal(turn.id, *agent, &record_name(run_dir), error)),
+impl Context {
+    fn log(&self) -> Log<'_> {
+        Log {
+            context: self,
+            reader: None,
+        }
     }
-}
 
-/// Where every turn a read names lies, owned outright: the read borrows
-/// nothing from the structure, so the enquiries can drop the session lock before
-/// it touches a file.
-///
-pub(crate) struct TranscriptRead {
-    turns: Vec<Placed>,
-    run_dir: OwnDir,
-}
+    /// The outermost gists and turns, each weighed by `tokens`.
+    pub(crate) fn listed(&self, tokens: impl Fn(usize) -> u64) -> Vec<Entry> {
+        self.tree
+            .outermost()
+            .map(|node| self.entry(node, &tokens))
+            .collect()
+    }
 
-impl TranscriptRead {
-    /// One [`TranscriptTurn`] per turn the read touched, narrowed to
-    /// [`TranscriptPart`]s rather than the provider's own content parts.
+    /// What the gist over exactly `of` stands for.
     ///
     /// # Errors
-    /// Refuses a turn whose file will not read back.
-    pub(crate) fn turns(self) -> Result<Vec<TranscriptTurn>, ContextFailure> {
-        let Self { turns, run_dir } = self;
-        let mut open = None;
-        turns
-            .into_iter()
+    /// Refuses an end that is no turn, and a stretch with no gist.
+    pub(crate) fn opened(
+        &self,
+        of: Span,
+        tokens: impl Fn(usize) -> u64,
+    ) -> Result<Vec<Entry>, ContextFailure> {
+        self.ends(of)?;
+        let under = self.tree.opened(of);
+        let under = under.ok_or_else(|| ContextFailure::NoGist(of.into()))?;
+        Ok(under.map(|node| self.entry(node, &tokens)).collect())
+    }
+
+    fn entry(&self, node: Node<'_>, tokens: impl Fn(usize) -> u64) -> Entry {
+        let (kind, text) = match node {
+            Node::Turn(turn) => (turn.kind.into(), opening_line(&turn.opening)),
+            Node::Gist(_, gist) => (self.gist_kind(gist), gist.words().text.clone()),
+        };
+        Entry {
+            span: node.span(),
+            kind,
+            tokens: tokens(node.bytes()),
+            text,
+        }
+    }
+
+    fn gist_kind(&self, gist: &Gist) -> NodeKind {
+        if self.tree.waits(gist) {
+            NodeKind::Waits
+        } else {
+            NodeKind::Gist
+        }
+    }
+
+    /// The turns of `of` as they were.
+    ///
+    /// # Errors
+    /// Refuses an end that is no turn, a stretch holding the turn being written
+    /// or more than [`READ_TURNS`], and a turn whose file will not read back.
+    pub(crate) fn read_transcript(&self, of: Span) -> Result<Vec<TranscriptTurn>, ContextFailure> {
+        self.closed(of)?;
+        let turns = self.tree.within(of).count();
+        if turns > READ_TURNS {
+            return Err(ContextFailure::ReadTooWide {
+                turns: turns.into(),
+                limit: READ_TURNS.into(),
+            });
+        }
+        let mut log = self.log();
+        self.tree
+            .within(of)
             .map(|turn| {
                 Ok(TranscriptTurn {
                     turn: turn.id,
-                    role: turn.role,
-                    messages: material(&mut open, &run_dir, &turn)?
-                        .iter()
-                        .map(transcript_message)
-                        .collect(),
+                    kind: turn.kind.into(),
+                    messages: log.messages(turn)?.iter().map(transcript_message).collect(),
                 })
             })
             .collect()
     }
-}
 
-/// Where every item a search covers lies, in index order, owned outright as
-/// [`TranscriptRead`] is.
-pub(crate) struct TranscriptSearch {
-    items: Vec<Searchable>,
-    run_dir: OwnDir,
-}
-
-impl TranscriptSearch {
-    /// One hit per matching line, in index order and bounded by
-    /// [`GREP_HITS`]. Searched item by item, a note as the one line it is,
-    /// so every hit names the item it lies in.
-    ///
-    /// # Errors
-    /// Refuses any named evidence that will not read back.
-    pub(crate) fn grep(self, pattern: &Regex) -> Result<GrepAnswer, ContextFailure> {
-        let Self { items, run_dir } = self;
-        let mut open = None;
-        let mut tally = Tally::default();
-        for item in items {
-            let (span, kind, messages) = match item {
-                Searchable::Note(span, note) => {
-                    (span, ItemKind::Eviction, vec![ChatMessage::user(note)])
-                }
-                Searchable::Turn(kind, turn) => (
-                    Span::single(turn.id),
-                    ItemKind::Turn(kind),
-                    material(&mut open, &run_dir, &turn)?,
-                ),
-            };
-            grep_messages(pattern, span, kind, &messages, &mut tally);
+    fn ends(&self, of: Span) -> Result<(), ContextFailure> {
+        match [of.from(), of.to()]
+            .into_iter()
+            .find(|&id| self.tree.find(id).is_none())
+        {
+            Some(id) => Err(ContextFailure::NoTurn(id.into())),
+            None => Ok(()),
         }
-        Ok(tally.answer())
-    }
-}
-
-fn read_located(
-    open: &mut Option<LocusReader>,
-    run_dir: &OwnDir,
-    agent: AgentId,
-    at: &[Locus],
-) -> Result<Vec<Recorded<Transcript>>, RecordReadFailure> {
-    if open.is_none() {
-        *open = Some(open_log(run_dir)?);
-    }
-    let reader = open.as_mut().expect("the pass owns an open reader");
-    at.iter().map(|locus| reader.record(agent, locus)).collect()
-}
-
-impl Context {
-    /// Read the turns named, in transcript order, as one [`TranscriptTurn`]
-    /// each — addressed by its own `turn` field rather than by argument
-    /// position.
-    ///
-    /// What comes back is each turn's own material, from the context or from
-    /// the run log.
-    ///
-    /// Both halves in one call — [`Self::locate_read`] then
-    /// [`TranscriptRead::turns`] — for a test; the enquiries keeps them apart so
-    /// only the first runs under the session lock.
-    ///
-    /// # Errors
-    /// Refuses a read that names no turn, a turn this lineage never recorded,
-    /// the turn being written now, or one whose file will not read back.
-    #[cfg(test)]
-    pub(crate) fn read_transcript(
-        &self,
-        turns: &[u64],
-    ) -> Result<Vec<TranscriptTurn>, ContextFailure> {
-        self.locate_read(turns)?.turns()
     }
 
-    /// `Self::read_transcript`'s first half: resolve every turn the read
-    /// names under the caller's lock, borrowing nothing, so the read itself
-    /// can run once that lock is gone.
-    ///
-    /// # Errors
-    /// Refuses whatever `Self::read_transcript` refuses at location time.
-    pub(crate) fn locate_read(&self, turns: &[u64]) -> Result<TranscriptRead, ContextFailure> {
-        Ok(TranscriptRead {
-            turns: self
-                .readable(turns)?
-                .into_iter()
-                .filter_map(|id| self.turn(id).map(Placed::of))
-                .collect(),
-            run_dir: self.run_dir.clone(),
-        })
-    }
-
-    /// The turns a read or a narrowed search names, in transcript order:
-    /// deduplicated, each recorded, and none of them the one in hand.
-    ///
-    /// # Errors
-    /// Refuses a read naming no turn, a turn never recorded, and the turn
-    /// being written now.
-    fn readable(&self, turns: &[u64]) -> Result<Vec<u64>, ContextFailure> {
-        let named: BTreeSet<u64> = turns.iter().copied().collect();
-        if named.is_empty() {
-            return Err(ContextFailure::EmptySelection);
+    /// The ends of `of` are turns, and none within it is being written.
+    fn closed(&self, of: Span) -> Result<(), ContextFailure> {
+        self.ends(of)?;
+        match self.unclosed_turn().filter(|&id| of.contains(id)) {
+            Some(id) => Err(ContextFailure::CurrentlyWritten(id.into())),
+            None => Ok(()),
         }
-        for &id in &named {
-            if self.turn(id).is_none() {
-                return Err(not_recorded_refusal_turn(id, self.reach()));
-            }
-            if self.unclosed_turn() == Some(id) {
-                return Err(ContextFailure::CurrentlyWritten(id.into()));
-            }
-        }
-        Ok(named.into_iter().collect())
     }
 
-    /// Search closed turns and eviction notes; refuse unreadable evidence.
-    ///
-    /// Both halves in one call — [`Self::locate_grep`] then
-    /// [`TranscriptSearch::grep`] — for a test; the enquiries keeps them apart so
-    /// only the first runs under the session lock.
+    /// Every matching line of the turns and gists of `over` — or of all of
+    /// them, but the turn being written — the newest first, a gist before its
+    /// last turn.
     ///
     /// # Errors
-    /// Refuses a narrowing `Self::read_transcript` refuses.
-    #[cfg(test)]
+    /// Refuses a stretch [`Self::read_transcript`] refuses for its ends, and a
+    /// turn whose file will not read back.
     pub(crate) fn grep_transcript(
         &self,
         pattern: &Regex,
-        turns: Option<&[u64]>,
-    ) -> Result<GrepAnswer, ContextFailure> {
-        self.locate_grep(turns)?.grep(pattern)
-    }
-
-    /// `Self::grep_transcript`'s first half: where every searchable item
-    /// lies, resolved under the caller's lock and borrowing nothing.
-    ///
-    /// With no narrowing at all, every turn bar the one in hand and every
-    /// noted eviction; with one, the turns named and every noted eviction all
-    /// of whose turns are named. A forced eviction's eviction has no note to search.
-    ///
-    /// # Errors
-    /// Refuses whatever `Self::grep_transcript` refuses at location time.
-    pub(crate) fn locate_grep(
-        &self,
-        turns: Option<&[u64]>,
-    ) -> Result<TranscriptSearch, ContextFailure> {
-        let named = turns
-            .map(|narrowing| self.readable(narrowing))
-            .transpose()?;
+        over: Option<Span>,
+    ) -> Result<Found, ContextFailure> {
+        if let Some(of) = over {
+            self.closed(of)?;
+        }
         let unclosed = self.unclosed_turn();
-        let searched = |id: u64| match &named {
-            Some(named) => named.binary_search(&id).is_ok(),
-            None => Some(id) != unclosed,
-        };
-        let items = self
-            .table
-            .items()
-            .into_iter()
-            .filter_map(|item| match item {
-                Item::Turn(turn) => {
-                    searched(turn.id).then(|| Searchable::Turn(turn.kind, Placed::of(turn)))
-                }
-                Item::Eviction((eviction, _)) => eviction
-                    .note
-                    .clone()
-                    .filter(|_| {
-                        self.table
-                            .turns()
-                            .iter()
-                            .filter(|turn| eviction.span.contains(turn.id))
-                            .all(|turn| searched(turn.id))
-                    })
-                    .map(|note| Searchable::Note(eviction.span, note)),
-            })
+        let turns = self
+            .tree
+            .turns()
+            .filter(|turn| Some(turn.id) != unclosed)
+            .map(Node::Turn);
+        let gists = self.tree.gists().map(|(span, gist)| Node::Gist(span, gist));
+        // Stable, so a gist stays ahead of the lone turn it covers.
+        let mut nodes: Vec<_> = gists
+            .chain(turns)
+            .filter(|node| over.is_none_or(|of| node.span().within(of)))
             .collect();
-        Ok(TranscriptSearch {
-            items,
-            run_dir: self.run_dir.clone(),
-        })
-    }
-}
-
-/// Hits one `` `grep `` answers with; `total` still counts them all.
-const GREP_HITS: usize = 100;
-
-/// What a hit's line is clipped to, in bytes.
-const GREP_TEXT_BYTES: usize = 200;
-
-/// The first [`GREP_HITS`] matches, and how many there were in all —
-/// bounded, so a pattern that matches everything costs one answer rather
-/// than the whole transcript. Hits are offered in index order (item, then
-/// message, then line), so the first kept are the first in that order.
-#[derive(Default)]
-struct Tally {
-    hits: Vec<GrepHit>,
-    total: usize,
-}
-
-impl Tally {
-    fn offer(&mut self, hit: GrepHit) {
-        self.total += 1;
-        if self.hits.len() < GREP_HITS {
-            self.hits.push(hit);
-        }
-    }
-
-    fn answer(self) -> GrepAnswer {
-        GrepAnswer {
-            hits: self.hits,
-            total: self.total,
-        }
-    }
-}
-
-/// One hit per matching line of one item's messages.
-fn grep_messages(
-    pattern: &Regex,
-    span: Span,
-    kind: ItemKind,
-    messages: &[ChatMessage],
-    tally: &mut Tally,
-) {
-    for message in messages {
-        for (index, line) in searched_text(message).lines().enumerate() {
-            if pattern.is_match(line) {
-                tally.offer(GrepHit {
-                    span,
-                    kind,
-                    role: message.role.clone(),
-                    line: index + 1,
-                    text: line[..line.floor_char_boundary(GREP_TEXT_BYTES)].to_string(),
-                });
+        nodes.sort_by_key(|node| (Reverse(node.span().to()), node.span().from()));
+        let mut log = self.log();
+        let mut found = Found::default();
+        for node in nodes {
+            let (kind, under, texts) = match node {
+                Node::Turn(turn) => {
+                    let messages = log.messages(turn)?;
+                    let under = self.tree.over(turn.id).map(|(span, _)| span);
+                    let texts = messages.iter().map(searched_text).collect();
+                    (turn.kind.into(), under, texts)
+                }
+                Node::Gist(span, gist) => (
+                    self.gist_kind(gist),
+                    self.tree.above(span),
+                    vec![gist.words().text.clone()],
+                ),
+            };
+            for text in &texts {
+                for (index, line) in text.lines().enumerate() {
+                    if pattern.is_match(line) {
+                        found.total += 1;
+                        if found.hits.len() < GREP_HITS {
+                            found.hits.push(Hit {
+                                span: node.span(),
+                                kind,
+                                under,
+                                line: index + 1,
+                                text: line[..line.floor_char_boundary(GREP_TEXT_BYTES)].into(),
+                            });
+                        }
+                    }
+                }
             }
         }
+        Ok(found)
     }
 }
 
 /// What a message contributes to a search — read off the same narrowing a
-/// `` `read `` answers with, so nothing is searchable that is not readable.
+/// read answers with, so nothing is searchable that is not readable.
 /// A binary payload and a provider extension carry no text a pattern could
 /// mean, and contribute none.
 fn searched_text(message: &ChatMessage) -> String {
@@ -458,7 +391,7 @@ fn searched_text(message: &ChatMessage) -> String {
 /// struct standing in for content.
 fn transcript_message(message: &ChatMessage) -> TranscriptMessage {
     TranscriptMessage {
-        role: message.role.clone(),
+        role: (&message.role).into(),
         parts: message.content.iter().filter_map(transcript_part).collect(),
     }
 }
@@ -534,18 +467,4 @@ fn transcript_custom(custom: &CustomPart) -> TranscriptPart {
         .as_ref()
         .map_or_default(|iden| (iden.adapter_kind.to_string(), iden.model_name.to_string()));
     TranscriptPart::Custom { provider, model }
-}
-
-fn read_back_refusal(
-    turn: u64,
-    source: AgentId,
-    path: &std::path::Path,
-    cause: RecordReadFailure,
-) -> ContextFailure {
-    ContextFailure::ReadBack {
-        turn: turn.into(),
-        source: source.get().into(),
-        record: ral_core::text::quote_native(path.as_os_str()),
-        cause,
-    }
 }

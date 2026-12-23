@@ -417,14 +417,16 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
         serde_json::to_value(canonical).unwrap()
     );
     let weight = |messages: &[ChatMessage]| -> usize {
-        let bytes = messages
-            .iter()
-            .map(|m| serde_json::to_vec(m).unwrap().len());
+        let bytes = messages.iter().map(|message| {
+            let mut bare = message.clone();
+            crate::provider::keep_thoughts(&mut bare, 0);
+            serde_json::to_vec(&bare).unwrap().len()
+        });
         bytes.sum()
     };
     assert_eq!(resumed.history_bytes(), weight(&rendered));
-    let survey = resumed.context_survey().rows;
-    let row = survey.iter().find(|row| row.span.from() == 2).unwrap();
+    let rows = resumed.rows();
+    let row = rows.iter().find(|row| row.span.from() == 2).unwrap();
     assert_eq!(row.bytes, weight(&rendered[2..4]));
 
     let options = recover::ResumeOptions {

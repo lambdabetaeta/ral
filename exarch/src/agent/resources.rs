@@ -9,7 +9,7 @@
 
 use crate::agent::engine::Engine;
 use crate::agent::fleet::Fleet;
-use crate::agent::gauge::{EVICT_THRESHOLD, eviction_trigger, scratch_bytes};
+use crate::agent::gauge::{FOLD_THRESHOLD, fold_trigger, scratch_bytes};
 use crate::agent::{Body, EngineState};
 use crate::bus::AgentAddress;
 use crate::card::resources::{Policy, ProbeRow, rows_mark};
@@ -24,8 +24,8 @@ pub(crate) fn resources_card(rows: &[ProbeRow]) -> Card {
     Card(vec![Mark::heading("resources"), rows_mark(rows)])
 }
 
-/// The eviction-pressure rows, mirroring `Agent::force_eviction`'s own trigger so
-/// the pressure shown is the pressure that fires: a known window evicts on
+/// The fold-pressure rows, mirroring `Agent::force_fold`'s own trigger so
+/// the pressure shown is the pressure that fires: a known window folds on
 /// tokens against that window, and only the unknown-window fallback still
 /// runs on serialised bytes. `measured` is `None` when the token count is
 /// stale ([`super::gauge::Gauges::measured_input`]) — a stale read must report unknown,
@@ -37,17 +37,17 @@ fn pressure_rows(measured: Option<u64>, history_bytes: u64, window: Option<u64>)
             ProbeRow::new(
                 "context.tokens",
                 tokens,
-                Some(eviction_trigger(w)),
-                Policy::Evict,
-                Some(format!("forced-eviction trigger; window {w} tokens")),
+                Some(fold_trigger(w)),
+                Policy::Fold,
+                Some(format!("forced-fold trigger; window {w} tokens")),
             ),
             ProbeRow::new(
                 "log.bytes",
                 history_bytes,
                 None,
-                Policy::Evict,
+                Policy::Fold,
                 Some(
-                    "context bytes (fallback eviction gauge when the context window is unknown)"
+                    "context bytes (fallback fold gauge when the context window is unknown)"
                         .to_string(),
                 ),
             ),
@@ -55,18 +55,18 @@ fn pressure_rows(measured: Option<u64>, history_bytes: u64, window: Option<u64>)
         (Some(w), None) if w > 0 => vec![ProbeRow::new(
             "log.bytes",
             history_bytes,
-            Some(EVICT_THRESHOLD as u64),
-            Policy::Evict,
+            Some(FOLD_THRESHOLD as u64),
+            Policy::Fold,
             Some(format!(
-                "forced-eviction threshold; token measure stale (window {w} tokens)"
+                "forced-fold threshold; token measure stale (window {w} tokens)"
             )),
         )],
         _ => vec![ProbeRow::new(
             "log.bytes",
             history_bytes,
-            Some(EVICT_THRESHOLD as u64),
-            Policy::Evict,
-            Some("forced-eviction threshold; window unknown".to_string()),
+            Some(FOLD_THRESHOLD as u64),
+            Policy::Fold,
+            Some("forced-fold threshold; window unknown".to_string()),
         )],
     }
 }
@@ -164,7 +164,7 @@ fn resource_rows(
         "log.events",
         events,
         None,
-        Policy::Evict,
+        Policy::Fold,
         Some("counts the events the context still owns".to_string()),
     ));
     rows.extend(pressure_rows(

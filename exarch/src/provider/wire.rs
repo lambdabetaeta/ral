@@ -6,7 +6,7 @@
 //! suppress request-level auto-placement.
 
 use super::identity::HostedSearch;
-use super::request::Request;
+use super::tools::Toolset;
 use genai::adapter::AdapterKind;
 use genai::chat::{
     CacheControl, ChatMessage, ChatRequest, ChatRole, MessageOptions, Tool, ToolConfig,
@@ -46,7 +46,7 @@ impl Sealed {
 /// Marking the system prompt and the last two messages leaves two anchors
 /// of different depths: the shallower is free (it writes the same
 /// tokens), and it saves the rewrite whenever the next tail diverges
-/// rather than extends — a retry, a fork, an eviction.
+/// rather than extends — a retry, a fork, a fold.
 pub(super) fn manufacture(
     adapter: AdapterKind,
     system: &str,
@@ -80,13 +80,9 @@ pub(super) fn manufacture(
 pub(super) fn tool_defs(
     adapter: AdapterKind,
     hosted_search: HostedSearch,
-    request: Request<'_>,
+    offered: Toolset,
+    search: bool,
 ) -> Vec<Tool> {
-    let Request {
-        tools: offered,
-        search,
-        ..
-    } = request;
     let mut tools: Vec<Tool> = offered.wire().collect();
     if search
         && matches!(
@@ -108,10 +104,16 @@ pub(super) fn tool_defs(
     tools
 }
 
+/// What tells two requests' tools apart.
+pub(super) fn digest(tools: &[Tool]) -> String {
+    let bytes = serde_json::to_vec(tools).expect("a tool definition serialises");
+    blake3::hash(&bytes).to_hex()[..16].to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{Account, Login, Toolset, scripted_service};
+    use crate::provider::{Account, Login, scripted_service};
     use genai::chat::ToolName;
 
     #[test]
@@ -214,15 +216,8 @@ mod tests {
             (Account::declared("local").service, A::Anthropic, Nothing),
             (scripted_service(), A::OpenAIResp, Nothing),
         ] {
-            let tools = |search| {
-                let request = Request {
-                    system: "",
-                    transcript: &[],
-                    tools: Toolset::default(),
-                    search,
-                };
-                tool_defs(adapter, service.hosted_search, request)
-            };
+            let tools =
+                |search| tool_defs(adapter, service.hosted_search, Toolset::default(), search);
             let external = serde_json::json!({ "external_web_access": true });
             let expected = match offered {
                 Nothing => vec![],

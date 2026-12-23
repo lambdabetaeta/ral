@@ -551,7 +551,7 @@ fn render_raw(bytes: &[u8]) -> Vec<Line<'static>> {
         .collect()
 }
 
-/// Slate text for system notes — model switches, stream stalls, evictions.
+/// Slate text for system notes — model switches, stream stalls, copied lines.
 pub(super) fn note(s: &str) -> Vec<Line<'static>> {
     vec![Line::from(Span::styled(
         s.to_string(),
@@ -662,7 +662,6 @@ pub(super) fn render_readout(readout: Readout, width: u16) -> Vec<Line<'static>>
     let dim = Style::default().fg(SLATE).add_modifier(Modifier::DIM);
     for remedy in readout.remedies {
         let text = match remedy {
-            Remedy::Evict => "/evict to shed the older half of the context?",
             Remedy::Reroute => "/model to pick an endpoint or model with a larger window?",
             Remedy::RaiseMaxTokens => {
                 "restart with --max-tokens N, or split the turn into smaller writes?"

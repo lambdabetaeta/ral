@@ -2,6 +2,7 @@ use super::*;
 use crate::agent::Agent;
 use crate::agent::testkit::*;
 use crate::bus::{Command, Read, Rewrite};
+use crate::record::NodeKind;
 use ral_core::process::SessionScope;
 use ral_core::test_access::cancel_worker_for_cleanup;
 
@@ -23,7 +24,7 @@ fn row<'a>(rows: &'a [ProbeRow], name: &str) -> &'a ProbeRow {
 
 /// The survey stands on its command's take, so a resumed view shows it again.
 #[test]
-fn context_survey_records_a_display_commit() {
+fn context_card_records_a_display_commit() {
     use crate::record::{Control, Display, Record, Span};
 
     let mut session = Agent::for_test("system").unwrap();
@@ -42,10 +43,10 @@ fn context_survey_records_a_display_commit() {
         _ => None,
     });
     let rows = survey.expect("the survey and its take-up commit together");
-    let spans = rows.iter().map(|row| (row.span, row.role));
+    let spans = rows.iter().map(|row| (row.span, row.kind));
     assert!(spans.eq([
-        (Span::single(1), crate::record::Role::User),
-        (Span::single(2), crate::record::Role::Assistant),
+        (Span::single(1), NodeKind::Person),
+        (Span::single(2), NodeKind::Own),
     ]));
 }
 
@@ -127,14 +128,14 @@ fn resource_rows_survey_the_agents_accumulators() {
 }
 
 /// Only a known window freshly measured shows tokens, at the trigger that
-/// forces an eviction; otherwise the bytes carry the cap `evict` falls back to.
+/// forces a fold; otherwise the bytes carry the cap the fold falls back to.
 #[test]
 fn pressure_is_told_in_tokens_only_where_they_are_known() {
     let known = pressure_rows(Some(12_345), 4_096, Some(200_000));
     let tokens = row(&known, "context.tokens");
     assert_eq!(tokens.current, 12_345);
-    assert_eq!(tokens.cap, Some(eviction_trigger(200_000)));
-    assert_eq!(tokens.policy, Policy::Evict);
+    assert_eq!(tokens.cap, Some(fold_trigger(200_000)));
+    assert_eq!(tokens.policy, Policy::Fold);
     assert!(tokens.note.as_deref().is_some_and(|n| n.contains("200000")));
     let bytes = row(&known, "log.bytes");
     assert_eq!((bytes.current, bytes.cap), (4_096, None));
@@ -143,7 +144,7 @@ fn pressure_is_told_in_tokens_only_where_they_are_known() {
     for rows in [pressure_rows(None, 4_096, Some(200_000)), unknown_window] {
         assert!(!rows.iter().any(|r| r.name == "context.tokens"));
         let bytes = row(&rows, "log.bytes");
-        assert_eq!(bytes.cap, Some(EVICT_THRESHOLD as u64));
-        assert_eq!(bytes.policy, Policy::Evict);
+        assert_eq!(bytes.cap, Some(FOLD_THRESHOLD as u64));
+        assert_eq!(bytes.policy, Policy::Fold);
     }
 }

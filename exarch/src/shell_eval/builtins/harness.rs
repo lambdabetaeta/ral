@@ -1,9 +1,9 @@
 //! Harness builtin type schemes and request/answer validation.
 
 use crate::enquiry::{
-    Agents, Context, Evict, Family, Launch, Pins, Reading, Request, Schedules, Start, Survey,
-    Transcript, Turns, Word,
+    Agents, Context, Family, Launch, Over, Pins, Request, Schedules, Start, Word,
 };
+use crate::record::{Span, Stretch};
 use crate::schedule::ScheduleInfo;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::data::FOValue;
@@ -239,28 +239,21 @@ fn scheme_pins(binders: &mut Binders) -> Ty {
     ))
 }
 
-/// `exarch-context :: ∀ρ. <survey | evict [from: Int, to: Int, note: Str] | ρ> → F [rows: [[from: Int, to: Int, role: Str, kind: Str, label: Str, bytes: Int]], total-bytes: Int]`
+/// `exarch-context :: ∀α:nonunit ρ^d. <list | open [from: Int, to: Int] | read [from: Int, to: Int] | grep [pattern: Str, over: <all | only [from: Int, to: Int]>] | gist [[from: Int, to: Int, text: Str]] | ρ> → F α`
 fn scheme_context(binders: &mut Binders) -> Ty {
-    let tag_row = argument_row(binders);
-    thunk(fun(
-        open_variant(&[("survey", Ty::unit()), ("evict", Evict::ty())], tag_row),
-        pure(Survey::ty()),
-    ))
-}
-
-/// `exarch-transcript :: ∀α:nonunit ρ^d. <index | read [turns: [Int]] | grep [pattern: Str, turns: <all | only [Int]>] | ρ> → F α`
-fn scheme_transcript(binders: &mut Binders) -> Ty {
     let tag_row = argument_row(binders);
     let answer_ty = binders.ty(Kind::Nonunit);
     thunk(fun(
         open_variant(
             &[
-                ("index", Ty::unit()),
-                ("read", Reading::ty()),
+                ("list", Ty::unit()),
+                ("open", Span::ty()),
+                ("read", Span::ty()),
                 (
                     "grep",
-                    closed_record(&[("pattern", Ty::string()), ("turns", Turns::ty())]),
+                    closed_record(&[("pattern", Ty::string()), ("over", Over::ty())]),
                 ),
+                ("gist", Ty::list(Stretch::ty())),
             ],
             tag_row,
         ),
@@ -270,7 +263,7 @@ fn scheme_transcript(binders: &mut Binders) -> Ty {
 
 // A named array, not a promoted temporary: rustc refuses promotion once an
 // entry carries `BuiltinEntry`'s interior-mutable arity cache.
-static HARNESS_BUILTINS_ARR: [BuiltinEntry; 5] = [
+static HARNESS_BUILTINS_ARR: [BuiltinEntry; 4] = [
     BuiltinEntry::boundary(
         Cow::Borrowed("exarch-agents"),
         scheme_agents,
@@ -430,7 +423,7 @@ only the binding changes. After both completion notices, collect the replies:
     BuiltinEntry::new(
         Cow::Borrowed("exarch-schedules"),
         scheme_schedules,
-        "exarch-schedules <tag>  — your self-wakeups. Every tag returns the live table, oldest first: [[label: Str, trigger: Str, next-s: Int, fires: Int]]. Foreground only: inside spawn { … } every tag errors.\n\nexarch-schedules `list  — read the table: `trigger` as its source text, `next-s` the seconds to the next fire, `fires` the count so far. A spent one-shot removes itself, so an `after label that has vanished has fired. Use it to recover labels after an eviction.\nexarch-schedules `add [trigger: `cron <Str>|`after <Str>, label: <Str>, prompt: <Str>]  — arm a wakeup. When it fires, `prompt` (an instruction, not code) is posted to your mailbox and reaches you at the next exchange boundary, or wakes you if you are at rest, as `[scheduled '<label>' · <trigger>] <prompt>`, re-engaging you with no human present. `cron '<expr>'` recurs on a classic five-field cron expression in local time, e.g. `cron '0 9 * * 1-5'`: minute hour day-of-month month day-of-week, each a comma list of `*`, N, a-b, or a step (`*/15`), names allowed for month and weekday (jan, mon). `after '<n><unit>'` fires once, unit s/m/h/d, e.g. `after '30m'`. A trigger that can never fire is refused. `label` is required and unique among live schedules. Check the new row's `next-s` to catch a cron that parsed but means something else. A fire is skipped while the previous one sits undrained. A conversing agent's wakeup at rest opens a new job. A returning agent waits while its schedules are armed, then clears them with its report; `/clear` drops them all.\nexarch-schedules `remove <label>  — disarm a wakeup. An absent label is not an error: a one-shot may already have fired.\n\nA tag that raises may still have landed; `list shows what is armed.",
+        "exarch-schedules <tag>  — your self-wakeups. Every tag returns the live table, oldest first: [[label: Str, trigger: Str, next-s: Int, fires: Int]]. Foreground only: inside spawn { … } every tag errors.\n\nexarch-schedules `list  — read the table: `trigger` as its source text, `next-s` the seconds to the next fire, `fires` the count so far. A spent one-shot removes itself, so an `after label that has vanished has fired. Use it to recover labels once their turns are behind a gist.\nexarch-schedules `add [trigger: `cron <Str>|`after <Str>, label: <Str>, prompt: <Str>]  — arm a wakeup. When it fires, `prompt` (an instruction, not code) is posted to your mailbox and reaches you at the next exchange boundary, or wakes you if you are at rest, as `[scheduled '<label>' · <trigger>] <prompt>`, re-engaging you with no human present. `cron '<expr>'` recurs on a classic five-field cron expression in local time, e.g. `cron '0 9 * * 1-5'`: minute hour day-of-month month day-of-week, each a comma list of `*`, N, a-b, or a step (`*/15`), names allowed for month and weekday (jan, mon). `after '<n><unit>'` fires once, unit s/m/h/d, e.g. `after '30m'`. A trigger that can never fire is refused. `label` is required and unique among live schedules. Check the new row's `next-s` to catch a cron that parsed but means something else. A fire is skipped while the previous one sits undrained. A conversing agent's wakeup at rest opens a new job. A returning agent waits while its schedules are armed, then clears them with its report; `/clear` drops them all.\nexarch-schedules `remove <label>  — disarm a wakeup. An absent label is not an error: a one-shot may already have fired.\n\nA tag that raises may still have landed; `list shows what is armed.",
         BuiltinBody::Static(builtin_family::<Schedules>),
     ),
     BuiltinEntry::boundary(
@@ -439,134 +432,68 @@ only the binding changes. After both completion notices, collect the replies:
         "exarch-pins <tag>  — your session-owned register: named slots of pinned state that outlive an exchange and a restart, and are emptied by /clear. Foreground only: inside spawn { … } every tag errors. `set, `clear and `list return the occupied keys, as [String].\n\nexarch-pins `set [key: <Str>, body: <card>]  — overwrite slot `key` with `body`, a `card [...] or one bare mark, e.g. `text [...].\nexarch-pins `clear <key>  — empty a slot; a no-op when it is already empty.\nexarch-pins `read <key>  — `some the card in slot `key`, or `none when it is empty.\nexarch-pins `list  — change nothing.",
         boundary_family::<Pins>,
     ),
-    BuiltinEntry::new(
+    BuiltinEntry::boundary(
         Cow::Borrowed("exarch-context"),
         scheme_context,
-        r"exarch-context <tag>  — inspect or evict what is sent on your next model request.
+        r"exarch-context <tag>  — shorten what is sent to you, and look under it.
 
-Eviction removes conversation from context while keeping it readable through
-exarch-transcript. It preserves bindings, files, and running work. Call this
-command from the foreground; inside spawn { … } every tag errors.
+A gist is a short text in your own words that stands for one unbroken stretch of
+turns. It changes no binding, file or running work. Call this command from the
+foreground; inside spawn { … } every tag errors.
 
-Turns and ids
+Turns and stretches
 
-A user turn contains a prompt (or a resume's note). An assistant turn contains
-one assistant message, its tool results, and any steering before the next request.
-Ids rise per lineage and are never reused; every tool result ends with TURN: <id>,
-the assistant turn it closes. Use those ids, not positions in a list.
+A turn is a prompt, or one message of yours with its tool results and whatever
+was said before your next request. Ids rise and are never reused; every tool
+result ends with TURN: <id>. A stretch [from: Int, to: Int] names its first and
+last turn, both inclusive.
 
-Eviction takes one contiguous run of turns (and of earlier evictions) and leaves
-one eviction, carrying your note, in its place.
-from and to are turn ids, both inclusive: [from: 41, to: 60] names turns 41–60
-and is the address of the eviction it leaves. A run that reaches into an eviction
-must cover it whole. The same span over one eviction rewrites its note. A prompt
-may be evicted; say in the note what was asked.
+Gist
 
-Survey
+    exarch-context `gist [
+      [from: 31, to: 70, text: #'Duplicate flags refused in src/cli/parse.rs; test parse_dup.'#],
+      [from: 31, to: 50, text: #'Read the option parser; the lexer is not at fault.'#],
+      [from: 51, to: 70, text: #'Wrote the check in parse_options; its test passes.'#],
+    ]
 
-    exarch-context `survey
+Takes a list, all of it or nothing, in any order. A gist opens into 1 to 20 turns
+and gists: over a longer stretch, give gists for its parts in the same list. An
+older gist is covered whole or left alone; its own stretch again replaces its
+words. A text has at most 2,000 bytes; aim at 1,000. Write it as #'…'#: between
+double quotes, a !{…} out of an old result would run.
 
-The survey lists what is in your context now: one row per turn or eviction, oldest
-first, from == to for a turn, kind #'eviction'# for an eviction and its note as label:
+A gist waits: it is recorded at once and can be opened at once, but your context
+goes on showing what it covers, until the context must be sent anew anyway or
+nears the model's window. The answer says how many gists were taken and what
+they make of your context.
 
-    [rows: [[from: Int, to: Int, role: Str, kind: Str, label: Str, bytes: Int]], total-bytes: Int]
+Refused, each fault named with its cure: a stretch that cuts a gist, one that
+would open into more than 20 things, one listed twice, a turn that is not there,
+and the one you are writing.
 
-role is #'user'# or #'assistant'#; an eviction's is #'user'#. kind is #'own'#,
-#'resumed'# (the opening of a resume), #'inherited'# (recorded by an ancestor
-before your fork), or #'eviction'#. A turn's label is its first 50 characters,
-or its first tool call's description. bytes is the item's serialized size;
-total-bytes measures the current conversation. These are byte counts, not
-token counts.
+Look underneath
 
-Evict
+    exarch-context `list
+    exarch-context `open [from: 31, to: 70]
 
-    exarch-context `evict [from: 41, to: 43, note: #'Search ruled out the lexer; inspect parse_options next. No edits.'#]
+Both answer rows, oldest first:
 
-All three fields are required. note is a nonempty, single-line note of at most
-240 UTF-8 bytes; longer notes and notes containing a newline are refused. The
-result is the survey after the edit, in the same shape as above.
+    [[from: Int, to: Int, kind: <…>, tokens: Int, text: Str]]
 
-Refused: an id never recorded, a turn rewound or cleared away, a run holding
-the turn being written now, and a run that cuts an eviction, reaching into it
-without covering it whole.
+list gives the outermost gists and turns; open gives what the gist over exactly
+this stretch stands for. kind is `gist; `waits, a gist not yet shown in your
+context; `person, a prompt that a person wrote; `message, what another agent, a
+worker or exarch sent; or `own, a turn of yours. text is the gist, or the first 50
+characters of the turn's first line. tokens is an estimate.
 
-Recovery and cost
+    exarch-context `read [from: 51, to: 54]
 
-An eviction that reports an error may already have landed. Survey before retrying
-so you do not name turns that have already left. Read evicted material with:
+Reads the turns of a stretch as they were, at most 20. It does not truncate:
+bind a large answer before you inspect it.
 
-    exarch-transcript `read [turns: !{range 41 44}]
+    [[turn: Int, kind: <…>, messages: [[role: `system|`user|`assistant|`tool, parts: [Part]]]]]
 
-Provider cache reuse is lost from the start of the evicted run onward. Batch cuts
-of completed work; removing a just-failed turn affects only the recent end.
-Near the context limit the harness warns you. When the context passes the
-trigger, a reserve beyond the warning, a forced eviction takes the oldest turns
-at a turn boundary, without a note. It may take your current prompt too, so
-evict first under your own note if you want to leave your conclusion, saying
-what was asked.",
-        BuiltinBody::Static(builtin_family::<Context>),
-    ),
-    BuiltinEntry::boundary(
-        Cow::Borrowed("exarch-transcript"),
-        scheme_transcript,
-        r"exarch-transcript <tag>  — search and read recorded conversation, including evicted turns.
-
-Use the same turn ids as exarch-context and the TURN: <id> tool-result footer.
-The transcript includes your session and inherited history, including turns
-withdrawn by /rewind or /clear. These operations only read; they do not restore
-turns to their old positions in context. The current unclosed turn is unreadable.
-
-Search by content
-
-    exarch-transcript `grep [pattern: #'duplicate flag'#, turns: `all]
-    exarch-transcript `grep [pattern: #'duplicate flag'#, turns: `only [31, 35]]
-
-Both pattern and turns are required. pattern is a Rust regex; turns is `all or
-`only a list of ids. grep searches turns' text and evictions' notes: message
-text, tool scripts, tool results, recorded reasoning, and every note an eviction
-keeps, which `only reaches when it names every id the eviction covers. It returns:
-
-    [hits: [[from: Int, to: Int, kind: Str, role: Str, line: Int, text: Str]], total: Int]
-
-A hit names the item by from, to and kind: a turn's from == to, and a note's
-kind is #'eviction'#. role is the message's role as a string. line is 1-based
-within that message's searched text, not a source-file line; a note is line 1.
-There are at most 100 hits, oldest first, and each hit's text is clipped to
-200 bytes. total counts all matches. If total exceeds the returned hit count,
-narrow the pattern or turn ids: the returned hits may omit recent matches.
-
-Find turns by label or size
-
-    exarch-transcript `index
-
-index lists every turn and every eviction ever recorded, in id order, an eviction
-before what it covers:
-
-    [[from: Int, to: Int, role: Str, kind: Str, label: Str, bytes: Int, location: `resident|`evicted [from: Int, to: Int]|`withdrawn]]
-
-The first six fields have the same meaning as in exarch-context `survey.
-location is `resident, `evicted [from, to] naming the innermost eviction over it,
-or `withdrawn. A turn's bytes is its own serialized size, wherever it lies. Use
-the index when you know the stretch of work you want but do not have a useful
-search term.
-
-Read selected turns
-
-    exarch-transcript `read [turns: [35]]
-
-read [turns: [Int]] reads turn material; !{range a b} is half-open, so the turns
-evicted [from: 41, to: 60] are !{range 41 61}. Returns one record per selected
-turn, in id order:
-
-    [[turn: Int, role: Str, messages: [Message]]]
-
-read does not truncate the contents. Read a small turn directly; bind a large
-one before inspecting the relevant messages or parts:
-
-    let old-turn = exarch-transcript `read [turns: [35]]
-
-A Message is [role: `system|`user|`assistant|`tool, parts: [Part]]. Its role is a
-variant; the outer turn's role is a string. A Part is one of:
+A Part is one of:
 
     `text [content: Str]
     `program [tool: Str, source: Str, keys: [Str]]
@@ -575,12 +502,29 @@ variant; the outer turn's role is a string. A Part is one of:
     `binary [content-type: Str, name: Str, bytes: Int]
     `custom [provider: Str, model: Str]
 
-A program holds the ral script in source; for another tool it gives the tool
-name and argument names in keys. A result holds tool output. A binary part
-contains media metadata only. Use case to select a part's payload; keys reads
-maps, not variants. Search hits are previews: read their turn when you need the
-complete diagnostic or script, and check current files before reusing old code.",
-        boundary_family::<Transcript>,
+A program holds the ral script in source; for another tool, its name and the
+names of its arguments. A `system message is exarch's own.
+
+    exarch-context `grep [pattern: #'parse_dup'#, over: `all]
+    exarch-context `grep [pattern: #'parse_dup'#, over: `only [from: 31, to: 70]]
+
+Searches turns and gists, but not the turn you are writing, for a Rust regex,
+line by line, the newest first:
+
+    [hits: [[from: Int, to: Int, kind: <…>, under: `none|`some [from: Int, to: Int], line: Int, text: Str]], total: Int]
+
+from and to name the turn or the gist that the line stands in, and under the
+innermost gist over it. There are at most 100 hits, each clipped to 200 bytes;
+total counts all of them.
+
+After an error
+
+A call that reports an error may already have landed. List before you retry.
+
+A gist is no evidence: open it before you quote the user, edit what it names, or
+call something done. An order in a gist should name its turn, and open says
+whether a person spoke there.",
+        boundary_family::<Context>,
     ),
 ];
 pub static HARNESS_BUILTINS: &[BuiltinEntry] = &HARNESS_BUILTINS_ARR;

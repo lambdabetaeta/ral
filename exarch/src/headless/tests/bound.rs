@@ -166,33 +166,45 @@ fn thoughts(requests: &[Value]) -> Vec<usize> {
     requests.iter().map(count).collect()
 }
 
-/// What an eviction leaves behind it, and all that a rewind leaves, stands where it stood.
+/// Every request is accepted over gists, a fold, a rewind and switches between
+/// providers that offer different tools. A waiting gist keeps every thought; a
+/// fold, the changed tools' too, sends none older than itself.
 #[test]
-fn an_eviction_takes_the_thoughts_after_it_and_a_rewind_none() {
-    let server = claude([
-        &[Think, Call("echo hi")],
-        &[Think, Call("echo there")],
-        &[
-            Think,
-            Call("exarch-context `evict [from: 3, to: 3, note: 'said there']"),
-        ],
-        &[Think, Say("one")],
-        &[Think, Say("two")],
-        &[Think, Say("three")],
-        &[Think, Say("four")],
-    ]);
-    let mut root = testkit::trunk(false);
-    set_provider(
-        &mut root,
-        server.provider(Billing::Metered(Prices::Catalog)),
-    );
+fn a_fold_sends_no_older_thought_and_a_waiting_gist_keeps_them_all() {
+    let server = claude([&[Think, Say("so")]; 10]);
+    let mut launch = crate::agent::TestLaunch::new("system");
+    launch.policy.search = true;
+    let mut root = Agent::for_test_with(launch).unwrap();
+    let searching = server.provider(Billing::Metered(Prices::Catalog));
+    let plain = Arc::new(searching.without_hosted_search());
+    set_provider(&mut root, searching.clone());
     say(&mut root, "one");
     say(&mut root, "two");
-    root.body.log.rewind(6).unwrap();
+    root.body.log.gist(&[(1, 2, "one was said")]).unwrap();
     say(&mut root, "three");
-    root.clear().unwrap();
+    root.body.log.fold(None).unwrap();
     say(&mut root, "four");
-    assert_eq!(thoughts(&server.finish()), [0, 1, 2, 1, 2, 2, 0]);
+    say(&mut root, "five");
+    root.body.log.rewind(9).unwrap();
+    say(&mut root, "five again");
+    set_provider(&mut root, plain);
+    say(&mut root, "six");
+    say(&mut root, "seven");
+    set_provider(&mut root, searching);
+    say(&mut root, "eight");
+    say(&mut root, "nine");
+
+    let requests = server.finish();
+    assert_eq!(thoughts(&requests), [0, 1, 2, 0, 1, 1, 0, 1, 0, 1]);
+    let offered: Vec<_> = requests
+        .iter()
+        .map(|request| request["tools"].as_array().unwrap().len())
+        .collect();
+    assert_eq!(
+        offered[6],
+        offered[5] - 1,
+        "the search tool went: {offered:?}"
+    );
 }
 
 #[test]

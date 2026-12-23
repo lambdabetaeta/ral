@@ -59,7 +59,7 @@ pub(super) fn frontend_rows(
             "scrollback.blocks",
             scrollback.blocks,
             None,
-            Policy::Evict,
+            Policy::Fold,
             Some(format!(
                 "the view fold's blocks; bounded by its {}-block window",
                 scrollback.window
@@ -69,14 +69,14 @@ pub(super) fn frontend_rows(
             "scrollback.rows",
             scrollback.rows,
             None,
-            Policy::Evict,
+            Policy::Fold,
             Some("what those blocks render to at the readable width".to_string()),
         ),
         ProbeRow::new(
             "scrollback.bytes",
             scrollback.bytes,
             None,
-            Policy::Evict,
+            Policy::Fold,
             Some(
                 "no byte cap of its own; bounded indirectly by the fold's block window".to_string(),
             ),
@@ -92,7 +92,7 @@ pub(super) fn frontend_rows(
             "views.dead",
             views.dead,
             None,
-            Policy::Evict,
+            Policy::Fold,
             Some("gone down to its log path once past LINGER".to_string()),
         ),
         ProbeRow::new(
@@ -106,7 +106,7 @@ pub(super) fn frontend_rows(
             "bus.bytes",
             bus.bytes,
             None,
-            Policy::Evict,
+            Policy::Fold,
             Some(format!(
                 "resident merged token/thinking/phase text; each run elides past {} KiB",
                 crate::port::MERGE_TEXT_CAP / 1024

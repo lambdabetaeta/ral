@@ -278,7 +278,7 @@ impl<'a> Shape<'a> {
             K::Stalled { error } => chrome(Chrome::Stalled(error.clone())),
             K::SystemNote { text } => note(text.clone()),
             K::Turn { .. } => chrome(Chrome::Turn),
-            K::Evicted { eviction } => note(eviction.evicted_line()),
+            K::Copied { span } => note(crate::record::copied_line(*span)),
             K::Rewound { anchor } => note(format!("[rewound to turn {anchor}]")),
             K::Cleared => note("[cleared]".to_owned()),
             K::Aside => match gloss {

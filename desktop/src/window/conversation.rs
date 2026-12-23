@@ -652,6 +652,13 @@ impl Stage for Emitter {
         }
     }
 
+    fn folded(&self, preface: Option<String>) {
+        let mut held = self.slot.lock_ignore_poison();
+        if let Some(handle) = held.owned_by_mut(self.generation) {
+            handle.inlet.folded(preface);
+        }
+    }
+
     fn unrewound(&self) {
         let mut held = self.slot.lock_ignore_poison();
         if let Some(handle) = held.owned_by_mut(self.generation) {

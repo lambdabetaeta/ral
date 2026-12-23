@@ -1,337 +1,268 @@
-//! The context and transcript families.
+//! The context family.
 
 use super::*;
-use ral_core::data::datum::UnsignedInt;
+use crate::agent::testkit::{close_exchange, human_child, scripted, set_provider};
+use crate::agent::{Agent, Prompt};
+use crate::enquiry::{Context, Gists, Grep, Over};
+use crate::record::{Entry, Found, Hit, NodeKind, Span, Stretch, TranscriptTurn};
+use genai::chat::{ChatMessage, ContentPart};
+use regex::Regex;
 
-/// An empty address is well-typed, so a read naming no turn is the shape
-/// the fold refuses rather than one the encoder cannot build.
-fn transcript_read_request(turns: &[u64]) -> Request {
-    Request::Transcript(Transcript::Read(Reading {
-        turns: turns.iter().copied().map(UnsignedInt).collect(),
-    }))
+fn span(from: u64, to: u64) -> Span {
+    Span::new(from, to).expect("first turn first")
 }
 
-fn transcript_grep_request(pattern: &str, turns: Option<&[u64]>) -> Request {
-    Request::Transcript(Transcript::Grep(Grep {
-        pattern: Regex::new(pattern).expect("a test pattern compiles"),
-        turns: turns.map_or(Turns::All, |t| {
-            Turns::Only(t.iter().copied().map(UnsignedInt).collect())
-        }),
-    }))
-}
-
-/// One row per frontier item by its span: an eviction where the run was, then
-/// the turns no eviction covers.
-#[test]
-fn context_survey_rows_every_item_in_the_context() {
-    with_enquiries(|enquiries, _agent| {
-        {
-            let log = &mut enquiries.body.log;
-            append_prompt_and_answer(log, "closed\nturn", "answer");
-            append_prompt_and_answer(log, "evicted", "answer");
-            log.evict(
-                Span::new(1, 2).expect("a run"),
-                Some("closed".into()),
-                EditAuthority::Model,
-            )
-            .expect("evict");
-            log.resume_note("inherited\ncontext", "").expect("import");
-            log.append_user("live".into(), Voice::Human, None)
-                .expect("live prompt");
-        }
-        let expected_bytes = enquiries.body.log.context().history_bytes();
-
-        let answer = enquiries
-            .ask(Request::Context(Context::Survey))
-            .expect("context survey");
-        let rows = survey_rows(&answer)
-            .iter()
-            .map(|row| {
-                (
-                    int_field(row, "from"),
-                    int_field(row, "to"),
-                    str_field(row, "kind").expect("survey kind"),
-                )
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            rows,
-            vec![
-                (1, 2, "eviction"),
-                (3, 3, "own"),
-                (4, 4, "own"),
-                (5, 5, "resumed"),
-                (6, 6, "own")
-            ]
-        );
-        assert_eq!(
-            int_field(&answer, "total-bytes"),
-            i64::try_from(expected_bytes).unwrap()
-        );
+fn gist(list: &[(u64, u64, &str)]) -> Request {
+    let list = list.iter().map(|&(from, to, text)| Stretch {
+        span: span(from, to),
+        text: text.into(),
     });
+    let list = NonEmpty::collect(list).expect("a list of gists");
+    Request::Context(Context::Gist(Gists(list)))
 }
 
-/// Each turn read names its role, and a read is no act. A turn past what is
-/// recorded, the one being written, and no turn at all are refused.
-#[test]
-fn transcript_read_names_the_role_of_every_turn_it_answers() {
-    with_enquiries(|enquiries, _agent| {
-        append_prompt_and_answer(&mut enquiries.body.log, "first prompt", "first answer");
-        append_prompt_and_answer(&mut enquiries.body.log, "second prompt", "second answer");
-        let lines = commits(enquiries.body.log.seam()).len();
-        let answer = enquiries.ask(transcript_read_request(&[2, 3])).unwrap();
-        let turns = answer.as_list().expect("one record per turn");
-        assert!(
-            turns
-                .iter()
-                .map(|turn| (int_field(turn, "turn"), str_field(turn, "role").unwrap()))
-                .eq([(2, "assistant"), (3, "user")])
-        );
-        for turn in turns {
-            let messages = turn.field("messages").and_then(FOValue::as_list);
-            assert_eq!(messages.map(<[_]>::len), Some(1));
-        }
-        let error = enquiries.ask(transcript_read_request(&[9])).unwrap_err();
-        assert_eq!(
-            error.describe(),
-            "exarch: context: turn 9 is not recorded: the latest is 4"
-        );
-        assert_eq!(commits(enquiries.body.log.seam()).len(), lines);
-        assert!(enquiries.audit().is_none());
-    });
+fn entries(answer: Result<FOValue, Error>) -> Vec<Entry> {
+    Vec::decode(&answer.expect("an answer")).expect("rows")
 }
 
-/// An edit answers the survey it leaves behind: the number that decides the
-/// next edit is `total-bytes` now.
-#[test]
-fn context_evict_answers_the_survey_it_leaves_behind_and_commits_the_act() {
-    with_enquiries(|enquiries, _agent| {
-        append_prompt_and_answer(&mut enquiries.body.log, "one", "a longer answer");
-        append_prompt_and_answer(&mut enquiries.body.log, "two", "another answer");
-        let answer = enquiries
-            .ask(context_evict_request(1, 2, "the parser is fixed"))
-            .unwrap();
-        assert_eq!(
-            int_field(&answer, "total-bytes"),
-            i64::try_from(enquiries.body.log.context().history_bytes()).unwrap()
-        );
-        let rows = survey_rows(&answer).iter().map(|row| {
-            let field = |key| str_field(row, key).unwrap();
-            let span = (int_field(row, "from"), int_field(row, "to"));
-            (span, field("role"), field("kind"), field("label"))
-        });
-        assert!(rows.eq([
-            ((1, 2), "user", "eviction", "the parser is fixed"),
-            ((3, 3), "user", "own", "two"),
-            ((4, 4), "assistant", "own", "another answer"),
-        ]));
-        let audit = enquiries.audit().expect("a landed eviction leaves an act");
-        assert!(audit.contains("evicted context"), "{audit}");
-    });
+fn drawn(rows: &[Entry]) -> Vec<(u64, u64, NodeKind)> {
+    let row = |row: &Entry| (row.span.from(), row.span.to(), row.kind);
+    rows.iter().map(row).collect()
 }
 
-#[test]
-fn a_failed_eviction_sync_is_reported_without_repeating_or_undoing_eviction() {
-    use crate::record::Forensic;
-
-    with_enquiries(|enquiries, _| {
-        append_prompt_and_answer(&mut enquiries.body.log, "one", "answer");
-        let dir = enquiries.fleet.launch.run_dir().clone();
-        let before = dir.read(crate::record::RECORD).unwrap();
-        let recorder = enquiries.body.log.seam();
-        let syncs = recorder.sync_count();
-        let certified = recorder.certified();
-        recorder.before_sync(|| Err(std::io::Error::other("injected S3 failure")));
-
-        let error = enquiries
-            .ask(context_evict_request(1, 2, "kept despite S3"))
-            .unwrap_err();
-        assert_eq!(error.reason, recording_failure(enquiries));
-        let recorder = enquiries.body.log.seam();
-        assert_eq!(recorder.sync_count(), syncs + 1);
-        let line = one_appended_line(&dir, &before);
-        assert!(matches!(line.as_slice(), [
-            Record::Transcript(crate::record::Transcript::Evicted(eviction)),
-            Record::Display(Display::HarnessCall { verb, failed: false, .. }),
-            Record::Forensic(Forensic::HarnessResult { .. }),
-        ] if eviction.note.as_deref() == Some("kept despite S3") && *verb == EnquiryAction::ContextEvict));
-        assert_eq!(recorder.certified(), certified);
-        let survey = enquiries.ask(Request::Context(Context::Survey)).unwrap();
-        assert_eq!(
-            str_field(&survey_rows(&survey)[0], "label"),
-            Some("kept despite S3")
-        );
-        assert!(enquiries.audit().unwrap().contains("evicted context"));
-    });
-}
-
-/// An eviction keeps its note as one short line for the rest of the session.
-#[test]
-fn an_eviction_note_is_one_short_line() {
-    use crate::failure::{DecodeRefusal, NoteFailure};
-    let long = "x".repeat(241);
-    for (note, refusal) in [
-        ("", NoteFailure::Empty),
-        (
-            &long,
-            NoteFailure::TooLong {
-                bytes: 241u64.into(),
-                limit: 240u64.into(),
-            },
-        ),
-        ("line one\nline two", NoteFailure::Multiline),
-        ("line one\rline two", NoteFailure::Multiline),
-    ] {
-        let Err(why) = Request::decode(&context_evict_request(1, 1, note).encode()) else {
-            panic!("{note:?} must be refused");
-        };
-        let refusal = DecodeCause::host(&DecodeRefusal::Note(refusal));
-        let at = DecodeFailure::new(refusal).field("note");
-        assert_eq!(why, at.payload("evict").payload("context"));
+/// `n` closed exchanges: turns `1..=2n`.
+fn exchanges(log: &mut AgentLog, n: u64) {
+    for k in 1..=n {
+        log.append_user(format!("prompt {k}"), Voice::Human, None)
+            .expect("a prompt");
+        log.append_assistant(ChatMessage::assistant(format!("reply {k}")), None, None)
+            .expect("a reply");
     }
 }
 
-/// The index rows every item the lineage recorded by its span, an eviction
-/// before what it covers, each naming what holds it; a grep hit on a note
-/// names the eviction's whole span.
 #[test]
-fn the_index_and_grep_name_items_by_span() {
-    with_enquiries(|enquiries, _agent| {
-        {
-            let log = &mut enquiries.body.log;
-            append_prompt_and_answer(log, "one", "answer");
-            append_prompt_and_answer(log, "two", "answer");
-        }
+fn a_refused_list_changes_nothing_and_names_every_fault_with_its_cure() {
+    with_enquiries(|enquiries, _| {
+        exchanges(&mut enquiries.body.log, 15);
+        enquiries.ask(gist(&[(3, 6, "kept")])).expect("a gist");
         enquiries
-            .ask(context_evict_request(3, 4, "the parser is fixed"))
-            .expect("context evict");
-        let index = enquiries
-            .ask(Request::Transcript(Transcript::Index))
-            .expect("exarch-transcript `index");
-        let index = index.as_list().expect("the index is a list");
-        let spans = index
-            .iter()
-            .map(|row| {
-                (
-                    int_field(row, "from"),
-                    int_field(row, "to"),
-                    str_field(row, "kind").expect("an index row names its kind"),
-                )
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            spans,
-            vec![
-                (1, 1, "own"),
-                (2, 2, "own"),
-                (3, 4, "eviction"),
-                (3, 3, "own"),
-                (4, 4, "own")
-            ]
-        );
-        let int = |value| FOValue::Int { value };
-        assert_eq!(index[2].field("location"), Some(&tag("resident", None)));
-        assert_eq!(
-            index[3].field("location"),
-            Some(&tag(
-                "evicted",
-                Some(FOValue::Map {
-                    entries: vec![("from".into(), int(3)), ("to".into(), int(4))].into()
-                })
-            ))
-        );
+            .body
+            .log
+            .append_user("work".into(), Voice::Human, None)
+            .expect("the turn being written");
+        let list = Request::Context(Context::List);
+        let before = entries(enquiries.ask(list));
+        let dir = enquiries.fleet.launch.run_dir().clone();
+        let log = dir.read(crate::record::RECORD).unwrap();
 
-        let hits = enquiries
-            .ask(transcript_grep_request("parser", None))
-            .expect("exarch-transcript `grep");
-        let hits = hits
-            .field("hits")
-            .and_then(FOValue::as_list)
-            .expect("a grep answers hits");
-        let [hit] = hits else {
-            panic!("the note is the one line that matches, got {hits:?}")
-        };
+        let error = enquiries
+            .ask(gist(&[
+                (1, 30, "all"),
+                (1, 2, "a"),
+                (1, 2, "b"),
+                (1, 4, "left"),
+                (5, 8, "right"),
+                (99, 99, "none"),
+                (31, 31, "now"),
+            ]))
+            .unwrap_err();
         assert_eq!(
-            (
-                int_field(hit, "from"),
-                int_field(hit, "to"),
-                str_field(hit, "kind"),
-                int_field(hit, "line")
-            ),
-            (3, 4, Some("eviction"), 1)
+            error.describe(),
+            "exarch: context: Turn 31 is the one you are writing. End the stretch before it.\n\
+             There is no turn 99. Name turns that `list and `open show.\n\
+             1–2 is listed twice. List it once.\n\
+             1–4 cuts the gist 3–6. Cover it whole (1–6) or stop before it (1–2).\n\
+             5–8 cuts the gist 3–6. Cover it whole (3–8) or start after it (7–8).\n\
+             1–30 would open into 26 things; the limit is 20. Add gists for its parts to \
+             this list, such as [from: 1, to: 17, …], [from: 18, to: 30, …]."
+        );
+        let line = one_appended_line(&dir, &log);
+        assert!(matches!(
+            line.as_slice(),
+            [
+                Record::Display(Display::HarnessCall { failed: true, .. }),
+                Record::Forensic(_)
+            ]
+        ));
+        let list = Request::Context(Context::List);
+        assert_eq!(entries(enquiries.ask(list)), before);
+        assert_eq!(
+            enquiries.audit().as_deref(),
+            Some(
+                "audit: this call had already given gists over 'turns 3–6'; that work stands; \
+                 do not repeat it.\n"
+            )
         );
     });
 }
 
-/// Each operation gives its own advice on a refusal; a dead writer is told as
-/// itself, and changes nothing.
 #[test]
-fn context_requests_keep_refusal_separate_from_recording_unavailability() {
-    use crate::failure::ContextFailure;
-    const RUN: &str = "`!{range a b}` builds a run of ids";
-    const WHOLE: &str = "omit turns to search the whole transcript";
-    const UNREADABLE: &str = "it is the one turn the transcript cannot read back yet";
-    const IN_HAND: &str = "an eviction keeps the work in hand";
-    let refusal = |cause: &ContextFailure| Reason::host(&ExarchFailure::Context(cause.clone()));
-    let grep = |turns| transcript_grep_request("answer", Some(turns));
+fn open_goes_one_level_at_a_time_and_read_gives_the_turns_as_they_were() {
     with_enquiries(|enquiries, _| {
-        let log = &mut enquiries.body.log;
-        append_prompt_and_answer(log, "complete", "answer");
-        log.append_user("currently written".into(), Voice::Human, None)
-            .unwrap();
-        let empty = ContextFailure::EmptySelection;
-        let writing = ContextFailure::CurrentlyWritten(3u64.into());
-        for (request, context, cause, advice) in [
-            (
-                transcript_read_request(&[]),
-                "exarch-transcript `read",
-                &empty,
-                RUN,
-            ),
-            (grep(&[]), "exarch-transcript `grep", &empty, WHOLE),
-            (
-                transcript_read_request(&[3]),
-                "exarch-transcript `read",
-                &writing,
-                UNREADABLE,
-            ),
-            (grep(&[3]), "exarch-transcript `grep", &writing, UNREADABLE),
-            (
-                context_evict_request(3, 3, "refused"),
-                "exarch-context `evict",
-                &writing,
-                IN_HAND,
-            ),
-        ] {
-            let error = enquiries.ask(request).unwrap_err();
-            assert_eq!(error.reason, refusal(cause));
-            assert_eq!(error.context(), Some(context));
-            assert_eq!(error.hints(), [Box::<str>::from(advice)]);
-        }
-        let absent = enquiries
-            .ask(context_evict_request(9, 9, "absent"))
-            .unwrap_err();
-        assert_eq!(absent.context(), Some("exarch-context `evict"));
-        assert_eq!(absent.hints(), []);
+        exchanges(&mut enquiries.body.log, 12);
+        let list = [(1, 24, "all"), (1, 12, "first"), (13, 24, "second")];
+        enquiries.ask(gist(&list)).expect("a gist");
+        let open = |enquiries: &mut Dispatch<'_>, from, to| {
+            let of = Request::Context(Context::Open(span(from, to)));
+            drawn(&entries(enquiries.ask(of)))
+        };
+        let waits = NodeKind::Waits;
+        assert_eq!(
+            drawn(&entries(enquiries.ask(Request::Context(Context::List)))),
+            [(1, 24, waits)]
+        );
+        assert_eq!(open(enquiries, 1, 24), [(1, 12, waits), (13, 24, waits)]);
+        let turns = open(enquiries, 1, 12);
+        assert_eq!(turns.len(), 12);
+        assert_eq!(
+            turns[..2],
+            [(1, 1, NodeKind::Person), (2, 2, NodeKind::Own)]
+        );
+        let none = Request::Context(Context::Open(span(3, 4)));
+        assert_eq!(
+            enquiries.ask(none).unwrap_err().describe(),
+            "exarch: context: there is no gist over turns 3–4"
+        );
 
-        let survey = enquiries.ask(Request::Context(Context::Survey)).unwrap();
-        let dir = enquiries.fleet.launch.run_dir().clone();
-        let before = dir.read(crate::record::RECORD).unwrap();
-        let syncs = enquiries.body.log.seam().sync_count();
-        enquiries.body.log.seam().fail_after(0);
-        for _ in 0..2 {
-            let error = enquiries
-                .ask(context_evict_request(1, 2, "cannot append"))
-                .unwrap_err();
-            assert_eq!(error.reason, recording_failure(enquiries));
-            assert_eq!((error.context(), error.hints()), (None, [].as_slice()));
-        }
-        let after = enquiries.ask(Request::Context(Context::Survey)).unwrap();
-        assert_eq!(after, survey);
-        assert_eq!(dir.read(crate::record::RECORD).unwrap(), before);
-        assert_eq!(enquiries.body.log.seam().sync_count(), syncs);
-        assert!(enquiries.audit().is_none());
-        let error = enquiries.ask(transcript_read_request(&[])).unwrap_err();
-        assert_eq!(error.reason, refusal(&empty));
+        let read =
+            |enquiries: &mut Dispatch<'_>, of| enquiries.ask(Request::Context(Context::Read(of)));
+        let before = read(enquiries, span(1, 2)).expect("a read");
+        let turns: Vec<TranscriptTurn> = Vec::decode(&before).expect("turns");
+        assert_eq!(turns.len(), 2);
+        enquiries.body.log.fold(None).expect("a fold");
+        assert_eq!(read(enquiries, span(1, 2)).expect("a read"), before);
+        assert_eq!(
+            read(enquiries, span(1, 21)).unwrap_err().describe(),
+            "exarch: context: `read gives at most 20 turns, and this stretch holds 21; \
+             read a shorter one"
+        );
     });
+}
+
+#[test]
+fn grep_finds_a_word_in_text_program_result_and_gist_newest_first() {
+    let mut session = Agent::for_test("system").unwrap();
+    exchange(&mut session, "look for zyzzy", &["echo zyzzy"]);
+    let owner = session.address().clone().as_owner();
+    let fleet = Arc::clone(&session.fleet);
+    let mut enquiries = Dispatch::new(&mut session.body, &owner, &fleet);
+    enquiries
+        .ask(gist(&[(1, 3, "zyzzy all"), (1, 2, "zyzzy first")]))
+        .expect("a gist");
+    let grep = Request::Context(Context::Grep(Grep {
+        pattern: Regex::new("zyz+y").unwrap(),
+        over: Over::All,
+    }));
+    let found = Found::decode(&enquiries.ask(grep).expect("a search")).expect("hits");
+    let at = |hit: &Hit| (hit.span, hit.kind, hit.under);
+    let mut hits: Vec<_> = found.hits.iter().map(at).collect();
+    // The program and its result are two lines of one turn.
+    hits.dedup();
+    let waits = NodeKind::Waits;
+    assert_eq!(
+        hits,
+        [
+            (span(1, 3), waits, None),
+            (span(1, 2), waits, Some(span(1, 3))),
+            (span(2, 2), NodeKind::Own, Some(span(1, 2))),
+            (span(1, 1), NodeKind::Person, Some(span(1, 2))),
+        ]
+    );
+    assert_eq!(found.total, 5, "a line each: {found:?}");
+}
+
+/// One exchange whose calls are `programs`, then a closing reply; what they
+/// answered.
+fn exchange(session: &mut Agent, prompt: &str, programs: &[&str]) -> Vec<String> {
+    exchange_in(session, None, prompt, programs)
+}
+
+/// [`exchange`] under a window of `window` tokens, where one is given.
+fn exchange_in(
+    session: &mut Agent,
+    window: Option<u64>,
+    prompt: &str,
+    programs: &[&str],
+) -> Vec<String> {
+    let script = programs
+        .iter()
+        .enumerate()
+        .fold(Script::new(), |script, (i, p)| {
+            script.then(Reply::tool_calls(vec![ral_call(&format!("c{i}"), p)]))
+        });
+    set_provider(
+        session,
+        scripted("test-model", script.then(Reply::text("done"))),
+    );
+    if let Some(window) = window {
+        session
+            .mailbox
+            .narrow_window("test-model", window)
+            .expect("a window");
+    }
+    let scope = session.mailbox.home().child();
+    session
+        .deliberate_with_prompt(&scope, Prompt::human(prompt.into()))
+        .expect("an exchange");
+    let messages = session.rendered_messages();
+    let answers = messages.iter().flat_map(|message| message.content.iter());
+    let answers: Vec<_> = answers
+        .filter_map(|part| match part {
+            ContentPart::ToolResponse(response) => Some(response.content.clone()),
+            _ => None,
+        })
+        .collect();
+    answers[answers.len() - programs.len()..].to_vec()
+}
+
+fn sent(session: &Agent) -> Vec<String> {
+    let line = |message| serde_json::to_string(&message).expect("a message serialises");
+    session.rendered_messages().into_iter().map(line).collect()
+}
+
+fn gives_in_passing(session: &mut Agent) {
+    let before = sent(session);
+    let call = "exarch-context `gist [[from: 1, to: 2, text: 'passing']]";
+    exchange(session, "carry on", &[call]);
+    assert_eq!(sent(session)[..before.len()], before[..]);
+    let [waiting] = &exchange(session, "look", &["exarch-context `list"])[..] else {
+        panic!("one call")
+    };
+    assert!(waiting.contains("`waits"), "{waiting}");
+    assert_eq!(sent(session)[..before.len()], before[..]);
+    session.body.log.fold(None).expect("a fold");
+    let [shown] = &exchange(session, "look", &["exarch-context `list"])[..] else {
+        panic!("one call")
+    };
+    assert!(
+        shown.contains("`gist") && !shown.contains("`waits"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_gist_given_in_passing_leaves_the_requests_beginning_as_it_was() {
+    let mut session = Agent::for_test("system").unwrap();
+    close_exchange(&mut session, "one", "two");
+    let mut child =
+        human_child(&mut session, Memory::Mnemon, Some("branch".into())).expect("a child");
+    gives_in_passing(&mut session);
+    gives_in_passing(&mut child);
+}
+
+#[test]
+fn the_answer_to_gist_tells_the_tokens_and_what_is_still_whole() {
+    for (window, missed) in [(1_000_000, false), (40_000, true)] {
+        let mut session = Agent::for_test("system").unwrap();
+        close_exchange(&mut session, &"x".repeat(40_000), "read");
+        close_exchange(&mut session, &"y".repeat(60_000), "read");
+        let call = "exarch-context `gist [[from: 1, to: 2, text: 'the x']]";
+        let [answer] = &exchange_in(&mut session, Some(window), "gist it", &[call])[..] else {
+            panic!("one call")
+        };
+        let told = "1 gist taken.\nAt the next fold your context goes from 26K to 16K tokens.";
+        assert!(answer.contains(told), "{answer}");
+        let aim = "The aim is 8K; the largest stretch still whole is turns 3–5, 15K.";
+        assert_eq!(answer.contains(aim), missed, "{answer}");
+    }
 }

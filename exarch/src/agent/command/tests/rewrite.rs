@@ -3,66 +3,9 @@
 
 use super::take;
 use crate::agent::Agent;
-use crate::agent::testkit::{close_exchange, ral_call};
+use crate::agent::testkit::close_exchange;
 use crate::bus::{Command, Read, Rewrite};
-use crate::record::{
-    Commit, Control, Forensic, Memory, RECORD, Record, Transcript, Voice, recover,
-};
-use genai::chat::ChatMessage;
-
-fn owe_a_tool_result(session: &mut Agent) {
-    let log = &mut session.body.log;
-    log.append_user("unfinished".into(), Voice::Human, None)
-        .unwrap();
-    let call = ChatMessage::assistant(vec![ral_call("owed", "pwd")]);
-    log.append_assistant(call, None, None).unwrap();
-}
-
-/// Returns /evict's single, unsynced take-and-outcome line.
-fn evict_line(session: &mut Agent) -> Commit {
-    let (post, syncs, mut commits) = take(session, Command::Rewrite(Rewrite::Evict));
-    assert_eq!(syncs, 0);
-    let (Some(commit), None) = (commits.pop(), commits.pop()) else {
-        panic!("one evict line");
-    };
-    assert!(
-        matches!(commit.values().first(), Some(Record::Control(Control::Taken { posts }))
-        if posts.iter().copied().eq([post])),
-        "eviction must take first"
-    );
-    commit
-}
-
-#[test]
-fn evict_sheds_the_older_context_or_only_takes() {
-    let mut session = Agent::for_test("system").unwrap();
-    for n in 0..4 {
-        close_exchange(
-            &mut session,
-            &format!("question {n} {}", "x".repeat(2000)),
-            &"y".repeat(2000),
-        );
-    }
-    let before = session.body.log.context().history_bytes();
-    let commit = evict_line(&mut session);
-    assert!(matches!(
-        &commit.values()[1..],
-        [Record::Transcript(Transcript::Evicted(_))]
-    ));
-    assert!(session.body.log.context().history_bytes() < before);
-    let mut empty = Agent::for_test("system").unwrap();
-    assert_eq!(evict_line(&mut empty).values().len(), 1, "nothing to shed");
-}
-
-#[test]
-fn evict_while_owing_a_result_is_refused() {
-    let mut session = Agent::for_test("system").unwrap();
-    owe_a_tool_result(&mut session);
-    assert!(matches!(
-        &evict_line(&mut session).values()[1..],
-        [Record::Forensic(Forensic::Error { text })] if text.contains("tool results are pending")
-    ));
-}
+use crate::record::{Control, Forensic, Memory, RECORD, Record, Transcript, recover};
 
 /// A rewind forgets what the model was told of the turns it withdraws; a
 /// refused one forgets nothing.
@@ -96,7 +39,8 @@ fn rewind_takes_and_records_the_rewind_or_refusal_without_sync() {
         assert!(
             match outcome {
                 Record::Forensic(Forensic::Error { text }) =>
-                    !rewinds && text.contains("turn 99 is not recorded: the latest is 4"),
+                    !rewinds
+                        && text.contains("there is no turn 99; the earliest turn that stands is 1"),
                 Record::Transcript(Transcript::Rewound { anchor: 3 }) => rewinds,
                 _ => false,
             },
@@ -104,8 +48,8 @@ fn rewind_takes_and_records_the_rewind_or_refusal_without_sync() {
         );
         assert_eq!(nudged(&mut session), rewinds);
     }
-    let survey = session.body.log.context().context_survey();
-    assert!(survey.rows.iter().map(|row| row.span.from()).eq([1, 2]));
+    let rows = session.body.log.context().rows();
+    assert!(rows.iter().map(|row| row.span.from()).eq([1, 2]));
 }
 
 /// The human's own name is taken, so the session cannot open: it says so and

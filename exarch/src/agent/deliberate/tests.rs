@@ -3,7 +3,7 @@ mod unoffered;
 
 use super::*;
 use crate::agent::Prompt;
-use crate::agent::gauge::EVICT_THRESHOLD;
+use crate::agent::gauge::FOLD_THRESHOLD;
 use crate::agent::testkit::*;
 use crate::bus::{AgentLog, Command, Lease, Read, Signal, commits};
 use crate::provider::scripted::{Reply, Script};
@@ -220,7 +220,7 @@ fn stop_after_the_first_steering_recalls_the_remaining_human_input() {
     assert_eq!(requests(&records), 1);
 }
 
-fn survey_before(session: &Agent, commits: &[Commit], line: u64) -> Vec<crate::record::SpanRow> {
+fn survey_before(session: &Agent, commits: &[Commit], line: u64) -> Vec<crate::record::Row> {
     let (birth, tail) = commits.split_first().expect("the owner has a head");
     let Record::Control(Control::SessionStarted { started, .. }) = birth.records().first.value()
     else {
@@ -236,7 +236,7 @@ fn survey_before(session: &Agent, commits: &[Commit], line: u64) -> Vec<crate::r
     for commit in tail.iter().take_while(|commit| commit.number() < line) {
         log.replay(commit);
     }
-    log.context().context_survey().rows
+    log.context().rows()
 }
 
 #[test]
@@ -349,7 +349,7 @@ fn steering_context_and_hatch_take_in_order_between_requests() {
 fn pressure_rides_the_steering_channel_once_per_excursion() {
     use crate::agent::gauge::PRESSURE_THRESHOLD_FALLBACK;
     let mut session = Agent::for_test("system").unwrap();
-    let bulk = usize::midpoint(PRESSURE_THRESHOLD_FALLBACK, EVICT_THRESHOLD) / 2;
+    let bulk = usize::midpoint(PRESSURE_THRESHOLD_FALLBACK, FOLD_THRESHOLD) / 2;
     close_exchange(&mut session, &"x".repeat(bulk), &"y".repeat(bulk));
     run_script(
         &mut session,
@@ -362,6 +362,8 @@ fn pressure_rides_the_steering_channel_once_per_excursion() {
         .filter(|text| text.contains("Context pressure"))
         .count();
     assert_eq!(told, 1);
+    let named = "copies the opening lines of turn";
+    assert!(shown(&session).iter().any(|text| text.contains(named)));
 }
 
 #[test]
@@ -393,10 +395,10 @@ fn overflow(limit: u64) -> ProviderError {
     }
 }
 
-/// An overflow narrows the model's window, sheds the old turns and asks once
+/// An overflow narrows the model's window, folds the old turns and asks once
 /// more; a second one ends the exchange, stamped with the window it broke.
 #[test]
-fn an_overflow_narrows_the_window_evicts_and_retries_once() {
+fn an_overflow_narrows_the_window_folds_and_retries_once() {
     for again in [false, true] {
         let mut session = Agent::for_test("system").unwrap();
         close_exchange(&mut session, "OLDEST", &"y".repeat(1000));
@@ -429,6 +431,8 @@ fn an_overflow_narrows_the_window_evicts_and_retries_once() {
                 if model == "test-model")
         };
         assert_eq!(records(&session).iter().filter(narrowed).count(), 1);
+        let copied = |r: &&Record| matches!(r, Record::Transcript(Transcript::Gisted { .. }));
+        assert_eq!(records(&session).iter().filter(copied).count(), 1);
         assert!(!shown(&session).contains(&"OLDEST".to_string()));
     }
 }
@@ -439,11 +443,11 @@ fn stale_token_measure_is_unknown_until_the_next_completion() {
     close_exchange(&mut session, "old context", "answer");
     let measured = |session: &Agent| session.body.gauges.measured_input(&session.body.log);
     let at = session.body.log.context().log_len();
-    session.body.gauges.record_measure(99_000, at);
+    session.body.gauges.record_measure(99_000, 1, at);
     assert_eq!(measured(&session), Some(99_000));
-    let turn = crate::record::Span::single(2);
-    let evicted = session.body.log.evict(turn, None, EditAuthority::Model);
-    evicted.unwrap();
+    session.body.log.gist(&[(2, 2, "answered")]).unwrap();
+    assert_eq!(measured(&session), Some(99_000), "a gist that waits");
+    session.body.log.fold(None).unwrap();
     assert_eq!(measured(&session), None);
     run_script(&mut session, Script::new().then(Reply::text("fresh")));
     let outcome = deliberate(&mut session, "new context");

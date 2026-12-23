@@ -75,7 +75,8 @@ fn project_transcript(role: Role, transcript: &Transcript) -> Option<DesktopEven
         | Transcript::AssistantMessage { .. }
         | Transcript::ToolDispatched { .. }
         | Transcript::ToolResult(_)
-        | Transcript::Evicted(_)
+        | Transcript::Gisted { .. }
+        | Transcript::Folded
         | Transcript::Rewound { .. }
         | Transcript::Cleared => None,
     }

@@ -15,7 +15,7 @@
 ## The session is one evaluation context
 
 - `let`, `cd` and environment persist across tool calls: each run's final state is installed onto the shell.
-- Eviction bounds a long session without summarising it ([[design/context|context]]).
+- Gists in the agent's own words bound a long session, and can be opened again ([[design/context|context]]).
 - A sub-agent starts from a snapshot of its parent's shell, and its changes never flow back ([[design/agents|agents]]).
 
 ## Why the shape works

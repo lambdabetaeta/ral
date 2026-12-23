@@ -6,7 +6,7 @@
 
 - A model gives a system message more weight. Text from a file or a guest that reached one would speak with exarch's authority.
 - Words that a model chose count as its own, however short: helper names, pin keys and digests, wakeup labels. exarch passes them on beside its notice.
-- A tool's result stays one, whatever exarch wrote into it. The message that stands for evicted turns quotes the model's note, so it is a user message.
+- A tool's result stays one, whatever exarch wrote into it. A gist's message quotes the model, so it is a user message.
 - What is sent is a bracketed user message in the same place, since genai lifts system messages to the top of an Anthropic or Gemini request, and the prefix would change with each notice.
 
 ## Where

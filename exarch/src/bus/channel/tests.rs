@@ -82,13 +82,13 @@ fn a_run_past_the_byte_cap_loses_its_front_and_leaves_one_marker() {
 fn a_newer_state_replaces_the_older() {
     let (tx, rx) = channel();
     send(&tx, ONE, Transient::State(AgentState::AwaitingModel));
-    send(&tx, ONE, Transient::State(AgentState::Evicting));
+    send(&tx, ONE, Transient::State(AgentState::Evaluating));
     assert_eq!(rx.depth(), 1);
     assert!(matches!(
         rx.try_recv(),
         Ok(Signal::Transient(
             ONE,
-            Transient::State(AgentState::Evicting)
+            Transient::State(AgentState::Evaluating)
         ))
     ));
 }

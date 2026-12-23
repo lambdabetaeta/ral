@@ -13,14 +13,14 @@ mod schedule;
 mod skill;
 
 pub use agent::{Cause, Status};
-pub use context::{ContextFailure, InvertedTurnSpan, TurnSpan};
+pub use context::{ContextFailure, GistFault, InvertedTurnSpan, TurnSpan};
 pub use credential::{CredentialCause, CredentialFailure, CredentialService};
 pub use engine::{EngineFactoryFailure, FactoryBackend, LocationError, ReapRefusal};
 pub use recording::RecordingFailure;
 pub use response::ServiceFailure;
 
 pub(crate) use agent::{AgentFailure, check_name, describe_invalid_agent_name, notice};
-pub(crate) use context::{ContextOperation, ContextState, WithdrawalEvidence};
+pub(crate) use context::{ContextOperation, ContextState};
 pub(crate) use credential::{
     CredentialStoreOperation, RefreshFailure, RefreshOutcome, RefreshTokenField,
 };
@@ -45,20 +45,14 @@ pub(crate) enum DecodeRefusal {
     TurnSpan(InvertedTurnSpan),
     EmptyProviderRole,
     Card(CardFailure),
-    Note(NoteFailure),
+    NoGists,
+    LongGist { bytes: Count, limit: Count },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CardFailure {
     NotCard(Found),
     Empty,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum NoteFailure {
-    Empty,
-    TooLong { bytes: Count, limit: Count },
-    Multiline,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,9 +105,12 @@ impl HostCause for DecodeRefusal {
             Self::Cron(c) => c.describe(),
             Self::Duration(c) => c.describe(),
             Self::TurnSpan(c) => c.to_string(),
+            Self::NoGists => "the list of gists is empty".into(),
+            Self::LongGist { bytes, limit } => {
+                format!("a gist's text has {bytes} bytes; limit is {limit}")
+            }
             Self::EmptyProviderRole => "provider role cannot be empty".into(),
             Self::Card(c) => c.describe(),
-            Self::Note(c) => c.describe(),
         }
     }
 }
@@ -123,16 +120,6 @@ impl CardFailure {
         match self {
             Self::NotCard(found) => format!("expected a card, got {}", found.describe()),
             Self::Empty => "card cannot be empty".into(),
-        }
-    }
-}
-
-impl NoteFailure {
-    fn describe(&self) -> String {
-        match self {
-            Self::Empty => "note cannot be empty".into(),
-            Self::TooLong { bytes, limit } => format!("note has {bytes} bytes; limit is {limit}"),
-            Self::Multiline => "note must be a single line".into(),
         }
     }
 }
@@ -255,13 +242,6 @@ mod tests {
             (
                 DecodeRefusal::AgentName("bad!".into()),
                 "invalid agent name \"bad!\": use 1–24 ASCII letters, digits, '-' or '_'",
-            ),
-            (
-                DecodeRefusal::Note(NoteFailure::TooLong {
-                    bytes: 300u64.into(),
-                    limit: 256u64.into(),
-                }),
-                "note has 300 bytes; limit is 256",
             ),
         ] {
             let failure = DecodeFailure::new(DecodeCause::host(&refusal));

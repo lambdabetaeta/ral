@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::provider::CutShort;
-use crate::record::{AgentState, Eviction, Recorded};
+use crate::record::{AgentState, Author, Recorded};
 use genai::chat::ChatRole;
 
 struct Drive {
@@ -122,49 +122,75 @@ fn empty_reply_commits_a_stub_not_empty_content() {
 }
 
 /// `test-model` has no known window, so the byte threshold is the trigger. The
-/// cut is taken before the request, without one of its own, and leaves the
-/// log whole.
+/// fold is made before the request, without one of its own, and leaves the log
+/// whole. With no gist waiting, lines are copied over the oldest turns, and a
+/// gist over them takes their place at the next fold.
 #[test]
-fn eviction_fires_at_the_turn_boundary_and_keeps_the_recent_exchange() {
+fn copied_lines_stand_for_the_oldest_turns_until_a_gist_does() {
     let mut session = Agent::for_test("system").unwrap();
     let feed = observe(&session);
-    let first = format!("EXCHANGE1 {}", "x".repeat(450_000));
-    let second = format!("EXCHANGE2 {}", "y".repeat(150_000));
-    let evicts = [(&first, false), (&second, true)].map(|(prompt, evicts)| {
+    let (first, second) = bulky();
+    for prompt in [&first, &second] {
         let script = Script::new().then(Reply::text("ack"));
-        let Drive {
-            outcome,
-            transients,
-            ..
-        } = drive(&mut session, &feed, prompt, script);
+        let Drive { outcome, .. } = drive(&mut session, &feed, prompt, script);
         assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
-        let announced = |t: &Transient| matches!(t, Transient::State(AgentState::Evicting));
-        transients.iter().any(announced) == evicts
-    });
-    assert_eq!(evicts, [true; 2], "only the prompt that tips the history");
-    let shown = shown(&session);
-    let [note, .., kept, ack] = shown.as_slice() else {
-        panic!("a note and the recent exchange: {}", shown.len());
+    }
+    let sent = shown(&session);
+    let [copied, .., kept, ack] = sent.as_slice() else {
+        panic!("copied lines and the recent exchange: {}", sent.len());
     };
-    assert!(!shown.contains(&first));
+    assert!(!sent.contains(&first));
     assert!(
-        note.starts_with("[EXARCH // Turn")
-            && note.contains("left your context")
-            && note.contains("in a forced eviction, without a note"),
-        "{note:.400}"
+        copied.starts_with("[EXARCH // Turn 1, in lines copied by exarch"),
+        "{copied:.400}"
     );
     assert_eq!((kept, ack.as_str()), (&second, "ack"));
-    let records = records(&session);
-    assert!(records.iter().any(|record| matches!(record,
+    let log = records(&session);
+    assert!(log.iter().any(|record| matches!(record,
         Record::Transcript(Transcript::UserPrompt { text, .. }) if *text == first)));
-    assert!(records.iter().any(|record| matches!(
-        record,
-        Record::Transcript(Transcript::Evicted(Eviction {
-            note: None,
-            by: EditAuthority::Harness,
-            ..
-        }))
-    )));
+    assert_eq!(lists(&log), [Author::Copied]);
+
+    session.body.log.gist(&[(1, 1, "my own words")]).unwrap();
+    assert_eq!(&shown(&session)[0], copied, "a gist waits");
+    session.body.log.fold(None).unwrap();
+    let now = &shown(&session)[0];
+    assert!(now.contains("in your own words") && now.contains("my own words"));
+}
+
+#[test]
+fn at_the_threshold_a_waiting_gist_folds_and_nothing_is_copied() {
+    let mut session = Agent::for_test("system").unwrap();
+    let feed = observe(&session);
+    let (first, second) = bulky();
+    let script = Script::new().then(Reply::text("ack"));
+    let _ = drive(&mut session, &feed, &first, script);
+    session.body.log.gist(&[(1, 2, "mine")]).unwrap();
+    let script = Script::new().then(Reply::text("ack"));
+    let Drive { outcome, facts, .. } = drive(&mut session, &feed, &second, script);
+    assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
+    let folds = |record: &&Record| matches!(record, Record::Transcript(Transcript::Folded));
+    assert_eq!(facts.iter().filter(folds).count(), 1);
+    assert_eq!(lists(&facts), [Author::Agent]);
+    assert!(shown(&session)[0].contains("in your own words"));
+}
+
+/// Two prompts, the second of which tips the history past the threshold.
+fn bulky() -> (String, String) {
+    (
+        format!("EXCHANGE1 {}", "x".repeat(450_000)),
+        format!("EXCHANGE2 {}", "y".repeat(150_000)),
+    )
+}
+
+/// Whose each recorded list of gists is.
+fn lists(records: &[Record]) -> Vec<Author> {
+    records
+        .iter()
+        .filter_map(|record| match record {
+            Record::Transcript(Transcript::Gisted { by, .. }) => Some(*by),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]

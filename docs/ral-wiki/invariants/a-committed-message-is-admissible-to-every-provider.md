@@ -8,7 +8,7 @@
 - Admission retains the first occurrence of each nonempty call id, renaming empty and repeated ids without colliding with any id of the message. It sends those ids to execution with the original arguments, but records `{}` for arguments that are not JSON objects.
 - A message with no substantive part becomes a one-line stub: blank prose and reasoning alone do not count as substantive. The stub is not counted as model output when deciding whether to nudge.
 - The writer refuses invalid call ids and answers out of call order. Replay refuses malformed sequencing rather than repairing it.
-- Alternation of roles is not enforced. Consecutive same-role messages are routine (steering lines, an eviction beside a prompt) and are sent as written; only the pairing of tool calls with results is judged.
+- Alternation of roles is not enforced. Consecutive same-role messages are routine (steering lines, a gist beside a prompt) and are sent as written; only the pairing of tool calls with results is judged.
 
 ## Where
 

@@ -178,8 +178,6 @@ function stateText(state) {
       return "Awaiting model…";
     case "evaluating":
       return "Evaluating…";
-    case "evicting":
-      return "Evicting…";
     case "waiting_on_agents":
       return "Waiting on agents…";
     default: {

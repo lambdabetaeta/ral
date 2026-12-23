@@ -4,7 +4,7 @@
 //! cap, so one oversized stream cannot crowd out the others.  The string the
 //! model reads on later turns is the one the transcript records, so the user
 //! never sees more of a result than the model did.  These caps bound a single
-//! result; the whole history is bounded by eviction
+//! result; the whole history is bounded by folds
 //! ([`gauge`](crate::agent::gauge)).
 
 use crate::shell_eval::{self, clip::clip};

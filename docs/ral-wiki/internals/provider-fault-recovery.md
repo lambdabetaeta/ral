@@ -42,7 +42,7 @@ The match is exhaustive, with no wildcard arm: a genai release that adds a varia
 Four more variants are never produced by `from_genai`: `Unavailable` (the record could not be written before an attempt), `Cancelled` (which ends the exchange and is never recorded), `Truncated` (a reply cut short, carrying `CutShort::OutputCap` or `CutShort::Stalled`) and `Credential` (an account could not be prepared). None is retried.
 
 - A JSON-body status classifies a mid-stream frame exactly as an HTTP status does: `{"error":{"code":429}}` is a rate refusal, `{"code":503}` a server error, `{"error":{"code":400}}` an `Api` error.
-- `Overflow` carries the `sent` and `limit` token counts when the text states them. The agent narrows the model's window, evicts, and retries once.
+- `Overflow` carries the `sent` and `limit` token counts when the text states them. The agent narrows the model's window, folds, and retries once.
 - A body naming a spent quota (`insufficient_quota`, `usage_not_included`, the spend-limit codes, `subscription_sharing_usage_limit_exceeded`) is `Api`: no wait refills it. Codex's `usage_limit_reached` is a `Refusal` with `Limit::Allowance`; every other 429 is `Limit::Rate`.
 - The sign-in service never decides retryability; only the status and body do.
 

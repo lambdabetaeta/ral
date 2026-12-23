@@ -16,8 +16,8 @@
 //! clones nothing.
 
 use super::{
-    BlockId, Control, Display, EditAuthority, Eviction, Forensic, ItemKind, Model, Record,
-    Recorded, Refusal, Role, Seq, SpanRow, Status, Transcript, Voice,
+    Author, BlockId, Control, Display, Forensic, Model, NodeKind, Record, Recorded, Refusal, Row,
+    Seq, Status, Transcript, Voice,
 };
 use crate::card::{Card, Change, Effect, Field, FieldVal, Landed, Mark, Role as Ink, Span};
 use crate::provider::{ProviderError, Usage};
@@ -76,7 +76,7 @@ pub enum BlockKind {
         outcome: ral_core::fact::Done,
     },
     Context {
-        rows: Vec<SpanRow>,
+        rows: Vec<Row>,
     },
     Cancelled,
     Error {
@@ -95,8 +95,9 @@ pub enum BlockKind {
     Turn {
         id: u64,
     },
-    Evicted {
-        eviction: Eviction,
+    /// `exarch` put copied lines over these turns.
+    Copied {
+        span: super::Span,
     },
     Rewound {
         anchor: u64,
@@ -623,14 +624,15 @@ impl<S: Default> Blocks<S> {
                     turn: None,
                 })
             }
-            Transcript::Evicted(
-                eviction @ Eviction {
-                    by: EditAuthority::Harness,
-                    ..
-                },
-            ) => self.open(BlockKind::Evicted {
-                eviction: eviction.clone(),
-            }),
+            Transcript::Gisted {
+                by: Author::Copied,
+                gists,
+            } => {
+                let span = gists
+                    .iter()
+                    .fold(gists.first.span, |all, gist| all.hull(gist.span));
+                self.open(BlockKind::Copied { span })
+            }
             Transcript::Rewound { anchor } => {
                 if let Some((at, keep)) = self.rewind_at(*anchor) {
                     self.blocks.truncate(at + usize::from(keep > 0));
@@ -653,10 +655,11 @@ impl<S: Default> Blocks<S> {
                 let _ = self.open(BlockKind::Cleared);
                 Delta::Cleared
             }
-            Transcript::Evicted(Eviction {
-                by: EditAuthority::Model,
-                ..
-            })
+            // The agent's own gists are drawn by their act's row.
+            Transcript::Gisted {
+                by: Author::Agent, ..
+            }
+            | Transcript::Folded
             | Transcript::UserPrompt { .. }
             | Transcript::Steering { .. }
             | Transcript::System { .. }
@@ -846,23 +849,19 @@ impl<S> Blocks<S> {
     }
 }
 
-impl Eviction {
-    /// The line an eviction leaves in scrollback, `tui` and `headless` alike.
-    #[must_use]
-    pub fn evicted_line(&self) -> String {
-        format!("[{} left the context ({})]", self.span, self.by.name())
-    }
+/// The line copied lines leave in scrollback, `tui` and `headless` alike.
+#[must_use]
+pub fn copied_line(span: super::Span) -> String {
+    format!("[exarch copied the opening lines of {span} in their place]")
 }
 
-/// A `/context` survey's rows as one [`Mark::Fields`] matrix under a
+/// The nodes a context shows as one [`Mark::Fields`] matrix under a
 /// "context" header: the one rendering `tui`, `headless` and synod all draw from.
 ///
-/// The survey is one row per item, a turn or an eviction; the card groups them
-/// at draw time into a prompt and the turns answering it, since two hundred
-/// tool turns under one prompt are one thing the human is reading about. The
-/// newest turn is not flagged as un-evictable: no eviction can name it, so
-/// flagging it would say nothing.
-pub fn context_rows_card(rows: &[SpanRow]) -> Card {
+/// The rows are one per node, a turn or a gist; the card groups them at draw
+/// time into a prompt and the turns answering it, since two hundred tool turns
+/// under one prompt are one thing the human is reading about.
+pub fn context_rows_card(rows: &[Row]) -> Card {
     let fields = context_groups(rows)
         .into_iter()
         .map(|group| {
@@ -885,24 +884,24 @@ pub fn context_rows_card(rows: &[SpanRow]) -> Card {
     Card(marks)
 }
 
-/// One drawn group: the item it opens on, its opening line, the span of the
+/// One drawn group: the node it opens on, its opening line, the span of the
 /// context it reaches over, and what its rows weigh together.
 struct ContextGroup {
     head: super::Span,
     label: String,
-    /// `None` for a lone eviction, whose head already names all it reaches.
+    /// `None` for a lone gist, whose head already names all it reaches.
     reach: Option<super::Span>,
     bytes: usize,
 }
 
-/// The survey's items grouped as a prompt and the turns answering it: a group
-/// opens at every user-role row, so an eviction opens its own, labelled by its
-/// note. The label is the opening line of whichever row opens the group.
-fn context_groups(rows: &[SpanRow]) -> Vec<ContextGroup> {
-    let mut drawn: Vec<(&SpanRow, super::Span, usize)> = Vec::new();
+/// The rows grouped as a prompt and the turns answering it: a group opens at
+/// every row that is no reply, so a gist opens its own. The label is the
+/// opening line of whichever row opens the group.
+fn context_groups(rows: &[Row]) -> Vec<ContextGroup> {
+    let mut drawn: Vec<(&Row, super::Span, usize)> = Vec::new();
     for row in rows {
         match drawn.last_mut() {
-            Some((_, reach, bytes)) if !matches!(row.role, Role::User) => {
+            Some((_, reach, bytes)) if row.kind == NodeKind::Own => {
                 *reach = reach.hull(row.span);
                 *bytes += row.bytes;
             }
@@ -914,7 +913,7 @@ fn context_groups(rows: &[SpanRow]) -> Vec<ContextGroup> {
         .map(|(first, reach, bytes)| ContextGroup {
             head: first.span,
             label: first.label.clone(),
-            reach: (first.kind != ItemKind::Eviction || reach != first.span).then_some(reach),
+            reach: (first.kind != NodeKind::Gist || reach != first.span).then_some(reach),
             bytes,
         })
         .collect()

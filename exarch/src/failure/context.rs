@@ -23,21 +23,52 @@ pub struct InvertedTurnSpan {
     pub to: Count,
 }
 
+/// Why a list of gists is refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GistFault {
+    Twice(TurnSpan),
+    /// There is no such turn.
+    Missing(Count),
+    Writing(Count),
+    /// An end of `stretch` falls inside `gist`. `whole` covers both; `short`
+    /// is what is left of `stretch` outside.
+    Cuts {
+        stretch: TurnSpan,
+        gist: TurnSpan,
+        whole: TurnSpan,
+        short: TurnSpan,
+    },
+    /// `stretch` would open into `count` nodes; gists over `parts` divide them.
+    Wide {
+        stretch: TurnSpan,
+        count: Count,
+        limit: Count,
+        parts: Vec<TurnSpan>,
+    },
+}
+variant!(GistFault {
+    Twice(TurnSpan): "twice",
+    Missing(Count): "missing",
+    Writing(Count): "writing",
+    Cuts { stretch: "stretch", gist: "gist", whole: "whole", short: "short" }: "cuts",
+    Wide { stretch: "stretch", count: "count", limit: "limit", parts: "parts" }: "wide",
+});
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContextFailure {
-    EmptySelection,
-    TurnNotRecorded {
-        turn: Count,
-        reach: Option<Count>,
+    NoTurn(Count),
+    NoGist(TurnSpan),
+    ReadTooWide {
+        turns: Count,
+        limit: Count,
     },
-    Withdrawn {
-        turn: Count,
-        evidence: WithdrawalEvidence,
-    },
+    /// Every fault of one list.
+    Gists(Vec<GistFault>),
     CurrentlyWritten(Count),
-    StraddledEviction {
-        requested: TurnSpan,
-        covering: TurnSpan,
+    /// A rewind to `turn` would cut the gist that the context shows.
+    RewindIntoGist {
+        turn: Count,
+        gist: TurnSpan,
     },
     ReadBack {
         turn: Count,
@@ -59,11 +90,12 @@ pub enum ContextFailure {
     RepeatedCallId(String),
 }
 variant!(ContextFailure {
-    EmptySelection: "empty-selection",
-    TurnNotRecorded { turn: "turn", reach: "reach" }: "turn-not-recorded",
-    Withdrawn { turn: "turn", evidence: "evidence" }: "withdrawn",
+    NoTurn(Count): "no-turn",
+    NoGist(TurnSpan): "no-gist",
+    ReadTooWide { turns: "turns", limit: "limit" }: "read-too-wide",
+    Gists(Vec<GistFault>): "gists",
     CurrentlyWritten(Count): "currently-written",
-    StraddledEviction { requested: "requested", covering: "covering" }: "straddled-eviction",
+    RewindIntoGist { turn: "turn", gist: "gist" }: "rewind-into-gist",
     ReadBack { turn: "turn", source: "source", record: "record", cause: "cause" }: "read-back",
     Mutation { operation: "operation", state: "state" }: "mutation",
     SteeringWithoutTurn: "steering-without-turn",
@@ -102,24 +134,72 @@ variant!(ContextState {
     AwaitingAssistantAfterToolResults: "awaiting-assistant-after-tool-results",
 });
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WithdrawalEvidence {
-    Unavailable,
-    EarliestRetained(Count),
-    NothingRetained,
-}
-variant!(WithdrawalEvidence {
-    Unavailable: "unavailable",
-    EarliestRetained(Count): "earliest-retained",
-    NothingRetained: "nothing-retained",
-});
-
 impl TurnSpan {
+    /// `12`, or `12–40`: the ids alone.
+    fn ids(&self) -> String {
+        if self.from == self.to {
+            self.from.to_string()
+        } else {
+            format!("{}–{}", self.from, self.to)
+        }
+    }
+
     fn describe(&self) -> String {
         if self.from == self.to {
             format!("turn {}", self.from)
         } else {
             format!("turns {}–{}", self.from, self.to)
+        }
+    }
+}
+
+impl GistFault {
+    /// The fault and its cure.
+    fn describe(&self) -> String {
+        match self {
+            Self::Twice(span) => format!("{} is listed twice. List it once.", span.ids()),
+            Self::Missing(turn) => {
+                format!("There is no turn {turn}. Name turns that `list and `open show.")
+            }
+            Self::Writing(turn) => {
+                format!("Turn {turn} is the one you are writing. End the stretch before it.")
+            }
+            Self::Cuts {
+                stretch,
+                gist,
+                whole,
+                short,
+            } => {
+                let keep = if short.from == stretch.from {
+                    "stop before it"
+                } else {
+                    "start after it"
+                };
+                format!(
+                    "{} cuts the gist {}. Cover it whole ({}) or {keep} ({}).",
+                    stretch.ids(),
+                    gist.ids(),
+                    whole.ids(),
+                    short.ids()
+                )
+            }
+            Self::Wide {
+                stretch,
+                count,
+                limit,
+                parts,
+            } => {
+                let parts: Vec<_> = parts
+                    .iter()
+                    .map(|TurnSpan { from, to }| format!("[from: {from}, to: {to}, …]"))
+                    .collect();
+                format!(
+                    "{} would open into {count} things; the limit is {limit}. Add gists for \
+                     its parts to this list, such as {}.",
+                    stretch.ids(),
+                    parts.join(", ")
+                )
+            }
         }
     }
 }
@@ -139,32 +219,20 @@ impl std::error::Error for InvertedTurnSpan {}
 impl ContextFailure {
     pub(crate) fn describe(&self) -> String {
         match self {
-            Self::EmptySelection => "`turns` names no turn".into(),
-            Self::TurnNotRecorded { turn, reach } => match reach {
-                Some(reach) => format!("turn {turn} is not recorded: the latest is {reach}"),
-                None => format!("turn {turn} is not recorded: nothing has been recorded yet"),
-            },
-            Self::Withdrawn { turn, evidence } => match evidence {
-                WithdrawalEvidence::Unavailable => {
-                    format!(
-                        "turn {turn} was rewound or cleared away: it is no longer in your context"
-                    )
-                }
-                WithdrawalEvidence::EarliestRetained(reach) => format!(
-                    "turn {turn} was already rewound or cleared away; the earliest you can rewind to is turn {reach}"
-                ),
-                WithdrawalEvidence::NothingRetained => format!(
-                    "turn {turn} was already rewound or cleared away; nothing has been said since the last /clear or /rewind"
-                ),
-            },
+            Self::NoTurn(turn) => format!("there is no turn {turn}"),
+            Self::NoGist(span) => format!("there is no gist over {}", span.describe()),
+            Self::ReadTooWide { turns, limit } => format!(
+                "`read gives at most {limit} turns, and this stretch holds {turns}; \
+                 read a shorter one"
+            ),
+            Self::Gists(faults) => {
+                let lines: Vec<_> = faults.iter().map(GistFault::describe).collect();
+                lines.join("\n")
+            }
             Self::CurrentlyWritten(turn) => format!("turn {turn} is being written now"),
-            Self::StraddledEviction {
-                requested,
-                covering,
-            } => format!(
-                "{} cuts the eviction over {}; the covered turns stand together under one note",
-                requested.describe(),
-                covering.describe()
+            Self::RewindIntoGist { turn, gist } => format!(
+                "turn {turn} lies inside the gist over {}, which the context shows in place of those turns",
+                gist.describe()
             ),
             Self::ReadBack {
                 turn,
@@ -240,27 +308,24 @@ impl ContextFailure {
 
     pub(crate) fn advice(&self) -> Vec<String> {
         match self {
-            Self::StraddledEviction { covering, .. } => {
-                let TurnSpan { from, to } = covering;
-                vec![
-                    format!("for an eviction, name from: {from}, to: {to} whole, or leave it"),
-                    match to.to_u64().checked_add(1) {
-                        Some(next) => format!(
-                            "to rewind around this note, use its boundaries: turn {from} or turn {next}"
-                        ),
-                        None => format!(
-                            "to rewind around this note, use its first boundary: turn {from}"
-                        ),
-                    },
-                ]
+            Self::RewindIntoGist { gist, .. } => {
+                let TurnSpan { from, to } = gist;
+                let past = to.to_u64().checked_add(1);
+                vec![past.map_or_else(
+                    || format!("rewind to turn {from}"),
+                    |next| format!("rewind to turn {from} or to turn {next}"),
+                )]
             }
+            Self::NoGist(_) => {
+                vec!["`list and `open show the gists there are".into()]
+            }
+            Self::CurrentlyWritten(_) => vec!["end the stretch before it".into()],
             Self::ReadBack { .. } => vec![
                 "check that the recorded session file is present, readable, and unchanged; was its directory moved, copied or edited?".into(),
             ],
-            Self::EmptySelection
-            | Self::TurnNotRecorded { .. }
-            | Self::Withdrawn { .. }
-            | Self::CurrentlyWritten(_)
+            Self::NoTurn(_)
+            | Self::ReadTooWide { .. }
+            | Self::Gists(_)
             | Self::Mutation { .. }
             | Self::SteeringWithoutTurn
             | Self::AssistantRole(_)

@@ -36,7 +36,7 @@ pub(crate) const BINDING_IDLE_CALLS: u64 = 256;
 
 /// Soft threshold on a session-scope install's `Value::shallow_size`: meeting
 /// it queues a `LargeBindingNotice`, a nudge toward a file path over captured
-/// bytes, never an eviction.
+/// bytes, never a fold.
 pub(crate) const LARGE_BINDING_BYTES: u64 = 1024 * 1024;
 
 pub(crate) fn arm_session_ledgers(shell: &mut Shell) {

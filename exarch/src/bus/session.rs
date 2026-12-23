@@ -4,10 +4,10 @@ use super::Emitter;
 use crate::failure::{ContextFailure, ContextOperation};
 use crate::provider::tools::RAL_TOOL;
 use crate::provider::{Provider, Thinker};
-use crate::record::context::{Context, Eviction, Span, checked_call_ids};
+use crate::record::context::{Context, checked_call_ids};
 use crate::record::{
-    AgentId, Authored, Commit, Display, EditAuthority, LocalTranscript, Locus, NonEmpty,
-    Presentation, QuiesceReason, RECORD, Started, ToolResult, Unavailable, completion, evidence,
+    AgentId, Author, Authored, Commit, Display, LocalTranscript, Locus, NonEmpty, Presentation,
+    QuiesceReason, RECORD, Started, Stretch, ToolResult, Unavailable, completion, evidence,
     quiesce_rows,
 };
 #[cfg(test)]
@@ -375,22 +375,41 @@ impl AgentLog {
         Ok(())
     }
 
-    /// Take the run `span` out of the context, leaving one eviction standing
-    /// for it with `note`. Its row on screen is the caller's to author.
+    /// Show every waiting gist, first putting `copied` lines, if any, over the
+    /// turns they stand for, on one line.
     ///
     /// # Errors
-    /// Refused as an invalid cut (`Refused`), or the writer failed (`Unavailable`).
-    pub fn evict(
-        &mut self,
-        span: Span,
-        note: Option<String>,
-        by: EditAuthority,
-    ) -> Result<(), Uncommitted> {
-        self.context
-            .resolve_cut(span)
-            .map_err(Uncommitted::Refused)?;
-        self.record_transcript(LocalTranscript::Evicted(Eviction { span, note, by }))
-            .map_err(Uncommitted::from)
+    /// The writer failed.
+    pub(crate) fn fold(&mut self, copied: Option<NonEmpty<Stretch>>) -> Result<(), Unavailable> {
+        let folded = NonEmpty::one(LocalTranscript::Folded);
+        let rows = match copied {
+            Some(gists) => NonEmpty {
+                first: LocalTranscript::Gisted {
+                    by: Author::Copied,
+                    gists,
+                },
+                rest: vec![LocalTranscript::Folded],
+            },
+            None => folded,
+        };
+        self.record_line(rows.map(Authored::from)).map(drop)
+    }
+
+    /// The agent's own gists, `(from, to, text)`, as its command will give them.
+    ///
+    /// # Errors
+    /// The writer failed, or refused a list no tree takes.
+    #[cfg(test)]
+    pub(crate) fn gist(&mut self, list: &[(u64, u64, &str)]) -> Result<(), Unavailable> {
+        let stretch = |&(from, to, text): &(u64, u64, &str)| Stretch {
+            span: crate::record::Span::new(from, to).expect("first turn first"),
+            text: text.into(),
+        };
+        let gists = NonEmpty::collect(list.iter().map(stretch)).expect("a list of gists");
+        self.record_transcript(LocalTranscript::Gisted {
+            by: Author::Agent,
+            gists,
+        })
     }
 
     /// `/rewind`: turn `anchor` and every turn after it are withdrawn from
@@ -499,17 +518,6 @@ impl AgentLog {
     /// Commit a line of this agent's rows; the append admits and folds them.
     pub(crate) fn record_line(&mut self, rows: NonEmpty<Authored>) -> Result<Commit, Unavailable> {
         self.seam.transcribe(rows, &mut self.context)
-    }
-}
-
-/// The four spellings a role crosses under, whether as a message's tag, a
-/// grep hit's `Str`, or the subject of a refusal.
-pub(crate) fn role_label(role: &ChatRole) -> &'static str {
-    match role {
-        ChatRole::System => "system",
-        ChatRole::User => "user",
-        ChatRole::Assistant => "assistant",
-        ChatRole::Tool => "tool",
     }
 }
 

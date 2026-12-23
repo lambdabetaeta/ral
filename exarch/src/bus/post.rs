@@ -34,7 +34,6 @@ pub enum Read {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Rewrite {
     Clear,
-    Evict,
     Rewind(u64),
     Close,
 }
@@ -57,7 +56,6 @@ impl fmt::Display for Rewrite {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Clear => f.write_str("/clear"),
-            Self::Evict => f.write_str("/evict"),
             Self::Rewind(turn) => write!(f, "/rewind {turn}"),
             Self::Close => f.write_str("/close"),
         }
@@ -115,9 +113,7 @@ impl Source {
             Sender::Command(
                 Verb::New { .. } | Verb::Branch { .. } | Verb::Context | Verb::Resources,
             ) => Self::Read,
-            Sender::Command(Verb::Clear | Verb::Evict | Verb::Rewind(_) | Verb::Close) => {
-                Self::Rewrite
-            }
+            Sender::Command(Verb::Clear | Verb::Rewind(_) | Verb::Close) => Self::Rewrite,
         }
     }
     pub(crate) fn coalesces(self) -> bool {

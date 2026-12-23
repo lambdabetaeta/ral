@@ -1,14 +1,16 @@
 //! Request codecs and answer validation for the exarch harness.
 
 use crate::card::{Card, encode_card, value_to_card};
-use crate::failure::{CardFailure, DecodeRefusal, NoteFailure, check_name};
-use crate::record::context::ContextSurvey;
-use crate::record::{Location, Memory, Span, SpanRow, TranscriptPart};
+use crate::failure::{CardFailure, DecodeRefusal, check_name};
+use crate::record::{
+    Entry, Found as Hits, Hit, Memory, NodeKind, NonEmpty, Span, Speaker, Stretch,
+    TranscriptMessage, TranscriptPart, TranscriptTurn,
+};
 use crate::schedule::{Asked, CronSchedule, ScheduleInfo, fmt_duration, parse_duration};
 use ral_core::SpawnGrant;
 use ral_core::data::FOValue;
 use ral_core::data::datum::{
-    self, Datum, UnsignedInt, bare, exact_keys, field, tag, tagged, unknown_tag, untag,
+    self, Datum, UnsignedInt, bare, exact_keys, field, record_map, tag, tagged, unknown_tag, untag,
 };
 use ral_core::fact::{
     DecodeCause, DecodeFailure, Expected, Found, RegexCause, RegexFailure, ValueShape,
@@ -24,7 +26,6 @@ pub(crate) enum Request {
     Schedules(Schedules),
     Pins(Pins),
     Context(Context),
-    Transcript(Transcript),
 }
 
 /// The argument codec for `exarch-<class>`.
@@ -38,7 +39,6 @@ variant!(Request {
     Schedules(Schedules): Schedules::CLASS,
     Pins(Pins): Pins::CLASS,
     Context(Context): Context::CLASS,
-    Transcript(Transcript): Transcript::CLASS,
 });
 
 impl Request {
@@ -51,10 +51,10 @@ impl Request {
             Self::Schedules(_) => is::<Vec<ScheduleInfo>>,
             Self::Pins(Pins::Read(_)) => is::<Option<Card>>,
             Self::Pins(_) => is::<Vec<String>>,
-            Self::Context(_) => is::<Survey>,
-            Self::Transcript(Transcript::Index) => is::<Vec<Indexed>>,
-            Self::Transcript(Transcript::Read(_)) => is::<Vec<Material>>,
-            Self::Transcript(Transcript::Grep(_)) => is::<Hits>,
+            Self::Context(Context::List | Context::Open(_)) => is::<Vec<Entry>>,
+            Self::Context(Context::Read(_)) => is::<Vec<TranscriptTurn>>,
+            Self::Context(Context::Grep(_)) => is::<Hits>,
+            Self::Context(Context::Gist(_)) => is::<String>,
         }
     }
 }
@@ -454,11 +454,20 @@ impl Datum for Card {
 // ── `exarch-context` ─────────────────────────────────────────────────────
 
 pub(crate) enum Context {
-    Survey,
-    Evict(Evict),
+    List,
+    Open(Span),
+    Read(Span),
+    Grep(Grep),
+    Gist(Gists),
 }
 
-variant!(Context { Survey: "survey", Evict(Evict): "evict" });
+variant!(Context {
+    List: "list",
+    Open(Span): "open",
+    Read(Span): "read",
+    Grep(Grep): "grep",
+    Gist(Gists): "gist",
+});
 
 impl Family for Context {
     const CLASS: &'static str = "context";
@@ -468,203 +477,116 @@ impl Family for Context {
     }
 }
 
-/// An inclusive span and the note retained in its place.
-pub(crate) struct Evict {
-    pub(crate) span: Span,
-    pub(crate) note: Note,
+/// A record that says its stretch among its own fields.
+fn spanned(span: Span, rest: impl IntoIterator<Item = (&'static str, FOValue)>) -> FOValue {
+    let ends = [("from", span.from()), ("to", span.to())];
+    let ends = ends.map(|(key, id)| (key, UnsignedInt(id).encode()));
+    let fields = ends.into_iter().chain(rest);
+    record_map(fields.map(|(key, value)| (key.into(), value)).collect())
 }
 
-impl Typed for Evict {
+fn ends(v: &FOValue) -> Result<Span, DecodeFailure> {
+    Span::new(
+        field::<UnsignedInt<_>>(v, "from")?.0,
+        field::<UnsignedInt<_>>(v, "to")?.0,
+    )
+    .map_err(|e| DecodeFailure::new(DecodeCause::host(&DecodeRefusal::TurnSpan(e))))
+}
+
+impl Typed for Span {
+    fn ty() -> Ty {
+        memoized_ty!(closed_record(&[("from", Ty::int()), ("to", Ty::int())]))
+    }
+}
+
+/// `[from: Int, to: Int]`, as every stretch reads at the surface.
+impl Datum for Span {
+    fn encode(self) -> FOValue {
+        spanned(self, [])
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        exact_keys(v, &["from", "to"])?;
+        ends(v)
+    }
+}
+
+/// The most bytes a gist's text has.
+const GIST_BYTES: usize = 2000;
+
+impl Typed for Stretch {
     fn ty() -> Ty {
         memoized_ty!(closed_record(&[
             ("from", Ty::int()),
             ("to", Ty::int()),
-            ("note", Note::ty())
+            ("text", Ty::string())
         ]))
     }
 }
 
-impl Datum for Evict {
+impl Datum for Stretch {
     fn encode(self) -> FOValue {
-        FOValue::Map {
-            entries: vec![
-                ("from".into(), UnsignedInt(self.span.from()).encode()),
-                ("note".into(), self.note.encode()),
-                ("to".into(), UnsignedInt(self.span.to()).encode()),
-            ]
-            .into(),
-        }
+        spanned(self.span, [("text", self.text.encode())])
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        exact_keys(v, &["from", "to", "note"])?;
-        Ok(Self {
-            span: span_fields(v)?,
-            note: field(v, "note")?,
-        })
+        exact_keys(v, &["from", "to", "text"])?;
+        let span = ends(v)?;
+        let text: String = field(v, "text")?;
+        if text.len() > GIST_BYTES {
+            let refusal = DecodeRefusal::LongGist {
+                bytes: text.len().into(),
+                limit: GIST_BYTES.into(),
+            };
+            return Err(DecodeFailure::new(DecodeCause::host(&refusal)).field("text"));
+        }
+        Ok(Self { span, text })
     }
 }
 
-/// A nonempty single-line eviction note, at most 240 bytes.
-pub(crate) struct Note(pub(crate) String);
+/// One list of gists.
+pub(crate) struct Gists(pub(crate) NonEmpty<Stretch>);
 
-impl Note {
-    const CAP: usize = 240;
-}
-
-impl Typed for Note {
-    fn ty() -> Ty {
-        Ty::string()
-    }
-}
-
-impl Datum for Note {
+impl Datum for Gists {
     fn encode(self) -> FOValue {
-        self.0.encode()
+        Vec::from_iter(self.0).encode()
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        let note = String::decode(v)?;
-        let cause = if note.is_empty() {
-            Some(NoteFailure::Empty)
-        } else if note.len() > Self::CAP {
-            Some(NoteFailure::TooLong {
-                bytes: note.len().into(),
-                limit: Self::CAP.into(),
-            })
-        } else if note.contains(['\n', '\r']) {
-            Some(NoteFailure::Multiline)
-        } else {
-            None
-        };
-        if let Some(cause) = cause {
-            return Err(DecodeFailure::new(DecodeCause::host(&DecodeRefusal::Note(
-                cause,
-            ))));
-        }
-        Ok(Self(note))
+        let list = Vec::<Stretch>::decode(v)?;
+        NonEmpty::collect(list)
+            .map(Self)
+            .ok_or_else(|| DecodeFailure::new(DecodeCause::host(&DecodeRefusal::NoGists)))
     }
 }
 
-/// Survey rows and their total serialized size.
-pub(crate) struct Survey {
-    pub(crate) rows: Vec<Row>,
-    pub(crate) total_bytes: UnsignedInt<usize>,
-}
-
-record!(typed Survey {
-    rows: "rows",
-    total_bytes: "total-bytes",
-});
-
-/// One item, turn or eviction, by its span.
-pub(crate) struct Row {
-    pub(crate) from: UnsignedInt<u64>,
-    pub(crate) to: UnsignedInt<u64>,
-    pub(crate) role: String,
-    pub(crate) kind: String,
-    pub(crate) label: String,
-    pub(crate) bytes: UnsignedInt<usize>,
-}
-
-record!(typed Row {
-    from: "from",
-    to: "to",
-    role: "role",
-    kind: "kind",
-    label: "label",
-    bytes: "bytes",
-});
-
-impl From<ContextSurvey> for Survey {
-    fn from(survey: ContextSurvey) -> Self {
-        Self {
-            rows: survey.rows.iter().map(Row::from).collect(),
-            total_bytes: UnsignedInt(survey.total_bytes),
-        }
-    }
-}
-
-impl From<&SpanRow> for Row {
-    fn from(row: &SpanRow) -> Self {
-        Self {
-            from: UnsignedInt(row.span.from()),
-            to: UnsignedInt(row.span.to()),
-            role: row.role.as_str().into(),
-            kind: row.kind.as_str().into(),
-            label: row.label.clone(),
-            bytes: UnsignedInt(row.bytes),
-        }
-    }
-}
-
-// ── `exarch-transcript` ──────────────────────────────────────────────────
-
-pub(crate) enum Transcript {
-    Index,
-    Read(Reading),
-    Grep(Grep),
-}
-
-variant!(Transcript { Index: "index", Read(Reading): "read", Grep(Grep): "grep" });
-
-impl Family for Transcript {
-    const CLASS: &'static str = "transcript";
-
-    fn request(self) -> Request {
-        Request::Transcript(self)
-    }
-}
-
-pub(crate) struct Reading {
-    pub(crate) turns: Vec<UnsignedInt<u64>>,
-}
-
-record!(typed Reading { turns: "turns" });
-
-pub(crate) fn turn_ids(turns: &[UnsignedInt<u64>]) -> Vec<u64> {
-    turns.iter().map(|id| id.0).collect()
-}
-
-/// Which turns a `` `grep `` covers.
-pub(crate) enum Turns {
+/// Which nodes a `` `grep `` covers.
+pub(crate) enum Over {
     All,
-    Only(Vec<UnsignedInt<u64>>),
+    Only(Span),
 }
 
-variant!(typed Turns {
+variant!(typed Over {
     All: "all",
-    Only(Vec<UnsignedInt<u64>>): "only",
+    Only(Span): "only",
 });
 
-impl Turns {
-    pub(crate) fn only(&self) -> Option<Vec<u64>> {
-        match self {
-            Self::All => None,
-            Self::Only(turns) => Some(turn_ids(turns)),
-        }
-    }
-}
-
-/// A Rust regex over the transcript's text, narrowed to `` `only turns ``.
+/// A Rust regex over what the turns and gists say.
 pub(crate) struct Grep {
     pub(crate) pattern: Regex,
-    pub(crate) turns: Turns,
+    pub(crate) over: Over,
 }
 
 impl Datum for Grep {
     fn encode(self) -> FOValue {
-        FOValue::Map {
-            entries: vec![
-                ("pattern".into(), self.pattern.as_str().to_string().encode()),
-                ("turns".into(), self.turns.encode()),
-            ]
-            .into(),
-        }
+        record_map(vec![
+            ("pattern".into(), self.pattern.as_str().to_string().encode()),
+            ("over".into(), self.over.encode()),
+        ])
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        exact_keys(v, &["pattern", "turns"])?;
+        exact_keys(v, &["pattern", "over"])?;
         let pattern: String = field(v, "pattern")?;
         Ok(Self {
             pattern: Regex::new(&pattern).map_err(|e| {
@@ -676,195 +598,76 @@ impl Datum for Grep {
                 DecodeFailure::new(DecodeCause::Regex(RegexFailure { pattern, cause }))
                     .field("pattern")
             })?,
-            turns: field(v, "turns")?,
+            over: field(v, "over")?,
         })
     }
 }
 
-/// One row of `` `index ``: a survey's row, and where the item is.
-pub(crate) struct Indexed {
-    pub(crate) from: UnsignedInt<u64>,
-    pub(crate) to: UnsignedInt<u64>,
-    pub(crate) role: String,
-    pub(crate) kind: String,
-    pub(crate) label: String,
-    pub(crate) bytes: UnsignedInt<usize>,
-    pub(crate) location: Location,
-}
-
-record!(Indexed {
-    from: "from",
-    to: "to",
-    role: "role",
-    kind: "kind",
-    label: "label",
-    bytes: "bytes",
-    location: "location",
-});
-
-impl From<SpanRow> for Indexed {
-    fn from(row: SpanRow) -> Self {
-        let Row {
-            from,
-            to,
-            role,
-            kind,
-            label,
-            bytes,
-        } = Row::from(&row);
-        Self {
-            from,
-            to,
-            role,
-            kind,
-            label,
-            bytes,
-            location: row.location,
-        }
-    }
-}
-
-/// `[from: Int, to: Int]`, as every span reads at the surface.
-impl Datum for Span {
+impl Datum for Entry {
     fn encode(self) -> FOValue {
-        FOValue::Map {
-            entries: vec![
-                ("from".into(), UnsignedInt(self.from()).encode()),
-                ("to".into(), UnsignedInt(self.to()).encode()),
-            ]
-            .into(),
-        }
+        spanned(
+            self.span,
+            [
+                ("kind", self.kind.encode()),
+                ("tokens", self.tokens.encode()),
+                ("text", self.text.encode()),
+            ],
+        )
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        exact_keys(v, &["from", "to"])?;
-        span_fields(v)
+        exact_keys(v, &["from", "to", "kind", "tokens", "text"])?;
+        Ok(Self {
+            span: ends(v)?,
+            kind: field(v, "kind")?,
+            tokens: field(v, "tokens")?,
+            text: field(v, "text")?,
+        })
     }
 }
 
-fn span_fields(v: &FOValue) -> Result<Span, DecodeFailure> {
-    Span::new(
-        field::<UnsignedInt<_>>(v, "from")?.0,
-        field::<UnsignedInt<_>>(v, "to")?.0,
-    )
-    .map_err(|e| DecodeFailure::new(DecodeCause::host(&DecodeRefusal::TurnSpan(e))))
+impl Datum for Hit {
+    fn encode(self) -> FOValue {
+        spanned(
+            self.span,
+            [
+                ("kind", self.kind.encode()),
+                ("under", self.under.encode()),
+                ("line", self.line.encode()),
+                ("text", self.text.encode()),
+            ],
+        )
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        exact_keys(v, &["from", "to", "kind", "under", "line", "text"])?;
+        Ok(Self {
+            span: ends(v)?,
+            kind: field(v, "kind")?,
+            under: field(v, "under")?,
+            line: field(v, "line")?,
+            text: field(v, "text")?,
+        })
+    }
 }
 
-/// `` `grep ``'s hits, and how many there were in all.
-pub(crate) struct Hits {
-    pub(crate) hits: Vec<Hit>,
-    pub(crate) total: UnsignedInt<usize>,
-}
+label!(NodeKind);
+label!(Speaker);
 
 record!(Hits {
     hits: "hits",
     total: "total",
 });
 
-/// One matching line, naming the item it lies in by `(from, to, kind)`.
-pub(crate) struct Hit {
-    pub(crate) from: UnsignedInt<u64>,
-    pub(crate) to: UnsignedInt<u64>,
-    pub(crate) kind: String,
-    pub(crate) role: String,
-    pub(crate) line: UnsignedInt<usize>,
-    pub(crate) text: String,
-}
-
-record!(Hit {
-    from: "from",
-    to: "to",
-    kind: "kind",
-    role: "role",
-    line: "line",
-    text: "text",
-});
-
-impl From<crate::record::GrepAnswer> for Hits {
-    fn from(answer: crate::record::GrepAnswer) -> Self {
-        Self {
-            hits: answer
-                .hits
-                .into_iter()
-                .map(|hit| Hit {
-                    from: UnsignedInt(hit.span.from()),
-                    to: UnsignedInt(hit.span.to()),
-                    kind: hit.kind.as_str().into(),
-                    role: crate::bus::role_label(&hit.role).into(),
-                    line: UnsignedInt(hit.line),
-                    text: hit.text,
-                })
-                .collect(),
-            total: UnsignedInt(answer.total),
-        }
-    }
-}
-
-/// One turn a `` `read `` named, its messages narrowed to variant parts.
-pub(crate) struct Material {
-    pub(crate) turn: UnsignedInt<u64>,
-    pub(crate) role: String,
-    pub(crate) messages: Vec<Said>,
-}
-
-record!(Material {
+record!(TranscriptTurn {
     turn: "turn",
-    role: "role",
+    kind: "kind",
     messages: "messages",
 });
 
-pub(crate) struct Said {
-    pub(crate) role: Bare,
-    pub(crate) parts: Vec<TranscriptPart>,
-}
-
-record!(Said {
+record!(TranscriptMessage {
     role: "role",
     parts: "parts",
-});
-
-impl From<crate::record::TranscriptTurn> for Material {
-    fn from(read: crate::record::TranscriptTurn) -> Self {
-        Self {
-            turn: UnsignedInt(read.turn),
-            role: read.role.as_str().into(),
-            messages: read
-                .messages
-                .into_iter()
-                .map(|message| Said {
-                    role: Bare(crate::bus::role_label(&message.role).into()),
-                    parts: message.parts,
-                })
-                .collect(),
-        }
-    }
-}
-
-/// A bare tag whose alphabet is the record's, not this vocabulary's.
-pub(crate) struct Bare(pub(crate) String);
-
-impl Datum for Bare {
-    fn encode(self) -> FOValue {
-        tag(&self.0, None)
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        let (label, payload) = untag(v).ok_or_else(|| {
-            DecodeFailure::new(DecodeCause::Shape {
-                expected: Expected::Shape(ValueShape::Variant),
-                found: Found::of(v),
-            })
-        })?;
-        bare(label, payload).map(|()| Self(label.into()))
-    }
-}
-
-// `` `resident ``, `` `evicted [from: Int, to: Int] `` naming the smallest
-// later eviction over the item, or `` `withdrawn ``.
-variant!(Location {
-    Resident: "resident",
-    Withdrawn: "withdrawn",
-    Evicted(Span): "evicted",
 });
 
 variant!(TranscriptPart {
@@ -899,10 +702,6 @@ mod tests {
         record_map(vec![("net".into(), tag("offline", None))])
     }
 
-    fn ids<const N: usize>(turns: [u64; N]) -> Vec<UnsignedInt<u64>> {
-        turns.map(UnsignedInt).into()
-    }
-
     fn text(text: &str) -> FOValue {
         text.to_string().encode()
     }
@@ -934,10 +733,6 @@ mod tests {
                 prompt: "wake".into(),
             }))
         };
-        let grep = |turns| {
-            let pattern = Regex::new("first (prompt|answer)").unwrap();
-            Request::Transcript(Transcript::Grep(Grep { pattern, turns }))
-        };
         let expr = "0 9 * * 1-5";
         let cron = Asked::Cron {
             schedule: CronSchedule::parse(expr).unwrap(),
@@ -947,7 +742,22 @@ mod tests {
             spans: vec![crate::card::Span::plain("hi")],
         }]);
         let key = || "tasks".to_string();
+        let span = Span::new(1, 3).unwrap();
+        let grep = |over| {
+            let pattern = Regex::new("first (prompt|answer)").unwrap();
+            Request::Context(Context::Grep(Grep { pattern, over }))
+        };
+        let gist = Gists(NonEmpty::one(Stretch {
+            span,
+            text: "done".into(),
+        }));
         for request in [
+            Request::Context(Context::List),
+            Request::Context(Context::Open(span)),
+            Request::Context(Context::Read(span)),
+            grep(Over::All),
+            grep(Over::Only(span)),
+            Request::Context(Context::Gist(gist)),
             Request::Agents(Agents::List),
             start(Memory::Amnemon, Selection::Inherit),
             start(Memory::Mnemon, Selection::Role("other-model".into())),
@@ -968,10 +778,6 @@ mod tests {
             Request::Pins(Pins::Clear(key())),
             Request::Pins(Pins::Read(key())),
             Request::Pins(Pins::List),
-            Request::Transcript(Transcript::Index),
-            Request::Transcript(Transcript::Read(Reading { turns: ids([1, 2]) })),
-            grep(Turns::All),
-            grep(Turns::Only(ids([2]))),
         ] {
             let wire = request.encode();
             let back = Request::decode(&wire).unwrap_or_else(|why| panic!("{why}: {wire:?}"));
@@ -1031,50 +837,6 @@ mod tests {
         let card = Card(vec![crate::card::Mark::Text {
             spans: vec![crate::card::Span::plain("hi")],
         }]);
-        let evict = || Evict {
-            span: Span::new(1, 3).unwrap(),
-            note: Note("n".into()),
-        };
-        let row = || Row {
-            from: UnsignedInt(1),
-            to: UnsignedInt(1),
-            role: text("user"),
-            kind: text("turn"),
-            label: text("l"),
-            bytes: UnsignedInt(2),
-        };
-        let indexed = Indexed {
-            from: UnsignedInt(1),
-            to: UnsignedInt(1),
-            role: text("user"),
-            kind: text("turn"),
-            label: text("l"),
-            bytes: UnsignedInt(2),
-            location: Location::Resident,
-        };
-        let material = Material {
-            turn: UnsignedInt(1),
-            role: text("user"),
-            messages: vec![Said {
-                role: Bare(text("user")),
-                parts: vec![TranscriptPart::Text { content: text("x") }],
-            }],
-        };
-        let hits = Hits {
-            hits: vec![Hit {
-                from: UnsignedInt(1),
-                to: UnsignedInt(1),
-                kind: text("turn"),
-                role: text("user"),
-                line: UnsignedInt(1),
-                text: text("x"),
-            }],
-            total: UnsignedInt(1),
-        };
-        let survey = || Survey {
-            rows: vec![row()],
-            total_bytes: UnsignedInt(2),
-        };
         let table = [
             (Request::Agents(Agents::List), vec![agent].encode()),
             (
@@ -1100,23 +862,6 @@ mod tests {
                 tag("some", Some(card.encode())),
             ),
             (Request::Pins(Pins::List), vec![text("k")].encode()),
-            (Request::Context(Context::Survey), survey().encode()),
-            (Request::Context(Context::Evict(evict())), survey().encode()),
-            (
-                Request::Transcript(Transcript::Index),
-                vec![indexed].encode(),
-            ),
-            (
-                Request::Transcript(Transcript::Read(Reading { turns: ids([1]) })),
-                vec![material].encode(),
-            ),
-            (
-                Request::Transcript(Transcript::Grep(Grep {
-                    pattern: Regex::new("x|y").unwrap(),
-                    turns: Turns::All,
-                })),
-                hits.encode(),
-            ),
         ];
         for (request, answer) in table {
             let owed = request.owed();
@@ -1130,35 +875,6 @@ mod tests {
                 assert!(owed(&foil).is_err(), "{foil:?}");
             }
         }
-    }
-
-    #[test]
-    fn transcript_turns_and_binary_sizes_use_written_ints() {
-        let turns = vec![1_i64, 2].encode();
-        let reading = Reading { turns: ids([1, 2]) }.encode();
-        let only = Turns::Only(ids([1, 2])).encode();
-        assert_eq!(reading.field("turns"), Some(&turns));
-        assert_eq!(only, tag("only", Some(turns)));
-        assert_eq!(turn_ids(&Reading::decode(&reading).unwrap().turns), [1, 2]);
-        assert_eq!(Turns::decode(&only).unwrap().only(), Some(vec![1, 2]));
-
-        let part = TranscriptPart::Binary {
-            content_type: "image/png".into(),
-            name: "image".into(),
-            bytes: UnsignedInt(23),
-        }
-        .encode();
-        let Some(("binary", Some(record))) = untag(&part) else {
-            panic!("expected binary transcript part");
-        };
-        assert_eq!(record.field("bytes"), Some(&23_i64.encode()));
-        assert!(matches!(
-            TranscriptPart::decode(&part),
-            Ok(TranscriptPart::Binary {
-                bytes: UnsignedInt(23),
-                ..
-            })
-        ));
     }
 
     fn bare_grant_tags() -> impl Iterator<Item = &'static str> {
@@ -1245,72 +961,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn transcript_index_matches_the_context_guide_example() {
-        use crate::bus::AgentLog;
-        use crate::record::{AgentId, EditAuthority, Voice};
-        use genai::chat::ChatMessage;
-
-        let mut log = AgentLog::for_test(AgentId::new(0), "m").unwrap();
-        for _ in 0..15 {
-            log.append_user("earlier".into(), Voice::Human, None)
-                .unwrap();
-            log.append_assistant(ChatMessage::assistant("noted"), None, None)
-                .unwrap();
-        }
-        let label = "Reject duplicate flags in parse_options";
-        let mut prompt = format!("{label}\n");
-        let bytes = serde_json::to_vec(&ChatMessage::user(prompt.clone()))
-            .unwrap()
-            .len();
-        prompt.push_str(&"x".repeat(1208 - bytes));
-        for (prompt, answer) in [
-            (prompt, "fixed"),
-            ("check".into(), "checked"),
-            ("review".into(), "reviewed"),
-        ] {
-            log.append_user(prompt, Voice::Human, None).unwrap();
-            log.append_assistant(ChatMessage::assistant(answer), None, None)
-                .unwrap();
-        }
-        let note =
-            "Duplicate check added in parse_options. Regression test needed; checks not run.";
-        log.evict(
-            Span::new(31, 36).unwrap(),
-            Some(note.into()),
-            EditAuthority::Model,
-        )
-        .unwrap();
-        let rows: Vec<_> = log
-            .context()
-            .transcript_index()
-            .into_iter()
-            .filter(|row| row.span.from() == 31)
-            .map(Indexed::from)
-            .collect::<Vec<_>>();
-        let guide = include_str!("../data/context.md");
-        let doc_rows: String = guide
-            .lines()
-            .skip_while(|line| !line.contains("exarch-transcript `index"))
-            .skip(1)
-            .take_while(|line| line.trim_start().starts_with('#'))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert_eq!(rows.len(), 2, "the fixture yields the guide's two rows");
-        for row in &rows {
-            let location = match &row.location {
-                Location::Resident => "`resident".to_string(),
-                Location::Evicted(s) => format!("`evicted [from: {}, to: {}]", s.from(), s.to()),
-                Location::Withdrawn => "`withdrawn".to_string(),
-            };
-            let text = format!(
-                "[from: {}, to: {}, role: #'{}'#, kind: #'{}'#, label: #'{}'#, bytes: {}, location: {location}]",
-                row.from.0, row.to.0, row.role, row.kind, row.label, row.bytes.0
-            );
-            assert!(doc_rows.contains(&text), "context.md lacks `{text}`");
-        }
-    }
-
     /// A refusal keeps its domain's own cause, at the path to what it refuses.
     #[test]
     fn a_domain_refusal_is_told_at_its_place() {
@@ -1350,19 +1000,6 @@ mod tests {
             DecodeFailure::new(DecodeCause::host(&refusal))
                 .field("name")
                 .payload("start")
-        );
-
-        let grep = record_map(vec![
-            ("pattern".into(), text("[")),
-            ("turns".into(), tag("all", None)),
-        ]);
-        let why = cause(Grep::decode(&grep));
-        assert_eq!(
-            why.path,
-            [ral_core::fact::Projection::Field("pattern".into())]
-        );
-        assert!(
-            matches!(*why.cause, DecodeCause::Regex(RegexFailure { pattern, cause: RegexCause::Syntax(_) }) if pattern == "[")
         );
     }
 }

@@ -19,7 +19,7 @@ A conversation with two writers has two authorities. If the model history and th
 - **Durability follows the event, not its producer.** A frontend requests an action; it does not author the resulting facts, and a writer's handle cannot author control rows. An accepted model switch is recorded by the agent; view chrome does not enter the log.
 - **Four record classes serve different readers.** Transcript supplies model context, control supplies the agent's control fold, display supplies rendered marks, and forensic rows supply evidence. Live-only events are disjoint from durable records.
 - **Append orders publication.** The feed carries observations in log order; readers catch up from the log. Each agent's folds receive its projection, whether the source is the live feed or a disk scan.
-- **Context edits are themselves facts.** A rewind names its target and an eviction names its span. The log retains withdrawn material and the fold decides what remains in view; no edit mutates a second copy of the context.
+- **Context edits are themselves facts.** A rewind names its target and a gist its stretch. The log retains withdrawn material and the fold decides what remains in view; no edit mutates a second copy of the context.
 - **Operational evidence is a projection, not a second write.** A commit's time, lifecycle decisions and recorded stop reasons belong to the log. A resource-pressure reading is a live observation, not a persisted history.
 - **Display rows are authored by the producer.** Prose and reasoning are cut at newlines before the seam, and cards and observations are recorded as data. The view need not reconstruct the producer's segmentation from the transcript.
 

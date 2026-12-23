@@ -503,8 +503,8 @@ impl Headless<'_> {
                 self.print_card(&record::context_rows_card(rows));
             }
             K::Turn { id } => self.print_turn(*id),
-            K::Evicted { eviction } => {
-                let _ = writeln!(self.err, "{}", eviction.evicted_line());
+            K::Copied { span } => {
+                let _ = writeln!(self.err, "{}", record::copied_line(*span));
             }
             K::Rewound { anchor } => {
                 let _ = writeln!(self.err, "[rewound to turn {anchor}]");
@@ -556,7 +556,6 @@ impl Headless<'_> {
         }
         for remedy in &readout.remedies {
             let hint = match remedy {
-                Remedy::Evict => continue,
                 Remedy::Reroute => {
                     "rerun with --model to pick a model or endpoint with a larger window"
                 }

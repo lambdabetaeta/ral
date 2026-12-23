@@ -32,7 +32,7 @@ The flow is [[internals/session-record|session-record]]; the decisions are [[dec
 - `record/forest.rs`: `Forest`, `Node` and `Forest::subtree`, the run's lineage and ID allocation.
 - `record/control.rs`: `ControlState::{open, step_local}`; `record/{mail,schedules,model}.rs` hold its `Mail`, `Schedules` and `Model`, and `control.rs` its `Pins`.
 - `record/recover.rs`: `scan`, `ValidatedTree`, `admit`, `plan` and `Recovery::commit` ([[internals/resume|resume]]).
-- `record/context.rs` and `record/context/`: `Context`, transcript stepping and read-back by loci ([[internals/context-fold|context-fold]]).
+- `record/context.rs` and `record/context/`: `Context`, transcript stepping; `tree.rs` holds the turns and gists (`Tree`), `copied.rs` the lines exarch copies, `render.rs` what is sent, `transcript.rs` what `exarch-context` reads ([[internals/context-fold|context-fold]]).
 - `record/inflight.rs`: `evidence`, `act_line` and `WITNESS_LIMIT` (40 observation or change rows).
 - `record/view.rs`: `Blocks`, `BlockKind`, `Delta` and `BLOCKS_WINDOW` (10,000 blocks). The view fold alone decides what a block is, what a call owns and how long a block lives; a printer keeps only what it derives, in the block's slot, so its cache lives and dies with the block. A rewind and its preview share one cut rule, `rewind_at`, which may cut inside a burst (`a_rewind_cuts_inside_a_burst`). `record/fault.rs`: provider failure readouts. `record/non_empty.rs`: `NonEmpty`.
 

@@ -135,7 +135,7 @@ fn assert_settled(log: &AgentLog, answers: [&str; 3]) {
     assert!(context.is_ready());
     assert!(context.in_flight().is_none());
     assert_eq!(context.pending_calls().count(), 0);
-    assert_eq!(&survey(context)[..2], [(1, 1), (2, 2)]);
+    assert_eq!(&shown(context)[..2], [(1, 1), (2, 2)]);
     let expected = [ChatMessage::user("run the batch"), assistant_batch()]
         .into_iter()
         .chain(

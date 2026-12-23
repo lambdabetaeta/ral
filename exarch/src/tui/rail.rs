@@ -35,7 +35,7 @@ pub(super) enum RailKind {
     Error,
     /// The human's turn — the one kind not tinted by an agent's hue.
     Prompt,
-    /// Any other chrome notice: a model switch, a stop reason, an eviction.
+    /// Any other chrome notice: a model switch, a stop reason, copied lines.
     /// A stall is not one of them; it wears [`Self::Error`].
     Note,
 }
@@ -74,7 +74,7 @@ pub(super) const RAIL_SHAPES: &[(RailKind, &str)] = &[
     (RailKind::Subagent, "agent notification"),
     (
         RailKind::FleetAct,
-        "agent action (spawn, stop, dismiss, message, reply, evict)",
+        "agent action (spawn, stop, dismiss, message, reply)",
     ),
     (RailKind::TimeAct, "scheduling"),
     (RailKind::Turn, "turn boundary"),

@@ -334,6 +334,11 @@ impl Inlet {
         self.preface.renew(preface);
     }
 
+    /// The agent's context was folded, so what is shared is told again.
+    pub(crate) fn folded(&mut self, preface: Option<String>) {
+        self.preface.renew(preface);
+    }
+
     /// Retires the rewind heading the queue, which the agent refused: what it knows stands.
     pub(crate) fn unrewound(&mut self) {
         self.retire_rewind();

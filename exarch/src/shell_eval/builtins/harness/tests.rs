@@ -76,6 +76,40 @@ fn report_of(session: &mut Agent, name: &str, command: &str) -> Status<FOValue> 
     outcome
 }
 
+/// Every example the help gives is a request that works, on the turns it
+/// names.
+#[test]
+fn the_context_helps_own_examples_decode() {
+    let (_feed, mut session) = trunk();
+    for round in 0..36 {
+        close_exchange(&mut session, &format!("prompt {round}"), "noted");
+    }
+    let help = super::HARNESS_BUILTINS
+        .iter()
+        .find(|entry| entry.decl.name == "exarch-context")
+        .expect("the builtin")
+        .decl
+        .doc;
+    let mut examples: Vec<String> = Vec::new();
+    let mut open = false;
+    for line in help.lines() {
+        if let Some(call) = line.strip_prefix("    exarch-context ") {
+            examples.push(format!("exarch-context {call}"));
+            open = true;
+        } else if open && line.starts_with("    ") {
+            let call = examples.last_mut().expect("an open example");
+            call.push('\n');
+            call.push_str(line);
+        } else {
+            open = false;
+        }
+    }
+    assert_eq!(examples.len(), 6);
+    for example in examples {
+        let _ = ok(&mut session, &example);
+    }
+}
+
 /// What the type of a request already rules out is refused where it is
 /// written, naming it, and nothing is started or booked.
 #[test]
@@ -90,12 +124,16 @@ fn a_malformed_request_is_refused_where_it_is_written() {
             "exarch-schedules `add [trigger: `after '1s', label: 'nightly', prompt: 'wake', extra: 1]",
             "no field named 'extra'",
         ),
-        ("exarch-context `evict [from: 1, to: 1]", "note"),
-        ("exarch-context `evict [turns: [1], note: 'x']", "from"),
-        ("exarch-transcript `grep [pattern: 'x']", "turns"),
+        ("exarch-context `read [from: 1]", "to"),
+        ("exarch-context `gist [[from: 1, to: 2]]", "text"),
+        ("exarch-context `gist []", "the list of gists is empty"),
         (
-            "exarch-transcript `grep [pattern: 'x', turns: [1]]",
-            "turns",
+            "exarch-context `gist [[from: 2, to: 1, text: 'x']]",
+            "turn span starts at 2 after its end 1",
+        ),
+        (
+            "exarch-context `gist [[from: 1, to: 1, text: !{repeat 2001 'x'}]]",
+            "a gist's text has 2001 bytes; limit is 2000",
         ),
         ("exarch-agents `reply { echo hi }", "T0074"),
     ] {
@@ -232,54 +270,6 @@ fn a_foreign_card_under_tasks_fails_the_kit_didactically() {
     assert_shows(
         &result,
         &["tasks: the card under the 'tasks' pin is not task-shaped"],
-    );
-}
-
-/// A script takes the answers apart by the shapes they are typed with.
-#[test]
-fn transcript_answers_are_taken_apart_by_the_shapes_they_are_typed_with() {
-    let (_feed, mut session) = trunk();
-    close_exchange(&mut session, "first prompt", "first answer");
-    let read = ok(
-        &mut session,
-        r#"let material = exarch-transcript `read [turns: !{range 1 3}]
-           each { |turn|
-             let message = $turn[messages][0]
-             let role = case $message[role] [
-               `system: { |_| return system }, `user: { |_| return user },
-               `assistant: { |_| return assistant }, `tool: { |_| return tool },
-             ]
-             let part = case $message[parts][0] [
-               `text: { |[content: c]| return $c }, `program: { |_| return program },
-               `result: { |_| return result }, `reasoning: { |_| return reasoning },
-               `binary: { |_| return binary }, `custom: { |_| return custom },
-             ]
-             echo "$turn[turn] $turn[role] $role: $part"
-           } $material"#,
-    );
-    assert_shows(
-        &read,
-        &[
-            "1 user user: first prompt",
-            "2 assistant assistant: first answer",
-        ],
-    );
-    let found = ok(
-        &mut session,
-        r"let row = nth 0 !{exarch-transcript `index}
-           let at = case $row[location] [
-             `resident: { |_| return resident }, `evicted: { |_| return evicted },
-             `withdrawn: { |_| return withdrawn },
-           ]
-           echo $row[from] $row[to] $row[role] $row[kind] $at
-           let all = exarch-transcript `grep [pattern: 'first (prompt|answer)', turns: `all]
-           echo !{length $all[hits]} $all[total] $all[hits][1][to] $all[hits][1][kind]
-           let one = exarch-transcript `grep [pattern: 'first', turns: `only [2]]
-           echo narrowed $one[total]",
-    );
-    assert_shows(
-        &found,
-        &["1 1 user own resident", "2 2 2 own", "narrowed 1"],
     );
 }
 

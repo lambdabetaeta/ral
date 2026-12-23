@@ -3,7 +3,7 @@
 use crate::agent::digest::render;
 use crate::agent::enquiry::Dispatch;
 use crate::agent::{Agent, EngineLost};
-use crate::record::{AgentState, EditAuthority, Forensic, Span, Transient};
+use crate::record::{AgentState, Forensic, Transient};
 use crate::shell_eval;
 use ral_core::carrier::{Disconnect, DispatchLoss};
 use ral_core::process::Scope;
@@ -30,13 +30,6 @@ impl Agent {
             Ok(()) => notice(cause),
             Err(lost) => EngineLost::running(&lost, self.run_dir()).to_string(),
         }
-    }
-
-    pub(crate) fn evict_unbidden(&mut self, span: Span, by: EditAuthority) -> Result<(), String> {
-        self.body
-            .log
-            .evict(span, None, by)
-            .map_err(|error| error.to_string())
     }
 
     pub(crate) fn note_error(&self, message: &str) {

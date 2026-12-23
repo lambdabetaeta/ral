@@ -32,24 +32,14 @@ impl Context {
         admits_new_turn(&self.state)
     }
 
-    /// An edit may land at any rest but a batch in flight: outstanding tool
-    /// calls name the assistant frame their results answer, so nothing may
-    /// come between. What keeps the work in hand is
-    /// [`Self::plan_forced_eviction`]'s own shape and [`Self::resolve_cut`]'s
-    /// refusal of the unclosed turn, not this.
-    pub fn can_evict(&self) -> bool {
-        self.is_ready()
-    }
-
     /// The turn being written, when the protocol is mid-turn: the one turn no
-    /// eviction takes and no read returns, the turns before it having
-    /// closed. `None` at [`State::ReadyForUser`], where nothing is in hand, and
-    /// while the newest row is withdrawn: no turn is being written then.
+    /// gist covers and no read returns, the turns before it having closed.
+    /// `None` at [`State::ReadyForUser`], where nothing is in hand, and where
+    /// the newest turn has gone: no turn is being written then.
     pub(crate) fn unclosed_turn(&self) -> Option<u64> {
-        self.table
-            .turns()
-            .last()
-            .filter(|turn| turn.is_resident() && self.is_mid_turn())
+        self.tree
+            .newest()
+            .filter(|turn| !turn.records().is_empty() && self.is_mid_turn())
             .map(|turn| turn.id)
     }
 
@@ -164,7 +154,9 @@ pub(super) fn transition(state: &State, record: &Recorded<Transcript>) -> Option
         Transcript::Resumed { .. } | Transcript::Rewound { .. } | Transcript::Cleared => {
             admits_new_turn(state).then(|| state.clone())
         }
-        Transcript::System { .. } | Transcript::Evicted(_) => Some(state.clone()),
+        Transcript::System { .. } | Transcript::Gisted { .. } | Transcript::Folded => {
+            Some(state.clone())
+        }
     }
 }
 

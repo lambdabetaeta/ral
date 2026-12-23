@@ -228,16 +228,9 @@ fn the_verdict_is_the_seeds_status_or_the_roots_end_and_never_an_earlier_fault()
 
 #[test]
 fn converse_carries_context_from_one_job_into_the_next() {
-    let read = r#"let material = exarch-transcript `read [turns: [1, 2]]
-        let say = { |p| case $p [
-          `text: { |[content: c]| echo "text=$c" }, `program: { |_| unit }, `result: { |_| unit },
-          `reasoning: { |_| unit }, `binary: { |_| unit }, `custom: { |_| unit },
-        ] }
-        say $material[0][messages][0][parts][0]
-        say $material[1][messages][0][parts][0]"#;
     let script = Script::new()
         .then(Reply::text("hello back"))
-        .then(Reply::tool_calls(vec![ral_call("read-context", read)]))
+        .then(Reply::tool_calls(vec![ral_call("stamp", "echo hi")]))
         .then(Reply::text("and again"));
     let host = frontend_host(script, false);
     let root = root_of(&host);
@@ -250,7 +243,7 @@ fn converse_carries_context_from_one_job_into_the_next() {
     let second = wait_settled(&host);
     assert!(wrote(&second, &root, |record| matches!(record,
             Record::Transcript(Transcript::ToolResult(result))
-                if result.content.contains("text=first message\ntext=hello back"))));
+                if result.content.ends_with("TURN: 4"))));
     assert_eq!(host.end(), [] as [String; 0]);
 }
 

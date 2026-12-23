@@ -4,9 +4,7 @@ use crate::agent::Body;
 use crate::agent::fleet::Fleet;
 use crate::agent::roster::listing;
 use crate::bus::{AgentLog, AgentMailbox};
-use crate::enquiry::{
-    Agents, Context, Hits, Indexed, Material, Pins, Request, Schedules, Transcript, turn_ids,
-};
+use crate::enquiry::{Agents, Context, Pins, Request, Schedules};
 use crate::failure::ExarchFailure;
 use crate::record::{
     AgentId, Authored, Display, EnquiryAction, Forensic, NonEmpty, Presentation, Unavailable,
@@ -152,36 +150,11 @@ impl Host for Dispatch<'_> {
             Request::Pins(Pins::Clear(key)) => self.apply_pin(&key, None),
             Request::Pins(Pins::Read(key)) => self.pin_read(&key),
             Request::Pins(Pins::List) => self.pin_list(),
-            Request::Context(Context::Survey) => Ok(self.context_survey()),
-            Request::Context(Context::Evict(evict)) => self.context_evict(evict),
-            Request::Transcript(Transcript::Index) => self.locate_then_read(
-                None,
-                |log| {
-                    Ok(Vec::from_iter(
-                        log.context()
-                            .transcript_index()
-                            .into_iter()
-                            .map(Indexed::from),
-                    ))
-                },
-                |index| Ok(index.encode()),
-            ),
-            Request::Transcript(Transcript::Read(read)) => self.locate_then_read(
-                Some(context::TranscriptOp::Read),
-                |log| log.context().locate_read(&turn_ids(&read.turns)),
-                |read| {
-                    read.turns()
-                        .map(|turns| Vec::from_iter(turns.into_iter().map(Material::from)).encode())
-                },
-            ),
-            Request::Transcript(Transcript::Grep(grep)) => self.locate_then_read(
-                Some(context::TranscriptOp::Grep),
-                |log| log.context().locate_grep(grep.turns.only().as_deref()),
-                |read| {
-                    read.grep(&grep.pattern)
-                        .map(|hits| Hits::from(hits).encode())
-                },
-            ),
+            Request::Context(Context::List) => Ok(self.context_list()),
+            Request::Context(Context::Open(of)) => self.context_open(of),
+            Request::Context(Context::Read(of)) => self.context_read(of),
+            Request::Context(Context::Grep(grep)) => self.context_grep(&grep),
+            Request::Context(Context::Gist(gists)) => self.context_gist(gists.0),
         }
     }
 }

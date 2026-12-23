@@ -436,7 +436,7 @@ fn binary_reads_are_total_metadata_and_grep_never_reads_payloads() {
         .unwrap();
     complete_round(&mut log, "next", "done");
     let check = |ctx: &Context| {
-        let read = ctx.read_transcript(&[2]).unwrap();
+        let read = ctx.read_transcript(Span::single(2)).unwrap();
         let parts = &read[0].messages[0].parts;
         assert_eq!(parts.len(), fixtures.len() + 2);
         for (index, (_, expected)) in fixtures.iter().enumerate() {
@@ -449,19 +449,19 @@ fn binary_reads_are_total_metadata_and_grep_never_reads_payloads() {
             matches!(parts.last(), Some(TranscriptPart::Binary { content_type, name, bytes: UnsignedInt(0) })
             if content_type == "image/png" && name == "remote.png")
         );
-        let answer = ctx.grep_transcript(&regex("needle"), Some(&[2])).unwrap();
+        let over = Some(Span::single(2));
+        let answer = ctx.grep_transcript(&regex("needle"), over).unwrap();
         assert_eq!(answer.total, 1);
         assert_eq!(answer.hits[0].text, "needle next to malformed attachment");
         assert_eq!(
-            ctx.grep_transcript(&regex("=|Zg|Zm|https://|part-"), Some(&[2]))
+            ctx.grep_transcript(&regex("=|Zg|Zm|https://|part-"), over)
                 .unwrap()
                 .total,
             0
         );
     };
     check(log.context());
-    log.evict(Span::single(2), None, EditAuthority::Harness)
-        .unwrap();
+    gist_and_fold(&mut log, &[(2, 2, "parts")]);
     check(log.context());
     check(&read_context(&log));
 }

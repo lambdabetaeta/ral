@@ -2,212 +2,124 @@
 //! records of `record.jsonl` — the same `step`, whether it is applied inline
 //! on the attend thread after append, or during scan.
 //!
-//! One structure, one fold, everything else a projection. [`Context`] holds
-//! every turn the lineage has recorded: a turn is either *here* — its records
-//! in memory — or *there* — the byte ranges of the run log that hold them. Each
-//! eviction leaves an [`Eviction`] standing for the span it took. The context
-//! sent to the provider, the survey, the transcript index and the eviction plan
-//! are all pure functions of it.
+//! One structure, one fold, everything else a projection. [`Context`] holds a
+//! [`Tree`] of turns and of the gists over them: a turn is either *here*, its
+//! records in memory, or *gone*, with the byte ranges of the run log that hold
+//! them. The context sent to the provider, its weight and the copied lines are
+//! all pure functions of it.
 //!
 //! [`Control`](super::Control), [`Display`](super::Display) and [`Forensic`](super::Forensic) pass
 //! through untouched: this fold projects the protocol subsequence alone.
 //!
-//! No recorded protocol record is ever discarded: a turn that leaves the
-//! context, by eviction or by withdrawal, keeps the address its records were
-//! measured at, and `read_at` reads them back through it one record at a time.
-//! Rows are never removed, so ids stay monotone down the lineage.
+//! What a gist covers is sent no longer and can be read back. What a rewind
+//! takes away the tree does not hold; the run log alone keeps it, for people.
+//! Ids stay monotone down the lineage.
 
+mod copied;
 mod fold;
 mod render;
 mod span;
 mod state;
-mod table;
 mod transcript;
+mod tree;
 
 pub(crate) use fold::{completion, fold_transcripts, quiesce_rows, transcript_witness};
+pub(crate) use render::Outlook;
 pub use span::Span;
-pub use transcript::{GrepAnswer, GrepHit, TranscriptMessage, TranscriptPart, TranscriptTurn};
+pub use transcript::{
+    Entry, Found, Hit, NodeKind, Speaker, TranscriptMessage, TranscriptPart, TranscriptTurn,
+};
+pub use tree::{Author, Stretch};
 
-use super::{AgentId, EditAuthority, Locus, Record, Recorded, Refusal, Role, Transcript, TurnKind};
+use super::{AgentId, Locus, Record, Recorded, Refusal, Transcript, Voice};
 use crate::failure::ContextFailure;
-use crate::provider::Thinker;
+use crate::provider::{Thinker, keep_thoughts};
 use genai::chat::{ChatMessage, ContentPart, ToolResponse};
 use ral_core::own::OwnDir;
-use render::eviction_label;
 use serde::{Deserialize, Serialize};
 use state::State;
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
-use table::{Item, Table};
+use tree::{Node, Tree};
 
-/// `` exarch-context `survey ``'s answer: one row per frontier item, beside
-/// the truth about what is sent.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ContextSurvey {
-    pub rows: Vec<SpanRow>,
-    pub total_bytes: usize,
+/// What kind a turn is, fixed as it opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// A prompt by a person.
+    Person,
+    /// What another agent, a worker, a wakeup or exarch sent, a resume's
+    /// opening included.
+    Message,
+    /// A reply of the agent's.
+    Own,
 }
 
-/// Every turn and eviction this lineage recorded, and
-/// where each turn is.
-///
-/// The context is the frontier: every item still resident, in id order.
-/// Invariant: the frontier opens with a user-role item.
+/// The one line a view draws for a node the context shows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Row {
+    pub span: Span,
+    pub kind: NodeKind,
+    pub label: String,
+    pub bytes: usize,
+}
+
 #[derive(Clone)]
 pub struct Context {
     agent: AgentId,
     /// Reading a range of the `record.jsonl` still being appended to is safe: a
     /// [`Locus`] exists only once its whole record is written.
     run_dir: OwnDir,
-    table: Table,
+    tree: Tree,
     /// The highest turn id given out, one left behind at a birth included.
     last: u64,
     state: State,
     /// The prompt every request goes out under; empty until the first
     /// [`Transcript::System`].
     system: Arc<str>,
-    /// When the agent began, sent ahead of every turn: no row of the table, so
+    /// When the agent began, sent ahead of every turn: no node of the tree, so
     /// no edit or view meets it.
     began: Option<ChatMessage>,
     /// Transcript records folded.
     len: usize,
-    /// The index of the last context edit — a token measure taken at or
+    /// The index of the last fold or withdrawal — a token measure taken at or
     /// before it is stale.
     newest_edit: Option<usize>,
 }
 
-/// One turn: the atom an eviction addresses.
-///
-/// A *user turn* is a prompt, or a resume's opening. An *assistant turn* is
-/// the assistant message, the tool results it called for, and any steering
-/// before the next request.
+/// One turn: a prompt (or a resume's opening), or the assistant message, the
+/// tool results it called for and any steering before the next request.
 #[derive(Clone)]
 struct Turn {
     id: u64,
     /// The agent that recorded it.
     agent: AgentId,
-    role: Role,
-    kind: TurnKind,
-    /// The turn's opening line, clipped to [`OPENING_CHARS`] as it opens.
-    label: String,
-    /// Serialised bytes, summed as the turn's own records land.
+    kind: Kind,
+    /// A prompt, clipped to [`COPIED_BYTES`]; else the reply's opening line.
+    opening: String,
+    /// Serialised bytes of its messages without thoughts.
     bytes: usize,
     body: Body,
-    /// Whether what comes before the turn has changed since it was written.
-    moved: bool,
 }
 
 /// Where one turn's records are.
 #[derive(Clone)]
 enum Body {
-    /// In the context.
     Here {
         records: Vec<Recorded<Transcript>>,
     },
-    /// The smallest eviction covering this turn, for good (laminarity).
-    Evicted {
-        at: Vec<Locus>,
-        under: Span,
-    },
-    Withdrawn {
+    /// Under a shown gist.
+    Gone {
         at: Vec<Locus>,
     },
-}
-
-/// One eviction as recorded, and what it leaves standing: the span of turn
-/// ids it took and the model's note, `None` for the harness's own. It has no
-/// id: its span is its address.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Eviction {
-    pub span: Span,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-    pub by: EditAuthority,
-}
-
-/// What an item is: a turn of some provenance, or an eviction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ItemKind {
-    Turn(TurnKind),
-    Eviction,
-}
-
-impl ItemKind {
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Turn(kind) => kind.as_str(),
-            Self::Eviction => "eviction",
-        }
-    }
-}
-
-/// The one line every view draws for an item: survey, index, TUI card. A
-/// turn's span is its own id alone; an item is named by `(span, kind)`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SpanRow {
-    pub span: Span,
-    pub role: Role,
-    pub kind: ItemKind,
-    pub label: String,
-    pub bytes: usize,
-    pub location: Location,
-}
-
-/// Whether an item is in the context, and what holds it if not: kept on the
-/// item, stamped as it departs, and never derived.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Location {
-    Resident,
-    /// Under the eviction that took it, named by its span: the
-    /// smallest later eviction covering it.
-    Evicted(Span),
-    /// Taken out by `/clear` or `/rewind`.
-    Withdrawn,
-}
-
-impl Location {
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Resident => "resident",
-            Self::Evicted(_) => "evicted",
-            Self::Withdrawn => "withdrawn",
-        }
-    }
 }
 
 impl Turn {
-    fn location(&self) -> Location {
-        match self.body {
-            Body::Here { .. } => Location::Resident,
-            Body::Evicted { under, .. } => Location::Evicted(under),
-            Body::Withdrawn { .. } => Location::Withdrawn,
-        }
-    }
-
-    fn is_resident(&self) -> bool {
-        self.location() == Location::Resident
-    }
-
-    /// Only an own, resident turn takes further records.
-    fn is_extensible(&self) -> bool {
-        self.is_resident() && self.kind != TurnKind::Inherited
-    }
-
-    fn is_withdrawn(&self) -> bool {
-        self.location() == Location::Withdrawn
-    }
-
-    /// The records this turn holds in memory; empty once it has left.
+    /// The records this turn holds in memory; empty once it has gone.
     fn records(&self) -> &[Recorded<Transcript>] {
         match &self.body {
             Body::Here { records } => records,
-            Body::Evicted { .. } | Body::Withdrawn { .. } => &[],
+            Body::Gone { .. } => &[],
         }
     }
 
@@ -226,7 +138,16 @@ fn message_bytes(messages: &[ChatMessage]) -> usize {
         .sum()
 }
 
-/// The same, for a resident turn's witnessed records.
+/// What a record adds to its turn's weight.
+fn weight(protocol: &Transcript) -> usize {
+    let mut messages = chat_messages(protocol);
+    for message in &mut messages {
+        keep_thoughts(message, 0);
+    }
+    message_bytes(&messages)
+}
+
+/// What a turn's records say.
 fn resident_messages(records: &[Recorded<Transcript>]) -> Vec<ChatMessage> {
     records
         .iter()
@@ -239,7 +160,7 @@ impl Context {
         Self {
             agent,
             run_dir,
-            table: Table::default(),
+            tree: Tree::default(),
             last: 0,
             state: State::default(),
             system: Arc::default(),
@@ -269,8 +190,8 @@ impl Context {
         });
         if let Some(actor) = actor {
             // A turn still owing tool results stays behind.
-            let open = actor.reach().filter(|_| !actor.is_ready());
-            context.table = actor.table.inherited(open);
+            let open = actor.current_turn().filter(|_| !actor.is_ready());
+            context.tree = actor.tree.inherited(open, actor.last);
             context.last = actor.last;
         }
         fold_transcripts(&mut context, rows)?;
@@ -291,45 +212,27 @@ impl Context {
         &self.system
     }
 
-    /// Every eviction the lineage recorded, in creation order.
-    #[cfg(test)]
-    pub(crate) fn evictions(&self) -> Vec<Eviction> {
-        self.table.evictions().cloned().collect()
-    }
-
-    /// The context, in id order.
-    fn resident(&self) -> impl Iterator<Item = &Turn> {
-        self.table.turns().iter().filter(|turn| turn.is_resident())
-    }
-
-    /// The newest turn in the table, departed rows included.
-    fn reach(&self) -> Option<u64> {
-        self.table.turns().last().map(|turn| turn.id)
-    }
-
-    fn turn(&self, id: u64) -> Option<&Turn> {
-        self.table.turn(id)
-    }
-
     /// The newest turn's id — what a tool result's `TURN:` stamp names, and
     /// the turn a steering line or a continuation extends.
     pub fn current_turn(&self) -> Option<u64> {
-        self.reach()
+        self.tree.newest().map(|turn| turn.id)
     }
 
-    /// Whether there is a newest turn for a line to extend.
+    /// Whether there is a newest turn for a line to extend: only an own one,
+    /// under no gist, takes further records.
     pub(crate) fn extensible(&self) -> bool {
-        self.table.turns().last().is_some_and(Turn::is_extensible)
+        self.tree
+            .growable()
+            .is_some_and(|turn| turn.agent == self.agent)
     }
 
-    /// The newest user turn's id: the prompt the work in hand answers.
+    /// The newest prompt's id: what the work in hand answers.
     #[cfg(test)]
     pub fn current_prompt(&self) -> Option<u64> {
-        self.table
+        self.tree
             .turns()
-            .iter()
-            .rev()
-            .find(|turn| turn.role == Role::User)
+            .filter(|turn| turn.kind != Kind::Own)
+            .last()
             .map(|turn| turn.id)
     }
 
@@ -347,45 +250,41 @@ impl Context {
         self.newest_edit.is_some_and(|index| index >= measured_at)
     }
 
-    /// One row per frontier item, beside the truth about what is sent:
-    /// `total_bytes` is [`Self::history_bytes`], not a second opinion on it.
-    pub(crate) fn context_survey(&self) -> ContextSurvey {
-        ContextSurvey {
-            rows: self.table.frontier().iter().map(Item::row).collect(),
-            total_bytes: self.history_bytes(),
-        }
+    /// Whether a gist is yet to be shown.
+    pub(crate) fn any_waiting(&self) -> bool {
+        self.tree.any_waiting()
     }
 
-    /// Every turn and every eviction the lineage recorded, each saying what
-    /// holds it: by `from`, a wider span first, a later eviction first, the
-    /// turn last. The whole lineage's, since a fork inherits the table.
-    pub(crate) fn transcript_index(&self) -> Vec<SpanRow> {
-        self.table.items().iter().map(Item::row).collect()
-    }
-}
-
-impl Item<'_> {
-    /// The item's one line, for the survey and the index alike.
-    fn row(&self) -> SpanRow {
-        let (role, kind, label) = match *self {
-            Item::Turn(turn) => (turn.role, ItemKind::Turn(turn.kind), turn.label.clone()),
-            Item::Eviction((eviction, _)) => {
-                (Role::User, ItemKind::Eviction, eviction_label(eviction))
-            }
-        };
-        SpanRow {
-            span: self.span(),
-            role,
-            kind,
-            label,
-            bytes: self.bytes(),
-            location: self.location(),
-        }
+    /// The nodes the context shows, in order.
+    pub(crate) fn rows(&self) -> Vec<Row> {
+        self.tree
+            .shown()
+            .map(|node| {
+                let (kind, label) = match node {
+                    Node::Turn(turn) => (turn.kind.into(), opening_line(&turn.opening)),
+                    Node::Gist(_, gist) => {
+                        let text = gist.showing(self.tree.folded());
+                        (
+                            NodeKind::Gist,
+                            opening_line(text.map_or("", |words| &words.text)),
+                        )
+                    }
+                };
+                Row {
+                    span: node.span(),
+                    kind,
+                    label,
+                    bytes: self.sent_bytes(node),
+                }
+            })
+            .collect()
     }
 }
 
-/// What a turn's opening line is clipped to as it opens. One measure, so no
-/// reader of a row holds a different length.
+/// What a prompt is clipped to as it is kept, for copied lines.
+const COPIED_BYTES: usize = 1000;
+
+/// What a turn's opening line is clipped to in a view.
 const OPENING_CHARS: usize = 50;
 
 fn opening_line(text: &str) -> String {
@@ -397,7 +296,11 @@ fn opening_line(text: &str) -> String {
         .collect()
 }
 
-/// A turn's label: the message's opening line, or — where a call opened the
+fn clipped(text: &str) -> String {
+    text[..text.floor_char_boundary(COPIED_BYTES)].to_string()
+}
+
+/// A reply's label: the message's opening line, or — where a call opened the
 /// message and no prose did — the intent that call declared.
 fn message_label(message: &ChatMessage) -> String {
     let line = opening_line(message.content.first_text().unwrap_or_default());
@@ -450,27 +353,43 @@ pub(crate) fn checked_call_ids(message: &ChatMessage) -> Result<VecDeque<String>
         .collect()
 }
 
-/// The id of the turn `protocol` opens, if it opens one.
-fn opened_turn(protocol: &Transcript) -> Option<u64> {
-    match protocol {
-        Transcript::UserPrompt { turn, .. }
-        | Transcript::AssistantMessage { turn, .. }
-        | Transcript::Resumed { turn, .. } => Some(*turn),
-        Transcript::System { .. }
-        | Transcript::Steering { .. }
-        | Transcript::Notice { .. }
-        | Transcript::ToolDispatched { .. }
-        | Transcript::ToolResult(_)
-        | Transcript::Evicted(_)
-        | Transcript::Rewound { .. }
-        | Transcript::Cleared => None,
-    }
+/// The turn a record's messages join.
+enum Joins {
+    /// One it opens, under a fresh id.
+    Opened {
+        id: u64,
+        kind: Kind,
+        opening: String,
+    },
+    Newest,
 }
 
-fn not_recorded_refusal_turn(turn: u64, reach: Option<u64>) -> ContextFailure {
-    ContextFailure::TurnNotRecorded {
-        turn: turn.into(),
-        reach: reach.map(Into::into),
+/// Where the messages of `protocol` go, if it has any.
+fn joins(protocol: &Transcript) -> Option<Joins> {
+    let opened = |id, kind, opening| Some(Joins::Opened { id, kind, opening });
+    match protocol {
+        Transcript::UserPrompt {
+            turn, text, voice, ..
+        } => {
+            let kind = match voice {
+                Voice::Human => Kind::Person,
+                Voice::Wakeup | Voice::Peer | Voice::Relay => Kind::Message,
+            };
+            opened(*turn, kind, clipped(text))
+        }
+        Transcript::Resumed { turn, note, .. } => opened(*turn, Kind::Message, clipped(note)),
+        Transcript::AssistantMessage { turn, message, .. } => {
+            opened(*turn, Kind::Own, message_label(message))
+        }
+        Transcript::Steering { .. } | Transcript::Notice { .. } | Transcript::ToolResult(_) => {
+            Some(Joins::Newest)
+        }
+        Transcript::System { .. }
+        | Transcript::ToolDispatched { .. }
+        | Transcript::Gisted { .. }
+        | Transcript::Folded
+        | Transcript::Rewound { .. }
+        | Transcript::Cleared => None,
     }
 }
 
@@ -498,7 +417,8 @@ fn chat_messages(protocol: &Transcript) -> Vec<ChatMessage> {
         }
         Transcript::ToolDispatched { .. }
         | Transcript::System { .. }
-        | Transcript::Evicted(_)
+        | Transcript::Gisted { .. }
+        | Transcript::Folded
         | Transcript::Rewound { .. }
         | Transcript::Cleared => Vec::new(),
     }

@@ -82,6 +82,8 @@ pub(crate) trait Stage {
     fn rewound(&self, preface: Option<String>);
     /// Retires the rewind heading the queue, refused.
     fn unrewound(&self);
+    /// The agent's context was folded; the next message carries `preface`.
+    fn folded(&self, preface: Option<String>);
     /// The agent has taken up a prefaced message.
     fn heard(&self);
     /// The agent changed its model.
@@ -152,14 +154,14 @@ fn preface(seat: &impl Seat, told: Option<&Shared>, shell: Shell) -> Option<Stri
     )
 }
 
-/// The cut may take any preface the agent read, the opening one included, so the whole map is
-/// told afresh, and any restart again.
-fn rewound(seat: &impl Seat, stage: &impl Stage, told: &mut Option<Shared>, shell: &mut Shell) {
+/// A rewind or a fold may take any preface the agent read, the opening one included: the
+/// whole map is told afresh, and any restart again. Answers the preface now owed.
+fn forget(seat: &impl Seat, told: &mut Option<Shared>, shell: &mut Shell) -> Option<String> {
     *told = None;
     if *shell == Shell::Told {
         *shell = Shell::Restarted;
     }
-    stage.rewound(preface(seat, None, *shell));
+    preface(seat, None, *shell)
 }
 
 /// Why an account was voided when the conversation ended as it was meant to end.
@@ -261,7 +263,12 @@ pub(crate) fn run<S: Seat>(
                         if rewinding == Some(Rewinding::Taken) =>
                     {
                         rewinding = None;
-                        rewound(seat, stage, &mut told, &mut shell);
+                        stage.rewound(forget(seat, &mut told, &mut shell));
+                    }
+                    // A preface read in this job may be among what the fold took.
+                    Record::Transcript(Transcript::Folded) => {
+                        note = Note::Unheard;
+                        stage.folded(forget(seat, &mut told, &mut shell));
                     }
                     Record::Forensic(Forensic::Error { .. })
                         if rewinding == Some(Rewinding::Taken) =>
@@ -677,6 +684,10 @@ mod tests {
             self.orders.borrow_mut().pop_front();
             self.log.borrow_mut().push("rewound".into());
         }
+        fn folded(&self, preface: Option<String>) {
+            self.prefaces.borrow_mut().push(preface);
+            self.log.borrow_mut().push("folded".into());
+        }
         fn unrewound(&self) {
             self.orders.borrow_mut().pop_front();
             self.log.borrow_mut().push("unrewound".into());
@@ -866,27 +877,64 @@ mod tests {
 
     /// The cut may take the opening preface and a restart's notice alike.
     #[test]
-    fn a_made_rewind_tells_the_whole_map_and_a_told_restart_afresh() {
+    fn a_forgotten_preface_tells_the_whole_map_and_a_told_restart_afresh() {
         let (_tx, rx) = exarch::port::channel();
         let log = Log::default();
-        let stage = FakeStage::new(&log);
         let seat = FakeSeat::new(&rx, &log, || true);
         let (mut told, mut shell) = (Some(seat.shared()), Shell::Told);
-        rewound(&seat, &stage, &mut told, &mut shell);
+        let owed = forget(&seat, &mut told, &mut shell);
         assert!(
             told.is_none(),
             "what the agent read is unknown until it reads again"
         );
         assert!(shell == Shell::Restarted);
-        let prefaces = stage.prefaces.borrow();
-        let [Some(preface)] = prefaces.as_slice() else {
-            panic!("a telling is owed: {prefaces:?}");
-        };
+        let preface = owed.expect("a telling is owed");
         assert!(
             preface.contains("no folders are currently shared"),
             "{preface}"
         );
         assert!(preface.contains("shell restarted"), "{preface}");
+    }
+
+    #[test]
+    fn a_fold_tells_the_whole_map_again_with_or_without_copied_lines() {
+        let root = AgentId::new(1);
+        let span = exarch::record::Span::new(1, 2).expect("ordered");
+        let copied = Transcript::Gisted {
+            by: exarch::record::Author::Copied,
+            gists: exarch::record::NonEmpty::one(exarch::record::Stretch {
+                span,
+                text: "copied".into(),
+            }),
+        };
+        for before in [None, Some(copied)] {
+            let mut rows = before.into_iter().chain([Transcript::Folded]);
+            let first = Record::Transcript(rows.next().expect("a fold"));
+            let records = exarch::record::NonEmpty {
+                first,
+                rest: rows.map(Record::Transcript).collect(),
+            };
+            let commit = exarch::record::Commit::placeholder(root, 1, 2, records);
+            let (tx, rx) = exarch::port::channel();
+            tx.send_signal(Signal::Commit(exarch::record::NonEmpty::one(commit)))
+                .unwrap();
+            drop(tx);
+            let log = Log::default();
+            let seat = &mut FakeSeat::new(&rx, &log, || true);
+            seat.root = root;
+            let stage = FakeStage::new(&log);
+            let current = stage.current.clone();
+            current.set(false);
+            assert_eq!(run(seat, &stage, &mut Ignore), Ok(()));
+            let prefaces = stage.prefaces.borrow();
+            let [Some(preface)] = prefaces.as_slice() else {
+                panic!("a telling is owed: {prefaces:?}");
+            };
+            assert!(
+                preface.contains("no folders are currently shared"),
+                "{preface}"
+            );
+        }
     }
 
     #[test]

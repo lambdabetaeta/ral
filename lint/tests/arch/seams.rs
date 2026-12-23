@@ -109,8 +109,8 @@ const BUILTIN_CTORS: [&str; 3] = ["new", "boundary", "argv"];
 
 const SENTINEL_HOST_BUILTINS: [&str; 7] = [
     "exarch-agents",
+    "exarch-context",
     "exarch-pins",
-    "exarch-transcript",
     "view-text",
     "_ed-state",
     "_external-editor",

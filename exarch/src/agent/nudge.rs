@@ -42,9 +42,9 @@ impl Reminder {
         }
     }
 
-    /// The forced eviction is announced before it comes, so the model can
-    /// leave its future self a line.  With nothing old enough to shed there is
-    /// no span to name, and the trigger alone is the whole warning.
+    /// The forced fold is announced before it comes, so the model can give
+    /// gists of its own.  With nothing to copy there is no stretch to name, and
+    /// the trigger alone is the whole warning.
     fn body(&self) -> String {
         match self {
             Self::Pressure(
@@ -52,26 +52,15 @@ impl Reminder {
                     planned: Some(span),
                     ..
                 },
-            ) => {
-                let (they, them) = if span.is_single() {
-                    ("It", "it")
-                } else {
-                    ("They", "them")
-                };
-                format!(
-                    "Context pressure: {}. Once it passes {}, a forced eviction will take the \
-                     oldest part of your context; as things stand, that is {span}. {they} would \
-                     stay readable with `exarch-transcript`, but a forced eviction leaves no \
-                     note. To leave your future self a line, evict {them} yourself now: \
-                     `` exarch-context `evict [from: {}, to: {}, note: '…'] ``.",
-                    load.detail(),
-                    load.trigger(),
-                    span.from(),
-                    span.to()
-                )
-            }
+            ) => format!(
+                "Context pressure: {}. Once it passes {}, exarch copies the opening lines of \
+                 {span} in their place, which tell you less than your own words. To give gists \
+                 for them instead: `` exarch-context `gist [[from: …, to: …, text: #'…'#], …] ``.",
+                load.detail(),
+                load.trigger()
+            ),
             Self::Pressure(load) => format!(
-                "Context pressure: {}. A forced eviction is due once it passes {}.",
+                "Context pressure: {}. A forced fold is due once it passes {}.",
                 load.detail(),
                 load.trigger()
             ),
@@ -115,7 +104,7 @@ impl Load {
         }
     }
 
-    /// Where a forced eviction falls: `170000 tokens`, or `500 KB`.
+    /// Where a forced fold falls: `170000 tokens`, or `500 KB`.
     fn trigger(&self) -> String {
         format!("{} {}", self.unit.count(self.trigger), self.unit.name())
     }

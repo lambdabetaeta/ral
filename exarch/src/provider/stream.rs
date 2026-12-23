@@ -6,7 +6,7 @@ use super::request::{Request, complete_options};
 use super::retry::{Attempt, retry_with_backoff, wait_for_cancel};
 use super::thinking::{Order, keep_thoughts};
 use super::usage::{Usage, usage_from};
-use super::wire::{manufacture, tool_defs};
+use super::wire::{digest, manufacture, tool_defs};
 use super::{Admission, Backend, Billing, Provider, ProviderError, Submission, Thinker};
 use crate::failure::ServiceFailure;
 use futures_util::StreamExt;
@@ -128,7 +128,13 @@ impl Provider {
         let service = &self.account.service;
         let billing = service.billing;
         let adapter = service.model_protocol.adapter_for_model(model);
-        let tools = tool_defs(adapter, service.hosted_search, request);
+        let tools = tool_defs(
+            adapter,
+            service.hosted_search,
+            request.tools,
+            request.search,
+        );
+        let offered = digest(&tools);
         let options = complete_options(engine.cache_key(), adapter, service.routes, selected);
 
         engine.block_on(retry_with_backoff(cancel, async |retrying| {
@@ -241,6 +247,7 @@ impl Provider {
                     step.thinker = Some(Thinker {
                         signer: credential.signer.clone(),
                         model: model.to_owned(),
+                        tools: offered.clone(),
                     });
                     Attempt::Done(step)
                 }

@@ -72,10 +72,10 @@ fn scratch_bytes_count_toward_the_disk_total() {
 
 /// Below the floor the reserve outgrows the window.
 #[test]
-fn a_window_under_the_reserve_floor_is_always_due_for_eviction() {
+fn a_window_under_the_reserve_floor_is_always_due_for_a_fold() {
     for window in [1, 8_192, 16_383] {
-        assert_eq!(eviction_trigger(window), 0, "window {window}");
-        assert!(forced_eviction_due(0, window), "window {window}");
+        assert_eq!(fold_trigger(window), 0, "window {window}");
+        assert!(forced_fold_due(0, window), "window {window}");
     }
     assert_eq!(reserve_tokens(32_768), 16_384, "the floor holds up to 109k");
     assert_eq!(
@@ -114,5 +114,5 @@ fn a_zero_window_reads_pressure_in_bytes() {
         panic!("a heavy log is over the byte line");
     };
     assert_eq!((load.total, load.unit), (None, Unit::Bytes));
-    assert_eq!(load.trigger, EVICT_THRESHOLD as u64);
+    assert_eq!(load.trigger, FOLD_THRESHOLD as u64);
 }

@@ -32,7 +32,7 @@ const OPAQUE_CAP: usize = 3000;
 /// What a rejection means, said after its diagnostic: the refusal came before
 /// evaluation, so nothing stands and the whole call is resent corrected.
 const REJECTION_TIP: &str = "\nThis call was rejected before it ran: no command ran and no `let` \
-     bound. Fix it and resend the whole call, then consider evicting this turn.\n";
+     bound. Fix it and resend the whole call, then consider covering this turn in your next `exarch-context `gist.\n";
 
 /// What a fault means, said after its one-liner: the engine lost the
 /// report, so nothing about what ran can be assumed either way.

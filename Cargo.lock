@@ -1956,6 +1956,7 @@ dependencies = [
  "edtui",
  "edtui-jagged",
  "exarch",
+ "fastrand",
  "futures-util",
  "genai",
  "getrandom 0.4.3",

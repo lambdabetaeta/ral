@@ -79,7 +79,7 @@ Six layers, each with a different relationship to staleness:
 - [[design/agents|agents]] — An agent owns a conversation and a shell on one joined thread; agents in a run share a record, not an execution.
 - [[design/agents-md-injection|agents-md-injection]] — `AGENTS.md` files add prompt text, never authority, so an untrusted repository can steer the agent's instructions but not widen its grant.
 - [[design/exarch-config-dir|exarch-config-dir]] — Trusted, user-authored configuration (`config.ral`, `AGENTS.md`, skills) lives in the XDG config home, which no restrictive profile makes writable; state, secrets and caches live elsewhere.
-- [[design/context|context]] — The model's context is a pure function of the session record: an eviction removes one contiguous span, leaves a readable residue, and nothing is summarised.
+- [[design/context|context]] — The model's context is a pure function of the session record: a gist in the model's own words stands for a stretch of turns, can be opened, and shows only at a fold.
 - [[design/hash-addressed-editing|hash-addressed-editing]] — An agent edits a line by a stateless witness, the line's digest plus the smallest window of neighbours that makes it unique; a batch commits only if all resolve.
 - [[design/pins|pins]] — A pin is agent-owned state in a keyed slot, overwritten rather than appended, and read back only as the canonical card it renders.
 - [[design/providers|providers]] — A provider is a service reached with an account: availability follows from a credential, selection is per-project state, and configuration only declares unusual endpoints.
@@ -125,7 +125,7 @@ Six layers, each with a different relationship to staleness:
 ### exarch
 
 - [[internals/session-record|session-record]] — One writer judges and appends sealed run-log lines, then projects ordered slices for their participating agents.
-- [[internals/context-fold|context-fold]] — The context fold tracks call debt and builds the turn table; evictions are laminar spans, and requests are rendered from the frontier.
+- [[internals/context-fold|context-fold]] — The context fold tracks call debt and builds a tree of turns and gists; a gist waits until a fold, and requests are rendered from what the last fold shows.
 - [[internals/agent-lifecycle|agent-lifecycle]] — An agent's joined thread lends items, commits take-up, runs exchanges, and retires its children and engine after its life ends.
 - [[internals/resume|resume]] — Resume validates without mutation, reconciles surviving decisions, and restores open lives without replaying work.
 - [[internals/binding-leases|binding-leases]] — An exarch agent's top-level names expire after 256 source runs without a textual mention; ral's binding semantics are otherwise untouched.
@@ -284,7 +284,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/no-webview-leaves-the-app-origin|no-webview-leaves-the-app-origin]] — Every webview navigates only to the app's own origin (plus the live frame, and the dev origin in debug builds); links open only through the checked opener.
 - [[invariants/nothing-outlives-its-session-but-detach|nothing-outlives-its-session-but-detach]] — A command's populated process domain passes to its session unless a cause is in force, the session's end kills it, and only top-level `detach` outlives a session.
 - [[invariants/shared-folders-are-disjoint|shared-folders-are-disjoint]] — No two folders shared at the same time may be equal or nested, under any spelling of their paths.
-- [[invariants/the-agent-is-never-told-less-than-is-shared|the-agent-is-never-told-less-than-is-shared]] — What the agent was told about shared folders advances only after a prefaced prompt is recorded, and a rewind resets it, so it is never told less.
+- [[invariants/the-agent-is-never-told-less-than-is-shared|the-agent-is-never-told-less-than-is-shared]] — What the agent was told about shared folders advances only after a prefaced prompt is recorded, and a rewind or a fold resets it, so it is never told less.
 - [[invariants/the-guest-reaches-only-vetted-public-addresses|the-guest-reaches-only-vetted-public-addresses]] — A guest connection leaves the host only as a `CONNECT` to port 443 of an exactly listed name, dialled only to the public addresses one host-side resolution returned.
 
 ### exarch
@@ -311,8 +311,9 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]] — Core reports what it did as an observation that carries no mark; only exarch turns an observation into a card.
 - [[invariants/every-accumulator-has-a-probe|every-accumulator-has-a-probe]] — Every session-lived accumulator in exarch has a probe row naming its size, cap and pressure policy in the `/resources` fold.
 - [[invariants/every-open-helper-belongs-to-its-parents-current-epoch|every-open-helper-belongs-to-its-parents-current-epoch]] — Every open helper has an open parent and was born in its parent's current epoch.
-- [[invariants/evictions-nest-or-are-disjoint|evictions-nest-or-are-disjoint]] — Eviction spans are laminar: a run that reaches into an eviction must cover it whole.
-- [[invariants/no-edit-touches-the-unclosed-turn|no-edit-touches-the-unclosed-turn]] — No eviction, cut or read-back may include the turn currently being written.
+- [[invariants/gists-nest-or-are-disjoint|gists-nest-or-are-disjoint]] — Any two gists' stretches are nested or disjoint, and a gist opens into 1 to 20 turns and gists.
+- [[invariants/the-context-changes-only-at-a-fold|the-context-changes-only-at-a-fold]] — Between two folds each request is the one before it with something more at the end, unless a rewind or a clear took from it.
+- [[invariants/no-edit-touches-the-unclosed-turn|no-edit-touches-the-unclosed-turn]] — No gist and no read may include the turn currently being written.
 - [[invariants/no-outside-action-outruns-its-sync|no-outside-action-outruns-its-sync]] — A model attempt, shell dispatch, durable acknowledgement or released result waits for its deciding line to be certified.
 - [[invariants/one-lock-surrounds-the-run|one-lock-surrounds-the-run]] — One mutex holds the run's log and volatile state, only its guard reaches them, and a panic under it ends the run.
 - [[invariants/what-is-learnt-under-a-credential-goes-with-it|what-is-learnt-under-a-credential-goes-with-it]] — What a service has said to a credential (its listing, its meter, its holds) is kept on that credential alone.

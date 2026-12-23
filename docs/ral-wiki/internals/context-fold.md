@@ -1,75 +1,67 @@
 ---
-verified_at_commit: 4c4ba29b6
+verified_at_commit: 0854cd8b8
 verified_at_date: 2026-12-23
-anchors: [Context::step_transcript, transition, Context::in_flight, Context::resolve_cut, Context::plan_forced_eviction, Table::frontier, Context::born, Table::inherited, LocusReader, inflight::evidence]
+anchors: [Context::step_transcript, transition, Context::in_flight, Tree::gisted, Tree::fold, Tree::withdraw, Context::copied, Agent::force_fold, Context::rendered_for, Context::born, LocusReader, inflight::evidence]
 ---
 
-# The context is one table folded from the record
+# The context is one tree folded from the record
 
-**The context fold tracks call debt and builds the turn table; evictions are laminar spans, and requests are rendered from the frontier.** The argument is [[design/context|context]]; the seam that appends the records is [[internals/session-record|session-record]].
+**The context fold tracks call debt and builds a tree of turns and gists; a gist waits until a fold, and requests are rendered from what the last fold shows.** The argument is [[design/context|context]]; the seam that appends the records is [[internals/session-record|session-record]].
 
-## 1. Records build the table
+## 1. Records build the tree
 
 `Context` folds only `Transcript` records; control, display and forensic records pass through it untouched.
 
-- `UserPrompt`, `Resumed` and `AssistantMessage` each open a turn under the id they carry. A turn has a `Role` (`user` or `assistant`) and a `TurnKind` (`own`, `resumed`, `inherited`). `Resumed` asks for no reply.
+- `UserPrompt`, `Resumed` and `AssistantMessage` each open a turn under the id they carry. A turn's `Kind` is fixed as it opens: `Person`, `Message` (another agent, a worker, a wakeup, a resume) or `Own`. `Resumed` asks for no reply.
 - `Steering`, `Notice` and each `ToolResult` extend the newest turn. A result contributes one tool response.
 - `Notice`, a preface and a resume's note are exarch's own words, and render as system messages ([[invariants/only-exarchs-own-words-take-the-system-voice|only-exarchs-own-words-take-the-system-voice]]).
 - `ToolDispatched` marks the front pending call by its locus without taking space in the turn, its byte count or the provider request.
-- `System` sets the prompt every request goes out under and enters no message. `Evicted`, `Rewound` and `Cleared` open no turn.
+- `System` sets the prompt every request goes out under and enters no message. `Gisted`, `Folded`, `Rewound` and `Cleared` open no turn.
 - Ids are minted by the log as one more than the last given out (`next_id`), never chosen by a caller, so no id recurs. A newborn counts on from its actor's last.
 
 ## 2. One step admits, then applies
 
 - `Context::step_transcript` admits a record before applying it. One partial `transition` both admits a transcript record and supplies its next sequencing state, live and during replay. `Log::append` checks a line's transcript rows against the context it is given before writing, and folds them into it after.
 - An assistant message supplies distinct, nonempty call ids in order. The state holds the unanswered suffix and at most one dispatch locus. Only the front call can dispatch or receive a result; a result pops it and clears the dispatch. The last result unblocks the next turn ([[invariants/an-exchange-ends-ready|an-exchange-ends-ready]]).
-- The context refuses a record the sequencing automaton does not admit, a prompt, resume or assistant message under an id the log has passed, a steering line or notice with no turn, a record extending a turn that has left, a `Rewound` anchor that is unknown, withdrawn or inside an eviction, and an `Evicted` that `resolve_cut` refuses.
+- The context refuses a record the sequencing automaton does not admit, a prompt, resume or assistant message under an id the log has passed, a steering line or notice with no turn, a record extending a turn under a gist or not the agent's own, a `Rewound` anchor that is no turn or lies inside a shown gist, and a `Gisted` list with a fault.
 
-## 3. The table
+## 3. The tree
 
-- `Table` holds every turn in id order and every `Eviction { span, note, by }` in creation order. Neither is ever removed.
-- Each item carries a `Location`, stamped as it departs and never derived: `Resident`, `Evicted(span)` of its holder, or `Withdrawn`.
-- `Table::evict` stamps every resident turn and eviction within the new span `Evicted(span)` and pushes the new eviction resident; an item already departed keeps its holder. `Table::withdraw(from)` stamps every turn from `from` on, and every eviction opening there or later, `Withdrawn`, whatever held it.
-- The holder is the smallest later eviction covering the item. Laminarity makes it final: any later cover contains that one whole.
-- `Table::frontier` is the resident items in id order, and `Table::items` every item by `from`, a wider span first, a later eviction first, a turn last. Both are built on call and memoised nowhere.
-- A turn names the agent that recorded it, in every lineage that holds it. A departing turn's body becomes the loci of its records.
+- `Tree` holds the turns by id, each behind an `Arc` that a trial copy and a child share, and the gists by stretch, the wider first where two begin at one turn. Nothing holds anything else, so nothing recurses: a list decides how deep gists lie.
+- One walk answers what a gist opens into, what is outermost and what is shown: over a stretch from the left, the widest wanted gist that begins at a turn stands for its turns, else the turn for itself.
+- `folded` is the newest turn there was at the last fold. A gist keeps every wording given since, each with the turn it was given in. The context shows the newest wording given up to `folded`; a gist without one *waits* and is seen through.
+- `Tree::gisted` takes a list on a copy, narrowest stretch first, and names every fault: a stretch listed twice, an end that is no turn or the turn being written, a gist cut, more than 20 things to open into with stretches that would divide them. `Context` runs it for the writer and for replay alike, so the record holds no list that a live session could not have given.
+- `Tree::fold` sets `folded`, keeps each gist's last wording, and lets go of the records under every gist; those turns keep their loci.
+- `Tree::withdraw` refuses an anchor inside a shown gist. Else it drops the turns from the anchor on, the gists that begin there, and every waiting wording given in a turn that goes.
 
-## 4. The cut planner
+## 4. Copied lines
 
-`Context::resolve_cut(span)` is the one statement of what a cut may take, used in preparing the write and in checking its record. The model's `exarch-context` `evict` runs inside its own tool batch, so `resolve_cut` is its only gate.
+- `Context::copied(keep)` answers the gists that exarch gives when the agent gives none: over the oldest shown nodes, so many that the rest weighs no more than `keep`, never the newest turn. It groups them by twenties, and the groups by twenties, until one gist stands over all.
+- A copied text is the newest prompt in its stretch by a person, else by another agent, then the opening lines of the other nodes, oldest first. It never carries a tool's result, and its message says that it is copied. What exarch said of a worker, its name and how it ended, is such a line.
+- A turn keeps its prompt's first 1,000 bytes, or its reply's opening line, for this and for the views.
 
-- Both ends are recorded and not withdrawn.
-- The unclosed turn is not within the span ([[invariants/no-edit-touches-the-unclosed-turn|no-edit-touches-the-unclosed-turn]]).
-- Neither `from` nor `to + 1` lies strictly inside an eviction ([[invariants/evictions-nest-or-are-disjoint|evictions-nest-or-are-disjoint]]). The refusal names the whole span to evict instead.
+## 5. When it folds
 
-`Context::plan_forced_eviction(keep)` answers the span a forced eviction takes, or `None`.
-
-- It walks the frontier back from the second-newest item, adding bytes to the newest item's, until the total exceeds `keep`; the span runs from the frontier's first item through that one.
-- A prefix with no material item, or whose only material item is one eviction, plans nothing. A turn is material if it holds records; an eviction always is. A prefix holding two evictions plans their merge.
-- A withdrawn run may lie inside the span and stays withdrawn.
-
-## 5. When the gauge cuts
-
-- Before a provider round trip, the gauge checks whether the last input-token count has grown into the reserve, unless an edit has made that count stale. With an unknown window it uses the size of the rendered history without rendering it.
-- Forced eviction runs only at a ready boundary with a usable span. It records the span as a harness edit.
-- A provider overflow error triggers one `force_eviction` and one retry; a second overflow in a row is returned.
-- The soft line, `pressure_due`, lies one reserve before the trigger. Crossing it raises the pressure reminder once per excursion, naming the span a forced eviction would take, so the model can evict first with `EditAuthority::Model`. The reminder is a notice after a tool batch.
+- Before a provider round trip the gauge checks whether the last input-token count has grown into the reserve, unless a fold or a rewind has made that count stale. With an unknown window it uses the weight of the shown nodes.
+- `Agent::force_fold` folds what waits. Where that makes the context no lighter, it folds copied lines over the older half, on one line of the record.
+- A provider's overflow error triggers one forced fold and one retry; a second overflow in a row is returned.
+- A new system prompt folds by itself, and so do a birth and a rebind. A reply records a digest of the tools it was thought under; before a request to a Claude whose tools differ, a fold comes first.
+- The soft line, `pressure_due`, lies one reserve before the trigger. Crossing it tells the model once per excursion, in a notice after a tool batch, which turns exarch would copy over and how to give gists instead.
 
 ## 6. Render and read-back
 
-- `Context::rendered_for` says when the agent began (`Started::began`), then flat-maps the frontier: a turn yields its resident records as messages, an eviction one user message from `render_eviction`. A turn interrupted short of a reply renders as it lies.
-- It leaves out the thoughts that the model asked can't read, and for a Claude those of every turn that an eviction or another system prompt came before since it was written ([[invariants/a-thought-is-sent-only-behind-its-own-prefix|a-thought-is-sent-only-behind-its-own-prefix]]).
-- `render_eviction` is the sentence naming the span, the note `Debug`-quoted so it adds no line, and the read-back line naming `exarch-transcript` `read`, `index` and `grep`.
-- `history_bytes` sums per-turn weights and eviction message sizes without rendering a turn; `context_survey` reports it beside the rows.
-- A read or search locates the turns before reading the file. Each read or search needs at most one read-only `LocusReader` of the run log. It reads the locus's line alone and checks byte range, seal, slot, source agent and transcript kind on dereference. Unreadable evidence is a refusal, not an omitted turn.
-- `readable` refuses a turn never recorded and the unclosed turn. `grep` skips the unclosed turn and returns a bounded prefix of hits in index order, notes included.
+- `Context::rendered_for` says when the agent began (`Started::began`), then maps the shown nodes: a turn yields its records as messages, a gist one user message that quotes its text on one line. A turn interrupted short of a reply renders as it lies.
+- It leaves out the thoughts that the model asked can't read, and for a Claude those of every turn up to the last fold ([[invariants/a-thought-is-sent-only-behind-its-own-prefix|a-thought-is-sent-only-behind-its-own-prefix]]).
+- A gist's message counts what the gist opened into at the last fold, since one given later must not change what was sent.
+- A turn weighs its messages without thoughts: after a fold none are sent, and the weight must not depend on the model.
+- A read or a search locates the turns before reading the file, and needs at most one read-only `LocusReader` of the run log. It reads a locus's line alone and checks byte range, seal, slot, source agent and transcript kind on dereference. Unreadable evidence is a refusal, not an omitted turn.
 
-## 7. Forks and withdrawal
+## 7. Births and rewinds
 
 - A birth line records that the child inherits, not what: a `/branch` always does, a helper if its `memory` is `mnemon`.
-- `Context::born` opens the child's context with its actor's turns and evictions, departed ones included, as they stood before the line, and folds the child's own rows after them. Live it is lent the actor's context, in replay the one `Replay` has folded so far.
+- `Context::born` opens the child's context with its actor's turns and gists as they stood before the line, all folded, and folds the child's own rows after them. Live it is lent the actor's context, in replay the one `Replay` has folded so far.
 - A turn that still owes tool results stays behind, so no dangling batch enters the child's request. The child's ids start above it all the same ([[invariants/an-agent-inherits-only-at-birth|an-agent-inherits-only-at-birth]]).
-- `Rewound { anchor }` is `withdraw(anchor)` and `Cleared` is `withdraw(0)`. `rewindable` refuses an anchor inside an eviction; the state automaton then rests where the newest resident turn leaves it.
+- `Rewound { anchor }` withdraws from `anchor`, `Cleared` from the first turn; the state automaton then rests where the newest remaining turn leaves it. The context holds nothing of what it takes away. The views and exports read the record.
 
 ## 8. Interrupted calls
 
