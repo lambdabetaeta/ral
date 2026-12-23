@@ -2,7 +2,7 @@
 status: active
 verified_at_commit: c4651e40e
 verified_at_date: 2026-12-22
-anchors: [Share, Shares, Exposure, Outcome, MountError, UnmountError, StopEvidence, Withdrawn, MAX_FOLDERS, Survivors, Mark, FROZEN_BUDGET, REQUEST_PATIENCE, PLUG_PATIENCE, instance_id, Hold, rebind_engine, Tenure, Withdrawal, Proof]
+anchors: [Share, Shares, Exposure, Outcome, MountError, UnmountError, StopEvidence, Withdrawn, MAX_FOLDERS, Survivors, Mark, FROZEN_BUDGET, REQUEST_PATIENCE, PLUG_PATIENCE, instance_id, Hold, Hold::rebind, Tenure, Withdrawal, Proof]
 ---
 
 # Folders are shared and withdrawn while the machine runs
@@ -78,6 +78,6 @@ anchors: [Share, Shares, Exposure, Outcome, MountError, UnmountError, StopEviden
 - `ral-guest/src/folders.rs` (staging, the mark, `Vacated`, certified unmount, holder scan), `maintenance.rs` (freeze, thaw, survivors, `FROZEN_BUDGET`), `init/mounts.rs` (the `ral-mounts` thread), `mount.rs` (`/run/ral`, the alias, `/work`).
 - `vm-manager/src/shares.rs` (`Shares`, `Exposure`, `Outcome`, `numbered`, `REQUEST_PATIENCE`, `PLUG_PATIENCE`); `machine.rs` (`MAX_FOLDERS`, `MountError`, `UnmountError`, `StopEvidence`, `Withdrawn`); `spec.rs` (`Share`); `lifecycle.rs` (`SessionDisk::idle`).
 - `vm-manager/src/vz/` (slots, `setShare`, forced stop); `vm-manager/src/openvmm/hypervisor.rs` (`Devices`), `proto.rs` (`add_vpci_virtio_fs`, `remove_vpci`, `instance_id`).
-- `exarch/src/bus/hold.rs` (`Hold`), `bus/mailbox.rs` (`Gate`, `RebindMode`, `RebindOutcome`), `host.rs` (`try_hold`, `revoke`, `rebind_engine`), `vm.rs` (`Folder::{admit, clear_of, meets, mint}`).
+- `exarch/src/bus/hold.rs` (`Hold`, `Hold::rebind`), `bus/mailbox.rs` (`Gate`, `RebindMode`, `RebindOutcome`), `host.rs` (`try_hold`, `revoke`), `vm.rs` (`Folder::{admit, clear_of, meets, mint}`).
 - `desktop/src/assistant/{conversation,gate,runtime,prompt}.rs` (`Tenure`, `judge`, the gate, `Proof`, `preface`); `desktop/src/wire.rs` (`Withdrawal`, `FolderAccount`, `RequestId`).
 - `synod/src/grant.rs` (`vm_ceiling`, `host_stack`).

@@ -46,10 +46,9 @@ fn await_signal<T>(host: &Host, mut pick: impl FnMut(Signal) -> Option<T>) -> T 
     }
 }
 
-fn rebind(host: &Host, root: AgentId, hold: &mut Hold, mode: RebindMode) -> RebindOutcome {
+fn rebind(root: AgentId, hold: &mut Hold, mode: RebindMode) -> RebindOutcome {
     let grants = ral_core::authority::policy::GrantStack::default();
-    host.rebind_engine(root, hold, grants, None, None, mode)
-        .unwrap()
+    hold.rebind(root, grants, None, None, mode).unwrap()
 }
 
 /// A lent hand's activity clears only when its actor next calls `next`, so idleness is awaited.
@@ -417,9 +416,8 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
     let updated_system = format!("rebound-system\n{}", crate::prompt::GRANT_PLACEHOLDER);
     let outcome = {
         let mut hold = idle_hold(&host);
-        host.rebind_engine(
+        hold.rebind(
             root,
-            &mut hold,
             grants_b.clone(),
             Some(cwd_b),
             Some(updated_system),
@@ -514,12 +512,12 @@ fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
 
     {
         let mut hold = idle_hold(&host);
-        let busy = rebind(&host, root_id, &mut hold, RebindMode::SpareBusy);
+        let busy = rebind(root_id, &mut hold, RebindMode::SpareBusy);
         assert!(
             matches!(busy, RebindOutcome::Busy { ref workers } if workers.iter().any(|w| w.contains("busy-worker"))),
             "expected Busy naming live worker, got {busy:?}"
         );
-        let rebound = rebind(&host, root_id, &mut hold, RebindMode::DismissAll);
+        let rebound = rebind(root_id, &mut hold, RebindMode::DismissAll);
         assert_eq!(rebound, RebindOutcome::Rebound);
     }
     assert_eq!(host.end(), Vec::<String>::new());
@@ -532,7 +530,7 @@ fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
     let root_id = host.children()[0];
     {
         let mut hold = idle_hold(&host);
-        let busy = rebind(&host, root_id, &mut hold, RebindMode::SpareBusy);
+        let busy = rebind(root_id, &mut hold, RebindMode::SpareBusy);
         assert!(
             matches!(busy, RebindOutcome::Busy { ref workers } if workers == &["busy-helper"]),
             "expected Busy naming unjoined helper, got {busy:?}"
@@ -546,7 +544,7 @@ fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
     loop {
         // Both Close and Gone can keep the fleet leased until the helper is joined.
         if let Some(mut hold) = host.try_hold() {
-            let outcome = rebind(&host, root_id, &mut hold, RebindMode::SpareBusy);
+            let outcome = rebind(root_id, &mut hold, RebindMode::SpareBusy);
             if !matches!(outcome, RebindOutcome::Busy { .. }) {
                 assert_eq!(outcome, RebindOutcome::Rebound);
                 break;
@@ -576,10 +574,9 @@ fn rebind_engine_on_ended_root_returns_ended() {
         assert!(Instant::now() < deadline, "root did not finish closing");
         std::thread::sleep(Duration::from_millis(5));
     };
-    let err = host
-        .rebind_engine(
+    let err = hold
+        .rebind(
             root_id,
-            &mut hold,
             ral_core::authority::policy::GrantStack::default(),
             None,
             None,
@@ -599,7 +596,7 @@ fn rebind_engine_refuses_a_helper() {
     let host = testkit::host(root);
     let outcome = {
         let mut hold = idle_hold(&host);
-        rebind(&host, helper.id(), &mut hold, RebindMode::DismissAll)
+        rebind(helper.id(), &mut hold, RebindMode::DismissAll)
     };
     assert!(
         matches!(&outcome, RebindOutcome::Failed(why) if why.contains("'rebound-helper' is a helper")),
@@ -619,7 +616,7 @@ fn rebind_engine_ends_a_root_whose_log_refuses_the_new_prompt() {
     let outcome = {
         let mut hold = idle_hold(&host);
         recorder.fail_after(0);
-        rebind(&host, root_id, &mut hold, RebindMode::DismissAll)
+        rebind(root_id, &mut hold, RebindMode::DismissAll)
     };
     assert!(
         matches!(&outcome, RebindOutcome::LogRefused(why) if why.contains("injected record write failure")),
@@ -637,29 +634,13 @@ fn rebind_engine_ends_a_root_whose_log_refuses_the_new_prompt() {
 }
 
 #[test]
-#[should_panic(expected = "rebind_engine requires a Hold taken from this Host")]
-fn rebind_engine_panics_on_foreign_hold() {
-    let host_a = testkit::host(trunk(false));
-    let host_b = testkit::host(trunk(false));
-    let mut foreign_hold = idle_hold(&host_b);
-    let _ = host_a.rebind_engine(
-        host_a.children()[0],
-        &mut foreign_hold,
-        ral_core::authority::policy::GrantStack::default(),
-        None,
-        None,
-        RebindMode::SpareBusy,
-    );
-}
-
-#[test]
 fn rebind_engine_refuses_multi_root_fleet() {
     let host = testkit::host(trunk(false));
     let _second = open_unnamed(&host, "agent-1");
     let first = host.children()[0];
     let outcome = {
         let mut hold = idle_hold(&host);
-        rebind(&host, first, &mut hold, RebindMode::DismissAll)
+        rebind(first, &mut hold, RebindMode::DismissAll)
     };
     assert!(
         matches!(&outcome, RebindOutcome::Failed(why) if why.contains("2 roots share this fleet")),

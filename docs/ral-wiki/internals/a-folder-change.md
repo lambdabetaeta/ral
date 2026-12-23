@@ -26,7 +26,7 @@ anchors: [Seat::ready, Seat::change, Stage, Release, Rewinding, Shell, Note, Inl
 
 - `Seat::ready` needs no hold. It checks the count, admits the folder, clears it against every live tenure ([[invariants/shared-folders-are-disjoint|shared-folders-are-disjoint]]), refuses a root that meets a machine tenure left `Vacated` until the machine is confirmed stopped, mints the name, and walks a writable folder's baseline. A prepared change is kept while the hold is refused.
 - `Seat::change` runs under the `Hold` and only exposes or withdraws ([[invariants/a-root-is-rebound-only-under-the-hold|a-root-is-rebound-only-under-the-hold]]).
-- In a machine, `Runtime::share` and `withdraw` are `Guest::mount` and `unmount`. On the host they rebind the root's engine under the product's new stack through `Host::rebind_engine`, whose order is [[internals/agent-lifecycle|agent-lifecycle]]'s; a rebind that ends the root (`RebindOutcome::Ended`) is `Unmade::Ended` and restarts no shell. A host withdrawal's `Proof` is whether the rebound stack still admits reading the folder.
+- In a machine, `Runtime::share` and `withdraw` are `Guest::mount` and `unmount`. On the host they rebind the root's engine under the product's new stack through `Hold::rebind`, whose order is [[internals/agent-lifecycle|agent-lifecycle]]'s; a rebind that ends the root (`RebindOutcome::Ended`) is `Unmade::Ended` and restarts no shell. A host withdrawal's `Proof` is whether the rebound stack still admits reading the folder.
 - A withdrawal records its `Proof` and takes a closing walk; an ending records its stop evidence ([[invariants/a-withdrawal-never-says-more-than-it-proves|a-withdrawal-never-says-more-than-it-proves]]).
 
 ## 4. The machine

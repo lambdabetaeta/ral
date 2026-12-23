@@ -4,16 +4,11 @@ use super::super::run::Guard;
 use super::super::seam::rows_of;
 use super::super::{ScheduleId, surface_notice};
 use super::queue::{grouped, joined};
-use super::{
-    Admission, AgentAddress, AgentMailbox, Answers, Command, Ended, Extra, Gate, RebindMode,
-    RebindOutcome, RebindRequest, Refused,
-};
+use super::{Admission, AgentAddress, AgentMailbox, Answers, Command, Extra, Gate, Refused};
 use crate::record::{
     Authored, JobId, LocalControl, LocalPost, LocalRow, LocalSender, NonEmpty, PostId,
     Presentation, Schedule, ScheduleOrigin, Sender, Unavailable,
 };
-use ral_core::authority::policy::GrantStack;
-use ral_core::path::CwdPath;
 use ral_core::shell::runtime::DoneEvent;
 use std::collections::BTreeMap;
 
@@ -256,32 +251,6 @@ impl AgentAddress {
         };
         drop(guard);
         Some(gate)
-    }
-
-    pub(crate) fn rebind(
-        &self,
-        grants: GrantStack,
-        cwd: Option<CwdPath>,
-        system: Option<String>,
-        mode: RebindMode,
-    ) -> Result<RebindOutcome, Ended> {
-        let ended = || Ended(self.id());
-        let (reply, outcome) = std::sync::mpsc::sync_channel(1);
-        let request = RebindRequest {
-            grants,
-            cwd,
-            system,
-            mode,
-            reply,
-        };
-        {
-            let mut guard = self.run().lock().map_err(|_| ended())?;
-            let desk = guard.desk_mut(self.id()).map_err(|_| ended())?;
-            assert!(desk.rebind.is_none(), "rebind request already pending");
-            desk.rebind = Some(request);
-            drop(guard);
-        }
-        outcome.recv().map_err(|_| ended())
     }
 }
 

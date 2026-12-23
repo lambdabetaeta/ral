@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 4d7267dbc
+verified_at_commit: 3ee44d1fb
 verified_at_date: 2026-12-23
 anchors: [Fleet, Agent, AgentAddress, AgentMailbox::next, Run, AgentIdentity, Launch::helper, Dispatch, Agent::end, Agent::replace_engine, Host::try_hold, Run::exit_root, AgentMailbox::deliver_report]
 ---

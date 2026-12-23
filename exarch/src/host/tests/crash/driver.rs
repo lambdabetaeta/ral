@@ -294,10 +294,9 @@ pub(super) fn scripted_child() {
         }
         Action::Rebind => {
             let mut hold = host.try_hold().expect("the root is resting without input");
-            let rebind = host
-                .rebind_engine(
+            let rebind = hold
+                .rebind(
                     ROOT,
-                    &mut hold,
                     ral_core::authority::policy::GrantStack::default(),
                     None,
                     Some("system after rebind".into()),

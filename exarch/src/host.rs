@@ -112,52 +112,6 @@ impl Host {
             .ok_or(Ended(root))
     }
 
-    /// Reboot a root's in-process engine under `grants`, at `cwd` if given, its
-    /// prompt rendered from the `system` template if given. A helper or a
-    /// multi-root fleet is refused.
-    ///
-    /// # Panics
-    /// If `hold` was not acquired from this `Host`.
-    ///
-    /// # Errors
-    /// Returns `Ended` once the agent has ended.
-    pub fn rebind_engine(
-        &self,
-        root: AgentId,
-        hold: &mut Hold,
-        grants: ral_core::authority::policy::GrantStack,
-        cwd: Option<ral_core::path::CwdPath>,
-        system: Option<String>,
-        mode: RebindMode,
-    ) -> Result<RebindOutcome, Ended> {
-        assert!(
-            hold.belongs_to(&self.fleet.log),
-            "rebind_engine requires a Hold taken from this Host"
-        );
-        let address = self
-            .fleet
-            .log
-            .address(root)
-            .ok()
-            .filter(AgentAddress::is_live)
-            .ok_or(Ended(root))?;
-        if address.parent().is_some() {
-            return Ok(RebindOutcome::Failed(format!(
-                "agent '{}' is a helper, not a root: only a root's engine can be rebound",
-                address.name()
-            )));
-        }
-        let roots = self.fleet.log.roots();
-        if roots.len() > 1 {
-            return Ok(RebindOutcome::Failed(format!(
-                "cannot rebind agent '{}': {} roots share this fleet, and launch grants belong to the whole fleet",
-                address.name(),
-                roots.len()
-            )));
-        }
-        address.rebind(grants, cwd, system, mode)
-    }
-
     /// Hold every agent of the fleet between items, unless one has an item in hand.
     /// While held no agent takes up an item, so no exchange or command runs and no
     /// engine is dialled; an open job may still settle. Dropping the hold ends it.

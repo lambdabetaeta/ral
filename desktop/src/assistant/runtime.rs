@@ -192,9 +192,7 @@ fn rebind(
         (h.product.host_workspace)(&h.options, shared, &h.scratch).map_err(Unmade::Refused)?;
     let system =
         (h.product.host_prompt)(&h.options, shared, &stack, &cwd).map_err(Unmade::Refused)?;
-    let outcome = h
-        .host
-        .rebind_engine(h.root, hold, stack.clone(), Some(cwd), Some(system), mode);
+    let outcome = hold.rebind(h.root, stack.clone(), Some(cwd), Some(system), mode);
     apply_rebind_outcome(outcome, stack, &mut h.shell_restarted)
 }
 
