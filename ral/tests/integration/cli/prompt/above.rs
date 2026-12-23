@@ -73,7 +73,7 @@ fn a_tab_holds_up_neither_a_worker_nor_ctrl_c() {
 fn a_talking_worker_is_awaited_after_a_tab() {
     let dir = TempDir::new().unwrap();
     let mut session = editing(&dir, &[], "[]");
-    enter(&mut session, &talker("w", 200), 2);
+    enter(&mut session, &talker("w", 60), 2);
     enter(&mut session, "let w2 = 1", 3);
     session.send("await $w\t");
     shows(&mut session, "w2");
