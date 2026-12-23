@@ -24,14 +24,15 @@ yes | !{ return 5 }               # terminates: continued writes to a dead edge 
 Each rule constrains one stage, never a pair of neighbours.
 
 - **A stage is ready to run.** It has shape `F A`, never a function awaiting an argument: `echo hi | !{ |x| echo $x }` is T0011, whose help says to apply the function rather than pipe into it.
-- **A non-final stage returns `Unit`,** in any grade: its contribution is what it writes. A value or block literal in that position writes nothing and is refused (T0011, "a stage feeds the next by writing"). `each { … } $xs | cat` is accepted: `each` streams what its body writes.
+- **A stage is a computation.** A value, a block written out included, reads and writes nothing, so it is no stage unless a `!{…}` inside it does ([[invariants/a-redirect-or-a-pipe-acts-on-a-computation|a-redirect-or-a-pipe-acts-on-a-computation]]).
+- **A non-final stage returns `Unit`,** in any grade: its contribution is what it writes. `!{ return 3 } | cat` is T0011. `each { … } $xs | cat` is accepted: `each` streams what its body writes.
 - **A decoder stands only last.** `from-json` and the other `from-*` decoders return a value and write nothing, and no decoder's result can be `Unit`: that of `from-lines` is known, and that of `from-json` has the kind `nonunit` ([[invariants/no-use-takes-decoded-data-as-unit|no-use-takes-decoded-data-as-unit]]).
 - **A stage after `|` does not bind its own stdin.** `a | b < f` and `a | b << w` are T0070: the redirect would answer every read `b` makes and leave `a` writing for nobody. Drop the pipe, run the producer as its own statement, or `spawn` it. The check reads the stage's root command (the tail of any leading `let` or sequence) and nothing deeper, so a redirect on one command inside a block stays legal.
 
 ## The last stage
 
 - A decoder is a legal last stage, so a decoded value is bound, not piped: `let document = cat data.json | from-json`. Values compose by application and `let`; the pipe is not a second way to compose them.
-- The last stage is otherwise unconstrained, so one that returns a thunk is accepted: `cat f | { from-line }` typechecks, reads nothing and yields the thunk.
+- The last stage is otherwise unconstrained: a computation there may return anything, a block included.
 - A final stage wrapped in a binding is captured: its buffer takes what it writes ([[design/capture|capture]]).
 
 ## Stages and their environment
@@ -49,7 +50,7 @@ Each rule constrains one stage, never a pair of neighbours.
 - **A value edge** (`x | f` applying `f` to `x`'s value). It makes `|` two operators told apart by the value's shape and needs a typed channel between threads and processes; application and `let` already compose values.
 - **The pure-pipe equation `x | f = f !{x}`, with the pipe iterating step streams.** A runtime recogniser and the checker's mirror of it must agree on a value's shape, and they did not: the `` `done `` arm returned `Unit` where the checker had typed the element, and swallowed a payload-carrying `` `done ``. The pipe never inspects a value; streams are eliminated by explicit combinators.
 - **Interior edges typed by per-stage input and output modes.** A byte stream may be empty and a process may ignore its input; opaque externals make both unknowable, so such a contract is a false typing judgment.
-- **Rejecting a block literal in final position.** A syntactic rule gives `cat f | { from-line }` and `let s = { from-line }; cat f | $s` different verdicts for one denotation. A rule on the type needs the negative premise `A ≠ U C`, undecidable while `A` is a variable and unstable under instantiation. The only sound remedy is a non-blocking warning.
+- **Refusing a stage or a redirected command because its type is a block.** `make-job x > log` may write while it builds the block it returns. A rule on the type also needs the premise `A ≠ U C`, undecidable while `A` is a variable and unstable under instantiation. The rule on values is of another sort: it reads the form alone, and a variable is a value as what replaces it is, so `cat f | { from-line }` and `let s = { from-line }; cat f | $s` get one verdict.
 - **Folding a sequence's non-final bytes into a binding** (a capture-all `!{ … }`). It conflates effect with value and makes the bound value disagree with its static type; a binding observes the sequence's final computation ([[design/capture|capture]]).
 
 ## See also

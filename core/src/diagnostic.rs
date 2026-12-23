@@ -86,6 +86,7 @@ fn meaning(code: &str) -> &'static str {
         "P0003" => "this entry holds more than one value: write `,` between entries",
         "T0010" => "a value here has the wrong type",
         "E0007" | "E0008" => "this field is written twice",
+        "E0009" => "a value here has a redirect or a `|`",
         "T0071" => "this variable is not defined",
         _ if code.starts_with('T') => "this does not type-check",
         _ if code.starts_with('U') => "the module used here cannot be loaded",

@@ -1,6 +1,6 @@
 use super::{
-    Arc, Ast, CaseArm, Comp, CompKind, ElaborateErrorKind, Elaborator, IfBranch, Pattern, Spanned,
-    Val, WithSpan, ast, wrap_binds,
+    Arc, Ast, CaseArm, Comp, CompKind, ElaborateErrorKind, Elaborator, Idle, IfBranch, Pattern,
+    Spanned, Val, WithSpan, ast, forces_nothing, wrap_binds,
 };
 
 impl<'s, E> Elaborator<'_, E> {
@@ -130,11 +130,16 @@ impl<'s, E> Elaborator<'_, E> {
         wrap_binds(self.current_span, branch_binds, body)
     }
 
-    /// Keep hoists inside the pipeline stage. A surface `{ … }` is a thunk
-    /// driven by the pipeline, whose interior handoffs carry bytes.
-    pub(super) fn elab_isolated(&mut self, ast: &Ast<'s>) -> Comp {
+    /// Keep hoists inside the pipeline stage: a value stage reads or writes
+    /// the pipe only through them, and without one is refused. `piped` if a
+    /// `|` feeds it.
+    pub(super) fn elab_stage(&mut self, ast: &Ast<'s>, piped: bool) -> Comp {
         let mut stage_binds = Vec::new();
         let body = self.elab_expr(ast, &mut stage_binds);
+        if ast.is_value() && forces_nothing(&stage_binds, &body) {
+            let meant = idle(ast, piped, false);
+            self.refuse(self.current_span, ElaborateErrorKind::IdleValue(meant));
+        }
         wrap_binds(self.current_span, stage_binds, body)
     }
 
@@ -169,6 +174,20 @@ impl<'s, E> Elaborator<'_, E> {
                 else_: else_arm,
             }
         )
+    }
+}
+
+/// How the value `written` was meant, if a command was not: `piped` if a `|`
+/// feeds it, `to_file` if `>` takes its output.
+pub(super) fn idle(written: &Ast<'_>, piped: bool, to_file: bool) -> Idle {
+    match written {
+        Ast::Return(Some(value)) => idle(&value.item, piped, to_file),
+        Ast::Block(_) | Ast::Lambda { .. } => Idle::Block,
+        Ast::Variable(_) | Ast::Index { .. } => Idle::Held,
+        Ast::Unit | Ast::Return(None) if to_file => Idle::Empty,
+        Ast::Literal(text) if to_file && text.is_empty() => Idle::Empty,
+        _ if piped => Idle::Piped,
+        _ => Idle::Data,
     }
 }
 

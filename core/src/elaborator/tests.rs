@@ -466,6 +466,85 @@ fn a_spread_into_a_value_is_refused_at_its_text() {
     );
 }
 
+/// Each refusal beside its accepted neighbour: a redirect or a `|` needs a
+/// computation to act on.
+#[test]
+fn a_redirect_or_a_pipe_on_a_value_is_refused() {
+    use Idle::{Block, Data, Empty, Forced, Held, Piped};
+    for (src, at, meant, accepted) in [
+        ("{ echo a } > k", "{ echo a } > k", Block, "!{ echo a } > k"),
+        (
+            "{ |x| echo $x } 2>&1",
+            "{ |x| echo $x } 2>&1",
+            Block,
+            "{ |x| echo $x } a 2>&1",
+        ),
+        ("echo hi | { cat }", "{ cat }", Block, "echo hi | !{ cat }"),
+        (
+            "echo hi | { cat } > k",
+            "{ cat } > k",
+            Block,
+            "echo hi | !{ cat } > k",
+        ),
+        ("$h > k", "$h > k", Held, "h > k"),
+        ("echo hi | $h", "$h", Held, "echo hi | h"),
+        ("echo hi | $r[f]", "$r[f]", Held, "echo hi | !$r[f]"),
+        (
+            "[a: !{from-line}] < in",
+            "[a: !{from-line}] < in",
+            Forced,
+            "echo hi | [a: !{from-line}]",
+        ),
+        (
+            "return !{echo x} > out",
+            "return !{echo x} > out",
+            Forced,
+            "echo x | return !{from-line}",
+        ),
+        (
+            "[v: !{noisy}] 2> err",
+            "[v: !{noisy}] 2> err",
+            Forced,
+            "return [v: !{noisy 2> err}]",
+        ),
+        (
+            "return () >> f",
+            "return () >> f",
+            Empty,
+            "to-string '' >> f",
+        ),
+        ("'' >~ f", "'' >~ f", Empty, "echo '' >~ f"),
+        ("5 << 'x'", "5 << 'x'", Data, "echo 5 << 'x'"),
+        ("~ > f", "~ > f", Data, "echo ~ > f"),
+        ("'3' | cat", "'3'", Data, "echo '3' | cat"),
+        (
+            "yes | return ()",
+            "return ()",
+            Piped,
+            "yes | !{ return () }",
+        ),
+        (
+            "echo hi | \"<$x>\"",
+            "\"<$x>\"",
+            Piped,
+            "echo hi | \"<!{from-line}>\"",
+        ),
+        (
+            "echo 4 | $[$x + 1]",
+            "$[$x + 1]",
+            Piped,
+            "echo 4 | $[!{from-json} + 1]",
+        ),
+    ] {
+        assert_eq!(
+            refused(src, None),
+            (at, ElaborateErrorKind::IdleValue(meant)),
+            "{src:?}"
+        );
+        elaborated(accepted, None).expect(accepted);
+    }
+}
+
 // ── Modules ─────────────────────────────────────────────────────────
 
 fn linked_module() -> Arc<Module> {

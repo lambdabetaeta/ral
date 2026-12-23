@@ -286,7 +286,7 @@ fn a_hint_is_specific_to_the_clash() {
         refused(&format!("let {pattern} = []\nlet c = $[$a + 1]"), "T0074");
     }
     // A refusal inside a stage does not hide what the stage writes.
-    let errs = raw_errors("return [a: $[1 + 'x']] | upper");
+    let errs = raw_errors("!{ return [a: $[1 + 'x']] } | upper");
     assert_eq!(codes_of(&errs), ["T0011", "T0010", "T0050"], "{errs:?}");
 }
 

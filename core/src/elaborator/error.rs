@@ -25,6 +25,25 @@ pub enum ElaborateErrorKind {
     DuplicateField { label: Name, first: Option<Span> },
     /// A map literal's key written again.
     DuplicateKey { key: Name, first: Option<Span> },
+    /// A redirect or a `|` on a value.
+    IdleValue(Idle),
+}
+
+/// What an [`ElaborateErrorKind::IdleValue`] was written as, which decides the
+/// way out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Idle {
+    /// A block or a lambda, written out.
+    Block,
+    /// `$x` or `$x[k]`.
+    Held,
+    /// Redirected, and made by forcing: the forces run outside the redirect.
+    Forced,
+    /// `()` or `''` sent to a file.
+    Empty,
+    /// Fed by a `|`.
+    Piped,
+    Data,
 }
 
 impl ElaborateErrorKind {
@@ -38,6 +57,7 @@ impl ElaborateErrorKind {
             Self::SpreadIntoApplication => "E0006",
             Self::DuplicateField { .. } => "E0007",
             Self::DuplicateKey { .. } => "E0008",
+            Self::IdleValue(_) => "E0009",
         }
     }
 
@@ -63,6 +83,15 @@ impl ElaborateErrorKind {
             Self::DuplicateKey { key, .. } => {
                 format!("this map literal writes the key '{key}' twice")
             }
+            Self::IdleValue(Idle::Block) => "this block is not run: written out it is a value, \
+                 and a redirect or a `|` does not run it"
+                .into(),
+            Self::IdleValue(Idle::Forced) => "a value reads and writes nothing, so this redirect \
+                 covers nothing: what is forced to make the value runs before it"
+                .into(),
+            Self::IdleValue(_) => {
+                "a value reads and writes nothing, so a redirect or a `|` cannot act on it".into()
+            }
         }
     }
 
@@ -77,6 +106,8 @@ impl ElaborateErrorKind {
             Self::DuplicateField { label: key, .. } | Self::DuplicateKey { key, .. } => {
                 format!("'{key}' again")
             }
+            Self::IdleValue(Idle::Block) => "not run".into(),
+            Self::IdleValue(_) => "a value".into(),
         }
     }
 
@@ -102,6 +133,27 @@ impl ElaborateErrorKind {
             Self::DuplicateKey { key, .. } => {
                 format!("a map holds one value per key: keep whichever '{key}' you meant")
             }
+            Self::IdleValue(idle) => match idle {
+                Idle::Block => {
+                    "`!{ … }` runs a block; a lambda runs once given its argument, as in \
+                     `{ |x| … } $v`"
+                }
+                Idle::Held => {
+                    "if it holds a block, `!$x` or `!$x[k]` runs it, and so does a bound name \
+                     alone, as in `x > log`; if it is data, `echo $x` or an encoder writes it"
+                }
+                Idle::Forced => {
+                    "put the redirect inside the force, as in `!{from-line < in}`, or force the \
+                     whole: `!{ return !{from-line} } < in`"
+                }
+                Idle::Empty => "`to-string '' > f` empties or creates a file",
+                Idle::Piped => {
+                    "to drop what is piped in and return a value, write \
+                     `cmd > /dev/null; return 5`"
+                }
+                Idle::Data => "`echo`, or an encoder such as `to-json`, writes it",
+            }
+            .into(),
         };
         Some(hint)
     }

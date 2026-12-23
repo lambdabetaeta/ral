@@ -1,0 +1,6 @@
+# What a value stage forces is run in the stage, on its pipe
+let lines = to-lines [a, b] | return !{from-lines}
+let record = to-lines [a, b] | [all: !{from-lines}]
+let quoted = echo hi | "<!{from-line}>"
+let sum = echo 4 | $[!{from-json} + 1]
+echo !{length $lines} !{length $record[all]} $quoted $sum

@@ -18,7 +18,7 @@ use crate::syntax::ast::{
     self, Ast, Head, IfBranch, ListElem, MapEntry, RecordEntry, ScopeAst, Stmt, Word, WordLiteral,
 };
 use crate::syntax::{Name, Pattern, Redirects};
-pub use error::{ElaborateError, ElaborateErrorKind};
+pub use error::{ElaborateError, ElaborateErrorKind, Idle};
 use group::Def;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -221,6 +221,20 @@ fn wrap_binds(span: Option<Span>, binds: Vec<(Pattern, Comp)>, inner: Comp) -> C
         .fold(inner, |rest, (pattern, comp)| {
             Spanned::with_span(span, CompKind::bind(pattern, comp, rest))
         })
+}
+
+/// Whether `body`, run after `binds`, forces nothing, so that it can neither
+/// read nor write.
+fn forces_nothing(binds: &[(Pattern, Comp)], body: &Comp) -> bool {
+    fn inert(comp: &Comp) -> bool {
+        match &comp.item {
+            CompKind::Return(_) | CompKind::Prim(_) | CompKind::Tilde(_) => true,
+            CompKind::If { then, else_, .. } => inert(then) && inert(else_),
+            CompKind::Bind { comp, rest, .. } => inert(comp) && inert(rest),
+            _ => false,
+        }
+    }
+    binds.iter().map(|(_, comp)| comp).chain([body]).all(inert)
 }
 
 /// The value a bare word denotes, by the shape rules of

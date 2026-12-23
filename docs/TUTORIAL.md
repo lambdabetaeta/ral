@@ -430,9 +430,9 @@ the file directly:
 
     let config = $text | from-json             # refused
 
-The last line is refused before anything runs. `$text` is a value, and a value
-in stage position writes nothing to the pipe, so `from-json` would read end of
-input. The string never reached it.
+The last line is refused before anything runs. `$text` is a value, which reads
+and writes nothing, so the string could never reach `from-json`. For the same
+reason a redirect on a value, such as `$text > out`, is refused.
 
 `|` moves bytes: a stage feeds the next by writing, and the pipeline's value is
 its final stage's. The type checker checks every stage before a process starts.

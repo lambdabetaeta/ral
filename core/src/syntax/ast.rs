@@ -133,6 +133,43 @@ pub enum Ast<'a> {
     },
 }
 
+impl Ast<'_> {
+    /// Written as a value: apart from the `!{…}` inside it, it reads and
+    /// writes nothing.
+    pub(crate) fn is_value(&self) -> bool {
+        match self {
+            Self::Word(_)
+            | Self::Literal(_)
+            | Self::Variable(_)
+            | Self::Return(_)
+            | Self::Block(_)
+            | Self::Lambda { .. }
+            | Self::Unit
+            | Self::List(_)
+            | Self::Record(_)
+            | Self::Map(_)
+            | Self::Interpolation(_)
+            | Self::Tag { .. }
+            | Self::Binary(..)
+            | Self::Negate(_)
+            | Self::Not(_)
+            | Self::And(..)
+            | Self::Or(..)
+            | Self::Index { .. } => true,
+            Self::Let { .. }
+            | Self::Call { .. }
+            | Self::Redirected { .. }
+            | Self::Scope(_)
+            | Self::Pipeline(_)
+            | Self::Chain(_)
+            | Self::Force(_)
+            | Self::Spread(_)
+            | Self::If { .. }
+            | Self::Case { .. } => false,
+        }
+    }
+}
+
 /// One arm of an [`Ast::Case`]: a literal tag and the computation to run when
 /// the scrutinee carries it.
 ///

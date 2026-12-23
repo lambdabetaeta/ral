@@ -2,4 +2,4 @@
 # status: 1
 # at: 5:1
 # contains: a value in stage position writes nothing to the pipe
-'3' | cat
+!{ return '3' } | cat

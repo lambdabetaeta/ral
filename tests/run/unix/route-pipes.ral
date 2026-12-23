@@ -32,11 +32,10 @@ echo foo | within [env: [:, X: 'y']] { let got = !{from-lines}; length $got }
 # ... and a stage that never reads leaves the bytes unread
 echo foo | within [env: [:, X: 'y']] { let n = [1]; length $n }
 
-# A block literal in stage position is a value; forcing it makes it a stage
+# A held block is a value; forcing it makes it a stage
 let reader = { from-line }
 let got = cat "$d/input.txt" | !$reader
 echo "[$got]"
-cat "$d/input.txt" | { from-line }
 
 # A branch's writes belong to the stage, not to its returned value
 if true { echo hi; return () } else { return () } | cat

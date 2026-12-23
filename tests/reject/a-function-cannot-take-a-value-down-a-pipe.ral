@@ -1,6 +1,6 @@
-# codes: T0011 T0011
-# status: 1
+# codes: E0009
+# status: 2
 # at: 6:1
-# contains: a value in stage position writes nothing to the pipe
+# contains: a value reads and writes nothing
 let f = { |xs| echo $xs }
 [1, 2, 3] | f

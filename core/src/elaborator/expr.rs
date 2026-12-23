@@ -1,8 +1,8 @@
-use super::branches::Junction;
+use super::branches::{Junction, idle};
 use super::{
-    Arc, Ast, Comp, CompKind, ElaborateErrorKind, Elaborator, ListElem, MapEntry, MapEntryV, Name,
-    Pattern, RecordEntry, Redirects, ScopeAst, Span, Spanned, Val, ValListElem, WithSpan, Word,
-    word_val,
+    Arc, Ast, Comp, CompKind, ElaborateErrorKind, Elaborator, Idle, ListElem, MapEntry, MapEntryV,
+    Name, Pattern, RecordEntry, Redirects, ScopeAst, Span, Spanned, Val, ValListElem, WithSpan,
+    Word, forces_nothing, word_val,
 };
 
 use crate::ir::{FieldsNode, Key, Prim};
@@ -146,7 +146,16 @@ impl<'s, E> Elaborator<'_, E> {
                     this.elab_call(head, args, redirects, binds)
                 }),
                 other => {
+                    let hoisted = binds.len();
                     let body = self.with_span(stage.span, |this| this.elab_expr(other, binds));
+                    if other.is_value() {
+                        let meant = if forces_nothing(&binds[hoisted..], &body) {
+                            idle(other, false, redirects.stdout.is_some())
+                        } else {
+                            Idle::Forced
+                        };
+                        self.refuse(stage.span, ElaborateErrorKind::IdleValue(meant));
+                    }
                     let redirects = self.lower_redirects(redirects, binds);
                     self.wrap_redirect(body, redirects)
                 }
@@ -216,13 +225,16 @@ impl<'s, E> Elaborator<'_, E> {
             }),
 
             Ast::Pipeline(stages) => {
-                let mut comps = Vec::new();
-                for stage in stages {
-                    let stage_comp =
-                        self.with_span(stage.span, |this| this.elab_isolated(&stage.item));
-                    comps.push(Arc::new(stage_comp));
-                }
-                comp!(self, CompKind::Pipeline { stages: comps })
+                let stages = stages
+                    .iter()
+                    .enumerate()
+                    .map(|(i, stage)| {
+                        Arc::new(
+                            self.with_span(stage.span, |this| this.elab_stage(&stage.item, i > 0)),
+                        )
+                    })
+                    .collect();
+                comp!(self, CompKind::Pipeline { stages })
             }
 
             Ast::Chain(parts) => {

@@ -149,10 +149,9 @@ Stage position is the whole of the connection, and neither side is obliged to
 use it: a stage may write nothing, and a stage may never read. A value never
 travels through `|`. Compose values by ordinary application, such as
 `length [1, 2, 3]`, or by binding a result and applying a function to it. Each
-non-final stage must be a command that writes, so `[1, 2, 3] | length` is a
-type error: a value in stage position writes nothing to the pipe. Codecs such
-as `from-json` and `to-json` cross explicitly between bytes and values. A
-decoder returns a value and writes nothing, so it may be the final stage, as in
+non-final stage must be a command that writes, so `[1, 2, 3] | length` is
+refused: a value reads and writes nothing (§7.1). Codecs such as `from-json`
+and `to-json` cross explicitly between bytes and values. A decoder returns a value and writes nothing, so it may be the final stage, as in
 `cat data.json | from-json`, but never a non-final one.
 
 ### 2.5. Failure is not false
@@ -1611,19 +1610,38 @@ cat notes.txt | fold-lines $step 0      # runs
 **(pipe).** A stage feeds the next by writing, so every stage but the last is
 a command: an external, a builtin that writes, or ral code that writes. A
 decoder such as `from-json` returns a value and writes nothing, so it can only
-be the last stage, and a value is no stage. The pipeline's value is its final
-stage's. The checker refuses a stage that cannot feed the next before anything
-starts:
+be the last stage. The pipeline's value is its final stage's. The checker
+refuses a stage that cannot feed the next before anything starts:
 
 ```ral
 echo !{length $xs} | cat    # runs: the count is written, then piped
 from-json | cat             # error: `from-json` returns what it reads, and writes nothing
-[1, 2, 3] | cat             # error: a value in stage position writes nothing to the pipe
+!{ return [1, 2, 3] } | cat # error: a value in stage position writes nothing to the pipe
 ```
 
-A block literal is a value, so a block literal as the final stage returns a
-thunk and runs nothing. `cat f | { from-line }` is accepted and does nothing;
-`cat f | !{ from-line }` runs the block as a stage.
+**(value).** A redirect or a `|` must have a computation to act on. A value
+reads and writes nothing, so either on one can only be a mistake, and is
+refused before anything runs, hence before any file is opened. The values are a
+word or quoted text, `~`, `$x`, `$x[k]`, `$[…]`, a written block or lambda, a
+list, record, map or tag, an interpolated string, `()` and `return …`. A forced
+block `!{…}`, a command, and `if`, `case` and the other forms are not values,
+whatever they return.
+
+The redirect and the pipe differ in what becomes of a `!{…}` inside a value.
+Forces run before the value they make. A redirect on the value takes hold only
+after them, so it covers none, and is refused always. A stage includes its own
+forces, which read and write its pipes, so a value stage is refused only if it
+forces nothing.
+
+```ral
+{ echo a } > log                     # error: the block is not run
+!{ echo a } > log                    # runs
+return !{from-line} < in             # error: the `<` covers no read
+return !{from-line < in}             # runs
+cat f | { from-line }                # error: the block is not run
+cat f | !{ from-line }               # runs
+cat f | return !{from-lines}         # runs: the force is the stage's
+```
 
 In a multi-stage pipeline, a ral-written stage runs on its own thread and an
 external command runs as its own process; every `|` uses an operating-system
@@ -1864,6 +1882,9 @@ Redirects attach input or output to one command or compound command:
 | `<< value` | Read standard input from a string value. |
 
 Any stage takes trailing redirects, `if` and `case` included: `if $ok { a } else { b } > log`. A command's redirects may also stand between its arguments: `cmd a > f b`.
+
+A redirect needs a computation to cover, so none may stand on a value (§7.1,
+**(value)**).
 
 A redirected stage must be ready to run, not a partial application waiting for
 arguments. This holds for every redirect, including stdin, stderr and `2>&1`:
@@ -6480,9 +6501,9 @@ Mi binds no stdin at its root, for 1 < i ≤ n
 
 A decoder's result is never `Unit`, whether its type is fixed, as that of
 `from-lines` is, or a boundary's (§17.3), so a decoder is never a non-final
-stage. `'3' | cat` and `[1, 2, 3] | f` are refused because a value in stage
-position writes nothing to the pipe; `each { |x| echo $x } $xs | cat` is
-accepted, since `each` streams what its body writes. A stage whose type is
+stage. `!{ return 3 } | cat` is refused because the stage writes nothing to the
+pipe; `each { |x| echo $x } $xs | cat` is accepted, since `each` streams what
+its body writes. A stage whose type is
 `A -> C` is still waiting for an argument and is rejected as well, and the
 diagnostic says to apply it rather than pipe into it. Where such a stage, or a
 discarded statement, is a builtin short of arguments, the diagnostic is that
@@ -6505,16 +6526,9 @@ once it ends, ral ends the blocked producer itself (§7.6). No returned value is
 ever placed on a wire, and no implicit codec is inserted at an edge.
 Value-style composition uses the ordinary application and bind rules instead.
 
-The final stage is not held to `Unit`, so a block literal there is well
-typed: it is a value, and the stage returns a thunk and writes nothing.
-
-```ral
-cat f | { from-line }    # accepted: f's bytes go unread, the thunk is returned
-cat f | !{ from-line }   # accepted: the block runs as a stage and decodes them
-```
-
-The first does nothing and is not diagnosed; no rule in ral inspects how a
-stage was spelled to decide whether a pipeline is well formed.
+These premises say nothing of how a stage is written. The one rule that does,
+**(value)** of §7.1, is elaboration's and comes before them: a redirect on a
+value, or a value stage that forces nothing, never reaches the checker.
 
 A sequence is its tail:
 
