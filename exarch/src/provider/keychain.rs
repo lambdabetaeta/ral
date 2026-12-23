@@ -20,7 +20,7 @@
 //! environment is [`super::credential`]'s business, and outranks this one.
 
 use crate::app::App;
-use crate::provider::credential::SecretVault;
+use crate::provider::credential::{Secret, SecretVault};
 use crate::provider::identity::Account;
 use ral_core::own::{OwnDir, OwnError};
 use ral_core::path::{Visibility, XdgKind};
@@ -76,13 +76,13 @@ impl Keychain {
     /// A blank or control-bearing entry reads as `None`: it authenticates
     /// nothing, and a provider bound to it would fail in the middle of a
     /// conversation rather than here.
-    pub fn read(self, id: &str) -> Option<String> {
+    pub fn read(self, id: &str) -> Option<Secret> {
         let raw = match self.entry(id).ok()? {
             Some(entry) => entry.get_password().ok()?,
             // A query: a fallback file that cannot be read holds no key.
             None => self.read_fallback().ok()?.remove(id)?,
         };
-        super::credential::well_formed_key(&raw)
+        Secret::key(&raw)
     }
 
     /// Keep `key` under `id`, replacing whatever was there.
@@ -91,14 +91,14 @@ impl Keychain {
     /// Returns a plain sentence naming the vault that refused it — a locked
     /// keychain, a read-only state directory, a fallback file that cannot be
     /// read and so is not written over — never a bare error code.
-    pub fn store(self, id: &str, key: &str) -> Result<(), String> {
+    pub fn store(self, id: &str, key: &Secret) -> Result<(), String> {
         let Some(entry) = self.entry(id)? else {
             let mut keys = self.read_fallback()?;
-            keys.insert(id.to_string(), key.to_string());
+            keys.insert(id.to_string(), key.expose().to_string());
             return self.write_fallback(&keys);
         };
         entry
-            .set_password(key)
+            .set_password(key.expose())
             .map_err(|e| format!("could not keep the {id} key in {}: {e}", self.vault()))
     }
 
@@ -185,7 +185,7 @@ impl SecretVault for Keychain {
     /// service name, so this is the same entry [`Keychain::store`] filed a
     /// typed key under. [`super::credential::CredentialStore::read_vault`]
     /// asks only for the accounts that take a key.
-    fn read(&self, account: &Account) -> Option<String> {
+    fn read(&self, account: &Account) -> Option<Secret> {
         Self::read(*self, account.id.as_str())
     }
 }

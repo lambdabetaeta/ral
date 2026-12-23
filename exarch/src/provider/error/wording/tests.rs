@@ -54,7 +54,7 @@ fn a_request_payload_reaches_neither_the_message_the_body_nor_the_log() {
         stream(Wrapper("outer", Box::new(stream(generation())))),
         stream(io::Error::other(generation())),
     ] {
-        let failure = ProviderError::from_genai(&error, "service", "m");
+        let failure = ProviderError::from_genai(&error, "service", "m", &"unsent".into());
         let cause = failure.service_failure().unwrap();
         assert!(
             cause.message.ends_with("intrinsic; reply"),
@@ -82,6 +82,7 @@ fn the_context_runs_outermost_first_without_derived_wrapper_text() {
     let failure = chat_failure(
         &stream(Wrapper("outer foreign", Box::new(stream(inner)))),
         "service",
+        &[],
     );
     assert_eq!(
         failure.message,
@@ -111,7 +112,7 @@ fn a_status_reply_is_told_with_its_headers_sorted_and_escaped() {
             headers: Box::new(headers),
         },
     };
-    let failure = chat_failure(&error, "s");
+    let failure = chat_failure(&error, "s", &[]);
     assert_eq!(
         failure.message,
         r#"service "s" could not complete the chat request: calling the Anthropic adapter: HTTP 400: bad; response headers: a-repeat: "first", a-repeat: "\xffx", z-last: "last""#
@@ -119,12 +120,70 @@ fn a_status_reply_is_told_with_its_headers_sorted_and_escaped() {
     assert_eq!(failure.status, Some(400));
 }
 
+#[test]
+fn a_reply_that_quotes_the_key_tells_none_of_it() {
+    let key = Secret::from("sk-live-0123456789");
+    // The key lies across the 200th character of each message.
+    let quoted = format!("{}{}", "a".repeat(194), key.expose());
+    let body = format!(
+        r#"{{ "error": {{"message": "{quoted}", "code": "context_length_exceeded", "provider": "{}"}} }}"#,
+        key.expose()
+    );
+    let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let status = |status, body: &str| {
+        let mut headers = HeaderMap::new();
+        headers.append("x-echo", HeaderValue::from_str(&quoted).unwrap());
+        genai::Error::HttpError {
+            status,
+            canonical_reason: String::new(),
+            body: body.to_owned(),
+            headers: Box::new(headers),
+        }
+    };
+    let webc = |webc_error| genai::Error::WebModelCall {
+        model_iden: iden(),
+        webc_error,
+    };
+    for error in [
+        status(StatusCode::UNAUTHORIZED, &body),
+        status(StatusCode::BAD_REQUEST, &body),
+        genai::Error::ChatResponse {
+            model_iden: iden(),
+            body: value.clone(),
+        },
+        genai::Error::ChatResponseGeneration {
+            model_iden: iden(),
+            request_payload: Box::default(),
+            response_body: Box::new(value),
+            cause: quoted.clone(),
+        },
+        webc(webc::Error::ResponseFailedNotJson {
+            content_type: quoted.clone(),
+            body: quoted.clone(),
+        }),
+        stream(Wrapper("outer", quoted.clone().into())),
+        genai::Error::Internal(quoted.clone()),
+    ] {
+        let error = ProviderError::from_genai(&error, "s", "m", &key);
+        let line = serde_json::to_string(&error).unwrap();
+        for told in [line, error.summary()] {
+            assert!(!told.contains("sk-li"), "{told}");
+        }
+    }
+    let refused = status(StatusCode::UNAUTHORIZED, &body);
+    let refused = ProviderError::from_genai(&refused, "s", "m", &key);
+    assert_eq!(
+        refused.service_failure().unwrap().body,
+        Some(body.replace(key.expose(), "[redacted]"))
+    );
+}
+
 fn from_reqwest(error: reqwest::Error) -> ProviderError {
     let error = genai::Error::WebModelCall {
         model_iden: iden(),
         webc_error: webc::Error::Reqwest(error),
     };
-    ProviderError::from_genai(&error, "service", "m")
+    ProviderError::from_genai(&error, "service", "m", &"unsent".into())
 }
 
 fn told(error: &ProviderError) -> &str {

@@ -118,18 +118,21 @@ mod tests {
     use genai::chat::ChatMessage;
     use ral_core::process::SessionScope;
 
+    /// Each is refused in words that quote the key, which its failure leaves out.
     #[test]
     fn accounts_alike_but_for_their_address_each_reach_their_own() {
+        let key = "sk-the-same-key";
         let engine = Pool::direct_for_test();
         let peers = [(); 2].map(|()| engine.block_on(Peer::start()));
         let providers = peers.each_ref().map(|peer| {
             // Twice, so a misdirected request is answered rather than awaited.
             for _ in 0..2 {
-                peer.reply(400, r#"{"error":{"message":"refused"}}"#);
+                let refusal = format!(r#"{{"error":{{"message":"refused {key}"}}}}"#);
+                peer.reply(400, &refusal);
             }
             let mut account = Account::declared("local");
             account.service.endpoint = format!("{}/v1/", peer.url);
-            engine.keyed_for_test(&account, "one-key", "m")
+            engine.keyed_for_test(&account, key, "m")
         });
         let admit: Admission = Arc::new(|_| Ok(()));
         for provider in &providers {
@@ -140,10 +143,11 @@ mod tests {
                 search: false,
             };
             let cancel = SessionScope::default().child();
+            let failed = provider.complete(request, &mut |_| {}, &admit, &cancel);
+            let logged = serde_json::to_string(&failed.err().unwrap()).unwrap();
             assert!(
-                provider
-                    .complete(request, &mut |_| {}, &admit, &cancel)
-                    .is_err()
+                logged.contains("refused") && !logged.contains(key),
+                "{logged}"
             );
         }
         assert_eq!(peers.map(|peer| peer.waiting()), [1, 1]);

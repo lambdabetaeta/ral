@@ -42,7 +42,7 @@ fn available(store: &CredentialStore) -> Vec<AccountId> {
 
 fn key(store: &CredentialStore, id: &AccountId) -> String {
     match store.get(id) {
-        Some(Credential::ApiKey(key)) => key,
+        Some(Credential::ApiKey(key)) => key.expose().to_owned(),
         _ => panic!("{id} has no key"),
     }
 }
@@ -107,7 +107,7 @@ fn stored_sign_ins_load_beside_keys_and_no_variable_makes_one() {
                 (Login::Grok, Grant::Grok),
             ];
             let token = |login: Login, grant: Grant| OAuthToken {
-                access_token: format!("{login:?}"),
+                access_token: format!("{login:?}").into(),
                 refresh_token: "rt".into(),
                 issued: "same".into(),
                 email: Some("same@work".into()),

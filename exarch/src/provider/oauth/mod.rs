@@ -16,6 +16,7 @@ pub(super) use session::PrepareError;
 
 use crate::failure::RefreshFailure;
 use crate::failure::response::error_object;
+use crate::provider::credential::{Secret, redacted};
 use crate::provider::error::worded;
 use crate::provider::identity::{self, Account, AccountId, Login};
 use crate::site::{Silent, site};
@@ -37,11 +38,11 @@ const TOKEN_FILE: &str = "oauth.json";
 /// Expiry is actual expiry; every route uses this one refresh margin.
 const REFRESH_WINDOW_SECS: u64 = 5 * 60;
 
-/// One account's credential. Never log this struct: it contains secrets.
+/// One account's credential.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OAuthToken {
-    pub access_token: String,
-    pub refresh_token: String,
+    pub access_token: Secret,
+    pub refresh_token: Secret,
     /// Opaque issuer-local identity, qualified by service in an account id.
     pub issued: String,
     pub email: Option<String>,
@@ -50,12 +51,12 @@ pub struct OAuthToken {
     pub grant: Grant,
 }
 
-/// Protocol-specific credentials and naming metadata; never log this sum.
+/// Protocol-specific credentials and naming metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Grant {
     Chatgpt {
         /// Retained for a future renewal's `id_token_hint`.
-        id_token: String,
+        id_token: Secret,
         client_id: String,
     },
     Codex {
@@ -99,7 +100,7 @@ impl OAuthToken {
             Grant::Codex { account_id, .. } => vec![
                 (
                     "authorization".into(),
-                    format!("Bearer {}", self.access_token),
+                    format!("Bearer {}", self.access_token.expose()),
                 ),
                 ("chatgpt-account-id".into(), account_id.clone()),
                 ("openai-beta".into(), "responses=experimental".into()),
@@ -113,7 +114,7 @@ impl OAuthToken {
             Grant::Chatgpt { .. } | Grant::Grok => vec![
                 (
                     "authorization".into(),
-                    format!("Bearer {}", self.access_token),
+                    format!("Bearer {}", self.access_token.expose()),
                 ),
                 ("accept".into(), accept.into()),
             ],
@@ -123,7 +124,7 @@ impl OAuthToken {
     pub fn auth_data(&self, endpoint: &str) -> genai::resolver::AuthData {
         match &self.grant {
             Grant::Chatgpt { .. } | Grant::Grok => {
-                genai::resolver::AuthData::from_single(self.access_token.clone())
+                genai::resolver::AuthData::from_single(self.access_token.expose())
             }
             Grant::Codex { .. } => genai::resolver::AuthData::RequestOverride {
                 url: format!("{endpoint}responses"),
@@ -552,8 +553,8 @@ impl From<&OAuthToken> for RawStoredToken {
             service: token.login().service().name.as_str().to_string(),
             issued: token.issued.clone(),
             email: token.email.clone(),
-            access_token: token.access_token.clone(),
-            refresh_token: token.refresh_token.clone(),
+            access_token: token.access_token.expose().to_owned(),
+            refresh_token: token.refresh_token.expose().to_owned(),
             expires_at: token.expires_at,
             id_token: None,
             client_id: None,
@@ -566,7 +567,7 @@ impl From<&OAuthToken> for RawStoredToken {
                 id_token,
                 client_id,
             } => {
-                stored.id_token = Some(id_token.clone());
+                stored.id_token = Some(id_token.expose().to_owned());
                 stored.client_id = Some(client_id.clone());
             }
             Grant::Codex {
@@ -606,7 +607,7 @@ impl TryFrom<RawStoredToken> for OAuthToken {
         };
         let grant = match login {
             Login::Chatgpt => Grant::Chatgpt {
-                id_token: required(stored.id_token, "ChatGPT ID token")?,
+                id_token: required(stored.id_token, "ChatGPT ID token")?.into(),
                 client_id: required(stored.client_id, "ChatGPT issued client id")?,
             },
             Login::Codex => Grant::Codex {
@@ -617,8 +618,8 @@ impl TryFrom<RawStoredToken> for OAuthToken {
             Login::Grok => Grant::Grok,
         };
         Ok(Self {
-            access_token: stored.access_token,
-            refresh_token: stored.refresh_token,
+            access_token: stored.access_token.into(),
+            refresh_token: stored.refresh_token.into(),
             issued: stored.issued,
             email: stored.email,
             expires_at: stored.expires_at,
@@ -751,9 +752,9 @@ fn state() -> Result<OwnDir, OwnError> {
 #[derive(Deserialize)]
 #[allow(clippy::struct_field_names)]
 pub(super) struct RefreshResponse {
-    pub access_token: String,
-    pub refresh_token: Option<String>,
-    pub id_token: Option<String>,
+    pub access_token: Secret,
+    pub refresh_token: Option<Secret>,
+    pub id_token: Option<Secret>,
     pub expires_in: Option<u64>,
 }
 
@@ -867,7 +868,7 @@ pub(super) async fn revoke_at(
         .post(revocation_endpoint)
         .timeout(Duration::from_secs(10))
         .form(&[
-            ("token", token.refresh_token.as_str()),
+            ("token", token.refresh_token.expose()),
             ("token_type_hint", "refresh_token"),
             ("client_id", client_id),
         ])
@@ -891,7 +892,16 @@ pub(super) fn refresh_failure(
 ) -> RefreshFailure {
     let (failed, detail, code) = match body {
         Ok(body) => {
-            let (detail, code) = refusal_detail(&redacted(&body, current));
+            // On one line, or the preview of a reply without a message is its brace.
+            let body = serde_json::from_str::<serde_json::Value>(&body)
+                .map_or(body, |value| value.to_string());
+            let id_token = match &current.grant {
+                Grant::Chatgpt { id_token, .. } => Some(id_token),
+                Grant::Codex { .. } | Grant::Grok => None,
+            };
+            let held = [&current.access_token, &current.refresh_token];
+            let held: Vec<_> = held.into_iter().chain(id_token).collect();
+            let (detail, code) = refusal_detail(&redacted(&body, &held));
             ("refused the credential refresh", detail, code)
         }
         Err(error) => (READ_REPLY, worded(&error).message, None),
@@ -955,30 +965,6 @@ fn refusal_detail(body: &str) -> (String, Option<String>) {
     (format!("{preview}{cut}"), code)
 }
 
-fn redacted(body: &str, current: &OAuthToken) -> String {
-    let mut redacted = serde_json::from_str::<serde_json::Value>(body)
-        .map_or_else(|_| body.to_string(), |value| value.to_string());
-    let id_token = match &current.grant {
-        Grant::Chatgpt { id_token, .. } => Some(id_token.as_str()),
-        Grant::Codex { .. } | Grant::Grok => None,
-    };
-    for secret in [
-        Some(current.access_token.as_str()),
-        Some(current.refresh_token.as_str()),
-        id_token,
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|secret| !secret.is_empty())
-    {
-        let quoted = serde_json::to_string(secret).expect("string JSON");
-        redacted = redacted
-            .replace(&quoted[1..quoted.len() - 1], "[redacted]")
-            .replace(secret, "[redacted]");
-    }
-    redacted
-}
-
 pub(super) fn http_client() -> Result<reqwest::Client, String> {
     build_http_client().map_err(|error| format!("could not build HTTP client: {error}"))
 }
@@ -996,7 +982,7 @@ pub(super) async fn json_or_error<T: DeserializeOwned>(
     resp: reqwest::Response,
     action: &str,
 ) -> Result<T, String> {
-    let body = crate::provider::json_body(resp).await;
+    let body = crate::provider::json_body(resp, &[]).await;
     body.map_err(|e| format!("{action} failed: {e}"))
 }
 

@@ -1,6 +1,7 @@
 //! Codex CLI's browser and proprietary device authorization protocols.
 use super::{Grant, LoginPhase, OAuthToken, RefreshError, SignIn, submit_refresh};
 use crate::failure::{RefreshFailure, RefreshTokenField};
+use crate::provider::credential::Secret;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Deserializer};
@@ -86,9 +87,9 @@ fn authorize_url(redirect: &str, challenge: &str, state: &str) -> Result<String,
 #[derive(Deserialize)]
 #[allow(clippy::struct_field_names)]
 struct RawTokens {
-    id_token: String,
-    access_token: String,
-    refresh_token: String,
+    id_token: Secret,
+    access_token: Secret,
+    refresh_token: Secret,
 }
 
 fn exchange_request(
@@ -287,12 +288,15 @@ fn nonempty(value: Option<&str>) -> Option<&str> {
     value.filter(|s| !s.trim().is_empty())
 }
 fn finalize(raw: RawTokens) -> Result<OAuthToken, String> {
-    if nonempty(Some(&raw.access_token)).is_none() || nonempty(Some(&raw.refresh_token)).is_none() {
+    if [&raw.access_token, &raw.refresh_token]
+        .iter()
+        .any(|token| nonempty(Some(token.expose())).is_none())
+    {
         return Err(
             "Codex sign-in returned an empty access or refresh token; sign in again".into(),
         );
     }
-    let claims = decode_claims(&raw.id_token)
+    let claims = decode_claims(raw.id_token.expose())
         .ok_or_else(|| "Codex sign-in returned an invalid ID token; sign in again".to_owned())?;
     let subject = nonempty(claims.sub.as_deref())
         .ok_or_else(|| "Codex sign-in did not return a subject; sign in again".to_owned())?;
@@ -307,7 +311,7 @@ fn finalize(raw: RawTokens) -> Result<OAuthToken, String> {
         URL_SAFE_NO_PAD.encode(account_id)
     );
     Ok(OAuthToken {
-        expires_at: expiry_secs(&raw.access_token, Some(&raw.id_token)),
+        expires_at: expiry_secs(raw.access_token.expose(), Some(raw.id_token.expose())),
         access_token: raw.access_token,
         refresh_token: raw.refresh_token,
         issued,
@@ -323,9 +327,9 @@ fn finalize(raw: RawTokens) -> Result<OAuthToken, String> {
 #[derive(Deserialize)]
 #[allow(clippy::struct_field_names)]
 struct RefreshResponse {
-    access_token: Option<String>,
-    refresh_token: Option<String>,
-    id_token: Option<String>,
+    access_token: Option<Secret>,
+    refresh_token: Option<Secret>,
+    id_token: Option<Secret>,
 }
 
 fn refresh_request(
@@ -334,7 +338,7 @@ fn refresh_request(
     current: &OAuthToken,
 ) -> reqwest::RequestBuilder {
     client.post(format!("{issuer}/oauth/token")).json(&serde_json::json!({
-        "client_id": CLIENT_ID, "grant_type": "refresh_token", "refresh_token": current.refresh_token,
+        "client_id": CLIENT_ID, "grant_type": "refresh_token", "refresh_token": current.refresh_token.expose(),
     }))
 }
 pub(super) async fn refresh(
@@ -359,21 +363,21 @@ fn renewed(
     let access_token = response
         .access_token
         .ok_or(RefreshFailure::MissingToken(RefreshTokenField::Access))?;
-    if access_token.trim().is_empty() {
+    if access_token.expose().trim().is_empty() {
         return Err(RefreshFailure::EmptyToken(RefreshTokenField::Access));
     }
     if response
         .refresh_token
-        .as_deref()
-        .is_some_and(|token| token.trim().is_empty())
+        .as_ref()
+        .is_some_and(|token| token.expose().trim().is_empty())
     {
         return Err(RefreshFailure::EmptyToken(RefreshTokenField::Refresh));
     }
-    let id_token = response.id_token.as_deref();
+    let id_token = response.id_token.as_ref().map(Secret::expose);
     let claims = id_token.and_then(decode_claims);
     let auth = claims.as_ref().and_then(|c| c.auth.as_ref());
     Ok(OAuthToken {
-        expires_at: expiry_secs(&access_token, id_token),
+        expires_at: expiry_secs(access_token.expose(), id_token),
         access_token,
         refresh_token: response
             .refresh_token
@@ -412,7 +416,8 @@ mod tests {
                     "chatgpt_account_id": account, "chatgpt_plan_type": "pro"
                 },
                 "organizations": [{"title": "Acme", "is_default": true}]
-            })),
+            }))
+            .into(),
         }
     }
 
@@ -437,7 +442,7 @@ mod tests {
             (
                 "no claims",
                 RawTokens {
-                    id_token: jwt(&json!({})),
+                    id_token: jwt(&json!({})).into(),
                     ..good()
                 },
             ),
@@ -451,7 +456,7 @@ mod tests {
             (
                 "no refresh token",
                 RawTokens {
-                    refresh_token: String::new(),
+                    refresh_token: "".into(),
                     ..good()
                 },
             ),
@@ -491,14 +496,14 @@ mod tests {
         assert_eq!(fresh.issued, current.issued);
         assert_eq!(fresh.email.as_deref(), Some("new@example.com"));
         assert_eq!(fresh.expires_at, 12345);
-        assert_eq!(fresh.refresh_token, "refresh");
+        assert_eq!(fresh.refresh_token.expose(), "refresh");
         assert_eq!(fresh.grant, grant("New workspace", "team"));
 
         let reply = json!({"access_token": "new", "refresh_token": "rotated"});
         let kept = renew(&current, reply).unwrap();
         assert_eq!(kept.grant, grant("Acme", "pro"));
         assert_eq!(kept.email, current.email);
-        assert_eq!(kept.refresh_token, "rotated");
+        assert_eq!(kept.refresh_token.expose(), "rotated");
     }
 
     #[test]

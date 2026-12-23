@@ -24,9 +24,11 @@ pub(in crate::provider::allowance) fn read(
         ));
     };
     let failed = |e| format!("read budget for {}: {e}", roster.label(account));
-    let request = crate::provider::tls::client().get(KEY_URL).bearer_auth(key);
+    let request = crate::provider::tls::client()
+        .get(KEY_URL)
+        .bearer_auth(key.expose());
     let body: KeyResponse = blocking_runtime("openrouter budget")?
-        .block_on(fetch_json(request, admit))
+        .block_on(fetch_json(request, &[key], admit))
         .map_err(failed)?;
     key_to_allowances(&body).map_err(failed)
 }

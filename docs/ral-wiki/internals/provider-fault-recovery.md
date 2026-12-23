@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 6e48647c8
-verified_at_date: 2026-12-22
+verified_at_commit: 29cea90b6
+verified_at_date: 2026-12-23
 anchors: [Fault::of, ProviderError::from_genai, json_status_code, reset::at, Refusal::recovery, Wait::patient, retry_with_backoff, budget, stalled_step_out, STREAM_READ_TIMEOUT, Delta::Retry, Forensic::Retried]
 ---
 
@@ -58,7 +58,7 @@ Four more variants are never produced by `from_genai`: `Unavailable` (the record
 
 ## Wording
 
-`error/wording.rs` words a library error once, from the live value, by one recursion over the error and its sources. A `genai::Error` at any depth is matched by its own arm, exhaustively, so a request payload never reaches a message, a body or the log; any other error is its `Display` followed by its source's wording. The status and body are those of the response, wherever it sits in the chain. A credential refresh words its own reply, redacting every token, and decides from the status and code whether the sign-in has expired (`RefreshFailure::Expired`) before they become text.
+`error/wording.rs` words a library error once, from the live value, by one recursion over the error and its sources. A `genai::Error` at any depth is matched by its own arm, exhaustively, so a request payload never reaches a message, a body or the log; any other error is its `Display` followed by its source's wording. The status and body are those of the response, wherever it sits in the chain. Whatever the service said, body, header or cause, has the secret of that attempt struck from it (`redacted`) before it is shortened, since a secret cut in two matches nothing; the secret is the one `auth_data` gave with the request, for a token may have been refreshed since. The requests for listings, upstreams and meters do the same in `fetch_json`. A credential refresh words its own reply, striking every token it held, and decides from the status and code whether the sign-in has expired (`RefreshFailure::Expired`) before they become text.
 
 ## The retry driver
 

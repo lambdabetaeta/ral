@@ -34,6 +34,7 @@ use super::{
 };
 use crate::failure::response;
 use crate::failure::{RefreshFailure, RefreshTokenField};
+use crate::provider::credential::Secret;
 use reqwest::{Client, StatusCode, Url};
 use serde::Deserialize;
 use std::sync::Arc;
@@ -293,16 +294,16 @@ fn expires_at(expires_in: Option<u64>, now: u64) -> Result<u64, RefreshFailure> 
 }
 
 fn finalize(raw: RefreshResponse) -> Result<OAuthToken, String> {
-    required(&raw.access_token, "access_token")?;
+    required(raw.access_token.expose(), "access_token")?;
     let refresh_token = raw
         .refresh_token
         .ok_or_else(|| invalid_field("refresh_token"))?;
-    required(&refresh_token, "refresh_token")?;
-    let id_token = raw.id_token.filter(|token| !token.is_empty()).ok_or_else(|| {
+    required(refresh_token.expose(), "refresh_token")?;
+    let id_token = raw.id_token.filter(|token| !token.expose().is_empty()).ok_or_else(|| {
         "xAI's sign-in named no account: its response carried no ID token, and accounts are told apart by it"
             .to_string()
     })?;
-    let claims: IdClaims = jwt_payload(&id_token)
+    let claims: IdClaims = jwt_payload(id_token.expose())
         .map_err(|error| format!("xAI's sign-in named no account: invalid ID token: {error}"))?;
     if claims.sub.is_empty() {
         return Err(
@@ -338,7 +339,7 @@ pub(super) async fn refresh_at(
         .form(&[
             ("grant_type", "refresh_token"),
             ("client_id", CLIENT_ID),
-            ("refresh_token", previous.refresh_token.as_str()),
+            ("refresh_token", previous.refresh_token.expose()),
         ]);
     renewed(previous, submit_refresh(request, previous).await?).map_err(RefreshError::Ambiguous)
 }
@@ -354,8 +355,8 @@ fn renewed(previous: &OAuthToken, raw: RefreshResponse) -> Result<OAuthToken, Re
     }
     let email = raw
         .id_token
-        .as_deref()
-        .and_then(|token| jwt_payload::<IdClaims>(token).ok())
+        .as_ref()
+        .and_then(|token| jwt_payload::<IdClaims>(token.expose()).ok())
         .and_then(|claims| claims.email)
         .or_else(|| previous.email.clone());
     Ok(OAuthToken {
@@ -368,8 +369,8 @@ fn renewed(previous: &OAuthToken, raw: RefreshResponse) -> Result<OAuthToken, Re
     })
 }
 
-fn nonempty_token(token: &str, field: RefreshTokenField) -> Result<(), RefreshFailure> {
-    if token.is_empty() {
+fn nonempty_token(token: &Secret, field: RefreshTokenField) -> Result<(), RefreshFailure> {
+    if token.expose().is_empty() {
         Err(RefreshFailure::EmptyToken(field))
     } else {
         Ok(())
@@ -544,7 +545,7 @@ mod tests {
         let previous = token(Login::Grok, "subject", Some("first@example.test"));
         let renew = |reply: Value| renewed(&previous, serde_json::from_value(reply).unwrap());
         let kept = renew(json!({"access_token": "new", "id_token": "malformed"})).unwrap();
-        assert_eq!(kept.access_token, "new");
+        assert_eq!(kept.access_token.expose(), "new");
         assert_eq!(kept.refresh_token, previous.refresh_token);
         assert_eq!(kept.email, previous.email);
         let rotated = renew(json!({
@@ -553,7 +554,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(rotated.email.as_deref(), Some("renamed@example.test"));
-        assert_eq!(rotated.refresh_token, "rotated");
+        assert_eq!(rotated.refresh_token.expose(), "rotated");
         for (field, bad) in [
             ("access_token", json!("")),
             ("refresh_token", json!("")),

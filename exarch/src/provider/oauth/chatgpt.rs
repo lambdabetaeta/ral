@@ -4,6 +4,7 @@ use super::{
     Grant, LoginPhase, OAuthToken, RefreshError, RefreshResponse, Revocation, SignIn,
     json_or_error, jwt_payload, loopback, revoke_at, submit_refresh,
 };
+use crate::provider::credential::Secret;
 use serde::Deserialize;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -23,9 +24,9 @@ const RESOURCE: &str = "https://api.openai.com/v1";
 // The suffix is the token-endpoint wire format.
 #[allow(clippy::struct_field_names)]
 struct RawTokens {
-    id_token: String,
-    access_token: String,
-    refresh_token: String,
+    id_token: Secret,
+    access_token: Secret,
+    refresh_token: Secret,
     expires_in: u64,
     scope: String,
 }
@@ -73,7 +74,7 @@ pub(super) async fn sign_in(
 }
 
 /// A renewal retains the account's issued client and ID-token hint.
-fn previous_grant(sign_in: &SignIn) -> Result<Option<(&str, &str)>, String> {
+fn previous_grant(sign_in: &SignIn) -> Result<Option<(&Secret, &str)>, String> {
     match sign_in {
         SignIn::New(_, _) => Ok(None),
         SignIn::Renew(token, _) => match &token.grant {
@@ -129,7 +130,7 @@ fn authorize_url(
             }
             SignIn::Renew(token, _) => {
                 if let Some((id_token, _)) = previous {
-                    pairs.append_pair("id_token_hint", id_token);
+                    pairs.append_pair("id_token_hint", id_token.expose());
                 }
                 if let Some(email) = &token.email {
                     pairs.append_pair("login_hint", email);
@@ -188,7 +189,7 @@ fn finalize(granted: Granted) -> Result<OAuthToken, String> {
             raw.scope
         ));
     }
-    let claims: IdClaims = jwt_payload(&raw.id_token)?;
+    let claims: IdClaims = jwt_payload(raw.id_token.expose())?;
     if claims.nonce.as_deref() != Some(nonce.as_str()) {
         return Err("the sign-in's ID token answers a different attempt; try again".to_string());
     }
@@ -212,12 +213,12 @@ pub(super) async fn refresh(
     client: &reqwest::Client,
     current: &OAuthToken,
     client_id: &str,
-    id_token: &str,
+    id_token: &Secret,
 ) -> Result<OAuthToken, RefreshError> {
     let request = client.post(TOKEN_URL).form(&[
         ("grant_type", "refresh_token"),
         ("client_id", client_id),
-        ("refresh_token", current.refresh_token.as_str()),
+        ("refresh_token", current.refresh_token.expose()),
         ("resource", RESOURCE),
     ]);
     let resp = submit_refresh(request, current).await?;
@@ -227,13 +228,13 @@ pub(super) async fn refresh(
 fn renewed(
     current: &OAuthToken,
     client_id: &str,
-    id_token: &str,
+    id_token: &Secret,
     resp: RefreshResponse,
 ) -> OAuthToken {
     let email = resp
         .id_token
-        .as_deref()
-        .and_then(|jwt| jwt_payload::<IdClaims>(jwt).ok())
+        .as_ref()
+        .and_then(|jwt| jwt_payload::<IdClaims>(jwt.expose()).ok())
         .and_then(|claims| claims.email)
         .or_else(|| current.email.clone());
     OAuthToken {
@@ -245,7 +246,7 @@ fn renewed(
         expires_at: crate::app::now_secs() + resp.expires_in.unwrap_or(3600),
         issued: current.issued.clone(),
         grant: Grant::Chatgpt {
-            id_token: resp.id_token.unwrap_or_else(|| id_token.to_string()),
+            id_token: resp.id_token.unwrap_or_else(|| id_token.clone()),
             client_id: client_id.to_string(),
         },
     }
@@ -288,10 +289,10 @@ mod tests {
             ),
         ] {
             let response = serde_json::from_value(reply).unwrap();
-            let fresh = renewed(&current(), "client", "id", response);
+            let fresh = renewed(&current(), "client", &"id".into(), response);
             assert_eq!(fresh.issued, "subject");
-            assert_eq!(fresh.access_token, "new");
-            assert_eq!(fresh.refresh_token, refresh);
+            assert_eq!(fresh.access_token.expose(), "new");
+            assert_eq!(fresh.refresh_token.expose(), refresh);
             assert_eq!(fresh.email.as_deref(), Some(email));
             let grant = Grant::Chatgpt {
                 id_token: id.into(),
@@ -325,7 +326,7 @@ mod tests {
         ] {
             let finalized = finalize(Granted {
                 raw: RawTokens {
-                    id_token: jwt(&claims),
+                    id_token: jwt(&claims).into(),
                     access_token: "at".into(),
                     refresh_token: "rt".into(),
                     expires_in: 3600,

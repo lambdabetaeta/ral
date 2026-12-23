@@ -5,7 +5,7 @@
 //! Nothing here is exarch- or synod-specific; how a row is drawn stays with
 //! the product that asked.
 
-use super::credential::{CredentialStore, well_formed_key};
+use super::credential::{CredentialStore, Secret};
 use super::identity::{self, Account, Auth, Login, Service, ServiceName};
 
 /// Where a row's credential in force comes from.
@@ -109,7 +109,8 @@ fn entry(store: &CredentialStore, account: &Account, available: &[Account]) -> E
 
 /// The last four characters of a key: enough to recognise which key is set,
 /// useless to anyone reading over a shoulder.
-fn tail(key: &str) -> String {
+fn tail(key: &Secret) -> String {
+    let key = key.expose();
     let at = key.char_indices().rev().nth(3).map_or(0, |(i, _)| i);
     key[at..].to_string()
 }
@@ -198,18 +199,18 @@ fn refuse_built_in(account: &Account) -> Result<(), String> {
 /// A typed-in key as it will be kept, or a question about what was pasted.
 ///
 /// Every place a key is typed asks this — one rule — and it is
-/// exarch's own well-formedness rule ([`well_formed_key`]), so a key refused
+/// exarch's own well-formedness rule ([`Secret::key`]), so a key refused
 /// here is not one that would have been accepted from the environment.
 ///
 /// # Errors
 /// Returns a plain sentence, phrased as a question, naming what is wrong
 /// with what was pasted. `label` names the account in that sentence — a
 /// display label, not an id, since a human reads this.
-pub fn checked_key(label: &str, key: &str) -> Result<String, String> {
+pub fn checked_key(label: &str, key: &str) -> Result<Secret, String> {
     if key.trim().is_empty() {
         return Err(format!("No key was typed for {label}: paste it first?"));
     }
-    well_formed_key(key).ok_or_else(|| {
+    Secret::key(key).ok_or_else(|| {
         format!("That {label} key carries a line break: was more than the key copied?")
     })
 }

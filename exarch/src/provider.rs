@@ -56,6 +56,7 @@ pub use genai::chat::{ReasoningEffort, StopReason, ToolCall};
 
 use crate::failure::{RecordingFailure, response};
 use allowance::{Allowance, LiveMeters};
+use credential::{Secret, redacted};
 use ral_core::data::json;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -76,39 +77,44 @@ pub fn unrecorded() -> Admission {
     Arc::new(|_| Ok(()))
 }
 
-/// Admit, send and decode one request for JSON.
+/// Admit, send and decode one request for JSON, `secrets` being what it carries.
 ///
 /// # Errors
 /// A sentence saying what went wrong; the caller says what was asked, and for whom.
 async fn fetch_json<T: DeserializeOwned>(
     request: reqwest::RequestBuilder,
+    secrets: &[&Secret],
     admit: &Admission,
 ) -> Result<T, String> {
     admit(Submission::Errand).map_err(|why| why.describe())?;
     let response = request
         .send()
         .await
-        .map_err(|e| error::worded(&e).message)?;
-    json_body(response).await
+        .map_err(|e| error::worded_struck(&e, secrets).message)?;
+    json_body(response, secrets).await
 }
 
 /// The decoded body of a successful `response`.
 ///
 /// # Errors
 /// The refusing status and what its body says, or why the body is unreadable.
-async fn json_body<T: DeserializeOwned>(response: reqwest::Response) -> Result<T, String> {
+async fn json_body<T: DeserializeOwned>(
+    response: reqwest::Response,
+    secrets: &[&Secret],
+) -> Result<T, String> {
     let status = response.status();
     if !status.is_success() {
         let body = response.text().await.unwrap_or_default();
-        return Err(format!("HTTP {status}: {}", response::detail(&body)));
+        let detail = response::detail(&redacted(&body, secrets));
+        return Err(format!("HTTP {status}: {detail}"));
     }
     let unreadable = |why: String| format!("unreadable response: {why}");
     let bytes = response
         .bytes()
         .await
-        .map_err(|e| unreadable(error::worded(&e).message))?;
+        .map_err(|e| unreadable(error::worded_struck(&e, secrets).message))?;
     // Not serde_json's words: they can quote a token.
-    json::from_slice(&bytes).map_err(|e| unreadable(e.describe()))
+    json::from_slice(&bytes).map_err(|e| unreadable(redacted(&e.describe(), secrets)))
 }
 
 /// Every file on this computer holding one of our own credentials, as
@@ -301,11 +307,25 @@ mod tests {
         let unbound = listener.local_addr().unwrap();
         drop(listener);
         let request = client().get(format!("http://{unbound}"));
-        let why = fetch_json::<serde_json::Value>(request, &unrecorded())
+        let why = fetch_json::<serde_json::Value>(request, &[], &unrecorded())
             .await
             .unwrap_err();
         let refusal = tokio::net::TcpStream::connect(unbound).await.unwrap_err();
         assert!(why.contains(&refusal.to_string()), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_refusal_that_quotes_the_key_tells_none_of_it() {
+        let key = Secret::from("sk-live-0123456789");
+        // The key lies across the 200th character.
+        let message = format!("{}{}", "a".repeat(194), key.expose());
+        let peer = Peer::start().await;
+        peer.reply(401, &format!(r#"{{"error":{{"message":"{message}"}}}}"#));
+        let request = client().get(&peer.url);
+        let why = fetch_json::<serde_json::Value>(request, &[&key], &unrecorded())
+            .await
+            .unwrap_err();
+        assert!(why.contains("[redac") && !why.contains("sk-li"), "{why}");
     }
 
     #[tokio::test]
@@ -317,7 +337,7 @@ mod tests {
         }
         let peer = Peer::start().await;
         peer.reply(200, r#"{"expires_in":"secret-token"}"#);
-        let why = fetch_json::<Reply>(client().get(&peer.url), &unrecorded())
+        let why = fetch_json::<Reply>(client().get(&peer.url), &[], &unrecorded())
             .await
             .unwrap_err();
         assert!(why.starts_with("unreadable response: "), "{why}");

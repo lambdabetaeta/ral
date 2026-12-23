@@ -19,7 +19,7 @@ fn http(status: StatusCode, body: &str, headers: HeaderMap) -> genai::Error {
 }
 
 fn classify(error: &genai::Error) -> ProviderError {
-    ProviderError::from_genai(error, "configured service", "m")
+    ProviderError::from_genai(error, "configured service", "m", &"unsent".into())
 }
 
 fn stream(error: impl std::error::Error + Send + Sync + 'static) -> genai::Error {

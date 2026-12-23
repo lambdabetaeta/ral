@@ -4,6 +4,7 @@
 mod tests;
 mod wording;
 
+use super::credential::{Secret, redacted};
 use super::reset;
 use super::retry::Recovery;
 use crate::clock;
@@ -13,7 +14,7 @@ use regex::Regex;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use std::{fmt, sync::LazyLock};
-pub(super) use wording::worded;
+pub(super) use wording::{worded, worded_struck};
 
 type Body = Box<serde_json::Value>;
 
@@ -151,9 +152,10 @@ impl ProviderError {
         }
     }
 
-    /// `service` is the selected account's configured name, never inferred from an error.
-    pub fn from_genai(error: &genai::Error, service: &str, model: &str) -> Self {
-        let cause = wording::chat_failure(error, service);
+    /// `service` is the selected account's configured name, never inferred from
+    /// an error; `secret` is what the failed request went out with.
+    pub fn from_genai(error: &genai::Error, service: &str, model: &str, secret: &Secret) -> Self {
+        let cause = wording::chat_failure(error, service, &[secret]);
         match Fault::of(error) {
             Fault::Response {
                 status,
@@ -192,7 +194,7 @@ impl ProviderError {
                             .and_then(response::error_object)
                             .and_then(|o| o.get("provider"))
                             .and_then(serde_json::Value::as_str)
-                            .map(str::to_owned),
+                            .map(|name| redacted(name, &[secret])),
                         sent,
                         limit,
                         listed: None,

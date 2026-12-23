@@ -10,6 +10,7 @@ use crate::failure::{
     RecordingFailure, RefreshFailure, RefreshOutcome,
 };
 use crate::file_lock::FileLock;
+use crate::provider::credential::Secret;
 use crate::provider::identity::AccountId;
 use crate::provider::{Admission, Submission};
 use ral_core::own::OwnDir;
@@ -148,15 +149,17 @@ impl CredentialHandle {
         self.0.state.lock_ignore_poison().credential.token().clone()
     }
 
-    /// What a request to `endpoint` presents; a signed-out account has nothing.
+    /// What a request to `endpoint` presents, and the token in it; a signed-out
+    /// account has nothing.
     pub(in crate::provider) fn auth_data(
         &self,
         endpoint: &str,
-    ) -> Result<genai::resolver::AuthData, CredentialFailure> {
+    ) -> Result<(genai::resolver::AuthData, Secret), CredentialFailure> {
         if self.is_retired() {
             return Err(self.failure(CredentialCause::Removed));
         }
-        Ok(self.snapshot().auth_data(endpoint))
+        let token = self.snapshot();
+        Ok((token.auth_data(endpoint), token.access_token))
     }
 
     pub fn is_retired(&self) -> bool {

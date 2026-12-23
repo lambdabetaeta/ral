@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 317bd7498
+generated_at_commit: 29cea90b6
 generated_at_date: 2026-12-23
 covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.rs]
 ---
@@ -17,7 +17,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 ## Identity and credentials
 
 - `identity.rs`: `Service`, `Account`, `AccountId`, `ServiceName`, `Login`, `Auth`, `Billing`, `Meter`, `ModelProtocol`, `HostedSearch`; `built_in_services` (ten key-bearing services and the three `Login::ALL` sign-ins); `label` and `label_in_service`; `key_var`; `adapter_for_protocol`.
-- `credential.rs`: `CredentialStore` over `AccountEntry` values (key environment and vault layers, an OAuth handle, or keyless); `resolve_and_scrub`, `read_vault`, `save_key`, `forget_key`, `retire`, `roster`; `Credential::{prepare, auth_data}`; `well_formed_key`; the `seal` and `erase` scrub.
+- `credential.rs`: `CredentialStore` over `AccountEntry` values (key environment and vault layers, an OAuth handle, or keyless); `resolve_and_scrub`, `read_vault`, `save_key`, `forget_key`, `retire`, `roster`; `Credential::{prepare, auth_data}`; `Secret` and `redacted`; the `seal` and `erase` scrub.
 - `keychain.rs`: `Keychain::for_app`, the platform credential manager behind one `keyring` entry per `(app, account id)`, with an owner-only `keys.json` fallback; `Vault` says where secrets land.
 - `accounts.rs`: the rows an accounts screen draws (`Entry`, `Source`), `declare_endpoint`, `declared_endpoints`, `withdrawable`, `checked_key`, `find`.
 - `../wallet.rs`: `Wallet` (`of`, `prepare`, `set_key`, `forget_key`, `add_endpoint`, `forget_endpoint`), the one route by which a product changes its keys and declarations.
@@ -45,7 +45,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 - `stream.rs`: `Provider::complete`, the admitted streaming attempt loop; `Delta`, `StepOut`, `Served`, `step_out_from_end` and `stalled_step_out`.
 - `wire.rs`: `manufacture` and `Sealed`, the one builder of an owned `genai::ChatRequest`; `tool_defs`.
 - `retry.rs`: `retry_with_backoff`, `Attempt`, `budget`, `Wait`, `Recovery`, the attempt and delay constants.
-- `error.rs`: `ProviderError`, `Refusal`, `Limit`, `CutShort`, `Fault`, `from_genai`; `error/wording.rs`: the one wording of a library error into `crate::failure::ServiceFailure` (`chat_failure`, `worded`); `failure/response.rs` reads response bodies, OpenRouter's relay envelope included, and `failure/credential.rs` holds `CredentialFailure` ([[map/exarch|exarch]]); `reset.rs`: `at`, `unwaitable`, `limit`, `BODY_KEYS`.
+- `error.rs`: `ProviderError`, `Refusal`, `Limit`, `CutShort`, `Fault`, `from_genai`; `error/wording.rs`: the one wording of a library error into `crate::failure::ServiceFailure` (`chat_failure`, `worded`, `worded_struck`); `failure/response.rs` reads response bodies, OpenRouter's relay envelope included, and `failure/credential.rs` holds `CredentialFailure` ([[map/exarch|exarch]]); `reset.rs`: `at`, `unwaitable`, `limit`, `BODY_KEYS`.
 - `tls.rs`: bundled-root `client` with redirects and transport retries disabled; `STREAM_HEADER_TIMEOUT`, `STREAM_READ_TIMEOUT` and the keepalive bounds.
 
 ## See also

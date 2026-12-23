@@ -1,38 +1,52 @@
 //! The one wording of a provider failure, from the library's live error.
 
 use crate::failure::{ServiceFailure, response};
+use crate::provider::credential::{Secret, redacted};
 use genai::{ModelIden, resolver, webc};
 use reqwest::StatusCode;
 use reqwest::header::{HeaderMap, SET_COOKIE};
 use std::{error::Error, fmt, io};
 
 /// A chat call's failure, under the selected account's configured name.
-pub(super) fn chat_failure(error: &genai::Error, service: &str) -> ServiceFailure {
+pub(super) fn chat_failure(
+    error: &genai::Error,
+    service: &str,
+    secrets: &[&Secret],
+) -> ServiceFailure {
     under(
         &format!("service {service:?} could not complete the chat request"),
-        genai_error(error),
+        genai_error(error, secrets),
     )
 }
 
-/// `error` and everything it wraps. A genai error at any depth is worded by
-/// its own arm, never by its `Display`, which can carry the request.
+/// [`worded_struck`] where no request carried a secret.
 pub(in crate::provider) fn worded(error: &(dyn Error + 'static)) -> ServiceFailure {
+    worded_struck(error, &[])
+}
+
+/// `error` and everything it wraps. A genai error at any depth is worded by
+/// its own arm, never by its `Display`, which can carry the request. Every text
+/// that is not ours has `secrets` struck from it before it is cut.
+pub(in crate::provider) fn worded_struck(
+    error: &(dyn Error + 'static),
+    secrets: &[&Secret],
+) -> ServiceFailure {
     if let Some(error) = error.downcast_ref::<genai::Error>() {
-        return genai_error(error);
+        return genai_error(error, secrets);
     }
     if let Some(error) = error.downcast_ref::<webc::Error>() {
-        return webc_error(error);
+        return webc_error(error, secrets);
     }
     // `io::Error` shows what it holds as its own, and omits it from `source`.
     if let Some(held) = error
         .downcast_ref::<io::Error>()
         .and_then(io::Error::get_ref)
     {
-        return worded(held);
+        return worded_struck(held, secrets);
     }
-    let own = response::summary(&error.to_string());
+    let own = summary(&error.to_string(), secrets);
     match error.source() {
-        Some(source) => under(&own, worded(source)),
+        Some(source) => under(&own, worded_struck(source, secrets)),
         None => ServiceFailure::new(own),
     }
 }
@@ -44,23 +58,30 @@ fn under(context: &str, cause: ServiceFailure) -> ServiceFailure {
     }
 }
 
+fn summary(text: &str, secrets: &[&Secret]) -> String {
+    response::summary(&redacted(text, secrets))
+}
+
 /// Exhaustive: a new variant could carry a payload.
-fn genai_error(error: &genai::Error) -> ServiceFailure {
+fn genai_error(error: &genai::Error, secrets: &[&Secret]) -> ServiceFailure {
     use genai::Error as E;
     let said = ServiceFailure::new;
     match error {
-        E::JsonValueExt(cause) => unexpected_json(cause),
+        E::JsonValueExt(cause) => unexpected_json(cause, secrets),
         E::WebAdapterCall {
             adapter_kind,
             webc_error: cause,
         } => under(
             &format!("calling the {adapter_kind} adapter"),
-            webc_error(cause),
+            webc_error(cause, secrets),
         ),
         E::WebModelCall {
             model_iden,
             webc_error: cause,
-        } => under(&format!("calling {}", model(model_iden)), webc_error(cause)),
+        } => under(
+            &format!("calling {}", model(model_iden)),
+            webc_error(cause, secrets),
+        ),
         // genai's `cause` text is the source's derived `Display`.
         E::WebStream {
             model_iden,
@@ -68,18 +89,18 @@ fn genai_error(error: &genai::Error) -> ServiceFailure {
             cause: _,
         } => under(
             &format!("streaming from {}", model(model_iden)),
-            worded(source.as_ref()),
+            worded_struck(source.as_ref(), secrets),
         ),
         E::HttpError {
             status,
             body,
             headers,
             canonical_reason: _,
-        } => http(*status, body, headers),
+        } => http(*status, body, headers, secrets),
         E::ChatResponse { model_iden, body } => {
             let status =
                 super::json_status_code(body).filter(|code| StatusCode::from_u16(*code).is_ok());
-            let body = body.to_string();
+            let body = redacted(&body.to_string(), secrets);
             ServiceFailure {
                 message: format!(
                     "{} returned an error: {}",
@@ -96,12 +117,12 @@ fn genai_error(error: &genai::Error) -> ServiceFailure {
             cause,
             request_payload: _,
         } => {
-            let body = response_body.to_string();
+            let body = redacted(&response_body.to_string(), secrets);
             ServiceFailure {
                 message: format!(
                     "could not generate a chat response for {}: {}; {}",
                     model(model_iden),
-                    response::summary(cause),
+                    summary(cause, secrets),
                     response::detail(&body)
                 ),
                 status: None,
@@ -113,12 +134,12 @@ fn genai_error(error: &genai::Error) -> ServiceFailure {
             serde_error,
         } => under(
             &format!("could not parse the stream from {}", model(model_iden)),
-            worded(serde_error),
+            worded_struck(serde_error, secrets),
         ),
         E::ModelMapperFailed { model_iden, cause } => said(format!(
             "could not map {}: {}",
             model(model_iden),
-            resolution(cause)
+            redacted(&resolution(cause), secrets)
         )),
         E::Resolver {
             model_iden,
@@ -126,7 +147,7 @@ fn genai_error(error: &genai::Error) -> ServiceFailure {
         } => said(format!(
             "could not resolve authentication for {}: {}",
             model(model_iden),
-            resolution(resolver_error)
+            redacted(&resolution(resolver_error), secrets)
         )),
         E::AdapterKindMismatch {
             bound,
@@ -162,51 +183,78 @@ fn genai_error(error: &genai::Error) -> ServiceFailure {
         | E::CacheBreakpointNoEligibleContent { .. }
         | E::Internal(_)
         | E::ClientBuildFail { .. }
-        | E::SerdeJson(_) => said(error.to_string().lines().collect::<Vec<_>>().join(" ")),
+        | E::SerdeJson(_) => said(
+            redacted(&error.to_string(), secrets)
+                .lines()
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
     }
 }
 
 /// `value_ext`'s `Display` is its `Debug`.
-fn unexpected_json(cause: &impl fmt::Display) -> ServiceFailure {
+fn unexpected_json(cause: &impl fmt::Display, secrets: &[&Secret]) -> ServiceFailure {
     ServiceFailure::new(format!(
         "the response JSON is not as expected: {}",
-        response::summary(&cause.to_string())
+        summary(&cause.to_string(), secrets)
     ))
 }
 
-fn webc_error(error: &webc::Error) -> ServiceFailure {
+fn webc_error(error: &webc::Error, secrets: &[&Secret]) -> ServiceFailure {
     use webc::Error as E;
     match error {
         E::ResponseFailedStatus {
             status,
             body,
             headers,
-        } => http(*status, body, headers),
-        E::ResponseFailedNotJson { content_type, body } => ServiceFailure {
-            message: format!(
-                "expected a JSON response, got content type {content_type:?}: {}",
-                response::detail(body)
-            ),
-            status: None,
-            body: Some(body.clone()),
-        },
-        E::ResponseFailedInvalidJson { body, cause } => ServiceFailure {
-            message: format!(
-                "the response is not valid JSON: {}; {}",
-                response::summary(cause),
-                response::detail(body)
-            ),
-            status: None,
-            body: Some(body.clone()),
-        },
-        E::JsonValueExt(cause) => unexpected_json(cause),
-        E::Reqwest(cause) => worded(cause),
+        } => http(*status, body, headers, secrets),
+        E::ResponseFailedNotJson { content_type, body } => {
+            let content_type = redacted(content_type, secrets);
+            let body = redacted(body, secrets);
+            ServiceFailure {
+                message: format!(
+                    "expected a JSON response, got content type {content_type:?}: {}",
+                    response::detail(&body)
+                ),
+                status: None,
+                body: Some(body),
+            }
+        }
+        E::ResponseFailedInvalidJson { body, cause } => {
+            let body = redacted(body, secrets);
+            ServiceFailure {
+                message: format!(
+                    "the response is not valid JSON: {}; {}",
+                    summary(cause, secrets),
+                    response::detail(&body)
+                ),
+                status: None,
+                body: Some(body),
+            }
+        }
+        E::JsonValueExt(cause) => unexpected_json(cause, secrets),
+        E::Reqwest(cause) => worded_struck(cause, secrets),
     }
 }
 
 /// A received status, its body's detail and its headers, sorted by name; a
 /// cookie is a credential, so none is told.
-fn http(status: StatusCode, body: &str, headers: &HeaderMap) -> ServiceFailure {
+fn http(
+    status: StatusCode,
+    body: &str,
+    headers: &HeaderMap,
+    secrets: &[&Secret],
+) -> ServiceFailure {
+    let told = |value: &[u8]| {
+        let text = String::from_utf8_lossy(value);
+        let struck = redacted(&text, secrets);
+        let bytes = if struck == text {
+            value
+        } else {
+            struck.as_bytes()
+        };
+        bytes.escape_ascii().to_string()
+    };
     let mut names: Vec<_> = (headers.keys())
         .filter(|name| **name != SET_COOKIE)
         .collect();
@@ -217,7 +265,7 @@ fn http(status: StatusCode, body: &str, headers: &HeaderMap) -> ServiceFailure {
             headers
                 .get_all(name)
                 .iter()
-                .map(move |value| format!("{name}: \"{}\"", value.as_bytes().escape_ascii()))
+                .map(move |value| format!("{name}: \"{}\"", told(value.as_bytes())))
         })
         .collect();
     let headers = if headers.is_empty() {
@@ -226,10 +274,11 @@ fn http(status: StatusCode, body: &str, headers: &HeaderMap) -> ServiceFailure {
         format!("; response headers: {}", headers.join(", "))
     };
     let status = status.as_u16();
+    let body = redacted(body, secrets);
     ServiceFailure {
-        message: format!("HTTP {status}: {}{headers}", response::detail(body)),
+        message: format!("HTTP {status}: {}{headers}", response::detail(&body)),
         status: Some(status),
-        body: Some(body.to_owned()),
+        body: Some(body),
     }
 }
 

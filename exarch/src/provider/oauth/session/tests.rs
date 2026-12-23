@@ -39,7 +39,7 @@ async fn fixture() -> (TestDir, CredentialHandle) {
 
 fn saved(store: &OwnDir) -> String {
     let (_, tokens) = read_at(store).unwrap();
-    tokens[0].refresh_token.clone()
+    tokens[0].refresh_token.expose().to_owned()
 }
 
 fn credential(handle: &CredentialHandle) -> CredentialState {
@@ -120,7 +120,7 @@ async fn concurrent_waiters_share_rotation_and_the_next_exchange_uses_its_succes
     first.await.unwrap().unwrap();
     second.await.unwrap().unwrap();
     assert_eq!(issuer.waiting(), 0);
-    assert_eq!(handle.snapshot().access_token, "a1");
+    assert_eq!(handle.snapshot().access_token.expose(), "a1");
     assert_eq!(saved(&state), "r1");
 
     let stale = OAuthToken {
@@ -146,7 +146,7 @@ async fn cancelling_every_waiter_does_not_discard_a_submitted_rotation() {
     let survivor = refreshing(&handle, &issuer);
     issuer.reply(200, FRESH);
     survivor.await.unwrap().unwrap();
-    assert_eq!(handle.snapshot().refresh_token, "r1");
+    assert_eq!(handle.snapshot().refresh_token.expose(), "r1");
     assert_eq!(saved(&state), "r1");
     assert_eq!(issuer.waiting(), 0);
 }
@@ -175,7 +175,16 @@ async fn a_logout_queued_behind_a_rotation_wins_and_no_holder_resurrects_it() {
     let removed = tokio::task::spawn_blocking(move || oauth::remove_at(&store, "account"));
     issuer.reply(200, FRESH);
     rotation.await.unwrap().unwrap();
-    assert_eq!(removed.await.unwrap().unwrap().unwrap().refresh_token, "r1");
+    assert_eq!(
+        removed
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .refresh_token
+            .expose(),
+        "r1"
+    );
     assert!(handle.is_retired());
     assert_eq!(withheld(&handle, SOON).await, CredentialCause::Removed);
     assert_eq!(read_at(&state).unwrap().1, []);
@@ -198,7 +207,7 @@ async fn failed_persistence_keeps_the_successor_and_retries_only_its_write() {
             ..
         }
     ));
-    assert_eq!(handle.snapshot().refresh_token, "r1");
+    assert_eq!(handle.snapshot().refresh_token.expose(), "r1");
     std::fs::remove_dir(state.path().join(TOKEN_FILE)).unwrap();
     write_all_at(&state, None, &[token()]).unwrap();
     refresh_from(&handle, issuer.url.clone()).await.unwrap();
@@ -427,7 +436,7 @@ fn process_refresh() {
     let owner = owners.remove(0);
     let refreshed = refresh_from(&owner, url.into_string().unwrap());
     oauth::runtime().unwrap().block_on(refreshed).unwrap();
-    assert_eq!(owner.snapshot().refresh_token, "r1");
+    assert_eq!(owner.snapshot().refresh_token.expose(), "r1");
 }
 
 #[tokio::test]
@@ -459,7 +468,7 @@ async fn two_processes_share_one_rotation_and_preserve_sibling_accounts_and_host
     let [account, kept] = &tokens[..] else {
         panic!("{} accounts", tokens.len())
     };
-    assert_eq!(account.refresh_token, "r1");
+    assert_eq!(account.refresh_token.expose(), "r1");
     assert_eq!(kept, &sibling);
 }
 

@@ -19,6 +19,7 @@ use crate::provider::identity::{self, Account, AccountId, Auth, Login, Service};
 use crate::provider::oauth::OAuthToken;
 use crate::provider::oauth::{self, CredentialHandle};
 use genai::resolver::AuthData;
+use serde::Deserialize;
 use std::collections::BTreeSet;
 #[cfg(test)]
 use std::sync::Arc;
@@ -30,13 +31,83 @@ use std::sync::Arc;
 /// it.
 pub const NO_AUTH_PLACEHOLDER: &str = "no-auth";
 
+/// A key or a token. Nothing prints or serialises it; [`Self::expose`] is the one
+/// way out.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(String);
+
+impl Secret {
+    /// A typed or stored key as it will be used, or `None` when it
+    /// authenticates nothing: blank, or carrying a control character — a
+    /// newline copied along with the key being the usual way.
+    ///
+    /// One rule wherever a key arrives, so a secret refused on one route is not
+    /// quietly accepted at another: the environment here, a window, or the
+    /// computer's credential manager ([`crate::provider::keychain`]).
+    pub fn key(raw: &str) -> Option<Self> {
+        let key = raw.trim();
+        (!key.is_empty() && !key.bytes().any(|b| b < 0x20 || b == 0x7f)).then(|| key.into())
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
+impl From<String> for Secret {
+    fn from(secret: String) -> Self {
+        Self(secret)
+    }
+}
+
+impl From<&str> for Secret {
+    fn from(secret: &str) -> Self {
+        Self(secret.to_owned())
+    }
+}
+
+/// `text`, with every spelling of each of `secrets` struck and the rest as it
+/// was. One under 8 bytes is no secret: a local server is typed `x` or `EMPTY`,
+/// and no issuer hands out so short a token.
+pub(super) fn redacted(text: &str, secrets: &[&Secret]) -> String {
+    let strike = |text: &str| {
+        secrets
+            .iter()
+            .map(|secret| secret.expose())
+            .filter(|secret| secret.len() >= 8)
+            .fold(text.to_owned(), |text, secret| {
+                let quoted = serde_json::to_string(secret).expect("string JSON");
+                text.replace(&quoted[1..quoted.len() - 1], "[redacted]")
+                    .replace(secret, "[redacted]")
+            })
+    };
+    let struck = strike(text);
+    // JSON may spell a character as it likes (`\/`, `\u0041`): its one
+    // serialisation is searched too.
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&struck) {
+        let written = value.to_string();
+        let restruck = strike(&written);
+        if restruck != written {
+            return restruck;
+        }
+    }
+    struck
+}
+
 /// A resolved credential — what an account's requests authenticate with.
 ///
 /// OAuth credentials share an owner; only the OAuth transaction boundary
 /// can publish or retire them. Cached providers read its current snapshot.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub enum Credential {
-    ApiKey(String),
+    ApiKey(Secret),
     OAuth(CredentialHandle),
 }
 
@@ -63,10 +134,11 @@ impl Credential {
         }
     }
 
-    /// What one request to `endpoint` authenticates with, read now.
-    pub(super) fn auth_data(&self, endpoint: &str) -> Result<AuthData, ProviderError> {
+    /// What one request to `endpoint` authenticates with, and the secret it
+    /// thereby sends, read together.
+    pub(super) fn auth_data(&self, endpoint: &str) -> Result<(AuthData, Secret), ProviderError> {
         match self {
-            Self::ApiKey(key) => Ok(AuthData::from_single(key.clone())),
+            Self::ApiKey(key) => Ok((AuthData::from_single(key.expose()), key.clone())),
             Self::OAuth(login) => login.auth_data(endpoint).map_err(ProviderError::Credential),
         }
     }
@@ -77,7 +149,7 @@ impl Credential {
 /// The platform credential manager, implemented by
 /// [`crate::provider::keychain::Keychain`].
 pub trait SecretVault {
-    fn read(&self, account: &Account) -> Option<String>;
+    fn read(&self, account: &Account) -> Option<Secret>;
 }
 
 /// Every known account, and the layers its credential is drawn from.
@@ -95,8 +167,8 @@ struct AccountEntry {
 
 enum AccountAuth {
     Key {
-        environment: Option<String>,
-        vault: Option<String>,
+        environment: Option<Secret>,
+        vault: Option<Secret>,
     },
     OAuth(CredentialHandle),
     Keyless,
@@ -155,7 +227,7 @@ impl CredentialStore {
                 && let AccountAuth::Key { environment, .. } = &mut entry.auth
             {
                 scrub.insert(var.clone());
-                *environment = well_formed_key(&raw);
+                *environment = Secret::key(&raw);
             }
         }
         for var in &scrub {
@@ -209,19 +281,17 @@ impl CredentialStore {
     }
 
     /// The key the launch environment supplied for `id`.
-    pub fn from_environment(&self, id: &AccountId) -> Option<&str> {
+    pub fn from_environment(&self, id: &AccountId) -> Option<&Secret> {
         self.entries.iter().find_map(|entry| match &entry.auth {
-            AccountAuth::Key { environment, .. } if &entry.account.id == id => {
-                environment.as_deref()
-            }
+            AccountAuth::Key { environment, .. } if &entry.account.id == id => environment.as_ref(),
             _ => None,
         })
     }
 
     /// The key the vault holds for `id`, whether or not it is in force.
-    pub fn from_vault(&self, id: &AccountId) -> Option<&str> {
+    pub fn from_vault(&self, id: &AccountId) -> Option<&Secret> {
         self.entries.iter().find_map(|entry| match &entry.auth {
-            AccountAuth::Key { vault, .. } if &entry.account.id == id => vault.as_deref(),
+            AccountAuth::Key { vault, .. } if &entry.account.id == id => vault.as_ref(),
             _ => None,
         })
     }
@@ -273,7 +343,7 @@ impl CredentialStore {
     }
 
     /// The vault now holds `key` for a known key-bearing account.
-    pub fn save_key(&mut self, id: &AccountId, key: String) {
+    pub fn save_key(&mut self, id: &AccountId, key: Secret) {
         if let Some(AccountEntry {
             auth: AccountAuth::Key { vault, .. },
             ..
@@ -392,18 +462,6 @@ impl Roster {
     }
 }
 
-/// A key as it will actually be used, or `None` when it authenticates
-/// nothing: blank, or carrying a control character — a newline copied along
-/// with the key being the usual way.
-///
-/// One rule wherever a key arrives, so a secret refused on one route is not
-/// quietly accepted at another: the environment here, a window, or the
-/// computer's credential manager ([`crate::provider::keychain`]).
-pub fn well_formed_key(raw: &str) -> Option<String> {
-    let key = raw.trim();
-    (!key.is_empty() && !key.bytes().any(|b| b < 0x20 || b == 0x7f)).then(|| key.to_string())
-}
-
 /// Make this process non-dumpable, so its `/proc/<pid>/{environ,mem,maps}`
 /// belong to root and no same-uid process, itself included, can read the keys
 /// it holds. `execve` restores dumpability, so children are unaffected.
@@ -491,7 +549,7 @@ mod tests {
 
     fn api_key(store: &CredentialStore, id: &AccountId) -> Option<String> {
         match store.get(id)? {
-            Credential::ApiKey(key) => Some(key),
+            Credential::ApiKey(key) => Some(key.expose().to_owned()),
             Credential::OAuth(_) => None,
         }
     }
@@ -507,7 +565,7 @@ mod tests {
     struct StickyVault;
 
     impl SecretVault for StickyVault {
-        fn read(&self, _: &Account) -> Option<String> {
+        fn read(&self, _: &Account) -> Option<Secret> {
             Some("from-vault".into())
         }
     }
@@ -520,7 +578,61 @@ mod tests {
             ("sk-real\nGET /", None),
             ("sk\u{7f}real", None),
         ] {
-            assert_eq!(well_formed_key(typed).as_deref(), key);
+            assert_eq!(Secret::key(typed).as_ref().map(Secret::expose), key);
+        }
+    }
+
+    #[test]
+    fn no_secret_is_printed() {
+        let token = OAuthToken {
+            access_token: "the-access-token".into(),
+            refresh_token: "the-refresh-token".into(),
+            grant: oauth::Grant::Chatgpt {
+                id_token: "the-id-token".into(),
+                client_id: "client".into(),
+            },
+            ..fixture::token(Login::Chatgpt, "subject", None)
+        };
+        for shown in [
+            format!("{token:?}"),
+            format!("{:?}", token.grant),
+            format!("{:?}", Credential::ApiKey("the-key".into())),
+        ] {
+            assert!(!shown.contains("the-"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_secret_is_struck_however_spelt_and_nothing_else_changes() {
+        for (secret, text, told) in [
+            (
+                "sk-live-0123",
+                "{ \"b\": \"sk-live-0123\",\n  \"a\": 1 }",
+                "{ \"b\": \"[redacted]\",\n  \"a\": 1 }",
+            ),
+            ("x", r#"{"next": "x"}"#, r#"{"next": "x"}"#),
+            (
+                r#"pa"ss\word"#,
+                r#"{"k": "pa\"ss\\word"}"#,
+                r#"{"k": "[redacted]"}"#,
+            ),
+            (
+                r#"pa"ss\word"#,
+                r#"no pa"ss\word here"#,
+                "no [redacted] here",
+            ),
+            (
+                "sk/live/0123",
+                r#"{"k": "sk\/live\/0123"}"#,
+                r#"{"k":"[redacted]"}"#,
+            ),
+            (
+                "sk-live-0123",
+                r#"{"k": "\u0073k-live-0123"}"#,
+                r#"{"k":"[redacted]"}"#,
+            ),
+        ] {
+            assert_eq!(redacted(text, &[&secret.into()]), told, "{text}");
         }
     }
 
@@ -530,8 +642,14 @@ mod tests {
         let mut store = store(vec![keyed(account.clone())]);
         store.read_vault(&StickyVault);
         assert_eq!(api_key(&store, &account.id).as_deref(), Some("from-env"));
-        assert_eq!(store.from_environment(&account.id), Some("from-env"));
-        assert_eq!(store.from_vault(&account.id), Some("from-vault"));
+        assert_eq!(
+            store.from_environment(&account.id).map(Secret::expose),
+            Some("from-env")
+        );
+        assert_eq!(
+            store.from_vault(&account.id).map(Secret::expose),
+            Some("from-vault")
+        );
         store.forget_key(&account.id);
         assert_eq!(api_key(&store, &account.id).as_deref(), Some("from-env"));
     }
@@ -560,7 +678,7 @@ mod tests {
         store.save_key(&account.id, "saved".into());
         store.declare(account.clone());
         assert!(store.known().eq([&account]));
-        assert_eq!(store.from_vault(&account.id), Some("saved"));
+        assert_eq!(store.from_vault(&account.id), Some(&"saved".into()));
 
         let roster = store.roster();
         store.retire(&account.id);
@@ -569,7 +687,7 @@ mod tests {
         assert!(store.get(&account.id).is_none());
         assert!(matches!(
             roster.credential(&account.id),
-            Some(Credential::ApiKey(key)) if key == "saved"
+            Some(Credential::ApiKey(key)) if key.expose() == "saved"
         ));
     }
 
@@ -593,7 +711,7 @@ mod tests {
         );
         assert_eq!(store.known().len(), 2);
         let held = cells.map(|cell| cell.snapshot().access_token);
-        assert_eq!(held, ["fresh", "at"]);
+        assert_eq!(held, ["fresh", "at"].map(Secret::from));
     }
 
     #[test]
@@ -637,7 +755,9 @@ mod tests {
             let endpoint = login.service().endpoint;
             for secret in ["old", "new"] {
                 commit(secret);
-                match (login, credential.auth_data(&endpoint).unwrap()) {
+                let (auth, sent) = credential.auth_data(&endpoint).unwrap();
+                assert_eq!(sent.expose(), secret);
+                match (login, auth) {
                     (Login::Chatgpt | Login::Grok, AuthData::Key(key)) => assert_eq!(key, secret),
                     (Login::Codex, AuthData::RequestOverride { url, headers }) => {
                         assert_eq!(url, "https://chatgpt.com/backend-api/codex/responses");

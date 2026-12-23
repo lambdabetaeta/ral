@@ -12,7 +12,7 @@
 //! and `tests/model_cache.rs` drives the disk cache and its staleness path
 //! against a real `XDG_CACHE_HOME`.
 
-use crate::provider::credential::{Credential, CredentialStore, Roster};
+use crate::provider::credential::{Credential, CredentialStore, Roster, Secret};
 use crate::provider::identity::{self, Account, AccountId, Login};
 use crate::provider::{Admission, fetch_json, oauth, tls};
 use native::Native;
@@ -127,15 +127,15 @@ impl ModelSource for LiveSource {
             .accounts()
             .find(|account| account.service.routes)
             .and_then(|account| match self.roster.credential(&account.id) {
-                Some(Credential::ApiKey(key)) => Some(key.clone()),
+                Some(Credential::ApiKey(key)) => Some(key),
                 _ => None,
             });
         let mut request = tls::client().get(&url);
         if let Some(key) = key {
-            request = request.bearer_auth(key);
+            request = request.bearer_auth(key.expose());
         }
         let body: EndpointsResponse = blocking_runtime("endpoints")?
-            .block_on(fetch_json(request, admit))
+            .block_on(fetch_json(request, key.as_slice(), admit))
             .map_err(|e| format!("list providers for {model}: {e}"))?;
         Ok(body
             .data
@@ -149,7 +149,7 @@ impl ModelSource for LiveSource {
 async fn list_keyed(
     http: &reqwest::Client,
     account: &Account,
-    key: &str,
+    key: &Secret,
     admit: &Admission,
 ) -> Result<Vec<Listed>, String> {
     Native::of(account.service.model_protocol.default_adapter())
@@ -172,21 +172,22 @@ async fn list_login(
     let request = match token.login() {
         Login::Chatgpt => http
             .get(format!("{endpoint}models"))
-            .bearer_auth(&token.access_token),
+            .bearer_auth(token.access_token.expose()),
         Login::Codex => token.request_headers("application/json").into_iter().fold(
             http.get(oauth::codex::models_url(endpoint)),
             |request, (key, value)| request.header(key, value),
         ),
         Login::Grok => return list_keyed(http, account, &token.access_token, admit).await,
     };
-    plan_models(request, admit).await
+    plan_models(request, &token.access_token, admit).await
 }
 
 async fn plan_models(
     request: reqwest::RequestBuilder,
+    secret: &Secret,
     admit: &Admission,
 ) -> Result<Vec<Listed>, String> {
-    let body: PlanModels = fetch_json(request, admit).await?;
+    let body: PlanModels = fetch_json(request, &[secret], admit).await?;
     Ok(body.listed())
 }
 
@@ -679,7 +680,7 @@ mod tests {
             {"slug": "secret too", "visibility": "hide", "context_window": 400_000},
         ]});
         let peer = Peer::replying([(200, catalogue)]).await;
-        let listed = plan_models(client().get(&peer.url), &unrecorded()).await;
+        let listed = plan_models(client().get(&peer.url), &"at".into(), &unrecorded()).await;
         let mut expected = ["shown", "default", "zero"].map(Listed::bare);
         expected[0].context_window = Some(128_000);
         assert_eq!(listed.unwrap(), expected);
@@ -691,7 +692,8 @@ mod tests {
         peer.reply(403, r#"{"error":{"message":"catalog refused"}}"#);
         peer.reply(200, "not-json");
         let admit = unrecorded();
-        let list = || plan_models(client().get(&peer.url), &admit);
+        let at = Secret::from("at");
+        let list = || plan_models(client().get(&peer.url), &at, &admit);
         let refused = list().await.unwrap_err();
         for part in ["403", "catalog refused"] {
             assert!(refused.contains(part), "{refused}");

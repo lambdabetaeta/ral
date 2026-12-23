@@ -122,13 +122,14 @@ impl Provider {
                     return Attempt::Failed(error);
                 }
                 // A whole target: genai resolves no key, address or adapter of its own.
-                let target = match credential.auth_data(&service.endpoint) {
-                    Ok(auth) => ServiceTarget {
-                        endpoint: Endpoint::from_owned(&*service.endpoint),
-                        auth,
-                        model: ModelIden::new(adapter, model),
-                    },
+                let (auth, secret) = match credential.auth_data(&service.endpoint) {
+                    Ok(authenticated) => authenticated,
                     Err(error) => return Attempt::Failed(error),
+                };
+                let target = ServiceTarget {
+                    endpoint: Endpoint::from_owned(&*service.endpoint),
+                    auth,
+                    model: ModelIden::new(adapter, model),
                 };
                 let wire =
                     manufacture(adapter, request.system, request.transcript, &tools).into_request();
@@ -157,7 +158,7 @@ impl Provider {
                             target,
                             wire,
                             Some(&options),
-                        ) => result.map_err(|error| ProviderError::from_genai(&error, &selected.service, model))?,
+                        ) => result.map_err(|error| ProviderError::from_genai(&error, &selected.service, model, &secret))?,
                     };
                     loop {
                         let event = tokio::select! {
@@ -168,7 +169,7 @@ impl Provider {
                             event = response.stream.next() => match event {
                                 Some(Ok(event)) => event,
                                 Some(Err(error)) => {
-                                    return Err(ProviderError::from_genai(&error, &selected.service, model));
+                                    return Err(ProviderError::from_genai(&error, &selected.service, model, &secret));
                                 }
                                 None => break,
                             }

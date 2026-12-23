@@ -40,7 +40,7 @@ pub(in crate::provider::allowance) fn read(
             crate::provider::tls::client().get(USAGE_URL),
             |r, (k, v)| r.header(k, v),
         );
-        let body: UsageResponse = fetch_json(request, admit)
+        let body: UsageResponse = fetch_json(request, &[&token.access_token], admit)
             .await
             .map_err(|e| format!("read usage for {}: {e}", roster.label(account)))?;
         // An empty reading is not an unmetered service: that is the table's

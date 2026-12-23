@@ -3,6 +3,7 @@
 //! reported where the service states one.
 
 use super::Listed;
+use crate::provider::credential::Secret;
 use crate::provider::identity::Account;
 use crate::provider::{Admission, fetch_json};
 use futures_util::{TryStreamExt, stream};
@@ -62,7 +63,7 @@ impl Native {
         &self,
         client: &Client,
         account: &Account,
-        key: &str,
+        key: &Secret,
         admit: &Admission,
     ) -> Result<Vec<Listed>, String> {
         // The cursor still to fetch (`None` before the first page); `None` once the last is in.
@@ -88,7 +89,7 @@ impl Native {
         &self,
         client: &Client,
         account: &Account,
-        key: &str,
+        key: &Secret,
         cursor: Option<&str>,
         admit: &Admission,
     ) -> Result<Page, String> {
@@ -99,8 +100,8 @@ impl Native {
                 std::iter::once((size, PAGE_SIZE)).chain(cursor.map(|at| (after, at)))
             })
             .collect();
-        let request = (self.authorise)(client.get(url(account, &params)?), key);
-        let body: Value = fetch_json(request, admit).await?;
+        let request = (self.authorise)(client.get(url(account, &params)?), key.expose());
+        let body: Value = fetch_json(request, &[key], admit).await?;
         (self.page)(&body)
     }
 }
@@ -313,7 +314,7 @@ mod tests {
         let mut account = Account::built_in("openai");
         account.service.endpoint = format!("{}/v1/", peer.url);
         let why = Native::of(AdapterKind::OpenAIResp)
-            .list(&client(), &account, "key", &unrecorded())
+            .list(&client(), &account, &"key".into(), &unrecorded())
             .await
             .unwrap_err();
         assert_eq!(
