@@ -457,6 +457,8 @@ fn an_early_source_error_is_retained_after_tail_flush_and_sink_release() {
     });
     writer.write_all(b"tail before error").unwrap();
     wait_gone(&read);
+    // Unix alone polls before it reads; elsewhere the drain may be gone by now.
+    #[cfg(unix)]
     writer.write_all(b"make the next read ready").unwrap();
     // Ends only once the drain has let its sink go.
     assert_eq!(handed(&output), [b"tail before error"]);
