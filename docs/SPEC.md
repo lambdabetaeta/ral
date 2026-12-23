@@ -1174,24 +1174,33 @@ let odd = { |n|
 }
 ```
 
-A stretch admits only simple named bindings whose right-hand side is a plain
-or parameterised block. Any other statement ends it, and so does a definition
-of a name that the same statement list has already bound, which begins the
-next stretch. Inside a stretch, every block sees every name the stretch
-defines, its own included, even where the name is already bound outside the
-list: by an enclosing block or parameter, by the prelude, or by an earlier
-top-level run. Every other reference sees only the bindings above it: no
-statement sees a binding below it, and a block sees one only within its own
-stretch. A block that names a block defined further down the same statement
-list, past its own stretch, is refused, unless a `let` above it in that list,
-or the parameter of the block whose body the list is, already binds the name.
-A binding from outside the body (the prelude's, an enclosing block's, or an
-earlier top-level run's) does not lift the refusal.
+A stretch is a maximal run of simple named bindings, each of a plain or
+parameterised block, whose names are pairwise distinct. Any other statement
+ends it, and so does a definition that repeats a name of the stretch, which
+begins the next. A stretch shadows every binding of its names from outside it,
+whether earlier in the statement list or around it (an enclosing block or
+parameter, the prelude, an earlier top-level run): inside a stretch, every block
+sees every name the stretch defines, its own included. Every other reference
+sees only the bindings above it: no statement sees a binding below it, and a
+block sees one only within its own stretch. A block that names a block defined
+further down the same statement list, past its own stretch, is refused, unless
+a `let` above it in that list, or the parameter of the block whose body the
+list is, already binds the name. A binding from outside the body does not lift
+the refusal.
+
+So cutting an accepted program between two of its parts, each a statement or a
+whole stretch, and running the halves one after the other never changes what it
+means. It can only refuse the second half: where a `let` that now stands in the
+first was what allowed a block to name one defined past its stretch. A program
+refused for such a block may be accepted in halves, since the first half knows
+nothing of the later block: the name there means what it otherwise would, such
+as a program's name. Types are decided for each unit on its own, and this law
+does not cover them.
 
 ```ral
 let limit = 10
-let check = { return $limit }   # 10: rebinding `limit` begins a new stretch
-let limit = { return 20 }
+let check = { limit }           # 20: `check` and `limit` are one stretch, so
+let limit = { return 20 }       # `limit` is this block, not the number above
 
 let main = { helper }           # refused: `echo 'ready'` ends `main`'s stretch,
 echo 'ready'                    # so `main` cannot see `helper`

@@ -46,22 +46,22 @@ impl<'a, 's> Part<'a, 's> {
     }
 }
 
-/// `stmts` as parts, in source order.
+/// `stmts` as parts, in source order.  A stretch is a maximal run of block
+/// definitions with pairwise distinct names.
 pub(super) fn parts<'a, 's>(stmts: &'a [Stmt<'s>]) -> Vec<Part<'a, 's>> {
-    let mut bound: HashSet<&Name> = HashSet::new();
+    let mut names: HashSet<&Name> = HashSet::new();
     let mut out: Vec<Part<'a, 's>> = Vec::new();
     for stmt in stmts {
         let Some(def) = Def::of(stmt) else {
-            if let Ast::Let { pattern, .. } = &stmt.item {
-                bound.extend(pattern.item.names());
-            }
             out.push(Part::Stmt(stmt));
             continue;
         };
-        let fresh = bound.insert(def.name.item);
         match out.last_mut() {
-            Some(Part::Stretch(defs)) if fresh => defs.push(def),
-            _ => out.push(Part::Stretch(vec![def])),
+            Some(Part::Stretch(defs)) if names.insert(def.name.item) => defs.push(def),
+            _ => {
+                names = HashSet::from([def.name.item]);
+                out.push(Part::Stretch(vec![def]));
+            }
         }
     }
     out

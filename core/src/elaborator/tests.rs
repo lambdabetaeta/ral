@@ -294,6 +294,15 @@ fn definitions_are_ordered_by_what_they_name() {
                 "let h = return {!$f}",
             ],
         ),
+        // A stretch shadows a value bound above it.
+        (
+            "let x = 1\nlet f = { x }\nlet x = { 2 }",
+            &[
+                "let x = return 1",
+                "let x = return {return 2}",
+                "let f = return {!$x}",
+            ],
+        ),
         // A name bound again begins the next stretch.
         (
             "let f = { 1 }\nlet g = { f }\nlet f = { 2 }\nlet h = { f }",
@@ -361,7 +370,7 @@ fn a_block_naming_a_block_past_its_stretch_is_refused() {
     let session = [Name::from("helper")];
     assert!(elaborate(&parse(src).unwrap(), session, None, &mut no_modules).is_err());
     for src in [
-        "let limit = 10\nlet check = { return $limit }\nlet limit = { 20 }",
+        "let limit = 10\nlet check = { return $limit }\necho x\nlet limit = { 20 }",
         "let f = { |g| let main = { g }; echo x; let g = { 1 }; main }",
         "echo $b\nlet b = { 1 }",
     ] {

@@ -45,9 +45,9 @@ let ta = { return $[!{tb} + 1] }
 let tb = { return 41 }
 echo !{ta}
 
-# A rebinding begins a new stretch: the block keeps the value bound above it
+# A stretch shadows a value bound above it: `bg` runs the block below
 let bf = 10
-let bg = { return $bf }
+let bg = { bf }
 let bf = { return 20 }
 echo !{bg}
 
