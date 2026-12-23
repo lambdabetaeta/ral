@@ -12,11 +12,10 @@ use crate::fact::{
 };
 use crate::fact::{ErrorFact, ErrorRecord};
 use crate::io::SourceReader;
-use crate::io::terminal::ControllingTerminal;
-use crate::process::Scope;
+use crate::process::{Scope, TerminalPermit};
 use crate::shell::runtime::{Break, Escape, Mooring, Settled, Shell, Value, View};
 use std::fs::File;
-use std::io::{self, BufRead as _, BufReader};
+use std::io::{self, BufRead as _, BufReader, Write as _};
 
 const CLEAR_SEQ: &[u8] = b"\x1b[H\x1b[2J\x1b[3J";
 /// `ESC c` (RIS): a terminal reset that leaves stty modes untouched.
@@ -142,8 +141,9 @@ pub(super) fn builtin_warn(args: &[Value], shell: &mut Shell) -> Settled<Value> 
     Ok(Value::UNIT)
 }
 
-// Prompts use the controlling terminal even under redirection.
-pub(super) fn builtin_ask(args: &[Value], shell: &Shell) -> Settled<Value> {
+/// Prompts and reads at the leased terminal: stdin is data, and stderr may be
+/// seen too late.
+pub(super) fn builtin_ask(args: &[Value], mooring: &Mooring, shell: &Shell) -> Settled<Value> {
     let prompt = args.first().ok_or_else(|| {
         Error::invalid(
             "ask",
@@ -153,14 +153,18 @@ pub(super) fn builtin_ask(args: &[Value], shell: &Shell) -> Settled<Value> {
             },
         )
     })?;
-    use std::io::Write;
-    let ControllingTerminal { input, mut output } = ControllingTerminal::open()
-        .map_err(|e| Error::io(IoOperation::Open, IoSubject::Terminal, &e).with_context("ask"))?;
-    write!(output, "{prompt}").ok();
-    output.flush().ok();
-    drop(output);
-    let mut line = read_answer(input, &shell.scope)
-        .map_err(|e| Error::io(IoOperation::Read, IoSubject::Terminal, &e).with_context("ask"))?;
+    let terminal = mooring
+        .terminal_access
+        .reach(shell.session.terminal_lease.as_ref(), &mooring.home, true)
+        .and_then(TerminalPermit::foreground)
+        .ok_or_else(|| Error::new(Reason::State(Box::new(StateFailure::TerminalDenied))))?;
+    let failed = |op, e| Error::io(op, IoSubject::Terminal, &e).with_context("ask");
+    write!(&terminal.output, "{prompt}").map_err(|e| failed(IoOperation::Write, e))?;
+    let mut line = terminal
+        .input
+        .try_clone()
+        .and_then(|input| read_answer(input, &shell.scope))
+        .map_err(|e| failed(IoOperation::Read, e))?;
     // A cause on the scope ends the read as EOF, perhaps mid-line: it is that stop.
     shell.poll()?;
     if line.is_empty() {
@@ -171,6 +175,7 @@ pub(super) fn builtin_ask(args: &[Value], shell: &Shell) -> Settled<Value> {
 }
 
 /// One line with its terminator; empty at EOF or once `scope` carries a cause.
+/// A canonical terminal read returns at most one line, so none is read past.
 fn read_answer(tty: File, scope: &Scope) -> io::Result<String> {
     let mut line = String::new();
     BufReader::new(SourceReader::file(tty).interruptible(scope.clone())).read_line(&mut line)?;
@@ -269,5 +274,142 @@ mod tests {
             read_answer(File::from(OwnedFd::from(read)), &scope)
         });
         assert_eq!(answer.expect("read"), "");
+    }
+
+    #[cfg(unix)]
+    #[allow(clippy::disallowed_methods, reason = "test code")]
+    mod at_the_terminal {
+        use crate::fact::{IoOperation, Reason, StateFailure};
+        use crate::process::{CancelCause, Launch, SessionScope, TerminalLease};
+        use crate::protocol::Run;
+        use crate::shell::runtime::{End, Shell};
+        use crate::test_helper::terminal::{self, Mode, PrivatePty};
+        use crate::{RequestedTerminalAccess, source::SourceOrigin};
+        use std::fs::File;
+
+        /// A session leasing `terminal`.
+        fn leasing(terminal: File) -> Shell {
+            let mut shell = crate::test_helper::fresh_shell();
+            shell.session.terminal_lease = Some(TerminalLease::over(terminal));
+            shell
+        }
+
+        fn run(source: &str, terminal: RequestedTerminalAccess) -> Run {
+            Run {
+                terminal,
+                ..Run::captured(source, SourceOrigin::named("<test>"))
+            }
+        }
+
+        fn refusal(ending: End) -> Reason {
+            match ending {
+                End::Err(error) => error.reason,
+                other => panic!("expected a refusal, got {other:?}"),
+            }
+        }
+
+        fn state(failure: StateFailure) -> Reason {
+            Reason::State(Box::new(failure))
+        }
+
+        /// A run without the terminal, or whose ral has left the foreground,
+        /// writes nothing on it and reads nothing from it.
+        #[test]
+        fn ask_is_refused_without_the_terminal() {
+            use RequestedTerminalAccess::{Denied, Leased};
+            terminal::isolated(
+                "shell::builtins::misc::tests::at_the_terminal::ask_is_refused_without_the_terminal",
+                Mode::Controlling,
+                |pty: &PrivatePty| {
+                    pty.mute();
+                    let mut shell = leasing(pty.slave().try_clone().unwrap());
+                    let ours = rustix::process::getpgrp();
+                    for (source, access, background) in [
+                        (r#"ask "name? ""#, Denied, false),
+                        (r#"echo x | ask "name? ""#, Leased, false),
+                        (r#"await !{spawn { ask "name? " }}"#, Leased, false),
+                        (r#"ask "name? ""#, Leased, true),
+                    ] {
+                        pty.type_keys("typed\n");
+                        let mut other = background.then(|| {
+                            let mut sleep = Launch::new("/bin/sleep");
+                            sleep.args(["30"]);
+                            let other = sleep
+                                .spawn_leader(&SessionScope::default().child())
+                                .expect("another group")
+                                .child;
+                            let group = other.leader_group().label().as_pid();
+                            rustix::termios::tcsetpgrp(pty.slave(), group).unwrap();
+                            other
+                        });
+                        let ending = shell.run(run(source, access)).expect_ran();
+                        if let Some(other) = &mut other {
+                            rustix::termios::tcsetpgrp(pty.slave(), ours).unwrap();
+                            other.leader_group().kill();
+                            other.reap().expect("reap the other group");
+                        }
+                        let case = (source, access, background);
+                        assert_eq!(
+                            refusal(ending),
+                            state(StateFailure::TerminalDenied),
+                            "{case:?}"
+                        );
+                        assert_eq!(pty.shown(), "", "{case:?}");
+                        assert_eq!(pty.unread(), "typed\n", "{case:?}");
+                    }
+                },
+            );
+        }
+
+        /// The prompt is shown before the answer is awaited; the wait ends
+        /// with a line, the end of input or a stop; no prompt, no read.
+        #[test]
+        fn ask_prompts_and_reads_at_the_leased_terminal() {
+            terminal::isolated(
+                "shell::builtins::misc::tests::at_the_terminal::ask_prompts_and_reads_at_the_leased_terminal",
+                Mode::Controlling,
+                |pty: &PrivatePty| {
+                    use std::os::unix::ffi::OsStrExt as _;
+
+                    pty.mute();
+                    let mut shell = leasing(pty.slave().try_clone().unwrap());
+                    let mut answered = |strike: &(dyn Fn(&crate::process::ScopeNode) + Sync)| {
+                        let scope = shell.run_cancel_handle();
+                        std::thread::scope(|threads| {
+                            threads.spawn(|| {
+                                assert_eq!(pty.shown_until("name? "), "");
+                                strike(&scope);
+                            });
+                            let run = run(r#"ask "name? ""#, RequestedTerminalAccess::Leased);
+                            shell.run_under(&scope, run.into()).expect_ran()
+                        })
+                    };
+
+                    match answered(&|_| pty.type_keys("ada \n")) {
+                        End::Ok(answer) => assert_eq!(answer.as_str("ask").unwrap(), "ada "),
+                        other => panic!("expected an answer, got {other:?}"),
+                    }
+                    let ending = answered(&|_| pty.type_keys("\x04"));
+                    assert_eq!(refusal(ending), state(StateFailure::TerminalEof));
+                    let ending = answered(&|scope| scope.cancel(CancelCause::Interrupted));
+                    assert!(
+                        matches!(&ending, End::Stopped(stop) if stop.cause == CancelCause::Interrupted),
+                        "{ending:?}"
+                    );
+
+                    let name = rustix::termios::ttyname(pty.slave(), Vec::new()).unwrap();
+                    let read_only =
+                        File::open(std::ffi::OsStr::from_bytes(name.to_bytes())).unwrap();
+                    pty.type_keys("typed\n");
+                    let run = run(r#"ask "name? ""#, RequestedTerminalAccess::Leased);
+                    let reason = refusal(leasing(read_only).run(run).expect_ran());
+                    assert!(
+                        matches!(&reason, Reason::Io(failure) if failure.operation == IoOperation::Write),
+                        "{reason:?}"
+                    );
+                    assert_eq!(pty.unread(), "typed\n");
+                },
+            );
+        }
     }
 }

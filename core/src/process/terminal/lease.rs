@@ -94,7 +94,12 @@ pub(crate) struct TerminalPermit<'a> {
     home: &'a ScopeNode,
 }
 
-impl TerminalPermit<'_> {
+impl<'a> TerminalPermit<'a> {
+    /// The terminal, if ral's group is its foreground group now.
+    pub(crate) fn foreground(self) -> Option<&'a ControllingTerminal> {
+        Some(&*self.lease.terminal).filter(|terminal| terminal.in_foreground())
+    }
+
     /// Whether the terminal may be lent to another process group.
     pub(crate) fn lends(&self) -> bool {
         self.lease.lends

@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 65c945088
+generated_at_commit: 98575e20a
 generated_at_date: 2026-12-23
 covers_paths: [core/src/process/, core/src/process.rs]
 ---

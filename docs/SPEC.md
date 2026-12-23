@@ -4914,9 +4914,15 @@ This is the whole of ral's diagnostic surface: there is no redirect that sends s
 standard error.
 
 `surface value` sends a first-order structured event to a host that installed a
-surface sink; without one, it safely produces no visible event. `ask` reads from
-the controlling terminal rather than redirected standard input and fails on
-end-of-file.
+surface sink; without one, it safely produces no visible event.
+
+`ask prompt` writes `prompt` to the controlling terminal and returns the line
+typed there, without its terminator. No redirect or capture touches it: the
+prompt never goes to standard error, and an answer is never taken from standard
+input, which is data. It works only in a run that may use the terminal, while ral
+is in the terminal's foreground. In a pipeline stage, a worker, an event hook or
+the rc, in a background ral, and under a host that keeps the terminal, as exarch
+does, it fails and writes nothing. It also fails at end of input.
 
 Concurrency primitives are the `spawn` and `gather` forms and `await`, `poll`,
 `is-done`, `first-settled`, `race`, `cancel`, and `workers`. The prelude adds
@@ -5667,8 +5673,8 @@ standard input changes nothing: under `ral script.ral < data`, a command may sti
 read the keyboard from `/dev/tty`. On Unix the terminal is lent only if ral's
 standard input was a terminal at startup or ral leads its process group. In
 `p | ral script.ral`, `p` is in ral's group, and a loan would put `p` in the
-background. A batch in the background, or without a controlling terminal, lends
-nothing.
+background; `ask` (§14.6) lends nothing, and works there too. A batch in the
+background, or without a controlling terminal, may neither lend nor ask.
 
 ### 16.4. Interactive startup
 

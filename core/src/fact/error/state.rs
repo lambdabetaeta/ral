@@ -84,6 +84,7 @@ pub enum StateFailure {
     CaptureLimit(Count),
     NoByteInput(String),
     TerminalEof,
+    TerminalDenied,
     MissingHook(HookName),
     HookRegistration(HookRegistrationFailure),
     HandlerConflict(String),
@@ -100,6 +101,7 @@ variant!(StateFailure {
     CaptureLimit(Count): "capture-limit",
     NoByteInput(String): "no-byte-input",
     TerminalEof: "terminal-eof",
+    TerminalDenied: "terminal-denied",
     MissingHook(HookName): "missing-hook",
     HookRegistration(HookRegistrationFailure): "hook-registration",
     HandlerConflict(String): "handler-conflict",
@@ -222,6 +224,7 @@ impl StateFailure {
                 format!("{operation}: no byte input; standard input is a terminal")
             }
             Self::TerminalEof => "the terminal reached end of input".into(),
+            Self::TerminalDenied => "this run may not use the terminal".into(),
             Self::MissingHook(hook) => format!("hook {} is not installed", hook.describe()),
             Self::HookRegistration(cause) => cause.describe(),
             Self::HandlerConflict(name) => format!("handler {name:?} is already installed"),
@@ -242,6 +245,7 @@ impl StateFailure {
             Self::Depth { kind: DepthKind::NativeReentry, .. } => vec!["a callback re-entered `fold-lines` or a host builtin too deeply: move the recursion into a separate ral function".into()],
             Self::CaptureLimit(_) => vec!["did you mean to write this to a file? `cmd > out.txt` keeps every byte".into()],
             Self::NoByteInput(_) => vec!["pipe bytes or redirect a file".into()],
+            Self::TerminalDenied => vec!["ask before the pipeline or worker that needs the answer; for data on stdin, use `from-line` or `from-string`".into()],
             _ => Vec::new(),
         }
     }

@@ -117,7 +117,7 @@ pub(crate) enum Silent {
     // The terminal device, bootstrap and bundled tools.
     /// The controlling-terminal device (`/dev/tty`, or `CONIN$` and `CONOUT$`
     /// on Windows), which reaches the user past any redirection: probed at
-    /// startup, held by the terminal lease, and prompted and read by `ask`.
+    /// startup, then held by the terminal lease for loans and `ask`.
     /// It raises no card: a terminal-device interaction, not turn-time model
     /// data I/O.
     ControllingTerminal,

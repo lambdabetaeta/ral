@@ -46,7 +46,7 @@ pub(crate) fn isolated(test: &str, mode: Mode, check: impl FnOnce(&PrivatePty)) 
 /// A master kept open through restoration and its slave opened with `O_NOCTTY`.
 pub(crate) struct PrivatePty {
     // Only process exit closes the master: early close would SIGHUP the helper.
-    _master: std::mem::ManuallyDrop<File>,
+    master: std::mem::ManuallyDrop<File>,
     slave: File,
 }
 
@@ -89,7 +89,7 @@ impl PrivatePty {
         // SAFETY: open returned a fresh descriptor.
         let slave = unsafe { OwnedFd::from_raw_fd(slave) };
         let pty = Self {
-            _master: std::mem::ManuallyDrop::new(File::from(master)),
+            master: std::mem::ManuallyDrop::new(File::from(master)),
             slave: File::from(slave),
         };
         if mode == Mode::Controlling {
@@ -129,6 +129,56 @@ impl PrivatePty {
             .insert(LocalModes::ECHO | LocalModes::ICANON);
         tcsetattr(&self.slave, OptionalActions::Now, &modes).expect("set cooked PTY modes");
         tcgetattr(&self.slave).expect("read back cooked PTY modes")
+    }
+
+    /// Echo nothing, so that the master shows only what is written to the slave.
+    pub(crate) fn mute(&self) {
+        let mut modes = tcgetattr(&self.slave).expect("read PTY modes");
+        modes.local_modes.remove(LocalModes::ECHO);
+        tcsetattr(&self.slave, OptionalActions::Now, &modes).expect("mute the PTY");
+    }
+
+    /// Type `keys` at the terminal.
+    pub(crate) fn type_keys(&self, keys: &str) {
+        (&*self.master)
+            .write_all(keys.as_bytes())
+            .expect("type at the PTY");
+    }
+
+    /// Await `end` on the master; return what came before it.
+    pub(crate) fn shown_until(&self, end: &str) -> String {
+        let (mut seen, mut byte) = (Vec::new(), [0]);
+        while !seen.ends_with(end.as_bytes()) {
+            (&*self.master)
+                .read_exact(&mut byte)
+                .expect("read the PTY master");
+            seen.push(byte[0]);
+        }
+        seen.truncate(seen.len() - end.len());
+        String::from_utf8(seen).expect("UTF-8 on the terminal")
+    }
+
+    /// Everything written to the slave and not yet read from the master: read
+    /// up to a mark written after it.
+    pub(crate) fn shown(&self) -> String {
+        const MARK: &str = "<mark>";
+        (&self.slave)
+            .write_all(MARK.as_bytes())
+            .expect("mark the PTY");
+        self.shown_until(MARK)
+    }
+
+    /// Everything typed and not yet read: read up to a line typed after it.
+    pub(crate) fn unread(&self) -> String {
+        const MARK: &str = "mark\n";
+        self.type_keys(MARK);
+        let (mut seen, mut line) = (Vec::new(), [0; 64]);
+        while !seen.ends_with(MARK.as_bytes()) {
+            let n = (&self.slave).read(&mut line).expect("read the PTY slave");
+            seen.extend_from_slice(&line[..n]);
+        }
+        seen.truncate(seen.len() - MARK.len());
+        String::from_utf8(seen).expect("UTF-8 was typed")
     }
 
     /// Borrow the slave for termios snapshots, mode changes, or child stdin.

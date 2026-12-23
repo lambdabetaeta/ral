@@ -158,20 +158,25 @@ fn under_sh(dir: &Path, line: &str, script: &str) -> PtySession {
 }
 
 /// stdin being data takes nothing from the terminal: a ral that leads its group
-/// lends it, and restores its modes.
+/// lends it, restores its modes, and asks there, whatever stderr is.
 #[test]
 fn an_external_of_a_script_reading_a_file_is_lent_the_terminal() {
     let dir = tempfile::tempdir().unwrap();
     let mut session = under_sh(
         dir.path(),
-        r#"exec "$0" "$1" < "$2""#,
+        r#"exec "$0" "$1" < "$2" 2>errors"#,
         "sh -c #'stty -echo </dev/tty; echo up; IFS= read -r x </dev/tty; echo got:$x'#\n\
+         let answer = !{ask \"name? \"}\n\
+         echo \"asked:$answer\"\n\
          let data = !{from-string}\n\
          echo \"data:$data\"",
     );
     let up = session.wait_until(WAIT, |t| printed(t, "up"));
     assert!(up, "{}", session.finish());
     session.send_line("typed");
+    let asked = session.wait_until(WAIT, |t| t.contains("name? "));
+    assert!(asked, "{}", session.finish());
+    session.send_line("ada");
     let status = session.wait_for_exit(WAIT);
     let echoes = session
         .termios()
@@ -179,22 +184,26 @@ fn an_external_of_a_script_reading_a_file_is_lent_the_terminal() {
         .contains(rustix::termios::LocalModes::ECHO);
     let text = session.finish();
     assert!(status.success() && echoes, "{status}, {echoes}: {text}");
-    for line in ["got:typed", "data:first", "second"] {
+    for line in ["got:typed", "asked:ada", "data:first", "second"] {
         assert!(printed(&text, line), "{line}: {text}");
     }
 }
 
-/// Without a controlling terminal, or in its background, ral lends nothing and
-/// runs to its end.
+/// Without a controlling terminal, or in its background, ral lends nothing,
+/// refuses to ask, and runs to its end.
 #[test]
 fn a_ral_outside_the_foreground_lends_nothing() {
-    const SCRIPT: &str = "sh -c #'true 3</dev/tty && echo reached || echo apart'#\necho done";
+    const SCRIPT: &str = "sh -c #'true 3</dev/tty && echo reached || echo apart'#\n\
+        try { let a = !{ask \"name? \"}; echo $a } { |e| echo $e[message] }\n\
+        echo done";
+    const REFUSED: &str = "this run may not use the terminal";
 
     let dir = tempfile::tempdir().unwrap();
     let mut session = under_sh(dir.path(), r#"set -m; "$0" "$1" < "$2" & wait"#, SCRIPT);
     let done = session.wait_until(WAIT, |t| printed(t, "done"));
     let text = session.finish();
-    assert!(done && printed(&text, "apart"), "background: {text}");
+    let refused = printed(&text, "apart") && printed(&text, REFUSED);
+    assert!(done && refused, "background: {text}");
 
     let mut alone = ral_command();
     alone.args(["-c", SCRIPT]);
@@ -209,13 +218,14 @@ fn a_ral_outside_the_foreground_lends_nothing() {
     let out = output(&mut alone, "");
     assert_eq!(
         (out.status, out.stdout.as_str()),
-        (0, "apart\ndone\n"),
+        (0, format!("apart\n{REFUSED}\ndone\n").as_str()),
         "no terminal: {out:?}"
     );
 }
 
 /// In `peer | ral script`, `peer` shares ral's group: a loan would put it in
-/// the background, and its read of the terminal would fail.
+/// the background, and its read of the terminal would fail. `ask` lends
+/// nothing, and is answered.
 #[test]
 fn a_ral_sharing_its_group_leaves_the_terminal_to_its_peer() {
     let dir = tempfile::tempdir().unwrap();
@@ -227,12 +237,17 @@ fn a_ral_sharing_its_group_leaves_the_terminal_to_its_peer() {
         dir.path(),
         r#"{ : < up; IFS= read -r x </dev/tty; echo "peer:$x" >/dev/tty; : > read; } | "$0" "$1""#,
         "sh -c #'if true 3</dev/tty; then until [ $(ps -o tpgid= -p $$) -eq $$ ]; do :; done; fi 2>/dev/null\n\
-         echo up; : > up; : < read'#",
+         echo up; : > up; : < read'#\n\
+         let answer = !{ask \"name? \"}\n\
+         echo \"asked:$answer\"",
     );
     let ran = session.wait_until(WAIT, |t| printed(t, "up"));
     assert!(ran, "{}", session.finish());
     session.send_line("typed");
-    let answered = session.wait_until(WAIT, |t| printed(t, "peer:typed"));
+    let read = session.wait_until(WAIT, |t| printed(t, "peer:typed") && t.contains("name? "));
+    assert!(read, "{}", session.finish());
+    session.send_line("ada");
+    let answered = session.wait_until(WAIT, |t| printed(t, "asked:ada"));
     let text = session.finish();
     assert!(answered, "{text}");
 }
