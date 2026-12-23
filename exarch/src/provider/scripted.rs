@@ -13,9 +13,8 @@ pub struct Reply {
     reasoning: String,
     text: String,
     outcome: Result<StepOut, ProviderError>,
-    /// Set by [`Self::panicking`]: the turn unwinds as it is consumed, rather
-    /// than answering.
-    panics: bool,
+    /// What happens while the request is out.
+    meanwhile: Box<dyn FnOnce() + Send>,
 }
 
 /// A whole turn answering `message`.
@@ -42,7 +41,7 @@ impl Reply {
             reasoning: String::new(),
             text: text.to_string(),
             outcome,
-            panics: false,
+            meanwhile: Box::new(|| {}),
         }
     }
 
@@ -98,10 +97,19 @@ impl Reply {
     /// A turn that unwinds host-side as it is consumed, standing in for a
     /// transport or decode crash — the arm `Agent::attend`'s `catch_unwind`
     /// exists for, which no eval-side panic can reach.
+    ///
+    /// # Panics
+    /// The request it answers.
     pub fn panicking() -> Self {
+        Self::empty().meanwhile(|| panic!("scripted host panic"))
+    }
+
+    /// The reply comes after `act`.
+    #[must_use]
+    pub(crate) fn meanwhile(self, act: impl FnOnce() + Send + 'static) -> Self {
         Self {
-            panics: true,
-            ..Self::empty()
+            meanwhile: Box::new(act),
+            ..self
         }
     }
 
@@ -162,7 +170,7 @@ impl Script {
             .lock_ignore_poison()
             .pop_front()
             .expect("scripted provider ran out of `complete` replies");
-        assert!(!reply.panics, "scripted host panic");
+        (reply.meanwhile)();
         if !reply.reasoning.is_empty() {
             on_delta(Delta::Think(&reply.reasoning));
         }

@@ -54,10 +54,15 @@ impl Reading {
             .saturating_sub((self.window / 20).max(BRINK_ROOM))
     }
 
-    /// Whether a rest is worth shortening the context for: more than three
-    /// tenths of the window, waiting gists counted as shown.
+    /// Three tenths: a context under it is short enough.
+    fn enough(&self) -> u64 {
+        self.window / 10 * 3
+    }
+
+    /// Whether to ask an agent at rest for gists: its next request would not be
+    /// short enough, waiting ones counted as shown.
     pub(crate) fn worth_asking(&self) -> bool {
-        self.folded.unwrap_or(self.used) > self.window / 10 * 3
+        self.folded.unwrap_or(self.used) >= self.enough()
     }
 
     pub(crate) fn past_brink(&self) -> bool {
@@ -108,7 +113,7 @@ pub(crate) fn judge(reading: Reading, lost: bool, told: Told) -> (Step, Told) {
     if !brink && used <= reading.mark() {
         return (Step::Rest, Told::default());
     }
-    let enough = if brink { window / 2 } else { window / 10 * 3 };
+    let enough = if brink { window / 2 } else { reading.enough() };
     if folded.is_some_and(|left| left < enough) {
         return (Step::Fold, told);
     }

@@ -5,7 +5,7 @@ use super::mailbox::{AgentIdentity, Extra, RebindRequest, waiting};
 use super::post::{ScheduleId, Source};
 use crate::provider::Selected;
 use crate::record::{
-    AgentId, ControlState, Log, Mail, Model, Node, Pins, PostId, Schedules, Status,
+    AgentId, ControlState, Log, Mail, Model, Node, Pins, PostId, Schedules, Sender, Status,
 };
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, ScopeNode};
@@ -29,6 +29,8 @@ pub(super) struct Desk {
     pub(super) attached: bool,
     /// The exchange of an input in hand.
     pub(super) exchange: Option<ScopeNode>,
+    /// That exchange is exarch's own, and ends for whoever comes.
+    pub(super) yields: bool,
     pub(super) rung: BTreeMap<String, ScheduleId>,
     pub(super) rebind: Option<RebindRequest>,
     pub(super) generation: u64,
@@ -53,6 +55,7 @@ impl Desk {
             who,
             attached: false,
             exchange: None,
+            yields: false,
             rung: BTreeMap::new(),
             rebind: None,
             generation: 0,
@@ -67,9 +70,16 @@ impl Desk {
         }
     }
 
+    /// A stop was of the job before, and a release is for one job.
+    pub(super) fn job_opened(&mut self) {
+        self.stopped = false;
+        self.released = false;
+    }
+
     /// Work is in hand, under `exchange` if it is one.
     pub(super) fn begin(&mut self, exchange: Option<&Lease>) {
         self.exchange = exchange.map(Lease::node);
+        self.yields = false;
         self.active = true;
         self.waiting_for_input = false;
     }
@@ -78,6 +88,17 @@ impl Desk {
         self.stopped = true;
         if let Some(exchange) = &self.exchange {
             exchange.cancel(CancelCause::Interrupted);
+        }
+    }
+
+    /// A post has come; all but a command open an exchange.
+    pub(super) fn arrived(&mut self, sender: &Sender) {
+        self.waiting_for_input = false;
+        if self.yields
+            && !matches!(sender, Sender::Command(_))
+            && let Some(exchange) = &self.exchange
+        {
+            exchange.cancel(CancelCause::Cancelled);
         }
     }
 

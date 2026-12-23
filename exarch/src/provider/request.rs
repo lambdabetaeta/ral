@@ -1,11 +1,10 @@
 //! Provider-independent request shaping.
 
-use super::identity::is_claude;
 use super::pricing::{ModelCaps, Param};
 use super::tls::{STREAM_HEADER_TIMEOUT, STREAM_READ_TIMEOUT};
 use super::{Selected, Toolset};
 use genai::adapter::AdapterKind;
-use genai::chat::{ChatMessage, ChatOptions, ReasoningEffort};
+use genai::chat::{CacheControl, ChatMessage, ChatOptions, ReasoningEffort};
 use serde::{Deserialize, Serialize};
 
 /// What one turn asks of the model, apart from who answers it.
@@ -139,16 +138,15 @@ impl PartialEq for Tuning {
 }
 
 /// `OpenRouter`'s own fields: `via`'s upstreams in order and no others, and for
-/// a Claude the cache mark, `lasting` or not, which genai can't put on a message there
-/// (<https://openrouter.ai/docs/features/prompt-caching>).
-fn router_body(selected: &Selected, lasting: bool) -> serde_json::Value {
+/// a Claude the cache mark, which genai can't put on a message there.
+fn router_body(selected: &Selected, mark: Option<&CacheControl>) -> serde_json::Value {
     let mut body = serde_json::json!({});
     if let Some(via) = &selected.via {
         body["provider"] = serde_json::json!({ "order": via.tags(), "allow_fallbacks": false });
     }
-    if is_claude(&selected.model) {
+    if let Some(mark) = mark {
         body["cache_control"] = serde_json::json!({ "type": "ephemeral" });
-        if lasting {
+        if *mark == CacheControl::Ephemeral1h {
             body["cache_control"]["ttl"] = "1h".into();
         }
     }
@@ -164,7 +162,7 @@ pub(super) fn complete_options(
     adapter: AdapterKind,
     routes: bool,
     selected: &Selected,
-    lasting: bool,
+    mark: Option<&CacheControl>,
 ) -> ChatOptions {
     let mut options = ChatOptions::default()
         .with_capture_usage(true)
@@ -192,7 +190,7 @@ pub(super) fn complete_options(
         options = options.with_top_p(top_p);
     }
     if routes {
-        options = options.with_extra_body(router_body(selected, lasting));
+        options = options.with_extra_body(router_body(selected, mark));
     }
     options
 }
@@ -252,7 +250,7 @@ mod tests {
             max_tokens: Some(731),
             ..Selected::for_test("m")
         };
-        let options = complete_options("cache", AdapterKind::OpenAI, true, &selected, false);
+        let options = complete_options("cache", AdapterKind::OpenAI, true, &selected, None);
         assert_eq!(options.max_tokens, Some(731));
         assert_eq!(
             options.extra_body,

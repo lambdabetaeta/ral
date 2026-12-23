@@ -157,8 +157,7 @@ impl Hand<'_> {
             let commit = guard.local(owner, rows_of(line, tail), context, None)?;
             if let Some(desk) = guard.desks.get_mut(&owner) {
                 if opens {
-                    desk.stopped = false;
-                    desk.released = false;
+                    desk.job_opened();
                 }
                 if job {
                     desk.last_exchange = Some(Instant::now());

@@ -1,6 +1,7 @@
 //! Token counts and dollar cost for one turn, and the shared rendering of both.
 
 use super::identity::Billing;
+use genai::chat::PromptTokensDetails;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -155,10 +156,20 @@ impl fmt::Display for Usage {
     }
 }
 
+/// The tokens written to live an hour. Where the report does not say how long
+/// the entries live, `lasting` says what was asked.
+fn hourly(details: Option<&PromptTokensDetails>, lasting: bool) -> u64 {
+    let written = details.and_then(|details| match &details.cache_creation_details {
+        Some(lives) => lives.ephemeral_1h_tokens,
+        None if lasting => details.cache_creation_tokens,
+        None => None,
+    });
+    u64::try_from(written.unwrap_or(0)).unwrap_or(0)
+}
+
 /// A turn's [`Usage`] from genai's raw counts, priced as its service's
 /// `billing` says: a subscription turn reports tokens but never a cost.  A
-/// negative raw count — a provider bug — clamps to `0`. Where the report does
-/// not say how long the cache entries live, `lasting` says what was asked.
+/// negative raw count — a provider bug — clamps to `0`; `lasting` is [`hourly`]'s.
 pub(super) fn usage_from(
     model: &str,
     raw: &genai::chat::Usage,
@@ -172,11 +183,7 @@ pub(super) fn usage_from(
         .as_ref()
         .and_then(|details| details.cache_creation_tokens)
         .map(|n| u64::try_from(n).unwrap_or(0));
-    let hourly = (raw.prompt_tokens_details.as_ref())
-        .and_then(|details| details.cache_creation_details.as_ref()?.ephemeral_1h_tokens)
-        .map(|n| u64::try_from(n).unwrap_or(0))
-        .or_else(|| cache_creation.filter(|_| lasting))
-        .unwrap_or(0);
+    let hourly = hourly(raw.prompt_tokens_details.as_ref(), lasting);
     let cache_read = raw
         .prompt_tokens_details
         .as_ref()
@@ -210,6 +217,7 @@ pub(super) fn usage_from(
 mod tests {
     use super::*;
     use crate::provider::{Account, Login, Prices};
+    use genai::chat::CacheCreationDetails;
 
     fn spent(input: u64, dollars: f64, cache_read: Option<u64>) -> Usage {
         Usage {
@@ -269,6 +277,28 @@ mod tests {
             (None, None)
         );
         assert_eq!(total.measured_input(), Some(200));
+    }
+
+    #[test]
+    fn the_report_says_what_was_written_for_an_hour_else_the_request_does() {
+        let lives = |ephemeral_5m_tokens, ephemeral_1h_tokens| CacheCreationDetails {
+            ephemeral_5m_tokens,
+            ephemeral_1h_tokens,
+        };
+        for (told, lasting, expected) in [
+            (None, true, 300),
+            (None, false, 0),
+            (Some(lives(Some(200), Some(100))), true, 100),
+            (Some(lives(Some(300), None)), true, 0),
+        ] {
+            let details = PromptTokensDetails {
+                cache_creation_tokens: Some(300),
+                cache_creation_details: told.clone(),
+                ..Default::default()
+            };
+            assert_eq!(hourly(Some(&details), lasting), expected, "{told:?}");
+        }
+        assert_eq!(hourly(None, true), 0);
     }
 
     #[test]

@@ -219,24 +219,6 @@ fn stop_after_the_first_steering_recalls_the_remaining_human_input() {
     assert_eq!(requests(&records), 1);
 }
 
-/// What comes in the middle of a call that nobody asked for is left whole to
-/// an exchange of its own.
-#[test]
-fn an_unattended_exchange_steers_nothing_and_ends_for_whoever_comes() {
-    let mut session = hooked_trunk();
-    let exchange = exchange(&mut session, "table");
-    session.body.nudges.unattended = Some(3);
-    let handle = session.address().clone();
-    on_call(move || {
-        handle.steer("I am back".into(), None).unwrap();
-    });
-    run_script(&mut session, calling(&[&["one: test-hook"]]));
-    let outcome = session.deliberate(&exchange).unwrap();
-    assert!(matches!(outcome, Outcome::Complete) && session.is_ready());
-    assert_eq!(session.address().queued(), ["I am back"]);
-    assert_eq!(requests(&records(&session)), 1);
-}
-
 fn survey_before(session: &Agent, commits: &[Commit], line: u64) -> Vec<crate::record::Row> {
     let (birth, tail) = commits.split_first().expect("the owner has a head");
     let Record::Control(Control::SessionStarted { started, .. }) = birth.records().first.value()

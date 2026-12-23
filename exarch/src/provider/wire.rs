@@ -52,10 +52,11 @@ pub(super) fn manufacture(
     system: &str,
     transcript: &[ChatMessage],
     tools: &[Tool],
-    mark: &CacheControl,
+    mark: Option<&CacheControl>,
 ) -> Sealed {
     let mut owned: Vec<ChatMessage> = transcript.iter().map(in_place).collect();
-    let mut request = if adapter == AdapterKind::Anthropic {
+    let mark = mark.filter(|_| adapter == AdapterKind::Anthropic);
+    let mut request = if let Some(mark) = mark {
         for message in owned.iter_mut().rev().take(2) {
             message.options = Some(MessageOptions::from(mark.clone()));
         }
@@ -129,7 +130,7 @@ mod tests {
                 "SYS",
                 &transcript,
                 &[],
-                &CacheControl::Ephemeral,
+                Some(&CacheControl::Ephemeral),
             );
             let request = request.into_request();
             assert!(request.system.is_none());
@@ -153,7 +154,7 @@ mod tests {
             "SYS",
             &transcript,
             &[],
-            &CacheControl::Ephemeral,
+            Some(&CacheControl::Ephemeral),
         )
         .into_request();
         assert_eq!(request.system.as_deref(), Some("SYS"));
@@ -181,8 +182,14 @@ mod tests {
             AdapterKind::OpenAI,
             AdapterKind::OpenAIResp,
         ] {
-            let request = manufacture(adapter, "SYS", &transcript, &[], &CacheControl::Ephemeral)
-                .into_request();
+            let request = manufacture(
+                adapter,
+                "SYS",
+                &transcript,
+                &[],
+                Some(&CacheControl::Ephemeral),
+            )
+            .into_request();
             let anthropic = adapter == AdapterKind::Anthropic;
             let messages = &request.messages[usize::from(anthropic)..];
             assert_eq!(request.system.is_some(), !anthropic, "{adapter:?}");
@@ -203,7 +210,7 @@ mod tests {
             "SYS",
             &transcript,
             &[],
-            &CacheControl::Ephemeral,
+            Some(&CacheControl::Ephemeral),
         );
         assert!(transcript.iter().all(|message| message.options.is_none()));
     }

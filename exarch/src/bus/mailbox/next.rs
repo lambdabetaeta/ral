@@ -291,8 +291,8 @@ impl AgentMailbox {
         }
     }
 
-    /// Open a job and an exchange of exarch's own with `rows`; `None` if the
-    /// rest has ended otherwise, or may not end yet.
+    /// Open a job and an exchange of exarch's own with `rows`, which ends for
+    /// whoever comes; `None` if the rest has ended otherwise, or may not end yet.
     pub(crate) fn open_own(
         &self,
         rows: NonEmpty<LocalTranscript>,
@@ -308,11 +308,10 @@ impl AgentMailbox {
         let _ = guard.local(me.id, rows, Some(context), None)?;
         let exchange = Lease::under(&me.home);
         let desk = guard.desk_mut(me.id)?;
-        desk.wake = None;
-        desk.stopped = false;
-        desk.released = false;
+        desk.job_opened();
         desk.last_exchange = Some(Instant::now());
         desk.begin(Some(&exchange));
+        desk.yields = true;
         drop(guard);
         Ok(Some(exchange))
     }

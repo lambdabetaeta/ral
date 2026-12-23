@@ -136,19 +136,15 @@ impl Provider {
             request.search,
         );
         let offered = digest(&tools);
+        let mark = self.cache_mark(request.lasting);
         let options = complete_options(
             engine.cache_key(),
             adapter,
             service.routes,
             selected,
-            request.lasting,
+            mark.as_ref(),
         );
-        let lasting = self.binds_thinking() && request.lasting;
-        let mark = if lasting {
-            CacheControl::Ephemeral1h
-        } else {
-            CacheControl::Ephemeral
-        };
+        let lasting = mark == Some(CacheControl::Ephemeral1h);
 
         engine.block_on(retry_with_backoff(cancel, async |retrying| {
             if let Some(cause) = retrying {
@@ -181,8 +177,14 @@ impl Provider {
                 auth,
                 model: ModelIden::new(adapter, model),
             };
-            let wire = manufacture(adapter, request.system, request.transcript, &tools, &mark)
-                .into_request();
+            let wire = manufacture(
+                adapter,
+                request.system,
+                request.transcript,
+                &tools,
+                mark.as_ref(),
+            )
+            .into_request();
             let frames = Arc::new(Frames::of(self.binds_thinking()));
             let options = options.clone().with_raw_frame_sink_arc(frames.clone());
             let mut heard = false;

@@ -66,18 +66,16 @@ impl Agent {
             if exchange.is_cancelled() {
                 return self.halted();
             }
-            if let Some(left) = self.body.nudges.unattended {
-                // Whoever has come is answered by an exchange of their own.
-                if self
-                    .address()
-                    .inspect(|view| left == 0 || view.has_input())?
-                {
-                    return Ok(Outcome::Complete);
-                }
-                self.body.nudges.unattended = Some(left - 1);
+            if self.body.nudges.unattended == Some(0) {
+                return Ok(Outcome::Complete);
             }
             self.fold_on_changed_tools()?;
-            self.mind_context()?;
+            // Nobody asked for more than the gists it was opened to ask for.
+            if let Some(left) = &mut self.body.nudges.unattended {
+                *left -= 1;
+            } else {
+                self.mind_context()?;
+            }
             match self.round_trip(exchange, retried)? {
                 Turn::Ends(outcome) => return Ok(outcome),
                 Turn::Retry => retried = true,
@@ -195,7 +193,9 @@ impl Agent {
         if let Some(limit) = *limit {
             self.mailbox.narrow_window(model, limit)?;
         }
-        if retried || exchange.is_cancelled() || !self.force_fold()? {
+        // Nothing is copied for nobody: the next exchange meets it again.
+        let attended = self.body.nudges.unattended.is_none();
+        if retried || !attended || exchange.is_cancelled() || !self.force_fold()? {
             return Err(error.into());
         }
         self.note(format!(
@@ -288,9 +288,7 @@ impl Agent {
             return self.replied(payload).map(ControlFlow::Break);
         }
         self.fire_schedules()?;
-        if self.body.nudges.unattended.is_none() {
-            self.steer()?;
-        }
+        self.steer()?;
         if exchange.is_cancelled() {
             return self.halted().map(ControlFlow::Break);
         }

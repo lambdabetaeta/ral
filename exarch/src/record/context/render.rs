@@ -60,9 +60,8 @@ impl Context {
             .any(|thinker| provider.binds_other_tools(thinker, tools))
     }
 
-    /// Approximate context size in serialised bytes, without thoughts — the
-    /// fallback fold trigger when the model's context window is unknown.
-    /// Leaves out the brackets the wire adds.
+    /// Approximate context size in serialised bytes, without thoughts and the
+    /// brackets the wire adds.
     pub(crate) fn history_bytes(&self) -> usize {
         self.tree
             .shown()

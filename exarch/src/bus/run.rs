@@ -266,10 +266,10 @@ impl Guard<'_> {
                 state.prune_desks();
                 for commit in &appended.commits {
                     let (agent, post) = (commit.agent(), PostId::of(commit));
-                    if state.log.post(agent, post).is_some()
+                    if let Some(post) = state.log.post(agent, post)
                         && let Some(desk) = state.desks.get_mut(&agent)
                     {
-                        desk.waiting_for_input = false;
+                        desk.arrived(&post.sender);
                     }
                 }
                 if let Some((agent, extra)) = arrival

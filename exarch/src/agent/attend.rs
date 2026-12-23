@@ -2,7 +2,7 @@
 
 use crate::agent::arrival::prepare;
 use crate::agent::command::{Decision, take_front};
-use crate::agent::gauge::judge::{UNATTENDED_REQUESTS, asks_in, judge};
+use crate::agent::gauge::judge::{UNATTENDED_REQUESTS, asks_in};
 use crate::agent::nudge::ask_at_rest;
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{Agent, Body, EngineState, Loss, nudge};
@@ -222,6 +222,7 @@ impl Agent {
         let outline = context.outline(|bytes| rate.tokens(bytes), reading.aim());
         let rows = ask_at_rest(reading, &outline, &self.body.log);
         let Some(exchange) = self.mailbox.open_own(rows, self.body.log.context_mut())? else {
+            self.body.nudges.asked_at_rest = false;
             return Ok(None);
         };
         self.seam().emit_or_end(Forensic::Nudge {
@@ -229,8 +230,6 @@ impl Agent {
             spent: None,
         });
         self.body.nudges.unattended = Some(UNATTENDED_REQUESTS);
-        // Past the mark this was the excursion's nudge.
-        self.body.nudges.told = judge(reading, false, self.body.nudges.told).1;
         Ok(Some(exchange))
     }
 

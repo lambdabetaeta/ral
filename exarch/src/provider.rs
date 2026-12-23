@@ -56,6 +56,8 @@ pub use genai::chat::{ReasoningEffort, StopReason, ToolCall};
 use crate::failure::{RecordingFailure, response};
 use allowance::Allowance;
 use credential::{Secret, redacted};
+use genai::adapter::AdapterKind;
+use genai::chat::CacheControl;
 use ral_core::data::json;
 use ral_core::sync::LockExt;
 use serde::de::DeserializeOwned;
@@ -210,6 +212,15 @@ impl Provider {
         }
     }
 
+    /// The same script behind the built-in `service`.
+    #[cfg(test)]
+    pub(crate) fn served_by(self, service: &str) -> Self {
+        Self {
+            account: Account::built_in(service),
+            ..self
+        }
+    }
+
     pub fn selected(&self) -> &Selected {
         &self.selected
     }
@@ -283,17 +294,35 @@ impl Provider {
         &self.account
     }
 
-    /// How long the service says it keeps the beginning of a request after its
-    /// last use, where it does; a `lasting` one asks a Claude's for an hour
+    /// What marks a request's beginning to be cached, where the service takes a
+    /// mark: Anthropic's own protocol, and a router for a Claude. A `lasting`
+    /// Claude asks for an hour
     /// (<https://platform.claude.com/docs/en/build-with-claude/prompt-caching>,
-    /// <https://platform.openai.com/docs/guides/prompt-caching>).
-    pub(crate) fn cache_life(&self, lasting: bool) -> Option<Duration> {
-        let minutes = if self.binds_thinking() {
-            if lasting { 60 } else { 5 }
-        } else if identity::gpt_version(self.model()) >= Some((5, 6)) {
-            30
+    /// <https://openrouter.ai/docs/features/prompt-caching>).
+    fn cache_mark(&self, lasting: bool) -> Option<CacheControl> {
+        let Service {
+            model_protocol,
+            routes,
+            ..
+        } = &self.account.service;
+        let claude = identity::is_claude(self.model());
+        let anthropic = model_protocol.adapter_for_model(self.model()) == AdapterKind::Anthropic;
+        (anthropic || (*routes && claude)).then_some(if claude && lasting {
+            CacheControl::Ephemeral1h
         } else {
-            return None;
+            CacheControl::Ephemeral
+        })
+    }
+
+    /// How long the service says it keeps the beginning of a request after its
+    /// last use, where it does
+    /// (<https://platform.openai.com/docs/guides/prompt-caching>).
+    pub(crate) fn cache_life(&self, lasting: bool) -> Option<Duration> {
+        let minutes = match self.cache_mark(lasting) {
+            Some(CacheControl::Ephemeral1h) => 60,
+            Some(_) if identity::is_claude(self.model()) => 5,
+            _ if identity::gpt_version(self.model()) >= Some((5, 6)) => 30,
+            _ => return None,
         };
         Some(Duration::from_mins(minutes))
     }
@@ -366,18 +395,25 @@ mod tests {
 
     #[test]
     fn a_cache_lives_as_long_as_its_service_says() {
-        for (model, lasting, minutes) in [
-            ("claude-opus-5-6", true, Some(60)),
-            ("anthropic/claude-opus-5.6", true, Some(60)),
-            ("anthropic/claude-opus-5.6", false, Some(5)),
-            ("gpt-5.6", true, Some(30)),
-            ("openai/gpt-6.3-astra", false, Some(30)),
-            ("gpt-5.5-codex", true, None),
-            ("gpt-oss-120b", true, None),
-            ("qwen/qwen3-max", true, None),
+        for (service, model, lasting, minutes) in [
+            ("anthropic", "claude-opus-5-6", true, Some(60)),
+            ("anthropic", "claude-opus-5-6", false, Some(5)),
+            ("openrouter", "anthropic/claude-opus-5.6", true, Some(60)),
+            ("openrouter", "anthropic/claude-opus-5.6", false, Some(5)),
+            ("openrouter", "openai/gpt-6.3-astra", false, Some(30)),
+            ("openrouter", "qwen/qwen3-max", true, None),
+            ("openai", "gpt-5.6", true, Some(30)),
+            ("openai", "gpt-5.5-codex", true, None),
+            ("openai", "gpt-oss-120b", true, None),
+            ("opencode-zen", "claude-opus-5-6", true, None),
         ] {
-            let life = Provider::scripted(model, scripted::Script::new()).cache_life(lasting);
-            assert_eq!(life, minutes.map(Duration::from_mins), "{model}");
+            let provider = Provider::scripted(model, scripted::Script::new()).served_by(service);
+            let life = provider.cache_life(lasting);
+            assert_eq!(
+                life,
+                minutes.map(Duration::from_mins),
+                "{model} at {service}"
+            );
         }
     }
 

@@ -97,6 +97,7 @@ impl Context {
                 self.system = text.as_str().into();
                 self.tree.fold(self.last);
                 self.newest_edit = Some(index);
+                self.answered_at = None;
             }
             Transcript::Gisted { .. } => {
                 self.tree = gisted.expect("a checked list has its tree");
@@ -104,6 +105,7 @@ impl Context {
             Transcript::Folded => {
                 self.tree.fold(self.last);
                 self.newest_edit = Some(index);
+                self.answered_at = None;
             }
             Transcript::Rewound { .. } | Transcript::Cleared => {
                 let from = if let Transcript::Rewound { anchor } = protocol {
@@ -117,14 +119,15 @@ impl Context {
                 // The automaton rests where the newest turn leaves it.
                 state = resting(self.tree.newest().map_or(&[], Turn::records));
                 self.newest_edit = Some(index);
+                self.answered_at = None;
             }
             Transcript::UserPrompt { .. }
             | Transcript::Steering { .. }
             | Transcript::Notice { .. }
             | Transcript::Resumed { .. }
-            | Transcript::AssistantMessage { .. }
             | Transcript::ToolDispatched { .. }
             | Transcript::ToolResult(_) => {}
+            Transcript::AssistantMessage { .. } => self.answered_at = Some(record.at_unix_ms()),
         }
         self.len = index + 1;
         self.state = state;
