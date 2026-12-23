@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use super::super::complete::RalHelper;
 use super::super::cursor::{erase_drawn, partial_line_marker};
-use super::super::host::{Outcome, Printer, ReplHost};
+use super::super::host::{Outcome, ReplHost};
 use super::super::keybinding::{KeybindingOutcome, dispatch_keybinding};
 use super::super::plugin::{lock, pop_buffer_stack, reset_editor_hooks};
 use super::super::prompt::PromptText;
@@ -44,7 +44,6 @@ pub(in crate::repl) struct RustylineFrontend {
     host: Arc<ReplHost>,
     keymap: Keymap,
     terminal: TerminalState,
-    printer: Option<Printer>,
     /// The cursor, in bytes, where the external-editor key fired during the
     /// read in flight.
     external_editor: Arc<Mutex<Option<usize>>>,
@@ -62,8 +61,6 @@ impl RustylineFrontend {
             .edit_mode(keymap.into())
             .bell_style(bell)
             .completion_type(CompletionType::List)
-            .completion_show_all_if_ambiguous(false)
-            .completion_prompt_limit(30)
             .max_history_size(usize::MAX)
             .expect("a history of any size")
             .build();
@@ -72,12 +69,11 @@ impl RustylineFrontend {
             Editor::with_history(config.clone(), MemHistory::with_config(&config))?;
         // Unix's printer requires the TTY path whose reader handles SIGINT.
         #[cfg(unix)]
-        let printer = Some(Box::new(rl.create_external_printer()?) as Printer);
+        host.above.attach(rl.create_external_printer()?);
         #[cfg(windows)]
-        let printer = rl
-            .create_external_printer()
-            .ok()
-            .map(|p| Box::new(p) as Printer);
+        if let Ok(printer) = rl.create_external_printer() {
+            host.above.attach(printer);
+        }
         rl.bind_sequence(
             KeyEvent(KeyCode::Char('d'), Modifiers::CTRL),
             EventHandler::Conditional(Box::new(CtrlDHandler)),
@@ -113,7 +109,6 @@ impl RustylineFrontend {
             host,
             keymap,
             terminal,
-            printer,
             external_editor,
         })
     }
@@ -194,15 +189,17 @@ impl Frontend for RustylineFrontend {
                 return Read::End(1);
             }
         };
-        let read = match pending.or_else(|| pop_buffer_stack(runtime)) {
-            // `EditBuffer.cursor` counts characters; rustyline splits by byte.
-            Some(buf) => {
-                let n = char_to_byte(&buf.text, buf.cursor);
-                self.rl
-                    .readline_with_initial(&rl_prompt, (&buf.text[..n], &buf.text[n..]))
+        let read = self.host.above.reading(|| {
+            match pending.or_else(|| pop_buffer_stack(runtime)) {
+                // `EditBuffer.cursor` counts characters; rustyline splits by byte.
+                Some(buf) => {
+                    let n = char_to_byte(&buf.text, buf.cursor);
+                    self.rl
+                        .readline_with_initial(&rl_prompt, (&buf.text[..n], &buf.text[n..]))
+                }
+                None => self.rl.readline(&rl_prompt),
             }
-            None => self.rl.readline(&rl_prompt),
-        };
+        });
         let editor_cursor = self.external_editor.lock_ignore_poison().take();
         #[cfg(unix)]
         {
@@ -257,9 +254,5 @@ impl Frontend for RustylineFrontend {
         };
         let _ = self.rl.add_history_entry(line.trim());
         Read::Line(line)
-    }
-
-    fn printer(&mut self) -> Option<Printer> {
-        self.printer.take()
     }
 }

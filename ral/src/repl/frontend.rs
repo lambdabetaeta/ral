@@ -29,7 +29,6 @@ pub(super) use rustyline::RustylineFrontend;
 use ral_core::carrier::Transport;
 use ral_core::io::terminal;
 
-use super::host::Printer;
 use super::prompt::PromptText;
 
 // ── Event types ───────────────────────────────────────────────────────────
@@ -80,12 +79,6 @@ pub(super) trait Frontend {
         pending: Option<EditBuffer>,
         #[cfg(unix)] input: &mut Input,
     ) -> Read;
-
-    /// Where a line printed while the user edits should go, if this frontend
-    /// can put it above the prompt.
-    fn printer(&mut self) -> Option<Printer> {
-        None
-    }
 }
 
 /// Report input that is not UTF-8 text: the frontend drops it and prompts

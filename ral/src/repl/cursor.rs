@@ -9,19 +9,25 @@ use rustyline::Config;
 use std::io::Write;
 use unicode_segmentation::UnicodeSegmentation as _;
 
-/// Terminal width in columns, when stdout reports one.
+/// Stdout's columns and rows, when it reports them.
 #[cfg(unix)]
-fn cols() -> Option<usize> {
-    rustix::termios::tcgetwinsize(rustix::stdio::stdout())
-        .ok()
-        .map(|size| usize::from(size.ws_col))
+pub(super) fn size() -> Option<(usize, usize)> {
+    let size = rustix::termios::tcgetwinsize(rustix::stdio::stdout()).ok()?;
+    Some((size.ws_col.into(), size.ws_row.into()))
 }
 
-/// Terminal width in columns, when stdout is a console.
+/// Stdout's columns and rows, when it is a console.
 #[cfg(windows)]
+pub(super) fn size() -> Option<(usize, usize)> {
+    let window = console_info()?.srWindow;
+    Some((
+        usize::try_from(window.Right - window.Left + 1).ok()?,
+        usize::try_from(window.Bottom - window.Top + 1).ok()?,
+    ))
+}
+
 fn cols() -> Option<usize> {
-    console_info()
-        .and_then(|info| usize::try_from(info.srWindow.Right - info.srWindow.Left + 1).ok())
+    size().map(|(cols, _)| cols)
 }
 
 /// zsh's `PROMPT_SP`.  From column 1, `%` and `width - 1` spaces end in the

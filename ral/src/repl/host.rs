@@ -7,6 +7,7 @@ use ral_core::RequestedTerminalAccess;
 use ral_core::carrier::{Disconnect, DispatchLoss, Host, Transport, dispatch_to_report};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
+use ral_core::errln;
 use ral_core::error::Error;
 use ral_core::fact::{ProtocolData, ProtocolFailure, Reason};
 use ral_core::io::ansi::{DIM, RESET};
@@ -17,22 +18,19 @@ use ral_core::shell::runtime::{DeferredSink, DoneEvent, HookName, HookPayload};
 use ral_core::source::SourceOrigin;
 use ral_core::sync::LockExt as _;
 use ral_core::text::plural;
-use ral_core::{errln, outln};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use super::above::Above;
 use super::history::History;
 use super::plugin::PluginRuntime;
 use super::plugin::editor::PluginContext;
 use crate::protocol::enquiry::{ClipboardReq, Enquiry};
 use crate::protocol::failure::{EditorFailure, RalFailure};
 
-/// rustyline's printer: a line lands above the prompt, not over it.
-pub(super) type Printer = Box<dyn rustyline::ExternalPrinter + Send>;
-
 pub(crate) struct ReplHost {
     pub(crate) runtime: Arc<Mutex<PluginRuntime>>,
-    printer: Mutex<Option<Printer>>,
+    pub(super) above: Above,
     pub(super) history: Mutex<History>,
     /// The session prompt's latest fault, so a broken prompt says so once.
     prompt_fault: Mutex<Option<String>>,
@@ -87,7 +85,7 @@ impl ReplHost {
     pub(crate) fn new(runtime: Arc<Mutex<PluginRuntime>>) -> Arc<Self> {
         Arc::new(Self {
             runtime,
-            printer: Mutex::default(),
+            above: Above::default(),
             history: Mutex::default(),
             prompt_fault: Mutex::default(),
             clipboard: Mutex::new(Clipboard::new(
@@ -106,10 +104,6 @@ impl ReplHost {
         }
         last.clone_from(&fault);
         fault
-    }
-
-    pub(super) fn set_printer(&self, printer: Option<Printer>) {
-        *self.printer.lock_ignore_poison() = printer;
     }
 
     /// Dispatch `run` and return its updated editor context.
@@ -189,8 +183,8 @@ impl ReplHost {
         let Ok(rows) = t.workers() else { return };
         for done in settled {
             if done.unclaimed_in(&rows) {
-                self.line(&format!(
-                    "{DIM}note: worker #{} ({}) {}{RESET}",
+                self.above.print(format!(
+                    "{DIM}note: worker #{} ({}) {}{RESET}\n",
                     done.id.0,
                     done.title,
                     done.outcome.said()
@@ -199,18 +193,9 @@ impl ReplHost {
         }
     }
 
-    fn line(&self, line: &str) {
-        if let Some(p) = self.printer.lock_ignore_poison().as_mut()
-            && p.print(format!("{line}\n")).is_ok()
-        {
-            return;
-        }
-        outln!("{line}");
-    }
-
     fn render(&self, v: &FOValue) {
         if let Some(line) = crate::surface::watch_line(v) {
-            return self.line(&line);
+            return self.above.print(line + "\n");
         }
         if let Some(note) = crate::surface::dropped(v) {
             errln!("{note}");

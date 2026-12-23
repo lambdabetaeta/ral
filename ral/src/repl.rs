@@ -5,6 +5,7 @@
 //! holding no `Shell`: it speaks only the protocol.
 //!
 //! Submodules factor out orthogonal concerns:
+//! - [`above`]    -- What is printed above the prompt, by workers and Tab.
 //! - [`completion`] -- Frontend-neutral completion engine (classification,
 //!   candidate sources, prefix matching, fuzzy fallback) shared by every surface.
 //! - [`complete`] -- The rustyline adapter over [`completion`]: completer,
@@ -20,6 +21,7 @@
 //! - [`prompt`]   -- Prompt rendering.
 //! - [`session`]  -- The REPL state machine driving the loop.
 
+mod above;
 mod complete;
 mod completion;
 mod cursor;

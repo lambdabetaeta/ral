@@ -2,6 +2,7 @@
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
+mod above;
 mod editor;
 mod fzf;
 mod lifecycle;

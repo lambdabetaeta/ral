@@ -12,8 +12,8 @@
 //!   Hinter/Highlighter callbacks.
 //! - [`Keybindings`] — pending keybinding flagged by rustyline's event
 //!   handler and the buffer stack populated by `_ed-push`.
-//! - [`DeferredDiagnostics`] — plugin error/warning messages buffered
-//!   during readline for later flushing past line-erase escapes.
+//! - [`DeferredDiagnostics`] — a key handler's faults, buffered for later
+//!   flushing past line-erase escapes.
 //!
 //! One invariant is load-bearing: the lock is never held across a dispatch,
 //! since the host answers the dispatch's enquiries from this very state.
@@ -147,8 +147,7 @@ pub(super) fn pop_buffer_stack(runtime: &Arc<Mutex<PluginRuntime>>) -> Option<Ed
 
 /// Format the circuit-breaker's disable notice: `plugin '<name>': hook
 /// '<kind>' disabled for this session (<reason>)`.  Returned as a string (no
-/// trailing newline) so the readline loop can defer it past line-erase
-/// escapes alongside the other plugin diagnostics.
+/// trailing newline), for the caller to print.
 fn format_plugin_disabled(plugin_name: &str, kind: &str, reason: &str) -> String {
     let c = terminal::stderr_color();
     let (yellow, reset) = (ansi::when(c, BOLD_YELLOW), ansi::when(c, RESET));
@@ -233,8 +232,8 @@ const FAULT_LIMIT: u32 = 3;
 
 /// Run `name`'s hook for `payload`'s event within `budget`, against the buffer
 /// `line`, the cursor at char `pos`: the plugin's state cell goes in and back
-/// out, a fault is deferred, and the outcome is folded into the breaker, which
-/// defers its one disable notice.
+/// out, the outcome is folded into the breaker, and a fault and the breaker's
+/// one disable notice are printed at once.
 fn run_braked<P: HookPayload>(
     t: &dyn Transport,
     host: &Arc<ReplHost>,
@@ -258,23 +257,29 @@ fn run_braked<P: HookPayload>(
     if let Some(ctx) = &mut hr.ctx {
         rt.write_back_state_cell(name, ctx.state_cell.take());
     }
+    let disabled = rt
+        .plugins
+        .iter_mut()
+        .find(|p| p.name == name)
+        .is_some_and(|p| {
+            p.health
+                .entry(P::EVENT)
+                .or_default()
+                .record_outcome(&hr.outcome)
+        });
+    drop(rt);
     if let Outcome::Faulted(fault) | Outcome::Walled(fault) | Outcome::Stopped(fault) = &hr.outcome
     {
-        rt.diagnostics.messages.push(fault.clone());
+        host.above.print(format!("{fault}\n"));
     }
-    if let Some(p) = rt.plugins.iter_mut().find(|p| p.name == name)
-        && p.health
-            .entry(P::EVENT)
-            .or_default()
-            .record_outcome(&hr.outcome)
-    {
+    if disabled {
         let why = if matches!(hr.outcome, Outcome::Walled(_)) {
             format!("overran its {}ms budget", budget.as_millis())
         } else {
             format!("failed {FAULT_LIMIT} times in a row")
         };
         let msg = format_plugin_disabled(name, P::EVENT.into(), &why);
-        rt.diagnostics.messages.push(msg);
+        host.above.print(msg + "\n");
     }
     hr
 }
@@ -435,8 +440,22 @@ impl PluginRuntime {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
+    use crate::repl::above::testing::heard;
     use crate::testkit::dressed;
     use ral_core::Value;
+
+    /// What `run` prints above the prompt, as the editor would be given it.
+    fn printed(host: &ReplHost, run: impl FnOnce()) -> Vec<String> {
+        const END: &str = "end";
+        let heard = heard(&host.above);
+        host.above.reading(|| {
+            run();
+            host.above.print(END.into());
+            std::iter::from_fn(|| heard.recv_timeout(Duration::from_secs(10)).ok())
+                .take_while(|text| text != END)
+                .collect()
+        })
+    }
 
     fn candidate(replacement: &str, display: &str) -> Candidate {
         Candidate {
@@ -465,31 +484,32 @@ mod tests {
             ),
         ]);
         let before = t.cwd().unwrap();
-        assert_eq!(
-            run_complete_hooks(&t, &host, "git checkout ma", 15),
-            Some((13, vec![candidate("main", "main (current)")]))
-        );
-        let (int, string) = (Value::int, |s: &str| Value::string(s));
-        assert_eq!(
-            *sink.lock().unwrap(),
-            [
-                int(2),
-                int(13),
-                string("ma"),
-                int(15),
-                string("git"),
-                string("checkout"),
-                string("ma"),
-            ]
-        );
-        assert_eq!(
-            run_complete_hooks(&t, &host, "cd x", 4),
-            Some((3, vec![candidate("cd", "cd"), candidate("x", "x")]))
-        );
-        assert_eq!(t.cwd().unwrap(), before, "the hook runs aside");
-        // A lexical fault anywhere in the buffer leaves no command to see.
-        assert_eq!(run_complete_hooks(&t, &host, r#"cd x "bad\q**"#, 4), None);
-        let said = &lock(&host.runtime).diagnostics.messages;
+        let said = printed(&host, || {
+            assert_eq!(
+                run_complete_hooks(&t, &host, "git checkout ma", 15),
+                Some((13, vec![candidate("main", "main (current)")]))
+            );
+            let (int, string) = (Value::int, |s: &str| Value::string(s));
+            assert_eq!(
+                *sink.lock().unwrap(),
+                [
+                    int(2),
+                    int(13),
+                    string("ma"),
+                    int(15),
+                    string("git"),
+                    string("checkout"),
+                    string("ma"),
+                ]
+            );
+            assert_eq!(
+                run_complete_hooks(&t, &host, "cd x", 4),
+                Some((3, vec![candidate("cd", "cd"), candidate("x", "x")]))
+            );
+            assert_eq!(t.cwd().unwrap(), before, "the hook runs aside");
+            // A lexical fault anywhere in the buffer leaves no command to see.
+            assert_eq!(run_complete_hooks(&t, &host, r#"cd x "bad\q**"#, 4), None);
+        });
         assert!(said.is_empty(), "passing is silent: {said:?}");
     }
 
@@ -498,10 +518,11 @@ mod tests {
     #[test]
     fn a_failing_complete_hook_trips_the_breaker_on_the_third_tab() {
         let (t, host, _) = dressed(&[("p", HookEvent::Complete, "{ |_at| fail 'boom' }")]);
-        for _ in 0..4 {
-            assert_eq!(run_complete_hooks(&t, &host, "git ", 4), None);
-        }
-        let seen = lock(&host.runtime).diagnostics.messages.clone();
+        let seen = printed(&host, || {
+            for _ in 0..4 {
+                assert_eq!(run_complete_hooks(&t, &host, "git ", 4), None);
+            }
+        });
         assert_eq!(seen.len(), 4, "three faults, then the notice: {seen:?}");
         assert!(
             seen[3].contains("hook 'complete' disabled for this session"),

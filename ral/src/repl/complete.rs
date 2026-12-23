@@ -5,8 +5,8 @@
 //! `Highlighter`.  Completion itself is the frontend-neutral
 //! [`super::completion`] engine, unless a plugin's `complete` hook claims the
 //! word first; this type only holds the [`SourceCache`] the engine ranks
-//! against and adapts the winning
-//! [`Candidate`](ral_core::shell::runtime::Candidate)s to rustyline `Pair`s.
+//! against, and either hands rustyline the one text to insert or lists the
+//! winning [`Candidate`]s above the prompt.
 //! Highlighting and ghost text come from plugin buffer-change hooks, which it
 //! dispatches through the engine it holds and records in
 //! [`super::plugin::PluginRuntime`].
@@ -19,8 +19,9 @@
 
 use ral_core::carrier::Transport;
 use ral_core::io::ansi;
+use ral_core::shell::runtime::Candidate;
 use ral_core::syntax::parser::needs_continuation;
-use rustyline::completion::{Completer, Pair};
+use rustyline::completion::{Completer, longest_common_prefix};
 use rustyline::highlight::{CmdKind, Highlighter};
 use rustyline::hint::Hinter;
 use rustyline::validate::{ValidationContext, ValidationResult, Validator};
@@ -28,7 +29,9 @@ use rustyline::{Context, Helper};
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use super::above::listed;
 use super::completion::{self, SourceCache};
+use super::cursor;
 use super::host::ReplHost;
 use super::plugin::editor::HighlightSpan;
 use super::plugin::{lock, run_buffer_change_hooks, run_complete_hooks};
@@ -71,27 +74,39 @@ impl RalHelper {
     }
 }
 
+/// rustyline hears of one completion at most, and so asks and lists nothing:
+/// while it does either it hears no signal, and past 65,535 entries it panics.
 impl Completer for RalHelper {
-    type Candidate = Pair;
+    type Candidate = String;
 
     fn complete(
         &self,
         line: &str,
         pos: usize,
         _ctx: &Context<'_>,
-    ) -> rustyline::Result<(usize, Vec<Pair>)> {
+    ) -> rustyline::Result<(usize, Vec<String>)> {
         let (start, candidates) = run_complete_hooks(&*self.engine, &self.host, line, pos)
             .unwrap_or_else(|| {
                 completion::complete(line, pos, &self.sources.sources(&*self.engine))
             });
-        let pairs = candidates
+        let (shown, texts): (Vec<_>, Vec<_>) = candidates
             .into_iter()
-            .map(|c| Pair {
-                display: c.display,
-                replacement: c.replacement,
-            })
-            .collect();
-        Ok((start, pairs))
+            .map(
+                |Candidate {
+                     display,
+                     replacement,
+                 }| (display, replacement),
+            )
+            .unzip();
+        let common = longest_common_prefix(&texts).unwrap_or_default();
+        if texts.len() == 1 || common.len() > pos - start {
+            return Ok((start, vec![common.to_owned()]));
+        }
+        if !shown.is_empty() {
+            let screen = cursor::size().unwrap_or((80, 24));
+            self.host.above.print(listed(&shown, screen));
+        }
+        Ok((start, Vec::new()))
     }
 }
 

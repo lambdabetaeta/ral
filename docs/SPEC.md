@@ -5063,6 +5063,12 @@ extending the typed text are listed alphabetically; only when none does in the
 whole request does matching fall back to fuzzy, best first.
 A new binding is visible at the next prompt.
 
+Tab inserts the only candidate's replacement, or the longest common start of all
+replacements when that is longer than what was typed. Otherwise it lists the
+candidates above the prompt, in columns, one screenful at most, and says how
+many it left out. It asks no question and does not page, so signals and
+workers' output are not held up while a line is edited.
+
 History is persisted in ral's state directory, `$XDG_STATE_HOME/ral/history`,
 normally `~/.local/state/ral/history`; a host with no such directory keeps
 none. An input is appended to the file as it is entered, before it runs, and the

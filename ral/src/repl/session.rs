@@ -129,14 +129,13 @@ impl Session {
         }
 
         *host.history.lock_ignore_poison() = boot::open_history();
-        let mut frontend = boot::create_frontend(
+        let frontend = boot::create_frontend(
             interactive_mode,
             &settings,
             transport.clone(),
             host.clone(),
             terminal,
         );
-        host.set_printer(frontend.printer());
 
         Ok(Self {
             transport,

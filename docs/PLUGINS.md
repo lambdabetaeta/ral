@@ -286,7 +286,8 @@ ghost text and highlights are its output and are kept; a `complete` hook's
 writes to the buffer, ghost text, and highlights are discarded. They are
 braked per plugin and event. A run that overruns its budget (100ms,
 500ms), or three failures in a row, disables that hook for the rest of
-the session with one notice.
+the session with one notice. A fault and that notice are printed above the
+prompt as they happen.
 
 `prompt` is the one event whose payload is a string rather than a record:
 the prompt so far, which for the first handler is the session prompt's.
