@@ -91,12 +91,12 @@ fn a_killed_session_keeps_its_history() {
     std::fs::write(&file, &old).unwrap();
     let mut killed = session(&dir, "readline");
     type_line(&mut killed, "readline", "sleep 5");
-    let entered = eventually(WAIT, || {
-        let kept = std::fs::read_to_string(&file).unwrap();
-        (kept == format!("{old}\nsleep 5")).then_some(())
+    // The terminal must be read meanwhile: on macOS leaving raw mode waits for it.
+    let entered = killed.poll_until(WAIT, |_| {
+        std::fs::read_to_string(&file).unwrap() == format!("{old}\nsleep 5")
     });
     killed.signal(libc::SIGKILL);
-    assert!(entered.is_some(), "{}", killed.text());
+    assert!(entered, "{}", killed.text());
     let mut next = session(&dir, "readline");
     next.send("\x1b[A");
     assert!(next.wait_until(WAIT, |text| text.contains("sleep 5")));

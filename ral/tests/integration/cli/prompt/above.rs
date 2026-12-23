@@ -3,7 +3,7 @@
 
 use super::{WAIT, prompt, session};
 use crate::common::pty::PtySession;
-use ral_core::test_helper::{eventually, rc_source};
+use ral_core::test_helper::rc_source;
 use tempfile::TempDir;
 
 /// A session with `files` to complete and `plugins` loaded.
@@ -61,8 +61,8 @@ fn a_tab_holds_up_neither_a_worker_nor_ctrl_c() {
     let before = said(&session);
     let went_on = session.poll_until(WAIT, |s| said(s) > before + 20);
     assert!(went_on, "the worker stood still: {}", plain(&session));
-    let settled = eventually(WAIT, || dir.path().join("settled").exists().then_some(()));
-    assert!(settled.is_some());
+    let settled = session.poll_until(WAIT, |_| dir.path().join("settled").exists());
+    assert!(settled);
     session.send([3]);
     prompt(&mut session, 4);
     enter(&mut session, "echo alive", 5);
