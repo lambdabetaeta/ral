@@ -353,7 +353,7 @@ pub(crate) fn close_exchange(session: &mut Agent, prompt: &str, answer: &str) {
     let log = &mut session.body.log;
     log.append_user(prompt.to_string(), None, Voice::Human, None)
         .expect("a test prompt");
-    log.append_assistant(genai::chat::ChatMessage::assistant(answer), None)
+    log.append_assistant(genai::chat::ChatMessage::assistant(answer), None, None)
         .expect("a test answer");
 }
 
@@ -362,7 +362,7 @@ pub(crate) fn open_tool_batch(session: &mut Agent, calls: Vec<ToolCall>) {
     let log = &mut session.body.log;
     log.append_user("run the tools".into(), None, Voice::Human, None)
         .expect("a test prompt");
-    log.append_assistant(genai::chat::ChatMessage::assistant(calls), None)
+    log.append_assistant(genai::chat::ChatMessage::assistant(calls), None, None)
         .expect("a test tool batch");
 }
 

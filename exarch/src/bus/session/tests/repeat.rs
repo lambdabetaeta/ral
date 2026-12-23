@@ -162,7 +162,7 @@ fn every_prefix_of_the_recovery_batch_converges() {
         .append_user("work".into(), None, Voice::Peer, None)
         .unwrap();
     child
-        .append_assistant(assistant_with_tool("in-flight"), None)
+        .append_assistant(assistant_with_tool("in-flight"), None, None)
         .unwrap();
     let call = Display::ToolCall {
         tool: RAL_TOOL.into(),

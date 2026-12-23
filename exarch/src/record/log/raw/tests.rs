@@ -53,6 +53,7 @@ fn assistant(message: ChatMessage) -> LocalTranscript {
         turn: u64::MAX,
         message,
         stop_reason: Some("stop".into()),
+        thinker: None,
     }
 }
 

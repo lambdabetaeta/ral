@@ -1082,6 +1082,7 @@ fn an_agent_was_last_active_at_its_latest_input_job_reply_or_dispatch() {
                 turn: 2,
                 message: batch,
                 stop_reason: None,
+                thinker: None,
             }),
             7,
         ),

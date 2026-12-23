@@ -57,8 +57,8 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Context::res
 
 ## 6. Render and read-back
 
-- `Context::rendered` flat-maps the frontier: a turn yields its resident records as messages, an eviction one user message from `render_eviction`. A turn interrupted short of a reply renders as it lies.
-- For a Claude, `Context::rendered_bound` leaves the thoughts out of every turn that an eviction or another system prompt came before since it was written ([[invariants/a-thought-is-sent-only-behind-its-own-prefix|a-thought-is-sent-only-behind-its-own-prefix]]).
+- `Context::rendered_for` flat-maps the frontier: a turn yields its resident records as messages, an eviction one user message from `render_eviction`. A turn interrupted short of a reply renders as it lies.
+- It leaves out the thoughts that the model asked can't read, and for a Claude those of every turn that an eviction or another system prompt came before since it was written ([[invariants/a-thought-is-sent-only-behind-its-own-prefix|a-thought-is-sent-only-behind-its-own-prefix]]).
 - `render_eviction` is the sentence naming the span, the note `Debug`-quoted so it adds no line, and the read-back line naming `exarch-transcript` `read`, `index` and `grep`.
 - `history_bytes` sums per-turn weights and eviction message sizes without rendering a turn; `context_survey` reports it beside the rows.
 - A read or search locates the turns before reading the file. Each read, search or live inheritance pass needs at most one read-only `LocusReader` of the run log. It reads the locus's line alone and checks byte range, seal, slot, source agent and transcript kind on dereference. Unreadable evidence is a refusal, not an omitted turn.

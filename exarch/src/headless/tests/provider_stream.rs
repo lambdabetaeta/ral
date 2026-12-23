@@ -85,6 +85,11 @@ impl Sse {
         Arc::new(Pool::loopback_for_test(self.endpoint.clone(), billing))
     }
 
+    pub(super) fn model(&self, model: &str) -> Arc<Provider> {
+        let provider = Pool::loopback_for_test(self.endpoint.clone(), Billing::Metered);
+        Arc::new(provider.of_model(model))
+    }
+
     pub(super) fn finish(mut self) -> Vec<Value> {
         self.server.take().unwrap().join().unwrap()
     }

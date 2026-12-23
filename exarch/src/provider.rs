@@ -45,7 +45,6 @@ pub(crate) use request::Request;
 pub use request::{EFFORT_LADDER, Tuning, default_effort_label, effort_by_label, effort_label};
 pub use retry::Recovery;
 pub use stream::{Delta, Served, StepOut};
-pub(crate) use thinking::keep_thoughts;
 pub use tools::Toolset;
 pub use transport::Pool;
 pub use usage::{Usage, UsageParts, humanize_tokens};
@@ -173,6 +172,14 @@ impl Selected {
     }
 }
 
+/// Who wrote a reply, and so can read the signed thoughts in it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Thinker {
+    pub account: String,
+    pub model: String,
+}
+
 /// An immutable client minted from a choice.
 pub struct Provider {
     backend: Backend,
@@ -215,6 +222,19 @@ impl Provider {
     /// signed over ([`thinking`]).
     pub(crate) fn binds_thinking(&self) -> bool {
         identity::is_claude(self.model())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of_model(mut self, model: &str) -> Self {
+        self.selected.model = model.into();
+        self
+    }
+
+    pub(crate) fn thinker(&self) -> Thinker {
+        Thinker {
+            account: self.selected.account.clone(),
+            model: self.selected.model.clone(),
+        }
     }
 
     /// The account this selection authenticates as.

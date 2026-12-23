@@ -6,33 +6,66 @@
 //! A thought may be left out, but only with all before it or all after it. No
 //! other maker documents such a check, and `DeepSeek` and Gemini refuse a
 //! request that lacks a thought.
+//!
+//! No service takes a signature it did not make. A Claude's goes to any Claude,
+//! which passes over those it can't read; for others it is safe with the same
+//! model on the same account alone.
 
+use super::identity::is_claude;
+use super::{Provider, Thinker};
 use genai::chat::{ChatMessage, ContentPart, CustomPart};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
+
+impl Provider {
+    /// Leave in `message`, written by `thinker`, only the thoughts this model
+    /// takes back; `moved` says that what came before the message has changed.
+    pub(crate) fn screen(&self, message: &mut ChatMessage, thinker: Option<&Thinker>, moved: bool) {
+        if self.binds_thinking() {
+            if moved || !thinker.is_some_and(|by| is_claude(&by.model)) {
+                keep_thoughts(message, 0);
+            }
+        } else if thinker != Some(&self.thinker()) {
+            unsign(message);
+        }
+    }
+}
+
+/// Take the signed thoughts out, and leave the plain text of the reasoning:
+/// `DeepSeek` asks for it with every turn.
+fn unsign(message: &mut ChatMessage) {
+    unmirror(message);
+    let parts = std::mem::take(&mut message.content).into_iter();
+    message.content = parts.filter(|part| !opens_thought(part)).collect();
+}
+
+/// genai repeats a reply's signatures on its first tool call, and sends those if
+/// it finds no others.
+fn unmirror(message: &mut ChatMessage) {
+    for part in &mut message.content {
+        if let ContentPart::ToolCall(call) = part {
+            call.thought_signatures = None;
+        }
+    }
+}
 
 /// Take every thought but the first `kept` out of a Claude's `message`.
 ///
 /// A thought is a signature and the text after it, or one opaque block.
 /// Reasoning that nobody signed is none that could be sent back.
-pub(crate) fn keep_thoughts(message: &mut ChatMessage, kept: usize) {
+pub(super) fn keep_thoughts(message: &mut ChatMessage, kept: usize) {
     let mut thought = 0;
-    let mut keep = |part: &mut ContentPart| match part {
-        ContentPart::ReasoningContent(_) => (1..=kept).contains(&thought),
-        // genai repeats the signatures here, and sends them if it finds no others.
-        ContentPart::ToolCall(call) => {
-            call.thought_signatures = None;
-            true
-        }
-        part if opens_thought(part) => {
-            thought += 1;
-            thought <= kept
-        }
-        _ => true,
-    };
+    unmirror(message);
     let parts = std::mem::take(&mut message.content).into_iter();
     message.content = parts
-        .filter_map(|mut part| keep(&mut part).then_some(part))
+        .filter(|part| match part {
+            ContentPart::ReasoningContent(_) => (1..=kept).contains(&thought),
+            part if opens_thought(part) => {
+                thought += 1;
+                thought <= kept
+            }
+            _ => true,
+        })
         .collect();
 }
 
@@ -192,6 +225,18 @@ mod tests {
             }
             assert_eq!(order.sendable(), sendable, "{frames:?}");
         }
+    }
+
+    #[test]
+    fn another_makers_reasoning_goes_without_its_signature() {
+        let mut message = ChatMessage::assistant(MessageContent::from(vec![
+            ContentPart::ThoughtSignature("one".into()),
+            ContentPart::ReasoningContent("plain".into()),
+            custom(json!({"type": "reasoning.encrypted", "data": "two"})),
+        ]));
+        unsign(&mut message);
+        assert_eq!(message.content.reasoning_contents(), ["plain"]);
+        assert_eq!(message.content.len(), 1);
     }
 
     #[test]

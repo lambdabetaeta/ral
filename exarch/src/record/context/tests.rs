@@ -32,6 +32,7 @@ fn material_here(id: u64, role: Role, bytes: usize) -> Turn {
             turn: id,
             message: ChatMessage::assistant("material"),
             stop_reason: None,
+            thinker: None,
         },
     };
     Turn {
@@ -133,6 +134,7 @@ fn reply(context: &mut Context, text: &str) {
             turn,
             message: ChatMessage::assistant(text),
             stop_reason: None,
+            thinker: None,
         },
     )
     .expect("a reply where one is awaited");
@@ -147,6 +149,7 @@ fn call(context: &mut Context, result: &str) {
             turn,
             message: called(None),
             stop_reason: None,
+            thinker: None,
         },
     )
     .expect("a call where a reply is awaited");

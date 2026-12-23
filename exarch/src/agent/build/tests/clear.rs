@@ -462,7 +462,7 @@ fn a_clear_with_an_unanswered_tool_call_changes_nothing() {
     let mut seeded = seeded();
     let call = genai::chat::ChatMessage::assistant(vec![ral_call("pending", "pwd")]);
     let log = &mut seeded.agent.body.log;
-    log.append_assistant(call, None).unwrap();
+    log.append_assistant(call, None, None).unwrap();
     seeded.snapshot();
     seeded.assert_refuses_clear("waiting for 1 tool result");
     assert_eq!(BOOTS.get(), seeded.boots);

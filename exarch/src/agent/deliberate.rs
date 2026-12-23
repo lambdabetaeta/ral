@@ -97,7 +97,7 @@ impl Agent {
             .emit(Forensic::TurnStarted { turn, tuning, via })
             .map(drop)?;
         let messages = (self.body.log)
-            .render_messages(provider.binds_thinking())
+            .render_messages(provider)
             .map_err(Fault::Refused)?;
         recorder.transient(Transient::State(AgentState::AwaitingModel));
         let mut stream = Stream::default();
@@ -221,6 +221,7 @@ impl Agent {
         self.body.log.append_assistant(
             assistant_message,
             stop_reason.as_ref().map(|r| r.raw().to_string()),
+            Some(self.body.client.thinker()),
         )?;
         match (cut_short, tool_calls.is_empty()) {
             // The cut rides on whole, cause and all: the caller's own

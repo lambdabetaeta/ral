@@ -395,6 +395,7 @@ pub(crate) fn quiesce_rows(
                         "[EXARCH // Deliberation ended: replied to parent.]",
                     ),
                     stop_reason: Some("replied".into()),
+                    thinker: None,
                 }
                 .into(),
             ),

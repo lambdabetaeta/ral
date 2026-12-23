@@ -47,7 +47,7 @@ fn a_seed_never_owes_a_tool_result_and_its_turn_reads_back_from_its_origin() {
         .append_user("two".into(), None, Voice::Human, None)
         .unwrap();
     parent
-        .append_assistant(assistant_with_tool("call-1"), None)
+        .append_assistant(assistant_with_tool("call-1"), None, None)
         .unwrap();
     parent
         .evict(span(1, 2), None, EditAuthority::Model)
@@ -83,7 +83,7 @@ fn a_fork_drops_partial_batches_and_keeps_complete_results_in_order() {
     let (prompt, prompt_bytes) = (shown(&parent), parent.context().history_bytes());
     let batch = ["a", "c", "b"].map(tool_call).to_vec();
     parent
-        .append_assistant(ChatMessage::assistant(batch), None)
+        .append_assistant(ChatMessage::assistant(batch), None, None)
         .unwrap();
     complete_tool(&mut parent, "a", "result for a");
     let child = mnemon(&parent, AgentId::new(1));

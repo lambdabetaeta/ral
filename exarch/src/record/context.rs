@@ -32,6 +32,7 @@ pub use transcript::{GrepAnswer, GrepHit, TranscriptMessage, TranscriptPart, Tra
 
 use super::{AgentId, EditAuthority, Locus, Record, Recorded, Refusal, Role, Transcript, TurnKind};
 use crate::failure::ContextFailure;
+use crate::provider::Thinker;
 use genai::chat::{ChatMessage, ChatRole, ContentPart, ToolResponse};
 use ral_core::own::OwnDir;
 use render::eviction_label;
@@ -233,6 +234,13 @@ impl Turn {
             Body::Here { records, .. } => records,
             Body::Evicted { .. } | Body::Withdrawn { .. } => &[],
         }
+    }
+
+    fn thinker(&self) -> Option<&Thinker> {
+        let Transcript::AssistantMessage { thinker, .. } = self.records().first()?.value() else {
+            return None;
+        };
+        thinker.as_ref()
     }
 }
 

@@ -1253,7 +1253,7 @@ mod tests {
         for _ in 0..15 {
             log.append_user("earlier".into(), None, Voice::Human, None)
                 .unwrap();
-            log.append_assistant(ChatMessage::assistant("noted"), None)
+            log.append_assistant(ChatMessage::assistant("noted"), None, None)
                 .unwrap();
         }
         let label = "Reject duplicate flags in parse_options";
@@ -1268,7 +1268,7 @@ mod tests {
             ("review".into(), "reviewed"),
         ] {
             log.append_user(prompt, None, Voice::Human, None).unwrap();
-            log.append_assistant(ChatMessage::assistant(answer), None)
+            log.append_assistant(ChatMessage::assistant(answer), None, None)
                 .unwrap();
         }
         let note =

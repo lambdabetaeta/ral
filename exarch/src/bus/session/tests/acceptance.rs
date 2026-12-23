@@ -34,6 +34,7 @@ fn replay_refuses_invalid_call_sequences_as_foreign_without_touching_the_file() 
         turn: 2,
         message: ChatMessage::assistant(ids.iter().map(|id| tool_call(id)).collect::<Vec<_>>()),
         stop_reason: None,
+        thinker: None,
     };
     let dispatched = |id: &str| LocalTranscript::ToolDispatched { id: id.into() };
     let result = |id: &str| {
@@ -285,7 +286,7 @@ fn closing_a_helper_in_flight_patches_its_resident_call_without_a_result() {
         .append_user("do something".into(), None, Voice::Peer, None)
         .unwrap();
     child
-        .append_assistant(assistant_with_tool("in-flight"), None)
+        .append_assistant(assistant_with_tool("in-flight"), None, None)
         .unwrap();
     let dispatch = child
         .record_line(NonEmpty {
@@ -707,7 +708,7 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
             .unwrap();
     });
     live.log(root, |log| {
-        log.append_assistant(ChatMessage::assistant("answer"), None)
+        log.append_assistant(ChatMessage::assistant("answer"), None, None)
             .unwrap();
     });
     live.local(root, posted(LocalSender::Human { preface: None }));

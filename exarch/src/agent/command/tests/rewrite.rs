@@ -15,7 +15,7 @@ fn owe_a_tool_result(session: &mut Agent) {
     log.append_user("unfinished".into(), None, Voice::Human, None)
         .unwrap();
     let call = ChatMessage::assistant(vec![ral_call("owed", "pwd")]);
-    log.append_assistant(call, None).unwrap();
+    log.append_assistant(call, None, None).unwrap();
 }
 
 /// Returns /evict's single, unsynced take-and-outcome line.

@@ -60,7 +60,7 @@ pub use view::{Verdict, context_rows_card};
 pub use crate::app::RECORD;
 
 use crate::card::{Card, Change};
-use crate::provider::{ProviderError, Tuning, Usage, Via};
+use crate::provider::{ProviderError, Thinker, Tuning, Usage, Via};
 use genai::chat::ChatMessage;
 use ral_core::data::FOValue;
 use serde::{Deserialize, Serialize};
@@ -436,6 +436,8 @@ pub enum Transcript {
         turn: u64,
         message: ChatMessage,
         stop_reason: Option<String>,
+        /// `None` for a message of the harness's own.
+        thinker: Option<Thinker>,
     },
     /// The call about to enter `run_shell`.
     ToolDispatched {
@@ -750,6 +752,8 @@ pub enum LocalTranscript {
         #[serde(with = "message")]
         message: ChatMessage,
         stop_reason: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        thinker: Option<Thinker>,
     },
     ToolDispatched {
         id: String,
@@ -866,10 +870,12 @@ impl From<LocalTranscript> for Transcript {
                 turn,
                 message,
                 stop_reason,
+                thinker,
             } => Self::AssistantMessage {
                 turn,
                 message,
                 stop_reason,
+                thinker,
             },
             LocalTranscript::ToolDispatched { id } => Self::ToolDispatched { id },
             LocalTranscript::ToolResult(result) => Self::ToolResult(result),

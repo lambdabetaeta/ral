@@ -17,7 +17,7 @@ fn batch() -> AgentLog {
     let mut log = fresh_root();
     log.append_user("run the batch".into(), None, Voice::Human, None)
         .unwrap();
-    log.append_assistant(assistant_batch(), None).unwrap();
+    log.append_assistant(assistant_batch(), None, None).unwrap();
     log
 }
 

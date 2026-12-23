@@ -1,6 +1,7 @@
 //! A Claude's thoughts, before a server that checks them as Anthropic documents:
 //! each is signed over the system prompt, the tools, every earlier block and the
 //! thought before it, and a request that sends one behind anything else is a 400.
+//! Another maker's, which would be a 400 too, is seen by the count of those sent.
 
 use super::provider_stream::{Sse, end, event, start, thinking, tool_block};
 use super::*;
@@ -201,6 +202,25 @@ fn a_branch_sends_only_the_thoughts_it_had_itself() {
     say(&mut child, "two");
     say(&mut child, "three");
     assert_eq!(thoughts(&server.finish()), [0, 0, 1]);
+}
+
+#[test]
+fn a_thought_is_sent_to_who_can_read_it() {
+    let models = [
+        ("glm-6", 0),
+        ("claude-opus-5-6", 0),
+        ("claude-sonnet-5-6", 1),
+        ("glm-6", 1),
+        ("glm-6-air", 0),
+        ("claude-opus-5-6", 2),
+    ];
+    let server = claude([&[Think, Say("so")]; 6]);
+    let mut root = testkit::trunk(false);
+    for (model, _) in models {
+        set_provider(&mut root, server.model(model));
+        say(&mut root, model);
+    }
+    assert_eq!(thoughts(&server.finish()), models.map(|(_, sent)| sent));
 }
 
 #[test]

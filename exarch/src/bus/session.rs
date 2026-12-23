@@ -3,6 +3,7 @@
 use super::Emitter;
 use crate::failure::{ContextFailure, ContextOperation};
 use crate::provider::tools::RAL_TOOL;
+use crate::provider::{Provider, Thinker};
 use crate::record::context::{Context, Eviction, Span, checked_call_ids};
 #[cfg(test)]
 use crate::record::fold_transcripts;
@@ -165,25 +166,17 @@ impl AgentLog {
         &mut self.context
     }
 
-    /// Render the context for the next provider request, whose model
-    /// `binds_thinking` to its prefix or does not.
+    /// Render the context for the next request to `provider`.
     ///
     /// # Errors
     /// The session is not awaiting an assistant reply.
-    pub fn render_messages(
-        &self,
-        binds_thinking: bool,
-    ) -> Result<Vec<ChatMessage>, ContextFailure> {
+    pub fn render_messages(&self, provider: &Provider) -> Result<Vec<ChatMessage>, ContextFailure> {
         if !self.context.is_awaiting_assistant() {
             return Err(self
                 .context
                 .mutation_failure(ContextOperation::RenderRequest));
         }
-        Ok(if binds_thinking {
-            self.context.rendered_bound()
-        } else {
-            self.context.rendered()
-        })
+        Ok(self.context.rendered_for(provider))
     }
 
     pub(crate) fn prepare_inheritance(&self) -> (Inherited, InheritanceSeeds) {
@@ -274,6 +267,7 @@ impl AgentLog {
         &mut self,
         message: ChatMessage,
         stop_reason: Option<String>,
+        thinker: Option<Thinker>,
     ) -> Result<(), Uncommitted> {
         if !self.context.is_awaiting_assistant() {
             return Err(Uncommitted::Refused(
@@ -292,6 +286,7 @@ impl AgentLog {
             turn,
             message,
             stop_reason,
+            thinker,
         })
         .map_err(Uncommitted::from)
     }

@@ -3,38 +3,37 @@
 
 use super::table::Item;
 use super::{Context, Eviction, message_bytes, resident_messages};
-use crate::provider::keep_thoughts;
+use crate::provider::Provider;
 use genai::chat::ChatMessage;
 
 impl Context {
-    /// The provider-facing context: the frontier in id order, each eviction as
-    /// its one message and every resident turn as it lies.
+    /// What `provider` is sent: the frontier in id order, each eviction as its
+    /// one message and every resident turn as it lies, less the thoughts the
+    /// model does not take back. The record keeps those.
     ///
     /// A turn interrupted short of a reply renders whole too — it is the work
     /// the model did, and the next prompt following its last tool results is
     /// the interruption's own mark. Nothing is synthesised in its
     /// place: quiesce answers outstanding calls before the next request.
-    pub fn rendered(&self) -> Vec<ChatMessage> {
-        self.render(false)
-    }
-
-    /// [`Self::rendered`] for a model that refuses a thought behind any prefix
-    /// but its own: a turn whose prefix changed goes without. The record keeps it.
-    pub(crate) fn rendered_bound(&self) -> Vec<ChatMessage> {
-        self.render(true)
-    }
-
-    fn render(&self, bound: bool) -> Vec<ChatMessage> {
+    pub(crate) fn rendered_for(&self, provider: &Provider) -> Vec<ChatMessage> {
         let messages = |item: &Item<'_>| {
             let mut messages = item.messages();
-            if bound && matches!(item, Item::Turn(turn) if turn.moved) {
+            if let Item::Turn(turn) = item {
                 for message in &mut messages {
-                    keep_thoughts(message, 0);
+                    provider.screen(message, turn.thinker(), turn.moved);
                 }
             }
             messages
         };
         self.table.frontier().iter().flat_map(messages).collect()
+    }
+
+    /// The same, with every thought.
+    #[cfg(test)]
+    pub(crate) fn rendered(&self) -> Vec<ChatMessage> {
+        (self.table.frontier().iter())
+            .flat_map(Item::messages)
+            .collect()
     }
 
     /// Approximate context size in serialised bytes — the fallback eviction
