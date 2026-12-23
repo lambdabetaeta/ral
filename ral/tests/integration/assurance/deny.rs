@@ -3,13 +3,19 @@
 //! stored.  An absent deny follows names in Seatbelt and the launch snapshot
 //! in bwrap.  Each denial is paired with an admitted control.
 
-use crate::common::{self, Scratch, denied_by_grant, unallowed_by_grant};
-use ral_core::test_helper::confinement::{Confining, admitted};
+#[cfg(any(target_os = "linux", windows))]
+use crate::common::unallowed_by_grant;
+use crate::common::{self, Scratch, denied_by_grant};
+#[cfg(any(target_os = "linux", windows))]
+use ral_core::test_helper::confinement::Confining;
+use ral_core::test_helper::confinement::admitted;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use ral_core::test_helper::confinement::{Output, denied};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(any(target_os = "linux", windows))]
+use std::path::PathBuf;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::process::{Child, Stdio};
 
@@ -56,6 +62,7 @@ fn an_absent_deny_refuses_a_case_variant_create() {
 /// The allow-side pairs, in a case-sensitive `d` holding the distinct `Work` and
 /// `work`.  A deny on `Work` reaches `work` — the over-deny a deny accepts,
 /// so that it holds on every volume; an allow on `Work` does not.
+#[cfg(any(target_os = "linux", windows))]
 fn allow_side_pairs(proof: &Confining, d: &Path) {
     let (upper, lower) = (d.join("Work"), d.join("work"));
     std::fs::create_dir(&upper).unwrap();

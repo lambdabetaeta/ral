@@ -155,10 +155,13 @@ impl reqwest::dns::Resolve for FailingDns {
 /// reqwest and its sources say what failed and where.
 #[tokio::test]
 async fn a_transport_failure_is_transient_and_says_what_failed() {
-    let refused = {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        format!("http://{}/endpoint", listener.local_addr().unwrap())
-    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let unbound = listener.local_addr().unwrap();
+    drop(listener);
+    let refusal = std::net::TcpStream::connect(unbound)
+        .unwrap_err()
+        .to_string();
+    let refused = format!("http://{unbound}/endpoint");
     let connection = client().get(&refused).send().await.unwrap_err();
 
     let lost = reqwest::Client::builder()
@@ -176,7 +179,7 @@ async fn a_transport_failure_is_transient_and_says_what_failed() {
     let timeout = reply.unwrap().bytes().await.unwrap_err();
 
     for (error, url, what) in [
-        (connection, refused.as_str(), "Connection refused"),
+        (connection, refused.as_str(), refusal.as_str()),
         (lookup, url, "dns error"),
         (timeout, peer.url.as_str(), "timed out"),
     ] {

@@ -298,14 +298,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_connection_says_so() {
-        let unbound = {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            format!("http://{}", listener.local_addr().unwrap())
-        };
-        let why = fetch_json::<serde_json::Value>(client().get(unbound), None, Submission::Meter)
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let unbound = listener.local_addr().unwrap();
+        drop(listener);
+        let request = client().get(format!("http://{unbound}"));
+        let why = fetch_json::<serde_json::Value>(request, None, Submission::Meter)
             .await
             .unwrap_err();
-        assert!(why.contains("Connection refused"), "{why}");
+        let refusal = tokio::net::TcpStream::connect(unbound).await.unwrap_err();
+        assert!(why.contains(&refusal.to_string()), "{why}");
     }
 
     #[tokio::test]

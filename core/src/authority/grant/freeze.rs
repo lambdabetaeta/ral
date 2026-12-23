@@ -1014,7 +1014,7 @@ mod tests {
     /// the readers report or as the empty binding `HOME=` gives.
     #[test]
     fn a_home_relative_path_without_a_home_is_refused() {
-        with_vars_cleared(&crate::host::HOME_VARS, || {
+        with_vars_cleared(&["HOME", "USERPROFILE", "XDG_CONFIG_HOME"], || {
             for env in [EnvVars::new(), EnvVars::from_pairs([("HOME", "")]).unwrap()] {
                 let resolver = GrantResolver::at(env, cwd_at("/cwd"));
                 for path in [PathBase::Home.path("x"), xdg(XdgKind::Config, "git")] {

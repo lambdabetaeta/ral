@@ -221,30 +221,35 @@ mod lookup {
     }
 
     /// Each `PATH` candidate is walked once, the remembered hit included
-    /// where the grant refuses it and the search goes on.
+    /// where the grant refuses it and the search goes on. On Windows a
+    /// directory has one for the name as written and one per suffix.
     #[test]
     fn a_search_passes_refused_candidates_walking_each_once() {
-        for primed in [false, true] {
-            crate::path::forget_located_commands();
-            let (_tmp, dirs) = dirs(["absent", "refused", "admitted"]);
-            let name = plant(&dirs[1], "zzonce");
-            plant(&dirs[2], "zzonce");
-            let mut dynamic_env = under(exec(vec![dir_key(&dirs[2])], vec![]));
-            let path = set_path(&mut dynamic_env, &dirs);
-            if primed {
-                let first = path::locate(&name, Some(&path), Some(dynamic_env.cwd()));
-                assert_eq!(first, Some(dirs[1].join(&name)));
+        let suffixes = ".COM;.EXE;.BAT;.CMD";
+        let spellings = if cfg!(windows) { 5 } else { 1 };
+        crate::host::test_support::with_var("PATHEXT", Some(suffixes), || {
+            for primed in [false, true] {
+                crate::path::forget_located_commands();
+                let (_tmp, dirs) = dirs(["absent", "refused", "admitted"]);
+                let name = plant(&dirs[1], "zzonce");
+                plant(&dirs[2], "zzonce");
+                let mut dynamic_env = under(exec(vec![dir_key(&dirs[2])], vec![]));
+                let path = set_path(&mut dynamic_env, &dirs);
+                if primed {
+                    let first = path::locate(&name, Some(&path), Some(dynamic_env.cwd()));
+                    assert_eq!(first, Some(dirs[1].join(&name)));
+                }
+                let steps = crate::test_access::walk_steps;
+                let before = steps();
+                drop(Candidate::walk(dirs[2].join(&name)));
+                let each = steps() - before;
+                let before = steps();
+                let found = look_up(&bare(&name), &dynamic_env);
+                let candidates = 2 * spellings + 1;
+                assert_eq!(steps() - before, candidates * each, "primed={primed}");
+                assert_eq!(file_of(&found).0, dirs[2].join(&name));
             }
-            let steps = crate::test_access::walk_steps;
-            let before = steps();
-            for dir in &dirs {
-                drop(Candidate::walk(dir.join(&name)));
-            }
-            let once = steps() - before;
-            let found = look_up(&bare(&name), &dynamic_env);
-            assert_eq!(steps() - before, 2 * once, "primed={primed}");
-            assert_eq!(file_of(&found).0, dirs[2].join(&name));
-        }
+        });
     }
 
     #[cfg(unix)]

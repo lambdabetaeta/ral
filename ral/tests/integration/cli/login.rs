@@ -24,13 +24,15 @@ fn login(profile: &str, flags: &[&str], input: &str) -> Output {
 #[test]
 fn login_adopts_new_changed_and_removed_variables() {
     let out = login(
-        "export RAL_LOGIN_PROBE=from-profile PATH=/ral-probe/bin:$PATH SHLVL=9\nunset RAL_DROP_ME\n",
+        "export RAL_LOGIN_PROBE=from-profile RAL_GIVEN=$PATH PATH=/ral-probe/bin:$PATH SHLVL=9\n\
+         unset RAL_DROP_ME\n",
         &[],
-        "echo !{env}[RAL_LOGIN_PROBE] !{env}[PATH] !{env}[SHLVL] !{has !{env} RAL_DROP_ME}\n",
+        "echo !{env}[RAL_LOGIN_PROBE] $[!{env}[PATH] == \"/ral-probe/bin:!{env}[RAL_GIVEN]\"] \
+         !{env}[SHLVL] !{has !{env} RAL_DROP_ME}\n",
     );
     assert_eq!(out.status, 0, "{out:?}");
     // The profile's own shell does not count.
-    let line = "from-profile /ral-probe/bin:/usr/bin:/bin 8 false";
+    let line = "from-profile true 8 false";
     assert!(repl_printed(&out, line), "{out:?}");
 }
 
