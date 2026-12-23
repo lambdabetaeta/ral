@@ -35,15 +35,16 @@ fn pin_set_and_clear_round_trip_through_the_enquiries() {
         let syncs = recorder.sync_count();
         let none = tag("none", None);
         assert_eq!(d.ask(pin_read_req("tasks")).unwrap(), none);
-        d.ask(pin_set_req("tasks", "hi")).unwrap();
+        let tasks = vec!["tasks".to_string()].encode();
+        assert_eq!(d.ask(pin_set_req("tasks", "hi")).unwrap(), tasks);
         let card = pin_card("hi").encode();
         assert_eq!(
             d.ask(pin_read_req("tasks")).unwrap(),
             tag("some", Some(card))
         );
-        let keys = d.ask(Request::Pins(Pins::List)).unwrap();
-        assert_eq!(keys, vec!["tasks".to_string()].encode());
-        d.ask(pin_clear_req("tasks")).unwrap();
+        assert_eq!(d.ask(Request::Pins(Pins::List)).unwrap(), tasks);
+        let empty = Vec::<String>::new().encode();
+        assert_eq!(d.ask(pin_clear_req("tasks")).unwrap(), empty);
         assert_eq!(d.ask(pin_read_req("tasks")).unwrap(), none);
         let recorder = d.body.log.seam();
         let lines = commits(recorder);

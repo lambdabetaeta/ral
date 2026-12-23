@@ -28,7 +28,7 @@
 - `` `set [key: Str, body: Card] `` overwrites one slot with an ordinary [[map/exarch/cards|card]]; anything the transcript can show is pinnable with no apparatus.
 - `` `clear <key> `` empties a slot, a no-op when it is already empty.
 - `` `read <key> `` answers `` `some `` card or `` `none ``.
-- `` `list `` answers the occupied keys in key order.
+- `` `list `` answers the occupied keys in key order, as `` `set `` and `` `clear `` do once the slot is written.
 - The family is foreground-only: a call inside `spawn { … }` is an error. The register belongs to one agent, so a read-mutate-set cannot lose an update to another thread, and a sub-agent's register is its own.
 - Tasks and goals are not host concepts. `exarch-tasks` and `exarch-goal` are agent prelude over this one family. Every task mutator reads the `tasks` pin, decodes it against the kit's row shape, and writes the new rollup through one write point that clears the slot only when the list is empty. A card under `tasks` the kit's decoder does not recognise fails the next kit call with an error naming the expected shape.
 

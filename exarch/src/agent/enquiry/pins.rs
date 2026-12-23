@@ -9,6 +9,7 @@ use ral_core::error::Error;
 use super::{Dispatch, EnquiryAction, recording};
 
 impl Dispatch<'_> {
+    /// Set or empty a slot; the answer is the keys that stand after it.
     pub(super) fn apply_pin(&mut self, key: &str, card: Option<Card>) -> Result<FOValue, Error> {
         let act = if card.is_some() {
             EnquiryAction::Pin
@@ -21,7 +22,7 @@ impl Dispatch<'_> {
             .pin(key, card, rows.into_iter().collect())
             .map_err(|why| recording(&why))?;
         self.stood(act, Some(key), None);
-        Ok(FOValue::Unit)
+        self.pin_list()
     }
 
     pub(super) fn pin_read(&self, key: &str) -> Result<FOValue, Error> {

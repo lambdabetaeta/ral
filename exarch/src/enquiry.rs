@@ -47,11 +47,10 @@ impl Request {
         match self {
             Self::Agents(Agents::List) => is::<Vec<AgentInfo>>,
             Self::Agents(Agents::Read(_)) => is::<Deposit>,
-            Self::Pins(Pins::Set(_) | Pins::Clear(_)) => is::<()>,
             Self::Agents(_) => is::<Summary>,
             Self::Schedules(_) => is::<Vec<ScheduleInfo>>,
             Self::Pins(Pins::Read(_)) => is::<Option<Card>>,
-            Self::Pins(Pins::List) => is::<Vec<String>>,
+            Self::Pins(_) => is::<Vec<String>>,
             Self::Context(_) => is::<Survey>,
             Self::Transcript(Transcript::Index) => is::<Vec<Indexed>>,
             Self::Transcript(Transcript::Read(_)) => is::<Vec<Material>>,
@@ -1091,7 +1090,10 @@ mod tests {
                 summary.encode(),
             ),
             (Request::Schedules(Schedules::List), vec![schedule].encode()),
-            (Request::Pins(Pins::Clear(text("k"))), FOValue::Unit),
+            (
+                Request::Pins(Pins::Clear(text("k"))),
+                vec![text("k")].encode(),
+            ),
             (Request::Pins(Pins::Read(text("k"))), tag("none", None)),
             (
                 Request::Pins(Pins::Read(text("k"))),
