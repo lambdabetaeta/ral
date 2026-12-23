@@ -1,7 +1,7 @@
 //! Byte output for a pipeline stage.
 
-use super::Streams;
 use super::edge::Edge;
+use super::{Streams, blocking};
 use crate::data::datum::{Datum, exact_keys, field, record_map};
 use crate::data::{Bytes, FOValue};
 use crate::fact::{Count, DecodeCause, DecodeFailure};
@@ -235,11 +235,11 @@ fn try_chunk(w: &os_pipe::PipeWriter, bytes: &[u8]) -> io::Result<Option<usize>>
 #[cfg(windows)]
 const PIPE_CHUNK: usize = 4096;
 
-/// Write one chunk, blocking until it lands; an `interrupt` aborts it as an
+/// Write one chunk, blocking until it lands; an interrupt aborts it as an
 /// error [`aborted`](super::aborted) recognises.
 #[cfg(windows)]
 fn try_chunk(w: &os_pipe::PipeWriter, bytes: &[u8]) -> io::Result<Option<usize>> {
-    (&*w).write(&bytes[..bytes.len().min(PIPE_CHUNK)]).map(Some)
+    blocking(|| (&*w).write(&bytes[..bytes.len().min(PIPE_CHUNK)])).map(Some)
 }
 
 impl Sink {
@@ -287,9 +287,9 @@ impl Sink {
     /// `Tee`.
     pub(crate) fn write_under(&mut self, scope: &Scope, bytes: &[u8]) -> Result<(), WriteFault> {
         match self {
-            Self::Stdout => Ok(io::stdout().write_all(bytes)?),
-            Self::Stderr => Ok(io::stderr().write_all(bytes)?),
-            Self::File(f) => Ok((&**f).write_all(bytes)?),
+            Self::Stdout => Ok(blocking(|| io::stdout().write_all(bytes))?),
+            Self::Stderr => Ok(blocking(|| io::stderr().write_all(bytes))?),
+            Self::File(f) => Ok(blocking(|| (&**f).write_all(bytes))?),
             Self::Buffer(b) => {
                 b.append(bytes);
                 Ok(())
@@ -333,8 +333,8 @@ impl Sink {
     /// [`Sink::flush_pending`] at EOF.
     pub(crate) fn flush(&mut self) -> io::Result<()> {
         match self {
-            Self::Stdout => io::stdout().flush(),
-            Self::Stderr => io::stderr().flush(),
+            Self::Stdout => blocking(|| io::stdout().flush()),
+            Self::Stderr => blocking(|| io::stderr().flush()),
             Self::File(f) => (&**f).flush(),
             Self::Tee(a, b) => {
                 a.flush()?;
@@ -737,12 +737,15 @@ mod tests {
         (&*writer).write_all(&[0; 1024]).expect("a prefix's worth");
         edge.mark_dead();
         let (send, receive) = std::sync::mpsc::channel();
+        let interrupter = crate::io::Interrupter::default();
+        let adopted = interrupter.clone();
         let worker = std::thread::spawn(move || {
+            adopted.adopt();
             send.send(sink.write_under(&scope, &[1; 4096])).unwrap();
         });
         std::thread::sleep(Duration::from_millis(50));
         let verdict = loop {
-            crate::io::interrupt(&worker);
+            interrupter.interrupt(&worker);
             if let Ok(verdict) = receive.recv_timeout(Duration::from_millis(50)) {
                 break verdict;
             }

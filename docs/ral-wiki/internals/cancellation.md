@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 33c4f3a28
+verified_at_commit: 82648dbdc
 verified_at_date: 2026-12-23
 anchors: [Scope::poll, ScopeNode::cancel, SessionScope, CancelCause, POLL_SLICE, Shell::shield, final_poll, signal_before_kill, WaitOutcome::cancelled_by, FirstFailure::bind_root, Run::exit_root, Run::exit_run]
 ---
@@ -85,6 +85,7 @@ Returning a value is not a poll boundary: delivering a returned value to a frame
 - The slice is a sampling period, not a bound: the latency to a stop is the slice plus the step in progress plus the scheduler.
 - **Teardown waits read no scope**, since the waiter's own may be what was cancelled. `wait_ended(deadline, ended)` re-reads a witness at each ending and each slice: a worker group and `race`'s losers wait on published handles; the registry's `cancel_all` waits on live-thread tickets, which outlive the handle's publish.
 - On Windows a pipe cannot be waited on with a timeout, so cancellation interrupts blocked thread stages and ordinary drain joins can interrupt blocked pumps (`CancelSynchronousIo`). An aborted read took nothing and a retry rechecks control; an aborted write may have delivered an unknown prefix, so it is never retried: under the scope's cause it is that stop, under a shield an error naming the unknown delivery. A blocked scoped read, `ask`'s terminal read included, needs an interrupt to see a stop.
+- **A thread and its interrupts take turns.** `CancelSynchronousIo` does not return while its thread has a synchronous request in flight, and one issued after the call began, on any handle, holds it as well as the one it found, whether that was aborted or completed by itself. A thread that blocks again at once would so trap its canceller inside the call, and no further interrupt, cause or deadline would be seen. So an `Interrupter` holds a lock over its call, and the thread that adopted it passes that lock before each call that may block (`blocking`): scoped reads, drain reads and sink writes. The canceller is then held only by a request made outside `blocking`, such as a file operation, and only until that one ends.
 
 A computation that reaches neither a step nor a slice, a tight Rust loop inside one builtin or a host wait outside the sliced rule (a stopped tty, an inherited terminal stdin, a file read), is not interruptible by this path: the contract is cooperative.
 

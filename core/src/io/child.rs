@@ -203,7 +203,15 @@ impl PendingDrain {
         #[cfg(target_os = "linux")]
         let run = move || self.run_linux(scope, listener, requests);
         #[cfg(windows)]
-        let run = move || self.run_windows(&scope, &listener);
+        let interrupter = super::Interrupter::default();
+        #[cfg(windows)]
+        let run = {
+            let adopted = interrupter.clone();
+            move || {
+                adopted.adopt();
+                self.run_windows(&scope, &listener)
+            }
+        };
         #[cfg(all(unix, not(target_os = "linux")))]
         let run = move || {
             let Self { reader, mut sink } = self;
@@ -231,6 +239,8 @@ impl PendingDrain {
             disposition,
             #[cfg(windows)]
             cut,
+            #[cfg(windows)]
+            interrupter,
         })
     }
 
@@ -330,7 +340,7 @@ impl PendingDrain {
 fn read_chunk(reader: &mut impl Read, buf: &mut [u8]) -> io::Result<Option<usize>> {
     #[cfg(test)]
     tests::checkpoint(tests::Point::BeforeRead)?;
-    let result = reader.read(buf);
+    let result = super::blocking(|| reader.read(buf));
     #[cfg(test)]
     tests::checkpoint(tests::Point::AfterRead)?;
     match result {
@@ -504,6 +514,8 @@ struct DrainThread {
     wake: os_pipe::PipeWriter,
     #[cfg(windows)]
     cut: Arc<ReadCut>,
+    #[cfg(windows)]
+    interrupter: super::Interrupter,
 }
 
 impl DrainThread {
@@ -542,6 +554,11 @@ impl DrainThread {
     }
 
     #[cfg(windows)]
+    fn interrupt(&self) {
+        self.interrupter.interrupt(&self.thread);
+    }
+
+    #[cfg(windows)]
     fn interrupt_read(&self) {
         let window = match self.cut.in_read_window.try_lock() {
             Ok(window) => window,
@@ -549,7 +566,7 @@ impl DrainThread {
             Err(TryLockError::WouldBlock) => return,
         };
         if *window {
-            super::interrupt(&self.thread);
+            self.interrupt();
         }
     }
 }
@@ -574,9 +591,7 @@ impl Drains {
                         kill();
                     }
                     #[cfg(windows)]
-                    self.0
-                        .iter()
-                        .for_each(|drain| super::interrupt(&drain.thread));
+                    self.0.iter().for_each(DrainThread::interrupt);
                 }
             }
         }

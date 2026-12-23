@@ -16,6 +16,8 @@ use std::sync::Arc;
 /// The parent's handle onto a running stage thread.
 pub(super) struct ThreadStage {
     join: Option<std::thread::JoinHandle<()>>,
+    #[cfg(windows)]
+    interrupter: crate::io::Interrupter,
     home: ScopeNode,
 }
 
@@ -36,12 +38,11 @@ impl ThreadStage {
         self.home.is_cancelled()
     }
 
-    /// `CancelSynchronousIo` affects pending I/O; new or retried requests
-    /// require another interrupt.
+    /// Aborts only the call in flight: a new or retried one needs another.
     #[cfg(windows)]
     pub(super) fn interrupt(&self) {
         if let Some(join) = &self.join {
-            crate::io::interrupt(join);
+            self.interrupter.interrupt(join);
         }
     }
 
@@ -59,6 +60,8 @@ impl ThreadStage {
         (
             Self {
                 join: None,
+                #[cfg(windows)]
+                interrupter: crate::io::Interrupter::default(),
                 home: node,
             },
             view,
@@ -121,10 +124,16 @@ pub(super) fn launch_thread_stage(
     let env = pipeline.env.clone();
     let eval = pipeline.eval;
     let comp = Arc::clone(stage);
+    #[cfg(windows)]
+    let interrupter = crate::io::Interrupter::default();
+    #[cfg(windows)]
+    let adopted = interrupter.clone();
 
     let join = pipeline
         .shell
         .spawn_stage(mooring, io, membership, move |mooring, child| {
+            #[cfg(windows)]
+            adopted.adopt();
             // Arm after spawn so a failed launch cannot report an unregistered stage.
             let settle = SettleOnDrop::new(slot);
             child.local.audit.install_active_policy(policy);
@@ -141,12 +150,16 @@ pub(super) fn launch_thread_stage(
     Ok((
         ThreadStage {
             join: Some(join),
+            #[cfg(windows)]
+            interrupter,
             home: node,
         },
         held,
     ))
 }
 
+/// A shielded read is issued again as soon as it is aborted, so every slice of
+/// the grace needs its own interrupt, and the read's stop needs one more.
 #[cfg(all(test, windows))]
 #[test]
 fn a_locally_struck_stage_is_interrupted_without_a_sentinel() {
@@ -154,55 +167,33 @@ fn a_locally_struck_stage_is_interrupted_without_a_sentinel() {
     use super::stage::{StageHandle, StageKind};
     use crate::shell::runtime::{End, Value};
     use std::io::Read as _;
-    use std::sync::mpsc::RecvTimeoutError;
 
     crate::isolated!(
         a_locally_struck_stage_is_interrupted_without_a_sentinel,
         || {
-            // What each wait below is for, in order: the helper's own deadline
-            // then shows the one that did not end.
-            const STEPS: [&str; 5] = [
-                "the stage thread to reach its first read",
-                "an interrupt to abort the first read",
-                "another interrupt to abort the second read",
-                "the collector to join the stage",
-                "the collector to fold",
-            ];
-            let (step, steps) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let patience = std::time::Duration::from_secs(5);
-                let late = (STEPS.iter())
-                    .find(|_| steps.recv_timeout(patience) == Err(RecvTimeoutError::Timeout));
-                if let Some(late) = late {
-                    eprintln!("still waiting after {patience:?} for {late}");
-                }
-            });
-
             let home = SessionScope::default().child();
-            let (mut idle, _keep_open) = crate::process::cloexec_pipe().unwrap();
+            let (idle, _keep_open) = crate::process::cloexec_pipe().unwrap();
+            let shielded = home.shielded(20 * POLL_SLICE);
+            let mut idle = crate::io::SourceReader::pipe(idle).interruptible(shielded.clone());
             let (mut collect, tx) = CollectState::for_step_test();
             let slot = Slot { ix: 0, tx };
             let returned = SettleOnDrop::new(slot.clone());
-            let scope = Scope::clone(&home);
-            let read = step.clone();
+            let interrupter = crate::io::Interrupter::default();
+            let adopted = interrupter.clone();
             let join = std::thread::spawn(move || {
-                read.send(()).unwrap();
-                // A retried synchronous request requires another interrupt.
-                for _ in 0..2 {
-                    let err = idle
-                        .read(&mut [0])
-                        .expect_err("the idle read must be interrupted");
-                    assert!(crate::io::aborted(&err), "unexpected read failure: {err}");
-                    read.send(()).unwrap();
-                }
+                adopted.adopt();
+                idle.read(&mut [0])
+                    .expect_err("only its stop ends an idle read");
+                let end = shielded.poll().map(|()| Value::UNIT).map_err(Into::into);
                 returned.send(StageObservation {
-                    end: End::settled(scope.poll().map(|()| Value::UNIT).map_err(Into::into)),
+                    end: End::settled(end),
                     audit: Vec::new(),
                 });
             });
             collect.push(StageHandle::new(
                 StageKind::Thread(ThreadStage {
                     join: Some(join),
+                    interrupter,
                     home: home.clone(),
                 }),
                 None,
@@ -220,11 +211,9 @@ fn a_locally_struck_stage_is_interrupted_without_a_sentinel() {
             sink.write_under(&home, b"x").expect_err("dead edge");
             assert_eq!(home.cause(), Some(CancelCause::ReaderGone));
             collect.drive();
-            step.send(()).unwrap();
             collect
                 .fold(&Mooring::adrift(), &mut crate::test_helper::core_shell())
                 .expect("the collector forgives the stage's own stop");
-            step.send(()).unwrap();
         }
     );
 }

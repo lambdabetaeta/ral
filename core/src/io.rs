@@ -13,11 +13,11 @@ mod streams;
 pub mod terminal;
 pub use bounded::read_bounded;
 pub(crate) use edge::Edge;
-pub(crate) use poll::pending_bytes;
 #[cfg(unix)]
 pub(crate) use poll::poll_slice;
 #[cfg(windows)]
-pub(crate) use poll::{aborted, interrupt};
+pub(crate) use poll::{Interrupter, aborted};
+pub(crate) use poll::{blocking, pending_bytes};
 pub use regime::{RunIo, RunStdin};
 pub use sink::{ByteBuffer, Captured, CapturedBytes, LineFn, Retained, Sink, without_terminator};
 pub(crate) use sink::{SINK_BUFFER_CAP, WriteFault, new_buffer, tee_with_buffer};

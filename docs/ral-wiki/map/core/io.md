@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 0f7c9ac08
+generated_at_commit: 82648dbdc
 generated_at_date: 2026-12-23
 covers_paths: [core/src/io/, core/src/io.rs]
 ---
@@ -15,7 +15,7 @@ covers_paths: [core/src/io/, core/src/io.rs]
 - `sink.rs` — `Sink`, byte output and destination identity; `Sink::Pipe` carries the writing stage's `ScopeNode` for `write_sliced`. `ByteBuffer` keeps a capped prefix plus the total of its stream, `Sink::lose` adding what was lost before it arrived, and `Retained` is whole iff they agree ([[design/capture|capture]]); on the wire it is that prefix in base64 and the total ([[map/core/transport|transport]]).
 - `edge.rs` — `Edge`, which marks an interior pipe's reader as finished, shared by its writer and the collector ([[decisions/260905_the-cut-is-at-the-write|the-cut-is-at-the-write]]).
 - `child.rs` — `Connection` binds child descriptors; `PendingDrains` owns readers before threads start. `Drains` exposes `join_under`, `finish_cut` and Linux `hand_off` ([[internals/output-capture-and-detachment|output capture and detachment]]).
-- `poll.rs` — `pending_bytes`, the shared unread-pipe probe; Unix `poll_slice` and Windows `interrupt` and `aborted` support scoped waits ([[internals/cancellation|cancellation]]).
+- `poll.rs` — `pending_bytes`, the shared unread-pipe probe; Unix `poll_slice` and Windows `Interrupter` and `aborted` support scoped waits, and `blocking` makes a call that may block wait for the interrupt under way ([[internals/cancellation|cancellation]]).
 - `regime.rs` — `RunIo` and `RunStdin`, what a run asks of its streams.
 - `bounded.rs` — `read_bounded`, a read that refuses a stream over a limit.
 - `terminal.rs`, `terminal/stderr.rs` — `TerminalState`, capabilities probed at start (isatty, colour, hyperlinks, mode) and installed by the frontend, plus `TerminalState::record` and `TerminalState::scheme` (`TERMINAL_FIELDS`) owning the 18-field `TERMINAL` host record; `ControllingTerminal`, the terminal opened by name for the lease; `stdin_is_terminal`, the one stdin probe; `cmd_error` and `shell_warning`, stderr lines below the renderer ([[map/core/diagnostics|diagnostics]]).

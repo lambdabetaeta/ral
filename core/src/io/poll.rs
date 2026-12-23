@@ -10,6 +10,12 @@ use {
     std::os::fd::AsFd,
     std::time::Instant,
 };
+#[cfg(windows)]
+use {
+    crate::sync::LockExt as _,
+    std::cell::OnceCell,
+    std::sync::{Arc, Mutex},
+};
 
 /// Count unread pipe bytes, including those queued after the last writer closed.
 #[cfg(unix)]
@@ -66,16 +72,54 @@ pub(crate) fn poll_slice(fd: impl AsFd, events: PollFlags) -> io::Result<Option<
     }
 }
 
-/// Abort the synchronous I/O `thread` has in flight, once: a call issued
-/// after this lands needs the next.
 #[cfg(windows)]
-pub(crate) fn interrupt<T>(thread: &std::thread::JoinHandle<T>) {
-    use std::os::windows::io::AsRawHandle;
-    // SAFETY: a `JoinHandle` keeps its thread's handle open for its own life.
-    unsafe { windows_sys::Win32::System::IO::CancelSynchronousIo(thread.as_raw_handle().cast()) };
+thread_local! {
+    /// Held by this thread's [`Interrupter`] over each of its interrupts.
+    static INTERRUPTING: OnceCell<Arc<Mutex<()>>> = const { OnceCell::new() };
 }
 
-/// Whether [`interrupt`] aborted the call. An aborted pipe read consumes no
+/// Aborts one thread's blocking calls, in turn with their issue.
+///
+/// `CancelSynchronousIo` does not return while its thread has a request in
+/// flight, even one issued after the call began. So [`blocking`] issues none
+/// until the interrupt under way has returned.
+#[cfg(windows)]
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Interrupter(Arc<Mutex<()>>);
+
+#[cfg(windows)]
+impl Interrupter {
+    /// Make the calling thread the one this interrupts, before it blocks.
+    pub(crate) fn adopt(self) {
+        INTERRUPTING
+            .with(|mine| mine.set(self.0))
+            .expect("a thread has one interrupter");
+    }
+
+    /// Abort the synchronous I/O `thread`, which adopted this, has in flight,
+    /// once: a call issued after this returns needs the next.
+    pub(crate) fn interrupt<T>(&self, thread: &std::thread::JoinHandle<T>) {
+        use std::os::windows::io::AsRawHandle;
+        let _under_way = self.0.lock_ignore_poison();
+        // SAFETY: a `JoinHandle` keeps its thread's handle open for its own life.
+        unsafe {
+            windows_sys::Win32::System::IO::CancelSynchronousIo(thread.as_raw_handle().cast())
+        };
+    }
+}
+
+/// Make one call that may block, once no interrupt of this thread is under way.
+pub(crate) fn blocking<T>(call: impl FnOnce() -> T) -> T {
+    #[cfg(windows)]
+    INTERRUPTING.with(|mine| {
+        if let Some(under_way) = mine.get() {
+            drop(under_way.lock_ignore_poison());
+        }
+    });
+    call()
+}
+
+/// Whether an [`Interrupter`] aborted the call. An aborted pipe read consumes no
 /// bytes; an aborted write may have delivered an unreported prefix.
 #[cfg(windows)]
 pub(crate) fn aborted(e: &io::Error) -> bool {
@@ -100,6 +144,32 @@ mod pending_tests {
         assert_eq!(pending_bytes(&reader).expect("count at EOF"), 0);
         assert_eq!(reader.read(&mut [0]).expect("read at EOF"), 0);
     }
+}
+
+/// Unordered, the interrupts lose this within a hundred reads.
+#[cfg(all(test, windows))]
+#[test]
+fn a_thread_that_reads_again_at_once_is_interrupted_each_time() {
+    use std::io::Read as _;
+    crate::isolated!(
+        a_thread_that_reads_again_at_once_is_interrupted_each_time,
+        || {
+            let (mut idle, _keep_open) = crate::process::cloexec_pipe().expect("a pipe");
+            let interrupter = Interrupter::default();
+            let adopted = interrupter.clone();
+            let reader = std::thread::spawn(move || {
+                adopted.adopt();
+                for _ in 0..10_000 {
+                    let error = blocking(|| idle.read(&mut [0])).expect_err("the pipe is idle");
+                    assert!(aborted(&error), "unexpected read failure: {error}");
+                }
+            });
+            while !reader.is_finished() {
+                interrupter.interrupt(&reader);
+            }
+            reader.join().expect("every read was aborted");
+        }
+    );
 }
 
 #[cfg(all(test, unix))]

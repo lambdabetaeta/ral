@@ -138,10 +138,10 @@ fn try_read(fd: &mut File, buf: &mut [u8]) -> io::Result<Option<usize>> {
     }
 }
 
-/// Read; `None` if an `interrupt` aborted the `ReadFile`, which took nothing.
+/// Read; `None` if an interrupt aborted the `ReadFile`, which took nothing.
 #[cfg(windows)]
 fn try_read(fd: &mut File, buf: &mut [u8]) -> io::Result<Option<usize>> {
-    match fd.read(buf) {
+    match super::blocking(|| fd.read(buf)) {
         Err(e) if super::aborted(&e) => Ok(None),
         r => r.map(Some),
     }
