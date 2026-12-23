@@ -379,20 +379,21 @@ fn prepare_provider(c: &cli::Cli, state_dir: Option<&OwnDir>) -> Result<Prepared
     if let Some(rung) = c.effort.as_deref() {
         tuning.effort = provider::effort_by_label(rung)?;
     }
+    let admit = provider::unrecorded();
     let opening = opening(
         c.provider.as_deref(),
         c.model.as_deref(),
         c.via.as_ref(),
         saved.as_ref(),
         &available,
-        |account| provider::models::listing_of(&holdings.catalog, &account.id),
+        |account| provider::models::listing_of(&holdings.catalog, &account.id, &admit),
     )?;
     let roles = provider::roles::bindings(
         &c.role,
         &c.role_provider,
         &c.role_via,
         &available,
-        |account| provider::models::listing_of(&holdings.catalog, &account.id),
+        |account| provider::models::listing_of(&holdings.catalog, &account.id, &admit),
     )?;
     Ok(PreparedProvider {
         holdings,
@@ -814,7 +815,8 @@ fn open(
     bureau: &Bureau,
     max_tokens: Option<u32>,
 ) -> Result<(Arc<provider::Provider>, Option<tui::TerminalGuard>), String> {
-    let build = |choice: &Choice| bureau.build(choice, tuning, max_tokens);
+    let admit = provider::unrecorded();
+    let build = |choice: &Choice| bureau.build(choice, tuning, max_tokens, &admit);
     let choose = |among, why: Option<String>| {
         if mode.is_headless() {
             return Err(format!(
@@ -825,7 +827,7 @@ fn open(
         let mut screen = tui::TerminalGuard::picker()
             .map_err(|e| format!("could not open model picker: {e}"))?;
         let pick = tui::choose(&mut screen, bureau, among, tuning, why)?;
-        let provider = bureau.build(&pick.choice, &pick.tuning, max_tokens)?;
+        let provider = bureau.build(&pick.choice, &pick.tuning, max_tokens, &admit)?;
         Ok((provider, Some(screen)))
     };
     match opening {

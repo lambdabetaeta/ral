@@ -231,6 +231,7 @@ impl Conversation {
             },
             &tuning,
             None,
+            &provider::unrecorded(),
         )?;
 
         let config = LaunchConfig {

@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 139a3fa9b
+generated_at_commit: 9d8a2a017
 generated_at_date: 2026-12-23
 covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.rs]
 ---
@@ -10,8 +10,8 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 
 ## Facade
 
-- `provider.rs`: `Provider`, `Backend`, `Selected`, `Admission` and `Submission`, shared by the attempt loop, credential refresh, catalog and meters; `fetch_json`, the request of the catalog and meters, admitted immediately before its send, and `json_body`, the status check and decode it shares with sign-in (pricing and the OAuth flows send their own requests); `admit_login` and `credential_files`.
-- `bureau.rs`: `Bureau::{build, build_admitted}` mint providers from a `Choice` and `Bureau::reopen` rebuilds a recorded `Selected`, offline; `Holdings` bundles the credential store, model catalog and `Rations`, and `Holdings::change` edits the store.
+- `provider.rs`: `Provider`, `Backend`, `Selected`, `Admission` and `Submission` (the model's own request, or an errand; `unrecorded` admits a request made for no agent), shared by the attempt loop, credential refresh, catalog and meters; `fetch_json`, the request of the catalog and meters, admitted immediately before its send, and `json_body`, the status check and decode it shares with sign-in (pricing and the OAuth flows send their own requests); `admit_login` and `credential_files`.
+- `bureau.rs`: `Bureau::build` mints providers from a `Choice` and `Bureau::reopen` rebuilds a recorded `Selected`, offline; `Holdings` bundles the credential store, model catalog and `Rations`, and `Holdings::change` edits the store.
 - `scripted.rs`: `Script`, canned replies for `Backend::Scripted`.
 
 ## Identity and credentials

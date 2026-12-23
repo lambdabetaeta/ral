@@ -20,7 +20,9 @@ use ral_core::sync::LockExt;
 use super::allowance::{LiveMeters, Survey};
 use super::credential::{Credential, CredentialStore, Roster};
 use super::identity::{self, Auth, scripted_service};
-use super::models::{Listed, LiveSource, ModelCatalog, ProviderEndpoint, listing_with};
+use super::models::{
+    Listed, LiveSource, ModelCatalog, ModelSource as _, ProviderEndpoint, listing_of,
+};
 use super::pricing::ModelCaps;
 use super::{
     Account, Admission, Backend, Pool, Provider, Rations, Selected, Tuning, Via, accounts, oauth,
@@ -66,7 +68,7 @@ impl Holdings {
     fn endpoints_of(
         &self,
         model: &str,
-        admission: Option<&Admission>,
+        admit: &Admission,
     ) -> Result<Vec<ProviderEndpoint>, String> {
         let source = {
             let catalog = self.catalog.lock_ignore_poison();
@@ -75,7 +77,7 @@ impl Holdings {
             }
             catalog.source().clone()
         };
-        let fetched = source.endpoints_admitted(model, admission)?;
+        let fetched = source.endpoints(model, admit)?;
         self.catalog
             .lock_ignore_poison()
             .record_endpoints(model, fetched.clone());
@@ -335,18 +337,53 @@ impl Bureau {
         choice: &Choice,
         tuning: &Tuning,
         max_tokens: Option<u32>,
-    ) -> Result<Arc<Provider>, String> {
-        self.build_with(choice, tuning, max_tokens, None)
-    }
-
-    pub(crate) fn build_admitted(
-        &self,
-        choice: &Choice,
-        tuning: &Tuning,
-        max_tokens: Option<u32>,
         admit: &Admission,
     ) -> Result<Arc<Provider>, String> {
-        self.build_with(choice, tuning, max_tokens, Some(admit))
+        let Choice {
+            account,
+            model,
+            via,
+        } = choice;
+        let (engine, holdings) = match self {
+            Self::Live { engine, holdings } => (engine, holdings),
+            Self::Scripted(scripts) => {
+                let script = next_script(scripts, model)?;
+                let label = identity::label(account, &[]);
+                let caps = ModelCaps::default();
+                return Ok(Arc::new(Provider::build(
+                    Backend::Scripted(script),
+                    account,
+                    selection(choice, label, None, &caps, tuning, max_tokens),
+                )));
+            }
+        };
+        // Locked only long enough to clone the roster out; the reads the meter
+        // later runs have the lock long released.
+        let roster = holdings.store.lock_ignore_poison().roster();
+        let label = roster.label(account);
+        let credential = roster
+            .credential(&account.id)
+            .cloned()
+            .ok_or_else(|| format!("{label} has no resolved credential"))?;
+        let listing = listing_of(&holdings.catalog, &account.id, admit)
+            .map_err(|why| format!("{label} could not list its models: {why}"))?;
+        let listed = window_of(&listing, model, &label, pricing::context_window)?;
+        let context_window = match via {
+            None => listed,
+            Some(via) => window_via(account, &label, model, via, listed, || {
+                holdings.endpoints_of(model, admit)
+            })?,
+        };
+        let caps = pricing::caps_or_default(model);
+        let selected = selection(choice, label, context_window, &caps, tuning, max_tokens);
+        Ok(live(
+            engine,
+            &holdings.rations,
+            roster,
+            account,
+            credential,
+            selected,
+        ))
     }
 
     /// Rebuild the provider `saved` records, exactly as recorded: no listing
@@ -378,62 +415,6 @@ impl Bureau {
                 saved.clone(),
             ))),
         }
-    }
-
-    fn build_with(
-        &self,
-        choice: &Choice,
-        tuning: &Tuning,
-        max_tokens: Option<u32>,
-        admission: Option<&Admission>,
-    ) -> Result<Arc<Provider>, String> {
-        let Choice {
-            account,
-            model,
-            via,
-        } = choice;
-        let (engine, holdings) = match self {
-            Self::Live { engine, holdings } => (engine, holdings),
-            Self::Scripted(scripts) => {
-                let script = next_script(scripts, model)?;
-                let label = identity::label(account, &[]);
-                let caps = ModelCaps::default();
-                return Ok(Arc::new(Provider::build(
-                    Backend::Scripted(script),
-                    account,
-                    selection(choice, label, None, &caps, tuning, max_tokens),
-                )));
-            }
-        };
-        // Locked only long enough to clone the roster out; the reads the meter
-        // later runs have the lock long released.
-        let roster = holdings.store.lock_ignore_poison().roster();
-        let label = roster.label(account);
-        let credential = roster
-            .credential(&account.id)
-            .cloned()
-            .ok_or_else(|| format!("{label} has no resolved credential"))?;
-        let listing = listing_with(&holdings.catalog, &account.id, |source, id| {
-            source.list_admitted(id, admission)
-        })
-        .map_err(|why| format!("{label} could not list its models: {why}"))?;
-        let listed = window_of(&listing, model, &label, pricing::context_window)?;
-        let context_window = match via {
-            None => listed,
-            Some(via) => window_via(account, &label, model, via, listed, || {
-                holdings.endpoints_of(model, admission)
-            })?,
-        };
-        let caps = pricing::caps_or_default(model);
-        let selected = selection(choice, label, context_window, &caps, tuning, max_tokens);
-        Ok(live(
-            engine,
-            &holdings.rations,
-            roster,
-            account,
-            credential,
-            selected,
-        ))
     }
 
     /// Admit a freshly committed login, returning who it now is and what it

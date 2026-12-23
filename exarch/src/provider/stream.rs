@@ -1,5 +1,6 @@
 //! Streaming turns and partial-response projection.
 
+use super::allowance::MeterSource as _;
 use super::error::{CancelSite, CutShort};
 use super::request::{Request, complete_options};
 use super::retry::{Attempt, retry_with_backoff, wait_for_cancel};
@@ -145,7 +146,7 @@ impl Provider {
                         let account = self.account.clone();
                         let admit = Arc::clone(admit);
                         rations.meter(&self.account, move || {
-                            source.read_admitted(&account, Some(&admit))
+                            source.read(&account, &admit)
                         });
                     }
                     let mut response = tokio::select! {

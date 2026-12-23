@@ -4,7 +4,7 @@ use crate::agent::{Admission, Agent, TestLaunch};
 use crate::bus::{Command, Next, Read, Rewrite, commits_after};
 use crate::port::Signal;
 use crate::provider::scripted::Script;
-use crate::provider::{Account, Bureau, Choice, Login, Pick, Tuning, Via};
+use crate::provider::{Account, Bureau, Choice, Login, Pick, Tuning, Via, unrecorded};
 use crate::record::{
     Commit, Control, Cursor, Forensic, PostId, RECORD, Record, Transcript, Transient,
 };
@@ -256,7 +256,7 @@ fn switching_from_a_shared_plan_records_the_launch_cap_not_the_old_clients_cap()
         via: None,
     };
     let old = Bureau::scripted([Script::new()])
-        .build(&plan, &Tuning::default(), Some(731))
+        .build(&plan, &Tuning::default(), Some(731), &unrecorded())
         .unwrap();
     assert_eq!(old.selected().max_tokens, None);
     set_provider(&mut session, old);

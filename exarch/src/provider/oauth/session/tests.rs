@@ -3,6 +3,7 @@ use crate::provider::credential::CredentialStore;
 use crate::provider::fixture::{self, Peer};
 use crate::provider::identity::Login;
 use crate::provider::oauth::{self, Grant, TOKEN_FILE, grok};
+use crate::provider::unrecorded;
 use ral_core::own::TestDir;
 use tokio::task::JoinHandle;
 
@@ -54,7 +55,8 @@ where
     F: FnOnce(OAuthToken) -> Fut + Send + 'static,
     Fut: Future<Output = Result<OAuthToken, RefreshError>> + Send,
 {
-    let prepared = handle.prepare_admitted(Instant::now() + within, None, exchange);
+    let admit = unrecorded();
+    let prepared = handle.prepare_admitted(Instant::now() + within, &admit, exchange);
     prepared.await.map_err(|why| match why {
         PrepareError::Credential(why) => why,
         PrepareError::Unavailable(_) => unreachable!("no admission was asked for"),

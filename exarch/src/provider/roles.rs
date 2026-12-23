@@ -110,7 +110,7 @@ impl Roles {
             .into_iter()
             .map(|(name, choice)| {
                 bureau
-                    .build(&choice, tuning, max_tokens)
+                    .build(&choice, tuning, max_tokens, &super::unrecorded())
                     .map(|provider| (name.clone(), provider))
                     .map_err(|why| format!("role '{name}': {why}"))
             })

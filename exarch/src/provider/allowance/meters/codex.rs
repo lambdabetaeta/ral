@@ -6,7 +6,7 @@ use crate::provider::allowance::{Allowance, Consumption, Scope};
 use crate::provider::credential::{Credential, Roster};
 use crate::provider::identity::Account;
 use crate::provider::models::blocking_runtime;
-use crate::provider::{Admission, Submission, fetch_json};
+use crate::provider::{Admission, fetch_json};
 use jiff::Timestamp;
 use serde::Deserialize;
 use std::time::Duration;
@@ -17,7 +17,7 @@ pub(in crate::provider::allowance) fn read(
     account: &Account,
     credential: &Credential,
     roster: &Roster,
-    admission: Option<&Admission>,
+    admit: &Admission,
 ) -> Result<Vec<Allowance>, String> {
     let Credential::OAuth(cell) = credential else {
         return Err(format!(
@@ -28,7 +28,7 @@ pub(in crate::provider::allowance) fn read(
     };
     let runtime = blocking_runtime("codex usage")?;
     runtime.block_on(async {
-        cell.prepare(admission).await.map_err(|e| {
+        cell.prepare(admit).await.map_err(|e| {
             format!(
                 "refresh login for {}: {}",
                 roster.label(account),
@@ -40,7 +40,7 @@ pub(in crate::provider::allowance) fn read(
             crate::provider::tls::client().get(USAGE_URL),
             |r, (k, v)| r.header(k, v),
         );
-        let body: UsageResponse = fetch_json(request, admission, Submission::Meter)
+        let body: UsageResponse = fetch_json(request, admit)
             .await
             .map_err(|e| format!("read usage for {}: {e}", roster.label(account)))?;
         // An empty reading is not an unmetered service: that is the table's

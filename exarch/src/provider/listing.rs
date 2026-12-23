@@ -7,6 +7,7 @@
 
 use super::identity::AccountId;
 use super::models::{Listed, ModelCatalog, ModelSource, ProviderEndpoint, names};
+use super::unrecorded;
 use std::collections::BTreeMap;
 
 /// One background fetch's state, over an account's model list
@@ -98,7 +99,9 @@ impl Listing {
             } else {
                 states.insert(account.clone(), ModelsState::Loading);
                 let source = catalog.source().clone();
-                fetches.spawn(account.clone(), move || source.list(&account));
+                fetches.spawn(account.clone(), move || {
+                    source.list(&account, &unrecorded())
+                });
             }
         }
         Self { states, fetches }
@@ -151,6 +154,7 @@ impl Listing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::Admission;
     use crate::provider::identity::Account;
 
     /// Lists what only `anthropic` may be asked for.
@@ -158,7 +162,7 @@ mod tests {
     struct Anthropic;
 
     impl ModelSource for Anthropic {
-        fn list(&self, account: &AccountId) -> Result<Vec<Listed>, String> {
+        fn list(&self, account: &AccountId, _: &Admission) -> Result<Vec<Listed>, String> {
             if account == &Account::built_in("anthropic").id {
                 Ok(vec![Listed::bare("fetched")])
             } else {
@@ -166,7 +170,7 @@ mod tests {
             }
         }
 
-        fn endpoints(&self, _: &str) -> Result<Vec<ProviderEndpoint>, String> {
+        fn endpoints(&self, _: &str, _: &Admission) -> Result<Vec<ProviderEndpoint>, String> {
             unreachable!("only listings are asked for")
         }
     }

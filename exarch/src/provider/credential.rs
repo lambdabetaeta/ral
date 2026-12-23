@@ -45,7 +45,7 @@ impl Credential {
     pub(super) async fn prepare(
         &self,
         cancel: &ral_core::process::Scope,
-        admission: &super::Admission,
+        admit: &super::Admission,
     ) -> Result<(), ProviderError> {
         let cancelled = || ProviderError::Cancelled(CancelSite::BeforeRequest);
         if cancel.is_cancelled() {
@@ -57,7 +57,7 @@ impl Credential {
         tokio::select! {
             biased;
             () = super::retry::wait_for_cancel(cancel) => Err(cancelled()),
-            result = login.prepare(Some(admission)) => result.map_err(|why| match why {
+            result = login.prepare(admit) => result.map_err(|why| match why {
                 oauth::PrepareError::Credential(why) => ProviderError::Credential(why),
                 oauth::PrepareError::Unavailable(why) => ProviderError::Unavailable(why),
             }),

@@ -4,7 +4,7 @@
 
 use super::Listed;
 use crate::provider::identity::Account;
-use crate::provider::{Admission, Submission, fetch_json};
+use crate::provider::{Admission, fetch_json};
 use futures_util::{TryStreamExt, stream};
 use genai::adapter::AdapterKind;
 use reqwest::{Client, RequestBuilder};
@@ -63,7 +63,7 @@ impl Native {
         client: &Client,
         account: &Account,
         key: &str,
-        admission: Option<&Admission>,
+        admit: &Admission,
     ) -> Result<Vec<Listed>, String> {
         // The cursor still to fetch (`None` before the first page); `None` once the last is in.
         stream::try_unfold(
@@ -73,7 +73,7 @@ impl Native {
                     return Ok(None);
                 };
                 let (models, next) = self
-                    .fetch(client, account, key, cursor.as_deref(), admission)
+                    .fetch(client, account, key, cursor.as_deref(), admit)
                     .await?;
                 record_cursor(next.as_deref(), &mut seen)?;
                 Ok(Some((models, (next.map(Some), seen))))
@@ -90,7 +90,7 @@ impl Native {
         account: &Account,
         key: &str,
         cursor: Option<&str>,
-        admission: Option<&Admission>,
+        admit: &Admission,
     ) -> Result<Page, String> {
         let params: Vec<_> = self
             .paging
@@ -100,7 +100,7 @@ impl Native {
             })
             .collect();
         let request = (self.authorise)(client.get(url(account, &params)?), key);
-        let body: Value = fetch_json(request, admission, Submission::Catalog).await?;
+        let body: Value = fetch_json(request, admit).await?;
         (self.page)(&body)
     }
 }
@@ -220,6 +220,7 @@ fn gemini_page(body: &Value) -> Result<Page, String> {
 mod tests {
     use super::*;
     use crate::provider::fixture::{Peer, client};
+    use crate::provider::unrecorded;
     use serde_json::json;
 
     #[test]
@@ -312,7 +313,7 @@ mod tests {
         let mut account = Account::built_in("openai");
         account.service.endpoint = format!("{}/v1/", peer.url);
         let why = Native::of(AdapterKind::OpenAIResp)
-            .list(&client(), &account, "key", None)
+            .list(&client(), &account, "key", &unrecorded())
             .await
             .unwrap_err();
         assert_eq!(

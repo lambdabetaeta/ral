@@ -10,7 +10,7 @@ use crate::clock::{self, hms};
 use crate::provider::credential::Roster;
 use crate::provider::identity::{Account, AccountId, Meter};
 use crate::provider::listing::Fetches;
-use crate::provider::{Admission, Rations};
+use crate::provider::{Admission, Rations, unrecorded};
 use jiff::Timestamp;
 use ral_core::text::plural;
 use std::collections::BTreeMap;
@@ -263,7 +263,7 @@ pub trait MeterSource: Clone + Send + 'static {
     ///
     /// # Errors
     /// A refusal is a sentence naming the account by its label.
-    fn read(&self, account: &Account) -> Result<Vec<Allowance>, String>;
+    fn read(&self, account: &Account, admit: &Admission) -> Result<Vec<Allowance>, String>;
 }
 
 /// The live source: each account's meter, read over the roster's credentials.
@@ -279,17 +279,7 @@ impl LiveMeters {
 }
 
 impl MeterSource for LiveMeters {
-    fn read(&self, account: &Account) -> Result<Vec<Allowance>, String> {
-        self.read_admitted(account, None)
-    }
-}
-
-impl LiveMeters {
-    pub(super) fn read_admitted(
-        &self,
-        account: &Account,
-        admission: Option<&Admission>,
-    ) -> Result<Vec<Allowance>, String> {
+    fn read(&self, account: &Account, admit: &Admission) -> Result<Vec<Allowance>, String> {
         let read = match account.service.meter {
             Meter::Unpublished => return Ok(Vec::new()),
             Meter::Codex => meters::codex::read,
@@ -299,7 +289,7 @@ impl LiveMeters {
             .roster
             .credential(&account.id)
             .ok_or_else(|| format!("{} has no resolved credential", self.roster.label(account)))?;
-        read(account, credential, &self.roster, admission)
+        read(account, credential, &self.roster, admit)
     }
 }
 
@@ -328,7 +318,9 @@ impl Survey {
         let fetches = Fetches::new();
         for account in roster.accounts() {
             let (source, account) = (source.clone(), account.clone());
-            fetches.spawn(account.id.clone(), move || source.read(&account));
+            fetches.spawn(account.id.clone(), move || {
+                source.read(&account, &unrecorded())
+            });
         }
         Self {
             fetches,
@@ -424,7 +416,7 @@ mod tests {
     struct ByName;
 
     impl MeterSource for ByName {
-        fn read(&self, account: &Account) -> Result<Vec<Allowance>, String> {
+        fn read(&self, account: &Account, _: &Admission) -> Result<Vec<Allowance>, String> {
             match &*account.handle {
                 "loaded" => Ok(vec![windowed(Consumption::Fraction(0.5), None)]),
                 "unmetered" => Ok(vec![]),

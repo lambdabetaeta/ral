@@ -61,18 +61,19 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+/// What is about to be sent: the model's own request, or an errand beside it.
 #[derive(Clone, Copy)]
-pub(crate) enum Submission {
+pub enum Submission {
     Model,
-    Refresh,
-    Catalog,
-    Meter,
+    Errand,
 }
 
-pub(crate) type Admission = Arc<dyn Fn(Submission) -> Result<(), RecordingFailure> + Send + Sync>;
+/// Asked immediately before each send: may it leave?
+pub type Admission = Arc<dyn Fn(Submission) -> Result<(), RecordingFailure> + Send + Sync>;
 
-fn admit(admission: Option<&Admission>, request: Submission) -> Result<(), RecordingFailure> {
-    admission.map_or(Ok(()), |admit| admit(request))
+/// The admission of a request made for no agent.
+pub fn unrecorded() -> Admission {
+    Arc::new(|_| Ok(()))
 }
 
 /// Admit, send and decode one request for JSON.
@@ -81,10 +82,9 @@ fn admit(admission: Option<&Admission>, request: Submission) -> Result<(), Recor
 /// A sentence saying what went wrong; the caller says what was asked, and for whom.
 async fn fetch_json<T: DeserializeOwned>(
     request: reqwest::RequestBuilder,
-    admission: Option<&Admission>,
-    submission: Submission,
+    admit: &Admission,
 ) -> Result<T, String> {
-    admit(admission, submission).map_err(|why| why.describe())?;
+    admit(Submission::Errand).map_err(|why| why.describe())?;
     let response = request
         .send()
         .await
@@ -301,7 +301,7 @@ mod tests {
         let unbound = listener.local_addr().unwrap();
         drop(listener);
         let request = client().get(format!("http://{unbound}"));
-        let why = fetch_json::<serde_json::Value>(request, None, Submission::Meter)
+        let why = fetch_json::<serde_json::Value>(request, &unrecorded())
             .await
             .unwrap_err();
         let refusal = tokio::net::TcpStream::connect(unbound).await.unwrap_err();
@@ -317,7 +317,7 @@ mod tests {
         }
         let peer = Peer::start().await;
         peer.reply(200, r#"{"expires_in":"secret-token"}"#);
-        let why = fetch_json::<Reply>(client().get(&peer.url), None, Submission::Meter)
+        let why = fetch_json::<Reply>(client().get(&peer.url), &unrecorded())
             .await
             .unwrap_err();
         assert!(why.starts_with("unreadable response: "), "{why}");

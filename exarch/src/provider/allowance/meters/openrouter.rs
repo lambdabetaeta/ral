@@ -4,7 +4,7 @@ use crate::provider::allowance::{Allowance, BudgetKind, BudgetReset, Consumption
 use crate::provider::credential::{Credential, Roster};
 use crate::provider::identity::Account;
 use crate::provider::models::blocking_runtime;
-use crate::provider::{Admission, Submission, fetch_json};
+use crate::provider::{Admission, fetch_json};
 use jiff::Timestamp;
 use serde::Deserialize;
 
@@ -14,7 +14,7 @@ pub(in crate::provider::allowance) fn read(
     account: &Account,
     credential: &Credential,
     roster: &Roster,
-    admission: Option<&Admission>,
+    admit: &Admission,
 ) -> Result<Vec<Allowance>, String> {
     let Credential::ApiKey(key) = credential else {
         return Err(format!(
@@ -26,7 +26,7 @@ pub(in crate::provider::allowance) fn read(
     let failed = |e| format!("read budget for {}: {e}", roster.label(account));
     let request = crate::provider::tls::client().get(KEY_URL).bearer_auth(key);
     let body: KeyResponse = blocking_runtime("openrouter budget")?
-        .block_on(fetch_json(request, admission, Submission::Meter))
+        .block_on(fetch_json(request, admit))
         .map_err(failed)?;
     key_to_allowances(&body).map_err(failed)
 }

@@ -15,7 +15,7 @@ use crate::port::Command;
 use crate::provider::identity::Account;
 use crate::provider::listing::{Fetches, Listing};
 use crate::provider::models::{ModelSource, ProviderEndpoint};
-use crate::provider::{Bureau, Pick, Tuning, pricing, state};
+use crate::provider::{Bureau, Pick, Tuning, pricing, state, unrecorded};
 use crate::record::{AgentId, Commit, Record};
 
 use super::app::{App, CommandCtx, Input, Overlay, input_of};
@@ -74,8 +74,9 @@ impl PickerSession {
                 // The seam is cloned out and the fetch runs on its own thread,
                 // so the catalog is free again before the network is touched.
                 if let Some(source) = bureau.with_catalog(|catalog| catalog.source().clone()) {
-                    self.endpoints
-                        .spawn(model.clone(), move || source.endpoints(&model));
+                    self.endpoints.spawn(model.clone(), move || {
+                        source.endpoints(&model, &unrecorded())
+                    });
                 }
             }
         }

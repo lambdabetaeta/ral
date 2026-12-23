@@ -128,6 +128,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use exarch::provider::Admission;
     use exarch::provider::models::{Listed, ProviderEndpoint};
 
     /// Lists a model for `anthropic` alone.
@@ -135,7 +136,7 @@ mod tests {
     struct Anthropic;
 
     impl ModelSource for Anthropic {
-        fn list(&self, id: &AccountId) -> Result<Vec<Listed>, String> {
+        fn list(&self, id: &AccountId, _: &Admission) -> Result<Vec<Listed>, String> {
             if id.as_str() == "anthropic" {
                 Ok(vec![Listed::bare("model-a")])
             } else {
@@ -143,7 +144,7 @@ mod tests {
             }
         }
 
-        fn endpoints(&self, _: &str) -> Result<Vec<ProviderEndpoint>, String> {
+        fn endpoints(&self, _: &str, _: &Admission) -> Result<Vec<ProviderEndpoint>, String> {
             unreachable!("only listings are asked for")
         }
     }

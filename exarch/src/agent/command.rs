@@ -45,7 +45,7 @@ pub(super) fn take_front(
                 Arc::new(move |_| writer.admit().map_err(|why| why.failure()));
             match policy
                 .bureau
-                .build_admitted(choice, tuning, policy.max_tokens, &admit)
+                .build(choice, tuning, policy.max_tokens, &admit)
             {
                 Ok(client) => {
                     let then = Then::Model(client.selected().clone());

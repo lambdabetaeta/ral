@@ -11,7 +11,7 @@ use crate::failure::{
 };
 use crate::file_lock::FileLock;
 use crate::provider::identity::AccountId;
-use crate::provider::{Admission, Submission, admit};
+use crate::provider::{Admission, Submission};
 use ral_core::own::OwnDir;
 use ral_core::sync::LockExt;
 use std::collections::BTreeMap;
@@ -167,11 +167,8 @@ impl CredentialHandle {
     }
 
     /// Dropping a waiter cannot cancel a submitted rotating-token exchange.
-    pub(in crate::provider) async fn prepare(
-        &self,
-        admission: Option<&Admission>,
-    ) -> Result<(), PrepareError> {
-        self.prepare_admitted(Instant::now() + DEADLINE, admission, async |current| {
+    pub(in crate::provider) async fn prepare(&self, admit: &Admission) -> Result<(), PrepareError> {
+        self.prepare_admitted(Instant::now() + DEADLINE, admit, async |current| {
             refresh(&current).await
         })
         .await
@@ -181,7 +178,7 @@ impl CredentialHandle {
     async fn prepare_admitted<F, Fut>(
         &self,
         deadline: Instant,
-        admission: Option<&Admission>,
+        admit: &Admission,
         exchange: F,
     ) -> Result<(), PrepareError>
     where
@@ -200,11 +197,10 @@ impl CredentialHandle {
                     drop(state);
                     let owner = self.clone();
                     let task = owner.clone();
-                    let admission = admission.cloned();
+                    let admit = Arc::clone(admit);
                     let exchange = exchange.take().expect("one preparation per waiter");
-                    let rotation = EXECUTOR.spawn(async move {
-                        task.rotate(deadline, admission.as_ref(), exchange).await
-                    });
+                    let rotation = EXECUTOR
+                        .spawn(async move { task.rotate(deadline, &admit, exchange).await });
                     EXECUTOR.spawn(async move {
                         let settled = rotation.await.unwrap_or_else(|_| {
                             Err(owner.failure(CredentialCause::OwnerPanicked).into())
@@ -278,7 +274,7 @@ impl CredentialHandle {
     async fn rotate<F, Fut>(
         &self,
         deadline: Instant,
-        admission: Option<&Admission>,
+        admit: &Admission,
         exchange: F,
     ) -> Result<(), PrepareError>
     where
@@ -320,7 +316,7 @@ impl CredentialHandle {
         if Instant::now() >= deadline {
             return Err(self.failure(CredentialCause::PreparationDeadline).into());
         }
-        admit(admission, Submission::Refresh).map_err(PrepareError::Unavailable)?;
+        admit(Submission::Errand).map_err(PrepareError::Unavailable)?;
         let fresh = self.submit(current.clone(), exchange).await?;
         self.set(Live::Unsaved {
             predecessor: current,
