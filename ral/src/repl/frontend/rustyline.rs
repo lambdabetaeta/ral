@@ -11,7 +11,7 @@ use ral_core::data::FOValue;
 use ral_core::io::terminal::{self, TerminalState};
 use ral_core::io::without_terminator;
 use ral_core::outln;
-use ral_core::shell::runtime::{HookName, KeyPress, Line, Next};
+use ral_core::shell::runtime::{HookName, InputMode, KeyPress, Keymap, Line, Next};
 use ral_core::sync::LockExt as _;
 use rustyline::Editor;
 use rustyline::config::{BellStyle, Builder, ColorMode, CompletionType, Configurer as _, EditMode};
@@ -26,17 +26,7 @@ use super::super::host::ReplHost;
 use super::super::prompt::PromptText;
 use super::{Frontend, Read, failed};
 use crate::protocol::EDITOR_HOOK;
-use crate::protocol::rc::Keymap;
 use keys::{Key, Pressed};
-
-impl From<Keymap> for EditMode {
-    fn from(keymap: Keymap) -> Self {
-        match keymap {
-            Keymap::Vi => Self::Vi,
-            Keymap::Emacs => Self::Emacs,
-        }
-    }
-}
 
 pub(in crate::repl) struct RustylineFrontend {
     rl: Editor<RalHelper, MemHistory>,
@@ -60,7 +50,10 @@ impl RustylineFrontend {
         bell: BellStyle,
     ) -> Result<Self, ReadlineError> {
         let config = Builder::new()
-            .edit_mode(keymap.into())
+            .edit_mode(match keymap {
+                Keymap::Vi => EditMode::Vi,
+                Keymap::Emacs => EditMode::Emacs,
+            })
             .bell_style(bell)
             .completion_type(CompletionType::List)
             // The highlighter keeps hidden characters off the screen, colour or none.
@@ -180,7 +173,7 @@ fn dispatch_key(
     t: &dyn Transport,
     host: &ReplHost,
     hook: usize,
-    mode: &str,
+    mode: InputMode,
     keymap: Keymap,
     line: &Line,
 ) -> Result<Vec<Next>, String> {
@@ -188,8 +181,8 @@ fn dispatch_key(
     let press = KeyPress {
         line: line.clone(),
         key: hook.key().expect("a key claimed it").key.clone(),
-        mode: mode.into(),
-        keymap: keymap.name().into(),
+        mode,
+        keymap,
     };
     host.fire(t, hook, press, None)
 }

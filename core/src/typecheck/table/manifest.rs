@@ -153,6 +153,14 @@ mod tests {
                 ),
                 (
                     &listing(
+                        "[`key [key: a, guard: `when x, handler: { |p| if $[$p[mode] == `comand] { [] } else { [] } }]]",
+                    ),
+                    "T0020",
+                    "did you mean `` `command ``?",
+                    "`key [key: a, guard: `when x, handler: { |p| if $[$p[mode] == `comand] { [] } else { [] } }]",
+                ),
+                (
+                    &listing(
                         "[`buffer-change { |_| [`paint [start: 0, end: 1, style: `coment]] }]",
                     ),
                     "T0020",
@@ -165,7 +173,7 @@ mod tests {
             file,
             &[&listing(
                 "[`post-exec { |ev| echo $ev[src] $[$ev[status] + 1] }, `pre-exec { |ev| return $ev[src] }, \
-                 `handlers [:, x: { |a| echo }], `key [key: a, guard: `when '\\S$', handler: { |p| [`say \"$p[key] $p[mode] $p[keymap]\", `edit [...$p[line], left: 'x']] }]]",
+                 `handlers [:, x: { |a| echo }], `key [key: a, guard: `when '\\S$', handler: { |p| if $[$p[mode] == `insert && $p[keymap] == `vi] { [`say $p[key]] } else { [`edit [...$p[line], left: 'x']] } }]]",
             )],
         );
     }

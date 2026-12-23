@@ -67,11 +67,33 @@ record!(typed Line {
     right: "right",
 });
 
+/// The line editor's keymap, as the rc's `edit-mode:` sets it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "kebab-case")]
+pub enum Keymap {
+    #[default]
+    Emacs,
+    Vi,
+}
+
+label!(typed Keymap);
+
+/// How the line editor takes a key; `Insert` throughout emacs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "kebab-case")]
+pub enum InputMode {
+    Insert,
+    Command,
+    Replace,
+}
+
+label!(typed InputMode);
+
 #[derive(Clone, Debug)]
 pub struct BufferChange {
     pub line: Line,
     pub old: Line,
-    pub keymap: String,
+    pub keymap: Keymap,
 }
 
 record!(typed BufferChange {
@@ -158,7 +180,7 @@ record!(typed CommandAt {
 pub struct Completion {
     pub line: Line,
     pub at: CommandAt,
-    pub keymap: String,
+    pub keymap: Keymap,
 }
 
 record!(typed Completion {
@@ -208,14 +230,13 @@ record!(typed Chpwd {
     new: "new",
 });
 
-/// `mode` is the editor's input mode at the press: `insert`, `command` or
-/// `replace`.
+/// `mode` is the editor's at the press.
 #[derive(Clone, Debug)]
 pub struct KeyPress {
     pub line: Line,
     pub key: String,
-    pub mode: String,
-    pub keymap: String,
+    pub mode: InputMode,
+    pub keymap: Keymap,
 }
 
 record!(typed KeyPress {

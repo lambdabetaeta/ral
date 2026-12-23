@@ -5423,7 +5423,7 @@ The manifest is a total table (§15.3), so its type is:
 
 Add = `handlers Map(U([String] → Command))
     | `key [key: String, guard: `always | `when String,
-            handler: U([line: Line, key: String, mode: String, keymap: String] → F [Next])]
+            handler: U([line: Line, key: String, mode: Mode, keymap: Keymap] → F [Next])]
     | `buffer-change H | `complete H | `pre-exec H
     | `post-exec H | `chpwd H | `prompt H
 ```
@@ -5431,8 +5431,8 @@ Add = `handlers Map(U([String] → Command))
 `adds:` lists what the plugin adds, each entry tagged: command handlers, a
 keybinding, or a hook on one of the six events. A tag may be listed any number
 of times. An event's handler `H` is `U(P → F R)`, a block of one parameter, its
-event fixing the payload `P` and the result `R` (§15.6). `Line` and `Next` are
-given there too. Both keys are written;
+event fixing the payload `P` and the result `R` (§15.6). The other types
+are given there too. Both keys are written;
 a plugin that adds nothing has `adds: []`.
 
 Grades are the only free part of the manifest's type. A handler ending in a
@@ -5537,14 +5537,14 @@ The line being edited is passed split at the cursor:
 
 | Hook | Payload | Result | Time |
 |---|---|---|---|
-| `buffer-change` | `[line: Line, old: Line, keymap: String]` | `[Mark]`, what to draw on the line. | After the text or cursor changes. |
-| `complete` | `[line: Line, at: Command, keymap: String]`, `Command` as `_ed-parse` returns (§15.7) | `[Candidate]`: a non-empty list claims the word; `[]` passes. | When completions are requested, before the editor's own. |
+| `buffer-change` | `[line: Line, old: Line, keymap: Keymap]` | `[Mark]`, what to draw on the line. | After the text or cursor changes. |
+| `complete` | `[line: Line, at: Command, keymap: Keymap]`, `Command` as `_ed-parse` returns (§15.7) | `[Candidate]`: a non-empty list claims the word; `[]` passes. | When completions are requested, before the editor's own. |
 | `pre-exec` | `[src: String]` | `String`, the line to run. | Before one complete prompt input is evaluated. |
 | `post-exec` | `[src: String, status: Int]` | `()` | After evaluation settles. |
 | `chpwd` | `[old: String, new: String]` | `()` | After an input line that leaves the session working directory changed. |
 | `prompt` | The current prompt, a `String` | `String`, the next prompt. | Before each prompt render. |
 
-`keymap` is the configured keymap, `emacs` or `vi`. `chpwd` hooks are not run
+`Keymap`, the configured keymap, is `` `emacs `` or `` `vi ``. `chpwd` hooks are not run
 where either folder's name is not UTF-8, and ral says so.
 
 A `Mark` is `` `ghost String ``, suggestion text shown after the line, or
@@ -5593,10 +5593,10 @@ off for the rest of the session and print a notice. A stop is a failure; a
 success starts the count again. Both hooks run aside, so nothing they do flows
 back into the session, and what they or a `prompt` hook print is dropped.
 
-A keybinding handler receives `[line: Line, key: String, mode: String,
-keymap: String]`: the line at the press, the binding's key notation, the
-editor's input mode, `insert`, `command`, or `replace` (`insert` throughout
-emacs), and the keymap. It returns `[Next]`, what the session does next, in
+A keybinding handler receives `[line: Line, key: String, mode: Mode,
+keymap: Keymap]`: the line at the press, the binding's key notation, the
+editor's input mode, `` `insert ``, `` `command ``, or `` `replace ``
+(`` `insert `` throughout emacs), and the keymap. It returns `[Next]`, what the session does next, in
 order:
 
 ```text

@@ -12,7 +12,7 @@ use ral_core::data::FOValue;
 use ral_core::io::ansi::{self, BOLD_YELLOW, RESET};
 use ral_core::io::terminal;
 use ral_core::shell::runtime::{
-    BufferChange, Candidate, Completion, EventPayload, HookEvent, HookName, Line, Mark,
+    BufferChange, Candidate, Completion, EventPayload, HookEvent, HookName, Keymap, Line, Mark,
 };
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -23,7 +23,6 @@ use super::host::ReplHost;
 use crate::command_at::command_at;
 use crate::protocol::keys::KeyChord;
 use crate::protocol::plugin::{KeyBinding, PluginHook, Trigger};
-use crate::protocol::rc::Keymap;
 
 // ── The table ───────────────────────────────────────────────────────────
 
@@ -232,7 +231,7 @@ pub(super) fn candidates(
     let payload = Completion {
         line: line.clone(),
         at,
-        keymap: keymap.name().into(),
+        keymap,
     };
     hooks
         .filter_map(|hook| run_braked(t, host, hook, COMPLETE, payload.clone()))
@@ -250,7 +249,7 @@ mod tests {
     use crate::testkit::{booted, dressed};
     use ral_core::Value;
     use ral_core::data::datum::UnsignedInt;
-    use ral_core::shell::runtime::{Guard, KeyPress};
+    use ral_core::shell::runtime::{Guard, InputMode, KeyPress};
 
     /// What `run` prints above the prompt, as the editor would be given it.
     fn printed(host: &ReplHost, run: impl FnOnce()) -> Vec<String> {
@@ -324,7 +323,7 @@ mod tests {
                     string("ma"),
                     string("in"),
                     string("git checkout ma"),
-                    string("emacs"),
+                    Value::variant("emacs", None),
                     string("git"),
                     string("checkout"),
                     string("main"),
@@ -494,8 +493,8 @@ mod tests {
             let press = KeyPress {
                 line: Line::default(),
                 key: key.into(),
-                mode: "insert".into(),
-                keymap: "emacs".into(),
+                mode: InputMode::Insert,
+                keymap: Keymap::Emacs,
             };
             host.fire(&t, host.plugins().at(at), press, None).unwrap();
         }

@@ -4,12 +4,12 @@
 
 use std::sync::{Arc, Mutex};
 
-use ral_core::shell::runtime::Line;
+use ral_core::shell::runtime::{InputMode, Line};
 use ral_core::sync::LockExt as _;
 use rustyline::history::MemHistory;
 use rustyline::{
-    Cmd, ConditionalEventHandler, Editor, Event, EventContext, EventHandler, InputMode, KeyCode,
-    KeyEvent, Modifiers, Movement, RepeatCount,
+    Cmd, ConditionalEventHandler, Editor, Event, EventContext, EventHandler, KeyCode, KeyEvent,
+    Modifiers, Movement, RepeatCount,
 };
 
 use crate::protocol::keys::{FRONTEND_KEYS, FrontendKeyAction, KeyChord, KeyName};
@@ -54,7 +54,7 @@ pub(super) enum Key {
     /// mode.
     Plugin {
         hook: usize,
-        mode: &'static str,
+        mode: InputMode,
     },
 }
 
@@ -92,9 +92,9 @@ impl ConditionalEventHandler for PluginKeyHandler {
         let left = &ctx.line()[..ctx.pos()];
         let hook = self.host.plugins().claimant(&self.chords, left)?;
         let mode = match ctx.input_mode() {
-            InputMode::Insert => "insert",
-            InputMode::Command => "command",
-            InputMode::Replace => "replace",
+            rustyline::InputMode::Insert => InputMode::Insert,
+            rustyline::InputMode::Command => InputMode::Command,
+            rustyline::InputMode::Replace => InputMode::Replace,
         };
         Some(press(&self.pressed, Key::Plugin { hook, mode }, ctx))
     }

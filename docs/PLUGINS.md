@@ -107,8 +107,9 @@ that adds nothing has `adds: []`. `Line` is `[left: String, right: String]`.
 | `` `chpwd h `` | `[old, new]` | `()` | after a line that moved the session |
 | `` `prompt h `` | the prompt so far, a `String` | the next prompt | before each prompt |
 
-`keymap` is `emacs` or `vi`; `mode` is `insert`, `command` or `replace`. A
-pattern takes the fields it needs: `{ |[line: l]| … }`.
+`keymap` is the tag `` `emacs `` or `` `vi ``, and `mode` is `` `insert ``,
+`` `command `` or `` `replace ``: `$m == 'comand'` is refused before anything runs.
+A pattern takes the fields it needs: `{ |[line: l]| … }`.
 
 Hooks of one event run in precedence order. `buffer-change`, `post-exec` and
 `chpwd` all run; `pre-exec` and `prompt` fold, each given what the one before

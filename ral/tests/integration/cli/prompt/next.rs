@@ -117,17 +117,21 @@ fn what_no_shipped_plugin_does_is_done_by_what_a_hook_returns() {
 #[test]
 fn a_key_is_told_the_mode_and_the_keymap() {
     let dir = TempDir::new().unwrap();
-    let adds = key("ctrl-t", "`always", "[`say \"$m/$km\"]");
+    let adds = key(
+        "ctrl-t",
+        "`always",
+        "if $[$km == `vi] { [`say !{case $m [`insert: { |_| 'typing' }, _: { |_| 'commanding' }]}] } else { [] }",
+    );
     let mut session = adding(&dir, &adds, &[("edit-mode", "vi")]);
     session.send([20]);
-    shows(&mut session, "insert/vi");
+    shows(&mut session, "typing");
     prompt(&mut session, 2);
     paste(&mut session, "ab");
     session.send("\x1b");
     // The cursor steps back once the Escape is taken as one.
     assert!(session.wait_until(WAIT, |text| text.contains("P> ab\r\x1b[4C")));
     session.send([20]);
-    shows(&mut session, "command/vi");
+    shows(&mut session, "commanding");
 }
 
 #[test]

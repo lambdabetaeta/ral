@@ -52,9 +52,9 @@ pub use audit::{Audit, TrailScope, epoch_us, report_envelope, report_value};
 
 pub use crate::fact::{
     BufferChange, Candidate, Check, Chpwd, CommandAt, CommandOrigin, Completion, Decision, Done,
-    ErrorFact, EventPayload, Guard, HookEvent, HookName, HookPayload, KeyPress, Line, Mark, Next,
-    Observation, Observed, Paint, PostExec, PreExec, Reason, Resource, Style, WorkerId,
-    WriteOutcome,
+    ErrorFact, EventPayload, Guard, HookEvent, HookName, HookPayload, InputMode, KeyPress, Keymap,
+    Line, Mark, Next, Observation, Observed, Paint, PostExec, PreExec, Reason, Resource, Style,
+    WorkerId, WriteOutcome,
 };
 pub use crate::protocol::{CapturePolicy, TitlePolicy};
 

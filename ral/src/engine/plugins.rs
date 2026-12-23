@@ -205,7 +205,7 @@ mod tests {
     use crate::protocol::failure::KeybindingFailure;
     use crate::testkit::{booted, eval, run_line};
     use ral_core::protocol::{Program, Run};
-    use ral_core::shell::runtime::{KeyPress, Line};
+    use ral_core::shell::runtime::{InputMode, KeyPress, Keymap, Line};
     use ral_core::source::SourceOrigin;
     use ral_core::test_helper::{plugins_source, rc_source};
 
@@ -398,8 +398,8 @@ mod tests {
         let press = KeyPress {
             line: Line::default(),
             key: "ctrl-t".into(),
-            mode: "insert".into(),
-            keymap: "emacs".into(),
+            mode: InputMode::Insert,
+            keymap: Keymap::Emacs,
         };
         for (hook, at, arg) in [
             ("prompt", 0, String::new().encode()),

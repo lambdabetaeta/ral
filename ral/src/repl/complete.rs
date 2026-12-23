@@ -14,7 +14,7 @@
 
 use ral_core::carrier::Transport;
 use ral_core::io::ansi;
-use ral_core::shell::runtime::{BufferChange, Candidate, Line, Mark, Paint};
+use ral_core::shell::runtime::{BufferChange, Candidate, Keymap, Line, Mark, Paint};
 use ral_core::syntax::is_hidden;
 use ral_core::syntax::lexer::lex_open;
 use ral_core::syntax::parser::needs_continuation;
@@ -33,7 +33,6 @@ use super::cursor;
 use super::highlight_style::escape;
 use super::host::ReplHost;
 use super::plugin::{candidates, marks};
-use crate::protocol::rc::Keymap;
 
 // ── RalHelper ────────────────────────────────────────────────────────────
 
@@ -94,7 +93,7 @@ impl RalHelper {
             let change = BufferChange {
                 line: line.clone(),
                 old,
-                keymap: self.keymap.name().into(),
+                keymap: self.keymap,
             };
             let marks = marks(&*self.engine, &self.host, &change);
             *self.drawn.borrow_mut() = Drawn { line, marks };

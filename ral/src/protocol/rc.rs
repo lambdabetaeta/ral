@@ -7,6 +7,7 @@ use ral_core::data::datum::Datum;
 use ral_core::fact::{DecodeCause, DecodeFailure, Expected, Found};
 use ral_core::io::ansi::YELLOW;
 use ral_core::record;
+use ral_core::shell::runtime::Keymap;
 use ral_core::ty::{Ty, Typed};
 
 /// What the rc settles for the host: its frontend knobs, its output theme, its
@@ -73,48 +74,6 @@ impl Datum for Surface {
                 found: Found::of(v),
             })
         })
-    }
-}
-
-/// Which keymap the editor is in — the frontend-neutral reduction of
-/// rustyline's `EditMode`, the rc `edit-mode:` key's value, and the `keymap`
-/// an editor hook is passed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Keymap {
-    #[default]
-    Emacs,
-    Vi,
-}
-
-impl Keymap {
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Emacs => "emacs",
-            Self::Vi => "vi",
-        }
-    }
-}
-
-impl Typed for Keymap {
-    fn ty() -> Ty {
-        Ty::string()
-    }
-}
-
-impl Datum for Keymap {
-    fn encode(self) -> FOValue {
-        self.name().to_string().encode()
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        match v.as_str() {
-            Some("emacs") => Ok(Self::Emacs),
-            Some("vi") => Ok(Self::Vi),
-            _ => Err(DecodeFailure::new(DecodeCause::Shape {
-                expected: Expected::StringLiterals(vec!["emacs".into(), "vi".into()]),
-                found: Found::of(v),
-            })),
-        }
     }
 }
 
