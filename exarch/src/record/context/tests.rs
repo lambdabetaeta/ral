@@ -16,6 +16,7 @@ fn here(id: u64, role: Role, label: &str, bytes: usize) -> Turn {
             records: Vec::new(),
             origin: None,
         },
+        moved: false,
     }
 }
 

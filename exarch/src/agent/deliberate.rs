@@ -96,7 +96,9 @@ impl Agent {
         recorder
             .emit(Forensic::TurnStarted { turn, tuning, via })
             .map(drop)?;
-        let messages = self.body.log.render_messages().map_err(Fault::Refused)?;
+        let messages = (self.body.log)
+            .render_messages(provider.binds_thinking())
+            .map_err(Fault::Refused)?;
         recorder.transient(Transient::State(AgentState::AwaitingModel));
         let mut stream = Stream::default();
         let admit: Admission = Arc::new({

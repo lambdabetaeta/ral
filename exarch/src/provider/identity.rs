@@ -157,6 +157,15 @@ impl ModelProtocol {
     }
 }
 
+/// Whether `model` is a Claude, whoever serves it: each route spells the id in
+/// its own way (`anthropic/claude-opus-5.6`, `us.anthropic.claude-…-v1:0`), and
+/// all keep the name.
+pub(super) fn is_claude(model: &str) -> bool {
+    model
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| word.eq_ignore_ascii_case("claude"))
+}
+
 /// Hosted search capability, independent of wire encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostedSearch {
@@ -685,6 +694,19 @@ mod tests {
         }
         let fixed = renamed("deepseek", "openai").model_protocol;
         assert_eq!(fixed.adapter_for_model("gpt-4.1"), AdapterKind::DeepSeek);
+    }
+
+    #[test]
+    fn a_claude_is_known_by_name_on_every_route() {
+        for (model, claude) in [
+            ("claude-opus-5-6", true),
+            ("anthropic/claude-sonnet-5.6:thinking", true),
+            ("us.anthropic.claude-haiku-5-5-v1:0", true),
+            ("deepseek/deepseek-v4-pro", false),
+            ("claudette-7b", false),
+        ] {
+            assert_eq!(is_claude(model), claude, "{model}");
+        }
     }
 
     #[test]

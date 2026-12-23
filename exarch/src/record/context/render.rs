@@ -3,6 +3,7 @@
 
 use super::table::Item;
 use super::{Context, Eviction, message_bytes, resident_messages};
+use crate::provider::keep_thoughts;
 use genai::chat::ChatMessage;
 
 impl Context {
@@ -14,11 +15,26 @@ impl Context {
     /// the interruption's own mark. Nothing is synthesised in its
     /// place: quiesce answers outstanding calls before the next request.
     pub fn rendered(&self) -> Vec<ChatMessage> {
-        self.table
-            .frontier()
-            .iter()
-            .flat_map(Item::messages)
-            .collect()
+        self.render(false)
+    }
+
+    /// [`Self::rendered`] for a model that refuses a thought behind any prefix
+    /// but its own: a turn whose prefix changed goes without. The record keeps it.
+    pub(crate) fn rendered_bound(&self) -> Vec<ChatMessage> {
+        self.render(true)
+    }
+
+    fn render(&self, bound: bool) -> Vec<ChatMessage> {
+        let messages = |item: &Item<'_>| {
+            let mut messages = item.messages();
+            if bound && matches!(item, Item::Turn(turn) if turn.moved) {
+                for message in &mut messages {
+                    keep_thoughts(message, 0);
+                }
+            }
+            messages
+        };
+        self.table.frontier().iter().flat_map(messages).collect()
     }
 
     /// Approximate context size in serialised bytes — the fallback eviction

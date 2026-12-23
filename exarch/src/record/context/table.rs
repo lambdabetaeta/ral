@@ -182,6 +182,7 @@ impl Table {
                 records: Vec::new(),
                 origin: None,
             },
+            moved: false,
         });
         self.turns.len() - 1
     }
@@ -236,6 +237,7 @@ impl Table {
                     label: row.label.clone(),
                     bytes,
                     body,
+                    moved: false,
                 }
             })
             .collect();
@@ -278,7 +280,15 @@ impl Table {
     /// rewrites departs under it.
     pub(super) fn evict(&mut self, eviction: Eviction) {
         self.depart(|span| span.within(eviction.span), Some(eviction.span));
+        self.move_from(eviction.span.from());
         self.evictions.push((eviction, Location::Resident));
+    }
+
+    /// The turns from `from` on now follow something else.
+    pub(super) fn move_from(&mut self, from: u64) {
+        for turn in self.turns.iter_mut().filter(|turn| from <= turn.id) {
+            turn.moved = true;
+        }
     }
 
     /// Every item `leaving` names departs under `under`, or is withdrawn when

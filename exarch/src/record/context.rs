@@ -85,6 +85,8 @@ struct Turn {
     /// Serialised bytes, summed as the turn's own records land.
     bytes: usize,
     body: Body,
+    /// Whether what comes before the turn has changed since it was written.
+    moved: bool,
 }
 
 /// Where one turn's records are.

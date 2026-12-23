@@ -925,7 +925,7 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
     use crate::failure::{ContextOperation, ContextState};
     let mut log = fresh_root();
     assert_eq!(
-        log.render_messages().unwrap_err(),
+        log.render_messages(false).unwrap_err(),
         ContextFailure::Mutation {
             operation: ContextOperation::RenderRequest,
             state: ContextState::ReadyForUser,

@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
 // One wire fixture family exercises both completion content and retry evidence.
-struct Sse {
+pub(super) struct Sse {
     endpoint: String,
     stopped: Arc<AtomicBool>,
     server: Option<JoinHandle<Vec<Value>>>,
@@ -26,22 +26,37 @@ impl Sse {
     }
 
     fn before_first_reply(replies: Vec<String>, hook: impl FnOnce() + Send + 'static) -> Self {
+        let mut hook = Some(hook);
+        let requests = replies.len();
+        let mut replies = replies.into_iter();
+        Self::answering(requests, move |_| {
+            if let Some(hook) = hook.take() {
+                hook();
+            }
+            (200, replies.next().expect("a reply for each request"))
+        })
+    }
+
+    /// Answers `requests` requests, each with a status and a stream.
+    pub(super) fn answering(
+        requests: usize,
+        mut answer: impl FnMut(&Value) -> (u16, String) + Send + 'static,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let endpoint = format!("http://{}/v1/", listener.local_addr().unwrap());
         let stopped = Arc::new(AtomicBool::new(false));
         let stop = stopped.clone();
         let server = std::thread::spawn(move || {
-            let mut requests = Vec::new();
-            let mut hook = Some(hook);
-            for reply in replies {
+            let mut heard = Vec::new();
+            for _ in 0..requests {
                 let deadline = Instant::now() + Duration::from_secs(20);
                 let mut stream = loop {
                     match listener.accept() {
                         Ok((stream, _)) => break stream,
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                             if stop.load(Ordering::Acquire) {
-                                return requests;
+                                return heard;
                             }
                             assert!(Instant::now() < deadline, "missing fixture request");
                             std::thread::sleep(Duration::from_millis(2));
@@ -52,13 +67,12 @@ impl Sse {
                 stream.set_nonblocking(false).unwrap();
                 stream.set_read_timeout(Some(WAIT)).unwrap();
                 stream.set_write_timeout(Some(WAIT)).unwrap();
-                requests.push(read_request(&mut stream));
-                if let Some(hook) = hook.take() {
-                    hook();
-                }
-                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+                let request = read_request(&mut stream);
+                let (status, reply) = answer(&request);
+                heard.push(request);
+                write!(stream, "HTTP/1.1 {status} Fixture\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
             }
-            requests
+            heard
         });
         Self {
             endpoint,
@@ -67,11 +81,11 @@ impl Sse {
         }
     }
 
-    fn provider(&self, billing: Billing) -> Arc<Provider> {
+    pub(super) fn provider(&self, billing: Billing) -> Arc<Provider> {
         Arc::new(Pool::loopback_for_test(self.endpoint.clone(), billing))
     }
 
-    fn finish(mut self) -> Vec<Value> {
+    pub(super) fn finish(mut self) -> Vec<Value> {
         self.server.take().unwrap().join().unwrap()
     }
 
@@ -124,11 +138,11 @@ fn read_request(stream: &mut TcpStream) -> Value {
     serde_json::from_slice(&bytes[header_end..header_end + length]).unwrap()
 }
 
-fn event(name: &str, data: &Value) -> String {
+pub(super) fn event(name: &str, data: &Value) -> String {
     format!("event: {name}\ndata: {data}\n\n")
 }
 
-fn start(reported: bool) -> String {
+pub(super) fn start(reported: bool) -> String {
     let mut message = json!({"id":"fixture", "role":"assistant", "content":[]});
     if reported {
         message["usage"] = json!({
@@ -142,7 +156,7 @@ fn start(reported: bool) -> String {
     )
 }
 
-fn thinking(index: usize, text: &str, signature: &str) -> String {
+pub(super) fn thinking(index: usize, text: &str, signature: &str) -> String {
     [
         event(
             "content_block_start",
@@ -186,7 +200,7 @@ fn completed(pairs: &[(&str, &str)], id: &str, command: &str, reported: bool) ->
     sse
 }
 
-fn tool_block(index: usize, id: &str, arguments: &str) -> String {
+pub(super) fn tool_block(index: usize, id: &str, arguments: &str) -> String {
     [
         tool_start(index, id),
         tool_delta(index, arguments),
@@ -196,7 +210,11 @@ fn tool_block(index: usize, id: &str, arguments: &str) -> String {
 }
 
 fn tool_end(reported: bool) -> String {
-    let mut end = json!({"delta":{"stop_reason":"tool_use"}});
+    end("tool_use", reported)
+}
+
+pub(super) fn end(stop: &str, reported: bool) -> String {
+    let mut end = json!({"delta":{"stop_reason":stop}});
     if reported {
         end["usage"] = json!({"output_tokens":3});
     }
@@ -419,7 +437,7 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
     let scratch = Arc::new(Scratch::resumed(EXARCH, &run_dir, lock).unwrap());
     let (host, staged) = Host::resume(
         config(&run_dir),
-        "system".into(),
+        "system, an hour later".into(),
         engine(scratch),
         &provider,
         tree,
@@ -432,7 +450,8 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
     let requests = server.finish();
     assert_eq!(requests.len(), 3);
     assert_wire_pairs(&requests[1], &pairs);
-    assert_wire_pairs(&requests[2], &pairs);
+    // The prompt tells the time, so no thought was signed behind the resumed run's.
+    assert_wire_pairs(&requests[2], &[]);
 }
 
 #[test]

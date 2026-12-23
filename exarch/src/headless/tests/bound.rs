@@ -1,0 +1,217 @@
+//! A Claude's thoughts, before a server that checks them as Anthropic documents:
+//! each is signed over the system prompt, the tools, every earlier block and the
+//! thought before it, and a request that sends one behind anything else is a 400.
+
+use super::provider_stream::{Sse, end, event, start, thinking, tool_block};
+use super::*;
+use crate::agent::{Prompt, testkit::human_child};
+use crate::provider::Billing;
+use crate::record::Memory;
+use serde_json::{Value, json};
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+#[derive(Clone, Copy)]
+enum Block {
+    Think,
+    Search,
+    Say(&'static str),
+    Call(&'static str),
+}
+use Block::{Call, Say, Search, Think};
+
+fn hash(value: impl Hash) -> String {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+/// What a thought is signed over, but for the thought before it. Where a request
+/// marks its cache is no part of what it says.
+struct Prefix(Vec<Value>);
+
+impl Prefix {
+    fn push(&mut self, role: &str, mut block: Value) {
+        if let Some(fields) = block.as_object_mut() {
+            fields.remove("cache_control");
+        }
+        self.0.push(json!([role, block]));
+    }
+
+    fn sign(&self, last: Option<&String>) -> String {
+        format!(
+            "{}/{}",
+            hash(Value::from(self.0.clone()).to_string()),
+            hash(last)
+        )
+    }
+}
+
+/// The prefix `request` ends in and its last thought's signature, or which block
+/// was signed over something else.
+fn checked(request: &Value) -> Result<(Prefix, Option<String>), String> {
+    let mut prefix = Prefix(vec![request["tools"].clone()]);
+    for block in request["system"].as_array().expect("a marked prompt") {
+        prefix.push("system", block.clone());
+    }
+    let mut last: Option<String> = None;
+    for message in request["messages"].as_array().unwrap() {
+        let role = message["role"].as_str().unwrap();
+        let whole = json!([{"type": "text", "text": message["content"]}]);
+        let blocks = message["content"].as_array().or(whole.as_array()).unwrap();
+        for block in blocks {
+            if block["type"] != "thinking" {
+                prefix.push(role, block.clone());
+                continue;
+            }
+            let signature = block["signature"].as_str().unwrap().to_owned();
+            let signed = prefix.sign(last.as_ref());
+            // The oldest thoughts may be left out, so the first sent has none before it.
+            let halves = [&signature, &signed].map(|s| s.split_once('/').unwrap());
+            if halves[0].0 != halves[1].0 || (last.is_some() && halves[0].1 != halves[1].1) {
+                return Err(format!(
+                    "block {} is bound to a different conversation",
+                    prefix.0.len()
+                ));
+            }
+            last = Some(signature);
+        }
+    }
+    Ok((prefix, last))
+}
+
+fn answer(request: &Value, reply: &[Block]) -> (u16, String) {
+    let (mut prefix, mut last) = match checked(request) {
+        Ok(checked) => checked,
+        Err(why) => {
+            let error = json!({"type": "error", "error": {"type": "invalid_request_error", "message": why}});
+            return (400, error.to_string());
+        }
+    };
+    let mut sse = start(true);
+    for (index, block) in reply.iter().enumerate() {
+        match block {
+            Think => {
+                let signature = prefix.sign(last.as_ref());
+                sse.push_str(&thinking(index, "a thought", &signature));
+                last = Some(signature);
+            }
+            Search => {
+                let used = json!({"type": "server_tool_use", "id": "s", "name": "web_search", "input": {}});
+                sse.push_str(&event(
+                    "content_block_start",
+                    &json!({"index": index, "content_block": used}),
+                ));
+                sse.push_str(&event("content_block_stop", &json!({"index": index})));
+                prefix.push("assistant", used);
+            }
+            Say(text) => {
+                let empty = json!({"type": "text", "text": ""});
+                let delta = json!({"type": "text_delta", "text": text});
+                sse.push_str(&event(
+                    "content_block_start",
+                    &json!({"index": index, "content_block": empty}),
+                ));
+                sse.push_str(&event(
+                    "content_block_delta",
+                    &json!({"index": index, "delta": delta}),
+                ));
+                sse.push_str(&event("content_block_stop", &json!({"index": index})));
+                prefix.push("assistant", json!({"type": "text", "text": text}));
+            }
+            Call(command) => {
+                let input = json!({"command": command, "description": "fixture"});
+                let id = format!("call-{}", prefix.0.len());
+                sse.push_str(&tool_block(index, &id, &input.to_string()));
+                prefix.push(
+                    "assistant",
+                    json!({"type": "tool_use", "id": id, "name": "ral", "input": input}),
+                );
+            }
+        }
+    }
+    let calls = reply.iter().any(|block| matches!(block, Call(_)));
+    sse.push_str(&end(if calls { "tool_use" } else { "end_turn" }, true));
+    (200, sse)
+}
+
+fn claude<const N: usize>(replies: [&'static [Block]; N]) -> Sse {
+    let mut replies = replies.into_iter();
+    Sse::answering(N, move |request| {
+        answer(request, replies.next().expect("a reply for each request"))
+    })
+}
+
+fn say(agent: &mut Agent, text: &str) {
+    let scope = ral_core::process::SessionScope::default().child();
+    let said = agent.deliberate_with_prompt(&scope, Prompt::human(text.into()));
+    assert!(said.is_ok(), "{text}: {said:?}");
+}
+
+/// How many thoughts each request sent.
+fn thoughts(requests: &[Value]) -> Vec<usize> {
+    let count = |request: &Value| {
+        let messages = request["messages"].as_array().unwrap().iter();
+        messages
+            .filter_map(|message| message["content"].as_array())
+            .flatten()
+            .filter(|block| block["type"] == "thinking")
+            .count()
+    };
+    requests.iter().map(count).collect()
+}
+
+/// What an eviction leaves behind it, and all that a rewind leaves, stands where it stood.
+#[test]
+fn an_eviction_takes_the_thoughts_after_it_and_a_rewind_none() {
+    let server = claude([
+        &[Think, Call("echo hi")],
+        &[Think, Call("echo there")],
+        &[
+            Think,
+            Call("exarch-context `evict [from: 3, to: 3, note: 'said there']"),
+        ],
+        &[Think, Say("one")],
+        &[Think, Say("two")],
+        &[Think, Say("three")],
+        &[Think, Say("four")],
+    ]);
+    let mut root = testkit::trunk(false);
+    set_provider(&mut root, server.provider(Billing::Metered));
+    say(&mut root, "one");
+    say(&mut root, "two");
+    root.body.log.rewind(6).unwrap();
+    say(&mut root, "three");
+    root.clear().unwrap();
+    say(&mut root, "four");
+    assert_eq!(thoughts(&server.finish()), [0, 1, 2, 1, 2, 2, 0]);
+}
+
+#[test]
+fn a_branch_sends_only_the_thoughts_it_had_itself() {
+    let server = claude([
+        &[Think, Say("one")],
+        &[Think, Say("two")],
+        &[Think, Say("three")],
+    ]);
+    let mut root = Agent::for_test("You are '@@EXARCH_AGENT_NAME@@'.").unwrap();
+    set_provider(&mut root, server.provider(Billing::Metered));
+    say(&mut root, "one");
+    let mut child = human_child(&mut root, Memory::Mnemon, Some("branch".into())).unwrap();
+    set_provider(&mut child, root.body.client.clone());
+    say(&mut child, "two");
+    say(&mut child, "three");
+    assert_eq!(thoughts(&server.finish()), [0, 0, 1]);
+}
+
+#[test]
+fn a_thought_that_followed_another_block_is_not_sent_back() {
+    for between in [Search, Say("so")] {
+        let reply: &'static [Block] = Box::leak(Box::new([Think, between, Think, Call("echo hi")]));
+        let server = claude([reply, &[Think, Say("one")], &[Think, Say("two")]]);
+        let mut root = testkit::trunk(false);
+        set_provider(&mut root, server.provider(Billing::Metered));
+        say(&mut root, "one");
+        say(&mut root, "two");
+        assert_eq!(thoughts(&server.finish()), [0, 1, 2]);
+    }
+}

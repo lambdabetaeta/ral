@@ -181,7 +181,10 @@ impl Context {
         let index = self.len;
         let protocol = record.value();
         match protocol {
-            Transcript::System { text } => self.system = text.as_str().into(),
+            Transcript::System { text } => {
+                self.system = text.as_str().into();
+                self.table.move_from(0);
+            }
             Transcript::Evicted(eviction) => {
                 self.table.evict(eviction.clone());
                 self.newest_edit = Some(index);

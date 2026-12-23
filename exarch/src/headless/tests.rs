@@ -8,6 +8,7 @@ use ral_core::data::FOValue;
 use std::sync::Arc;
 use std::time::Duration;
 
+mod bound;
 mod host;
 mod late_failure;
 mod provider_stream;

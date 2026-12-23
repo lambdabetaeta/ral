@@ -165,17 +165,25 @@ impl AgentLog {
         &mut self.context
     }
 
-    /// Render the context for the next provider request.
+    /// Render the context for the next provider request, whose model
+    /// `binds_thinking` to its prefix or does not.
     ///
     /// # Errors
     /// The session is not awaiting an assistant reply.
-    pub fn render_messages(&self) -> Result<Vec<ChatMessage>, ContextFailure> {
+    pub fn render_messages(
+        &self,
+        binds_thinking: bool,
+    ) -> Result<Vec<ChatMessage>, ContextFailure> {
         if !self.context.is_awaiting_assistant() {
             return Err(self
                 .context
                 .mutation_failure(ContextOperation::RenderRequest));
         }
-        Ok(self.context.rendered())
+        Ok(if binds_thinking {
+            self.context.rendered_bound()
+        } else {
+            self.context.rendered()
+        })
     }
 
     pub(crate) fn prepare_inheritance(&self) -> (Inherited, InheritanceSeeds) {

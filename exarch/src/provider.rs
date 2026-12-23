@@ -26,6 +26,7 @@ pub mod roles;
 pub mod scripted;
 pub mod state;
 mod stream;
+mod thinking;
 pub mod tls;
 pub mod tools;
 mod transport;
@@ -44,6 +45,7 @@ pub(crate) use request::Request;
 pub use request::{EFFORT_LADDER, Tuning, default_effort_label, effort_by_label, effort_label};
 pub use retry::Recovery;
 pub use stream::{Delta, Served, StepOut};
+pub(crate) use thinking::keep_thoughts;
 pub use tools::Toolset;
 pub use transport::Pool;
 pub use usage::{Usage, UsageParts, humanize_tokens};
@@ -207,6 +209,12 @@ impl Provider {
     /// The resolved model name.
     pub fn model(&self) -> &str {
         &self.selected.model
+    }
+
+    /// Whether the model takes a thought back only behind the prefix it was
+    /// signed over ([`thinking`]).
+    pub(crate) fn binds_thinking(&self) -> bool {
+        identity::is_claude(self.model())
     }
 
     /// The account this selection authenticates as.

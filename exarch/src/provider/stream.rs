@@ -4,6 +4,7 @@ use super::allowance;
 use super::error::CutShort;
 use super::request::{Request, complete_options};
 use super::retry::{Attempt, retry_with_backoff, wait_for_cancel};
+use super::thinking::{Order, keep_thoughts};
 use super::usage::{Usage, usage_from};
 use super::wire::{manufacture, tool_defs};
 use super::{Admission, Backend, Provider, ProviderError, Submission};
@@ -38,13 +39,20 @@ pub struct Served {
     pub provider: Option<String>,
 }
 
-/// Reads [`Served`] off the wire frames, which genai's normalised events drop.
+/// Reads off the wire frames what genai's normalised events drop: [`Served`],
+/// and for a model that binds its thoughts their [`Order`].
 #[derive(Default)]
-struct ServedSink(Mutex<Served>);
+struct Frames {
+    served: Mutex<Served>,
+    order: Option<Mutex<Order>>,
+}
 
-impl ChatFrameSink for ServedSink {
+impl ChatFrameSink for Frames {
     fn on_frame(&self, _: &FrameCtx, frame: RawFrameRef<'_>) {
-        let mut served = self.0.lock_ignore_poison();
+        if let Some(order) = &self.order {
+            order.lock_ignore_poison().frame(frame.data);
+        }
+        let mut served = self.served.lock_ignore_poison();
         if served.generation.is_some() && served.provider.is_some() {
             return;
         }
@@ -55,9 +63,25 @@ impl ChatFrameSink for ServedSink {
     }
 }
 
-impl ServedSink {
+impl Frames {
+    fn of(binds_thinking: bool) -> Self {
+        Self {
+            order: binds_thinking.then(Mutex::default),
+            ..Self::default()
+        }
+    }
+
     fn served(&self) -> Served {
-        self.0.lock_ignore_poison().clone()
+        self.served.lock_ignore_poison().clone()
+    }
+
+    /// Leave in `message` only the thoughts that can be sent back.
+    fn settle(&self, message: &mut ChatMessage) {
+        let sendable =
+            (self.order.as_ref()).and_then(|order| order.lock_ignore_poison().sendable());
+        if let Some(kept) = sendable {
+            keep_thoughts(message, kept);
+        }
     }
 }
 
@@ -141,8 +165,8 @@ impl Provider {
                 };
                 let wire =
                     manufacture(adapter, request.system, request.transcript, &tools).into_request();
-                let sink = Arc::new(ServedSink::default());
-                let options = options.clone().with_raw_frame_sink_arc(sink.clone());
+                let frames = Arc::new(Frames::of(self.binds_thinking()));
+                let options = options.clone().with_raw_frame_sink_arc(frames.clone());
                 let mut heard = false;
                 let mut spoke = false;
                 let mut streamed = String::new();
@@ -203,15 +227,13 @@ impl Provider {
                 // Prose already streamed live cannot be unsent, so a failure the
                 // driver would retry commits as `Stalled` once it has spoken;
                 // any other failure, or one before prose, goes to the driver.
-                let served = sink.served();
+                let served = frames.served();
                 match attempt_result {
-                    Ok(end) => Attempt::Done(step_out_from_end(
-                        model,
-                        end,
-                        served,
-                        metered,
-                        adapter,
-                    )),
+                    Ok(end) => {
+                        let mut step = step_out_from_end(model, end, served, metered, adapter);
+                        frames.settle(&mut step.assistant_message);
+                        Attempt::Done(step)
+                    }
                     Err(error) if spoke && error.retryable() => Attempt::Done(stalled_step_out(
                         &streamed,
                         &streamed_reasoning,
@@ -300,21 +322,21 @@ mod tests {
     }
 
     #[test]
-    fn served_sink_keeps_the_first_id_and_provider_seen() {
+    fn the_first_id_and_provider_seen_are_kept() {
         let ctx = FrameCtx {
             stream_id: 0,
             model_iden: ModelIden::new(AdapterKind::OpenAI, "m"),
         };
-        let sink = ServedSink::default();
+        let frames = Frames::default();
         for data in [
             r#"{"choices":[]}"#,
             r#"{"id":"gen-1","provider":"DeepInfra","choices":[]}"#,
             r#"{"id":"gen-2","provider":"Other"}"#,
             "[DONE]",
         ] {
-            sink.on_frame(&ctx, frame(data));
+            frames.on_frame(&ctx, frame(data));
         }
-        let served = sink.served();
+        let served = frames.served();
         assert_eq!(served.generation.as_deref(), Some("gen-1"));
         assert_eq!(served.provider.as_deref(), Some("DeepInfra"));
     }
