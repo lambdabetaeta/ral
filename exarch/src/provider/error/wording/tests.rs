@@ -100,6 +100,7 @@ fn the_context_runs_outermost_first_without_derived_wrapper_text() {
 fn a_status_reply_is_told_with_its_headers_sorted_and_escaped() {
     let mut headers = HeaderMap::new();
     headers.append("z-last", HeaderValue::from_static("last"));
+    headers.append(SET_COOKIE, HeaderValue::from_static("session=secret"));
     headers.append("a-repeat", HeaderValue::from_static("first"));
     headers.append("a-repeat", HeaderValue::from_bytes(b"\xffx").unwrap());
     let error = genai::Error::WebAdapterCall {

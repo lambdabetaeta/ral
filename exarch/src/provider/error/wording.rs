@@ -2,7 +2,8 @@
 
 use crate::failure::{ServiceFailure, response};
 use genai::{ModelIden, resolver, webc};
-use reqwest::{StatusCode, header::HeaderMap};
+use reqwest::StatusCode;
+use reqwest::header::{HeaderMap, SET_COOKIE};
 use std::{error::Error, fmt, io};
 
 /// A chat call's failure, under the selected account's configured name.
@@ -203,9 +204,12 @@ fn webc_error(error: &webc::Error) -> ServiceFailure {
     }
 }
 
-/// A received status, its body's detail and its headers, sorted by name.
+/// A received status, its body's detail and its headers, sorted by name; a
+/// cookie is a credential, so none is told.
 fn http(status: StatusCode, body: &str, headers: &HeaderMap) -> ServiceFailure {
-    let mut names: Vec<_> = headers.keys().collect();
+    let mut names: Vec<_> = (headers.keys())
+        .filter(|name| **name != SET_COOKIE)
+        .collect();
     names.sort_unstable_by_key(|name| name.as_str());
     let headers: Vec<_> = names
         .into_iter()

@@ -165,8 +165,7 @@ pub struct Cli {
     ///
     /// The choices are `auto`, `zero`, `low`, `med`, `high`, `xhigh` and
     /// `max`. Availability depends on the model and provider. `auto` sends no
-    /// explicit setting, so the provider decides. An explicit choice is saved
-    /// for the next run in the current project.
+    /// explicit setting, so the provider decides.
     #[arg(long = "effort", value_name = "RUNG")]
     pub effort: Option<String>,
     /// Run one prompted exchange without opening the terminal interface.
