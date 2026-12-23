@@ -15,13 +15,14 @@
 //!
 //! Each [`Account`] holds its own credential, shared by every clone of it.
 //! Lock order: the store, then an account's [`Access`], then the sign-in's own
-//! state.
+//! state. A credential's standing is a leaf.
 
 use crate::provider::ProviderError;
 use crate::provider::identity::{self, Account, AccountId, Auth, Login, Service};
 #[cfg(test)]
 use crate::provider::oauth::OAuthToken;
 use crate::provider::oauth::{self, CredentialHandle};
+use crate::provider::rations::Standing;
 use genai::resolver::AuthData;
 use ral_core::sync::LockExt;
 use serde::Deserialize;
@@ -111,10 +112,12 @@ pub(super) fn redacted(text: &str, secrets: &[&Secret]) -> String {
     struck
 }
 
-/// One credential: what an account's requests authenticate with.
+/// What an account's requests authenticate with, and what its service has said
+/// to it. Replaced whole, so nothing learnt under one outlives it.
 #[derive(Debug)]
 pub struct Credential {
     pub(super) kind: Kind,
+    pub(super) standing: Mutex<Standing>,
 }
 
 #[derive(Debug)]
@@ -128,7 +131,8 @@ pub(super) enum Kind {
 
 impl Credential {
     pub(super) fn of(kind: Kind) -> Arc<Self> {
-        Arc::new(Self { kind })
+        let standing = Mutex::default();
+        Arc::new(Self { kind, standing })
     }
 
     pub fn sign_in(&self) -> Option<&CredentialHandle> {

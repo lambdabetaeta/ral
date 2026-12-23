@@ -2,7 +2,7 @@
 //! below a rung re-arms it.
 
 /// The level a reading has last been weighed at.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Latch(u32);
 
 impl Latch {

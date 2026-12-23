@@ -1,6 +1,6 @@
 //! The ration gauge, in two audiences. The user hears [`USER_HEARS`] once per
-//! account, on latches [`Rations`](crate::provider::Rations) keeps; the model
-//! is reminded at [`MODEL_HEARS`] on latches of the agent's own.
+//! credential, on latches the credential keeps; the model is reminded at
+//! [`MODEL_HEARS`] on latches of the agent's own.
 
 use super::{Reminder, Warning};
 use crate::latch::Latch;
@@ -8,7 +8,7 @@ use crate::provider::allowance::{Allowance, Scope};
 use crate::provider::{Account, AccountId};
 use std::collections::HashMap;
 
-/// Percent spent at which the user is told, once per account.
+/// Percent spent at which the user is told, once per credential.
 pub(crate) const USER_HEARS: &[u32] = &[50, 75, 90, 95];
 /// Percent spent at which each agent's model is reminded.
 const MODEL_HEARS: &[u32] = &[90, 95];
@@ -49,8 +49,7 @@ impl Ration {
     }
 }
 
-/// The user's lines for the windows [`Rations::climb`](crate::provider::Rations)
-/// reported newly reached.
+/// The user's lines for the windows newly reached.
 pub(crate) fn told(account: &Account, climbed: &[Allowance]) -> Vec<Warning> {
     let service = account.service.name.as_str();
     climbed

@@ -88,8 +88,8 @@ impl Provider {
         admit: &Admission,
         cancel: &Scope,
     ) -> Result<StepOut, ProviderError> {
-        let (engine, rations) = match &self.backend {
-            Backend::Live { engine, rations } => (engine, rations),
+        let engine = match &self.backend {
+            Backend::Live(engine) => engine,
             Backend::Scripted(script) => {
                 if cancel.is_cancelled() {
                     return Err(ProviderError::Cancelled);
@@ -100,15 +100,13 @@ impl Provider {
         };
         let selected = &self.selected;
         let model = self.model();
-        rations.check(&self.account, model)?;
         let service = &self.account.service;
         let metered = service.metered();
         let adapter = service.model_protocol.adapter_for_model(model);
         let tools = tool_defs(adapter, service.hosted_search, request);
         let options = complete_options(engine.cache_key(), selected);
 
-        let mut first = true;
-        let outcome = engine.block_on(retry_with_backoff(
+        engine.block_on(retry_with_backoff(
             cancel,
             async |retrying| {
                 if let Some(cause) = retrying {
@@ -125,6 +123,9 @@ impl Provider {
                     );
                     return Attempt::Failed(ProviderError::Terminal(ServiceFailure::new(unsent)));
                 };
+                if let Err(refused) = credential.check(service.name.as_str(), model) {
+                    return Attempt::Failed(refused);
+                }
                 if let Err(error) = credential.prepare(cancel, admit).await {
                     return Attempt::Failed(error);
                 }
@@ -148,14 +149,8 @@ impl Provider {
                 let mut streamed_reasoning = String::new();
                 let attempt_result: Result<StreamEnd, ProviderError> = async {
                     admit(Submission::Model).map_err(ProviderError::Unavailable)?;
-                    if std::mem::take(&mut first) {
-                        let meter = service.meter;
-                        let credential = Arc::clone(&credential);
-                        let admit = Arc::clone(admit);
-                        rations.meter(&self.account, move || {
-                            allowance::read(meter, &credential, &admit)
-                        });
-                    }
+                    let (meter, admit) = (service.meter, Arc::clone(admit));
+                    credential.meter(meter, move |held| allowance::read(meter, held, &admit));
                     let mut response = tokio::select! {
                         biased;
                         () = wait_for_cancel(cancel) => {
@@ -225,6 +220,7 @@ impl Provider {
                         metered,
                     )),
                     Err(error) => {
+                        credential.settle(model, &error);
                         if heard {
                             on_delta(Delta::Lost(Usage::unreported(metered)));
                         }
@@ -232,9 +228,7 @@ impl Provider {
                     }
                 }
             },
-        ));
-        rations.settle(&self.account.id, model, &outcome);
-        outcome
+        ))
     }
 }
 

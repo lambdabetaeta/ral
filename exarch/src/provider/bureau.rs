@@ -24,12 +24,12 @@ use super::models::{
 };
 use super::pricing::ModelCaps;
 use super::{
-    Account, Admission, Backend, Pool, Provider, Rations, Selected, Tuning, Via, accounts, oauth,
-    pricing, unrecorded,
+    Account, Admission, Backend, Pool, Provider, Selected, Tuning, Via, accounts, oauth, pricing,
+    unrecorded,
 };
 use crate::app::App;
 
-/// The credentials, model catalog, and allowance record an application shares.
+/// The credentials and model catalog an application shares.
 ///
 /// Exarch builds one bureau over its own; synod keeps them as
 /// application-wide state and mints an engine per conversation.
@@ -41,15 +41,14 @@ use crate::app::App;
 /// Lock discipline: the store and catalog are locked briefly, never both at
 /// once, and never across a network call, a vault call, a picker frame, or a
 /// machine boot. Under the store's lock only an account's access and then its
-/// sign-in's state are taken. [`Rations`]' own lock is a leaf, held for one map
-/// access and never with either. A UI thread must never hold the store or
-/// catalog while waiting on an agent thread, which takes both, one after the
-/// other, whenever it builds a provider.
+/// sign-in's state are taken. A credential's standing is a leaf, locked for one
+/// call and never with either. A UI thread must never hold the store or catalog
+/// while waiting on an agent thread, which takes both, one after the other,
+/// whenever it builds a provider.
 #[derive(Clone)]
 pub struct Holdings {
     pub store: Arc<Mutex<CredentialStore>>,
     pub catalog: Arc<Mutex<ModelCatalog<LiveSource>>>,
-    pub rations: Arc<Rations>,
 }
 
 impl Holdings {
@@ -59,7 +58,6 @@ impl Holdings {
         Self {
             store: Arc::new(Mutex::new(store)),
             catalog: Arc::new(Mutex::new(catalog)),
-            rations: Arc::new(Rations::default()),
         }
     }
 
@@ -283,7 +281,6 @@ impl Bureau {
             holdings: Holdings {
                 store: Arc::new(Mutex::new(store)),
                 catalog: Arc::new(Mutex::new(catalog)),
-                rations: Arc::default(),
             },
         }
     }
@@ -347,10 +344,7 @@ impl Bureau {
         let caps = pricing::caps_or_default(model);
         let selected = selection(choice, label, context_window, &caps, tuning, max_tokens);
         Ok(Arc::new(Provider {
-            backend: Backend::Live {
-                engine: Arc::clone(engine),
-                rations: Arc::clone(&holdings.rations),
-            },
+            backend: Backend::Live(Arc::clone(engine)),
             account: account.clone(),
             selected,
         }))
@@ -367,10 +361,7 @@ impl Bureau {
             Self::Live { engine, holdings } => {
                 let account = recorded_account(&holdings.store.lock_ignore_poison(), saved)?;
                 Ok(Arc::new(Provider {
-                    backend: Backend::Live {
-                        engine: Arc::clone(engine),
-                        rations: Arc::clone(&holdings.rations),
-                    },
+                    backend: Backend::Live(Arc::clone(engine)),
                     account,
                     selected: saved.clone(),
                 }))
@@ -425,14 +416,9 @@ impl Bureau {
             return None;
         };
         let accounts = holdings.store.lock_ignore_poison().available();
-        Some(Survey::open(
-            &accounts,
-            Arc::clone(&holdings.rations),
-            |account| {
-                let credential = account.credential().ok_or("no resolved credential")?;
-                allowance::read(account.service.meter, &credential, &unrecorded())
-            },
-        ))
+        Some(Survey::open(&accounts, |account, credential| {
+            allowance::read(account.service.meter, credential, &unrecorded())
+        }))
     }
 }
 

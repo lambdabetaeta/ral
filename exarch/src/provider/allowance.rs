@@ -7,14 +7,13 @@
 mod meters;
 
 use crate::clock::{self, hms};
+use crate::provider::Admission;
 use crate::provider::credential::Credential;
 use crate::provider::identity::{Account, AccountId, Meter, label};
 use crate::provider::listing::Fetches;
-use crate::provider::{Admission, Rations};
 use jiff::Timestamp;
 use ral_core::text::plural;
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::time::Duration;
 
 /// One allowance, in the scope and period the provider reports.
@@ -276,23 +275,21 @@ pub(crate) fn read(
 /// There is no cache and no TTL for the card: a reading is an instantaneous
 /// fact about a rolling window, and a TTL would hand the user a stale number
 /// in exactly the situation where they typed `/limits` because they suspected
-/// one. Each reading is landed in the [`Rations`] record as well, where it
-/// goes on being useful.
+/// one. Each reading is landed on its credential as well, where it goes on
+/// being useful.
 pub struct Survey {
     fetches: Fetches<AccountId, Vec<Allowance>>,
     /// Computed at [`Self::open`], on the caller's thread, from the full
     /// account set — [`label`] needs the set, and the set must not
     /// cross to a background thread piecemeal.
     labels: Vec<(AccountId, String)>,
-    rations: Arc<Rations>,
 }
 
 impl Survey {
     /// Start `read` on each of `accounts`, each on its own thread.
     pub fn open(
         accounts: &[Account],
-        rations: Arc<Rations>,
-        read: impl Fn(&Account) -> Result<Vec<Allowance>, String> + Clone + Send + 'static,
+        read: impl Fn(&Account, &Credential) -> Result<Vec<Allowance>, String> + Clone + Send + 'static,
     ) -> Self {
         let labels = accounts
             .iter()
@@ -301,18 +298,18 @@ impl Survey {
         let fetches = Fetches::new();
         for account in accounts {
             let (read, account) = (read.clone(), account.clone());
-            fetches.spawn(account.id.clone(), move || read(&account));
+            fetches.spawn(account.id.clone(), move || {
+                let credential = account.credential().ok_or("no resolved credential")?;
+                let reading = read(&account, &credential)?;
+                credential.land(reading.clone());
+                Ok(reading)
+            });
         }
-        Self {
-            fetches,
-            labels,
-            rations,
-        }
+        Self { fetches, labels }
     }
 
-    /// Block until every fetch has reported, land each reading in the record,
-    /// then hand back the readings in the accounts' order. Called on the survey
-    /// thread, never the UI thread.
+    /// Block until every fetch has reported, then hand back the readings in
+    /// the accounts' order. Called on the survey thread, never the UI thread.
     pub fn settle(self) -> Vec<(String, Reading)> {
         let mut results: BTreeMap<AccountId, Result<Vec<Allowance>, String>> =
             self.fetches.settle().into_iter().collect();
@@ -322,14 +319,8 @@ impl Survey {
             .into_iter()
             .map(|(id, label)| {
                 let reading = match results.remove(&id) {
-                    Some(Ok(allowances)) => {
-                        self.rations.land(&id, allowances.clone());
-                        if allowances.is_empty() {
-                            Reading::Unmetered
-                        } else {
-                            Reading::Allowances(allowances)
-                        }
-                    }
+                    Some(Ok(allowances)) if allowances.is_empty() => Reading::Unmetered,
+                    Some(Ok(allowances)) => Reading::Allowances(allowances),
                     Some(Err(reason)) => Reading::Failed(reason),
                     None => Reading::Failed("no reading arrived".to_string()),
                 };
@@ -393,7 +384,7 @@ mod tests {
         assert_eq!(unnamed.label_at(now), "usage window");
     }
 
-    fn by_name(account: &Account) -> Result<Vec<Allowance>, String> {
+    fn by_name(account: &Account, _: &Credential) -> Result<Vec<Allowance>, String> {
         match &*account.handle {
             "loaded" => Ok(vec![windowed(Consumption::Fraction(0.5), None)]),
             "unmetered" => Ok(vec![]),
@@ -404,10 +395,12 @@ mod tests {
     #[test]
     fn a_survey_reads_every_account_in_order_and_records_what_it_read() {
         let accounts = ["loaded", "unmetered", "failing"].map(Account::declared);
-        let rations = Arc::new(Rations::default());
-        let readings = Survey::open(&accounts, Arc::clone(&rations), by_name).settle();
+        for account in &accounts {
+            account.save("sk-fixture".into());
+        }
+        let readings = Survey::open(&accounts, by_name).settle();
         let expected = vec![windowed(Consumption::Fraction(0.5), None)];
-        assert_eq!(rations.reading(&accounts[0].id), expected);
+        assert_eq!(accounts[0].credential().unwrap().reading(), expected);
         let labels: Vec<_> = readings.iter().map(|(label, _)| label.clone()).collect();
         assert_eq!(
             labels,

@@ -96,7 +96,7 @@ Only answer prose survives into the transcript, so streaming adds a rule to the 
 
 ## A deferred refusal
 
-A `Deferred` refusal ends the exchange and the transcript does not grow. `Rations` keeps the reset per account (the whole account for an `Allowance`, one model for a `Rate`), and `Provider::complete` answers a later request with the same `Refused`, unsent, only when the hold is `Deferred`. The root agent of a launch that enables it arms a one-shot wakeup at the reset (`resume_at`); helpers do not, and their parent meets the same hold on its next request.
+A `Deferred` refusal ends the exchange and the transcript does not grow. The credential it was said to keeps the reset (`rations.rs`: every model for an `Allowance`, one model for a `Rate`). Each attempt checks the credential it is about to use, and is answered with the same `Refused`, unsent, only when the hold is `Deferred`; so a retry that waited in place is not sent if another agent has met a deferred refusal meanwhile, and a new key or sign-in starts unheld. The root agent of a launch that enables it arms a one-shot wakeup at the reset (`resume_at`); helpers do not, and their parent meets the same hold on its next request.
 
 ## Rendering
 

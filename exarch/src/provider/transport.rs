@@ -53,7 +53,7 @@ impl Pool {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod loopback {
     use super::*;
-    use crate::provider::{Account, Backend, Billing, Provider, Rations, Selected};
+    use crate::provider::{Account, Backend, Billing, Provider, Selected};
     use std::time::Duration;
 
     impl Pool {
@@ -72,10 +72,7 @@ mod loopback {
             };
             account.save(key.into());
             Provider {
-                backend: Backend::Live {
-                    engine: Arc::clone(self),
-                    rations: Arc::new(Rations::default()),
-                },
+                backend: Backend::Live(Arc::clone(self)),
                 account: account.clone(),
                 selected,
             }

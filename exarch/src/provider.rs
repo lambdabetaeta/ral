@@ -1,9 +1,8 @@
 //! The LLM boundary: one resolved model selection and the account it asks as.
 //!
 //! History lives in the transcript the caller renders, not here; transport,
-//! request shaping, retry, streaming, usage, and the per-account record of
-//! what is left of an allowance ([`rations`]) each keep their own sibling
-//! module.
+//! request shaping, retry, streaming, usage, and what a service has said to a
+//! credential ([`rations`]) each keep their own sibling module.
 
 pub mod accounts;
 pub mod allowance;
@@ -41,7 +40,6 @@ pub use identity::{
     ServiceName,
 };
 pub use identity::{built_in, built_in_services, scripted_service};
-pub use rations::Rations;
 pub(crate) use request::Request;
 pub use request::{EFFORT_LADDER, Tuning, default_effort_label, effort_by_label, effort_label};
 pub use retry::Recovery;
@@ -183,10 +181,7 @@ pub struct Provider {
 /// The shared [`Pool`], or a scripted replay so agent-loop tests never touch
 /// the network.
 pub(in crate::provider) enum Backend {
-    Live {
-        engine: Arc<Pool>,
-        rations: Arc<Rations>,
-    },
+    Live(Arc<Pool>),
     Scripted(scripted::Script),
 }
 
@@ -234,22 +229,20 @@ impl Provider {
         }
     }
 
-    /// The record's last reading of this selection's account; empty when
-    /// scripted, or before one has landed.
+    /// The last reading under the account's credential; empty before one has
+    /// landed.
     pub fn allowances(&self) -> Vec<Allowance> {
-        match &self.backend {
-            Backend::Live { rations, .. } => rations.reading(&self.account.id),
-            Backend::Scripted(_) => Vec::new(),
-        }
+        self.account
+            .credential()
+            .map_or_default(|held| held.reading())
     }
 
     /// The windows of [`Self::allowances`] that newly reach a rung of
-    /// `ladder`, told once per account; empty when scripted.
+    /// `ladder`, told once per credential.
     pub(crate) fn climb_allowances(&self, ladder: &[u32]) -> Vec<Allowance> {
-        match &self.backend {
-            Backend::Live { rations, .. } => rations.climb(&self.account.id, ladder),
-            Backend::Scripted(_) => Vec::new(),
-        }
+        self.account
+            .credential()
+            .map_or_default(|held| held.climb(ladder))
     }
 }
 
