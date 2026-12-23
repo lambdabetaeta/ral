@@ -156,7 +156,8 @@ impl fmt::Display for Usage {
 }
 
 /// A turn's [`Usage`] from genai's raw counts, priced as its service's
-/// `billing` says: a subscription turn reports tokens but never a cost.  A negative raw count — a provider bug — clamps to `0`.
+/// `billing` says: a subscription turn reports tokens but never a cost.  A
+/// negative raw count — a provider bug — clamps to `0`.
 pub(super) fn usage_from(model: &str, raw: &genai::chat::Usage, billing: Billing) -> Usage {
     let input = u64::try_from(raw.prompt_tokens.unwrap_or(0)).unwrap_or(0);
     let output = u64::try_from(raw.completion_tokens.unwrap_or(0)).unwrap_or(0);

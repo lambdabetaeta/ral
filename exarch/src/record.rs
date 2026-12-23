@@ -436,7 +436,7 @@ pub enum Transcript {
         turn: u64,
         message: ChatMessage,
         stop_reason: Option<String>,
-        /// `None` for a message of the harness's own.
+        /// `None` where no signed thought can be in it.
         thinker: Option<Thinker>,
     },
     /// The call about to enter `run_shell`.

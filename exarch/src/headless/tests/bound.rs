@@ -213,20 +213,22 @@ fn a_branch_sends_only_the_thoughts_it_had_itself() {
 #[test]
 fn a_thought_is_sent_to_who_can_read_it() {
     let models = [
-        ("glm-6", 0),
-        ("claude-opus-5-6", 0),
-        ("claude-sonnet-5-6", 1),
-        ("glm-6", 1),
-        ("glm-6-air", 0),
-        ("claude-opus-5-6", 2),
+        (0, "glm-6", 0),
+        (0, "claude-opus-5-6", 0),
+        (1, "claude-sonnet-5-6", 1),
+        (0, "glm-6", 1),
+        (0, "glm-6-air", 0),
+        (1, "glm-6", 0),
+        (1, "claude-opus-5-6", 2),
     ];
-    let server = claude([&[Think, Say("so")]; 6]);
+    let server = claude([&[Think, Say("so")]; 7]);
     let mut root = testkit::trunk(false);
-    for (model, _) in models {
-        set_provider(&mut root, server.model(model));
+    let keys = [(); 2].map(|()| server.provider(Billing::Metered(Prices::Catalog)));
+    for (key, model, _) in models {
+        set_provider(&mut root, Arc::new(keys[key].of_model(model)));
         say(&mut root, model);
     }
-    assert_eq!(thoughts(&server.finish()), models.map(|(_, sent)| sent));
+    assert_eq!(thoughts(&server.finish()), models.map(|(.., sent)| sent));
 }
 
 #[test]

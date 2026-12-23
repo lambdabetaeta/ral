@@ -128,13 +128,12 @@ impl Wallet {
             Ok(())
         })?;
         let account = Account::of_service(service);
-        if let Some(key) = &typed {
-            self.keychain.store(account.id.as_str(), key)?;
-        }
+        holdings.store.lock_ignore_poison().declare(account.clone());
+        // Declared now, whether or not the vault keeps the key.
         if let Some(key) = typed {
+            self.keychain.store(account.id.as_str(), &key)?;
             account.save(key);
         }
-        holdings.store.lock_ignore_poison().declare(account);
         Ok(())
     }
 

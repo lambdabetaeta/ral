@@ -155,10 +155,11 @@ impl CredentialHandle {
         &self,
         endpoint: &str,
     ) -> Result<(genai::resolver::AuthData, Secret), CredentialFailure> {
-        if self.is_retired() {
-            return Err(self.failure(CredentialCause::Removed));
-        }
-        let token = self.snapshot();
+        let token = match &self.0.state.lock_ignore_poison().credential {
+            CredentialState::Live(live) => Some(live.token().clone()),
+            CredentialState::Retired(_) => None,
+        };
+        let token = token.ok_or_else(|| self.failure(CredentialCause::Removed))?;
         Ok((token.auth_data(endpoint), token.access_token))
     }
 

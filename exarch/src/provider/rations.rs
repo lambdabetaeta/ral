@@ -155,10 +155,8 @@ mod tests {
     use super::*;
     use crate::provider::allowance::Consumption;
     use crate::provider::credential::Kind;
-    use crate::provider::fixture::Peer;
-    use crate::provider::{Account, Delta, Pool, Request, Toolset, unrecorded};
-    use genai::chat::ChatMessage;
-    use ral_core::process::SessionScope;
+    use crate::provider::fixture::{Peer, greet};
+    use crate::provider::{Account, Pool};
     use ral_core::test_helper::eventually;
     use std::sync::mpsc::{self, TryRecvError};
 
@@ -290,22 +288,7 @@ mod tests {
         let mut account = Account::declared("local");
         account.service.endpoint = format!("{}/v1/", peer.url);
         let provider = engine.keyed_for_test(&account, "sk-first", "m");
-        let ask = |on_retry: &dyn Fn()| {
-            let request = Request {
-                system: "system",
-                transcript: &[ChatMessage::user("hello")],
-                tools: Toolset::default(),
-                search: false,
-            };
-            let mut on_delta = |delta: Delta<'_>| {
-                if matches!(delta, Delta::Retry(_)) {
-                    on_retry();
-                }
-            };
-            let cancel = SessionScope::default().child();
-            let failed = provider.complete(request, &mut on_delta, &unrecorded(), &cancel);
-            failed.err().unwrap()
-        };
+        let ask = |on_retry: &dyn Fn()| greet(&provider, on_retry);
         let heard = |peer: &mut Peer, key: &str| {
             let head = engine.block_on(peer.request()).head;
             assert!(

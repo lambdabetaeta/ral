@@ -563,7 +563,7 @@ impl Headless<'_> {
                 Remedy::RaiseMaxTokens => {
                     "rerun with --max-tokens N, or split the turn into smaller writes"
                 }
-                Remedy::SignIn => "run `exarch login <service>`",
+                Remedy::SignIn => "replace the key, or run `exarch login <service>` for a sign-in",
             };
             let _ = writeln!(self.err, "  hint: {hint}");
         }

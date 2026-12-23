@@ -124,10 +124,8 @@ mod loopback {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::provider::fixture::Peer;
-    use crate::provider::{Account, Admission, Request, Toolset};
-    use genai::chat::ChatMessage;
-    use ral_core::process::SessionScope;
+    use crate::provider::Account;
+    use crate::provider::fixture::{Peer, greet};
 
     /// Each is refused in words that quote the key, which its failure leaves out.
     #[test]
@@ -145,17 +143,8 @@ mod tests {
             account.service.endpoint = format!("{}/v1/", peer.url);
             engine.keyed_for_test(&account, key, "m")
         });
-        let admit: Admission = Arc::new(|_| Ok(()));
         for provider in &providers {
-            let request = Request {
-                system: "system",
-                transcript: &[ChatMessage::user("hello")],
-                tools: Toolset::default(),
-                search: false,
-            };
-            let cancel = SessionScope::default().child();
-            let failed = provider.complete(request, &mut |_| {}, &admit, &cancel);
-            let logged = serde_json::to_string(&failed.err().unwrap()).unwrap();
+            let logged = serde_json::to_string(&greet(provider, &|| {})).unwrap();
             assert!(
                 logged.contains("refused") && !logged.contains(key),
                 "{logged}"

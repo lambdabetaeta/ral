@@ -198,22 +198,18 @@ pub(super) fn price(model: &str, prices: Prices) -> Option<ModelPricing> {
     }
 }
 
-/// Capabilities for `model`, cloned out of the catalog.
-pub fn caps(model: &str) -> Option<ModelCaps> {
-    CATALOG.get()?.caps.get(model).cloned()
-}
-
-/// [`caps`], defaulting on a miss — an unlisted model, or a call before the
-/// catalog loads.
+/// Capabilities for `model`, cloned out of the catalog; none known on a miss —
+/// an unlisted model, or a call before the catalog loads.
 ///
 /// A native id is not a miss: `add_bare_aliases` bridges it to the
 /// OR-fronted entry for the same model, which carries the same card.
 pub fn caps_or_default(model: &str) -> ModelCaps {
-    caps(model).unwrap_or_default()
+    let listed = CATALOG.get().and_then(|catalog| catalog.caps.get(model));
+    listed.cloned().unwrap_or_default()
 }
 
-/// The context window for `model`, skipping the [`ModelCaps`] clone [`caps`]
-/// makes.
+/// The context window for `model`, skipping the [`ModelCaps`] clone
+/// [`caps_or_default`] makes.
 ///
 /// The deliberation loop reads this one field at every turn boundary to decide
 /// whether to evict, and falls back to its byte heuristic on `None`.

@@ -442,7 +442,7 @@ impl ReadoutDto {
 fn hint(remedy: Remedy) -> Option<String> {
     match remedy {
         Remedy::Reroute => Some("start again with a model that has a larger window"),
-        Remedy::SignIn => Some("sign in again under Accounts, then start again"),
+        Remedy::SignIn => Some("replace the key or sign in again under Accounts"),
         Remedy::Evict | Remedy::RaiseMaxTokens => None,
     }
     .map(str::to_string)

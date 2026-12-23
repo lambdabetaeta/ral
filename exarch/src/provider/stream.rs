@@ -7,7 +7,7 @@ use super::retry::{Attempt, retry_with_backoff, wait_for_cancel};
 use super::thinking::{Order, keep_thoughts};
 use super::usage::{Usage, usage_from};
 use super::wire::{manufacture, tool_defs};
-use super::{Admission, Backend, Billing, Provider, ProviderError, Submission};
+use super::{Admission, Backend, Billing, Provider, ProviderError, Submission, Thinker};
 use crate::failure::ServiceFailure;
 use futures_util::StreamExt;
 use genai::chat::{
@@ -27,6 +27,8 @@ pub struct StepOut {
     pub stop_reason: Option<StopReason>,
     pub cut_short: Option<CutShort>,
     pub served: Served,
+    /// Whose thoughts are in it; `None` where it holds no signed one.
+    pub thinker: Option<Thinker>,
 }
 
 /// Who answered a call, as far as the backend says: the response's generation
@@ -127,132 +129,137 @@ impl Provider {
         let billing = service.billing;
         let adapter = service.model_protocol.adapter_for_model(model);
         let tools = tool_defs(adapter, service.hosted_search, request);
-        let options = complete_options(engine.cache_key(), service.routes, selected);
+        let options = complete_options(engine.cache_key(), adapter, service.routes, selected);
 
-        engine.block_on(retry_with_backoff(
-            cancel,
-            async |retrying| {
-                if let Some(cause) = retrying {
-                    on_delta(Delta::Retry(cause));
-                }
-                // Asked for each attempt: a key taken back while a retry waited is
-                // not sent.
-                let Some(credential) = self.account.credential() else {
-                    let unsent = format!(
-                        "{} no longer has a credential, so nothing was sent: its key was \
-                         cleared or its endpoint removed. Set a key again, or choose another \
-                         model",
-                        selected.label
-                    );
-                    return Attempt::Failed(ProviderError::Terminal(ServiceFailure::new(unsent)));
+        engine.block_on(retry_with_backoff(cancel, async |retrying| {
+            if let Some(cause) = retrying {
+                on_delta(Delta::Retry(cause));
+            }
+            // Asked for each attempt: a key taken back while a retry waited is
+            // not sent.
+            let Some(credential) = self.account.credential() else {
+                let unsent = format!(
+                    "{} no longer has a credential, so nothing was sent: its key was \
+                     cleared or its endpoint removed. Set a key again, or choose another \
+                     model",
+                    selected.label
+                );
+                return Attempt::Failed(ProviderError::Terminal(ServiceFailure::new(unsent)));
+            };
+            if let Err(refused) = credential.check(service.name.as_str(), model) {
+                return Attempt::Failed(refused);
+            }
+            if let Err(error) = credential.prepare(cancel, admit).await {
+                return Attempt::Failed(error);
+            }
+            // A whole target: genai resolves no key, address or adapter of its own.
+            let (auth, secret) = match credential.auth_data(&service.endpoint) {
+                Ok(authenticated) => authenticated,
+                Err(error) => return Attempt::Failed(error),
+            };
+            let target = ServiceTarget {
+                endpoint: Endpoint::from_owned(&*service.endpoint),
+                auth,
+                model: ModelIden::new(adapter, model),
+            };
+            let wire =
+                manufacture(adapter, request.system, request.transcript, &tools).into_request();
+            let frames = Arc::new(Frames::of(self.binds_thinking()));
+            let options = options.clone().with_raw_frame_sink_arc(frames.clone());
+            let mut heard = false;
+            let mut spoke = false;
+            let mut streamed = String::new();
+            let mut streamed_reasoning = String::new();
+            let failed = |error: genai::Error| {
+                ProviderError::from_genai(&error, &selected.service, model, &secret)
+            };
+            let attempt_result: Result<StreamEnd, ProviderError> = async {
+                admit(Submission::Model).map_err(ProviderError::Unavailable)?;
+                let (meter, admit) = (service.meter, Arc::clone(admit));
+                let pool = Arc::clone(engine);
+                credential.meter(meter, move |held| {
+                    allowance::read(&pool, meter, held, &admit)
+                });
+                let mut response = tokio::select! {
+                    biased;
+                    () = wait_for_cancel(cancel) => {
+                        return Err(ProviderError::Cancelled);
+                    }
+                    result = engine.chat().exec_chat_stream(
+                        target,
+                        wire,
+                        Some(&options),
+                    ) => result.map_err(failed)?,
                 };
-                if let Err(refused) = credential.check(service.name.as_str(), model) {
-                    return Attempt::Failed(refused);
-                }
-                if let Err(error) = credential.prepare(cancel, admit).await {
-                    return Attempt::Failed(error);
-                }
-                // A whole target: genai resolves no key, address or adapter of its own.
-                let (auth, secret) = match credential.auth_data(&service.endpoint) {
-                    Ok(authenticated) => authenticated,
-                    Err(error) => return Attempt::Failed(error),
-                };
-                let target = ServiceTarget {
-                    endpoint: Endpoint::from_owned(&*service.endpoint),
-                    auth,
-                    model: ModelIden::new(adapter, model),
-                };
-                let wire =
-                    manufacture(adapter, request.system, request.transcript, &tools).into_request();
-                let frames = Arc::new(Frames::of(self.binds_thinking()));
-                let options = options.clone().with_raw_frame_sink_arc(frames.clone());
-                let mut heard = false;
-                let mut spoke = false;
-                let mut streamed = String::new();
-                let mut streamed_reasoning = String::new();
-                let attempt_result: Result<StreamEnd, ProviderError> = async {
-                    admit(Submission::Model).map_err(ProviderError::Unavailable)?;
-                    let (meter, admit) = (service.meter, Arc::clone(admit));
-                    let pool = Arc::clone(engine);
-                    credential.meter(meter, move |held| {
-                        allowance::read(&pool, meter, held, &admit)
-                    });
-                    let mut response = tokio::select! {
+                loop {
+                    let event = tokio::select! {
                         biased;
                         () = wait_for_cancel(cancel) => {
                             return Err(ProviderError::Cancelled);
                         }
-                        result = engine.chat().exec_chat_stream(
-                            target,
-                            wire,
-                            Some(&options),
-                        ) => result.map_err(|error| ProviderError::from_genai(&error, &selected.service, model, &secret))?,
+                        event = response.stream.next() => match event {
+                            Some(Ok(event)) => event,
+                            Some(Err(error)) => return Err(failed(error)),
+                            None => break,
+                        }
                     };
-                    loop {
-                        let event = tokio::select! {
-                            biased;
-                            () = wait_for_cancel(cancel) => {
-                                return Err(ProviderError::Cancelled);
-                            }
-                            event = response.stream.next() => match event {
-                                Some(Ok(event)) => event,
-                                Some(Err(error)) => {
-                                    return Err(ProviderError::from_genai(&error, &selected.service, model, &secret));
-                                }
-                                None => break,
-                            }
-                        };
-                        match event {
-                            ChatStreamEvent::Chunk(chunk) => {
-                                spoke |= !chunk.content.trim().is_empty();
-                                heard |= !chunk.content.is_empty();
-                                streamed.push_str(&chunk.content);
-                                on_delta(Delta::Say(&chunk.content));
-                            }
-                            ChatStreamEvent::End(end) => return Ok(end),
-                            ChatStreamEvent::ReasoningChunk(chunk) => {
-                                heard |= !chunk.content.is_empty();
-                                streamed_reasoning.push_str(&chunk.content);
-                                on_delta(Delta::Think(&chunk.content));
-                            }
-                            ChatStreamEvent::ToolCallChunk(_) => heard = true,
-                            ChatStreamEvent::ThoughtSignatureChunk(chunk) => {
-                                heard |= !chunk.content.is_empty();
-                            }
-                            ChatStreamEvent::Start | ChatStreamEvent::Heartbeat => {}
+                    match event {
+                        ChatStreamEvent::Chunk(chunk) => {
+                            spoke |= !chunk.content.trim().is_empty();
+                            heard |= !chunk.content.is_empty();
+                            streamed.push_str(&chunk.content);
+                            on_delta(Delta::Say(&chunk.content));
                         }
+                        ChatStreamEvent::End(end) => return Ok(end),
+                        ChatStreamEvent::ReasoningChunk(chunk) => {
+                            heard |= !chunk.content.is_empty();
+                            streamed_reasoning.push_str(&chunk.content);
+                            on_delta(Delta::Think(&chunk.content));
+                        }
+                        ChatStreamEvent::ToolCallChunk(_) => heard = true,
+                        ChatStreamEvent::ThoughtSignatureChunk(chunk) => {
+                            heard |= !chunk.content.is_empty();
+                        }
+                        ChatStreamEvent::Start | ChatStreamEvent::Heartbeat => {}
                     }
-                    Err(ProviderError::stream_ended_without_end(&selected.service, model))
                 }
-                .await;
+                Err(ProviderError::stream_ended_without_end(
+                    &selected.service,
+                    model,
+                ))
+            }
+            .await;
 
-                // Prose already streamed live cannot be unsent, so a failure the
-                // driver would retry commits as `Stalled` once it has spoken;
-                // any other failure, or one before prose, goes to the driver.
-                let served = frames.served();
-                match attempt_result {
-                    Ok(end) => {
-                        let mut step = step_out_from_end(model, end, served, billing);
-                        frames.settle(&mut step.assistant_message);
-                        Attempt::Done(step)
-                    }
-                    Err(error) if spoke && error.retryable() => Attempt::Done(stalled_step_out(
-                        &streamed,
-                        &streamed_reasoning,
-                        &error,
-                        served,
-                        billing.metered(),
-                    )),
-                    Err(error) => {
-                        credential.settle(model, &error);
-                        if heard {
-                            on_delta(Delta::Lost(Usage::unreported(billing.metered())));
-                        }
-                        Attempt::Failed(error)
-                    }
+            // Prose already streamed live cannot be unsent, so a failure the
+            // driver would retry commits as `Stalled` once it has spoken;
+            // any other failure, or one before prose, goes to the driver.
+            let served = frames.served();
+            match attempt_result {
+                Ok(end) => {
+                    let mut step = step_out_from_end(model, end, served, billing);
+                    frames.settle(&mut step.assistant_message);
+                    step.thinker = Some(Thinker {
+                        signer: credential.signer.clone(),
+                        model: model.to_owned(),
+                    });
+                    Attempt::Done(step)
                 }
-            },
-        ))
+                Err(error) if spoke && error.retryable() => Attempt::Done(stalled_step_out(
+                    &streamed,
+                    &streamed_reasoning,
+                    &error,
+                    served,
+                    billing.metered(),
+                )),
+                Err(error) => {
+                    credential.settle(model, &error);
+                    if heard {
+                        on_delta(Delta::Lost(Usage::unreported(billing.metered())));
+                    }
+                    Attempt::Failed(error)
+                }
+            }
+        }))
     }
 }
 
@@ -282,6 +289,7 @@ fn step_out_from_end(model: &str, end: StreamEnd, served: Served, billing: Billi
             generation: response_id.or(served.generation),
             ..served
         },
+        thinker: None,
     }
 }
 
@@ -300,6 +308,7 @@ fn stalled_step_out(
         stop_reason: None,
         cut_short: Some(CutShort::Stalled(cause.clone())),
         served,
+        thinker: None,
     }
 }
 

@@ -151,6 +151,10 @@ impl Agent {
         let cancelled = exchange.is_cancelled() || matches!(taken, Err(ProviderError::Cancelled));
         stream.close(recorder);
         match taken {
+            Ok(step) if cancelled => {
+                self.measure(step.usage, step.served)?;
+                self.halted().map(Turn::Ends)
+            }
             _ if cancelled => self.halted().map(Turn::Ends),
             Err(ProviderError::Unavailable(RecordingFailure::Ended)) => {
                 Err(Unavailable::Ended.into())
@@ -198,6 +202,7 @@ impl Agent {
             stop_reason,
             cut_short,
             served,
+            thinker,
         } = step;
         // The committed message, not the streaming accumulator, is the
         // outcome's source of truth: a provider may return final text with no
@@ -221,7 +226,7 @@ impl Agent {
         self.body.log.append_assistant(
             assistant_message,
             stop_reason.as_ref().map(|r| r.raw().to_string()),
-            Some(self.body.client.thinker()),
+            thinker,
         )?;
         match (cut_short, tool_calls.is_empty()) {
             // The cut rides on whole, cause and all: the caller's own

@@ -4,12 +4,14 @@
 //! included, and refuses the request that sends one behind anything else
 //! (<https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks>).
 //! A thought may be left out, but only with all before it or all after it. No
-//! other maker documents such a check, and `DeepSeek` and Gemini refuse a
-//! request that lacks a thought.
+//! other maker documents such a check, and two demand thoughts back: `DeepSeek`
+//! the reasoning of every turn, where a request has tools, and Gemini from 3 on
+//! the signature of each step's first call since the last prompt, for which genai
+//! puts Google's placeholder where there is none.
 //!
 //! No service takes a signature it did not make. A Claude's goes to any Claude,
 //! which passes over those it can't read; for others it is safe with the same
-//! model on the same account alone.
+//! model under the same credential alone.
 
 use super::identity::is_claude;
 use super::{Provider, Thinker};
@@ -25,9 +27,14 @@ impl Provider {
             if moved || !thinker.is_some_and(|by| is_claude(&by.model)) {
                 keep_thoughts(message, 0);
             }
-        } else if thinker != Some(&self.thinker()) {
+        } else if !thinker.is_some_and(|by| self.is(by)) {
             unsign(message);
         }
+    }
+
+    fn is(&self, thinker: &Thinker) -> bool {
+        let held = self.account.credential();
+        thinker.model == self.model() && held.is_some_and(|held| held.signer == thinker.signer)
     }
 }
 

@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 4069a948e
+generated_at_commit: 0ba2315e5
 generated_at_date: 2026-12-23
 covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.rs]
 ---
@@ -16,10 +16,10 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 
 ## Identity and credentials
 
-- `identity.rs`: `Service`, `Account`, `AccountId`, `ServiceName`, `Login`, `Auth`, `Billing`, `Meter`, `ModelProtocol`, `HostedSearch`; `built_in_services` (ten key-bearing services and the three `Login::ALL` sign-ins); `label` and `label_in_service`; `key_var`; `adapter_for_protocol`.
+- `identity.rs`: `Service`, `Account`, `AccountId`, `ServiceName`, `Login`, `Auth`, `Billing`, `Prices`, `Meter`, `ModelProtocol`, `HostedSearch`; `built_in_services` (ten key-bearing services and the three `Login::ALL` sign-ins); `label` and `label_in_service`; `key_var`; `adapter_for_protocol`.
 - `credential.rs`: `Credential` (a key, a sign-in or keyless; `prepare`, `auth_data`) and `Access`, the environment's and the saved one, which every clone of an `Account` shares; `Account::{credential, is_available, save, forget, withdraw, tails}`; `CredentialStore`, the known accounts (`resolve_and_scrub`, `read_vault`, `add_login`, `declare`, `retire`); `Secret` and `redacted`; the `seal` and `erase` scrub.
 - `keychain.rs`: `Keychain::for_app`, the platform credential manager behind one `keyring` entry per `(app, account id)`, with an owner-only `keys.json` fallback; `Vault` says where secrets land.
-- `accounts.rs`: the rows an accounts screen draws (`Entry`, `Source`), `declare_endpoint`, `declared_endpoints`, `withdrawable`, `checked_key`, `find`.
+- `accounts.rs`: the rows an accounts screen draws (`Entry`, `Source`), `declare_endpoint`, `withdrawable`, `checked_key`, `find`.
 - `../wallet.rs`: `Wallet` (`of`, `prepare`, `set_key`, `forget_key`, `add_endpoint`, `forget_endpoint`), the one route by which a product changes its keys and declarations.
 - `oauth/`: `mod.rs` (`OAuthToken`, `Grant`, `SignIn`, `Method`, `login_flow`, `token_path`, `Revocation`, the flat store schema, `RefreshError`); `chatgpt.rs`, `codex.rs`, `grok.rs` (issuer-specific flows); `session.rs` (`CredentialHandle`, `StoreLease`, the process-lived refresh executor, `DEADLINE`, `EXCHANGE_BUDGET`); `loopback.rs` (the browser-callback listener, `CALLBACK_PATH`).
 
@@ -36,14 +36,14 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 
 - `allowance.rs`: `Allowance`, `Scope`, `Consumption`, `read` (a meter under a credential), `Survey`; `allowance/meters/`: `codex.rs` and `openrouter.rs`, one module per `Meter` variant.
 - `rations.rs`: `Standing`, what a service has said to one credential, its listing included, and `Credential::{check, meter, settle, reading, climb, land, answer}` over it.
-- `pricing.rs`: the OpenRouter catalog fetched once per process, `ModelPricing::dollars`, `ModelCaps`, and the native DeepSeek rate table.
+- `pricing.rs`: the OpenRouter catalog fetched once per process, `price`, `ModelPricing::dollars`, `ModelCaps`, and the native DeepSeek rate table.
 - `usage.rs`: `Usage` (with `unreported`, `unpriced`, `measured_input`, `exact_dollars`), `UsageParts` and `humanize_tokens`, the one token formatter.
 
 ## Streaming, retry and errors
 
 - `transport.rs`: `Pool`, the process-wide tokio runtime, the one HTTP client, genai over it, and the prompt-cache key; `await_pricing`.
 - `stream.rs`: `Provider::complete`, the admitted streaming attempt loop; `Delta`, `StepOut`, `Served`, `step_out_from_end` and `stalled_step_out`.
-- `thinking.rs`: `keep_thoughts` and `Order`, which thoughts of a Claude's reply can be sent back.
+- `thinking.rs`: `Provider::screen`, which thoughts of a past turn the model asked takes back, by its `Thinker`; `keep_thoughts` and `Order`, which of a Claude's own reply can ever be.
 - `wire.rs`: `manufacture` and `Sealed`, the one builder of an owned `genai::ChatRequest`; `tool_defs`.
 - `retry.rs`: `retry_with_backoff`, `Attempt`, `budget`, `Wait`, `Recovery`, the attempt and delay constants.
 - `error.rs`: `ProviderError`, `Refusal`, `Limit`, `CutShort`, `Fault`, `from_genai`; `error/wording.rs`: the one wording of a library error into `crate::failure::ServiceFailure` (`chat_failure`, `worded`, `worded_struck`); `failure/response.rs` reads response bodies, OpenRouter's relay envelope included, and `failure/credential.rs` holds `CredentialFailure` ([[map/exarch|exarch]]); `reset.rs`: `at`, `unwaitable`, `limit`, `BODY_KEYS`.

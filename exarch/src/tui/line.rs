@@ -667,7 +667,7 @@ pub(super) fn render_readout(readout: Readout, width: u16) -> Vec<Line<'static>>
             Remedy::RaiseMaxTokens => {
                 "restart with --max-tokens N, or split the turn into smaller writes?"
             }
-            Remedy::SignIn => "/login to sign in again?",
+            Remedy::SignIn => "/providers to replace the key, or /login to sign in again?",
         };
         ls.extend(hang(
             &[Span::styled("  ↳ ", dim)],

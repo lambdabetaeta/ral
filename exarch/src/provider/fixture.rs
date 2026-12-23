@@ -2,8 +2,11 @@
 
 use super::identity::Login;
 use super::oauth::{Grant, OAuthToken};
+use super::{Delta, Provider, ProviderError, Toolset, unrecorded};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use genai::chat::ChatMessage;
+use ral_core::process::SessionScope;
 use std::collections::BTreeMap;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -40,6 +43,25 @@ pub(crate) fn jwt(claims: &serde_json::Value) -> String {
 
 pub(crate) fn client() -> reqwest::Client {
     reqwest::Client::builder().no_proxy().build().unwrap()
+}
+
+/// What `provider` is refused with when it is greeted; `on_retry` runs before
+/// each retry.
+pub(crate) fn greet(provider: &Provider, on_retry: &dyn Fn()) -> ProviderError {
+    let request = super::Request {
+        system: "system",
+        transcript: &[ChatMessage::user("hello")],
+        tools: Toolset::default(),
+        search: false,
+    };
+    let mut on_delta = |delta: Delta<'_>| {
+        if matches!(delta, Delta::Retry(_)) {
+            on_retry();
+        }
+    };
+    let cancel = SessionScope::default().child();
+    let answer = provider.complete(request, &mut on_delta, &unrecorded(), &cancel);
+    answer.err().expect("the peer refuses")
 }
 
 pub(crate) struct Request {

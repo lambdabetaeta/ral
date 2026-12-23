@@ -176,7 +176,8 @@ impl Selected {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Thinker {
-    pub account: String,
+    /// The credential it was written under.
+    pub signer: String,
     pub model: String,
 }
 
@@ -225,15 +226,17 @@ impl Provider {
     }
 
     #[cfg(test)]
-    pub(crate) fn of_model(mut self, model: &str) -> Self {
-        self.selected.model = model.into();
-        self
-    }
-
-    pub(crate) fn thinker(&self) -> Thinker {
-        Thinker {
-            account: self.selected.account.clone(),
-            model: self.selected.model.clone(),
+    pub(crate) fn of_model(&self, model: &str) -> Self {
+        let Backend::Live(engine) = &self.backend else {
+            panic!("a script answers for one model");
+        };
+        Self {
+            backend: Backend::Live(Arc::clone(engine)),
+            account: self.account.clone(),
+            selected: Selected {
+                model: model.into(),
+                ..self.selected.clone()
+            },
         }
     }
 

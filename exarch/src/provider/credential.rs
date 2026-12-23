@@ -117,6 +117,10 @@ pub(super) fn redacted(text: &str, secrets: &[&Secret]) -> String {
 #[derive(Debug)]
 pub struct Credential {
     pub(super) kind: Kind,
+    /// Names it in the run log, as the signer of the thoughts written under it.
+    /// A sign-in is its account in every process; nothing made from a key may be
+    /// written down, so a key is a new signer each time it is held.
+    pub(super) signer: String,
     pub(super) standing: Mutex<Standing>,
 }
 
@@ -131,8 +135,15 @@ pub(super) enum Kind {
 
 impl Credential {
     pub(super) fn of(kind: Kind) -> Arc<Self> {
-        let standing = Mutex::default();
-        Arc::new(Self { kind, standing })
+        let signer = match &kind {
+            Kind::SignIn(login) => oauth::to_account(&login.snapshot()).id.as_str().into(),
+            Kind::Key(_) | Kind::Keyless => oauth::random_b64url(9),
+        };
+        Arc::new(Self {
+            kind,
+            signer,
+            standing: Mutex::default(),
+        })
     }
 
     pub fn sign_in(&self) -> Option<&CredentialHandle> {
@@ -458,10 +469,9 @@ unsafe fn erase(var: &str) {
 mod tests {
     use super::*;
     use crate::failure::CredentialCause;
-    use crate::provider::fixture::{self, Peer, token};
-    use crate::provider::{Admission, Delta, Pool, Request, Toolset, unrecorded};
+    use crate::provider::fixture::{self, Peer, greet, token};
+    use crate::provider::{Admission, Pool};
     use genai::adapter::AdapterKind;
-    use genai::chat::ChatMessage;
     use identity::{Login, ServiceName};
     use ral_core::own::{OwnDir, TestDir};
     use ral_core::process::{CancelCause, SessionScope};
@@ -540,22 +550,7 @@ mod tests {
                 let status = if retried { 429 } else { 400 };
                 peer.reply(status, r#"{"error":{"retry_after":0,"message":"no"}}"#);
                 peer.reply(400, r#"{"error":{"message":"no"}}"#);
-                let ask = |on_retry: &dyn Fn()| {
-                    let request = Request {
-                        system: "system",
-                        transcript: &[ChatMessage::user("hello")],
-                        tools: Toolset::default(),
-                        search: false,
-                    };
-                    let mut on_delta = |delta: Delta<'_>| {
-                        if matches!(delta, Delta::Retry(_)) {
-                            on_retry();
-                        }
-                    };
-                    let cancel = SessionScope::default().child();
-                    let failed = provider.complete(request, &mut on_delta, &unrecorded(), &cancel);
-                    failed.err().unwrap()
-                };
+                let ask = |on_retry: &dyn Fn()| greet(&provider, on_retry);
                 let failed = if retried {
                     ask(&|| change(&account))
                 } else {

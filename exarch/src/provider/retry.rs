@@ -100,8 +100,8 @@ impl ProviderError {
 
 /// Drive `one` through the shared retry policy: only `Transient` and a
 /// `Refused` waited in place are retried, each judged and backed off by the
-/// failures of its own kind, and cancellation races the backoff sleep, so a cancel mid-delay never waits it
-/// out. `one` sees `None` on the first attempt, then the failure it replaces.
+/// failures of its own kind, and cancellation races the backoff sleep, so a
+/// cancel mid-delay never waits it out. `one` sees `None` on the first attempt, then the failure it replaces.
 pub(super) async fn retry_with_backoff<T>(
     cancel: &Scope,
     mut one: impl AsyncFnMut(Option<&ProviderError>) -> Attempt<T>,

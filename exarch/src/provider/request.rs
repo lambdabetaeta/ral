@@ -4,6 +4,7 @@ use super::identity::is_claude;
 use super::pricing::{ModelCaps, Param};
 use super::tls::{STREAM_HEADER_TIMEOUT, STREAM_READ_TIMEOUT};
 use super::{Selected, Toolset};
+use genai::adapter::AdapterKind;
 use genai::chat::{ChatMessage, ChatOptions, ReasoningEffort};
 use serde::{Deserialize, Serialize};
 
@@ -153,7 +154,12 @@ fn router_body(selected: &Selected) -> serde_json::Value {
 /// regardless of `tuning`: `step_out_from_end` in `stream.rs` reads usage,
 /// content, tool calls, and reasoning back off every `StreamEnd`. The stream's
 /// liveness bounds are set on every request.
-pub(super) fn complete_options(cache_key: &str, routes: bool, selected: &Selected) -> ChatOptions {
+pub(super) fn complete_options(
+    cache_key: &str,
+    adapter: AdapterKind,
+    routes: bool,
+    selected: &Selected,
+) -> ChatOptions {
     let mut options = ChatOptions::default()
         .with_capture_usage(true)
         .with_capture_content(true)
@@ -165,8 +171,13 @@ pub(super) fn complete_options(cache_key: &str, routes: bool, selected: &Selecte
     if let Some(max_tokens) = selected.max_tokens {
         options = options.with_max_tokens(max_tokens);
     }
-    if let Some(effort) = &selected.tuning.effort {
-        options = options.with_reasoning_effort(effort.clone());
+    // Without an effort genai reads one off a name such as `qwen3-max`, and cuts it
+    // from the name. These protocols can't say a budget, so genai sends nothing for one.
+    let unsaid = !matches!(adapter, AdapterKind::Anthropic | AdapterKind::Gemini);
+    let effort =
+        (selected.tuning.effort.clone()).or_else(|| unsaid.then_some(ReasoningEffort::Budget(0)));
+    if let Some(effort) = effort {
+        options = options.with_reasoning_effort(effort);
     }
     if let Some(temperature) = selected.tuning.temperature {
         options = options.with_temperature(temperature);
@@ -183,9 +194,8 @@ pub(super) fn complete_options(cache_key: &str, routes: bool, selected: &Selecte
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::fixture::Peer;
-    use crate::provider::{Account, Pool, Via, unrecorded};
-    use ral_core::process::SessionScope;
+    use crate::provider::fixture::{Peer, greet};
+    use crate::provider::{Account, Pool, Via};
     use serde_json::json;
 
     #[test]
@@ -236,7 +246,7 @@ mod tests {
             max_tokens: Some(731),
             ..Selected::for_test("m")
         };
-        let options = complete_options("cache", true, &selected);
+        let options = complete_options("cache", AdapterKind::OpenAI, true, &selected);
         assert_eq!(options.max_tokens, Some(731));
         assert_eq!(
             options.extra_body,
@@ -247,31 +257,21 @@ mod tests {
     }
 
     #[test]
-    fn a_claude_behind_a_router_is_asked_to_cache() {
+    fn a_router_is_sent_the_whole_name_and_a_claudes_cache_mark() {
         let engine = Pool::direct_for_test();
         let mut peer = engine.block_on(Peer::start());
         let mut account = Account::built_in("openrouter");
         account.service.endpoint = format!("{}/v1/", peer.url);
         for (model, mark) in [
             ("anthropic/claude-opus-5.6", json!({"type": "ephemeral"})),
-            ("deepseek/deepseek-v4", json!(null)),
+            ("qwen/qwen3-max", json!(null)),
         ] {
             peer.reply(400, "{}");
-            let request = Request {
-                system: "system",
-                transcript: &[ChatMessage::user("hello")],
-                tools: Toolset::default(),
-                search: false,
-            };
-            let failed = engine.keyed_for_test(&account, "key", model).complete(
-                request,
-                &mut |_| {},
-                &unrecorded(),
-                &SessionScope::default().child(),
-            );
-            assert!(failed.is_err());
+            greet(&engine.keyed_for_test(&account, "key", model), &|| {});
             let sent = engine.block_on(peer.request()).body;
             let sent: serde_json::Value = serde_json::from_str(&sent).unwrap();
+            assert_eq!(sent["model"], model);
+            assert_eq!(sent.get("reasoning_effort"), None, "{model}");
             assert_eq!(sent["cache_control"], mark, "{model}");
             assert_eq!(sent["messages"][1]["content"], "hello");
         }
