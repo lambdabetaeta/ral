@@ -8,7 +8,7 @@ An exchange is one input taken through its nudge continuations.
 
 - Admissibility is weaker than the resting state `ReadyForUser`. Work the model never replied to is abandoned by the next prompt, not closed by a fabricated reply, so `accept` admits a prompt, a steering line, an import, a `/clear` and a `/rewind` in every state but one.
 - That state is `AwaitingToolResults`: a dispatch does not answer the call, and a dangling tool-call block is not a legal request.
-- An exchange that ends with unanswered calls discharges them with `quiesce` ([[invariants/quiesce-synthesises-only-what-is-owed|quiesce-synthesises-only-what-is-owed]]), unless the life is unavailable ([[invariants/a-failed-append-ends-the-session|writer failure]]).
+- An exchange that ends with unanswered calls discharges them with `quiesce` ([[invariants/quiesce-synthesises-only-what-is-owed|quiesce-synthesises-only-what-is-owed]]), unless the life is unavailable ([[invariants/a-writer-failure-cuts-the-run|writer failure]]).
 - A reply cut short with tool calls captured dispatches them and continues; returning there would leave the session awaiting results with no one to supply them.
 - Admissibility is sequencing only: what the next message may be is [[invariants/a-committed-message-is-admissible-to-every-provider|a-committed-message-is-admissible-to-every-provider]].
 

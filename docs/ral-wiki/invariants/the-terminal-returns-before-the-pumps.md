@@ -15,4 +15,4 @@
 
 ## See also
 
-[[invariants/a-teardown-kills-before-it-joins|a-teardown-kills-before-it-joins]], [[invariants/a-failed-birth-is-reaped-before-its-request-is-released|a-failed-birth-is-reaped-before-its-request-is-released]] (a failed start), [[internals/signals-and-gestures|signals-and-gestures]] (how a key is attributed), [[internals/pipeline-collector|pipeline-collector]].
+[[invariants/a-teardown-cancels-before-it-joins|a-teardown-cancels-before-it-joins]], [[invariants/a-failed-birth-is-reaped-before-its-request-is-released|a-failed-birth-is-reaped-before-its-request-is-released]] (a failed start), [[internals/signals-and-gestures|signals-and-gestures]] (how a key is attributed), [[internals/pipeline-collector|pipeline-collector]].

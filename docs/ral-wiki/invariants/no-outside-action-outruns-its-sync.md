@@ -16,4 +16,4 @@
 
 ## See also
 
-[[a-failed-append-ends-the-session|a writer failure cuts the run]], [[a-commit-is-published-under-its-append]], [[one-lock-surrounds-the-run]], [[internals/session-record|session-record]].
+[[a-writer-failure-cuts-the-run|a writer failure cuts the run]], [[a-commit-is-published-under-its-append]], [[one-lock-surrounds-the-run]], [[internals/session-record|session-record]].

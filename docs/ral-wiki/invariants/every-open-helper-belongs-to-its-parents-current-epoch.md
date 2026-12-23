@@ -15,4 +15,4 @@
 
 ## See also
 
-[[a-line-is-a-checked-decision-or-local-batch]], [[a-failed-append-ends-the-session]], [[internals/agent-lifecycle|agent-lifecycle]].
+[[a-line-is-a-checked-decision-or-local-batch]], [[a-writer-failure-cuts-the-run]], [[internals/agent-lifecycle|agent-lifecycle]].

@@ -15,4 +15,4 @@
 
 ## See also
 
-[[a-damaged-line-ends-the-record]], [[restart-is-not-input]], [[retrying-recovery-preserves-its-decisions]].
+[[only-a-final-tear-permits-tail-repair]], [[restart-is-not-input]], [[retrying-recovery-preserves-its-decisions]].

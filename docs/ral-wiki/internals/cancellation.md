@@ -1,5 +1,5 @@
 ---
-verified_at_commit: a444d56cf
+verified_at_commit: 33c4f3a28
 verified_at_date: 2026-12-23
 anchors: [Scope::poll, ScopeNode::cancel, SessionScope, CancelCause, POLL_SLICE, Shell::shield, final_poll, signal_before_kill, WaitOutcome::cancelled_by, FirstFailure::bind_root, Run::exit_root, Run::exit_run]
 ---
@@ -60,8 +60,8 @@ The owner's node is run-invariant and lives on `Mooring::home`, a `ScopeNode`; w
 
 **A scope strike stops work; only an accepted decision can close a durable life.** Human-root homes descend from the fleet root, and helper homes nest under their parent's.
 
-- An *orderly end* decides the close of precisely the affected subtree, sealing it against new work while appending. It unlocks, certifies, then cancels the affected homes before joining. An observer of the close joins certification of that line before teardown; it does not flush an unrelated suffix. Clear and rebind use the same order to end superseded descendants.
-- A *cut* bars a human-root tree from the log in memory and cancels its home, in one critical section, without writing or syncing a close. The run as a whole is cut by cancelling its root scope: that cancellation is what "ended" means, so nothing can be ended and still running, or the reverse. A newly compromised cell or a terminal human-root failure cuts its tree; a writer fault cuts the run. `Port::end` cuts a human root; host shutdown cuts the run. The cut leaves the record as a possible crash prefix, so a still-open life can be [[internals/resume|resumed]].
+- An *orderly end* decides the close of precisely the affected subtree, sealing it against new work while appending. It unlocks, certifies, then cancels the affected homes before joining. An observer of the close joins certification of that line before teardown. Clear and rebind use the same order to end superseded descendants.
+- A *cut* bars a human-root tree from the log in memory and cancels its home, in one critical section, without writing or syncing a close. The run as a whole is cut by cancelling its root scope: that cancellation is what "ended" means, so nothing can be ended and still running, or the reverse. A terminal human-root failure cuts its tree; a writer fault cuts the run. `Port::end` cuts a human root; host shutdown cuts the run. The cut leaves the record as a possible crash prefix, so a still-open life can be [[internals/resume|resumed]].
 - New work is excluded before a polling owner feels the cancellation. Ports and signal forwarding do not own joins. The remaining retirement is local to the owners and cannot supply a durable report ([[internals/agent-lifecycle|agent lifecycle]]). SIGINT targets running work rather than closing or cutting the fleet.
 
 ## Where cancellation is observed
@@ -113,7 +113,7 @@ The process-wide reaper posts a child's exit onto its collector's channel, a lon
 - **`ReaderGone`, `Aborted`** have no grace signal: a reader-gone cut must not hand the verdict back to the producer's own disposition, and an abort has none to offer. When a sink strikes a stage, the collector polling that stage's scope still owns any child signal and records what it sent.
 - **On Windows** every graceful cause opens with Ctrl-Break, which only an owned console group takes; a pid is killed at once in the grace's place.
 
-A collector signals only the group it owns and addresses every other child by pid ([[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]]); a teardown kills before it joins ([[invariants/a-teardown-kills-before-it-joins|a-teardown-kills-before-it-joins]]). Every external wait, a lone command's included, is this one receive-and-teardown shape; ral does not suspend, so a stop never reaches the channel ([[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]], [[internals/pipeline-execution|pipeline-execution]]). A SIGTERM delivered to ral preempts even a foreground wait through the root cause, read at the next slice. Each process is sent each signal at most once, through the teardown of the scope that owns it ([[decisions/260905_one-delivery-path|one-delivery-path]]).
+A collector signals only the group it owns and addresses every other child by pid ([[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]]); a teardown cancels before it joins ([[invariants/a-teardown-cancels-before-it-joins|a-teardown-cancels-before-it-joins]]). Every external wait, a lone command's included, is this one receive-and-teardown shape; ral does not suspend, so a stop never reaches the channel ([[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]], [[internals/pipeline-execution|pipeline-execution]]). A SIGTERM delivered to ral preempts even a foreground wait through the root cause, read at the next slice. Each process is sent each signal at most once, through the teardown of the scope that owns it ([[decisions/260905_one-delivery-path|one-delivery-path]]).
 
 ### Attribution
 

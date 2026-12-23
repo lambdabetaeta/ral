@@ -15,4 +15,4 @@
 
 ## See also
 
-[[design/agents|agents]], [[internals/agent-lifecycle|agent-lifecycle]], [[a-teardown-kills-before-it-joins]].
+[[design/agents|agents]], [[internals/agent-lifecycle|agent-lifecycle]], [[a-teardown-cancels-before-it-joins]].

@@ -15,4 +15,4 @@
 
 ## See also
 
-[[a-damaged-line-ends-the-record]], [[retrying-recovery-preserves-its-decisions]], [[internals/context-fold|context-fold]].
+[[only-a-final-tear-permits-tail-repair]], [[retrying-recovery-preserves-its-decisions]], [[internals/context-fold|context-fold]].

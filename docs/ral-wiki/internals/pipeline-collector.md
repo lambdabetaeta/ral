@@ -54,7 +54,7 @@ The collector forgives thread stops by node identity and external deaths by the 
 
 ## Teardown
 
-`CollectState::cancel_all(cause)` is a teardown, the order of [[invariants/a-teardown-kills-before-it-joins|a-teardown-kills-before-it-joins]]:
+`CollectState::cancel_all(cause)` is a teardown, the order of [[invariants/a-teardown-cancels-before-it-joins|a-teardown-cancels-before-it-joins]]:
 
 1. `escalate` writes the cause on every live stage in one sweep, monotonically, so cleanups share one strike. An external is untouched: a process hears a cancellation only as a signal.
 2. The grace signal (`send_grace_signal`), once per address, where `signal_before_kill(cause)` has one (none for `ReaderGone` and `Aborted`), then a wait of at most `TEARDOWN_GRACE`, filing events as they arrive. If a stronger cause arrives during a teardown wait, `drain_while` escalates, and sends the new cause's grace signal where it differs from the one sent. A key the tty already delivered leaves out the pipeline's own addresses.

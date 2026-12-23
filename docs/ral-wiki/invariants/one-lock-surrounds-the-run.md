@@ -26,4 +26,4 @@ One lock makes an agent's mail, its desk and every cross-agent decision one stat
 
 ## See also
 
-[[poison-is-ignored-unless-the-lock-restates-the-outside]], [[no-outside-action-outruns-its-sync]], [[a-failed-append-ends-the-session|a writer failure cuts the run]], [[internals/session-record|session-record]].
+[[poison-is-ignored-unless-the-lock-restates-the-outside]], [[no-outside-action-outruns-its-sync]], [[a-writer-failure-cuts-the-run|a writer failure cuts the run]], [[internals/session-record|session-record]].
