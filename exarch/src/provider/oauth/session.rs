@@ -253,6 +253,17 @@ impl CredentialHandle {
         live
     }
 
+    /// Whether the store holds this owner's `Ready` token, still fresh. Read
+    /// without the lease, so it only compares: to adopt what it read could
+    /// undo a commit made since.
+    fn is_settled(&self) -> bool {
+        let token = match &self.0.state.lock_ignore_poison().credential {
+            CredentialState::Live(Live::Ready(token)) if !token.is_stale() => token.clone(),
+            _ => return false,
+        };
+        read_at(&self.0.store).is_ok_and(|(_, tokens)| tokens.contains(&token))
+    }
+
     async fn rotate<F, Fut>(
         &self,
         deadline: Instant,
@@ -263,6 +274,9 @@ impl CredentialHandle {
         F: FnOnce(OAuthToken) -> Fut,
         Fut: Future<Output = Result<OAuthToken, RefreshError>>,
     {
+        if self.is_settled() {
+            return Ok(());
+        }
         let lease = lease(&self.0.store, deadline)
             .await
             .map_err(|cause| self.failure(cause))?;

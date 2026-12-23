@@ -386,10 +386,12 @@ mod tests {
         }
     }
 
+    /// A stale sign-in, whose preparation needs the store's lease.
     async fn grok(name: &'static str) -> (TestDir, Arc<Transport>) {
         let state = OwnDir::for_test(name).unwrap();
         let store = (*state).clone();
-        let commit = move || oauth::commit_for_test(&store, &token(Login::Grok, "live"));
+        let stale = fixture::token(Login::Grok, "subject", None);
+        let commit = move || oauth::commit_for_test(&store, &stale);
         let handle = tokio::task::spawn_blocking(commit).await.unwrap();
         let credential = Credential::OAuth(handle);
         let transport = Transport::build(&Login::Grok.service(), "m", &credential);

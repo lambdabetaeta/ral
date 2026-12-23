@@ -325,6 +325,33 @@ async fn a_login_written_elsewhere_renews_a_retired_owner_when_prepared_or_loade
     }
 }
 
+/// An issuer that hangs holds the lease through another account's refresh.
+#[tokio::test]
+async fn only_a_token_that_is_stale_or_not_the_stored_one_waits_for_the_lease() {
+    let state = OwnDir::for_test("oauth-settled").unwrap();
+    let handle = commit(&state, login()).await;
+    let soon = Duration::from_millis(100);
+    let held = lease(&state, Instant::now() + DEADLINE).await.unwrap();
+    let exchange = async |_| panic!("a fresh token was refreshed");
+    prepare(&handle, soon, exchange).await.unwrap();
+    let renewed = OAuthToken {
+        access_token: "renewed-elsewhere".into(),
+        ..login()
+    };
+    for stored in [vec![renewed], vec![]] {
+        write_all_at(&state, None, &stored).unwrap();
+        assert_eq!(
+            withheld(&handle, soon).await,
+            CredentialCause::LeaseTimedOut
+        );
+        assert_eq!(handle.snapshot(), login());
+    }
+    drop(held);
+    let stale = commit(&state, token()).await;
+    let _held = lease(&state, Instant::now() + DEADLINE).await.unwrap();
+    assert_eq!(withheld(&stale, soon).await, CredentialCause::LeaseTimedOut);
+}
+
 struct Child(std::process::Child);
 
 impl Child {
