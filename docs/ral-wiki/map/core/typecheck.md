@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
-generated_at_date: 2026-12-20
+generated_at_commit: 4069a948e4986d3663e76fbdf1effae1f608d276
+generated_at_date: 2026-12-23
 covers_paths: [core/src/typecheck.rs, core/src/typecheck/]
 ---
 
@@ -8,7 +8,7 @@ covers_paths: [core/src/typecheck.rs, core/src/typecheck/]
 
 **`core/src/typecheck/` runs single-pass Algorithm J over a ranked graph unifier (`Unifier`) and emits checked IR directly.** The algorithm is [[internals/type-inference|type-inference]], the decision [[decisions/261206_single-pass-graph-hm|single-pass-graph-hm]], the formal rules `docs/SPEC.md` §§17.3–17.9. Types and schemes live in [[map/core/ty|ty]].
 
-- `typecheck.rs` — entry. `typecheck(phrases, SessionSchemes, Unit) -> Result<Toplevel, Vec<TypeError>>` seeds a `Generator`, runs the phrases, and only on success snapshots `Define` schemes, fills `Toplevel.admits` and seals boundary sites through `ir::SiteMap` ([[map/core/ir|ir]]). `Unit::{Script, Host(&'static Table), Module}` selects what is checked; `bake_prelude` checks `prelude.ral` against a `Manifest` ([[map/core/prelude|prelude]]). `SessionSchemes` carries the live bindings, the handled names (diagnostics only) and the `Manifest`.
+- `typecheck.rs` — entry. `typecheck(phrases, SessionSchemes, Unit) -> Result<Toplevel, Vec<TypeError>>` seeds a `Generator`, runs the phrases, and only on success snapshots `Define` schemes, fills `Toplevel.admits` and seals boundary sites through `ir::SiteMap` ([[map/core/ir|ir]]). `Unit::{Script, File, Host(&'static Table), Module}` selects what is checked; `bake_prelude` checks `prelude.ral` against a `Manifest` ([[map/core/prelude|prelude]]). `SessionSchemes` carries the live bindings, the handled names (diagnostics only) and the `Manifest`.
 - `generate.rs`, `generate/` — `Generator` owns the `Unifier`, `TyEnv` and the unit's pending state; `comp_in(comp, Expected)` is the one judgement, synthesising or checking.
   - `call.rs` — application (`apply_args`), `head_class` (binding, value builtin, argv builtin, external), boundary calls.
   - `data.rs` — values, records, maps, primitives, updates, indexing.

@@ -556,6 +556,15 @@ mod tests {
     }
 
     #[test]
+    fn a_definition_no_command_could_use_refuses_the_rc() {
+        let source = format!("let load = {{ |p| from-json < $p }}\n{}", rc_source(&[]));
+        let LoadError::Compile { rejection, .. } = refused(&mut prelude_shell(), &source) else {
+            panic!("an undecided function must refuse the rc");
+        };
+        assert_eq!(rejection.reports[0].code, Some("T0082"));
+    }
+
+    #[test]
     fn a_record_of_handlers_refuses_the_rc_statically() {
         let mut shell = prelude_shell();
         let source = rc_source(&[("handlers", "[ll: { |args| echo hi }]")]);

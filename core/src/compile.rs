@@ -226,8 +226,7 @@ pub fn on_compile_stack<R: Send>(f: impl FnOnce() -> R + Send) -> R {
 /// without source context. `script` names the file behind that text (`None`
 /// for a virtual source) and fixes the value of `$SCRIPT` at elaboration.
 ///
-/// `unit` selects a script, host options table, or closed module. `loader`
-/// checks written module paths at their `use` sites.
+/// `loader` checks written module paths at their `use` sites.
 ///
 /// # Errors
 /// A parse or module-loading error, or the collected type errors.

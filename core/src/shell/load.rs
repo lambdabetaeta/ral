@@ -358,7 +358,7 @@ fn check_source(
         origin,
         file,
         schemes,
-        options.map_or(Unit::Script, Unit::Host),
+        options.map_or(Unit::File, Unit::Host),
         shell,
     )
     .map_err(|error| LoadError::Compile {

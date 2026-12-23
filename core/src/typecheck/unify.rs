@@ -586,11 +586,16 @@ impl Unifier {
         }
     }
 
-    /// Roots reachable from `start` through roots satisfying `enter`, depth
+    /// Roots reachable from `starts` through roots satisfying `enter`, depth
     /// first and left to right; a root failing `enter` is neither listed nor
     /// walked through.
-    fn reach(&self, start: AnyId, enter: impl Fn(AnyId) -> bool) -> Vec<AnyId> {
-        let mut stack = vec![start];
+    fn reach(
+        &self,
+        starts: impl IntoIterator<Item = AnyId>,
+        enter: impl Fn(AnyId) -> bool,
+    ) -> Vec<AnyId> {
+        let mut stack: Vec<_> = starts.into_iter().collect();
+        stack.reverse();
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         while let Some(id) = stack.pop() {
@@ -610,7 +615,7 @@ impl Unifier {
         if matches!(target, Rank::Generic) {
             return;
         }
-        let roots = self.reach(start.into(), |r| self.rank_of(r).needs_lower(target));
+        let roots = self.reach([start.into()], |r| self.rank_of(r).needs_lower(target));
         for r in roots {
             self.set_rank(r, target.clone());
         }
@@ -625,17 +630,16 @@ impl Unifier {
         &self,
         nodes: impl IntoIterator<Item = impl Into<AnyId>>,
     ) -> Option<WeakSource> {
-        nodes.into_iter().find_map(|node| {
-            self.reach(node.into(), |_| true)
-                .into_iter()
-                .find_map(|r| match self.rank_of(r) {
-                    Rank::Weak(src) => Some(src.clone()),
-                    Rank::Region(_) | Rank::Generic => None,
-                })
-        })
+        self.reach(nodes.into_iter().map(Into::into), |_| true)
+            .into_iter()
+            .find_map(|r| match self.rank_of(r) {
+                Rank::Weak(src) => Some(src.clone()),
+                Rank::Region(_) | Rank::Generic => None,
+            })
     }
 
-    /// The source of the first weak free node in `scheme`.
+    /// The source of a weak free node in `scheme`, one beneath a thunk or
+    /// handle if there is one.
     pub(crate) fn undecided_source_in_scheme(&self, scheme: SchemeId) -> Option<WeakSource> {
         // Grades are always quantified, so never undecided.
         let free = |r: AnyId| match r {
@@ -644,8 +648,15 @@ impl Unifier {
             AnyId::Row(row) => matches!(self.root_slot(row).desc, RowDesc::Free { .. }),
             AnyId::Grade(_) => false,
         };
-        self.reach(scheme.0.into(), |_| true)
+        let delays = |r: &AnyId| {
+            matches!(r, AnyId::Ty(t)
+                if matches!(self.root_slot(*t).desc, ValDesc::Thunk(_) | ValDesc::Handle(..)))
+        };
+        let all = self.reach([scheme.0.into()], |_| true);
+        let delayed = self.reach(all.iter().copied().filter(delays), |_| true);
+        delayed
             .into_iter()
+            .chain(all)
             .find_map(|r| match self.rank_of(r) {
                 Rank::Weak(source) if free(r) => Some(source.clone()),
                 _ => None,
@@ -671,7 +682,7 @@ impl Unifier {
         let r = self.find(root);
         let rank = self.rank;
         let ids = self.reach(
-            r.into(),
+            [r.into()],
             |id| matches!(self.rank_of(id), Rank::Region(cur) if *cur > rank),
         );
         for id in ids {

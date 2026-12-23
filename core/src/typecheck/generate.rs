@@ -433,12 +433,14 @@ impl Generator {
             residual_uses,
             ..
         } = self;
-        if matches!(unit, Unit::Module) {
-            let mut errors = undecided_exports(&u, &pending);
-            if !errors.is_empty() {
-                sort_errors(&mut errors);
-                return Err(errors);
-            }
+        let mut errors = match unit {
+            Unit::Script => Vec::new(),
+            Unit::Module => undecided_exports(&u, &pending, |_| true),
+            Unit::File | Unit::Host(_) => undecided_exports(&u, &pending, Scheme::delays_weak),
+        };
+        if !errors.is_empty() {
+            sort_errors(&mut errors);
+            return Err(errors);
         }
         let unit_id = UnitId::fresh();
         let seal = |site: &Arc<Site>| {
@@ -1004,16 +1006,22 @@ impl Generator {
     }
 }
 
-fn undecided_exports(u: &Unifier, pending: &[Spanned<Phrase<LiveSchemes>>]) -> Vec<TypeError> {
+/// The public definitions left undecided whose schemes `refused` picks out.
+fn undecided_exports(
+    u: &Unifier,
+    pending: &[Spanned<Phrase<LiveSchemes>>],
+    refused: fn(&Scheme) -> bool,
+) -> Vec<TypeError> {
     public_exports(pending)
         .into_iter()
         .filter_map(|(name, (&scheme, span))| {
             let source = u.undecided_source_in_scheme(scheme)?;
-            Some(TypeError {
+            let scheme = u.snapshot_scheme(scheme);
+            refused(&scheme).then(|| TypeError {
                 pos: span,
                 kind: TypeErrorKind::UndecidedExport {
                     name: name.to_string(),
-                    scheme: u.snapshot_scheme(scheme),
+                    scheme,
                     source,
                 },
                 reason: None,

@@ -235,7 +235,8 @@ pub enum Unwritten {
 /// The types share a snapshot so shared variables print with the same name.
 #[derive(Debug, Clone)]
 pub enum TypeErrorKind {
-    /// A module's public definition still leaves a boundary result undecided.
+    /// A public definition of a module or loaded file leaves a boundary result
+    /// undecided where no later unit could use it.
     UndecidedExport {
         name: String,
         scheme: std::sync::Arc<crate::ty::Scheme>,

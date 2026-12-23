@@ -6195,6 +6195,11 @@ computation or row variables. The refusal is static, even if that unit would
 decide the shape. Define and use a decoder helper in one unit, or return text
 and decode it where its shape is used.
 
+A file a host loads, such as the rc or a library, is therefore refused at a
+public definition whose scheme reaches such a residual, if nothing in the file
+decides it. A module is refused for any weak residual (§10.3). A script or a
+command line is not refused: its later statements may use the definition.
+
 The rule walks the scheme's node graph from its root, retaining whether the
 path has entered a thunk or handle. A shared cyclic node must be considered in
 both data and delayed contexts: `[data: α, later: U(F α)]` is refused if α
@@ -6596,8 +6601,9 @@ A unit runs in three steps:
    `susp` at function bindings, and stamping pending site placeholders on
    boundary `Exec`s.
 2. Call `finish`: check deferred argv gates (§17.3) and attach `()` notes on
-   error. For `Unit::Module`, then refuse any public export reaching a weak
-   variable (§10.3).
+   error. Then refuse public definitions left undecided: for `Unit::Module`,
+   any reaching a weak variable (§10.3); for `Unit::File` and `Unit::Host`,
+   any reaching one beneath a thunk or handle (§17.3).
 3. Only if the unit is error-free: snapshot each `Define`'s schemes, snapshot
    `Toplevel.admits` sites for imported residual data, and (if the unit
    contains any boundary `Exec`) seal every pending site under one fresh
@@ -7065,7 +7071,7 @@ weak residual is refused at its use in a later unit (§17.3). An admitted
 residual occurrence remains a plain variable.
 
 Once the single pass and unit finish (deferred argv gates, `()` notes, and
-module export checks) succeed, `typecheck` snapshots each `Phrase::Define`'s
+export checks) succeed, `typecheck` snapshots each `Phrase::Define`'s
 live type IDs into schemes (`snapshot_scheme`), snapshots first-use
 readmissions into `Toplevel.admits` (`snapshot_site`), and — when the unit
 contains any boundary `Exec` — seals pending sites in place under one fresh

@@ -64,7 +64,11 @@ impl SessionSchemes {
 /// What this unit is checked to produce.
 #[derive(Clone, Copy)]
 pub enum Unit {
+    /// A program or command line, whose later statements may still decide what
+    /// a definition leaves open.
     Script,
+    /// A file a host loads, its definitions kept for later units.
+    File,
     /// A file whose tail is a table's: any value of a total table's type, or
     /// a partial table's clauses written out (SPEC §15.3).
     Host(&'static Table),
@@ -78,11 +82,10 @@ pub enum Unit {
 /// snapshot `Define` schemes, seal any pending boundary sites, and build
 /// readmissions under one fresh unit.
 ///
-/// `unit` selects a script, host options table, or closed module.
-///
 /// # Errors
 /// A unit with inference errors is refused before freezing. A module is also
-/// refused if any final public scheme still contains an undecided type.
+/// refused if any final public scheme still contains an undecided type, and a
+/// loaded or options file if one does beneath a thunk or handle.
 ///
 /// # Panics
 /// If a checked `Exec` carries a site the generator did not mint: a checker bug.
@@ -94,7 +97,7 @@ pub fn typecheck(
     let mut generator = Generator::seeded(schemes);
     let options = match unit {
         Unit::Host(table) => Some(table),
-        Unit::Script | Unit::Module => None,
+        Unit::Script | Unit::File | Unit::Module => None,
     };
     let pending = generator.phrases(phrases, options);
     generator.finish(pending, unit)
@@ -369,8 +372,43 @@ mod tests {
             assert_eq!(report.also.unwrap().span, Some(call));
             assert!(pos.start <= call.start && call.end <= pos.end);
             assert!(report.message.contains('_'), "{}", report.message);
-            assert!(error.hint().unwrap().contains("export the text"));
+            assert!(error.hint().unwrap().contains("give the text"));
         }
+    }
+
+    /// A loaded file refuses the definitions no later unit could use, naming
+    /// the decoder beneath the thunk and not the one beside it.
+    #[test]
+    fn loaded_files_refuse_each_public_definition_no_later_unit_could_use() {
+        for (src, name) in [
+            ("let load = { |p| from-json < $p }", "load"),
+            (
+                "let p = [d: !{from-json < a}, load: { |f| from-json < $f }]",
+                "p",
+            ),
+        ] {
+            for unit in [Unit::File, Unit::Module] {
+                let errors = check(unit, core_schemes(), src).expect_err(src);
+                let [(refused, call)] = undecided(&errors)[..] else {
+                    panic!("{src}: one refusal: {errors:?}");
+                };
+                assert_eq!(refused, name);
+                assert_eq!(call.start as usize, src.rfind("from-json").unwrap());
+                assert_eq!(errors[0].pos.map(|pos| pos.start), Some(0));
+            }
+        }
+        accepts(
+            Unit::File,
+            &[
+                "let _load = { |p| from-json < $p }",
+                "let load = { |p| from-json < $p }; let n = $[!{load f} + 1]",
+                "let d = from-json < f",
+            ],
+        );
+        accepts(
+            Unit::Script,
+            &["let get = { |p| from-json < $p }; to-json !{get x}"],
+        );
     }
 
     #[test]

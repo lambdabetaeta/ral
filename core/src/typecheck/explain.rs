@@ -36,7 +36,7 @@ impl TypeErrorKind {
                     WeakSource::Residual => "an earlier unit".into(),
                 };
                 format!(
-                    "`{name}` is exported with the type {scheme}, whose shape {origin} left undecided, and no use in this module decides it"
+                    "`{name}` is exported with the type {scheme}, whose shape {origin} left undecided, and no use in this file decides it, so nothing that loads the file could use `{name}`"
                 )
             }
             Self::DelayedResidual { name, scheme } => format!(
@@ -977,7 +977,7 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
             "a shape is decided in the unit that uses it: define `{name}` in this unit, or have it return text and decode where the shape is used"
         )),
         TypeErrorKind::UndecidedExport { .. } => Some(
-            "a shape is decided in the unit that uses it: use it here at the type you mean, or export the text and decode it where it is used".into(),
+            "a shape is decided in the unit that uses it: use it here at the type you mean, or have it give the text and decode that where the shape is used".into(),
         ),
         TypeErrorKind::TypeTooDeep => Some(
             "reduce the type's nesting; composing functions that repeatedly wrap their input can exceed the supported depth".into(),
