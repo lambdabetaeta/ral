@@ -447,9 +447,9 @@ fn a_full_table_refuses_the_next_connection_until_a_reset_frees_a_slot() {
     assert!(guest.poll_until(WAIT, |g| g.tcp_done(rejected)));
     guest.sockets.get_mut::<tcp::Socket>(flood).abort();
 
-    // The reset worker may need a few polls to finish.
+    // The reset worker may need a few polls to finish; a full table resets without a byte.
     let deadline = std::time::Instant::now() + WAIT;
-    let admitted = |guest: &mut GuestSide| {
+    let admitted = loop {
         let handle = guest.tcp_connect(LINK.gateway, PROXY_PORT);
         assert!(guest.poll_until(WAIT, |g| {
             g.tcp_state(handle) == tcp::State::Established || g.tcp_done(handle)
@@ -457,15 +457,17 @@ fn a_full_table_refuses_the_next_connection_until_a_reset_frees_a_slot() {
         if guest.tcp_state(handle) == tcp::State::Established {
             guest.tcp_send(handle, &connect_request("off-list.example"));
         }
-        guest.poll_until(WAIT, |g| g.tcp_can_recv(handle) || g.tcp_done(handle));
-        guest.tcp_recv(handle).starts_with(b"HTTP/1.1 403")
-    };
-    while !admitted(&mut guest) {
+        assert!(guest.poll_until(WAIT, |g| g.tcp_can_recv(handle) || g.tcp_done(handle)));
+        if guest.tcp_can_recv(handle) {
+            break handle;
+        }
         assert!(
             std::time::Instant::now() < deadline,
             "RST must release its slot"
         );
-    }
+    };
+    let (head, _) = guest.answer(admitted);
+    assert!(head.starts_with("HTTP/1.1 403"), "{head}");
     finished.recv_timeout(WAIT).unwrap().unwrap();
 }
 
