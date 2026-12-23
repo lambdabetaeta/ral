@@ -11,11 +11,11 @@ fn root(fleet: &Arc<Fleet>, name: &str) -> TestAgent {
 fn family() -> (Arc<Fleet>, TestAgent, TestAgent) {
     let fleet = Fleet::for_test();
     let parent = root(&fleet, "parent");
-    let helper = helper_of(&fleet, &parent, "helper");
+    let helper = helper_of(&fleet, &parent.mailbox, "helper");
     (fleet, parent, helper)
 }
 
-fn message(from: &AgentAddress, to: &AgentAddress, text: &str) {
+fn message(from: &AgentMailbox, to: &AgentAddress, text: &str) {
     from.message(to, text, |posted| {
         assert!(posted);
         NonEmpty::one(
@@ -32,7 +32,7 @@ fn message(from: &AgentAddress, to: &AgentAddress, text: &str) {
 fn an_accepted_message_survives_its_senders_end() {
     let (fleet, parent, sender) = family();
     let mut receiver = root(&fleet, "receiver");
-    message(&sender, &receiver, "already said");
+    message(&sender.mailbox, &receiver, "already said");
     fleet.log.exit_root(parent.id(), Cause::Cancelled);
     assert!(!sender.is_live());
     assert!(
@@ -47,15 +47,15 @@ fn a_panic_while_dismissing_ends_the_run_without_appending() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     let (fleet, parent, helper) = family();
-    let grandchild = helper_of(&fleet, &helper, "grandchild");
-    let sibling = helper_of(&fleet, &parent, "sibling");
+    let grandchild = helper_of(&fleet, &helper.mailbox, "grandchild");
+    let sibling = helper_of(&fleet, &parent.mailbox, "sibling");
     let other = root(&fleet, "independent");
     let dir = fleet.launch.run_dir();
     let before = dir.read(crate::record::RECORD).unwrap();
     let seam = fleet.log.emitter(parent.id());
     let syncs = seam.sync_count();
     let unwind = catch_unwind(AssertUnwindSafe(|| {
-        parent.dismiss(&helper, |accepted| {
+        parent.mailbox.dismiss(&helper, |accepted| {
             assert!(accepted);
             panic!("while dismissing");
         })
@@ -77,9 +77,9 @@ fn a_panic_while_dismissing_ends_the_run_without_appending() {
 #[test]
 fn orderly_helper_close_withdraws_unread_mail_and_pays_on_the_same_line() {
     let (fleet, mut parent, helper) = family();
-    message(&parent, &helper, "unread");
+    message(&parent.mailbox, &helper, "unread");
     let pending = helper.queued_posts();
-    helper.close(Cause::Ended, None).unwrap();
+    helper.mailbox.close(Cause::Ended, None).unwrap();
     assert_eq!(helper.queued_posts(), []);
     let reader = fleet.log.emitter(helper.id()).reader();
     let commits = reader.since(None, 0, None).unwrap();

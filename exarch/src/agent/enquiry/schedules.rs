@@ -40,7 +40,7 @@ impl Dispatch<'_> {
             format!("scheduled '{label}'"),
         );
         let result = self.body.schedules.schedule(
-            self.address,
+            self.owner,
             trigger,
             prompt,
             label.clone(),
@@ -61,7 +61,8 @@ impl Dispatch<'_> {
     /// A snapshot of this agent's live wakeups — every `` `exarch-schedules ``
     /// tag's answer.
     pub(super) fn schedule_table(&self) -> Result<FOValue, Error> {
-        self.address
+        self.owner
+            .address()
             .inspect(|view| live_table(view.schedules()))
             .map_err(|why| recording_failed(None, None, &why))
     }
@@ -71,7 +72,8 @@ impl Dispatch<'_> {
         let act = EnquiryAction::Unschedule;
         let subject = Some(label);
         let reset = self
-            .address
+            .owner
+            .address()
             .inspect(|view| {
                 view.schedules()
                     .get(label)
@@ -96,7 +98,7 @@ impl Dispatch<'_> {
         let removed = self
             .body
             .schedules
-            .unschedule(self.address, label, row.into_iter().collect())
+            .unschedule(self.owner, label, row.into_iter().collect())
             .map_err(|why| recording_failed(subject, None, &why))?;
         if removed {
             self.stood(act, subject, None);

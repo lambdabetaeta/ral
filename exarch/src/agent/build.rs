@@ -11,7 +11,6 @@ use crate::agent::nursery::{Joined, Nursery};
 use crate::agent::spawn::{PendingOwner, park};
 use crate::agent::{Admission, Agent, Body, EngineState, gauge, nudge};
 use crate::app::{SCRATCH_VAR, Scratch, guest_scratch_env};
-use crate::bus::Name;
 use crate::bus::{AgentIdentity, AgentLog, AgentMailbox};
 use crate::failure::EngineStep;
 use crate::provider::{Provider, Toolset};
@@ -272,7 +271,6 @@ impl PreparedAgent {
         fleet: Arc<Fleet>,
         mailbox: AgentMailbox,
         log: AgentLog,
-        name: Name,
     ) -> (PendingOwner, Joined) {
         let agent = Agent {
             mailbox,
@@ -290,7 +288,6 @@ impl PreparedAgent {
             state: EngineState::Absent,
             losses: 0,
             fleet,
-            _name: name,
         };
         (
             PendingOwner::new(agent, self.engine, self.sender, self.resumed),

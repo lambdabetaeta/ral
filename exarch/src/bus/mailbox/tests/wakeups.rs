@@ -39,7 +39,7 @@ fn a_cut_root_or_an_ended_run_wakes_a_parked_owner() {
     for end in [cut, exit] {
         let (_dir, root) = mailbox(Admission::Free);
         let address = root.address().clone();
-        let _helper = helper_of(&address, "task", WAIT);
+        let _helper = helper_of(&root, "task", WAIT);
         let woken = park(root, |next| matches!(next, Next::Ended));
         end(&address);
         assert!(woken().1);
@@ -53,7 +53,7 @@ fn a_cut_root_or_an_ended_run_wakes_a_parked_owner() {
 #[test]
 fn a_failed_sync_wakes_a_parked_owner() {
     let (_dir, journal, root) = journaled(Admission::Free, "wake-on-sync-failure");
-    let writer = helper_of(root.address(), "writer", WAIT);
+    let writer = helper_of(&root, "writer", WAIT);
     let woken = park(root, |next| matches!(next, Next::Ended));
     let sibling = &journal_of(writer.address());
     let _ = sibling.emit(Forensic::Cancelled).unwrap();
@@ -66,10 +66,10 @@ fn a_failed_sync_wakes_a_parked_owner() {
 fn settled_owners_stay_parked_without_waking_each_other() {
     let (_dir, mut root) = mailbox(Admission::Free);
     let address = root.address().clone();
-    let mut helper = helper_of(&address, "task", Duration::from_secs(3600));
+    let mut helper = helper_of(&root, "task", Duration::from_secs(3600));
     drop(take_with(&mut helper, Then::Job));
     let paid = Status::Replied(FOValue::Unit);
-    helper.address().deliver_report(paid).unwrap();
+    helper.deliver_report(paid).unwrap();
     settled(&mut helper, false);
     drop(take(&mut root));
     drop(start(&mut root));
@@ -88,7 +88,7 @@ fn settled_owners_stay_parked_without_waking_each_other() {
     assert!(helper().1);
 }
 
-fn book(address: &AgentAddress, label: &str) -> u64 {
+fn book(owner: &AgentMailbox, label: &str) -> u64 {
     let schedule = Schedule {
         prompt: "wake".into(),
         trigger: "* * * * *".into(),
@@ -97,17 +97,16 @@ fn book(address: &AgentAddress, label: &str) -> u64 {
         fires: 0,
         origin: ScheduleOrigin::Agent,
     };
-    address.schedule(label, schedule, Vec::new()).unwrap()
+    owner.schedule(label, schedule, Vec::new()).unwrap()
 }
 
 #[test]
 fn a_fire_sees_a_lent_wakeup_and_advances_without_posting_again() {
     let (_dir, mut root) = mailbox(Admission::Free);
     let address = root.address().clone();
-    let booking = book(&address, "tick");
+    let booking = book(&root, "tick");
     assert!(
-        address
-            .fire_schedule("tick", booking, 20, Some(30), "first".into())
+        root.fire_schedule("tick", booking, 20, Some(30), "first".into())
             .unwrap()
     );
     let posts = address.queued_posts();
@@ -121,7 +120,7 @@ fn a_fire_sees_a_lent_wakeup_and_advances_without_posting_again() {
         panic!("expected wakeup")
     };
     assert!(
-        address
+        hand.mailbox
             .fire_schedule("tick", booking, 30, Some(40), "overlap".into())
             .unwrap()
     );
@@ -130,8 +129,7 @@ fn a_fire_sees_a_lent_wakeup_and_advances_without_posting_again() {
         matches!(take_input(hand, Then::Nothing), (Post { sender: Sender::Wakeup { .. }, text }, _) if text == "first")
     );
     assert!(
-        address
-            .fire_schedule("tick", booking, 40, None, "last".into())
+        root.fire_schedule("tick", booking, 40, None, "last".into())
             .unwrap()
     );
     assert!(
@@ -144,12 +142,12 @@ fn a_fire_sees_a_lent_wakeup_and_advances_without_posting_again() {
 fn replacing_a_schedule_does_not_make_an_old_booking_current() {
     let (_dir, root) = mailbox(Admission::Free);
     let address = root.address();
-    let old = book(address, "tick");
-    assert!(address.unschedule("tick", Vec::new()).unwrap());
-    let new = book(address, "tick");
+    let old = book(&root, "tick");
+    assert!(root.unschedule("tick", Vec::new()).unwrap());
+    let new = book(&root, "tick");
     assert_ne!(old, new);
     assert!(
-        !address
+        !root
             .fire_schedule("tick", old, 20, None, "old".into())
             .unwrap()
     );
@@ -160,12 +158,12 @@ fn replacing_a_schedule_does_not_make_an_old_booking_current() {
 fn a_cut_mailbox_neither_rings_nor_fires() {
     let (_dir, root) = mailbox(Admission::Free);
     let address = root.address();
-    let booking = book(address, "tick");
+    let booking = book(&root, "tick");
     cut(address);
     address.ring("tick".into(), ScheduleId::new(8));
-    assert!(address.take_rung().unwrap().is_empty());
+    assert!(root.take_rung().unwrap().is_empty());
     assert!(matches!(
-        address.fire_schedule("tick", booking, 20, None, "too late".into()),
+        root.fire_schedule("tick", booking, 20, None, "too late".into()),
         Err(Unavailable::Ended)
     ));
 }
@@ -188,7 +186,9 @@ fn wait_out(mut owner: AgentMailbox, booking: u64) -> (AgentMailbox, String) {
     });
     // It does so only where it is about to park.
     assert!(wait_until(|| journal.is_synced()));
-    let fired = address.fire_schedule("tick", booking, 20, None, "tick".into());
+    let fired = address
+        .as_owner()
+        .fire_schedule("tick", booking, 20, None, "tick".into());
     assert!(fired.unwrap());
     waiting.join().unwrap()
 }
@@ -196,14 +196,14 @@ fn wait_out(mut owner: AgentMailbox, booking: u64) -> (AgentMailbox, String) {
 #[test]
 fn a_resting_helper_takes_its_wakeup_and_expires_once_the_booking_is_spent() {
     let (_dir, parent) = mailbox(Admission::Free);
-    let mut helper = helper_of(parent.address(), "owed", Duration::ZERO);
+    let mut helper = helper_of(&parent, "owed", Duration::ZERO);
     let address = helper.address().clone();
     drop(take_with(&mut helper, Then::Job));
-    address
+    helper
         .deliver_report(Status::Replied(FOValue::Unit))
         .unwrap();
     settled(&mut helper, false);
-    let booking = book(&address, "tick");
+    let booking = book(&helper, "tick");
     // Its idle limit is spent, so only the booking keeps it.
     let (mut helper, text) = wait_out(helper, booking);
     assert_eq!(text, "tick");
@@ -223,12 +223,12 @@ fn a_resting_helper_takes_its_wakeup_and_expires_once_the_booking_is_spent() {
 #[test]
 fn a_booking_holds_a_helpers_job_open() {
     let (_dir, parent) = mailbox(Admission::Free);
-    let mut helper = helper_of(parent.address(), "owed", WAIT);
+    let mut helper = helper_of(&parent, "owed", WAIT);
     let address = helper.address().clone();
     drop(take_with(&mut helper, Then::Job));
     let job = || address.inspect(|view| view.mail().job()).unwrap();
     let opened = job();
-    let booking = book(&address, "tick");
+    let booking = book(&helper, "tick");
     let (_helper, text) = wait_out(helper, booking);
     assert_eq!(text, "tick");
     assert_eq!(job(), opened, "in the same job");

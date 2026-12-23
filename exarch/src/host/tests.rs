@@ -229,12 +229,11 @@ fn a_due_wakeup_opens_a_job_at_rest() {
         &mut root,
         scripted("test-model", Script::new().then(Reply::text("awake"))),
     );
-    let address = root.address().clone();
     let soon = crate::schedule::Trigger::After(Duration::from_millis(10));
     root.body
         .schedules
         .schedule(
-            &address,
+            &root.mailbox,
             soon,
             "stir".into(),
             "soon".into(),

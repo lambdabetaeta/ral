@@ -43,7 +43,6 @@ pub(crate) use shell::Evaluated;
 use crate::agent::engine::Engine;
 use crate::agent::fleet::Fleet;
 use crate::agent::nursery::Nursery;
-use crate::bus::Name;
 use crate::bus::{AgentAddress, AgentLog, AgentMailbox};
 use crate::card::Card;
 use crate::provider::Provider;
@@ -98,7 +97,6 @@ pub struct Agent {
     /// Engine losses since the last completed run.
     losses: u8,
     pub(crate) fleet: Arc<Fleet>,
-    _name: Name,
 }
 
 pub(crate) struct Body {

@@ -51,7 +51,7 @@ fn newest_name_shadows_retained_old_members() {
     let parent = trunk(false);
     let old = parent.fresh_child_named("helper").unwrap();
     let old_address = old.address().clone();
-    old_address.close(Cause::Ended, None).unwrap();
+    old.mailbox.close(Cause::Ended, None).unwrap();
     drop(old);
     let new = parent.fresh_child_named("helper").unwrap();
     let mut nursery = Nursery::default();
@@ -80,11 +80,13 @@ fn an_uncertified_payment_and_its_notice_precede_a_racing_follow_up() {
         let (author, authored) = mpsc::channel();
         let (from, to) = (actor.clone(), child.clone());
         std::thread::spawn(move || {
-            let outcome = from.message(&to, "follow up during payment", |_| {
-                author.send(()).unwrap();
-                let text = "racing follow-up".into();
-                NonEmpty::one(Forensic::SystemNote { text }.into())
-            });
+            let outcome = from
+                .as_owner()
+                .message(&to, "follow up during payment", |_| {
+                    author.send(()).unwrap();
+                    let text = "racing follow-up".into();
+                    NonEmpty::one(Forensic::SystemNote { text }.into())
+                });
             let _ = sent.send(outcome.is_ok());
         });
         let blocked = "the follow-up must not wait for the sync";
@@ -98,6 +100,6 @@ fn an_uncertified_payment_and_its_notice_precede_a_racing_follow_up() {
         Ok(())
     });
     let reply = Status::Replied(ral_core::data::FOValue::Unit);
-    helper.address().deliver_report(reply).unwrap();
+    helper.mailbox.deliver_report(reply).unwrap();
     assert!(sending.recv_timeout(WAIT).expect("the message returns"));
 }

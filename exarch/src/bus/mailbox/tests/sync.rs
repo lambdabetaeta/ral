@@ -78,7 +78,7 @@ fn recall_and_stop_do_not_swallow_failed_withdrawal_sync() {
 #[test]
 fn payment_has_installed_both_sides_before_its_single_sync() {
     let (_dir, journal, parent) = journaled(Admission::Free, "payment-sync");
-    let mut helper = helper_of(parent.address(), "report", WAIT);
+    let mut helper = helper_of(&parent, "report", WAIT);
     let _task = take(&mut helper);
     let addressed_parent = parent.address().clone();
     let addressed_child = helper.address().clone();
@@ -95,7 +95,6 @@ fn payment_has_installed_both_sides_before_its_single_sync() {
     });
     let boundaries = journal.sync_count();
     helper
-        .address()
         .deliver_report(Status::Replied(FOValue::Unit))
         .unwrap();
     journal.assert_synced_through(written);
@@ -105,17 +104,16 @@ fn payment_has_installed_both_sides_before_its_single_sync() {
 #[test]
 fn failed_payment_sync_neither_reverses_nor_duplicates_the_notice() {
     let (_dir, journal, parent) = journaled(Admission::Free, "payment-unsynced");
-    let mut helper = helper_of(parent.address(), "report", WAIT);
+    let mut helper = helper_of(&parent, "report", WAIT);
     let _task = take(&mut helper);
     journal.before_sync(|| Err(std::io::Error::other("payment sync failed")));
     assert!(
         helper
-            .address()
             .deliver_report(Status::Replied(FOValue::Unit))
             .is_err()
     );
     assert_eq!(parent.address().queued_posts().len(), 1);
-    assert!(helper.address().deliver_report(Status::Stopped).is_err());
+    assert!(helper.deliver_report(Status::Stopped).is_err());
     assert_eq!(parent.address().queued_posts().len(), 1);
 }
 
@@ -123,10 +121,10 @@ fn failed_payment_sync_neither_reverses_nor_duplicates_the_notice() {
 fn a_panic_during_a_sync_wakes_every_waiter_with_the_failure() {
     let (_dir, journal, root) = journaled(Admission::Free, "sync-panic");
     // Longer than `WAIT`, so that no expiry stands in for a wake.
-    let mut helper = helper_of(root.address(), "parked", Duration::from_secs(3600));
+    let mut helper = helper_of(&root, "parked", Duration::from_secs(3600));
     drop(take(&mut helper));
     journal_of(helper.address()).certify().unwrap();
-    let writer = helper_of(root.address(), "writer", WAIT);
+    let writer = helper_of(&root, "writer", WAIT);
     let run = root.address().run().clone();
     let parked = [root, helper].map(|owner| park(owner, |next| matches!(next, Next::Ended)));
 

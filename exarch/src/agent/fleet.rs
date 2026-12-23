@@ -65,16 +65,11 @@ impl Launch {
         name: Arc<str>,
         scope: &SessionScope,
     ) -> Arc<AgentIdentity> {
-        Arc::new(AgentIdentity {
-            id,
-            name,
-            fuel: self.policy.fuel,
-            home: scope.child(),
-            answers: Answers::Human {
-                admission: self.policy.admission,
-                returns: self.policy.returns,
-            },
-        })
+        let answers = Answers::Human {
+            admission: self.policy.admission,
+            returns: self.policy.returns,
+        };
+        AgentIdentity::new(id, name, self.policy.fuel, scope, answers)
     }
 
     pub(crate) fn helper(
@@ -83,16 +78,12 @@ impl Launch {
         id: AgentId,
         name: Arc<str>,
     ) -> Arc<AgentIdentity> {
-        Arc::new(AgentIdentity {
-            id,
-            name,
-            fuel: parent.fuel.saturating_sub(1),
-            home: parent.home.child(),
-            answers: Answers::Parent {
-                parent: Arc::clone(parent),
-                idle: self.policy.helper_idle,
-            },
-        })
+        let answers = Answers::Parent {
+            parent: Arc::clone(parent),
+            idle: self.policy.helper_idle,
+        };
+        let fuel = parent.fuel.saturating_sub(1);
+        AgentIdentity::new(id, name, fuel, parent.home(), answers)
     }
 
     pub(crate) fn prompt_for(
@@ -214,9 +205,8 @@ impl Fleet {
             .launch
             .root(founder, name.as_str().into(), fleet.log.scope());
         let mailbox = AgentMailbox::new(who, Arc::clone(&fleet.log));
-        fleet
-            .log
-            .emitter(founder)
+        mailbox
+            .emitter()
             .attach(None)
             .expect("fixture founder attaches");
         assert!(fleet.fixture.set(Mutex::new(mailbox)).is_ok());

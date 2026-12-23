@@ -1,8 +1,9 @@
 //! One agent's address, and the owner's end of it.
 
 use super::desk::{Desk, View};
+use super::name::Name;
 use super::run::{Guard, Run};
-use super::seam::rows_of;
+use super::seam::{Emitter, rows_of};
 use super::{Read, Rewrite};
 use crate::provider::Pick;
 use crate::record::{
@@ -15,6 +16,7 @@ use ral_core::path::CwdPath;
 use ral_core::process::{Scope, ScopeNode};
 use ral_core::shell::runtime::DoneEvent;
 use std::fmt;
+use std::ops::Deref;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -88,8 +90,20 @@ impl fmt::Display for Command {
     }
 }
 
-/// Dropping the owner's end takes its desk away.
-pub(crate) struct AgentMailbox(AgentAddress);
+/// Dropping the owner's end takes its desk away, then lets its name go.
+pub(crate) struct AgentMailbox {
+    address: AgentAddress,
+    _name: Name,
+}
+
+/// The owner may do all that anyone may.
+impl Deref for AgentMailbox {
+    type Target = AgentAddress;
+
+    fn deref(&self) -> &AgentAddress {
+        &self.address
+    }
+}
 
 /// Identity and the one way to address an agent; retaining it never retains the owner.
 #[derive(Clone)]
@@ -103,7 +117,8 @@ pub(crate) struct AgentIdentity {
     pub(crate) id: AgentId,
     pub(crate) name: Arc<str>,
     pub(crate) fuel: u32,
-    pub(crate) home: ScopeNode,
+    /// Writable only in `bus`, so that no address can end a life by it.
+    pub(super) home: ScopeNode,
     pub(crate) answers: Answers,
 }
 
@@ -121,6 +136,27 @@ pub(crate) enum Answers {
 }
 
 impl AgentIdentity {
+    /// An agent whose home is a new scope under `above`.
+    pub(crate) fn new(
+        id: AgentId,
+        name: Arc<str>,
+        fuel: u32,
+        above: &Scope,
+        answers: Answers,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            id,
+            name,
+            fuel,
+            home: above.child(),
+            answers,
+        })
+    }
+
+    pub(crate) fn home(&self) -> &Scope {
+        &self.home
+    }
+
     pub(crate) fn parent(&self) -> Option<&Arc<Self>> {
         match &self.answers {
             Answers::Human { .. } => None,
@@ -260,6 +296,18 @@ impl Guard<'_> {
 }
 
 #[cfg(test)]
+impl AgentAddress {
+    /// A second owner's end, never dropped, for a test whose owner is busy.
+    pub(crate) fn as_owner(&self) -> std::mem::ManuallyDrop<AgentMailbox> {
+        let name = Name::unregistered(self.run.clone(), self.id(), self.who.name.clone());
+        std::mem::ManuallyDrop::new(AgentMailbox {
+            address: self.clone(),
+            _name: name,
+        })
+    }
+}
+
+#[cfg(test)]
 impl Run {
     /// Seat `id`, a root or `parent`'s helper, unless it has a desk.
     pub(super) fn seat_for_test(
@@ -306,16 +354,24 @@ impl Run {
 impl AgentMailbox {
     /// The owner's end of a founded or resumed agent; a birth returns its newborn's.
     pub(crate) fn new(who: Arc<AgentIdentity>, run: Arc<Run>) -> Self {
-        let address = AgentAddress::new(who, run);
+        let owner = Self {
+            _name: run.hold_name(who.id, &who.name),
+            address: AgentAddress::new(who, run),
+        };
         // A run whose lock is poisoned refuses every use of a desk.
-        if let Ok(mut guard) = address.run().lock() {
-            guard.seat(&address.who);
+        if let Ok(mut guard) = owner.run.lock() {
+            guard.seat(&owner.who);
         }
-        Self(address)
+        owner
     }
 
     pub(crate) fn address(&self) -> &AgentAddress {
-        &self.0
+        &self.address
+    }
+
+    /// The handle that writes as this agent.
+    pub(crate) fn emitter(&self) -> Emitter {
+        Emitter::new(Arc::clone(&self.run), self.id())
     }
 
     #[cfg(test)]
@@ -329,9 +385,8 @@ impl AgentMailbox {
         &self,
         tail: NonEmpty<Presentation>,
     ) -> Result<Option<(Commit, u64)>, Unavailable> {
-        let address = self.address();
-        let id = address.id();
-        let mut guard = address.run().lock()?;
+        let id = self.id();
+        let mut guard = self.run().lock()?;
         match guard.desk(id) {
             Ok(_) => {}
             Err(Unavailable::Ended) => return Ok(None),
@@ -361,11 +416,11 @@ impl AgentMailbox {
 
     /// Cut this agent's root, if the agent is still open under it.
     pub(crate) fn cut(&self, cause: Cause) {
-        self.address().run().cut_open(self.address().id(), cause);
+        self.run().cut_open(self.id(), cause);
     }
 
     pub(crate) fn retire(&self) {
-        let desk = self.address().run().unseat(self.address().id());
+        let desk = self.run().unseat(self.id());
         drop(desk);
     }
 }
@@ -396,19 +451,13 @@ impl AgentAddress {
         self.who.id
     }
     pub(crate) fn name(&self) -> &str {
-        self.name_arc()
-    }
-    pub(crate) fn name_arc(&self) -> &Arc<str> {
         &self.who.name
     }
     pub(crate) fn parent(&self) -> Option<&Arc<AgentIdentity>> {
         self.who.parent()
     }
     pub(crate) fn home(&self) -> &Scope {
-        self.scope_node()
-    }
-    pub(crate) fn scope_node(&self) -> &ScopeNode {
-        &self.who.home
+        self.who.home()
     }
 
     /// Read the agent as it stands, under the run lock: `f` must not call back
@@ -416,15 +465,6 @@ impl AgentAddress {
     pub(crate) fn inspect<T>(&self, f: impl FnOnce(&View<'_>) -> T) -> Result<T, Unavailable> {
         let guard = self.run().lock()?;
         Ok(f(&guard.view(&self.who)?))
-    }
-
-    /// Wake the parked owners, to see a scope cancelled outside the lock.
-    pub(crate) fn wake(&self) {
-        self.run().wake();
-    }
-
-    pub(crate) fn ensure_synced(&self, line: u64) -> Result<(), Unavailable> {
-        self.run().certify(line)
     }
 
     pub(crate) fn queued(&self) -> Vec<String> {

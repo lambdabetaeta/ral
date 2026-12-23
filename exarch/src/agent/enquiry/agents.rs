@@ -1,5 +1,6 @@
 //! The agents family of the enquiries.
 
+use crate::agent::arrival::join;
 use crate::agent::roster::summary;
 use crate::agent::spawn::{self, BirthError};
 use crate::bus::{AgentAddress, DismissError, Refused, StopAttempt};
@@ -19,7 +20,7 @@ impl Dispatch<'_> {
         let payload = start.spec.prompt.clone();
         let act = EnquiryAction::Spawn;
         let subject = Some(name.as_str());
-        match spawn::helper(self.fleet, self.address, self.body, start, |id| {
+        match spawn::helper(self.fleet, self.owner, self.body, start, |id| {
             Self::row(
                 act,
                 subject,
@@ -44,7 +45,7 @@ impl Dispatch<'_> {
     }
 
     fn summary(&self) -> FOValue {
-        summary(self.address, self.fleet).encode()
+        summary(self.owner.address(), self.fleet).encode()
     }
 
     pub(super) fn agent_stop(&mut self, name: &str) -> Result<FOValue, Error> {
@@ -61,7 +62,7 @@ impl Dispatch<'_> {
                 )?;
             }
             Some(found) => {
-                if !found.who().is_below(self.address.id()) {
+                if !found.who().is_below(self.owner.address().id()) {
                     let error = agent_failure(AgentFailure::NotDescendant(name.into()));
                     return Err(refuse(&mut self.body.log, act, subject, error));
                 }
@@ -74,7 +75,7 @@ impl Dispatch<'_> {
                     StopAttempt::Ended => format!("agent '{name}' had already ended"),
                 };
                 let attempt = self
-                    .address
+                    .owner
                     .stop_descendant(&found, |attempt| {
                         let text = text(attempt);
                         let failed = attempt != StopAttempt::Stopped;
@@ -106,9 +107,13 @@ impl Dispatch<'_> {
             };
             Self::row(act, subject, String::new(), !committed, text)
         };
-        match spawn::dismiss(self.fleet, self.address, self.body, &helper, rows) {
-            Ok(true) => self.stood(act, subject, None),
-            Ok(false) => {}
+        match self.owner.dismiss(&helper, rows) {
+            Ok(dismissed) => {
+                join(self.body, helper.id());
+                if dismissed {
+                    self.stood(act, subject, None);
+                }
+            }
             Err(DismissError::Uncertified(why)) => {
                 self.stood(act, subject, None);
                 return Err(recording(&why));
@@ -129,7 +134,7 @@ impl Dispatch<'_> {
             return Err(refuse(&mut self.body.log, act, subject, why));
         };
         let payload = text.clone();
-        let outcome = self.address.message(&to, &text, |posted| {
+        let outcome = self.owner.message(&to, &text, |posted| {
             let text = if posted {
                 act_line(act, subject, None, false)
             } else {
@@ -148,8 +153,9 @@ impl Dispatch<'_> {
     /// The loop takes the staged reply after this batch returns.
     pub(super) fn agent_reply(&mut self, value: FOValue) -> Result<FOValue, Error> {
         let returns = self
-            .address
-            .inspect(|view| self.address.parent().is_some() || view.mail().answering())
+            .owner
+            .address()
+            .inspect(|view| view.who().parent().is_some() || view.mail().answering())
             .map_err(|why| recording(&why))?;
         let act = EnquiryAction::Reply;
         if !returns {
@@ -190,7 +196,7 @@ impl Dispatch<'_> {
             })
             .map_err(unavailable)?
             .map_err(agent_failure)?;
-        helper.ensure_synced(commit).map_err(unavailable)?;
+        helper.run().certify(commit).map_err(unavailable)?;
         match status {
             Status::Replied(reply) => Ok(Deposit { name, reply }.encode()),
             Status::Stopped => Err(agent_failure(AgentFailure::ReplyStopped(name))),

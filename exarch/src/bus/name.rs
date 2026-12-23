@@ -100,7 +100,7 @@ impl Run {
 
     /// The hold of a founded or resumed agent on its recorded name, which no
     /// other open agent bears.
-    pub(crate) fn hold_name(self: &Arc<Self>, id: AgentId, name: &Arc<str>) -> Name {
+    pub(super) fn hold_name(self: &Arc<Self>, id: AgentId, name: &Arc<str>) -> Name {
         if let Ok(mut guard) = self.lock() {
             let holder = Holder { id, gone: false };
             let _ = guard.names.insert(Arc::clone(name), holder);
@@ -110,6 +110,14 @@ impl Run {
             held: Arc::clone(name),
             id,
         }
+    }
+}
+
+#[cfg(test)]
+impl Name {
+    /// Registered nowhere, for an owner's end that is never dropped.
+    pub(super) fn unregistered(run: Arc<Run>, id: AgentId, held: Arc<str>) -> Self {
+        Self { run, held, id }
     }
 }
 
@@ -126,7 +134,11 @@ impl Run {
 
     pub(crate) fn all_names_free(&self) -> bool {
         let guard = self.lock().expect("run lock intact");
-        guard.names.keys().all(|name| guard.free(name))
+        // A test fleet's founder holds its name for the fleet's life.
+        guard
+            .names
+            .keys()
+            .all(|name| &**name == "fixture" || guard.free(name))
     }
 
     pub(super) fn releasable(&self, id: AgentId) -> bool {

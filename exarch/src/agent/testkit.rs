@@ -131,7 +131,6 @@ pub(crate) fn scripted(model: &str, script: Script) -> Arc<Provider> {
 pub(crate) struct TestAgent {
     pub(crate) mailbox: AgentMailbox,
     fleet: Arc<Fleet>,
-    _name: Name,
 }
 
 impl TestAgent {
@@ -161,38 +160,13 @@ impl std::ops::Deref for TestAgent {
 pub(crate) fn test_agent(
     fleet: &Arc<Fleet>,
     name: &str,
-    parent: Option<&AgentAddress>,
+    parent: Option<&AgentMailbox>,
 ) -> Result<TestAgent, AgentFailure> {
     let reserved = fleet.log.name(name)?;
     let (id, called) = (reserved.id(), Arc::clone(reserved.as_arc()));
     let who = match parent {
         None => fleet.launch.root(id, called, fleet.log.scope()),
-        Some(parent) => fleet.launch.helper(parent.who(), id, called),
-    };
-    let mut fixture = parent.is_none().then(|| {
-        fleet
-            .fixture
-            .get()
-            .expect("a synthetic fleet has a fixture actor")
-            .lock_ignore_poison()
-    });
-    let actor = parent
-        .cloned()
-        .or_else(|| fixture.as_ref().map(|mailbox| mailbox.address().clone()))
-        .expect("a fixture has a birth actor");
-    let kind = if parent.is_some() {
-        BirthKind::Helper {
-            task: "task".into(),
-            inherited: None,
-        }
-    } else {
-        let command = actor
-            .command(crate::bus::Command::Read(crate::bus::Read::Hatch {
-                memory: Memory::Amnemon,
-                name: Some(name.into()),
-            }))
-            .expect("fixture hatch posts");
-        BirthKind::New { command }
+        Some(parent) => fleet.launch.helper(parent.address().who(), id, called),
     };
     let started = Started {
         name: name.into(),
@@ -205,17 +179,34 @@ pub(crate) fn test_agent(
         }
         .into(),
     ];
-    let birth =
-        |actor: &AgentAddress| actor.birth(who, started, kind.clone(), String::new(), rows, None);
-    let (mailbox, commit) = if let BirthKind::New { command } = kind {
-        let hand = fixture
-            .as_mut()
-            .expect("a synthetic root has a fixture actor")
-            .drain();
-        assert!(matches!(hand.front(), Some(Unit::Command(id, _)) if *id == command));
-        birth(hand.address())
+    let birth = |actor: &AgentMailbox, kind| {
+        actor.birth((reserved, who), started, kind, String::new(), rows, None)
+    };
+    let (mailbox, commit) = if let Some(parent) = parent {
+        let kind = BirthKind::Helper {
+            task: "task".into(),
+            inherited: None,
+        };
+        birth(parent, kind)
     } else {
-        birth(&actor)
+        let mut fixture = fleet
+            .fixture
+            .get()
+            .expect("a synthetic fleet has a fixture actor")
+            .lock_ignore_poison();
+        let command = fixture
+            .address()
+            .command(crate::bus::Command::Read(crate::bus::Read::Hatch {
+                memory: Memory::Amnemon,
+                name: Some(name.into()),
+            }))
+            .expect("fixture hatch posts");
+        let mut hand = fixture.drain();
+        assert!(matches!(hand.front(), Some(Unit::Command(id, _)) if *id == command));
+        let born = hand.take_by(|actor, command| birth(actor, BirthKind::New { command }));
+        drop(hand);
+        drop(fixture);
+        born
     }
     .expect("a synthetic agent's head records");
     fleet
@@ -230,12 +221,11 @@ pub(crate) fn test_agent(
     Ok(TestAgent {
         mailbox,
         fleet: fleet.clone(),
-        _name: reserved,
     })
 }
 
 /// A synthetic helper of `parent`, its task still queued.
-pub(crate) fn helper_of(fleet: &Arc<Fleet>, parent: &AgentAddress, name: &str) -> TestAgent {
+pub(crate) fn helper_of(fleet: &Arc<Fleet>, parent: &AgentMailbox, name: &str) -> TestAgent {
     test_agent(fleet, name, Some(parent)).expect("a fresh child of a live parent")
 }
 
@@ -390,7 +380,7 @@ pub(crate) fn schedule(
         .body
         .schedules
         .schedule(
-            session.mailbox.address(),
+            &session.mailbox,
             trigger,
             prompt,
             label,
@@ -544,7 +534,7 @@ pub(crate) fn human_child(
             name: requested,
         }))
         .map_err(|why| why.to_string())?;
-    let hand = session.mailbox.drain();
+    let mut hand = session.mailbox.drain();
     assert!(matches!(hand.front(), Some(Unit::Command(id, _)) if *id == post));
     let owner = prepare_fixture(&fleet, name, engine, None, session.body.client.clone())?;
     let (kind, seeds) = match inheritance {
@@ -557,13 +547,10 @@ pub(crate) fn human_child(
             (kind, Some(seeds))
         }
     };
-    bind_fixture(
-        &fleet,
-        (hand.address(), session.body.log.context_mut()),
-        owner,
-        kind,
-        seeds,
-    )
+    hand.take_by(|actor, _| {
+        let context = session.body.log.context_mut();
+        bind_fixture(&fleet, (actor, context), owner, kind, seeds)
+    })
     .map_err(|why| why.to_string())
 }
 
@@ -593,12 +580,12 @@ fn drive_birth(
     engine: super::engine::Engine,
     memory: Memory,
 ) -> Result<Agent, String> {
-    let actor = parent.address();
+    let actor = &parent.mailbox;
     let child = prepare_fixture(
         &parent.fleet,
         name,
         engine,
-        Some(actor),
+        Some(actor.address()),
         parent.body.client.clone(),
     )?;
     let (inherited, seeds) = (memory == Memory::Mnemon)
@@ -616,12 +603,11 @@ fn drive_birth(
 
 fn bind_fixture(
     fleet: &Arc<Fleet>,
-    (actor, context): (&AgentAddress, &mut crate::record::context::Context),
+    (actor, context): (&AgentMailbox, &mut crate::record::context::Context),
     (name, prepared): (Name, PreparedAgent),
     kind: BirthKind,
     seeds: Option<crate::bus::InheritanceSeeds>,
 ) -> Result<Agent, crate::record::Unavailable> {
-    let id = prepared.who.id;
     let rows = vec![
         Forensic::SystemNote {
             text: "test fixture birth".into(),
@@ -630,7 +616,7 @@ fn bind_fixture(
     ];
     let context = kind.inherited().map(|_| context);
     let (mailbox, commit) = actor.birth(
-        Arc::clone(&prepared.who),
+        (name, Arc::clone(&prepared.who)),
         prepared.started.clone(),
         kind,
         prepared.system.clone(),
@@ -638,13 +624,13 @@ fn bind_fixture(
         context,
     )?;
     let log = AgentLog::born(
-        fleet.log.emitter(id),
+        mailbox.emitter(),
         fleet.launch.run_dir(),
         &prepared.started,
         &commit,
         seeds,
     );
-    let (pending, thread) = prepared.into_owner(fleet.clone(), mailbox, log, name);
+    let (pending, thread) = prepared.into_owner(fleet.clone(), mailbox, log);
     let (mut owner, engine) = pending.unlaunched();
     drop(thread);
     fleet.log.certify(commit.number())?;

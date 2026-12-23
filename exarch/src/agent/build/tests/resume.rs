@@ -121,7 +121,7 @@ fn a_lost_helpers_descendants_are_closed_and_never_booted() {
         fires: 0,
         origin: ScheduleOrigin::Agent,
     };
-    let booked = helpers[2].address().schedule("broken", booking, vec![]);
+    let booked = helpers[2].mailbox.schedule("broken", booking, vec![]);
     let _ = booked.unwrap();
     let ids = helpers.each_ref().map(Agent::id);
     let (under, kept_id) = (grandchild.id(), kept.id());
@@ -229,7 +229,7 @@ fn resume_allocates_above_closed_and_open_heads() {
     let root = founded(&dir, "resume-ids");
     let helper = root.fresh_child_named("old-helper").unwrap();
     let id = helper.id();
-    helper.address().close(Cause::Ended, None).unwrap();
+    helper.mailbox.close(Cause::Ended, None).unwrap();
     let closed = dir.read(RECORD).unwrap();
     drop((helper, root));
     assert_eq!(
@@ -262,7 +262,9 @@ fn a_poisoned_rebind_cuts_without_an_epoch_and_the_tree_resumes() {
     };
     assert!(catch_unwind(AssertUnwindSafe(poison)).is_err());
     assert!(matches!(
-        address.rebound("must not install".into(), &mut parent.body.log),
+        parent
+            .mailbox
+            .rebound("must not install".into(), &mut parent.body.log),
         Err(Unavailable::Failed(_))
     ));
     assert!(!address.is_live());

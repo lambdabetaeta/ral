@@ -14,7 +14,7 @@ mod roots;
 
 fn agent(fleet: &Arc<Fleet>, name: &str, parent: Option<&TestAgent>) -> TestAgent {
     match parent {
-        Some(parent) => helper_of(fleet, parent, name),
+        Some(parent) => helper_of(fleet, &parent.mailbox, name),
         None => test_agent(fleet, name, None).expect("a fresh name"),
     }
 }
@@ -28,7 +28,7 @@ fn configured_helper_idle_reaches_the_child_mailbox() {
     let task = helper.take_exchange();
     drop(task.expect("the birth task takes precedence over the idle limit"));
     let reply = Status::Replied(FOValue::Unit);
-    helper.address().deliver_report(reply).unwrap();
+    helper.mailbox.deliver_report(reply).unwrap();
     assert!(matches!(helper.mailbox.next(), Next::Settled { .. }));
     assert!(
         helper.address().is_live(),

@@ -1,7 +1,7 @@
 ---
-verified_at_commit: a444d56cf
+verified_at_commit: 4d7267dbc
 verified_at_date: 2026-12-23
-anchors: [Fleet, Agent, AgentAddress, AgentMailbox::next, Run, AgentIdentity, Launch::helper, Dispatch, Agent::end, Agent::replace_engine, Host::try_hold, Run::exit_root, AgentAddress::deliver_report]
+anchors: [Fleet, Agent, AgentAddress, AgentMailbox::next, Run, AgentIdentity, Launch::helper, Dispatch, Agent::end, Agent::replace_engine, Host::try_hold, Run::exit_root, AgentMailbox::deliver_report]
 ---
 
 # An agent's life
@@ -11,7 +11,7 @@ anchors: [Fleet, Agent, AgentAddress, AgentMailbox::next, Run, AgentIdentity, La
 ## Ownership and lending
 
 - The fleet owns the launch policy and recipe, location and the human's nursery, and shares the run, which holds the living: their desks, their names and the root scope. The attending thread owns the conversation, provider, helper nursery, timers, pins, staged reply and engine state. Neither the engine nor a frontend's consumption of the feed defines the life.
-- What an agent is, its name, fuel, home scope and whom it answers (the human, or a parent and an idle limit), is one identity, built once before the birth is written. It holds no run, so the run may hold it; an address is an identity and the run, and holds neither the attending agent nor its engine. An inspection borrows the agent's node, control state and desk under the run lock. A reply read clones the status and its line number, unlocks and waits for certification before exposing the value or failure. Roster and debt probes do not wait.
+- What an agent is, its name, fuel, home scope and whom it answers (the human, or a parent and an idle limit), is one identity, built once before the birth is written. It holds no run, so the run may hold it; an address is an identity and the run, and holds neither the attending agent nor its engine. What only the agent's owner may do (close, answer, give birth, clear, dismiss, message, book) is asked of its mailbox, which cannot be cloned; an address offers what anyone may do, and shows the home scope without the power to cancel it. An inspection borrows the agent's node, control state and desk under the run lock. A reply read clones the status and its line number, unlocks and waits for certification before exposing the value or failure. Roster and debt probes do not wait.
 - The log's folds hold each agent's control state. A *desk* holds the volatile part of a living one: which pending posts a hand holds, what a pending post's text cannot say (a helper's ending, a worker's completion, a command), helpers whose threads have ended, the exchange scope, rung timers, a rebind request and the loop's marks. There is one queue, the folded pending posts, and a post's text is exactly what the agent reads, so the desk never repeats it; joins are served first. After a restart only a seed is pending in a new desk, and a seed needs nothing beside its post.
 - Each operation is one critical section of the run lock, so a decision over a subtree reads the forest and writes its line without discovering or rechecking anything. No lock spans a sync, engine or provider call, or join ([[internals/session-record|session record]]).
 - The owner's loop polls the run state and performs one act: lend an item, fire timers, settle a job, answer a rebind, expire, or park. It parks on the run's one condition variable, with no timeout except a resting helper's remaining idle limit, after certifying its own last line. It writes its marks only when they change, so parked owners do not wake each other for ever. Every append wakes every parked owner; a run has few and each poll is short.

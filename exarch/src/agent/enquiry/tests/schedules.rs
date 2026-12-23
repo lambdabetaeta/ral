@@ -117,7 +117,7 @@ fn provider_reset_is_reserved_for_both_add_and_remove() {
             .body
             .schedules
             .schedule(
-                mailbox.address(),
+                mailbox,
                 Trigger::At(at),
                 "real reset".into(),
                 label.into(),

@@ -5,19 +5,18 @@ use super::fleet::{Fleet, PreparedFleet};
 use super::nursery::Joined;
 use super::{Agent, Body, EngineState, engine::Engine};
 use crate::bus::{
-    AgentAddress, AgentLog, DismissError, Hand, InheritanceSeeds, Name, Then, WORKER_PANIC_PREFIX,
+    AgentAddress, AgentLog, AgentMailbox, Hand, InheritanceSeeds, Name, Then, WORKER_PANIC_PREFIX,
     panic_msg,
 };
 use crate::enquiry::{Selection, Start};
 use crate::failure::{AgentFailure, ExarchFailure};
 use crate::provider::Provider;
 use crate::record::{
-    AgentId, BirthKind, Cause, Display, Forensic, Memory, NonEmpty, Presentation, Resumed,
-    Transient, Unavailable, act_line,
+    AgentId, BirthKind, Cause, Display, Forensic, Memory, Presentation, Resumed, Transient,
+    Unavailable, act_line,
 };
 use ral_core::error::Error;
 use ral_core::fact::Reason;
-use ral_core::process::CancelCause;
 use ral_core::protocol::{Origin, RecordedGrants};
 use std::io;
 use std::sync::{
@@ -216,13 +215,13 @@ fn prepare(
 /// Child construction runs on the actor's thread without borrowing its engine.
 pub(crate) fn helper(
     fleet: &Arc<Fleet>,
-    actor: &AgentAddress,
+    actor: &AgentMailbox,
     body: &mut Body,
     Start { spec, parent }: Start,
     rows: impl FnOnce(AgentId) -> Vec<Presentation>,
 ) -> Result<AgentAddress, BirthError> {
     let (name, child, inheritance) = (|| {
-        if actor.who().fuel == 0 {
+        if actor.address().who().fuel == 0 {
             return Err(agent_failure(AgentFailure::NoFuel));
         }
         let name = fleet
@@ -236,7 +235,7 @@ pub(crate) fn helper(
         };
         let inheritance = (spec.memory == Memory::Mnemon).then(|| body.log.prepare_inheritance());
         let origin = Origin::Child(parent);
-        let child = prepare(fleet, Some(actor), &name, provider, origin)?;
+        let child = prepare(fleet, Some(actor.address()), &name, provider, origin)?;
         Ok((name, child, inheritance))
     })()
     .map_err(BirthError::Refused)?;
@@ -316,7 +315,7 @@ pub(super) fn human_child(
 
 fn birth(
     fleet: &Arc<Fleet>,
-    actor: &AgentAddress,
+    actor: &AgentMailbox,
     body: &mut Body,
     (name, child): (Name, PreparedAgent),
     kind: BirthKind,
@@ -328,7 +327,7 @@ fn birth(
     let context = kind.inherited().map(|_| body.log.context_mut());
     let (mailbox, commit) = actor
         .birth(
-            Arc::clone(&child.who),
+            (name, Arc::clone(&child.who)),
             child.started.clone(),
             kind,
             child.system.clone(),
@@ -337,13 +336,13 @@ fn birth(
         )
         .map_err(BirthError::Refused)?;
     let log = AgentLog::born(
-        fleet.log.emitter(id),
+        mailbox.emitter(),
         fleet.launch.run_dir(),
         &child.started,
         &commit,
         seeds,
     );
-    let (owner, thread) = child.into_owner(fleet.clone(), mailbox, log, name);
+    let (owner, thread) = child.into_owner(fleet.clone(), mailbox, log);
     let address = owner.agent().address().clone();
     if helper {
         body.nursery.adopt(address.clone(), thread);
@@ -362,29 +361,6 @@ fn birth(
     }
     owner.activate();
     Ok(address)
-}
-
-/// `true` once the helper's close is written and certified, `false` if it had
-/// already ended.
-pub(crate) fn dismiss(
-    fleet: &Fleet,
-    actor: &AgentAddress,
-    body: &mut Body,
-    helper: &AgentAddress,
-    rows: impl FnOnce(bool) -> NonEmpty<Presentation>,
-) -> Result<bool, DismissError> {
-    let id = helper.id();
-    let dismissed = actor.dismiss(helper, rows)?;
-    if !dismissed && let Some(close) = fleet.log.closed_at(id) {
-        fleet
-            .log
-            .certify(close)
-            .map_err(DismissError::NotDismissed)?;
-        helper.scope_node().cancel(CancelCause::Cancelled);
-        helper.wake();
-    }
-    body.failures.extend(body.nursery.join(id));
-    Ok(dismissed)
 }
 
 #[cfg(test)]

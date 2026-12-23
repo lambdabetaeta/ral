@@ -193,7 +193,7 @@ fn a_panicked_helper_without_debt_keeps_its_reply_and_only_queues_join() {
     let mut child = parent.fresh_child_named("helper").unwrap();
     take_task(&mut child.mailbox);
     let reply = Status::Replied(FOValue::Unit);
-    child.address().deliver_report(reply.clone()).unwrap();
+    child.mailbox.deliver_report(reply.clone()).unwrap();
     assert_eq!(next_report(&mut parent).2, reply);
     panic_on_run(&child);
     let helper = launch_child(&mut parent, child, None);

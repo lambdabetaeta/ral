@@ -95,13 +95,13 @@ fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
         scope.child(),
     );
     let actor = first.address().clone();
-    let command = actor
+    let _ = actor
         .command(Command::Read(Read::Hatch {
             memory: Memory::Amnemon,
             name: None,
         }))
         .unwrap();
-    let Next::Hand(hand) = first.next() else {
+    let Next::Hand(mut hand) = first.next() else {
         panic!("expected a command")
     };
     let id = run.allocate().unwrap();
@@ -110,16 +110,13 @@ fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
         returns: false,
     };
     let who = identity(id, "second", scope.child(), answers);
-    let kind = BirthKind::New { command };
-    let (second, _) = actor
-        .birth(
-            who,
-            started("second"),
-            kind,
-            "system".into(),
-            Vec::new(),
-            None,
-        )
+    let name = run.hold_name(id, &who.name);
+    let (second, _) = hand
+        .take_by(|owner, command| {
+            let kind = BirthKind::New { command };
+            let called = started("second");
+            owner.birth((name, who), called, kind, "system".into(), Vec::new(), None)
+        })
         .unwrap();
     drop(hand);
     let second = second.address();
@@ -154,10 +151,10 @@ fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
 fn dismissal_reports_the_written_decision_before_sync_failure() {
     let (_dir, journal, parent) = journaled(Admission::Free, "dismiss-written-uncertain");
     let actor = parent.address();
-    let child = helper_of(actor, "pending", WAIT);
+    let child = helper_of(&parent, "pending", WAIT);
     let helper = child.address();
     journal.before_sync(|| Err(std::io::Error::other("dismissal sync failed")));
-    let result = actor.dismiss(helper, |_| rows("dismiss"));
+    let result = parent.dismiss(helper, |_| rows("dismiss"));
     assert!(matches!(
         result,
         Err(DismissError::Uncertified(Unavailable::Failed(_)))
@@ -201,11 +198,11 @@ fn acquiring_and_releasing_during_an_existing_unwind_does_not_poison() {
 
 /// A helper just born to `parent`, neither certified nor attached, under a home
 /// that no ancestor's cancellation reaches: only its desk leads there.
-fn newborn(parent: &AgentAddress) -> AgentMailbox {
-    let run = parent.run();
+fn newborn(parent: &AgentMailbox) -> AgentMailbox {
+    let run = parent.address().run();
     let id = run.allocate().unwrap();
     let answers = Answers::Parent {
-        parent: parent.who().clone(),
+        parent: parent.address().who().clone(),
         idle: WAIT,
     };
     let home = SessionScope::default().child();
@@ -214,9 +211,10 @@ fn newborn(parent: &AgentAddress) -> AgentMailbox {
         task: "task".into(),
         inherited: None,
     };
+    let name = run.hold_name(id, &who.name);
     let (child, _) = parent
         .birth(
-            who,
+            (name, who),
             started("newborn"),
             kind,
             "system".into(),
@@ -231,7 +229,7 @@ fn newborn(parent: &AgentAddress) -> AgentMailbox {
 #[test]
 fn a_desk_is_taken_away_only_once_its_home_is_cancelled() {
     let (_dir, root) = mailbox(Admission::Free);
-    let [retired, dropped, poisoned] = std::array::from_fn(|_| newborn(root.address()));
+    let [retired, dropped, poisoned] = std::array::from_fn(|_| newborn(&root));
     let homes = [retired.home(), dropped.home(), poisoned.home()];
     assert!(homes.iter().all(|home| !home.is_cancelled()));
 
@@ -248,7 +246,7 @@ fn a_desk_is_taken_away_only_once_its_home_is_cancelled() {
 fn a_refused_line_cuts_its_root() {
     let (_dir, root) = mailbox(Admission::Free);
     let address = root.address();
-    let helper = helper_of(address, "task", WAIT);
+    let helper = helper_of(&root, "task", WAIT);
     let refused = address.run().write_built(address.id(), None, 0, |_| {
         Err(crate::record::Refusal {
             line: 0,
@@ -267,7 +265,7 @@ fn a_refused_line_cuts_its_root() {
 #[test]
 fn an_ended_run_attaches_nothing_and_a_failed_one_says_why() {
     let (_dir, journal, root) = journaled(Admission::Free, "attach-after-end");
-    let child = newborn(root.address());
+    let child = newborn(&root);
     let attach = || journal_of(child.address()).attach(None);
     root.address().run().exit_run(RootCause::Cancelled);
     assert!(matches!(attach(), Err(Unavailable::Ended)));
@@ -284,29 +282,30 @@ type Act = fn(&mut AgentMailbox, &mut AgentLog, &AgentAddress);
 fn a_newborn_is_closed_by_its_parents_close_clear_or_rebind() {
     let acts: [(&str, Act); 4] = [
         ("close", |root, _, _| {
-            root.address().close(Cause::Ended, None).unwrap();
+            root.close(Cause::Ended, None).unwrap();
         }),
         ("dismiss", |root, _, child| {
-            assert!(root.address().dismiss(child, |_| rows("dismiss")).unwrap());
+            assert!(root.dismiss(child, |_| rows("dismiss")).unwrap());
         }),
         ("clear", |root, log, _| {
-            let address = root.address().clone();
-            let command = address.command(Command::Rewrite(Rewrite::Clear)).unwrap();
-            let Next::Hand(_hand) = root.next() else {
+            let rewrite = Command::Rewrite(Rewrite::Clear);
+            let _ = root.address().command(rewrite).unwrap();
+            let Next::Hand(mut hand) = root.next() else {
                 panic!("expected a command")
             };
-            assert!(address.clear(command, log).unwrap().is_some());
+            let cleared = hand.take_by(|owner, command| owner.clear(command, log));
+            assert!(cleared.unwrap().is_some());
         }),
         ("rebind", |root, log, _| {
-            let _ = root.address().rebound("rebound".into(), log).unwrap();
+            let _ = root.rebound("rebound".into(), log).unwrap();
         }),
     ];
     for (label, act) in acts {
         let (dir, journal, mut root) = journaled(Admission::Free, label);
         let first = &commits(&journal)[0];
         let mut log = AgentLog::born(journal.clone(), &dir, &started("root"), first, None);
-        let mut child = newborn(root.address());
-        let below = newborn(child.address());
+        let mut child = newborn(&root);
+        let below = newborn(&child);
         let [above, under] = [&child, &below].map(|of| of.address().clone());
         let closed = |of: &AgentAddress| journal_of(of).closed_at();
         let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
@@ -347,7 +346,7 @@ fn a_panic_before_a_newborn_finds_its_owner_cuts_the_root() {
     let mut before = None;
     assert!(
         catch_unwind(AssertUnwindSafe(|| {
-            let newborn = helper_of(&address, "task", WAIT);
+            let newborn = helper_of(&root, "task", WAIT);
             born = Some(newborn.address().clone());
             before = Some(journal.run().written().unwrap());
             panic!("before the newborn has its owner");

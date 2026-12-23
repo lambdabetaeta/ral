@@ -261,12 +261,12 @@ impl PreparedRun {
             .expect("founding has its root");
         let dir = self.fleet.launch.run_dir();
         let (run, commit) = Run::found(dir, self.root_scope(), self.publisher().clone(), founding)?;
-        let log = AgentLog::born(run.emitter(FIRST_ID), dir, &owner.started, &commit, None);
         let (fleet, feed) = self.fleet.install(run);
         *fleet.feed.lock_ignore_poison() = Some(feed);
-        let name = fleet.log.hold_name(FIRST_ID, &owner.who.name);
         let mailbox = AgentMailbox::new(Arc::clone(&owner.who), Arc::clone(&fleet.log));
-        let (pending, thread) = owner.into_owner(fleet, mailbox, log, name);
+        let dir = fleet.launch.run_dir();
+        let log = AgentLog::born(mailbox.emitter(), dir, &owner.started, &commit, None);
+        let (pending, thread) = owner.into_owner(fleet, mailbox, log);
         let (mut agent, engine) = pending.unlaunched();
         drop(thread);
         super::testkit::attach(&agent);
@@ -294,14 +294,13 @@ impl PreparedRun {
             owners: BTreeMap::new(),
         };
         for (id, prepared) in owners {
+            let mailbox = AgentMailbox::new(Arc::clone(&prepared.who), Arc::clone(&fleet.log));
             let log = AgentLog::recovered(
-                fleet.log.emitter(id),
+                mailbox.emitter(),
                 &prepared.started,
                 contexts.remove(&id).expect("an open life has a context"),
             );
-            let name = fleet.log.hold_name(id, &prepared.who.name);
-            let mailbox = AgentMailbox::new(Arc::clone(&prepared.who), Arc::clone(&fleet.log));
-            let (owner, thread) = prepared.into_owner(fleet.clone(), mailbox, log, name);
+            let (owner, thread) = prepared.into_owner(fleet.clone(), mailbox, log);
             threads.insert(id, (owner.agent().address().clone(), thread));
             assembled.owners.insert(id, owner);
         }

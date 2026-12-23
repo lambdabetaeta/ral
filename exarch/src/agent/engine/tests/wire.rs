@@ -73,7 +73,7 @@ fn wire_engine_run_round_trips_and_surfaces_a_value() {
 fn wire_engine_enquiry_is_answered_through_the_drain_loop() {
     let engine = wire_engine();
     let mut parent = Agent::for_test("system").unwrap();
-    let mut host = Dispatch::new(&mut parent.body, parent.mailbox.address(), &parent.fleet);
+    let mut host = Dispatch::new(&mut parent.body, &parent.mailbox, &parent.fleet);
     dispatched(&engine, "exarch-agents `list", &mut host);
     engine.end().expect("the reaper certifies retirement");
 }

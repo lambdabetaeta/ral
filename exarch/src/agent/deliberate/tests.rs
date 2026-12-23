@@ -526,7 +526,7 @@ fn a_mid_exchange_input_segment_commits_all_steering_on_one_line() {
         let mut session = Agent::for_test("system").unwrap();
         session.seed("go".into());
         let exchange = session.take_exchange().expect("the seed is taken");
-        let worker = helper_of(&session.fleet, session.address(), "worker");
+        let worker = helper_of(&session.fleet, &session.mailbox, "worker");
         let retired = torn_down(&[]);
         session.body.nursery.adopt((*worker).clone(), retired);
         let address = session.mailbox.address();
@@ -535,6 +535,7 @@ fn a_mid_exchange_input_segment_commits_all_steering_on_one_line() {
             address.post_surface(session.generation(), None, vec![]);
         } else {
             worker
+                .mailbox
                 .deliver_report(Status::Failed(Cause::NoReply))
                 .unwrap();
         }
@@ -636,7 +637,7 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
     ] {
         let parent = hooked_trunk();
         let mut child = marshalled_child(&parent, "helper", "`inherit");
-        let grandchild = helper_of(&parent.fleet, child.address(), "grandchild");
+        let grandchild = helper_of(&parent.fleet, &child.mailbox, "grandchild");
         let retired = torn_down(&[]);
         child.body.nursery.adopt((*grandchild).clone(), retired);
         schedule(
@@ -655,6 +656,7 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
                 };
                 let parent = recipient.parent().unwrap().clone();
                 crate::bus::AgentAddress::new(parent, recipient.run().clone())
+                    .as_owner()
                     .message(&recipient, "boundary delivery", note)
                     .unwrap();
             }
@@ -668,10 +670,14 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
                 });
                 let (booking, at) = booked.unwrap();
                 let text = "boundary delivery".into();
-                let fired = recipient.fire_schedule("follow-up", booking, at, None, text);
+                let fired =
+                    recipient
+                        .as_owner()
+                        .fire_schedule("follow-up", booking, at, None, text);
                 assert!(fired.unwrap());
             }
             Source::Report => helper
+                .as_owner()
                 .deliver_report(Status::Failed(Cause::NoReply))
                 .unwrap(),
         });

@@ -54,10 +54,10 @@ fn an_open_helper_answers_a_follow_up_after_its_first_reply() {
     let handle = launch_child(&mut parent, helper, None);
     let replied = |value| (handle.id(), Status::Replied(FOValue::Int { value }));
     assert_eq!(next_child(&mut parent), replied(1));
-    fixture_message(parent.address(), &handle, "another question");
+    fixture_message(&parent.mailbox, &handle, "another question");
     assert_eq!(next_child(&mut parent), replied(2));
     poll_until(|| handle.inspect(|view| !view.working()).unwrap());
-    handle.close(Cause::Ended, None).unwrap();
+    handle.as_owner().close(Cause::Ended, None).unwrap();
     assert_eq!(parent.body.nursery.join(handle.id()), [] as [String; 0]);
     let signals = feed.rx().drain_pending();
     let marks = signals.iter().filter_map(|signal| match signal {

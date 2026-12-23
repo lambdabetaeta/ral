@@ -56,7 +56,7 @@ fn a_child_report_is_taken_with_its_display_and_prompt() {
     let helper = session.fresh_child_named("helper").unwrap();
     let report = || {
         helper
-            .address()
+            .mailbox
             .deliver_report(Status::Failed(Cause::NoReply))
             .unwrap();
     };
@@ -245,7 +245,7 @@ fn stopping_suppresses_wakeup_while_ready_and_running_deliver() {
 #[test]
 fn join_collects_failures_without_a_model_prompt() {
     let mut session = Agent::for_test("system").unwrap();
-    let mut helper = helper_of(&session.fleet, session.address(), "helper");
+    let mut helper = helper_of(&session.fleet, &session.mailbox, "helper");
     take_task(&mut helper.mailbox);
     let joined = torn_down(&["helper teardown"]);
     session.body.nursery.adopt((*helper).clone(), joined);
@@ -253,7 +253,7 @@ fn join_collects_failures_without_a_model_prompt() {
         waits(session.address()),
         "the admitted task still owes an answer"
     );
-    helper.close(Cause::Ended, None).unwrap();
+    helper.mailbox.close(Cause::Ended, None).unwrap();
     for _ in 0..2 {
         join(&mut session.body, helper.id());
         assert!(!waits(session.address()));

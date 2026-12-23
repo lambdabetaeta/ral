@@ -2,6 +2,7 @@ use super::*;
 use crate::agent::roster::summary;
 use crate::agent::testkit::{TestAgent, ral_call, single_input};
 use crate::agent::{Agent, TestLaunch};
+use crate::bus::AgentAddress;
 use crate::bus::{AgentLog, AgentMailbox, Next, Signal, Then, commits};
 use crate::card::Card;
 use crate::enquiry::AgentInfo;
@@ -40,7 +41,8 @@ fn with_fleet_enquiries<R>(
     );
     let fleet = Arc::clone(&agent.fleet);
     let address = agent.address().clone();
-    let mut dispatch = Dispatch::new(&mut agent.body, &address, &fleet);
+    let owner = address.as_owner();
+    let mut dispatch = Dispatch::new(&mut agent.body, &owner, &fleet);
     let answer = f(&mut dispatch, Arc::clone(&fleet), &mut agent.mailbox);
     fleet.log.exit_root(address.id(), Cause::Ended);
     let failures = agent.body.nursery.join_all();
@@ -79,7 +81,7 @@ fn agent_records(seam: &crate::bus::Emitter) -> Vec<Record> {
         .collect()
 }
 
-fn post_message(actor: &AgentAddress, target: &AgentAddress, text: &str) {
+fn post_message(actor: &AgentMailbox, target: &AgentAddress, text: &str) {
     actor
         .message(target, text, |_| {
             NonEmpty::one(

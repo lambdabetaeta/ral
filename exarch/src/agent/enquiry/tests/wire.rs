@@ -56,7 +56,10 @@ fn wire_spawn_registers_no_child_without_an_attached_engine() {
                 let says = "could not attach the helper engine: ";
                 assert!(error.describe().contains(says), "{}", error.describe());
             }
-            assert_eq!(summary(enquiries.address, enquiries.fleet).live.0, 0);
+            assert_eq!(
+                summary(enquiries.owner.address(), enquiries.fleet).live.0,
+                0
+            );
         });
     }
 }

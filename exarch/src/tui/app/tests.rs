@@ -402,7 +402,8 @@ fn resting_helper_outlives_its_writer(poison: bool) {
     };
     let payment = ral_core::test_helper::eventually(Duration::from_secs(5), rested);
     handle
-        .ensure_synced(payment.expect("the helper replies and rests"))
+        .run()
+        .certify(payment.expect("the helper replies and rests"))
         .unwrap();
     if poison {
         recorder.poison_append();
@@ -455,12 +456,12 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
     for helper_focused in [false, true] {
         for key in STOPS {
             let (mut app, _feed, mut root, fleet) = app_in_fleet(&Born::for_test("main", None));
-            let mut child = test_agent(&fleet, "child", Some(&root)).unwrap();
+            let mut child = test_agent(&fleet, "child", Some(&root.mailbox)).unwrap();
             born(&mut app, child.id(), "child", root.id());
             // A root settles only once no helper owes it.
             take_task(&mut child.mailbox);
             let paid = crate::record::Status::Replied(ral_core::data::FOValue::Unit);
-            child.deliver_report(paid).unwrap();
+            child.mailbox.deliver_report(paid).unwrap();
             let _ = root.mailbox.drain().take(Then::Nothing, vec![], None);
             let root_exchange = open_exchange(&mut app, &mut root);
             let child_exchange = open_exchange(&mut app, &mut child);
@@ -545,7 +546,7 @@ fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_contin
     use ral_core::process::CancelCause;
 
     let (mut app, _rx, mut root, fleet) = app_in_fleet(&Born::for_test("main", None));
-    let mut helper = test_agent(&fleet, "helper", Some(&root)).unwrap();
+    let mut helper = test_agent(&fleet, "helper", Some(&root.mailbox)).unwrap();
     crate::agent::testkit::take_task(&mut helper.mailbox);
     born(&mut app, helper.id(), "helper", root.id());
     let root_exchange = open_exchange(&mut app, &mut root);
@@ -557,6 +558,7 @@ fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_contin
     assert!(helper.is_live(), "Stop preserves helpers");
     assert!(!helper.mailbox.home().is_cancelled());
     helper
+        .mailbox
         .deliver_report(ReplyStatus::Stopped)
         .expect("the helper reports");
     let Some((

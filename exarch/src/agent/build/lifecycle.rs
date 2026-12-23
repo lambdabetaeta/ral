@@ -262,8 +262,7 @@ impl Agent {
                 ));
             }
         };
-        let address = self.address().clone();
-        let generation = match address.rebound(system, &mut self.body.log) {
+        let generation = match self.mailbox.rebound(system, &mut self.body.log) {
             Ok(generation) => generation,
             Err(Unavailable::Ended) => return self.ended(),
             Err(why @ Unavailable::Failed(_)) => {

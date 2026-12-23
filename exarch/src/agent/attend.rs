@@ -160,7 +160,7 @@ impl Agent {
         if self.address().parent().is_some()
             && self.address().is_live()
             && self.abort_unready().is_ok()
-            && self.address().close(reason.clone(), None).is_ok()
+            && self.mailbox.close(reason.clone(), None).is_ok()
         {
             return;
         }
@@ -252,7 +252,7 @@ impl Agent {
 
     pub(super) fn report(&mut self, status: Status<ral_core::data::FOValue>) {
         let helper = self.address().parent().is_some();
-        if self.address().deliver_report(status).is_ok() && helper {
+        if self.mailbox.deliver_report(status).is_ok() && helper {
             self.body.schedules.clear();
         }
     }
@@ -311,7 +311,7 @@ impl Agent {
             ),
         };
         let scheduled = self.body.schedules.schedule(
-            self.mailbox.address(),
+            &self.mailbox,
             Trigger::At(resets_at),
             prompt,
             RESUME_LABEL.into(),
@@ -338,7 +338,7 @@ impl Agent {
     pub(crate) fn fire_schedules(&mut self) -> Result<(), Unavailable> {
         self.body
             .schedules
-            .fire(self.mailbox.address(), jiff::Timestamp::now())
+            .fire(&self.mailbox, jiff::Timestamp::now())
     }
 
     pub(super) fn abort_unready(&mut self) -> Result<(), Unavailable> {

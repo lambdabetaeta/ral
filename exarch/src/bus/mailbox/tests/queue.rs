@@ -8,7 +8,7 @@ fn recall_preserves_peer_and_command_posts_in_order() {
     let address = root.address().clone();
     address.steer("one".into(), None).unwrap();
     address.steer("two".into(), None).unwrap();
-    let _peer = peer_message(&address, "peer");
+    let _peer = peer_message(&root, "peer");
     address.steer("three".into(), None).unwrap();
     address.command(Command::Read(Read::Resources)).unwrap();
     assert_eq!(address.queued(), ["one\ntwo", "three", "/resources"]);
@@ -25,7 +25,7 @@ fn recall_preserves_peer_and_command_posts_in_order() {
 #[test]
 fn the_initial_task_is_not_a_human_prompt_and_cannot_be_recalled() {
     let (_dir, parent) = mailbox(Admission::Free);
-    let mut child = helper_of(parent.address(), "first line\nsecond line", WAIT);
+    let mut child = helper_of(&parent, "first line\nsecond line", WAIT);
     assert_eq!(child.address().queued(), [] as [std::string::String; 0]);
     assert_eq!(
         child.address().recall().unwrap(),
@@ -92,19 +92,21 @@ fn a_clear_closes_descendants_and_preserves_human_input_and_later_commands() {
         &commits(&journal)[0],
         None,
     );
-    let child = helper_of(&address, "never taken", WAIT);
+    let child = helper_of(&root, "never taken", WAIT);
     let child_address = child.address().clone();
     address.post_surface(0, None, Vec::new());
     address.steer("human".into(), None).unwrap();
     let clear = address.command(Command::Rewrite(Rewrite::Clear)).unwrap();
     address.command(Command::Read(Read::Resources)).unwrap();
-    let Next::Hand(hand) = root.next() else {
+    let Next::Hand(mut hand) = root.next() else {
         panic!("expected clear")
     };
     assert!(
         matches!(hand.front(), Some(Unit::Command(id, Command::Rewrite(Rewrite::Clear))) if *id == clear)
     );
-    let generation = address.clear(clear, &mut log).unwrap();
+    let generation = hand
+        .take_by(|owner, post| owner.clear(post, &mut log))
+        .unwrap();
     assert_eq!(generation, Some(1));
     drop(hand);
     assert!(child_address.home().is_cancelled());

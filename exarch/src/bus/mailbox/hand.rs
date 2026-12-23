@@ -172,12 +172,12 @@ impl Hand<'_> {
     /// `act`: the command leaves the hand with it.
     pub(crate) fn take_by<T, E>(
         &mut self,
-        act: impl FnOnce(&AgentAddress, PostId) -> Result<T, E>,
+        act: impl FnOnce(&AgentMailbox, PostId) -> Result<T, E>,
     ) -> Result<T, E> {
         let Some(&Unit::Command(post, _)) = self.units.front() else {
             unreachable!("only a command is taken by a decision of its own");
         };
-        let taken = act(self.mailbox.address(), post)?;
+        let taken = act(self.mailbox, post)?;
         drop(self.units.pop_front());
         Ok(taken)
     }

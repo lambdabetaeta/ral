@@ -98,7 +98,7 @@ fn a_certified_close_hides_the_agent_but_reserves_its_name_until_teardown() {
     let root = agent(&fleet, "root", None);
     let child = agent(&fleet, "child", Some(&root));
     assert_eq!(roster::listing(&root, &fleet).len(), 2);
-    child.close(Cause::Ended, None).unwrap();
+    child.mailbox.close(Cause::Ended, None).unwrap();
     assert!(fleet.log.emitter(child.id()).is_synced());
     assert!(fleet.log.named("child").is_err());
     assert_eq!(roster::listing(&root, &fleet).len(), 1);
@@ -117,7 +117,7 @@ fn retained_handles_do_not_reserve_a_closed_and_retired_owners_name() {
     let fleet = Fleet::for_test();
     let owner = agent(&fleet, "reused", None);
     let retained = AgentAddress::clone(&owner);
-    owner.close(Cause::Ended, None).unwrap();
+    owner.mailbox.close(Cause::Ended, None).unwrap();
     drop(owner);
     assert!(!retained.is_live());
     assert!(fleet.log.all_names_free());
@@ -183,6 +183,7 @@ fn the_summary_counts_only_resting_replies_to_the_reader() {
     assert_eq!(counts(&mid), (2, 0));
     take_task(&mut child.mailbox);
     child
+        .mailbox
         .deliver_report(Status::Replied(FOValue::Unit))
         .unwrap();
     assert_eq!((counts(&mid), counts(&root)), ((2, 1), (2, 0)));
@@ -192,7 +193,7 @@ fn the_summary_counts_only_resting_replies_to_the_reader() {
     let last = roster::listing(&mid, &fleet).pop().unwrap();
     assert_eq!(last.state, RosterState::Busy);
     assert!(matches!(child.mailbox.next(), Next::Settled { .. }));
-    child.deliver_report(Status::Stopped).unwrap();
+    child.mailbox.deliver_report(Status::Stopped).unwrap();
     assert_eq!(counts(&mid), (2, 0));
 }
 

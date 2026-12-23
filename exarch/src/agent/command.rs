@@ -158,14 +158,14 @@ pub(super) fn take_front(
             match prepared {
                 Ok(fresh) => {
                     let generation =
-                        hand.take_by(|address, post| address.clear(post, &mut body.log))?;
+                        hand.take_by(|owner, post| owner.clear(post, &mut body.log))?;
                     return Ok(generation.map(|generation| Decision::Clear { fresh, generation }));
                 }
                 Err(text) => refuse(hand, &mut body.log, format!("cannot clear: {text}"))?,
             }
         }
         Command::Rewrite(Rewrite::Close) => {
-            hand.take_by(|address, post| address.close(Cause::Ended, Some(post)))?;
+            hand.take_by(|owner, post| owner.close(Cause::Ended, Some(post)))?;
             return Ok(Some(Decision::Close));
         }
     }

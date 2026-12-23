@@ -85,11 +85,11 @@ fn rows(text: &str) -> NonEmpty<Presentation> {
     NonEmpty::one(Forensic::SystemNote { text: text.into() }.into())
 }
 
-fn helper_of(parent: &AgentAddress, text: &str, idle: Duration) -> AgentMailbox {
-    let run = parent.run();
+fn helper_of(parent: &AgentMailbox, text: &str, idle: Duration) -> AgentMailbox {
+    let run = parent.address().run();
     let id = run.allocate().unwrap();
     let answers = Answers::Parent {
-        parent: parent.who().clone(),
+        parent: parent.address().who().clone(),
         idle,
     };
     let who = identity(id, "helper", parent.home().child(), answers);
@@ -98,8 +98,16 @@ fn helper_of(parent: &AgentAddress, text: &str, idle: Duration) -> AgentMailbox 
         inherited: None,
     };
     let rows = rows("spawn").into_iter().collect();
+    let name = run.hold_name(id, &who.name);
     let (helper, commit) = parent
-        .birth(who, started("helper"), kind, "system".into(), rows, None)
+        .birth(
+            (name, who),
+            started("helper"),
+            kind,
+            "system".into(),
+            rows,
+            None,
+        )
         .unwrap();
     run.certify(commit.number()).unwrap();
     run.emitter(id).attach(None).unwrap();
@@ -108,13 +116,12 @@ fn helper_of(parent: &AgentAddress, text: &str, idle: Duration) -> AgentMailbox 
 
 /// Post `text` from a peer of `target`'s, which the caller keeps alive.
 #[must_use]
-fn peer_message(target: &AgentAddress, text: &str) -> AgentMailbox {
+fn peer_message(target: &AgentMailbox, text: &str) -> AgentMailbox {
     let peer = helper_of(target, "fixture task", WAIT);
-    peer.address()
-        .message(target, text, |accepted| {
-            rows(if accepted { "posted" } else { "refused" })
-        })
-        .unwrap();
+    peer.message(target.address(), text, |accepted| {
+        rows(if accepted { "posted" } else { "refused" })
+    })
+    .unwrap();
     peer
 }
 

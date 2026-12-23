@@ -3,7 +3,7 @@
 use crate::agent::Body;
 use crate::agent::fleet::Fleet;
 use crate::agent::roster::listing;
-use crate::bus::{AgentAddress, AgentLog};
+use crate::bus::{AgentLog, AgentMailbox};
 use crate::enquiry::{
     Agents, Context, Hits, Indexed, Material, Pins, Request, Schedules, Transcript, turn_ids,
 };
@@ -23,22 +23,18 @@ use std::{collections::HashSet, sync::Arc};
 /// Handles enquiries and renders surface events for one shell run.
 pub(crate) struct Dispatch<'a> {
     pub(crate) body: &'a mut Body,
-    pub(crate) address: &'a AgentAddress,
+    pub(crate) owner: &'a AgentMailbox,
     pub(crate) fleet: &'a Arc<Fleet>,
     acts: Vec<(EnquiryAction, Option<String>, Option<AgentId>)>,
     surface: SurfaceApplier,
 }
 
 impl<'a> Dispatch<'a> {
-    pub(crate) fn new(
-        body: &'a mut Body,
-        address: &'a AgentAddress,
-        fleet: &'a Arc<Fleet>,
-    ) -> Self {
+    pub(crate) fn new(body: &'a mut Body, owner: &'a AgentMailbox, fleet: &'a Arc<Fleet>) -> Self {
         let surface = SurfaceApplier::new(body.log.seam().clone());
         Self {
             body,
-            address,
+            owner,
             fleet,
             acts: Vec::new(),
             surface,
@@ -142,7 +138,7 @@ impl Host for Dispatch<'_> {
                 cause,
             })))
         })? {
-            Request::Agents(Agents::List) => Ok(listing(self.address, self.fleet).encode()),
+            Request::Agents(Agents::List) => Ok(listing(self.owner.address(), self.fleet).encode()),
             Request::Agents(Agents::Start(start)) => self.launch(start),
             Request::Agents(Agents::Message(message)) => self.message(message),
             Request::Agents(Agents::Stop(name)) => self.agent_stop(&name),

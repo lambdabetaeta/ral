@@ -5,14 +5,14 @@ use crate::record::SeedKind;
 fn a_helper_pays_its_parent_in_the_same_line_and_syncs_once() {
     let (_dir, mut parent) = mailbox(Admission::Free);
     let actor = parent.address().clone();
-    let mut helper = helper_of(&actor, "do the work", WAIT);
+    let mut helper = helper_of(&parent, "do the work", WAIT);
     let address = helper.address().clone();
     assert!(owes(&address));
     assert!(
         matches!(take_with(&mut helper, Then::Job).0, (Post { sender: Sender::Agent { .. }, text }, _) if text == "do the work")
     );
     let syncs = journal_of(&address).sync_count();
-    address
+    helper
         .deliver_report(Status::Replied(FOValue::Unit))
         .unwrap();
     assert_eq!(journal_of(&address).sync_count(), syncs + 1);
@@ -37,21 +37,20 @@ fn a_helper_pays_its_parent_in_the_same_line_and_syncs_once() {
 #[test]
 fn a_second_parent_post_remains_owed_after_the_first_reply() {
     let (_dir, mut parent) = mailbox(Admission::Free);
-    let actor = parent.address().clone();
-    let mut helper = helper_of(&actor, "first", WAIT);
+    let mut helper = helper_of(&parent, "first", WAIT);
     let address = helper.address().clone();
     let _task = take_with(&mut helper, Then::Job);
-    actor
+    parent
         .message(&address, "follow up", |_| rows("message"))
         .unwrap();
-    address
+    helper
         .deliver_report(Status::Replied(FOValue::Unit))
         .unwrap();
     assert!(owes(&address));
     assert!(
         matches!(take(&mut helper).0, (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\nfollow up\n[/EXARCH]"))
     );
-    address.deliver_report(Status::Stopped).unwrap();
+    helper.deliver_report(Status::Stopped).unwrap();
     assert!(!owes(&address));
     assert!(matches!(
         take(&mut parent).0,
@@ -85,20 +84,20 @@ fn a_second_parent_post_remains_owed_after_the_first_reply() {
 fn one_report_answers_every_parent_post_taken_up() {
     let (_dir, parent) = mailbox(Admission::Free);
     let actor = parent.address();
-    let mut helper = helper_of(actor, "first", WAIT);
+    let mut helper = helper_of(&parent, "first", WAIT);
     let address = helper.address().clone();
     let _task = take_with(&mut helper, Then::Job);
-    actor
+    parent
         .message(&address, "second", |_| rows("message"))
         .unwrap();
     let _second = take(&mut helper);
-    let sibling = helper_of(actor, "other", WAIT);
-    address
+    let sibling = helper_of(&parent, "other", WAIT);
+    helper
         .deliver_report(Status::Replied(FOValue::Unit))
         .unwrap();
     assert!(!owes(&address));
     assert_eq!(actor.queued_posts().len(), 1);
-    address.close(Cause::Ended, None).unwrap();
+    helper.close(Cause::Ended, None).unwrap();
     assert_eq!(actor.queued_posts().len(), 1, "nothing is owed");
     assert!(actor.is_live() && sibling.address().is_live());
 }
@@ -106,12 +105,11 @@ fn one_report_answers_every_parent_post_taken_up() {
 #[test]
 fn close_pays_a_taken_task_and_does_not_accept_an_extra_report() {
     let (_dir, mut parent) = mailbox(Admission::Free);
-    let mut helper = helper_of(parent.address(), "owed", WAIT);
-    let address = helper.address().clone();
+    let mut helper = helper_of(&parent, "owed", WAIT);
     let _task = take(&mut helper);
-    address.close(Cause::Ended, None).unwrap();
+    helper.close(Cause::Ended, None).unwrap();
     assert!(matches!(
-        address.deliver_report(Status::Stopped),
+        helper.deliver_report(Status::Stopped),
         Err(Unavailable::Ended)
     ));
     assert!(matches!(
@@ -135,7 +133,7 @@ fn a_root_reply_requires_a_taken_seed_but_never_creates_helper_debt() {
     let address = root.address().clone();
     let written = || address.run().written().unwrap().commit;
     let before = written();
-    address.deliver_report(Status::Stopped).unwrap();
+    root.deliver_report(Status::Stopped).unwrap();
     assert_eq!(written(), before);
     address
         .stage_for_test(SeedKind::Prompt, "answer me".into())
@@ -151,7 +149,7 @@ fn a_root_reply_requires_a_taken_seed_but_never_creates_helper_debt() {
         )
     ));
     assert!(!owes(&address));
-    address.deliver_report(Status::Stopped).unwrap();
+    root.deliver_report(Status::Stopped).unwrap();
     assert!(
         address
             .inspect(|view| matches!(view.report(), Some(Status::Stopped)))
@@ -162,13 +160,13 @@ fn a_root_reply_requires_a_taken_seed_but_never_creates_helper_debt() {
 #[test]
 fn a_cut_leaves_reply_debt_on_disk_without_a_fallback_report() {
     let (_dir, parent) = mailbox(Admission::Free);
-    let mut helper = helper_of(parent.address(), "left unanswered", WAIT);
+    let mut helper = helper_of(&parent, "left unanswered", WAIT);
     let address = helper.address().clone();
     let _task = take(&mut helper);
     let before = address.run().written().unwrap();
     cut(parent.address());
     assert!(matches!(
-        address.deliver_report(Status::Stopped),
+        helper.deliver_report(Status::Stopped),
         Err(Unavailable::Ended)
     ));
     assert_eq!(address.run().written().unwrap(), before);

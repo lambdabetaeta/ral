@@ -4,7 +4,7 @@ use super::*;
 fn parking_certifies_the_dirty_local_prefix_but_not_a_clean_siblings_stream() {
     let (_dir, journal, mut root) = journaled(Admission::Free, "park-prefix");
     let address = root.address().clone();
-    let child = helper_of(&address, "sibling", WAIT);
+    let child = helper_of(&root, "sibling", WAIT);
     let local = journal
         .emit(Forensic::SystemNote {
             text: "last local row".into(),

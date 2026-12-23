@@ -23,7 +23,7 @@ fn human_exchange(agent: &mut Agent, text: &str) -> AgentOutcome {
     agent.exchange(&exchange)
 }
 
-fn fixture_message(from: &crate::bus::AgentAddress, to: &crate::bus::AgentAddress, text: &str) {
+fn fixture_message(from: &crate::bus::AgentMailbox, to: &crate::bus::AgentAddress, text: &str) {
     let note = |_| {
         let text = "fixture message".into();
         NonEmpty::one(Forensic::SystemNote { text }.into())
@@ -39,7 +39,7 @@ fn settle(agent: &mut Agent, last: AgentOutcome) {
 }
 
 fn close(agent: &Agent) {
-    agent.address().close(Cause::Ended, None).unwrap();
+    agent.mailbox.close(Cause::Ended, None).unwrap();
 }
 
 /// Whether `record` is told by the harness in the middle of a prompt.
@@ -278,7 +278,7 @@ fn failed_payment_never_changes_a_fold_and_never_posts_to_the_parent() {
         let status = handle.inspect(|v| v.report().cloned()).unwrap();
         let bytes = child.run_dir().read(crate::record::RECORD).unwrap();
         child.seam().fail_after(0);
-        assert!(handle.deliver_report(Status::Stopped).is_err());
+        assert!(child.mailbox.deliver_report(Status::Stopped).is_err());
         assert_eq!(
             handle
                 .inspect(|view| (view.report().cloned(), view.owes()))

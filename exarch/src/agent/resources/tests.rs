@@ -91,12 +91,14 @@ fn resource_rows_survey_the_agents_accumulators() {
     assert_eq!(idle, crate::agent::fleet::HELPER_IDLE.as_secs());
     run(&mut session, "let probe_marker = 1");
     session.address().steer("hold".into(), None).unwrap();
-    let peer = helper_of(&session.fleet, session.address(), "peer");
+    let peer = helper_of(&session.fleet, &session.mailbox, "peer");
     let note = |_| {
         let text = "fixture message".into();
         crate::record::NonEmpty::one(crate::record::Forensic::SystemNote { text }.into())
     };
-    peer.message(session.address(), "go on", note).unwrap();
+    peer.mailbox
+        .message(session.address(), "go on", note)
+        .unwrap();
     let depths = session.address().source_depths();
     let record = session.run_dir().open(crate::record::RECORD).unwrap();
     let record_bytes = record.metadata().unwrap().len();

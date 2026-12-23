@@ -145,11 +145,7 @@ fn a_booked_wakeup_is_tabled_then_posted() {
         .schedules
         .ring("nightly", session.mailbox.address());
     let due = jiff::Timestamp::now() + Duration::from_secs(1);
-    session
-        .body
-        .schedules
-        .fire(session.mailbox.address(), due)
-        .unwrap();
+    session.body.schedules.fire(&session.mailbox, due).unwrap();
     let Some((
         Post {
             sender: Sender::Wakeup { .. },

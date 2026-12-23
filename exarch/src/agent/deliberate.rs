@@ -179,7 +179,7 @@ impl Agent {
         };
         *listed = self.address().inspect(|view| view.model().window())?;
         if let Some(limit) = *limit {
-            self.address().narrow_window(model, limit)?;
+            self.mailbox.narrow_window(model, limit)?;
         }
         if retried || exchange.is_cancelled() || !self.force_eviction() {
             return Err(error.into());

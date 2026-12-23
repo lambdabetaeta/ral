@@ -4,7 +4,9 @@ use super::desk::{Desk, View};
 use super::emitter::Publisher;
 use super::mailbox::{AgentAddress, AgentIdentity, Extra};
 use super::name::Holder;
-use super::seam::{Born, Emitter, Reader};
+#[cfg(test)]
+use super::seam::Emitter;
+use super::seam::{Born, Reader};
 use crate::app::now_unix_ms;
 use crate::failure::{ExarchFailure, RecordingFailure, RecordingStage};
 use crate::record::context::Context;
@@ -438,10 +440,6 @@ impl Run {
         Ok((run, commit))
     }
 
-    pub(crate) fn emitter(self: &Arc<Self>, agent: AgentId) -> Emitter {
-        Emitter::new(Arc::clone(self), agent)
-    }
-
     pub(super) fn lock(&self) -> Result<Guard<'_>, Unavailable> {
         let state = self.state.lock_strict().map_err(|_| self.poisoned())?;
         Ok(Guard {
@@ -768,6 +766,11 @@ impl Run {
 
 #[cfg(test)]
 impl Run {
+    /// A writer for a fixture that owns no mailbox.
+    pub(crate) fn emitter(self: &Arc<Self>, agent: AgentId) -> Emitter {
+        Emitter::new(Arc::clone(self), agent)
+    }
+
     pub(crate) fn allocate(&self) -> Result<AgentId, Unavailable> {
         self.lock()?.allocate()
     }

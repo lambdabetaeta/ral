@@ -11,7 +11,7 @@
 //! every wake re-reads the wall clock: after a suspend a fire is at most that
 //! late, and a clock step moves it with the clock.
 
-use crate::bus::{AgentAddress, ScheduleBookError, ScheduleId};
+use crate::bus::{AgentAddress, AgentMailbox, ScheduleBookError, ScheduleId};
 use crate::clock;
 use crate::failure::{
     CronCause, CronFailure, CronField, CronFieldCause, DecodeRefusal, DurationCause,
@@ -455,7 +455,7 @@ impl ScheduleRegistry {
     /// No next occurrence, an incompatible live booking, or a recording failure.
     pub(crate) fn schedule(
         &mut self,
-        address: &AgentAddress,
+        owner: &AgentMailbox,
         trigger: Trigger,
         prompt: String,
         label: String,
@@ -475,7 +475,7 @@ impl ScheduleRegistry {
             fires: 0,
             origin,
         };
-        let booking = address
+        let booking = owner
             .schedule(&label, schedule, tail)
             .map_err(|why| match why {
                 ScheduleBookError::Duplicate => ScheduleFailure::DuplicateLiveLabel(label.clone()),
@@ -489,18 +489,18 @@ impl ScheduleRegistry {
             Trigger::Cron { schedule, .. } => Some(schedule),
             Trigger::After(_) | Trigger::At(_) => None,
         };
-        self.arm(address, label, booking, cron, next_unix_ms);
+        self.arm(owner.address(), label, booking, cron, next_unix_ms);
         Ok(())
     }
 
     /// An absent label is a successful no-op; dropping its timer disarms it.
     pub(crate) fn unschedule(
         &mut self,
-        address: &AgentAddress,
+        owner: &AgentMailbox,
         label: &str,
         tail: Vec<Presentation>,
     ) -> Result<bool, Unavailable> {
-        let removed = address.unschedule(label, tail)?;
+        let removed = owner.unschedule(label, tail)?;
         drop(self.by_label.remove(label));
         Ok(removed)
     }
@@ -556,12 +556,9 @@ impl ScheduleRegistry {
     }
 
     /// The timer rings only; the owner computes and commits its successor.
-    pub(crate) fn fire(
-        &mut self,
-        address: &AgentAddress,
-        now: Timestamp,
-    ) -> Result<(), Unavailable> {
-        let rings = address.take_rung()?;
+    pub(crate) fn fire(&mut self, owner: &AgentMailbox, now: Timestamp) -> Result<(), Unavailable> {
+        let address = owner.address();
+        let rings = owner.take_rung()?;
         let stamp = unix_ms(now);
         for (label, id) in rings {
             let Some(timer) = self.by_label.get_mut(&label).filter(|timer| timer.id == id) else {
@@ -590,7 +587,7 @@ impl ScheduleRegistry {
                     "[scheduled '{label}' · {}] {}",
                     schedule.trigger, schedule.prompt
                 );
-                if !address.fire_schedule(&label, booking, stamp, next, text)? {
+                if !owner.fire_schedule(&label, booking, stamp, next, text)? {
                     drop(self.by_label.remove(&label));
                     continue;
                 }
@@ -685,21 +682,13 @@ mod tests {
     fn mailbox() -> (AgentMailbox, AgentLog) {
         let id = AgentId::new(0);
         let log = AgentLog::for_test(id, "test-model").unwrap();
-        let home = SessionScope::default().child();
         let journal = log.seam().clone();
-        let mailbox = AgentMailbox::new(
-            Arc::new(AgentIdentity {
-                id,
-                name: "test".into(),
-                fuel: 0,
-                home,
-                answers: Answers::Human {
-                    admission: Admission::Free,
-                    returns: false,
-                },
-            }),
-            journal.run().clone(),
-        );
+        let answers = Answers::Human {
+            admission: Admission::Free,
+            returns: false,
+        };
+        let who = AgentIdentity::new(id, "test".into(), 0, &SessionScope::default(), answers);
+        let mailbox = AgentMailbox::new(who, journal.run().clone());
         // The mailbox's desk replaces the fixture log's.
         journal.attach(None).unwrap();
         (mailbox, log)
@@ -712,7 +701,7 @@ mod tests {
         label: &str,
     ) -> Result<(), ScheduleFailure> {
         registry.schedule(
-            mailbox.address(),
+            mailbox,
             trigger,
             format!("wake for {label}"),
             label.into(),
@@ -752,13 +741,11 @@ mod tests {
     }
 
     fn remove(registry: &mut ScheduleRegistry, mailbox: &AgentMailbox, label: &str) -> bool {
-        registry
-            .unschedule(mailbox.address(), label, Vec::new())
-            .unwrap()
+        registry.unschedule(mailbox, label, Vec::new()).unwrap()
     }
 
     fn fire(registry: &mut ScheduleRegistry, mailbox: &AgentMailbox, now: Timestamp) {
-        registry.fire(mailbox.address(), now).unwrap();
+        registry.fire(mailbox, now).unwrap();
     }
 
     /// The booking each queued wakeup names.
@@ -958,11 +945,12 @@ mod tests {
             let address = mailbox.address().clone();
             if clear {
                 let post = address.command(Command::Rewrite(Rewrite::Clear)).unwrap();
-                let Next::Hand(hand) = mailbox.next() else {
+                let Next::Hand(mut hand) = mailbox.next() else {
                     panic!("expected the clear command")
                 };
                 registry.ring("last", &address);
-                assert!(address.clear(post, &mut log).unwrap().is_some());
+                let cleared = hand.take_by(|owner, _| owner.clear(post, &mut log));
+                assert!(cleared.unwrap().is_some());
                 drop(hand);
             } else {
                 registry.ring("last", &address);
@@ -1234,7 +1222,7 @@ mod tests {
         let reset_at = |registry: &mut ScheduleRegistry, trigger, prompt: &str| {
             let (prompt, label) = (prompt.into(), RESUME_LABEL.into());
             let origin = ScheduleOrigin::ProviderReset;
-            let booked = registry.schedule(address, trigger, prompt, label, origin, vec![]);
+            let booked = registry.schedule(&mailbox, trigger, prompt, label, origin, vec![]);
             booked.unwrap();
         };
         let now = Timestamp::now();
@@ -1284,7 +1272,7 @@ mod tests {
             assert_eq!(mailbox.address().queued_posts().len(), 1);
             let before = commit_count(&helper.body.log);
             let reply = Status::Replied(ral_core::data::FOValue::Unit);
-            mailbox.address().deliver_report(reply.clone()).unwrap();
+            mailbox.deliver_report(reply.clone()).unwrap();
             assert_eq!(commit_count(&helper.body.log), before + 1);
             assert!(
                 matches!(drain_one(&mut parent.mailbox), (_, Some(Extra::Ended { outcome, .. })) if outcome == reply)
@@ -1309,7 +1297,7 @@ mod tests {
         let address = mailbox.address().clone();
         let _bound = arm_callback(SYNC_TIMEOUT, {
             let address = address.clone();
-            move || drop(address.close(Cause::Ended, None))
+            move || drop(address.as_owner().close(Cause::Ended, None))
         });
         assert!(matches!(mailbox.next(), Next::Rung));
         assert_eq!(commit_count(&log), before);
@@ -1344,7 +1332,7 @@ mod tests {
         assert_eq!(commit_count(&log), before);
         assert_eq!(address.queued_posts(), []);
         let _bound = arm_callback(SYNC_TIMEOUT, move || {
-            drop(address.close(Cause::Ended, None));
+            drop(address.as_owner().close(Cause::Ended, None));
         });
         assert!(matches!(mailbox.next(), Next::Rung));
         fire(&mut registry, &mailbox, now);

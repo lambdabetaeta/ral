@@ -233,7 +233,7 @@ fn inactive_export_lists_closed_heads_on_ambiguity_and_renders_only_the_explicit
     close_exchange(&mut root, "founding prompt", "reply");
     close_exchange(&mut closed, "closed prompt", "reply");
     close_exchange(&mut later, "later prompt", "reply");
-    closed.address().close(Cause::Ended, None).unwrap();
+    closed.mailbox.close(Cause::Ended, None).unwrap();
     drop((later, closed, root, lock));
 
     let before = held.run.read(RECORD).unwrap();

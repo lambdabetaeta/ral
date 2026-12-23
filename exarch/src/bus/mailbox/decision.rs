@@ -5,7 +5,7 @@ use super::super::run::Guard;
 use super::super::seam::rows_of;
 use super::{AgentAddress, AgentIdentity, AgentMailbox, Extra, Refused};
 use crate::app::now_unix_ms;
-use crate::bus::AgentLog;
+use crate::bus::{AgentLog, Name};
 use crate::failure::notice;
 use crate::record::context::Context;
 use crate::record::{
@@ -14,6 +14,7 @@ use crate::record::{
 };
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, ScopeNode};
+use std::slice;
 use std::sync::Arc;
 
 /// Why a dismissal did not complete.
@@ -140,7 +141,7 @@ impl AgentAddress {
         for home in homes {
             home.cancel(cause);
         }
-        self.wake();
+        self.run().wake();
     }
 
     pub(super) fn finish_close(
@@ -155,18 +156,39 @@ impl AgentAddress {
         Ok(())
     }
 
+    /// Post one seed and certify it.
+    #[cfg(test)]
+    pub(crate) fn stage_for_test(
+        &self,
+        kind: crate::record::SeedKind,
+        text: String,
+    ) -> Result<PostId, Refused> {
+        let (line, post) = {
+            let mut guard = self.run().lock()?;
+            let _ = guard.desk(self.id())?;
+            let decision = Decision::Stage(NonEmpty::one((self.id(), kind, text)));
+            let appended = guard.append(Line::Decision(decision), None, None)?;
+            drop(guard);
+            (appended.number, PostId::of(&appended.commits[0]))
+        };
+        self.run().certify(line).map_err(Refused::Unsynced)?;
+        Ok(post)
+    }
+}
+
+impl AgentMailbox {
     /// Write the birth of `child`, by this agent, and give it its desk, in one
     /// critical section: the owner's end of the newborn and its slice of the
     /// line. `context` is this agent's, which a birth that inherits needs.
     pub(crate) fn birth(
         &self,
-        child: Arc<AgentIdentity>,
+        (name, child): (Name, Arc<AgentIdentity>),
         started: Started,
         kind: BirthKind,
         system: String,
         rows: Vec<Presentation>,
         context: Option<&mut Context>,
-    ) -> Result<(AgentMailbox, Commit), Unavailable> {
+    ) -> Result<(Self, Commit), Unavailable> {
         let birth = Birth {
             child: child.id,
             actor: self.id(),
@@ -191,33 +213,18 @@ impl AgentAddress {
             guard.seat(&child);
             born
         };
-        Ok((AgentMailbox(Self::new(child, Arc::clone(&self.run))), born))
-    }
-
-    /// Post one seed and certify it.
-    #[cfg(test)]
-    pub(crate) fn stage_for_test(
-        &self,
-        kind: crate::record::SeedKind,
-        text: String,
-    ) -> Result<PostId, Refused> {
-        let (line, post) = {
-            let mut guard = self.run().lock()?;
-            let _ = guard.desk(self.id())?;
-            let decision = Decision::Stage(NonEmpty::one((self.id(), kind, text)));
-            let appended = guard.append(Line::Decision(decision), None, None)?;
-            drop(guard);
-            (appended.number, PostId::of(&appended.commits[0]))
+        let newborn = Self {
+            _name: name,
+            address: AgentAddress::new(child, Arc::clone(&self.run)),
         };
-        self.run().certify(line).map_err(Refused::Unsynced)?;
-        Ok(post)
+        Ok((newborn, born))
     }
 
     /// Note `text` to `target`; `rows` records, for this agent, whether it was
     /// accepted, and must not call back into the bus.
     pub(crate) fn message(
         &self,
-        target: &Self,
+        target: &AgentAddress,
         text: &str,
         rows: impl FnOnce(bool) -> NonEmpty<Presentation>,
     ) -> Result<(), Refused> {
@@ -293,20 +300,21 @@ impl AgentAddress {
     /// the bus.
     pub(crate) fn dismiss(
         &self,
-        helper: &Self,
+        helper: &AgentAddress,
         rows: impl FnOnce(bool) -> NonEmpty<Presentation>,
     ) -> Result<bool, DismissError> {
-        assert_eq!(
-            helper.who.parent_id(),
-            Some(self.id()),
-            "dismiss requires a direct helper"
-        );
         let written = self
             .run()
             .lock()
             .and_then(|mut guard| guard.write_dismiss(self, helper.id(), rows))
             .map_err(DismissError::NotDismissed)?;
         let Some((line, homes)) = written else {
+            if let Some(close) = self.run().closed_at(helper.id()) {
+                self.run()
+                    .certify(close)
+                    .map_err(DismissError::NotDismissed)?;
+                self.cancel(slice::from_ref(&helper.who.home), CancelCause::Cancelled);
+            }
             return Ok(false);
         };
         crate::crash::hit(crate::crash::Point::DismissCommitted);
@@ -324,7 +332,6 @@ impl AgentAddress {
         take: PostId,
         log: &mut AgentLog,
     ) -> Result<Option<u64>, Unavailable> {
-        assert_eq!(log.id(), self.id(), "a clear requires its owner's context");
         let (line, generation, homes) = {
             let mut guard = self.run().lock()?;
             let _ = guard.desk(self.id())?;
@@ -350,7 +357,6 @@ impl AgentAddress {
 
     /// Start afresh under a new system prompt: the new generation.
     pub(crate) fn rebound(&self, system: String, log: &mut AgentLog) -> Result<u64, Unavailable> {
-        assert_eq!(log.id(), self.id(), "a rebind requires its owner's context");
         let (line, generation, homes) = self.run().lock()?.write_epoch(
             self,
             |pre| pre.rebind(self.id(), system),

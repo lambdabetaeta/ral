@@ -468,31 +468,30 @@ fn tree(run: &OwnDir) -> Host {
     let root = dressed_owner(run);
     let first = testkit::marshalled_child(&root, "first", "`inherit");
     first
-        .address()
+        .mailbox
         .deliver_report(Status::Replied(ral_core::data::FOValue::Unit))
         .unwrap();
     let rows = NonEmpty::one(Presentation::Forensic(Forensic::SystemNote {
         text: "test decision".into(),
     }));
-    root.address()
+    root.mailbox
         .message(first.address(), "a second task", |_| rows.clone())
         .unwrap();
-    first.address().close(Cause::Ended, None).unwrap();
+    first.mailbox.close(Cause::Ended, None).unwrap();
     drop(first);
     let second = testkit::marshalled_child(&root, "second", "`inherit");
-    assert!(root.address().dismiss(second.address(), |_| rows).unwrap());
+    assert!(root.mailbox.dismiss(second.address(), |_| rows).unwrap());
     drop(second);
     testkit::host(root)
 }
 
 fn timer(run: &OwnDir) -> Host {
     let mut owner = dressed_owner(run);
-    let address = owner.address().clone();
     owner
         .body
         .schedules
         .schedule(
-            &address,
+            &owner.mailbox,
             crate::schedule::Trigger::After(Duration::from_millis(20)),
             "from the timer".into(),
             "alarm".into(),

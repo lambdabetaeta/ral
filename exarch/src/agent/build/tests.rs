@@ -51,7 +51,7 @@ fn branch_is_an_independent_root_whose_inherited_context_survives_resume() {
     assert!(branch.address().parent().is_none());
     let written = branch.fleet.log.written().unwrap();
     branch
-        .address()
+        .mailbox
         .deliver_report(crate::record::Status::Replied(
             ral_core::data::FOValue::Unit,
         ))

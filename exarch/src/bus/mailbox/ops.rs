@@ -5,8 +5,8 @@ use super::super::seam::rows_of;
 use super::super::{ScheduleId, surface_notice};
 use super::queue::{grouped, joined};
 use super::{
-    Admission, AgentAddress, Answers, Command, Ended, Extra, Gate, RebindMode, RebindOutcome,
-    RebindRequest, Refused,
+    Admission, AgentAddress, AgentMailbox, Answers, Command, Ended, Extra, Gate, RebindMode,
+    RebindOutcome, RebindRequest, Refused,
 };
 use crate::record::{
     Authored, JobId, LocalControl, LocalPost, LocalRow, LocalSender, NonEmpty, PostId,
@@ -168,21 +168,6 @@ impl AgentAddress {
         }
     }
 
-    pub(crate) fn take_rung(&self) -> Result<BTreeMap<String, ScheduleId>, Unavailable> {
-        let mut guard = self.run().lock()?;
-        if guard
-            .desks
-            .get(&self.id())
-            .is_none_or(|desk| desk.rung.is_empty())
-        {
-            return Ok(BTreeMap::new());
-        }
-        let desk = guard.desks.get_mut(&self.id()).expect("read above");
-        let rung = std::mem::take(&mut desk.rung);
-        drop(guard);
-        Ok(rung)
-    }
-
     /// Tell the owner a helper's thread has ended.
     pub(crate) fn queue_join(&self, helper: crate::record::AgentId) {
         let Ok(mut guard) = self.run().lock() else {
@@ -225,31 +210,6 @@ impl AgentAddress {
             self.run().certify(line)?;
         }
         Ok(Some(texts))
-    }
-
-    /// Stop `target`'s current exchange, recording `rows` as this agent's in the
-    /// same critical section; `rows` must not call back into the bus.
-    pub(crate) fn stop_descendant(
-        &self,
-        target: &Self,
-        rows: impl FnOnce(StopAttempt) -> Vec<Presentation>,
-    ) -> Result<StopAttempt, Unavailable> {
-        let mut guard = self.run().lock()?;
-        let attempt = match guard.desk(target.id()) {
-            Ok(_) if guard.stoppable(target, None) => StopAttempt::Stopped,
-            Ok(_) => StopAttempt::AtRest,
-            Err(Unavailable::Ended) => StopAttempt::Ended,
-            Err(failure) => return Err(failure),
-        };
-        if let Some(shown) = NonEmpty::collect(rows(attempt)) {
-            let shown = shown.map(|row| LocalRow::Authored(row.into()));
-            let _ = guard.local(self.id(), shown, None, None)?;
-        }
-        if attempt == StopAttempt::Stopped {
-            guard.interrupt(target);
-        }
-        drop(guard);
-        Ok(attempt)
     }
 
     /// Open a gated root's gate for one job; `false` once it has ended.
@@ -322,6 +282,48 @@ impl AgentAddress {
             drop(guard);
         }
         outcome.recv().map_err(|_| ended())
+    }
+}
+
+impl AgentMailbox {
+    pub(crate) fn take_rung(&self) -> Result<BTreeMap<String, ScheduleId>, Unavailable> {
+        let mut guard = self.run().lock()?;
+        if guard
+            .desks
+            .get(&self.id())
+            .is_none_or(|desk| desk.rung.is_empty())
+        {
+            return Ok(BTreeMap::new());
+        }
+        let desk = guard.desks.get_mut(&self.id()).expect("read above");
+        let rung = std::mem::take(&mut desk.rung);
+        drop(guard);
+        Ok(rung)
+    }
+
+    /// Stop `target`'s current exchange, recording `rows` as this agent's in the
+    /// same critical section; `rows` must not call back into the bus.
+    pub(crate) fn stop_descendant(
+        &self,
+        target: &AgentAddress,
+        rows: impl FnOnce(StopAttempt) -> Vec<Presentation>,
+    ) -> Result<StopAttempt, Unavailable> {
+        let mut guard = self.run().lock()?;
+        let attempt = match guard.desk(target.id()) {
+            Ok(_) if guard.stoppable(target, None) => StopAttempt::Stopped,
+            Ok(_) => StopAttempt::AtRest,
+            Err(Unavailable::Ended) => StopAttempt::Ended,
+            Err(failure) => return Err(failure),
+        };
+        if let Some(shown) = NonEmpty::collect(rows(attempt)) {
+            let shown = shown.map(|row| LocalRow::Authored(row.into()));
+            let _ = guard.local(self.id(), shown, None, None)?;
+        }
+        if attempt == StopAttempt::Stopped {
+            guard.interrupt(target);
+        }
+        drop(guard);
+        Ok(attempt)
     }
 
     /// Record the provider's smaller window for `model`, where it is smaller.

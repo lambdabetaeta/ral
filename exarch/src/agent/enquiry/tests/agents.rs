@@ -31,7 +31,8 @@ fn actor_body(fleet: &Fleet, actor: &AgentAddress) -> crate::agent::Body {
 
 fn set_enquiries_provider(enquiries: &mut Dispatch<'_>, provider: Arc<Provider>) {
     enquiries
-        .address
+        .owner
+        .address()
         .set_model_for_test(provider.selected().clone())
         .unwrap();
     enquiries.body.client = provider;
@@ -66,12 +67,12 @@ fn cursor(enquiries: &Dispatch<'_>) -> (usize, u64) {
 }
 
 fn live(enquiries: &Dispatch<'_>) -> usize {
-    summary(enquiries.address, enquiries.fleet).live.0
+    summary(enquiries.owner.address(), enquiries.fleet).live.0
 }
 
 /// A synthetic helper of the asking agent, its task taken up.
 fn own_helper(enquiries: &mut Dispatch<'_>, name: &str) -> TestAgent {
-    let mut helper = helper_of(enquiries.fleet, enquiries.address, name);
+    let mut helper = helper_of(enquiries.fleet, enquiries.owner, name);
     take_task(&mut helper.mailbox);
     let handle = (*helper).clone();
     enquiries.body.nursery.adopt(handle, torn_down(&[]));
@@ -147,6 +148,7 @@ fn a_birth_overtaken_after_adoption_neither_attaches_nor_takes_its_task() {
                     } else {
                         assert!(
                             actor
+                                .as_owner()
                                 .dismiss(&helper, |accepted| {
                                     assert!(accepted);
                                     // The parked sync resumes only once this line is written.
@@ -219,17 +221,17 @@ fn read_answers_a_reply_until_a_follow_up_works_and_after_the_helper_ends() {
             assert_eq!(str_field(&answer, "reply"), Some("hi from child"));
             assert_eq!(cursor(enquiries), before);
         };
-        helper.deliver_report(reply.clone()).unwrap();
+        helper.mailbox.deliver_report(reply.clone()).unwrap();
         assert_answers(enquiries);
-        post_message(agent.address(), &helper, "follow up");
+        post_message(agent, &helper, "follow up");
         let error = enquiries.ask(read("helper")).unwrap_err();
         assert_eq!(
             error.reason,
             refusal(AgentFailure::ReplyPending("helper".into()))
         );
         take_task(&mut helper.mailbox);
-        helper.deliver_report(reply).unwrap();
-        helper.close(Cause::Ended, None).unwrap();
+        helper.mailbox.deliver_report(reply).unwrap();
+        helper.mailbox.close(Cause::Ended, None).unwrap();
         drop(helper);
         assert!(enquiries.fleet.log.named("helper").is_err());
         assert_answers(enquiries);
@@ -265,6 +267,7 @@ fn read_refuses_each_status_that_is_no_reply() {
             Cause::disconnected(&crate::agent::testkit::dropped()),
         ] {
             helper
+                .mailbox
                 .deliver_report(Status::Failed(cause.clone()))
                 .unwrap();
             let error = enquiries.ask(read("helper")).unwrap_err();
@@ -277,19 +280,23 @@ fn read_refuses_each_status_that_is_no_reply() {
             assert_eq!(error.hints(), []);
         }
         let refused = Cause::Refused(WireError::from(original.clone()));
-        helper.deliver_report(Status::Failed(refused)).unwrap();
+        helper
+            .mailbox
+            .deliver_report(Status::Failed(refused))
+            .unwrap();
         let error = enquiries.ask(read("helper")).unwrap_err();
         assert_eq!(error.reason, original.reason);
         assert_eq!(error.context(), original.context());
         assert_eq!(error.hints(), original.hints());
 
-        helper.deliver_report(Status::Stopped).unwrap();
+        helper.mailbox.deliver_report(Status::Stopped).unwrap();
         let error = enquiries.ask(read("helper")).unwrap_err();
         assert_eq!(error.reason, refusal(AgentFailure::ReplyStopped(name())));
         assert!(error.plain().contains("hint: message it to continue"));
 
-        let grandchild = helper_of(&fleet, &helper, "grandchild");
+        let grandchild = helper_of(&fleet, &helper.mailbox, "grandchild");
         grandchild
+            .mailbox
             .deliver_report(Status::Replied(text("not yours")))
             .unwrap();
         let error = enquiries.ask(read("grandchild")).unwrap_err();
@@ -378,7 +385,7 @@ fn fuel_bounds_depth_not_fanout() {
             assert_eq!(summary_counts(&answer).0, started);
             assert_eq!(fleet.log.named(name).unwrap().who().fuel, 0);
         }
-        assert_eq!(enquiries.address.who().fuel, 1);
+        assert_eq!(enquiries.owner.address().who().fuel, 1);
         for (name, says) in [
             ("t1", "already bears the name 't1'"),
             ("help/er", "ASCII letters"),
@@ -409,12 +416,12 @@ fn harness_results(enquiries: &Dispatch<'_>) -> Vec<String> {
 #[test]
 fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
     with_spawnable_enquiries(3, |_, fleet, root| {
-        let mid = helper_of(&fleet, root.address(), "mid");
-        let mut grandchild = helper_of(&fleet, &mid, "grandchild");
-        let sibling = helper_of(&fleet, root.address(), "sibling");
-        let great_grandchild = helper_of(&fleet, &grandchild, "great-grandchild");
+        let mid = helper_of(&fleet, root, "mid");
+        let mut grandchild = helper_of(&fleet, &mid.mailbox, "grandchild");
+        let sibling = helper_of(&fleet, root, "sibling");
+        let great_grandchild = helper_of(&fleet, &grandchild.mailbox, "great-grandchild");
         let mut body = actor_body(&fleet, &mid);
-        let mut enquiries = Dispatch::new(&mut body, &mid, &fleet);
+        let mut enquiries = Dispatch::new(&mut body, &mid.mailbox, &fleet);
         for outside in ["main", "sibling", "mid"] {
             let error = enquiries.ask(stop(outside)).unwrap_err();
             assert_eq!(
@@ -463,7 +470,7 @@ fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
 #[test]
 fn a_stop_that_cannot_append_its_row_cuts_the_run_without_an_act() {
     with_enquiries(|enquiries, root| {
-        let mut child = helper_of(enquiries.fleet, root.address(), "helper");
+        let mut child = helper_of(enquiries.fleet, root, "helper");
         let (_, exchange) = take_job(&mut child.mailbox).unwrap();
         let dir = enquiries.fleet.launch.run_dir().clone();
         let before = (
@@ -488,8 +495,8 @@ fn a_stop_that_cannot_append_its_row_cuts_the_run_without_an_act() {
 #[test]
 fn dismiss_joins_an_own_helper_and_takes_on_its_failures() {
     with_spawnable_enquiries(3, |enquiries, fleet, _| {
-        let helper = helper_of(&fleet, enquiries.address, "helper");
-        let grandchild = helper_of(&fleet, &helper, "grandchild");
+        let helper = helper_of(&fleet, enquiries.owner, "helper");
+        let grandchild = helper_of(&fleet, &helper.mailbox, "grandchild");
         let handle = (*helper).clone();
         let joined = Joined::new(std::thread::spawn(move || {
             let ended = || (!helper.is_live()).then_some(());
@@ -537,10 +544,10 @@ fn dismiss_joins_an_own_helper_and_takes_on_its_failures() {
 #[test]
 fn message_reaches_a_working_peer_but_a_resting_helper_admits_only_its_parent() {
     with_spawnable_enquiries(3, |_, fleet, root| {
-        let mid = helper_of(&fleet, root.address(), "mid");
-        let mut sibling = helper_of(&fleet, root.address(), "sibling");
+        let mid = helper_of(&fleet, root, "mid");
+        let mut sibling = helper_of(&fleet, root, "sibling");
         let mut body = actor_body(&fleet, &mid);
-        let mut enquiries = Dispatch::new(&mut body, &mid, &fleet);
+        let mut enquiries = Dispatch::new(&mut body, &mid.mailbox, &fleet);
         let (_, syncs) = cursor(&enquiries);
         enquiries.ask(message_req("main", "hi")).unwrap();
         assert_eq!(cursor(&enquiries).1, syncs + 1);
@@ -628,7 +635,7 @@ fn reply_refuses_a_poisoned_run_without_staging_a_value() {
 #[test]
 fn queued_unsynced_message_keeps_admission_and_the_original_recording_failure() {
     with_enquiries(|enquiries, agent| {
-        let child = helper_of(enquiries.fleet, agent.address(), "helper");
+        let child = helper_of(enquiries.fleet, agent, "helper");
         let recorder = enquiries.fleet.log.emitter(child.id());
         let existing = child.queued_posts().len();
         recorder.before_sync(|| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
