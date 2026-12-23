@@ -6,8 +6,8 @@ use crate::fact::{
     RegexCause, RegexFailure, StandardStream, StateFailure, ValueShape,
 };
 use crate::io::Source;
-use crate::process::Scope;
-use crate::shell::runtime::{Settled, Shell, Value, View};
+use crate::process::Cancellation;
+use crate::shell::runtime::{Break, Settled, Shell, Value, View};
 
 /// Decode a list of byte values, one `Int` per byte.
 pub(crate) fn as_byte_list(val: &Value, ctx: &str) -> Settled<Vec<u8>> {
@@ -56,15 +56,27 @@ pub(crate) fn stdin_reader(name: &str, shell: &Shell) -> Settled<Box<dyn std::io
     else {
         return Ok(Box::new(std::io::empty()));
     };
-    // Re-scoped to the scope in focus, so a cleanup's reads are masked with it.
+    // Bound to the scope in focus, so a cleanup's reads are masked with it.
     let reader = reader.interruptible(shell.scope.clone());
     Ok(Box::new(std::io::BufReader::new(reader)))
 }
 
-fn read_lines_inner<R: std::io::BufRead>(
+/// The stop a scoped read carries, else the failure of `name`'s read of
+/// `subject`.
+pub(crate) fn read_failure(error: std::io::Error, subject: IoSubject, name: &str) -> Break {
+    match error.downcast::<Cancellation>() {
+        Ok(stop) => stop.into(),
+        Err(error) => Error::io(IoOperation::Read, subject, &error)
+            .with_context(name)
+            .into(),
+    }
+}
+
+/// Read raw lines, removing terminators with [`crate::io::without_terminator`].
+/// The final line need not be terminated.
+pub(crate) fn read_lines<R: std::io::BufRead>(
     name: &'static str,
     mut reader: R,
-    scope: Option<Scope>,
 ) -> impl Iterator<Item = Settled<Vec<u8>>> {
     let mut done = false;
     std::iter::from_fn(move || {
@@ -73,56 +85,33 @@ fn read_lines_inner<R: std::io::BufRead>(
         }
         let mut line = Vec::new();
         match reader.read_until(b'\n', &mut line) {
-            Ok(n) => {
-                if let Some(Err(stop)) = scope.as_ref().map(Scope::poll) {
-                    done = true;
-                    return Some(Err(stop.into()));
-                }
-                if n == 0 {
-                    done = true;
-                    return None;
-                }
+            Ok(0) => {
+                done = true;
+                None
+            }
+            Ok(_) => {
                 line.truncate(crate::io::without_terminator(&line).len());
                 Some(Ok(line))
             }
             Err(e) => {
                 done = true;
-                Some(Err(Error::io(
-                    IoOperation::Read,
-                    IoSubject::Stream(StandardStream::Stdin),
-                    &e,
-                )
-                .with_context(name)
-                .into()))
+                let stdin = IoSubject::Stream(StandardStream::Stdin);
+                Some(Err(read_failure(e, stdin, name)))
             }
         }
     })
 }
 
-/// Read raw lines, removing terminators with [`crate::io::without_terminator`].
-/// The final line need not be terminated.
-pub(crate) fn read_lines<R: std::io::BufRead>(
-    name: &'static str,
-    reader: R,
-) -> impl Iterator<Item = Settled<Vec<u8>>> {
-    read_lines_inner(name, reader, None)
-}
-
-/// [`read_lines`] over the shell's stdin, through [`stdin_reader`], polling the
-/// shell's scope. Cancellation yields an error.
+/// [`read_lines`] over the shell's stdin, through [`stdin_reader`].
 ///
 /// # Errors
 /// Returns `Err` if stdin cannot be resolved; each item, if its read fails or
-/// the scope is cancelled.
+/// is stopped.
 pub(crate) fn stdin_lines(
     name: &'static str,
     shell: &Shell,
 ) -> Settled<impl Iterator<Item = Settled<Vec<u8>>> + use<>> {
-    Ok(read_lines_inner(
-        name,
-        stdin_reader(name, shell)?,
-        Some(shell.scope.clone()),
-    ))
+    Ok(read_lines(name, stdin_reader(name, shell)?))
 }
 
 /// [`read_lines`]' lines as a list of Strings, each decoded lossily so a line

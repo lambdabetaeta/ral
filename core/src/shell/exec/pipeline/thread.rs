@@ -93,7 +93,7 @@ pub(super) fn launch_thread_stage(
     slot: Slot,
 ) -> Settled<(ThreadStage, Option<HeldEdge>)> {
     let node = pipeline.shell.scope.child();
-    let stdin = super::launch::stage_stdin(stdin, pipeline.shell, &node, pipeline.input)?;
+    let stdin = super::launch::stage_stdin(stdin, pipeline.shell, pipeline.input)?;
     let mooring = pipeline
         .mooring
         .for_thread(node.clone(), pipeline.mooring.surface.clone());
@@ -423,9 +423,8 @@ mod tests {
                 let mut shell = crate::test_helper::core_shell();
                 shell.io.stdin = Source::Terminal;
                 let stage = shell.scope.child();
-                shell.io.stdin =
-                    super::super::launch::stage_stdin(ByteIn::Parent, &shell, &stage, input)
-                        .expect("owner-selected input");
+                shell.io.stdin = super::super::launch::stage_stdin(ByteIn::Parent, &shell, input)
+                    .expect("owner-selected input");
                 shell.local.stage = Some(owner.membership(&stage));
                 let env = shell.env.clone();
                 let stages = [compile_one("echo unused")];

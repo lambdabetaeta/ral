@@ -3,8 +3,8 @@
 use crate::error::Error;
 use crate::fact::{
     CodecFailure, CountRule, CsvPosition, CsvReadFailure, DecodeCause, Expected, InvalidCause,
-    InvalidFailure, IoOperation, IoSubject, JsonPointerCause, JsonValueFailure, Reason,
-    StandardStream, Utf8Failure, Utf8Subject, ValueShape,
+    InvalidFailure, IoSubject, JsonPointerCause, JsonValueFailure, Reason, StandardStream,
+    Utf8Failure, Utf8Subject, ValueShape,
 };
 use crate::shell::runtime::{
     Mooring, Settled, Shell, Value, View, decode_utf8_strict, pointer_token,
@@ -17,7 +17,7 @@ use crate::ty::Site;
 use serde_json::ser::CompactFormatter;
 use std::sync::Arc;
 
-use super::util::{as_byte_list, lossy_line_list};
+use super::util::{as_byte_list, lossy_line_list, read_failure};
 
 fn read_stdin_bytes(name: &str, shell: &Shell) -> Settled<Vec<u8>> {
     use std::io::Read;
@@ -25,15 +25,7 @@ fn read_stdin_bytes(name: &str, shell: &Shell) -> Settled<Vec<u8>> {
     let mut bytes = Vec::new();
     super::util::stdin_reader(name, shell)?
         .read_to_end(&mut bytes)
-        .map_err(|e| {
-            Error::io(
-                IoOperation::Read,
-                IoSubject::Stream(StandardStream::Stdin),
-                &e,
-            )
-            .with_context(name)
-        })?;
-    shell.poll()?;
+        .map_err(|e| read_failure(e, IoSubject::Stream(StandardStream::Stdin), name))?;
     Ok(bytes)
 }
 

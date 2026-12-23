@@ -11,19 +11,13 @@ use super::thread::launch_thread_stage;
 use crate::fact::AuditIo;
 use crate::io::child::Connection;
 use crate::io::{Source, SourceReader};
-use crate::process::{Ownership, Placement, Scope, TerminalInput};
+use crate::process::{Ownership, Placement, TerminalInput};
 use crate::shell::runtime::{CommandOrigin, Env, Error, Mooring, Settled, Shell, Value};
 use crate::source::Span;
 use std::sync::Arc;
 
-/// Preserve terminal input for child inheritance. Bind pipe and file reads
-/// to the stage's cancellation scope.
-pub(super) fn stage_stdin(
-    route: ByteIn,
-    shell: &Shell,
-    scope: &Scope,
-    input: TerminalInput,
-) -> Settled<Source> {
+/// The stage's own source: its upstream pipe, else what the parent offers.
+pub(super) fn stage_stdin(route: ByteIn, shell: &Shell, input: TerminalInput) -> Settled<Source> {
     let reader = match route {
         ByteIn::Upstream(r) => SourceReader::pipe(r),
         ByteIn::Parent => match shell.io.stdin.offered(input) {
@@ -38,7 +32,7 @@ pub(super) fn stage_stdin(
             })?,
         },
     };
-    Ok(Source::Reader(reader.interruptible(scope.clone())))
+    Ok(Source::Reader(reader))
 }
 
 pub(super) struct PipelineLaunch<'a> {
@@ -154,17 +148,19 @@ mod tests {
         for input in [TerminalInput::Readable, TerminalInput::Withheld] {
             let mut shell = crate::test_helper::core_shell();
             shell.io.stdin = Source::Terminal;
-            let node = shell.scope.child();
-            let given = stage_stdin(ByteIn::Parent, &shell, &node, input).expect("stage_stdin");
+            let given = stage_stdin(ByteIn::Parent, &shell, input).expect("stage_stdin");
             let readable = matches!(input, TerminalInput::Readable);
             assert_eq!(matches!(given, Source::Terminal), readable);
             shell.io.stdin = given;
             // Unix can represent membership with a synthetic group ID.
             #[cfg(unix)]
             {
+                let node = shell.scope.child();
                 let group = crate::process::Pgid::from_raw(1).expect("positive group");
-                shell.local.stage =
-                    Some(crate::process::Membership::new(group, Scope::clone(&node)));
+                shell.local.stage = Some(crate::process::Membership::new(
+                    group,
+                    crate::process::Scope::clone(&node),
+                ));
                 let placed = Placement::command(shell.group_owner(&Mooring::adrift()));
                 assert!(matches!(placed, Placement::Join(_)));
                 assert_eq!(
@@ -172,8 +168,8 @@ mod tests {
                     readable
                 );
             }
-            let nested = stage_stdin(ByteIn::Parent, &shell, &node, TerminalInput::Readable)
-                .expect("stage_stdin");
+            let nested =
+                stage_stdin(ByteIn::Parent, &shell, TerminalInput::Readable).expect("stage_stdin");
             assert_eq!(matches!(nested, Source::Terminal), readable);
         }
     }

@@ -402,9 +402,11 @@ mod tests {
         file.rewind().unwrap();
         let runtime = runtime(fd0(TerminalState::default(), || Ok(file)).unwrap());
         for expected in *b"ab" {
-            let Source::Reader(mut reader) = runtime.stdin().unwrap() else {
+            let Source::Reader(reader) = runtime.stdin().unwrap() else {
                 panic!("acquired stdin stays a reader")
             };
+            let scope = crate::process::SessionScope::default().child();
+            let mut reader = reader.interruptible(crate::process::Scope::clone(&scope));
             let mut byte = [0];
             reader.read_exact(&mut byte).unwrap();
             assert_eq!(byte, [expected]);

@@ -1,6 +1,7 @@
 //! Small builtins with no cluster of their own: `clear`, `reset`, `fail`,
 //! `exit`, `surface`, `warn`, and `ask`.
 
+use super::util::read_failure;
 use crate::data::{
     FOValue,
     datum::{self, Datum},
@@ -158,15 +159,13 @@ pub(super) fn builtin_ask(args: &[Value], mooring: &Mooring, shell: &Shell) -> S
         .reach(shell.session.terminal_lease.as_ref(), &mooring.home, true)
         .and_then(TerminalPermit::foreground)
         .ok_or_else(|| Error::new(Reason::State(Box::new(StateFailure::TerminalDenied))))?;
-    let failed = |op, e| Error::io(op, IoSubject::Terminal, &e).with_context("ask");
-    write!(&terminal.output, "{prompt}").map_err(|e| failed(IoOperation::Write, e))?;
+    write!(&terminal.output, "{prompt}")
+        .map_err(|e| Error::io(IoOperation::Write, IoSubject::Terminal, &e).with_context("ask"))?;
     let mut line = terminal
         .input
         .try_clone()
         .and_then(|input| read_answer(input, &shell.scope))
-        .map_err(|e| failed(IoOperation::Read, e))?;
-    // A cause on the scope ends the read as EOF, perhaps mid-line: it is that stop.
-    shell.poll()?;
+        .map_err(|e| read_failure(e, IoSubject::Terminal, "ask"))?;
     if line.is_empty() {
         return Err(Error::new(Reason::State(Box::new(StateFailure::TerminalEof))).into());
     }
@@ -174,7 +173,7 @@ pub(super) fn builtin_ask(args: &[Value], mooring: &Mooring, shell: &Shell) -> S
     Ok(Value::string(line))
 }
 
-/// One line with its terminator; empty at EOF or once `scope` carries a cause.
+/// One line with its terminator; empty at EOF.
 /// A canonical terminal read returns at most one line, so none is read past.
 fn read_answer(tty: File, scope: &Scope) -> io::Result<String> {
     let mut line = String::new();
@@ -273,7 +272,8 @@ mod tests {
             });
             read_answer(File::from(OwnedFd::from(read)), &scope)
         });
-        assert_eq!(answer.expect("read"), "");
+        let error = answer.expect_err("stopped");
+        assert!(error.downcast::<crate::process::Cancellation>().is_ok());
     }
 
     #[cfg(all(test, unix))]

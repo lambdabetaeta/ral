@@ -20,11 +20,14 @@ pub enum Source {
     Reader(SourceReader),
 }
 
-/// A pipe or file, and for a stage thread's stdin the scope whose cause ends
-/// a blocked read as EOF.  The scope is never handed to a child.
-pub struct SourceReader {
+/// A pipe or file, read only through [`Self::interruptible`].
+pub struct SourceReader(File);
+
+/// A [`SourceReader`] whose reads fail with the [`Cancellation`](crate::process::Cancellation)
+/// in force on its scope.
+pub(crate) struct ScopedReader {
     file: File,
-    scope: Option<Scope>,
+    scope: Scope,
 }
 
 impl Source {
@@ -40,7 +43,7 @@ impl Source {
     }
 
     /// Configure a child's stdin. Readers lend a duplicate of their descriptor;
-    /// the source and its cancellation scope remain with the parent.
+    /// the source remains with the parent.
     ///
     /// # Errors
     /// Returns `Err` if duplicating the descriptor fails.
@@ -48,7 +51,7 @@ impl Source {
         match self {
             Self::Empty => Ok(StdioSpec::Null),
             Self::Terminal => Ok(StdioSpec::Inherit),
-            Self::Reader(reader) => reader.file.try_clone().map(StdioSpec::from_owned),
+            Self::Reader(reader) => reader.0.try_clone().map(StdioSpec::from_owned),
         }
     }
 
@@ -71,7 +74,7 @@ impl SourceReader {
     }
 
     pub(crate) fn file(file: File) -> Self {
-        Self { file, scope: None }
+        Self(file)
     }
 
     /// Stream `bytes` from a writer thread so writes can exceed pipe capacity.
@@ -91,51 +94,29 @@ impl SourceReader {
         Ok(Self::pipe(reader))
     }
 
-    /// Replace the reader's scope. Reads return EOF when `scope` is cancelled.
-    pub(crate) fn interruptible(self, scope: Scope) -> Self {
-        Self {
-            scope: Some(scope),
-            ..self
+    pub(crate) fn interruptible(self, scope: Scope) -> ScopedReader {
+        ScopedReader {
+            file: self.0,
+            scope,
         }
     }
 
     /// # Errors
     /// Returns `Err` if duplicating the pipe or file fails.
     pub(crate) fn try_clone(&self) -> io::Result<Self> {
-        Ok(Self {
-            file: self.file.try_clone()?,
-            scope: self.scope.clone(),
-        })
+        self.0.try_clone().map(Self)
     }
 }
 
-impl Read for SourceReader {
+impl Read for ScopedReader {
+    /// The scope is polled before each read, even of a ready stream.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match &self.scope {
-            Some(scope) => read_interruptible(&mut self.file, scope, buf),
-            None => self.file.read(buf),
-        }
-    }
-
-    /// An unscoped file keeps `File`'s exact-capacity read; a scoped one
-    /// takes the default loop over [`Self::read`].
-    fn read_to_end(&mut self, buf: &mut Vec<u8>) -> io::Result<usize> {
-        match self.scope {
-            None => self.file.read_to_end(buf),
-            Some(_) => self.by_ref().take(u64::MAX).read_to_end(buf),
-        }
-    }
-}
-
-/// Check the scope before each read, even on a ready stream.
-/// Cancellation returns EOF.
-fn read_interruptible(fd: &mut File, scope: &Scope, buf: &mut [u8]) -> io::Result<usize> {
-    loop {
-        if scope.is_cancelled() {
-            return Ok(0);
-        }
-        if let Some(n) = try_read(fd, buf)? {
-            return Ok(n);
+        loop {
+            // Never `Interrupted`, which readers retry.
+            self.scope.poll().map_err(io::Error::other)?;
+            if let Some(n) = try_read(&mut self.file, buf)? {
+                return Ok(n);
+            }
         }
     }
 }
@@ -165,7 +146,7 @@ fn try_read(fd: &mut File, buf: &mut [u8]) -> io::Result<Option<usize>> {
 
 impl From<SourceReader> for crate::process::StdioSpec {
     fn from(r: SourceReader) -> Self {
-        Self::from_owned(r.file)
+        Self::from_owned(r.0)
     }
 }
 
@@ -173,34 +154,26 @@ impl From<SourceReader> for crate::process::StdioSpec {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::process::{CancelCause, SessionScope};
+    use crate::process::{CancelCause, Cancellation, SessionScope};
     use std::io::Write as _;
 
     #[test]
-    fn a_ready_read_under_a_cause_is_eof() {
+    fn a_ready_read_under_a_cause_is_that_stop() {
         let (r, mut w) = crate::process::cloexec_pipe().expect("data pipe");
         let scope = SessionScope::default().child();
         let mut reader = SourceReader::pipe(r).interruptible(Scope::clone(&scope));
         w.write_all(b"pending").expect("write");
         scope.cancel(CancelCause::Interrupted);
-        assert_eq!(reader.read(&mut [0u8; 8]).expect("read"), 0);
+        let error = reader.read(&mut [0u8; 8]).expect_err("stopped");
+        let stop = error.downcast::<Cancellation>().expect("the stop");
+        assert_eq!(
+            (stop.cause, stop.owner),
+            (CancelCause::Interrupted, scope.id())
+        );
     }
 
     #[test]
-    fn a_file_reads_to_end_into_an_exact_buffer() {
-        use std::io::Seek as _;
-        let mut f = tempfile::tempfile().expect("tempfile");
-        f.write_all(&vec![b'x'; 100_000]).expect("write");
-        f.rewind().expect("rewind");
-        let mut buf = Vec::new();
-        SourceReader::file(f)
-            .read_to_end(&mut buf)
-            .expect("read_to_end");
-        assert_eq!((buf.len(), buf.capacity()), (100_000, 100_000));
-    }
-
-    #[test]
-    fn a_scoped_read_to_end_stops_at_the_cause_with_what_arrived() {
+    fn a_scoped_read_to_end_stops_at_the_cause() {
         // The writer stays open, so only the cancellation can end the read.
         let (r, mut w) = crate::process::cloexec_pipe().expect("data pipe");
         let scope = SessionScope::default().child();
@@ -210,9 +183,8 @@ mod tests {
             std::thread::sleep(crate::process::POLL_SLICE);
             scope.cancel(CancelCause::Interrupted);
         });
-        let mut buf = Vec::new();
-        reader.read_to_end(&mut buf).expect("read_to_end");
-        assert_eq!(buf, b"hi");
+        let error = reader.read_to_end(&mut Vec::new()).expect_err("stopped");
+        assert!(error.downcast::<Cancellation>().is_ok());
         canceller.join().unwrap();
     }
 
@@ -220,8 +192,12 @@ mod tests {
     fn reader_borrows_rather_than_takes_a_pipe_source() {
         let (r, mut w) = crate::process::cloexec_pipe().expect("data pipe");
         let source = Source::Reader(SourceReader::pipe(r));
-        let mut first = source.reader().expect("reader").expect("some reader");
-        let mut second = source.reader().expect("reader").expect("some reader");
+        let scope = SessionScope::default().child();
+        let duplicate = || {
+            let reader = source.reader().expect("reader").expect("some reader");
+            reader.interruptible(Scope::clone(&scope))
+        };
+        let (mut first, mut second) = (duplicate(), duplicate());
         w.write_all(b"ab").expect("write");
 
         let mut buf = [0u8; 1];
