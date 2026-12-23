@@ -7,7 +7,9 @@ mod scope;
 
 use super::builtins::{Decl, Manifest};
 use super::env::TyEnv;
-use super::error::{Clash, Commitment, Reason, TypeError, TypeErrorKind, UnitCall, Unwritten};
+use super::error::{
+    ArityClash, Clash, Commitment, Reason, TypeError, TypeErrorKind, UnitCall, Unwritten,
+};
 use super::table::{self, Table};
 use super::unify::{CompHead, CompId, GradeHead, GradeId, RowId, SchemeId, TOP, TyId, Unifier};
 use super::{SessionSchemes, Unit};
@@ -958,13 +960,9 @@ impl Generator {
         Some((exec, self.builtins.value(name)?))
     }
 
-    fn discarded_builtin_arity(&self, comp: &Comp) -> Option<(Name, usize, usize)> {
+    fn discarded_builtin_arity(&self, comp: &Comp) -> Option<ArityClash> {
         let (exec, entry) = self.direct_builtin(comp)?;
-        Some((
-            entry.name.as_ref().into(),
-            entry.fixed_arity(),
-            argv_arity(&exec.argv).unwrap_or(0),
-        ))
+        Some(ArityClash::of(entry, argv_arity(&exec.argv).unwrap_or(0)))
     }
 
     fn note_called(&mut self, pattern: &Pattern, rhs: &Comp) {

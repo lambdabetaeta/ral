@@ -6469,8 +6469,11 @@ stage. `'3' | cat` and `[1, 2, 3] | f` are refused because a value in stage
 position writes nothing to the pipe; `each { |x| echo $x } $xs | cat` is
 accepted, since `each` streams what its body writes. A stage whose type is
 `A -> C` is still waiting for an argument and is rejected as well, and the
-diagnostic says to apply it rather than pipe into it. Each stage C satisfies `C ≐ F_ε A` with fresh ε and A; a non-final stage's
-payload additionally satisfies `A ≐ Unit`.
+diagnostic says to apply it rather than pipe into it. Where such a stage, or a
+discarded statement, is a builtin short of arguments, the diagnostic is that
+builtin's arity error, which shows its usage. Each stage C satisfies
+`C ≐ F_ε A` with fresh ε and A; a non-final stage's payload additionally
+satisfies `A ≐ Unit`.
 A stage whose root carries `< f` or `<< value` is rejected: the feed answers that
 stage's reads for its whole run, so the producer before it writes for nobody
 (§7.4). Each premise reads one stage, never a pair.

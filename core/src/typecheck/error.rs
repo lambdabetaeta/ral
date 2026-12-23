@@ -5,6 +5,7 @@ use super::table::{Table, Vocab};
 use crate::source::Span;
 use crate::syntax::{BinaryOp, Name};
 use crate::ty::{CompIx, CompShape, GradeShape, Graph, Kind, Label, RefusedArg, ValIx, ValShape};
+use crate::typecheck::builtins::Decl;
 
 /// Which commands an arm stands in for; its value is their output.
 #[derive(Debug, Clone)]
@@ -80,13 +81,13 @@ pub enum Reason {
     /// A pipeline stage forced to `Return` shape: a stage still waiting for an
     /// argument is not a computation that can run.
     PipelineStageShape {
-        /// The builtin name, expected argument count, and supplied count.
-        builtin: Option<(Name, usize, usize)>,
+        /// The builtin the stage leaves waiting for arguments.
+        builtin: Option<ArityClash>,
     },
     /// A statement in sequence or program tail checked for `Return` shape.
     DiscardedValueShape {
-        /// The builtin name, expected argument count, and supplied count.
-        builtin: Option<(Name, usize, usize)>,
+        /// The builtin the statement leaves waiting for arguments.
+        builtin: Option<ArityClash>,
     },
     /// A redirect scopes a ready computation, not a future application.
     RedirectShape,
@@ -187,6 +188,26 @@ impl StdinFeed {
         match self {
             Self::File => "<",
             Self::HereString => "<<",
+        }
+    }
+}
+
+/// A builtin given other than the arguments its signature declares.
+#[derive(Debug, Clone)]
+pub struct ArityClash {
+    pub name: Name,
+    pub expected: usize,
+    pub got: usize,
+    pub synopsis: &'static str,
+}
+
+impl ArityClash {
+    pub(super) fn of(entry: &Decl, got: usize) -> Self {
+        Self {
+            name: entry.name.as_ref().into(),
+            expected: entry.fixed_arity(),
+            got,
+            synopsis: entry.synopsis(),
         }
     }
 }
@@ -344,11 +365,10 @@ pub enum TypeErrorKind {
         name: String,
         ty: Graph<[ValIx; 1]>,
     },
-    /// Wrong argument count for `name`, whose signature declares `expected`.
+    /// Wrong argument count for a builtin.
     BuiltinArity {
-        name: String,
-        expected: usize,
-        got: usize,
+        clash: ArityClash,
+        /// Surplus arguments could have been gathered into a final list.
         list_last: bool,
     },
     /// A `from-*` decoder reads the byte channel — no argument slot to fill.
@@ -457,16 +477,14 @@ impl TypeErrorKind {
             }
             (
                 Reason::PipelineStageShape {
-                    builtin: Some((name, expected, got)),
+                    builtin: Some(clash),
                 }
                 | Reason::DiscardedValueShape {
-                    builtin: Some((name, expected, got)),
+                    builtin: Some(clash),
                 },
                 kind @ Self::CompTyMismatch { .. },
             ) if kind.is_arity_clash() => Self::BuiltinArity {
-                name: name.to_string(),
-                expected: *expected,
-                got: *got,
+                clash: clash.clone(),
                 list_last: false,
             },
             (_, kind) => kind,
@@ -644,6 +662,15 @@ mod tests {
         }
     }
 
+    fn short_add() -> ArityClash {
+        ArityClash {
+            name: "add".into(),
+            expected: 2,
+            got: 1,
+            synopsis: "add <a> <b>",
+        }
+    }
+
     #[test]
     fn reported_shape_failures_name_under_applied_builtins_only() {
         let producer = CompTy::pure(Ty::unit());
@@ -651,7 +678,7 @@ mod tests {
         for (expected, actual) in [(&function, &producer), (&producer, &function)] {
             for pipeline in [false, true] {
                 for builtin in [false, true] {
-                    let context = builtin.then(|| ("add".into(), 2, 1));
+                    let context = builtin.then(short_add);
                     let reason = if pipeline {
                         Reason::PipelineStageShape { builtin: context }
                     } else {
@@ -659,9 +686,17 @@ mod tests {
                     };
                     let reported = TypeErrorKind::of_comps(expected, actual).reported(&reason);
                     if builtin {
-                        assert!(matches!(reported, TypeErrorKind::BuiltinArity {
-                            name, expected: 2, got: 1, list_last: false,
-                        } if name == "add"));
+                        assert!(matches!(
+                            reported,
+                            TypeErrorKind::BuiltinArity {
+                                clash: ArityClash {
+                                    expected: 2,
+                                    got: 1,
+                                    ..
+                                },
+                                list_last: false,
+                            }
+                        ));
                     } else {
                         assert!(matches!(reported, TypeErrorKind::CompTyMismatch { .. }));
                     }
@@ -684,10 +719,10 @@ mod tests {
                 arms: vec![],
             },
             Reason::PipelineStageShape {
-                builtin: Some(("add".into(), 2, 1)),
+                builtin: Some(short_add()),
             },
             Reason::DiscardedValueShape {
-                builtin: Some(("add".into(), 2, 1)),
+                builtin: Some(short_add()),
             },
             Reason::Call,
             Reason::Argument,

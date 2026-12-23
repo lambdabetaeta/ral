@@ -26,7 +26,7 @@ const NAME: &str = "_external-editor";
 static EDIT: BuiltinEntry = BuiltinEntry::new(
     Cow::Borrowed(NAME),
     scheme,
-    "_external-editor <text>: edit with VISUAL or EDITOR; return the edited text on success.",
+    "_external-editor <text>  — edit with VISUAL or EDITOR; return the edited text on success.",
     BuiltinBody::Static(edit),
 );
 

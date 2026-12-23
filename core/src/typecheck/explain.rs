@@ -1,8 +1,8 @@
 //! Render structured type errors and their constraint provenance.
 
 use super::error::{
-    Collection, Commitment, CycleVia, Reason, SpreadHead, Standing, TypeError, TypeErrorKind,
-    UnitCall, Unwritten,
+    ArityClash, Collection, Commitment, CycleVia, Reason, SpreadHead, Standing, TypeError,
+    TypeErrorKind, UnitCall, Unwritten,
 };
 use super::table::{Key, Table, Vocab};
 use super::unify::WeakSource;
@@ -122,9 +122,13 @@ impl TypeErrorKind {
                 )
             }
             Self::BuiltinArity {
-                name,
-                expected,
-                got,
+                clash:
+                    ArityClash {
+                        name,
+                        expected,
+                        got,
+                        ..
+                    },
                 ..
             } => format!(
                 "`{name}` expected {}, got {got}",
@@ -1087,22 +1091,33 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         TypeErrorKind::HeadBoundToValue { name, .. } => Some(format!(
             "`${name}` is the value; if you meant a command named `{name}`, `^{name}` runs it"
         )),
-        TypeErrorKind::BuiltinArity { name, expected, list_last: true, .. } => {
-            let suffix = match (expected % 100, expected % 10) {
-                (11..=13, _) => "th",
-                (_, 1) => "st",
-                (_, 2) => "nd",
-                (_, 3) => "rd",
-                _ => "th",
+        TypeErrorKind::BuiltinArity { clash, list_last } => {
+            let ArityClash {
+                name,
+                expected,
+                synopsis,
+                ..
+            } = clash;
+            let gather = if *list_last {
+                let suffix = match (expected % 100, expected % 10) {
+                    (11..=13, _) => "th",
+                    (_, 1) => "st",
+                    (_, 2) => "nd",
+                    (_, 3) => "rd",
+                    _ => "th",
+                };
+                format!(
+                    "the last of `{name}`'s {} is a list: write the arguments from the \
+                     {expected}{suffix} on as one list, `[a, b]`; ",
+                    plural(*expected, "argument")
+                )
+            } else {
+                String::new()
             };
             Some(format!(
-                "the last of `{name}`'s {} is a list: write the arguments from the \
-                 {expected}{suffix} on as one list, `[a, b]`; `explain {name}` gives its command shape",
-                plural(*expected, "argument")
+                "usage: {}; {gather}`explain {name}` gives its command shape",
+                code(synopsis)
             ))
-        }
-        TypeErrorKind::BuiltinArity { name, .. } => {
-            Some(format!("`explain {name}` gives its command shape"))
         }
         TypeErrorKind::SpreadIntoApplication { head } => Some(match head {
             SpreadHead::Builtin { name, arity, list_last: true } => format!(

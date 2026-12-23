@@ -114,7 +114,12 @@ impl Spine {
     }
 }
 
-/// A builtin declaration. `doc` supplies the `help` and `explain` synopsis.
+/// A doc of the shape `usage  — prose`, split; `None` if it gives no usage.
+pub(crate) fn split_usage(doc: &str) -> Option<(&str, &str)> {
+    doc.split_once("  — ")
+}
+
+/// A builtin declaration. `doc` is what `help` and `explain` print.
 #[derive(Debug, Clone)]
 pub struct Decl {
     pub name: Cow<'static, str>,
@@ -147,6 +152,11 @@ impl Decl {
 
     pub fn is_boundary(&self) -> bool {
         self.boundary
+    }
+
+    /// The usage line that heads `doc`.
+    pub fn synopsis(&self) -> &'static str {
+        split_usage(self.doc).map_or(self.doc, |(usage, _)| usage)
     }
 
     fn cached(&self) -> &(Arc<Scheme>, Spine) {
@@ -677,8 +687,8 @@ mod tests {
         assert!(cached.is_some_and(|(cached, _)| Arc::ptr_eq(cached, warmed)));
     }
 
-    /// A `[arg]` in a doc synopsis (before the em dash) reads as optional, and
-    /// no argument is: every template is one the caller must write.  A bracket
+    /// Every doc is headed by a usage line.  A `[arg]` in it reads as optional,
+    /// and no argument is: every template is one the caller must write.  A bracket
     /// spelling a record type — `[status: Int, ...]`, one required argument —
     /// is not that: only a field-free bracket reads as an optional argument.
     /// `exit`/`quit` are exempt: `[status]` is elaborator sugar over a fixed-1
@@ -687,11 +697,12 @@ mod tests {
     fn no_builtin_doc_reads_as_optional() {
         let manifest = crate::HostSurface::default().manifest();
         for name in manifest.names() {
+            let entry = manifest.get(name).unwrap();
+            let synopsis = entry.synopsis();
+            assert_ne!(synopsis, entry.doc, "builtin '{name}': doc gives no usage");
             if name == "exit" || name == "quit" {
                 continue;
             }
-            let entry = manifest.get(name).unwrap();
-            let synopsis = entry.doc.split('—').next().unwrap_or(entry.doc);
             let optional_looking = synopsis.split('[').skip(1).any(|rest| {
                 let bracketed = rest.split(']').next().unwrap_or(rest);
                 !bracketed.contains(':')

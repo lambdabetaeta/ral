@@ -131,7 +131,7 @@ builtin_registry! {
         doc: "length <list>  — the number of elements in a list. Count text with `length !{chars $s}`, a map with `length !{keys $m}`.",
         call: |args, _mooring, _shell| collections::builtin_length(args), },
     Nth { names: ["nth"], ty: scheme::nth,
-        doc: "nth <i> <xs>: read a list element at a computed Int position, counting from 0; a negative or out-of-bounds position is refused.",
+        doc: "nth <i> <xs>  — read a list element at a computed Int position, counting from 0; a negative or out-of-bounds position is refused.",
         call: |args, _mooring, _shell| collections::builtin_nth(args), },
     Upper { names: ["upper"], ty: scheme::str_to_str,
         doc: "upper <s>  — convert a string to uppercase.",
@@ -203,7 +203,7 @@ builtin_registry! {
         doc: "glob <pattern>  — list paths matching a glob. The names before the first wildcard are a path, opened as any path is; past it `?`, `*`, `[…]`, `[!…]`, `{a,b}` match within one name, a literal name matches itself exactly, and `**` matches zero or more names without passing beneath a symlink. A name the pattern follows with `/` must be a directory: `*/` matches directories alone, and `src/**` matches `src` only where it is one. Patterns relative to the current working directory return matches relative to it (`.` for itself); sigil-rooted (`~`, `xdg:`) and absolute patterns return absolute matches. A wildcard never matches a hidden name (a leading `.`, or on Windows the hidden attribute): name it literally, or filter `list-dir`. A path before the first wildcard that is denied or cannot be read is an error; one that is absent matches nothing. A matching name that is not valid UTF-8 is an error.",
         call: |args, _mooring, shell| fs::builtin_glob(args, shell), },
     Exit { names: ["exit", "quit"], ty: scheme::exit,
-        doc: "exit [status]  — exit the shell.",
+        doc: "exit [status]  — exit the shell; without a status, 0.",
         call: |args, _mooring, shell| misc::builtin_exit(args, shell), },
     Warn { names: ["warn"], ty: scheme::string_to_unit,
         doc: "warn <message>  — write one diagnostic line to standard error: the message, then a newline. This is how a script says something to the human without putting it on the byte channel a caller might be binding; `2> f` files it, and a capture keeps it apart from the value. ral has no `1>&2`; diagnostics are this builtin, not fd plumbing.",
@@ -252,7 +252,7 @@ builtin_registry! {
         doc: "to-jsonl <list>  — write each element to the byte channel as to-json encodes it, one per line.",
         call: |args, _mooring, shell| codecs::builtin_to_jsonl(args, shell), },
     ToCsv { names: ["to-csv"], ty: scheme::to_csv,
-        doc: "to-csv <rows>: encode records or maps with the same keys as CSV to the byte channel, with sorted columns and text, number or boolean cells rendered as `str` renders them; other cells are refused by row index and key.",
+        doc: "to-csv <rows>  — encode records or maps with the same keys as CSV to the byte channel, with sorted columns and text, number or boolean cells rendered as `str` renders them; other cells are refused by row index and key.",
         call: |args, _mooring, shell| codecs::builtin_to_csv(args, shell), },
     Ask { names: ["ask"], ty: scheme::ask,
         doc: "ask <prompt>  — prompt at the terminal and return the line typed there; stdin is left alone.",
@@ -393,14 +393,14 @@ static BOUNDARY_BUILTINS_ARR: [BuiltinEntry; 5] = [
     BuiltinEntry::boundary(
         Cow::Borrowed("from-csv"),
         scheme::from_jsonl,
-        "from-csv: decode channel CSV with text cells into rows checked as records or maps according to their use; duplicate headers, ragged rows and cells used as non-text are refused at the decode.",
+        "from-csv  — decode channel CSV with text cells into rows checked as records or maps according to their use; duplicate headers, ragged rows and cells used as non-text are refused at the decode.",
         codecs::builtin_from_csv,
     )
     .with_diagnostic(BuiltinDiagnostic::Decoder),
     BuiltinEntry::boundary(
         Cow::Borrowed("env"),
         scheme::from_json,
-        "env: read the host environment under the `within [env: …]` overlay as a record or map checked against its use at each call; PWD and OLDPWD are absent, and `cwd` reads the working directory.",
+        "env  — read the host environment under the `within [env: …]` overlay as a record or map checked against its use at each call; PWD and OLDPWD are absent, and `cwd` reads the working directory.",
         ambient::builtin_env,
     ),
 ];

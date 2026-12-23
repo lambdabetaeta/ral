@@ -173,6 +173,14 @@ mod tests {
     }
 
     #[test]
+    fn every_builtin_doc_gives_its_usage() {
+        let surface = repl_surface();
+        for entry in surface.statics.iter().flat_map(|set| set.iter()) {
+            assert_ne!(entry.decl.synopsis(), entry.decl.doc, "{}", entry.decl.name);
+        }
+    }
+
+    #[test]
     fn hook_natives_are_no_names() {
         let dir = tempfile::tempdir().unwrap();
         let session = FreshSession::new(EnginePath::Host(dir.path().to_owned()));

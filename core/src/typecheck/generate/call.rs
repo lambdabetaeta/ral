@@ -8,7 +8,7 @@ use crate::source::{Span, Spanned, WithSpan};
 use crate::syntax::{Name, Redirects};
 use crate::ty::{Head, Scheme, Site};
 use crate::typecheck::builtins::{Arm, BuiltinDiagnostic, Decl, Manifest};
-use crate::typecheck::error::{Reason, SpreadHead, TypeErrorKind};
+use crate::typecheck::error::{ArityClash, Reason, SpreadHead, TypeErrorKind};
 use crate::typecheck::unify::{CompHead, CompId, SchemeId, TyId, WeakSource};
 use std::sync::Arc;
 
@@ -229,9 +229,7 @@ impl Generator {
                     TypeErrorKind::DecoderTakesNoArgument { name: name.into() }
                 }
                 _ => TypeErrorKind::BuiltinArity {
-                    name: name.into(),
-                    expected: arity,
-                    got: args.len(),
+                    clash: ArityClash::of(entry, args.len()),
                     list_last,
                 },
             });

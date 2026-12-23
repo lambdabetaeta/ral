@@ -11,7 +11,7 @@
 
 ## Where
 
-- `Decl::fixed_arity` (`core/src/typecheck/builtins.rs`) reads a builtin's arity off its scheme's curry spine, the one place any arity comes from. An arity clash at a builtin call is `BuiltinArity` (T0050).
+- `Decl::fixed_arity` (`core/src/typecheck/builtins.rs`) reads a builtin's arity off its scheme's curry spine, the one place any arity comes from. An arity clash at a builtin call is `BuiltinArity` (T0050), whose help shows the usage line of the builtin's doc (`Decl::synopsis`).
 - Pinned by `tests/reject/an-over-applied-builtin-gathers-into-its-last-list.ral` and `tests/reject/bare-cd-is-an-arity-error.ral`.
 
 ## See also

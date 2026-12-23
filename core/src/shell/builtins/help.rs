@@ -13,6 +13,7 @@ use crate::prelude_manifest::PRELUDE_DOCS;
 use crate::shell::exec::command::{Command, LookupFailure};
 use crate::shell::runtime::{Binding, HandlerLookup, Settled, Shell, Value};
 use crate::typecheck::builtin_type_hint;
+use crate::typecheck::builtins::split_usage;
 use std::fmt::{self, Write};
 use std::path::PathBuf;
 
@@ -282,10 +283,9 @@ fn fmt_entry(
     }
     out.push('\n');
     let (usage, description) = doc.map_or((None, None), |doc| {
-        doc.split_once("  — ")
-            .map_or((None, Some(doc)), |(head, body)| {
-                (Some(("usage", head)), Some(body))
-            })
+        split_usage(doc).map_or((None, Some(doc)), |(head, body)| {
+            (Some(("usage", head)), Some(body))
+        })
     });
     if let Some(description) = description {
         let _ = writeln!(out, "  {}", description.replace('\n', "\n  "));
