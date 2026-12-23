@@ -230,7 +230,7 @@ impl Scopes {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn current(&self) -> Option<DispatchId> {
         self.slot
             .lock_ignore_poison()

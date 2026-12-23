@@ -151,16 +151,17 @@ mod lookup {
     fn a_relative_path_is_judged_where_the_kernel_lands_from_the_cwd() {
         let (tmp, [target]) = dirs(["real"]);
         let here = plant(tmp.path(), "configure");
-        let tool = plant(&target, "tool");
+        plant(&target, "tool");
         std::fs::create_dir(target.join("sub")).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(target.join("sub"), tmp.path().join("link")).unwrap();
         let shell = shell_in(tmp.path());
-        for (spelled, file) in [
+        let cases = [
             (format!("./{here}"), tmp.path().join(&here)),
             #[cfg(unix)]
-            (format!("link/../{tool}"), target.join(&tool)),
-        ] {
+            ("link/../tool".into(), target.join("tool")),
+        ];
+        for (spelled, file) in cases {
             let found = look_up(&CommandName::Path(spelled.clone()), &shell.dynamic_env);
             let (arg0, judged) = file_of(&found);
             assert_eq!(judged, &real(&file), "{spelled}");

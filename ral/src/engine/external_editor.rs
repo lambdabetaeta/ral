@@ -303,7 +303,9 @@ fn edit_with(
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use ral_core::authority::grant::value::{ExecTable, FsTable, Grant};
+    #[cfg(unix)]
+    use ral_core::authority::grant::value::ExecTable;
+    use ral_core::authority::grant::value::{FsTable, Grant};
     use ral_core::external_editor::{DraftFailure, MAX_DRAFT_BYTES};
     use ral_core::test_helper::{absolute, layer};
     use std::path::{Path, PathBuf};

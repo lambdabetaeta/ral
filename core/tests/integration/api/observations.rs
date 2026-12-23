@@ -14,7 +14,9 @@ use ral_core::io::terminal::TerminalState;
 use ral_core::protocol::Run;
 use ral_core::shell::boot::{HostSurface, boot_shell};
 use ral_core::shell::run::RunRequest;
-use ral_core::shell::runtime::{Observation, Settled, Shell};
+#[cfg(unix)]
+use ral_core::shell::runtime::Settled;
+use ral_core::shell::runtime::{Observation, Shell};
 use ral_core::source::SourceOrigin;
 #[cfg(unix)]
 use ral_core::test_helper::fresh_shell;

@@ -459,8 +459,7 @@ mod tests {
     use crate::data::{NotData, Opaque};
     use crate::fact::JsonShape;
     use crate::io::{Source, SourceReader};
-    use crate::process::{CancelCause, Scope, SessionScope};
-    use crate::shell::runtime::{Break, Env, Escape, Stop, block_over};
+    use crate::shell::runtime::{Break, Env, block_over};
     use crate::test_helper::deep::{DEPTH, deep_list, on_a_small_stack};
     use crate::ty::Ty;
 
@@ -596,6 +595,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_cancelled_read_is_a_stop_and_not_a_decode_failure() {
+        use crate::process::{CancelCause, Scope, SessionScope};
+        use crate::shell::runtime::{Escape, Stop};
         use std::io::Write as _;
         type Decoder = fn(&mut Shell) -> Settled<Value>;
         let decoders: [(&[u8], Decoder); 5] = [

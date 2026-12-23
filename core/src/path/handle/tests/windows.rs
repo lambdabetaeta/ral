@@ -3,6 +3,7 @@
 use super::super::super::names::{EntryName, rooted};
 use super::super::super::trace::{Kind, ObjectId};
 use super::super::resolve::{LeafMode, walk, walk_dir, walk_dir_made, walk_excluded, walk_lenient};
+use super::super::write::Rename;
 use super::super::{Access, Dir, Located, Sharing, Streaming, Visibility, Writing, host};
 use super::{named, writable, writing};
 use crate::environ::EnvVars;
@@ -627,7 +628,7 @@ fn publication_keeps_the_held_directory_and_source_after_they_are_renamed() {
     let mut sibling = host::create_sibling(&dir, &from, Visibility::Public).unwrap();
     sibling.write_all(b"new").unwrap();
     std::fs::rename(moved.join("staged"), moved.join("renamed")).unwrap();
-    host::rename_over(&dir, &sibling, &from, &name(target)).unwrap();
+    host::rename_staged(&dir, &sibling, &from, &name(target), Rename::Replace).unwrap();
 
     assert_eq!(read_all(&moved.join(target)), "new");
     assert_eq!(read_all(&original.join(target)), "untouched");

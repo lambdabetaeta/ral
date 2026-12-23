@@ -298,7 +298,7 @@ impl Launch {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn try_hold(&self) -> Option<Hold> {
         self.assembled.fleet().log.try_hold()
     }

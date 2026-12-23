@@ -5,7 +5,7 @@ use crate::process::cancel::{REQUEST_SERIAL, clear_root_request};
 use crate::process::{
     CancelCause, RootCause, SessionScope, request_interrupt, request_root_cancel,
 };
-use crate::test_helper::SLEEP;
+use crate::test_helper::{SLEEP, eventually};
 
 const WAIT: Duration = Duration::from_secs(5);
 const RUNNING: &str = "sh -c 'touch running; exec sleep 30'";

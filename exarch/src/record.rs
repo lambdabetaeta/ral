@@ -1336,14 +1336,18 @@ impl BlockId {
     }
 }
 
+#[cfg(all(test, unix))]
+pub(crate) use testkit::read_last_line;
 #[cfg(test)]
-pub(crate) use testkit::{fixture_dir, read_last_line, read_records};
+pub(crate) use testkit::{fixture_dir, read_records};
 
 /// What a test of the record needs that touches the host's directories.
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod testkit {
-    use super::{Cursor, Line, Record, Recorded, log};
+    #[cfg(unix)]
+    use super::Line;
+    use super::{Cursor, Record, Recorded, log};
     use ral_core::own::OwnDir;
     use std::fs::File;
     use std::path::Path;
@@ -1366,6 +1370,7 @@ mod testkit {
     }
 
     /// The last line of the run log at `path`.
+    #[cfg(unix)]
     pub(crate) fn read_last_line(path: &Path) -> std::io::Result<Line> {
         let file = File::open(path)?;
         let len = file.metadata()?.len();

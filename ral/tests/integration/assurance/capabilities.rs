@@ -5,7 +5,9 @@
 use crate::common::{self, ral};
 #[cfg(unix)]
 use ral_core::test_helper::confinement::Confining;
-use ral_core::test_helper::confinement::{admitted, denied};
+use ral_core::test_helper::confinement::admitted;
+#[cfg(unix)]
+use ral_core::test_helper::confinement::denied;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::process::Command;
 

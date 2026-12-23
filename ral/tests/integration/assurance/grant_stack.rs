@@ -2,7 +2,9 @@
 //! meet, and an exclusion beats every allowance however specific.
 
 use crate::common::{self, Output, Scratch, places};
-use ral_core::test_helper::confinement::{admitted, denied};
+use ral_core::test_helper::confinement::admitted;
+#[cfg(unix)]
+use ral_core::test_helper::confinement::denied;
 use std::path::Path;
 
 /// `body` under an fs layer of `outer`'s reads, writes and denies, and under

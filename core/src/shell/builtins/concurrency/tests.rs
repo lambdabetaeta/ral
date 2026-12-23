@@ -1,13 +1,15 @@
 use super::*;
 use crate::data::FOValue;
 use crate::data::datum::Datum as _;
-use crate::fact::{Done, ErrorRecord, FailureCode as _, IoOperation, IoSubject, StandardStream};
+use crate::fact::{
+    Done, ErrorRecord, FailureCode as _, InvalidCause, IoOperation, IoSubject, StandardStream,
+};
 use crate::io::{ByteBuffer, CapturedBytes, Streams, new_buffer};
 use crate::process::{CancelCause, RootCause, Scope, SessionScope};
 use crate::protocol::Run;
 use crate::shell::concurrency::{
     WorkerGroupGuard, WorkerGroupOwner, WorkerParent, convert_own_stop, exit_worker_group,
-    first_ready,
+    first_ready, legible_title,
 };
 use crate::shell::run::RunReport;
 use crate::shell::runtime::{

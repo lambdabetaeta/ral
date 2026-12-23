@@ -145,15 +145,16 @@ mod tests {
     use crate::authority::grant::freeze::PathBase;
     use crate::authority::grant::name_rules;
     #[cfg(unix)]
-    use crate::authority::policy::{Baseline, ExecDenial, Program, Withheld};
+    use crate::authority::policy::{Baseline, EditorVerb, ExecDenial, Net, Program, Withheld};
     use crate::authority::policy::{
-        EditorVerb, ExecAllow, ExecDeny, ExecRules, FsLayer, FsOp, GrantPath, Net, Rule, Veto,
+        ExecAllow, ExecDeny, ExecRules, FsLayer, FsOp, GrantPath, Rule, Veto,
     };
     use crate::environ::EnvVars;
     use crate::path::{Excluded, Trace, utf8};
     #[cfg(unix)]
     use crate::test_helper::{located, stack, trace};
     use crate::typecheck::table::Table;
+    #[cfg(unix)]
     use std::collections::BTreeSet;
     use std::path::Path;
     #[cfg(unix)]

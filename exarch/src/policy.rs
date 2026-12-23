@@ -308,6 +308,7 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use ral_core::authority::grant::freeze::PathBase;
+    #[cfg(unix)]
     use ral_core::authority::grant::value::ExtendedGrant;
 
     /// The scratch spelling every test here resolves `scratch` places against:

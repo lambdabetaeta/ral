@@ -93,6 +93,7 @@ pub(crate) fn assert_normalized(original: &Error, received: &Error) {
 }
 
 /// A runtime whose `ask-host` returns the host's `Int`.
+#[cfg(unix)]
 pub(crate) fn enquiring_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
     use crate::builtin::{BuiltinBody, BuiltinEntry};
     use crate::shell::runtime::Value;

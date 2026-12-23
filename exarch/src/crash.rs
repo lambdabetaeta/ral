@@ -3,10 +3,8 @@
 
 #[cfg(any(test, feature = "test-util"))]
 mod harness;
-#[cfg(test)]
-pub(crate) use harness::{AT, POWER_LOSS, SIDECAR};
 #[cfg(all(test, unix))]
-pub(crate) use harness::{RELEASE, WAIT, control, validate};
+pub(crate) use harness::{AT, POWER_LOSS, RELEASE, SIDECAR, WAIT, control, validate};
 #[cfg(any(test, feature = "test-util"))]
 pub(crate) use harness::{certified, hit};
 

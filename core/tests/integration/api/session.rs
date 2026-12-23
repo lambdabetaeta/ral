@@ -27,20 +27,22 @@ use ral_core::{Break, Shell, TypeError, Value};
 /// with a sandbox projected or without.
 #[test]
 fn top_level_partial_effects_persist_on_error() {
-    let mut shells = vec![fresh_shell()];
-    #[cfg(unix)]
-    {
-        let mut sandboxed = fresh_shell();
-        sandboxed.push_session_capabilities(layer(Grant {
-            fs: Some(FsTable {
-                read: vec![absolute("/")],
-                write: vec![absolute("/")],
-                ..FsTable::default()
-            }),
-            ..Grant::default()
-        }));
-        shells.push(sandboxed);
-    }
+    let shells = [
+        fresh_shell(),
+        #[cfg(unix)]
+        {
+            let mut sandboxed = fresh_shell();
+            sandboxed.push_session_capabilities(layer(Grant {
+                fs: Some(FsTable {
+                    read: vec![absolute("/")],
+                    write: vec![absolute("/")],
+                    ..FsTable::default()
+                }),
+                ..Grant::default()
+            }));
+            sandboxed
+        },
+    ];
     let tmp = tempfile::tempdir().unwrap();
     let dir = shown(ral_core::test_helper::real(tmp.path()).as_path());
     for mut shell in shells {

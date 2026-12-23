@@ -7,7 +7,6 @@ use crate::path::EnginePath;
 use crate::protocol::{Ending, FreshSession, Ran, Report};
 use crate::shell::grant::SpawnGrant;
 use crate::source::SourceOrigin;
-use crate::test_helper::eventually;
 use std::time::Duration;
 
 #[cfg(unix)]
