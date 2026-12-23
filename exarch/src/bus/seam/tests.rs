@@ -50,6 +50,7 @@ fn head(name: &str) -> Started {
         name: name.into(),
         selected: Selected::for_test("model"),
         grants: RecordedGrants::default(),
+        began: None,
     }
 }
 
@@ -245,7 +246,8 @@ fn a_refused_control_does_not_touch_the_file_or_the_fold_and_cuts_only_its_tree(
 fn a_transcript_needs_its_owners_context_before_writing() {
     let (dir, _scope, _capture, run, head) = found("context-witness");
     let root = run.emitter(ROOT);
-    let mut context = Context::born(ROOT, (*dir).clone(), [], None).expect("no row to refuse");
+    let mut context =
+        Context::born(ROOT, (*dir).clone(), [], None, None).expect("no row to refuse");
     let records = || {
         NonEmpty::one(LocalRow::Authored(
             LocalTranscript::System {

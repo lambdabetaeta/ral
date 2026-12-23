@@ -111,9 +111,6 @@ fn host_section(os: &str, cwd: &str, scratch_note: &str) -> String {
     use std::fmt::Write;
     let mut s = String::new();
     let _ = writeln!(s, "- os: {os}");
-    if let Some(now) = exarch::prompt::host::now() {
-        let _ = writeln!(s, "- now: {now}");
-    }
     let _ = writeln!(s, "- cwd: {cwd}");
     format!(
         "{s}\n{}- scratch: `${}` = {}; {scratch_note}\n",

@@ -363,6 +363,7 @@ pub(crate) fn read_skill_body(found: &Found) -> Result<String, Error> {
 
 /// The skills of `root`: each entry that is a directory holding a `SKILL.md`,
 /// found by walking it as the entry's name says, so a link to one is one.
+/// In name order, whatever order the directory keeps.
 fn scan_dir(root: &Path, judge: &mut impl Judge) -> Vec<Found> {
     let Some(dir) = judge.dir(&judge.anchor(root)) else {
         return Vec::new();
@@ -370,9 +371,13 @@ fn scan_dir(root: &Path, judge: &mut impl Judge) -> Vec<Found> {
     let Ok(entries) = dir.read_dir() else {
         return Vec::new();
     };
-    entries
+    let mut names: Vec<String> = entries
         .filter_map(|entry| entry.name().as_os_str().to_owned().into_string().ok())
         .filter(|name| !name.starts_with('.'))
+        .collect();
+    names.sort_unstable();
+    names
+        .into_iter()
         .filter_map(|name| {
             let dir = root.join(&name);
             let file = judge.file(&judge.anchor(&dir.join("SKILL.md")))?;

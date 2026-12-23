@@ -66,6 +66,9 @@ pub struct Context {
     /// The prompt every request goes out under; empty until the first
     /// [`Transcript::System`].
     system: Arc<str>,
+    /// When the agent began, sent ahead of every turn: no row of the table, so
+    /// no edit or view meets it.
+    began: Option<ChatMessage>,
     /// Transcript records folded.
     len: usize,
     /// The index of the last context edit — a token measure taken at or
@@ -240,6 +243,7 @@ impl Context {
             last: 0,
             state: State::default(),
             system: Arc::default(),
+            began: None,
             len: 0,
             newest_edit: None,
         }
@@ -255,8 +259,14 @@ impl Context {
         run_dir: OwnDir,
         rows: impl IntoIterator<Item = &'a Recorded<Record>>,
         actor: Option<&Self>,
+        began: Option<&str>,
     ) -> Result<Self, Refusal> {
         let mut context = Self::new(agent, run_dir);
+        context.began = began.map(|at| {
+            ChatMessage::system(format!(
+                "This agent began at {at}. That was then: ask `date` for the present time."
+            ))
+        });
         if let Some(actor) = actor {
             // A turn still owing tool results stays behind.
             let open = actor.reach().filter(|_| !actor.is_ready());

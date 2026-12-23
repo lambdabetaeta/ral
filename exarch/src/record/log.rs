@@ -459,7 +459,8 @@ impl Replay {
             // A birth shows its actor no transcript row, so this is the
             // actor's context as it stood before the line.
             let actor = act.inherits_from().map(|actor| &self.contexts[&actor]);
-            let context = Context::born(id, self.run_dir.clone(), rows, actor)?;
+            let began = started.began.as_deref();
+            let context = Context::born(id, self.run_dir.clone(), rows, actor, began)?;
             let _ = self.contexts.insert(id, context);
             let head = Head {
                 started: started.clone(),

@@ -145,3 +145,25 @@ fn a_stack_without_layers_is_ambient_and_describes_none() {
     let legend = GRANT_LEGEND.trim_end();
     assert!(described.contains(legend) && !ambient.contains(legend));
 }
+
+/// So a resume finds the prompt it recorded.
+#[test]
+fn a_prompt_tells_neither_its_day_nor_the_order_its_skills_were_made_in() {
+    let (_tmp, root) = tree();
+    let names = ["a-skill", "b-skill", "c-skill"];
+    let boot = |made: [usize; 3]| {
+        for index in made {
+            super::tests::lay_skill(&root, names[index]);
+        }
+        let prompt = plain(&root, true, EditScheme::Replace);
+        fs::remove_dir_all(root.join(".agents")).unwrap();
+        prompt
+    };
+    let first = boot([0, 1, 2]);
+    assert_eq!(boot([2, 0, 1]), first);
+    let now = host::now().unwrap();
+    let (day, _) = now.split_once(' ').unwrap();
+    assert!(!first.contains(day), "{day}: {first}");
+    let listed = names.map(|name| first.find(&format!("- {name}:")).unwrap());
+    assert!(listed.is_sorted(), "{first}");
+}

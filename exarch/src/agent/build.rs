@@ -250,6 +250,9 @@ impl PreparedAgent {
                 name: who.name.to_string(),
                 selected: provider.selected().clone(),
                 grants,
+                began: (!launch.policy.tools.is_empty())
+                    .then(crate::prompt::host::now)
+                    .flatten(),
             },
             who,
             system,

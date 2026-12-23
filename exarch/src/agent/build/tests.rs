@@ -301,6 +301,7 @@ fn a_fork_inherits_from_memory_without_reading_the_record() {
         .rendered();
     let texts: Vec<_> = inherited
         .iter()
+        .skip_while(|message| is_began(message))
         .filter_map(|message| message.content.first_text())
         .collect();
     assert_eq!(texts, ["ancestor", "answer"]);

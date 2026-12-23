@@ -188,6 +188,7 @@ impl Fleet {
                     name: name.clone(),
                     selected: Selected::for_test("test-model"),
                     grants: RecordedGrants::default(),
+                    began: None,
                 },
                 resumable: false,
                 system: String::new(),

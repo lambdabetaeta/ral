@@ -275,6 +275,8 @@ pub struct Started {
     pub selected: Selected,
     #[serde(with = "ral_core::data::datum::as_datum")]
     pub grants: ral_core::protocol::RecordedGrants,
+    /// The local time at birth; `None` for an agent without tools.
+    pub began: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

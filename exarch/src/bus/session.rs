@@ -62,8 +62,14 @@ impl AgentLog {
         commit: &Commit,
         actor: Option<&Context>,
     ) -> Self {
-        let context = Context::born(commit.agent(), run_dir.clone(), commit.records(), actor)
-            .unwrap_or_else(|why| panic!("model fold refused a live birth: {why}"));
+        let context = Context::born(
+            commit.agent(),
+            run_dir.clone(),
+            commit.records(),
+            actor,
+            started.began.as_deref(),
+        )
+        .unwrap_or_else(|why| panic!("model fold refused a live birth: {why}"));
         let log = Self::recovered(seam, started, context);
         assert_eq!(commit.agent(), log.id(), "a birth slice is its own agent's");
         log
@@ -93,6 +99,7 @@ impl AgentLog {
             name: "test".into(),
             selected: Selected::for_test(model),
             grants: RecordedGrants::default(),
+            began: None,
         };
         let (run, mut commit) = Run::found(
             &dir,

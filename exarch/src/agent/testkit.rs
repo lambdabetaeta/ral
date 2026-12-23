@@ -165,6 +165,7 @@ pub(crate) fn test_agent(
         name: name.into(),
         selected: crate::provider::Selected::for_test("test-model"),
         grants: RecordedGrants::default(),
+        began: None,
     };
     let rows = vec![
         Forensic::SystemNote {
@@ -346,6 +347,12 @@ pub(crate) fn view_text(session: &mut Agent, path: &std::path::Path) -> Result<S
     } else {
         Ok(viewed.text)
     }
+}
+
+/// Whether `message` is the one saying when the agent began.
+pub(crate) fn is_began(message: &genai::chat::ChatMessage) -> bool {
+    let text = message.content.first_text().unwrap_or_default();
+    message.role == genai::chat::ChatRole::System && text.starts_with("This agent began at ")
 }
 
 /// Seed one closed exchange for context and transcript tests.

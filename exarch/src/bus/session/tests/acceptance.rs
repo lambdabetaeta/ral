@@ -499,6 +499,7 @@ fn started_as(name: &str) -> Started {
         name: name.into(),
         selected: Selected::for_test("model"),
         grants: RecordedGrants::default(),
+        began: None,
     }
 }
 

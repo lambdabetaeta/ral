@@ -273,7 +273,7 @@ fn failed(content: FailedContent) -> String {
     sse
 }
 
-fn config(run_dir: &OwnDir) -> LaunchConfig {
+pub(super) fn config(run_dir: &OwnDir) -> LaunchConfig {
     LaunchConfig {
         returns: true,
         admission: Admission::Free,
@@ -282,7 +282,7 @@ fn config(run_dir: &OwnDir) -> LaunchConfig {
     }
 }
 
-fn engine(scratch: Arc<Scratch>) -> LaunchEngine {
+pub(super) fn engine(scratch: Arc<Scratch>) -> LaunchEngine {
     LaunchEngine::Identity {
         scratch,
         cwd: ral_core::host::cwd().unwrap(),
@@ -291,7 +291,7 @@ fn engine(scratch: Arc<Scratch>) -> LaunchEngine {
     }
 }
 
-fn run_json(host: &Host, seed: PostId) -> Value {
+pub(super) fn run_json(host: &Host, seed: PostId) -> Value {
     let shown = run_frontend(host, seed, OutputFormat::Json);
     assert_eq!(shown.verdict, Ok(()));
     let result: Value = serde_json::from_str(&shown.out).unwrap();
@@ -425,7 +425,7 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
     assert_eq!(resumed.history_bytes(), weight(&rendered));
     let survey = resumed.context_survey().rows;
     let row = survey.iter().find(|row| row.span.from() == 2).unwrap();
-    assert_eq!(row.bytes, weight(&rendered[1..3]));
+    assert_eq!(row.bytes, weight(&rendered[2..4]));
 
     let options = recover::ResumeOptions {
         now: crate::app::now_unix_ms(),
@@ -450,7 +450,7 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
     let requests = server.finish();
     assert_eq!(requests.len(), 3);
     assert_wire_pairs(&requests[1], &pairs);
-    // The prompt tells the time, so no thought was signed behind the resumed run's.
+    // A new prompt, so no thought was signed behind the resumed run's.
     assert_wire_pairs(&requests[2], &[]);
 }
 

@@ -33,6 +33,7 @@ fn started(name: &str) -> Started {
         name: name.into(),
         selected: Selected::for_test("test-model"),
         grants: RecordedGrants::default(),
+        began: None,
     }
 }
 

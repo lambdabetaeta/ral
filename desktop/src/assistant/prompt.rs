@@ -3,7 +3,7 @@
 use crate::product::Shared;
 use vm_manager::{FolderName, Share};
 
-/// Note ahead of a human message when shared folders changed or the shell restarted; `None`
+/// Note after a human message when shared folders changed or the shell restarted; `None`
 /// for `told` says what the agent read is unknown, so every folder is told without its change.
 pub(crate) fn preface(
     told: Option<&Shared>,

@@ -6,6 +6,7 @@
 
 - The *transcript* is everything the lineage recorded; it is never rewritten, and `exarch-transcript` reads it. The *context* is the part of it the next request carries; `exarch-context` surveys and evicts it.
 - Nothing stores the context. Replaying the record yields the context the live session had.
+- **The system prompt holds what is true of the run, a message what was true at a moment.** The time an agent began is said once, in a message ahead of every turn, and the time of a resume in its note. So a resume finds the prompt it recorded, unless the build, the instructions or the grant have changed, and the provider's cache and the model's thoughts survive it.
 - A turn that leaves the context is not deleted. Its records stay where they were written and the context keeps their address.
 - An eviction's message is a function of its own record, with no clock and no unordered container, so between edits the request prefix is byte-stable and the provider's prompt cache holds.
 

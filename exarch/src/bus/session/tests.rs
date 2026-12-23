@@ -49,6 +49,7 @@ fn founding(dir: &OwnDir, system: &str, grants: RecordedGrants) -> AgentLog {
         name: "main".into(),
         selected: Selected::for_test("model"),
         grants,
+        began: None,
     };
     let (run, birth) = Run::found(
         dir,
@@ -251,6 +252,7 @@ fn fork_selected(parent: &AgentLog, child: AgentId, selected: Selected) -> Agent
         name: format!("child-{child}"),
         selected,
         grants: RecordedGrants::default(),
+        began: None,
     };
     let spawn = Decision::Birth(Birth {
         child,

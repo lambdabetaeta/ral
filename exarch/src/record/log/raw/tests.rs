@@ -504,6 +504,7 @@ fn every_decision_reads_back() {
         name: "agent".into(),
         selected: Selected::for_test("m"),
         grants: RecordedGrants::seal(ral_core::authority::policy::GrantStack::root()),
+        began: None,
     };
     let row = || vec![Presentation::Forensic(Forensic::Cancelled)];
     let report = || Some((id(0), "report".to_owned()));

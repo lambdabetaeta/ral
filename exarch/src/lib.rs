@@ -909,6 +909,7 @@ mod tests {
                     name: "main".into(),
                     selected,
                     grants: ral_core::protocol::RecordedGrants::default(),
+                    began: None,
                 },
                 resumable,
                 system: "system".into(),

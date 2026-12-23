@@ -7,29 +7,21 @@
 use crate::site::{Silent, site};
 use std::path::Path;
 
-/// Markdown list: `os`, `now`, `cwd`, `user`, `home`, `git` (`cwd`'s
-/// repository), `exarch logs`.
+/// Markdown list: `os`, `cwd`, `user`, `home`, `exarch logs`.
 ///
 /// An empty probe drops its line rather than erroring, so bare and exotic
-/// hosts still yield a well-formed prompt; baked once at boot with the rest
-/// of the prompt, so `now` names boot time.  A host with no state directory
+/// hosts still yield a well-formed prompt.  A host with no state directory
 /// has no `exarch logs` to name.
 pub fn snapshot(cwd: &Path, exarch_state: Option<&Path>) -> String {
     use std::fmt::Write;
     let mut out = String::new();
     let _ = writeln!(out, "- os: {}", os_line());
-    if let Some(d) = now() {
-        let _ = writeln!(out, "- now: {d}");
-    }
     let _ = writeln!(out, "- cwd: {}", ral_core::path::shown(cwd));
     if let Some(user) = site!(Silent::HostSection, ral_core::host::user()) {
         let _ = writeln!(out, "- user: {user}");
     }
     if let Some(home) = site!(Silent::HostSection, ral_core::host::home()) {
         let _ = writeln!(out, "- home: {}", ral_core::path::shown(home));
-    }
-    if let Some(g) = git_line(cwd) {
-        let _ = writeln!(out, "- git: {g}");
     }
     if let Some(state) = exarch_state {
         let _ = writeln!(out, "- exarch logs: {}", ral_core::path::shown(state));
@@ -56,23 +48,6 @@ fn os_line() -> String {
 }
 
 /// Local date, time and timezone; `None` if the format cannot render.
-pub fn now() -> Option<String> {
+pub(crate) fn now() -> Option<String> {
     jiff::fmt::strtime::format("%Y-%m-%d %H:%M:%S %Z", &jiff::Zoned::now()).ok()
-}
-
-/// `branch (clean)` or `branch (dirty)`; `None` outside a git working tree.
-fn git_line(cwd: &Path) -> Option<String> {
-    let git = |args: &[&str]| {
-        let mut cmd = site!(Silent::GitLaunch, std::process::Command::new("git"));
-        cmd.current_dir(cwd).args(args);
-        let out = ral_core::process::output(&mut cmd).ok()?;
-        out.status.success().then_some(out.stdout)
-    };
-    let branch = String::from_utf8(git(&["rev-parse", "--abbrev-ref", "HEAD"])?).ok()?;
-    let dirty = !git(&["status", "--porcelain"])?.is_empty();
-    Some(format!(
-        "{} ({})",
-        branch.trim(),
-        if dirty { "dirty" } else { "clean" }
-    ))
 }

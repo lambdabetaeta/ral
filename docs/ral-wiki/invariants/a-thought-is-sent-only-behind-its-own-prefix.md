@@ -5,7 +5,7 @@
 ## Why
 
 - Claude signs each thought over all that came before it, the system prompt and the tools included. Its recent models refuse (400) a request that sends one behind anything else ([prefix checks](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks)), and the older ones take no harm from its absence.
-- An eviction changes the prefix of what follows it; a birth (a child has its own name in its prompt) and a resume (the prompt holds the time) that of every turn. `/rewind` and `/clear` take turns off the end, so what they leave stands.
+- An eviction changes the prefix of what follows it; a birth (a child has its own name in its prompt) and a resume under another prompt that of every turn. `/rewind` and `/clear` take turns off the end, so what they leave stands.
 - A thought may be left out with all before it or all after it, never from between two that are sent.
 - No service takes a signature it did not make. Claude's documentation asks for a turn from another maker [as text and tool calls alone](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking), and for every Claude's thoughts to be kept through a switch, since the API passes over those the new model can't read. Google binds a signature to the model and the project, and OpenAI's encrypted reasoning is reported to be bound to the organization, so with the others only the same model under the same credential is sent its own. A sign-in is the same signer in every process. A key can't be named in a run log, so it counts as a new one each time it is held: after a new key, or a resume, the old thoughts stay behind.
 - The other makers document no such check, and two demand thoughts back. DeepSeek wants the reasoning of every turn when a request has tools, so it is sent the plain text of another maker's too; what it makes of a turn that has none is not documented. Gemini from 3 on wants the signature of each step's first call [since the last prompt](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/thinking/thought-signatures); where we send none, genai puts the placeholder that Google documents for calls its API did not make. Behind OpenRouter genai puts none, so a key replaced between a Gemini's tool calls may cost that turn.
@@ -16,7 +16,7 @@
 - `identity::is_claude` knows the maker by the model's name on every route, and `Provider::binds_thinking` asks it.
 - genai sends every thought first and drops the server's own tool blocks, so in one reply a thought that followed another block cannot be sent back: `Order` in `exarch/src/provider/thinking.rs` counts those that can, and `keep_thoughts` leaves the rest out of the committed message. Their text is in the log's `Display::Thinking`.
 - Not covered: a switch between two services that offer a Claude different tools (hosted search or none) through one wire protocol, and a router whose model name does not say that a Claude answers.
-- Pinned by `exarch/src/headless/tests/bound.rs`, before a server that checks as documented, and by `signed_streams_survive_durable_admission_resume_and_native_continuation` for a resume.
+- Pinned by `exarch/src/headless/tests/bound.rs`, before a server that checks as documented, resumes under the same prompt included, and by `signed_streams_survive_durable_admission_resume_and_native_continuation` for a resume under another.
 
 ## See also
 

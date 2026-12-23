@@ -186,6 +186,7 @@ fn evidence_uses_the_birth_on_its_line_and_ignores_sibling_rows() {
             name: "newborn".into(),
             selected: Selected::for_test("test"),
             grants: RecordedGrants::default(),
+            began: None,
         },
         kind: BirthKind::Helper {
             task: "task".into(),

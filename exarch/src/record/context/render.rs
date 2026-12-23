@@ -7,9 +7,10 @@ use crate::provider::Provider;
 use genai::chat::ChatMessage;
 
 impl Context {
-    /// What `provider` is sent: the frontier in id order, each eviction as its
-    /// one message and every resident turn as it lies, less the thoughts the
-    /// model does not take back. The record keeps those.
+    /// What `provider` is sent: when the agent began, then the frontier in id
+    /// order, each eviction as its one message and every resident turn as it
+    /// lies, less the thoughts the model does not take back. The record keeps
+    /// those.
     ///
     /// A turn interrupted short of a reply renders whole too — it is the work
     /// the model did, and the next prompt following its last tool results is
@@ -25,15 +26,17 @@ impl Context {
             }
             messages
         };
-        self.table.frontier().iter().flat_map(messages).collect()
+        let frontier = self.table.frontier();
+        let turns = frontier.iter().flat_map(messages);
+        self.began.iter().cloned().chain(turns).collect()
     }
 
     /// The same, with every thought.
     #[cfg(test)]
     pub(crate) fn rendered(&self) -> Vec<ChatMessage> {
-        (self.table.frontier().iter())
-            .flat_map(Item::messages)
-            .collect()
+        let frontier = self.table.frontier();
+        let turns = frontier.iter().flat_map(Item::messages);
+        self.began.iter().cloned().chain(turns).collect()
     }
 
     /// Approximate context size in serialised bytes — the fallback eviction
@@ -44,7 +47,7 @@ impl Context {
             .frontier()
             .iter()
             .map(Item::bytes)
-            .fold(0, usize::saturating_add)
+            .fold(message_bytes(self.began.as_slice()), usize::saturating_add)
     }
 
     /// Records still owned by the context, for the host's resource probe: the

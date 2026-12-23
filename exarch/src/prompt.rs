@@ -203,9 +203,6 @@ fn guest_host_section() -> String {
     let mut out = String::new();
     let _ = writeln!(out, "You are an agent named '{NAME_PLACEHOLDER}'.\n");
     let _ = writeln!(out, "- os: Linux (Ubuntu dev userland)");
-    if let Some(d) = host::now() {
-        let _ = writeln!(out, "- now: {d}");
-    }
     let _ = writeln!(out, "- cwd: /work");
     let _ = write!(
         out,
@@ -330,8 +327,8 @@ pub fn render(sections: &[(Option<&str>, String)]) -> String {
         + "\n"
 }
 
-/// The `Host` section: where the agent stands, at `cwd`, and when "now" is,
-/// then the authority it holds.
+/// The `Host` section: where the agent stands, at `cwd`, then the authority it
+/// holds.
 ///
 /// Every line is a *host* truth, which is why the composition is exarch's
 /// alone — synod's engine lives in a guest VM where none of them hold, so it
@@ -581,7 +578,7 @@ mod tests {
     }
 
     /// A skill `name` under `root`, as `skill` finds one.
-    fn lay_skill(root: &Path, name: &str) {
+    pub(super) fn lay_skill(root: &Path, name: &str) {
         let dir = root.join(".agents/skills").join(name);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(

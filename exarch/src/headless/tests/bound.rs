@@ -3,11 +3,16 @@
 //! thought before it, and a request that sends one behind anything else is a 400.
 //! Another maker's, which would be a 400 too, is seen by the count of those sent.
 
-use super::provider_stream::{Sse, end, event, start, thinking, tool_block};
+use super::provider_stream::{
+    Sse, config, end, engine, event, run_json, start, thinking, tool_block,
+};
 use super::*;
 use crate::agent::{Prompt, testkit::human_child};
+use crate::app::{EXARCH, RunLock, Scratch};
+use crate::host::Stage;
 use crate::provider::{Billing, Prices};
-use crate::record::Memory;
+use crate::record::{Memory, SeedKind, recover};
+use ral_core::own::OwnDir;
 use serde_json::{Value, json};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -245,4 +250,76 @@ fn a_thought_that_followed_another_block_is_not_sent_back() {
         say(&mut root, "two");
         assert_eq!(thoughts(&server.finish()), [0, 1, 2]);
     }
+}
+
+#[test]
+fn a_fresh_run_sends_when_it_began_then_the_prompt_both_marked() {
+    let server = claude([&[Say("so")]]);
+    let mut root = testkit::trunk(false);
+    set_provider(
+        &mut root,
+        server.provider(Billing::Metered(Prices::Catalog)),
+    );
+    say(&mut root, "one");
+    let requests = server.finish();
+    let messages = requests[0]["messages"].as_array().unwrap().iter();
+    let blocks: Vec<_> = messages
+        .filter_map(|message| message["content"].as_array())
+        .flatten()
+        .collect();
+    let [began, prompt] = blocks.as_slice() else {
+        panic!("two marked blocks: {}", requests[0]["messages"]);
+    };
+    let text = began["text"].as_str().unwrap();
+    assert!(text.contains("This agent began at "), "{text}");
+    assert_eq!(prompt["text"], "one");
+    for block in [began, prompt] {
+        assert_eq!(block["cache_control"]["type"], "ephemeral", "{block}");
+    }
+    assert!(testkit::chat_trunk().rendered_messages().is_empty());
+}
+
+#[test]
+fn a_resume_under_the_same_prompt_keeps_the_thoughts() {
+    const REPLY: &[Block] = &[Think, Call("exarch-agents `reply 'safe'")];
+    let server = claude([REPLY, REPLY]);
+    let provider = server.provider(Billing::Metered(Prices::Catalog));
+    let run_dir = OwnDir::for_test("kept-thoughts").unwrap();
+    let lock = RunLock::try_acquire(&run_dir).unwrap();
+    let scratch = Arc::new(Scratch::found(EXARCH, &run_dir, lock).unwrap());
+    let (host, staged) = Host::start(
+        config(&run_dir),
+        "system".into(),
+        engine(scratch.clone()),
+        provider.clone(),
+        ral_core::protocol::RecordedGrants::default(),
+        Some(Stage::Prompt("finish".into())),
+    )
+    .unwrap();
+    run_json(&host, staged[0].1);
+    assert_eq!(host.end(), [] as [String; 0]);
+    drop(scratch);
+
+    let (lock, mut tree) = crate::locked_scan(&run_dir).unwrap().unwrap();
+    let options = recover::ResumeOptions {
+        now: crate::app::now_unix_ms(),
+        headless: true,
+        seed: Some((SeedKind::Prompt, "again".into())),
+        resume_on_reset: false,
+    };
+    let admitted = crate::admit_resume(&mut tree, &options).unwrap();
+    let scratch = Arc::new(Scratch::resumed(EXARCH, &run_dir, lock).unwrap());
+    let (host, staged) = Host::resume(
+        config(&run_dir),
+        "system".into(),
+        engine(scratch),
+        &provider,
+        tree,
+        admitted,
+        &options,
+    )
+    .unwrap();
+    run_json(&host, staged[0].1);
+    assert_eq!(host.end(), [] as [String; 0]);
+    assert_eq!(thoughts(&server.finish()), [0, 1]);
 }

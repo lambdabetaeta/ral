@@ -617,6 +617,7 @@ fn with_surface_feed<T>(observe: impl FnOnce(Emitter, &FleetBus) -> T) -> T {
         name: "surface".into(),
         selected: crate::record::Selected::for_test("surface"),
         grants: ral_core::protocol::RecordedGrants::default(),
+        began: None,
     };
     let founding = Decision::Found {
         started,

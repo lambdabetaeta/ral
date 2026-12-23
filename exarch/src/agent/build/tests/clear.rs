@@ -37,6 +37,15 @@ static ENGINE_DEFINITIONS: [EngineDefinition; 1] = [EngineDefinition {
     resolve_profile: crate::policy::resolve_profile,
 }];
 
+/// Nothing is left but when the agent began, said once.
+fn assert_cleared(agent: &Agent) {
+    let left = agent.rendered_messages();
+    assert!(
+        matches!(left.as_slice(), [only] if is_began(only)),
+        "{left:?}"
+    );
+}
+
 fn identity(agent: &Agent) -> Arc<IdentityTransport> {
     Arc::clone(agent.engine().identity())
 }
@@ -529,7 +538,7 @@ fn a_failed_clear_sync_advances_the_committed_cut_but_keeps_the_outgoing_engine(
     .unwrap_err();
     assert!(error.contains("injected clear sync failure"), "{error}");
     assert_eq!(seeded.agent.generation(), 1);
-    assert!(seeded.agent.rendered_messages().is_empty());
+    assert_cleared(&seeded.agent);
     assert!(Arc::ptr_eq(&seeded.outgoing, &identity(&seeded.agent)));
     assert_eq!(seeded.outgoing.session_ended().unwrap(), None);
     assert!(seeded.agent.body.nursery.named("helper").is_some());
@@ -647,7 +656,7 @@ fn clear_preserves_human_input_during_preparation_and_outgoing_teardown() {
         poster.join().unwrap();
     });
     assert_eq!(session.address().queued(), ["during boot\nduring teardown"]);
-    assert!(session.rendered_messages().is_empty());
+    assert_cleared(&session);
     let cleared = crate::bus::commits(session.seam())
         .iter()
         .flat_map(Commit::values)
@@ -710,7 +719,7 @@ fn clear_on_wire_reaps_outgoing_dials_replacement_and_resets_session() {
     assert_eq!(factory.dialled(), 2);
     assert_eq!(factory.reaped(), 1);
     assert_eq!(agent.generation(), 1);
-    assert!(agent.rendered_messages().is_empty());
+    assert_cleared(&agent);
     let check = agent.ral(&SessionScope::default().child(), "$[1 + 1]", 5);
     assert!(
         !check.failed && check.text.contains("VALUE:\n2"),

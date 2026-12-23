@@ -31,6 +31,7 @@ fn started(name: &str) -> Started {
         name: name.into(),
         selected: Selected::for_test("test"),
         grants: ral_core::protocol::RecordedGrants::default(),
+        began: None,
     }
 }
 

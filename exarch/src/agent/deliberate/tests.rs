@@ -95,10 +95,11 @@ fn requests(records: &[Record]) -> usize {
     records.iter().filter(started).count()
 }
 
-/// The texts the model is shown, in order.
+/// The texts of the turns the model is shown, in order.
 fn shown(session: &Agent) -> Vec<String> {
     let messages = session.rendered_messages().into_iter();
     messages
+        .filter(|m| !is_began(m))
         .filter_map(|m| m.content.first_text().map(str::to_string))
         .collect()
 }

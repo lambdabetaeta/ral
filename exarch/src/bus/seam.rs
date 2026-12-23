@@ -238,6 +238,7 @@ impl Emitter {
                 name: "test".into(),
                 selected: Selected::for_test("test"),
                 grants: ral_core::protocol::RecordedGrants::default(),
+                began: None,
             },
             resumable: false,
             system: String::new(),

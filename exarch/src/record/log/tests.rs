@@ -211,6 +211,7 @@ fn locus_reading_checks_the_global_slot_agent_kind_and_both_seals() {
                 name: "helper".into(),
                 selected: Selected::for_test("model"),
                 grants: RecordedGrants::default(),
+                began: None,
             },
             kind: BirthKind::Helper {
                 task: "task".into(),
@@ -299,6 +300,7 @@ fn found_in(dir: &OwnDir) {
                 name: "main".into(),
                 selected: Selected::for_test("model"),
                 grants: RecordedGrants::default(),
+                began: None,
             },
             system: String::new(),
             resumable: true,
@@ -378,6 +380,7 @@ fn born() -> Started {
         name: "agent".into(),
         selected: Selected::for_test("model"),
         grants: RecordedGrants::default(),
+        began: None,
     }
 }
 

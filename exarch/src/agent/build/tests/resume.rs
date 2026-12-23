@@ -3,7 +3,7 @@ use crate::agent::recover::{Assembled, preflight, reopenable};
 use crate::provider::credential::CredentialStore;
 use crate::provider::{Bureau, Holdings};
 use crate::record::recover::{Admitted, Outcome, ResumeOptions, ValidatedTree, admit, plan, scan};
-use crate::record::{Schedule, ScheduleOrigin, Selected, Status};
+use crate::record::{Schedule, ScheduleOrigin, Selected, Status, Transcript};
 use genai::chat::ChatRole;
 use std::collections::BTreeMap;
 
@@ -213,7 +213,13 @@ fn resumed_agent_keeps_completed_turns_and_adds_an_opening_note() {
     assert_eq!(born.bytes, bytes);
     assert_eq!(host.end(), [] as [String; 0]);
     let tree = scan_run(&dir);
+    let records = crate::record::read_records(&dir.path().join(RECORD)).unwrap();
+    let prompts = records
+        .iter()
+        .filter(|record| matches!(record, Record::Transcript(Transcript::System { .. })));
+    assert_eq!(prompts.count(), 1, "the same prompt is not recorded again");
     let after = tree.replay.context(AgentId::new(0)).unwrap().rendered();
+    assert!(is_began(&before[0]), "{before:?}");
     assert_eq!(
         serde_json::to_vec(&after[..before.len()]).unwrap(),
         serde_json::to_vec(&before).unwrap()

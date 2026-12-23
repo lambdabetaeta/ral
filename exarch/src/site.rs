@@ -13,10 +13,6 @@ pub(crate) enum Silent {
     /// by definition, so no shell overlay applies.  It raises no card: it
     /// reads variables, not objects.
     HostSection,
-    /// `git(1)`, run to probe the working tree for the `Host` section:
-    /// best-effort host information.  It raises no card: not turn-time data
-    /// I/O.
-    GitLaunch,
     /// The one HTTPS client the genai transport and the model listing share.
     /// It raises no card: per-turn machinery carrying the conversation to the
     /// provider, which the transcript already is, so a card here would card
