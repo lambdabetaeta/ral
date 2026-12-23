@@ -917,7 +917,7 @@ echo $colour                 # green
 ```
 
 Bindings use lexical scope. Code uses the bindings that were visible where
-that code was defined.
+that code was defined; adjacent block definitions also see one another (§5.7).
 
 ```ral
 let rate = 10
@@ -1028,8 +1028,8 @@ announce
 !$announce
 ```
 
-A block captures lexical bindings when the block is created. Its body runs in
-a fresh local scope. Bindings created by the body do not escape. Shell state
+A block captures lexical bindings when the block is created, and sees the other
+blocks of its stretch (§5.7). Its body runs in a fresh local scope. Bindings created by the body do not escape. Shell state
 is not local: a `cd` or other unbracketed shell-state write persists (§2.6).
 The block's output, result, failure, and audit records remain observable.
 

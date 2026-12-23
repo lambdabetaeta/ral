@@ -110,7 +110,7 @@ Pass blocks to higher-order functions:
 
 Omitting the `$` in `$in-src` makes `in-src` just a string argument in the above.
 
-Bindings are immutable but shadowable. Blocks capture lexically: earlier blocks keep the bindings they captured, so shadowing a helper does not change those blocks. A block is a scope: a `let` inside it ends with the block. The bodies of `if`, `for` and `within` are blocks, so a value leaves them only by being returned: `let h = within [dir: #'/app'#] { spawn "build" { … } }`.
+Bindings are immutable but shadowable. Blocks capture lexically, and adjacent block `let`s see one another; otherwise shadowing a helper does not change earlier blocks. A block is a scope: a `let` inside it ends with the block. The bodies of `if`, `for` and `within` are blocks, so a value leaves them only by being returned: `let h = within [dir: #'/app'#] { spawn "build" { … } }`.
 
 ## Strings
 
@@ -195,7 +195,7 @@ A nullary tag passes `()` — ignore it with `_`. An arm may also name a functio
 
 ## Pipelines
 
-`ral` pipes carry bytes from the stdout of a script to the stdin of another (UNIX-style). The *last* stage in a pipeline may also return a `ral` value.
+`ral` pipes carry bytes from the stdout of a script to the stdin of another (UNIX-style). The *last* stage in a pipeline may also return a `ral` value. A stage still writing when its reader ends is stopped, which counts as success, so to get a build's or test's status, write to a file, not into `| head`.
 
 Codecs bridge bytes to values: `from-line` takes `Bytes` to a `String` with no trailing `\n`, and `from-string` with it; `from-lines` gives a list of lines; `from-json` turns JSON bytes into a `ral` value:
 
