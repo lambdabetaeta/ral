@@ -37,6 +37,11 @@ macro_rules! declare_coreutils {
 
         #[cfg(feature = "coreutils")]
         pub(crate) fn coreutils_invoke(tool: &str, args: impl Iterator<Item = OsString>) -> i32 {
+            // What upstream's `main` does before `uumain`; without it a tool prints message keys.
+            if let Err(e) = uucore::locale::setup_localization(tool) {
+                crate::io::terminal::cmd_error(tool, &format!("cannot load its messages: {e}"));
+                return 99;
+            }
             match tool {
                 $($cname => $cmodule::uumain(args),)+
                 $($(

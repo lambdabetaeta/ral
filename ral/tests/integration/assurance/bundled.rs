@@ -14,6 +14,24 @@ const LOADER_VARS: &[(&str, &str)] = &[
 const NEUTRAL: &str = "editor: [`read, `write, `tui], shell: [`chdir, `detach]";
 
 #[test]
+fn a_bundled_tool_words_its_messages() {
+    let out = common::run("bundled_words", "ls /ral-no-such-file");
+    assert!(out.stderr.contains("/ral-no-such-file"), "{out:?}");
+    assert!(!out.stderr.contains("ls-error"), "{out:?}");
+    // A message key starts with its tool's name, or with `common-`.
+    let uutils = ral_core::uutils::bundled_tools().filter(|t| !["cmp", "diff", "rg"].contains(t));
+    for tool in uutils {
+        let out = common::run("bundled_help", &format!("^{tool} --help"));
+        let key = out.stdout.split_whitespace().find(|word| {
+            ["-about", "-usage", "-help-"].iter().any(|part| {
+                word.starts_with(&format!("{tool}{part}")) || word.starts_with("common-")
+            })
+        });
+        assert_eq!((out.status, key), (0, None), "{tool}: {out:?}");
+    }
+}
+
+#[test]
 fn a_bundled_tool_writes_only_inside_the_grant_wherever_it_runs() {
     let proof = ral_core::require_confinement!();
     let tree = Scratch::new("bundled_write");
