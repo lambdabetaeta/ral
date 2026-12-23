@@ -220,7 +220,7 @@ fn attach(control: impl Into<WireStream>, workspace: GuestPath) -> Result<WireTr
     let scratch = GuestPath::from_static("/tmp");
     // The guest refuses an attach that does not name its scratch variable.
     let attach = Attach::fresh(
-        EngineSpec::new(INSTALLER_TAG, EnginePath::Guest(scratch.clone())),
+        EngineSpec::new(INSTALLER_TAG),
         FreshSession {
             env: EnvVars::from_pairs([(SCRATCH_VAR, scratch.to_string())]).unwrap(),
             ..FreshSession::new(EnginePath::Guest(workspace))

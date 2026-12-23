@@ -188,7 +188,7 @@ fn moved_exclusions_reach_children_through_the_identity_transport() {
     let transport = IdentityTransport::boot(
         &ENGINES,
         Attach::fresh(
-            EngineSpec::new("bare", EnginePath::Host(work.clone())),
+            EngineSpec::new("bare"),
             FreshSession {
                 ceiling: grants,
                 ..FreshSession::new(EnginePath::Host(work))

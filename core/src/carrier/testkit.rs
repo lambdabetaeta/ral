@@ -37,11 +37,7 @@ pub(crate) static BARE: [EngineDefinition; 1] = [definition(
 /// Attach the first definition, in the temporary directory.
 pub(crate) fn attach(definitions: &[EngineDefinition]) -> Attach {
     let temp = std::env::temp_dir();
-    Attach::new(
-        definitions[0].tag,
-        EnginePath::Host(temp.clone()),
-        EnginePath::Host(temp),
-    )
+    Attach::new(definitions[0].tag, EnginePath::Host(temp))
 }
 
 /// Boot `attach` in this process.

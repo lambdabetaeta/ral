@@ -108,7 +108,6 @@ pub(crate) mod in_temp {
         super::engine_at(
             &ral_core::protocol::Attach::new(
                 super::TEST_TAG,
-                ral_core::path::EnginePath::Host(temp.clone()),
                 ral_core::path::EnginePath::Host(temp),
             ),
             runtime,

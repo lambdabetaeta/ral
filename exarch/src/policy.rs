@@ -242,6 +242,8 @@ pub struct Invocation {
 }
 
 /// Resolve a built-in profile against the child's working and scratch directories.
+/// The overlay is empty, so that no scoped `HOME`, `XDG_*` or tool variable moves a
+/// name's meaning.
 ///
 /// # Errors
 /// The profile is unknown or its grant cannot be resolved.

@@ -102,10 +102,7 @@ impl LaunchEngine {
         scratch: &GuestPath,
         ceiling: Grant,
     ) -> (EngineSpec, FreshSession) {
-        let spec = EngineSpec::new(
-            builtins::ENGINE_TAG,
-            EnginePath::Guest(GuestPath::from_static(guest_abi::layout::HOME)),
-        );
+        let spec = EngineSpec::new(builtins::ENGINE_TAG);
         let session = FreshSession {
             env: guest_scratch_env(scratch),
             host_config: ceiling.encode(),

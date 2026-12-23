@@ -115,7 +115,7 @@ fn startup_preserves_disconnect_cause() {
         lost(spec, Guest::Closes),
         Disconnect::Lost(ral_core::fact::ConnectionFailure::Closed(_)),
     ));
-    let unknown = EngineSpec::new("unknown-definition", session.cwd.clone());
+    let unknown = EngineSpec::new("unknown-definition");
     assert!(matches!(
         lost(unknown, Guest::Spawns),
         Disconnect::Refused(_)

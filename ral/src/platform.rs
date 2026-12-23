@@ -14,8 +14,6 @@ use ral_core::path::{EnginePath, XdgKind};
 use ral_core::protocol::{Attach, EngineSpec, FreshSession};
 use ral_core::shell::runtime::ExitHints;
 
-use crate::site::{Silent, site};
-
 /// Probe the terminal under the active `RAL_INTERACTIVE_MODE`, plumb
 /// it into the diagnostic subsystem, and return both halves.  When
 /// `warn` is set, an unrecognised mode value emits a shell warning;
@@ -29,7 +27,7 @@ pub(crate) fn probe_terminal(warn: bool) -> (InteractiveMode, TerminalState) {
     (mode, terminal)
 }
 
-/// An in-process engine's attach: its cwd and home are this process's own.
+/// An in-process engine's attach: its cwd is this process's own.
 ///
 /// # Errors
 /// When the process has no working directory, which a session cannot start
@@ -39,13 +37,12 @@ pub(crate) fn local_attach(
     terminal: TerminalState,
     host_config: FOValue,
 ) -> Result<Attach, String> {
-    let home = site!(Silent::EngineHome, ral_core::host::home()).unwrap_or_default();
     let cwd = ral_core::host::cwd()
         .ok_or("the working directory is unavailable, so no relative path could be read")?;
     Ok(Attach::fresh(
         EngineSpec {
             terminal,
-            ..EngineSpec::new(definition, EnginePath::Host(home.into()))
+            ..EngineSpec::new(definition)
         },
         FreshSession {
             host_config,

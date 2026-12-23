@@ -27,7 +27,7 @@ fn probed_every(interval: u64, deadline: u64) -> (WireTransport, WireChannel, u3
 /// The heartbeat starts once the attach is written.
 fn attach(transport: &WireTransport) {
     let root = || EnginePath::Host("/".into());
-    transport.attach(Attach::new("repl", root(), root()));
+    transport.attach(Attach::new("repl", root()));
 }
 
 fn closed(cause: ConnectionClosed) -> Disconnect {

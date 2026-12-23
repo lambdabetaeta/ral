@@ -90,8 +90,8 @@ static BARE: [EngineDefinition; 1] = [EngineDefinition {
 fn an_interrupt_through_the_control_sender_stops_an_in_flight_run() {
     let dir = tempfile::tempdir().expect("a scratch directory");
     let root = EnginePath::Host(dir.path().into());
-    let transport = IdentityTransport::boot(&BARE, Attach::new("bare", root.clone(), root))
-        .expect("a bare engine boots");
+    let transport =
+        IdentityTransport::boot(&BARE, Attach::new("bare", root)).expect("a bare engine boots");
 
     // The child marks itself started: an interrupt before dispatch is dropped.
     let marker = dir.path().join("started");

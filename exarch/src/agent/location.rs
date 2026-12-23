@@ -5,14 +5,12 @@ use crate::agent::{Dialled, EngineLost, Factory};
 use crate::app::Scratch;
 use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure};
 use crate::shell_eval::builtins;
-use crate::site::{Silent, site};
 use ral_core::carrier::{Disconnect, IdentityTransport, WireTransport};
 use ral_core::engine::EngineDefinition;
 use ral_core::error::Error;
 use ral_core::fact::{
     ConnectionClosed, ConnectionFailure, ConnectionOperation, ProtocolFailure, Reason,
 };
-use ral_core::path::EnginePath;
 use ral_core::protocol::channel::Liveness;
 use ral_core::protocol::{Attach, EngineSpec, Origin};
 use std::sync::Arc;
@@ -97,10 +95,9 @@ impl Location {
                     ProtocolFailure::UnknownDefinition(builtins::ENGINE_TAG.into()),
                 )))
             })?;
-        let home = site!(Silent::EngineHome, ral_core::host::home()).unwrap_or_default();
         let spec = EngineSpec {
             terminal,
-            ..EngineSpec::new(builtins::ENGINE_TAG, EnginePath::Host(home.into()))
+            ..EngineSpec::new(builtins::ENGINE_TAG)
         };
         let runtime = Arc::new((definition.runtime)(&spec)?);
         Ok(Self::Identity {

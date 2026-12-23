@@ -32,7 +32,7 @@ mod tests;
 /// Checked at every `Attach`; a mismatch refuses even development media.
 ///
 /// Packaging compares the recorded version in `vm-image/build-tools` (`check-media`).
-pub const PROTOCOL_VERSION: u32 = 66;
+pub const PROTOCOL_VERSION: u32 = 67;
 
 // ── Wire policies & identity ──────────────────────────────────────────
 
@@ -236,6 +236,7 @@ record!(Attach {
 });
 
 /// What names the engine itself, root or child: the binary half of its origin.
+/// Its `HOME` is its process's own, which no front end names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineSpec {
     /// Checked against `PROTOCOL_VERSION`; a mismatch refuses the attach.
@@ -244,14 +245,11 @@ pub struct EngineSpec {
     /// e.g. `"repl"` or `"exarch-agent"`.
     pub definition: String,
     pub terminal: crate::io::terminal::TerminalState,
-    /// The engine's `HOME`, on the machine it runs on.
-    pub home: EnginePath,
 }
 record!(EngineSpec {
     proto_version: "proto-version",
     definition: "definition",
     terminal: "terminal",
-    home: "home",
 });
 
 /// Start a fresh session or derive a child from its marshalled parent.
@@ -292,12 +290,11 @@ record!(FreshSession {
 
 impl EngineSpec {
     /// A spec at this build's protocol version, on the default terminal.
-    pub fn new(definition: impl Into<String>, home: EnginePath) -> Self {
+    pub fn new(definition: impl Into<String>) -> Self {
         Self {
             proto_version: PROTOCOL_VERSION,
             definition: definition.into(),
             terminal: crate::io::terminal::TerminalState::default(),
-            home,
         }
     }
 }
@@ -318,9 +315,9 @@ impl FreshSession {
 
 impl Attach {
     /// Attach a fresh session with default settings.
-    pub fn new(definition: impl Into<String>, cwd: EnginePath, home: EnginePath) -> Self {
+    pub fn new(definition: impl Into<String>, cwd: EnginePath) -> Self {
         Self {
-            engine: EngineSpec::new(definition, home),
+            engine: EngineSpec::new(definition),
             origin: Origin::Fresh(FreshSession::new(cwd)),
         }
     }

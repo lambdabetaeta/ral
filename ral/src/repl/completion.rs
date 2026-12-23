@@ -500,7 +500,7 @@ mod tests {
     /// An engine whose `PATH` is exactly `path` and whose logical cwd is `cwd`.
     fn engine_at(path: &str, cwd: &Path) -> IdentityTransport {
         let attach = Attach::fresh(
-            EngineSpec::new(crate::testkit::TEST_TAG, EnginePath::Host(cwd.into())),
+            EngineSpec::new(crate::testkit::TEST_TAG),
             FreshSession {
                 env: EnvVars::from_pairs([("PATH", path)]).unwrap(),
                 ..FreshSession::new(EnginePath::Host(cwd.into()))

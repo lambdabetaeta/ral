@@ -9,9 +9,6 @@ pub(crate) enum Silent {
     /// It raises no card: a UI action on a file the harness made for it, not
     /// turn-time model I/O.
     EditorCompose,
-    /// The engine's home, which is the launching user's `HOME`, read from the
-    /// host process.  It raises no card: it reads a variable, not an object.
-    EngineHome,
     /// The `USER` and `HOME` the prompt's `Host` section reports: host truths
     /// by definition, so no shell overlay applies.  It raises no card: it
     /// reads variables, not objects.

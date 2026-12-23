@@ -710,7 +710,7 @@ impl Agent {
             Some((first, factory)) => LaunchEngine::Wire(Box::new(WireLaunch {
                 first,
                 factory,
-                spec: EngineSpec::new(definitions[0].tag, EnginePath::Host(cwd.as_path().into())),
+                spec: EngineSpec::new(definitions[0].tag),
                 session: FreshSession {
                     env: scratch.env().clone(),
                     ceiling: grants,

@@ -719,7 +719,7 @@ mod tests {
         let engine = LaunchEngine::Wire(Box::new(WireLaunch {
             first,
             factory: Arc::clone(&factory) as Arc<dyn Factory>,
-            spec: EngineSpec::new(tag, EnginePath::Host(cwd.clone())),
+            spec: EngineSpec::new(tag),
             session: FreshSession {
                 env: scratch.env().clone(),
                 ..FreshSession::new(EnginePath::Host(cwd))

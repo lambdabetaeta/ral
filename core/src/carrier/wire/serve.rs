@@ -247,9 +247,9 @@ pub fn run_engine(definitions: &'static [EngineDefinition]) -> ! {
     );
 }
 
-/// Restore process directories at single-threaded startup. A child inherits
+/// Restore the working directory at single-threaded startup. A child inherits
 /// its logical cwd from its marshalled parent.
-fn restore_process_dirs(attach: &Attach) {
+fn restore_process_cwd(attach: &Attach) {
     if let Origin::Fresh(FreshSession { cwd, .. }) = &attach.origin
         && let cwd = cwd.native()
         && crate::host::cwd().is_some_and(|d| d.as_path() != cwd)
@@ -259,14 +259,6 @@ fn restore_process_dirs(attach: &Attach) {
             "engine: failed to set cwd to {}: {e}",
             crate::path::shown(cwd)
         );
-    }
-    let home = attach.engine.home.native();
-    // Compare HOME in its native OS spelling before updating the process environment.
-    if crate::host::var_os("HOME").as_deref() != Some(home.as_os_str()) {
-        // SAFETY: single-threaded engine startup, no other threads
-        unsafe {
-            std::env::set_var("HOME", home);
-        }
     }
 }
 
@@ -293,7 +285,7 @@ fn engine_session(
 
     let engine = match reader_ch.read_frame() {
         Ok(Some(Frame::Attach(attach))) => {
-            restore_process_dirs(&attach);
+            restore_process_cwd(&attach);
             // Colour follows the front end's terminal settings.
             attach.engine.terminal.seat();
             match Engine::boot(definitions, attach) {

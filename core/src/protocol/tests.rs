@@ -37,7 +37,7 @@ fn odd_path() -> EnginePath {
 
 fn frames() -> Vec<Frame> {
     let refusal = WireError::from(host_error(Reason::Cancelled));
-    let mut attach = Attach::new("test", odd_path(), odd_path());
+    let mut attach = Attach::new("test", odd_path());
     attach.engine.terminal = TerminalState {
         startup_foreground: true,
         supports_ansi: true,

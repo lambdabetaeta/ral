@@ -152,7 +152,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cwd = CwdPath::new(dir.path().to_owned()).unwrap();
         for definition in &ENGINE_DEFINITIONS {
-            let spec = EngineSpec::new(definition.tag, EnginePath::Host(dir.path().to_owned()));
+            let spec = EngineSpec::new(definition.tag);
             let runtime = (definition.runtime)(&spec).unwrap();
             let shell = ral_core::Shell::fresh(runtime.into(), cwd.clone(), true);
             for name in shell.builtin_names() {
@@ -178,7 +178,7 @@ mod tests {
         let session = FreshSession::new(EnginePath::Host(dir.path().to_owned()));
         let cwd = CwdPath::new(dir.path().to_owned()).unwrap();
         for definition in &ENGINE_DEFINITIONS {
-            let spec = EngineSpec::new(definition.tag, session.cwd.clone());
+            let spec = EngineSpec::new(definition.tag);
             let runtime = (definition.runtime)(&spec).unwrap();
             let shell = ral_core::Shell::fresh(runtime.into(), cwd.clone(), true);
             for name in ["_ral-boot", "_external-editor"] {
@@ -189,7 +189,7 @@ mod tests {
                 );
             }
         }
-        let spec = EngineSpec::new(REPL, session.cwd.clone());
+        let spec = EngineSpec::new(REPL);
         let runtime = repl_runtime(&spec).unwrap();
         let mut shell = ral_core::Shell::fresh(
             runtime.into(),
@@ -209,7 +209,7 @@ mod tests {
     fn booted_repl_has_a_scheme_for_every_session_binding() {
         let dir = tempfile::tempdir().unwrap();
         let session = FreshSession::new(EnginePath::Host(dir.path().to_owned()));
-        let spec = EngineSpec::new(REPL, session.cwd.clone());
+        let spec = EngineSpec::new(REPL);
         let runtime = repl_runtime(&spec).unwrap();
         let mut shell = ral_core::Shell::fresh(
             runtime.into(),

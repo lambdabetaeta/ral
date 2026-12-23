@@ -33,9 +33,9 @@ fn attached(liveness: Liveness) -> (WireTransport, EngineChild, tempfile::TempDi
     let scratch = dir.path().to_string_lossy().into_owned();
     let session = FreshSession {
         env: EnvVars::from_pairs([(exarch::app::SCRATCH_VAR.to_owned(), scratch)]).unwrap(),
-        ..FreshSession::new(at.clone())
+        ..FreshSession::new(at)
     };
-    let spec = EngineSpec::new(exarch::ENGINE_DEFINITIONS[0].tag, at);
+    let spec = EngineSpec::new(exarch::ENGINE_DEFINITIONS[0].tag);
     transport.attach(Attach::fresh(spec, session));
     transport.await_attached().unwrap();
     (transport, child, dir)

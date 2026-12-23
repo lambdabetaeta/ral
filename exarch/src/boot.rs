@@ -115,10 +115,7 @@ mod testkit {
     pub(crate) fn test_attach() -> (EngineSpec, FreshSession) {
         let temp = std::env::temp_dir();
         (
-            EngineSpec::new(
-                builtins::ENGINE_TAG,
-                ral_core::path::EnginePath::Host(temp.clone()),
-            ),
+            EngineSpec::new(builtins::ENGINE_TAG),
             FreshSession {
                 env: EnvVars::from_pairs([(
                     SCRATCH_VAR.to_owned(),
@@ -197,10 +194,7 @@ mod tests {
         use ral_core::authority::grant::freeze::GrantResolver;
         let scratch = std::env::temp_dir().join("a-session-scratch");
         let named = ral_core::path::utf8(&scratch).expect("a test path is Unicode");
-        let spec = EngineSpec::new(
-            crate::shell_eval::builtins::ENGINE_TAG,
-            EnginePath::Host(scratch.clone()),
-        );
+        let spec = EngineSpec::new(crate::shell_eval::builtins::ENGINE_TAG);
         let mut shell = Shell::fresh(
             engine_runtime(&spec)
                 .expect("a test host resolves its baseline")
@@ -236,7 +230,7 @@ mod tests {
     /// scratch and carrying `ceiling`.
     fn rooted(cwd: &std::path::Path, ceiling: Grant) -> (Shell, FreshSession) {
         let at = EnginePath::Host(cwd.to_path_buf());
-        let spec = EngineSpec::new(crate::shell_eval::builtins::ENGINE_TAG, at.clone());
+        let spec = EngineSpec::new(crate::shell_eval::builtins::ENGINE_TAG);
         let shell = Shell::fresh(
             engine_runtime(&spec)
                 .expect("a test host resolves its baseline")
@@ -377,12 +371,12 @@ mod tests {
             ])
             .unwrap(),
             host_config: ceiling.encode(),
-            ..FreshSession::new(at.clone())
+            ..FreshSession::new(at)
         };
         let transport = IdentityTransport::boot(
             &ENGINE_DEFINITIONS,
             Attach::fresh(
-                EngineSpec::new(crate::shell_eval::builtins::ENGINE_TAG, at),
+                EngineSpec::new(crate::shell_eval::builtins::ENGINE_TAG),
                 session,
             ),
         )
@@ -443,10 +437,7 @@ mod tests {
     #[test]
     fn an_attach_naming_no_scratch_is_refused() {
         let temp = std::env::temp_dir();
-        let spec = EngineSpec::new(
-            crate::shell_eval::builtins::ENGINE_TAG,
-            EnginePath::Host(temp.clone()),
-        );
+        let spec = EngineSpec::new(crate::shell_eval::builtins::ENGINE_TAG);
         let mut shell = Shell::fresh(
             engine_runtime(&spec)
                 .expect("a test host resolves its baseline")

@@ -3,7 +3,6 @@ use crate::carrier::testkit::{BARE, assert_normalized, definition, enquiring_run
 use crate::carrier::{Host, IdentityTransport, Transport, WireTransport, dispatch_to_report};
 use crate::data::datum::untag;
 use crate::fact::{ExitCode as _, FrameTooLarge};
-use crate::host::test_support::env_guard;
 use crate::path::EnginePath;
 use crate::process::cancel::{REQUEST_SERIAL, clear_root_request};
 use crate::process::{CancelCause, SessionScope};
@@ -135,14 +134,10 @@ fn an_enquiry_that_cannot_be_sent_says_why() {
 
 // ── The session, against a front end the test plays ───────────────────
 
-/// A session restores HOME and hears the process's signals: hold this from its
-/// attach through its join.
+/// A session hears the process's signals: hold this from its attach through its
+/// join.
 fn alone() -> impl Drop {
-    struct Alone<A, B>(#[allow(dead_code)] A, #[allow(dead_code)] B);
-    impl<A, B> Drop for Alone<A, B> {
-        fn drop(&mut self) {}
-    }
-    Alone(REQUEST_SERIAL.lock(), env_guard())
+    REQUEST_SERIAL.lock()
 }
 
 type Session = std::thread::JoinHandle<i32>;
@@ -160,13 +155,11 @@ fn session(
     (front, engine)
 }
 
-/// The test process's own cwd and HOME, so that attaching changes neither.
+/// The test process's own cwd, so that attaching does not change it.
 fn attach(definition: &str) -> Attach {
-    let home = std::env::var_os("HOME").map_or_else(|| "/".into(), std::path::PathBuf::from);
     Attach::new(
         definition,
         EnginePath::Host(std::env::current_dir().unwrap()),
-        EnginePath::Host(home),
     )
 }
 
