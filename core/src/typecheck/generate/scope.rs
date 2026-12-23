@@ -487,12 +487,6 @@ mod tests {
                 ),
                 ("let value = 1", "T0077", LET, "let value = 1"),
                 ("return 7", "T0077", LET, "7"),
-                (
-                    "return [flag: true, flag: false]",
-                    "T0022",
-                    "'flag' twice",
-                    "false",
-                ),
             ],
         );
         // A refused tail is still checked.

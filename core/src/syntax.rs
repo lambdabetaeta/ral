@@ -65,6 +65,19 @@ pub(crate) const USE_WRITTEN_PATH: &str = "`use` takes a written path: the modul
      when this script is checked, before it runs. Write the path out: relative to this file, \
      or headed by `~` or `xdg:`.";
 
+/// Refusal of `...` where a head takes its arguments by application; `takes`
+/// says which head.
+pub(crate) fn spread_refusal(takes: &str) -> String {
+    format!(
+        "{takes} by application, and `...` spreads an argv: which only a command, an external, \
+         or a handler has"
+    )
+}
+
+/// The rewrite for `...` in the application of a value.
+pub(crate) const SPREAD_INTO_VALUE_HINT: &str =
+    "index the list at the call, as in `$f $xs[0]`, or spread into a command";
+
 /// The reserved-name diagnostic for plain and `...rest` binders.
 pub(crate) fn reserved_keyword_message(name: &str) -> String {
     format!("'{name}' is a reserved keyword and cannot be used as a binding name")

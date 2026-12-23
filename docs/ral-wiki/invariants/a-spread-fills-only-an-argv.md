@@ -8,7 +8,7 @@ A spread splices a list into an argv. A value takes its arguments by application
 
 ## Where
 
-- When the head is written as a value or names a lexically bound one, the elaborator refuses the spread as P0001 (`apply_head`, `core/src/elaborator/calls.rs`); pinned by `tests/reject/spread-into-a-bound-lambda.ral` and `spread-into-a-value-parameter.ral`.
+- When the head is written as a value or names a lexically bound one, the elaborator refuses the spread as E0006 (`apply_head`, `core/src/elaborator/calls.rs`); pinned by `tests/reject/spread-into-a-bound-lambda.ral` and `spread-into-a-value-parameter.ral`.
 - When a bare head resolves at check time to a builtin or a session binding, the checker refuses it as T0056, `TypeErrorKind::SpreadIntoApplication` (`refuse_spread` in `core/src/typecheck/generate/call.rs`); pinned by `tests/reject/spread-into-a-fixed-arity-builtin.ral` and `a_spread_into_detach_goes_inside_its_argv_list` (`core/tests/integration/api/typecheck.rs`).
 
 ## See also

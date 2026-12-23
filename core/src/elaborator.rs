@@ -17,8 +17,8 @@ use crate::source::WithSpan;
 use crate::syntax::ast::{
     self, Ast, Head, IfBranch, ListElem, MapEntry, RecordEntry, ScopeAst, Stmt, Word, WordLiteral,
 };
-use crate::syntax::parser::ParseError;
 use crate::syntax::{Name, Pattern, Redirects};
+pub use error::{ElaborateError, ElaborateErrorKind};
 use group::Def;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -32,22 +32,10 @@ pub type Loader<'a, E> =
 /// Why [`elaborate`] produced no phrases.
 #[derive(Debug, Clone)]
 pub enum Refusal<E> {
-    Parse(ParseError),
-    /// `...` spliced into a value application, at the spread's span.
-    Spread(Option<Span>),
-    /// Repeated keys in a plain record or map literal, in source order.
-    DuplicateFields(Vec<(Name, Option<Span>)>),
+    /// The elaborator's own errors: never empty, in source order.
+    Static(Vec<ElaborateError>),
     /// The module loader refused a written `use` path at `at`.
-    Use {
-        at: Span,
-        refusal: E,
-    },
-}
-
-impl<E> From<ParseError> for Refusal<E> {
-    fn from(error: ParseError) -> Self {
-        Self::Parse(error)
-    }
+    Use { at: Span, refusal: E },
 }
 
 /// State threaded through the elaboration pass.
@@ -65,8 +53,10 @@ struct Elaborator<'a, E> {
     /// Native self-location, both the module anchor and `$SCRIPT`'s source.
     script: Option<&'a Path>,
     loader: Loader<'a, E>,
-    /// The first refusal, returned at the end of elaboration.
-    error: Option<Refusal<E>>,
+    /// Every error so far, in order of elaboration.
+    errors: Vec<ElaborateError>,
+    /// The loader's refusal, and the path it was for.
+    failed_use: Option<(Span, E)>,
 }
 
 /// A stretch under elaboration (SPEC §5.7): the references that resolve to
@@ -113,7 +103,8 @@ impl<'a, 's, E> Elaborator<'a, E> {
             current_span: None,
             script,
             loader,
-            error: None,
+            errors: Vec::new(),
+            failed_use: None,
         }
     }
 
@@ -126,10 +117,7 @@ impl<'a, 's, E> Elaborator<'a, E> {
         if let Some(s) = &self.script {
             return Val::String(crate::path::shown(s).into());
         }
-        self.refuse(ParseError::new(
-            self.current_span,
-            "$SCRIPT: no script name here (the REPL, `-c`, and preloaded sources have none)",
-        ));
+        self.refuse(self.current_span, ElaborateErrorKind::ScriptUnavailable);
         Val::Unit
     }
 
@@ -139,19 +127,16 @@ impl<'a, 's, E> Elaborator<'a, E> {
         synthetic("var", self.counter)
     }
 
-    fn refuse(&mut self, error: impl Into<Refusal<E>>) {
-        self.error.get_or_insert_with(|| error.into());
+    /// Record an error.  Elaboration goes on, so that a unit shows all of them.
+    fn refuse(&mut self, span: Option<Span>, error: ElaborateErrorKind) {
+        self.errors.push(Spanned::with_span(span, error));
     }
 
     /// Introduce names in the innermost scope, rejecting `SCRIPT` at the binder span.
     fn bind(&mut self, span: Option<Span>, names: impl IntoIterator<Item = Name>) {
         for name in names {
             if &*name == "SCRIPT" {
-                self.refuse(ParseError::new(
-                    span,
-                    "$SCRIPT names the file being compiled, not a name you can bind; choose \
-                     another name",
-                ));
+                self.refuse(span, ElaborateErrorKind::ScriptBound);
             }
             self.lexical_scopes
                 .last_mut()
@@ -192,14 +177,11 @@ impl<'a, 's, E> Elaborator<'a, E> {
             .iter()
             .any(|s| s.later.contains(name) && frame.is_none_or(|f| f < s.frame))
         {
-            self.refuse(ParseError::new(
+            let name = name.into();
+            self.refuse(
                 self.current_span,
-                format!(
-                    "a block further down defines `{name}`, but a statement between them \
-                     hides it from this block; move that definition up, so that only block \
-                     definitions stand between them, or rename it"
-                ),
-            ));
+                ElaborateErrorKind::BlockPastStatement { name },
+            );
         }
         let Some(frame) = frame else {
             return;
@@ -268,7 +250,8 @@ pub(crate) fn word_val(s: &str) -> Val {
 /// `use` path, anchored at the native `script` path.
 ///
 /// # Errors
-/// An invalid binding or operand, or a module the loader refuses.
+/// Every [`ElaborateError`] of the unit; failing any, a module the loader
+/// refuses.
 pub fn elaborate<E>(
     ast: &[Stmt<'_>],
     bindings: impl IntoIterator<Item = Name>,
@@ -294,14 +277,20 @@ pub fn elaborate<E>(
             }
         }
     }
-    if let Some(e) = elaborator.error {
-        return Err(e);
+    let mut errors = elaborator.errors;
+    if !errors.is_empty() {
+        errors.sort_by_key(|error| error.span.map(|span| span.start));
+        return Err(Refusal::Static(errors));
     }
-    Ok(phrases)
+    match elaborator.failed_use {
+        Some((at, refusal)) => Err(Refusal::Use { at, refusal }),
+        None => Ok(phrases),
+    }
 }
 
 mod branches;
 mod calls;
+mod error;
 mod expr;
 mod group;
 mod statements;

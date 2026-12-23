@@ -143,10 +143,7 @@ impl TypeErrorKind {
                     }
                     SpreadHead::Applied => "this head takes its arguments".into(),
                 };
-                format!(
-                    "{takes} by application, and `...` spreads an argv: \
-                     which only a command, an external, or a handler has"
-                )
+                crate::syntax::spread_refusal(&takes)
             }
             // The refusal `shell::exec::command::check_argv` raises at the
             // spawn, one step earlier.
@@ -1124,10 +1121,7 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
                  or spread into a command",
                 plural(*arity, "argument")
             ),
-            SpreadHead::Applied => {
-                "index the list at the call, as in `$f $xs[0]`, or spread into a command"
-                    .to_string()
-            }
+            SpreadHead::Applied => crate::syntax::SPREAD_INTO_VALUE_HINT.to_string(),
         }),
         TypeErrorKind::DecoderTakesNoArgument { .. } => Some(
             "to decode a value in hand, pipe it through the matching encoder: \
@@ -1680,16 +1674,6 @@ fn byte_writer_hint([expected, actual]: [&ValShape; 2]) -> Option<String> {
          Bytes by `ints-to-bytes`, a list of lines by `to-lines`"
             .to_string()
     })
-}
-
-/// The message and hint refusing `...` in a value's application, which the
-/// elaborator raises for a head it knows to be a value: the checker's words.
-pub(crate) fn spread_into_application() -> (String, String) {
-    let kind = TypeErrorKind::SpreadIntoApplication {
-        head: SpreadHead::Applied,
-    };
-    let hint = guidance(&kind, None).expect("a refused spread names its rewrite");
-    (kind.render_message(), hint)
 }
 
 /// The longest prefix of `name` that ends just before a `-` and is bound:

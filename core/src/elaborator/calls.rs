@@ -1,6 +1,6 @@
 use super::{
-    Arc, Ast, CommandName, CommandWord, Comp, CompKind, Elaborator, Exec, Head, Pattern, Redirects,
-    Refusal, Spanned, Val, ValListElem, WithSpan,
+    Arc, Ast, CommandName, CommandWord, Comp, CompKind, ElaborateErrorKind, Elaborator, Exec, Head,
+    Pattern, Redirects, Spanned, Val, ValListElem, WithSpan,
 };
 
 impl<'s, E> Elaborator<'_, E> {
@@ -105,7 +105,7 @@ impl<'s, E> Elaborator<'_, E> {
             .map(|elem| match elem {
                 ValListElem::Single(arg) => arg,
                 ValListElem::Spread(arg) => {
-                    self.refuse(Refusal::Spread(arg.span));
+                    self.refuse(arg.span, ElaborateErrorKind::SpreadIntoApplication);
                     arg
                 }
             })

@@ -2,8 +2,8 @@
 //! the directory it sits in, one test per judgment.
 //!
 //! - `tests/reject/**` must be refused by `ral --check` (status 1 for a type
-//!   error, 2 for a syntax error — never a crash), in words a first-year reader
-//!   can follow.  A type or parse error aborts a script, so it cannot be
+//!   error, 2 for a syntax or elaboration error — never a crash), in words a
+//!   first-year reader can follow.  A type or parse error aborts a script, so it cannot be
 //!   goldened in a run.
 //! - `tests/accept/**` and `examples/**` must pass `ral --check`: programs
 //!   that cannot or should not run, yet must be well typed.  They take no
@@ -181,7 +181,7 @@ fn reject_faults(path: &Path) -> Vec<String> {
     let wanted = expect.status.map_or(1..=2, |s| s..=s);
     if !wanted.contains(&status) {
         faults.push(format!(
-            "expected status {wanted:?} (1 type error, 2 syntax error), got {status}"
+            "expected status {wanted:?} (1 type error, 2 syntax or elaboration error), got {status}"
         ));
     }
     // The first locus line ends `file:LINE:COL ]`, the file name being stripped.

@@ -692,7 +692,6 @@ mod tests {
     #[test]
     fn a_handler_map_is_blamed_where_it_is_written() {
         let rc = |arms: &str| format!("let key = 'foo'\n{}", rc_source(&[("handlers", arms)]));
-        let dup = "[:, tool: { |a| echo first }, tool: { |a| echo second }]";
         const MAP: &str = "write `[:, foo: { |args| … }]`";
         const COMMAND: &str = "a handler stands in for a command";
         refuses(
@@ -711,7 +710,6 @@ mod tests {
                     "{ |a| return 1 }",
                 ),
                 (&rc("[:, foo: 1]"), "T0010", "", "1"),
-                (&rc(dup), "T0022", "", "{ |a| echo second }"),
                 (
                     &rc("[$key: { |a| return 5 }]"),
                     "T0011",

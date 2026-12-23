@@ -732,8 +732,8 @@ a `'single-quoted'` word, or a `"double-quoted"` string with no splice.
 a collection's type. Keys are unique in the resulting value and iterate
 in sorted order. A literal's explicit entries, as opposed to those a spread
 brings, never repeat a key: a repeat among labels and strings that do not
-interpolate is a type error, and any other is a runtime error. A tag is not a
-key, in a literal or in a pattern (§4.6).
+interpolate is an elaboration error, and any other is a runtime error. A tag is
+not a key, in a literal or in a pattern (§4.6).
 
 `[:]` is the empty map. `[:, a: 1, b: 2]` explicitly builds a map on
 written keys, and permits spreads, as in `[:, ...$m, a: 1]`; every non-spread
@@ -2010,8 +2010,8 @@ into the surrounding scope.
 
 Each body is a thunk that `if` forces when it chooses it: a block written out,
 or a name holding one, so `if $c $yes else $no` runs the block `$yes` or `$no`.
-Any other atom would run before `if` chose, so it is a parse error: an arm is a
-block, or a name holding one. To compute the block first, bind it with
+Any other atom would run before `if` chose, so it is an elaboration error: an
+arm is a block, or a name holding one. To compute the block first, bind it with
 `let arm = $arms[a]`.
 
 With `else`, the bodies must unify to one result type and grade. Commands
@@ -2046,7 +2046,7 @@ the arm's own changes remain in place after the `case`, as an `if` body's do.
 An arm is a thunk of one argument that `case` forces when it chooses it: a block
 with one binder writes the branch out, and a name holds one, so `` `ok: $handle ``
 runs exactly what `` `ok: { |p| $handle $p } `` runs. As for `if`, an arm is a
-block or a name; any other atom is a parse error.
+block or a name; any other atom is an elaboration error.
 
 Arm result types and grades must agree, exactly as for `if` branches and
 `?` alternatives. Each arm is checked against the join in source order
@@ -4137,11 +4137,14 @@ error. A diagnostic normally includes:
 - a concise message and label;
 - a secondary range or help text where it clarifies the repair.
 
-Lexer diagnostics use `L` codes, parser diagnostics use `P` codes, type
-diagnostics use `T` codes, and runtime diagnostics use `R` codes. When a span
-cannot be resolved safely, ral prints the code, message, and optional help
-without inventing a caret in the wrong file. Source spans count bytes
-internally; diagnostics convert them to character positions before rendering.
+Lexer diagnostics use `L` codes, parser diagnostics use `P` codes, elaboration
+diagnostics use `E` codes, type diagnostics use `T` codes, and runtime
+diagnostics use `R` codes. Parsing stops at its first error; elaboration
+reports every error of a source at once, in source order, before any type is
+checked. When a span cannot be resolved safely, ral prints the code, message,
+and optional help without inventing a caret in the wrong file. Source spans
+count bytes internally; diagnostics convert them to character positions before
+rendering.
 
 For a one-command interactive input, a compact runtime diagnostic is often
 more useful than pointing back at the line just entered. It has this general
@@ -5136,7 +5139,7 @@ against that type as any computation is, through binds, sequencing, and every
 arm of `if`, `case` and `try`, each checked against the rc's type. Every tail
 meets one instance of that type. A record literal at any tail, or `()`, is
 checked key by key: each key at its field of that instance, unknown keys T0076,
-duplicate keys T0022, and every missing key in one T0081 (`OptionsMissing`),
+repeated keys E0007, and every missing key in one T0081 (`OptionsMissing`),
 “`rc` is missing required keys: …”, at the record, or at the tail for `()`
 and an empty file. Its hint supplies the missing keys at their empty values
 for pasting. Any other tail, such as `return $cfg` or

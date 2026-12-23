@@ -145,12 +145,24 @@ fn text(src: &str, span: Option<Span>) -> &str {
     &src[span.expect("a span").range()]
 }
 
-/// The text a refusal of `src` by the elaborator itself blames.
-fn refused<'s>(src: &'s str, script: Option<&Path>) -> (&'s str, String) {
+/// The elaborator's errors for `src`: the text each blames, and the error.
+fn errors<'s>(src: &'s str, script: Option<&Path>) -> Vec<(&'s str, ElaborateErrorKind)> {
     match elaborated(src, script) {
-        Err(Refusal::Parse(err)) => (text(src, err.span), err.message),
+        Err(Refusal::Static(errors)) => errors
+            .into_iter()
+            .map(|error| (text(src, error.span), error.item))
+            .collect(),
         other => panic!("{src:?} must be refused, got {other:?}"),
     }
+}
+
+/// The one error of `src`.
+fn refused<'s>(src: &'s str, script: Option<&Path>) -> (&'s str, ElaborateErrorKind) {
+    let errors = errors(src, script);
+    let [error] = &errors[..] else {
+        panic!("{src:?}: one error expected: {errors:?}");
+    };
+    error.clone()
 }
 
 #[test]
@@ -408,37 +420,44 @@ fn script_names_the_compiled_file_and_binds_nothing() {
 /// before the form chose.
 #[test]
 fn an_arm_that_would_hoist_is_refused() {
-    for src in [
-        "if true \"a$[1 + 1]\" else { () }",
-        "if true [!{mk}] else { () }",
-        "case `a () [`a: !{mk}]",
+    for (src, forced) in [
+        ("if true \"a$[1 + 1]\" else { () }", false),
+        ("if true [!{mk}] else { () }", false),
+        ("case `a () [`a: !{mk}]", true),
     ] {
-        assert!(
-            refused(src, None).1.contains("an arm is a block"),
+        assert_eq!(
+            refused(src, None).1,
+            ElaborateErrorKind::ArmWouldRun { forced },
             "{src:?}"
         );
     }
 }
 
+/// Each repeat is blamed at its key, in source order whatever the keys.
 #[test]
-fn a_spread_application_and_a_repeated_key_are_refused_at_their_spans() {
-    let src = "let f = { |x| return $x }; f ...$xs";
-    let Err(Refusal::Spread(at)) = elaborated(src, None) else {
-        panic!("expected a spread refusal");
-    };
-    assert_eq!(text(src, at), "...$xs");
-    for (src, later) in [
-        ("return [x: 1, x: 'two', x: 3]", &["'two'", "3"][..]),
-        ("return [:, x: 1, x: 2]", &["2"]),
-        // Written order, whatever the keys.
-        ("return [b: 1, a: 1, b: 2, a: 3]", &["2", "3"]),
+fn a_repeated_key_is_refused_at_each_repeat() {
+    for (src, code, repeats) in [
+        ("return [x: 1, x: 'two', x: 3]", "E0007", &["x", "x"][..]),
+        ("return [b: 1, a: 1, b: 2, a: 3]", "E0007", &["b", "a"]),
+        ("return [...$m, x: 1, x: 2]", "E0007", &["x"]),
+        ("return [:, x: 1, x: 2]", "E0008", &["x"]),
+        ("return [:, a: 1, $k: 2, a: 3]", "E0008", &["a"]),
     ] {
-        let Err(Refusal::DuplicateFields(fields)) = elaborated(src, None) else {
-            panic!("expected duplicate-field refusals");
-        };
-        let at: Vec<_> = fields.iter().map(|(_, at)| text(src, *at)).collect();
-        assert_eq!(at, later, "{src}");
+        let found: Vec<_> = errors(src, None)
+            .into_iter()
+            .map(|(at, error)| (at, error.code()))
+            .collect();
+        let want: Vec<_> = repeats.iter().map(|&at| (at, code)).collect();
+        assert_eq!(found, want, "{src}");
     }
+}
+
+#[test]
+fn a_spread_into_a_value_is_refused_at_its_text() {
+    assert_eq!(
+        refused("let f = { |x| return $x }; f ...$xs", None),
+        ("...$xs", ElaborateErrorKind::SpreadIntoApplication)
+    );
 }
 
 // ── Modules ─────────────────────────────────────────────────────────
@@ -500,31 +519,46 @@ fn use_links_written_paths_at_their_own_spans() {
     }
 }
 
-/// A computed path is refused before anything loads, and the first refusal,
-/// the loader's own kept as it is, stops later loads.
+/// A computed path is refused before anything loads; the loader's refusal,
+/// kept as it is, stops later loads and gives way to the elaborator's errors.
 #[test]
-fn the_first_refusal_stands_and_stops_further_loads() {
+fn no_load_follows_a_refusal() {
     for written in ["$path", "\"lib/$name.ral\"", "!{return 'lib.ral'}", "[]"] {
         let src = format!("use {written}; use 'later.ral'");
         let error = elaborate::<Infallible>(&parse(&src).unwrap(), [], None, &mut |_, _, _| {
             panic!("nothing loads after a refusal")
         });
-        let Err(Refusal::Parse(error)) = error else {
+        let Err(Refusal::Static(errors)) = error else {
             panic!("expected an operand refusal");
         };
+        let [error] = &errors[..] else {
+            panic!("one error expected: {errors:?}");
+        };
+        assert_eq!(error.item, ElaborateErrorKind::UseNotWritten);
         assert_eq!(text(&src, error.span), written);
-        assert!(
-            error.message.starts_with("`use` takes a written path"),
-            "{}",
-            error.message
-        );
     }
-    let mut calls = 0;
-    let ast = parse("use 'first.ral'; use 'second.ral'; let SCRIPT = 1").unwrap();
-    let error = elaborate(&ast, [], None, &mut |_, _, _| {
-        calls += 1;
-        Err(42)
-    });
-    assert!(matches!(error, Err(Refusal::Use { at, refusal: 42 }) if at.range() == (4..15)));
+    let load = |src: &str| {
+        let mut calls = 0;
+        let ast = parse(src).unwrap();
+        let refusal = elaborate(&ast, [], None, &mut |_, _, _| {
+            calls += 1;
+            Err(42)
+        })
+        .expect_err(src);
+        (calls, refusal)
+    };
+    let (calls, refusal) = load("use 'first.ral'; use 'second.ral'");
     assert_eq!(calls, 1);
+    assert!(matches!(refusal, Refusal::Use { at, refusal: 42 } if at.range() == (4..15)));
+    let (calls, refusal) = load("use 'first.ral'; use 'second.ral'; let SCRIPT = 1");
+    assert_eq!(calls, 1);
+    assert!(matches!(refusal, Refusal::Static(errors)
+        if errors.iter().map(|e| e.item.code()).eq(["E0003"])));
+    assert_eq!(
+        errors("let SCRIPT = 1; use $p", None)
+            .iter()
+            .map(|(_, error)| error.code())
+            .collect::<Vec<_>>(),
+        ["E0003", "E0001"]
+    );
 }

@@ -555,16 +555,12 @@ mod tests {
         assert_eq!(codes, ["T0071", "T0063"]);
     }
 
-    /// A literal that is computed is checked for repeated keys as a plain one
-    /// is, and each of its entries against the others.
+    /// Each entry of a computed literal is checked against the others.
     #[test]
     fn a_computed_literal_is_checked_entry_by_entry() {
-        const TWICE: &str = "'a' twice";
         refuses(
             Unit::Script,
             &[
-                ("let r = [a: 0]; [...$r, a: 1, a: 2]", "T0022", TWICE, "2"),
-                ("let k = 'b'; [$k: 0, a: 1, a: 2]", "T0022", TWICE, "a"),
                 ("let xs = [1]; [...$xs, 'a']", "T0010", "one type", "'a'"),
                 ("let m = [:, b: true]; [:, a: 1, ...$m]", "T0010", "", "$m"),
             ],

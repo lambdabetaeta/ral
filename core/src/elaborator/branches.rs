@@ -1,6 +1,6 @@
 use super::{
-    Arc, Ast, CaseArm, Comp, CompKind, Elaborator, IfBranch, ParseError, Pattern, Spanned, Val,
-    WithSpan, ast, wrap_binds,
+    Arc, Ast, CaseArm, Comp, CompKind, ElaborateErrorKind, Elaborator, IfBranch, Pattern, Spanned,
+    Val, WithSpan, ast, wrap_binds,
 };
 
 impl<'s, E> Elaborator<'_, E> {
@@ -65,11 +65,12 @@ impl<'s, E> Elaborator<'_, E> {
         match comp.item {
             CompKind::Return(val) if hoisted.is_empty() => Some(val),
             _ => {
-                self.refuse(ParseError::new(
+                let forced = matches!(&*arm.item, Ast::Force(inner)
+                    if matches!(*inner.item, Ast::Block(_) | Ast::Lambda { .. }));
+                self.refuse(
                     arm.span.or(self.current_span),
-                    "an arm is a block, or a name holding one; to compute the block first, \
-                     bind it: `let arm = $arms[a]`",
-                ));
+                    ElaborateErrorKind::ArmWouldRun { forced },
+                );
                 None
             }
         }

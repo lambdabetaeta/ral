@@ -1,35 +1,36 @@
 use super::branches::Junction;
 use super::{
-    Arc, Ast, Comp, CompKind, Elaborator, ListElem, MapEntry, MapEntryV, Name, Pattern,
-    RecordEntry, Redirects, Refusal, ScopeAst, Span, Spanned, Val, ValListElem, WithSpan, Word,
+    Arc, Ast, Comp, CompKind, ElaborateErrorKind, Elaborator, ListElem, MapEntry, MapEntryV, Name,
+    Pattern, RecordEntry, Redirects, ScopeAst, Span, Spanned, Val, ValListElem, WithSpan, Word,
     word_val,
 };
 
 use crate::ir::{FieldsNode, Key, Prim};
 use crate::syntax::ast::{IndexKey, Options, Stmt};
-use crate::syntax::parser::ParseError;
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 
 impl<'s, E> Elaborator<'_, E> {
     fn elab_use(&mut self, path: &Spanned<Box<Ast<'s>>>) -> Comp {
-        if self.error.is_some() {
-            return comp!(self, CompKind::Return(Val::Unit));
-        }
         let written = match path.item.as_ref() {
             Ast::Word(Word::Plain(path) | Word::Path(path)) => Cow::Borrowed(*path),
             Ast::Literal(path) => Cow::Borrowed(path.as_ref()),
             Ast::Word(Word::Tilde(path)) => Cow::Owned(path.to_literal()),
             _ => {
-                self.refuse(ParseError::new(path.span, crate::syntax::USE_WRITTEN_PATH));
+                self.refuse(path.span, ElaborateErrorKind::UseNotWritten);
                 return comp!(self, CompKind::Return(Val::Unit));
             }
         };
+        // No module loads for a unit already refused.
+        if !self.errors.is_empty() || self.failed_use.is_some() {
+            return comp!(self, CompKind::Return(Val::Unit));
+        }
         let at = path.span.expect("the parser retains a use path's span");
         match (self.loader)(at, &written, self.script) {
             Ok(module) => comp!(self, CompKind::Use(module)),
             Err(refusal) => {
-                self.refuse(Refusal::Use { at, refusal });
+                self.failed_use = Some((at, refusal));
                 comp!(self, CompKind::Return(Val::Unit))
             }
         }
@@ -303,6 +304,13 @@ impl<'s, E> Elaborator<'_, E> {
             }
 
             Ast::Record(entries) => {
+                self.refuse_repeats(
+                    entries.iter().filter_map(|e| match e {
+                        RecordEntry::Field { key, .. } => Some((key.item.as_ref(), key.span)),
+                        RecordEntry::Spread(_) => None,
+                    }),
+                    |label, first| ElaborateErrorKind::DuplicateField { label, first },
+                );
                 let plain: Option<Vec<_>> = entries
                     .iter()
                     .map(|e| match e {
@@ -332,6 +340,16 @@ impl<'s, E> Elaborator<'_, E> {
             }
 
             Ast::Map(entries) => {
+                self.refuse_repeats(
+                    entries.iter().filter_map(|e| match e {
+                        MapEntry::Entry { key, .. } => match &key.item {
+                            Ast::Literal(written) => Some((written.as_ref(), key.span)),
+                            _ => None,
+                        },
+                        MapEntry::Spread(_) => None,
+                    }),
+                    |key, first| ElaborateErrorKind::DuplicateKey { key, first },
+                );
                 let plain: Option<Vec<_>> = entries
                     .iter()
                     .map(|e| match e {
@@ -486,8 +504,24 @@ impl<'s, E> Elaborator<'_, E> {
         )
     }
 
-    /// Elaborate entries in written order; duplicate keys are T0022 at the
-    /// later value.
+    /// Refuse each key written again, at the repeat.
+    fn refuse_repeats<'k>(
+        &mut self,
+        keys: impl IntoIterator<Item = (&'k str, Option<Span>)>,
+        repeat: fn(Name, Option<Span>) -> ElaborateErrorKind,
+    ) {
+        let mut firsts = HashMap::new();
+        for (key, span) in keys {
+            match firsts.entry(key) {
+                Entry::Vacant(slot) => {
+                    slot.insert(span);
+                }
+                Entry::Occupied(first) => self.refuse(span, repeat(key.into(), *first.get())),
+            }
+        }
+    }
+
+    /// Elaborate entries in written order.
     fn fields<'t>(
         &mut self,
         items: impl IntoIterator<Item = (&'t str, &'t Spanned<Ast<'s>>)>,
@@ -496,20 +530,9 @@ impl<'s, E> Elaborator<'_, E> {
     where
         's: 't,
     {
-        let mut written: Vec<(Name, _)> = items
+        items
             .into_iter()
             .map(|(key, value)| (key.into(), self.spanned_val(value, binds)))
-            .collect();
-        written.sort_by(|(a, _), (b, _)| a.cmp(b));
-        let mut repeats: Vec<_> = written
-            .windows(2)
-            .filter(|pair| pair[0].0 == pair[1].0)
-            .map(|pair| (pair[1].0.clone(), pair[1].1.span))
-            .collect();
-        if !repeats.is_empty() {
-            repeats.sort_by_key(|(_, span)| span.map(|span| span.start));
-            self.refuse(Refusal::DuplicateFields(repeats));
-        }
-        written
+            .collect()
     }
 }

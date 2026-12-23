@@ -1,7 +1,7 @@
 //! Source text to a checked [`Toplevel`]: parse, elaborate, typecheck.
 
 use crate::diagnostic::{Label, Rejection, Report};
-use crate::elaborator::{Loader, Refusal, elaborate};
+use crate::elaborator::{ElaborateError, Loader, Refusal, elaborate};
 use crate::error::Error;
 use crate::fact::{IoKind, IoLeaf, IoOperation, Reason};
 use crate::ir::{Module, Toplevel};
@@ -12,10 +12,12 @@ use std::num::NonZeroU8;
 use std::path::Path;
 use std::sync::Arc;
 
-/// A parse, type, or module-loading failure from [`compile_and_typecheck`].
+/// A parse, elaboration, type, or module-loading failure from
+/// [`compile_and_typecheck`].
 #[derive(Debug, Clone)]
 pub enum CompileError {
     Parse(ParseError),
+    Elaborate(Vec<ElaborateError>),
     Types(Vec<TypeError>),
     Use { at: Span, refusal: UseRefusal },
 }
@@ -29,17 +31,7 @@ impl From<ParseError> for CompileError {
 impl From<Refusal<UseRefusal>> for CompileError {
     fn from(refusal: Refusal<UseRefusal>) -> Self {
         match refusal {
-            Refusal::Parse(error) => Self::Parse(error),
-            Refusal::Spread(span) => {
-                let (message, hint) = crate::typecheck::spread_into_application();
-                Self::Parse(ParseError::new(span, message).with_hint(hint))
-            }
-            Refusal::DuplicateFields(repeats) => Self::Types(
-                repeats
-                    .into_iter()
-                    .map(|(label, at)| TypeError::duplicate_field(&label, at))
-                    .collect(),
-            ),
+            Refusal::Static(errors) => Self::Elaborate(errors),
             Refusal::Use { at, refusal } => Self::Use { at, refusal },
         }
     }
@@ -148,12 +140,16 @@ pub(crate) fn no_modules(_: Span, _: &str, _: Option<&Path>) -> Result<Arc<Modul
     })
 }
 
-/// A parse or module failure, or type errors on separate lines.
+/// A parse or module failure, or elaboration or type errors on separate lines.
 impl std::fmt::Display for CompileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Parse(e) => write!(f, "{e}"),
             Self::Use { refusal, .. } => write!(f, "{refusal}"),
+            Self::Elaborate(errors) => {
+                let lines: Vec<String> = errors.iter().map(|e| e.item.message()).collect();
+                f.write_str(&lines.join("\n"))
+            }
             Self::Types(errors) => {
                 let lines: Vec<String> = errors.iter().map(TypeError::message).collect();
                 f.write_str(&lines.join("\n"))
@@ -163,12 +159,17 @@ impl std::fmt::Display for CompileError {
 }
 
 impl CompileError {
-    /// Render against `source`: status 2 for parse failures, 1 for type or
-    /// module-loading failures, or the nested rejection's status.
+    /// Render against `source`: status 2 for parse and elaboration failures, 1
+    /// for type or module-loading failures, or the nested rejection's status.
     pub fn reject(self, source: Source) -> Rejection {
         let (reports, status, nested) = match self {
             Self::Parse(e) => (
                 vec![e.report(&source)],
+                const { NonZeroU8::new(2).unwrap() },
+                None,
+            ),
+            Self::Elaborate(errors) => (
+                errors.iter().map(ElaborateError::report).collect(),
                 const { NonZeroU8::new(2).unwrap() },
                 None,
             ),
@@ -229,7 +230,7 @@ pub fn on_compile_stack<R: Send>(f: impl FnOnce() -> R + Send) -> R {
 /// `loader` checks written module paths at their `use` sites.
 ///
 /// # Errors
-/// A parse or module-loading error, or the collected type errors.
+/// A parse or module-loading error, or the collected elaboration or type errors.
 ///
 /// # Panics
 /// If the compile thread cannot be spawned or the parser's source-length invariant fails.
@@ -301,27 +302,15 @@ mod tests {
     }
 
     #[test]
-    fn a_spread_and_a_repeated_field_are_refused_at_their_text() {
-        let text = "let f = { |x| return $x }; f ...$xs";
-        let error = refused(text);
-        let CompileError::Parse(parse) = &error else {
-            panic!("expected a spread refusal: {error:?}");
-        };
-        let (message, hint) = crate::typecheck::spread_into_application();
-        assert_eq!(parse.message, message);
-        assert_eq!(&text[parse.span.unwrap().range()], "...$xs");
-        let reports = error.reject(source(text)).reports;
-        assert_eq!(reports[0].hint.as_deref(), Some(hint.as_str()));
-
-        let text = "return [x: 1, x: 'two']";
-        let CompileError::Types(errors) = refused(text) else {
-            panic!("expected a duplicate field");
-        };
-        let [error] = &errors[..] else {
-            panic!("expected one error: {errors:?}");
-        };
-        assert!(matches!(&error.kind, TypeErrorKind::DuplicateField { label } if label == "x"));
-        assert_eq!(&text[error.pos.unwrap().range()], "'two'");
+    fn every_elaboration_error_of_a_unit_is_reported_in_source_order() {
+        let text = "let SCRIPT = 1\n\
+                    let f = { |x| return $x }; f ...[1]\n\
+                    if true !{mk} else { () }\n\
+                    return [x: 1, x: 2]";
+        let rejection = refused(text).reject(source(text));
+        assert_eq!(rejection.status.get(), 2);
+        let codes: Vec<_> = rejection.reports.iter().filter_map(|r| r.code).collect();
+        assert_eq!(codes, ["E0003", "E0006", "E0005", "E0007"]);
     }
 
     #[test]

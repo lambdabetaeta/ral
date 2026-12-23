@@ -94,6 +94,9 @@ fn a_family_builtin_refuses_a_block_in_its_argument_statically() {
             Err(ral_core::compile::CompileError::Parse(e)) => {
                 panic!("{src:?} must parse, got: {e}")
             }
+            Err(ral_core::compile::CompileError::Elaborate(errors)) => {
+                panic!("{src:?} must elaborate, got: {errors:?}")
+            }
             Err(ral_core::compile::CompileError::Types(errs)) => {
                 errs.iter().map(|e| e.kind.code()).collect()
             }
