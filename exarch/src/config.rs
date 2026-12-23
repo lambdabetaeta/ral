@@ -273,7 +273,12 @@ fn decode_one(
     };
     let endpoint = text("endpoint")?;
     let adapter = adapter_for_protocol(&text("protocol")?, &where_)?;
-    Ok(Service::declared(name, endpoint, adapter, auth))
+    Service::declared(name, &endpoint, adapter, auth).ok_or_else(|| {
+        format!(
+            "{where_}: 'endpoint' must be an address that begins with http:// or https://. \
+             What was written is not shown, in case it is a key"
+        )
+    })
 }
 
 #[cfg(test)]
@@ -294,16 +299,18 @@ mod tests {
         let written = vec![
             Service::declared(
                 ServiceName::declared("house-llm").unwrap(),
-                "https://llm.house.example/v1/".into(),
+                "https://llm.house.example/v1/",
                 AdapterKind::OpenAIResp,
                 Auth::Key("HOUSE_LLM_API_KEY".into()),
-            ),
+            )
+            .unwrap(),
             Service::declared(
                 ServiceName::declared("ollama").unwrap(),
-                "http://localhost:11434/v1/".into(),
+                "http://localhost:11434/v1/",
                 AdapterKind::OpenAI,
                 Auth::Keyless,
-            ),
+            )
+            .unwrap(),
         ];
         let source = declarations_source(&written, LABEL).expect("write");
         assert_eq!(parse(&source), Ok(written));
@@ -313,8 +320,8 @@ mod tests {
     fn a_service_the_file_cannot_spell_is_refused() {
         let service = |name: &str| {
             let name = ServiceName::declared(name).unwrap();
-            let endpoint = "https://x.example/v1/".into();
-            Service::declared(name, endpoint, AdapterKind::OpenAI, Auth::Keyless)
+            let endpoint = "https://x.example/v1/";
+            Service::declared(name, endpoint, AdapterKind::OpenAI, Auth::Keyless).unwrap()
         };
         let unnamed = Service {
             model_protocol: crate::provider::ModelProtocol::OpenAI,
@@ -332,7 +339,7 @@ mod tests {
     #[test]
     fn a_declaration_names_its_protocol_and_whether_it_takes_a_key() {
         let services = parse(
-            "let c = 'https://c.example/v1/'
+            "let c = 'https://c.example/v1'
              return [
                a: [endpoint: 'https://a.example/', protocol: 'anthropic'],
                b: [endpoint: 'https://b.example/v1/', protocol: 'completions', key: `none],
@@ -362,7 +369,7 @@ mod tests {
         ]
         .map(|(name, endpoint, adapter, auth)| {
             let name = ServiceName::declared(name).unwrap();
-            Service::declared(name, endpoint.into(), adapter, auth)
+            Service::declared(name, endpoint, adapter, auth).unwrap()
         });
         assert_eq!(services.unwrap(), expected);
     }
@@ -392,6 +399,10 @@ mod tests {
             (
                 "x: [endpoint: `sk-secret, protocol: 'completions']",
                 "provider 'x': 'endpoint' must be a string, got",
+            ),
+            (
+                "x: [endpoint: 'sk-secret', protocol: 'completions']",
+                "provider 'x': 'endpoint' must be an address",
             ),
             (
                 "x: [endpoint: 'https://x/', protocol: 'sk-secret']",

@@ -55,10 +55,11 @@ fn every_key_is_captured_trimmed_and_scrubbed() {
         let endpoint = |name: &str, auth| {
             Service::declared(
                 ServiceName::declared(name).unwrap(),
-                "http://localhost/v1/".into(),
+                "http://localhost/v1/",
                 genai::adapter::AdapterKind::OpenAI,
                 auth,
             )
+            .unwrap()
         };
         let declared = vec![
             endpoint("local-llama", Auth::Key("LOCAL_LLAMA_API_KEY".into())),

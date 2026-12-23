@@ -47,7 +47,7 @@
 
 ## Configuration declares endpoints
 
-- **`config.ral` declares only what exarch cannot know**: a self-hosted or non-built-in endpoint's address, wire protocol (`completions`, `responses` or `anthropic`), and `` key: `none `` for a server that checks no key. A key written there is refused without being echoed, and an error in the file quotes none of it: a syntax, type or run failure gives its line, column, code and a fixed sentence, and a refused declaration names its entry and field, never a value.
+- **`config.ral` declares only what exarch cannot know**: a self-hosted or non-built-in endpoint's address, wire protocol (`completions`, `responses` or `anthropic`), and `` key: `none `` for a server that checks no key. A key written there is refused without being echoed, and an error in the file quotes none of it: a syntax, type or run failure gives its line, column, code and a fixed sentence, and a refused declaration names its entry and field, never a value. An address is held to one rule however it was typed: it begins with `http://` or `https://`, and a missing final slash is supplied.
 - It lives in the XDG config home, never the working tree, and runs under a deny-all grant ([[invariants/config-ral-runs-without-authority|config-ral-runs-without-authority]]). A redirected endpoint points the agent's own traffic at an arbitrary server, so whoever can write the file can exfiltrate; with exec denied there is no route to the network during evaluation, and the in-process guard is enough ([[design/two-enforcers|two-enforcers]]).
 - The file is source a program writes back and a person can still edit, which is why declarations are `.ral` and not an opaque blob.
 - Placement of the config home is [[design/exarch-config-dir|exarch-config-dir]]'s.

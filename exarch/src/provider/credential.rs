@@ -423,12 +423,13 @@ mod tests {
     // changes the process's environment, which no library test may share.
 
     fn keyless(name: &str) -> Account {
-        Account::of_service(Service::declared(
+        let service = Service::declared(
             ServiceName::declared(name).unwrap(),
-            format!("http://{name}/v1/"),
+            &format!("http://{name}/v1/"),
             AdapterKind::OpenAI,
             Auth::Keyless,
-        ))
+        );
+        Account::of_service(service.unwrap())
     }
 
     /// An API key from the environment.

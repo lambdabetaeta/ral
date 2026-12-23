@@ -289,19 +289,31 @@ impl Service {
         matches!(self.auth, Auth::OAuth(Login::Chatgpt))
     }
 
-    /// An endpoint the user declared: metered, unrouted, and unmetered by any
-    /// readout.
-    pub fn declared(name: ServiceName, endpoint: String, adapter: AdapterKind, auth: Auth) -> Self {
-        Self {
+    /// An endpoint the user declared, its address as typed: metered, unrouted,
+    /// and unmetered by any readout. `None` for an address that names no
+    /// `http` scheme, for the caller to refuse in its own words.
+    pub fn declared(
+        name: ServiceName,
+        endpoint: &str,
+        adapter: AdapterKind,
+        auth: Auth,
+    ) -> Option<Self> {
+        let endpoint = endpoint.trim();
+        if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
+            return None;
+        }
+        // Paths are joined onto it as text.
+        let slash = if endpoint.ends_with('/') { "" } else { "/" };
+        Some(Self {
             name,
-            endpoint: Some(endpoint),
+            endpoint: Some(format!("{endpoint}{slash}")),
             model_protocol: ModelProtocol::Fixed(adapter),
             hosted_search: HostedSearch::None,
             auth,
             billing: Billing::Metered,
             routes: false,
             meter: Meter::Unpublished,
-        }
+        })
     }
 }
 
@@ -349,12 +361,13 @@ impl Account {
     /// A declared endpoint's sole account, keyed by `{NAME}_API_KEY`.
     pub(crate) fn declared(name: &str) -> Self {
         let name = ServiceName::declared(name).unwrap();
-        Self::of_service(Service::declared(
+        let service = Service::declared(
             name.clone(),
-            format!("https://{name}.example/v1/"),
+            &format!("https://{name}.example/v1/"),
             AdapterKind::OpenAI,
             Auth::Key(key_var(&name)),
-        ))
+        );
+        Self::of_service(service.unwrap())
     }
 }
 

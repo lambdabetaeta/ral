@@ -154,37 +154,22 @@ pub fn declare_endpoint(
     if taken(store.known(), &name) {
         return Err(format!("There is already a service called {name}."));
     }
-    let endpoint = well_formed_endpoint(endpoint)?;
     let adapter = identity::adapter_for_protocol(protocol, label)?;
     let auth = if keyless {
         Auth::Keyless
     } else {
         Auth::Key(identity::key_var(&name))
     };
-    Ok(Service::declared(name, endpoint, adapter, auth))
+    Service::declared(name, endpoint, adapter, auth).ok_or_else(|| {
+        let endpoint = endpoint.trim();
+        format!("'{endpoint}' does not look like an address: should it begin with https://?")
+    })
 }
 
 /// Whether `name` is already spoken for — by the built-in table or by an
 /// account already known under it — and so refused to a fresh declaration.
 fn taken<'a>(mut known: impl Iterator<Item = &'a Account>, name: &ServiceName) -> bool {
     identity::built_in(name).is_some() || known.any(|account| &account.service.name == name)
-}
-
-/// `endpoint`, trimmed and required to name a scheme, with the trailing
-/// slash `genai` needs to join a service path onto it — supplying one is
-/// kinder than refusing a typed-in address for lacking it.
-fn well_formed_endpoint(endpoint: &str) -> Result<String, String> {
-    let endpoint = endpoint.trim();
-    if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
-        return Err(format!(
-            "'{endpoint}' does not look like an address: should it begin with https://?"
-        ));
-    }
-    Ok(if endpoint.ends_with('/') {
-        endpoint.to_string()
-    } else {
-        format!("{endpoint}/")
-    })
 }
 
 /// The declared endpoint `id` names, refusing a built-in service, whose key
@@ -272,17 +257,5 @@ mod tests {
             .unwrap_err();
             assert!(error.contains("already a service"), "{error}");
         }
-    }
-
-    #[test]
-    fn an_address_gains_the_trailing_slash_genai_needs() {
-        assert_eq!(
-            well_formed_endpoint("https://llm.example/v1").unwrap(),
-            "https://llm.example/v1/"
-        );
-        assert_eq!(
-            well_formed_endpoint("https://llm.example/v1/").unwrap(),
-            "https://llm.example/v1/"
-        );
     }
 }
