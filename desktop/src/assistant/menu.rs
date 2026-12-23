@@ -25,24 +25,15 @@ pub(crate) fn refresh_menu<S>(
 where
     S: ModelSource + Send + Sync + 'static,
 {
-    let available = store.lock_ignore_poison().available();
-    refresh_menu_for(&available, catalog)
-}
-
-fn refresh_menu_for<S>(available: &[Account], catalog: &Arc<ModelCatalog<S>>) -> ModelMenu
-where
-    S: ModelSource + Send + Sync + 'static,
-{
-    let results = Listing::open(available, catalog).settle();
-
-    // Load pricing before computing reasoning flags.
-    pricing::ensure_loaded_blocking();
-
-    let failed = results
+    let asked = store.lock_ignore_poison().available();
+    let failed = Listing::open(&asked, catalog)
+        .settle()
         .into_iter()
         .filter_map(|(id, result)| Some((id, result.err()?)))
         .collect();
-    menu_from(available, &failed)
+    // Read again: an account removed during the wait is not brought back.
+    let available = store.lock_ignore_poison().available();
+    menu_from(&available, &failed)
 }
 
 fn menu_from(available: &[Account], failed: &BTreeMap<AccountId, String>) -> ModelMenu {
@@ -136,6 +127,45 @@ mod tests {
         })
     }
 
+    fn holding(accounts: &[Account]) -> Arc<Mutex<CredentialStore>> {
+        let mut store = CredentialStore::default();
+        for account in accounts {
+            store.declare(account.clone());
+        }
+        Arc::new(Mutex::new(store))
+    }
+
+    /// Removes each account while it is being listed.
+    struct Removing(Arc<Mutex<CredentialStore>>);
+
+    impl ModelSource for Removing {
+        fn list(
+            &self,
+            account: &Account,
+            _: &Credential,
+            _: &Admission,
+        ) -> Result<Vec<Listed>, String> {
+            self.0.lock_ignore_poison().retire(&account.id);
+            Ok(vec![Listed::bare("model-a")])
+        }
+
+        fn endpoints(
+            &self,
+            _: &Account,
+            _: &str,
+            _: &Admission,
+        ) -> Result<Vec<ProviderEndpoint>, String> {
+            unreachable!("only listings are asked for")
+        }
+    }
+
+    #[test]
+    fn an_account_removed_during_a_refresh_stays_off_the_menu() {
+        let store = holding(&accounts());
+        let catalog = Arc::new(ModelCatalog::memo_only(Removing(Arc::clone(&store))));
+        assert!(refresh_menu(&store, &catalog).providers.is_empty());
+    }
+
     #[test]
     fn reasoning_is_tagged_per_model_from_the_injected_caps() {
         let out = offers(vec!["reasoner".to_string(), "chat".to_string()], |m| {
@@ -161,7 +191,7 @@ mod tests {
         assert!(menu.providers.iter().all(loading));
 
         let catalog = Arc::new(ModelCatalog::memo_only(Anthropic));
-        let menu = refresh_menu_for(&accounts, &catalog);
+        let menu = refresh_menu(&holding(&accounts), &catalog);
         let [listed, failed] = &menu.providers[..] else {
             panic!("a choice for each account")
         };

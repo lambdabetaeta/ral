@@ -4,8 +4,7 @@
 
 use crate::provider::allowance::{Allowance, Consumption, Scope};
 use crate::provider::credential::Credential;
-use crate::provider::models::blocking_runtime;
-use crate::provider::{Admission, fetch_json};
+use crate::provider::{Admission, Pool, fetch_json};
 use jiff::Timestamp;
 use serde::Deserialize;
 use std::time::Duration;
@@ -13,6 +12,7 @@ use std::time::Duration;
 const USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
 
 pub(in crate::provider::allowance) fn read(
+    engine: &Pool,
     credential: &Credential,
     admit: &Admission,
 ) -> Result<Vec<Allowance>, String> {
@@ -23,16 +23,15 @@ pub(in crate::provider::allowance) fn read(
                 .into(),
         );
     };
-    let runtime = blocking_runtime("codex usage")?;
-    runtime.block_on(async {
+    engine.block_on(async {
         cell.prepare(admit)
             .await
             .map_err(|e| format!("refresh login: {}", e.describe()))?;
         let token = cell.snapshot();
-        let request = token.request_headers("application/json").into_iter().fold(
-            crate::provider::tls::client().get(USAGE_URL),
-            |r, (k, v)| r.header(k, v),
-        );
+        let request = token
+            .request_headers("application/json")
+            .into_iter()
+            .fold(engine.http().get(USAGE_URL), |r, (k, v)| r.header(k, v));
         let body: UsageResponse = fetch_json(request, &[&token.access_token], admit)
             .await
             .map_err(|e| format!("read usage: {e}"))?;

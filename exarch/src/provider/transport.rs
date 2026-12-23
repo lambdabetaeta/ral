@@ -1,25 +1,37 @@
-//! The process's async runtime, and the one client every model request leaves by.
+//! The process's async runtime and HTTP client, shared by everything that asks a
+//! service.
 
 use std::future::Future;
+use std::panic::RefUnwindSafe;
 use std::sync::Arc;
 
 /// One runtime and one client; who asks, and where, ride each request.
 pub struct Pool {
     runtime: tokio::runtime::Runtime,
-    client: genai::Client,
+    http: reqwest::Client,
+    /// genai over `http`.
+    chat: genai::Client,
     /// Sent as the provider's prompt-cache key on every request, so this run's
     /// requests share one cache lineage instead of colliding with another
     /// process's.
     cache_key: String,
 }
 
+// The clients guard their own shared state, so a caught panic leaves none torn.
+impl RefUnwindSafe for Pool {}
+
 impl Pool {
-    /// Build the process engine and prime pricing.
-    pub fn new() -> Arc<Self> {
+    /// Build the process engine and set the price catalog loading.
+    pub(super) fn new() -> Arc<Self> {
         let pool = Self::over(super::tls::client());
-        // Up front, so the first usage lookup never pays the fetch.
-        pool.block_on(super::pricing::ensure_loaded());
+        pool.runtime.spawn(super::pricing::ensure_loaded());
         Arc::new(pool)
+    }
+
+    /// Wait for the price catalog, which also says what each model admits. Never
+    /// from within a runtime.
+    pub fn await_pricing(&self) {
+        self.block_on(super::pricing::ensure_loaded());
     }
 
     pub(super) fn over(http: reqwest::Client) -> Self {
@@ -28,10 +40,11 @@ impl Pool {
                 .enable_all()
                 .build()
                 .expect("build tokio multi-thread runtime"),
-            client: genai::Client::builder()
-                .with_reqwest(http)
+            chat: genai::Client::builder()
+                .with_reqwest(http.clone())
                 .build()
                 .expect("with_reqwest supplies the client, so build() cannot fail"),
+            http,
             cache_key: format!("exarch-{}", std::process::id()),
         }
     }
@@ -40,8 +53,12 @@ impl Pool {
         self.runtime.block_on(future)
     }
 
-    pub(super) fn client(&self) -> &genai::Client {
-        &self.client
+    pub(super) fn http(&self) -> &reqwest::Client {
+        &self.http
+    }
+
+    pub(super) fn chat(&self) -> &genai::Client {
+        &self.chat
     }
 
     pub(super) fn cache_key(&self) -> &str {

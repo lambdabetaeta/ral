@@ -176,7 +176,13 @@ fn release(state: &SignIn, cancel: &Arc<AtomicBool>) {
 }
 
 pub(crate) fn refresh_menu_now(app: &AppHandle, holdings: &Holdings) {
-    let Holdings { store, catalog, .. } = holdings;
+    let Holdings {
+        engine,
+        store,
+        catalog,
+    } = holdings;
+    // The menu says which models reason.
+    engine.await_pricing();
     let menu = crate::assistant::menu::refresh_menu(store, catalog);
     let _ = app.emit(crate::seam::ipc::MODELS_REFRESHED, menu);
 }

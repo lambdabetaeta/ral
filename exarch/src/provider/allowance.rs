@@ -7,10 +7,10 @@
 mod meters;
 
 use crate::clock::{self, hms};
-use crate::provider::Admission;
 use crate::provider::credential::Credential;
 use crate::provider::identity::{Account, AccountId, Meter, label};
 use crate::provider::listing::Fetches;
+use crate::provider::{Admission, Pool};
 use jiff::Timestamp;
 use ral_core::text::plural;
 use std::collections::BTreeMap;
@@ -259,14 +259,15 @@ pub enum Reading {
 /// # Errors
 /// A sentence saying what went wrong; the caller says for whom.
 pub(crate) fn read(
+    engine: &Pool,
     meter: Meter,
     credential: &Credential,
     admit: &Admission,
 ) -> Result<Vec<Allowance>, String> {
     match meter {
         Meter::Unpublished => Ok(Vec::new()),
-        Meter::Codex => meters::codex::read(credential, admit),
-        Meter::OpenRouterBudget => meters::openrouter::read(credential, admit),
+        Meter::Codex => meters::codex::read(engine, credential, admit),
+        Meter::OpenRouterBudget => meters::openrouter::read(engine, credential, admit),
     }
 }
 

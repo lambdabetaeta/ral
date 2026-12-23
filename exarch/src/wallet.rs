@@ -188,7 +188,8 @@ mod tests {
             let add = |holdings: &Holdings, name| {
                 wallet.add_endpoint(holdings, name, "http://localhost/v1/", "completions", None)
             };
-            let [one, other] = [(); 2].map(|()| Holdings::new(CredentialStore::default(), app));
+            let [one, other] =
+                [(); 2].map(|()| Holdings::offline_for_test(CredentialStore::default()));
             add(&one, "first").unwrap();
             add(&other, "second").unwrap();
             let refusal = add(&other, "first").unwrap_err();

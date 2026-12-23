@@ -121,22 +121,10 @@ static CATALOG: OnceCell<Snapshot> = OnceCell::const_new();
 /// A failed fetch caches an *empty* snapshot rather than retrying, so every
 /// lookup stays `None` for the life of the process: `Usage::parts` prints `—`
 /// for cost and the status line drops its ctx segment.
-pub async fn ensure_loaded() {
+pub(super) async fn ensure_loaded() {
     CATALOG
         .get_or_init(|| async { fetch().await.unwrap_or_default() })
         .await;
-}
-
-/// [`ensure_loaded`] for a caller with no async runtime of its own.
-///
-/// A throwaway current-thread one, on the same reasoning as
-/// [`super::models::blocking_runtime`]'s callers. Best effort: a runtime
-/// that fails to build just leaves the catalog unloaded, which every reader
-/// here already treats as a miss.
-pub fn ensure_loaded_blocking() {
-    if let Ok(runtime) = super::models::blocking_runtime("pricing") {
-        runtime.block_on(ensure_loaded());
-    }
 }
 
 /// Catalog pricing for `model`, `None` before [`ensure_loaded`] finishes or on

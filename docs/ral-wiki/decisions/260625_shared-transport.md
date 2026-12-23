@@ -1,6 +1,6 @@
 ---
 status: active
-verified_at_commit: 139a3fa9b
+verified_at_commit: 4069a948e
 verified_at_date: 2026-12-23
 anchors: [Pool, Bureau, Provider, Backend, Credential::auth_data]
 ---
@@ -15,8 +15,9 @@ Agents run on their own threads and may each use a different account and model. 
 
 ## Decision
 
-- `Pool` (`exarch/src/provider/transport.rs`) owns the multi-thread tokio runtime, one genai client bound to nothing, and the process's prompt-cache key. It is built once per process and primes the pricing catalog.
+- `Pool` (`exarch/src/provider/transport.rs`) owns the multi-thread tokio runtime, one HTTP client, a genai client over it that is bound to nothing, and the process's prompt-cache key. It is built once per process, is part of its `Holdings`, and sets the price catalog loading; whoever needs the prices waits for them (`Pool::await_pricing`).
 - **Each attempt builds a whole `genai::ServiceTarget`**: the address of the account's service, the authentication its credential gives at that moment, and the adapter and model. genai uses a whole target as it is, so it never looks for a key in the environment, falls back to an address of its own, or guesses an adapter from a model's name.
+- Listings, a router's upstreams and the meters are asked for on the same runtime and client. Only sign-ins and the price catalog keep clients of their own, neither being asked under an account.
 - Every service states its address, so no other place spells one and a declared endpoint is reached exactly as a built-in one is.
 - A `Provider` is a backend, an account and an immutable `Selected` stamp. Its `Backend::Live` holds the `Arc<Pool>`; `Backend::Scripted` holds a canned script and no runtime, so agent-loop tests never dial out.
 - `Bureau` is the sole mint of a live `Provider`. A switch of model or account is a re-selection over the same pool, and a fork shares its parent's.
@@ -29,9 +30,9 @@ Agents run on their own threads and may each use a different account and model. 
 
 ## Consequences
 
-- One runtime for the process; `/model` and divergent per-agent models cost one selection each.
+- One runtime for the process, the desktop's conversations included; `/model` and divergent per-agent models cost one selection each.
 - A refreshed sign-in, or a changed address, is on the next request with nothing to rebuild.
 
 ## Where
 
-`Pool` in `exarch/src/provider/transport.rs`; the target in `Provider::complete`, `exarch/src/provider/stream.rs`; `Credential::{prepare, auth_data}` in `exarch/src/provider/credential.rs`; `Bureau::build` in `exarch/src/provider/bureau.rs`; `Provider` and `Backend` in `exarch/src/provider.rs`. Map: [[map/exarch/provider|provider]]; design: [[design/providers|providers]].
+`Pool` in `exarch/src/provider/transport.rs`; the target in `Provider::complete`, `exarch/src/provider/stream.rs`; `Credential::{prepare, auth_data}` in `exarch/src/provider/credential.rs`; `Holdings` and `Bureau::build` in `exarch/src/provider/bureau.rs`; `Provider` and `Backend` in `exarch/src/provider.rs`. Map: [[map/exarch/provider|provider]]; design: [[design/providers|providers]].

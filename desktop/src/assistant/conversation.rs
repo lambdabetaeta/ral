@@ -15,7 +15,7 @@ use crate::wire::{
 };
 use exarch::host::{Admission, HELPER_IDLE, Hold, Host, LaunchConfig, LaunchEngine};
 use exarch::port::{BusReceiver, Port};
-use exarch::provider::{self, Bureau, Holdings, Pool};
+use exarch::provider::{self, Bureau, Holdings};
 use exarch::record::AgentId;
 use exarch::vm::{Folder, Guest};
 use ral_core::carrier::Disconnect;
@@ -179,16 +179,10 @@ impl Conversation {
         let policy = (product.net_policy)(&options)?;
         let Selected {
             account,
-            label,
             model,
             effort,
         } = select_account(&holdings.store, choice, product)?;
-        let announced_account = account.id.to_string();
-        let announced_model = model.clone();
-        let tuning = provider::Tuning::for_model(effort.as_deref(), &model)?;
-        let announced_effort = provider::effort_label(&tuning.effort)
-            .expect("Tuning::for_model yields only efforts the ladder names")
-            .to_string();
+        let tuning = provider::Tuning::at(effort.as_deref())?;
 
         let run_dir = product
             .app
@@ -218,11 +212,7 @@ impl Conversation {
             })
             .collect();
 
-        // The provider pool is per-conversation; holdings are shared.
-        let bureau = Arc::new(Bureau::Live {
-            engine: Pool::new(),
-            holdings: holdings.clone(),
-        });
+        let bureau = Arc::new(Bureau::Live(holdings.clone()));
         let provider = bureau.build(
             &provider::Choice {
                 account,
@@ -233,6 +223,7 @@ impl Conversation {
             None,
             &provider::unrecorded(),
         )?;
+        let opening = Opening::from(provider.selected());
 
         let config = LaunchConfig {
             run_dir,
@@ -317,12 +308,7 @@ impl Conversation {
                 stop: stop.clone(),
                 ended: None,
             },
-            Opening {
-                account: announced_account,
-                label,
-                model: announced_model,
-                effort: announced_effort,
-            },
+            opening,
         ))
     }
 

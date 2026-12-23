@@ -2,14 +2,14 @@
 
 use crate::provider::allowance::{Allowance, BudgetKind, BudgetReset, Consumption, Scope, Unit};
 use crate::provider::credential::{Credential, Kind};
-use crate::provider::models::blocking_runtime;
-use crate::provider::{Admission, fetch_json};
+use crate::provider::{Admission, Pool, fetch_json};
 use jiff::Timestamp;
 use serde::Deserialize;
 
 const KEY_URL: &str = "https://openrouter.ai/api/v1/key";
 
 pub(in crate::provider::allowance) fn read(
+    engine: &Pool,
     credential: &Credential,
     admit: &Admission,
 ) -> Result<Vec<Allowance>, String> {
@@ -21,10 +21,8 @@ pub(in crate::provider::allowance) fn read(
         );
     };
     let failed = |e| format!("read budget: {e}");
-    let request = crate::provider::tls::client()
-        .get(KEY_URL)
-        .bearer_auth(key.expose());
-    let body: KeyResponse = blocking_runtime("openrouter budget")?
+    let request = engine.http().get(KEY_URL).bearer_auth(key.expose());
+    let body: KeyResponse = engine
         .block_on(fetch_json(request, &[key], admit))
         .map_err(failed)?;
     key_to_allowances(&body).map_err(failed)

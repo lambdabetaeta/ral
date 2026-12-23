@@ -14,7 +14,7 @@
 
 use crate::provider::credential::{Credential, Kind, NO_AUTH_PLACEHOLDER, Secret};
 use crate::provider::identity::{self, Account, Login};
-use crate::provider::{Admission, fetch_json, oauth, tls};
+use crate::provider::{Admission, Pool, fetch_json, oauth};
 use native::Native;
 use ral_core::own::OwnDir;
 use ral_core::path::{Visibility, XdgKind};
@@ -112,18 +112,9 @@ pub trait ModelSource {
     ) -> Result<Vec<ProviderEndpoint>, String>;
 }
 
-/// The live source: each account is asked under its own credential.
-pub struct LiveSource;
-
-/// A runtime for one blocking listing call — listing happens a handful of
-/// times a session, so a runtime per call beats holding one open. `what` names
-/// the caller in the build-failure message.
-pub(super) fn blocking_runtime(what: &str) -> Result<tokio::runtime::Runtime, String> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("build {what} runtime: {e}"))
-}
+/// The live source: each account is asked under its own credential, on the
+/// process's engine. Never ask it from within a runtime.
+pub struct LiveSource(pub(super) Arc<Pool>);
 
 impl ModelSource for LiveSource {
     fn list(
@@ -132,9 +123,8 @@ impl ModelSource for LiveSource {
         credential: &Credential,
         admit: &Admission,
     ) -> Result<Vec<Listed>, String> {
-        // Not kept: a pooled connection dies with the runtime that drives it.
-        let http = &tls::client();
-        blocking_runtime("listing")?.block_on(async {
+        let http = self.0.http();
+        self.0.block_on(async {
             match &credential.kind {
                 Kind::Key(key) => list_keyed(http, account, key, admit).await,
                 Kind::Keyless => {
@@ -157,11 +147,12 @@ impl ModelSource for LiveSource {
             Kind::Key(key) => Some(key),
             Kind::SignIn(_) | Kind::Keyless => None,
         });
-        let mut request = tls::client().get(&url);
+        let mut request = self.0.http().get(&url);
         if let Some(key) = key {
             request = request.bearer_auth(key.expose());
         }
-        let body: EndpointsResponse = blocking_runtime("endpoints")?
+        let body: EndpointsResponse = self
+            .0
             .block_on(fetch_json(request, key.as_slice(), admit))
             .map_err(|e| format!("list providers for {model}: {e}"))?;
         Ok(body

@@ -1,13 +1,11 @@
 //! One owner for provider construction.
 //!
-//! A live [`Provider`] runs over a [`Pool`] and an application's [`Holdings`],
-//! and hands out neither, so every front-end wanting a second selection has had
-//! to hold them as unrelated locals. The bureau is those named once, and the
-//! only place a live [`Provider`] is minted.
+//! A live [`Provider`] runs over an application's [`Holdings`]. The bureau is
+//! the only place one is minted.
 //!
-//! Two arms, mirroring [`Provider`]'s own backends: [`Pool::new`] primes the
-//! pricing catalog over the network, so a test holds [`Bureau::Scripted`],
-//! which mints each provider from its next script.
+//! Two arms, mirroring [`Provider`]'s own backends: live holdings go to the
+//! network, so a test holds [`Bureau::Scripted`], which mints each provider
+//! from its next script.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -27,10 +25,10 @@ use super::{
 };
 use crate::app::App;
 
-/// The credentials and model catalog an application shares.
+/// The engine, credentials and model catalog an application shares.
 ///
 /// Exarch builds one bureau over its own; synod keeps them as
-/// application-wide state and mints an engine per conversation.
+/// application-wide state and builds a bureau per conversation.
 ///
 /// Lock discipline: the store is locked briefly, never across a network call, a
 /// vault call, a picker frame, or a machine boot. Under its lock only an
@@ -41,6 +39,7 @@ use crate::app::App;
 /// provider.
 #[derive(Clone)]
 pub struct Holdings {
+    pub engine: Arc<Pool>,
     pub store: Arc<Mutex<CredentialStore>>,
     pub catalog: Arc<ModelCatalog<LiveSource>>,
 }
@@ -48,8 +47,23 @@ pub struct Holdings {
 impl Holdings {
     /// Holdings over `store`, with a catalog cached under `app`'s directories.
     pub fn new(store: CredentialStore, app: App) -> Self {
-        let catalog = ModelCatalog::new(LiveSource, app, &store.available());
+        let engine = Pool::new();
+        let source = LiveSource(Arc::clone(&engine));
+        let catalog = ModelCatalog::new(source, app, &store.available());
         Self {
+            engine,
+            store: Arc::new(Mutex::new(store)),
+            catalog: Arc::new(catalog),
+        }
+    }
+
+    /// Holdings over `store` that keep nothing on disk and fetch no prices.
+    #[cfg(test)]
+    pub(crate) fn offline_for_test(store: CredentialStore) -> Self {
+        let engine = Arc::new(Pool::over(crate::provider::fixture::client()));
+        let catalog = ModelCatalog::memo_only(LiveSource(Arc::clone(&engine)));
+        Self {
+            engine,
             store: Arc::new(Mutex::new(store)),
             catalog: Arc::new(catalog),
         }
@@ -106,12 +120,8 @@ impl Pick {
 
 /// Where a session's providers come from.
 pub enum Bureau {
-    /// A live session: the engine its requests run on, over the application's
-    /// shared holdings.
-    Live {
-        engine: Arc<Pool>,
-        holdings: Holdings,
-    },
+    /// A live session, over the application's shared holdings.
+    Live(Holdings),
     /// A scripted session: each mint takes the next script, and none is left
     /// unless given.
     Scripted(Mutex<VecDeque<Script>>),
@@ -246,24 +256,10 @@ impl Bureau {
         Self::Scripted(Mutex::new(scripts.into_iter().collect()))
     }
 
-    /// A live bureau over `store`, on an engine that primed nothing.
-    #[cfg(test)]
-    pub(crate) fn offline_for_test(store: CredentialStore) -> Self {
-        let engine = Arc::new(Pool::over(crate::provider::fixture::client()));
-        let catalog = ModelCatalog::memo_only(LiveSource);
-        Self::Live {
-            engine,
-            holdings: Holdings {
-                store: Arc::new(Mutex::new(store)),
-                catalog: Arc::new(catalog),
-            },
-        }
-    }
-
     /// Every account this session can authenticate as.
     pub fn available(&self) -> Vec<Account> {
         match self {
-            Self::Live { holdings, .. } => holdings.store.lock_ignore_poison().available(),
+            Self::Live(holdings) => holdings.store.lock_ignore_poison().available(),
             Self::Scripted(_) => Vec::new(),
         }
     }
@@ -289,8 +285,8 @@ impl Bureau {
             model,
             via,
         } = choice;
-        let (engine, holdings) = match self {
-            Self::Live { engine, holdings } => (engine, holdings),
+        let holdings = match self {
+            Self::Live(holdings) => holdings,
             Self::Scripted(scripts) => {
                 let script = next_script(scripts, model)?;
                 let label = identity::label(account, &[]);
@@ -311,6 +307,8 @@ impl Bureau {
             .catalog
             .listing(account, Ask::Naming(model), admit)
             .map_err(|why| format!("{label} could not list its models: {why}"))?;
+        // For the window and the mask.
+        holdings.engine.await_pricing();
         let listed = window_of(&listing, model, &label, pricing::context_window)?;
         let context_window = match via {
             None => listed,
@@ -321,7 +319,7 @@ impl Bureau {
         let caps = pricing::caps_or_default(model);
         let selected = selection(choice, label, context_window, &caps, tuning, max_tokens);
         Ok(Arc::new(Provider {
-            backend: Backend::Live(Arc::clone(engine)),
+            backend: Backend::Live(Arc::clone(&holdings.engine)),
             account: account.clone(),
             selected,
         }))
@@ -335,10 +333,10 @@ impl Bureau {
     /// unknown, is on another service, or has no resolved credential.
     pub(crate) fn reopen(&self, saved: &Selected) -> Result<Arc<Provider>, String> {
         match self {
-            Self::Live { engine, holdings } => {
+            Self::Live(holdings) => {
                 let account = recorded_account(&holdings.store.lock_ignore_poison(), saved)?;
                 Ok(Arc::new(Provider {
-                    backend: Backend::Live(Arc::clone(engine)),
+                    backend: Backend::Live(Arc::clone(&holdings.engine)),
                     account,
                     selected: saved.clone(),
                 }))
@@ -361,7 +359,7 @@ impl Bureau {
         &self,
         login: &oauth::CredentialHandle,
     ) -> Result<(super::AccountId, String), String> {
-        let Self::Live { holdings, .. } = self else {
+        let Self::Live(holdings) = self else {
             return Err("a scripted session keeps no credentials to admit a login into".into());
         };
         super::admit_login(holdings, login)
@@ -371,7 +369,7 @@ impl Bureau {
     /// and keeps no accounts.
     pub fn holdings(&self) -> Option<&Holdings> {
         match self {
-            Self::Live { holdings, .. } => Some(holdings),
+            Self::Live(holdings) => Some(holdings),
             Self::Scripted(_) => None,
         }
     }
@@ -380,12 +378,13 @@ impl Bureau {
     /// is scripted and has no store — the command then says so rather than
     /// drawing an empty card.
     pub fn survey_allowances(&self) -> Option<Survey> {
-        let Self::Live { holdings, .. } = self else {
+        let Self::Live(holdings) = self else {
             return None;
         };
         let accounts = holdings.store.lock_ignore_poison().available();
-        Some(Survey::open(&accounts, |account, credential| {
-            allowance::read(account.service.meter, credential, &unrecorded())
+        let engine = Arc::clone(&holdings.engine);
+        Some(Survey::open(&accounts, move |account, credential| {
+            allowance::read(&engine, account.service.meter, credential, &unrecorded())
         }))
     }
 }
@@ -420,7 +419,7 @@ mod tests {
         store.declare(account.clone());
         account.save("sk-test".into());
         let saved = recorded(&account);
-        let bureau = Bureau::offline_for_test(store);
+        let bureau = Bureau::Live(Holdings::offline_for_test(store));
         let provider = bureau.reopen(&saved).unwrap();
         assert_eq!(provider.selected(), &saved);
         assert_eq!(provider.account(), &account);
@@ -464,7 +463,7 @@ mod tests {
                 &["'openrouter'", "'anthropic'", "restore", "resume"],
             ),
         ] {
-            let why = Bureau::offline_for_test(store)
+            let why = Bureau::Live(Holdings::offline_for_test(store))
                 .reopen(&saved)
                 .err()
                 .unwrap();

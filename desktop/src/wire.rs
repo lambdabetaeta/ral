@@ -15,6 +15,7 @@ use crate::folder::changes::{Change, JobReport};
 use crate::folder::diff::Undiffed;
 use crate::product::{Product, RuntimeMode};
 use exarch::policy::Profile as PolicyProfile;
+use exarch::provider::{self, Selected};
 use vm_manager::{StopEvidence, Withdrawn};
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, TS)]
@@ -126,6 +127,20 @@ pub(crate) struct Opening {
     pub(crate) model: String,
     /// The effort actually in force after capability masking.
     pub(crate) effort: String,
+}
+
+impl From<&Selected> for Opening {
+    fn from(selected: &Selected) -> Self {
+        // Every pick a window makes is `Tuning::at`'s, masked: a ladder rung.
+        let effort = provider::effort_label(&selected.tuning.effort)
+            .expect("Tuning::at yields only efforts the ladder names");
+        Self {
+            account: selected.account.clone(),
+            label: selected.label.clone(),
+            model: selected.model.clone(),
+            effort: effort.to_string(),
+        }
+    }
 }
 
 /// Absent effort keeps the thinking-on default; explicit "auto" sends no reasoning option.

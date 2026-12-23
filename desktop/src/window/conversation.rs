@@ -279,7 +279,7 @@ pub(crate) fn switch_model(
     }
     let holdings = accounts.resolved()?;
     let selected = crate::assistant::accounts::select_account(&holdings.store, choice, *product)?;
-    let tuning = provider::Tuning::for_model(selected.effort.as_deref(), &selected.model)?;
+    let tuning = provider::Tuning::at(selected.effort.as_deref())?;
     let pick = provider::Pick {
         choice: provider::Choice {
             account: selected.account,
@@ -708,17 +708,8 @@ impl Stage for Emitter {
     }
 
     fn model_changed(&self, selected: Selected) {
-        // Every pick this window makes, at `begin` and in `switch_model`, is `Tuning::for_model`'s.
-        let effort = provider::effort_label(&selected.tuning.effort)
-            .expect("Tuning::for_model yields only efforts the ladder names")
-            .to_string();
         self.emit(ConversationUpdate::ModelChanged {
-            opening: Opening {
-                account: selected.account,
-                label: selected.label,
-                model: selected.model,
-                effort,
-            },
+            opening: Opening::from(&selected),
         });
     }
 }

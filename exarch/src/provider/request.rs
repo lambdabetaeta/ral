@@ -1,7 +1,7 @@
 //! Provider-independent request shaping.
 
 use super::identity::is_claude;
-use super::pricing::{self, ModelCaps, Param};
+use super::pricing::{ModelCaps, Param};
 use super::tls::{STREAM_HEADER_TIMEOUT, STREAM_READ_TIMEOUT};
 use super::{Selected, Toolset};
 use genai::chat::{ChatMessage, ChatOptions, ReasoningEffort};
@@ -37,7 +37,7 @@ impl Tuning {
     }
 
     /// Masked to what `caps` admits; an empty `ModelCaps` admits everything.
-    pub fn masked(self, caps: &ModelCaps) -> Self {
+    pub(super) fn masked(self, caps: &ModelCaps) -> Self {
         Self {
             effort: self.effort.filter(|_| caps.supports(Param::Reasoning)),
             temperature: self
@@ -47,20 +47,16 @@ impl Tuning {
         }
     }
 
-    /// Resolve effort and mask it to the model's catalog capabilities.
+    /// [`Self::initial`], at the rung `effort` names if it names one.
     ///
     /// # Errors
     /// Returns `Err` if `effort` names no rung on [`EFFORT_LADDER`].
-    pub fn for_model(effort: Option<&str>, model: &str) -> Result<Self, String> {
-        let tuning = match effort {
-            None => Self::initial(),
-            Some(label) => Self {
-                effort: effort_by_label(label)?,
-                ..Self::default()
-            },
-        };
-        pricing::ensure_loaded_blocking();
-        Ok(tuning.masked(&pricing::caps_or_default(model)))
+    pub fn at(effort: Option<&str>) -> Result<Self, String> {
+        let mut tuning = Self::initial();
+        if let Some(label) = effort {
+            tuning.effort = effort_by_label(label)?;
+        }
+        Ok(tuning)
     }
 }
 
@@ -82,7 +78,7 @@ pub const EFFORT_LADDER: &[(&str, Option<ReasoningEffort>)] = &[
 ];
 
 /// Resolve a ladder label to its effort, strictly — an unrecognised label is a
-/// caller error (a stale menu choice reaching [`Tuning::for_model`]), never
+/// caller error (a stale menu choice reaching [`Tuning::at`]), never
 /// a silent fallback to `auto`.
 ///
 /// # Errors
@@ -193,8 +189,8 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn for_model_auto_is_a_deliberate_none_not_an_absence() {
-        let tuning = Tuning::for_model(Some("auto"), "model-a").unwrap();
+    fn at_auto_is_a_deliberate_none_not_an_absence() {
+        let tuning = Tuning::at(Some("auto")).unwrap();
         assert!(tuning.effort.is_none());
         assert_ne!(tuning, Tuning::initial());
     }

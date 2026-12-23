@@ -37,7 +37,6 @@ pub(crate) fn list(store: &Mutex<CredentialStore>, product: &'static Product) ->
 
 pub(crate) struct Selected {
     pub(crate) account: ProviderAccount,
-    pub(crate) label: String,
     pub(crate) model: String,
     pub(crate) effort: Option<String>,
 }
@@ -77,11 +76,9 @@ pub(crate) fn select_account(
     } = choice;
     let account = resolve_account(&account, &available)
         .ok_or("the chosen account is no longer available on this computer")?;
-    let label = identity::label(&account, &available);
     drop(store);
     Ok(Selected {
         account,
-        label,
         model,
         effort,
     })

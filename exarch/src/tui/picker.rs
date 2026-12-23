@@ -5,8 +5,8 @@
 //! An `OpenRouter` model adds a via row that chooses the upstream serving it;
 //! it is a choice of upstream, not a filter, so it never moves the highlight.
 //! A tuning row the highlighted model's catalog entry positively lacks is
-//! grayed and masked out of the [`Tuning`], but kept for the next model that
-//! admits it.
+//! grayed, and its value kept for the next model that admits it; the selection
+//! built from the pick leaves it out.
 //!
 //! Display and input only: `model_picker.rs` fetches, and feeds results in
 //! through [`Picker::set_models`] and [`Picker::set_endpoints`].
@@ -296,16 +296,6 @@ impl Picker {
         self.caps().supports(param)
     }
 
-    /// The tuning for the highlighted model, masked to what it admits.
-    fn tuning(&self) -> Tuning {
-        Tuning {
-            effort: EFFORT_LADDER[self.effort_idx].1.clone(),
-            temperature: self.temperature,
-            top_p: self.top_p,
-        }
-        .masked(&self.caps())
-    }
-
     /// One key; Enter on a listed row picks it. The driver handles cancel.
     pub fn key(&mut self, code: ratatui::crossterm::event::KeyCode) -> Option<Pick> {
         use ratatui::crossterm::event::KeyCode;
@@ -344,7 +334,11 @@ impl Picker {
                     .active_via()
                     .and_then(|tag| Via::try_from(vec![tag.to_owned()]).ok()),
             },
-            tuning: self.tuning(),
+            tuning: Tuning {
+                effort: EFFORT_LADDER[self.effort_idx].1.clone(),
+                temperature: self.temperature,
+                top_p: self.top_p,
+            },
         })
     }
 

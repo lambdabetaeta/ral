@@ -174,13 +174,16 @@ impl Provider {
                 let attempt_result: Result<StreamEnd, ProviderError> = async {
                     admit(Submission::Model).map_err(ProviderError::Unavailable)?;
                     let (meter, admit) = (service.meter, Arc::clone(admit));
-                    credential.meter(meter, move |held| allowance::read(meter, held, &admit));
+                    let pool = Arc::clone(engine);
+                    credential.meter(meter, move |held| {
+                        allowance::read(&pool, meter, held, &admit)
+                    });
                     let mut response = tokio::select! {
                         biased;
                         () = wait_for_cancel(cancel) => {
                             return Err(ProviderError::Cancelled);
                         }
-                        result = engine.client().exec_chat_stream(
+                        result = engine.chat().exec_chat_stream(
                             target,
                             wire,
                             Some(&options),

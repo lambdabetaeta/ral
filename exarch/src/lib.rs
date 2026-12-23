@@ -52,7 +52,7 @@ use clap::Parser;
 use host::{Host, Stage};
 use provider::models::Ask;
 use provider::state::{Opening, opening};
-use provider::{Bureau, Choice, Holdings, Pool};
+use provider::{Bureau, Choice, Holdings};
 use ral_core::own::OwnDir;
 #[cfg(feature = "vm")]
 use ral_core::path::XdgKind;
@@ -375,10 +375,7 @@ fn prepare_provider(c: &cli::Cli, state_dir: Option<&OwnDir>) -> Result<Prepared
     }
     let holdings = Holdings::new(store, app::EXARCH);
     let saved = state_dir.and_then(provider::state::load);
-    let mut tuning = provider::Tuning::initial();
-    if let Some(rung) = c.effort.as_deref() {
-        tuning.effort = provider::effort_by_label(rung)?;
-    }
+    let tuning = provider::Tuning::at(c.effort.as_deref())?;
     let admit = provider::unrecorded();
     let listing =
         |account: &provider::Account, ask: Ask<'_>| holdings.catalog.listing(account, ask, &admit);
@@ -407,10 +404,7 @@ impl PreparedProvider {
         mode: Frontend,
         max_tokens: Option<u32>,
     ) -> Result<(OpenedProvider, provider::roles::Roles), String> {
-        let bureau = Arc::new(Bureau::Live {
-            engine: Pool::new(),
-            holdings: self.holdings,
-        });
+        let bureau = Arc::new(Bureau::Live(self.holdings));
         let roles = provider::roles::Roles::mint(self.roles, &bureau, &self.tuning, max_tokens)?;
         let (provider, screen) = open(self.opening, &self.tuning, mode, &bureau, max_tokens)?;
         let selection = provider::state::State::of(provider.selected());
@@ -814,6 +808,10 @@ fn open(
                 "{}: pass --model NAME for a headless run",
                 why.as_deref().unwrap_or("no model chosen")
             ));
+        }
+        // The picker says what each model admits.
+        if let Some(holdings) = bureau.holdings() {
+            holdings.engine.await_pricing();
         }
         let mut screen = tui::TerminalGuard::picker()
             .map_err(|e| format!("could not open model picker: {e}"))?;
