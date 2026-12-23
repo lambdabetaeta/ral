@@ -22,7 +22,6 @@ fn actor_body(fleet: &Fleet, actor: &AgentAddress) -> crate::agent::Body {
         nursery: Nursery::default(),
         reply: None,
         failures: Vec::new(),
-        pins: BTreeMap::default(),
         schedules: crate::schedule::ScheduleRegistry::new(),
         gauges: Gauges::default(),
         nudges: crate::agent::nudge::Nudges::new(true),

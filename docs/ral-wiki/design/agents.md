@@ -13,7 +13,7 @@
 
 - Each agent's durable state is a projection of the run record. Participants in one act share one decision, so a surviving prefix cannot separate a report from its parent notice or an epoch from the descendants it supersedes ([[internals/session-record|session record]]).
 - A fresh engine takes the current launch ceiling met with the sealed narrowings recorded at birth. Replacement preserves the conversation; an epoch discards the old helpers, and `/clear` also withdraws the old context. `/new` and `/branch` start independent human roots under the launch ceiling; only `/branch` inherits conversation, not shell state ([[invariants/a-grant-is-decoded-where-it-lands|grants are decoded where they land]]).
-- Restart reconstructs durable facts, not executions. Each open helper is reopened or else closed. Bindings, workers, pins and a staged reply are not restored. Reconciling recorded input brings it into context without deciding to act on it; a new submission, an explicit `--continue`, or later live input is a separate choice ([[internals/resume|resume]]).
+- Restart reconstructs durable facts, not executions. Each open helper is reopened or else closed. Mail, schedules, pins and the model are restored; bindings, workers and a staged reply are not. Reconciling recorded input brings it into context without deciding to act on it; a new submission, an explicit `--continue`, or later live input is a separate choice ([[internals/resume|resume]]).
 
 ## Launched, not called
 

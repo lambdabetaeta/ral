@@ -733,6 +733,7 @@ impl Stepped {
         let (node, state) = self.touch(pre, agent)?;
         state.mail.close(pre.number, why);
         state.schedules.clear();
+        state.pins.clear();
         node.end = End::Closed(pre.number);
         node.epoch = pre.number;
         Ok(())
@@ -997,6 +998,7 @@ impl Stepped {
                 let (node, state) = self.touch(pre, *owner)?;
                 node.epoch = pre.number;
                 state.schedules.clear();
+                state.pins.clear();
                 state.mail.clear_epoch(*command, withdrawn).map_err(|why| {
                     pre.refuse(format!("clear: field `withdrawn`: agent {owner}: {why}"))
                 })

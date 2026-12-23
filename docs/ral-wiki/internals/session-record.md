@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 6e48647c8
-verified_at_date: 2026-12-22
+verified_at_commit: b25c844d9
+verified_at_date: 2026-12-23
 anchors: [Run, Run::certify, Log::append, Line, Decision, Line::apply, Line::project, Forest, Emitter::attach, Emitter::with_admission, Reader::since, Reader::snapshot]
 ---
 
@@ -17,11 +17,11 @@ A *line* is one of two things:
 
 Its *projection* is a function of the line alone: the rows each agent's readers see, in physical order. `Seq` names the line and a slot in that projection; a `Locus` adds the line's byte range and sum. Rows the folds can derive are not spelled out: a close, clear or opening writes no job settlement, unscheduling or descendant status.
 
-`Control` rows determine mail, schedules, model and lineage; `Transcript` rows determine model context. `Display` supplies presentation and `Forensic` supplies observations such as errors, usage and engine events. Neither of the last two supplies authority for a decision.
+`Control` rows determine mail, schedules, pins, model and lineage; `Transcript` rows determine model context. `Display` supplies presentation and `Forensic` supplies observations such as errors, usage and engine events. Neither of the last two supplies authority for a decision.
 
 ## The log and its lock
 
-- The log is a plain value: the written cursor, the forest, every agent's control state, and the file. The forest records each lineage, human root, current epoch, last line that touched it, last line that gave it a slice and any close, and allocates identities even when births leave gaps.
+- The log is a plain value: the written cursor, the forest, every agent's control state (mail, schedules, [[design/pins|pins]] and model), and the file. The forest records each lineage, human root, current epoch, last line that touched it, last line that gave it a slice and any close, and allocates identities even when births leave gaps.
 - One lock holds the log, the volatile desk of every living agent, and the volatile marks: cut roots, attachments, the certified cursor, the hold and the run's end. The file never states them ([[invariants/one-lock-surrounds-the-run|one lock surrounds the run]]).
 - `Log::append` applies the line to the folds, encodes it, checks its transcript rows against the writer's context, writes, then installs the folds and the context. A refusal at any step before the write changes nothing. Live decisions take their fields from the builders that recovery's planner also uses. The builders hold the policy and `apply` only the laws the folds and readers rely on, so an older line stays readable after a choice changes ([[invariants/a-line-is-a-checked-decision-or-local-batch|a line is checked]]).
 - A failed run returns its failure. A line naming a closed or cut agent returns `Ended` and cuts nothing, since a thread may still write before its scope is cancelled. A refused line is an authorship bug and cuts the human-root trees it names. A failed write, sync or interrupted-call evidence read latches the run's failure and cuts the run, as does a panic under the lock ([[internals/cancellation|cancellation]]). The latch is set under the run lock and checked before every append, so no line follows a partial one.

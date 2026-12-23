@@ -1,6 +1,8 @@
 //! The pins family, and the surfaces it records beside.
 
 use super::*;
+use crate::agent::testkit;
+use crate::record::Control;
 
 fn pin_card(text: &str) -> Card {
     Card(vec![crate::card::Mark::Text {
@@ -49,12 +51,12 @@ fn pin_set_and_clear_round_trip_through_the_enquiries() {
             panic!("only set and clear should append, one line each");
         };
         assert!(matches!(set.values().as_slice(), [
-            Record::Forensic(Forensic::Pin { key }),
+            Record::Control(Control::Pinned { key, card: Some(_) }),
             Record::Display(Display::HarnessCall { verb, failed: false, .. }),
             Record::Forensic(Forensic::HarnessResult { .. }),
         ] if key == "tasks" && *verb == EnquiryAction::Pin));
         assert!(matches!(clear.values().as_slice(), [
-            Record::Forensic(Forensic::Unpin { key }),
+            Record::Control(Control::Pinned { key, card: None }),
             Record::Display(Display::HarnessCall { verb, failed: false, .. }),
             Record::Forensic(Forensic::HarnessResult { .. }),
         ] if key == "tasks" && *verb == EnquiryAction::Unpin));
@@ -82,7 +84,7 @@ fn a_failed_append_stages_nothing() {
             let error = enquiries.ask(request).unwrap_err();
             assert_eq!(error.reason, recording_failure(enquiries));
             let recorder = enquiries.body.log.seam();
-            assert!(!enquiries.body.pins.contains_key("draft"));
+            assert_eq!(testkit::pins_of(mailbox.address()), [""; 0]);
             assert!(enquiries.body.reply.is_none());
             assert!(enquiries.audit().is_none());
             assert_eq!(dir.read(crate::record::RECORD).unwrap(), before);
@@ -92,7 +94,7 @@ fn a_failed_append_stages_nothing() {
 }
 
 /// Every surface class records its row in the order it came, an unknown one
-/// as a note. A pin also publishes the register's live copy.
+/// as a note.
 #[test]
 fn live_surfaces_record_their_seam_twins() {
     use crate::card::testkit::card_value;
@@ -135,7 +137,6 @@ fn live_surfaces_record_their_seam_twins() {
         d.ask(pin_clear_req("tasks")).unwrap();
 
         let mut facts = Vec::new();
-        let mut transients = Vec::new();
         for signal in feed.rx().drain_pending() {
             match signal {
                 Signal::Commit(commits) => facts.extend(
@@ -144,8 +145,7 @@ fn live_surfaces_record_their_seam_twins() {
                         .flat_map(crate::record::Commit::into_records)
                         .map(crate::record::Recorded::into_value),
                 ),
-                Signal::Transient(_, t) => transients.push(t),
-                Signal::Born(..) => {}
+                Signal::Transient(..) | Signal::Born(..) => {}
             }
         }
         assert!(
@@ -156,19 +156,15 @@ fn live_surfaces_record_their_seam_twins() {
                 Record::Forensic(Forensic::Reap { cause, .. }),
                 Record::Forensic(Forensic::Prune { names, idle_calls }),
                 Record::Forensic(Forensic::SystemNote { text }),
-                Record::Forensic(Forensic::Pin { key: pinned }),
+                Record::Control(Control::Pinned { key: pinned, card: Some(_) }),
                 Record::Display(Display::HarnessCall { .. }),
                 Record::Forensic(Forensic::HarnessResult { .. }),
-                Record::Forensic(Forensic::Unpin { key: unpinned }),
+                Record::Control(Control::Pinned { key: unpinned, card: None }),
                 Record::Display(Display::HarnessCall { .. }),
                 Record::Forensic(Forensic::HarnessResult { .. }),
             ] if cause == "retention" && names == &["x"] && idle_calls == &[256]
                 && text.contains("no rendering") && pinned == "tasks" && unpinned == "tasks"),
             "{facts:?}"
         );
-        assert!(matches!(transients.as_slice(), [
-                Transient::Pin { key: pinned, .. },
-                Transient::Unpin { key: unpinned },
-            ] if pinned == "tasks" && unpinned == "tasks"));
     });
 }

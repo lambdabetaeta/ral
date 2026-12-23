@@ -116,6 +116,7 @@ impl Mail {
             LocalControl::Scheduled { .. }
             | LocalControl::Unscheduled { .. }
             | LocalControl::ModelChanged { .. }
+            | LocalControl::Pinned { .. }
             | LocalControl::WindowNarrowed { .. } => {}
         }
         Ok(())

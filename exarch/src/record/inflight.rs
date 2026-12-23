@@ -183,7 +183,9 @@ pub(crate) fn act_line(
     let what = match act {
         EnquiryAction::Spawn => "started agent",
         EnquiryAction::New | EnquiryAction::Branch => "opened agent",
-        EnquiryAction::Stop => "requested a stop for agent",
+        EnquiryAction::Stop => {
+            return format!("requested a stop for agent{}{ephemeral}", named(subject));
+        }
         EnquiryAction::Dismiss => "dismissed agent",
         EnquiryAction::Message => "posted a message for agent",
         EnquiryAction::Schedule => "armed the wakeup",
@@ -195,15 +197,7 @@ pub(crate) fn act_line(
     };
     let subject = named(subject);
     let agent = born.map_or_else(String::new, |id| format!(" (agent {id})"));
-    let suffix = if matches!(
-        act,
-        EnquiryAction::Stop | EnquiryAction::Pin | EnquiryAction::Unpin
-    ) {
-        ephemeral
-    } else {
-        ""
-    };
-    format!("{what}{subject}{agent}{suffix}")
+    format!("{what}{subject}{agent}")
 }
 
 fn named(subject: Option<&str>) -> String {

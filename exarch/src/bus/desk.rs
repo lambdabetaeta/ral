@@ -3,7 +3,9 @@
 use super::mailbox::{AgentIdentity, Extra, RebindRequest, waiting};
 use super::post::{ScheduleId, Source};
 use crate::provider::Selected;
-use crate::record::{AgentId, ControlState, Log, Mail, Model, Node, PostId, Schedules, Status};
+use crate::record::{
+    AgentId, ControlState, Log, Mail, Model, Node, Pins, PostId, Schedules, Status,
+};
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, ScopeNode};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -95,6 +97,9 @@ impl<'a> View<'a> {
     }
     pub(crate) fn schedules(&self) -> &'a Schedules {
         self.control.schedules()
+    }
+    pub(crate) fn pins(&self) -> &'a Pins {
+        self.control.pins()
     }
     pub(crate) fn model(&self) -> &'a Model {
         self.control.model()

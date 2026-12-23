@@ -12,8 +12,8 @@ use crate::clock;
 use crate::failure::ScheduleFailure;
 use crate::provider::{Limit, ProviderError, Recovery};
 use crate::record::{
-    AgentState, Cause, Forensic, LocalTranscript, QuiesceReason, ScheduleOrigin, Status, Transient,
-    Unavailable, Voice,
+    AgentState, Cause, Forensic, LocalTranscript, Pins, QuiesceReason, ScheduleOrigin, Status,
+    Transient, Unavailable, Voice,
 };
 use crate::schedule::{RESUME_LABEL, Trigger};
 use ral_core::process::Scope;
@@ -194,14 +194,17 @@ impl Agent {
                 return final_outcome;
             }
             let returns = self.address().who().returns();
-            let Ok((must_reply, schedules, waits, has_input)) = self.address().inspect(|view| {
-                (
-                    view.owes(),
-                    returns && !view.schedules().is_empty(),
-                    view.waits(),
-                    view.has_input(),
-                )
-            }) else {
+            let Ok((must_reply, schedules, waits, has_input, pinned)) =
+                self.address().inspect(|view| {
+                    (
+                        view.owes(),
+                        returns && !view.schedules().is_empty(),
+                        view.waits(),
+                        view.has_input(),
+                        pinned_digest(view.pins()),
+                    )
+                })
+            else {
                 return final_outcome;
             };
             if exchange.is_cancelled() || has_input {
@@ -213,7 +216,7 @@ impl Agent {
                 .is_none_or(|workers| workers.is_empty());
             let facts = nudge::Facts {
                 must_reply,
-                pinned: self.pinned_digest(),
+                pinned,
                 quiet: workers_idle && !waits && !schedules,
             };
             let body = &mut self.body;
@@ -260,16 +263,6 @@ impl Agent {
                 Status::Failed(last.map_or(Cause::NoReply, AgentOutcome::reason))
             });
         }
-    }
-
-    fn pinned_digest(&self) -> Option<String> {
-        let lines: Vec<_> = self
-            .body
-            .pins
-            .values()
-            .map(crate::card::summary_line)
-            .collect();
-        (!lines.is_empty()).then(|| lines.join("; "))
     }
 
     fn record_failure(&mut self, error: &ProviderError) -> Result<(), Unavailable> {
@@ -337,6 +330,11 @@ impl Agent {
         }
         Ok(())
     }
+}
+
+fn pinned_digest(pins: &Pins) -> Option<String> {
+    let lines: Vec<_> = (pins.values().map(|card| crate::card::summary_line(card))).collect();
+    (!lines.is_empty()).then(|| lines.join("; "))
 }
 
 fn unrecorded(failure: &Unavailable) -> AgentOutcome {

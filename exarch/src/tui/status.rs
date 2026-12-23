@@ -35,6 +35,7 @@ impl StateSpan {
         }
     }
 
+    /// Re-entering the state already held keeps its clock.
     pub(super) fn enter(&mut self, next: AgentState) {
         if let Self::Active { state, .. } = self
             && *state != next

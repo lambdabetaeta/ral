@@ -23,7 +23,7 @@ fn tally(hunks: &[Hunk]) -> (u32, u32) {
 ///
 /// `old` and `new` are the 1-indexed lines of the first row before and after
 /// the edit; the gutter walks a counter from each.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hunk {
     pub old: u32,
@@ -33,7 +33,7 @@ pub struct Hunk {
 
 /// One run of a row's text, `emph` when it is the part that changed against
 /// the row's paired line — `similar`'s intra-line word diff.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Seg {
     pub emph: bool,
@@ -52,7 +52,7 @@ impl Seg {
 
 /// One row of a [`Hunk`]'s unified list, carrying its text as a run of
 /// [`Seg`]ments.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Row {
     pub tag: Tag,
@@ -77,7 +77,7 @@ impl Row {
 
 /// A line diff cut at the source: hunks with two lines of context, keeping
 /// at most [`KEPT_ROWS`] rows, and every changed line counted, kept or not.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Diff {
     pub hunks: Vec<Hunk>,

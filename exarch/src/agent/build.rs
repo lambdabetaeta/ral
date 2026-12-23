@@ -25,7 +25,6 @@ use ral_core::own::OwnDir;
 use ral_core::path::{CwdPath, EnginePath, GuestPath};
 use ral_core::protocol::{Attach, EngineSpec, FreshSession, RecordedGrants};
 use std::{
-    collections::BTreeMap,
     io,
     sync::{Arc, Mutex, mpsc::SyncSender},
     time::Duration,
@@ -280,7 +279,6 @@ impl PreparedAgent {
                 nursery: Nursery::default(),
                 reply: None,
                 failures: Vec::new(),
-                pins: BTreeMap::default(),
                 schedules: crate::schedule::ScheduleRegistry::new(),
                 gauges: gauge::Gauges::default(),
                 nudges: nudge::Nudges::new(!fleet.launch.policy.tools.is_empty()),

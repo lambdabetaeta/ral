@@ -207,7 +207,7 @@ fn evidence_uses_the_birth_on_its_line_and_ignores_sibling_rows() {
         true,
     );
     assert!(evidence.contains("started agent 'newborn' (agent 23)"));
-    assert!(evidence.contains("set pin 'key' (not restored after restart)"));
+    assert!(evidence.contains("set pin 'key'"));
     assert!(evidence.contains("staged your reply (not restored after restart)"));
     assert!(!evidence.contains("observation") && !evidence.contains("irrelevant"));
 }

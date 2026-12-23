@@ -356,10 +356,7 @@ fn recording_failure_with_independent_root(poison: bool) {
     assert_eq!(died, BTreeSet::from([id, other]));
     assert!(app.tabs.settled());
     for id in [id, other] {
-        assert!(matches!(
-            app.tabs.status(id).unwrap().state,
-            StateSpan::Ended
-        ));
+        assert!(matches!(app.tabs.state(id).unwrap(), StateSpan::Ended));
         assert!(app.tabs.lingering(id));
         assert!(!host.port().is_live(id));
     }
@@ -996,37 +993,31 @@ fn a_dying_tab_admits_no_straggler() {
     app.transient(helper, Transient::State(AgentState::Ready), rx);
     app.transient(helper, Transient::Token("revived".into()), rx);
     assert_eq!(text(&mut app, helper), frozen);
-    let state = &app.tabs.status(helper).unwrap().state;
+    let state = app.tabs.state(helper).unwrap();
     assert!(matches!(state, StateSpan::Ended));
 }
 
-/// A `/clear` starts the mirror over, and the agent's pins and state with it.
+/// A `/clear` starts the mirror over, and the agent's state with it.
 #[test]
-fn a_clear_wipes_the_pins_and_the_state() {
+fn a_clear_wipes_the_state() {
     use crate::record::{NonEmpty, Transcript};
 
     let (mut app, feed, root) = app();
     let rx = feed.rx();
     let standing = |app: &App| {
-        let status = app.tabs.status(root.id()).unwrap();
-        let StateSpan::Active { state, .. } = &status.state else {
+        let StateSpan::Active { state, .. } = app.tabs.state(root.id()).unwrap() else {
             panic!("the root is live")
         };
-        (*state, status.pins().is_empty())
-    };
-    let pin = Transient::Pin {
-        key: "tasks".into(),
-        card: Card(Vec::new()),
+        state
     };
     app.transient(root.id(), Transient::State(AgentState::Evaluating), rx);
-    app.transient(root.id(), pin, rx);
-    assert_eq!(standing(&app), (AgentState::Evaluating, false));
+    assert_eq!(standing(&app), AgentState::Evaluating);
     let rows = NonEmpty {
         first: Record::Control(Control::Cleared),
         rest: vec![Transcript::Cleared.into()],
     };
     app.commit(&Commit::placeholder(root.id(), 0, 1, rows));
-    assert_eq!(standing(&app), (AgentState::Ready, true));
+    assert_eq!(standing(&app), AgentState::Ready);
 }
 
 /// Enter in `/rewind` rewinds the tab the overlay was opened on, whichever

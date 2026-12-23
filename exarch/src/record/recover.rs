@@ -581,8 +581,9 @@ fn opening(
             .map(|(label, schedule)| format!("{label} at {}", timestamp(schedule.next_unix_ms)))
             .collect(),
     );
+    let pins = shown(state.pins().keys().cloned().collect());
     let mut text = format!(
-        "[EXARCH // Resumed at {}; last active at {}.\nSurviving helpers: {helpers}. Armed wakeups: {bookings}.\nShell bindings, cwd, background workers and pins were not restored. $EXARCH_SCRATCH is a fresh directory at the same path. Surviving host processes may still run. Old descriptors still refer to the retired objects, even after sweeping; reopening the path reaches the new directory.]\n",
+        "[EXARCH // Resumed at {}; last active at {}.\nSurviving helpers: {helpers}. Armed wakeups: {bookings}. Pins: {pins}.\nShell bindings, cwd and background workers were not restored. $EXARCH_SCRATCH is a fresh directory at the same path. Surviving host processes may still run. Old descriptors still refer to the retired objects, even after sweeping; reopening the path reaches the new directory.]\n",
         timestamp(now),
         timestamp(replay.head(id).last_activity),
     );

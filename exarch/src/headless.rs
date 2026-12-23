@@ -381,16 +381,13 @@ impl Sink for Headless<'_> {
                     let _ = writeln!(self.err, "{line}");
                 }
             }
-            // A pin overwrites a TUI register; headless has none.  The stream
-            // boundary retires a live edge nothing here holds, and the turn
-            // it closes is counted off `Forensic::TurnStarted` instead.
+            // The stream boundary retires a live edge nothing here holds, and
+            // the turn it closes is counted off `Forensic::TurnStarted` instead.
             Transient::Boundary
             | Transient::ExchangeEnded
             | Transient::Token(_)
             | Transient::Thinking(_)
-            | Transient::State(_)
-            | Transient::Pin { .. }
-            | Transient::Unpin { .. } => {}
+            | Transient::State(_) => {}
         }
     }
 }

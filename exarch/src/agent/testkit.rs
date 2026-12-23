@@ -10,6 +10,7 @@ use crate::bus::{
     AgentAddress, AgentLog, AgentMailbox, Extra, FleetBus, Lease, Name, Next, Signal, Then, Unit,
     joined,
 };
+use crate::card::{Card, Mark};
 use crate::failure::AgentFailure;
 use crate::host::Host;
 use crate::provider::Toolset;
@@ -237,6 +238,25 @@ pub(crate) fn until_died(
             signal => before.push(signal),
         }
     }
+}
+
+/// Pin a card under `key`.
+pub(crate) fn pin(agent: &Agent, key: &str) -> Card {
+    let card = Card(vec![Mark::heading(key)]);
+    let pinned = agent.mailbox.pin(key, Some(card.clone()), Vec::new());
+    pinned.unwrap();
+    card
+}
+
+/// The keys `agent` has pinned.
+pub(crate) fn pins_of(agent: &AgentAddress) -> Vec<String> {
+    agent
+        .inspect(|view| view.pins().keys().cloned().collect())
+        .unwrap()
+}
+
+pub(crate) fn pins(agent: &Agent) -> Vec<String> {
+    pins_of(agent.address())
 }
 
 // `View::owes` as a path is not general over the view's borrow.

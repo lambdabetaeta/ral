@@ -39,7 +39,7 @@ pub use context::{
     TranscriptMessage, TranscriptPart, TranscriptTurn, TurnRow,
 };
 pub(crate) use context::{Seeds, completion, fold_transcripts, quiesce_rows, transcript_witness};
-pub(crate) use control::ControlState;
+pub(crate) use control::{ControlState, Pins};
 pub use decision::Refusal;
 pub(crate) use decision::{Birth, BirthKind, Decision, Line, Pre};
 pub(crate) use forest::{End, Forest, Node};
@@ -211,7 +211,7 @@ impl Control {
     }
 }
 
-/// What a reader sees happen to an agent's mail, schedules, model and life.
+/// What a reader sees happen to an agent's mail, schedules, pins, model and life.
 #[derive(Debug, Clone)]
 pub enum Control {
     /// The head of every log and nowhere else.
@@ -254,6 +254,11 @@ pub enum Control {
     },
     ModelChanged {
         selected: Selected,
+    },
+    /// The slot `key` now holds `card`, or nothing.
+    Pinned {
+        key: String,
+        card: Option<Card>,
     },
     /// `model` is the model in force.
     WindowNarrowed {
@@ -649,13 +654,6 @@ pub enum Forensic {
     HarnessResult {
         text: String,
     },
-    /// Key-only history; resume never rebuilds the register from it.
-    Pin {
-        key: String,
-    },
-    Unpin {
-        key: String,
-    },
     /// A worker policy removed after nobody observed it; `cause` is
     /// `retention`, the one policy left.
     Reap {
@@ -725,6 +723,7 @@ pub enum LocalControl {
     Scheduled { label: String, schedule: Schedule },
     Unscheduled { label: String },
     ModelChanged { selected: Selected },
+    Pinned { key: String, card: Option<Card> },
     WindowNarrowed { model: String, context_window: u64 },
 }
 
@@ -827,6 +826,7 @@ impl From<LocalControl> for Control {
             LocalControl::Scheduled { label, schedule } => Self::Scheduled { label, schedule },
             LocalControl::Unscheduled { label } => Self::Unscheduled { label },
             LocalControl::ModelChanged { selected } => Self::ModelChanged { selected },
+            LocalControl::Pinned { key, card } => Self::Pinned { key, card },
             LocalControl::WindowNarrowed {
                 model,
                 context_window,
@@ -955,14 +955,6 @@ pub enum Transient {
     /// Drawn, not recorded.
     Resources {
         card: Card,
-    },
-    /// The live card; never recorded or restored.
-    Pin {
-        key: String,
-        card: Card,
-    },
-    Unpin {
-        key: String,
     },
     /// A session's terminal recording failure, announced by its owner.
     Fault {

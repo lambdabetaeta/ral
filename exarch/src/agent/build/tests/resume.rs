@@ -192,9 +192,11 @@ fn resumed_agent_keeps_completed_turns_and_adds_an_opening_note() {
     close_exchange(&mut root, "before the crash", "saved answer");
     root.seam().certify().unwrap();
     let before = root.rendered_messages();
+    let card = pin(&root, "tasks");
     let bytes = dir.read(RECORD).unwrap().len() as u64;
     drop(root);
     let host = resume(&dir, "resume-agent");
+    assert_eq!(host.port().pins(AgentId::new(0)), [Arc::new(card)]);
     let born = host
         .feed()
         .drain_pending()
@@ -215,7 +217,8 @@ fn resumed_agent_keeps_completed_turns_and_adds_an_opening_note() {
     );
     assert_eq!(after.len(), before.len() + 1);
     let note = after.last().unwrap().content.first_text().unwrap();
-    for loss in ["bindings", "cwd", "scratch", "workers", "pins"] {
+    assert!(note.contains("Pins: tasks."), "{note}");
+    for loss in ["bindings", "cwd", "scratch", "workers"] {
         assert!(
             note.to_lowercase().contains(loss),
             "resume note must name {loss}: {note}"

@@ -113,6 +113,9 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
     let theirs = peer.address().steer("theirs".into(), None).unwrap();
     let child = helper_task_taken(&parent);
     let child_engine = identity(&child);
+    for agent in [&parent, &child] {
+        pin(agent, "goal");
+    }
     let helper = launch_child(&mut parent, child, None);
     post_clear(&parent);
     let generation = parent.generation();
@@ -153,6 +156,9 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
         Some(Record::Transcript(Transcript::Cleared))
     ));
     let tree = super::resume::scan_run(parent.run_dir());
+    for emptied in [parent.id(), helper.id()] {
+        assert!(tree.replay.control(emptied).pins().is_empty());
+    }
     let mail = tree.replay.control(parent.id()).mail();
     let (ids, senders): (Vec<_>, Vec<_>) =
         mail.pending().map(|(id, post)| (id, &post.sender)).unzip();
@@ -422,7 +428,7 @@ impl Seeded {
         );
         assert!(!worker_is_cancelled(&self.entries[0].handle));
         assert_eq!(schedules(agent).len(), 1);
-        assert_eq!(agent.body.pins.len(), 1);
+        assert_eq!(pins(agent), ["goal"]);
         assert_eq!(agent.body.gauges.measured_input(&agent.body.log), Some(17));
         assert!(agent.body.gauges.disk(2, 1).is_none());
         assert!(!nudged(agent));
@@ -677,7 +683,7 @@ exarch-pins `set [key: "goal", body: `text [spans: [[text: "old goal"]]]]"#,
     agent.clear().unwrap();
     assert!(handle.is_live());
     assert_eq!(agent.id(), handle.id());
-    assert!(agent.body.pins.is_empty());
+    assert_eq!(pins(&agent), [""; 0]);
     assert!(schedules(&agent).is_empty());
     assert_eq!(agent.body.gauges.measured_input(&agent.body.log), None);
     assert!(agent.body.gauges.disk(2, 1).is_some());

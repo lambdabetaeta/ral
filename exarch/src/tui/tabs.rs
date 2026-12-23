@@ -15,54 +15,6 @@ use super::scrollback::Scrollback;
 use super::status::StateSpan;
 use super::{DEMOTE_IDLE, LINGER};
 
-/// What the agent is doing, and the cards it has pinned — the agent's, not the transcript's.
-pub(super) struct Status {
-    /// Total, never absent: the status line always has a state to name.
-    pub(super) state: StateSpan,
-    /// Kit-authored `key → Card` state drawn as the right-hand column; a `Vec` keeps first-seen order.
-    pins: Vec<(String, Card)>,
-}
-
-impl Status {
-    pub(super) fn new() -> Self {
-        Self {
-            state: StateSpan::new(AgentState::Ready),
-            pins: Vec::new(),
-        }
-    }
-
-    /// Enter `state`, restarting the clock and the streamed count.  Re-entering
-    /// the state already held is a no-op: a turn that re-drives the same wait
-    /// must not reset the clock measuring how long that wait has run.
-    pub(super) fn set_state(&mut self, state: AgentState) {
-        self.state.enter(state);
-    }
-
-    /// Count `chars` of arriving model text against the current state — what
-    /// separates a stream that is delivering from one that has gone silent.
-    pub(super) fn note_streamed(&mut self, chars: usize) {
-        self.state.note_streamed(chars);
-    }
-
-    // ── pinned state (the column) ──────────────────────────────────────────
-
-    /// Overwrite the slot `key`, or append it, keeping first-seen order.
-    pub(super) fn set_pin(&mut self, key: String, card: Card) {
-        match self.pins.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, slot)) => *slot = card,
-            None => self.pins.push((key, card)),
-        }
-    }
-
-    pub(super) fn drop_pin(&mut self, key: &str) {
-        self.pins.retain(|(k, _)| k != key);
-    }
-
-    pub(super) fn pins(&self) -> &[(String, Card)] {
-        &self.pins
-    }
-}
-
 /// A tab's life: in the bar and live, frozen in the bar, then out of it.
 enum Life {
     Live(Scrollback),
@@ -83,7 +35,8 @@ pub(super) struct Tab {
     /// The spawning agent, so focus can climb toward it when the focused agent
     /// ends.  `None` for a root.
     parent: Option<AgentId>,
-    status: Status,
+    /// Total, never absent: the status line always has a state to name.
+    state: StateSpan,
     ended: bool,
     life: Life,
 }
@@ -101,7 +54,7 @@ impl Tab {
             id,
             name: born.name.clone(),
             parent: born.parent,
-            status: Status::new(),
+            state: StateSpan::new(AgentState::Ready),
             ended: false,
             life: Life::Live(Scrollback::new(
                 slot,
@@ -147,7 +100,7 @@ impl Tab {
         self.life = match std::mem::replace(&mut self.life, Life::Gone) {
             Life::Live(mut sb) => {
                 sb.close_lanes();
-                self.status.state = StateSpan::Ended;
+                self.state = StateSpan::Ended;
                 Life::Lingering(sb, at)
             }
             other => other,
@@ -298,7 +251,6 @@ impl Tabs {
             tab.life = match std::mem::replace(&mut tab.life, Life::Gone) {
                 Life::Lingering(_, at) if now.duration_since(at) >= LINGER => {
                     expired.push(tab.id);
-                    tab.status.pins.clear();
                     Life::Gone
                 }
                 other => other,
@@ -390,18 +342,14 @@ impl Tabs {
         self.tab_mut(id)?.scrollback_mut()
     }
 
-    pub(super) fn status(&self, id: AgentId) -> Option<&Status> {
-        self.tab(id).filter(|t| t.in_bar()).map(|t| &t.status)
+    pub(super) fn state(&self, id: AgentId) -> Option<StateSpan> {
+        self.tab(id).filter(|t| t.in_bar()).map(|t| t.state)
     }
 
-    pub(super) fn status_mut(&mut self, id: AgentId) -> Option<&mut Status> {
+    pub(super) fn state_mut(&mut self, id: AgentId) -> Option<&mut StateSpan> {
         self.tab_mut(id)
             .filter(|t| t.in_bar())
-            .map(|t| &mut t.status)
-    }
-
-    pub(super) fn focused_status(&self) -> Option<&Status> {
-        self.status(self.focused())
+            .map(|t| &mut t.state)
     }
 
     pub(super) fn focused_scrollback(&self) -> Option<&Scrollback> {

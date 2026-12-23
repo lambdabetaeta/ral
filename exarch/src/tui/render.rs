@@ -66,14 +66,10 @@ struct Strips {
 
 /// Lay out `area`.  `queued_h` and `tab_h` are the two strips whose height the
 /// caller has already settled from this frame's rows.
-fn strips(app: &App, area: Rect, queued_h: u16, tab_h: u16) -> Strips {
+fn strips(app: &App, area: Rect, queued_h: u16, tab_h: u16, has_pins: bool) -> Strips {
     let prompt_h = prompt_height(app, area);
     // Settled before the layout: the vertical split keeps full width, so
     // `area.width` stands in for the content row's width.
-    let has_pins = app
-        .tabs
-        .focused_status()
-        .is_some_and(|status| !status.pins().is_empty());
     let register_w = area.width.saturating_sub(LEFT_MARGIN + READ_W);
     let show_register = has_pins && register_w >= REGISTER_MIN_W;
     // The transcript's floor is a budget `matrix_height` spends, never a
@@ -145,21 +141,17 @@ pub(super) fn draw(app: &mut App, term: &mut Term, bureau: &Bureau) -> io::Resul
             .join(" | ")
         })
         .filter(|status| !status.is_empty());
+    let pins = app.tabs.port().pins(focused);
     let s = strips(
         app,
         area,
         u16::try_from(queued_lines.len()).unwrap_or(u16::MAX),
         tab_h,
+        !pins.is_empty(),
     );
     // Built before the `scrollback_mut` borrow that `render_window` needs.
-    let register_lines: Vec<Line<'static>> = match (
-        app.tabs.status(focused),
-        app.tabs.scrollback(focused),
-        s.register,
-    ) {
-        (Some(status), Some(sb), Some(reg)) => {
-            line::render_register(status.pins(), reg.width, sb.agent().hue())
-        }
+    let register_lines: Vec<Line<'static>> = match (app.tabs.scrollback(focused), s.register) {
+        (Some(sb), Some(reg)) => line::render_register(&pins, reg.width, sb.agent().hue()),
         _ => Vec::new(),
     };
     let cut = match &app.overlay {
@@ -195,10 +187,7 @@ pub(super) fn draw(app: &mut App, term: &mut Term, bureau: &Bureau) -> io::Resul
     let lines: Vec<Line<'static>> = rows.into_iter().map(Row::into_line).collect();
 
     app.prompt_state.style_prompt(app.is_steerable());
-    let state = app
-        .tabs
-        .status(focused)
-        .map_or(StateSpan::Ended, |status| status.state);
+    let state = app.tabs.state(focused).unwrap_or(StateSpan::Ended);
     let (last_input, context_window) = app
         .tabs
         .scrollback(focused)

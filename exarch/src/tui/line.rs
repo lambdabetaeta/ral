@@ -23,6 +23,7 @@ use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
 };
+use std::sync::Arc;
 use std::time::Duration;
 use unicode_width::UnicodeWidthStr;
 
@@ -458,13 +459,9 @@ fn render_framed(
 /// The register column: each pin framed in `hue` and stacked.  Every framed
 /// card leads with a blank, so the stack carries its own gutter; slot keys are
 /// identity, never shown — a pinned card carries its own label.
-pub(super) fn render_register(
-    pins: &[(String, Card)],
-    width: u16,
-    hue: Color,
-) -> Vec<Line<'static>> {
+pub(super) fn render_register(pins: &[Arc<Card>], width: u16, hue: Color) -> Vec<Line<'static>> {
     pins.iter()
-        .flat_map(|(_key, card)| render_pin(card, width, hue))
+        .flat_map(|card| render_pin(card, width, hue))
         .collect()
 }
 

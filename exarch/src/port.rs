@@ -10,6 +10,7 @@ pub use crate::bus::{
 pub(crate) use crate::bus::{MERGE_TEXT_CAP, WORKER_PANIC_PREFIX};
 
 use crate::bus::{AgentAddress, Run, View};
+use crate::card::Card;
 use crate::provider::{Selected, Usage};
 use crate::record::{AgentId, Cause, JobId, PostId, Unavailable};
 use std::sync::Arc;
@@ -88,6 +89,14 @@ impl Port {
             .inspect(|view| view.is_live().then(|| row_of(view)))
             .ok()
             .flatten()
+    }
+
+    /// The cards `agent` has pinned, in the order of their keys.
+    pub(crate) fn pins(&self, agent: AgentId) -> Vec<Arc<Card>> {
+        self.run
+            .address(agent)
+            .and_then(|address| address.inspect(|view| view.pins().values().cloned().collect()))
+            .unwrap_or_default()
     }
 
     /// Whether `agent` still lives, without reading its status.

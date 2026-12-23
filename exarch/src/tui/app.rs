@@ -14,12 +14,13 @@ use super::providers::{self, ProvidersOverlay};
 use super::resources::{BusFigures, ScrollbackFigures, frontend_rows};
 use super::rewind::{self, RewindOverlay};
 use super::scrollback::{Scrollback, Update};
-use super::tabs::{Status, TabRow, Tabs};
+use super::status::StateSpan;
+use super::tabs::{TabRow, Tabs};
 use crate::SessionInfo;
 use crate::card::Card;
 use crate::port::{Born, BusReceiver, Command, Port, Read, Rewrite};
 use crate::provider::{Bureau, Usage};
-use crate::record::{AgentId, Commit, Resumed, Transient};
+use crate::record::{AgentId, AgentState, Commit, Resumed, Transient};
 use clipboard::Clipboard;
 use ral_core::own::OwnDir;
 
@@ -312,10 +313,7 @@ impl App {
     /// which needs one draw past its own expiry to erase itself, hence `margin` —
     /// or an open overlay, which repaints for jobs and the picker's polling.
     pub(super) fn animating(&self, margin: Duration) -> bool {
-        let pending = self
-            .tabs
-            .focused_status()
-            .is_some_and(|status| status.state.pending());
+        let pending = (self.tabs.state(self.tabs.focused())).is_some_and(StateSpan::pending);
         pending
             || self.gesture.toast_live(margin)
             || !self.focused_waiting()
@@ -341,8 +339,8 @@ impl App {
         match update {
             Update::Quiet => {}
             Update::Epoch => {
-                if let Some(status) = self.tabs.status_mut(id) {
-                    *status = Status::new();
+                if let Some(span) = self.tabs.state_mut(id) {
+                    *span = StateSpan::new(AgentState::Ready);
                 }
                 self.tabs.retire_subtree(id);
                 self.gesture.clear();
@@ -403,29 +401,19 @@ impl App {
             Transient::Died { .. } => self.tabs.died(id),
             Transient::Resources { card, .. } => self.frontend_resources(id, card, bus),
             Transient::State(state) => {
-                if let Some(status) = self.tabs.status_mut(id) {
-                    status.set_state(state);
-                }
-            }
-            Transient::Pin { key, card } => {
-                if let Some(status) = self.tabs.status_mut(id) {
-                    status.set_pin(key, card);
-                }
-            }
-            Transient::Unpin { key } => {
-                if let Some(status) = self.tabs.status_mut(id) {
-                    status.drop_pin(&key);
+                if let Some(span) = self.tabs.state_mut(id) {
+                    span.enter(state);
                 }
             }
             Transient::Token(text) => {
-                if let Some(status) = self.tabs.status_mut(id) {
-                    status.note_streamed(text.chars().count());
+                if let Some(span) = self.tabs.state_mut(id) {
+                    span.note_streamed(text.chars().count());
                 }
                 self.with_scrollback(id, |sb| sb.push_token(&text));
             }
             Transient::Thinking(text) => {
-                if let Some(status) = self.tabs.status_mut(id) {
-                    status.note_streamed(text.chars().count());
+                if let Some(span) = self.tabs.state_mut(id) {
+                    span.note_streamed(text.chars().count());
                 }
                 self.with_scrollback(id, |sb| sb.push_thinking(&text));
             }

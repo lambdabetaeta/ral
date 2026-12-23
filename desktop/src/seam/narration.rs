@@ -165,10 +165,8 @@ fn forensic(role: Role, forensic: &Forensic) -> Option<DesktopEvent> {
         | Forensic::Nudge { .. }
         | Forensic::SystemNote { .. }
         | Forensic::HarnessResult { .. }
-        | Forensic::Pin { .. }
         | Forensic::Reap { .. }
         | Forensic::Prune { .. }
-        | Forensic::Unpin { .. }
         | Forensic::EngineDisconnected { .. }
         | Forensic::TeardownFailed { .. }
         | Forensic::Retried { .. }
@@ -209,11 +207,7 @@ fn transient(role: Role, t: &Transient) -> Option<DesktopEvent> {
             message: text.clone(),
         }),
         Transient::Boundary => Some(DesktopEvent::Boundary),
-        Transient::Thinking(_)
-        | Transient::Pin { .. }
-        | Transient::Unpin { .. }
-        | Transient::ExchangeEnded
-        | Transient::Died { .. } => None,
+        Transient::Thinking(_) | Transient::ExchangeEnded | Transient::Died { .. } => None,
     }
 }
 
@@ -280,8 +274,6 @@ impl Router {
                 | Transient::Boundary
                 | Transient::StopReason(_)
                 | Transient::Resources { .. }
-                | Transient::Pin { .. }
-                | Transient::Unpin { .. }
                 | Transient::Fault { .. }
                 | Transient::Elided { .. }
                 | Transient::ExchangeEnded => {}

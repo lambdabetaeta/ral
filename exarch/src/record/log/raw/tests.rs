@@ -178,6 +178,14 @@ fn every_local_row_reads_back() {
         LocalControl::ModelChanged {
             selected: Selected::for_test("m"),
         },
+        LocalControl::Pinned {
+            key: "tasks".into(),
+            card: Some(Card(vec![Mark::heading("tasks 0/1")])),
+        },
+        LocalControl::Pinned {
+            key: "tasks".into(),
+            card: None,
+        },
         LocalControl::WindowNarrowed {
             model: "m".into(),
             context_window: u64::MAX,
@@ -471,8 +479,6 @@ fn forensics() -> Vec<Forensic> {
         },
         Forensic::SystemNote { text: "n".into() },
         Forensic::HarnessResult { text: "r".into() },
-        Forensic::Pin { key: "pin".into() },
-        Forensic::Unpin { key: "pin".into() },
         Forensic::Reap {
             title: "worker".into(),
             cause: "retention".into(),
@@ -735,7 +741,7 @@ fn a_refused_line_names_the_path_and_the_rule() {
         ),
         (
             control(r#"{"session_started":{}}"#),
-            r#"field "line": tag "local": field "rows": element 0: tag "control": unknown tag "session_started"; expected "job_opened", "job_settled", "posted", "taken", "withdrawn", "scheduled", "unscheduled", "model_changed", "window_narrowed""#,
+            r#"field "line": tag "local": field "rows": element 0: tag "control": unknown tag "session_started"; expected "job_opened", "job_settled", "posted", "taken", "withdrawn", "scheduled", "unscheduled", "model_changed", "pinned", "window_narrowed""#,
         ),
         (
             transcript(r#"{"import":{}}"#),

@@ -44,14 +44,12 @@ use crate::agent::engine::Engine;
 use crate::agent::fleet::Fleet;
 use crate::agent::nursery::Nursery;
 use crate::bus::{AgentAddress, AgentLog, AgentMailbox};
-use crate::card::Card;
 use crate::provider::Provider;
 use crate::record::AgentId;
 use crate::schedule::ScheduleRegistry;
 use ral_core::carrier::Disconnect;
 use ral_core::data::FOValue;
 use ral_core::own::OwnDir;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// Engine losses replaced in a row with no run completed between; the next ends the agent.
@@ -105,13 +103,10 @@ pub(crate) struct Body {
     pub(crate) nursery: Nursery,
     pub(crate) reply: Option<FOValue>,
     pub(crate) failures: Vec<String>,
-    pub(crate) pins: Pins,
     pub(crate) schedules: ScheduleRegistry,
     pub(crate) gauges: gauge::Gauges,
     pub(crate) nudges: nudge::Nudges,
 }
-
-pub(crate) type Pins = BTreeMap<String, Card>;
 
 pub const SPAWN_FUEL: u32 = 3;
 

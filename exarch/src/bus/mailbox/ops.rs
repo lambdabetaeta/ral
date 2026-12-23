@@ -5,6 +5,7 @@ use super::super::seam::rows_of;
 use super::super::{ScheduleId, surface_notice};
 use super::queue::{grouped, joined};
 use super::{Admission, AgentAddress, AgentMailbox, Answers, Command, Extra, Gate, Refused};
+use crate::card::Card;
 use crate::record::{
     Authored, JobId, LocalControl, LocalPost, LocalRow, LocalSender, NonEmpty, PostId,
     Presentation, Schedule, ScheduleOrigin, Sender, Unavailable,
@@ -342,6 +343,24 @@ impl AgentMailbox {
         let _ = guard.local(self.id(), line(removed, tail), None, None)?;
         drop(guard);
         Ok(true)
+    }
+
+    /// Set the slot `key` to `card`, or empty it.
+    pub(crate) fn pin(
+        &self,
+        key: &str,
+        card: Option<Card>,
+        tail: Vec<Presentation>,
+    ) -> Result<(), Unavailable> {
+        let mut guard = self.run().lock()?;
+        let _ = guard.desk(self.id())?;
+        let pinned = LocalControl::Pinned {
+            key: key.to_string(),
+            card,
+        };
+        let _ = guard.local(self.id(), line(pinned, tail), None, None)?;
+        drop(guard);
+        Ok(())
     }
 
     /// Fire the due `booking` of `label` at `now`, to recur at `next`; `false`

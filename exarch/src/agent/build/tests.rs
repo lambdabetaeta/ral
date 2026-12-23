@@ -42,7 +42,9 @@ fn branch_is_an_independent_root_whose_inherited_context_survives_resume() {
     let dir = tmp("resume-branch");
     let mut parent = resume::founded(&dir, "resume-branch");
     close_exchange(&mut parent, "what did we learn?", "the invariant matters");
+    pin(&parent, "goal");
     let branch = human_child(&mut parent, Memory::Mnemon, Some("fork".into())).unwrap();
+    assert_eq!(pins(&branch), [""; 0]);
     let before = branch.rendered_messages();
     let view = serde_json::to_string(&before).unwrap();
     assert!(view.contains("what did we learn?"));
@@ -385,7 +387,7 @@ fn narrowed_wire_helper_replacement_syncs_forensic_before_reap_and_preserves_gra
     assert!(view_text(&mut helper, &files[0]).unwrap().contains("alpha"));
     let denied = view_text(&mut helper, &files[1]).unwrap_err();
     assert!(denied.contains("does not allow read access"), "{denied}");
-    assert!(helper.body.pins.contains_key("goal"));
+    assert_eq!(pins(&helper), ["goal"]);
     assert_eq!(schedules(&helper).len(), 1);
     let transcript = serde_json::to_string(&helper.rendered_messages()).unwrap();
     assert!(transcript.contains("kept-question"), "{transcript}");

@@ -79,7 +79,7 @@ impl Role {
 
 /// A run of text optionally carrying a nominal [`Role`] — never a magnitude,
 /// which is [`Measure`]'s and [`Mark::Diff`]'s work.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Span {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -108,7 +108,7 @@ impl Span {
 /// Bounded (`max` present) it renders as a proportional fill bar, unbounded as
 /// a `log2` size bar.  What labels it is the position it sits in — a
 /// [`Measure`]'s label, or a [`Field`]'s.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Readout {
     pub value: u32,
@@ -137,7 +137,7 @@ impl Readout {
 
 /// The quantitative mark: a [`Readout`] standing on its own, so it carries the
 /// label nothing else supplies.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Measure {
     pub label: String,
@@ -146,7 +146,7 @@ pub struct Measure {
 
 /// A [`Mark::Fields`] row's value: inline spans or a bare [`Readout`].  The row
 /// already carries the label, so the nested position cannot hold a second one.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FieldVal {
     Inline(Vec<Span>),
@@ -165,7 +165,7 @@ impl FieldVal {
 }
 
 /// One `(label, value)` row of a [`Mark::Fields`] matrix.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Field {
     pub label: String,
@@ -177,7 +177,7 @@ pub struct Field {
 ///
 /// A kit may surface every variant; `Raw` is pre-formed bytes appended
 /// verbatim.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Mark {
     Text { spans: Vec<Span> },
@@ -198,7 +198,7 @@ impl Mark {
 
 /// An ordered stack of [`Mark`]s rendered top-to-bottom as one scrollback
 /// block — the document `surface` carries.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Card(pub Vec<Mark>);
 
 impl Card {

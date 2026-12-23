@@ -1,41 +1,31 @@
 //! The pins family of the enquiries.
 
 use crate::card::{Card, encode_card};
-use crate::record::{Authored, Forensic, Transient, act_line};
+use crate::record::{Pins, act_line};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 
-use super::{Dispatch, EnquiryAction};
+use super::{Dispatch, EnquiryAction, recording};
 
 impl Dispatch<'_> {
-    pub(super) fn apply_pin(&mut self, key: String, card: Option<Card>) -> Result<FOValue, Error> {
-        let (act, effect) = if card.is_some() {
-            (EnquiryAction::Pin, Forensic::Pin { key: key.clone() })
+    pub(super) fn apply_pin(&mut self, key: &str, card: Option<Card>) -> Result<FOValue, Error> {
+        let act = if card.is_some() {
+            EnquiryAction::Pin
         } else {
-            (EnquiryAction::Unpin, Forensic::Unpin { key: key.clone() })
+            EnquiryAction::Unpin
         };
-        let subject = Some(key.as_str());
-        self.stand(
-            Some(Authored::Present(effect.into())),
-            act,
-            subject,
-            String::new(),
-            act_line(act, subject, None, false),
-        )?;
-        let transient = if let Some(card) = card {
-            self.body.pins.insert(key.clone(), card.clone());
-            Transient::Pin { key, card }
-        } else {
-            self.body.pins.remove(&key);
-            Transient::Unpin { key }
-        };
-        self.body.log.seam().transient(transient);
+        let text = act_line(act, Some(key), None, false);
+        let rows = Self::row(act, Some(key), String::new(), false, text);
+        self.owner
+            .pin(key, card, rows.into_iter().collect())
+            .map_err(|why| recording(&why))?;
+        self.stood(act, Some(key), None);
         Ok(FOValue::Unit)
     }
 
-    pub(super) fn pin_read(&self, key: &str) -> FOValue {
-        match self.body.pins.get(key) {
+    pub(super) fn pin_read(&self, key: &str) -> Result<FOValue, Error> {
+        self.pins(|pins| match pins.get(key) {
             Some(card) => FOValue::Variant {
                 label: "some".into(),
                 payload: Some(encode_card(card).into()),
@@ -44,10 +34,17 @@ impl Dispatch<'_> {
                 label: "none".into(),
                 payload: None,
             },
-        }
+        })
     }
 
-    pub(super) fn pin_list(&self) -> FOValue {
-        Vec::from_iter(self.body.pins.keys().cloned()).encode()
+    pub(super) fn pin_list(&self) -> Result<FOValue, Error> {
+        self.pins(|pins| Vec::from_iter(pins.keys().cloned()).encode())
+    }
+
+    fn pins<T>(&self, read: impl FnOnce(&Pins) -> T) -> Result<T, Error> {
+        self.owner
+            .address()
+            .inspect(|view| read(view.pins()))
+            .map_err(|why| recording(&why))
     }
 }

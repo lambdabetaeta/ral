@@ -69,6 +69,7 @@ impl Model {
             | Control::Taken { .. }
             | Control::Withdrawn { .. }
             | Control::Scheduled { .. }
+            | Control::Pinned { .. }
             | Control::Unscheduled { .. } => {}
         }
         Ok(())
@@ -87,6 +88,7 @@ impl Model {
             | LocalControl::Taken { .. }
             | LocalControl::Withdrawn { .. }
             | LocalControl::Scheduled { .. }
+            | LocalControl::Pinned { .. }
             | LocalControl::Unscheduled { .. } => {}
         }
         Ok(())

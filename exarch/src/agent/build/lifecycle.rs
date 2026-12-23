@@ -293,7 +293,6 @@ impl Agent {
     ) -> Result<(), String> {
         self.join_helpers();
         self.swap_engine(fresh, generation, Loss::Uncertified)?;
-        self.body.pins.clear();
         self.body.schedules.clear();
         self.body.gauges = gauge::Gauges::default();
         self.body.nudges = self.body.nudges.reborn();

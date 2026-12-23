@@ -784,10 +784,8 @@ impl<S: Default> Blocks<S> {
             // row, and a nudge is the agent steering itself.
             Forensic::Nudge { .. }
             | Forensic::HarnessResult { .. }
-            | Forensic::Pin { .. }
             | Forensic::Reap { .. }
             | Forensic::Prune { .. }
-            | Forensic::Unpin { .. }
             | Forensic::Retried { .. } => Delta::Quiet,
         }
     }
