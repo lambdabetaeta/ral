@@ -138,6 +138,9 @@ pub enum Sink {
     File(Arc<std::fs::File>),
     /// In-memory capture, as under `let x = cmd` or a spawned handle.
     Buffer(ByteBuffer),
+    /// A prompt hook's stdout: kept as a `Buffer` is, but what the hook returns
+    /// is shown on ral's terminal, so it takes that terminal's colour.
+    Prompt(ByteBuffer),
     /// Both branches in order; a failure on the first skips the second.
     Tee(Box<Self>, Box<Self>),
     /// A watched worker's stream: each whole line, terminator cut, is handed
@@ -263,7 +266,9 @@ impl Sink {
         match (self, other) {
             (Self::Stdout, Self::Stdout) | (Self::Stderr, Self::Stderr) => true,
             (Self::File(a), Self::File(b)) => Arc::ptr_eq(a, b),
-            (Self::Buffer(a), Self::Buffer(b)) => Arc::ptr_eq(a, b),
+            (Self::Buffer(a), Self::Buffer(b)) | (Self::Prompt(a), Self::Prompt(b)) => {
+                Arc::ptr_eq(a, b)
+            }
             (Self::Pipe { writer: a, .. }, Self::Pipe { writer: b, .. }) => Arc::ptr_eq(a, b),
             (Self::Watch { line: a, .. }, Self::Watch { line: b, .. }) => Arc::ptr_eq(a, b),
             (Self::Tee(a1, a2), Self::Tee(b1, b2)) => {
@@ -274,6 +279,7 @@ impl Sink {
                 | Self::Stderr
                 | Self::File(_)
                 | Self::Buffer(_)
+                | Self::Prompt(_)
                 | Self::Tee(..)
                 | Self::Watch { .. }
                 | Self::Pipe { .. },
@@ -290,7 +296,7 @@ impl Sink {
             Self::Stdout => Ok(blocking(|| io::stdout().write_all(bytes))?),
             Self::Stderr => Ok(blocking(|| io::stderr().write_all(bytes))?),
             Self::File(f) => Ok(blocking(|| (&**f).write_all(bytes))?),
-            Self::Buffer(b) => {
+            Self::Buffer(b) | Self::Prompt(b) => {
                 b.append(bytes);
                 Ok(())
             }
@@ -320,7 +326,7 @@ impl Sink {
     /// the way they were lost.
     pub(crate) fn lose(&self, n: u64) {
         match self {
-            Self::Buffer(b) => b.lose(n),
+            Self::Buffer(b) | Self::Prompt(b) => b.lose(n),
             Self::Tee(a, b) => {
                 a.lose(n);
                 b.lose(n);
@@ -344,6 +350,16 @@ impl Sink {
         }
     }
 
+    /// Whether to colour what is made for this sink: some branch ends on ral's
+    /// terminal, and that takes colour.
+    pub(crate) fn takes_color(&self) -> bool {
+        match self {
+            Self::Stdout | Self::Prompt(_) => crate::io::terminal::ui_color(),
+            Self::Tee(a, b) => a.takes_color() || b.takes_color(),
+            _ => false,
+        }
+    }
+
     /// Whether any branch writes to inherited stderr.
     pub(crate) fn is_stderr(&self) -> bool {
         match self {
@@ -362,6 +378,7 @@ impl Clone for Sink {
             Self::Stderr => Self::Stderr,
             Self::File(f) => Self::File(f.clone()),
             Self::Buffer(b) => Self::Buffer(b.clone()),
+            Self::Prompt(b) => Self::Prompt(b.clone()),
             Self::Tee(a, b) => Self::Tee(Box::new((**a).clone()), Box::new((**b).clone())),
             Self::Watch { line, .. } => Self::Watch {
                 line: line.clone(),

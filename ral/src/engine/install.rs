@@ -199,7 +199,7 @@ fn hook_policy(event: HookEvent) -> (&'static str, DefaultPolicy) {
         HookEvent::BufferChange | HookEvent::Complete => {
             (event.into(), DefaultPolicy::denied().aside())
         }
-        HookEvent::Prompt => ("prompt hook", DefaultPolicy::denied_capture()),
+        HookEvent::Prompt => ("prompt hook", DefaultPolicy::prompt()),
         HookEvent::PreExec | HookEvent::PostExec | HookEvent::Chpwd => {
             (event.into(), DefaultPolicy::denied())
         }

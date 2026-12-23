@@ -28,7 +28,7 @@ pub fn stderr_color() -> bool {
         .stderr_ansi_ok()
 }
 
-/// Whether stdout may carry colour. False until the frontend installs its snapshot.
+/// Whether ral's own stdout may carry colour. False until the frontend installs its snapshot.
 pub fn ui_color() -> bool {
     SEATED.get().is_some_and(TerminalState::ui_ansi_ok)
 }

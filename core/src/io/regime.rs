@@ -11,6 +11,9 @@ pub enum RunIo {
     Inherit,
     /// Capture stdout and stderr in [`Report::Ran`](crate::protocol::Report::Ran).
     Capture,
+    /// As `Capture`, but what the run returns is prompt text, so colour is
+    /// made as for ral's own stdout.
+    Prompt,
 }
 
 /// The run's input source, independent of

@@ -233,8 +233,8 @@ impl Shell {
                 let args: Vec<Value> = args.iter().cloned().map(Value::from).collect();
 
                 // Enforce the registered hook's capture, terminal, and aside policy.
-                if hook.policy.io == RunIo::Capture {
-                    req.run.io = RunIo::Capture;
+                if hook.policy.io != RunIo::Inherit {
+                    req.run.io = hook.policy.io;
                 }
                 req.run.terminal = hook.policy.terminal;
 
@@ -272,8 +272,14 @@ impl Shell {
             enquiry,
         } = req;
 
-        let (sinks, buffers) = (run.io == RunIo::Capture)
-            .then(|| Streams::both(new_buffer).unzip())
+        let (sinks, buffers) = (run.io != RunIo::Inherit)
+            .then(|| {
+                let (mut sinks, buffers) = Streams::both(new_buffer).unzip();
+                if run.io == RunIo::Prompt {
+                    sinks.stdout = Sink::Prompt(buffers.stdout.clone());
+                }
+                (sinks, buffers)
+            })
             .unzip();
 
         let stdin = match run.stdin {

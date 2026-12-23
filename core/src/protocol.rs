@@ -583,7 +583,7 @@ pub struct Ran {
     pub rendered: String,
     /// Whether the program was one command: compact drawing and exit-tip wording.
     pub single_command: bool,
-    /// `Some` under [`RunIo::Capture`].
+    /// `None` under [`RunIo::Inherit`].
     pub captured: Option<Captured>,
     /// The dispatch's own trail, projected; empty unless [`Run::trail`]
     /// asked. Unbounded by declaration — the wire's frame fuse is the

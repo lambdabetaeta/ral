@@ -147,7 +147,7 @@ impl RcPlan {
                         })?);
                 }
                 ("prompt", _) => {
-                    let policy = DefaultPolicy::denied_capture();
+                    let policy = DefaultPolicy::prompt();
                     plan.hooks.push(block_hook(PROMPT_HOOK, value, policy)?);
                     plan.settings.prompt = true;
                 }

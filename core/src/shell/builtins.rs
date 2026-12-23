@@ -355,8 +355,8 @@ builtin_registry! {
         doc: "explain <name>  — print the full guide for one language form or command, followed by its type when applicable, its source, and what it shadows. Unlike `which`, which only searches PATH and so cannot see anything ral provides, this describes the entry that actually applies.",
         call: |args, _mooring, shell| help::builtin_explain(args, shell), },
     AnsiOk { names: ["_ansi-ok"], ty: scheme::pure_bool,
-        doc: "_ansi-ok  — true if stdout supports ANSI colour (respects NO_COLOR / non-tty).",
-        call: |_args, _mooring, _shell| Ok(Value::bool(crate::io::terminal::ui_color())), },
+        doc: "_ansi-ok  — true if stdout, here and now, is ral's own and that takes ANSI colour: false within a redirect, pipe or capture, under NO_COLOR, and off a terminal unless RAL_INTERACTIVE_MODE=full.",
+        call: |_args, _mooring, shell| Ok(Value::bool(shell.io.stdout.takes_color())), },
 }
 
 static CORE_ARGV_ROWS: [BuiltinEntry; 1] = [BuiltinEntry::argv(

@@ -6,7 +6,6 @@
 
 use crate::authority::policy::Program;
 use crate::io::ansi::{BOLD, CYAN, DIM, RESET};
-use crate::io::terminal;
 use crate::ir::CommandName;
 use crate::path::shown;
 use crate::prelude_manifest::PRELUDE_DOCS;
@@ -239,8 +238,8 @@ struct Colors {
 }
 
 impl Colors {
-    fn current() -> Self {
-        if terminal::ui_color() {
+    fn current(shell: &Shell) -> Self {
+        if shell.io.stdout.takes_color() {
             Self {
                 bold: BOLD,
                 cyan: CYAN,
@@ -322,7 +321,7 @@ fn fmt_line(
 }
 
 pub(super) fn builtin_help(_args: &[Value], shell: &mut Shell) -> Settled<Value> {
-    let colors = Colors::current();
+    let colors = Colors::current(shell);
     let Colors {
         bold, dim, reset, ..
     } = colors;
@@ -346,7 +345,7 @@ pub(super) fn builtin_help(_args: &[Value], shell: &mut Shell) -> Settled<Value>
 
 pub(super) fn builtin_explain(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     let out = match args.first() {
-        Some(arg) => explanation(&arg.to_string(), shell, Colors::current()),
+        Some(arg) => explanation(&arg.to_string(), shell, Colors::current(shell)),
         None => "explain: expected a name, e.g. `explain map`\n".to_string(),
     };
     shell.write_stdout(out.as_bytes())?;

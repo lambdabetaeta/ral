@@ -73,9 +73,9 @@ impl DefaultPolicy {
         }
     }
 
-    pub const fn denied_capture() -> Self {
+    pub const fn prompt() -> Self {
         Self {
-            io: RunIo::Capture,
+            io: RunIo::Prompt,
             ..Self::denied()
         }
     }

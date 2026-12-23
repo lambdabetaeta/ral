@@ -3,7 +3,7 @@
 //! that are not text.  The unit tests in `ral/src/cli.rs` stop at the parsed
 //! `Mode`.
 
-use crate::common::{output, ral, ral_command, rc_home, repl};
+use crate::common::{link, output, ral, ral_command, rc_home, repl, run_with_env};
 use ral_core::test_helper::rc_source;
 
 /// `args` holds the positionals alone, flag-shaped ones forwarded rather than
@@ -119,4 +119,71 @@ fn crlf_source_lexes_and_runs() {
         (0, "3\nraw\nline\n"),
         "{out:?}"
     );
+}
+
+/// Colour goes by where the output goes now, not by what ral started on.
+/// `full` stands in for a colour terminal on ral's own stdout.
+#[test]
+fn colour_follows_the_effective_stdout() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().join("f");
+    let at = at.display();
+    let script = format!(
+        r#"let say = {{ if !{{_ansi-ok}} {{ echo YES }} else {{ echo NO }} }}
+let ask = {{ if !{{_ansi-ok}} {{ return yes }} else {{ return no }} }}
+say
+say | cat
+say > '{at}'
+cat '{at}'
+explain map > '{at}'
+let t = from-string < '{at}'
+if !{{re-match #'\x1b'# $t}} {{ echo coloured }} else {{ echo plain }}
+echo "in a string: !{{ask}}"
+let a = ask
+echo $a
+echo !{{styled red hello}}
+echo !{{styled red hello}} > '{at}'
+cat '{at}'
+"#
+    );
+    let env = [("RAL_INTERACTIVE_MODE", "full"), ("NO_COLOR", "")];
+    let out = run_with_env("colour", &env, &script);
+    let red = "\x1b[0;31mhello\x1b[0m";
+    assert_eq!(
+        (out.status, out.stdout.as_str()),
+        (
+            0,
+            format!("YES\nNO\nNO\nplain\nin a string: yes\nyes\n{red}\n{red}\n").as_str()
+        ),
+        "{out:?}"
+    );
+}
+
+/// What a prompt hook returns is shown on ral's terminal, so it takes its colour.
+#[test]
+fn a_prompt_hooks_styled_text_takes_the_terminals_colour() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p.ral");
+    let manifest = "[name: p, handlers: [:], keybindings: [], \
+        hooks: [`prompt { |p| return \"Q[!{styled blue y}]$p\" }]]";
+    std::fs::write(&path, format!("let plugin = {{ |_| {manifest} }}\n")).unwrap();
+    let rc = format!(
+        "{}{}",
+        link("_p", &path),
+        rc_source(&[
+            ("prompt", "`set { return \"P[!{styled red x}]\" }"),
+            ("plugins", "[!{$_p[plugin] [:]}]"),
+        ])
+    );
+    let (_home, mut env) = rc_home(&rc);
+    env.push(("RAL_INTERACTIVE_MODE", "full".into()));
+    for (no_color, prompt) in [
+        ("", "Q[\x1b[0;34my\x1b[0m]P[\x1b[0;31mx\x1b[0m]"),
+        ("1", "Q[y]P[x]"),
+    ] {
+        env.push(("NO_COLOR", no_color.into()));
+        let out = repl(&["-i"], &env, "");
+        assert!(out.stdout.contains(prompt), "{no_color:?}: {out:?}");
+        env.pop();
+    }
 }
