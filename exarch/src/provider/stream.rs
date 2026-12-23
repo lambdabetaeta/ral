@@ -67,15 +67,12 @@ impl ServedSink {
 pub enum Delta<'a> {
     Say(&'a str),
     Think(&'a str),
-    /// The attempt whose deltas came before failed and is being re-issued;
-    /// deltas after it belong to the new attempt.
-    Retry {
-        /// The failure being retried.
-        cause: &'a ProviderError,
-        /// The failed attempt's usage when it streamed output the provider
-        /// never reported; `None` when it failed before any.
-        lost: Option<Usage>,
-    },
+    /// The attempt failed after it streamed output, so this usage was spent
+    /// and never reported.
+    Lost(Usage),
+    /// The attempt whose deltas came before failed with this and is being
+    /// re-issued; deltas after it belong to the new attempt.
+    Retry(&'a ProviderError),
 }
 
 impl Provider {
@@ -109,19 +106,14 @@ impl Provider {
         let tools = tool_defs(adapter, transport.hosted_search(), request);
         let options = complete_options(engine.cache_key(), selected);
 
-        let mut heard = false;
         let mut first = true;
         let outcome = engine.block_on(retry_with_backoff(
             CancelSite::BeforeRequest,
             cancel,
             async |retrying| {
                 if let Some(cause) = retrying {
-                    on_delta(Delta::Retry {
-                        cause,
-                        lost: heard.then(|| Usage::unreported(transport.metered())),
-                    });
+                    on_delta(Delta::Retry(cause));
                 }
-                heard = false;
                 if let Err(error) = transport.prepare(cancel, admit).await {
                     return Attempt::Failed(error);
                 }
@@ -129,6 +121,7 @@ impl Provider {
                     manufacture(adapter, request.system, request.transcript, &tools).into_request();
                 let sink = Arc::new(ServedSink::default());
                 let options = options.clone().with_raw_frame_sink_arc(sink.clone());
+                let mut heard = false;
                 let mut spoke = false;
                 let mut streamed = String::new();
                 let mut streamed_reasoning = String::new();
@@ -210,7 +203,12 @@ impl Provider {
                         served,
                         transport.metered(),
                     )),
-                    Err(error) => Attempt::Failed(error),
+                    Err(error) => {
+                        if heard {
+                            on_delta(Delta::Lost(Usage::unreported(transport.metered())));
+                        }
+                        Attempt::Failed(error)
+                    }
                 }
             },
         ));

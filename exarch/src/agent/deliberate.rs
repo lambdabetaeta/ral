@@ -127,18 +127,16 @@ impl Agent {
                 match delta {
                     Delta::Say(t) => recorder.transient(Transient::Token(t.to_string())),
                     Delta::Think(r) => recorder.transient(Transient::Thinking(r.to_string())),
-                    Delta::Retry { .. } => {}
+                    Delta::Lost(usage) => recorder.emit_or_end(Forensic::UsageDelta {
+                        usage,
+                        generation: None,
+                        provider: None,
+                    }),
+                    Delta::Retry(_) => {}
                 }
                 stream.push(recorder, delta);
-                if let Delta::Retry { cause, lost } = delta {
+                if let Delta::Retry(cause) = delta {
                     recorder.transient(Transient::Boundary);
-                    if let Some(usage) = lost {
-                        recorder.emit_or_end(Forensic::UsageDelta {
-                            usage,
-                            generation: None,
-                            provider: None,
-                        });
-                    }
                     recorder.emit_or_end(Forensic::Retried {
                         error: cause.clone(),
                     });

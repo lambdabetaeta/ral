@@ -3,7 +3,7 @@ use crate::agent::outcome::Fault;
 use crate::agent::{Admission, LaunchConfig, LaunchEngine, Prompt};
 use crate::app::{EXARCH, RunLock, Scratch};
 use crate::host::Stage;
-use crate::provider::{Billing, Pool, Toolset};
+use crate::provider::{Billing, Delta, Pool, ProviderError, Toolset};
 use crate::record::recover;
 use genai::chat::{ChatMessage, ContentPart};
 use ral_core::own::OwnDir;
@@ -640,6 +640,44 @@ fn retried_generated_streams_record_one_unknown_attempt_and_meter_it_once() {
         for request in &ran.requests {
             assert!(!request["messages"].to_string().contains("abandoned"));
         }
+    }
+}
+
+/// No attempt follows to say so, but the output was generated and is billed.
+#[test]
+fn a_generated_attempt_that_ends_the_call_is_accounted() {
+    let refusal = json!({"type":"error","error":{"code":400,"message":"fixture refusal"}});
+    let reply = [
+        start(false),
+        thinking(0, "deliberating", "opaque"),
+        event("error", &refusal),
+    ]
+    .concat();
+    for cancel in [false, true] {
+        let server = Sse::serve(vec![reply.clone()]);
+        let scope = ral_core::process::SessionScope::default().child();
+        let mut lost = Vec::new();
+        let ended = server.provider(Billing::Metered).complete(
+            crate::provider::Request {
+                system: "system",
+                transcript: &[ChatMessage::user("think")],
+                tools: Toolset::default(),
+                search: false,
+            },
+            &mut |delta| match delta {
+                Delta::Think(_) if cancel => {
+                    scope.cancel(ral_core::process::CancelCause::Interrupted);
+                }
+                Delta::Lost(usage) => lost.push(usage.unreported),
+                _ => {}
+            },
+            &(Arc::new(|_| Ok(())) as crate::provider::Admission),
+            &scope,
+        );
+        let cancelled = matches!(ended, Err(ProviderError::Cancelled(_)));
+        assert!(ended.is_err() && cancelled == cancel);
+        assert_eq!(lost, [1]);
+        assert_eq!(server.finish().len(), 1);
     }
 }
 

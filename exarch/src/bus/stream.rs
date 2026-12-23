@@ -113,7 +113,8 @@ impl Stream {
                 self.trace.flush(emitter);
                 self.prose.push(emitter, text);
             }
-            Delta::Retry { .. } => {
+            Delta::Lost(_) => {}
+            Delta::Retry(_) => {
                 self.seal(emitter);
                 *self = Self::default();
             }

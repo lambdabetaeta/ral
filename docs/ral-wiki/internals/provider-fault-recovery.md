@@ -72,7 +72,7 @@ Four more variants are never produced by `from_genai`: `Unavailable` (the record
 - Backoff is `BASE_DELAY_MS` (750 ms) doubled per attempt, capped at the ceiling. A server-named `Wait` replaces the curve; it needs no cap because `Wait::patient` refuses one past the ceiling.
 - A `Transient` out of budget is stamped with its attempt count. Any other variant surfaces at once, so a 4xx never spends the budget.
 - Cancellation races the backoff sleep and is never retried.
-- Each attempt is told the failure it replaces. The stream emits `Delta::Retry { cause, lost }` before the new attempt's deltas, where `lost` is the unreported usage of an attempt that generated output.
+- Each attempt is told the failure it replaces, and the stream emits it as `Delta::Retry` before the new attempt's deltas.
 - Each attempt prepares its account (an OAuth refresh) after the wait and before it builds the request ([[design/providers|providers]]). The request is built once per attempt ([[invariants/one-provider-request-per-attempt|one-provider-request-per-attempt]]).
 
 ## Liveness is wire progress
@@ -91,7 +91,7 @@ Only answer prose survives into the transcript, so streaming adds a rule to the 
 - A failure after prose that `retryable` would retry commits the prefix as a `CutShort::Stalled` step through `stalled_step_out`, returned as `Attempt::Done`, and the agent's stall nudge asks the model to continue. `ProviderError::stall_cause` is the one place a survived stall is told from a fatal error.
 - A failure after prose that is not retryable surfaces as itself.
 - A stream that ends without an end frame is `Transient`.
-- Generated work (any tool, signature, reasoning or text chunk) is counted: a retried generated attempt adds one `Usage::unreported`, committed before the `Forensic::Retried` record. A completed `End` uses its own report, or one unreported fallback.
+- Generated work (any tool, signature, reasoning or text chunk) is counted: an attempt that generated and then failed, was refused or was cancelled emits `Delta::Lost` with one `Usage::unreported` as it fails, whether or not another attempt follows, so it is committed before any `Forensic::Retried` record. A completed `End` uses its own report, or one unreported fallback.
 
 ## A deferred refusal
 

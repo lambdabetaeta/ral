@@ -69,10 +69,7 @@ fn a_retry_seals_the_failed_attempts_lanes() {
     let cause = ProviderError::stream_ended_without_end("fixture", "model");
     let deltas = [
         Delta::Think("first try"),
-        Delta::Retry {
-            cause: &cause,
-            lost: None,
-        },
+        Delta::Retry(&cause),
         Delta::Think("second try"),
         Delta::Say("answer"),
     ];
