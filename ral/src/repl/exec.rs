@@ -9,7 +9,7 @@
 use ral_core::carrier::Transport;
 use ral_core::data::FOValue;
 use ral_core::data::print::{PrintParams, pretty_print};
-use ral_core::path::utf8;
+use ral_core::path::to_text;
 use ral_core::protocol::{Ending, Ran, Report, Run};
 use ral_core::shell::runtime::{Chpwd, EventPayload, PostExec, PreExec};
 use ral_core::source::SourceOrigin;
@@ -81,14 +81,12 @@ fn moved(t: &dyn Transport, host: &Arc<ReplHost>, old: &Path, new: &Path) {
     if host.plugins().on(Chpwd::EVENT).next().is_none() {
         return;
     }
-    match utf8(old).and_then(|old| Ok((old, utf8(new)?))) {
-        Ok((old, new)) => {
-            let chpwd = Chpwd {
-                old: old.into(),
-                new: new.into(),
-            };
-            fire(t, host, &chpwd);
-        }
+    let chpwd = to_text(old).and_then(|old| {
+        let new = to_text(new)?;
+        Ok(Chpwd { old, new })
+    });
+    match chpwd {
+        Ok(chpwd) => fire(t, host, &chpwd),
         Err(why) => errln!("ral: the `chpwd` hooks are not run: {why}"),
     }
 }
