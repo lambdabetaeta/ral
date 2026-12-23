@@ -757,28 +757,6 @@ pub(super) struct RefreshResponse {
     pub expires_in: Option<u64>,
 }
 
-#[derive(Debug)]
-struct RefreshUpdate<M> {
-    access_token: String,
-    refresh_token: String,
-    expires_at: u64,
-    email: Option<String>,
-    metadata: M,
-}
-
-impl<M> RefreshUpdate<M> {
-    fn finish(self, current: &OAuthToken, grant: impl FnOnce(M) -> Grant) -> OAuthToken {
-        OAuthToken {
-            access_token: self.access_token,
-            refresh_token: self.refresh_token,
-            expires_at: self.expires_at,
-            email: self.email,
-            issued: current.issued.clone(),
-            grant: grant(self.metadata),
-        }
-    }
-}
-
 /// How a refresh exchange failed, by whether the issuer may have rotated the
 /// refresh token. Each case retains its cause before rendering.
 #[derive(Debug)]
@@ -852,28 +830,16 @@ async fn refresh(current: &OAuthToken) -> Result<OAuthToken, RefreshError> {
         Grant::Chatgpt {
             client_id,
             id_token,
-        } => chatgpt::refresh(&client, current, client_id, id_token)
-            .await
-            .map(|update| {
-                update.finish(current, |id_token| Grant::Chatgpt {
-                    client_id: client_id.clone(),
-                    id_token,
-                })
-            }),
+        } => chatgpt::refresh(&client, current, client_id, id_token).await,
         Grant::Codex {
             account_id,
             workspace,
             plan,
-        } => codex::refresh(&client, current).await.map(|update| {
-            update.finish(current, |claims| Grant::Codex {
-                account_id: account_id.clone(),
-                workspace: claims.workspace.or_else(|| workspace.clone()),
-                plan: claims.plan.or_else(|| plan.clone()),
-            })
-        }),
-        Grant::Grok => grok::refresh(&client, current)
-            .await
-            .map(|update| update.finish(current, |()| Grant::Grok)),
+        } => {
+            let (workspace, plan) = (workspace.as_deref(), plan.as_deref());
+            codex::refresh(&client, current, account_id, workspace, plan).await
+        }
+        Grant::Grok => grok::refresh(&client, current).await,
     }
 }
 

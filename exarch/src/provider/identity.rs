@@ -251,14 +251,12 @@ impl Login {
     /// # Errors
     /// Unknown names are refused without aliases.
     pub fn named(name: &str) -> Result<Self, String> {
-        match name {
-            "openai-chatgpt" => Ok(Self::Chatgpt),
-            "openai-codex" => Ok(Self::Codex),
-            "xai-grok" => Ok(Self::Grok),
-            _ => Err(format!(
-                "unknown service '{name}'; sign in to one of: openai-chatgpt, openai-codex, xai-grok"
-            )),
-        }
+        let logins = Self::ALL.map(|login| (login.service().name, login));
+        let found = logins.iter().find(|(known, _)| known.as_str() == name);
+        found.map(|&(_, login)| login).ok_or_else(|| {
+            let names = logins.map(|(known, _)| known.0).join(", ");
+            format!("unknown service '{name}'; sign in to one of: {names}")
+        })
     }
 }
 

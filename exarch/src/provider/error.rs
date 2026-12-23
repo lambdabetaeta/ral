@@ -17,29 +17,11 @@ pub(super) use wording::worded;
 
 type Body = Box<serde_json::Value>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum CancelSite {
-    BeforeRequest,
-    MidStream,
-    Backoff,
-}
-
-impl fmt::Display for CancelSite {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::BeforeRequest => "before request",
-            Self::MidStream => "mid-stream",
-            Self::Backoff => "during retry backoff",
-        })
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProviderError {
     Unavailable(#[serde(with = "ral_core::data::datum::as_datum")] RecordingFailure),
-    Cancelled(CancelSite),
+    Cancelled,
     Transient {
         cause: ServiceFailure,
         attempts: u32,
@@ -149,7 +131,7 @@ impl ProviderError {
 
     pub fn kind(&self) -> &'static str {
         match self {
-            Self::Cancelled(_) => "cancelled",
+            Self::Cancelled => "cancelled",
             Self::Transient { .. } => transient_label(self.status()),
             Self::Refused(r) => r.limit.label(),
             Self::Api { .. } => "api error",
@@ -244,7 +226,7 @@ impl ProviderError {
                 CutShort::Stalled(inner) => inner.advice(),
                 CutShort::OutputCap { .. } => Vec::new(),
             },
-            Self::Cancelled(_)
+            Self::Cancelled
             | Self::Transient { .. }
             | Self::Refused(_)
             | Self::Api { .. }
@@ -279,7 +261,7 @@ impl ProviderError {
 
     pub fn summary(&self) -> String {
         let summary = match self {
-            Self::Cancelled(site) => format!("cancelled {site}"),
+            Self::Cancelled => "cancelled".into(),
             Self::Transient { cause, .. } => match cause.status {
                 Some(status) => format!("server error {status}: {}", detail(cause)),
                 None => format!("connection failed: {}", first_line(&cause.message)),

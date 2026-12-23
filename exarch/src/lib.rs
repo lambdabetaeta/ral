@@ -327,7 +327,6 @@ fn run_local(mut c: cli::Cli, mode: Frontend, stage: Option<Stage>) -> Result<()
 /// A launch's provider, judged before anything is set up and opened once the run exists.
 struct PreparedProvider {
     holdings: Holdings,
-    available: Vec<provider::Account>,
     tuning: provider::Tuning,
     opening: Opening,
     roles: Vec<(String, Choice)>,
@@ -397,7 +396,6 @@ fn prepare_provider(c: &cli::Cli, state_dir: Option<&OwnDir>) -> Result<Prepared
     )?;
     Ok(PreparedProvider {
         holdings,
-        available,
         tuning,
         opening,
         roles,
@@ -417,7 +415,7 @@ impl PreparedProvider {
         });
         let roles = provider::roles::Roles::mint(self.roles, &bureau, &self.tuning, max_tokens)?;
         let (provider, screen) = open(self.opening, &self.tuning, mode, &bureau, max_tokens)?;
-        let selection = provider::state::State::of(&provider, &self.available);
+        let selection = provider::state::State::of(provider.selected());
         Ok((
             OpenedProvider {
                 bureau,

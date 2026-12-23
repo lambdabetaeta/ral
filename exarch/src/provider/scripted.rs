@@ -18,91 +18,80 @@ pub struct Reply {
     panics: bool,
 }
 
+/// A whole turn answering `message`.
+fn step(message: ChatMessage, stop_reason: Option<StopReason>) -> StepOut {
+    StepOut {
+        assistant_message: message,
+        usage: Usage::default(),
+        stop_reason,
+        cut_short: None,
+        served: Served::default(),
+    }
+}
+
+/// A turn that ended of itself.
+fn answered(message: ChatMessage) -> StepOut {
+    step(message, Some(StopReason::Completed("end_turn".into())))
+}
+
 impl Reply {
-    pub fn text(text: &str) -> Self {
+    /// `text` streamed, then `outcome`.
+    fn of(text: &str, outcome: Result<StepOut, ProviderError>) -> Self {
         Self {
             reasoning: String::new(),
             text: text.to_string(),
+            outcome,
             panics: false,
-            outcome: Ok(StepOut {
-                assistant_message: ChatMessage::assistant(text.to_string()),
-                usage: Usage::default(),
-                stop_reason: Some(StopReason::Completed("end_turn".into())),
-                cut_short: None,
-                served: Served::default(),
-            }),
         }
+    }
+
+    pub fn text(text: &str) -> Self {
+        let message = ChatMessage::assistant(text.to_string());
+        Self::of(text, Ok(answered(message)))
     }
 
     /// A turn whose stream broke after `text` reached the caller, on a cause
     /// the driver would retry: production stalls only on those, and reports
     /// no usage for the cut turn.
     pub fn stalled(text: &str) -> Self {
-        Self {
-            reasoning: String::new(),
-            text: text.to_string(),
-            panics: false,
-            outcome: Ok(StepOut {
-                assistant_message: ChatMessage::assistant(text.to_string()),
+        let message = ChatMessage::assistant(text.to_string());
+        Self::of(
+            text,
+            Ok(StepOut {
                 usage: Usage::unreported(true),
-                stop_reason: None,
                 cut_short: Some(CutShort::Stalled(ProviderError::Transient {
                     cause: crate::failure::ServiceFailure::new("the stream stalled"),
                     attempts: 1,
                 })),
-                served: Served::default(),
+                ..step(message, None)
             }),
-        }
+        )
     }
 
     pub fn tool_calls(calls: Vec<ToolCall>) -> Self {
-        Self {
-            reasoning: String::new(),
-            text: String::new(),
-            panics: false,
-            outcome: Ok(StepOut {
-                assistant_message: ChatMessage::assistant(calls),
-                usage: Usage::default(),
-                stop_reason: Some(StopReason::ToolCall("tool_use".into())),
-                cut_short: None,
-                served: Served::default(),
-            }),
-        }
+        let stop = StopReason::ToolCall("tool_use".into());
+        Self::of("", Ok(step(ChatMessage::assistant(calls), Some(stop))))
     }
 
     /// An output-capped turn carrying tool calls, which the driver still runs.
     pub fn truncated_with_tool_calls(calls: Vec<ToolCall>) -> Self {
-        Self {
-            reasoning: String::new(),
-            text: String::new(),
-            panics: false,
-            outcome: Ok(StepOut {
-                assistant_message: ChatMessage::assistant(calls),
-                usage: Usage::default(),
-                stop_reason: Some(StopReason::MaxTokens("max_tokens".into())),
+        let stop = StopReason::MaxTokens("max_tokens".into());
+        Self::of(
+            "",
+            Ok(StepOut {
                 cut_short: Some(CutShort::OutputCap {
                     stop_reason: "max_tokens".into(),
                 }),
-                served: Served::default(),
+                ..step(ChatMessage::assistant(calls), Some(stop))
             }),
-        }
+        )
     }
 
     /// A reply with no content parts, unlike `text("")` and its one empty part:
     /// the turn `admit_assistant` in `agent/deliberate.rs` must fill with a stub.
     pub fn empty() -> Self {
-        Self {
-            reasoning: String::new(),
-            text: String::new(),
-            panics: false,
-            outcome: Ok(StepOut {
-                assistant_message: ChatMessage::assistant(genai::chat::MessageContent::default()),
-                usage: Usage::default(),
-                stop_reason: Some(StopReason::Completed("end_turn".into())),
-                cut_short: None,
-                served: Served::default(),
-            }),
-        }
+        let message = ChatMessage::assistant(genai::chat::MessageContent::default());
+        Self::of("", Ok(answered(message)))
     }
 
     /// A turn that unwinds host-side as it is consumed, standing in for a
@@ -126,12 +115,7 @@ impl Reply {
     }
 
     pub fn error(error: ProviderError) -> Self {
-        Self {
-            reasoning: String::new(),
-            text: String::new(),
-            panics: false,
-            outcome: Err(error),
-        }
+        Self::of("", Err(error))
     }
 }
 

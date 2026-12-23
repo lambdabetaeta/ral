@@ -207,12 +207,7 @@ impl Control {
         let Self::ModelChanged { selected } = self else {
             return None;
         };
-        Some(crate::provider::state::State {
-            provider: selected.account.clone(),
-            provider_name: selected.label.clone(),
-            model: selected.model.clone(),
-            via: selected.via.clone(),
-        })
+        Some(crate::provider::state::State::of(selected))
     }
 }
 

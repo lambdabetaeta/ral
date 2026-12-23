@@ -673,7 +673,7 @@ fn a_generated_attempt_that_ends_the_call_is_accounted() {
             &(Arc::new(|_| Ok(())) as crate::provider::Admission),
             &scope,
         );
-        let cancelled = matches!(ended, Err(ProviderError::Cancelled(_)));
+        let cancelled = matches!(ended, Err(ProviderError::Cancelled));
         assert!(ended.is_err() && cancelled == cancel);
         assert_eq!(lost, [1]);
         assert_eq!(server.finish().len(), 1);

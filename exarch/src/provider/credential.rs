@@ -13,11 +13,11 @@
 //! one account per issuer identity. They are distinct from API-key accounts:
 //! a login and an `OPENAI_API_KEY` are separately selectable accounts.
 
+use crate::provider::ProviderError;
 use crate::provider::identity::{self, Account, AccountId, Auth, Login, Service};
 #[cfg(test)]
 use crate::provider::oauth::OAuthToken;
 use crate::provider::oauth::{self, CredentialHandle};
-use crate::provider::{CancelSite, ProviderError};
 use genai::resolver::AuthData;
 use std::collections::BTreeSet;
 #[cfg(test)]
@@ -47,16 +47,15 @@ impl Credential {
         cancel: &ral_core::process::Scope,
         admit: &super::Admission,
     ) -> Result<(), ProviderError> {
-        let cancelled = || ProviderError::Cancelled(CancelSite::BeforeRequest);
         if cancel.is_cancelled() {
-            return Err(cancelled());
+            return Err(ProviderError::Cancelled);
         }
         let Self::OAuth(login) = self else {
             return Ok(());
         };
         tokio::select! {
             biased;
-            () = super::retry::wait_for_cancel(cancel) => Err(cancelled()),
+            () = super::retry::wait_for_cancel(cancel) => Err(ProviderError::Cancelled),
             result = login.prepare(admit) => result.map_err(|why| match why {
                 oauth::PrepareError::Credential(why) => ProviderError::Credential(why),
                 oauth::PrepareError::Unavailable(why) => ProviderError::Unavailable(why),
@@ -692,10 +691,7 @@ mod tests {
             tokio::time::timeout(prompt, preparation).await.unwrap(),
             credential.prepare(&cancel, &admit).await,
         ] {
-            assert!(matches!(
-                result,
-                Err(ProviderError::Cancelled(CancelSite::BeforeRequest))
-            ));
+            assert!(matches!(result, Err(ProviderError::Cancelled)));
         }
     }
 

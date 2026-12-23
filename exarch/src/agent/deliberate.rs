@@ -146,8 +146,7 @@ impl Agent {
             exchange,
         );
         recorder.check_available()?;
-        let cancelled =
-            exchange.is_cancelled() || matches!(taken, Err(ProviderError::Cancelled(_)));
+        let cancelled = exchange.is_cancelled() || matches!(taken, Err(ProviderError::Cancelled));
         stream.close(recorder);
         match taken {
             _ if cancelled => self.halted().map(Turn::Ends),

@@ -39,7 +39,7 @@ The match is exhaustive, with no wildcard arm: a genai release that adds a varia
 | `Transport` | `Transient` | yes |
 | `Terminal` | `Terminal(ServiceFailure)` | no |
 
-Four more variants are never produced by `from_genai`: `Unavailable` (the record could not be written before an attempt), `Cancelled(CancelSite)`, `Truncated` (a reply cut short, carrying `CutShort::OutputCap` or `CutShort::Stalled`) and `Credential` (an account could not be prepared). None is retried.
+Four more variants are never produced by `from_genai`: `Unavailable` (the record could not be written before an attempt), `Cancelled` (which ends the exchange and is never recorded), `Truncated` (a reply cut short, carrying `CutShort::OutputCap` or `CutShort::Stalled`) and `Credential` (an account could not be prepared). None is retried.
 
 - A JSON-body status classifies a mid-stream frame exactly as an HTTP status does: `{"error":{"code":429}}` is a rate refusal, `{"code":503}` a server error, `{"error":{"code":400}}` an `Api` error.
 - `Overflow` carries the `sent` and `limit` token counts when the text states them. The agent narrows the model's window, evicts, and retries once.

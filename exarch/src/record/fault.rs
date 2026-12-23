@@ -51,13 +51,8 @@ impl Readout {
     /// ([`body_fields`]); without one the free-text `cause`/`message` is
     /// shown honestly rather than dressed as structure.
     pub fn fatal(e: &ProviderError) -> Self {
-        let headline = if let ProviderError::Cancelled(site) = e {
-            format!("cancelled ({site})")
-        } else {
-            e.kind().to_string()
-        };
         Self {
-            headline,
+            headline: e.kind().to_string(),
             fields: error_fields(e),
             remedies: remedies(e),
         }
@@ -87,7 +82,7 @@ fn remedies(e: &ProviderError) -> Vec<Remedy> {
         },
         ProviderError::Api { .. } if matches!(e.status(), Some(401 | 403)) => vec![Remedy::SignIn],
         ProviderError::Credential(cause) if cause.requires_sign_in() => vec![Remedy::SignIn],
-        ProviderError::Cancelled(_)
+        ProviderError::Cancelled
         | ProviderError::Transient { .. }
         | ProviderError::Refused(_)
         | ProviderError::Api { .. }
@@ -100,7 +95,7 @@ fn remedies(e: &ProviderError) -> Vec<Remedy> {
 /// The ordered field list under either headline.
 fn error_fields(e: &ProviderError) -> Vec<Field> {
     match e {
-        ProviderError::Cancelled(_) => Vec::new(),
+        ProviderError::Cancelled => Vec::new(),
         ProviderError::Refused(r) => match r.recovery() {
             Recovery::InPlace(Some(wait)) => Some(Field {
                 label: "retry-after".into(),

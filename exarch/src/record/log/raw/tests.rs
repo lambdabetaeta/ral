@@ -8,7 +8,7 @@ use crate::failure::{
     CredentialCause, CredentialFailure, CredentialService, CredentialStoreOperation,
     RecordingFailure, RefreshFailure, RefreshOutcome, RefreshTokenField, ServiceFailure,
 };
-use crate::provider::{CancelSite, CutShort, Limit, ProviderError, Refusal, Tuning, Usage, Via};
+use crate::provider::{CutShort, Limit, ProviderError, Refusal, Tuning, Usage, Via};
 use crate::record::context::Linked;
 use crate::record::tests::{DEEP, on_a_tiny_stack};
 use crate::record::*;
@@ -360,9 +360,7 @@ fn provider_errors() -> Vec<ProviderError> {
     let refused = |resets_at| Refusal::held(Limit::Allowance, resets_at, at, "service", "model");
     vec![
         ProviderError::Unavailable(RecordingFailure::Refused("refused".into())),
-        ProviderError::Cancelled(CancelSite::BeforeRequest),
-        ProviderError::Cancelled(CancelSite::MidStream),
-        ProviderError::Cancelled(CancelSite::Backoff),
+        ProviderError::Cancelled,
         ProviderError::Transient {
             cause: service(),
             attempts: u32::MAX,

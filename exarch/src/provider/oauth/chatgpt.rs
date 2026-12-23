@@ -1,8 +1,8 @@
 //! `OpenAI`'s devday token-sharing protocol, retaining its issued-client flow.
 
 use super::{
-    Grant, LoginPhase, OAuthToken, RefreshError, RefreshResponse, RefreshUpdate, Revocation,
-    SignIn, json_or_error, jwt_payload, loopback, revoke_at, submit_refresh,
+    Grant, LoginPhase, OAuthToken, RefreshError, RefreshResponse, Revocation, SignIn,
+    json_or_error, jwt_payload, loopback, revoke_at, submit_refresh,
 };
 use serde::Deserialize;
 use std::sync::Arc;
@@ -213,7 +213,7 @@ pub(super) async fn refresh(
     current: &OAuthToken,
     client_id: &str,
     id_token: &str,
-) -> Result<RefreshUpdate<String>, RefreshError> {
+) -> Result<OAuthToken, RefreshError> {
     let request = client.post(TOKEN_URL).form(&[
         ("grant_type", "refresh_token"),
         ("client_id", client_id),
@@ -221,24 +221,33 @@ pub(super) async fn refresh(
         ("resource", RESOURCE),
     ]);
     let resp = submit_refresh(request, current).await?;
-    Ok(renewed(current, id_token, resp))
+    Ok(renewed(current, client_id, id_token, resp))
 }
 
-fn renewed(current: &OAuthToken, id_token: &str, resp: RefreshResponse) -> RefreshUpdate<String> {
+fn renewed(
+    current: &OAuthToken,
+    client_id: &str,
+    id_token: &str,
+    resp: RefreshResponse,
+) -> OAuthToken {
     let email = resp
         .id_token
         .as_deref()
         .and_then(|jwt| jwt_payload::<IdClaims>(jwt).ok())
         .and_then(|claims| claims.email)
         .or_else(|| current.email.clone());
-    RefreshUpdate {
+    OAuthToken {
         access_token: resp.access_token,
         refresh_token: resp
             .refresh_token
             .unwrap_or_else(|| current.refresh_token.clone()),
         email,
         expires_at: crate::app::now_secs() + resp.expires_in.unwrap_or(3600),
-        metadata: resp.id_token.unwrap_or_else(|| id_token.to_string()),
+        issued: current.issued.clone(),
+        grant: Grant::Chatgpt {
+            id_token: resp.id_token.unwrap_or_else(|| id_token.to_string()),
+            client_id: client_id.to_string(),
+        },
     }
 }
 
@@ -278,11 +287,17 @@ mod tests {
                 "",
             ),
         ] {
-            let fresh = renewed(&current(), "id", serde_json::from_value(reply).unwrap());
+            let response = serde_json::from_value(reply).unwrap();
+            let fresh = renewed(&current(), "client", "id", response);
+            assert_eq!(fresh.issued, "subject");
             assert_eq!(fresh.access_token, "new");
             assert_eq!(fresh.refresh_token, refresh);
             assert_eq!(fresh.email.as_deref(), Some(email));
-            assert_eq!(fresh.metadata, id);
+            let grant = Grant::Chatgpt {
+                id_token: id.into(),
+                client_id: "client".into(),
+            };
+            assert_eq!(fresh.grant, grant);
         }
     }
 

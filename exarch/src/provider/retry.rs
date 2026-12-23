@@ -1,7 +1,7 @@
 //! Cancellation-aware retry policy for the attempt loop in `stream.rs`, keyed
 //! on the variant `error.rs` classified.
 
-use super::{CancelSite, ProviderError, Refusal};
+use super::{ProviderError, Refusal};
 use crate::clock;
 use jiff::Timestamp;
 use ral_core::process::Scope;
@@ -103,7 +103,6 @@ impl ProviderError {
 /// failures of its own kind, and cancellation races the backoff sleep, so a cancel mid-delay never waits it
 /// out. `one` sees `None` on the first attempt, then the failure it replaces.
 pub(super) async fn retry_with_backoff<T>(
-    cancel_site: CancelSite,
     cancel: &Scope,
     mut one: impl AsyncFnMut(Option<&ProviderError>) -> Attempt<T>,
 ) -> Result<T, ProviderError> {
@@ -111,11 +110,10 @@ pub(super) async fn retry_with_backoff<T>(
     let mut replaced = None;
     loop {
         if cancel.is_cancelled() {
-            return Err(ProviderError::Cancelled(cancel_site));
+            return Err(ProviderError::Cancelled);
         }
         let mut error = match one(replaced.as_ref()).await {
             Attempt::Done(value) => return Ok(value),
-            Attempt::Failed(error @ ProviderError::Cancelled(_)) => return Err(error),
             Attempt::Failed(error) => error,
         };
         let Some((max_attempts, max_delay_ms, retry_after)) = budget(&error) else {
@@ -135,7 +133,7 @@ pub(super) async fn retry_with_backoff<T>(
         tokio::select! {
             biased;
             () = wait_for_cancel(cancel) => {
-                return Err(ProviderError::Cancelled(cancel_site));
+                return Err(ProviderError::Cancelled);
             }
             () = backoff_sleep(*failures, retry_after, max_delay_ms) => {}
         }
@@ -160,12 +158,11 @@ mod tests {
     async fn attempts(error: &ProviderError) -> (Vec<Option<ProviderError>>, ProviderError) {
         let mut replaced = Vec::new();
         let scope = SessionScope::default().child();
-        let failed: Result<(), _> =
-            retry_with_backoff(CancelSite::BeforeRequest, &scope, async |previous| {
-                replaced.push(previous.cloned());
-                Attempt::Failed(error.clone())
-            })
-            .await;
+        let failed: Result<(), _> = retry_with_backoff(&scope, async |previous| {
+            replaced.push(previous.cloned());
+            Attempt::Failed(error.clone())
+        })
+        .await;
         (replaced, failed.unwrap_err())
     }
 
@@ -209,8 +206,7 @@ mod tests {
         let mut failures = [&refused, &refused, &broken, &broken].into_iter();
         let start = tokio::time::Instant::now();
         let scope = SessionScope::default().child();
-        let site = CancelSite::BeforeRequest;
-        retry_with_backoff(site, &scope, async |_| {
+        retry_with_backoff(&scope, async |_| {
             failures
                 .next()
                 .map_or(Attempt::Done(()), |error| Attempt::Failed(error.clone()))
@@ -227,14 +223,10 @@ mod tests {
         let cancel = SessionScope::default().child();
         let error = ProviderError::stream_ended_without_end("fixture", "m");
         let failing = async |_: Option<&_>| Attempt::<()>::Failed(error.clone());
-        let (ended, ()) = tokio::join!(
-            retry_with_backoff(CancelSite::Backoff, &cancel, failing),
-            async {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-                cancel.cancel(CancelCause::Interrupted);
-            }
-        );
-        let site = CancelSite::Backoff;
-        assert!(matches!(ended, Err(ProviderError::Cancelled(at)) if at == site));
+        let (ended, ()) = tokio::join!(retry_with_backoff(&cancel, failing), async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            cancel.cancel(CancelCause::Interrupted);
+        });
+        assert!(matches!(ended, Err(ProviderError::Cancelled)));
     }
 }

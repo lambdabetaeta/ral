@@ -29,8 +29,8 @@
 // SOFTWARE.
 
 use super::{
-    Grant, LoginPhase, OAuthToken, RefreshError, RefreshResponse, RefreshUpdate, Revocation,
-    SignIn, json_or_error, jwt_payload, revoke_at, submit_refresh, wait,
+    Grant, LoginPhase, OAuthToken, RefreshError, RefreshResponse, Revocation, SignIn,
+    json_or_error, jwt_payload, revoke_at, submit_refresh, wait,
 };
 use crate::failure::response;
 use crate::failure::{RefreshFailure, RefreshTokenField};
@@ -323,7 +323,7 @@ fn finalize(raw: RefreshResponse) -> Result<OAuthToken, String> {
 pub(super) async fn refresh(
     client: &Client,
     previous: &OAuthToken,
-) -> Result<RefreshUpdate<()>, RefreshError> {
+) -> Result<OAuthToken, RefreshError> {
     refresh_at(client, TOKEN_URL, previous).await
 }
 
@@ -331,7 +331,7 @@ pub(super) async fn refresh_at(
     client: &Client,
     url: &str,
     previous: &OAuthToken,
-) -> Result<RefreshUpdate<()>, RefreshError> {
+) -> Result<OAuthToken, RefreshError> {
     let request = client
         .post(url)
         .header(reqwest::header::ACCEPT, "application/json")
@@ -343,10 +343,7 @@ pub(super) async fn refresh_at(
     renewed(previous, submit_refresh(request, previous).await?).map_err(RefreshError::Ambiguous)
 }
 
-fn renewed(
-    previous: &OAuthToken,
-    raw: RefreshResponse,
-) -> Result<RefreshUpdate<()>, RefreshFailure> {
+fn renewed(previous: &OAuthToken, raw: RefreshResponse) -> Result<OAuthToken, RefreshFailure> {
     nonempty_token(&raw.access_token, RefreshTokenField::Access)?;
     let refresh_token = raw
         .refresh_token
@@ -361,12 +358,13 @@ fn renewed(
         .and_then(|token| jwt_payload::<IdClaims>(token).ok())
         .and_then(|claims| claims.email)
         .or_else(|| previous.email.clone());
-    Ok(RefreshUpdate {
+    Ok(OAuthToken {
         access_token: raw.access_token,
         refresh_token,
         email,
         expires_at: expires_at(raw.expires_in, crate::app::now_secs())?,
-        metadata: (),
+        issued: previous.issued.clone(),
+        grant: Grant::Grok,
     })
 }
 

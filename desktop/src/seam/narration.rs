@@ -37,7 +37,7 @@ fn provider_error_severity(record: &ProviderError) -> Severity {
         | ProviderError::Terminal(_)
         | ProviderError::Credential(_)
         | ProviderError::Unavailable(_) => Severity::Bad,
-        ProviderError::Cancelled(_)
+        ProviderError::Cancelled
         | ProviderError::Transient { .. }
         | ProviderError::Refused(_)
         | ProviderError::Truncated { .. } => Severity::Warn,
@@ -351,7 +351,7 @@ mod tests {
     use exarch::card::{Change, Mark};
     use exarch::failure::ServiceFailure;
     use exarch::port::Signal;
-    use exarch::provider::{CancelSite, CutShort, Usage};
+    use exarch::provider::{CutShort, Usage};
     use exarch::record::{AgentState, Cause, NonEmpty};
     use ral_core::data::datum::Datum as _;
     use ral_core::fact::Read;
@@ -465,11 +465,7 @@ mod tests {
         let stop_reason = "length".into();
         for (error, kind, severity) in [
             (terminal(), "provider_error", "bad"),
-            (
-                ProviderError::Cancelled(CancelSite::MidStream),
-                "provider_error",
-                "warn",
-            ),
+            (ProviderError::Cancelled, "provider_error", "warn"),
             (transient, "provider_error", "warn"),
             (
                 cut(CutShort::OutputCap { stop_reason }),

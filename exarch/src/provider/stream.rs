@@ -1,7 +1,7 @@
 //! Streaming turns and partial-response projection.
 
 use super::allowance::MeterSource as _;
-use super::error::{CancelSite, CutShort};
+use super::error::CutShort;
 use super::request::{Request, complete_options};
 use super::retry::{Attempt, retry_with_backoff, wait_for_cancel};
 use super::usage::{Usage, usage_from};
@@ -96,7 +96,7 @@ impl Provider {
             } => (engine, credential, meters, rations),
             Backend::Scripted(script) => {
                 if cancel.is_cancelled() {
-                    return Err(ProviderError::Cancelled(CancelSite::BeforeRequest));
+                    return Err(ProviderError::Cancelled);
                 }
                 admit(Submission::Model).map_err(ProviderError::Unavailable)?;
                 return script.complete(on_delta);
@@ -113,7 +113,6 @@ impl Provider {
 
         let mut first = true;
         let outcome = engine.block_on(retry_with_backoff(
-            CancelSite::BeforeRequest,
             cancel,
             async |retrying| {
                 if let Some(cause) = retrying {
@@ -152,7 +151,7 @@ impl Provider {
                     let mut response = tokio::select! {
                         biased;
                         () = wait_for_cancel(cancel) => {
-                            return Err(ProviderError::Cancelled(CancelSite::BeforeRequest));
+                            return Err(ProviderError::Cancelled);
                         }
                         result = engine.client().exec_chat_stream(
                             target,
@@ -164,7 +163,7 @@ impl Provider {
                         let event = tokio::select! {
                             biased;
                             () = wait_for_cancel(cancel) => {
-                                return Err(ProviderError::Cancelled(CancelSite::MidStream));
+                                return Err(ProviderError::Cancelled);
                             }
                             event = response.stream.next() => match event {
                                 Some(Ok(event)) => event,

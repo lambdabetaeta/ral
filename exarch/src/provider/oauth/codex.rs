@@ -1,5 +1,5 @@
 //! Codex CLI's browser and proprietary device authorization protocols.
-use super::{Grant, LoginPhase, OAuthToken, RefreshError, RefreshUpdate, SignIn, submit_refresh};
+use super::{Grant, LoginPhase, OAuthToken, RefreshError, SignIn, submit_refresh};
 use crate::failure::{RefreshFailure, RefreshTokenField};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -337,28 +337,29 @@ fn refresh_request(
         "client_id": CLIENT_ID, "grant_type": "refresh_token", "refresh_token": current.refresh_token,
     }))
 }
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct RefreshedClaims {
-    pub workspace: Option<String>,
-    pub plan: Option<String>,
-}
-
 pub(super) async fn refresh(
     client: &reqwest::Client,
     current: &OAuthToken,
-) -> Result<RefreshUpdate<RefreshedClaims>, RefreshError> {
+    account_id: &str,
+    workspace: Option<&str>,
+    plan: Option<&str>,
+) -> Result<OAuthToken, RefreshError> {
     let response = submit_refresh(refresh_request(client, ISSUER, current), current).await?;
-    refresh_success(current, response).map_err(RefreshError::Ambiguous)
+    renewed(current, account_id, workspace, plan, response).map_err(RefreshError::Ambiguous)
 }
 
-fn refresh_success(
+/// A claim the reply omits stays as it was.
+fn renewed(
     current: &OAuthToken,
+    account_id: &str,
+    workspace: Option<&str>,
+    plan: Option<&str>,
     response: RefreshResponse,
-) -> Result<RefreshUpdate<RefreshedClaims>, RefreshFailure> {
-    let access = response
+) -> Result<OAuthToken, RefreshFailure> {
+    let access_token = response
         .access_token
         .ok_or(RefreshFailure::MissingToken(RefreshTokenField::Access))?;
-    if access.trim().is_empty() {
+    if access_token.trim().is_empty() {
         return Err(RefreshFailure::EmptyToken(RefreshTokenField::Access));
     }
     if response
@@ -368,41 +369,38 @@ fn refresh_success(
     {
         return Err(RefreshFailure::EmptyToken(RefreshTokenField::Refresh));
     }
-    Ok(renewed(
-        current,
-        access,
-        response.refresh_token,
-        response.id_token.as_deref(),
-    ))
-}
-fn renewed(
-    current: &OAuthToken,
-    access_token: String,
-    refresh_token: Option<String>,
-    id_token: Option<&str>,
-) -> RefreshUpdate<RefreshedClaims> {
+    let id_token = response.id_token.as_deref();
     let claims = id_token.and_then(decode_claims);
     let auth = claims.as_ref().and_then(|c| c.auth.as_ref());
-    RefreshUpdate {
+    Ok(OAuthToken {
         expires_at: expiry_secs(&access_token, id_token),
         access_token,
-        refresh_token: refresh_token.unwrap_or_else(|| current.refresh_token.clone()),
+        refresh_token: response
+            .refresh_token
+            .unwrap_or_else(|| current.refresh_token.clone()),
         email: claims
             .as_ref()
             .and_then(|c| c.email.clone())
             .or_else(|| current.email.clone()),
-        metadata: RefreshedClaims {
-            workspace: claims.as_ref().and_then(workspace_title),
-            plan: auth.and_then(|a| a.chatgpt_plan_type.clone()),
+        issued: current.issued.clone(),
+        grant: Grant::Codex {
+            account_id: account_id.to_string(),
+            workspace: claims
+                .as_ref()
+                .and_then(workspace_title)
+                .or_else(|| workspace.map(str::to_owned)),
+            plan: auth
+                .and_then(|a| a.chatgpt_plan_type.clone())
+                .or_else(|| plan.map(str::to_owned)),
         },
-    }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::provider::fixture::{Peer, client, jwt};
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     fn raw(subject: &str, account: &str) -> RawTokens {
         RawTokens {
@@ -462,6 +460,19 @@ mod tests {
         }
     }
 
+    fn renew(current: &OAuthToken, reply: Value) -> Result<OAuthToken, RefreshFailure> {
+        let response = serde_json::from_value(reply).unwrap();
+        renewed(current, "backend", Some("Acme"), Some("pro"), response)
+    }
+
+    fn grant(workspace: &str, plan: &str) -> Grant {
+        Grant::Codex {
+            account_id: "backend".into(),
+            workspace: Some(workspace.into()),
+            plan: Some(plan.into()),
+        }
+    }
+
     #[test]
     fn a_refresh_updates_only_credentials_and_display_metadata() {
         let current = finalize(raw("subject", "backend")).unwrap();
@@ -472,22 +483,20 @@ mod tests {
             },
             "organizations": [{"title": "New workspace", "is_default": true}],
         }));
-        let fresh = renewed(&current, "new".into(), None, Some(&changed));
+        let fresh = renew(
+            &current,
+            json!({"access_token": "new", "id_token": changed}),
+        )
+        .unwrap();
+        assert_eq!(fresh.issued, current.issued);
         assert_eq!(fresh.email.as_deref(), Some("new@example.com"));
         assert_eq!(fresh.expires_at, 12345);
         assert_eq!(fresh.refresh_token, "refresh");
-        let claims = RefreshedClaims {
-            workspace: Some("New workspace".into()),
-            plan: Some("team".into()),
-        };
-        assert_eq!(fresh.metadata, claims);
+        assert_eq!(fresh.grant, grant("New workspace", "team"));
 
-        let kept = renewed(&current, "new".into(), Some("rotated".into()), None);
-        let claims = RefreshedClaims {
-            workspace: None,
-            plan: None,
-        };
-        assert_eq!(kept.metadata, claims);
+        let reply = json!({"access_token": "new", "refresh_token": "rotated"});
+        let kept = renew(&current, reply).unwrap();
+        assert_eq!(kept.grant, grant("Acme", "pro"));
         assert_eq!(kept.email, current.email);
         assert_eq!(kept.refresh_token, "rotated");
     }
@@ -509,8 +518,7 @@ mod tests {
                 RefreshFailure::EmptyToken(RefreshTokenField::Refresh),
             ),
         ] {
-            let response = serde_json::from_value(reply).unwrap();
-            assert_eq!(refresh_success(&current, response).unwrap_err(), failure);
+            assert_eq!(renew(&current, reply).unwrap_err(), failure);
         }
     }
 

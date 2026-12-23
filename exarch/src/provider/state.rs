@@ -6,11 +6,11 @@
 //! cwd, so the sandboxed agent has no path to it and needs no deny-list
 //! entry.
 
-use crate::provider::identity::{self, Account};
+use crate::provider::identity::Account;
 use crate::provider::models::{
     Listed, resolve_account, resolve_model_provider, resolve_pinned_provider,
 };
-use crate::provider::{Choice, Provider, Via};
+use crate::provider::{Choice, Selected, Via};
 use ral_core::own::OwnDir;
 use ral_core::path::Visibility;
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,7 @@ const STATE_FILE: &str = "state.json";
 /// Unknown keys are ignored, so a file written by another version still loads.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct State {
-    /// The selected account's [`identity::AccountId::as_str`] rendering,
+    /// The selected account's [`AccountId::as_str`](super::AccountId::as_str) rendering,
     /// which [`State::account`] matches against the live accounts. For a
     /// `ChatGPT` login that is the account id, not the login email two
     /// accounts can share.
@@ -39,22 +39,14 @@ pub struct State {
 }
 
 impl State {
-    /// Build state from a live choice. `available` is the set its account
-    /// was chosen from — needed only to compute [`Self::provider_name`]'s
-    /// snapshot, per [`identity::label`]'s own rule that a label is always
-    /// computed against the set in hand, never cached on the account itself.
-    pub fn new(choice: &Choice, available: &[Account]) -> Self {
+    /// What `selected` leaves for the next launch.
+    pub fn of(selected: &Selected) -> Self {
         Self {
-            provider: choice.account.id.as_str().to_string(),
-            provider_name: identity::label(&choice.account, available),
-            model: choice.model.clone(),
-            via: choice.via.clone(),
+            provider: selected.account.clone(),
+            provider_name: selected.label.clone(),
+            model: selected.model.clone(),
+            via: selected.via.clone(),
         }
-    }
-
-    /// The persisted form of `provider`, the selection in force.
-    pub fn of(provider: &Provider, available: &[Account]) -> Self {
-        Self::new(&provider.choice(), available)
     }
 
     /// The stored account-id rendering matched against the live `available`
@@ -173,6 +165,7 @@ pub fn save(project: &OwnDir, state: &State) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::provider::Login;
+    use crate::provider::identity;
 
     fn choice(account: &Account, model: &str) -> Choice {
         Choice {
@@ -183,7 +176,11 @@ mod tests {
     }
 
     fn saved(account: &Account, model: &str) -> State {
-        State::new(&choice(account, model), std::slice::from_ref(account))
+        State::of(&Selected {
+            account: account.id.as_str().into(),
+            label: identity::label(account, std::slice::from_ref(account)),
+            ..Selected::for_test(model)
+        })
     }
 
     #[test]
