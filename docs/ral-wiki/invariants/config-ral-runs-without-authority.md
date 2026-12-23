@@ -9,6 +9,7 @@ A provider declaration decides where the agent's requests and key go, so a redir
 ## Where
 
 - `evaluate_trusted` in `exarch/src/config.rs` makes a shell for the purpose, freezes `Grant::deny_all()` (every axis at its least) and runs the source under that layer. The network policy file shares it (`exarch/src/net_policy.rs`).
+- A failure of it quotes none of the file, since a key may be written there by mistake: `LoadError::unquoted` (`core/src/shell/load.rs`), pinned by `a_broken_config_is_placed_and_never_quoted`.
 - Pinned by `a_config_runs_no_program` in `exarch/src/config.rs`.
 
 ## See also

@@ -19,13 +19,11 @@
 use crate::provider::identity::{adapter_for_protocol, key_var, protocols};
 use crate::provider::{Auth, Service, ServiceName, built_in};
 use ral_core::authority::grant::value::Grant;
-use ral_core::data::FOValue;
-use ral_core::data::datum::Datum;
 use ral_core::own::UserFile;
 use ral_core::shell::load::LoadError;
 use ral_core::shell::runtime::{Break, Escape, Mooring};
-use ral_core::source::{SourceFile, SourceOrigin};
-use ral_core::{Value, View, record};
+use ral_core::source::{SourceDb, SourceFile, SourceOrigin};
+use ral_core::{Value, View};
 
 pub(crate) const CONFIG_FILE: &str = "config.ral";
 
@@ -63,12 +61,26 @@ pub(crate) fn load_declared(file: &UserFile, label: &str) -> Result<Vec<Service>
     };
     let origin =
         SourceOrigin::File(SourceFile::new(file.path()).map_err(|e| format!("{label} {e}"))?);
-    decode(
-        &evaluate_trusted(source, &origin, label)?,
-        &origin.to_string(),
-        label,
-    )
+    read_declared(source, &origin, label)
 }
+
+/// The services `source` declares. A key may be written anywhere in it by
+/// mistake, so a refusal quotes entry and field names, and no other text of it.
+fn read_declared(
+    source: String,
+    origin: &SourceOrigin,
+    label: &str,
+) -> Result<Vec<Service>, String> {
+    let value = evaluate_trusted(source, origin, label, |why, sources| {
+        format!("{}\n{UNQUOTED}", why.unquoted(sources))
+    })?;
+    decode(&value, &origin.to_string(), label)
+}
+
+const UNQUOTED: &str = "\
+The line itself is not shown, in case it holds a key. \
+A key is read from NAME_API_KEY, else from the saved keys, and never from this file. \
+An entry looks like `name: [endpoint: 'https://...', protocol: 'completions']`.";
 
 /// Write `services` back to `file` as the very source [`load_declared`]
 /// reads — a file a program wrote and a person can still edit.
@@ -160,11 +172,13 @@ pub(crate) fn read_optional_file(file: &UserFile, label: &str) -> Result<Option<
 
 /// What a trusted `source` returns, evaluated under a [`Grant::deny_all`] layer
 /// in a throwaway shell: a value to compute, with no effect to reach and no
-/// binding to leak. Shared with [`crate::net_policy::load`].
+/// binding to leak. `words` says what went wrong. Shared with
+/// [`crate::net_policy::load`].
 pub(crate) fn evaluate_trusted(
     source: String,
     origin: &SourceOrigin,
     label: &str,
+    words: impl FnOnce(&LoadError, &SourceDb) -> String,
 ) -> Result<Value, String> {
     let source = ral_core::source::normalize_source_text(source);
     let cwd = ral_core::host::cwd()
@@ -188,26 +202,8 @@ pub(crate) fn evaluate_trusted(
                  should do?"
             ),
             LoadError::Run(Break::Escape(stop)) => format!("{label} {origin}: {stop}"),
-            other => other.with_context(format!("{label} {origin}")).plain(),
+            other => format!("{label} {origin}: {}", words(&other, shell.sources())),
         })
-}
-
-/// `value` decoded from its first-order data; a refusal opens with `where_`.
-pub(crate) fn decode_data<T: Datum>(value: &Value, where_: &str) -> Result<T, String> {
-    let data = FOValue::try_from(value).map_err(|why| {
-        let field = match value.view() {
-            View::Map(map) => map
-                .iter()
-                .find(|(_, held)| FOValue::try_from(*held).is_err()),
-            _ => None,
-        };
-        let holder = field.map_or_else(|| "the value".into(), |(name, _)| format!("'{name}'"));
-        format!(
-            "{where_}: expected plain data, but {holder} holds {}",
-            why.leaf
-        )
-    })?;
-    T::decode(&data).map_err(|why| format!("{where_}: {why}"))
 }
 
 /// Decode the config's terminal map of `name → declaration` into [`Service`]s.
@@ -223,19 +219,6 @@ fn decode(value: &Value, display: &str, label: &str) -> Result<Vec<Service>, Str
         .map(|(name, declaration)| decode_one(name, declaration, display, label))
         .collect()
 }
-
-/// A provider as declared; `key`, checked beforehand, can only say there is none.
-struct Declaration {
-    endpoint: String,
-    protocol: String,
-    key: Option<FOValue>,
-}
-
-record!(Declaration {
-    endpoint: "endpoint",
-    protocol: "protocol",
-    key?: "key",
-});
 
 fn decode_one(
     name: &str,
@@ -259,9 +242,11 @@ fn decode_one(
         ));
     }
     // Before any decoding, and never echoed: what was written may be the key itself.
-    match fields.get("key").map(Value::view) {
-        None => {}
-        Some(View::Variant { label, payload }) if &**label == "none" && payload.is_unit() => {}
+    let auth = match fields.get("key").map(Value::view) {
+        None => Auth::Key(key_var(&name)),
+        Some(View::Variant { label, payload }) if &**label == "none" && payload.is_unit() => {
+            Auth::Keyless
+        }
         Some(_) => {
             return Err(format!(
                 "{where_}: 'key' can only be `none, for a server that checks no key. \
@@ -270,14 +255,24 @@ fn decode_one(
                 key_var(&name)
             ));
         }
+    };
+    if let Some((unknown, _)) =
+        (fields.iter()).find(|(field, _)| !["endpoint", "protocol", "key"].contains(&&**field))
+    {
+        return Err(format!(
+            "{where_}: unknown field '{unknown}'; a provider has 'endpoint', 'protocol' and 'key'"
+        ));
     }
-    let Declaration {
-        endpoint,
-        protocol,
-        key,
-    } = decode_data(declaration, &where_)?;
-    let adapter = adapter_for_protocol(&protocol, &where_)?;
-    let auth = key.map_or_else(|| Auth::Key(key_var(&name)), |_| Auth::Keyless);
+    let text = |field: &str| match fields.get(field).map(|value| (value.view(), value)) {
+        Some((View::String(text), _)) => Ok(text.to_string()),
+        Some((_, other)) => Err(format!(
+            "{where_}: '{field}' must be a string, got {}",
+            other.type_name()
+        )),
+        None => Err(format!("{where_}: missing required field '{field}'")),
+    };
+    let endpoint = text("endpoint")?;
+    let adapter = adapter_for_protocol(&text("protocol")?, &where_)?;
     Ok(Service::declared(name, endpoint, adapter, auth))
 }
 
@@ -289,12 +284,7 @@ mod tests {
 
     /// Evaluate and decode a config source the way [`load_declared`] does.
     fn parse(source: &str) -> Result<Vec<Service>, String> {
-        let origin = SourceOrigin::named("<test:config>");
-        decode(
-            &evaluate_trusted(source.into(), &origin, LABEL)?,
-            "<test:config>",
-            LABEL,
-        )
+        read_declared(source.into(), &SourceOrigin::named("<test:config>"), LABEL)
     }
 
     /// What a window writes, the decoder reads back — the same three fields,
@@ -384,20 +374,28 @@ mod tests {
         for (declaration, refusal) in [
             (
                 "w: [endpoint: 'https://w/', protocol: 'grpc']",
-                "unknown protocol 'grpc'",
+                "unknown protocol; expected",
             ),
             (
                 "x: [endpoint: 'https://x/', protocol: 'completions', model: 'm']",
-                r#"provider 'x': unknown field "model""#,
+                "provider 'x': unknown field 'model'",
             ),
             (
                 "x: [protocol: 'completions']",
-                r#"missing required field "endpoint""#,
+                "missing required field 'endpoint'",
             ),
             ("x: 'sk-secret'", "provider 'x': expected a map"),
             (
                 "x: [endpoint: {|_| echo}, protocol: 'completions']",
-                "provider 'x': expected plain data, but 'endpoint' holds",
+                "provider 'x': 'endpoint' must be a string, got",
+            ),
+            (
+                "x: [endpoint: `sk-secret, protocol: 'completions']",
+                "provider 'x': 'endpoint' must be a string, got",
+            ),
+            (
+                "x: [endpoint: 'https://x/', protocol: 'sk-secret']",
+                "unknown protocol; expected",
             ),
             (
                 "x: [endpoint: 'https://x/', key: 'sk-secret', protocol: 'completions']",
@@ -430,15 +428,60 @@ mod tests {
         }
     }
 
-    /// A broken config keeps its parse or type diagnostic through `.plain()`,
-    /// with ANSI styling stripped.
+    /// A broken config says where and what, and shows none of its text: the key
+    /// may stand on any line of a file that does not parse.
     #[test]
-    fn broken_config_preserves_compiler_diagnostics_without_ansi() {
-        for (source, code) in [("let = ", "P0001"), ("$[1 + true]", "T0010")] {
+    fn a_broken_config_is_placed_and_never_quoted() {
+        for (source, place) in [
+            ("let = 'sk-FAKE'", "line 1, column 5: [P0001]"),
+            (
+                "return [\n x: [key: sk-FAKE'x']]",
+                "line 2, column 18: [P0002]",
+            ),
+            (
+                "return [\n x: [key: sk-FAKE sk-FAKE]]",
+                "line 2, column 11: [P0003]",
+            ),
+            (
+                "return [\n x: [key: sk-FAKE)]]",
+                "line 2, column 18: [P0001]",
+            ),
+            (
+                "return [\n x: [key: 'sk-FAKE]]\n",
+                "line 2, column 11: [L0001]",
+            ),
+            (
+                "return [\n x: [key:\n 'one\n sk-FAKE\n three'",
+                "line 2, column 5: [L0002]",
+            ),
+            (
+                "return [\n x: [key: { let k = 'sk-FAKE'\n return $kk }]]",
+                "line 3, column 9: [T0071]",
+            ),
+            (
+                "return [\n x: [key: $[1 + 'sk-FAKE']]]",
+                "line 2, column 11: [T0010]",
+            ),
+            (
+                "return [\n x: [key: $sk-FAKE]]",
+                "line 2, column 11: [T0071]",
+            ),
+            (
+                "let k = `sk-FAKE\ncase $k [`none: { |_| return 1 }]",
+                "line 2, column 1: [T0030]",
+            ),
+            ("use 'sk-FAKE.ral'", "line 1, column 5: [U0001]"),
+            ("\nfail 'sk-FAKE'", "line 2, column 1: [R0001]"),
+            ("\nint 'sk-FAKE'", "line 2, column 1: [R0001]"),
+            ("\nsk-FAKE", "line 2, column 1: [R0001]"),
+        ] {
             let err = parse(source).unwrap_err();
             assert!(err.starts_with("exarch config <test:config>: "), "{err}");
-            assert!(err.contains(code), "{err}");
-            assert!(!err.contains('\x1b'), "{err:?}");
+            assert!(err.contains(place), "{source}: {err}");
+            assert!(
+                !err.contains("FAKE") && !err.contains('\x1b'),
+                "{source}: {err:?}"
+            );
         }
     }
 

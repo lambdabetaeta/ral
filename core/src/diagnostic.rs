@@ -54,6 +54,43 @@ impl Rejection {
         }
         rendered
     }
+
+    /// Where each report points and what its code means, in fixed words: safe to
+    /// show where the source, which a message may quote, is not.
+    pub fn unquoted(&self) -> String {
+        let lines: Vec<_> = (self.reports.iter())
+            .map(|report| {
+                let code = report.code.unwrap_or_default();
+                // Past the end is the end.
+                let span = report.at.as_ref().and_then(|at| at.span);
+                let place = self
+                    .source
+                    .line_col(span.map_or(u32::MAX, |span| span.start));
+                unquoted_line(place, code, meaning(code))
+            })
+            .collect();
+        lines.join("\n")
+    }
+}
+
+pub(crate) fn unquoted_line((line, col): (u32, u32), code: &str, what: &'static str) -> String {
+    format!("line {line}, column {col}: [{code}] {what}")
+}
+
+fn meaning(code: &str) -> &'static str {
+    match code {
+        "L0001" => "the string opened here is never closed",
+        "L0002" | "L0003" => "the bracket opened here is never closed",
+        "L0006" => "this closes no open bracket",
+        "P0002" => "two words touch here: write a space between them, or `,` between entries",
+        "P0003" => "this entry holds more than one value: write `,` between entries",
+        "T0010" => "a value here has the wrong type",
+        "T0022" => "this field is written twice",
+        "T0071" => "this variable is not defined",
+        _ if code.starts_with('T') => "this does not type-check",
+        _ if code.starts_with('U') => "the module used here cannot be loaded",
+        _ => "this is not valid ral",
+    }
 }
 
 /// `(error, hint, reset)`; empty strings when colour is off.

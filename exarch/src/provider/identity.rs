@@ -599,7 +599,7 @@ pub fn adapter_for_protocol(protocol: &str, where_: &str) -> Result<AdapterKind,
         .map(|(_, adapter)| *adapter)
         .ok_or_else(|| {
             format!(
-                "{where_}: unknown protocol '{protocol}'; expected {}",
+                "{where_}: unknown protocol; expected {}",
                 protocols().join(", ")
             )
         })

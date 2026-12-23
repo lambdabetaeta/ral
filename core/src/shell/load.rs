@@ -3,7 +3,7 @@
 pub mod profile;
 
 use crate::compile::{CompileError, UseRefusal, compile_and_typecheck};
-use crate::diagnostic::Rejection;
+use crate::diagnostic::{Rejection, unquoted_line};
 use crate::error::under_context;
 use crate::fact::{InvalidCause, InvalidFailure, IoOperation, IoSubject, Reason};
 use crate::ir::{Module, Toplevel};
@@ -82,6 +82,30 @@ impl LoadError {
                 under_context(context.as_deref(), rendered.trim_end()).into_owned()
             }
             Self::Run(Break::Error(e)) => e.plain(),
+            Self::Run(Break::Escape(escape)) => escape.to_string(),
+        }
+    }
+
+    /// Where the source failed and what kind of failure it was, quoting none of
+    /// it: for a source that may hold a secret.
+    #[must_use]
+    pub fn unquoted(&self, db: &SourceDb) -> String {
+        match self {
+            Self::Compile { rejection, .. } => rejection.unquoted(),
+            Self::Run(Break::Error(error)) => {
+                let what = match error.reason {
+                    Reason::Denied(_) => "what this does is denied by active grant",
+                    Reason::Raised(_) => "the file raised this failure itself",
+                    _ => "evaluating this failed",
+                };
+                error.provenance.as_ref().map_or_else(
+                    || what.into(),
+                    |provenance| {
+                        let site = provenance.site(db);
+                        unquoted_line((site.line, site.col), "R0001", what)
+                    },
+                )
+            }
             Self::Run(Break::Escape(escape)) => escape.to_string(),
         }
     }
