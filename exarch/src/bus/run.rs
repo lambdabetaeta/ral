@@ -555,11 +555,12 @@ impl Run {
             }
         }
         sync().map_err(|error| self.fail(RecordingStage::Sync, error))?;
+        // Before anyone can act on the line being certified.
+        crate::crash::certified(&self.dir, reached.commit, reached.end);
         let mut guard = self.lock()?;
         self.health()?;
         guard.certified = reached;
         drop(guard);
-        crate::crash::certified(&self.dir, reached.commit, reached.end);
         Ok(())
     }
 
