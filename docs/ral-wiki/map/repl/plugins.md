@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 873b45ddb0bd23fa0386c48a0d9257ceaa889595
+generated_at_commit: 6c9cd2106937b7b4ad62801b165bd1dc46b52815
 generated_at_date: 2026-12-23
 covers_paths: [plugins/, ral/src/repl/plugin.rs, ral/src/protocol/keys.rs, ral/src/protocol/plugin.rs, ral/src/engine/plugins.rs, ral/src/engine/ed_builtins.rs]
 ---

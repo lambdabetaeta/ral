@@ -71,8 +71,9 @@ pub(crate) fn parse_key_notation(key: &str) -> Result<Vec<KeyChord>, KeyNotation
         ("delete", KeyName::Delete),
         ("backspace", KeyName::Backspace),
     ];
-    // A terminal sends the same byte for these `ctrl-` letters as for the named key.
-    const ALIASED: [(char, TerminalKeyAlias); 4] = [
+    // A terminal sends the same byte for these with `ctrl-` as for the named key.
+    const ALIASED: [(char, TerminalKeyAlias); 5] = [
+        (' ', TerminalKeyAlias::CtrlAt),
         ('h', TerminalKeyAlias::Backspace),
         ('i', TerminalKeyAlias::Tab),
         ('m', TerminalKeyAlias::Enter),
@@ -313,6 +314,10 @@ mod tests {
             ("ctrl-C", uppercase("ctrl-C", 'C', false)),
             ("alt-ctrl-H", uppercase("alt-ctrl-H", 'H', true)),
             ("ctrl-i", aliased("ctrl-i", TerminalKeyAlias::Tab, false)),
+            (
+                "ctrl-space",
+                aliased("ctrl-space", TerminalKeyAlias::CtrlAt, false),
+            ),
             ("ctrl-m", aliased("ctrl-m", TerminalKeyAlias::Enter, false)),
             ("ctrl-[", aliased("ctrl-[", TerminalKeyAlias::Escape, false)),
             (

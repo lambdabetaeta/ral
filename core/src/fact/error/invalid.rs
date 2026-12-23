@@ -616,7 +616,7 @@ impl Vocabulary {
             Self::Gpu => "GPU mode",
             Self::Editor | Self::Shell => "verb",
             Self::Setting => "setting",
-            Self::PluginAdds => "plugin entry",
+            Self::PluginAdds => "plugin tag",
         }
     }
 

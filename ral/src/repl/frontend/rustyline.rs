@@ -129,7 +129,10 @@ impl RustylineFrontend {
                 Ok(text) => text,
                 Err(ReadlineError::Eof) => return Read::End(0),
                 // A signal that cuts a second key short comes as a `Signal`.
-                Err(ReadlineError::Interrupted | ReadlineError::Signal(_)) => return Read::Again,
+                Err(ReadlineError::Interrupted | ReadlineError::Signal(_)) => {
+                    drop_runs(&mut self.queue);
+                    return Read::Again;
+                }
                 Err(ReadlineError::Io(e)) => return failed(&e),
                 #[cfg(unix)]
                 Err(ReadlineError::Errno(e)) => return failed(&e.into()),
@@ -151,6 +154,8 @@ impl RustylineFrontend {
                     // After the handler, whose TUI stands under the line.
                     erase_drawn(prompt.raw(), &text, &config);
                     let next = next.unwrap_or_else(|fault| {
+                        // A Ctrl-C, perhaps.
+                        drop_runs(&mut self.queue);
                         self.host.above.print(fault + "\n");
                         Vec::new()
                     });
@@ -163,6 +168,11 @@ impl RustylineFrontend {
             Read::Again
         })
     }
+}
+
+/// After a Ctrl-C: what was to be edited or said stays.
+fn drop_runs(queue: &mut VecDeque<Next>) {
+    queue.retain(|next| !matches!(next, Next::Run(_)));
 }
 
 /// The handler of the key at `hook`, on `line`.
@@ -220,7 +230,7 @@ fn edit_outside(t: &dyn Transport, host: &ReplHost, line: Line) -> Line {
 impl Frontend for RustylineFrontend {
     fn read(&mut self, prompt: &PromptText, interrupted: bool) -> Read {
         if interrupted {
-            self.queue.retain(|next| !matches!(next, Next::Run(_)));
+            drop_runs(&mut self.queue);
         }
         partial_line_marker();
         self.say();

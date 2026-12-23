@@ -5611,9 +5611,10 @@ Next = `run String | `edit Line | `say String
 
 A list with no `` `run `` and no `` `edit ``, `[]` among them, gives the line
 back as it was. The session holds one queue of these; a new list goes in front
-of it. A failed `` `run `` does not stop what follows. A Ctrl-C that stops a
-line drops every queued `` `run `` and keeps the rest. A handler that fails or
-is stopped leaves the line as it was, and its fault is printed; its other
+of it. A failed `` `run `` does not stop what follows. A Ctrl-C, in a line, in a
+hook it fires or at the editor, drops every queued `` `run `` and keeps the
+rest. A handler that fails or is stopped does so too, leaves the line as it was,
+and its fault is printed; its other
 effects stay. What a worker prints while a key's handler runs lands above the
 next prompt.
 
@@ -5631,8 +5632,8 @@ A modifier is a modifier only while something follows its dash, so `ctrl--` is
 ctrl with `-`. `shift` applies to the keys that are not characters; for a
 character the shifted character is itself the key, so `A` and not `shift-a`.
 `ctrl` with an uppercase letter is refused, being the same key to a terminal
-as the lowercase one; so are `ctrl-h`, `ctrl-i`, `ctrl-m`, and `ctrl-[`, which a
-terminal sends as `backspace`, `tab`, `enter`, and `escape`, and a control
+as the lowercase one; so are `ctrl-h`, `ctrl-i`, `ctrl-m`, `ctrl-[`, and `ctrl-space`, which a
+terminal sends as `backspace`, `tab`, `enter`, `escape`, and `ctrl-@`, and a control
 character written as the key. Each refusal names the spelling to use. A
 sequence of several chords must begin with `ctrl-x`, the prefix the line editor
 leaves free for sequences. Ctrl-C and Ctrl-D, with
@@ -5665,7 +5666,8 @@ The `_ed-*` builtins are what a plugin asks of its session beyond what its
 handler is passed. They are installed only by the interactive `ral` host and are
 hidden from `help`. Each needs the `editor` verbs of §12.8. `_ed-state` works in
 a plugin's hook and nowhere else, `_ed-tui` where the run holds the terminal
-(below), and the rest anywhere in the interactive shell.
+(below), and the rest anywhere in the interactive shell, but
+`_ed-history` and `_ed-clipboard` not in a worker.
 
 | Builtin | Contract |
 |---|---|

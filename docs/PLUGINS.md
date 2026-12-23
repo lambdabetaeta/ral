@@ -232,8 +232,8 @@ was. So:
 | set the line aside until the next one has run | `` [`edit [left: '', right: ''], `edit $l] `` |
 
 What one key asks for comes before what is still queued from earlier keys. A
-failing `run` does not stop the next. A Ctrl-C in one drops the `run`s still
-queued and keeps the `edit`s.
+failing `run` does not stop the next. A Ctrl-C, in one or at an `edit`, drops the
+`run`s still queued and keeps the `edit`s; so does a key's handler that fails.
 
 A key's handler that fails, or is stopped by Ctrl-C, changes nothing on the
 line. Its other effects stay: its state, a `cd`, a file, the clipboard.
@@ -249,7 +249,8 @@ line. Its other effects stay: its state, a `cd`, a file, the clipboard.
 | `_ed-state default f` | apply `f` to the plugin's cell, keep and return the result | in a plugin's hook |
 | `_ed-tui { … }` | suspend the editor and run the block: `[output, status]` | where the terminal is free |
 
-"Anywhere" means anywhere in an interactive `ral`. No other host has them, and
+"Anywhere" means anywhere in an interactive `ral`, though `_ed-history` and
+`_ed-clipboard` not in a worker. No other host has them, and
 `help` hides them.
 
 - `_ed-parse` is pure and takes any line. `before` is the source up to the

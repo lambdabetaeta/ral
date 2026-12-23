@@ -14,6 +14,7 @@ mod boot;
 use ral_core::carrier::{IdentityTransport, Transport};
 use ral_core::errln;
 use ral_core::io::terminal::TerminalState;
+use ral_core::process::interrupt_epoch;
 use ral_core::sync::LockExt as _;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -49,7 +50,9 @@ pub(super) struct Session {
     rc_prompt: bool,
     frontend: Box<dyn Frontend>,
     /// Whether the last line was stopped before its end.
-    interrupted: bool,
+    stopped: bool,
+    /// [`interrupt_epoch`] as the last read ended.
+    epoch: u64,
     terminal: TerminalState,
     /// Exit status to return when the loop ends.  Set by `exit` inside
     /// the evaluator; otherwise stays 0 on a clean EOF.
@@ -94,6 +97,7 @@ impl Session {
                 ExitCode::from(2)
             })?,
         };
+        *host.history.lock_ignore_poison() = boot::open_history();
         let report = host.dispatch(&*transport, hook_run(boot.program(), None));
         let mut settings = settle(report).map_err(ExitCode::from)?;
         host.install(std::mem::take(&mut settings.plugins));
@@ -107,7 +111,6 @@ impl Session {
             }
         }
 
-        *host.history.lock_ignore_poison() = boot::open_history();
         let frontend = boot::create_frontend(
             interactive_mode,
             &settings,
@@ -123,7 +126,8 @@ impl Session {
             theme: settings.theme,
             rc_prompt: settings.prompt,
             frontend,
-            interrupted: false,
+            stopped: false,
+            epoch: interrupt_epoch(),
             terminal,
             exit_code: 0,
             _claim: claim,
@@ -162,9 +166,11 @@ impl Session {
         self.host.announce_settled(t);
         let prompt = render_prompt(t, &self.host, self.rc_prompt);
 
-        let read = self
-            .frontend
-            .read(&prompt, std::mem::take(&mut self.interrupted));
+        // A command that held the terminal took its Ctrl-C itself; ral heard any
+        // other, a hook's among them.
+        let interrupted = std::mem::take(&mut self.stopped) || interrupt_epoch() != self.epoch;
+        let read = self.frontend.read(&prompt, interrupted);
+        self.epoch = interrupt_epoch();
         if let Ok(Some(code)) = t.session_ended() {
             self.exit_code = code;
             return Flow::Break;
@@ -195,7 +201,7 @@ impl Session {
         match step(trimmed, &*self.transport, &self.host, &self.theme) {
             Step::Continue => Flow::Continue,
             Step::Interrupted => {
-                self.interrupted = true;
+                self.stopped = true;
                 Flow::Continue
             }
             Step::Exit(c) => {

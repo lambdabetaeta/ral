@@ -1,10 +1,8 @@
 //! What a plugin adds to a session: the hook events, its keybindings, what
 //! each passes its handler and what the handler returns.
 
-use crate::data::FOValue;
-use crate::data::datum::{Datum, UnsignedInt, exact_keys, field, record_map};
-use crate::fact::DecodeFailure;
-use crate::ty::{Ty, Typed, closed_record};
+use crate::data::datum::UnsignedInt;
+use crate::ty::Typed;
 use crate::{label, record, variant};
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
@@ -142,46 +140,19 @@ label!(typed Style);
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CommandAt {
     pub words: Vec<String>,
-    pub current: usize,
+    pub current: UnsignedInt<usize>,
     pub prefix: String,
     pub before: String,
     pub word: Line,
 }
 
-impl Datum for CommandAt {
-    fn encode(self) -> FOValue {
-        record_map(vec![
-            ("words".into(), self.words.encode()),
-            ("current".into(), UnsignedInt(self.current).encode()),
-            ("prefix".into(), self.prefix.encode()),
-            ("before".into(), self.before.encode()),
-            ("word".into(), self.word.encode()),
-        ])
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        exact_keys(v, &["words", "current", "prefix", "before", "word"])?;
-        Ok(Self {
-            words: field(v, "words")?,
-            current: field::<UnsignedInt<usize>>(v, "current")?.0,
-            prefix: field(v, "prefix")?,
-            before: field(v, "before")?,
-            word: field(v, "word")?,
-        })
-    }
-}
-
-impl Typed for CommandAt {
-    fn ty() -> Ty {
-        crate::memoized_ty!(closed_record(&[
-            ("words", Vec::<String>::ty()),
-            ("current", UnsignedInt::<usize>::ty()),
-            ("prefix", String::ty()),
-            ("before", String::ty()),
-            ("word", Line::ty()),
-        ]))
-    }
-}
+record!(typed CommandAt {
+    words: "words",
+    current: "current",
+    prefix: "prefix",
+    before: "before",
+    word: "word",
+});
 
 #[derive(Clone, Debug)]
 pub struct Completion {
@@ -284,30 +255,3 @@ variant!(typed Guard {
     Always: "always",
     When(String): "when",
 });
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_current_word_is_a_written_int() {
-        let at = CommandAt {
-            words: vec!["ls".into(), "dir".into()],
-            current: 1,
-            ..CommandAt::default()
-        };
-        let mut wire = at.clone().encode();
-        assert_eq!(wire.field("current"), Some(&1_i64.encode()));
-        assert_eq!(CommandAt::decode(&wire), Ok(at));
-        let FOValue::Map { entries } = &mut wire else {
-            panic!("a record")
-        };
-        let (_, current) = entries
-            .iter_mut()
-            .find(|(key, _)| key == "current")
-            .expect("a field");
-        *current = (-1_i64).encode();
-        let refused = CommandAt::decode(&wire).unwrap_err();
-        assert_eq!(refused.path, crate::test_helper::steps("current"));
-    }
-}

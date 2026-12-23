@@ -146,6 +146,7 @@ pub(crate) enum TerminalKeyAlias {
     Tab,
     Enter,
     Escape,
+    CtrlAt,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -412,6 +413,7 @@ impl TerminalKeyAlias {
             Self::Tab => "tab",
             Self::Enter => "enter",
             Self::Escape => "escape",
+            Self::CtrlAt => "ctrl-@",
         }
     }
 }

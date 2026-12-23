@@ -82,8 +82,8 @@ pub(crate) struct KeyBinding {
 }
 
 impl KeySpec {
-    /// The one validation both ends run: the installer, to refuse before the
-    /// rc commits, so the host's own cannot fail.
+    /// The one validation both ends run: the engine refuses by it before it
+    /// installs anything, so the host's own cannot fail.
     pub(crate) fn bind(&self) -> Result<KeyBinding, KeybindingFailure> {
         let key = &self.key;
         let chords = parse_key_notation(key).map_err(|cause| KeybindingFailure::Notation {

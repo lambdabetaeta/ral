@@ -22,7 +22,7 @@ pub(super) enum Read {
 }
 
 pub(super) trait Frontend {
-    /// `interrupted` is whether a Ctrl-C ended the last line.
+    /// `interrupted` is whether there was a Ctrl-C since the last read.
     fn read(&mut self, prompt: &PromptText, interrupted: bool) -> Read;
 }
 

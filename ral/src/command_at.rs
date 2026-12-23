@@ -1,6 +1,7 @@
 //! The simple command around the cursor, read by the lexer: what `_ed-parse`
 //! and a `complete` hook are both told.
 
+use ral_core::data::datum::UnsignedInt;
 use ral_core::shell::runtime::{CommandAt, Line};
 use ral_core::source::Span as ByteSpan;
 use ral_core::syntax::lexer::{Lexeme, Token, lex_open};
@@ -97,7 +98,7 @@ pub(crate) fn command_at(line: &Line) -> Option<CommandAt> {
     };
     Some(CommandAt {
         words,
-        current,
+        current: UnsignedInt(current),
         prefix,
         before: text[..start].to_owned(),
         word: Line {
@@ -173,7 +174,7 @@ mod tests {
             assert_eq!(
                 (
                     &at.words[..],
-                    at.current,
+                    at.current.0,
                     at.before.chars().count(),
                     at.prefix.as_str(),
                     at.before.chars().count()

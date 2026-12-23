@@ -89,7 +89,7 @@ static LANGUAGE_DOCS: &[(&str, &str)] = &[
         "return",
         "return [value]  — finish successfully with a value; without one, return `()`.\n\n\
          `return` constructs a successful computation; it does not exit the process and does not escape an enclosing function early. A block's result is the final computation it runs, so `return` is most useful when lifting data explicitly or returning unit from an otherwise empty path.\n\n\
-         In an rc file, plugin manifest, or capability profile whose terminal result a host checks against a fixed keyset, return a record: `return [edit-mode: 'vi']`. A misspelled key is a type error before the file runs. `return [:, edit-mode: 'vi']` is a map, and `[]` is a list; neither is a configuration record. A file with nothing to set returns `()`.\n\n\
+         In an rc file, a plugins file, or a capability profile whose terminal result a host checks against a fixed keyset, return a record: `return [edit-mode: 'vi']`. A misspelled key is a type error before the file runs. `return [:, edit-mode: 'vi']` is a map, and `[]` is a list; neither is a configuration record. A file with nothing to set returns `()`.\n\n\
          Example:\n  let twice = { |n| return $[$n * 2] }",
     ),
     (

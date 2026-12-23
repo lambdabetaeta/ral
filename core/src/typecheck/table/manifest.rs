@@ -122,6 +122,12 @@ mod tests {
                     "`post-exce { |ev| echo }",
                 ),
                 (
+                    &listing("`chpwd { |_| echo }"),
+                    "T0010",
+                    "`adds:` lists what a plugin adds",
+                    "`chpwd { |_| echo }",
+                ),
+                (
                     &listing("[`key [key: alt-q, handler: { |e| [] }]]"),
                     "T0021",
                     "every binding states its guard",

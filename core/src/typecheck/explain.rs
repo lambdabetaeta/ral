@@ -1829,17 +1829,23 @@ fn is_tagged(nodes: &Nodes, mut ty: ValIx) -> bool {
 /// payload is the wrong type.
 fn vocab_mismatch(vocab: &Vocab, types: &Graph<[ValIx; 2]>) -> Option<String> {
     let advice = match types.root().map(|v| is_tagged(types, v)) {
-        [true, true] => return None,
+        [true, true] if !untagged_mismatch(types) => return None,
         [false, false] => vocab.payload,
-        [true, false] | [false, true] => vocab.untagged,
+        _ => vocab.untagged,
     };
     Some(advice.to_string())
 }
 
-/// Whether one side is a vocabulary's tag and the other is not a tag at all.
+/// Whether one side is a vocabulary's tag and the other is not a tag at all, or
+/// one is a list of tags and the other a tag.
 fn untagged_mismatch(types: &Graph<[ValIx; 2]>) -> bool {
-    let [expected, actual] = types.root().map(|v| is_tagged(types, v));
-    expected != actual
+    let [expected, actual] = (types.root()).map(|v| {
+        (
+            is_tagged(types, v),
+            matches!(types[v].shape, ValShape::List(_)),
+        )
+    });
+    expected.0 != actual.0 || (expected.0 && expected.1 != actual.1)
 }
 
 /// Each tag of `known` as a code span, joined as a list.
@@ -2119,7 +2125,7 @@ mod tests {
 
     /// A total table, shaped as the manifest is.
     static TOTAL: Table = Table {
-        form: "plugin manifest",
+        form: "sample",
         keys: &[
             Key {
                 label: "name",
@@ -2134,13 +2140,13 @@ mod tests {
                 reason: None,
             },
             Key {
-                label: "hooks",
+                label: "tables",
                 holds: Holds::At(|_| Ty::list(Ty::unit())),
                 blank: Some("[]"),
                 reason: None,
             },
             Key {
-                label: "keybindings",
+                label: "others",
                 holds: Holds::At(|_| Ty::list(Ty::unit())),
                 blank: Some("[]"),
                 reason: None,
@@ -2168,21 +2174,21 @@ mod tests {
         let declared = Some(&reason);
         for (label, expected) in [
             (
-                "keybindings",
-                "`plugin manifest` needs `keybindings`: write it at its default, `keybindings: []`",
+                "others",
+                "`sample` needs `others`: write it at its default, `others: []`",
             ),
-            ("name", "`plugin manifest` needs `name`"),
+            ("name", "`sample` needs `name`"),
             (
                 "capabilities",
-                "`plugin manifest` has no key `capabilities`; it takes name, handlers, hooks, keybindings",
+                "`sample` has no key `capabilities`; it takes name, handlers, tables, others",
             ),
             (
-                "hook",
-                "`plugin manifest` has no key `hook`; did you mean `hooks`?",
+                "table",
+                "`sample` has no key `table`; did you mean `tables`?",
             ),
             (
                 "colour",
-                "`plugin manifest` has no key `colour`; it takes name, handlers, hooks, keybindings",
+                "`sample` has no key `colour`; it takes name, handlers, tables, others",
             ),
         ] {
             for kind in label_clashes(label) {
@@ -2198,8 +2204,8 @@ mod tests {
             assert_eq!(
                 guidance(&mismatch(expected, actual), declared).as_deref(),
                 Some(
-                    "`plugin manifest` is a record, \
-                     `[name: …, handlers: [:], hooks: [], keybindings: []]`"
+                    "`sample` is a record, \
+                     `[name: …, handlers: [:], tables: [], others: []]`"
                 )
             );
         }

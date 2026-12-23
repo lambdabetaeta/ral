@@ -80,6 +80,27 @@ impl RalHelper {
         }
     }
 
+    /// Have the `buffer-change` hooks draw on `line`, the cursor at byte `pos`,
+    /// if they haven't.  Both callbacks ask: a cursor that moves alone takes no
+    /// hint.
+    fn draw(&self, line: &str, pos: usize) {
+        let line = split_at(line, pos);
+        // Not borrowed across the dispatch.
+        let old = {
+            let drawn = self.drawn.borrow();
+            (drawn.line != line).then(|| drawn.line.clone())
+        };
+        if let Some(old) = old {
+            let change = BufferChange {
+                line: line.clone(),
+                old,
+                keymap: self.keymap.name().into(),
+            };
+            let marks = marks(&*self.engine, &self.host, &change);
+            *self.drawn.borrow_mut() = Drawn { line, marks };
+        }
+    }
+
     /// Before a read: the hooks see its first line anew.
     pub(super) fn forget(&mut self) {
         *self.drawn.get_mut() = Drawn::default();
@@ -144,21 +165,7 @@ impl Hinter for RalHelper {
     type Hint = GhostHint;
 
     fn hint(&self, line: &str, pos: usize, _ctx: &Context<'_>) -> Option<GhostHint> {
-        let line = split_at(line, pos);
-        // Not borrowed across the dispatch.
-        let old = {
-            let drawn = self.drawn.borrow();
-            (drawn.line != line).then(|| drawn.line.clone())
-        };
-        if let Some(old) = old {
-            let change = BufferChange {
-                line: line.clone(),
-                old,
-                keymap: self.keymap.name().into(),
-            };
-            let marks = marks(&*self.engine, &self.host, &change);
-            *self.drawn.borrow_mut() = Drawn { line, marks };
-        }
+        self.draw(line, pos);
         self.drawn
             .borrow()
             .marks
@@ -201,7 +208,8 @@ pub(super) fn painted<'p>(line: &str, paints: impl IntoIterator<Item = &'p Paint
 }
 
 impl Highlighter for RalHelper {
-    fn highlight<'l>(&self, line: &'l str, _pos: usize) -> Cow<'l, str> {
+    fn highlight<'l>(&self, line: &'l str, pos: usize) -> Cow<'l, str> {
+        self.draw(line, pos);
         let drawn = self.drawn.borrow();
         let ansi_ok = self.terminal.ui_ansi_ok();
         let paints: Vec<&Paint> = drawn

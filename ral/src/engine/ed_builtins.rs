@@ -8,8 +8,8 @@ use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{
-    DecodeCause, Expected, FailureCode as _, InvalidCause, Projection, ProtocolData,
-    ProtocolFailure, Reason, ValueShape,
+    Expected, FailureCode as _, InvalidCause, Projection, ProtocolData, ProtocolFailure, Reason,
+    ValueShape,
 };
 use ral_core::shell::runtime::{Break, CommandAt, Line, Mooring, Settled};
 use ral_core::ty::Site;
@@ -117,18 +117,9 @@ pub fn builtin_ed_history(args: &[Value], mooring: &Mooring, shell: &mut Shell) 
 /// `_ed-parse <line>` — the simple command around the cursor.  `words` is empty
 /// when the line does not lex.
 pub fn builtin_ed_parse(args: &[Value], _mooring: &Mooring, _shell: &mut Shell) -> Settled<Value> {
-    const OP: &str = "_ed-parse";
-    let record = args[0].as_map(OP)?;
-    let side = |key: &str| {
-        let value = record
-            .get(key)
-            .ok_or_else(|| Error::invalid(OP, DecodeCause::MissingField(key.into())))?;
-        value.as_str(OP).map(str::to_owned)
-    };
-    let line = Line {
-        left: side("left")?,
-        right: side("right")?,
-    };
+    let line = FOValue::try_from(&args[0])
+        .map_err(|cause| Error::invalid("_ed-parse", InvalidCause::NonData(cause)))?;
+    let line = Line::decode(&line).expect("the scheme holds the argument to a Line");
     Ok(command_at(&line).unwrap_or_default().encode().into())
 }
 
@@ -410,7 +401,7 @@ mod tests {
         assert!(
             matches!(&failure.detail.cause, InvalidCause::Admission(AdmissionFailure {
                 pointer,
-                cause: AdmissionCause::Decode(DecodeCause::Shape { found: Found::Text(text), .. }),
+                cause: AdmissionCause::Decode(ral_core::fact::DecodeCause::Shape { found: Found::Text(text), .. }),
             }) if pointer.is_empty() && text.preview() == "stale"),
             "{error:?}"
         );
