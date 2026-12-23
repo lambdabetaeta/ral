@@ -166,6 +166,26 @@ pub(super) fn is_claude(model: &str) -> bool {
         .any(|word| word.eq_ignore_ascii_case("claude"))
 }
 
+/// Whether `model` is a Claude that refuses to have its thinking turned off
+/// (<https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration>).
+pub(super) fn always_thinks(model: &str) -> bool {
+    let mut words = model
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .skip_while(|word| !word.eq_ignore_ascii_case("claude"))
+        .skip(1);
+    let family = words.next().unwrap_or_default().to_ascii_lowercase();
+    // A date may stand where the minor version would.
+    let mut version = || {
+        let word = words.next().filter(|word| word.len() <= 2)?;
+        word.parse::<u32>().ok()
+    };
+    match &*family {
+        "fable" | "mythos" => true,
+        "opus" | "sonnet" => (version(), version()) >= (Some(5), Some(5)),
+        _ => false,
+    }
+}
+
 /// Hosted search capability, independent of wire encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostedSearch {
@@ -706,6 +726,23 @@ mod tests {
             ("claudette-7b", false),
         ] {
             assert_eq!(is_claude(model), claude, "{model}");
+        }
+    }
+
+    #[test]
+    fn a_claude_that_always_thinks_is_told_by_family_and_version() {
+        for (model, always) in [
+            ("claude-opus-5-6", true),
+            ("anthropic/claude-sonnet-5.5", true),
+            ("claude-opus-6", true),
+            ("claude-fable-5", true),
+            ("claude-opus-5", false),
+            ("claude-sonnet-5-20260601", false),
+            ("claude-haiku-5-5", false),
+            ("claude-3-7-sonnet", false),
+            ("gpt-5.6", false),
+        ] {
+            assert_eq!(always_thinks(model), always, "{model}");
         }
     }
 

@@ -22,8 +22,8 @@ use super::identity::{self, Auth, scripted_service};
 use super::models::{Listed, LiveSource, ModelCatalog, ProviderEndpoint};
 use super::pricing::ModelCaps;
 use super::{
-    Account, Admission, Backend, Pool, Provider, Selected, Tuning, Via, accounts, oauth, pricing,
-    unrecorded,
+    Account, Admission, Backend, Pool, Provider, ReasoningEffort, Selected, Tuning, Via, accounts,
+    oauth, pricing, unrecorded,
 };
 use crate::app::App;
 
@@ -197,8 +197,9 @@ fn window_via(
         .map_err(|why| format!("'{model}' via {via}: {why}"))
 }
 
-/// The selection `choice` can carry: `tuning` as `caps` admits it, and on a
-/// plan, which refuses sampling and an output cap, its effort alone.
+/// The selection `choice` can carry: `tuning` as `caps` admits it, the least
+/// effort for none where the model always thinks, and on a plan, which refuses
+/// sampling and an output cap, its effort alone.
 fn selection(
     choice: &Choice,
     label: String,
@@ -212,7 +213,10 @@ fn selection(
         model,
         via,
     } = choice;
-    let tuning = tuning.clone().masked(caps);
+    let mut tuning = tuning.clone().masked(caps);
+    if matches!(tuning.effort, Some(ReasoningEffort::Zero)) && identity::always_thinks(model) {
+        tuning.effort = Some(ReasoningEffort::Low);
+    }
     let (tuning, max_tokens) = if account.service.shares_a_plan() {
         (
             Tuning {
@@ -389,8 +393,7 @@ impl Bureau {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::Login;
-    use genai::chat::ReasoningEffort;
+    use crate::provider::{Login, effort_label};
 
     /// A selection no listing or current default would produce.
     fn recorded(account: &Account) -> Selected {
@@ -524,5 +527,20 @@ mod tests {
             ..tuning.clone()
         };
         assert_eq!(picked.tuning, sampling_alone);
+
+        let unthinking = Tuning {
+            effort: Some(ReasoningEffort::Zero),
+            ..Tuning::default()
+        };
+        for (model, effort) in [("claude-opus-5-6", "low"), ("claude-opus-5", "zero")] {
+            let choice = Choice {
+                account: Account::built_in("anthropic"),
+                model: model.into(),
+                via: None,
+            };
+            let caps = ModelCaps::default();
+            let picked = selection(&choice, String::new(), None, &caps, &unthinking, None);
+            assert_eq!(effort_label(&picked.tuning.effort), Some(effort), "{model}");
+        }
     }
 }

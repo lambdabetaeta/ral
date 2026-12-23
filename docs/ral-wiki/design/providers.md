@@ -45,7 +45,7 @@
 - Listings are fetched on demand and kept for six hours by the credential they were given to, and on disk between launches ([[invariants/what-is-learnt-under-a-credential-goes-with-it|what-is-learnt-under-a-credential-goes-with-it]]). Context windows come from the listing, else the OpenRouter catalog, else are unknown.
 - A selection is an account, a model and, on a routing service, an ordered `Via` of upstreams sent with fallbacks off.
 - The selection persists per project in the XDG state home, outside the working tree. It holds account, model and via; tuning is never replayed, since a remembered effort can be one the new model rejects. A restore that no longer resolves opens the picker.
-- A selection carries only the tuning its model takes: an effort or a sampling control that the catalog does not list for the model is left out, wherever the model was chosen. A model the catalog does not know keeps them all.
+- A selection carries only the tuning its model takes: an effort or a sampling control that the catalog does not list for the model is left out, wherever the model was chosen. A model the catalog does not know keeps them all. A Claude that cannot stop thinking is given the least effort when asked for none.
 - The record keeps reasoning whole; genai owns the per-adapter policy for sending it back, and a Claude is sent a thought only behind the prefix it wrote it after ([[invariants/a-thought-is-sent-only-behind-its-own-prefix|a-thought-is-sent-only-behind-its-own-prefix]]).
 
 ## Configuration declares endpoints
