@@ -4,7 +4,7 @@ use crate::data::Str;
 use crate::error::Error;
 use crate::fact::{EvalFailure, Io, Reason, WorkerId};
 use crate::io::{ByteBuffer, Retained, Streams};
-use crate::process::{CancelCause, ScopeNode};
+use crate::process::{CancelCause, ScopeNode, note_ending};
 use crate::shell::runtime::{End, Value, View};
 use crate::sync::LockExt as _;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -294,6 +294,7 @@ impl HandleInner {
         *state = HandleState::Ended { ended, result };
         drop(state);
         drop(discarded);
+        note_ending();
         ended
     }
 }
@@ -489,6 +490,20 @@ mod tests {
                 }
                 other => assert!(stopped && matches!(other, Sample::Consumed), "{other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn a_finished_and_an_abandoned_permit_both_ring() {
+        for finished in [true, false] {
+            let (_handle, permit, _, _) = make_handle();
+            let before = crate::process::endings();
+            if finished {
+                permit.finish(End::Ok(Value::UNIT));
+            } else {
+                drop(permit);
+            }
+            assert!(crate::process::endings() > before, "finished: {finished}");
         }
     }
 

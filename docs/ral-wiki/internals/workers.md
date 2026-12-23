@@ -50,7 +50,7 @@ Clones of a live handle compare by the identity of the shared allocation that ho
 
 A result is claimed exactly once ([[invariants/a-handle-is-claimed-once|a-handle-is-claimed-once]]), by `await`, `race`, `cancel` or the gather's join.
 
-- **One wait serves all.** `first_ready` polls the caller's scope before every sweep of the handles, sleeping `POLL_SLICE` between sweeps, so a stop unwinds the wait without claiming and a pending stop is never lost to an already-`ready` worker.
+- **One wait serves all.** `first_ready` polls the caller's scope before every sweep of the handles, sleeping between sweeps until a worker publishes, at most `POLL_SLICE` ([[internals/cancellation|cancellation]]), so a stop unwinds the wait without claiming and a pending stop is never lost to an already-`ready` worker.
 - **`await`** claims the result, replays stdout then stderr to the awaiter's sinks and ends as the block ended ([[invariants/await-is-the-block-run-here|await-is-the-block-run-here]]).
 - **`race`** claims the first `ready` handle, then claims, cancels and drains every other one within the cleanup grace, whatever ends the wait. An empty list, or a list with every handle claimed, fails.
 - **`cancel`** moves `running` to `stopping` and `ready` to `consumed`; on a claimed handle it does nothing.

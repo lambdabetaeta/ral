@@ -8,11 +8,11 @@
 //! reach listeners registered when the interrupt occurs.
 
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use strum::{IntoStaticStr, VariantArray};
 
-use crate::sync::LockExt as _;
+use crate::sync::{CondvarExt as _, LockExt as _};
 
 /// Why a [`Scope`] was cancelled.
 ///
@@ -286,12 +286,40 @@ pub(crate) const POLL_SLICE: Duration = Duration::from_millis(10);
 /// Wait for `ended` or `deadline`, checking each [`POLL_SLICE`].
 /// Teardown waits independently of the caller's cancellation.
 pub(crate) fn wait_ended(deadline: Instant, ended: impl Fn() -> bool) {
-    while !ended() {
+    loop {
+        let seen = endings();
+        if ended() {
+            return;
+        }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return;
         }
-        std::thread::sleep(left.min(POLL_SLICE));
+        sleep_past(seen, left.min(POLL_SLICE));
+    }
+}
+
+/// The publications so far in this process, and the bell for the next.
+static ENDINGS: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
+
+/// Count a publication and wake every sleeper. A hint: not all endings ring.
+pub(crate) fn note_ending() {
+    *ENDINGS.0.lock_ignore_poison() += 1;
+    ENDINGS.1.notify_all();
+}
+
+/// Read before sweeping the witnesses, so that an ending published during the
+/// sweep cuts the following [`sleep_past`] short.
+pub(crate) fn endings() -> u64 {
+    *ENDINGS.0.lock_ignore_poison()
+}
+
+/// Sleep for `slice`, or less once the count has moved past `seen`. May also
+/// wake spuriously.
+pub(crate) fn sleep_past(seen: u64, slice: Duration) {
+    let count = ENDINGS.0.lock_ignore_poison();
+    if *count == seen {
+        drop(ENDINGS.1.wait_timeout_ignore_poison(count, slice));
     }
 }
 
@@ -552,6 +580,19 @@ mod tests {
             looks.get() == 3
         });
         assert_eq!(looks.get(), 3);
+    }
+
+    #[test]
+    fn a_sleep_ends_at_an_ending_it_has_not_counted() {
+        let bound = crate::test_helper::NEVER_RETURNS;
+        let seen = endings();
+        let start = Instant::now();
+        let ringer = std::thread::spawn(note_ending);
+        sleep_past(seen, 2 * bound);
+        ringer.join().unwrap();
+        // Counted by now, so this one does not sleep at all.
+        sleep_past(seen, 2 * bound);
+        assert!(start.elapsed() < bound);
     }
 
     /// The escalation order being total is what makes `fetch_max` on the flag

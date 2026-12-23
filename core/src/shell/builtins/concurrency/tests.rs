@@ -190,6 +190,24 @@ impl Deferred {
 
 // ── handles and their observers ──────────────────────────────────────
 
+/// Sleeping out a slice per await would take twice the bound. The best of three
+/// tries, the suite running in parallel.
+#[test]
+fn an_await_wakes_at_the_publication_it_waits_for() {
+    let mut shell = core_shell();
+    let mut fifty_awaits = || {
+        let start = Instant::now();
+        for n in 0..50 {
+            let handle = returning(&mut shell, n);
+            let awaited = await_handle(&handle, "await", &mut shell);
+            assert_eq!(awaited.unwrap(), Value::int(n));
+        }
+        start.elapsed()
+    };
+    let bound = 25 * crate::process::POLL_SLICE;
+    assert!((0..3).any(|_| fifty_awaits() < bound));
+}
+
 /// In each state a worker passes through, whichever way it is claimed, the
 /// three observers agree, and none of them claims it or removes its row.
 #[test]

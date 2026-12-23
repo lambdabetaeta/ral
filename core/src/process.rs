@@ -45,7 +45,9 @@ pub use cancel::{
     Ambient, AmbientForward, CancelCause, Cancellation, RootCause, Scope, ScopeId, ScopeNode,
     SessionScope, forward_ambient, interrupt_epoch, request_interrupt, request_root_cancel,
 };
-pub(crate) use cancel::{DEFAULT_CLEANUP_GRACE, POLL_SLICE, TEARDOWN_GRACE, wait_ended};
+pub(crate) use cancel::{
+    DEFAULT_CLEANUP_GRACE, POLL_SLICE, TEARDOWN_GRACE, endings, note_ending, sleep_past, wait_ended,
+};
 
 pub use child::ChildHandle;
 pub use group::Pgid;

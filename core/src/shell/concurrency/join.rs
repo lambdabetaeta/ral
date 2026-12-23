@@ -8,6 +8,7 @@ use super::handle::{CompletedHandle, HandleInner, Sample};
 use crate::error::Error;
 use crate::fact::{Reason, StateFailure};
 use crate::io::{Retained, Streams};
+use crate::process::{POLL_SLICE, endings, sleep_past};
 use crate::shell::runtime::{Owner, Settled, Shell, Value};
 use std::borrow::Borrow;
 use std::time::Duration;
@@ -57,6 +58,7 @@ pub(crate) fn first_ready<R>(
 ) -> Settled<Option<(usize, R)>> {
     loop {
         shell.poll()?;
+        let seen = endings();
         let mut running = false;
         for (i, handle) in handles.iter().enumerate() {
             match sample(handle.borrow()) {
@@ -68,7 +70,7 @@ pub(crate) fn first_ready<R>(
         if !running {
             return Ok(None);
         }
-        std::thread::sleep(crate::process::POLL_SLICE);
+        sleep_past(seen, POLL_SLICE);
     }
 }
 
