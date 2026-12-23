@@ -3,8 +3,7 @@
 //! durations come from the server, never hardcoded here.
 
 use crate::provider::allowance::{Allowance, Consumption, Scope};
-use crate::provider::credential::{Credential, Roster};
-use crate::provider::identity::Account;
+use crate::provider::credential::Credential;
 use crate::provider::models::blocking_runtime;
 use crate::provider::{Admission, fetch_json};
 use jiff::Timestamp;
@@ -14,27 +13,21 @@ use std::time::Duration;
 const USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
 
 pub(in crate::provider::allowance) fn read(
-    account: &Account,
     credential: &Credential,
-    roster: &Roster,
     admit: &Admission,
 ) -> Result<Vec<Allowance>, String> {
-    let Credential::OAuth(cell) = credential else {
-        return Err(format!(
-            "{} authenticates with an API key, not a Codex login: the Codex \
-             usage endpoint has nothing to read for it",
-            roster.label(account)
-        ));
+    let Some(cell) = credential.sign_in() else {
+        return Err(
+            "this account authenticates with an API key, not a Codex login: the Codex \
+             usage endpoint has nothing to read for it"
+                .into(),
+        );
     };
     let runtime = blocking_runtime("codex usage")?;
     runtime.block_on(async {
-        cell.prepare(admit).await.map_err(|e| {
-            format!(
-                "refresh login for {}: {}",
-                roster.label(account),
-                e.describe()
-            )
-        })?;
+        cell.prepare(admit)
+            .await
+            .map_err(|e| format!("refresh login: {}", e.describe()))?;
         let token = cell.snapshot();
         let request = token.request_headers("application/json").into_iter().fold(
             crate::provider::tls::client().get(USAGE_URL),
@@ -42,15 +35,13 @@ pub(in crate::provider::allowance) fn read(
         );
         let body: UsageResponse = fetch_json(request, &[&token.access_token], admit)
             .await
-            .map_err(|e| format!("read usage for {}: {e}", roster.label(account)))?;
+            .map_err(|e| format!("read usage: {e}"))?;
         // An empty reading is not an unmetered service: that is the table's
         // answer, never the wire's.
         usage_to_allowances(&body).ok_or_else(|| {
-            format!(
-                "the Codex backend reported no rate-limit windows for {}: \
-                 is this login rationed by window at all?",
-                roster.label(account)
-            )
+            "the Codex backend reported no rate-limit windows: \
+             is this login rationed by window at all?"
+                .into()
         })
     })
 }

@@ -242,9 +242,9 @@ impl Picker {
 
     /// The highlighted `OpenRouter` model, until its endpoints are recorded:
     /// the driver's cue to fetch, deduped by seeding `Loading`.
-    pub fn model_needing_endpoints(&self) -> Option<String> {
-        let model = self.highlighted_routed_model()?;
-        (!self.endpoints.contains_key(&model)).then_some(model)
+    pub fn model_needing_endpoints(&self) -> Option<(Account, String)> {
+        let (account, model) = self.highlighted_routed()?;
+        (!self.endpoints.contains_key(model)).then(|| (account.clone(), model.clone()))
     }
 
     pub fn is_loading(&self) -> bool {
@@ -257,12 +257,15 @@ impl Picker {
         self.rows.get(self.selected).map(|(_, model)| model.clone())
     }
 
-    /// The highlighted model iff its service routes, as `OpenRouter` alone does.
-    fn highlighted_routed_model(&self) -> Option<String> {
+    /// The highlighted row iff its service routes, as `OpenRouter` alone does.
+    fn highlighted_routed(&self) -> Option<&(Account, String)> {
         self.rows
             .get(self.selected)
             .filter(|(account, _)| account.service.routes)
-            .map(|(_, model)| model.clone())
+    }
+
+    fn highlighted_routed_model(&self) -> Option<String> {
+        self.highlighted_routed().map(|(_, model)| model.clone())
     }
 
     /// The via row's tag, while the model it was chosen for is highlighted.

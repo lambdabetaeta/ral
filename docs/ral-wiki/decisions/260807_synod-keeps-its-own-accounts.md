@@ -25,7 +25,7 @@ Two further constraints:
 - **A computer with no credential manager is told so.** `Keychain::vault` says where secrets on this computer actually land, in a sentence the window prints verbatim; the fallback is an owner-only file beside the app's state, written whole through `OwnDir` with `Visibility::Secret`.
 - **Endpoints are each product's own file and hold no secrets.** Synod reads and writes `providers.ral` and exarch `config.ral` in its own config home, through the same decoder and encoder. A name or address carrying a quote is asked about, not escaped: a person typed it into a window, and a quote is a typo to raise.
 - **The store records each key's layers.** A `CredentialStore` entry keeps the environment key and the vault key apart, so the accounts screen says which is in force without asking the vault again, which on a locked keychain would prompt once per entry.
-- **One route for a product's changes.** `Wallet` saves and forgets keys and adds and withdraws endpoints, checking everything before writing and applying the change to the live store and catalog, so a key typed into the window is usable on the next conversation. Desktop products (synod and exarch-gui) build their wallet from their `Product` in `desktop/src/assistant/accounts.rs`.
+- **One route for a product's changes.** `Wallet` saves and forgets keys and adds and withdraws endpoints, checking everything before writing and applying the change to the live account, so a key typed into the window is on the next request of every conversation that uses it, and an endpoint removed there refuses it. Desktop products (synod and exarch-gui) build their wallet from their `Product` in `desktop/src/assistant/accounts.rs`.
 
 ## Rejected
 

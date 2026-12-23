@@ -61,7 +61,7 @@ impl PickerSession {
         }
         // Seeding the state is also the dedup: the next poll no longer reports
         // this model as needing a fetch.
-        if let Some(model) = self.picker.model_needing_endpoints() {
+        if let Some((account, model)) = self.picker.model_needing_endpoints() {
             let cached = bureau
                 .with_catalog(|catalog| catalog.cached_endpoints(&model))
                 .flatten();
@@ -73,9 +73,9 @@ impl PickerSession {
                     .set_endpoints(&model, picker::EndpointsState::Loading);
                 // The seam is cloned out and the fetch runs on its own thread,
                 // so the catalog is free again before the network is touched.
-                if let Some(source) = bureau.with_catalog(|catalog| catalog.source().clone()) {
+                if let Some(source) = bureau.with_catalog(|catalog| *catalog.source()) {
                     self.endpoints.spawn(model.clone(), move || {
-                        source.endpoints(&model, &unrecorded())
+                        source.endpoints(&account, &model, &unrecorded())
                     });
                 }
             }
@@ -87,8 +87,7 @@ impl PickerSession {
 /// catalog already holds, with the listing that fetches the rest. `None` when
 /// the bureau is scripted and has no catalog to list from.
 fn open(bureau: &Bureau, accounts: Vec<Account>, tuning: &Tuning) -> Option<PickerSession> {
-    let ids = accounts.iter().map(|account| account.id.clone()).collect();
-    let listing = bureau.with_catalog(|catalog| Listing::open(ids, catalog))?;
+    let listing = bureau.with_catalog(|catalog| Listing::open(&accounts, catalog))?;
     let mut picker = Picker::new(accounts, tuning, pricing::caps_or_default);
     for (id, state) in listing.states() {
         picker.set_models(id, state.clone());

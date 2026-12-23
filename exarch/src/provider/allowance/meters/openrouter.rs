@@ -1,8 +1,7 @@
 //! `OpenRouter`'s effective spending budget: `GET /api/v1/key`.
 
 use crate::provider::allowance::{Allowance, BudgetKind, BudgetReset, Consumption, Scope, Unit};
-use crate::provider::credential::{Credential, Roster};
-use crate::provider::identity::Account;
+use crate::provider::credential::{Credential, Kind};
 use crate::provider::models::blocking_runtime;
 use crate::provider::{Admission, fetch_json};
 use jiff::Timestamp;
@@ -11,19 +10,17 @@ use serde::Deserialize;
 const KEY_URL: &str = "https://openrouter.ai/api/v1/key";
 
 pub(in crate::provider::allowance) fn read(
-    account: &Account,
     credential: &Credential,
-    roster: &Roster,
     admit: &Admission,
 ) -> Result<Vec<Allowance>, String> {
-    let Credential::ApiKey(key) = credential else {
-        return Err(format!(
-            "{} authenticates with a login, not an API key: OpenRouter's \
-             budget endpoint has nothing to read for it",
-            roster.label(account)
-        ));
+    let Kind::Key(key) = &credential.kind else {
+        return Err(
+            "this account authenticates with a login, not an API key: OpenRouter's \
+             budget endpoint has nothing to read for it"
+                .into(),
+        );
     };
-    let failed = |e| format!("read budget for {}: {e}", roster.label(account));
+    let failed = |e| format!("read budget: {e}");
     let request = crate::provider::tls::client()
         .get(KEY_URL)
         .bearer_auth(key.expose());

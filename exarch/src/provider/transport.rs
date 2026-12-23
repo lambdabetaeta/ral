@@ -53,14 +53,12 @@ impl Pool {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod loopback {
     use super::*;
-    use crate::provider::allowance::LiveMeters;
-    use crate::provider::credential::{Credential, Roster};
     use crate::provider::{Account, Backend, Billing, Provider, Rations, Selected};
     use std::time::Duration;
 
     impl Pool {
         /// A provider asking as `account` with `key`, on this engine.
-        pub(super) fn keyed_for_test(
+        pub(in crate::provider) fn keyed_for_test(
             self: &Arc<Self>,
             account: &Account,
             key: &str,
@@ -72,20 +70,19 @@ mod loopback {
                 account: account.id.as_str().into(),
                 ..Selected::for_test(model)
             };
-            Provider::build(
-                Backend::Live {
+            account.save(key.into());
+            Provider {
+                backend: Backend::Live {
                     engine: Arc::clone(self),
-                    credential: Credential::ApiKey(key.into()),
-                    meters: LiveMeters::new(Roster::default()),
                     rations: Arc::new(Rations::default()),
                 },
-                account,
+                account: account.clone(),
                 selected,
-            )
+            }
         }
 
         /// An engine whose client goes nowhere but where it is told, once.
-        pub(super) fn direct_for_test() -> Arc<Self> {
+        pub(in crate::provider) fn direct_for_test() -> Arc<Self> {
             let http = reqwest::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())

@@ -1,10 +1,9 @@
 //! One owner for provider construction.
 //!
-//! [`Provider::build`] needs a backend over a [`Pool`] and a credential, and
-//! a [`Provider`] hands out neither, so every front-end wanting a second
-//! selection has had to hold the engine and the [`Holdings`] as unrelated
-//! locals. The bureau is those named once, and the only place a live
-//! [`Provider`] is minted.
+//! A live [`Provider`] runs over a [`Pool`] and an application's [`Holdings`],
+//! and hands out neither, so every front-end wanting a second selection has had
+//! to hold them as unrelated locals. The bureau is those named once, and the
+//! only place a live [`Provider`] is minted.
 //!
 //! Two arms, mirroring [`Provider`]'s own backends: [`Pool::new`] primes the
 //! pricing catalog over the network, so a test holds [`Bureau::Scripted`],
@@ -17,8 +16,8 @@ use super::scripted::Script;
 
 use ral_core::sync::LockExt;
 
-use super::allowance::{LiveMeters, Survey};
-use super::credential::{Credential, CredentialStore, Roster};
+use super::allowance::{self, Survey};
+use super::credential::CredentialStore;
 use super::identity::{self, Auth, scripted_service};
 use super::models::{
     Listed, LiveSource, ModelCatalog, ModelSource as _, ProviderEndpoint, listing_of,
@@ -26,7 +25,7 @@ use super::models::{
 use super::pricing::ModelCaps;
 use super::{
     Account, Admission, Backend, Pool, Provider, Rations, Selected, Tuning, Via, accounts, oauth,
-    pricing,
+    pricing, unrecorded,
 };
 use crate::app::App;
 
@@ -39,12 +38,13 @@ use crate::app::App;
 /// read never queues behind a catalog fold, which writes the disk cache under
 /// its lock.
 ///
-/// Lock discipline: the store and catalog are locked briefly, and never across
-/// a network call, a picker frame, or a machine boot. [`Holdings::change`] is
-/// the one place both are held at once, store first. [`Rations`]' own lock is a
-/// leaf, held for one map access and never with either. A UI thread must never
-/// hold the store or catalog while waiting on an agent thread, which takes
-/// both, one after the other, whenever it builds a provider.
+/// Lock discipline: the store and catalog are locked briefly, never both at
+/// once, and never across a network call, a vault call, a picker frame, or a
+/// machine boot. Under the store's lock only an account's access and then its
+/// sign-in's state are taken. [`Rations`]' own lock is a leaf, held for one map
+/// access and never with either. A UI thread must never hold the store or
+/// catalog while waiting on an agent thread, which takes both, one after the
+/// other, whenever it builds a provider.
 #[derive(Clone)]
 pub struct Holdings {
     pub store: Arc<Mutex<CredentialStore>>,
@@ -55,7 +55,7 @@ pub struct Holdings {
 impl Holdings {
     /// Holdings over `store`, with a catalog cached under `app`'s directories.
     pub fn new(store: CredentialStore, app: App) -> Self {
-        let catalog = ModelCatalog::new(LiveSource::new(&store), app);
+        let catalog = ModelCatalog::new(LiveSource, app);
         Self {
             store: Arc::new(Mutex::new(store)),
             catalog: Arc::new(Mutex::new(catalog)),
@@ -63,10 +63,12 @@ impl Holdings {
         }
     }
 
-    /// `model`'s serving endpoints: the catalog's, else fetched and recorded;
-    /// the fetch's own error when it fails.
+    /// `model`'s serving endpoints as `account`'s service lists them: the
+    /// catalog's, else fetched and recorded; the fetch's own error when it
+    /// fails.
     fn endpoints_of(
         &self,
+        account: &Account,
         model: &str,
         admit: &Admission,
     ) -> Result<Vec<ProviderEndpoint>, String> {
@@ -75,9 +77,9 @@ impl Holdings {
             if let Some(cached) = catalog.cached_endpoints(model) {
                 return Ok(cached);
             }
-            catalog.source().clone()
+            *catalog.source()
         };
-        let fetched = source.endpoints(model, admit)?;
+        let fetched = source.endpoints(account, model, admit)?;
         self.catalog
             .lock_ignore_poison()
             .record_endpoints(model, fetched.clone());
@@ -101,17 +103,8 @@ impl Holdings {
         };
         let token = oauth::sign_out(account.id.as_str())?
             .ok_or_else(|| format!("{label} is not signed in"))?;
-        self.change(|store| store.retire_login(&account.id));
+        self.store.lock_ignore_poison().retire_login(&account.id);
         Ok(token)
-    }
-
-    /// Change the credentials, and have the catalog list with them as they
-    /// now stand.
-    pub fn change<R>(&self, f: impl FnOnce(&mut CredentialStore) -> R) -> R {
-        let mut store = self.store.lock_ignore_poison();
-        let out = f(&mut store);
-        self.catalog.lock_ignore_poison().set_roster(store.roster());
-        out
     }
 }
 
@@ -178,13 +171,9 @@ fn next_script(scripts: &Mutex<VecDeque<Script>>, model: &str) -> Result<Script,
         .ok_or_else(|| format!("this scripted session has no script left to mint {model}"))
 }
 
-/// The account `saved` was recorded on, and what it authenticates with now:
-/// refused unless the store still knows it, on the same service, with a
-/// credential.
-fn recorded_account(
-    store: &CredentialStore,
-    saved: &Selected,
-) -> Result<(Account, Credential), String> {
+/// The account `saved` was recorded on: refused unless the store still knows
+/// it, on the same service, with a credential.
+fn recorded_account(store: &CredentialStore, saved: &Selected) -> Result<Account, String> {
     let Selected {
         model,
         service,
@@ -204,33 +193,17 @@ fn recorded_account(
              '{service}': restore the '{service}' account under that name, then resume"
         ));
     }
-    let credential = store.get(&account.id).ok_or_else(|| {
+    if !account.is_available() {
         let label = identity::label(&account, &store.available());
         let remedy = match &account.service.auth {
             Auth::Key(var) => format!("set {var} or save its key"),
             Auth::OAuth(_) | Auth::Keyless => "sign in to it again".into(),
         };
-        format!("{label} has no resolved credential: {remedy}, then resume")
-    })?;
-    Ok((account, credential))
-}
-
-/// A provider for `selected` on `engine`, metered over `roster`.
-fn live(
-    engine: &Arc<Pool>,
-    rations: &Arc<Rations>,
-    roster: Roster,
-    account: &Account,
-    credential: Credential,
-    selected: Selected,
-) -> Arc<Provider> {
-    let backend = Backend::Live {
-        engine: Arc::clone(engine),
-        credential,
-        meters: LiveMeters::new(roster),
-        rations: Arc::clone(rations),
-    };
-    Arc::new(Provider::build(backend, account, selected))
+        return Err(format!(
+            "{label} has no resolved credential: {remedy}, then resume"
+        ));
+    }
+    Ok(account)
 }
 
 /// The window `model` runs under via `via` on `account`: refused unless its
@@ -304,7 +277,7 @@ impl Bureau {
     #[cfg(test)]
     pub(crate) fn offline_for_test(store: CredentialStore) -> Self {
         let engine = Arc::new(Pool::over(crate::provider::fixture::client()));
-        let catalog = ModelCatalog::memo_only(LiveSource::new(&store));
+        let catalog = ModelCatalog::memo_only(LiveSource);
         Self::Live {
             engine,
             holdings: Holdings {
@@ -350,40 +323,37 @@ impl Bureau {
                 let script = next_script(scripts, model)?;
                 let label = identity::label(account, &[]);
                 let caps = ModelCaps::default();
-                return Ok(Arc::new(Provider::build(
-                    Backend::Scripted(script),
-                    account,
-                    selection(choice, label, None, &caps, tuning, max_tokens),
-                )));
+                return Ok(Arc::new(Provider {
+                    backend: Backend::Scripted(script),
+                    account: account.clone(),
+                    selected: selection(choice, label, None, &caps, tuning, max_tokens),
+                }));
             }
         };
-        // Locked only long enough to clone the roster out; the reads the meter
-        // later runs have the lock long released.
-        let roster = holdings.store.lock_ignore_poison().roster();
-        let label = roster.label(account);
-        let credential = roster
-            .credential(&account.id)
-            .cloned()
-            .ok_or_else(|| format!("{label} has no resolved credential"))?;
-        let listing = listing_of(&holdings.catalog, &account.id, admit)
+        let available = holdings.store.lock_ignore_poison().available();
+        let label = identity::label(account, &available);
+        if !account.is_available() {
+            return Err(format!("{label} has no resolved credential"));
+        }
+        let listing = listing_of(&holdings.catalog, account, admit)
             .map_err(|why| format!("{label} could not list its models: {why}"))?;
         let listed = window_of(&listing, model, &label, pricing::context_window)?;
         let context_window = match via {
             None => listed,
             Some(via) => window_via(account, &label, model, via, listed, || {
-                holdings.endpoints_of(model, admit)
+                holdings.endpoints_of(account, model, admit)
             })?,
         };
         let caps = pricing::caps_or_default(model);
         let selected = selection(choice, label, context_window, &caps, tuning, max_tokens);
-        Ok(live(
-            engine,
-            &holdings.rations,
-            roster,
-            account,
-            credential,
+        Ok(Arc::new(Provider {
+            backend: Backend::Live {
+                engine: Arc::clone(engine),
+                rations: Arc::clone(&holdings.rations),
+            },
+            account: account.clone(),
             selected,
-        ))
+        }))
     }
 
     /// Rebuild the provider `saved` records, exactly as recorded: no listing
@@ -395,25 +365,21 @@ impl Bureau {
     pub(crate) fn reopen(&self, saved: &Selected) -> Result<Arc<Provider>, String> {
         match self {
             Self::Live { engine, holdings } => {
-                let (account, credential, roster) = {
-                    let store = holdings.store.lock_ignore_poison();
-                    let (account, credential) = recorded_account(&store, saved)?;
-                    (account, credential, store.roster())
-                };
-                Ok(live(
-                    engine,
-                    &holdings.rations,
-                    roster,
-                    &account,
-                    credential,
-                    saved.clone(),
-                ))
+                let account = recorded_account(&holdings.store.lock_ignore_poison(), saved)?;
+                Ok(Arc::new(Provider {
+                    backend: Backend::Live {
+                        engine: Arc::clone(engine),
+                        rations: Arc::clone(&holdings.rations),
+                    },
+                    account,
+                    selected: saved.clone(),
+                }))
             }
-            Self::Scripted(scripts) => Ok(Arc::new(Provider::build(
-                Backend::Scripted(next_script(scripts, &saved.model)?),
-                &Account::of_service(scripted_service()),
-                saved.clone(),
-            ))),
+            Self::Scripted(scripts) => Ok(Arc::new(Provider {
+                backend: Backend::Scripted(next_script(scripts, &saved.model)?),
+                account: Account::of_service(scripted_service()),
+                selected: saved.clone(),
+            })),
         }
     }
 
@@ -458,11 +424,14 @@ impl Bureau {
         let Self::Live { holdings, .. } = self else {
             return None;
         };
-        let roster = holdings.store.lock_ignore_poison().roster();
+        let accounts = holdings.store.lock_ignore_poison().available();
         Some(Survey::open(
-            &roster,
-            &LiveMeters::new(roster.clone()),
+            &accounts,
             Arc::clone(&holdings.rations),
+            |account| {
+                let credential = account.credential().ok_or("no resolved credential")?;
+                allowance::read(account.service.meter, &credential, &unrecorded())
+            },
         ))
     }
 }
@@ -496,7 +465,7 @@ mod tests {
         let account = Account::built_in("openrouter");
         let mut store = CredentialStore::default();
         store.declare(account.clone());
-        store.save_key(&account.id, "sk-test".into());
+        account.save("sk-test".into());
         let saved = recorded(&account);
         let bureau = Bureau::offline_for_test(store);
         let provider = bureau.reopen(&saved).unwrap();
@@ -523,8 +492,9 @@ mod tests {
         let mut keyless = CredentialStore::default();
         keyless.declare(account.clone());
         let mut keyed = CredentialStore::default();
-        keyed.declare(account.clone());
-        keyed.save_key(&account.id, "sk-test".into());
+        let configured = Account::built_in("openrouter");
+        keyed.declare(configured.clone());
+        configured.save("sk-test".into());
         let elsewhere = Selected {
             service: "anthropic".into(),
             ..recorded(&account)

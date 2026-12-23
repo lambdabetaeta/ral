@@ -142,7 +142,9 @@ fn highlighting_requests_endpoints_once() {
     let mut p = openrouter_picker(); // first row: vendor-a/model-a
     assert_eq!(p.focus, Focus::Search);
     assert_eq!(
-        p.model_needing_endpoints().as_deref(),
+        p.model_needing_endpoints()
+            .map(|(_, model)| model)
+            .as_deref(),
         Some("vendor-a/model-a")
     );
     p.set_endpoints("vendor-a/model-a", EndpointsState::Loading);

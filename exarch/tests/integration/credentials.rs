@@ -1,7 +1,8 @@
 //! [`CredentialStore::resolve_and_scrub`] reads the real environment and
 //! scrubs every key from it, so each scenario runs in a process of its own.
 
-use exarch::provider::credential::{Credential, CredentialStore, NO_AUTH_PLACEHOLDER};
+use exarch::provider::Account;
+use exarch::provider::credential::CredentialStore;
 use exarch::provider::identity::{AccountId, Auth, Login, Service, ServiceName, built_in_services};
 use exarch::provider::oauth::{self, Grant, OAuthToken};
 
@@ -40,11 +41,15 @@ fn available(store: &CredentialStore) -> Vec<AccountId> {
     store.available().into_iter().map(|a| a.id).collect()
 }
 
-fn key(store: &CredentialStore, id: &AccountId) -> String {
-    match store.get(id) {
-        Some(Credential::ApiKey(key)) => key.expose().to_owned(),
-        _ => panic!("{id} has no key"),
-    }
+fn account<'a>(store: &'a CredentialStore, id: &AccountId) -> &'a Account {
+    store.known().find(|account| &account.id == id).unwrap()
+}
+
+/// The tail of `id`'s key from the environment, the only layer filled here.
+fn tail(store: &CredentialStore, id: &AccountId) -> Option<String> {
+    let (environment, saved) = account(store, id).tails();
+    assert_eq!(saved, None, "{id}");
+    environment
 }
 
 /// Both opencode services share one variable; a malformed key is unusable, yet
@@ -67,24 +72,24 @@ fn every_key_is_captured_trimmed_and_scrubbed() {
             endpoint("unset", Auth::Key("UNSET_API_KEY".into())),
         ];
         let keys = [
-            ("ANTHROPIC_API_KEY", "  sk-secret  "),
+            ("ANTHROPIC_API_KEY", "  sk-anthropic-anth  "),
             ("OPENAI_API_KEY", "sk-secret\nwith-newline"),
-            ("OPENCODE_API_KEY", " oc-secret "),
-            ("META_API_KEY", "meta-secret"),
-            ("LOCAL_LLAMA_API_KEY", " llama-secret "),
+            ("OPENCODE_API_KEY", " sk-opencode-open "),
+            ("META_API_KEY", "sk-meta-meta"),
+            ("LOCAL_LLAMA_API_KEY", " sk-llama-lama "),
         ];
         let store = resolve(&keys, declared, || ());
         let resolved = [
-            ("anthropic", "sk-secret"),
-            ("opencode-zen", "oc-secret"),
-            ("opencode-go", "oc-secret"),
-            ("meta", "meta-secret"),
-            ("local-llama", "llama-secret"),
-            ("ollama", NO_AUTH_PLACEHOLDER),
+            ("anthropic", Some("anth")),
+            ("opencode-zen", Some("open")),
+            ("opencode-go", Some("open")),
+            ("meta", Some("meta")),
+            ("local-llama", Some("lama")),
+            ("ollama", None),
         ];
         assert_eq!(available(&store), resolved.map(|(name, _)| service(name)));
-        for (name, secret) in resolved {
-            assert_eq!(key(&store, &service(name)), secret, "{name}");
+        for (name, ending) in resolved {
+            assert_eq!(tail(&store, &service(name)).as_deref(), ending, "{name}");
         }
     });
 }
@@ -115,7 +120,7 @@ fn stored_sign_ins_load_beside_keys_and_no_variable_makes_one() {
                 grant,
             };
             let tokens = sign_ins.map(|(login, grant)| token(login, grant));
-            let store = resolve(&[("OPENAI_API_KEY", "sk-env")], vec![], || {
+            let store = resolve(&[("OPENAI_API_KEY", "sk-openai-oaik")], vec![], || {
                 unsafe { std::env::set_var("OPENAI_CODEX_API_KEY", "not-a-login") };
                 for token in &tokens {
                     assert!(!oauth::save_one(token).unwrap());
@@ -127,11 +132,10 @@ fn stored_sign_ins_load_beside_keys_and_no_variable_makes_one() {
             let mut expected = vec![service("openai")];
             expected.extend(ids.clone());
             assert_eq!(available(&store), expected);
-            assert_eq!(key(&store, &expected[0]), "sk-env");
+            assert_eq!(tail(&store, &expected[0]).as_deref(), Some("oaik"));
             for (id, token) in ids.iter().zip(&tokens) {
-                let Some(Credential::OAuth(cell)) = store.get(id) else {
-                    panic!("{id} is no sign-in")
-                };
+                let credential = account(&store, id).credential().unwrap();
+                let cell = credential.sign_in().expect("a sign-in");
                 assert_eq!(cell.snapshot(), *token);
             }
         }

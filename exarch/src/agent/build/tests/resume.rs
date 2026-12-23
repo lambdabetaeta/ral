@@ -168,7 +168,7 @@ fn a_reopened_helper_keeps_its_recorded_model_without_a_listing() {
     let account = crate::provider::Account::built_in("openrouter");
     let mut store = CredentialStore::default();
     store.declare(account.clone());
-    store.save_key(&account.id, "sk-test".into());
+    account.save("sk-test".into());
     let bureau = Arc::new(Bureau::offline_for_test(store));
     let (tree, admitted, _) = planned(&dir);
     let cfg = LaunchConfig {

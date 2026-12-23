@@ -46,8 +46,7 @@ where
 {
     let listing = {
         let mut catalog = catalog.lock_ignore_poison();
-        let ids = available.iter().map(|account| account.id.clone()).collect();
-        Listing::open(ids, &mut catalog)
+        Listing::open(available, &mut catalog)
     };
     let results = listing.settle();
 
@@ -136,15 +135,20 @@ mod tests {
     struct Anthropic;
 
     impl ModelSource for Anthropic {
-        fn list(&self, id: &AccountId, _: &Admission) -> Result<Vec<Listed>, String> {
-            if id.as_str() == "anthropic" {
+        fn list(&self, account: &Account, _: &Admission) -> Result<Vec<Listed>, String> {
+            if account.id.as_str() == "anthropic" {
                 Ok(vec![Listed::bare("model-a")])
             } else {
                 Err("network down".into())
             }
         }
 
-        fn endpoints(&self, _: &str, _: &Admission) -> Result<Vec<ProviderEndpoint>, String> {
+        fn endpoints(
+            &self,
+            _: &Account,
+            _: &str,
+            _: &Admission,
+        ) -> Result<Vec<ProviderEndpoint>, String> {
             unreachable!("only listings are asked for")
         }
     }

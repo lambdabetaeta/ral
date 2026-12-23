@@ -74,7 +74,7 @@ Four more variants are never produced by `from_genai`: `Unavailable` (the record
 - A `Transient` out of budget is stamped with how many there were. Any other variant surfaces at once, so a 4xx never spends the budget.
 - Cancellation races the backoff sleep and is never retried.
 - Each attempt is told the failure it replaces, and the stream emits it as `Delta::Retry` before the new attempt's deltas.
-- Each attempt prepares its account (an OAuth refresh) after the wait and before it builds the request ([[design/providers|providers]]). The request is built once per attempt ([[invariants/one-provider-request-per-attempt|one-provider-request-per-attempt]]).
+- Each attempt asks its account for the credential in force and prepares it (an OAuth refresh) after the wait and before it builds the request ([[design/providers|providers]]). The request is built once per attempt ([[invariants/one-provider-request-per-attempt|one-provider-request-per-attempt]]).
 
 ## Liveness is wire progress
 

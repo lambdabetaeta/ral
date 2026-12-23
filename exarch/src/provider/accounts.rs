@@ -55,15 +55,12 @@ pub fn entries(store: &CredentialStore) -> Vec<Entry> {
     let available = store.available();
     store
         .known()
-        .map(|account| entry(store, account, &available))
+        .map(|account| entry(account, &available))
         .collect()
 }
 
-fn entry(store: &CredentialStore, account: &Account, available: &[Account]) -> Entry {
-    let (env, saved) = (
-        store.from_environment(&account.id),
-        store.from_vault(&account.id),
-    );
+fn entry(account: &Account, available: &[Account]) -> Entry {
+    let (env, saved) = account.tails();
     let login = match &account.service.auth {
         Auth::OAuth(login) => Some(*login),
         Auth::Keyless | Auth::Key(_) => None,
@@ -72,7 +69,7 @@ fn entry(store: &CredentialStore, account: &Account, available: &[Account]) -> E
         Auth::OAuth(_) => (Source::SignedIn, None),
         Auth::Keyless => (Source::Keyless, None),
         Auth::Key(var) => (
-            match (env, saved) {
+            match (&env, &saved) {
                 (Some(_), _) => Source::Environment,
                 (None, Some(_)) => Source::Vault,
                 (None, None) => Source::None,
@@ -97,22 +94,14 @@ fn entry(store: &CredentialStore, account: &Account, available: &[Account]) -> E
         id: account.id.as_str().to_string(),
         label: identity::label(account, available),
         source,
-        hint: env.or(saved).map(tail),
-        shadowed: env.and(saved).map(tail),
+        shadowed: env.as_ref().and_then(|_| saved.clone()),
+        hint: env.or(saved),
         env_var,
         login,
         endpoint,
         protocol,
         withdrawable,
     }
-}
-
-/// The last four characters of a key: enough to recognise which key is set,
-/// useless to anyone reading over a shoulder.
-fn tail(key: &Secret) -> String {
-    let key = key.expose();
-    let at = key.char_indices().rev().nth(3).map_or(0, |(i, _)| i);
-    key[at..].to_string()
 }
 
 /// The endpoints declared beyond the built-in table.

@@ -2,8 +2,8 @@
 //! sign-ins behind them, changed from inside a running session.
 //!
 //! [`ProvidersOverlay`] is display and input only; [`input`] drives it and
-//! applies each [`Action`] through the [`Wallet`], live in the store and
-//! catalog as well as on disk — the same split `login.rs` makes.
+//! applies each [`Action`] through the [`Wallet`], live in the store as well
+//! as on disk — the same split `login.rs` makes.
 
 use super::app::{App, CommandCtx, Input, Overlay};
 use super::login::LoginOverlay;
@@ -644,7 +644,14 @@ pub(super) fn input(
     let label = o.label(&id);
     let fresh = entries(&holdings.store.lock_ignore_poison());
     let now = fresh.iter().find(|e| e.id == id);
-    let lost = result.is_ok() && now.is_none_or(|e| e.source == Source::None);
+    let remedy = match now {
+        _ if result.is_err() => None,
+        None => Some("choose another model with /model"),
+        Some(e) if e.source == Source::None => {
+            Some("set a key, or choose another model with /model")
+        }
+        Some(_) => None,
+    };
     let outranked = now
         .filter(|e| e.source == Source::Environment)
         .and_then(|e| e.env_var.clone());
@@ -653,9 +660,10 @@ pub(super) fn input(
         None => format!("{done} {label}"),
     });
     o.settled(outcome, fresh);
-    if lost {
-        let text =
-            format!("[{done} {label}; the running model keeps its connection until you /model]");
+    if let Some(remedy) = remedy {
+        let text = format!(
+            "[{done} {label}; an agent running on it is refused at its next request: {remedy}]"
+        );
         note_if_running(app, &id, &text);
     }
     true

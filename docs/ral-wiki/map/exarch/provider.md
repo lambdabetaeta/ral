@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 29cea90b6
+generated_at_commit: 434fc4ede
 generated_at_date: 2026-12-23
 covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.rs]
 ---
@@ -11,13 +11,13 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 ## Facade
 
 - `provider.rs`: `Provider`, `Backend`, `Selected`, `Admission` and `Submission` (the model's own request, or an errand; `unrecorded` admits a request made for no agent), shared by the attempt loop, credential refresh, catalog and meters; `fetch_json`, the request of the catalog and meters, admitted immediately before its send, and `json_body`, the status check and decode it shares with sign-in (pricing and the OAuth flows send their own requests); `admit_login` and `credential_files`.
-- `bureau.rs`: `Bureau::build` mints providers from a `Choice` and `Bureau::reopen` rebuilds a recorded `Selected`, offline; `Holdings` bundles the credential store, model catalog and `Rations`, and `Holdings::change` edits the store.
+- `bureau.rs`: `Bureau::build` mints providers from a `Choice` and `Bureau::reopen` rebuilds a recorded `Selected`, offline; `Holdings` bundles the credential store, model catalog and `Rations`.
 - `scripted.rs`: `Script`, canned replies for `Backend::Scripted`.
 
 ## Identity and credentials
 
 - `identity.rs`: `Service`, `Account`, `AccountId`, `ServiceName`, `Login`, `Auth`, `Billing`, `Meter`, `ModelProtocol`, `HostedSearch`; `built_in_services` (ten key-bearing services and the three `Login::ALL` sign-ins); `label` and `label_in_service`; `key_var`; `adapter_for_protocol`.
-- `credential.rs`: `CredentialStore` over `AccountEntry` values (key environment and vault layers, an OAuth handle, or keyless); `resolve_and_scrub`, `read_vault`, `save_key`, `forget_key`, `retire`, `roster`; `Credential::{prepare, auth_data}`; `Secret` and `redacted`; the `seal` and `erase` scrub.
+- `credential.rs`: `Credential` (a key, a sign-in or keyless; `prepare`, `auth_data`) and `Access`, the environment's and the saved one, which every clone of an `Account` shares; `Account::{credential, is_available, save, forget, withdraw, tails}`; `CredentialStore`, the known accounts (`resolve_and_scrub`, `read_vault`, `add_login`, `declare`, `retire`); `Secret` and `redacted`; the `seal` and `erase` scrub.
 - `keychain.rs`: `Keychain::for_app`, the platform credential manager behind one `keyring` entry per `(app, account id)`, with an owner-only `keys.json` fallback; `Vault` says where secrets land.
 - `accounts.rs`: the rows an accounts screen draws (`Entry`, `Source`), `declare_endpoint`, `declared_endpoints`, `withdrawable`, `checked_key`, `find`.
 - `../wallet.rs`: `Wallet` (`of`, `prepare`, `set_key`, `forget_key`, `add_endpoint`, `forget_endpoint`), the one route by which a product changes its keys and declarations.
@@ -34,7 +34,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 
 ## Allowances and cost
 
-- `allowance.rs`: `Allowance`, `Scope`, `Consumption`, the `MeterSource` seam, `LiveMeters`, `Survey`; `allowance/meters/`: `codex.rs` and `openrouter.rs`, one module per `Meter` variant.
+- `allowance.rs`: `Allowance`, `Scope`, `Consumption`, `read` (a meter under a credential), `Survey`; `allowance/meters/`: `codex.rs` and `openrouter.rs`, one module per `Meter` variant.
 - `rations.rs`: `Rations::{check, meter, settle}` for deferred holds, meter reads and accounting.
 - `pricing.rs`: the OpenRouter catalog fetched once per process, `ModelPricing::dollars`, `ModelCaps`, and the native DeepSeek rate table.
 - `usage.rs`: `Usage` (with `unreported`, `unpriced`, `measured_input`, `exact_dollars`), `UsageParts` and `humanize_tokens`, the one token formatter.

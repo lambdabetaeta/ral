@@ -1,5 +1,4 @@
-//! The LLM boundary: one resolved model selection and the credential it asks
-//! with.
+//! The LLM boundary: one resolved model selection and the account it asks as.
 //!
 //! History lives in the transcript the caller renders, not here; transport,
 //! request shaping, retry, streaming, usage, and the per-account record of
@@ -55,9 +54,10 @@ pub use via::Via;
 pub use genai::chat::{ReasoningEffort, StopReason, ToolCall};
 
 use crate::failure::{RecordingFailure, response};
-use allowance::{Allowance, LiveMeters};
+use allowance::Allowance;
 use credential::{Secret, redacted};
 use ral_core::data::json;
+use ral_core::sync::LockExt;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -180,45 +180,24 @@ pub struct Provider {
     selected: Selected,
 }
 
-/// A credential over the shared [`Pool`], or a scripted replay so agent-loop
-/// tests never touch the network.
+/// The shared [`Pool`], or a scripted replay so agent-loop tests never touch
+/// the network.
 pub(in crate::provider) enum Backend {
     Live {
         engine: Arc<Pool>,
-        credential: credential::Credential,
-        /// This selection's meter, over the roster it was minted from: as
-        /// fresh as its credential and no fresher — a rotated key reaches both
-        /// at the next mint.
-        meters: LiveMeters,
         rations: Arc<Rations>,
     },
     Scripted(scripted::Script),
 }
 
 impl Provider {
-    /// Build a provider selection on `backend`.
-    ///
-    /// [`bureau::Bureau::build`] is the only caller that minds a live backend:
-    /// minting one needs a credential, and the bureau is what holds one.
-    pub(in crate::provider) fn build(
-        backend: Backend,
-        account: &Account,
-        selected: Selected,
-    ) -> Self {
-        Self {
-            backend,
-            account: account.clone(),
-            selected,
-        }
-    }
-
     /// Build a provider that replays scripted outcomes instead of dialling out.
     pub fn scripted(model: &str, script: scripted::Script) -> Self {
-        Self::build(
-            Backend::Scripted(script),
-            &Account::of_service(scripted_service()),
-            Selected::for_test(model),
-        )
+        Self {
+            backend: Backend::Scripted(script),
+            account: Account::of_service(scripted_service()),
+            selected: Selected::for_test(model),
+        }
     }
 
     pub fn selected(&self) -> &Selected {
@@ -274,7 +253,7 @@ impl Provider {
     }
 }
 
-/// Admit a freshly committed login to the live store and catalog.
+/// Admit a freshly committed login to the live store.
 ///
 /// Returns who it now is and what it is now called — the same order for every
 /// front-end, since which store an account lands in and its label are provider
@@ -288,12 +267,12 @@ pub fn admit_login(
     holdings: &Holdings,
     login: &oauth::CredentialHandle,
 ) -> Result<(AccountId, String), String> {
-    holdings.change(|store| {
-        let account = store.add_login(login)?;
-        // The store's name for it, which says which account when two share an email.
-        let label = identity::label(&account, &store.available());
-        Ok((account.id, label))
-    })
+    let mut store = holdings.store.lock_ignore_poison();
+    let account = store.add_login(login)?;
+    // The store's name for it, which says which account when two share an email.
+    let label = identity::label(&account, &store.available());
+    drop(store);
+    Ok((account.id, label))
 }
 
 #[cfg(test)]

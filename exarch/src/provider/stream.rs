@@ -1,12 +1,13 @@
 //! Streaming turns and partial-response projection.
 
-use super::allowance::MeterSource as _;
+use super::allowance;
 use super::error::CutShort;
 use super::request::{Request, complete_options};
 use super::retry::{Attempt, retry_with_backoff, wait_for_cancel};
 use super::usage::{Usage, usage_from};
 use super::wire::{manufacture, tool_defs};
 use super::{Admission, Backend, Provider, ProviderError, Submission};
+use crate::failure::ServiceFailure;
 use futures_util::StreamExt;
 use genai::adapter::AdapterKind;
 use genai::chat::{
@@ -87,13 +88,8 @@ impl Provider {
         admit: &Admission,
         cancel: &Scope,
     ) -> Result<StepOut, ProviderError> {
-        let (engine, credential, meters, rations) = match &self.backend {
-            Backend::Live {
-                engine,
-                credential,
-                meters,
-                rations,
-            } => (engine, credential, meters, rations),
+        let (engine, rations) = match &self.backend {
+            Backend::Live { engine, rations } => (engine, rations),
             Backend::Scripted(script) => {
                 if cancel.is_cancelled() {
                     return Err(ProviderError::Cancelled);
@@ -118,6 +114,17 @@ impl Provider {
                 if let Some(cause) = retrying {
                     on_delta(Delta::Retry(cause));
                 }
+                // Asked for each attempt: a key taken back while a retry waited is
+                // not sent.
+                let Some(credential) = self.account.credential() else {
+                    let unsent = format!(
+                        "{} no longer has a credential, so nothing was sent: its key was \
+                         cleared or its endpoint removed. Set a key again, or choose another \
+                         model",
+                        selected.label
+                    );
+                    return Attempt::Failed(ProviderError::Terminal(ServiceFailure::new(unsent)));
+                };
                 if let Err(error) = credential.prepare(cancel, admit).await {
                     return Attempt::Failed(error);
                 }
@@ -142,11 +149,11 @@ impl Provider {
                 let attempt_result: Result<StreamEnd, ProviderError> = async {
                     admit(Submission::Model).map_err(ProviderError::Unavailable)?;
                     if std::mem::take(&mut first) {
-                        let source = meters.clone();
-                        let account = self.account.clone();
+                        let meter = service.meter;
+                        let credential = Arc::clone(&credential);
                         let admit = Arc::clone(admit);
                         rations.meter(&self.account, move || {
-                            source.read(&account, &admit)
+                            allowance::read(meter, &credential, &admit)
                         });
                     }
                     let mut response = tokio::select! {

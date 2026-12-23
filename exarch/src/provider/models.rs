@@ -12,7 +12,7 @@
 //! and `tests/model_cache.rs` drives the disk cache and its staleness path
 //! against a real `XDG_CACHE_HOME`.
 
-use crate::provider::credential::{Credential, CredentialStore, Roster, Secret};
+use crate::provider::credential::{Kind, NO_AUTH_PLACEHOLDER, Secret};
 use crate::provider::identity::{self, Account, AccountId, Login};
 use crate::provider::{Admission, fetch_json, oauth, tls};
 use native::Native;
@@ -69,32 +69,25 @@ pub trait ModelSource {
     ///
     /// # Errors
     /// Returns `Err` saying why the fetch failed, never which account.
-    fn list(&self, account: &AccountId, admit: &Admission) -> Result<Vec<Listed>, String>;
+    fn list(&self, account: &Account, admit: &Admission) -> Result<Vec<Listed>, String>;
 
-    /// The upstream serving providers `OpenRouter` lists for `model`. Only a
-    /// routing service reaches this, so the picker calls it for nothing else.
+    /// The upstream serving providers `account`'s service lists for `model`.
+    /// Only a routing service reaches this, so the picker calls it for nothing
+    /// else.
     ///
     /// # Errors
     /// Returns `Err` with a message describing why the fetch failed.
-    fn endpoints(&self, model: &str, admit: &Admission) -> Result<Vec<ProviderEndpoint>, String>;
+    fn endpoints(
+        &self,
+        account: &Account,
+        model: &str,
+        admit: &Admission,
+    ) -> Result<Vec<ProviderEndpoint>, String>;
 }
 
-/// The live source over the in-memory credentials.
-///
-/// `Clone` is cheap, which is what lets the picker hand a copy to a
-/// background fetch thread without sharing the catalog's caches.
-#[derive(Clone)]
-pub struct LiveSource {
-    roster: Roster,
-}
-
-impl LiveSource {
-    pub fn new(store: &CredentialStore) -> Self {
-        Self {
-            roster: store.roster(),
-        }
-    }
-}
+/// The live source: each account is asked under its own credential.
+#[derive(Clone, Copy)]
+pub struct LiveSource;
 
 /// A runtime for one blocking listing call — listing happens a handful of
 /// times a session, so a runtime per call beats holding one open. `what` names
@@ -107,29 +100,33 @@ pub(super) fn blocking_runtime(what: &str) -> Result<tokio::runtime::Runtime, St
 }
 
 impl ModelSource for LiveSource {
-    fn list(&self, id: &AccountId, admit: &Admission) -> Result<Vec<Listed>, String> {
-        let account = self.roster.account(id).ok_or("not a known account")?;
-        let credential = self.roster.credential(id).ok_or("no resolved credential")?;
+    fn list(&self, account: &Account, admit: &Admission) -> Result<Vec<Listed>, String> {
+        let credential = account.credential().ok_or("no resolved credential")?;
         // Not kept: a pooled connection dies with the runtime that drives it.
         let http = &tls::client();
         blocking_runtime("listing")?.block_on(async {
-            match credential {
-                Credential::ApiKey(key) => list_keyed(http, account, key, admit).await,
-                Credential::OAuth(cell) => list_login(http, account, cell, admit).await,
+            match &credential.kind {
+                Kind::Key(key) => list_keyed(http, account, key, admit).await,
+                Kind::Keyless => {
+                    list_keyed(http, account, &NO_AUTH_PLACEHOLDER.into(), admit).await
+                }
+                Kind::SignIn(cell) => list_login(http, account, cell, admit).await,
             }
         })
     }
 
-    fn endpoints(&self, model: &str, admit: &Admission) -> Result<Vec<ProviderEndpoint>, String> {
-        let url = format!("https://openrouter.ai/api/v1/models/{model}/endpoints");
-        let key = self
-            .roster
-            .accounts()
-            .find(|account| account.service.routes)
-            .and_then(|account| match self.roster.credential(&account.id) {
-                Some(Credential::ApiKey(key)) => Some(key),
-                _ => None,
-            });
+    fn endpoints(
+        &self,
+        account: &Account,
+        model: &str,
+        admit: &Admission,
+    ) -> Result<Vec<ProviderEndpoint>, String> {
+        let url = format!("{}models/{model}/endpoints", account.service.endpoint);
+        let credential = account.credential();
+        let key = credential.as_ref().and_then(|held| match &held.kind {
+            Kind::Key(key) => Some(key),
+            Kind::SignIn(_) | Kind::Keyless => None,
+        });
         let mut request = tls::client().get(&url);
         if let Some(key) = key {
             request = request.bearer_auth(key.expose());
@@ -382,13 +379,6 @@ impl<S: ModelSource> ModelCatalog<S> {
     }
 }
 
-impl ModelCatalog<LiveSource> {
-    /// List with `roster`'s credentials from now on.
-    pub fn set_roster(&mut self, roster: Roster) {
-        self.source.roster = roster;
-    }
-}
-
 pub fn names(listed: &[Listed]) -> Vec<String> {
     listed.iter().map(|m| m.id.clone()).collect()
 }
@@ -400,18 +390,20 @@ pub fn names(listed: &[Listed]) -> Vec<String> {
 /// The fetch's own reason, when nothing is cached and the fetch fails.
 pub fn listing_of<S: ModelSource + Clone>(
     catalog: &Mutex<ModelCatalog<S>>,
-    account: &AccountId,
+    account: &Account,
     admit: &Admission,
 ) -> Result<Vec<Listed>, String> {
     let source = {
         let mut catalog = catalog.lock_ignore_poison();
-        if let Some(listed) = catalog.cached_listing(account) {
+        if let Some(listed) = catalog.cached_listing(&account.id) {
             return Ok(listed);
         }
         catalog.source().clone()
     };
     let listed = source.list(account, admit)?;
-    catalog.lock_ignore_poison().record(account, listed.clone());
+    catalog
+        .lock_ignore_poison()
+        .record(&account.id, listed.clone());
     Ok(listed)
 }
 
@@ -569,15 +561,20 @@ mod tests {
     struct Naming(RefCell<Vec<AccountId>>);
 
     impl ModelSource for &Naming {
-        fn list(&self, account: &AccountId, _: &Admission) -> Result<Vec<Listed>, String> {
-            self.0.borrow_mut().push(account.clone());
-            if account == &Account::built_in("deepseek").id {
+        fn list(&self, account: &Account, _: &Admission) -> Result<Vec<Listed>, String> {
+            self.0.borrow_mut().push(account.id.clone());
+            if account == &Account::built_in("deepseek") {
                 return Err("no resolved credential".into());
             }
-            Ok(vec![Listed::bare(account.as_str())])
+            Ok(vec![Listed::bare(account.id.as_str())])
         }
 
-        fn endpoints(&self, _: &str, _: &Admission) -> Result<Vec<ProviderEndpoint>, String> {
+        fn endpoints(
+            &self,
+            _: &Account,
+            _: &str,
+            _: &Admission,
+        ) -> Result<Vec<ProviderEndpoint>, String> {
             unreachable!("only listings are asked for")
         }
     }
@@ -587,25 +584,28 @@ mod tests {
         let source = Naming(RefCell::default());
         let catalog = Mutex::new(ModelCatalog::memo_only(&source));
         let accounts = [
-            Account::login(Login::Chatgpt, "a", "same@work").id,
-            Account::login(Login::Chatgpt, "b", "same@work").id,
-            Account::login(Login::Codex, "a", "same@work").id,
+            Account::login(Login::Chatgpt, "a", "same@work"),
+            Account::login(Login::Chatgpt, "b", "same@work"),
+            Account::login(Login::Codex, "a", "same@work"),
         ];
         for _ in 0..2 {
-            for id in &accounts {
+            for account in &accounts {
                 assert_eq!(
-                    listing_of(&catalog, id, &unrecorded()),
-                    Ok(vec![Listed::bare(id.as_str())])
+                    listing_of(&catalog, account, &unrecorded()),
+                    Ok(vec![Listed::bare(account.id.as_str())])
                 );
             }
         }
-        assert_eq!(*source.0.borrow(), accounts);
-        let refused = Account::built_in("deepseek").id;
+        assert_eq!(*source.0.borrow(), accounts.map(|account| account.id));
+        let refused = Account::built_in("deepseek");
         assert_eq!(
             listing_of(&catalog, &refused, &unrecorded()),
             Err("no resolved credential".into())
         );
-        assert_eq!(catalog.lock_ignore_poison().cached_listing(&refused), None);
+        assert_eq!(
+            catalog.lock_ignore_poison().cached_listing(&refused.id),
+            None
+        );
     }
 
     /// An endpoint without a tag is no upstream: no via could name it.

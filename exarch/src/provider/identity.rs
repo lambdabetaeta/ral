@@ -5,7 +5,9 @@
 //! service may own many accounts, each keyed by the identity its sign-in
 //! returns rather than by its human-readable handle.
 
+use super::credential::Access;
 use genai::adapter::AdapterKind;
+use std::sync::Arc;
 
 /// A service's identity, and what a human types after `--provider`.
 ///
@@ -324,8 +326,9 @@ impl Service {
     }
 }
 
-/// Who is asking. Several accounts may belong to one [`Service`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Who is asking, and what they ask with. Several accounts may belong to one
+/// [`Service`]; every clone of one shares its credential.
+#[derive(Clone, Debug)]
 pub struct Account {
     pub id: AccountId,
     pub service: Service,
@@ -334,7 +337,17 @@ pub struct Account {
     /// string on its own, and therefore never needing reconciliation when a
     /// sibling account arrives or leaves.
     pub handle: String,
+    pub(super) access: Arc<Access>,
 }
+
+/// Identity alone: what an account holds changes under it.
+impl PartialEq for Account {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.id, &self.service, &self.handle) == (&other.id, &other.service, &other.handle)
+    }
+}
+
+impl Eq for Account {}
 
 impl Account {
     /// The sole account of a key-bearing service, whose id and handle are both
@@ -343,6 +356,7 @@ impl Account {
         Self {
             id: AccountId::of_service(&service.name),
             handle: service.name.as_str().to_string(),
+            access: Access::of(&service.auth),
             service,
         }
     }
@@ -353,6 +367,7 @@ impl Account {
         Self {
             id: AccountId::of_login(&service.name, issued),
             handle: handle.into(),
+            access: Arc::default(),
             service,
         }
     }

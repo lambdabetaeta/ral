@@ -7,10 +7,10 @@
 mod meters;
 
 use crate::clock::{self, hms};
-use crate::provider::credential::Roster;
-use crate::provider::identity::{Account, AccountId, Meter};
+use crate::provider::credential::Credential;
+use crate::provider::identity::{Account, AccountId, Meter, label};
 use crate::provider::listing::Fetches;
-use crate::provider::{Admission, Rations, unrecorded};
+use crate::provider::{Admission, Rations};
 use jiff::Timestamp;
 use ral_core::text::plural;
 use std::collections::BTreeMap;
@@ -254,42 +254,20 @@ pub enum Reading {
     Failed(String),
 }
 
-/// What an account's service will say about its own ration. The one seam the
-/// network sits behind, so a survey is testable without it. `Clone` is cheap:
-/// a survey hands a copy to each background thread.
-pub trait MeterSource: Clone + Send + 'static {
-    /// `Ok(vec![])` is a genuine answer — an account whose service meters
-    /// nothing.
-    ///
-    /// # Errors
-    /// A refusal is a sentence naming the account by its label.
-    fn read(&self, account: &Account, admit: &Admission) -> Result<Vec<Allowance>, String>;
-}
-
-/// The live source: each account's meter, read over the roster's credentials.
-#[derive(Clone)]
-pub struct LiveMeters {
-    roster: Roster,
-}
-
-impl LiveMeters {
-    pub fn new(roster: Roster) -> Self {
-        Self { roster }
-    }
-}
-
-impl MeterSource for LiveMeters {
-    fn read(&self, account: &Account, admit: &Admission) -> Result<Vec<Allowance>, String> {
-        let read = match account.service.meter {
-            Meter::Unpublished => return Ok(Vec::new()),
-            Meter::Codex => meters::codex::read,
-            Meter::OpenRouterBudget => meters::openrouter::read,
-        };
-        let credential = self
-            .roster
-            .credential(&account.id)
-            .ok_or_else(|| format!("{} has no resolved credential", self.roster.label(account)))?;
-        read(account, credential, &self.roster, admit)
+/// What `meter` reads under `credential`. `Ok(vec![])` is a genuine answer: a
+/// service that meters nothing.
+///
+/// # Errors
+/// A sentence saying what went wrong; the caller says for whom.
+pub(crate) fn read(
+    meter: Meter,
+    credential: &Credential,
+    admit: &Admission,
+) -> Result<Vec<Allowance>, String> {
+    match meter {
+        Meter::Unpublished => Ok(Vec::new()),
+        Meter::Codex => meters::codex::read(credential, admit),
+        Meter::OpenRouterBudget => meters::openrouter::read(credential, admit),
     }
 }
 
@@ -303,24 +281,27 @@ impl MeterSource for LiveMeters {
 pub struct Survey {
     fetches: Fetches<AccountId, Vec<Allowance>>,
     /// Computed at [`Self::open`], on the caller's thread, from the full
-    /// account set — [`label`](crate::provider::identity::label) needs the set, and the set must not
+    /// account set — [`label`] needs the set, and the set must not
     /// cross to a background thread piecemeal.
     labels: Vec<(AccountId, String)>,
     rations: Arc<Rations>,
 }
 
 impl Survey {
-    pub fn open<S: MeterSource>(roster: &Roster, source: &S, rations: Arc<Rations>) -> Self {
-        let labels = roster
-            .accounts()
-            .map(|account| (account.id.clone(), roster.label(account)))
+    /// Start `read` on each of `accounts`, each on its own thread.
+    pub fn open(
+        accounts: &[Account],
+        rations: Arc<Rations>,
+        read: impl Fn(&Account) -> Result<Vec<Allowance>, String> + Clone + Send + 'static,
+    ) -> Self {
+        let labels = accounts
+            .iter()
+            .map(|account| (account.id.clone(), label(account, accounts)))
             .collect();
         let fetches = Fetches::new();
-        for account in roster.accounts() {
-            let (source, account) = (source.clone(), account.clone());
-            fetches.spawn(account.id.clone(), move || {
-                source.read(&account, &unrecorded())
-            });
+        for account in accounts {
+            let (read, account) = (read.clone(), account.clone());
+            fetches.spawn(account.id.clone(), move || read(&account));
         }
         Self {
             fetches,
@@ -330,12 +311,12 @@ impl Survey {
     }
 
     /// Block until every fetch has reported, land each reading in the record,
-    /// then hand back the readings in roster order. Called on the survey
+    /// then hand back the readings in the accounts' order. Called on the survey
     /// thread, never the UI thread.
     pub fn settle(self) -> Vec<(String, Reading)> {
         let mut results: BTreeMap<AccountId, Result<Vec<Allowance>, String>> =
             self.fetches.settle().into_iter().collect();
-        // Sorted back into the roster's order — the fetches' arrival order is
+        // Sorted back into the accounts' order — the fetches' arrival order is
         // not a fact anyone should read anything into.
         self.labels
             .into_iter()
@@ -412,34 +393,26 @@ mod tests {
         assert_eq!(unnamed.label_at(now), "usage window");
     }
 
-    #[derive(Clone)]
-    struct ByName;
-
-    impl MeterSource for ByName {
-        fn read(&self, account: &Account, _: &Admission) -> Result<Vec<Allowance>, String> {
-            match &*account.handle {
-                "loaded" => Ok(vec![windowed(Consumption::Fraction(0.5), None)]),
-                "unmetered" => Ok(vec![]),
-                _ => Err("network is down".into()),
-            }
+    fn by_name(account: &Account) -> Result<Vec<Allowance>, String> {
+        match &*account.handle {
+            "loaded" => Ok(vec![windowed(Consumption::Fraction(0.5), None)]),
+            "unmetered" => Ok(vec![]),
+            _ => Err("network is down".into()),
         }
     }
 
     #[test]
     fn a_survey_reads_every_account_in_order_and_records_what_it_read() {
         let accounts = ["loaded", "unmetered", "failing"].map(Account::declared);
-        let mut store = crate::provider::credential::CredentialStore::default();
-        for account in &accounts {
-            store.declare(account.clone());
-            store.save_key(&account.id, "test-key".into());
-        }
-        let roster = store.roster();
         let rations = Arc::new(Rations::default());
-        let readings = Survey::open(&roster, &ByName, Arc::clone(&rations)).settle();
+        let readings = Survey::open(&accounts, Arc::clone(&rations), by_name).settle();
         let expected = vec![windowed(Consumption::Fraction(0.5), None)];
         assert_eq!(rations.reading(&accounts[0].id), expected);
         let labels: Vec<_> = readings.iter().map(|(label, _)| label.clone()).collect();
-        assert_eq!(labels, accounts.map(|account| roster.label(&account)));
+        assert_eq!(
+            labels,
+            accounts.each_ref().map(|account| label(account, &accounts))
+        );
         let [(_, loaded), (_, unmetered), (_, failing)] = &readings[..] else {
             panic!("one reading for each account")
         };

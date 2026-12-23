@@ -51,7 +51,7 @@ impl Wallet {
     /// the credential scrub mutates the environment.
     pub fn prepare(&self) -> Result<CredentialStore, String> {
         let declared = config::load_declared(&self.declarations, self.label)?;
-        let mut store = CredentialStore::resolve_and_scrub(declared);
+        let store = CredentialStore::resolve_and_scrub(declared);
         store.read_vault(&self.keychain);
         Ok(store)
     }
@@ -71,7 +71,7 @@ impl Wallet {
         }
         let key = checked_key(name, key)?;
         self.keychain.store(account.id.as_str(), &key)?;
-        holdings.change(|store| store.save_key(&account.id, key));
+        account.save(key);
         Ok(())
     }
 
@@ -85,7 +85,7 @@ impl Wallet {
     pub fn forget_key(&self, holdings: &Holdings, id: &str) -> Result<(), String> {
         let account = find(&holdings.store.lock_ignore_poison(), id)?;
         self.keychain.forget(account.id.as_str())?;
-        holdings.change(|store| store.forget_key(&account.id));
+        account.forget();
         Ok(())
     }
 
@@ -126,13 +126,10 @@ impl Wallet {
         if let Some(key) = &typed {
             self.keychain.store(account.id.as_str(), key)?;
         }
-        holdings.change(|store| {
-            let id = account.id.clone();
-            store.declare(account);
-            if let Some(key) = typed {
-                store.save_key(&id, key);
-            }
-        });
+        if let Some(key) = typed {
+            account.save(key);
+        }
+        holdings.store.lock_ignore_poison().declare(account);
         Ok(())
     }
 
@@ -151,7 +148,8 @@ impl Wallet {
             .collect();
         config::save_declared(&self.declarations, &remaining, self.label)?;
         self.keychain.forget(account.id.as_str())?;
-        holdings.change(|store| store.retire(&account.id));
+        account.withdraw();
+        holdings.store.lock_ignore_poison().retire(&account.id);
         Ok(())
     }
 }

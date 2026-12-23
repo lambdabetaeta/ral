@@ -5,15 +5,14 @@
 //! stages share one file: fetch, serve from disk, upsert, expire.
 
 use exarch::app::App;
-use exarch::provider::identity::{AccountId, ServiceName};
+use exarch::provider::identity::{ServiceName, built_in};
 use exarch::provider::models::{Listed, ModelCatalog, ModelSource, ProviderEndpoint, listing_of};
-use exarch::provider::{Admission, unrecorded};
+use exarch::provider::{Account, Admission, unrecorded};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// A key-bearing built-in service's account id is its own name.
-fn account_id(name: &str) -> AccountId {
-    AccountId::of_service(&ServiceName::declared(name).unwrap())
+fn account(name: &str) -> Account {
+    Account::of_service(built_in(&ServiceName::declared(name).unwrap()).unwrap())
 }
 
 /// Counts the fetches no cache could absorb.
@@ -21,12 +20,17 @@ fn account_id(name: &str) -> AccountId {
 struct FakeSource(Arc<AtomicUsize>);
 
 impl ModelSource for FakeSource {
-    fn list(&self, _account: &AccountId, _: &Admission) -> Result<Vec<Listed>, String> {
+    fn list(&self, _account: &Account, _: &Admission) -> Result<Vec<Listed>, String> {
         self.0.fetch_add(1, Ordering::Relaxed);
         Ok(listed())
     }
 
-    fn endpoints(&self, _model: &str, _: &Admission) -> Result<Vec<ProviderEndpoint>, String> {
+    fn endpoints(
+        &self,
+        _account: &Account,
+        _model: &str,
+        _: &Admission,
+    ) -> Result<Vec<ProviderEndpoint>, String> {
         Err("this scenario never routes".into())
     }
 }
@@ -55,7 +59,7 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
             let source = FakeSource::default();
             let catalog = || ModelCatalog::new(source.clone(), App::new("exarch"));
             let fetches = || source.0.load(Ordering::Relaxed);
-            let anthropic = account_id("anthropic");
+            let anthropic = account("anthropic");
 
             assert_eq!(
                 listing_of(&Mutex::new(catalog()), &anthropic, &unrecorded()),
@@ -65,10 +69,10 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
 
             // The next session remembers nothing, so a hit is the file's doing.
             let mut session = catalog();
-            assert_eq!(session.cached_listing(&anthropic), Some(listed()));
+            assert_eq!(session.cached_listing(&anthropic.id), Some(listed()));
 
             // A second account lands beside the first rather than over it.
-            session.record(&account_id("deepseek"), vec![Listed::bare("model-c")]);
+            session.record(&account("deepseek").id, vec![Listed::bare("model-c")]);
             let mut file = read_cache();
             let kept = &file["providers"]["anthropic"]["models"];
             assert_eq!(*kept, serde_json::to_value(listed()).unwrap());
@@ -82,7 +86,7 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
             file["providers"]["anthropic"]["fetched_at"] = stale.into();
             std::fs::write(&path, file.to_string()).unwrap();
             let later = Mutex::new(catalog());
-            assert_eq!(later.lock().unwrap().cached(&anthropic), None);
+            assert_eq!(later.lock().unwrap().cached(&anthropic.id), None);
             assert_eq!(listing_of(&later, &anthropic, &unrecorded()), Ok(listed()));
             assert_eq!(fetches(), 2);
             let stamp = &read_cache()["providers"]["anthropic"]["fetched_at"];

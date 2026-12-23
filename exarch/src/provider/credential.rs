@@ -4,14 +4,18 @@
 //! vault's: a variable set for one run is the narrower and more deliberate
 //! act. Each key variable is read once at startup and then scrubbed, so no
 //! child a tool call spawns inherits a live key; the scrub is also why that
-//! layer never changes afterwards. The vault, the computer's credential
+//! layer is never refilled. The vault, the computer's credential
 //! manager ([`crate::provider::keychain`]), is read just after, and changes as
 //! an accounts screen saves and forgets keys. A keyless declared endpoint
-//! authenticates with [`NO_AUTH_PLACEHOLDER`].
+//! authenticates with `NO_AUTH_PLACEHOLDER`.
 //!
 //! Signed-in accounts ([`crate::provider::oauth`]) come from the token store,
 //! one account per issuer identity. They are distinct from API-key accounts:
 //! a login and an `OPENAI_API_KEY` are separately selectable accounts.
+//!
+//! Each [`Account`] holds its own credential, shared by every clone of it.
+//! Lock order: the store, then an account's [`Access`], then the sign-in's own
+//! state.
 
 use crate::provider::ProviderError;
 use crate::provider::identity::{self, Account, AccountId, Auth, Login, Service};
@@ -19,17 +23,16 @@ use crate::provider::identity::{self, Account, AccountId, Auth, Login, Service};
 use crate::provider::oauth::OAuthToken;
 use crate::provider::oauth::{self, CredentialHandle};
 use genai::resolver::AuthData;
+use ral_core::sync::LockExt;
 use serde::Deserialize;
 use std::collections::BTreeSet;
-#[cfg(test)]
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The inert bearer bound to a keyless declared endpoint.
 ///
 /// Ollama and its kin ignore `Authorization` entirely, but `genai`'s `OpenAI`
-/// adapter always attaches one; `pub` so `tests/integration/credentials.rs` can name
-/// it.
-pub const NO_AUTH_PLACEHOLDER: &str = "no-auth";
+/// adapter always attaches one.
+pub(super) const NO_AUTH_PLACEHOLDER: &str = "no-auth";
 
 /// A key or a token. Nothing prints or serialises it; [`Self::expose`] is the one
 /// way out.
@@ -52,6 +55,13 @@ impl Secret {
 
     pub fn expose(&self) -> &str {
         &self.0
+    }
+
+    /// The last four characters: enough to recognise which key is set,
+    /// useless to anyone reading over a shoulder.
+    fn tail(&self) -> String {
+        let at = self.0.char_indices().rev().nth(3).map_or(0, |(i, _)| i);
+        self.0[at..].to_owned()
     }
 }
 
@@ -101,18 +111,34 @@ pub(super) fn redacted(text: &str, secrets: &[&Secret]) -> String {
     struck
 }
 
-/// A resolved credential — what an account's requests authenticate with.
-///
-/// OAuth credentials share an owner; only the OAuth transaction boundary
-/// can publish or retire them. Cached providers read its current snapshot.
-#[derive(Clone, Debug)]
-pub enum Credential {
-    ApiKey(Secret),
-    OAuth(CredentialHandle),
+/// One credential: what an account's requests authenticate with.
+#[derive(Debug)]
+pub struct Credential {
+    pub(super) kind: Kind,
+}
+
+#[derive(Debug)]
+pub(super) enum Kind {
+    Key(Secret),
+    /// Sign-ins share an owner; only the OAuth transaction boundary can
+    /// publish or retire it.
+    SignIn(CredentialHandle),
+    Keyless,
 }
 
 impl Credential {
-    /// Make ready to authenticate one request; a key always is.
+    pub(super) fn of(kind: Kind) -> Arc<Self> {
+        Arc::new(Self { kind })
+    }
+
+    pub fn sign_in(&self) -> Option<&CredentialHandle> {
+        match &self.kind {
+            Kind::SignIn(login) => Some(login),
+            Kind::Key(_) | Kind::Keyless => None,
+        }
+    }
+
+    /// Make ready to authenticate one request; only a sign-in ever waits.
     pub(super) async fn prepare(
         &self,
         cancel: &ral_core::process::Scope,
@@ -121,7 +147,7 @@ impl Credential {
         if cancel.is_cancelled() {
             return Err(ProviderError::Cancelled);
         }
-        let Self::OAuth(login) = self else {
+        let Some(login) = self.sign_in() else {
             return Ok(());
         };
         tokio::select! {
@@ -137,10 +163,88 @@ impl Credential {
     /// What one request to `endpoint` authenticates with, and the secret it
     /// thereby sends, read together.
     pub(super) fn auth_data(&self, endpoint: &str) -> Result<(AuthData, Secret), ProviderError> {
-        match self {
-            Self::ApiKey(key) => Ok((AuthData::from_single(key.expose()), key.clone())),
-            Self::OAuth(login) => login.auth_data(endpoint).map_err(ProviderError::Credential),
+        let single = |key: Secret| Ok((AuthData::from_single(key.expose()), key));
+        match &self.kind {
+            Kind::Key(key) => single(key.clone()),
+            Kind::Keyless => single(NO_AUTH_PLACEHOLDER.into()),
+            Kind::SignIn(login) => login.auth_data(endpoint).map_err(ProviderError::Credential),
         }
+    }
+}
+
+/// An account's credentials: the launch environment's outranks the saved one.
+#[derive(Default)]
+pub(super) struct Access(Mutex<Layers>);
+
+#[derive(Default)]
+struct Layers {
+    environment: Option<Arc<Credential>>,
+    saved: Option<Arc<Credential>>,
+}
+
+impl std::fmt::Debug for Access {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Access").finish_non_exhaustive()
+    }
+}
+
+impl Access {
+    /// What a new account holds: nothing yet, unless its service checks no key.
+    pub(super) fn of(auth: &Auth) -> Arc<Self> {
+        let saved = matches!(auth, Auth::Keyless).then(|| Credential::of(Kind::Keyless));
+        Arc::new(Self(Mutex::new(Layers {
+            environment: None,
+            saved,
+        })))
+    }
+
+    fn layers(&self) -> MutexGuard<'_, Layers> {
+        self.0.lock_ignore_poison()
+    }
+}
+
+impl Account {
+    /// The credential in force. A signed-out login's is still it: preparing it
+    /// is what finds that the account was signed in again elsewhere.
+    pub fn credential(&self) -> Option<Arc<Credential>> {
+        let layers = self.access.layers();
+        layers.environment.clone().or_else(|| layers.saved.clone())
+    }
+
+    /// Whether this account is one to offer.
+    pub fn is_available(&self) -> bool {
+        self.credential()
+            .is_some_and(|held| held.sign_in().is_none_or(|login| !login.is_retired()))
+    }
+
+    /// Hold `key`, typed or read from the vault, if this account takes one.
+    pub(crate) fn save(&self, key: Secret) {
+        if matches!(self.service.auth, Auth::Key(_)) {
+            self.access.layers().saved = Some(Credential::of(Kind::Key(key)));
+        }
+    }
+
+    /// Drop the saved key; the environment's, if any, is untouched.
+    pub(crate) fn forget(&self) {
+        let mut layers = self.access.layers();
+        layers
+            .saved
+            .take_if(|held| matches!(held.kind, Kind::Key(_)));
+    }
+
+    /// Drop every credential, the environment's too: the service is gone.
+    pub(crate) fn withdraw(&self) {
+        *self.access.layers() = Layers::default();
+    }
+
+    /// The tails of the environment's key and of the saved one.
+    pub fn tails(&self) -> (Option<String>, Option<String>) {
+        let layers = self.access.layers();
+        let tail = |held: &Option<Arc<Credential>>| match &held.as_ref()?.kind {
+            Kind::Key(key) => Some(key.tail()),
+            Kind::SignIn(_) | Kind::Keyless => None,
+        };
+        (tail(&layers.environment), tail(&layers.saved))
     }
 }
 
@@ -152,54 +256,10 @@ pub trait SecretVault {
     fn read(&self, account: &Account) -> Option<Secret>;
 }
 
-/// Every known account, and the layers its credential is drawn from.
+/// Every known account.
 #[derive(Default)]
 pub struct CredentialStore {
-    entries: Vec<AccountEntry>,
-    #[cfg(test)]
-    test_state: Option<Arc<ral_core::own::TestDir>>,
-}
-
-struct AccountEntry {
-    account: Account,
-    auth: AccountAuth,
-}
-
-enum AccountAuth {
-    Key {
-        environment: Option<Secret>,
-        vault: Option<Secret>,
-    },
-    OAuth(CredentialHandle),
-    Keyless,
-}
-
-impl AccountEntry {
-    fn declared(account: Account) -> Self {
-        let auth = match &account.service.auth {
-            Auth::Key(_) => AccountAuth::Key {
-                environment: None,
-                vault: None,
-            },
-            Auth::Keyless => AccountAuth::Keyless,
-            Auth::OAuth(_) => unreachable!("logins must be admitted with their committed owner"),
-        };
-        Self { account, auth }
-    }
-
-    fn credential(&self) -> Option<Credential> {
-        match &self.auth {
-            AccountAuth::Key { environment, vault } => environment
-                .as_ref()
-                .or(vault.as_ref())
-                .cloned()
-                .map(Credential::ApiKey),
-            AccountAuth::OAuth(login) => {
-                (!login.is_retired()).then(|| Credential::OAuth(login.clone()))
-            }
-            AccountAuth::Keyless => Some(Credential::ApiKey(NO_AUTH_PLACEHOLDER.into())),
-        }
-    }
+    accounts: Vec<Account>,
 }
 
 impl CredentialStore {
@@ -214,20 +274,20 @@ impl CredentialStore {
     /// session worker thread exists), so the env scrub races nothing.
     pub fn resolve_and_scrub(declared: Vec<Service>) -> Self {
         seal();
-        let mut entries: Vec<AccountEntry> = identity::built_in_services()
+        let accounts: Vec<Account> = identity::built_in_services()
             .into_iter()
             .filter(|service| !matches!(service.auth, Auth::OAuth(_)))
             .chain(declared)
-            .map(|service| AccountEntry::declared(Account::of_service(service)))
+            .map(Account::of_service)
             .collect();
         let mut scrub = BTreeSet::new();
-        for entry in &mut entries {
-            if let Auth::Key(var) = &entry.account.service.auth
+        for account in &accounts {
+            if let Auth::Key(var) = &account.service.auth
                 && let Some(raw) = ral_core::host::var(var)
-                && let AccountAuth::Key { environment, .. } = &mut entry.auth
             {
                 scrub.insert(var.clone());
-                *environment = Secret::key(&raw);
+                account.access.layers().environment =
+                    Secret::key(&raw).map(|key| Credential::of(Kind::Key(key)));
             }
         }
         for var in &scrub {
@@ -235,11 +295,7 @@ impl CredentialStore {
             unsafe { erase(var) };
         }
 
-        let mut store = Self {
-            entries,
-            #[cfg(test)]
-            test_state: None,
-        };
+        let mut store = Self { accounts };
         match oauth::credentials() {
             Ok(logins) => {
                 for login in logins {
@@ -253,47 +309,19 @@ impl CredentialStore {
         store
     }
 
-    /// What `id` authenticates with, or `None` when it is not available.
-    pub fn get(&self, id: &AccountId) -> Option<Credential> {
-        self.entries
-            .iter()
-            .find(|entry| &entry.account.id == id)
-            .and_then(AccountEntry::credential)
-    }
-
-    pub fn is_available(&self, id: &AccountId) -> bool {
-        self.get(id).is_some()
-    }
-
     /// The available accounts, in [`Self::known`]'s order.
     pub fn available(&self) -> Vec<Account> {
-        self.entries
+        self.accounts
             .iter()
-            .filter(|entry| entry.credential().is_some())
-            .map(|entry| entry.account.clone())
+            .filter(|account| account.is_available())
+            .cloned()
             .collect()
     }
 
     /// Every account this store knows of, available or not — an account with
     /// no key yet is precisely the one an accounts screen exists for.
     pub fn known(&self) -> impl ExactSizeIterator<Item = &Account> + Clone {
-        self.entries.iter().map(|entry| &entry.account)
-    }
-
-    /// The key the launch environment supplied for `id`.
-    pub fn from_environment(&self, id: &AccountId) -> Option<&Secret> {
-        self.entries.iter().find_map(|entry| match &entry.auth {
-            AccountAuth::Key { environment, .. } if &entry.account.id == id => environment.as_ref(),
-            _ => None,
-        })
-    }
-
-    /// The key the vault holds for `id`, whether or not it is in force.
-    pub fn from_vault(&self, id: &AccountId) -> Option<&Secret> {
-        self.entries.iter().find_map(|entry| match &entry.auth {
-            AccountAuth::Key { vault, .. } if &entry.account.id == id => vault.as_ref(),
-            _ => None,
-        })
+        self.accounts.iter()
     }
 
     /// Attach the committed owner, never a delayed raw token snapshot.
@@ -307,91 +335,56 @@ impl CredentialStore {
             );
         }
         let snapshot = login.snapshot();
-        let account = oauth::to_account(&snapshot);
+        let mut account = oauth::to_account(&snapshot);
         // Re-placed under its current handle: an arrival takes its spot among
         // the other logins, and a refresh that has finally learned the email
         // or plan claim moves there without disturbing its identity.
-        self.entries.retain(|entry| entry.account.id != account.id);
-        self.insert_login(
-            snapshot.login(),
-            AccountEntry {
-                account: account.clone(),
-                auth: AccountAuth::OAuth(login.clone()),
-            },
-        );
+        if let Some(at) = self.accounts.iter().position(|a| a.id == account.id) {
+            account.access = self.accounts.remove(at).access;
+        }
+        account.access.layers().saved = Some(Credential::of(Kind::SignIn(login.clone())));
+        self.insert_login(snapshot.login(), account.clone());
         Ok(account)
     }
 
     #[cfg(test)]
-    fn add_oauth(&mut self, token: &OAuthToken) -> Account {
-        let state = self.test_state.get_or_insert_with(|| {
-            Arc::new(ral_core::own::OwnDir::for_test("credentials").unwrap())
-        });
+    fn add_oauth(&mut self, state: &ral_core::own::OwnDir, token: &OAuthToken) -> Account {
         let login = oauth::commit_for_test(state, token);
         self.add_login(&login).unwrap()
     }
 
     /// Know `account` from now on — a declared endpoint's arrival.
     pub fn declare(&mut self, account: Account) {
-        if !self
-            .entries
-            .iter()
-            .any(|entry| entry.account.id == account.id)
-        {
-            self.entries.push(AccountEntry::declared(account));
+        if !self.accounts.iter().any(|known| known.id == account.id) {
+            self.accounts.push(account);
         }
     }
 
-    /// The vault now holds `key` for a known key-bearing account.
-    pub fn save_key(&mut self, id: &AccountId, key: Secret) {
-        if let Some(AccountEntry {
-            auth: AccountAuth::Key { vault, .. },
-            ..
-        }) = self
-            .entries
-            .iter_mut()
-            .find(|entry| &entry.account.id == id)
-        {
-            *vault = Some(key);
-        }
-    }
-
-    /// The vault no longer holds a key for `id`; the environment's, if any,
-    /// is untouched.
-    pub fn forget_key(&mut self, id: &AccountId) {
-        if let Some(AccountEntry {
-            auth: AccountAuth::Key { vault, .. },
-            ..
-        }) = self
-            .entries
-            .iter_mut()
-            .find(|entry| &entry.account.id == id)
-        {
-            *vault = None;
-        }
-    }
-
+    /// Retire the login named `id` unless a sign-in has landed meanwhile.
     pub(crate) fn retire_login(&mut self, id: &AccountId) {
-        if self.entries.iter().any(|entry| {
-            &entry.account.id == id
-                && matches!(&entry.auth, AccountAuth::OAuth(login) if login.is_retired())
-        }) {
+        if self
+            .accounts
+            .iter()
+            .any(|account| &account.id == id && !account.is_available())
+        {
             self.retire(id);
         }
     }
 
     /// Drop `id` entirely: a withdrawn declaration, or a signed-out login.
     pub fn retire(&mut self, id: &AccountId) {
-        self.entries.retain(|entry| &entry.account.id != id);
+        self.accounts.retain(|account| &account.id != id);
     }
 
     /// Read `vault`'s key for every account that takes one. An ordinary second
     /// call after [`Self::resolve_and_scrub`], which keeps that function's
     /// SAFETY contract its own.
-    pub(crate) fn read_vault(&mut self, vault: &impl SecretVault) {
-        for entry in &mut self.entries {
-            if let AccountAuth::Key { vault: saved, .. } = &mut entry.auth {
-                *saved = vault.read(&entry.account);
+    pub(crate) fn read_vault(&self, vault: &impl SecretVault) {
+        for account in &self.accounts {
+            if let Auth::Key(_) = account.service.auth
+                && let Some(key) = vault.read(account)
+            {
+                account.save(key);
             }
         }
     }
@@ -399,66 +392,18 @@ impl CredentialStore {
     /// Where a login belongs among the accounts already known: after every
     /// built-in key-bearing service, in login/handle/id order, before the
     /// first declared service.
-    fn insert_login(&mut self, login: Login, entry: AccountEntry) {
-        let account = &entry.account;
+    fn insert_login(&mut self, login: Login, account: Account) {
         let pos = self
-            .entries
+            .accounts
             .iter()
-            .map(|entry| &entry.account)
             .position(|other| match &other.service.auth {
                 Auth::OAuth(other_login) => {
                     (*other_login, &other.handle, &other.id) > (login, &account.handle, &account.id)
                 }
                 _ => identity::built_in(&other.service.name).is_none(),
             })
-            .unwrap_or(self.entries.len());
-        self.entries.insert(pos, entry);
-    }
-
-    /// This store's available accounts and credentials as a [`Roster`].
-    pub fn roster(&self) -> Roster {
-        Roster {
-            entries: self
-                .entries
-                .iter()
-                .filter_map(|entry| Some((entry.account.clone(), entry.credential()?)))
-                .collect(),
-        }
-    }
-}
-
-/// Every available account and its resolved credential, cloned out of the
-/// store at one instant — the form a background thread can hold.
-///
-/// OAuth owners stay shared, so committed refresh and retirement are live here.
-#[derive(Clone, Default)]
-pub struct Roster {
-    entries: Vec<(Account, Credential)>,
-}
-
-impl Roster {
-    pub fn account(&self, id: &AccountId) -> Option<&Account> {
-        self.entries
-            .iter()
-            .find(|(account, _)| &account.id == id)
-            .map(|(account, _)| account)
-    }
-
-    pub fn credential(&self, id: &AccountId) -> Option<&Credential> {
-        self.entries
-            .iter()
-            .find(|(account, _)| &account.id == id)
-            .map(|(_, credential)| credential)
-    }
-
-    /// The one place a label naming an account in an error has the full set to
-    /// disambiguate against.
-    pub fn label(&self, account: &Account) -> String {
-        identity::label(account, &self.accounts().cloned().collect::<Vec<_>>())
-    }
-
-    pub fn accounts(&self) -> impl ExactSizeIterator<Item = &Account> + Clone {
-        self.entries.iter().map(|(account, _)| account)
+            .unwrap_or(self.accounts.len());
+        self.accounts.insert(pos, account);
     }
 }
 
@@ -509,9 +454,10 @@ unsafe fn erase(var: &str) {
 mod tests {
     use super::*;
     use crate::failure::CredentialCause;
-    use crate::provider::Admission;
-    use crate::provider::fixture::{self, token};
+    use crate::provider::fixture::{self, Peer, token};
+    use crate::provider::{Admission, Delta, Pool, Request, Toolset, unrecorded};
     use genai::adapter::AdapterKind;
+    use genai::chat::ChatMessage;
     use identity::{Login, ServiceName};
     use ral_core::own::{OwnDir, TestDir};
     use ral_core::process::{CancelCause, SessionScope};
@@ -530,35 +476,20 @@ mod tests {
     }
 
     /// An API key from the environment.
-    fn keyed(account: Account) -> AccountEntry {
-        AccountEntry {
-            account,
-            auth: AccountAuth::Key {
-                environment: Some("from-env".into()),
-                vault: None,
-            },
-        }
+    fn keyed(account: Account) -> Account {
+        account.access.layers().environment = Some(Credential::of(Kind::Key("from-env".into())));
+        account
     }
 
-    fn store(entries: Vec<AccountEntry>) -> CredentialStore {
-        CredentialStore {
-            entries,
-            ..CredentialStore::default()
-        }
+    /// What a request by `account` would send.
+    fn sent(account: &Account) -> Option<String> {
+        let held = account.credential()?;
+        let (_, secret) = held.auth_data(&account.service.endpoint).unwrap();
+        Some(secret.expose().to_owned())
     }
 
-    fn api_key(store: &CredentialStore, id: &AccountId) -> Option<String> {
-        match store.get(id)? {
-            Credential::ApiKey(key) => Some(key.expose().to_owned()),
-            Credential::OAuth(_) => None,
-        }
-    }
-
-    fn login_cell(store: &CredentialStore, id: &AccountId) -> CredentialHandle {
-        match store.get(id) {
-            Some(Credential::OAuth(cell)) => cell,
-            _ => panic!("{id:?} is no sign-in"),
-        }
+    fn login_cell(account: &Account) -> CredentialHandle {
+        account.credential().unwrap().sign_in().unwrap().clone()
     }
 
     /// Answers for every account, though it holds keys alone.
@@ -567,6 +498,78 @@ mod tests {
     impl SecretVault for StickyVault {
         fn read(&self, _: &Account) -> Option<Secret> {
             Some("from-vault".into())
+        }
+    }
+
+    /// The `authorization` of the request `peer` heard next.
+    fn bearer(engine: &Pool, peer: &mut Peer) -> String {
+        let head = engine.block_on(peer.request()).head;
+        let value = head
+            .lines()
+            .find_map(|line| line.strip_prefix("authorization: bearer "));
+        value.expect("a bearer").to_owned()
+    }
+
+    /// Over one provider, what changes between two requests, or between a 429
+    /// and its retry, reaches the second attempt.
+    #[test]
+    fn each_attempt_sends_what_the_account_holds_then() {
+        let engine = Pool::direct_for_test();
+        let typed = || Account::declared("local");
+        let save: fn(&Account) = |account| account.save("sk-next".into());
+        for retried in [false, true] {
+            for (mut account, change, first, next) in [
+                (typed(), save, "sk-first", Some("sk-next")),
+                (typed(), Account::forget, "sk-first", None),
+                (keyed(typed()), save, "from-env", Some("from-env")),
+                (keyed(typed()), Account::withdraw, "from-env", None),
+                (
+                    keyless("ollama"),
+                    Account::forget,
+                    NO_AUTH_PLACEHOLDER,
+                    Some(NO_AUTH_PLACEHOLDER),
+                ),
+            ] {
+                let mut peer = engine.block_on(Peer::start());
+                account.service.endpoint = format!("{}/v1/", peer.url);
+                let provider = engine.keyed_for_test(&account, "sk-first", "m");
+                let status = if retried { 429 } else { 400 };
+                peer.reply(status, r#"{"error":{"retry_after":0,"message":"no"}}"#);
+                peer.reply(400, r#"{"error":{"message":"no"}}"#);
+                let ask = |on_retry: &dyn Fn()| {
+                    let request = Request {
+                        system: "system",
+                        transcript: &[ChatMessage::user("hello")],
+                        tools: Toolset::default(),
+                        search: false,
+                    };
+                    let mut on_delta = |delta: Delta<'_>| {
+                        if matches!(delta, Delta::Retry(_)) {
+                            on_retry();
+                        }
+                    };
+                    let cancel = SessionScope::default().child();
+                    let failed = provider.complete(request, &mut on_delta, &unrecorded(), &cancel);
+                    failed.err().unwrap()
+                };
+                let failed = if retried {
+                    ask(&|| change(&account))
+                } else {
+                    ask(&|| {});
+                    change(&account);
+                    ask(&|| {})
+                };
+                assert_eq!(bearer(&engine, &mut peer), first);
+                if let Some(next) = next {
+                    assert_eq!(bearer(&engine, &mut peer), next);
+                } else {
+                    assert_eq!(peer.waiting(), 0);
+                    assert!(
+                        matches!(&failed, ProviderError::Terminal(why) if why.message.contains("nothing was sent")),
+                        "{failed:?}"
+                    );
+                }
+            }
         }
     }
 
@@ -596,7 +599,12 @@ mod tests {
         for shown in [
             format!("{token:?}"),
             format!("{:?}", token.grant),
-            format!("{:?}", Credential::ApiKey("the-key".into())),
+            format!("{:?}", Credential::of(Kind::Key("the-key".into()))),
+            {
+                let account = Account::built_in("anthropic");
+                account.save("the-key".into());
+                format!("{account:?}")
+            },
         ] {
             assert!(!shown.contains("the-"), "{shown}");
         }
@@ -638,73 +646,73 @@ mod tests {
 
     #[test]
     fn the_environment_outranks_the_vault() {
-        let account = Account::built_in("anthropic");
-        let mut store = store(vec![keyed(account.clone())]);
+        let account = keyed(Account::built_in("anthropic"));
+        let mut store = CredentialStore::default();
+        store.declare(account.clone());
         store.read_vault(&StickyVault);
-        assert_eq!(api_key(&store, &account.id).as_deref(), Some("from-env"));
-        assert_eq!(
-            store.from_environment(&account.id).map(Secret::expose),
-            Some("from-env")
-        );
-        assert_eq!(
-            store.from_vault(&account.id).map(Secret::expose),
-            Some("from-vault")
-        );
-        store.forget_key(&account.id);
-        assert_eq!(api_key(&store, &account.id).as_deref(), Some("from-env"));
+        assert_eq!(sent(&account).as_deref(), Some("from-env"));
+        let [env, vault] = ["-env", "ault"].map(|tail| Some(tail.to_owned()));
+        assert_eq!(account.tails(), (env.clone(), vault));
+        account.forget();
+        assert_eq!(sent(&account).as_deref(), Some("from-env"));
+        assert_eq!(account.tails(), (env, None));
     }
 
     #[test]
     fn a_vault_answers_for_neither_a_keyless_endpoint_nor_a_sign_in() {
+        let state = OwnDir::for_test("credentials").unwrap();
         let mut store = CredentialStore::default();
         let ollama = keyless("ollama");
         store.declare(ollama.clone());
-        store.save_key(&ollama.id, "ignored".into());
-        let login = store.add_oauth(&token(Login::Codex, "a", None));
+        ollama.save("ignored".into());
+        let login = store.add_oauth(&state, &token(Login::Codex, "a", None));
         store.read_vault(&StickyVault);
-        let placeholder = Some(NO_AUTH_PLACEHOLDER);
-        assert_eq!(api_key(&store, &ollama.id).as_deref(), placeholder);
-        login_cell(&store, &login.id);
-        for id in [&ollama.id, &login.id] {
-            assert_eq!(store.from_vault(id), None);
+        for account in [&ollama, &login] {
+            account.forget();
+            assert_eq!(account.tails(), (None, None));
         }
+        assert_eq!(sent(&ollama).as_deref(), Some(NO_AUTH_PLACEHOLDER));
+        login_cell(&login);
     }
 
     #[test]
-    fn retiring_and_redeclaring_an_account_drops_its_key() {
+    fn withdrawing_and_redeclaring_an_account_drops_its_key() {
         let account = Account::declared("house-llm");
         let mut store = CredentialStore::default();
         store.declare(account.clone());
-        store.save_key(&account.id, "saved".into());
-        store.declare(account.clone());
+        account.save("saved".into());
+        store.declare(Account::declared("house-llm"));
         assert!(store.known().eq([&account]));
-        assert_eq!(store.from_vault(&account.id), Some(&"saved".into()));
+        assert_eq!(store.available(), std::slice::from_ref(&account));
 
-        let roster = store.roster();
+        let held = account.clone();
+        account.withdraw();
         store.retire(&account.id);
         assert_eq!(store.known().len(), 0);
-        store.declare(account.clone());
-        assert!(store.get(&account.id).is_none());
-        assert!(matches!(
-            roster.credential(&account.id),
-            Some(Credential::ApiKey(key)) if key.expose() == "saved"
-        ));
+        store.declare(Account::declared("house-llm"));
+        assert_eq!(store.available(), []);
+        assert!(held.credential().is_none());
     }
 
     /// The cell a live provider holds sees the refresh; a sibling on the same
     /// email does not.
     #[test]
     fn signing_in_again_updates_that_accounts_shared_cell_and_handle() {
+        let state = OwnDir::for_test("credentials").unwrap();
         let mut store = CredentialStore::default();
-        let personal = store.add_oauth(&token(Login::Chatgpt, "personal", None));
-        let team = store.add_oauth(&token(Login::Chatgpt, "team", Some("alex@work")));
-        let cells = [&personal, &team].map(|account| login_cell(&store, &account.id));
+        let personal = store.add_oauth(&state, &token(Login::Chatgpt, "personal", None));
+        let team = store.add_oauth(&state, &token(Login::Chatgpt, "team", Some("alex@work")));
+        let cells = [&personal, &team].map(login_cell);
         assert!(!cells[0].shares_owner(&cells[1]));
-        let again = store.add_oauth(&OAuthToken {
-            access_token: "fresh".into(),
-            ..token(Login::Chatgpt, "personal", Some("alex@work"))
-        });
+        let again = store.add_oauth(
+            &state,
+            &OAuthToken {
+                access_token: "fresh".into(),
+                ..token(Login::Chatgpt, "personal", Some("alex@work"))
+            },
+        );
         assert_eq!(again.id, personal.id);
+        assert!(Arc::ptr_eq(&again.access, &personal.access));
         assert_eq!(
             (&*personal.handle, &*again.handle),
             ("personal", "alex@work")
@@ -717,10 +725,10 @@ mod tests {
     #[test]
     fn accounts_sort_by_kind_then_service_handle_and_id() {
         let [key, declared] = [Account::built_in("anthropic"), keyless("local-llama")];
-        let mut store = store(vec![
-            keyed(key.clone()),
-            AccountEntry::declared(declared.clone()),
-        ]);
+        let state = OwnDir::for_test("credentials").unwrap();
+        let mut store = CredentialStore::default();
+        store.declare(keyed(key.clone()));
+        store.declare(declared.clone());
         let mut expected = vec![key.id];
         for login in Login::ALL {
             for issued in ["c", "b", "a"] {
@@ -729,7 +737,7 @@ mod tests {
                 } else {
                     "same@work"
                 };
-                store.add_oauth(&token(login, issued, Some(handle)));
+                store.add_oauth(&state, &token(login, issued, Some(handle)));
             }
             let id = |issued| Account::login(login, issued, "").id;
             expected.extend(["c", "a", "b"].map(id));
@@ -751,7 +759,7 @@ mod tests {
                 };
                 oauth::commit_for_test(&state, &token)
             };
-            let credential = Credential::OAuth(commit("old"));
+            let credential = Credential::of(Kind::SignIn(commit("old")));
             let endpoint = login.service().endpoint;
             for secret in ["old", "new"] {
                 commit(secret);
@@ -786,13 +794,13 @@ mod tests {
     }
 
     /// A stale sign-in, whose preparation needs the store's lease.
-    async fn stale_login(name: &'static str) -> (TestDir, Credential) {
+    async fn stale_login(name: &'static str) -> (TestDir, Arc<Credential>) {
         let state = OwnDir::for_test(name).unwrap();
         let store = (*state).clone();
         let stale = fixture::token(Login::Grok, "subject", None);
         let commit = move || oauth::commit_for_test(&store, &stale);
         let handle = tokio::task::spawn_blocking(commit).await.unwrap();
-        (state, Credential::OAuth(handle))
+        (state, Credential::of(Kind::SignIn(handle)))
     }
 
     #[tokio::test]

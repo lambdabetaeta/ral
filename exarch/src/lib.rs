@@ -385,14 +385,14 @@ fn prepare_provider(c: &cli::Cli, state_dir: Option<&OwnDir>) -> Result<Prepared
         c.via.as_ref(),
         saved.as_ref(),
         &available,
-        |account| provider::models::listing_of(&holdings.catalog, &account.id, &admit),
+        |account| provider::models::listing_of(&holdings.catalog, account, &admit),
     )?;
     let roles = provider::roles::bindings(
         &c.role,
         &c.role_provider,
         &c.role_via,
         &available,
-        |account| provider::models::listing_of(&holdings.catalog, &account.id, &admit),
+        |account| provider::models::listing_of(&holdings.catalog, account, &admit),
     )?;
     Ok(PreparedProvider {
         holdings,
