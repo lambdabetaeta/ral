@@ -64,13 +64,14 @@ Four more variants are never produced by `from_genai`: `Unavailable` (the record
 
 `retry_with_backoff` runs an `Attempt` (`Done(T)` or `Failed(ProviderError)`) and consults `budget`, the single retry verdict that `ProviderError::retryable` also exposes.
 
-| failure | attempts | delay ceiling |
+| failure | attempts that may end so | delay ceiling |
 |---|---|---|
 | `Transient` | `MAX_ATTEMPTS` = 3 | `MAX_DELAY_MS` = 8 s |
 | `Refused`, `InPlace` | `RATE_LIMIT_MAX_ATTEMPTS` = 6 | `RATE_LIMIT_MAX_DELAY_MS` = 30 s |
 
-- Backoff is `BASE_DELAY_MS` (750 ms) doubled per attempt, capped at the ceiling. A server-named `Wait` replaces the curve; it needs no cap because `Wait::patient` refuses one past the ceiling.
-- A `Transient` out of budget is stamped with its attempt count. Any other variant surfaces at once, so a 4xx never spends the budget.
+- The two budgets are counted apart: a failure is judged, and backed off, by the failures of its own kind in this call.
+- Backoff is `BASE_DELAY_MS` (750 ms) doubled per failure, capped at the ceiling. A server-named `Wait` replaces the curve; it needs no cap because `Wait::patient` refuses one past the ceiling.
+- A `Transient` out of budget is stamped with how many there were. Any other variant surfaces at once, so a 4xx never spends the budget.
 - Cancellation races the backoff sleep and is never retried.
 - Each attempt is told the failure it replaces, and the stream emits it as `Delta::Retry` before the new attempt's deltas.
 - Each attempt prepares its account (an OAuth refresh) after the wait and before it builds the request ([[design/providers|providers]]). The request is built once per attempt ([[invariants/one-provider-request-per-attempt|one-provider-request-per-attempt]]).

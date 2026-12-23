@@ -99,18 +99,17 @@ impl ProviderError {
 }
 
 /// Drive `one` through the shared retry policy: only `Transient` and a
-/// `Refused` waited in place are retried, each against its own budget, and
-/// cancellation races the backoff sleep, so a cancel mid-delay never waits it
+/// `Refused` waited in place are retried, each judged and backed off by the
+/// failures of its own kind, and cancellation races the backoff sleep, so a cancel mid-delay never waits it
 /// out. `one` sees `None` on the first attempt, then the failure it replaces.
 pub(super) async fn retry_with_backoff<T>(
     cancel_site: CancelSite,
     cancel: &Scope,
     mut one: impl AsyncFnMut(Option<&ProviderError>) -> Attempt<T>,
 ) -> Result<T, ProviderError> {
-    let mut attempt = 0;
+    let (mut refused, mut broken) = (0, 0);
     let mut replaced = None;
     loop {
-        attempt += 1;
         if cancel.is_cancelled() {
             return Err(ProviderError::Cancelled(cancel_site));
         }
@@ -122,9 +121,14 @@ pub(super) async fn retry_with_backoff<T>(
         let Some((max_attempts, max_delay_ms, retry_after)) = budget(&error) else {
             return Err(error);
         };
-        if attempt >= max_attempts {
+        let failures = match error {
+            ProviderError::Refused(_) => &mut refused,
+            _ => &mut broken,
+        };
+        *failures += 1;
+        if *failures >= max_attempts {
             if let ProviderError::Transient { attempts, .. } = &mut error {
-                *attempts = attempt;
+                *attempts = *failures;
             }
             return Err(error);
         }
@@ -133,7 +137,7 @@ pub(super) async fn retry_with_backoff<T>(
             () = wait_for_cancel(cancel) => {
                 return Err(ProviderError::Cancelled(cancel_site));
             }
-            () = backoff_sleep(attempt, retry_after, max_delay_ms) => {}
+            () = backoff_sleep(*failures, retry_after, max_delay_ms) => {}
         }
         replaced = Some(error);
     }
@@ -196,6 +200,26 @@ mod tests {
         }
         let unnamed = Refusal::for_test(Limit::Rate, None);
         assert_eq!(unnamed.recovery(), Recovery::InPlace(None));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refusals_and_broken_attempts_spend_and_back_off_apart() {
+        let broken = ProviderError::stream_ended_without_end("fixture", "m");
+        let refused = ProviderError::Refused(Refusal::for_test(Limit::Rate, None));
+        let mut failures = [&refused, &refused, &broken, &broken].into_iter();
+        let start = tokio::time::Instant::now();
+        let scope = SessionScope::default().child();
+        let site = CancelSite::BeforeRequest;
+        retry_with_backoff(site, &scope, async |_| {
+            failures
+                .next()
+                .map_or(Attempt::Done(()), |error| Attempt::Failed(error.clone()))
+        })
+        .await
+        .unwrap();
+        let one_kind = BASE_DELAY_MS + 2 * BASE_DELAY_MS;
+        let waited = Duration::from_millis(2 * one_kind);
+        assert_eq!(start.elapsed().as_millis(), waited.as_millis());
     }
 
     #[tokio::test(start_paused = true)]
