@@ -172,7 +172,7 @@ fn a_reopened_helper_keeps_its_recorded_model_without_a_listing() {
     let bureau = Arc::new(Bureau::offline_for_test(store));
     let (tree, admitted, _) = planned(&dir);
     let cfg = LaunchConfig {
-        bureau: bureau.clone(),
+        bureau,
         ..launch_config(&dir, 3)
     };
     let (outcomes, assembled) = recover("kept-model", cfg, tree, admitted);
@@ -180,7 +180,7 @@ fn a_reopened_helper_keeps_its_recorded_model_without_a_listing() {
         &outcomes[&id],
         Outcome::Ready { selected, .. } if **selected == saved
     ));
-    bureau.with_catalog(|catalog| assert_eq!(catalog.cached_listing(&account.id), None));
+    assert_eq!(account.listing(), None);
     drop(assembled);
     assert_eq!(scan_run(&dir).replay.control(id).model().selected(), &saved);
 }

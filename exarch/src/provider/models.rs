@@ -5,7 +5,7 @@
 //! sign-ins from their plan's catalog. A listing carries each model's context
 //! window where the wire reports one. The listing is the authority on which
 //! models an account serves: a model it does not name is never run on that
-//! account.
+//! account. It is kept on the credential that was told it.
 //!
 //! All network I/O sits behind [`ModelSource`], so tests drive the resolution
 //! logic against a fake; the unit tests here take [`ModelCatalog::memo_only`],
@@ -13,7 +13,7 @@
 //! against a real `XDG_CACHE_HOME`.
 
 use crate::provider::credential::{Kind, NO_AUTH_PLACEHOLDER, Secret};
-use crate::provider::identity::{self, Account, AccountId, Login};
+use crate::provider::identity::{self, Account, Login};
 use crate::provider::{Admission, fetch_json, oauth, tls};
 use native::Native;
 use ral_core::own::OwnDir;
@@ -21,7 +21,7 @@ use ral_core::path::{Visibility, XdgKind};
 use ral_core::sync::LockExt;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 mod native;
@@ -86,7 +86,6 @@ pub trait ModelSource {
 }
 
 /// The live source: each account is asked under its own credential.
-#[derive(Clone, Copy)]
 pub struct LiveSource;
 
 /// A runtime for one blocking listing call — listing happens a handful of
@@ -258,159 +257,145 @@ impl ProviderEndpoint {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone)]
-struct CacheEntry {
+/// A listing as fetched: from where, and when.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct CacheEntry {
+    endpoint: String,
     /// Unix seconds at fetch time, checked against [`TTL`].
     fetched_at: u64,
     models: Vec<Listed>,
 }
 
+impl CacheEntry {
+    fn is_fresh(&self) -> bool {
+        crate::app::now_secs().saturating_sub(self.fetched_at) < TTL.as_secs()
+    }
+}
+
 /// The on-disk cache, JSON under the XDG cache dir.
 #[derive(Serialize, Deserialize, Default)]
 struct CacheFile {
-    /// Keyed by [`AccountId::as_str`], so the file stays readable and outlives
-    /// any change to how an account is displayed. For every account but a
-    /// `ChatGPT` login the id *is* the account's own name, so an existing
-    /// entry keeps resolving unchanged.
+    /// Keyed by [`AccountId::as_str`](identity::AccountId::as_str).
     providers: BTreeMap<String, CacheEntry>,
 }
 
-/// A [`ModelSource`] in front of the XDG-cached, TTL'd lists, plus a
-/// per-process memo so an account's list is fetched at most once a session.
+impl Account {
+    /// What its credential was last told it serves, while fresh. Never fetches.
+    pub fn listing(&self) -> Option<Vec<Listed>> {
+        self.credential()?.standing(|said| {
+            let entry = said.listing.as_ref().filter(|entry| entry.is_fresh())?;
+            Some(entry.models.clone())
+        })
+    }
+}
+
+/// A [`ModelSource`] behind what each credential has already been told, kept on
+/// disk between launches.
 pub struct ModelCatalog<S: ModelSource> {
     source: S,
-    /// `None` disables the disk cache; `Some` is the app's XDG cache
-    /// directory, which holds [`CACHE_FILE`].
-    cache: Option<OwnDir>,
-    memo: BTreeMap<AccountId, Vec<Listed>>,
+    /// The directory of [`CACHE_FILE`], written only under this lock; `None`
+    /// keeps nothing on disk.
+    cache: Mutex<Option<OwnDir>>,
     /// Keyed by `OpenRouter` model id. Memo-only: serving-provider availability
     /// is volatile and the fetch cheap, so it is refetched, never persisted.
-    endpoints_memo: BTreeMap<String, Vec<ProviderEndpoint>>,
+    endpoints: Mutex<BTreeMap<String, Vec<ProviderEndpoint>>>,
 }
 
 impl<S: ModelSource> ModelCatalog<S> {
-    /// A catalog persisting to `app`'s XDG cache directory, when one resolves.
-    pub fn new(source: S, app: crate::app::App) -> Self {
+    /// A catalog cached in `app`'s XDG cache directory, when one resolves. What
+    /// that holds is given to the credentials `accounts` have now, and to none
+    /// that comes later.
+    pub fn new(source: S, app: crate::app::App, accounts: &[Account]) -> Self {
+        let cache = app.own(XdgKind::Cache).ok();
+        let mut file = cache.as_ref().and_then(read_cache).unwrap_or_default();
+        for account in accounts {
+            if let Some(entry) = file.providers.remove(account.id.as_str())
+                && entry.endpoint == account.service.endpoint
+                && let Some(credential) = account.credential()
+            {
+                credential.standing(|said| said.listing = Some(entry));
+            }
+        }
         Self {
-            source,
-            cache: cache_dir(app),
-            memo: BTreeMap::new(),
-            endpoints_memo: BTreeMap::new(),
+            cache: Mutex::new(cache),
+            ..Self::memo_only(source)
         }
     }
 
-    /// A catalog with the memo alone — for tests, and any caller that must
-    /// never touch a user's cache dir.
+    /// A catalog that keeps nothing on disk — for tests, and any caller that
+    /// must never touch a user's cache dir.
     pub fn memo_only(source: S) -> Self {
         Self {
             source,
-            cache: None,
-            memo: BTreeMap::new(),
-            endpoints_memo: BTreeMap::new(),
+            cache: Mutex::default(),
+            endpoints: Mutex::default(),
         }
     }
 
-    /// `model`'s serving providers if already fetched this session. The picker
-    /// seeds from this and spawns a background fetch only on a miss.
-    pub fn cached_endpoints(&self, model: &str) -> Option<Vec<ProviderEndpoint>> {
-        self.endpoints_memo.get(model).cloned()
+    /// `account`'s listing: as its credential was told, else fetched and kept.
+    ///
+    /// # Errors
+    /// Why there is none to be had: no credential, or the fetch's own reason.
+    pub fn listing(&self, account: &Account, admit: &Admission) -> Result<Vec<Listed>, String> {
+        account
+            .listing()
+            .map_or_else(|| self.listing_afresh(account, admit), Ok)
     }
 
-    /// Fold a background fetch's result into the memo, on the main thread —
-    /// [`Self::record`]'s counterpart for serving providers.
-    pub fn record_endpoints(&mut self, model: &str, endpoints: Vec<ProviderEndpoint>) {
-        self.endpoints_memo.insert(model.to_string(), endpoints);
-    }
-
-    /// `account`'s model names if already cached, never fetching.
-    /// `Listing::open` fills from this on open and spawns a fetch only where
-    /// it returns `None`.
-    pub fn cached(&mut self, account: &AccountId) -> Option<Vec<String>> {
-        self.cached_listing(account).map(|listed| names(&listed))
-    }
-
-    /// `account`'s full listing, windows included, if already cached: the
-    /// memo, then a fresh disk entry. Never fetches.
-    pub fn cached_listing(&mut self, account: &AccountId) -> Option<Vec<Listed>> {
-        if let Some(listed) = self.memo.get(account) {
-            return Some(listed.clone());
-        }
-        let listed = self.fresh_from_disk(account)?;
-        self.memo.insert(account.clone(), listed.clone());
-        Some(listed)
-    }
-
-    /// Fold a freshly-fetched list into both caches. Fetches run on background
-    /// threads and land here, on the main thread, so the disk write is serial.
-    pub fn record(&mut self, account: &AccountId, listed: Vec<Listed>) {
-        self.write_disk(account, &listed);
-        self.memo.insert(account.clone(), listed);
-    }
-
-    /// The seam, for a background thread to clone; it reports back through
-    /// [`Self::record`] rather than touching the caches itself.
-    pub fn source(&self) -> &S {
-        &self.source
-    }
-
-    /// `None` when the cache is absent, unreadable, missing `account`, or stale.
-    fn fresh_from_disk(&self, account: &AccountId) -> Option<Vec<Listed>> {
-        let file = read_cache(self.cache.as_ref()?)?;
-        let entry = file.providers.get(account.as_str())?;
-        let age = crate::app::now_secs().saturating_sub(entry.fetched_at);
-        (age < TTL.as_secs()).then(|| entry.models.clone())
-    }
-
-    /// Best-effort: a cache the process cannot write is not fatal, since the
-    /// memo still serves the session.
-    fn write_disk(&self, account: &AccountId, models: &[Listed]) {
-        let Some(cache) = self.cache.as_ref() else {
-            return;
+    fn listing_afresh(&self, account: &Account, admit: &Admission) -> Result<Vec<Listed>, String> {
+        // Taken before the fetch: an answer is never kept on a later credential.
+        let credential = account.credential().ok_or("no resolved credential")?;
+        let models = self.source.list(account, admit)?;
+        let entry = CacheEntry {
+            endpoint: account.service.endpoint.clone(),
+            fetched_at: crate::app::now_secs(),
+            models: models.clone(),
         };
-        let mut file = read_cache(cache).unwrap_or_default();
-        file.providers.insert(
-            account.as_str().to_string(),
-            CacheEntry {
-                fetched_at: crate::app::now_secs(),
-                models: models.to_vec(),
-            },
-        );
-        let _ = cache.store(CACHE_FILE, &file, Visibility::Public);
+        credential.standing(|said| said.listing = Some(entry.clone()));
+        // Best-effort: a cache the process cannot write is not fatal.
+        if let Some(cache) = &*self.cache.lock_ignore_poison()
+            // Under the lock, lest a late answer replace a newer credential's.
+            && account
+                .credential()
+                .is_some_and(|held| Arc::ptr_eq(&held, &credential))
+        {
+            let mut file = read_cache(cache).unwrap_or_default();
+            file.providers
+                .insert(account.id.as_str().to_string(), entry);
+            let _ = cache.store(CACHE_FILE, &file, Visibility::Public);
+        }
+        Ok(models)
+    }
+
+    /// `model`'s serving providers if already fetched this session.
+    pub fn cached_endpoints(&self, model: &str) -> Option<Vec<ProviderEndpoint>> {
+        self.endpoints.lock_ignore_poison().get(model).cloned()
+    }
+
+    /// `model`'s serving providers as `account`'s service lists them: as
+    /// fetched, else fetched and kept.
+    ///
+    /// # Errors
+    /// The fetch's own reason.
+    pub fn endpoints(
+        &self,
+        account: &Account,
+        model: &str,
+        admit: &Admission,
+    ) -> Result<Vec<ProviderEndpoint>, String> {
+        if let Some(cached) = self.cached_endpoints(model) {
+            return Ok(cached);
+        }
+        let fetched = self.source.endpoints(account, model, admit)?;
+        self.endpoints
+            .lock_ignore_poison()
+            .insert(model.to_string(), fetched.clone());
+        Ok(fetched)
     }
 }
 
 pub fn names(listed: &[Listed]) -> Vec<String> {
     listed.iter().map(|m| m.id.clone()).collect()
-}
-
-/// `account`'s listing: the catalog's cache, else one fetch made with the
-/// catalog unlocked and folded back in.
-///
-/// # Errors
-/// The fetch's own reason, when nothing is cached and the fetch fails.
-pub fn listing_of<S: ModelSource + Clone>(
-    catalog: &Mutex<ModelCatalog<S>>,
-    account: &Account,
-    admit: &Admission,
-) -> Result<Vec<Listed>, String> {
-    let source = {
-        let mut catalog = catalog.lock_ignore_poison();
-        if let Some(listed) = catalog.cached_listing(&account.id) {
-            return Ok(listed);
-        }
-        catalog.source().clone()
-    };
-    let listed = source.list(account, admit)?;
-    catalog
-        .lock_ignore_poison()
-        .record(&account.id, listed.clone());
-    Ok(listed)
-}
-
-/// `None` when no cache directory can be had (no base resolves, or the walk
-/// to it fails) — the catalog then runs memo-only.
-fn cache_dir(app: crate::app::App) -> Option<OwnDir> {
-    app.own(XdgKind::Cache).ok()
 }
 
 fn read_cache(cache: &OwnDir) -> Option<CacheFile> {
@@ -552,10 +537,12 @@ pub fn resolve_pinned_provider(name: &str, available: &[Account]) -> Result<Acco
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::credential::Access;
     use crate::provider::fixture::{Peer, client, token};
+    use crate::provider::identity::{AccountId, Auth};
     use crate::provider::unrecorded;
     use serde_json::json;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     /// Lists one model, named for the account, and logs who asked.
     struct Naming(RefCell<Vec<AccountId>>);
@@ -582,30 +569,83 @@ mod tests {
     #[test]
     fn a_listing_is_fetched_once_per_account_and_a_failure_is_not_kept() {
         let source = Naming(RefCell::default());
-        let catalog = Mutex::new(ModelCatalog::memo_only(&source));
+        let catalog = ModelCatalog::memo_only(&source);
         let accounts = [
             Account::login(Login::Chatgpt, "a", "same@work"),
             Account::login(Login::Chatgpt, "b", "same@work"),
             Account::login(Login::Codex, "a", "same@work"),
-        ];
+        ]
+        .map(|mut account| {
+            account.access = Access::of(&Auth::Keyless);
+            account
+        });
         for _ in 0..2 {
             for account in &accounts {
                 assert_eq!(
-                    listing_of(&catalog, account, &unrecorded()),
+                    catalog.listing(account, &unrecorded()),
                     Ok(vec![Listed::bare(account.id.as_str())])
                 );
             }
         }
         assert_eq!(*source.0.borrow(), accounts.map(|account| account.id));
         let refused = Account::built_in("deepseek");
+        refused.save("sk-test".into());
         assert_eq!(
-            listing_of(&catalog, &refused, &unrecorded()),
+            catalog.listing(&refused, &unrecorded()),
             Err("no resolved credential".into())
         );
-        assert_eq!(
-            catalog.lock_ignore_poison().cached_listing(&refused.id),
-            None
-        );
+        assert_eq!(refused.listing(), None);
+    }
+
+    /// Counts its answers, saving a new key first when told to.
+    #[derive(Default)]
+    struct Rekeying {
+        asked: Cell<u32>,
+        key: Cell<Option<&'static str>>,
+    }
+
+    impl ModelSource for &Rekeying {
+        fn list(&self, account: &Account, _: &Admission) -> Result<Vec<Listed>, String> {
+            if let Some(key) = self.key.take() {
+                account.save(key.into());
+            }
+            self.asked.set(self.asked.get() + 1);
+            Ok(vec![Listed::bare(self.asked.get().to_string())])
+        }
+
+        fn endpoints(
+            &self,
+            _: &Account,
+            _: &str,
+            _: &Admission,
+        ) -> Result<Vec<ProviderEndpoint>, String> {
+            unreachable!("only listings are asked for")
+        }
+    }
+
+    #[test]
+    fn a_listing_goes_with_the_key_it_was_asked_under() {
+        let source = Rekeying::default();
+        let dir = OwnDir::for_test("listing").unwrap();
+        let mut catalog = ModelCatalog::memo_only(&source);
+        catalog.cache = Mutex::new(Some((*dir).clone()));
+        let account = Account::built_in("openrouter");
+        account.save("sk-old".into());
+        let list = || catalog.listing(&account, &unrecorded()).unwrap();
+
+        // The key changes while the old one's answer is on its way.
+        source.key.set(Some("sk-new"));
+        assert_eq!(list(), [Listed::bare("1")]);
+        assert_eq!(account.listing(), None);
+        assert!(read_cache(&dir).is_none());
+
+        assert_eq!(list(), [Listed::bare("2")]);
+        assert_eq!(account.listing(), Some(vec![Listed::bare("2")]));
+        assert!(read_cache(&dir).is_some());
+
+        account.save("sk-third".into());
+        assert_eq!(account.listing(), None);
+        assert_eq!(list(), [Listed::bare("3")]);
     }
 
     /// An endpoint without a tag is no upstream: no via could name it.

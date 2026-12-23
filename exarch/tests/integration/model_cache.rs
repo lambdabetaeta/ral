@@ -2,17 +2,21 @@
 //!
 //! The cache lives under `$XDG_CACHE_HOME`, which the scenario must set for
 //! real, so it runs isolated in its own process. One scenario, because the
-//! stages share one file: fetch, serve from disk, upsert, expire.
+//! stages share one file: fetch, serve from disk, upsert, expire, move.
 
 use exarch::app::App;
-use exarch::provider::identity::{ServiceName, built_in};
-use exarch::provider::models::{Listed, ModelCatalog, ModelSource, ProviderEndpoint, listing_of};
+use exarch::provider::identity::{Auth, ServiceName, built_in};
+use exarch::provider::models::{Listed, ModelCatalog, ModelSource, ProviderEndpoint};
 use exarch::provider::{Account, Admission, unrecorded};
+use std::slice;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
+/// A launch's account: keyless, so it has a credential from the start.
 fn account(name: &str) -> Account {
-    Account::of_service(built_in(&ServiceName::declared(name).unwrap()).unwrap())
+    let mut service = built_in(&ServiceName::declared(name).unwrap()).unwrap();
+    service.auth = Auth::Keyless;
+    Account::of_service(service)
 }
 
 /// Counts the fetches no cache could absorb.
@@ -57,26 +61,38 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
                 serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
             };
             let source = FakeSource::default();
-            let catalog = || ModelCatalog::new(source.clone(), App::new("exarch"));
+            let launch = |accounts: &[Account]| {
+                ModelCatalog::new(source.clone(), App::new("exarch"), accounts)
+            };
             let fetches = || source.0.load(Ordering::Relaxed);
-            let anthropic = account("anthropic");
 
+            let first = account("anthropic");
             assert_eq!(
-                listing_of(&Mutex::new(catalog()), &anthropic, &unrecorded()),
+                launch(slice::from_ref(&first)).listing(&first, &unrecorded()),
                 Ok(listed())
             );
             assert_eq!(fetches(), 1);
 
-            // The next session remembers nothing, so a hit is the file's doing.
-            let mut session = catalog();
-            assert_eq!(session.cached_listing(&anthropic.id), Some(listed()));
+            // The next launch remembers nothing, so a hit is the file's doing.
+            let next = account("anthropic");
+            let session = launch(slice::from_ref(&next));
+            assert_eq!(next.listing(), Some(listed()));
 
             // A second account lands beside the first rather than over it.
-            session.record(&account("deepseek").id, vec![Listed::bare("model-c")]);
+            let late = account("deepseek");
+            session.listing(&late, &unrecorded()).unwrap();
+            assert_eq!(fetches(), 2);
             let mut file = read_cache();
-            let kept = &file["providers"]["anthropic"]["models"];
-            assert_eq!(*kept, serde_json::to_value(listed()).unwrap());
-            assert_eq!(file["providers"]["deepseek"]["models"][0]["id"], "model-c");
+            for name in ["anthropic", "deepseek"] {
+                let kept = &file["providers"][name]["models"];
+                assert_eq!(*kept, serde_json::to_value(listed()).unwrap());
+            }
+
+            // The file is read at launch: a later credential gets nothing of it.
+            session
+                .listing(&account("deepseek"), &unrecorded())
+                .unwrap();
+            assert_eq!(fetches(), 3);
 
             // Aged past its time to live, the entry is fetched and stamped anew.
             let stale = file["providers"]["anthropic"]["fetched_at"]
@@ -85,12 +101,21 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
                 - 7 * 3600;
             file["providers"]["anthropic"]["fetched_at"] = stale.into();
             std::fs::write(&path, file.to_string()).unwrap();
-            let later = Mutex::new(catalog());
-            assert_eq!(later.lock().unwrap().cached(&anthropic.id), None);
-            assert_eq!(listing_of(&later, &anthropic, &unrecorded()), Ok(listed()));
-            assert_eq!(fetches(), 2);
+            let later = account("anthropic");
+            let session = launch(slice::from_ref(&later));
+            assert_eq!(later.listing(), None);
+            assert_eq!(session.listing(&later, &unrecorded()), Ok(listed()));
+            assert_eq!(fetches(), 4);
             let stamp = &read_cache()["providers"]["anthropic"]["fetched_at"];
             assert!(stamp.as_u64().unwrap() > stale);
+
+            // Declared again elsewhere, the name gets nothing of the old address.
+            let mut moved = account("anthropic");
+            moved.service.endpoint = "http://elsewhere.example/v1/".into();
+            let session = launch(slice::from_ref(&moved));
+            assert_eq!(moved.listing(), None);
+            session.listing(&moved, &unrecorded()).unwrap();
+            assert_eq!(fetches(), 5);
         }
     );
 }

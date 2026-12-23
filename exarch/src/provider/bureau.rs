@@ -19,9 +19,7 @@ use ral_core::sync::LockExt;
 use super::allowance::{self, Survey};
 use super::credential::CredentialStore;
 use super::identity::{self, Auth, scripted_service};
-use super::models::{
-    Listed, LiveSource, ModelCatalog, ModelSource as _, ProviderEndpoint, listing_of,
-};
+use super::models::{Listed, LiveSource, ModelCatalog, ProviderEndpoint};
 use super::pricing::ModelCaps;
 use super::{
     Account, Admission, Backend, Pool, Provider, Selected, Tuning, Via, accounts, oauth, pricing,
@@ -34,54 +32,27 @@ use crate::app::App;
 /// Exarch builds one bureau over its own; synod keeps them as
 /// application-wide state and mints an engine per conversation.
 ///
-/// The store and catalog are two mutexes and not one so that a credential
-/// read never queues behind a catalog fold, which writes the disk cache under
-/// its lock.
-///
-/// Lock discipline: the store and catalog are locked briefly, never both at
-/// once, and never across a network call, a vault call, a picker frame, or a
-/// machine boot. Under the store's lock only an account's access and then its
-/// sign-in's state are taken. A credential's standing is a leaf, locked for one
-/// call and never with either. A UI thread must never hold the store or catalog
-/// while waiting on an agent thread, which takes both, one after the other,
-/// whenever it builds a provider.
+/// Lock discipline: the store is locked briefly, never across a network call, a
+/// vault call, a picker frame, or a machine boot. Under its lock only an
+/// account's access and then its sign-in's state are taken; under the catalog's
+/// cache lock, an account's access alone. A credential's standing is a leaf,
+/// locked for one call and never with either. A UI thread must never hold the
+/// store while waiting on an agent thread, which takes it whenever it builds a
+/// provider.
 #[derive(Clone)]
 pub struct Holdings {
     pub store: Arc<Mutex<CredentialStore>>,
-    pub catalog: Arc<Mutex<ModelCatalog<LiveSource>>>,
+    pub catalog: Arc<ModelCatalog<LiveSource>>,
 }
 
 impl Holdings {
     /// Holdings over `store`, with a catalog cached under `app`'s directories.
     pub fn new(store: CredentialStore, app: App) -> Self {
-        let catalog = ModelCatalog::new(LiveSource, app);
+        let catalog = ModelCatalog::new(LiveSource, app, &store.available());
         Self {
             store: Arc::new(Mutex::new(store)),
-            catalog: Arc::new(Mutex::new(catalog)),
+            catalog: Arc::new(catalog),
         }
-    }
-
-    /// `model`'s serving endpoints as `account`'s service lists them: the
-    /// catalog's, else fetched and recorded; the fetch's own error when it
-    /// fails.
-    fn endpoints_of(
-        &self,
-        account: &Account,
-        model: &str,
-        admit: &Admission,
-    ) -> Result<Vec<ProviderEndpoint>, String> {
-        let source = {
-            let catalog = self.catalog.lock_ignore_poison();
-            if let Some(cached) = catalog.cached_endpoints(model) {
-                return Ok(cached);
-            }
-            *catalog.source()
-        };
-        let fetched = source.endpoints(account, model, admit)?;
-        self.catalog
-            .lock_ignore_poison()
-            .record_endpoints(model, fetched.clone());
-        Ok(fetched)
     }
 
     /// Sign out of the login named `id`: delete its stored token and retire
@@ -280,7 +251,7 @@ impl Bureau {
             engine,
             holdings: Holdings {
                 store: Arc::new(Mutex::new(store)),
-                catalog: Arc::new(Mutex::new(catalog)),
+                catalog: Arc::new(catalog),
             },
         }
     }
@@ -332,13 +303,15 @@ impl Bureau {
         if !account.is_available() {
             return Err(format!("{label} has no resolved credential"));
         }
-        let listing = listing_of(&holdings.catalog, account, admit)
+        let listing = holdings
+            .catalog
+            .listing(account, admit)
             .map_err(|why| format!("{label} could not list its models: {why}"))?;
         let listed = window_of(&listing, model, &label, pricing::context_window)?;
         let context_window = match via {
             None => listed,
             Some(via) => window_via(account, &label, model, via, listed, || {
-                holdings.endpoints_of(account, model, admit)
+                holdings.catalog.endpoints(account, model, admit)
             })?,
         };
         let caps = pricing::caps_or_default(model);
@@ -399,15 +372,6 @@ impl Bureau {
         }
     }
 
-    /// Run `f` against the model catalog, locked for exactly that call —
-    /// `None` when the bureau is scripted and has no catalog.
-    pub fn with_catalog<R>(&self, f: impl FnOnce(&mut ModelCatalog<LiveSource>) -> R) -> Option<R> {
-        match self {
-            Self::Live { holdings, .. } => Some(f(&mut holdings.catalog.lock_ignore_poison())),
-            Self::Scripted(_) => None,
-        }
-    }
-
     /// Open a survey over every available account. `None` when the bureau
     /// is scripted and has no store — the command then says so rather than
     /// drawing an empty card.
@@ -457,10 +421,9 @@ mod tests {
         let provider = bureau.reopen(&saved).unwrap();
         assert_eq!(provider.selected(), &saved);
         assert_eq!(provider.account(), &account);
-        bureau.with_catalog(|catalog| {
-            assert_eq!(catalog.cached_listing(&account.id), None);
-            assert_eq!(catalog.cached_endpoints(&saved.model), None);
-        });
+        assert_eq!(account.listing(), None);
+        let catalog = &bureau.holdings().unwrap().catalog;
+        assert_eq!(catalog.cached_endpoints(&saved.model), None);
     }
 
     #[test]

@@ -9,6 +9,7 @@ use super::identity::{Account, AccountId};
 use super::models::{Listed, ModelCatalog, ModelSource, ProviderEndpoint, names};
 use super::unrecorded;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// One background fetch's state, over an account's model list
 /// ([`ModelsState`]) or a model's serving providers ([`EndpointsState`]).
@@ -76,49 +77,43 @@ impl<K, T> Fetches<K, T> {
     }
 }
 
-/// Every available account's model list over a [`ModelCatalog`]: fetch state
-/// seeded from the catalog's caches, completed by a [`Fetches`] pump.
+/// Every available account's model list over a [`ModelCatalog`]: what is
+/// already known, completed by a [`Fetches`] pump.
 pub struct Listing {
     states: BTreeMap<AccountId, ModelsState>,
     fetches: Fetches<AccountId, Vec<Listed>>,
 }
 
 impl Listing {
-    /// Open a listing over `accounts`: a hit on `catalog`'s memo or fresh disk
-    /// entry seeds `Loaded` untouched by the network, a miss seeds `Loading` and
-    /// spawns a fetch through its [`ModelSource`] for [`Self::pump`] to drain.
-    pub fn open<S>(accounts: &[Account], catalog: &mut ModelCatalog<S>) -> Self
+    /// Open a listing over `accounts`: one already listed is `Loaded` untouched
+    /// by the network, any other is `Loading`, fetched on its own thread.
+    pub fn open<S>(accounts: &[Account], catalog: &Arc<ModelCatalog<S>>) -> Self
     where
-        S: ModelSource + Clone + Send + 'static,
+        S: ModelSource + Send + Sync + 'static,
     {
         let mut states = BTreeMap::new();
         let fetches = Fetches::new();
         for account in accounts {
-            if let Some(models) = catalog.cached(&account.id) {
-                states.insert(account.id.clone(), ModelsState::Loaded(models));
+            if let Some(listed) = account.listing() {
+                states.insert(account.id.clone(), ModelsState::Loaded(names(&listed)));
             } else {
                 states.insert(account.id.clone(), ModelsState::Loading);
-                let (source, account) = (catalog.source().clone(), account.clone());
+                let (catalog, account) = (Arc::clone(catalog), account.clone());
                 fetches.spawn(account.id.clone(), move || {
-                    source.list(&account, &unrecorded())
+                    catalog.listing(&account, &unrecorded())
                 });
             }
         }
         Self { states, fetches }
     }
 
-    /// Fold every landed fetch into this listing, each success into `catalog`
-    /// too, and return the accounts whose state changed. Folding on the
-    /// caller's thread is what keeps the catalog's disk write serial.
-    pub fn pump<S: ModelSource>(&mut self, catalog: &mut ModelCatalog<S>) -> Vec<AccountId> {
+    /// Fold every landed fetch into this listing and return the accounts whose
+    /// state changed.
+    pub fn pump(&mut self) -> Vec<AccountId> {
         let mut changed = Vec::new();
         for (account, result) in self.fetches.landed() {
             let state = match result {
-                Ok(listed) => {
-                    let models = names(&listed);
-                    catalog.record(&account, listed);
-                    ModelsState::Loaded(models)
-                }
+                Ok(listed) => ModelsState::Loaded(names(&listed)),
                 Err(reason) => ModelsState::Failed(reason),
             };
             self.states.insert(account.clone(), state);
@@ -128,9 +123,6 @@ impl Listing {
     }
 
     /// Block until every fetch [`Self::open`] spawned has reported back.
-    /// Catalog-free by design: a caller holding the catalog behind a lock
-    /// (synod's `refresh_menu`) folds the successes in afterward through
-    /// [`ModelCatalog::record`], never holding it across the network.
     pub fn settle(self) -> Vec<(AccountId, Result<Vec<Listed>, String>)> {
         self.fetches.settle()
     }
@@ -156,16 +148,15 @@ mod tests {
     use super::*;
     use crate::provider::Admission;
 
-    /// Lists what only `anthropic` may be asked for.
-    #[derive(Clone)]
+    /// Lists for `deepseek` and `anthropic`, and refuses any other.
     struct Anthropic;
 
     impl ModelSource for Anthropic {
         fn list(&self, account: &Account, _: &Admission) -> Result<Vec<Listed>, String> {
-            if account == &Account::built_in("anthropic") {
-                Ok(vec![Listed::bare("fetched")])
-            } else {
-                Err("no resolved credential".into())
+            match account.id.as_str() {
+                "deepseek" => Ok(vec![Listed::bare("cached")]),
+                "anthropic" => Ok(vec![Listed::bare("fetched")]),
+                _ => Err("network down".into()),
             }
         }
 
@@ -181,34 +172,40 @@ mod tests {
 
     #[test]
     fn a_listing_seeds_from_the_catalogue_and_fetches_only_the_misses() {
-        let accounts = ["deepseek", "anthropic", "openai"].map(Account::built_in);
+        let keyed = || {
+            ["deepseek", "anthropic", "openai"].map(|name| {
+                let account = Account::built_in(name);
+                account.save("sk-test".into());
+                account
+            })
+        };
+        let accounts = keyed();
         let [cached, missed, refused] = accounts.each_ref().map(|account| account.id.clone());
-        let mut catalog = ModelCatalog::memo_only(Anthropic);
-        catalog.record(&cached, vec![Listed::bare("cached")]);
-        let mut listing = Listing::open(&accounts, &mut catalog);
+        let catalog = Arc::new(ModelCatalog::memo_only(Anthropic));
+        catalog.listing(&accounts[0], &unrecorded()).unwrap();
+        let mut listing = Listing::open(&accounts, &catalog);
         let loaded = |listing: &Listing, id, model: &str| matches!(listing.state(id), Some(ModelsState::Loaded(models)) if models == &[model]);
         assert!(loaded(&listing, &cached, "cached"));
         assert!(matches!(listing.state(&missed), Some(ModelsState::Loading)));
 
         let within = std::time::Duration::from_secs(5);
         ral_core::test_helper::eventually(within, || {
-            listing.pump(&mut catalog);
+            listing.pump();
             (!listing.is_loading()).then_some(())
         })
         .expect("every fetch lands");
         assert!(loaded(&listing, &missed, "fetched"));
-        assert_eq!(catalog.cached(&missed), Some(vec!["fetched".into()]));
+        assert_eq!(accounts[1].listing(), Some(vec![Listed::bare("fetched")]));
         assert!(matches!(
             listing.state(&refused),
             Some(ModelsState::Failed(_))
         ));
-        assert_eq!(catalog.cached(&refused), None);
+        assert_eq!(accounts[2].listing(), None);
 
-        let mut catalog = ModelCatalog::memo_only(Anthropic);
-        let settled = Listing::open(&accounts, &mut catalog).settle();
+        let settled = Listing::open(&keyed(), &catalog).settle();
         assert_eq!(settled.len(), 3);
         assert!(settled.contains(&(missed, Ok(vec![Listed::bare("fetched")]))));
-        assert!(settled.contains(&(refused, Err("no resolved credential".into()))));
+        assert!(settled.contains(&(refused, Err("network down".into()))));
     }
 
     #[test]

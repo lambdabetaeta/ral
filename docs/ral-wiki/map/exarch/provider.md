@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 6bfaadb12
+generated_at_commit: 115c59cab
 generated_at_date: 2026-12-23
 covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.rs]
 ---
@@ -25,7 +25,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 
 ## Catalogs and selection
 
-- `models.rs`: `ModelCatalog` (memoised, disk-cached listings), `LiveSource`, `Listed`, `ProviderEndpoint` (an endpoint without a tag is no upstream, and is not listed), `list_login`, `plan_models`, `listing_of`; `models/native.rs`: one `Native` row each for Anthropic, Gemini and the OpenAI shape every other service answers, with `Native::of` the only adapter pick.
+- `models.rs`: `Account::listing` and `ModelCatalog::{listing, endpoints}` (as known, else fetched and kept; the disk cache), `LiveSource`, `Listed`, `ProviderEndpoint` (an endpoint without a tag is no upstream, and is not listed), `list_login`, `plan_models`; `models/native.rs`: one `Native` row each for Anthropic, Gemini and the OpenAI shape every other service answers, with `Native::of` the only adapter pick.
 - `listing.rs`: `FetchState`, `Fetches` and `Listing`, the picker-side background fetching shared by the TUI and the desktop window.
 - `state.rs`: `State` (account, model, via; tuning never persisted), `Opening` (`Named`, `Restored`, `Choose`), `named`.
 - `roles.rs`: `Roles`, models bound to names by `--role` for spawned agents, minted once at launch through `Bureau::build`.
@@ -35,7 +35,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 ## Allowances and cost
 
 - `allowance.rs`: `Allowance`, `Scope`, `Consumption`, `read` (a meter under a credential), `Survey`; `allowance/meters/`: `codex.rs` and `openrouter.rs`, one module per `Meter` variant.
-- `rations.rs`: `Standing`, what a service has said to one credential, and `Credential::{check, meter, settle, reading, climb, land, answer}` over it.
+- `rations.rs`: `Standing`, what a service has said to one credential, its listing included, and `Credential::{check, meter, settle, reading, climb, land, answer}` over it.
 - `pricing.rs`: the OpenRouter catalog fetched once per process, `ModelPricing::dollars`, `ModelCaps`, and the native DeepSeek rate table.
 - `usage.rs`: `Usage` (with `unreported`, `unpriced`, `measured_input`, `exact_dollars`), `UsageParts` and `humanize_tokens`, the one token formatter.
 
@@ -50,4 +50,4 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 
 ## See also
 
-[[design/providers|providers]], [[internals/provider-fault-recovery|provider-fault-recovery]], [[invariants/one-provider-request-per-attempt|one-provider-request-per-attempt]], [[decisions/260625_shared-transport|shared-transport]], [[map/exarch/agent|agent]], [[map/exarch/policy|policy]], [[map/synod|synod]].
+[[design/providers|providers]], [[internals/provider-fault-recovery|provider-fault-recovery]], [[invariants/one-provider-request-per-attempt|one-provider-request-per-attempt]], [[invariants/what-is-learnt-under-a-credential-goes-with-it|what-is-learnt-under-a-credential-goes-with-it]], [[decisions/260625_shared-transport|shared-transport]], [[map/exarch/agent|agent]], [[map/exarch/policy|policy]], [[map/synod|synod]].

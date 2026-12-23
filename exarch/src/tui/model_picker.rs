@@ -7,6 +7,7 @@
 //! [`state::State`]. [`super::login`] mirrors the split.
 
 use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crossterm::event::{Event as CtEvent, KeyEventKind, poll as ct_poll, read as ct_read};
@@ -14,7 +15,7 @@ use crossterm::event::{Event as CtEvent, KeyEventKind, poll as ct_poll, read as 
 use crate::port::Command;
 use crate::provider::identity::Account;
 use crate::provider::listing::{Fetches, Listing};
-use crate::provider::models::{ModelSource, ProviderEndpoint};
+use crate::provider::models::ProviderEndpoint;
 use crate::provider::{Bureau, Pick, Tuning, pricing, state, unrecorded};
 use crate::record::{AgentId, Commit, Record};
 
@@ -34,60 +35,45 @@ pub(super) struct PickerSession {
 
 impl PickerSession {
     /// Fold landed fetches into the picker and start the one it needs next.
-    ///
-    /// The catalog is taken per fold rather than held across polls: the
-    /// listing's own fetches run on their own threads, so no frame holds a
-    /// bureau lock while one of them is out.
     pub(super) fn poll(&mut self, bureau: &Bureau) {
         // The picker's copy is for render; `listing` stays authoritative.
-        let woken = bureau
-            .with_catalog(|catalog| self.listing.pump(catalog))
-            .unwrap_or_default();
-        for id in woken {
+        for id in self.listing.pump() {
             if let Some(state) = self.listing.state(&id) {
                 self.picker.set_models(&id, state.clone());
             }
         }
         for (model, result) in self.endpoints.landed() {
             let state = match result {
-                Ok(list) => {
-                    let _ = bureau
-                        .with_catalog(|catalog| catalog.record_endpoints(&model, list.clone()));
-                    picker::EndpointsState::Loaded(list)
-                }
+                Ok(list) => picker::EndpointsState::Loaded(list),
                 Err(reason) => picker::EndpointsState::Failed(reason),
             };
             self.picker.set_endpoints(&model, state);
         }
         // Seeding the state is also the dedup: the next poll no longer reports
         // this model as needing a fetch.
-        if let Some((account, model)) = self.picker.model_needing_endpoints() {
-            let cached = bureau
-                .with_catalog(|catalog| catalog.cached_endpoints(&model))
-                .flatten();
-            if let Some(list) = cached {
+        if let Some((account, model)) = self.picker.model_needing_endpoints()
+            && let Some(holdings) = bureau.holdings()
+        {
+            if let Some(list) = holdings.catalog.cached_endpoints(&model) {
                 self.picker
                     .set_endpoints(&model, picker::EndpointsState::Loaded(list));
             } else {
                 self.picker
                     .set_endpoints(&model, picker::EndpointsState::Loading);
-                // The seam is cloned out and the fetch runs on its own thread,
-                // so the catalog is free again before the network is touched.
-                if let Some(source) = bureau.with_catalog(|catalog| *catalog.source()) {
-                    self.endpoints.spawn(model.clone(), move || {
-                        source.endpoints(&account, &model, &unrecorded())
-                    });
-                }
+                let (catalog, wanted) = (Arc::clone(&holdings.catalog), model.clone());
+                self.endpoints.spawn(model, move || {
+                    catalog.endpoints(&account, &wanted, &unrecorded())
+                });
             }
         }
     }
 }
 
-/// A picker over `accounts` opened on `tuning`, seeded from whatever the
-/// catalog already holds, with the listing that fetches the rest. `None` when
+/// A picker over `accounts` opened on `tuning`, seeded from whatever is already
+/// listed, with the listing that fetches the rest. `None` when
 /// the bureau is scripted and has no catalog to list from.
 fn open(bureau: &Bureau, accounts: Vec<Account>, tuning: &Tuning) -> Option<PickerSession> {
-    let listing = bureau.with_catalog(|catalog| Listing::open(&accounts, catalog))?;
+    let listing = Listing::open(&accounts, &bureau.holdings()?.catalog);
     let mut picker = Picker::new(accounts, tuning, pricing::caps_or_default);
     for (id, state) in listing.states() {
         picker.set_models(id, state.clone());

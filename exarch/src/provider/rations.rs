@@ -1,11 +1,14 @@
 //! What a service has said to one credential, shared by every agent and
-//! frontend in the process: the last reading of its meter, and the instants
-//! refusals said it is held until — every model for a spent allowance, one for
-//! a rate. Fed on the one road every request travels, `Provider::complete`;
-//! read by the ration gauge and by `/limits`.
+//! frontend in the process: its listing
+//! ([`ModelCatalog`](super::models::ModelCatalog)), the last reading of its
+//! meter, and the instants refusals said it is held until — every model for a
+//! spent allowance, one for a rate. Those last two are fed on the one road every
+//! request travels, `Provider::complete`; read by the ration gauge and by
+//! `/limits`.
 
 use super::allowance::{Allowance, Scope};
 use super::credential::Credential;
+use super::models::CacheEntry;
 use super::retry::Recovery;
 use super::{Limit, Meter, ProviderError, Refusal};
 use crate::latch::Latch;
@@ -18,6 +21,8 @@ const INTERVAL: Duration = Duration::from_mins(2);
 
 #[derive(Debug, Default)]
 pub(super) struct Standing {
+    /// What the service last listed.
+    pub(super) listing: Option<CacheEntry>,
     /// The last reading, whole; empty until one lands.
     reading: Vec<Allowance>,
     /// When the last read was spawned.
@@ -139,7 +144,7 @@ impl Credential {
     }
 
     /// `f` on what has been said, locked for exactly that call.
-    fn standing<R>(&self, f: impl FnOnce(&mut Standing) -> R) -> R {
+    pub(super) fn standing<R>(&self, f: impl FnOnce(&mut Standing) -> R) -> R {
         f(&mut self.standing.lock_ignore_poison())
     }
 }

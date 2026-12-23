@@ -17,7 +17,7 @@ use crate::wire::{
     TenureDto,
 };
 use exarch::port::Port;
-use exarch::provider::{self, Holdings, Selected, oauth};
+use exarch::provider::{self, Selected, oauth};
 use exarch::record::{AgentId, PostId};
 use ral_core::sync::LockExt;
 use tauri::{AppHandle, Emitter as _, Manager, State};
@@ -234,8 +234,7 @@ pub(crate) fn list_models(
     accounts: State<'_, Accounts>,
 ) -> Result<ModelMenu, String> {
     let holdings = accounts.resolved()?;
-    let Holdings { store, catalog, .. } = holdings;
-    let instant = crate::assistant::menu::menu(store, catalog);
+    let instant = crate::assistant::menu::menu(&holdings.store);
     super::accounts::refresh_menu_async(&app, holdings.clone());
     Ok(instant)
 }
