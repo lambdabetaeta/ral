@@ -223,15 +223,6 @@ impl ManagedRun {
         } else {
             target
         };
-        if spelled_parent(dir)
-            .and_then(file_name)
-            .is_some_and(|name| name == "sessions")
-        {
-            return Err(format!(
-                "{} is a legacy per-agent session path; this command takes <run> or <run>/{RECORD}",
-                shown(target)
-            ));
-        }
         for &app in APPS {
             let Some(state) =
                 OwnDir::xdg_existing(app.name(), XdgKind::State).map_err(|e| e.to_string())?

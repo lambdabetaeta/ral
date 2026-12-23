@@ -164,6 +164,10 @@ pub(in crate::path) enum Silent {
     /// takes: the program's own rotation and quarantine, so it raises no card.
     #[cfg(unix)]
     WalkRename,
+    /// Renames an entry of a held directory within it, to a name none may hold
+    /// yet: a publication or the program's own rotation, whose caller cards it.
+    #[cfg(unix)]
+    RenameVacant,
     /// Reopens a held directory for reading, which an `O_PATH` or `O_SEARCH`
     /// descriptor cannot do: for a listing and a flush, relative to the
     /// directory itself.

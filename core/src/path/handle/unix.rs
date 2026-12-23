@@ -265,12 +265,15 @@ pub(super) fn rename(
 
 /// `renameat2` on Linux, `renameatx_np` on macOS; never falls back to replacement.
 fn rename_vacant(dir: &File, from: &EntryName, to: &EntryName) -> io::Result<()> {
-    Ok(rustix::fs::renameat_with(
-        dir,
-        from.as_os_str(),
-        dir,
-        to.as_os_str(),
-        RenameFlags::NOREPLACE,
+    Ok(site!(
+        Silent::RenameVacant,
+        rustix::fs::renameat_with(
+            dir,
+            from.as_os_str(),
+            dir,
+            to.as_os_str(),
+            RenameFlags::NOREPLACE,
+        )
     )?)
 }
 

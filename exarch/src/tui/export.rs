@@ -13,7 +13,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 struct Plain<'a> {
-    out: &'a mut dyn Write,
+    out: &'a mut Vec<u8>,
     prev_blank: bool,
 }
 
@@ -35,8 +35,9 @@ impl Plain<'_> {
     }
 }
 
-fn export(snapshot: &Snapshot, out: &mut dyn Write) -> io::Result<()> {
-    let mut out = io::BufWriter::new(out);
+/// Whole before it is written: a refused view must not leave a destination behind.
+fn rendered(snapshot: &Snapshot) -> io::Result<Vec<u8>> {
+    let mut out = Vec::new();
     let mut render = Plain {
         out: &mut out,
         prev_blank: true,
@@ -51,14 +52,15 @@ fn export(snapshot: &Snapshot, out: &mut dyn Write) -> io::Result<()> {
     for block in mirror.fold.blocks() {
         render.block(block, mirror.agent)?;
     }
-    out.flush()
+    Ok(out)
 }
 
 pub(super) fn export_to(snapshot: &Snapshot, dest: &Path) -> io::Result<()> {
-    export(
-        snapshot,
-        &mut site!(Silent::ExportDestination, create_named(dest))?,
-    )
+    write_new(dest, &rendered(snapshot)?)
+}
+
+fn write_new(dest: &Path, text: &[u8]) -> io::Result<()> {
+    site!(Silent::ExportDestination, create_named(dest))?.write_all(text)
 }
 
 /// Export the scanner's valid prefix. The caller holds the inactive run's lock.
@@ -83,9 +85,7 @@ fn export_validated(
         (id, node.lineage, name)
     });
     let id = select_agent(agent, heads)?;
-    // A refused view must not leave a destination behind.
-    let mut rendered = Vec::new();
-    export(&tree.snapshot(id)?, &mut rendered)?;
+    let rendered = rendered(&tree.snapshot(id)?)?;
     #[cfg(test)]
     BEFORE_EXPORT_SYNC.with(|before| before.take().map_or(Ok(()), |before| before()))?;
     tree.file.sync_all().map_err(|error| {
@@ -99,7 +99,7 @@ fn export_validated(
     held.state.sync()?;
     drop(tree);
     match dest {
-        Some(path) => site!(Silent::ExportDestination, create_named(path))?.write_all(&rendered),
+        Some(path) => write_new(path, &rendered),
         None => io::stdout().lock().write_all(&rendered),
     }
 }

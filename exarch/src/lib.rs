@@ -721,7 +721,7 @@ enum RunDeclined {
 impl std::fmt::Display for RunDeclined {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Unpublished => "the run never published a record",
+            Self::Unpublished => "the run has not published a record",
             Self::Held => "another exarch holds this run's lock",
             Self::NonResumable => {
                 "this run was not founded as resumable (only local runs with tools can resume)"
@@ -760,22 +760,17 @@ fn resumable(run: &OwnDir) -> Result<ScanSelection, String> {
 }
 
 fn locked_scan(run: &OwnDir) -> Result<ScanSelection, String> {
+    // First, so that no scan takes the lock from a run being founded.
+    if run.try_stat(record::RECORD)?.is_none() {
+        return Ok(Err(RunDeclined::Unpublished));
+    }
     let lock = match app::RunLock::try_existing(run) {
         Ok(lock) => lock,
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
             return Ok(Err(RunDeclined::Held));
         }
-        Err(error)
-            if error.kind() == io::ErrorKind::NotFound
-                && run.try_stat(record::RECORD)?.is_none() =>
-        {
-            return Ok(Err(RunDeclined::Unpublished));
-        }
         Err(error) => return Err(format!("could not lock {run}: {error}")),
     };
-    if run.try_stat(record::RECORD)?.is_none() {
-        return Ok(Err(RunDeclined::Unpublished));
-    }
     let file = run.open_update(record::RECORD).map_err(|e| e.to_string())?;
     let tree = recover::scan(file, run)
         .map_err(|e| format!("could not validate {run}/{}: {e}", record::RECORD))?;
@@ -1059,7 +1054,7 @@ mod tests {
                 for (run, message) in [
                     (&closed, "no open human root"),
                     (&nonresumable, "not founded as resumable"),
-                    (&unpublished, "never published"),
+                    (&unpublished, "not published"),
                     (&held, "holds this run's lock"),
                 ] {
                     let before = run

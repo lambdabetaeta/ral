@@ -130,14 +130,13 @@ fn inactive_export_never_creates_a_lock_or_destination_on_refusal() {
     assert!(held.run.stat("run.lock").is_none());
     assert!(!dest.exists());
     let lock = RunLock::try_acquire(&held.run).unwrap();
+    let founding = export_held(&held, None, Some(&dest)).unwrap_err();
+    assert!(founding.contains("not published"), "{founding}");
+    assert!(held.run.stat(RECORD).is_none());
+    held.run.make_dir(RECORD).unwrap();
     let locked = export_held(&held, None, Some(&dest)).unwrap_err();
     assert!(locked.contains("lock"), "{locked}");
     drop(lock);
-    RunLock::try_existing(&held.run).unwrap();
-    assert!(export_held(&held, None, Some(&dest)).is_err());
-    assert!(held.run.stat(RECORD).is_none());
-    assert!(!dest.exists());
-    held.run.make_dir(RECORD).unwrap();
     assert!(export_held(&held, None, Some(&dest)).is_err());
     assert!(!dest.exists());
 }
@@ -205,13 +204,16 @@ fn live_snapshot_certifies_what_it_reads_and_excludes_later_rows() {
             text: "not in snapshot\n".into(),
         })
         .unwrap();
-    let mut out = Vec::new();
-    export(&snapshot, &mut out).unwrap();
-    let text = String::from_utf8(out).unwrap();
+    let text = String::from_utf8(rendered(&snapshot).unwrap()).unwrap();
     assert!(text.contains("first") && !text.contains("not in snapshot"));
-    let mut out = Vec::new();
-    export(&reader.snapshot().unwrap(), &mut out).unwrap();
+    let out = rendered(&reader.snapshot().unwrap()).unwrap();
     assert!(String::from_utf8(out).unwrap().contains("not in snapshot"));
+
+    let mut record = agent.run_dir().open_update(RECORD).unwrap();
+    record.write_all(b"damage").unwrap();
+    let dest = agent.run_dir().path().join("export.txt");
+    assert!(export_to(&snapshot, &dest).is_err());
+    assert!(!dest.exists(), "the name stays free for the next try");
 }
 
 #[test]

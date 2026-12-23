@@ -191,6 +191,7 @@ disallowed-methods = [
     { path = "rustix::fs::accessat", reason = "A raw wrapper the walk is made of: route it through crate::path::walk, where Shell::locate judges the object the handle then opens." },
     { path = "rustix::fs::readlinkat", reason = "A raw wrapper the walk is made of: route it through crate::path::walk, where Shell::locate judges the object the handle then opens." },
     { path = "rustix::fs::renameat", reason = "A raw wrapper the walk is made of: route it through crate::path::walk, where Shell::locate judges the object the handle then opens." },
+    { path = "rustix::fs::renameat_with", reason = "A raw wrapper the walk is made of: route it through crate::path::walk, where Shell::locate judges the object the handle then opens." },
     { path = "rustix::fs::unlinkat", reason = "A raw wrapper the walk is made of: route it through crate::path::walk, where Shell::locate judges the object the handle then opens." },
     { path = "rustix::fs::mkdirat", reason = "A raw wrapper the walk is made of: route it through crate::path::walk, where Shell::locate judges the object the handle then opens." },
     { path = "libc::syscall", allow-invalid = true, reason = "A raw syscall bypasses the authority gates; kernel confinement requires a documented typed site for each operation." },

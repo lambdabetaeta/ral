@@ -418,7 +418,6 @@ impl Headless<'_> {
 
     /// One fold block, projected onto stderr as a rendering chosen fresh
     /// each time from the block kinds this frontend's own memo holds.
-    #[allow(clippy::match_same_arms)]
     ///
     /// A burst or a run of changes reads as its last member, the one the step
     /// added.

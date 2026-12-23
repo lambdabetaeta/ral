@@ -582,16 +582,17 @@ fn start_failed(factory: &MachineFactory, why: &std::io::Error) -> String {
     loop {
         if let Some(lost) = error.downcast_ref::<EngineLost>() {
             factory.capture_once(lost);
-            break;
+            return why.to_string();
         }
         let next = error
             .downcast_ref::<std::io::Error>()
             .and_then(|io| io.get_ref().map(|source| source as &dyn std::error::Error))
             .or_else(|| error.source());
-        let Some(source) = next else { break };
+        let Some(source) = next else {
+            return format!("the assistant could not be set up: {why}");
+        };
         error = source;
     }
-    format!("the assistant could not be set up: {why}")
 }
 
 const FILE: &str = "engine.log";
