@@ -197,12 +197,13 @@ let exarch-tasks = { |cmd|
 
 ## Pin a session goal so the periodic nudge reminder keeps it visible: a
 ## single plain-text card under the "goal" register key, replaced by a later
-## `set` and idempotent to `clear` with nothing pinned.  Both arms answer Unit.
+## `set` and idempotent to `clear` with nothing pinned.  Both arms return unit,
+## since `exarch-pins` has no result type of its own to give them.
 
 let exarch-goal = { |cmd|
   case $cmd [
     `set:   { |text| exarch-pins `set [key: "goal", body: `card [`text [spans: [[role: "strong", text: "goal"]]],
-                                                                  `text [spans: [[role: "", text: $text]]]]] },
-    `clear: { |_|    exarch-pins `clear "goal" },
+                                                                  `text [spans: [[role: "", text: $text]]]]]; return unit },
+    `clear: { |_|    exarch-pins `clear "goal"; return unit },
   ]
 }

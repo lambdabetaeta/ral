@@ -211,6 +211,17 @@ fn the_task_kit_keeps_every_field_until_it_is_cleared() {
 }
 
 #[test]
+fn the_goal_is_a_pin_until_it_is_cleared() {
+    let (_feed, mut session) = trunk();
+    ok(&mut session, "exarch-goal `set 'ship it'");
+    let read = ok(&mut session, "exarch-pins `read 'goal'");
+    assert_shows(&read, &["`some", "ship it"]);
+    ok(&mut session, "exarch-goal `clear");
+    let read = ok(&mut session, "exarch-pins `read 'goal'");
+    assert_shows(&read, &["`none"]);
+}
+
+#[test]
 fn a_foreign_card_under_tasks_fails_the_kit_didactically() {
     let (_feed, mut session) = trunk();
     ok(

@@ -147,6 +147,20 @@ fn a_booted_exarch_shell_has_a_scheme_for_every_session_binding() {
     }
 }
 
+/// A type left open by the unit that binds a name fails every later unit that uses it.
+#[test]
+fn a_later_unit_can_use_every_session_binding() {
+    let engine = fresh();
+    let names = engine
+        .completion_names()
+        .expect("an identity engine answers");
+    let uses = names
+        .bindings
+        .iter()
+        .map(|name| format!("let f = ${name}\n"));
+    ok(&engine, &uses.collect::<String>());
+}
+
 /// The helpers are plain locals, which could shadow the table their docs live in.
 #[test]
 fn explain_answers_every_agent_helper_with_its_doc() {
