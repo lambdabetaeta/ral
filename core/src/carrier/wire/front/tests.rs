@@ -358,7 +358,8 @@ fn a_dispatch_stopped_before_the_silence_ends_is_never_sent() {
         ));
     });
     drop(transport);
-    let frames = std::iter::from_fn(|| peer.read_frame().unwrap());
+    // The drop may cut a ping short, but no dispatch: the run is over.
+    let frames = std::iter::from_fn(|| peer.read_frame().ok().flatten());
     let sent: Vec<_> = frames.filter(|f| !matches!(f, Frame::Ping(_))).collect();
     assert!(matches!(&sent[..], [Frame::Attach(_)]), "{sent:?}");
 }
