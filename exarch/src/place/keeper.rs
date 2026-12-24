@@ -10,11 +10,11 @@ use crate::site::{Silent, site};
 use guest_abi::layout::ENGINE_FD;
 use ral_core::authority::policy::GrantStack;
 use ral_core::engine::EngineDefinition;
-use ral_core::process::{Disposition, cloexec_socketpair, forward_ambient, install};
+use ral_core::process::{Disposition, cloexec_socketpair, forward_ambient, install, seal};
 use rustix::io::Errno;
 use rustix::process::{
-    DumpableBehavior, Flock, FlockType, Pid, PidfdFlags, Signal, WaitOptions, fcntl_getlk, getpid,
-    pidfd_open, pidfd_send_signal, set_child_subreaper, set_dumpable_behavior, setsid, wait,
+    Flock, FlockType, Pid, PidfdFlags, Signal, WaitOptions, fcntl_getlk, getpid, pidfd_open,
+    pidfd_send_signal, set_child_subreaper, setsid, wait,
 };
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -37,8 +37,8 @@ const TICK: Duration = Duration::from_millis(20);
 /// `exarch place run`: keep the engine `id` of `run`, under the ceiling in `restrict`.
 pub(crate) fn run(run: &Token, id: &Token, restrict: &[PathBuf]) -> Result<(), String> {
     // Nobody else of this user may read the secret out of this process.
-    set_dumpable_behavior(DumpableBehavior::NotDumpable)
-        .and_then(|()| set_child_subreaper(Some(getpid())))
+    seal();
+    set_child_subreaper(Some(getpid()))
         .map_err(|e| format!("this kernel lets no process keep an engine: {e}"))?;
     let inherited = |fd: rustix::fd::BorrowedFd<'_>| {
         (fd.try_clone_to_owned().map(File::from)).map_err(|e| format!("the link: {e}"))

@@ -192,7 +192,8 @@ impl Denies<FsAllow> for GrantPath<Excluded> {
 
 /// Host system reads and boot-image protection, outside the grant stack.
 ///
-/// The image a bundled tool reads and pinned objects no write may alter.
+/// The image a bundled tool reads, pinned objects no write may alter, and
+/// whether a jail confines every command, whatever the stack says.
 /// Constructed once per runtime; never carried by a grant or over the wire.
 /// Grant construction resolves the system reads; `authority.rs` attaches sandbox boot pins.
 #[derive(Clone, Debug, Default)]
@@ -200,6 +201,7 @@ pub struct Baseline {
     reads: Vec<FsAllow>,
     image: Option<&'static Trace>,
     protected: Vec<(ObjectId, crate::fact::PinnedBinary)>,
+    jailed: bool,
 }
 
 impl FromIterator<FsAllow> for Baseline {
@@ -220,6 +222,10 @@ impl Baseline {
         self.image = image;
         self.protected = protected;
         self
+    }
+
+    pub(crate) fn with_jail(self, jailed: bool) -> Self {
+        Self { jailed, ..self }
     }
 
     pub(crate) fn image(&self) -> Option<&Trace> {
@@ -339,6 +345,9 @@ impl ReadRegion {
 pub enum Refused {
     Guarded(crate::fact::PinnedBinary),
     Withheld(Withheld<GrantPath<Excluded>>),
+    /// A process's memory, where commands are confined: ral's own holds what
+    /// confines them.
+    Memory,
 }
 
 /// Why a [`GrantStack::locate`] gave no handle: the walk failed, or the stack
@@ -393,13 +402,17 @@ impl GrantStack {
     }
 
     /// Judge `h` for `O`: [`refusal_fs`](Self::refusal_fs), then, admitted,
-    /// the handle vouched for.  One of the two places the stack's evidence
-    /// becomes authority, with [`ReadRegion::judge`].
+    /// the handle vouched for, unless it is a process's memory and commands are
+    /// confined.  One of the two places the stack's evidence becomes authority,
+    /// with [`ReadRegion::judge`], whose handles are never lent to a command.
     ///
     /// # Errors
-    /// [`Refused`], the veto's or the stack's.
+    /// [`Refused`].
     pub fn judge<O: Op, H: Handle>(&self, baseline: &Baseline, h: H) -> Result<H::As<O>, Refused> {
         self.refusal_fs(baseline, O::FS, h.trace())?;
+        if (baseline.jailed || self.is_restrictive()) && h.is_process_memory() {
+            return Err(Refused::Memory);
+        }
         Ok(h.judged(Verdict(PhantomData)))
     }
 

@@ -68,6 +68,20 @@ fn a_write_onto_a_pinned_binary_is_guarded_before_any_grant_is_consulted() {
     }
 }
 
+/// A jail confines commands without a grant.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_jailed_engine_opens_no_process_memory_even_without_a_grant() {
+    use crate::path::Reading;
+    for jailed in [false, true] {
+        let baseline = Baseline::default().with_jail(jailed);
+        let judged = |path: &str| GrantStack::root().judge::<Reading, _>(&baseline, located(path));
+        let memory = judged("/proc/self/mem");
+        assert_eq!(matches!(memory, Err(Refused::Memory)), jailed);
+        assert!(judged("/proc/self/status").is_ok());
+    }
+}
+
 mod exec_words {
     use super::*;
 

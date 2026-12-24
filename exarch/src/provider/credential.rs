@@ -281,14 +281,14 @@ impl CredentialStore {
     /// Sweep every built-in and declared service's key variable, then scrub
     /// every one that was *present* — the malformed one too, since a value
     /// with a pasted newline is still a live secret for a child to inherit.
-    /// The process is sealed first (`seal`), and each variable erased (`erase`).
+    /// The process is sealed first (`ral_core::process::seal`), and each variable erased (`erase`).
     /// Signed-in accounts are folded in from the token store; a store that
     /// cannot be read warns on stderr and offers no logins.
     ///
     /// SAFETY: call this while the process is still single-threaded (before any
     /// session worker thread exists), so the env scrub races nothing.
     pub fn resolve_and_scrub(declared: Vec<Service>) -> Self {
-        seal();
+        ral_core::process::seal();
         let accounts: Vec<Account> = identity::built_in_services()
             .into_iter()
             .filter(|service| !matches!(service.auth, Auth::OAuth(_)))
@@ -421,19 +421,6 @@ impl CredentialStore {
         self.accounts.insert(pos, account);
     }
 }
-
-/// Make this process non-dumpable, so its `/proc/<pid>/{environ,mem,maps}`
-/// belong to root and no same-uid process, itself included, can read the keys
-/// it holds. `execve` restores dumpability, so children are unaffected.
-#[cfg(target_os = "linux")]
-fn seal() {
-    // SAFETY: changes only this process's dumpable flag.
-    let rc = unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) };
-    debug_assert_eq!(rc, 0, "PR_SET_DUMPABLE is infallible with valid arguments");
-}
-
-#[cfg(not(target_os = "linux"))]
-fn seal() {}
 
 /// Unset `var`, overwriting its value first: `unsetenv` drops only libc's
 /// pointer, while `/proc/<pid>/environ` (Linux) and `KERN_PROCARGS2` (macOS)

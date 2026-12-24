@@ -1903,6 +1903,8 @@ A `deny` may name a path that does not exist yet. ral's own check refuses reads 
 
 No grant admits a write onto a binary that the sandbox pinned at startup (§28.2).
 
+On Linux, under grants that restrict (§28.1) and always in a guest, ral opens no process's memory, to read or to write: procfs's `mem` is refused by whatever path or link it is reached. ral's own memory holds what confines a command.
+
 ### 12.5 `net` and `gpu`
 
 `net` takes the one value `` `offline `` and `gpu` the one value `` `withheld ``:

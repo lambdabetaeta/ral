@@ -251,6 +251,7 @@ pub fn run_engine(
     house: &GrantStack,
     patience: Duration,
 ) -> ! {
+    crate::process::seal();
     // SAFETY: fd 3 is the socket inherited from the front-end
     let stream = unsafe { UnixStream::from_raw_fd(guest_abi::layout::ENGINE_FD) };
     // fd 3 survived exec into the engine. Set CLOEXEC before spawning any commands.

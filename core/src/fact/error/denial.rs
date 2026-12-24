@@ -97,6 +97,9 @@ fn unreached(requested: &str, op: FsOp, cause: &FsRefusal) -> String {
         FsRefusal::Pinned(binary) => format!(
             "fs {op} refused: {requested:?} is the {binary} binary ral pinned at startup, which confines every command run under a grant"
         ),
+        FsRefusal::ProcessMemory => format!(
+            "fs {op} refused: {requested:?} is a process's memory, which ral does not open where commands are confined"
+        ),
     }
 }
 
@@ -125,6 +128,7 @@ pub enum SingleOrNested {
 pub enum FsRefusal {
     Withheld(Withholding<String>),
     Pinned(PinnedBinary),
+    ProcessMemory,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Datum)]
@@ -184,6 +188,14 @@ impl Denial {
             requested,
             op: FsOp::Write,
             cause: FsRefusal::Pinned(binary),
+        }
+    }
+
+    pub(crate) fn process_memory(requested: String, op: FsOp) -> Self {
+        Self::Fs {
+            requested,
+            op,
+            cause: FsRefusal::ProcessMemory,
         }
     }
 
@@ -249,7 +261,8 @@ impl Denial {
                     FsRefusal::Pinned(binary) => {
                         fields.insert("pinned".into(), <&str>::from(*binary).to_owned());
                     }
-                    FsRefusal::Withheld(Withholding::MissingAllowance(_)) => {}
+                    FsRefusal::Withheld(Withholding::MissingAllowance(_))
+                    | FsRefusal::ProcessMemory => {}
                 }
                 (Resource::Fs, fields)
             }
@@ -315,6 +328,7 @@ impl Denial {
                 FsRefusal::Pinned(_) => {
                     "ral never writes into the binary that enforces its grants, whatever the grant allows. Install a new one by replacing the file rather than rewriting it: a rename leaves this session's pinned copy intact"
                 }
+                FsRefusal::ProcessMemory => return Vec::new(),
             },
             Self::Flag { flag, .. } => match flag {
                 Flag::Shell(ShellVerb::Detach) => {

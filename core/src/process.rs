@@ -21,6 +21,7 @@ pub(crate) mod outcome;
 pub(crate) mod reaper;
 #[cfg(unix)]
 pub(crate) mod report;
+mod seal;
 #[cfg(seccomp)]
 pub(crate) mod seccomp;
 pub(crate) mod signal;
@@ -55,6 +56,7 @@ pub(crate) use group::{Group, GroupHandle, LeaderGroup, Membership, Placement};
 #[cfg(unix)]
 pub use limits::ChildLimit;
 pub use limits::ChildLimits;
+pub use seal::seal;
 pub use signal::{clear, escalation_pending};
 pub(crate) use signal::{signal_before_kill, signals_of};
 

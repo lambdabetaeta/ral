@@ -64,6 +64,9 @@ fn says(refused: &Refused, subject: impl Display) -> String {
         Refused::Withheld(Withheld::Excluded { scope, matched_by }) => {
             excluded(subject, format!("{:?}", scope.to_string()), *matched_by)
         }
+        Refused::Memory => format!(
+            "{subject} is a process's memory, which ral does not open where commands are confined"
+        ),
     }
 }
 
@@ -159,6 +162,7 @@ pub(crate) fn fs_denial(
             withholding(why, || layers(grants.fs()), |scope| scope.to_string()),
         ),
         Refused::Guarded(pinned) => Denial::pinned_write(path.shown(), pinned),
+        Refused::Memory => Denial::process_memory(path.shown(), op),
     }
 }
 

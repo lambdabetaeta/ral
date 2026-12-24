@@ -263,6 +263,11 @@ pub trait Handle: private::Sealed + Sized {
 
     fn trace(&self) -> &Trace;
 
+    /// Whether the object is a process's memory: a procfs `mem`.
+    fn is_process_memory(&self) -> bool {
+        false
+    }
+
     /// Applies the authority granted by the filesystem verdict.
     fn judged<O: Op>(self, _: Verdict<O>) -> Self::As<O>;
 }
@@ -279,6 +284,11 @@ impl Handle for Located {
 
     fn trace(&self) -> &Trace {
         &self.trace
+    }
+
+    #[cfg(target_os = "linux")]
+    fn is_process_memory(&self) -> bool {
+        self.entry() == "mem" && self.handle().is_some_and(host::on_procfs)
     }
 
     fn judged<O: Op>(self, verdict: Verdict<O>) -> Located<O> {

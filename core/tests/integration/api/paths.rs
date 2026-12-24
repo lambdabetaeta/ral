@@ -562,6 +562,37 @@ fn a_redirect_through_a_link_spelling_that_folds_to_the_device_writes_the_device
     assert_eq!(std::fs::read(dir.join("p/dev/null")).unwrap(), b"");
 }
 
+/// Under a grant that leaves files alone, no name leads to a process's memory.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_grant_opens_no_process_memory() {
+    use std::os::fd::AsRawFd;
+    let (_tmp, dir) = fixture();
+    std::os::unix::fs::symlink("/proc/self/mem", dir.join("link")).unwrap();
+    let held = std::fs::File::open("/proc/self/mem").unwrap();
+    for name in [
+        "/proc/self/mem".to_owned(),
+        format!("/proc/thread-self/../{}/mem", std::process::id()),
+        format!("/proc/self/fd/{}", held.as_raw_fd()),
+        "link".to_owned(),
+    ] {
+        for body in [
+            format!("/bin/true < '{name}'"),
+            format!("/bin/true >> '{name}'"),
+            format!("is-file '{name}'"),
+        ] {
+            let refused = run_in(&dir, &format!("grant [net: `offline] {{ {body} }}"));
+            let refused = refused.expect_err(&body).to_string();
+            assert!(refused.contains("a process's memory"), "{body}: {refused}");
+            run_in(&dir, &body).expect(&body);
+        }
+    }
+    let status = "grant [net: `offline] { from-string < /proc/self/status }";
+    assert!(shown(&dir, status).starts_with("Name:"));
+    let own = "grant [net: `offline] { to-string mine > mem; to-string ' too' >> mem; from-string < mem }";
+    assert_eq!(shown(&dir, own), "mine too");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_non_utf8_cwd_stays_native_and_its_matches_can_be_relative_text() {

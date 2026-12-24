@@ -9,7 +9,8 @@ use super::{
 use crate::path::site::{Silent, Surface};
 use crate::site::site;
 use rustix::fs::{
-    AtFlags, FileType, Mode, OFlags, RawMode, StatVfsMountFlags, Statx, StatxFlags, StatxTimestamp,
+    AtFlags, FileType, Mode, OFlags, PROC_SUPER_MAGIC, RawMode, StatVfsMountFlags, Statx,
+    StatxFlags, StatxTimestamp,
 };
 use rustix::io::Errno;
 use std::ffi::{OsStr, OsString};
@@ -206,6 +207,11 @@ pub(super) fn derive(
         Surface::Reopen,
         rustix::fs::open(path, oflags(access) | OFlags::CLOEXEC, Mode::empty())
     )?))
+}
+
+/// Whether the held object is on procfs, wherever that is mounted; one that cannot be asked is.
+pub(super) fn on_procfs(leaf: &File) -> bool {
+    rustix::fs::fstatfs(leaf).map_or(true, |fs| fs.f_type == PROC_SUPER_MAGIC)
 }
 
 /// The kernel's name for this descriptor; the caller verifies it by walking.

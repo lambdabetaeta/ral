@@ -53,6 +53,7 @@ So a command that kills the keeper leaves its agent without an engine, and the a
 - **Two ceilings hold.** The agent sends its base; the place may add its own with `exarch place --restrict FILE`, which also holds over a child's image, since the other end wrote it. As the forced command of an ssh key it leaves a thief of the key an engine beneath that file, and no shell.
 - **The far kernel enforces.** The engine leaves out of its ceiling its own machine's credentials and exarch, as at home. Grants protect the place from the model, and not the agent from the place, which is trusted to run what it was sent.
 - **A place that cannot build a sandbox refuses the launch** unless the base is `dangerous`. A container needs `bwrap`, `--user 1000` and `--security-opt=unmask=ALL`, and no added capability: `SYS_ADMIN` under a daemon that runs as root would give the commands the host.
+- **The engine is sealed** (`process::seal`) before it reads a byte of the wire, as the keeper is, so no other process of its user opens its memory, save in the instant before ([[design/sandbox-limits|sandbox-limits]]).
 - **The network is on or off** in a grant; no gate stands at a place ([[design/egress|egress]]).
 
 ## Boundaries

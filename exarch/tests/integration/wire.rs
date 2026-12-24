@@ -64,6 +64,18 @@ fn an_idle_session_stays_alive_on_the_heartbeat_alone() {
     assert!(transport.disconnect_cause().is_none());
 }
 
+/// A same-user process, this one, may not read the engine's.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_engine_is_not_dumpable() {
+    use std::os::unix::fs::MetadataExt;
+    let (_transport, child, _dir) = attached(Liveness::default());
+    let owner = |pid| std::fs::metadata(format!("/proc/{pid}/mem")).unwrap().uid();
+    assert_eq!(owner(child.0.id()), 0);
+    // Root owns either.
+    assert!(owner(std::process::id()) != 0 || rustix::process::geteuid().is_root());
+}
+
 /// The scoped dispatcher may strike before it sends: the engine keeps the
 /// strike and spends it on the run it names.
 #[test]
