@@ -1,6 +1,6 @@
 //! Smoke boots require signed, entitled macOS binaries, or the Windows Hypervisor Platform
 //! and a staged `openvmm.exe`.
-//! macOS: `dev/scripts/sign-virtualization.sh target/debug/examples/boot-smoke`
+//! macOS: `codesign -s - -f --entitlements exarch/Entitlements.plist target/debug/examples/boot-smoke`
 //! Usage: `boot-smoke <kernel> <initramfs> <rootfs> <folder>…`, two to `MAX_FOLDERS` folders:
 //! the first is shared writable as `A`, the rest read-only as `B`, `C`, ….
 //! Exits nonzero, after the machine is torn down, if any probe failed.

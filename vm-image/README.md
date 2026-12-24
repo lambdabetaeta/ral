@@ -530,8 +530,8 @@ format, the two binaries' architecture and static linkage, and lists the
 shipped modules in load order), and `build.log`.
 
 **Smoke-boot is human-in-the-loop, not CI**: on macOS, build `rootfs.img` and
-`boot.img`, run `dev/scripts/sign-virtualization.sh` against the debug
-`vm-manager`/`synod` binaries (macOS invalidates the ad-hoc signature on every
+`boot.img`, run `codesign -s - -f --entitlements exarch/Entitlements.plist`
+over the debug `vm-manager`/`synod` binaries (macOS invalidates the ad-hoc signature on every
 rebuild), then boot via `vm-manager/examples/boot-smoke.rs` with the three
 real artifacts, and confirm on stdout `ral-guest`'s own `eprintln` lines
 (`guest filesystems up`, `engine running as pid`), that `announce_root()`
