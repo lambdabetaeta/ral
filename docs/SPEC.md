@@ -6600,8 +6600,7 @@ A recursive group's members are monomorphic within it. The arrows and producers
 that a member's text shows, through its parameters, `let`s, sequences, `if` and
 `case` arms and the blocks it returns, are told before any member is checked, so
 a call among them splits where the callee's text does, whichever is written
-first. The text of a literal block tells the same of a function that it is given
-to.
+first.
 
 Among the arguments that one function takes, non-block arguments are checked
 before literal `{ ... }` block arguments so sibling arguments can guide block

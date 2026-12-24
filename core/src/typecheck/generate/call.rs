@@ -131,11 +131,6 @@ impl Generator {
         };
         let mut unchecked: Vec<(&Spanned<Val>, TyId)> = Vec::new();
         for arg in args {
-            // A literal block tells by its text first, so that its siblings
-            // still guide its check.
-            if self.undecided(applied.cty, &unchecked) {
-                self.tell_shapes(&unchecked);
-            }
             if self.undecided(applied.cty, &unchecked) {
                 let nodes = self.check_arguments(&std::mem::take(&mut unchecked), &argument);
                 applied.last().extend(nodes);
@@ -154,18 +149,6 @@ impl Generator {
         let nodes = self.check_arguments(&unchecked, &argument);
         applied.last().extend(nodes);
         applied
-    }
-
-    /// Tell each parameter given a literal block what the block's text shows.
-    fn tell_shapes(&mut self, args: &[(&Spanned<Val>, TyId)]) {
-        for &(arg, param) in args {
-            if let Val::Thunk(block) = &arg.item {
-                let shape = self.written_shape(block.shape());
-                let thunk = self.u.thunk(shape);
-                // Checking the argument reports a clash.
-                let _ = self.u.unify_ty(param, thunk);
-            }
-        }
     }
 
     /// Whether checking `args` may tell what `cty`, a call on them, does with

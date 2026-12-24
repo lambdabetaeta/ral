@@ -876,7 +876,7 @@ impl Generator {
 
     /// The arrows and producers that `comp`'s text shows, whatever its types:
     /// where a call of it stops taking arguments.
-    pub(super) fn written_shape(&mut self, comp: &Comp) -> CompId {
+    fn written_shape(&mut self, comp: &Comp) -> CompId {
         match &comp.item {
             CompKind::Lam { body, .. } => {
                 let param = self.u.fresh_ty();

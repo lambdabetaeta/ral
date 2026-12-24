@@ -220,9 +220,9 @@ fn well_typed_programs_check() {
             a: { let out = !{$f}; return $out }] }",
         // A call on a head of unknown type checks its literal blocks last.
         "let test = { |k f| k { let s = !$f; return $s } [$f, { echo hi }] }",
-        // A block's text tells what a call on it does, and its siblings what it takes.
-        "let app = { |f x| f $x }; let h = { echo host }\n\
-         app { |p q| let y = !$q; echo \"$p $y\" } 1 $h; app { |p| return { |q| echo $q } } 1 2",
+        // An argument tells what the call does with the one after it.
+        "let app = { |f x| f $x }\n\
+         app { |p q| echo \"$p $q\" } 1 2; app { |p| return { |q| echo $q } } 1 2",
         // A group's texts tell of the blocks they return, and of the last arm.
         "let go = { |n| return { |a| return { |b|\n\
             if $[$n == 0] { return $b } else { go 0 $a $b } } } }; let x = go 1 2 3",
