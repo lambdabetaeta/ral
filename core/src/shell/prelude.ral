@@ -244,7 +244,10 @@ let tolerate = { |codes body| exits $codes $body { |_| return () } }
 
 ## Run a test, a command that answers by its exit status: true if it passes, false if it does not (its own status 1); if it breaks, that failure passes on.
 ## `passes { grep -q p f }`.  Of a pipeline, the first stage that fails answers.  A function that returns a Bool, as `is-dir`, needs no `passes`.
-let passes = { |test| exits [1] { tolerate [] $test; return true } { |_| return false } }
+let passes = { |test|
+    # `tolerate []` adds only its type: a body that returns a Bool is refused.
+    exits [1] { tolerate [] $test; return true } { |_| return false }
+}
 
 ## Run `body` with a temporary directory whose path is removed when the body's extent ends, so a worker the body spawns to use it belongs inside a `gather`.
 let with-temp-dir = { |body| guard { temp-dir } $body { |t _| rm -rf $t } }
