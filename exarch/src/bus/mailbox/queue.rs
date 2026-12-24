@@ -1,30 +1,9 @@
-//! The pending posts as the owner and its user read them: human runs are one item.
+//! The pending posts as the owner and its user read them.
 
 use super::super::desk::Desk;
 use super::super::post::Source;
 use super::AgentAddress;
-use crate::record::{Mail, NonEmpty, Post, PostId, Sender};
-
-fn is_human(post: &Post) -> bool {
-    matches!(post.sender, Sender::Human { .. })
-}
-
-/// The posts as items: a human run, which a preface opens, is one.
-pub(super) fn grouped<'a>(
-    posts: impl Iterator<Item = (PostId, &'a Post)>,
-) -> impl Iterator<Item = NonEmpty<(PostId, &'a Post)>> {
-    let mut posts = posts.peekable();
-    std::iter::from_fn(move || {
-        let first = posts.next()?;
-        let mut rest = Vec::new();
-        if is_human(first.1) {
-            rest.extend(std::iter::from_fn(|| {
-                posts.next_if(|(_, post)| matches!(post.sender, Sender::Human { preface: None }))
-            }));
-        }
-        Some(NonEmpty { first, rest })
-    })
-}
+use crate::record::{Mail, Post, PostId, Sender, grouped, joined};
 
 /// The pending posts that no `Hand` holds.
 pub(in crate::bus) fn waiting<'a>(
@@ -32,13 +11,6 @@ pub(in crate::bus) fn waiting<'a>(
     desk: &'a Desk,
 ) -> impl Iterator<Item = (PostId, &'a Post)> {
     mail.pending().filter(|(id, _)| !desk.lent.contains(id))
-}
-
-/// The text of a run, as the agent reads it.
-pub(crate) fn joined<'a>(run: impl Iterator<Item = &'a Post>) -> String {
-    run.map(|post| post.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 impl AgentAddress {

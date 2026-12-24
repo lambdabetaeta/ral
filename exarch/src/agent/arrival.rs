@@ -1,9 +1,10 @@
 //! Admitting a lent input before committing what it becomes.
 
 use crate::agent::{Body, EngineState};
-use crate::bus::{Extra, joined};
+use crate::bus::Extra;
 use crate::record::{
     AgentId, Authored, Display, LocalTranscript, NonEmpty, Post, PostId, SeedKind, Sender, Voice,
+    joined,
 };
 use crate::shell_eval::surface::completion_display;
 use ral_core::carrier::Unanswered;

@@ -71,8 +71,7 @@ pub(super) enum Chrome {
     /// The startup wordmark over the session card, one picture.
     Opening(Card),
     Legend,
-    /// A general surfaced card framed at the block's own width — the
-    /// `/resources` readout.
+    /// A card of the window's own, framed at the block's width.
     Framed(Card),
 }
 

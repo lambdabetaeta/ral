@@ -301,7 +301,7 @@ impl Guard<'_> {
     ) -> Result<Appended, Unavailable> {
         self.run.health()?;
         self.admit(&[agent])?;
-        let built = build(&self.log.pre(at, context.as_deref()));
+        let built = build(&self.log.pre(at));
         match built {
             Ok(decision) => self.append_at(Line::Decision(decision), context, arrival, at),
             Err(refusal) => Err(self.refuse(&[agent], &refusal)),

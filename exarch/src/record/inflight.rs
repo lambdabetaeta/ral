@@ -90,7 +90,8 @@ pub(crate) fn evidence(
                 | Display::Change { deferred: true, .. }
                 | Display::Card { .. }
                 | Display::Done { .. }
-                | Display::Context { .. } => {}
+                | Display::Context { .. }
+                | Display::Resources { .. } => {}
             }
         }
     }

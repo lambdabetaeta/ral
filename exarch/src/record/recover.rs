@@ -486,7 +486,7 @@ fn closing(draft: &Draft, id: AgentId, now: u64, why: &str) -> io::Result<Line> 
         restarted_notice(draft.replay.head(id), now)
     );
     draft
-        .pre(id)
+        .pre()
         .close(id, None, Cause::Restarted, report)
         .map(Line::Decision)
         .map_err(invalid)
@@ -561,7 +561,7 @@ fn fire_due(draft: &mut Draft, now: u64, id: AgentId, due: &Due) -> io::Result<(
             schedule.prompt
         );
         let fire = draft
-            .pre(id)
+            .pre()
             .fire(id, label, *next, prompt)
             .map_err(invalid)?;
         let _ = push(draft, Line::Decision(fire))?;
@@ -663,8 +663,8 @@ fn opening(
         .collect();
     let report = restarted_notice(replay.head(id), now);
     draft
-        .pre(id)
-        .open(id, reserved, note, received, rows, report)
+        .pre()
+        .open(context(replay, id), reserved, note, received, rows, report)
         .map(Some)
         .map_err(invalid)
 }

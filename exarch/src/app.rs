@@ -5,7 +5,6 @@ mod slug;
 
 #[cfg(target_os = "linux")]
 pub(crate) use scratch::Ground;
-#[cfg(unix)]
 pub(crate) use scratch::random_stem;
 pub use scratch::{SCRATCH_VAR, Scratch};
 pub(crate) use scratch::{far_scratch_env, valid_stem};

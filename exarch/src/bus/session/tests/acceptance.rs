@@ -804,11 +804,12 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
 
     live.take_first(h5);
     let reopen = |live: &mut Live, agent| {
+        let history = live.logs[&agent].context().clone();
         live.decide_by(
             agent,
             |pre| {
                 pre.open(
-                    agent,
+                    &history,
                     None,
                     "resumed".into(),
                     String::new(),
@@ -827,11 +828,12 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
     let command = live.local(root, posted(LocalSender::Command(Verb::Clear)));
     live.decide_by(root, |pre| pre.clear(root, command), Some(root));
     let seed = live.pending(root, |sender| matches!(sender, Sender::Seed(_)));
+    let history = live.logs[&root].context().clone();
     live.decide_by(
         root,
         |pre| {
             pre.open(
-                root,
+                &history,
                 Some(seed),
                 "resumed".into(),
                 String::new(),

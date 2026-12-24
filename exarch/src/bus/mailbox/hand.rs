@@ -5,12 +5,12 @@ use super::super::desk::Desk;
 use super::super::post::Source;
 use super::super::run::Guard;
 use super::super::seam::rows_of;
-use super::queue::{grouped, waiting};
+use super::queue::waiting;
 use super::{AgentAddress, AgentMailbox, Command, Extra};
 use crate::provider::Selected;
 use crate::record::context::Context;
 use crate::record::{
-    AgentId, Authored, Commit, LocalControl, Mail, NonEmpty, Post, PostId, Unavailable,
+    AgentId, Authored, Commit, LocalControl, Mail, NonEmpty, Post, PostId, Unavailable, grouped,
 };
 use std::collections::VecDeque;
 use std::time::Instant;

@@ -4,16 +4,19 @@ use ral_core::data::datum::Datum;
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
-/// 128 random bits in hexadecimal, which no shell on the way need quote: the name of a run or
-/// of an engine at a place, or the secret an engine's keeper shares with the agent.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// 128 random bits in hexadecimal, which no shell on the way need quote: the name of a run, of
+/// an engine at a place or of a window, or the secret an engine's keeper shares with the agent.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String")]
-pub(crate) struct Token(String);
+pub struct Token(String);
 
 impl Token {
     pub(crate) const LEN: usize = 32;
 
-    #[cfg(unix)]
+    #[cfg_attr(
+        not(unix),
+        expect(dead_code, reason = "a window is to mint its name on every platform")
+    )]
     pub(crate) fn mint() -> std::io::Result<Self> {
         crate::app::random_stem().map(Self)
     }

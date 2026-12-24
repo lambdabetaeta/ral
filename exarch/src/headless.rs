@@ -378,11 +378,6 @@ impl Sink for Headless<'_> {
                     self.death = Some((reason.clone(), failures.clone()));
                 }
             }
-            Transient::Resources { card, .. } => {
-                for line in card_stderr(card) {
-                    let _ = writeln!(self.err, "{line}");
-                }
-            }
             Transient::ShellSilent(silent) => {
                 if std::mem::replace(&mut self.shell_silent, *silent) != *silent {
                     let _ = writeln!(

@@ -30,7 +30,6 @@ pub(crate) use decision::DismissError;
 pub(crate) use hand::{Hand, Then, Unit};
 pub(crate) use next::Next;
 pub(crate) use ops::{ScheduleBookError, StopAttempt};
-pub(crate) use queue::joined;
 pub(super) use queue::waiting;
 
 #[cfg(test)]

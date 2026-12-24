@@ -4,12 +4,12 @@ use super::super::Lease;
 use super::super::desk::Desk;
 use super::super::run::{Guard, State};
 use super::super::seam::rows_of;
-use super::queue::{grouped, waiting};
+use super::queue::waiting;
 use super::{Admission, AgentIdentity, AgentMailbox, Answers, Hand, RebindRequest, Unit};
 use crate::record::context::Context;
 use crate::record::{
     AgentId, Authored, Cause, JobId, LocalControl, LocalRow, LocalTranscript, Mail, NonEmpty, Post,
-    Sender, Unavailable,
+    Sender, Unavailable, grouped,
 };
 use ral_core::process::CancelCause;
 use std::collections::VecDeque;

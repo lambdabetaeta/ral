@@ -7,7 +7,7 @@ use crate::agent::{Body, EngineState, resources, spawn};
 use crate::bus::{AgentLog, Command, Hand, Read, Rewrite, Then, Unit};
 use crate::failure::ContextFailure;
 use crate::provider::Pick;
-use crate::record::{Authored, Cause, Display, Forensic, LocalTranscript, Transient, Unavailable};
+use crate::record::{Authored, Cause, Display, Forensic, LocalTranscript, Unavailable};
 use ral_core::process::Scope;
 use std::sync::Arc;
 
@@ -96,17 +96,12 @@ pub(super) fn take_front(
             take(hand, &mut body.log, Then::Nothing, tail)?;
         }
         Command::Read(Read::Resources) => {
-            match resources::probe(body, state, fleet, hand.address(), within) {
-                Ok(card) => {
-                    if take(hand, &mut body.log, Then::Nothing, Vec::new())? {
-                        body.log.seam().transient(Transient::Resources { card });
-                    }
-                }
-                Err(text) => {
-                    let tail = vec![Authored::Present(Forensic::SystemNote { text }.into())];
-                    take(hand, &mut body.log, Then::Nothing, tail)?;
-                }
-            }
+            let told = match resources::probe(body, state, fleet, hand.address(), within) {
+                Ok(card) => Display::Resources { card }.into(),
+                Err(text) => Forensic::SystemNote { text }.into(),
+            };
+            let tail = vec![Authored::Present(told)];
+            take(hand, &mut body.log, Then::Nothing, tail)?;
         }
         Command::Read(Read::Hatch { memory, name }) => {
             let (memory, name) = (*memory, name.clone());

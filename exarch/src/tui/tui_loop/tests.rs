@@ -27,7 +27,7 @@ fn until(app: &mut App, host: &Host, mut done: impl FnMut(&App, &Signal) -> bool
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .expect("the fleet publishes the expected lifecycle signal");
         let finished = done(app, &signal);
-        apply_signal(app, host.feed(), signal);
+        apply_signal(app, signal);
         if finished {
             return;
         }
@@ -204,7 +204,7 @@ fn drain_observes_the_queued_second_resumed_root_before_idle_and_settlement() {
             saw_second = true;
         }
         saw_death |= died(&signal, first);
-        apply_signal(&mut app, host.feed(), signal);
+        apply_signal(&mut app, signal);
         Ok(())
     })
     .unwrap();

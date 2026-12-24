@@ -31,7 +31,6 @@ fn a_token_run_merges_and_neither_another_agent_nor_a_lifecycle_event_is_crossed
         say(&tx, ONE, &n.to_string());
     }
     let run: String = (0..200).map(|n| n.to_string()).collect();
-    assert_eq!(rx.bytes(), run.len());
     say(&tx, TWO, "b");
     say(&tx, ONE, "c");
     send(&tx, ONE, Transient::Boundary);
@@ -39,7 +38,6 @@ fn a_token_run_merges_and_neither_another_agent_nor_a_lifecycle_event_is_crossed
     let reason = Cause::Ended;
     let failures = vec![];
     send(&tx, ONE, Transient::Died { reason, failures });
-    assert_eq!(rx.depth(), 7);
     assert!(matches!(rx.try_recv(), Ok(Signal::Born(ONE, _))));
     assert_eq!(said(&rx, ONE), run);
     assert_eq!(said(&rx, TWO), "b");
@@ -53,7 +51,6 @@ fn a_token_run_merges_and_neither_another_agent_nor_a_lifecycle_event_is_crossed
         rx.try_recv(),
         Ok(Signal::Transient(ONE, Transient::Died { .. }))
     ));
-    assert_eq!(rx.bytes(), 0, "a drained entry frees its bytes");
     assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
 }
 
@@ -72,7 +69,6 @@ fn a_run_past_the_byte_cap_loses_its_front_and_leaves_one_marker() {
         panic!("the capped text, then exactly one marker")
     };
     assert!(*text == kept, "exactly the oldest bytes go");
-    assert_eq!(rx.depth(), 0);
     say(&tx, ONE, "after");
     assert_eq!(said(&rx, ONE), "after");
 }
@@ -83,7 +79,6 @@ fn a_newer_state_replaces_the_older() {
     let (tx, rx) = channel();
     send(&tx, ONE, Transient::State(AgentState::AwaitingModel));
     send(&tx, ONE, Transient::State(AgentState::Evaluating));
-    assert_eq!(rx.depth(), 1);
     assert!(matches!(
         rx.try_recv(),
         Ok(Signal::Transient(
@@ -91,6 +86,7 @@ fn a_newer_state_replaces_the_older() {
             Transient::State(AgentState::Evaluating)
         ))
     ));
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
 }
 
 #[test]
@@ -110,7 +106,7 @@ fn dropping_the_receiver_releases_pending_signals_and_rejects_both_senders() {
     let q = tx.0.lock();
     assert!(q.items.is_empty());
     assert!(q.markers.is_empty());
-    assert_eq!(q.bytes, 0);
+    drop(q);
 }
 
 #[test]

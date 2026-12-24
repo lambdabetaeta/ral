@@ -21,7 +21,7 @@ use ral_core::process::Scope;
 use ral_core::protocol::probe::{RetainedCgroupRow, WorkerState};
 
 /// Compose the agent's rows into the `/resources` card: a heading over one
-/// [`rows_mark`] matrix. The frontend appends its own section at render time.
+/// [`rows_mark`] matrix. A frontend draws its own figures apart.
 pub(crate) fn resources_card(rows: &[ProbeRow]) -> Card {
     Card(vec![Mark::heading("resources"), rows_mark(rows)])
 }

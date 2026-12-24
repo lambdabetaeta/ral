@@ -1,4 +1,5 @@
 use super::*;
+use crate::record::Token;
 use crate::record::decision::build::{opening_mail, opens};
 use crate::record::recover::{Outcome, Recovery, ResumeOptions, Unwritten, admit, plan, scan};
 use crate::record::tests::{DEEP, on_a_tiny_stack};
@@ -535,7 +536,7 @@ macro_rules! forged {
 fn every_field_that_restates_the_pre_state_is_checked_and_nothing_is_written() {
     let mut run = Seeded::new();
     let (close_command, surface, human) = (run.close, run.surface, run.human);
-    let pre = run.log.pre(AT, Some(&run.context));
+    let pre = run.log.pre(AT);
     let pay = pre.pay(CHILD, Status::Stopped, "done".into()).unwrap();
     let close = pre
         .close(CHILD, Some(close_command), Cause::Ended, "closed".into())
@@ -546,7 +547,7 @@ fn every_field_that_restates_the_pre_state_is_checked_and_nothing_is_written() {
     let fire = pre.fire(ROOT, "cron", Some(AT + 1), "wake".into()).unwrap();
     let open = pre
         .open(
-            ROOT,
+            &run.context,
             Some(run.seed),
             "note".into(),
             String::new(),
@@ -743,10 +744,7 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
     // What is paid is not owed, a report is its sender's, and the closed are gone.
     let append = |run: &mut Seeded, line| run.log.append(line, None, AT).unwrap();
     let pay = |run: &Seeded| {
-        let paid = run
-            .log
-            .pre(AT, None)
-            .pay(GRAND, Status::Stopped, "done".into());
+        let paid = run.log.pre(AT).pay(GRAND, Status::Stopped, "done".into());
         Line::Decision(paid.unwrap())
     };
     let untaken = task(&run, GRAND, of_agent);
@@ -764,7 +762,7 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
         local(agent, LocalRow::Control(row))
     };
     let command = PostId::of(&append(&mut run, clear(CHILD)).commits[0]);
-    let mut unpaid = run.log.pre(AT, None).clear(CHILD, command).unwrap();
+    let mut unpaid = run.log.pre(AT).clear(CHILD, command).unwrap();
     let Decision::Clear { withdrawn, .. } = &mut unpaid else {
         unreachable!("a clear was built")
     };
@@ -773,7 +771,7 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
     let posts = NonEmpty::one(owed);
     let take = LocalRow::Control(LocalControl::Taken { posts });
     drop(append(&mut run, local(CHILD, take)));
-    let clear = run.log.pre(AT, None).clear(CHILD, command).unwrap();
+    let clear = run.log.pre(AT).clear(CHILD, command).unwrap();
     run.assert_refused(Line::Decision(clear), "no taken parent request");
     let report = task(&run, CHILD, |sender| {
         matches!(sender, Sender::Report { .. })
@@ -781,7 +779,7 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
     run.assert_refused(withdraw(CHILD, report), own_decision);
     let closed = run
         .log
-        .pre(AT, None)
+        .pre(AT)
         .close(GRAND, None, Cause::Ended, "closed".into())
         .unwrap();
     drop(append(&mut run, Line::Decision(closed)));
@@ -794,10 +792,10 @@ type Choose = fn(&mut Seeded) -> Decision;
 
 /// The root's opening as built today, then changed by `edit`.
 fn opening(run: &Seeded, edit: impl FnOnce(&mut Decision)) -> Decision {
-    let pre = run.log.pre(AT, Some(&run.context));
+    let pre = run.log.pre(AT);
     let mut open = pre
         .open(
-            ROOT,
+            &run.context,
             Some(run.seed),
             "note".into(),
             String::new(),
@@ -811,7 +809,7 @@ fn opening(run: &Seeded, edit: impl FnOnce(&mut Decision)) -> Decision {
 
 /// The root's cron fire as built today, its wakeup then changed by `edit`.
 fn firing(run: &Seeded, edit: impl FnOnce(&mut Option<(ScheduleOrigin, String)>)) -> Decision {
-    let pre = run.log.pre(AT, None);
+    let pre = run.log.pre(AT);
     let mut fire = pre.fire(ROOT, "cron", Some(AT + 1), "wake".into()).unwrap();
     let Decision::Fire { wakeup, .. } = &mut fire else {
         unreachable!("a fire was built")
@@ -824,7 +822,7 @@ fn firing(run: &Seeded, edit: impl FnOnce(&mut Option<(ScheduleOrigin, String)>)
 fn a_line_that_chose_otherwise_than_today_is_accepted_and_read_back() {
     let rows: [(&str, Choose); 8] = [
         ("Clear.withdrawn", |run| {
-            let mut clear = run.log.pre(AT, None).clear(ROOT, run.clear).unwrap();
+            let mut clear = run.log.pre(AT).clear(ROOT, run.clear).unwrap();
             let Decision::Clear { withdrawn, .. } = &mut clear else {
                 unreachable!("a clear was built")
             };
@@ -832,7 +830,7 @@ fn a_line_that_chose_otherwise_than_today_is_accepted_and_read_back() {
             clear
         }),
         ("Rebind.withdrawn", |run| {
-            let pre = run.log.pre(AT, None);
+            let pre = run.log.pre(AT);
             let mut rebind = pre.rebind(ROOT, "rebound".into()).unwrap();
             let Decision::Rebind { withdrawn, .. } = &mut rebind else {
                 unreachable!("a rebind was built")
@@ -991,7 +989,7 @@ fn what_an_epoch_a_payment_or_a_close_leaves_of_mail_and_bookings() {
         rows: Vec::new(),
     }));
     let mut fire = |agent| {
-        let pre = run.log.pre(AT, None);
+        let pre = run.log.pre(AT);
         let fire = pre.fire(agent, "cron", Some(AT + 1), "wake".into());
         let line = Line::Decision(fire.unwrap());
         PostId::of(&run.log.append(line, None, AT).unwrap().commits[0])
@@ -1011,7 +1009,7 @@ fn what_an_epoch_a_payment_or_a_close_leaves_of_mail_and_bookings() {
     let next = Line::Decision(Decision::Stage(NonEmpty::one(next)));
     let staged = PostId::of(&run.log.append(next, None, AT).unwrap().commits[0]);
 
-    let pre = run.log.pre(AT, Some(&run.context));
+    let pre = run.log.pre(AT);
     let after = |decision, agent| -> (Vec<PostId>, bool) {
         let stepped = Line::Decision(decision).apply(&pre).unwrap();
         let state = &stepped.touched[&agent];
@@ -1113,7 +1111,7 @@ fn an_agent_was_last_active_at_its_latest_input_job_reply_or_dispatch() {
 fn a_decision_line_has_one_physical_order_and_its_presentation_no_authority() {
     let run = Seeded::new();
     let unborn = AgentId::new(3);
-    let pre = run.log.pre(AT, Some(&run.context));
+    let pre = run.log.pre(AT);
     let owners = |decision: &Decision| -> Vec<AgentId> {
         let rows = Line::Decision(decision.clone()).project().into_iter();
         rows.map(|(agent, _)| agent).collect()
@@ -1149,7 +1147,7 @@ fn a_decision_line_has_one_physical_order_and_its_presentation_no_authority() {
     let dismiss = |rows| pre.dismiss(ROOT, CHILD, rows);
     let open = |rows| {
         pre.open(
-            ROOT,
+            &run.context,
             None,
             "note".into(),
             String::new(),
@@ -1191,7 +1189,7 @@ fn a_refusal_after_encoding_leaves_the_context_ledger_and_file_unchanged() {
         },
     };
     assert!(
-        line.apply(&run.log.pre(AT, Some(&run.context))).is_ok(),
+        line.apply(&run.log.pre(AT)).is_ok(),
         "only the context, which admits after encoding, refuses this line"
     );
     let before = run.facts();
@@ -1200,4 +1198,99 @@ fn a_refusal_after_encoding_leaves_the_context_ledger_and_file_unchanged() {
     let job = || local(ROOT, LocalRow::Control(LocalControl::JobOpened));
     assert!(run.log.append(job(), Some(&mut run.context), AT).is_ok());
     run.assert_refused(job(), "an idle or interrupted session");
+}
+
+fn asked(agent: AgentId, window: &Token, acts: &[u64]) -> Line {
+    let rows = acts.iter().map(|&act| {
+        let window = window.clone();
+        LocalRow::Control(LocalControl::Asked { window, act })
+    });
+    Line::Local {
+        agent,
+        rows: NonEmpty::collect(rows).expect("an act"),
+    }
+}
+
+fn window(digit: &str) -> Token {
+    digit.repeat(Token::LEN).parse().unwrap()
+}
+
+#[test]
+fn each_windows_acts_only_rise_on_whichever_agent_they_fall() {
+    let mut run = Seeded::new();
+    let (one, two) = (window("1"), window("2"));
+    for line in [
+        asked(ROOT, &one, &[3]),
+        asked(ROOT, &two, &[1]),
+        asked(CHILD, &one, &[4, 6]),
+    ] {
+        assert!(run.log.append(line, Some(&mut run.context), AT).is_ok());
+    }
+    let before = run.facts();
+    for line in [
+        asked(ROOT, &one, &[6]),
+        asked(GRAND, &one, &[5]),
+        asked(ROOT, &two, &[2, 2]),
+    ] {
+        run.assert_refused(line, "is not above its last");
+        assert_eq!(run.facts(), before);
+    }
+}
+
+#[test]
+fn a_ledger_alone_folds_what_the_run_folded() {
+    let mut run = Seeded::new();
+    let mut append = |line: fn(&Seeded) -> Line| {
+        let line = line(&run);
+        let _ = run.log.append(line, Some(&mut run.context), AT).unwrap();
+    };
+    append(|_| asked(CHILD, &window("1"), &[1]));
+    append(|run| Line::Decision(opening(run, |_| {})));
+    append(|run| {
+        let turn = run.context.next_id();
+        local(
+            ROOT,
+            LocalRow::Authored(
+                LocalTranscript::UserPrompt {
+                    turn,
+                    text: "more".into(),
+                    voice: crate::record::Voice::Human,
+                    preface: None,
+                }
+                .into(),
+            ),
+        )
+    });
+    append(|run| {
+        let anchor = run.context.current_turn().unwrap();
+        local(
+            ROOT,
+            LocalRow::Authored(LocalTranscript::Rewound { anchor }.into()),
+        )
+    });
+    append(|_| {
+        let sender = LocalSender::Command(Verb::Clear);
+        let text = "/clear".into();
+        let row = LocalControl::Posted(LocalPost { sender, text });
+        local(ROOT, LocalRow::Control(row))
+    });
+    append(|run| {
+        let mail = run.log.control(ROOT).unwrap().mail();
+        let (command, _) = mail.pending().last().unwrap();
+        Line::Decision(run.log.pre(AT).clear(ROOT, command).unwrap())
+    });
+
+    let bytes = run.dir.read(RECORD).unwrap();
+    let mut ledger = Ledger::new();
+    for line in bytes.split_inclusive(|&byte| byte == b'\n') {
+        drop(ledger.read(line).unwrap());
+    }
+    assert_eq!(ledger.written(), run.log.written());
+    for agent in [ROOT, CHILD, GRAND] {
+        assert_eq!(ledger.control(agent), run.log.control(agent), "{agent}");
+        assert_eq!(ledger.forest().get(agent), run.log.node(agent), "{agent}");
+        assert_eq!(ledger.waits(agent), run.log.waits(agent), "{agent}");
+    }
+    assert_eq!(ledger.asked(&window("1")), Some(1));
+    assert_eq!(ledger.asked(&window("2")), None);
 }

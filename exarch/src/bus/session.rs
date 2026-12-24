@@ -450,9 +450,10 @@ impl AgentLog {
         let id = self.id();
         let run = self.seam.run().clone();
         let at = crate::app::now_unix_ms();
+        let history = self.context.clone();
         drop(run.write_built(id, Some(&mut self.context), at, |pre| {
             pre.open(
-                id,
+                &history,
                 None,
                 note.into(),
                 received.into(),

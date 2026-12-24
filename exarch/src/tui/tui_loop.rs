@@ -92,7 +92,7 @@ pub(crate) fn report(run_dir: &ral_core::own::OwnDir, spent: Usage) {
 }
 
 /// Route one `Signal` to its `App` entry point.
-fn dispatch(tui: &mut Tui, rx: &BusReceiver, sig: Signal) {
+fn dispatch(tui: &mut Tui, sig: Signal) {
     match sig {
         Signal::Commit(commits) => {
             for commit in &commits {
@@ -100,7 +100,7 @@ fn dispatch(tui: &mut Tui, rx: &BusReceiver, sig: Signal) {
             }
         }
         Signal::Born(id, born) => tui.app.born(id, &born),
-        Signal::Transient(id, t) => tui.app.transient(id, t, rx),
+        Signal::Transient(id, t) => tui.app.transient(id, t),
     }
 }
 
@@ -183,14 +183,14 @@ fn ui_loop(
                 ) {
                     deliver(tui, paste.flush_pending(), ctx)?;
                 }
-                dispatch(tui, rx, sig);
+                dispatch(tui, sig);
                 Ok(())
             })
         })?;
         if matches!(pass, Pass::Stop) || matches!(pass, Pass::Idle) && tui.app.tabs.settled() {
             deliver(tui, paste.finish(), ctx)?;
             drain_signals(rx, None, |sig| {
-                dispatch(tui, rx, sig);
+                dispatch(tui, sig);
                 Ok(())
             })?;
             draw(&mut tui.app, tui.guard.term(), ctx.bureau)?;

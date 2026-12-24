@@ -6,7 +6,7 @@ use crate::port::Signal;
 use crate::provider::scripted::Script;
 use crate::provider::{Account, Bureau, Choice, Login, Pick, Tuning, Via, unrecorded};
 use crate::record::{
-    Commit, Control, Cursor, Forensic, PostId, RECORD, Record, Transcript, Transient,
+    Commit, Control, Cursor, Display, Forensic, PostId, RECORD, Record, Transcript,
 };
 use ral_core::process::RootCause;
 use std::sync::Arc;
@@ -145,22 +145,22 @@ fn resources_command_runs_at_gated_rest_once_without_opening_a_job() {
     let teardown = attend_test(session).unwrap().join();
     assert_eq!(teardown, [] as [String; 0]);
     assert_eq!(recorder.sync_count() - before, 1, "only the close syncs");
-    let mut signals = feed.rx().drain_pending().into_iter().filter(|signal| {
-        matches!(
-            signal,
-            Signal::Commit(_) | Signal::Transient(_, Transient::Resources { .. })
-        )
-    });
+    let mut signals = feed
+        .rx()
+        .drain_pending()
+        .into_iter()
+        .filter(|signal| matches!(signal, Signal::Commit(_)));
     let Some(Signal::Commit(take)) = signals.next() else {
-        panic!("the command takes before publishing");
+        panic!("the command takes");
     };
-    assert!(
-        matches!(take.first.values().as_slice(), [Record::Control(Control::Taken { posts })]
-        if posts.iter().copied().eq([post]))
-    );
-    let Some(Signal::Transient(_, Transient::Resources { card })) = signals.next() else {
-        panic!("one resource card");
+    let [
+        Record::Control(Control::Taken { posts }),
+        Record::Display(Display::Resources { card }),
+    ] = take.first.values()[..]
+    else {
+        panic!("the card on the take line: {take:?}");
     };
+    assert!(posts.iter().copied().eq([post]));
     let [_, crate::card::Mark::Fields { rows }] = card.marks() else {
         panic!("the agent's resource matrix")
     };

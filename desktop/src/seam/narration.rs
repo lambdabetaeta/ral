@@ -123,6 +123,7 @@ fn display(role: Role, display: &Display) -> Option<DesktopEvent> {
         Display::Change { change, .. } => Some(standalone_card(change_card(change))),
         Display::Card { card } => Some(standalone_card(card.clone())),
         Display::Context { rows } => Some(process_card(context_rows_card(rows))),
+        Display::Resources { card } => Some(process_card(card.clone())),
         Display::Done { .. }
         | Display::Thinking { .. }
         | Display::Answer { .. }
@@ -204,7 +205,6 @@ fn transient(role: Role, t: &Transient) -> Option<DesktopEvent> {
         Transient::StopReason(reason) => Some(DesktopEvent::StopReason {
             reason: reason.clone(),
         }),
-        Transient::Resources { card, .. } => Some(process_card(card.clone())),
         // Plumbing faults have no durable copy.
         Transient::Fault { text } | Transient::Elided { text } => Some(DesktopEvent::Error {
             message: text.clone(),
@@ -280,7 +280,6 @@ impl Router {
                 | Transient::Boundary
                 | Transient::StopReason(_)
                 | Transient::ShellSilent(_)
-                | Transient::Resources { .. }
                 | Transient::Fault { .. }
                 | Transient::Elided { .. }
                 | Transient::ExchangeEnded => {}

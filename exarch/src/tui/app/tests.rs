@@ -110,7 +110,7 @@ fn open_exchange(app: &mut App, agent: &mut TestAgent) -> crate::bus::Lease {
     exchange
 }
 
-pub(in crate::tui) fn apply_signal(app: &mut App, rx: &BusReceiver, signal: Signal) {
+pub(in crate::tui) fn apply_signal(app: &mut App, signal: Signal) {
     match signal {
         Signal::Born(id, born) => app.born(id, &born),
         Signal::Commit(commits) => {
@@ -118,7 +118,7 @@ pub(in crate::tui) fn apply_signal(app: &mut App, rx: &BusReceiver, signal: Sign
                 app.commit(commit);
             }
         }
-        Signal::Transient(id, transient) => app.transient(id, transient, rx),
+        Signal::Transient(id, transient) => app.transient(id, transient),
     }
 }
 
@@ -198,12 +198,12 @@ fn catch_up_before_epoch(clear: bool) {
         })
         .unwrap();
     for signal in rx.drain_pending() {
-        apply_signal(&mut app, rx, signal);
+        apply_signal(&mut app, signal);
     }
     let mut fold = Blocks::<()>::default();
     let _ = fold.step(&call);
     app.tabs.set_focus(child);
-    app.transient(child, Transient::Token("unfinished helper text".into()), rx);
+    app.transient(child, Transient::Token("unfinished helper text".into()));
     assert!(text(&mut app, child).contains("unfinished helper text"));
 
     let say =
@@ -309,7 +309,7 @@ fn recording_failure_with_independent_root(poison: bool) {
             Signal::Born(id, born) if born.name == "independent" => Some(*id),
             _ => None,
         };
-        apply_signal(&mut app, rx, signal);
+        apply_signal(&mut app, signal);
         if let Some(newborn) = newborn {
             break newborn;
         }
@@ -353,7 +353,7 @@ fn recording_failure_with_independent_root(poison: bool) {
             }
             Signal::Transient(..) => {}
         }
-        apply_signal(&mut app, rx, signal);
+        apply_signal(&mut app, signal);
     }
     assert_eq!(died, BTreeSet::from([id, other]));
     assert!(app.tabs.settled());
@@ -433,7 +433,7 @@ fn resting_helper_outlives_its_writer(poison: bool) {
             Signal::Born(agent, _) => Some(*agent),
             _ => None,
         };
-        apply_signal(&mut app, rx, signal);
+        apply_signal(&mut app, signal);
         if let Some(newborn) = newborn {
             app.tabs.set_focus(newborn);
         }
@@ -637,7 +637,7 @@ fn popup_and_overlay_own_escape_before_stop() {
     let handle = root.address();
     handle.steer("queued".into(), None).unwrap();
     for signal in rx.drain_pending() {
-        apply_signal(&mut app, rx, signal);
+        apply_signal(&mut app, signal);
     }
     app.prompt_state.set_prompt("/th");
     press(&mut app, KeyCode::Esc);
@@ -974,8 +974,7 @@ fn the_matrix_moves_its_cursor_and_attaches_only_on_enter() {
 fn a_dying_tab_admits_no_straggler() {
     use crate::record::{Cause, Commit, Display, NonEmpty};
 
-    let (mut app, feed, root) = app();
-    let rx = feed.rx();
+    let (mut app, _feed, root) = app();
     let helper = watched(&mut app, &root);
     let answer = |prev, text: &str| {
         let answer = Display::Answer { text: text.into() };
@@ -983,17 +982,17 @@ fn a_dying_tab_admits_no_straggler() {
         Commit::placeholder(helper, prev, prev + 1, rows)
     };
     app.commit(&answer(0, "alive"));
-    app.transient(helper, Transient::Token("unfinished".into()), rx);
+    app.transient(helper, Transient::Token("unfinished".into()));
     let died = Transient::Died {
         reason: Cause::Ended,
         failures: vec![],
     };
-    app.transient(helper, died, rx);
+    app.transient(helper, died);
     let frozen = text(&mut app, helper);
     assert!(!frozen.contains("unfinished"));
     app.commit(&answer(1, "straggler"));
-    app.transient(helper, Transient::State(AgentState::Ready), rx);
-    app.transient(helper, Transient::Token("revived".into()), rx);
+    app.transient(helper, Transient::State(AgentState::Ready));
+    app.transient(helper, Transient::Token("revived".into()));
     assert_eq!(text(&mut app, helper), frozen);
     let state = app.tabs.state(helper).unwrap();
     assert!(matches!(state, StateSpan::Ended));
@@ -1002,7 +1001,7 @@ fn a_dying_tab_admits_no_straggler() {
 /// A call that waits for a silent shell is timed from the silence, though that began earlier.
 #[test]
 fn a_silent_shell_is_named_while_a_call_waits_for_it() {
-    let (mut app, feed, root) = app();
+    let (mut app, _feed, root) = app();
     let label = |app: &App| {
         let state = app.tabs.state(root.id()).unwrap();
         let line = rule_line(200, state, None, &Usage::default(), 0, None, "m");
@@ -1015,7 +1014,7 @@ fn a_silent_shell_is_named_while_a_call_waits_for_it() {
         (Transient::State(AgentState::Evaluating), "shell silent"),
         (Transient::ShellSilent(false), "evaluating"),
     ] {
-        app.transient(root.id(), transient, feed.rx());
+        app.transient(root.id(), transient);
         assert_eq!(label(&app), Some(shown));
     }
 }
@@ -1025,15 +1024,14 @@ fn a_silent_shell_is_named_while_a_call_waits_for_it() {
 fn a_clear_wipes_the_state() {
     use crate::record::{NonEmpty, Transcript};
 
-    let (mut app, feed, root) = app();
-    let rx = feed.rx();
+    let (mut app, _feed, root) = app();
     let standing = |app: &App| {
         let StateSpan::Active { state, .. } = app.tabs.state(root.id()).unwrap() else {
             panic!("the root is live")
         };
         state
     };
-    app.transient(root.id(), Transient::State(AgentState::Evaluating), rx);
+    app.transient(root.id(), Transient::State(AgentState::Evaluating));
     assert_eq!(standing(&app), AgentState::Evaluating);
     let rows = NonEmpty {
         first: Record::Control(Control::Cleared),

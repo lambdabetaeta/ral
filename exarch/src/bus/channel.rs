@@ -54,13 +54,6 @@ fn merged_text(sig: &mut Signal) -> Option<&mut String> {
     }
 }
 
-fn text_len(sig: &Signal) -> usize {
-    match sig {
-        Signal::Transient(_, Transient::Token(s) | Transient::Thinking(s)) => s.len(),
-        Signal::Transient(..) | Signal::Commit(..) | Signal::Born(..) => 0,
-    }
-}
-
 /// Cap on a merged `Token`/`Thinking` entry's accumulated text. `State`
 /// replaces rather than grows, so it never reaches the cap.
 pub(crate) const MERGE_TEXT_CAP: usize = 256 * 1024;
@@ -79,9 +72,6 @@ struct BusQueue {
     /// Served ahead of `items`, so a marker immediately follows the entry it
     /// describes.
     markers: VecDeque<Signal>,
-    /// Resident coalescible bytes, kept incrementally so no reader has to walk
-    /// the queue for the figure.
-    bytes: usize,
 }
 
 impl BusQueue {
@@ -90,10 +80,9 @@ impl BusQueue {
             && let Some(tail) = self.items.back_mut()
             && merge_key(&tail.signal) == Some(key)
         {
-            merge_into(tail, signal, &mut self.bytes);
+            merge_into(tail, signal);
             return;
         }
-        self.bytes += text_len(&signal);
         self.items.push_back(QueueEntry { signal, elided: 0 });
     }
 }
@@ -101,12 +90,11 @@ impl BusQueue {
 /// `tail` is already confirmed to be the same class and agent as `incoming`:
 /// text concatenates under the cap, a newer `State` replaces the older in
 /// place.
-fn merge_into(tail: &mut QueueEntry, mut incoming: Signal, bytes: &mut usize) {
+fn merge_into(tail: &mut QueueEntry, mut incoming: Signal) {
     match merged_text(&mut incoming) {
         Some(add) => {
             let acc = merged_text(&mut tail.signal)
                 .expect("merge_key agrees the incoming and tail signals match");
-            *bytes += add.len();
             acc.push_str(add);
             if acc.len() > MERGE_TEXT_CAP {
                 // Round the cut forward to a char boundary, or the retained
@@ -114,7 +102,6 @@ fn merge_into(tail: &mut QueueEntry, mut incoming: Signal, bytes: &mut usize) {
                 let cut = acc.ceil_char_boundary(acc.len() - MERGE_TEXT_CAP);
                 acc.drain(..cut);
                 tail.elided += cut as u64;
-                *bytes -= cut;
             }
         }
         // `State` in either envelope: supersession, not accumulation.
@@ -140,7 +127,6 @@ fn pop_one(q: &mut BusQueue) -> Option<Signal> {
         return Some(sig);
     }
     let entry = q.items.pop_front()?;
-    q.bytes -= text_len(&entry.signal);
     if entry.elided > 0 {
         let (id, class) =
             merge_key(&entry.signal).expect("elided is only ever set on a coalescible entry");
@@ -310,18 +296,6 @@ impl BusReceiver {
             let (guard, _) = self.0.signal.wait_timeout_ignore_poison(q, deadline - now);
             q = guard;
         }
-    }
-
-    /// Queue depth, a whole merged run counting as one entry — the
-    /// `/resources` `bus.depth` figure. Drains nothing and wakes nobody.
-    pub fn depth(&self) -> usize {
-        let q = self.0.lock();
-        q.items.len() + q.markers.len()
-    }
-
-    /// Resident merged text — the `/resources` `bus.bytes` figure.
-    pub fn bytes(&self) -> usize {
-        self.0.lock().bytes
     }
 }
 

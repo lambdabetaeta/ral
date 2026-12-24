@@ -5,6 +5,7 @@
 //! [`Line::apply`]: super::Line::apply
 
 use super::{Decision, Pre, Refusal};
+use crate::record::context::Context;
 use crate::record::{
     AgentId, Cause, ControlState, Life, Mail, PostId, Presentation, SeedKind, Sender, Status,
 };
@@ -107,23 +108,25 @@ impl Pre<'_> {
         })
     }
 
-    /// The opening of a reopened `agent`, leaving `reserved` pending.
+    /// The opening of the reopened agent whose transcript is `history`, leaving
+    /// `reserved` pending.
     ///
     /// # Errors
-    /// The agent is closed, or its context is not given.
+    /// The agent is closed.
     pub(crate) fn open(
         &self,
-        agent: AgentId,
+        history: &Context,
         reserved: Option<PostId>,
         note: String,
         received: String,
         rows: Vec<Presentation>,
         report: String,
     ) -> Result<Decision, Refusal> {
+        let agent = history.agent();
         let (interrupted, imported, discarded) = opening_mail(self.state(agent)?, reserved);
         Ok(Decision::Open {
             agent,
-            turn: self.context_of(agent)?.next_id(),
+            turn: history.next_id(),
             interrupted,
             imported,
             discarded,

@@ -71,7 +71,8 @@ impl Model {
             | Control::Scheduled { .. }
             | Control::Pinned { .. }
             | Control::Unscheduled { .. }
-            | Control::EngineMade(_) => {}
+            | Control::EngineMade(_)
+            | Control::Asked { .. } => {}
         }
         Ok(())
     }
@@ -91,7 +92,8 @@ impl Model {
             | LocalControl::Scheduled { .. }
             | LocalControl::Pinned { .. }
             | LocalControl::Unscheduled { .. }
-            | LocalControl::EngineMade(_) => {}
+            | LocalControl::EngineMade(_)
+            | LocalControl::Asked { .. } => {}
         }
         Ok(())
     }

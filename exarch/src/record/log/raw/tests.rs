@@ -702,7 +702,7 @@ fn a_refused_line_names_the_path_and_the_rule() {
         ),
         (
             control(r#"{"session_started":{}}"#),
-            r#"field "line": tag "local": field "rows": element 0: tag "control": unknown tag "session_started"; expected "job_opened", "job_settled", "posted", "taken", "withdrawn", "scheduled", "unscheduled", "model_changed", "pinned", "window_narrowed", "engine_made""#,
+            r#"field "line": tag "local": field "rows": element 0: tag "control": unknown tag "session_started"; expected "job_opened", "job_settled", "posted", "taken", "withdrawn", "scheduled", "unscheduled", "model_changed", "pinned", "window_narrowed", "engine_made", "asked""#,
         ),
         (
             transcript(r#"{"resumed":{}}"#),

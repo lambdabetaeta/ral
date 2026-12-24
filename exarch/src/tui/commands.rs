@@ -518,7 +518,10 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> ControlFlow<()>
         Command::Rewind => rewind::rewind(app),
         Command::Hatch(memory, name) => app.post_read(Read::Hatch { memory, name }),
         Command::Context => app.post_read(Read::Context),
-        Command::Resources => app.post_read(Read::Resources),
+        Command::Resources => {
+            app.frontend_resources();
+            app.post_read(Read::Resources);
+        }
     }
     ControlFlow::Continue(())
 }

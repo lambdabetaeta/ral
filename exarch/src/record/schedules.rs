@@ -68,7 +68,8 @@ impl Schedules {
             | LocalControl::ModelChanged { .. }
             | LocalControl::Pinned { .. }
             | LocalControl::WindowNarrowed { .. }
-            | LocalControl::EngineMade(_) => {}
+            | LocalControl::EngineMade(_)
+            | LocalControl::Asked { .. } => {}
         }
         Ok(())
     }

@@ -5,8 +5,8 @@ use super::decision::{Decision, Pre, Stepped};
 use super::recover::{Recovered, Unwritten, failed};
 use super::{
     AgentId, Cause, Commit, Control, ControlState, Cursor, FarEngine, Forest, Line, Locus, Node,
-    NonEmpty, Post, PostId, RECORD, Record, Recorded, Refusal, Seq, Started, Sum, Transcript,
-    fold_transcripts, transcript_witness,
+    NonEmpty, Post, PostId, RECORD, Record, Recorded, Refusal, Seq, Started, Sum, Token,
+    Transcript, fold_transcripts, transcript_witness,
 };
 use crate::failure::{RecordLineFailure, RecordReadFailure, RecordingFailure, RecordingStage};
 use ral_core::data::json::decode_structural;
@@ -354,10 +354,11 @@ impl From<Unavailable> for io::Error {
 pub(crate) type ReadStep = io::Result<(Cursor, Option<Commit>)>;
 
 /// The folds of every accepted line. Closed agents keep their state.
-struct Ledger {
+pub(crate) struct Ledger {
     written: Cursor,
     forest: Forest,
     agents: BTreeMap<AgentId, ControlState>,
+    asked: BTreeMap<Token, u64>,
 }
 
 /// Encode `line` as the one after `written`.
@@ -384,23 +385,87 @@ fn seal_next(written: Cursor, line: Line, at: u64) -> io::Result<(Vec<u8>, Physi
 }
 
 impl Ledger {
-    fn empty() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             written: Cursor::start(),
             forest: Forest::default(),
             agents: BTreeMap::new(),
+            asked: BTreeMap::new(),
         }
     }
 
+    /// Fold in the next stored line, its newline included: its slices. A line
+    /// that is refused changes nothing.
+    ///
+    /// # Errors
+    /// The line is incomplete, damaged, or not one the lines before it allow.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the window's fold is to read lines")
+    )]
+    pub(crate) fn read(&mut self, line: &[u8]) -> io::Result<Vec<Commit>> {
+        let number = self.written.next();
+        let invalid = |why: String| io::Error::new(io::ErrorKind::InvalidData, why);
+        let text = line.strip_suffix(b"\n").ok_or_else(|| {
+            invalid(format!(
+                "line {number} of the run log has no terminating newline"
+            ))
+        })?;
+        let bytes = self.written.end..self.written.end + line.len() as u64;
+        let line = PhysicalLine::parse(number, bytes, text).map_err(|fault| {
+            let cause = RecordLineFailure::from(fault).describe();
+            invalid(format!("line {number} of the run log {cause}"))
+        })?;
+        self.accept(&line)
+            .map_err(|refusal| invalid(refusal.to_string()))
+    }
+
+    fn accept(&mut self, line: &PhysicalLine) -> Result<Vec<Commit>, Refusal> {
+        let stepped = line.line.apply(&self.pre(line.at_unix_ms))?;
+        Ok(self.step(line.cursor(), line.records(), stepped))
+    }
+
     /// The state the next line is applied to.
-    fn pre<'a>(&'a self, at: u64, context: Option<&'a Context>) -> Pre<'a> {
+    fn pre(&self, at: u64) -> Pre<'_> {
         Pre {
             number: self.written.commit.saturating_add(1),
             stamp: at,
             forest: &self.forest,
             states: &self.agents,
-            context,
+            asked: &self.asked,
         }
+    }
+
+    pub(crate) fn written(&self) -> Cursor {
+        self.written
+    }
+
+    pub(crate) fn forest(&self) -> &Forest {
+        &self.forest
+    }
+
+    pub(crate) fn control(&self, agent: AgentId) -> Option<&ControlState> {
+        self.agents.get(&agent)
+    }
+
+    /// Whether an open helper of `agent` owes it a reply.
+    pub(crate) fn waits(&self, agent: AgentId) -> bool {
+        self.forest.iter().any(|(id, node)| {
+            node.is_open()
+                && node.lineage.parent() == Some(agent)
+                && self
+                    .control(id)
+                    .is_some_and(|control| control.mail().owes(Some(agent)))
+        })
+    }
+
+    /// The last act of `window` that a line bears.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the judge of acts is to ask it")
+    )]
+    pub(crate) fn asked(&self, window: &Token) -> Option<u64> {
+        self.asked.get(window).copied()
     }
 
     /// Step the folds over an applied line that ends at `written` and shows
@@ -414,6 +479,7 @@ impl Ledger {
         self.written = written;
         self.forest.install(stepped.delta);
         self.agents.extend(stepped.touched);
+        self.asked.extend(stepped.asked);
         slices(records, &mut self.forest)
     }
 }
@@ -440,7 +506,7 @@ impl Replay {
     /// The replay of no line, of the run in `run_dir`.
     pub(crate) fn new(run_dir: OwnDir) -> Self {
         Self {
-            ledger: Ledger::empty(),
+            ledger: Ledger::new(),
             contexts: BTreeMap::new(),
             heads: BTreeMap::new(),
             place: None,
@@ -453,10 +519,8 @@ impl Replay {
     /// the replay must then be given up.
     pub(super) fn accept(&mut self, line: &PhysicalLine) -> Result<Vec<Commit>, Refusal> {
         let (act, at) = (line.line(), line.at_unix_ms());
-        let writer = act.context_agent().and_then(|id| self.contexts.get(&id));
-        let stepped = act.apply(&self.ledger.pre(at, writer))?;
         let newborn = act.newborn();
-        let commits = self.ledger.step(line.cursor(), line.records(), stepped);
+        let commits = self.ledger.accept(line)?;
         if let Some((id, started)) = newborn {
             let rows = commits.iter().filter(|commit| commit.agent() == id);
             let rows = rows.flat_map(Commit::records);
@@ -511,7 +575,7 @@ impl Replay {
     }
 
     pub(crate) fn written(&self) -> Cursor {
-        self.ledger.written
+        self.ledger.written()
     }
 
     pub(crate) fn run_dir(&self) -> &OwnDir {
@@ -530,7 +594,7 @@ impl Replay {
     }
 
     pub(crate) fn forest(&self) -> &Forest {
-        &self.ledger.forest
+        self.ledger.forest()
     }
 
     /// The open agents, parents before their children.
@@ -543,7 +607,7 @@ impl Replay {
 
     /// The state of the born agent `id`.
     pub(crate) fn control(&self, id: AgentId) -> &ControlState {
-        &self.ledger.agents[&id]
+        self.ledger.control(id).expect("a born agent")
     }
 
     /// The head of the born agent `id`.
@@ -598,9 +662,9 @@ impl Draft {
         Ok(commits)
     }
 
-    /// The state the next line is applied to, with `agent`'s transcript.
-    pub(super) fn pre(&self, agent: AgentId) -> Pre<'_> {
-        self.replay.ledger.pre(self.at, self.replay.context(agent))
+    /// The state the next line is applied to.
+    pub(super) fn pre(&self) -> Pre<'_> {
+        self.replay.ledger.pre(self.at)
     }
 
     pub(super) fn bytes(&self) -> &[u8] {
@@ -691,10 +755,9 @@ impl Log {
         }
     }
 
-    /// The state the next line is applied to; `context` is the transcript it
-    /// may read.
-    pub(crate) fn pre<'a>(&'a self, at: u64, context: Option<&'a Context>) -> Pre<'a> {
-        self.ledger.pre(at, context)
+    /// The state the next line is applied to.
+    pub(crate) fn pre(&self, at: u64) -> Pre<'_> {
+        self.ledger.pre(at)
     }
 
     /// Apply, seal, check and write `line`, then step the folds and `context`,
@@ -705,7 +768,7 @@ impl Log {
         context: Option<&mut Context>,
         at: u64,
     ) -> Result<Appended, AppendError> {
-        let stepped = line.apply(&self.pre(at, context.as_deref()))?;
+        let stepped = line.apply(&self.pre(at))?;
         let (bytes, sealed) =
             seal_next(self.ledger.written, line, at).map_err(AppendError::Failed)?;
         let records = sealed.records();
@@ -749,22 +812,16 @@ impl Log {
     }
 
     pub(crate) fn written(&self) -> Cursor {
-        self.ledger.written
+        self.ledger.written()
     }
 
     pub(crate) fn node(&self, agent: AgentId) -> Option<&Node> {
-        self.ledger.forest.get(agent)
+        self.ledger.forest().get(agent)
     }
 
     /// Whether an open helper of `agent` owes it a reply.
     pub(crate) fn waits(&self, agent: AgentId) -> bool {
-        self.ledger.forest.iter().any(|(id, node)| {
-            node.is_open()
-                && node.lineage.parent() == Some(agent)
-                && self
-                    .control(id)
-                    .is_some_and(|control| control.mail().owes(Some(agent)))
-        })
+        self.ledger.waits(agent)
     }
 
     pub(crate) fn retained_helpers(&self) -> Vec<(AgentId, AgentId)> {
@@ -777,7 +834,7 @@ impl Log {
     }
 
     pub(crate) fn control(&self, agent: AgentId) -> Option<&ControlState> {
-        self.ledger.agents.get(&agent)
+        self.ledger.control(agent)
     }
 
     /// `agent` and its open descendants.
@@ -853,19 +910,16 @@ impl Log {
     /// `agent`'s state as replaying the run's lines gives it.
     #[cfg(test)]
     pub(crate) fn replayed(&self, agent: AgentId) -> ControlState {
-        let mut ledger = Ledger::empty();
-        for line in self.lines(Cursor::start()).expect("the run log reads") {
-            let line = line.map_err(io::Error::from).expect("a sealed line");
-            let stepped = line
-                .line
-                .apply(&ledger.pre(line.at_unix_ms, None))
-                .expect("the run holds lines that apply");
-            drop(ledger.step(line.cursor(), line.records(), stepped));
+        let written = usize::try_from(self.written().end).expect("the run log fits in memory");
+        let log = self.dir.read(RECORD).expect("the run log reads");
+        let mut ledger = Ledger::new();
+        for line in log[..written].split_inclusive(|&byte| byte == b'\n') {
+            drop(ledger.read(line).expect("the run holds lines that apply"));
         }
         ledger
-            .agents
-            .remove(&agent)
+            .control(agent)
             .expect("the run births the agent")
+            .clone()
     }
 
     /// Let only `bytes` more reach the file.

@@ -1,6 +1,6 @@
-//! The `/resources` rows for the accumulators the frontend owns — scrollback,
-//! views, the bus — appended to the agent's own card at the render boundary,
-//! since only this thread may read them.
+//! The `/resources` rows for the accumulators the frontend owns — scrollback
+//! and views — drawn as a card of their own, since only this thread may read
+//! them.
 
 use super::DEMOTE_IDLE;
 use crate::card::resources::{Policy, ProbeRow};
@@ -32,28 +32,9 @@ pub(super) struct ViewFigures {
     pub agents: u64,
 }
 
-/// The presentation bus's two probe figures.
-///
-/// Neither carries a cap: the transport's one enforced number is a
-/// *per-entry* text cap (`port::MERGE_TEXT_CAP`), a different axis from either
-/// aggregate, so it is named in `bus.bytes`'s note rather than faked into
-/// `cap`.
-#[derive(Clone, Copy)]
-pub(super) struct BusFigures {
-    /// Queue entries — a merged run and a reserved kind each count as one.
-    pub depth: u64,
-    /// Resident merged `Token`/`Thinking` text bytes.  `State` coalesces by
-    /// replacement and carries no text, so it weighs nothing here.
-    pub bytes: u64,
-}
-
 /// The rows for the accumulators the frontend owns.  Pure in its figures, so
 /// the row shapes are checkable without a terminal.
-pub(super) fn frontend_rows(
-    scrollback: ScrollbackFigures,
-    views: ViewFigures,
-    bus: BusFigures,
-) -> Vec<ProbeRow> {
+pub(super) fn frontend_rows(scrollback: ScrollbackFigures, views: ViewFigures) -> Vec<ProbeRow> {
     vec![
         ProbeRow::new(
             "scrollback.blocks",
@@ -94,23 +75,6 @@ pub(super) fn frontend_rows(
             None,
             Policy::Fold,
             Some("gone down to its log path once past LINGER".to_string()),
-        ),
-        ProbeRow::new(
-            "bus.depth",
-            bus.depth,
-            None,
-            Policy::Coalesce,
-            Some("entries; a same-class run off one agent merges into its tail".to_string()),
-        ),
-        ProbeRow::new(
-            "bus.bytes",
-            bus.bytes,
-            None,
-            Policy::Fold,
-            Some(format!(
-                "resident merged token/thinking/phase text; each run elides past {} KiB",
-                crate::port::MERGE_TEXT_CAP / 1024
-            )),
         ),
         ProbeRow::new(
             "fleet.agents",

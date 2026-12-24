@@ -19,7 +19,7 @@ covers_paths: [exarch/src/tui.rs, exarch/src/tui/, vendor/edtui/]
 - `tui/prompt.rs`, `tui/prompt/`: `PromptState` over `editor.rs` (the `edtui` wrapper), `history.rs` (`History`, persisted per user) and `search.rs`; `editor/` holds its completion popup, editing, geometry and navigation. `tui/paste_burst.rs`: `PasteBurst`, the unbracketed-paste heuristic. `vendor/edtui/` is the patched editor; its `PATCHES.md` lists the patches.
 - `tui/gesture.rs`, `tui/select.rs`: mouse gestures as `Effect`s over immutable views, and selection geometry.
 - `tui/overlay.rs`: the shared bezel. Overlays: `model_picker.rs` and `picker.rs` (`/model`), `login.rs`, `providers.rs` ([[map/exarch/provider|provider]]), `rewind.rs` (`/rewind`).
-- `tui/banner.rs`: session card and legend. `tui/resources.rs`: frontend-owned rows appended to `/resources`.
+- `tui/banner.rs`: session card and legend. `tui/resources.rs`: the TUI's own `/resources` rows.
 
 ## See also
 

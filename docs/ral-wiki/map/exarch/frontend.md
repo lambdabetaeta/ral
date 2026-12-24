@@ -19,7 +19,7 @@ The flow is [[internals/session-record|session-record]]; the decisions are [[dec
 - `bus/stream.rs`: `Stream`, the prose and reasoning deltas cut into records.
 - `bus/signal.rs`: `Signal::{Commit, Born, Transient}`; a commit carries one line's attached agent slices.
 - `bus/sink.rs`: `Sink::accept` routes the feed to `commit` (one agent slice, by default stepping `fact`), `born` and `transient`.
-- `bus/channel.rs`: `BusSender`, `BusReceiver`, `WeakSender`, `MERGE_TEXT_CAP` (256 KiB), and the `depth` and `bytes` probes.
+- `bus/channel.rs`: `BusSender`, `BusReceiver`, `WeakSender`, and `MERGE_TEXT_CAP` (256 KiB).
 - `bus/emitter.rs`: `FleetBus::session` pairs the feed with one `Publisher`, which holds the run's `UsageMeter`.
 - `bus/post.rs`: inbound vocabulary: `Read`, `Rewrite`, `AgentOutcome`, `Source`, `ScheduleId`.
 
@@ -28,10 +28,10 @@ The flow is [[internals/session-record|session-record]]; the decisions are [[dec
 - `record.rs`: `Record` (`Control`, `Transcript`, `Display`, `Forensic`), the rows one agent writes (`LocalRow`, `Authored`, `Presentation`, `LocalControl`, `LocalTranscript`), `Lineage`, `Life`, `Sender`, `EnquiryAction`, `Transient`, `Recorded` with `Seq` and `Locus`, `Cursor` and `Commit`.
 - `record/decision.rs`: `Line` (a `Decision` or one agent's local rows), `Birth` and `BirthKind`, `Line::{apply, project}`, `Pre` and `Refusal`.
 - `record/decision/build.rs`: the builders on `Pre` and the opening policy, `opening_mail` and `opens`.
-- `record/log.rs`: `Log`, `Replay`, `Draft`, the physical lines, `Snapshot`, `LocusReader` and `Unavailable`; `record/log/raw.rs` seals and opens lines. A line is read and written by its serde; `record/message.rs` is the one hand-written form, a model's message.
+- `record/log.rs`: `Log`, `Ledger` (the folds, from stored lines alone), `Replay`, `Draft`, the physical lines, `Snapshot`, `LocusReader` and `Unavailable`; `record/log/raw.rs` seals and opens lines. A line is read and written by its serde; `record/message.rs` is the one hand-written form, a model's message.
 - `record/far.rs`: `FarEngine`, `Here` and `Token`: an engine at a [[design/places|place]] as the log names it, folded by `Replay::engines`.
 - `record/forest.rs`: `Forest`, `Node` and `Forest::subtree`, the run's lineage and ID allocation.
-- `record/control.rs`: `ControlState::{open, step_local}`; `record/{mail,schedules,model}.rs` hold its `Mail`, `Schedules` and `Model`, and `control.rs` its `Pins`.
+- `record/control.rs`: `ControlState::{open, step_local}`; `record/{mail,schedules,model}.rs` hold its `Mail`, `Schedules` and `Model` (`mail.rs` also groups pending posts into items, a run of human posts being one), and `control.rs` its `Pins`.
 - `record/recover.rs`: `scan`, `ValidatedTree`, `admit`, `plan` and `Recovery::commit` ([[internals/resume|resume]]).
 - `record/context.rs` and `record/context/`: `Context`, transcript stepping; `tree.rs` holds the turns and gists (`Tree`), `copied.rs` the lines exarch copies, `render.rs` what is sent, `outline.rs` where it divides, `span.rs` a run of turn ids, `state.rs` the sequencing automaton, `transcript.rs` what `exarch-context` reads ([[internals/context-fold|context-fold]]).
 - `record/inflight.rs`: `evidence`, `act_line` and `WITNESS_LIMIT` (40 observation or change rows).

@@ -3,12 +3,11 @@
 use super::super::run::Guard;
 use super::super::seam::rows_of;
 use super::super::{ScheduleId, surface_notice};
-use super::queue::{grouped, joined};
 use super::{Admission, AgentAddress, AgentMailbox, Answers, Command, Extra, Gate, Refused};
 use crate::card::Card;
 use crate::record::{
     AgentId, Authored, FarEngine, Forensic, JobId, LocalControl, LocalPost, LocalRow, LocalSender,
-    NonEmpty, PostId, Presentation, Schedule, ScheduleOrigin, Sender, Unavailable,
+    NonEmpty, PostId, Presentation, Schedule, ScheduleOrigin, Sender, Unavailable, grouped, joined,
 };
 use ral_core::shell::runtime::{Done, DoneEvent};
 use std::collections::BTreeMap;

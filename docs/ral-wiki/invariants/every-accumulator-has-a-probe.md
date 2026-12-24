@@ -10,7 +10,7 @@
 
 ## Where
 
-Not mechanically enforced: a review rule. There is no registry: `ProbeRow` and `Policy` are in `exarch/src/card/resources.rs`; the agent's rows (context, log, workers, remnants, inbox, bindings, disk, idle limit) are assembled by `Agent::resource_rows` (`exarch/src/agent/resources.rs`) on its attend thread, the frontend's (scrollback, views, bus, fleet) by `exarch/src/tui/resources.rs` at render time. `resource_rows_survey_the_agents_accumulators` (`exarch/src/agent/resources/tests.rs`) pins the agent's rows.
+Not mechanically enforced: a review rule. There is no registry: `ProbeRow` and `Policy` are in `exarch/src/card/resources.rs`; the agent's rows (context, log, workers, remnants, inbox, bindings, disk, idle limit) are assembled by `Agent::resource_rows` (`exarch/src/agent/resources.rs`) on its attend thread, the TUI's own (scrollback, views, fleet) by `exarch/src/tui/resources.rs`, as a second card drawn when `/resources` is typed. `resource_rows_survey_the_agents_accumulators` (`exarch/src/agent/resources/tests.rs`) pins the agent's rows.
 
 ## See also
 

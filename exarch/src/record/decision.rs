@@ -6,12 +6,11 @@
 
 pub(super) mod build;
 
-use super::context::Context;
 use super::forest::{End, ForestDelta, Node};
 use super::{
-    AgentId, Cause, Control, ControlState, EnquiryAction, Forest, Lineage, LocalRow, Mail, Memory,
-    NonEmpty, Post, PostId, Presentation, Record, Schedule, ScheduleOrigin, SeedKind, Sender, Seq,
-    Started, Status, Transcript, Verb,
+    AgentId, Cause, Control, ControlState, EnquiryAction, Forest, Lineage, LocalControl, LocalRow,
+    Mail, Memory, NonEmpty, Post, PostId, Presentation, Record, Schedule, ScheduleOrigin, SeedKind,
+    Sender, Seq, Started, Status, Token, Transcript, Verb,
 };
 use ral_core::data::FOValue;
 use serde::{Deserialize, Serialize};
@@ -237,17 +236,6 @@ impl Line {
         }
     }
 
-    /// The agent whose transcript pre-state the line needs, if any.
-    pub(crate) fn context_agent(&self) -> Option<AgentId> {
-        match self {
-            Self::Local { agent, rows } => rows
-                .iter()
-                .any(|row| matches!(row, LocalRow::Authored(super::Authored::Transcript(_))))
-                .then_some(*agent),
-            Self::Decision(decision) => decision.context_agent(),
-        }
-    }
-
     /// What each agent's readers see, in physical order: the `k`-th row takes slot `k`.
     pub(crate) fn project(&self) -> Vec<(AgentId, Record)> {
         match self {
@@ -290,24 +278,6 @@ impl Decision {
             Self::Dismiss { actor, helper, .. } => vec![*actor, *helper],
             Self::Clear { owner, .. } | Self::Rebind { owner, .. } => vec![*owner],
             Self::Stage(seeds) => seeds.iter().map(|(agent, _, _)| *agent).collect(),
-        }
-    }
-
-    /// The agent of a clear, rebind or opening. Every other transcript row of a
-    /// decision opens a fresh agent's.
-    fn context_agent(&self) -> Option<AgentId> {
-        match self {
-            Self::Clear { owner: agent, .. }
-            | Self::Rebind { owner: agent, .. }
-            | Self::Open { agent, .. } => Some(*agent),
-            Self::Found { .. }
-            | Self::Birth(_)
-            | Self::Message { .. }
-            | Self::Pay { .. }
-            | Self::Close { .. }
-            | Self::Dismiss { .. }
-            | Self::Fire { .. }
-            | Self::Stage(_) => None,
         }
     }
 
@@ -547,8 +517,8 @@ pub(crate) struct Pre<'a> {
     pub(crate) stamp: u64,
     pub(crate) forest: &'a Forest,
     pub(crate) states: &'a BTreeMap<AgentId, ControlState>,
-    /// The transcript of [`Line::context_agent`], when the line has one.
-    pub(crate) context: Option<&'a Context>,
+    /// The last act of each window that has asked.
+    pub(crate) asked: &'a BTreeMap<Token, u64>,
 }
 
 impl Pre<'_> {
@@ -600,19 +570,6 @@ impl Pre<'_> {
             .find_map(|(name, booking, schedule)| (name == label).then_some((booking, schedule)))
             .ok_or_else(|| self.refuse(format!("agent {agent} has no booking {label:?}")))?;
         Ok((state, booking, schedule))
-    }
-
-    fn context_of(&self, id: AgentId) -> Result<&Context, Refusal> {
-        match self.context {
-            Some(context) if context.agent() == id => Ok(context),
-            Some(context) => Err(self.refuse(format!(
-                "this line needs agent {id}'s transcript pre-state, not agent {}'s",
-                context.agent()
-            ))),
-            None => Err(self.refuse(format!(
-                "this line needs agent {id}'s transcript pre-state, and none is given"
-            ))),
-        }
     }
 
     /// `fields` of `act` name each pending post of `mail` exactly once.
@@ -675,6 +632,7 @@ fn stepped_state<'a>(
 pub(crate) struct Stepped {
     pub(super) delta: ForestDelta,
     pub(crate) touched: BTreeMap<AgentId, ControlState>,
+    pub(super) asked: BTreeMap<Token, u64>,
 }
 
 impl Stepped {
@@ -851,12 +809,22 @@ impl Stepped {
             return Ok(());
         }
         let state = stepped_state(&mut self.touched, pre, agent)?;
+        let asked = &mut self.asked;
         controls.try_for_each(|(slot, control)| {
+            let refuse =
+                |why| Refusal::at(Seq::new(pre.number, slot), format!("agent {agent}: {why}"));
+            if let LocalControl::Asked { window, act } = control {
+                let last = asked.get(window).or_else(|| pre.asked.get(window));
+                if let Some(last) = last.filter(|last| *act <= **last) {
+                    return Err(refuse(format!(
+                        "Asked: act {act} of window {window:?} is not above its last, {last}"
+                    )));
+                }
+                let _ = asked.insert(window.clone(), *act);
+            }
             state
                 .step_local(pre.number, parent, control)
-                .map_err(|why| {
-                    Refusal::at(Seq::new(pre.number, slot), format!("agent {agent}: {why}"))
-                })
+                .map_err(refuse)
         })
     }
 
@@ -1054,7 +1022,7 @@ impl Stepped {
             }
             Decision::Open {
                 agent,
-                turn,
+                turn: _,
                 interrupted,
                 imported,
                 discarded,
@@ -1083,7 +1051,6 @@ impl Stepped {
                     mail,
                     imported.iter().chain(discarded).chain(reserved).copied(),
                 )?;
-                pre.expect("opening", "turn", turn, &pre.context_of(*agent)?.next_id())?;
                 let (_, state) = self.touch(pre, *agent)?;
                 state
                     .mail

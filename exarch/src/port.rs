@@ -1,5 +1,6 @@
 //! A frontend's whole reach into a host's agents.
 
+pub(crate) use crate::bus::WORKER_PANIC_PREFIX;
 #[cfg(test)]
 pub(crate) use crate::bus::commits;
 #[cfg(any(test, feature = "test-util"))]
@@ -7,7 +8,6 @@ pub use crate::bus::{AgentLog, BusSender, Emitter, channel};
 pub use crate::bus::{
     Born, BusReceiver, Command, Ended, Read, Reader, Refused, Rewrite, Signal, Sink,
 };
-pub(crate) use crate::bus::{MERGE_TEXT_CAP, WORKER_PANIC_PREFIX};
 
 use crate::bus::{AgentAddress, Run, View};
 use crate::card::Card;

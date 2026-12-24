@@ -11,14 +11,14 @@ use super::matrix::{self, Matrix, Nav};
 use super::model_picker::{self, PickerSession};
 use super::prompt::{Grip, PromptState};
 use super::providers::{self, ProvidersOverlay};
-use super::resources::{BusFigures, ScrollbackFigures, frontend_rows};
+use super::resources::{ScrollbackFigures, frontend_rows};
 use super::rewind::{self, RewindOverlay};
 use super::scrollback::{Scrollback, Update};
 use super::status::StateSpan;
 use super::tabs::{TabRow, Tabs};
 use crate::SessionInfo;
 use crate::card::Card;
-use crate::port::{Born, BusReceiver, Command, Port, Read, Rewrite};
+use crate::port::{Born, Command, Port, Read, Rewrite};
 use crate::provider::{Bureau, Usage};
 use crate::record::{AgentId, AgentState, Commit, Resumed, Transient};
 use clipboard::Clipboard;
@@ -393,13 +393,12 @@ impl App {
     /// mirror of [`Self::commit`] for [`crate::port::Signal::Transient`].
     /// Every variant is routed here: to the tabs, the tab's [`StateSpan`], or its
     /// scrollback.
-    pub fn transient(&mut self, id: AgentId, t: Transient, bus: &BusReceiver) {
+    pub fn transient(&mut self, id: AgentId, t: Transient) {
         if self.tabs.lingering(id) && !matches!(t, Transient::Died { .. }) {
             return;
         }
         match t {
             Transient::Died { .. } => self.tabs.died(id),
-            Transient::Resources { card, .. } => self.frontend_resources(id, card, bus),
             Transient::State(state) => {
                 if let Some(span) = self.tabs.state_mut(id) {
                     span.enter(state);
@@ -433,11 +432,10 @@ impl App {
         }
     }
 
-    /// The agent's `/resources` card arrives with its own rows; the frontend
-    /// appends the accumulators it owns.  Here, at the render seam, because
-    /// only this thread may read the tabs and scrollbacks.  Chrome, never
-    /// recorded — no `Display` twin exists to draw it instead.
-    fn frontend_resources(&mut self, id: AgentId, mut card: crate::card::Card, bus: &BusReceiver) {
+    /// What this window itself holds, as a card: the `/resources` rows that the
+    /// run cannot tell. Drawn, not recorded.
+    pub(super) fn frontend_resources(&mut self) {
+        let id = self.tabs.focused();
         let (blocks, rows, bytes) = self
             .tabs
             .scrollback(id)
@@ -450,13 +448,11 @@ impl App {
                 window: crate::record::BLOCKS_WINDOW as u64,
             },
             self.tabs.census(),
-            BusFigures {
-                depth: bus.depth() as u64,
-                bytes: bus.bytes() as u64,
-            },
         );
-        card.0.push(crate::card::Mark::heading("frontend"));
-        card.0.push(crate::card::resources::rows_mark(&frontend));
+        let card = crate::card::Card(vec![
+            crate::card::Mark::heading("frontend"),
+            crate::card::resources::rows_mark(&frontend),
+        ]);
         self.push_chrome(id, Chrome::Framed(card));
     }
 

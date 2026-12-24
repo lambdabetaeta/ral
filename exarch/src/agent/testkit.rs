@@ -8,7 +8,6 @@ use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{Agent, LaunchConfig, LaunchEngine, Prompt, TestLaunch, WireLaunch};
 use crate::bus::{
     AgentAddress, AgentLog, AgentMailbox, Extra, FleetBus, Lease, Name, Next, Signal, Then, Unit,
-    joined,
 };
 use crate::card::{Card, Mark};
 use crate::failure::AgentFailure;
@@ -823,7 +822,7 @@ pub(crate) fn input(unit: Unit) -> (Post, Option<Extra>) {
     let Unit::Input { posts, extra } = unit else {
         panic!("expected an input");
     };
-    let text = joined(posts.iter().map(|(_, post)| post));
+    let text = crate::record::joined(posts.iter().map(|(_, post)| post));
     let sender = posts.first.1.sender;
     (Post { sender, text }, extra)
 }

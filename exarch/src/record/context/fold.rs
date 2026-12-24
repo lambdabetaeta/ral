@@ -191,6 +191,14 @@ impl Context {
             }
             Some(Joins::Opened { .. } | Joins::Newest) | None => {}
         }
+        if let Transcript::Resumed { turn, .. } = protocol
+            && *turn != self.next_id()
+        {
+            return Err(format!(
+                "record {n}: the resume's field `turn` is {turn}, but it opens the next turn, {}; was record.jsonl hand-edited?",
+                self.next_id()
+            ));
+        }
         if let Transcript::Rewound { anchor } = protocol {
             self.rewindable(*anchor).map_err(|why| why.describe())?;
         }

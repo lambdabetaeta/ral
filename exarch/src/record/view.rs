@@ -706,7 +706,9 @@ impl<S: Default> Blocks<S> {
             }),
             Display::Observation { value, deferred } => self.observe(&value, deferred),
             Display::Change { change, deferred } => self.change(change, deferred),
-            Display::Card { card } => self.open(BlockKind::Card { card }),
+            Display::Card { card } | Display::Resources { card } => {
+                self.open(BlockKind::Card { card })
+            }
             Display::Done {
                 id,
                 title,

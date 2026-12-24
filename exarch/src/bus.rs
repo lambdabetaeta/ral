@@ -37,11 +37,9 @@ pub use session::{AgentLog, Uncommitted};
 pub use signal::Signal;
 pub use sink::Sink;
 
-pub(crate) use channel::MERGE_TEXT_CAP;
 pub(crate) use desk::View;
 pub(crate) use emitter::{FleetBus, Publisher};
 pub(crate) use lease::Lease;
-pub(crate) use mailbox::joined;
 pub(crate) use mailbox::{
     AgentIdentity, AgentMailbox, Answers, DismissError, Extra, Hand, Next, RebindRequest,
     ScheduleBookError, StopAttempt, Then, Unit,

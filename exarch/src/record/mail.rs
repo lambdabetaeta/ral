@@ -1,6 +1,6 @@
 //! Pending input and its reply obligations.
 
-use super::{AgentId, Cause, JobId, Life, LocalControl, Post, PostId, Sender, Status};
+use super::{AgentId, Cause, JobId, Life, LocalControl, NonEmpty, Post, PostId, Sender, Status};
 use ral_core::data::FOValue;
 use std::collections::BTreeMap;
 
@@ -118,7 +118,8 @@ impl Mail {
             | LocalControl::ModelChanged { .. }
             | LocalControl::Pinned { .. }
             | LocalControl::WindowNarrowed { .. }
-            | LocalControl::EngineMade(_) => {}
+            | LocalControl::EngineMade(_)
+            | LocalControl::Asked { .. } => {}
         }
         Ok(())
     }
@@ -219,4 +220,28 @@ impl Mail {
             .remove(&id)
             .ok_or_else(|| format!("post {id:?} is not pending"))
     }
+}
+
+/// The posts as items: a human run, which a preface opens, is one.
+pub(crate) fn grouped<'a>(
+    posts: impl Iterator<Item = (PostId, &'a Post)>,
+) -> impl Iterator<Item = NonEmpty<(PostId, &'a Post)>> {
+    let mut posts = posts.peekable();
+    std::iter::from_fn(move || {
+        let first = posts.next()?;
+        let mut rest = Vec::new();
+        if matches!(first.1.sender, Sender::Human { .. }) {
+            rest.extend(std::iter::from_fn(|| {
+                posts.next_if(|(_, post)| matches!(post.sender, Sender::Human { preface: None }))
+            }));
+        }
+        Some(NonEmpty { first, rest })
+    })
+}
+
+/// The text of a run, as the agent reads it.
+pub(crate) fn joined<'a>(run: impl Iterator<Item = &'a Post>) -> String {
+    run.map(|post| post.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
 }

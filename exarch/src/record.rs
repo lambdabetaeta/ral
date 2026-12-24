@@ -48,14 +48,17 @@ pub(crate) use decision::{Birth, BirthKind, Decision, Line, Pre};
 pub use far::FarEngine;
 #[cfg(unix)]
 pub(crate) use far::Here;
-pub(crate) use far::Token;
+pub use far::Token;
 pub(crate) use forest::{End, Forest, Node};
 pub(crate) use inflight::{act_line, evidence};
+#[expect(unused_imports, reason = "the window's fold is to use it")]
+pub(crate) use log::Ledger;
 pub(crate) use log::{AppendError, Appended, Draft, Head, Log, ReadStep, Replay, Snapshot};
 pub use log::{Failure, Unavailable};
 #[cfg(test)]
 pub(crate) use log::{commit_line, parse_line};
 pub use mail::Mail;
+pub(crate) use mail::{grouped, joined};
 pub use model::Model;
 pub use non_empty::NonEmpty;
 pub use schedules::Schedules;
@@ -274,6 +277,11 @@ pub enum Control {
     /// The agent's shell is now this engine at a place. Nothing is sent to it before the line is
     /// certified.
     EngineMade(FarEngine),
+    /// The line is what `window` asked as its `act`th.
+    Asked {
+        window: Token,
+        act: u64,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -597,6 +605,10 @@ pub enum Display {
     Context {
         rows: Vec<Row>,
     },
+    /// The `/resources` readout.
+    Resources {
+        card: Card,
+    },
 }
 
 /// Evidence and diagnostics; no fold derives state from it.
@@ -740,6 +752,7 @@ pub enum LocalControl {
     Pinned { key: String, card: Option<Card> },
     WindowNarrowed { model: String, context_window: u64 },
     EngineMade(FarEngine),
+    Asked { window: Token, act: u64 },
 }
 
 /// The transcript rows one agent writes alone; see [`Transcript`].
@@ -859,6 +872,7 @@ impl From<LocalControl> for Control {
                 context_window,
             },
             LocalControl::EngineMade(engine) => Self::EngineMade(engine),
+            LocalControl::Asked { window, act } => Self::Asked { window, act },
         }
     }
 }
@@ -969,10 +983,6 @@ pub enum Transient {
     ExchangeEnded,
     /// The agent's shell has fallen silent, or is heard again.
     ShellSilent(bool),
-    /// Drawn, not recorded.
-    Resources {
-        card: Card,
-    },
     /// A session's terminal recording failure, announced by its owner.
     Fault {
         text: String,
