@@ -20,8 +20,7 @@ portable core. A platform note changes only the rule that it names. All other
 rules still apply.
 
 This document specifies results that a program can observe. It does not specify
-Rust modules, internal process layouts, or implementation algorithms. The code
-is the authority for the current implementation.
+Rust modules, internal process layouts, or implementation algorithms.
 
 ### 1.1. Normative terms
 
@@ -31,7 +30,7 @@ rule states the rejection phase when that phase is observable.
 
 Examples show the rules but do not replace them. The formal definition is
 authoritative for grammar and types. The plain-language sections are
-authoritative for observable runtime behaviour.
+authoritative for observable runtime behaviour, over §17.8 too.
 
 ### 1.2. Reading paths
 
@@ -1225,10 +1224,11 @@ the refusal.
 
 So cutting an accepted program between two of its parts, each a statement or a
 whole stretch, and running the halves one after the other never changes what it
-means. It can only refuse the second half: where a `let` that now stands in the
-first was what allowed a block to name one defined past its stretch. A program
-refused for such a block may be accepted in halves, since the first half knows
-nothing of the later block: the name there means what it otherwise would, such
+means, `use` apart: its file is found when its unit is checked, before an
+earlier `cd` there has run (§10.3). Cutting can only refuse the second half:
+where a `let` that now stands in the first was what allowed a block to name one
+defined past its stretch. A program refused for such a block may be accepted in
+halves, since the first half knows nothing of the later block: the name there means what it otherwise would, such
 as a program's name. Types are decided for each unit on its own, and this law
 does not cover them.
 
@@ -1569,11 +1569,8 @@ parameter or a decoded value alone does not defer the check if the unit fixes
 its head. Spread elements are handled at the call, since how many arguments a
 spread contributes is known only then; an empty spread contributes none.
 
-At runtime, an OS call checks each argument against the same refused shapes,
-and `echo` independently refuses `Unit`. Arbitrary handler arms currently
-render a `Unit` known only at runtime, including one supplied by a spread,
-rather than enforcing the checker's `Unit` refusal universally. The total
-display conversion must not be mistaken for uniform argv admission.
+At runtime, an OS call checks each argument against the same refused shapes, as
+does an arm that stands in for one, and `echo` refuses `Unit`.
 
 Arguments are never split, globbed, or parsed again. A string containing spaces
 remains one argument.
@@ -2025,7 +2022,7 @@ large-producer | head
 
 An interior edge is dead once its reader stage has ended. A stage feels that death at exactly one place — its next write to that edge — and nowhere else. A ral-written stage's own write to a dead edge raises the break at that write; an external's write ral cannot see, so ral hears it instead: once the reader is gone, ral reads the edge itself, on the read-end duplicate it already holds, discards whatever bytes are pending at that moment (they were owed to a reader that left), treats the first byte written after them as the kill's cue — SIGKILL on Unix, a distinctive-code `TerminateProcess` on Windows — and discards whatever follows until the writer is reaped or joined, so no writer ever blocks on a reader that is gone. A write already blocked on a full pipe when the edge dies is completed into that same read and then judged dead: a write not complete when the edge dies does not complete.
 
-That break — and only that break — is the pipeline's one forgiven death: a non-final stage ral cuts this way keeps no failure, because the rest of its output was owed to nobody. Everything a stage does before its first dead write is its own account and runs to completion: its stderr, its files, its children that never write the edge, its own exit status if it never writes again. Nothing after that write is promised. In the final stage the same condition is the closed-stdout stop: the pipeline's own output crosses the outer boundary, and a caller that stops reading it stops the run, status 141, an escape no `try` catches (§8.10). A program writing that output itself writes where ral cannot see, so on Unix its failure once the output has no reader is that stop, whatever status it chose; Windows cannot ask the stream, and there it remains a failure. A reader-gone stage's `guard` release runs, shielded (§8.7): a release that halts on anything but its reader-gone stop is the pipeline's verdict; one that ends on it is forgiven; a release's own write to the dead edge is stopped, not masked, while a command the release runs is shielded with it (§8.7) and what that command writes there is discarded. A teardown cuts no stage at an edge: an edge whose reader has gone is still read and discarded, but a write to it is no break, so a `guard` release upstream runs within the remaining shared grace.
+That break — and only that break — is the pipeline's one forgiven death: a non-final stage ral cuts this way keeps no failure, because the rest of its output was owed to nobody. Everything a stage does before its first dead write is its own account and runs to completion: its stderr, its files, its children that never write the edge, its own exit status if it never writes again. Nothing after that write is promised. In the final stage the same condition is the closed-stdout stop: the pipeline's own output crosses the outer boundary, and a caller that stops reading it stops the run, status 141, an escape no `try` catches (§8.10). A program that holds that output writes where ral cannot see, so on Unix any failure of it once the output has no reader is that stop, whatever it wrote and whatever status it chose; Windows cannot ask the stream, and there it remains a failure. A reader-gone stage's `guard` release runs, shielded (§8.7): a release that halts on anything but its reader-gone stop is the pipeline's verdict; one that ends on it is forgiven; a release's own write to the dead edge is stopped, not masked, while a command the release runs is shielded with it (§8.7) and what that command writes there is discarded. A teardown cuts no stage at an edge: an edge whose reader has gone is still read and discarded, but a write to it is no break, so a `guard` release upstream runs within the remaining shared grace.
 
 A stage whose own redirect statically sends every byte of its stdout to a file, never to the interior edge, never performs the write the cut watches for: `cmd > file | next` therefore runs `cmd`'s redirect to completion regardless of when `next` settles, not because it is exempted but because it never reaches the operation the rule cuts.
 
@@ -2884,7 +2881,7 @@ Boundary rules are deliberately specific:
 
 - A forced block and a function call keep their bindings private; a `cd` or other unbracketed shell-state write inside either persists to the caller. Inside a surrounding `within [dir:]`, a `cd` persists only until that `within` exits.
 - Ordinary application and bind run sequentially in the evaluator, so they follow the ordinary function and block rules and do not create pipeline stages.
-- Each stage of a pipeline runs as a subshell with a snapshot of the active lexical and dynamic context — a ral-written stage on its own thread over a cloned shell, an external command as a process. Stage-local bindings, cwd changes, environment changes, and handlers do not return. If every stage succeeds, the pipeline's value is the final stage's. Otherwise the first stage failure observed in launch order is propagated; a control escape takes priority over an ordinary failure. Returned values and audit data cross only through their defined channels.
+- Each stage of a pipeline runs as a subshell with a snapshot of the active lexical and dynamic context — a ral-written stage on its own thread over a cloned shell, an external command as a process. Stage-local bindings, cwd changes, environment changes, and handlers do not return. The pipeline's value is the final stage's; §7.6 says which failure it raises instead. Returned values and audit data cross only through their defined channels.
 - A spawned worker receives the closure’s lexical capture and a snapshot of the dynamic context, including directory, environment, handlers, arguments, and grants. Its body runs under that capture; `explain` reads the creator's session as of the birth, while `use` already carries its checked module (§10.3). Its cwd, bindings, and later dynamic changes remain private, while its result returns through the handle.
 - An external process receives the effective cwd and environment at launch. It cannot mutate ral’s shell state.
 
@@ -3685,9 +3682,9 @@ unclaimed `` `ready ``, and leaves when:
 
 A worker lives as long as its owner: nothing but `cancel`, its own
 completion, its owner's end — a gather's exit, a parent worker's included — or
-the session's end stops it. Retention applies only to unclaimed `` `ready ``
-entries whose parent owner is no longer live (neither `` `running `` nor
-`` `stopping ``); no policy reaps a `` `running `` or `` `stopping `` worker.
+the session's end stops it. Retention applies only to an unclaimed `` `ready ``
+entry that is neither a gather's child nor the child of a `` `running `` or
+`` `stopping `` worker; no policy reaps a `` `running `` or `` `stopping `` worker.
 
 Hosts may cap live workers. Admission reserves a seat before the thread is
 created, so concurrent births cannot overshoot the cap. The admission count is
@@ -3935,13 +3932,7 @@ A *place* names one path. It is resolved when the grant is frozen, against the a
 | `` `gitdir S `` | `S` against the current repository's real Git directory, or the working directory outside a repository |
 | `` `xdg-config S ``, `` `xdg-data S ``, `` `xdg-cache S ``, `` `xdg-state S ``, `` `xdg-bin S `` | `S` against that XDG base |
 
-A *selector* names a set of directories that the environment chooses, not a path the author wrote. It is valid only as the payload of `dir` in an `exec` list (§12.3):
-
-| Selector | Denotes |
-|---|---|
-| `` `path `` | every absolute directory in the host process's `$PATH` at decode time; an error if there are none, if an entry is a filesystem root, the home or an ancestor of the home, or if an entry is one `` `absolute `` would refuse under the host's rules (a malformed or mixed two-separator head) or is not valid Unicode |
-| `` `system `` | ral's platform-defined system tool directories, without Homebrew |
-| a package manager, such as `` `rustup `` or `` `homebrew `` | the directories that manager runs programs from, where they exist; nothing if the manager is absent (§12.3) |
+A *selector* names a set of directories that the environment chooses, not a path the author wrote. It is valid only as the payload of `dir` in an `exec` list; §12.3 lists the selectors.
 
 Selectors never appear in `fs` lists: their expansion is held under no anchor, and a `$PATH` entry can be `$HOME` or `/`, so a write grant on one would let a child plant programs where the user's own shell looks.
 
@@ -4010,7 +4001,7 @@ An omitted `exec` is every program, and a host that extends a base that omits it
 
 A selector may be the payload of `dir`:
 
-- `` `path `` — every absolute directory in the `PATH` in force when the grant is decoded, a `within [env: …]` around it included; an entry that is a filesystem root, the home or an ancestor of the home is a freeze error, as for any selected directory below, and so is one `` `absolute `` would refuse under the host's rules, or one that is not valid Unicode;
+- `` `path `` — every absolute directory in the `PATH` in force when the grant is decoded, a `within [env: …]` around it included; there must be one; an entry that is a filesystem root, the home or an ancestor of the home is a freeze error, as for any selected directory below, and so is one `` `absolute `` would refuse under the host's rules, or one that is not valid Unicode;
 - `` `system `` — ral's platform-defined system tool directories, without Homebrew;
 - a package manager, such as `` `rustup ``, `` `cargo ``, `` `go ``, `` `pyenv ``, `` `homebrew `` or `` `scoop ``. The implementation holds them as one table, and the checker's refusal of an unknown selector lists every name.
 
@@ -4099,9 +4090,9 @@ The `detach` command is present only when the host installs it.
 A grant has no dimension for recording. Whether a capability decision is
 recorded is decided by the decision, not by the grant that made it: whenever an
 audit trail is open — from the language-level `audit { ... }` form or from batch
-`--audit` — every `exec` and ral-owned `fs` **denial** is recorded as a
-`` `check `` observation (§13.3), and no allowed check ever is. There is
-nothing to ask for and nothing to switch off, so no grant can hide a denial
+`--audit` — every **denial** by ral of `exec`, `fs`, `editor` or `shell` is
+recorded as a `` `check `` observation (§13.3), and no allowed check ever is.
+There is nothing to ask for and nothing to switch off, so no grant can hide a denial
 from a trail its caller opened.
 
 An exec check identifies the command by the name shown, never the program it
@@ -4119,9 +4110,6 @@ Entering a newly composed capability frame can also record a `deputy` /
 could replace or create a program there — one observation per flagged prefix,
 naming it in `fields[prefix]`. This finding reports the confused-deputy shape;
 it does not deny it.
-
-The checks on `net` and `gpu` and on the `editor` and `shell` verbs record no
-individual observations.
 
 ### 12.8. `editor` and `shell`
 
@@ -4359,8 +4347,9 @@ error: MESSAGE (exit status N)
 hint: REPAIR
 ```
 
-The status suffix appears only for worker `timed-out` and `cancelled` reasons;
-the hint line appears only when a hint or advice exists (§13.1). Errors in
+The status suffix appears for a stop (`error: interrupted (exit status 130)`)
+and for a worker's `timed-out` or `cancelled` error; the hint line appears
+only when a hint or advice exists (§13.1). Errors in
 scripts of more than one command, startup files, handlers, and other stored
 sources use the source-aware form instead.
 
@@ -4545,7 +4534,7 @@ Its fields are:
 | `stdout-total` | `Int` | bytes that left the command on fd 1: 0 where a redirect of the command's own takes them, and 0 without byte capture |
 | `stderr` | `Bytes` | retained prefix of fd 2, at most 1 MiB |
 | `stderr-total` | `Int` | the same for fd 2 |
-| `error` | optional `String` | ral's runtime error message, `` `none `` when the outcome was not a runtime error |
+| `error` | optional `String` | why the command failed or stopped, `` `none `` if it did neither |
 
 A command's returned value is not among them. `argv`, the status, and the bytes
 are the evidence a later reader can act on; a process-local or executable value
@@ -4598,12 +4587,8 @@ When an atomic `>` commit fails after the command itself exited cleanly, the
 `` `command `` observation reports the failed commit, not the child's own
 status: `status` is nonzero and `error` names the commit failure.
 
-A `` `command ``'s `error` field is present even on success, where it is
-`` `none ``. It is `` `some `` only when ral itself reports the command as
-failed or stopped; it is not copied from `stderr`, and a nonzero status need not
-imply a `` `some `` `error`. Conversely, `stderr` contains only bytes observed
-on fd 2. It never contains synthetic runtime prose merely because a command
-failed.
+A `` `command ``'s `error` is ral's own account, not a copy of `stderr`, which
+holds only bytes seen on fd 2, never prose of ral's.
 
 `stdout` and `stderr` each retain an exact prefix of at most 1 MiB; no
 synthetic marker is inserted. `stdout-total` and `stderr-total` count every
@@ -5917,7 +5902,7 @@ ral -s < build.ral
 - `ral -c CODE [ARG …]` runs inline ral source.
 - `ral -s` reads ral source from stdin to EOF and runs it as a batch.
 
-On Unix, a bare invocation with non-terminal stdin also selects stdin-script mode:
+A bare invocation whose stdin is not a terminal selects stdin-script mode:
 
 ```text
 generate-ral-source | ral
@@ -6090,9 +6075,9 @@ The bridge's ral branch is an ordinary ral process, so a login through it adopts
 
 ### 16.8. Platform distinctions and limits
 
-**Unix.** Terminal detection selects a bare REPL or stdin-script mode. Login-shell `argv[0]`, process-group foreground ownership, immediate resume-on-stop (§11.6), and `ral-sh` are Unix facilities. Signals are translated into cancellation and conventional process statuses; the shell restores terminal ownership after foreground children, and on exit hands the terminal back to the process group it started in.
+**Unix.** Login-shell `argv[0]`, process-group foreground ownership, immediate resume-on-stop (§11.6), and `ral-sh` are Unix facilities. Signals are translated into cancellation and conventional process statuses; the shell restores terminal ownership after foreground children, and on exit hands the terminal back to the process group it started in.
 
-**Windows.** A bare invocation defaults to the interactive mode because the CLI does not infer stdin-script mode from Windows terminal state; use `-s` for source redirected on stdin. ral enables virtual-terminal processing where available. Unix process groups and stop signals do not exist. Direct execution refuses `.bat` and `.cmd` images, named so once Windows drops trailing dots and blanks (`run.bat.`, `run.bat `), because their additional `cmd.exe` quoting pass has no safe general argument encoding; invoke `cmd.exe` explicitly only if that risk is acceptable. `ral-sh` is a Unix login-shell bridge and is not a usable Windows shell dispatcher.
+**Windows.** ral enables virtual-terminal processing where available. Unix process groups and stop signals do not exist. Direct execution refuses `.bat` and `.cmd` images, named so once Windows drops trailing dots and blanks (`run.bat.`, `run.bat `), because their additional `cmd.exe` quoting pass has no safe general argument encoding; invoke `cmd.exe` explicitly only if that risk is acceptable. `ral-sh` is a Unix login-shell bridge and is not a usable Windows shell dispatcher.
 
 On every host, external commands communicate through operating-system byte
 pipes. A pipeline has no typed-value wire format: values cross only through the
@@ -6104,9 +6089,7 @@ follow the host rules described in their respective sections.
 ## 17. Formal language definition
 
 This section collects the implemented core language in a compact notation. It
-is descriptive, not a claim of soundness, completeness, progress, or
-preservation. The parser, typechecker, annotated IR, and evaluator remain the
-authorities when this presentation is ambiguous.
+claims no soundness, completeness, progress, or preservation.
 
 Metavariables used below are:
 
@@ -6878,14 +6861,23 @@ unconstrained computation variable `β`, `bind_rhs` commits eagerly to running a
 value producer (`p`). Demanding a `String` from the bound name afterwards never
 selects capture.
 
-The choice is therefore left to right: it sees every constraint written before
-the binding — in an `if` or `case`, the earlier arms and the context included
-(§17.3) — and none after it. A later use that runs the same computation as a
+The choice sees every constraint checked before the binding — in an `if` or
+`case`, the earlier arms and the context included — and none after it.
+Statements and binds are checked as written, and a call's written blocks after
+its other arguments (§17.3). A later use that runs the same computation as a
 command disagrees with the binding, and the refusal cites the binding:
 
 ```ral
 let g = { |f| if true { !$f } else { echo a }; let y = !$f; return $y }  # y captures
 let g = { |f| let y = !$f; if true { !$f } else { echo a } }             # refused
+```
+
+So a later argument can decide an earlier `let`, and naming a function can
+change the verdict:
+
+```ral
+map { |f| let x = !$f; return $x } [{ echo a }]               # [a]: x captures
+let g = { |f| let x = !$f; return $x }; map $g [{ echo a }]   # refused
 ```
 
 Place a use that establishes a parameter as a command before binding it, or
