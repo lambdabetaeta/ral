@@ -2175,11 +2175,12 @@ cached-value ? fetch-value ? fail [status: 1, message: 'no value available']
 
 The first successful alternative supplies the chain's result. An ordinary
 failure continues with the next alternative. If every alternative fails, the
-chain propagates the final failure. Alternatives must return values of one
-type, and each runs in a fresh lexical scope. Alternatives join
-as the arms of `if` do: commands join commands, and returned values must
-agree. A command alternative is never implicitly captured; return an explicit
-capture to join it with text.
+chain propagates the final failure. Alternatives join as the arms of `if`
+do: commands join commands, and returned values must agree. A command
+alternative is never implicitly captured; return an explicit capture to join it
+with text. An alternative is a computation like a statement, so a block written
+as one is a value and is not run, as a name holding it is not: write
+`cmd ? !{ … }` to run it.
 
 Control escapes are not alternatives. In particular, `exit` passes through a
 fallback chain rather than selecting its next arm. Cancellation is checked
@@ -7075,10 +7076,9 @@ acquired resource, not the acquisition's or release's result. Additional
 `elsif` arms nest directly in the `else` computation. A conditional without
 `else` sequences each arm with `return ()` (`body ; return ()`) and supplies
 `return ()` as the `else` arm, returning unit at a fresh grade; the body's
-output goes to the current sink. `M ? N` is `try M { |_| N }`, except that a
-block written out as `N` is run, as an `if` arm is, and follows the same join
-rule. In `let x = if $c { echo hi } else { () }`, the else arm unifies as a
-command and the enclosing binding captures `""` when it runs.
+output goes to the current sink. `M ? N` is `try M { |_| N }`. In
+`let x = if $c { echo hi } else { () }`, the else arm unifies as a command and
+the enclosing binding captures `""` when it runs.
 
 The `Case` rule closes the scrutinee's row to exactly the arms' tags, which the
 syntax fixes: coverage is therefore decided wherever the rule fires, and both a

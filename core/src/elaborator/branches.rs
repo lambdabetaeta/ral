@@ -119,17 +119,6 @@ impl<'s, E> Elaborator<'_, E> {
         }
     }
 
-    /// Keep hoists inside the guarded computation. A surface `{ … }` runs
-    /// inline and inherits tail position.
-    pub(super) fn elab_guarded(&mut self, ast: &Ast<'s>) -> Comp {
-        let mut branch_binds = Vec::new();
-        let body = match ast {
-            Ast::Block(stmts) => self.with_new_scope(|this| this.stmts_nested(stmts)),
-            _ => self.elab_expr(ast, &mut branch_binds),
-        };
-        wrap_binds(self.current_span, branch_binds, body)
-    }
-
     /// Keep hoists inside the pipeline stage: a value stage reads or writes
     /// the pipe only through them, and without one is refused. `piped` if a
     /// `|` feeds it.

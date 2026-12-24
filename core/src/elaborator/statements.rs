@@ -4,9 +4,9 @@ use super::{
 };
 
 impl<'s, E> Elaborator<'_, E> {
-    /// A non-`let` statement's own `Comp`: the hoisting boundary, folding
+    /// The `Comp` of a non-`let` statement or a `?` alternative: the hoisting boundary, folding
     /// whatever the subtree pushed into `binds` into a `Comp::Bind` chain.
-    fn stmt(&mut self, ast: &Ast<'s>) -> Comp {
+    pub(super) fn stmt(&mut self, ast: &Ast<'s>) -> Comp {
         let mut binds = Vec::new();
         let comp = self.elab_expr(ast, &mut binds);
         wrap_binds(self.current_span, binds, comp)

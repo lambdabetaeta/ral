@@ -1008,6 +1008,12 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
                 .into(),
         );
     }
+    // Before the grade and shape hints, which say nothing of `!`.
+    if matches!(reason, Some(Reason::TryArms))
+        && let Some(hint) = unforced_hint(kind)
+    {
+        return Some(hint);
+    }
     // Before the kind's own "available:" hint, which lists the unifier's side.
     if let Some(Reason::Declared(table)) = reason
         && matches!(
@@ -1566,6 +1572,23 @@ fn meets_as_peers(reason: &Reason) -> bool {
         reason,
         Reason::Argument | Reason::IfBranches | Reason::CaseArms | Reason::TryArms
     )
+}
+
+/// A block met something else among the outcomes of `?` or `try`, which run
+/// no block for having been written there (SPEC §8.4).
+fn unforced_hint(kind: &TypeErrorKind) -> Option<String> {
+    let block = |shape: &ValShape| matches!(shape, ValShape::Thunk(_));
+    let met = if let Some((value, _)) = command_against_value(kind) {
+        block(value)
+    } else {
+        let (nodes, expected, actual) = value_sides(kind)?;
+        block(&nodes[expected].shape) != block(&nodes[actual].shape)
+    };
+    met.then(|| {
+        "a block is a value, and it is not run: force it, as in `cmd ? !{ echo b }` or \
+         `cmd ? !$b`; a single command needs no braces, `cmd ? echo b`"
+            .into()
+    })
 }
 
 /// Shape-specific help for a value mismatch, checking both orders.

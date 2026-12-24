@@ -231,17 +231,10 @@ impl<'s, E> Elaborator<'_, E> {
 
             Ast::Chain(parts) => {
                 // `a ? b ? c` is `try a { |_| try b { |_| c } }`, right-nested
-                // so the last arm stays in tail position.  Every arm but the
-                // first runs only when its predecessors failed, so each needs
-                // the fresh binds vector `elab_guarded` gives it.
+                // so the last arm stays in tail position.
                 let mut arms: Vec<(Option<Span>, Comp)> = parts
                     .iter()
-                    .map(|a| {
-                        (
-                            a.span,
-                            self.with_span(a.span, |this| this.elab_guarded(&a.item)),
-                        )
-                    })
+                    .map(|a| (a.span, self.with_span(a.span, |this| this.stmt(&a.item))))
                     .collect();
                 match arms.pop() {
                     None => comp!(self, CompKind::Return(Val::Unit)),

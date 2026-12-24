@@ -12,7 +12,7 @@
 
 - Only a failure falls through. `exit` and a stop pass out of the chain.
 - If every arm fails, the last failure propagates. All arms share one return type.
-- `?` elaborates to nested `try`.
+- `?` elaborates to nested `try`. An arm is a computation like a statement, so a block written as one is a value, as a name holding it is: `!{…}` runs it.
 
 **`try` turns failure into data, and is ral's only command-level `||`.** `try B H` runs `B`; on success it returns `B`'s value, on failure it calls `H` with the closed record `[frame, message, status, asserted, site]` and returns `H`'s value. Both outcomes have one type.
 
