@@ -128,7 +128,7 @@ read-primary
 
 The first three lines are one pipeline. `generate; | consume` is an error, since the semicolon ends the first statement.
 
-The right-hand side of a `let` may start on a later line when the newline follows `=`. The condition and body of `if` and `elsif` may start on later lines, and `elsif` and `else` may start on the line after the preceding body. A `case`'s value, its arm list and its arms, after their commas, may be on separate lines.
+The right-hand side of a `let` may start on a later line when the newline follows `=`. The condition and body of `if` and `elsif` may start on later lines, and `elsif` and `else` may start on the line after the preceding body. A `case`'s value and its arm list may be on separate lines, and the arms anywhere within the list's brackets (§3.5).
 
 ```ral
 let report =
@@ -145,7 +145,7 @@ case
   [`ok: { |value| consume $value }, `err: { |error| raise $error }]
 ```
 
-A newline after `return` ends that statement. Command arguments do not continue onto the next line because it is indented: bind a long argument list to a value and spread it.
+A block's parameters open on the line of its `{`. A newline after `return` ends that statement. Command arguments do not continue onto the next line because it is indented: bind a long argument list to a value and spread it.
 
 ### 3.5 Braces, brackets and parentheses
 
@@ -169,7 +169,7 @@ The second example's newlines separate the `let` from the `return`, since the br
 
 Parentheses have three uses: `()` alone is the unit literal, they group inside `$[…]`, and they delimit the name in `$(name)`. They do not group commands.
 
-A postfix index needs no space before `[`: `$item[key]` is one indexed value, and `$item [key]` is two. A `!` reaches over the keys of a dereference, so `!$item[key]` forces the field. Any other primary is forced first and indexed after, so `!{cmd}[key]` selects from the result.
+A `!` reaches over the keys of a dereference, so `!$item[key]` forces the field. Any other primary is forced first and indexed after, so `!{cmd}[key]` selects from the result.
 
 ral reports mismatched and unclosed delimiters. It rejects source with more than 64 nested forms.
 
@@ -196,8 +196,6 @@ Some characters depend on where they stand.
 Inside `$[…]`, and only there, `<`, `>`, `<=`, `>=`, `!=`, `&&` and `||` are operators rather than redirects and punctuation, and `+`, `-`, `*`, `/`, `%` and `=` end a word, so `$[1+1]` is a sum that needs no spaces. A numeral is still read whole, with the sign of its exponent and, where a value is expected, its own sign: `$[1.5e+3]` and `$[-9223372036854775808]` are numbers. Outside `$[…]` all of these are word characters or shell punctuation: `1+1` is a word, and `a >= b` writes to a file named `=`.
 
 `~` and `xdg:` abbreviate only in a written word, where it stands. A string that a program reads or computes, such as a file name, a line of JSON or a quoted `'~/x'`, is a path taken as it is: it names a file under a folder called `~`.
-
-Quote a word when in doubt. Quoting keeps punctuation in its contents from changing the structure of the program.
 
 **Whitespace separates words, and nothing joins them.** Two words written with nothing between them, such as `--prefix=$d` or `'a'"b"`, are an error (P0002), not two arguments and not one: write `--prefix= $d` for two or `"--prefix=$d"` for one. Only the grammar's own attachments touch: an index after a `$name` or a forced block (`$h[k]`, `!{f}[k]`), a spread before its list (`...$xs`), a `^` before its name, a `!` before its operand, and a redirect before its target (`>file`). A space after `^`, `...` or `!` is an error. The rule holds in every position, not only in arguments: `if $c{a}`, `try{a}{b}`, `let x =$y`, `[a'b']` and `[a,b]` are errors like `--prefix=$d`.
 
@@ -234,7 +232,7 @@ Rules: §16.
 
 ## 4. Values and their types
 
-A value is data. ral does not split it into words or read it again as source text: a string that contains spaces remains one value and one argument.
+A value is data. ral does not split it into words, expand or glob it, or read it again as source text: a string that contains spaces remains one value and one argument.
 
 ### 4.1 Kinds of value
 
@@ -326,7 +324,7 @@ Every other unquoted word is a `String`: `return hello` returns the text `hello`
 
 Printing then reading gives the same number, and a printed float never becomes a word.
 
-Quote a word to keep its bytes: `'007'` is three characters and `'1.50'` four. A version number that is also a numeral is a trap: `3.10` is the number 3.1 and prints as `3.1`, so write `'3.10'` when the digits name something.
+Quote a word to keep its bytes: `3.10` is the number 3.1 and prints as `3.1`, so write `'3.10'` for a version.
 
 Where ral writes a `String` as source, as the value printer and `ral-quote` do, it writes a raw-quoted string, or in `ral-quote` a bare word where one reads back as that `String`. A `String` holding a control character other than newline and tab, or a bidirectional control, is double-quoted, with each such character escaped, as `\r` or `\u{1B}`, so that no terminal acts on it.
 
@@ -421,7 +419,7 @@ Keys are unique, and a collection iterates in sorted key order. The written entr
 
 A map literal lays its entries down from left to right, and a later one replaces an earlier one. So `[:, ...$a, ...$b]` is `union $a $b`, `[:, ...$defaults, port: 9090]` overrides a default, and `[:, port: 9090, ...$given]` supplies one.
 
-A record literal with a spread is an update of that one record: `[...$r, k: v]`. The `...` comes first and there is only one; a spread after a field, or a second one, does not parse. The fields after it replace fields that the base already has, each at whatever type is written, and the rest of the base stays in the result. A spread never adds a field: naming one that the base lacks is refused (T0020). To carry a new field, give the record the field from the start, nest the record, as in `[cfg: $cfg, total: 3]`, or make `$cfg` a map and write `[:, ...$cfg, total: 3]`. Nothing is appended after an unknown rest of a record, so a record of unknown fields cannot be merged over defaults; a variant can say that a field is absent.
+A record literal with a spread is an update of that one record: `[...$r, k: v]`. The `...` comes first and there is only one; a spread after a field, or a second one, does not parse. The fields after it replace fields that the base already has, each at whatever type is written, and the rest of the base stays in the result. A spread never adds a field: naming one that the base lacks is refused (T0020). To carry a new field, declare it from the start, nest the record, as in `[cfg: $cfg, total: 3]`, or use a map.
 
 Spreading what is not a record or map is an error. A spread does not change its source.
 
@@ -477,11 +475,9 @@ Comparing a block or a handle is refused (T0074), also inside a collection, and 
 
 ### 4.11 Display
 
-ral has a text conversion, for what programs write, and a renderer, for what an interactive host shows.
+ral has a text conversion, for what programs write. What an interactive host shows is rendered in ral's own syntax instead (§23.2).
 
 **The text conversion** writes a string without quotes and every other scalar in its usual form. It shows lists, records, maps and variants with brackets and tags, bytes as lossy UTF-8, every block, a builtin included, as `<block>`, and a handle as `<handle:TITLE>`. It is what `echo` writes. `str` and `to-string` apply it to data only. The result is readable but is not always valid ral source, and it is not a serialisation format.
-
-**The interactive renderer** writes values in ral's own syntax and lays collections out to the available width, maps in sorted key order. `()` alone prints nothing, a `String` alone prints as its text, and `Bytes` alone are written as they are. It shortens long lists, deeply nested collections and long strings inside a collection, and marks what it left out.
 
 Rules: §18.3, §19.2, §19.3.
 
@@ -558,7 +554,7 @@ add 2 3                       # returns 5
 
 `{ || … }` is invalid: write a plain block. Each parameter is a pattern of its own, so a later one may reuse an earlier name and hides it.
 
-A function is applied one argument at a time, left to right, at the arity its definition declares. So is a builtin. A function call gets a fresh local scope, but it acts in the caller's shell: a `cd` inside it changes the caller's directory, as in a forced block.
+A function is applied one argument at a time, left to right, at the arity its definition declares. So is a builtin. A call treats scope and the state of the shell as a forced block does (§5.1).
 
 **Too few arguments.** A call that is bound, by `let` or `!{…}`, may supply fewer arguments than the function takes. It then binds a block that waits for the rest. The arguments given are evaluated once, at the binding, and each application of that block runs the call afresh.
 
@@ -613,8 +609,6 @@ A capture keeps at most **16 MiB**. Past that it fails rather than bind part of 
 A redirect of standard output takes the output away, so the binding gets the call's value: `let saved = echo hi > f` binds `()` (§9.6). Where the value of a command is wanted beside what it writes to a file, capture it before redirecting.
 
 The choice between a capture and a value is made when the right-hand side has been checked, from what the program has said by then. A right-hand side whose type is still undecided is run for its value, and a later use never turns the binding into a capture.
-
-Captured text is data: ral does not split it, expand it or read it again.
 
 Rules: §19.6.
 
@@ -767,7 +761,7 @@ A head of the form `name=value` is refused (P0001), with a `/` in the value or w
 
 A literal word, a bare `~` and a `$[…]` block are values wherever they stand: `let h = ~` binds the home directory, and `42 foo` or `~ foo` is refused (T0011) rather than taken as a missing command.
 
-A value head stays in the world of values: if ral cannot apply it, it reports an error and does not treat it as a command name. A bare `$f` with no arguments is only the value:
+A value head is never treated as a command name: if ral cannot apply it, it reports an error. A bare `$f` with no arguments is only the value:
 
 ```ral
 let copy = $f       # store f
@@ -790,8 +784,6 @@ The first match wins:
 
 A prelude function behaves like a user function: its bare name calls it, and `$name` passes it. A builtin is a function held as a value: it takes the arguments its entry declares, and can be partially applied and passed to another function. A base command is not a value: `$echo` is refused (T0042).
 
-A named handler may have the same name as a value binding. The bare name selects the binding, and `^name` looks up a program.
-
 What a head is, and what its arguments may be, depend on the host's builtins and prelude and on the lexical bindings, never on the handlers in force. A base command has the type above and the argument rule that its entry states (§6.4); every other command name has a program's, handled or not. So `ls [1, 2]` is refused under a handler for `ls` too: spread the list or bind a function.
 
 ### 6.4 Arguments
@@ -808,8 +800,6 @@ ls ...$flags '/tmp'
 ```
 
 The spread value must be a list. Its elements go in order at that place. A function has no argument list, so a spread among its arguments is refused (E0006): `add ...$numbers`. The same `...` builds and matches lists (`[1, ...$middle, 4]`, `[first, ...rest]`), which forms no argument list.
-
-Arguments are never split, globbed or parsed again. A string with spaces remains one argument.
 
 **A base command and a handler** receive each argument as text, by the text conversion of §4.11. Lists, records, variants, bytes, blocks and handles can be passed to `echo`:
 
@@ -838,7 +828,7 @@ A bare external name is searched on the `PATH` in force, so `within [env: [:, PA
 
 Where the build supplies a **bundled command** of the requested name, it wins over a file of that name on `PATH`. It runs as a child, with the same pipes, failure, audit and sandbox behaviour as an external program. Use a path head to choose a particular system binary.
 
-A name that is not found fails with status 127, and so does a path that does not exist. A file that is found but is not executable fails with status 126, as does a path that names a directory, a file whose `#!` interpreter is missing, and a path or `PATH` entry that the system refuses to search; the message says which. A path given without arguments that names no program is offered as text, `#'…'#`, in the error's hints. Under a grant this is said only of a command that the grant admits running (§12.3). A program that does not exit with status 0 is a failure (§7.4), except for a pipeline stage that ral cuts off because its reader has gone (§9.2).
+A program that cannot be found or started fails with status 127 or 126 (§7.4), and the message says why. A path given without arguments that names no program is offered as text, `#'…'#`, in the error's hints. Under a grant this is said only of a command that the grant admits running (§12.3). A program that does not exit with status 0 is a failure (§7.4), except for a pipeline stage that ral cuts off because its reader has gone (§9.2).
 
 Rules: §19.9, §20.4.
 
@@ -959,13 +949,13 @@ The causes rank in the order below, and a stop never weakens to a lower one.
 | session termination | `` `terminated `` | `terminated` | 143 |
 | root abort | `` `aborted `` | `aborted` | 131 |
 
-A cause that a signal raises reports 128 plus the signal, as a POSIX shell does: an interrupt 128 + SIGINT, a root abort 128 + SIGQUIT, session termination 128 + SIGTERM. An explicit cancellation reports 128 + SIGTERM, which is what `kill` delivers, and a deadline 124, as `timeout(1)` does. The tag is what a program sees, as the cause of a `` `stopped `` ending (§7.6, §8.7).
+The statuses are those of a POSIX shell, 128 plus the signal, and of `timeout(1)` for a deadline. The tag is what a program sees, as the cause of a `` `stopped `` ending (§7.6, §8.7).
 
 A stop reports the same cause, message and status whether it lands before a program starts or while it runs. A program that dies of the signal ral sends to tear it down, or of the final kill, is reported as the cause in force, confined or not. An exit status is never read as a signal: `exit 130` is the program's choice.
 
 **Who owns a stop.** Two boundaries within a program own stops.
 
-- A **worker's** boundary owns `cancelled` and `timed out` struck anywhere inside the session, on its own handle, on a worker that started it or on the call that owns it (§11.1). `await` raises such a stop, and `poll` reads it, as a failure, with status 143 or 124.
+- A **worker's** boundary owns `cancelled` and `timed out` struck anywhere inside the session, on its own handle, on a worker that started it or on the call that owns it (§11.1). `await` raises such a stop, and `poll` reads it, as a failure (§7.4).
 - A **pipeline** owns the stops that name its own stages: the reader-gone stop of a stage whose reader has left, and the teardown it runs for a sibling's escape. It forgives them (§9.2).
 
 Every other stop is the host's and reaches the top of the run unexamined, as `exit` does.
@@ -992,13 +982,9 @@ guard {
 } { |r| use-resource $r } { |r _| release-resource $r }
 ```
 
-Past the remaining grace, even owned work is stopped.
-
 ### 7.7 What a failure tells
 
-ral keeps three kinds of evidence apart. An **error** describes a failed computation as data. A **diagnostic** explains a failure to a person, against the source (§22). An **audit trail** records what ran, how it ended and which bytes it wrote (§13). A program may write to standard error without failing and may fail without writing anything, so ral's explanation is never put into a command's captured `stderr`. Pipes carry bytes between stages, and never diagnostics or audit data.
-
-Recovery uses the record's `status`, `frame` and `site`; no program reads the printed text, and no cause is rebuilt from it.
+A diagnostic (§22) explains a failure to a person. A program may write to standard error without failing and may fail without writing anything, so ral never puts its explanation into a command's captured `stderr`, and no program reads its text.
 
 Hints, context prefixes and notes on the unwinding stay on the live error, outside its record, so `try` does not hand them over, and raising the record drops them.
 
@@ -1027,7 +1013,7 @@ let result = calculate
 publish $result
 ```
 
-Execution stops at the first break, so the later statements do not run. If every statement returns, the sequence returns the value of its last; an empty sequence returns `()`. Bytes that earlier statements wrote remain observable when a later one fails, unless a capture around the sequence fails (§5.3). The values of all statements but the last are discarded.
+Execution stops at the first break, so the later statements do not run. A sequence that returns has a block's value (§5.1). Bytes that earlier statements wrote remain observable when a later one fails, unless a capture around the sequence fails (§5.3).
 
 ### 8.2 `if`
 
@@ -1037,7 +1023,7 @@ elsif other-condition { other-body }
 else { fallback-body }
 ```
 
-`else if` is refused (P0001): write `elsif`. Conditions are evaluated in order and must be `Bool`. The body of the first true one runs, or the `else` body if none is, and no other body is evaluated. A body has a fresh lexical scope, and a `cd` in it stays after the `if`.
+`else if` is refused (P0001): write `elsif`. Conditions are evaluated in order and must be `Bool`. The body of the first true one runs, or the `else` body if none is, and no other body is evaluated.
 
 An arm is a block, or a name that holds one: `if $c $yes else $no` runs the block `$yes` or `$no`. Anything else that would have to be computed before `if` chose is refused (E0005), so bind it first with `let arm = $arms[a]`. A value such as `5` is refused (T0010).
 
@@ -1056,7 +1042,7 @@ let result = case $reply [
 ]
 ```
 
-The value must be a variant (T0032). `case` runs the arm whose tag matches, as a function applied to the variant's payload, `()` for a bare tag, so a `cd` in an arm stays after the `case`. An arm is a block of one parameter, or a name that holds one, so `` `ok: $handle `` does exactly what `` `ok: { |p| $handle $p } `` does.
+The value must be a variant (T0032). `case` runs the arm whose tag matches, as a function applied to the variant's payload, `()` for a bare tag. An arm is a block of one parameter, or a name that holds one, so `` `ok: $handle `` does exactly what `` `ok: { |p| $handle $p } `` does.
 
 The last arm `_:` handles every tag that no arm above it names. It receives the whole variant, not the payload:
 
@@ -1108,16 +1094,7 @@ let t = try { |x| fail [status: 9, message: 'late'] } { |e x| echo caught }
 try { t 5 } { |e| echo outer $e[status] }      # outer 9
 ```
 
-`try` is control, not capture, and observes nothing: it keeps no bytes and reads no trail, so what the body writes goes on to the current output. `$error[message]` is the failure's description, not the command's standard error. Use `audit` (§13) where the bytes and the whole trail are needed.
-
-To take the "no" of a program such as `grep` as an answer and nothing else, use `passes`, `tolerate` or `exits` (§8.6). This handler reports any failure and raises it again, rather than assuming that it means no match:
-
-```ral
-try { grep -q ERROR log.txt; echo found } { |e|
-  warn "grep failed (status $e[status]): $e[message]"
-  raise $e
-}
-```
+`try` is control, not capture: what the body writes goes on to the current output, and `$error[message]` is the failure's description, not the command's standard error. Use `audit` (§13) for the bytes and the whole trail, and `passes`, `tolerate` or `exits` (§8.6) to take the "no" of a program such as `grep` as an answer and nothing else.
 
 ### 8.6 `exits`, `passes` and `tolerate`
 
@@ -1149,9 +1126,9 @@ passes { grpe x y }                               # fails: there is no such prog
 passes { let s = from-string < /no/such }         # fails: the read, with 125
 ```
 
-A program written in ral says "no" with `fail [status: 1, …]`, so a handler that stands in for `test` can. The status does not say who chose it: a 125 may be `podman`'s, and a program may itself exit with 124, 126, 127 or 128 + `n`. The body of `passes` is a command: `passes { is-dir x }` is refused (T0011), since `is-dir` returns a `Bool`, which is the answer already.
+The body of `passes` is a command: `passes { is-dir x }` is refused (T0011), since `is-dir` returns a `Bool`, which is the answer already.
 
-The whole body counts. In `tolerate [1] { cat f | grep p }` a failure of `cat` with 1 is tolerated too: write `cat f | tolerate [1] { grep p }` to spare `grep` alone. A pipeline fails as its first failing stage did (§9.2), so in `passes { grep p f | cat > out }` the "no" of `grep` hides a refused write. A `>` inside the body belongs to a command that failed, so the file keeps its old text (§9.6); write `tolerate [1] { grep -c p f } > count` to replace it.
+The whole body counts: in `tolerate [1] { cat f | grep p }` a failure of `cat` with 1 is tolerated too, so write `cat f | tolerate [1] { grep p }` to spare `grep` alone. Likewise a `>` inside the body leaves its file as it was when the command fails (§9.6).
 
 ### 8.7 `guard`
 
@@ -1181,12 +1158,7 @@ The ending passed to the release is
 
 where `Error` is the record of §7.1 and `Cause` one of the six cause tags of §7.5. The `` `ok `` arm carries `()`, not the body's value. There is no `panic` arm, since a panic runs no release. A release that wants to raise the body's error again raises its `` `err `` payload, as a claim (§7.2).
 
-| The body ends | The release runs | The `guard` ends |
-| --- | --- | --- |
-| value | with `` `ok `` | with that value |
-| error | with `` `err `` | with that error |
-| `exit` | with `` `exited `` | with that `exit` |
-| stop | with `` `stopped ``, within the shield's grace (§7.6) | with that stop |
+The release runs however the body ends, and the `guard` then ends as the body did.
 
 The release's value is discarded. A release that itself fails, exits or stops replaces the body's ending with its own. To ignore an ordinary failure of the release, write `guard $acquire $body { |r _| attempt { release-resource $r } }`; a `try` inside the release can instead report it and carry on.
 
@@ -1224,11 +1196,6 @@ Neither side of a `|` promises traffic. A stage that writes nothing gives the ne
 
 **A stage is a subshell.** Its working directory, environment changes, handlers and bindings are private to it and do not reach the parent. Only the pipe's contents, the final result and recorded observations cross; a worker it spawns belongs to the session, or to the enclosing `gather`, and stays.
 
-| Ending | What a program sees |
-| --- | --- |
-| value | the final stage's |
-| error, `exit`, stop | decided by the rank of the stages' endings (§9.2) |
-
 Rules: §19.10, §20.8.
 
 ### 9.2 Failures and the departed reader
@@ -1254,7 +1221,7 @@ An interior edge is dead once its reader stage has ended. The writer feels that 
 
 Everything the stage does before its first dead write runs to completion: its standard error, its files, its children that never write the edge, its own exit status if it never writes again. Nothing after that write is promised. For a ral-written stage the cut is exact, since its own write raises the break; for a program it lands shortly after the first dead write and kills it at once, so it runs no cleanup of its own; no dead edge ever delivers a broken-pipe signal or a write error to the writer. An exit status already recorded is never overwritten.
 
-So a program that ends on its own keeps its status: `sh -c 'exit 3' | ^true` fails with status 3, since it never writes to the dead edge. `yes | head -1` succeeds, since its next write after the reader is gone is the forgiven death. `sleep 1000 | ^true` waits for the `sleep`, which never writes. A producer that must not be cut at all must not be a stage whose reader can leave: make it its own statement, or `spawn` it. A stage that redirects all of its standard output to a file never writes the interior edge and so is never cut.
+So `yes | head -1` succeeds, while `sh -c 'exit 3' | ^true` fails with status 3, never having written the dead edge. A producer that must not be cut is its own statement, or is spawned.
 
 In the final stage the same condition is different. Its output crosses the outer boundary, and a caller that stops reading it stops the run with status 141, a stop that no `try` catches (§7.5). On Unix, any failure of a program holding that output once the output has no reader is that stop, whatever it wrote and whatever status it chose; Windows cannot ask the stream, and there it remains a failure.
 
@@ -1383,21 +1350,13 @@ All operands are evaluated, left to right as written and after the call's argume
 
 A redirect on a stage overrides the pipeline's wire. In `cmd > file | next`, `cmd` writes to `file` and `next` sees end of input, unless a `!{…}` among `cmd`'s arguments or targets writes to the pipe. A stage after a `|` may not take its standard input from elsewhere at its own root: `a | b < f` and `a | b << $v` are type errors (T0070), because the feed would answer every read `b` makes and leave `a` writing to nobody. Drop the pipe, run the producer on its own, or `spawn` it. A read redirected deeper in the stage, within a block or on one call among several, supplies that call alone and is legal.
 
-**Atomic `>`.** For a regular file, `>` writes a temporary file beside the destination, flushes it, then renames it over the destination. If the body fails, ral discards the temporary file and leaves the old content. It keeps an existing file's mode and follows a symbolic link to update its target. This is failure-atomic, not a lock: concurrent writers may still race. For a device or other non-regular destination `>` streams.
+**Atomic `>`.** For a regular file, `>` writes a temporary file beside the destination, flushes it, then renames it over the destination. If the body fails, ral discards the temporary file and leaves the old content. It keeps an existing file's mode and follows a symbolic link to update its target. This is failure-atomic, not a lock: concurrent writers may still race. For a device or other non-regular destination `>` streams. A commit that fails is an error. An `exit` or a stop discards the temporary file as a failure does.
 
 A file's own write permission guards it from `>` as from `>~` and `>>`: an existing file the user may not write is refused before the body runs, although its directory would let the rename replace it. `>` also needs the directory, to make and rename the temporary file, which a sticky directory refuses over another user's file; a writable file whose directory refuses either takes `>~`.
 
 Use `>~` when readers should see output as it is produced, or for a device or named pipe. `2>` streams, so that diagnostics are not delayed.
 
-A redirect has the type of its body.
-
-| Ending | What a program sees |
-| --- | --- |
-| value | an atomic `>` commits, and a commit that fails is an error |
-| error | an atomic `>` is aborted; the old content stays |
-| `exit`, stop | the same |
-
-A streaming redirect (`>>`, `>~`, `2>`) lands byte by byte, so what it wrote stays whatever the ending.
+A redirect has the type of its body. A streaming redirect (`>>`, `>~`, `2>`) lands byte by byte, so what it wrote stays whatever the ending.
 
 Rules: §17.4, §19.10, §20.5.
 
@@ -1467,13 +1426,7 @@ All values are evaluated left to right as written and checked before the body ru
 
 The scopes cover the body, including functions defined elsewhere, nested blocks and tail calls. Handler dispatch may mask handlers (§10.6) but never the directory or environment. When the body ends, `within` restores exactly what it scoped (the directory under `dir`, the overlay, the handlers); any other shell state, such as a `cd` in a body without `dir`, persists. A worker spawned in the body inherits the context in force at its birth.
 
-`within` has the type of its block.
-
-| Ending | What a program sees |
-| --- | --- |
-| value | the body's; the directory, environment and handlers are restored |
-| error | the same error; restored |
-| `exit`, stop | passes on; restored |
+`within` has the type of its block and ends as it does.
 
 Rules: §19.8, §20.7.
 
@@ -1530,13 +1483,13 @@ within [handler: { |name args| echo "unknown: $name" ...$args }] {
 
 Every handler is checked statically, never at installation: `within`'s entries and catch-all and the rc's `handlers:` where they are written (§24.2), and a manifest's handlers at the `plugins:` element that receives it (§25.2). A map written in `within` is checked entry by entry, so a diagnostic names the name and points at its handler; any other map, bound or with a spread or a computed key, is checked as a whole. A written key also informs diagnostics in the body; a computed one contributes no name.
 
-**The arguments** are rendered as text (§6.4), so an arm can stand in for an external program even when it handles `echo`: `$args[0]` may be `'1'`, not `1`; use `int` or `float` where the arm wants a number. A handler never changes what a head's arguments may be (§6.3), only what a name writes; convert with a codec.
+**The arguments** are rendered as text (§6.4), so an arm can stand in for an external program even when it handles `echo`: `$args[0]` may be `'1'`, not `1`; use `int` or `float` where the arm wants a number.
 
 `detach` cannot be handled (§11.7). Handlers are not names: they are used only at a call head, and `$name` does not fetch one.
 
 ### 10.5 Which handler answers
 
-A value binding wins over every handler (§6.3). For an unbound bare head, ral searches the handler frames from innermost to outermost. At each frame it takes the named arm for the name, or else the catch-all, unless the name is a base command. So a nearer catch-all intercepts a name even where an outer frame has a named arm for it; for `echo`, the search skips catch-alls but still tries named arms. If no frame answers, the name is the base command if it is one, and otherwise a bundled or `PATH` program. An arm installed under a name held by a value binding, a builtin included, is accepted silently but never reached where that binding is in scope. Caret and path heads bypass bindings and every handler (§6.3).
+For a bare head with no value binding (§6.3), ral searches the handler frames from innermost to outermost. At each frame it takes the named arm for the name, or else the catch-all, unless the name is a base command. So a nearer catch-all intercepts a name even where an outer frame has a named arm for it; for `echo`, the search skips catch-alls but still tries named arms. An arm installed under a name held by a value binding, a builtin included, is accepted silently but never reached where that binding is in scope.
 
 ```ral
 within [handlers: [:, a: { |args| echo 'outer named a' }]] {
@@ -1616,10 +1569,7 @@ The worker sees the values its block captured; they are immutable, so workers sh
 
 `spawn` returns a `Handle (Returns A)`, or `Handle Command` for a block that is a command. It carries the block's type, so what `await` gives is what the block would give run here.
 
-| Ending of `spawn` | What a program sees |
-| --- | --- |
-| value | the handle, at once |
-| the worker's error, `exit`, stop | nothing at `spawn`; met at `await` (§11.3) |
+The worker's error, `exit` or stop is met at `await` (§11.3), not at `spawn`.
 
 **Buffered output.** Each worker has its own standard output and standard error buffers, and nothing it writes appears on the spawning run while it runs. `await` writes them to the awaiter's streams; `poll` returns them as `Bytes`. A claimed worker retains none.
 
@@ -1644,7 +1594,7 @@ Execution has ended when the computation, its own workers' join (§11.4) and its
 
 #### `await`
 
-`await h` (`∀α ν. Handle (Returns[ν] α) → Returns[ν] α`) behaves as if the block had run at the `await`:
+`await h` (`∀α ν. Handle (Returns[ν] α) → Returns[ν] α`) gives the awaiter what the block did, which ran earlier and concurrently in the worker's own shell (§11.2):
 
 1. it waits while the worker is running, then atomically claims the result;
 2. it writes the worker's standard output, then its standard error, to the awaiter's current streams (inside a capture, `let out = await $h` captures them; under `2> f` the errors go to `f`);
@@ -1655,15 +1605,6 @@ So `await` of `spawn { echo hi }` is a command and `let x = await $h` binds `"hi
 ```ral
 let result = try { await $build } { |error| return "build failed: $error[message]" }
 ```
-
-The equation holds for the value or failure and for the bytes of the two streams; the effects happened earlier, concurrently, in the worker's shell. It does not hold for:
-
-- shell state: `cd` and environment changes in the block do not reach the awaiter;
-- the interleaving of the two streams: all standard output is written, then all standard error;
-- a block that spawns: run inline its inner workers would be the run's, while a worker awaits them before it settles, so the awaiter sees their output and failures too;
-- a cancelled or timed-out worker, which ends with `cancelled` or `timed out`;
-- the audit trail: a gather's worker's observations go to the gather's trail, and a session worker's to none (§13.1);
-- `exit`: an `exit` in the block ends the run that awaits it, which may be a later run.
 
 `await` of a claimed handle writes nothing and fails with ``await: already claimed: a worker's result can be claimed once, by `await`, `race`, `cancel` or its `gather` ``, an ordinary failure; the block does not run again. `await` checks for the caller's cancellation at the start of each sweep, before looking at the handle, so a pending cancellation unwinds the wait without claiming even a ready result. An interrupted `await` claims nothing: a session worker runs on and may be awaited later.
 
@@ -1724,12 +1665,7 @@ A `within` inside the body does not move the workers. A worker's body is a gathe
 
 A gather is synchronous: it ends before the run that entered it. A handle may leave its gather as a value, but the gather has claimed the worker, so a later `await` fails as already claimed while `poll` and `is-done` still observe it. A worker meant to outlive the expression is spawned outside any gather.
 
-| Ending | What a program sees |
-| --- | --- |
-| value | after awaiting the workers, the first of their breaks if any, else the value |
-| error, `exit`, stop | the workers are cancelled and drained, then it passes on |
-
-**A batch script is a gather's body** and ends like one. On return it awaits every worker still unclaimed in birth order, writing each one's output after what the script has written; the first failure, `exit` or stop among them is the script's and the rest are cancelled and drained, so a script whose forgotten worker failed fails with that worker's status. On failure, `exit` or a stop, its workers are cancelled and drained whatever had become of them, their bytes unwritten and failures unreported. A panic resumes its unwind without waiting. A watched worker's lines were written as they came. A worker that never ends, a server say, keeps the script waiting: `cancel` it or `exit` (an interrupt or the run's timeout ends the wait and the worker too). Under `--audit` their observations join the script's trail (§13.1).
+**A batch script is a gather's body** (§11.1) and ends like one, so a script whose forgotten worker failed fails with that worker's status. A panic resumes its unwind without waiting. A watched worker's lines were written as they came. A worker that never ends, a server say, keeps the script waiting: `cancel` it or `exit` (an interrupt or the run's timeout ends the wait and the worker too). Under `--audit` its workers' observations join the script's trail (§13.1).
 
 ```ral
 let server = spawn 'docs' { python3 -m http.server }
@@ -1839,12 +1775,7 @@ Authority is a ceiling, extended once and then only restricted: a host that comp
 
 Every list in a grant denotes a set, the verb lists of `shell:` and `editor:` included: an entry written twice, in one list or through spreads of two computed lists, adds nothing, and no rule refuses a repeat. A target that is allowed and denied is denied, and a place may be both read and written. An allowance keeps the real path it was frozen to; an exclusion names the object it reached then (§12.2).
 
-A grant has the type of its body. Its fields are checked when the grant runs, after the static checks.
-
-| Ending | What a program sees |
-| --- | --- |
-| value | the body's; the former authority is back |
-| error, `exit`, stop | passes on; the former authority is back |
+A grant has the type of its body and ends as it does, with the former authority back. Its fields are checked when the grant runs, after the static checks.
 
 A refused program is an error of status 125, as in ``command "rg" denied by active grant: some layer's exec `allow` list does not let it run``; a refused file operation says which access was refused. A missing program or a directory still fails with status 127 or 126 where the grant admits running that path (§12.3).
 
@@ -1856,7 +1787,7 @@ A grant takes `exec`, `fs`, `net`, `gpu`, `editor` and `shell`. An unknown name 
 
 The tags are types, not strings. A bare string where a place or exec target belongs, a misspelled tag, a tag with the wrong payload and `net: true` are refused statically (T0010, T0020), with the tags on offer and the nearest one named if within two edits. A computed value whose shape the checker cannot see is checked when the grant runs, and so are the keys of a grant received as data.
 
-Within `fs` an omitted `read` or `write` adds no allowances of its own (reads still follow from `write` and from what the grant runs, §12.3), and a present `exec` table admits only what `allow` names. So `grant [fs: [read: [`cwd .]]] { … }` allows reads beneath the frozen working directory, denies all writes and leaves the other fields alone, and `grant [editor: [`read]] { … }` allows editor reads and denies editor writes and TUI access.
+For example, `grant [fs: [read: [`cwd .]]] { … }` allows reads beneath the frozen working directory, denies all writes and leaves the other fields alone, and `grant [editor: [`read]] { … }` allows editor reads and denies editor writes and TUI access.
 
 ### 12.2 Places
 
@@ -1880,17 +1811,16 @@ A *selector* names a set of directories that the environment chooses, not a path
 
 | Raw `P` | POSIX | Windows |
 | --- | --- | --- |
-| `/x`, `/` | absolute | dead |
+| `/x` | absolute | dead |
 | `//server/share/x` (well-formed UNC) | absolute | absolute |
 | `C:\x`, `C:/x`, `\\server\share\x` | dead | absolute |
 | `\\?\C:\x`, `//?/C:/x`, `//?/UNC/server/share/x` (verbatim) | dead | absolute |
 | `\x` (root-relative) | refused | refused: it names no drive |
 | `\??\C:\x` (NT object-manager path) | refused | refused |
 | `C:x` (drive-relative), anything relative | refused | refused |
-| `\\` or `//` with no server and share, or with `.` or `..` for either | refused | refused |
-| `/\x`, `/\srv\share`, `\/srv/share` (two mixed separators) | refused | refused |
-
-A path is absolute under POSIX when it opens with `/`, and under Windows when it opens with a drive root or two separators. Two more rules hold under both. A root opening with two separators that is no well-formed UNC or verbatim path, or that names the device namespace, is refused, though Windows would read it as absolute. So is one opening with two separators of different spellings, `/\` or `\/`, outside a verbatim head, since Windows reads it as a UNC or device head while POSIX reads `/\x` as rooted and `\/x` as relative: one spelling would grant different paths on two platforms. A verbatim root is a Windows grant and dead under POSIX, although POSIX reads `//?/C:/x` as the rooted `/?/C:/x`.
+| `\\` or `//` that opens no UNC or verbatim path: no server and share, or `.`, `..` or `?` for either | refused | refused |
+| `\\.\pipe\x` (device namespace) | refused | refused |
+| `/\x`, `/\srv\share`, `\/srv/share` (two mixed separators, outside a verbatim head) | refused | refused |
 
 A *dead grant* names no path on this host, so one profile can hold entries for several hosts; it matches nothing, and in a deny list denies nothing.
 
@@ -1957,7 +1887,7 @@ fs: [
 ]
 ```
 
-`read` permits reads beneath the listed places, `write` writes beneath them, and `deny` forbids both. `name`, `dir` and selectors are refused here (T0020). Writing reads: a write allowance also allows reading what it names, in the layer that states it. A present `fs` table with no `read` or no `write` entry grants nothing for that operation; `fs: [read: []]` keeps only the floor and what this grant and those around it let run.
+`read` permits reads beneath the listed places, `write` writes beneath them, and reads as well (§12.3), and `deny` forbids both. `name`, `dir` and selectors are refused here (T0020). A present `fs` table with no `read` or no `write` entry grants nothing for that operation; `fs: [read: []]` keeps only the floor and what this grant and those around it let run.
 
 The *floor* is the platform's fixed set of read-only system paths that any program needs to start (§29 to §32). Every restricted `read` admits it, whether or not the grant names it, the in-process check and the sandbox agreeing on it. No nested grant narrows it; only a `deny` removes a floor path. It admits reads alone, never writes and never execution.
 
@@ -2027,15 +1957,9 @@ The report has two fields:
 [outcome: [`ok: A | `err: Error], trail: [Observation]]
 ```
 
-`` `ok `` carries the body's value and `` `err `` exactly the record that `try` hands its handler (§7.1); `poll` has two more arms, for the endings `audit` lets pass. Hints and advice are for a person and never enter the data.
+`` `ok `` carries the body's value and `` `err `` exactly the record that `try` hands its handler (§7.1); `poll` has two more arms, for the endings `audit` lets pass. Hints and advice are for a person and never enter the data. An error of the body is thus data, and `audit` itself succeeds; an `exit` or a stop passes on with no report, and what was observed stays in the trail outside.
 
 Auditing is observational: captured output is teed into the trail while the same bytes go on to their usual destinations, and `audit` neither moves bytes nor turns a value into pipe traffic. Stages that run as processes are carried back and merged into the surrounding trail, so crossing a process boundary does not make a stage disappear.
-
-| Ending | What a program sees |
-| --- | --- |
-| value | the report, `` `ok `` |
-| error | the report, `` `err ``; evaluating `audit` succeeds |
-| `exit`, stop | passes on; no report, and what was observed stays in the trail outside |
 
 A nested `audit` returns its own report and its observations also merge into the enclosing trail.
 
@@ -2136,7 +2060,7 @@ let [environment, region] = args    # ral deploy.ral staging eu-west
 
 It does not include the ral executable, the script path or the `-c` text, and is empty in the interactive shell and for a program read from standard input. Arguments are text: one that is not UTF-8 is refused (§21.1) rather than altered.
 
-`$SCRIPT` names the file containing the reference. It is lexical: in a loaded module it names that module, not the file that loaded it, and ral fixes its value while compiling the file, so a later call from another file cannot change it. On Windows its path is `/`-separated. Using it in the interactive shell, `-c`, standard input, preloaded sources or other synthetic source is a compile-time error (E0002).
+`$SCRIPT` names the file containing the reference. It is lexical: in a loaded module it names that module, not the file that loaded it, and ral fixes its value while compiling the file, so a later call from another file cannot change it. On Windows its path is `/`-separated. Using it in the interactive shell, `-c`, standard input, preloaded sources or other synthetic source is a compile-time error (E0002), and so is binding the name (E0003).
 
 ### 14.2 `use`
 
@@ -2157,20 +2081,13 @@ A module is checked against the host's names and the prelude, and runs under the
 
 `use` is not a checked boundary. Each export has its checked scheme, so missing exports and incompatible uses of one are static errors, the result is a closed record with one field per public binding (a computed field name has no type to give), and `let m = use '…'` generalises as usual: an exported polymorphic function can be used at different types.
 
-A module cannot export an undecided shape, even as data or nested in a function or collection: every public definition is checked for remaining weak variables before its type is stored (§18.7), and the refusal (T0082) names the definition and the boundary call that left the shape undecided, or says the shape was made at the module's top level. Use the decoded value at its intended type inside the module, or export text and decode where it is used. Private bindings need not have decided shapes.
+A module cannot export an undecided shape (§18.7). The refusal (T0082) names the definition and the boundary call that left the shape undecided, or says the shape was made at the module's top level. Use the decoded value at its intended type inside the module, or export text and decode where it is used. Private bindings need not have decided shapes.
 
 **The path.** A bare `~` or `xdg:` head expands as in any word, and a quoted one is text. An absolute path is used as written; a relative one is read against the containing file's directory, or against the session's directory at check time where there is no file. There is no search list and no implicit extension: name a shared library in full, such as `use xdg:config/ral/lib/json.ral`.
 
 Resolution uses the session's environment, directory and filesystem grant at check time. A surrounding `within` or `grant`, or an earlier `cd` in the same unit, cannot change which file is read or authorise the read. The module's body still runs in the caller's dynamic context, with its environment, handlers, directory and grants: a `cd` in it moves the importer, and a lexical `grant` governs what it does when it runs.
 
-| Ending | What a program sees |
-| --- | --- |
-| value | the record of public bindings |
-| error in the module's body | a runtime error, which `try` around `use` catches |
-| `exit`, stop | as from any body |
-| compile failure | refused before any phrase of the unit runs; `try` cannot catch it |
-
-A refusal to load is a compile failure: a missing or unreadable file or a denied read (U0001), a module that does not parse or typecheck (U0002), a cycle (U0003), a chain that is too deep (U0004), a path that is not UTF-8, and an undecided export. Read authority is checked before the module is read, and a denied read names only the path. A module's compile errors are reported against its own text, with the importer's `use` marking the load. A check-time filesystem refusal stays in the dispatch's audit trail, stamped at that `use`, even when compilation fails (§21.4).
+An error in the module's body is a runtime error, which `try` around `use` catches. A refusal to load is a compile failure, which `try` cannot catch and which refuses before any phrase of the unit runs: a missing or unreadable file or a denied read (U0001), a module that does not parse or typecheck (U0002), a cycle (U0003), a chain that is too deep (U0004), a path that is not UTF-8, and an undecided export. Read authority is checked before the module is read, and a denied read names only the path. A module's compile errors are reported against its own text, with the importer's `use` marking the load. A check-time filesystem refusal stays in the dispatch's audit trail, stamped at that `use`, even when compilation fails (§21.4).
 
 Rules: §19.10, §20.9.
 
@@ -2191,7 +2108,7 @@ let ready = true
 failing-command
 ```
 
-A later run can still read `$ready`; the statements after the failure never ran. A nested block's bindings stay local, but its changes to shell state persist like any other (§5.1). An exarch session drops a name no call has mentioned for 256 calls, unless it holds a live handle (§27.1).
+A later run can still read `$ready`; the statements after the failure never ran.
 
 An interactive session starts from its startup files (§23.1), and its rc's `let`s join it (§24.2).
 
@@ -2306,7 +2223,7 @@ zip          : ∀α. [α] → [α] → Returns [[α]]
 
 `int` and `float` read a number or its text, ignoring surrounding whitespace; `str` writes any data as a `String`. `round x places` returns a `Float`, halves away from zero, for 0 to 308 places, and has an answer for every `Float`. `floor` takes a finite, in-range `Float` and returns an `Int`; an `Int` is refused statically.
 
-`ral-quote` renders a string as one ral word that reads back as that string, quoted only where a bare word would read differently (`'007'` stays text). `posix-quote` and `posix-split` are the same pair for POSIX shell words, for `sh` and for tools such as fzf. All are explicit: no ral value is re-lexed by itself.
+`ral-quote` renders a string as one ral word that reads back as that string, quoted only where a bare word would read differently (`'007'` stays text). `posix-quote` and `posix-split` are the same pair for POSIX shell words, for `sh` and for tools such as fzf.
 
 `styled style text` is ral's whole public ANSI surface: `style` is `reset`, `bold`, `dim` or one of `red green yellow blue magenta cyan` (no black, white, underline, reverse or bold colour), and it resets after. It returns `text` unchanged unless standard output, where it is called, is ral's own (no redirect, pipe, capture or worker buffer; a prompt hook's counts, since its result is shown) and takes colour: not under `NO_COLOR` or the minimal interactive mode, nor off a colour terminal except in full mode. `help` and `explain` colour by the same rule. A string keeps the codes it was made with, wherever it is later written.
 
@@ -2386,30 +2303,14 @@ The codecs (§9.3) are the named boundary between values and bytes. `from-lines 
 
 `fold-lines f init` reads UTF-8 lines from standard input through one buffered reader, by the line rule. `f accumulator line` returns the next accumulator, any output passing through; the result is the final one, or `init` on empty input. No list of lines is built. The prelude builds three bounded-memory filters on it: `map-lines f` echoes each returned value as a line; `filter-lines p` echoes the line where `p` returns `true`; `each-line f` accepts either kind, drops the result and passes output through. Use them with a pipe or redirect (`map-lines $clean < input.txt`); with terminal standard input and neither, it is an error, not a prompt.
 
-`bytes-to-string` decodes strictly and fails on invalid UTF-8, where `str` replaces bad sequences with `U+FFFD`.
+`bytes-to-string` decodes strictly and fails on invalid UTF-8, where `str` replaces bad sequences with `U+FFFD`. The codecs' types are with their rules (§9.3).
 
 ```text
 bytes-to-string : Bytes → Returns String
 each-line       : ∀α ν ξ. {String → Returns[ν] α} → Returns[ξ] Unit
 filter-lines    : ∀ν. {String → Returns Bool} → Returns[ν] Unit
 fold-lines      : ∀α ν. {α → String → Returns α} → α → Returns[ν] α
-from-bytes      : Returns Bytes
-from-csv        : ∀α:nonunit. Returns [α]
-from-json       : ∀α:nonunit. Returns α
-from-json-at    : ∀α:nonunit. [String] → Returns α
-from-jsonl      : ∀α:nonunit. Returns [α]
-from-line       : Returns String
-from-lines      : Returns [String]
-from-string     : Returns String
-ints-to-bytes   : [Int] → Command
 map-lines       : ∀α ν. {String → Returns α} → Returns[ν] Unit
-to-bytes        : Bytes → Command
-to-csv          : ∀α:data. [α] → Command
-to-json         : ∀α:data. α → Command
-to-jsonl        : ∀α:data. [α] → Command
-to-line         : ∀α:data. α → Command
-to-lines        : ∀α:data. [α] → Command
-to-string       : ∀α:data. α → Command
 ```
 
 ### 15.7 Failure, session and workers
@@ -3534,15 +3435,7 @@ The `ral` program decides where source comes from, prepares a session, reports w
 
 ## 21. Invocation
 
-```text
-ral                         # interactive, when standard input is a terminal
-ral SCRIPT [ARG …]          # run a script file
-ral -c CODE [ARG …]         # run inline source
-ral -s < build.ral          # run source read from standard input
-ral -i                      # interactive, whatever standard input is
-```
-
-Every invocation reads ral syntax. `ral -c` does not accept POSIX shell syntax; a caller that expects `$SHELL -c` to read POSIX needs `ral-sh` (§26). On Unix, `ral` refuses a setuid invocation (effective and real user ids differ) before it does anything else, argument parsing included, with status 125.
+Every invocation reads ral syntax, `-c` included: a caller that expects POSIX needs `ral-sh` (§26). On Unix, `ral` refuses a setuid invocation (effective and real user ids differ) before it does anything else, argument parsing included, with status 125.
 
 ### 21.1 Which source runs
 
@@ -3554,11 +3447,7 @@ Every invocation reads ral syntax. `ral -c` does not accept POSIX shell syntax; 
 | `-i` | the interactive shell |
 | none of these | the interactive shell if standard input is a terminal, else standard input as a batch |
 
-A script path or `-c` takes precedence over `-s` and `-i`; `-s` takes precedence over `-i`. So a bare `ral` with a redirected or piped standard input runs a batch:
-
-```text
-generate-ral-source | ral
-```
+A script path or `-c` takes precedence over `-s` and `-i`; `-s` takes precedence over `-i`.
 
 A program read from standard input has consumed that stream to its end before it starts, so a later read of standard input finds nothing. A script and `-c` leave standard input to the program.
 
@@ -3651,14 +3540,9 @@ ral --capabilities base.ral,offline.ral script.ral
 
 Each profile is parsed, checked, run and decoded. It is checked against the builtins and the prelude, and runs under them: it sees no rc or session bindings. Its `let`s stay its own; its value is its last phrase. A `cd` in it, or a worker it spawns, ends with it, and it reads none of the program's input. It may `use` modules.
 
-The options are those of `grant`, each optional, under the rule for written options (§10.1). The last phrase, reached through any `let`s and `;`, must be a record literal whose keys are all written (its values may be computed), with or without `return`, or `()`, which sets nothing; a bare `return` reads as `()`. A file with no phrase, empty or only comments, is refused (T0077), since it would restrict nothing. So is any other last phrase, a bound record, a spread, a map, a block or a `let`. `exec:` and `fs:` are written tables too, or T0079. A spread or a bound record hides which keys a profile states:
+The options are those of `grant`, each optional, under the rule for written options (§10.1). The last phrase, reached through any `let`s and `;`, must be a record literal whose keys are all written (its values may be computed), with or without `return`, or `()`, which sets nothing; a bare `return` reads as `()`. A file with no phrase, empty or only comments, is refused (T0077), since it would restrict nothing. So is any other last phrase, a bound record, a spread, a map, a block or a `let`, since it hides which keys the profile states.
 
-```ral
-let extra = [exec: [allow: [`name git]]]
-return [...$extra, net: `offline]     # T0077
-```
-
-Unknown keys and field values of the wrong type are refused before the profile runs. A value that only running can judge, a path or a name (§12.1), is refused when it is decoded. Either refusal refuses the whole profile: the session does not start, and the program does not run.
+A value that only running can judge, a path or a name (§12.1), is refused when it is decoded. A refusal, by the checker or at decoding, refuses the whole profile: the session does not start, and the program does not run.
 
 Every profile is resolved against the home and working directory in force when profiles load. A relative profile path names a file in the directory `ral` was started in, even when a startup file has moved since.
 
@@ -3674,16 +3558,7 @@ Two variables change how `ral` itself behaves. `RAL_INTERACTIVE_MODE` is read at
 
 ### 21.7 Exit status
 
-A run that returns exits 0. `exit n` exits with `n`. Otherwise:
-
-| The run | Status |
-|---|---|
-| raises an error | the error record's status, after its diagnostic (§22) |
-| is stopped | the status of the stop's cause (§7.5); a closed standard output prints nothing |
-| is refused: by syntax or type, or for a script or `--capabilities` file that cannot be read, or a wrong command line | 125, with the reason |
-| meets a panic of ral itself | 101, with its message |
-
-A script's workers count too (§11.4). What becomes of a program's status that no byte holds, such as a negative Windows `NTSTATUS`, is in §7.4.
+A run exits with the status of its ending (§7.4). An unhandled error prints its diagnostic first (§22). A program refused by syntax or type, and an unreadable script or `--capabilities` file, exit 125 with the reason (a wrong command line: §21.2), and a panic of ral prints its message. A script's workers count too (§11.4).
 
 ## 22. Diagnostics
 
@@ -3740,7 +3615,7 @@ Where a script's `#!` interpreter is what a grant withholds, the hint says so an
 
 ## 23. The interactive shell
 
-Editing, history, completion, plugins and the `_ed-*` builtins are services of the `ral` program, not of the language. A portable program assumes none of them. `ral` installs their builtins before it checks a startup file or a line, so the checker sees exactly what the session can run.
+Editing, history, completion and plugins are the `ral` program's alone (§27.2). It installs the `_ed-*` builtins before it checks a startup file or a line, so the checker sees exactly what the session can run.
 
 The shell reads lines until the parser has a complete program, joining them with newlines, and runs the result as one top-level run of the ordinary evaluator. Abandoning a continuation discards the whole partial input. A parse, type or runtime error is reported and the next prompt is shown. `exit` ends the session with its status.
 
@@ -3763,7 +3638,7 @@ A read, parse, type or runtime failure in a startup file, a refused setting or a
 
 ### 23.2 Display
 
-After a line that returns, `()` prints nothing, `Bytes` are written as they are, and any other value is printed after the value prefix, `=> ` by default, in yellow where colour is supported. A `String` prints as its text. Every other value prints in ral's own syntax, cut short where it is long. A string inside another value is quoted as source (§4.3), so where nothing is cut, a list, record or tag of numbers, `Bool`s and strings pastes back as itself; a non-empty map prints, and so pastes back, as a record. Only a result itself is printed whole: a `String` or `Bytes` inside a list, map or tag loses its middle past 72 characters, to a mark that counts what was left out, unless the mark would be longer. A list of two or more records with one field sequence prints one record a line, each field padded to its column, unless a field holds a newline, so a `workers` result reads as a table and still pastes back.
+After a line that returns, `()` prints nothing, `Bytes` are written as they are, and any other value is printed after the value prefix, `=> ` by default, in yellow where colour is supported. A `String` prints as its text. Every other value prints in ral's own syntax, laid out to the available width, with long lists and deeply nested collections cut short and marked. A string inside another value is quoted as source (§4.3), so where nothing is cut, a list, record or tag of numbers, `Bool`s and strings pastes back as itself; a non-empty map prints, and so pastes back, as a record. Only a result itself is printed whole: a `String` or `Bytes` inside a list, map or tag loses its middle past 72 characters, to a mark that counts what was left out, unless the mark would be longer. A list of two or more records with one field sequence prints one record a line, each field padded to its column, unless a field holds a newline, so a `workers` result reads as a table and still pastes back.
 
 The session also binds `TERMINAL`, a record of `Bool`s that say what the terminal can do (`stdin-tty`, `ui-ansi-ok`, `ui-hyperlinks-ok`, `ui-clipboard-write-ok`, and so on). A script has no such binding.
 
@@ -3840,7 +3715,7 @@ Windows accepts `` umask: `inherit `` and a `limits:` of all `` `inherit ``, and
 
 ### 24.2 How the rc is checked
 
-The rc's last phrase may be any expression of the rc's type. It is checked through binds, `;` and every arm of `if`, `case` and `try`, each arm against the rc's type. A record literal at a tail, or `()`, is checked key by key, which changes where an error is reported and never what is accepted:
+The rc's last phrase may be any expression of the rc's type. It is checked through binds, `;`, every arm of `if`, `case`, `try` and `exits`, and the bodies of `guard`, `within`, `grant` and `gather`, each against the rc's type. A record literal at a tail, or `()`, is checked key by key, which changes where an error is reported and never what is accepted:
 
 | Fault | Reported as |
 |---|---|
@@ -3851,7 +3726,7 @@ The rc's last phrase may be any expression of the rc's type. It is checked throu
 
 A tail that is not written, such as `return $cfg` or `return [...$base, bell: true]`, is met with the rc's type as a whole. A nested total table may be computed, as in `limits: $limits`, and a written one, or `()`, is checked key by key: `limits: ()` is one T0081 naming its three keys. A clash is worded by the innermost key whose value clashed: a nested table by its own keys, a setting by its tags.
 
-A `prompt:` or `startup:` block that takes a parameter, a `prompt:` block that does not return a `String`, an untagged block, a non-string `env:` value, or a record where a map belongs is refused before the rc runs. So is a record at `handlers:`: the map is written `[:, ll: { |args| ls -lh ...$args }]`, or `[:]` for none. Domains a type cannot state, octal masks, positive limits, colour names and reserved variable names, are refused when the rc's value is read.
+A value of another type than §24.1's table states, such as a `prompt:` block that takes a parameter, is refused before the rc runs. A record at `handlers:`, where a map belongs, is refused with the map spelling, as in `within` (§10.1). Domains a type cannot state, octal masks, positive limits, colour names and reserved variable names, are refused when the rc's value is read.
 
 The rc is judged whole before anything is committed: it is run and its settings decoded, and only then are they installed. An rc that fails or is refused sets nothing and publishes no `let`. An accepted rc publishes its top-level `let`s, with their types, as session bindings. Effects before a runtime failure, an `exit` or a refusal are not undone.
 
@@ -3900,7 +3775,7 @@ Add = [ `handlers: Map {[String] → Command}
 H = {P → Returns[ν] R}        the event fixes the payload P and the result R (§25.4)
 ```
 
-`adds:` lists what the plugin adds: command handlers, a keybinding, or a hook on one of six events. A tag may be listed any number of times. Both keys are written, and a plugin that adds nothing writes `adds: []`.
+`adds:` lists what the plugin adds: command handlers, a keybinding, or a hook on one of six events. A tag may be listed any number of times. A plugin that adds nothing writes `adds: []`.
 
 Only the grades are free. One instance of the manifest's type serves every element of `plugins:`, so two handlers of one event whose grades are fixed, one to a command and one to a value, clash (§19.8); ending the command handler in `return ()` lets them share a list. Nothing else is free: were a hook's result free, two plugins that are each valid could clash when listed together.
 
@@ -3938,7 +3813,7 @@ A plugin's top level runs at its `use`, and its function runs when the file's la
 
 A failure refuses the whole file, naming its plugin: nothing is installed, ral says so, and the rc stands. `exit` ends the session. Otherwise the hooks and command handlers are committed together. Where the session, after its capability profiles, lacks `editor` `` `read `` or `` `write `` (§12.6), the keybindings and the `buffer-change` and `complete` hooks are left out, and ral says so. One plugin may be listed twice, say at two keys, unless its command handlers then clash. Plugins stay for the session; a new plugin needs a new session.
 
-A plugin's command handlers are handlers (§10.4). A lexical binding or builtin of the same name is permitted, and the handler below it is then unreachable: a bare head meets the binding or builtin first, and `^name` is the external program of that name. `explain name` still reports the handler, under `shadows:`.
+A plugin's command handlers are handlers (§10.4, §10.5). `explain name` still reports one that a binding hides, under `shadows:`.
 
 ### 25.4 Hooks
 
@@ -4080,7 +3955,7 @@ A grant restricts what ral does itself and what the programs it starts do. §12 
 
 ## 28. Who holds a grant
 
-There are two enforcers. ral's own check judges every command ral starts, ral's own filesystem operations (redirects, builtins, `cd`, globbing), the editor verbs and `detach`. It runs on every host, whether or not anything else does. The operating system's sandbox confines what a started program does for itself. ral cannot see inside a program, and a sandbox cannot confine what ral does in its own process.
+There are two enforcers. ral's own check judges what ral does itself, redirects, builtins, `cd` and globbing included, and runs on every host. The operating system's sandbox confines what a started program does for itself. ral cannot see inside a program, and a sandbox cannot confine what ral does in its own process.
 
 | Field | ral itself | Linux | Linux guest | macOS | Windows |
 |---|---|---|---|---|---|
@@ -4093,7 +3968,7 @@ There are two enforcers. ral's own check judges every command ral starts, ral's 
 | `editor` | yes | | | | |
 | `shell`: `chdir`, `detach` | yes | | | | |
 
-`editor` and `shell` govern ral's own verbs; a program's own `chdir` and its own forks are not theirs. `apt install` in a guest is refused by ral when `net` is `` `offline `` (§30.3). ral builds for Linux, macOS and Windows only.
+`editor` and `shell` govern ral's own verbs; a program's own `chdir` and its own forks are not theirs. ral builds for Linux, macOS and Windows only.
 
 The guest row for `fs` needs a word. A projected guest command and its descendants may *execute* only what both `exec` and the read region admit. Nothing else holds a grant's `read`, `write` or `deny` against a program: the guest's topology, read-only mounts and Unix ownership and modes are the perimeter (§30.1). The host's network policy, not a grant, chooses where a guest's traffic may go.
 
@@ -4115,7 +3990,7 @@ No grant admits a write onto a binary that the sandbox pinned at startup, bubble
 
 ### 28.3 What an allowance cannot take back
 
-A directory that `exec` admits is also a place where a child could write a program the grant never named. ral does not freeze such a directory against a broader `write` prefix that covers it: an allowance never withdraws write authority. A broad `write` over a run-admitted folder therefore lets a child write programs there, including ones the user later runs from their own `PATH` outside any sandbox; and on Linux a name exclusion beneath a directory the child can write, or beneath a table that admits every program, is advisory to descendants. exarch's `edit-only` launched from the home directory can write `~/.local/bin`.
+An allowance never withdraws write authority: ral does not freeze a directory that `exec` admits against a broader `write` prefix that covers it. So a broad `write` over such a folder lets a child write programs there, which the user may later run from their own `PATH`, outside any sandbox: exarch's `edit-only` launched from the home directory can write `~/.local/bin`.
 
 The *deputy findings* name every folder a grant leaves both writable and runnable, each writable island under a runnable folder, and none that is wholly excluded on either side. They are recorded only into an open `audit` trail (§13.3), by pushing the profile as a session layer under one, for example `ral --audit --capabilities p.ral -c 'return ()'`, where `p.ral` is ``return [fs: [read: [`cwd .], write: [`cwd .]], exec: [allow: [`dir `cwd .]]]``.
 
