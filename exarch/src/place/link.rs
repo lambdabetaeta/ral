@@ -187,15 +187,13 @@ fn first_line(stream: &mut WireStream, patience: Duration) -> io::Result<Option<
     let mut byte = [0];
     while line.len() < ROOM && line.last() != Some(&b'\n') {
         let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        if !stream.poll_readable(Some(left))? {
             return Ok(None);
         }
-        stream.set_read_timeout(Some(left))?;
         match stream.read(&mut byte) {
             Ok(0) => break,
             Ok(_) => line.push(byte[0]),
             Err(e) => match e.kind() {
-                io::ErrorKind::WouldBlock => return Ok(None),
                 io::ErrorKind::Interrupted => {}
                 // The link ended with the secret unread.
                 io::ErrorKind::ConnectionReset => break,
@@ -203,7 +201,6 @@ fn first_line(stream: &mut WireStream, patience: Duration) -> io::Result<Option<
             },
         }
     }
-    stream.set_read_timeout(None)?;
     Ok(Some(String::from_utf8_lossy(&line).into_owned()))
 }
 

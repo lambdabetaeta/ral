@@ -72,9 +72,13 @@ impl WireStream {
     }
 
     /// Wait for incoming bytes or a hangup; return `false` on timeout.
-    /// `None` waits indefinitely.
+    /// `None` waits indefinitely. Unlike a read timeout, macOS allows it once
+    /// the peer has gone.
+    ///
+    /// # Errors
+    /// Returns the poll error.
     #[cfg(unix)]
-    fn poll_readable(&self, timeout: Option<Duration>) -> io::Result<bool> {
+    pub fn poll_readable(&self, timeout: Option<Duration>) -> io::Result<bool> {
         use rustix::event::{PollFd, PollFlags, Timespec, poll};
         use rustix::io::Errno;
         use std::time::Instant;
