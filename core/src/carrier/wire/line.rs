@@ -46,11 +46,8 @@ pub(super) struct State {
     pub(super) session: Session,
     /// Frames for the writer.
     outbox: VecDeque<Encoded>,
-    /// The request whose last event has not come.
+    /// The request whose last event has not been taken: the engine is busy with it.
     asked: Option<Asked>,
-    /// Its events, each with its size in bytes, and the sum. None without a request.
-    events: VecDeque<(Event, usize)>,
-    held: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -64,54 +61,46 @@ pub(super) enum Session {
 
 struct Asked {
     id: DispatchId,
-    is_run: bool,
-    /// Nobody waits for it, so its events are dropped. The engine is busy with it none the less.
-    given_up: bool,
+    /// None once it is given up: what still comes of it is dropped.
+    events: Option<Events>,
 }
 
-impl Asked {
-    /// Whether nothing more comes of it after `event`.
-    fn ends_with(&self, event: &Event) -> bool {
-        match event {
-            Event::Report(_) => self.is_run,
-            Event::Reading(_) => !self.is_run,
-            Event::Surface(_) | Event::Enquiry { .. } => false,
-        }
+/// Events, each with its size in bytes, and the sum.
+#[derive(Default)]
+struct Events {
+    queue: VecDeque<(Event, usize)>,
+    held: usize,
+}
+
+/// Whether nothing more comes of a request after `event`.
+const fn is_last(event: &Event) -> bool {
+    match event {
+        Event::Report(_) | Event::Reading(_) => true,
+        Event::Surface(_) | Event::Enquiry { .. } => false,
     }
 }
 
 impl State {
-    fn awaits(&self, id: DispatchId) -> bool {
-        (self.asked.as_ref()).is_some_and(|asked| asked.id == id && !asked.given_up)
+    fn asked(&mut self, id: DispatchId) -> Option<&mut Asked> {
+        self.asked.as_mut().filter(|asked| asked.id == id)
     }
 
     fn next_event(&mut self) -> Option<Event> {
-        let (event, size) = self.events.pop_front()?;
-        self.held -= size;
-        if self
-            .asked
-            .take_if(|asked| asked.ends_with(&event))
-            .is_some()
-        {
-            self.drop_events();
+        let events = self.asked.as_mut()?.events.as_mut()?;
+        let (event, size) = events.queue.pop_front()?;
+        events.held -= size;
+        if is_last(&event) {
+            self.asked = None;
         }
         Some(event)
     }
 
     /// Drop what has come of request `id`, and what will.
     fn give_up(&mut self, id: DispatchId) {
-        if let Some(mut asked) = self.asked.take_if(|asked| asked.id == id) {
-            if !(self.events.iter()).any(|(event, _)| asked.ends_with(event)) {
-                asked.given_up = true;
-                self.asked = Some(asked);
-            }
-            self.drop_events();
+        let events = self.asked(id).and_then(|asked| asked.events.take());
+        if events.is_some_and(|events| events.queue.iter().any(|(event, _)| is_last(event))) {
+            self.asked = None;
         }
-    }
-
-    fn drop_events(&mut self) {
-        self.events.clear();
-        self.held = 0;
     }
 }
 
@@ -126,8 +115,6 @@ impl Line {
                 session: Session::New,
                 outbox: VecDeque::new(),
                 asked: None,
-                events: VecDeque::new(),
-                held: 0,
             }),
             bell: Condvar::new(),
             socket,
@@ -208,19 +195,20 @@ impl Line {
     /// Queue an event for whoever waits for it, once there is room; drop one that nobody does.
     pub(super) fn deliver(&self, id: DispatchId, event: Event, size: usize) {
         let mut state = self.lock();
-        while state.awaits(id)
-            && !state.events.is_empty()
-            && state.held + size > ROOM
-            && self.disconnected.cause().is_none()
-        {
+        let is_full = |state: &mut State| {
+            let events = state.asked(id).and_then(|asked| asked.events.as_ref());
+            events.is_some_and(|events| !events.queue.is_empty() && events.held + size > ROOM)
+        };
+        while is_full(&mut state) && self.disconnected.cause().is_none() {
             state = self.bell.wait_ignore_poison(state);
         }
-        if state.awaits(id) {
-            state.held += size;
-            state.events.push_back((event, size));
-        } else {
-            let over = |asked: &mut Asked| asked.id == id && asked.ends_with(&event);
-            let _ = state.asked.take_if(over);
+        if let Some(asked) = state.asked(id) {
+            if let Some(events) = &mut asked.events {
+                events.held += size;
+                events.queue.push_back((event, size));
+            } else if is_last(&event) {
+                state.asked = None;
+            }
         }
         drop(state);
         self.bell.notify_all();
@@ -229,7 +217,9 @@ impl Line {
     /// How many bytes of events wait.
     #[cfg(all(test, unix))]
     pub(super) fn held(&self) -> usize {
-        self.lock().held
+        (self.lock().asked.as_ref())
+            .and_then(|asked| asked.events.as_ref())
+            .map_or(0, |events| events.held)
     }
 
     // ── The writer's side ─────────────────────────────────────────────
@@ -320,8 +310,7 @@ impl Line {
             strikes.tell(self, state, stop);
             state.asked = Some(Asked {
                 id,
-                is_run,
-                given_up: false,
+                events: Some(Events::default()),
             });
             self.post(state, frame.take()?);
             Some(Ok(()))
