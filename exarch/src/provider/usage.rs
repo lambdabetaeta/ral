@@ -26,6 +26,9 @@ pub struct Usage {
     /// it is a lower bound with any.
     #[serde(default)]
     pub unpriced: u32,
+    /// The service searched and read the context again, so `input` is what was
+    /// spent and no size of the request.
+    pub searched: bool,
 }
 
 /// Sum two per-turn counts, yielding `None` only when both sides are: a total
@@ -49,6 +52,7 @@ impl std::ops::AddAssign for Usage {
         self.unmetered = self.unmetered || rhs.unmetered;
         self.unreported += rhs.unreported;
         self.unpriced += rhs.unpriced;
+        self.searched |= rhs.searched;
     }
 }
 
@@ -105,9 +109,10 @@ impl Usage {
         }
     }
 
-    /// The input count as a context measurement; `None` when it was never reported.
+    /// The input count as a context measurement; `None` when it was never
+    /// reported or is not of the request sent.
     pub fn measured_input(&self) -> Option<u64> {
-        (self.unreported == 0).then_some(self.input)
+        (self.unreported == 0 && !self.searched).then_some(self.input)
     }
 
     /// The dollars spent; `None` when they are only a lower bound.
@@ -210,6 +215,7 @@ pub(super) fn usage_from(
         unmetered: !billing.metered(),
         unreported: 0,
         unpriced: u32::from(dollars.is_none()),
+        searched: false,
     }
 }
 

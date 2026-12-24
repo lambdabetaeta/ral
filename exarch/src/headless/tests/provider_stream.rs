@@ -704,6 +704,44 @@ fn a_generated_attempt_that_ends_the_call_is_accounted() {
     }
 }
 
+/// Anthropic's final `message_delta` sums the input over every reading the
+/// search took, so the count is spent but sizes no request.
+#[test]
+fn a_reply_that_searched_is_billed_but_does_not_size_the_request() {
+    let search = json!({"index":0,"content_block":
+        {"type":"server_tool_use","id":"search","name":"web_search","input":{}}});
+    let mut end = json!({"delta":{"stop_reason":"end_turn"}});
+    end["usage"] = json!({"input_tokens":190_000, "output_tokens":3});
+    let sse = [
+        start(true),
+        event("content_block_start", &search),
+        event("content_block_stop", &json!({"index":0})),
+        event("message_delta", &end),
+        event("message_stop", &json!({"type":"message_stop"})),
+    ]
+    .concat();
+    let server = Sse::serve(vec![sse]);
+    let usage = server
+        .provider(Billing::FlatRate)
+        .complete(
+            crate::provider::Request {
+                system: "system",
+                transcript: &[ChatMessage::user("search")],
+                tools: Toolset::default(),
+                search: true,
+                lasting: false,
+            },
+            &mut |_| {},
+            &(Arc::new(|_| Ok(())) as crate::provider::Admission),
+            &ral_core::process::SessionScope::default().child(),
+        )
+        .unwrap()
+        .usage;
+    server.finish();
+    assert_eq!(usage.input, 190_000);
+    assert_eq!(usage.measured_input(), None);
+}
+
 #[test]
 fn a_completed_stream_accounts_only_the_end_report_or_its_absence() {
     for (billing, reported, cost) in [

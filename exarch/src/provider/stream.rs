@@ -19,6 +19,8 @@ use genai::{ModelIden, ServiceTarget};
 use ral_core::process::Scope;
 use ral_core::sync::LockExt;
 use serde::Deserialize;
+use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// One streamed assistant response.
@@ -42,10 +44,12 @@ pub struct Served {
 }
 
 /// Reads off the wire frames what genai's normalised events drop: [`Served`],
-/// and for a model that binds its thoughts their [`Order`].
+/// whether the service searched, and for a model that binds its thoughts their
+/// [`Order`].
 #[derive(Default)]
 struct Frames {
     served: Mutex<Served>,
+    searched: AtomicBool,
     order: Option<Mutex<Order>>,
 }
 
@@ -55,14 +59,36 @@ impl ChatFrameSink for Frames {
             order.lock_ignore_poison().frame(frame.data);
         }
         let mut served = self.served.lock_ignore_poison();
-        if served.generation.is_some() && served.provider.is_some() {
+        let named = served.generation.is_some() && served.provider.is_some();
+        if named && self.searched.load(Ordering::Relaxed) {
             return;
         }
-        if let Ok(head) = serde_json::from_str::<Served>(frame.data) {
+        let Ok(data) = serde_json::from_str::<Value>(frame.data) else {
+            return;
+        };
+        if shows_search(&data) {
+            self.searched.store(true, Ordering::Relaxed);
+        }
+        if !named && let Ok(head) = Served::deserialize(&data) {
             served.generation = served.generation.take().or(head.generation);
             served.provider = served.provider.take().or(head.provider);
         }
     }
+}
+
+/// Whether a frame shows a search the service ran itself, as each protocol
+/// that offers one marks it: Anthropic, Responses, then Gemini.
+fn shows_search(frame: &Value) -> bool {
+    let is = |block: &Value, kind| block.get("type").and_then(Value::as_str) == Some(kind);
+    let found = |at| frame.pointer(at);
+    let call = |item| is(item, "web_search_call");
+    found("/content_block").is_some_and(|block| is(block, "server_tool_use"))
+        // A Responses backend may list its items only in the last frame.
+        || found("/item").is_some_and(call)
+        || (found("/response/output").and_then(Value::as_array))
+            .is_some_and(|items| items.iter().any(call))
+        || found("/usageMetadata/toolUsePromptTokenCount").is_some()
+        || found("/candidates/0/groundingMetadata/webSearchQueries").is_some()
 }
 
 impl Frames {
@@ -258,6 +284,7 @@ impl Provider {
             match attempt_result {
                 Ok(end) => {
                     let mut step = step_out_from_end(model, end, served, billing, lasting);
+                    step.usage.searched = frames.searched.load(Ordering::Relaxed);
                     frames.settle(&mut step.assistant_message);
                     step.thinker = Some(Thinker {
                         signer: credential.signer.clone(),
@@ -373,6 +400,46 @@ mod tests {
         let served = frames.served();
         assert_eq!(served.generation.as_deref(), Some("gen-1"));
         assert_eq!(served.provider.as_deref(), Some("DeepInfra"));
+    }
+
+    /// Each protocol that offers a search, and a reply that only calls a tool.
+    #[test]
+    fn a_frame_shows_the_services_search_and_no_call_of_ours() {
+        for (data, searched) in [
+            (
+                r#"{"content_block":{"type":"server_tool_use","name":"web_search"}}"#,
+                true,
+            ),
+            (
+                r#"{"content_block":{"type":"tool_use","name":"ral"}}"#,
+                false,
+            ),
+            (
+                r#"{"item":{"type":"web_search_call","status":"in_progress"}}"#,
+                true,
+            ),
+            (r#"{"item":{"type":"function_call","name":"ral"}}"#, false),
+            (
+                r#"{"response":{"output":[{"type":"web_search_call"}]}}"#,
+                true,
+            ),
+            (r#"{"response":{"output":[{"type":"message"}]}}"#, false),
+            (
+                r#"{"usageMetadata":{"toolUsePromptTokenCount":5858}}"#,
+                true,
+            ),
+            (
+                r#"{"candidates":[{"groundingMetadata":{"webSearchQueries":["q"]}}]}"#,
+                true,
+            ),
+            (
+                r#"{"candidates":[{"groundingMetadata":{}}],"usageMetadata":{}}"#,
+                false,
+            ),
+        ] {
+            let data = serde_json::from_str(data).unwrap();
+            assert_eq!(shows_search(&data), searched, "{data}");
+        }
     }
 
     fn step(end: StreamEnd) -> StepOut {

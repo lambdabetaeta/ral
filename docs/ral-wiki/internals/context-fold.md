@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 202f769c4
+verified_at_commit: a69ebf6f9
 verified_at_date: 2026-12-24
 anchors: [Context::step_transcript, transition, Context::in_flight, Tree::gisted, Tree::fold, Tree::withdraw, Context::copied, judge, Context::outline, Context::rendered_for, Context::born, LocusReader, inflight::evidence]
 ---
@@ -43,7 +43,7 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Tree::gisted
 ## 5. When it folds
 
 - Before each request `judge` decides from numbers alone what is to be done: nothing, fold, nudge or copy. The numbers are the window (128K where none is known, until a refusal teaches it), what the context holds, and what a fold of the waiting gists would leave.
-- There is one measure (`Body::reading`): the bytes of the request this provider would be sent now, or after a fold, at the rate of the last request it counted (`Gauges::rate`; a quarter before there is one). Where nothing was added since the count, that is the count itself; what was added or taken away since is in it, so no count goes stale. A count holds the tools too, and what the service adds of its own. Beside a long text that lies in the rate. Beside a short prompt it would make the rate absurd, so a rate is at most a token to two bytes, and what is over is taken to stay as it is (`Rate::counted`).
+- There is one measure (`Body::reading`): the bytes of the request this provider would be sent now, or after a fold, at the rate of the last request it counted (`Gauges::rate`; a quarter before there is one). Where nothing was added since the count, that is the count itself; what was added or taken away since is in it, so no count goes stale. A count of more than the request sent is no measure of it: a service that searches reads the context again and may bill every reading, so a reply that searched is counted as spent and leaves the rate as it was (`Usage::measured_input`). A count holds the tools too, and what the service adds of its own. Beside a long text that lies in the rate. Beside a short prompt it would make the rate absurd, so a rate is at most a token to two bytes, and what is over is taken to stay as it is (`Rate::counted`).
 
 | | |
 |---|---|
