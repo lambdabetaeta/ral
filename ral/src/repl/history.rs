@@ -132,25 +132,26 @@ mod tests {
         read(&dir)
     }
 
-    /// The file as `rustyline` 19 writes it: all of it is read, and stays.
+    /// The file as `rustyline` 19 wrote it: all of it is read, and stays.
+    /// It is spelt out, for `rustyline`'s save sets the umask of the process.
     #[test]
     fn a_file_that_rustyline_began_is_read_whole_and_appended_to() {
-        use rustyline::history::{FileHistory, History as _};
         let dir = OwnDir::for_test("history").unwrap();
         let path = dir.path().join(FILE);
         let mut old: Vec<String> = (0..1000).map(|i| format!("echo {i}")).collect();
+        let mut before = format!("#V2\n{}\n", old.join("\n"));
+        before.push_str(concat!(
+            r"echo \\n \\\\ \\",
+            "\n",
+            r"if true {\n  echo a\n}",
+            "\n"
+        ));
         old.extend([r"echo \n \\ \".into(), "if true {\n  echo a\n}".into()]);
-        let mut theirs = FileHistory::new();
-        theirs.set_max_len(old.len()).unwrap();
-        for line in &old {
-            theirs.add(line).unwrap();
-        }
-        theirs.save(&path).unwrap();
-        let before = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &before).unwrap();
         let mut ours = History::open(dir.clone()).unwrap();
         assert_eq!(ours.entries, old);
         ours.record("echo new").unwrap();
-        assert!(std::fs::read(&path).unwrap().starts_with(&before));
+        assert!(std::fs::read(&path).unwrap().starts_with(before.as_bytes()));
         old.push("echo new".into());
         assert_eq!(read(&dir), old);
     }
