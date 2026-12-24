@@ -5,7 +5,7 @@
 
 use crate::data::Finite;
 use crate::error::Error;
-use crate::fact::{InvalidCause, Number, Projection, ValueShape};
+use crate::fact::{InvalidCause, Projection, ValueShape};
 use crate::shell::runtime::{Settled, Value, View};
 
 /// The largest `places` for which `10^places` is still finite in `f64`.
@@ -30,22 +30,9 @@ fn to_int(name: &str, args: &[Value], op: fn(f64) -> f64) -> Settled<Value> {
 
 pub(super) fn builtin_round(args: &[Value]) -> Settled<Value> {
     let x = float("round", &args[0])?;
-    let places = args[1].expect_int("round")?;
-    if !(0..=MAX_PLACES).contains(&places) {
-        let cause = InvalidCause::Range {
-            value: Number::Int(places),
-            minimum: Number::Int(0),
-            maximum: Number::Int(MAX_PLACES),
-        };
-        return Err(Error::invalid("round", cause)
-            .at(Projection::Index(1usize.into()))
-            .into());
-    }
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "places is range-checked to 0..=MAX_PLACES just above"
-    )]
-    let factor = 10f64.powi(places as i32);
+    let places = args[1].expect_in("round", 0, MAX_PLACES);
+    let places = places.map_err(|error| error.at(Projection::Index(1usize.into())))?;
+    let factor = 10f64.powi(places);
     let scaled = x.get() * factor;
     // From 2^53 on, 10^-places is at most the spacing of Floats at `x`, so `x` is its own rounding.
     let rounded = if scaled.abs() >= TWO_POW_53 {

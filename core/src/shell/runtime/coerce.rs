@@ -4,8 +4,8 @@ use super::{Break, Error, ListRef, MapRef, Value, View};
 use crate::data::{FOValue, datum::Datum};
 use crate::environ::EnvVars;
 use crate::fact::{
-    CodecFailure, Expected, InvalidCause, InvalidFailure, InvariantFailure, Projection, Reason,
-    Utf8Subject, ValueShape,
+    CodecFailure, Expected, InvalidCause, InvalidFailure, InvariantFailure, Number, Projection,
+    Reason, Utf8Subject, ValueShape,
 };
 use crate::shell::concurrency::HandleInner;
 
@@ -37,6 +37,30 @@ impl Value {
             View::Int(n) => Ok(n),
             _ => Err(self.expected(ctx, ValueShape::Int)),
         }
+    }
+
+    /// The `Int` that `self` is, from `minimum` to `maximum`, as a `T`.
+    ///
+    /// # Errors
+    /// `self` is no `Int`, or is outside those bounds or `T`'s.
+    pub fn expect_in<T: TryFrom<i64>>(
+        &self,
+        ctx: &str,
+        minimum: i64,
+        maximum: i64,
+    ) -> Result<T, Error> {
+        let n = self.expect_int(ctx)?;
+        let within = (minimum..=maximum)
+            .contains(&n)
+            .then(|| T::try_from(n).ok());
+        within.flatten().ok_or_else(|| {
+            let cause = InvalidCause::Range {
+                value: Number::Int(n),
+                minimum: Number::Int(minimum),
+                maximum: Number::Int(maximum),
+            };
+            Error::invalid(ctx, cause)
+        })
     }
 
     /// # Errors

@@ -3,7 +3,7 @@
 use crate::data::Finite;
 use crate::error::Error;
 use crate::fact::{
-    CodecFailure, IntOrFloat, InvalidCause, LiteralOrRegex, Number, NumberFault, Projection,
+    CodecFailure, IntOrFloat, InvalidCause, LiteralOrRegex, NumberFault, Projection,
 };
 use crate::shell::runtime::{Settled, Value, View};
 use crate::ty::Kind;
@@ -11,17 +11,10 @@ use std::borrow::Cow;
 
 use super::util::{lossy_line_list, read_lines, regex_failure};
 
-/// Decode a `Value` as a `usize` index.
-pub(super) fn as_index(v: &Value, operation: &str, argument: usize) -> Settled<usize> {
-    let n = v.expect_int(operation)?;
-    usize::try_from(n).map_err(|_| {
-        let cause = InvalidCause::Range {
-            value: Number::Int(n),
-            minimum: Number::Int(0),
-            maximum: Number::Int(i64::MAX),
-        };
-        (Error::invalid(operation, cause).at(Projection::Index(argument.into()))).into()
-    })
+/// `args[at]`, a count or a position.
+pub(super) fn as_index(args: &[Value], operation: &str, at: usize) -> Settled<usize> {
+    let index = args[at].expect_in(operation, 0, i64::MAX);
+    index.map_err(|error| error.at(Projection::Index(at.into())).into())
 }
 
 pub(super) fn builtin_upper(args: &[Value]) -> Settled<Value> {
@@ -50,8 +43,8 @@ pub(super) fn builtin_join(args: &[Value]) -> Settled<Value> {
 
 pub(super) fn builtin_slice(args: &[Value]) -> Settled<Value> {
     let s = args[0].as_str("slice")?;
-    let start = as_index(&args[1], "slice", 1)?;
-    let length = as_index(&args[2], "slice", 2)?;
+    let start = as_index(args, "slice", 1)?;
+    let length = as_index(args, "slice", 2)?;
     Ok(Value::string(
         s.chars().skip(start).take(length).collect::<String>(),
     ))

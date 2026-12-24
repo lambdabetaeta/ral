@@ -8,9 +8,7 @@ use crate::data::{
 };
 use crate::error::{Error, Provenance};
 use crate::fact::{ErrorFact, ErrorRecord};
-use crate::fact::{
-    InvalidCause, InvalidFailure, IoOperation, IoSubject, Number, Reason, StateFailure,
-};
+use crate::fact::{InvalidCause, InvalidFailure, IoOperation, IoSubject, Reason, StateFailure};
 use crate::io::SourceReader;
 use crate::process::{Scope, TerminalPermit};
 use crate::shell::runtime::{Break, Escape, Mooring, Settled, Shell, Value};
@@ -29,19 +27,6 @@ pub(super) fn builtin_clear(_args: &[Value], shell: &mut Shell) -> Settled<Value
 pub(super) fn builtin_reset(_args: &[Value], shell: &mut Shell) -> Settled<Value> {
     shell.write_stdout(RESET_SEQ)?;
     Ok(Value::UNIT)
-}
-
-fn exit_status(n: i64) -> Result<u8, Error> {
-    u8::try_from(n).map_err(|_| {
-        Error::invalid(
-            "exit",
-            InvalidCause::Range {
-                value: Number::Int(n),
-                minimum: Number::Int(0),
-                maximum: Number::Int(255),
-            },
-        )
-    })
 }
 
 fn raise(args: &[Value]) -> Result<Break, Error> {
@@ -85,8 +70,8 @@ pub(super) fn builtin_raise(args: &[Value]) -> Break {
 }
 
 pub(super) fn builtin_exit(args: &[Value], _env: &mut Shell) -> Settled<Value> {
-    let n = args[0].expect_int("exit")?;
-    Err(Break::Escape(Escape::Exit(exit_status(n)?)))
+    let status = args[0].expect_in("exit", 0, 255)?;
+    Err(Break::Escape(Escape::Exit(status)))
 }
 
 /// Hand the event to the host's structured-event sink, or to nothing when none

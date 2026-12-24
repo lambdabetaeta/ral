@@ -2,8 +2,8 @@
 
 use crate::error::Error;
 use crate::fact::{
-    InvalidCause, IoOperation, IoSubject, Number, Projection, Reason, RegexCause, RegexFailure,
-    StandardStream, StateFailure,
+    IoOperation, IoSubject, Projection, Reason, RegexCause, RegexFailure, StandardStream,
+    StateFailure,
 };
 use crate::io::Source;
 use crate::process::Cancellation;
@@ -16,15 +16,8 @@ pub(crate) fn as_byte_list(val: &Value, ctx: &str) -> Settled<Vec<u8>> {
         .iter()
         .enumerate()
         .map(|(index, item)| {
-            let n = item.expect_int(ctx)?;
-            u8::try_from(n).map_err(|_| {
-                let cause = InvalidCause::Range {
-                    value: Number::Int(n),
-                    minimum: Number::Int(0),
-                    maximum: Number::Int(255),
-                };
-                (Error::invalid(ctx, cause).at(Projection::Index(index.into()))).into()
-            })
+            item.expect_in::<u8>(ctx, 0, 255)
+                .map_err(|error| error.at(Projection::Index(index.into())).into())
         })
         .collect()
 }

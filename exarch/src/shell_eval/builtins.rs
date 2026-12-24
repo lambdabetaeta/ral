@@ -12,8 +12,8 @@ use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{
-    CodecFailure, Count, Grep, InvalidCause, InvalidFailure, IoOperation, IoSubject, Number,
-    Projection, Read, Reason, RegexCause, RegexFailure, Utf8Subject,
+    CodecFailure, Count, Grep, InvalidCause, InvalidFailure, IoOperation, IoSubject, Projection,
+    Read, Reason, RegexCause, RegexFailure, Utf8Subject,
 };
 use ral_core::path::tree::{Filter, Walk, WalkEntry};
 use ral_core::path::{LexicalPath, Reading};
@@ -204,18 +204,8 @@ fn surface_read(shell: &Shell, mooring: &Mooring, path: &str) {
 
 /// The whole number `arg`, which `tool` calls `which` and wants at least `minimum`.
 fn at_least(minimum: i64, arg: &Value, which: &str, tool: &str) -> Settled<usize> {
-    let value = arg.expect_int(tool)?;
-    let whole = usize::try_from(value).ok().filter(|_| value >= minimum);
-    whole.ok_or_else(|| {
-        let cause = InvalidCause::Range {
-            value: Number::Int(value),
-            minimum: Number::Int(minimum),
-            maximum: Number::Int(i64::MAX),
-        };
-        Error::invalid(tool, cause)
-            .at(Projection::Field(which.into()))
-            .into()
-    })
+    let whole = arg.expect_in(tool, minimum, i64::MAX);
+    whole.map_err(|error| error.at(Projection::Field(which.into())).into())
 }
 
 /// The lines of `PATH` and the half-open slice of them `[START, END)` names,
