@@ -71,8 +71,9 @@ fn partial(part: FramePart, got: usize, expected: usize) -> FrameFailure {
 
 /// `Ok(None)` is clean EOF between frames, not a truncated header or body.
 ///
-/// A frame of another version is refused by its version, since the shape of its body is not
-/// known here; but only once read, so that its sender is not cut off before it hears why.
+/// A frame of another version is refused by that number alone. Its body is passed over first,
+/// so that its sender hears why before it is cut off; but not past the fuse, where a peer
+/// older than version 80, whose header was a length alone, shows its body's first bytes.
 fn read_body<R: Read + ?Sized>(reader: &mut R) -> Result<Option<Vec<u8>>, FrameFailure> {
     let mut header = [[0; 4]; 2];
     match read_part(reader, header.as_flattened_mut())? {
@@ -81,14 +82,18 @@ fn read_body<R: Read + ?Sized>(reader: &mut R) -> Result<Option<Vec<u8>>, FrameF
         got => return Err(partial(FramePart::Header, got, 8)),
     }
     let [version, len] = header.map(u32::from_le_bytes);
-    let len = fuse(len as usize).map_err(FrameFailure::TooLarge)?;
+    let len = fuse(len as usize);
+    if version != PROTOCOL_VERSION {
+        if let Ok(len) = len {
+            let _ = io::copy(&mut reader.take(len.into()), &mut io::sink());
+        }
+        return Err(FrameFailure::Version(version));
+    }
+    let len = len.map_err(FrameFailure::TooLarge)?;
     let mut body = vec![0; len as usize];
     let got = read_part(reader, &mut body)?;
     if got != body.len() {
         return Err(partial(FramePart::Body, got, body.len()));
-    }
-    if version != PROTOCOL_VERSION {
-        return Err(FrameFailure::Version(version));
     }
     Ok(Some(body))
 }
@@ -154,6 +159,12 @@ mod tests {
                 FrameFailure::TooLarge(too_large),
             ),
             (headed(7, 3, b"abc"), FrameFailure::Version(7)),
+            (headed(7, 8, b"abc"), FrameFailure::Version(7)),
+            // Version 79, whose header was the length alone.
+            (
+                [&9u32.to_le_bytes(), &br#"{"tag":1}"#[..]].concat(),
+                FrameFailure::Version(9),
+            ),
         ] {
             assert_eq!(read(&bytes).unwrap_err(), cause);
         }
