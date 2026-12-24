@@ -17,6 +17,7 @@ anchors: [WordLiteral::classify, numeral::shape]
 ## Decision
 
 - **The grammar answers.** The type system stays plain Hindley–Milner: no defaulting on value types, no classes, principal types intact.
+- A numeral too large for its kind is refused where its number is wanted and is text only as a word of a command line, where all-digit IDs and hashes stand.
 - Quoting a numeral defends against a static, context-free property of the token in front of the reader, not against invisible dynamic content as in bash: deciding whether to quote reads nothing but the word. A word that means bytes is quoted, `'007'`.
 - **The sharp edge: `3.10` is the numeral 3.1.** A version or a padded field is quoted, `'3.10'`, and the documentation teaches that example, because it is the one case where intent and grammar disagree and the grammar wins quietly.
 - A whole `Float` reaches an external's argv with its point (`3.0`), since argv is rendered by the one printer ([[invariants/exec-argv-is-words|exec-argv-is-words]]); a caller who needs `3` passes an integer.

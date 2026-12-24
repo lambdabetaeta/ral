@@ -555,10 +555,11 @@ both floats. An exponent alone is not: `1e6` has no decimal point, so it is a
 word. There are no digit separators and no other base — `1_000` and `0x10` are
 words. Leading zeros and a leading `+` are allowed and carry no meaning.
 
-A numeral outside the range of its kind is a word instead. An `Int` must fit a
-signed 64-bit integer, so `9223372036854775808` is text. Every `Float` is
-finite, so a spelling that would overflow to infinity, such as `1.8e308`, is
-text too. One too small for a `Float` is `0.0`. The `float` conversion likewise
+An `Int` must fit a signed 64-bit integer and every `Float` is finite. A numeral
+that does not fit, such as `9223372036854775808` or `1.8e308`, is the text
+written as an argument of a command or a redirect's target, since IDs and hashes
+can be all digits, and is refused statically everywhere else. A numeral too
+small for a `Float` is `0.0`. The `float` conversion likewise
 rejects NaN and positive or negative infinity, and floating-point arithmetic
 fails if its result would be non-finite.
 
@@ -583,11 +584,11 @@ acts on the spelling.
 
 #### Numerals denote numbers in every position
 
-This reading does not depend on where the word stands. A numeral is its number
-as a command argument, as a bound value, as a redirect target — everywhere a
-word may appear, `$[...]` included, in which a sign touching a numeral is its
-sign wherever a value is expected (§17.1). `007` is the number 7 and `1.50` is
-the number 1.5, wherever they are written.
+The reading of a numeral that fits does not depend on where it stands. It is its
+number as a command argument, as a bound value, as a redirect target —
+everywhere a word may appear, `$[...]` included, in which a sign touching a
+numeral is its sign wherever a value is expected (§17.1). `007` is the number 7
+and `1.50` is the number 1.5, wherever they are written.
 
 Each number in turn has exactly one printed spelling: the shortest decimal that
 reads back as the same number. A `Float` keeps its decimal point, so `3.0`

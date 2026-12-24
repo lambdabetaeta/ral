@@ -1462,6 +1462,11 @@ impl<'s, 't> Parser<'s, 't> {
         }
         match self.peek() {
             Token::Word(Word::Plain(word)) => {
+                if let Some(WordLiteral::TooLarge(shape)) = WordLiteral::classify(word) {
+                    return Err(self
+                        .error(shape.too_large(word))
+                        .with_hint(numeral::quote_hint(word)));
+                }
                 let key = match numeral::shape(word) {
                     Some(Shape::Int) => IndexKey::Position(
                         word.parse::<usize>()

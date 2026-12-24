@@ -217,6 +217,29 @@ impl<'a, 's, E> Elaborator<'a, E> {
         }
     }
 
+    /// The value a bare word denotes, by the shape rules of
+    /// [`WordLiteral::classify`].
+    ///
+    /// Eager and type-blind: a numeric-looking word meant as argv data is read
+    /// as a number, and stringifies back unchanged only where its source was
+    /// already canonical (`007` ⇒ `7`, `1.50` ⇒ `1.5`).
+    fn word_val(&mut self, s: &str) -> Val {
+        match WordLiteral::classify(s) {
+            Some(WordLiteral::Bool(b)) => Val::Bool(b),
+            Some(WordLiteral::Int(n)) => Val::Int(n),
+            Some(WordLiteral::Float(f)) => Val::Float(f),
+            Some(WordLiteral::TooLarge(shape)) => {
+                let numeral = s.into();
+                self.refuse(
+                    self.current_span,
+                    ElaborateErrorKind::NumeralTooLarge { numeral, shape },
+                );
+                Val::Unit
+            }
+            None => Val::String(s.into()),
+        }
+    }
+
     #[allow(clippy::wrong_self_convention)]
     fn to_val(&mut self, ast: &Ast<'s>, binds: &mut Vec<(Pattern, Comp)>) -> Val {
         let comp = self.elab_expr(ast, binds);
@@ -249,27 +272,12 @@ fn forces_nothing(binds: &[(Pattern, Comp)], body: &Comp) -> bool {
     binds.iter().map(|(_, comp)| comp).chain([body]).all(inert)
 }
 
-/// The value a bare word denotes, by the shape rules of
-/// [`WordLiteral::classify`].
-///
-/// Eager and type-blind: a numeric-looking word meant as argv data is read as
-/// a number, and stringifies back unchanged only where its source was already
-/// canonical (`007` ⇒ `7`, `1.50` ⇒ `1.5`).
-pub(crate) fn word_val(s: &str) -> Val {
-    match WordLiteral::classify(s) {
-        Some(WordLiteral::Bool(b)) => Val::Bool(b),
-        Some(WordLiteral::Int(n)) => Val::Int(n),
-        Some(WordLiteral::Float(f)) => Val::Float(f),
-        None => Val::String(s.into()),
-    }
-}
-
 /// The text of the value a bare word denotes: `007` is `7`.
 pub(crate) fn word_text(s: &str) -> Cow<'_, str> {
     match WordLiteral::classify(s) {
         Some(WordLiteral::Int(n)) => n.to_string().into(),
         Some(WordLiteral::Float(f)) => f.to_string().into(),
-        Some(WordLiteral::Bool(_)) | None => s.into(),
+        Some(WordLiteral::Bool(_) | WordLiteral::TooLarge(_)) | None => s.into(),
     }
 }
 

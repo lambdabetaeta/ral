@@ -1,7 +1,8 @@
 use super::{
     Arc, Ast, CommandName, CommandWord, Comp, CompKind, ElaborateErrorKind, Elaborator, Exec, Head,
-    Pattern, Redirects, Spanned, Val, ValListElem, WithSpan,
+    Pattern, Redirects, Spanned, Val, ValListElem, WithSpan, Word,
 };
+use crate::syntax::ast::WordLiteral;
 
 impl<'s, E> Elaborator<'_, E> {
     fn exec(&self, head: CommandWord, argv: Box<[ValListElem]>, redirects: Redirects<Val>) -> Comp {
@@ -45,7 +46,7 @@ impl<'s, E> Elaborator<'_, E> {
                 )),
                 other => ValListElem::Single(Spanned::with_span(
                     a.span,
-                    self.with_span(a.span, |this| this.to_val(other, binds)),
+                    self.with_span(a.span, |this| this.command_word(other, binds)),
                 )),
             })
             .collect();
@@ -146,7 +147,20 @@ impl<'s, E> Elaborator<'_, E> {
         redirects: &Redirects<Ast<'s>>,
         binds: &mut Vec<(Pattern, Comp)>,
     ) -> Redirects<Val> {
-        redirects.map(|a| self.to_val(a, binds))
+        redirects.map(|a| self.command_word(a, binds))
+    }
+
+    /// An argument or a redirect's operand: a numeral too large for its kind
+    /// is there the text written, since IDs and hashes can be all digits.
+    fn command_word(&mut self, ast: &Ast<'s>, binds: &mut Vec<(Pattern, Comp)>) -> Val {
+        match ast {
+            Ast::Word(Word::Plain(s))
+                if matches!(WordLiteral::classify(s), Some(WordLiteral::TooLarge(_))) =>
+            {
+                Val::String((*s).into())
+            }
+            _ => self.to_val(ast, binds),
+        }
     }
 }
 

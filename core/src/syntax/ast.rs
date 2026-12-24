@@ -303,6 +303,9 @@ pub(crate) enum WordLiteral {
     Bool(bool),
     Int(i64),
     Float(Finite),
+    /// A numeral its kind cannot hold: text as a word of a command line,
+    /// refused everywhere else.
+    TooLarge(Shape),
 }
 
 impl WordLiteral {
@@ -310,12 +313,14 @@ impl WordLiteral {
         match s {
             "true" => Some(Self::Bool(true)),
             "false" => Some(Self::Bool(false)),
-            _ => match numeral::shape(s)? {
-                Shape::Int => s.parse().ok().map(Self::Int),
-                // A Float is finite by construction; an overflowing
-                // literal like 1.0e999 stays a plain word.
-                Shape::Float => s.parse().ok().and_then(Finite::new).map(Self::Float),
-            },
+            _ => {
+                let shape = numeral::shape(s)?;
+                let held = match shape {
+                    Shape::Int => s.parse().ok().map(Self::Int),
+                    Shape::Float => s.parse().ok().and_then(Finite::new).map(Self::Float),
+                };
+                Some(held.unwrap_or(Self::TooLarge(shape)))
+            }
         }
     }
 }

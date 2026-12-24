@@ -1,8 +1,10 @@
 # Numerals denote numbers
 
-**A bare word the numeral grammar accepts denotes that number in every position, and every number has exactly one printed spelling inside that grammar.**
+**A bare word the numeral grammar accepts, and its kind can hold, denotes that number in every position, and every number has exactly one printed spelling inside that grammar.**
 
 A word that means bytes is quoted: `'007'` for padded digits, `'3.10'` for a version.
+
+A numeral its kind cannot hold denotes no number. As an argument or a redirect's target it is the text written; anywhere else it is refused (`E0010`, or `P0001` as a list position), never silently a `String`.
 
 ## Why
 
@@ -12,7 +14,7 @@ A word that means bytes is quoted: `'007'` for padded digits, `'3.10'` for a ver
 
 ## Where
 
-- The grammar is `core/src/syntax/numeral.rs`, read by the lexer and by `WordLiteral::classify`; `is_bare_word` (`core/src/syntax/quote.rs`) quotes any string it would claim.
+- The grammar is `core/src/syntax/numeral.rs`, read by the lexer and by `WordLiteral::classify`; `is_bare_word` (`core/src/syntax/quote.rs`) quotes any string it would claim. `WordLiteral::TooLarge` is the one finding that a numeral does not fit; `Elaborator::command_word` is the one place that keeps it as text.
 - Pinned by `a_printed_float_reads_back_as_itself` (`core/src/syntax/numeral.rs`), `tests/run/lang/numerals.ral` and `display_keeps_the_numeral_grammar` (`core/src/data/finite.rs`).
 
 ## See also

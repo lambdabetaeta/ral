@@ -1,0 +1,6 @@
+# codes: E0010
+# status: 2
+# at: 6:8
+# contains: `-9223372036854775809` is too large for an `Int`
+# A sign touching a numeral is its sign; the least `Int` is one smaller.
+echo $[-9223372036854775809 + 1]

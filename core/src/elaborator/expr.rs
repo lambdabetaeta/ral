@@ -2,7 +2,7 @@ use super::branches::Junction;
 use super::{
     Arc, Ast, Comp, CompKind, ElaborateErrorKind, Elaborator, Idle, ListElem, MapEntry, MapEntryV,
     Name, Pattern, RecordEntry, Redirects, ScopeAst, Span, Spanned, UsePath, Val, ValListElem,
-    WithSpan, Word, forces_nothing, word_text, word_val,
+    WithSpan, Word, forces_nothing, word_text,
 };
 
 use crate::ir::{FieldsNode, Key, Prim};
@@ -101,7 +101,7 @@ impl<'s, E> Elaborator<'_, E> {
     pub(super) fn elab_expr(&mut self, ast: &Ast<'s>, binds: &mut Vec<(Pattern, Comp)>) -> Comp {
         match ast {
             Ast::Word(Word::Plain(s) | Word::Path(s)) => {
-                comp!(self, CompKind::Return(word_val(s)))
+                comp!(self, CompKind::Return(self.word_val(s)))
             }
             Ast::Literal(s) => comp!(self, CompKind::Return(Val::String(s.as_ref().into()))),
             Ast::Variable(s) => {

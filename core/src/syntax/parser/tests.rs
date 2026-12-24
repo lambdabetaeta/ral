@@ -531,7 +531,6 @@ fn a_sign_is_the_numerals_where_a_value_is_due() {
         ("$[< 3]", "`<` is an operator"),
         ("$[-1e6]", "a float needs a point: write `1.0e6`"),
         ("$[-5abc]", "`5abc` is the string '5abc' here"),
-        ("$[-9223372036854775809 + 1]", "here, not a number"),
     ]);
 }
 

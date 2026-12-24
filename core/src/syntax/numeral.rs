@@ -1,10 +1,31 @@
 //! Numeral grammar for lexing, signed operands, and
 //! [`WordLiteral::classify`](super::ast::WordLiteral::classify).
 
+use crate::data::Finite;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Shape {
+pub enum Shape {
     Int,
     Float,
+}
+
+impl Shape {
+    /// What is wrong with `numeral`, of this shape, when its kind cannot hold it.
+    pub(crate) fn too_large(self, numeral: &str) -> String {
+        let (kind, low, high) = match self {
+            Self::Int => ("an `Int`", i64::MIN.to_string(), i64::MAX.to_string()),
+            Self::Float => {
+                let end = |x| Finite::new(x).expect("finite").to_string();
+                ("a `Float`", end(f64::MIN), end(f64::MAX))
+            }
+        };
+        format!("`{numeral}` is too large for {kind}, which runs from {low} to {high}")
+    }
+}
+
+/// The cure for [`Shape::too_large`].
+pub(crate) fn quote_hint(numeral: &str) -> String {
+    format!("quote it if you mean the text: `'{numeral}'`")
 }
 
 fn digits(b: &[u8]) -> usize {
@@ -46,7 +67,6 @@ pub(crate) fn shape(s: &str) -> Option<Shape> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::Finite;
     use crate::syntax::ast::WordLiteral;
 
     #[test]
@@ -78,8 +98,8 @@ mod tests {
     }
 
     #[test]
-    fn a_word_is_a_number_when_the_whole_of_it_is_one_in_range() {
-        for (s, number) in [
+    fn a_word_is_a_numeral_when_the_whole_of_it_is_one() {
+        for (s, numeral) in [
             ("007", true),
             ("+5", true),
             ("2.", true),
@@ -89,10 +109,19 @@ mod tests {
             ("0x10", false),
             ("3.10.1", false),
             ("007a", false),
-            ("9223372036854775808", false),
-            ("1.0e999", false),
         ] {
-            assert_eq!(WordLiteral::classify(s).is_some(), number, "{s:?}");
+            assert_eq!(WordLiteral::classify(s).is_some(), numeral, "{s:?}");
+        }
+        for (s, shape) in [
+            ("9223372036854775808", Shape::Int),
+            ("-9223372036854775809", Shape::Int),
+            ("1.0e999", Shape::Float),
+        ] {
+            assert_eq!(
+                WordLiteral::classify(s),
+                Some(WordLiteral::TooLarge(shape)),
+                "{s:?}"
+            );
         }
     }
 

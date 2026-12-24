@@ -1,7 +1,7 @@
 # codes: P0001
 # status: 2
 # at: 7:12
-# contains: `99999999999999999999` is not a list position: a position is a whole number from 0
-# contains: a field whose name is a number is quoted: `$r['99999999999999999999']`
+# contains: `99999999999999999999` is too large for an `Int`, which runs from -9223372036854775808 to 9223372036854775807
+# contains: quote it if you mean the text: `'99999999999999999999'`
 let xs = [1, 2, 3]
 return $xs[99999999999999999999]

@@ -159,7 +159,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/atoms-never-touch|atoms-never-touch]] — Two atoms with no whitespace between them are a parse error unless the grammar attaches them: an index, spread, `^`, `!` or redirect target.
 - [[invariants/exec-argv-is-words|exec-argv-is-words]] — Only words cross into `execve(2)`: the shapes that are not words are declared once, and both the checker and the spawn read that declaration.
 - [[invariants/marshalled-ir-is-admitted-before-it-runs|marshalled-ir-is-admitted-before-it-runs]] — Decoded IR is `Unadmitted`, and leaves it only by a check of every part; the evaluator never sees a term that was not checked.
-- [[invariants/numerals-denote-numbers|numerals-denote-numbers]] — A bare word the numeral grammar accepts denotes that number in every position, and every number has exactly one printed spelling inside that grammar.
+- [[invariants/numerals-denote-numbers|numerals-denote-numbers]] — A bare word the numeral grammar accepts, and its kind can hold, denotes that number in every position, and every number has exactly one printed spelling inside that grammar.
 - [[invariants/only-a-binding-captures|only-a-binding-captures]] — A command's output becomes a value only at a binding, a `let` or a `guard`'s acquisition; arguments, joins and handler arms unify and never coerce.
 - [[invariants/only-a-boundary-decides-a-type|only-a-boundary-decides-a-type]] — A builtin whose scheme quantifies a variable only its result mentions is a registered boundary or diverges.
 - [[invariants/output-grade-pairs-only-with-unit|output-grade-pairs-only-with-unit]] — Inference never produces an output-graded returner or handle of a non-unit type: written output pairs only with `Unit`.

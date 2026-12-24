@@ -12,8 +12,18 @@ echo '007' '+5' '1.50' '-0' '2.'
 # Expected: 3.1 / 3.10 / 007 +5 1.50 -0 2.
 
 # Words the numeral grammar refuses keep their bytes, unquoted
-echo 1e6 1_000 0x10 9223372036854775808 1.8e308 1.2.3 inf nan
+echo 1e6 1_000 0x10 1.2.3 inf nan
 # Expected: unchanged
+
+# A numeral too large for its kind is, as an argument or a redirect's target,
+# the text written
+echo 9223372036854775808 -9223372036854775809 99999999999999999999 1.8e308
+/bin/echo 00099999999999999999999
+let e = temp-dir
+within [dir: $e] { echo hi > 99999999999999999999 }
+echo !{is-file "$e/99999999999999999999"}
+rm -rf $e
+# Expected: unchanged, then true
 
 # No position is exempt: `$[…]`, where a sign touching a numeral is its sign
 # rather than an operator; bindings, interpolation, encoders
