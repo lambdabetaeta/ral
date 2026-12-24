@@ -1,6 +1,6 @@
 # codes: T0057
 # status: 1
-# at: 6:30
+# at: 6:26
 # contains: as an argument to `/bin/echo`
 # contains: with `case`
 let t = `ok 3; /bin/echo $t
