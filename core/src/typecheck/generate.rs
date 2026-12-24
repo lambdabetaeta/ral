@@ -698,8 +698,12 @@ impl Generator {
         options: Option<&'static Table>,
     ) -> Vec<Spanned<Phrase<LiveSchemes>>> {
         let Some((last, prefix)) = phrases.split_last() else {
-            if let Some(table) = options {
-                self.check_options(&FieldsNode::new(Fields::default()), table, None);
+            match options {
+                Some(table) if table.total => {
+                    self.check_options(&FieldsNode::new(Fields::default()), table, None);
+                }
+                Some(table) => self.diagnose_unwritten(table, Unwritten::Nothing),
+                None => {}
             }
             return Vec::new();
         };

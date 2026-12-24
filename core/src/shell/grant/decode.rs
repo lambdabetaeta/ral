@@ -24,8 +24,7 @@ pub fn read_grant(value: &FOValue, err_prefix: &str) -> Result<Grant, Error> {
     })
 }
 
-/// A capability file's value as the grant it states: `()`, what an empty file
-/// or `return ()` yields, states none.
+/// A capability file's value as the grant it states: `()` states none.
 ///
 /// # Errors
 /// As [`read_grant`].

@@ -55,7 +55,7 @@ anchors: [Unifier, Generator, Rank, SchemeId, Graph, Site, SiteCell, bind_rhs, a
 A host file's tail is checked against its table during the pass ([[design/records-and-maps|records-and-maps]]).
 
 - **A total table** (the rc): the last phrase is checked by `comp_in` against a producer of the table's closed record type, so binds, sequences and join arms thread the type to the tail. A record literal or `()` there is checked key by key against its field of that type; any other value meets the type whole, and a clash is worded by the key that clashed.
-- **A partial table** (a capability profile): `file_options` follows elaborated binds and sequences to the written tail and requires a written record, else T0077.
+- **A partial table** (a capability profile): `file_options` follows elaborated binds and sequences to the written tail and requires a written record or `()`, else T0077; a file with no phrase is T0077 too (`phrases`).
 - `check_options` checks each key in source order, diagnosing unknown, refused and duplicate keys and, for a total table, one T0081 for the missing ones. A partial sub-table recurses on a written record or is T0079.
 - A key's value is held to its type: a record literal at a total sub-table key by key, a list literal at a list type element by element, and anything else synthesised and met whole. The equations a key owes are made as one transaction, so the first clash is reported at its element and none holds.
 - A key's type is a closed rule instantiated at each occurrence as a builtin's scheme is. A hook handler's grade alone is free, so one manifest instance types every plugin.

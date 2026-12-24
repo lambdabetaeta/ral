@@ -5376,7 +5376,8 @@ are:
   Every key is written; values may be arbitrary expressions.
 - `Return(Val::Unit)`: `()`, setting nothing.
 
-An empty file, or bare `return`, reads as `()`. Every other tail is T0077, at
+Bare `return` reads as `()`. A file with no phrase, empty or only comments, is
+T0077: it would restrict nothing. Every other tail is T0077, at
 the tail: a top-level `let` as the last phrase, a bound record
 (`return $cfg`), a computed result, a spread, a map, a list, or a block. A
 hoist of a computed tail does not make it written. Advice names an actual

@@ -39,6 +39,9 @@
 - **Record concatenation** (`[...a, ...b]`, or an open spread with fields behind it). It has no most general unifier, so unification would stop being unitary and schemes would need a predicate slot (Wand; Gaster–Jones): [[related/extensible-records|extensible-records]].
 - **An open spread must come last.** The rule that refused entries behind an open spread existed only to make concatenation sound; with one base there is no last part.
 - **Presence flags per field** (Rémy's `Pre`/`Abs`). They would type a partial table as a record, but option tables are written, not unified ([[design/records-and-maps|records-and-maps]]); flags would add a unifier sort and a confinement obligation on every term rule for nothing else.
+- **The options of `within` and `grant` as a list of tags** (`` within [`dir $d, `env $e] M ``). A tag says *which of* several alternatives, a key *which part of* one value, and options are parts, each there at most once.
+  - A list has an order and repeats, and `within [...$xs, ...$ys] M = within $xs { within $ys M }` holds for `env` and `dir` only: a handler frame and a grant layer are not two. Gathering the list into one layer needs a rule per tag for a repeat.
+  - A computed list would leave a grant's text silent on what it restricts, and an empty one would restrict nothing.
 - **Map-pattern defaults** (`[port: p = 8080]`). A pattern computes nothing; a default is an update where the record is known and a variant where it is not.
 
 ## See also

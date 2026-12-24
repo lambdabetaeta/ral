@@ -284,6 +284,24 @@ mod tests {
         assert_eq!(layer, Grant::<Resolved>::root());
     }
 
+    #[test]
+    fn a_profile_with_nothing_in_it_is_refused_by_name() {
+        for source in ["", "# nothing yet\n"] {
+            let error = load_capabilities_from_str(
+                &Mooring::adrift(),
+                &mut shell(),
+                source,
+                &SourceOrigin::named("<test:empty>"),
+                &resolver(),
+            )
+            .unwrap_err();
+            let plain = error.plain();
+            for part in ["<test:empty>", "T0077", "restricts nothing", "return ()"] {
+                assert!(plain.contains(part), "{plain}");
+            }
+        }
+    }
+
     /// A capability file under a denied name is refused by the shell's fs check,
     /// absent or not; elsewhere its absence is said.
     #[test]

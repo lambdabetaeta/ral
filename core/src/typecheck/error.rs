@@ -262,6 +262,7 @@ pub enum CycleVia {
 /// The written shape that prevents an options table from being checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unwritten {
+    Nothing,
     Let,
     Variable(String),
     Spread,

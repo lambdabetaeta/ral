@@ -87,6 +87,11 @@ impl TypeErrorKind {
                 }
             },
             Self::UnknownKey { form, key, offered } => unknown_key_message(form, key, offered),
+            Self::OptionsNotWritten {
+                form,
+                found: Unwritten::Nothing,
+                ..
+            } => format!("this file writes none of `{form}`'s options, so it restricts nothing"),
             Self::OptionsNotWritten { form, offered, .. } => format!(
                 "this file is read as `{form}`'s options, so it must end in them, {}",
                 code(&format!(
@@ -1812,6 +1817,7 @@ fn unknown_key_message(form: &str, key: &str, offered: &[&str]) -> String {
 impl Unwritten {
     fn label(&self) -> String {
         match self {
+            Self::Nothing => "no options here".into(),
             Self::Variable(name) => format!("`${name}` hides which keys it holds"),
             Self::Spread => "a spread hides which keys it brings".into(),
             Self::Computed => "a computed value hides its keys".into(),
@@ -1839,6 +1845,9 @@ fn options_not_written_hint(
     let record = written_record(first, "…");
     let returned = code(&format!("return {record}"));
     match found {
+        Unwritten::Nothing => {
+            format!("end the file in {returned}, or `return ()` to restrict nothing on purpose")
+        }
         Unwritten::Variable(name) => format!(
             "write each key here and compute only the values: {returned}; {} cannot stand for the options",
             code(&format!("${name}"))

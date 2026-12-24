@@ -408,7 +408,7 @@ mod tests {
     }
 
     #[test]
-    fn a_partial_table_accepts_written_records_unit_and_empty_files() {
+    fn a_partial_table_accepts_written_records_and_unit() {
         accepts(
             Unit::Host(&OPTIONAL),
             &[
@@ -417,7 +417,6 @@ mod tests {
                 "return [flag: !{ return true }]",
                 "()",
                 "return",
-                "",
             ],
         );
     }
@@ -483,6 +482,8 @@ mod tests {
                 ),
                 ("let value = 1", "T0077", LET, "let value = 1"),
                 ("return 7", "T0077", LET, "7"),
+                ("", "T0077", "`custom`'s options", ""),
+                ("# nothing yet\n", "T0077", "`return ()` to restrict", ""),
             ],
         );
         // A refused tail is still checked.
