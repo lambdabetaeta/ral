@@ -227,11 +227,6 @@ fn keys_out_of_order_are_refused_at_the_offending_pair() {
             unit.clone(),
         ),
         (
-            parent_over_ir(&json!({"Within": {"opts": [], "body": unit}})),
-            in_ir("`Within.opts"),
-            unit.clone(),
-        ),
-        (
             parent_over_ir(&json!({"Grant": {"caps": [], "body": unit}})),
             in_ir("`Grant.caps"),
             unit,

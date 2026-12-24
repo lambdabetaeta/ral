@@ -135,6 +135,14 @@ fn ir_that_contradicts_itself_is_refused() {
             DecodeCause::DuplicateField("a".into()),
         ),
         (
+            json!({"Within": {"opts": [["dir", unit], ["dri", unit]], "body": unit}}),
+            "`Within.opts",
+            DecodeCause::UnknownField {
+                field: "dri".into(),
+                offered: ["dir", "env", "handler", "handlers"].map(Into::into).into(),
+            },
+        ),
+        (
             json!({"Use": module}),
             "`Use.top.phrases.0.item.`Define.schemes",
             DecodeCause::SchemeNames {

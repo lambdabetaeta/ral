@@ -2,8 +2,10 @@
 
 use crate::data::json::on_json_stack;
 use crate::fact::{DecodeCause, DecodeFailure};
-use crate::ir::{DefineSchemes, Part, Val};
+use crate::ir::{CompKind, DefineSchemes, Part, Val};
+use crate::source::Spanned;
 use crate::syntax::{NESTING_DEPTH_LIMIT, Name, Pattern};
+use crate::typecheck::table::{Form, declared};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -56,6 +58,18 @@ fn admit(part: Part<'_>, depth: usize) -> Result<(), DecodeFailure> {
 /// What `part` itself must say, its own parts aside.
 fn check(part: Part<'_>) -> Result<(), DecodeFailure> {
     match part {
+        Part::Comp(Spanned {
+            item: CompKind::Within { opts, .. },
+            ..
+        }) => {
+            let table = declared(Form::Within);
+            let mut keys = opts.shape().keys();
+            keys.find(|key| table.holds(key).is_none())
+                .map_or(Ok(()), |key| {
+                    let unknown = DecodeFailure::new(table.unknown_key(key));
+                    Err(unknown.field("opts").payload("Within").field("item"))
+                })
+        }
         Part::Fields(node) => check_sorted_keys(node.shape().keys()),
         Part::Update(entries) => {
             let mut seen = HashSet::with_capacity(entries.len());

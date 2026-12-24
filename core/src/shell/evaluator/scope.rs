@@ -43,7 +43,7 @@ impl WithinScope {
                     saw_handlers = true;
                 }
                 _ => unreachable!(
-                    "within's options are syntax; the checker admits only declared keys"
+                    "the checker, and the admission of an image, take only declared keys"
                 ),
             }
         }

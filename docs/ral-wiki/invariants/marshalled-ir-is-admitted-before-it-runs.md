@@ -2,7 +2,7 @@
 
 **Decoded IR is `Unadmitted`, and leaves it only by a check of every part; the evaluator never sees a term that was not checked.**
 
-`Marshalled` bytes decode structurally into terms and schemes that are what the evaluator reads, but `Unadmitted<T>` keeps them private. `admit` walks one in place over `ir::Part` and checks what the types cannot say: each scheme's and site's graph, the ascending distinct keys of a record or map, the distinct keys of an update, the index into a recursive group, the names of a definition against its schemes, and the nesting of values. So a malformed parent is a typed refusal at its JSON path and never a panic or a wrong answer in the evaluator. The baked prelude is admitted by the same call.
+`Marshalled` bytes decode structurally into terms and schemes that are what the evaluator reads, but `Unadmitted<T>` keeps them private. `admit` walks one in place over `ir::Part` and checks what the types cannot say: each scheme's and site's graph, the ascending distinct keys of a record or map, the distinct keys of an update, the index into a recursive group, the names of a definition against its schemes, the options of a `within`, and the nesting of values. So a malformed parent is a typed refusal at its JSON path and never a panic or a wrong answer in the evaluator. The baked prelude is admitted by the same call.
 
 ## Why
 
