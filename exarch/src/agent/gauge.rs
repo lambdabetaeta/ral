@@ -12,7 +12,8 @@ use crate::agent::{Agent, Body};
 use crate::latch::Latch;
 use crate::provider::{Selected, Served, Usage};
 use crate::record::{Forensic, NonEmpty, Stretch, Unavailable};
-use ral_core::carrier::Disconnect;
+use ral_core::carrier::Unanswered;
+use ral_core::process::Scope;
 use std::time::{Duration, Instant};
 
 /// A climbed rung, told to the one audience its ladder names.
@@ -209,11 +210,14 @@ impl Body {
 }
 
 /// The engine's scratch and its size, both read where the scratch is.
-pub(super) fn scratch_bytes(engine: &Engine) -> Result<Option<(String, u64)>, Disconnect> {
-    let Some(scratch) = engine.read(|t| t.env_var(crate::app::SCRATCH_VAR))? else {
+pub(super) fn scratch_bytes(
+    engine: &Engine,
+    within: Option<&Scope>,
+) -> Result<Option<(String, u64)>, Unanswered> {
+    let Some(scratch) = engine.read(within, |t| t.env_var(crate::app::SCRATCH_VAR))? else {
         return Ok(None);
     };
-    let bytes = engine.read(|t| t.path_bytes(&scratch))?;
+    let bytes = engine.read(within, |t| t.path_bytes(&scratch))?;
     Ok(Some((scratch, bytes)))
 }
 
@@ -240,10 +244,10 @@ impl Agent {
     }
 
     /// Every standing condition newly climbed, for the tool boundary to tell.
-    pub(super) fn climbed(&mut self) -> Vec<Warning> {
+    pub(super) fn climbed(&mut self, exchange: &Scope) -> Vec<Warning> {
         let mut climbed = Vec::new();
         // A disconnected probe latches its transport, for the boundary to replace.
-        climbed.extend(self.disk_warning().ok().flatten());
+        climbed.extend(self.disk_warning(exchange).ok().flatten());
         let provider = &self.body.client;
         let account = provider.account();
         climbed.extend(ration::told(
@@ -265,8 +269,8 @@ impl Agent {
     /// it walks at most once per [`DISK_WALK_INTERVAL`].
     ///
     /// # Errors
-    /// The engine's disconnect cause, from the `EXARCH_SCRATCH` probe.
-    fn disk_warning(&mut self) -> Result<Option<Warning>, Disconnect> {
+    /// Why the engine did not answer the probes of its scratch.
+    fn disk_warning(&mut self, exchange: &Scope) -> Result<Option<Warning>, Unanswered> {
         let Some(ceiling) = self.fleet.launch.policy.disk_warn_bytes else {
             return Ok(None);
         };
@@ -275,9 +279,10 @@ impl Agent {
         }
         let mut total = ral_core::path::tree::bytes(self.run_dir().path());
         if let Some(engine) = self.live_engine()
-            && let Some((_, bytes)) = scratch_bytes(engine)?
+            && let Some((_, bytes)) = scratch_bytes(engine, Some(exchange))?
         {
-            total += bytes;
+            // The engine's figure is its own.
+            total = total.saturating_add(bytes);
         }
         Ok(self.body.gauges.disk(total, ceiling))
     }

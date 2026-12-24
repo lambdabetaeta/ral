@@ -2,14 +2,19 @@
 
 use crate::failure::{EngineFactoryFailure, LocationError, ReapRefusal};
 use crate::host::{Dialled, Factory, Reaper};
+use crate::record::FarEngine;
 use ral_core::carrier::WireTransport;
+use ral_core::process::Scope;
 use ral_core::protocol::channel::Liveness;
 use ral_core::sync::LockExt;
+use std::io::{Read, Write};
+use std::net::Shutdown;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::process::Child;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 type Hook = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 
@@ -19,6 +24,9 @@ pub enum Guest {
     Spawns,
     /// As `Spawns`, but no reap of it certifies.
     Lingers,
+    /// As `Spawns`, but over a link that carries nothing while this holds, and is never lost.
+    /// The run's log names its engines.
+    Freezes(Arc<AtomicBool>),
     /// Nobody: an engine that died at birth.
     Closes,
     /// No engine could be made.
@@ -60,7 +68,7 @@ impl FakeFactory {
 }
 
 impl Factory for FakeFactory {
-    fn engine(&self) -> Result<Dialled, LocationError> {
+    fn engine(&self, _within: Option<&Scope>) -> Result<Dialled, LocationError> {
         self.dials.fetch_add(1, Ordering::SeqCst);
         if let Guest::Refuses(why) = &self.guest {
             return Err(why.clone());
@@ -68,12 +76,25 @@ impl Factory for FakeFactory {
         let (stream, guest) = UnixStream::pair().map_err(|e| {
             LocationError::Dial(EngineFactoryFailure::Io(ral_core::io::failure(&e)))
         })?;
-        let child =
-            matches!(self.guest, Guest::Spawns | Guest::Lingers).then(|| spawn_engine_on(&guest));
+        let spawns = !matches!(self.guest, Guest::Closes);
+        let child = spawns.then(|| spawn_engine_on(&guest));
+        let (stream, liveness) = match &self.guest {
+            Guest::Freezes(frozen) => {
+                let liveness = Liveness {
+                    interval: Duration::from_millis(50),
+                    deadline: Duration::from_hours(1),
+                    patience: Duration::from_secs(20),
+                };
+                (freezing(&stream, frozen), liveness)
+            }
+            _ => (stream, Liveness::default()),
+        };
         Ok(Dialled {
             stream: stream.into(),
+            liveness,
             reaper: Box::new(FakeReaper {
                 child: Mutex::new(child),
+                far: matches!(self.guest, Guest::Freezes(_)),
                 certifies: !matches!(self.guest, Guest::Lingers),
                 reaps: Arc::clone(&self.reaps),
                 before_reap: Arc::clone(&self.before_reap),
@@ -82,9 +103,32 @@ impl Factory for FakeFactory {
     }
 }
 
+/// The end of a link to `far` that carries nothing while `frozen`.
+fn freezing(far: &UnixStream, frozen: &Arc<AtomicBool>) -> UnixStream {
+    let (near, link) = UnixStream::pair().expect("socketpair");
+    for (from, to) in [(&link, far), (far, &link)] {
+        let clone = |stream: &UnixStream| stream.try_clone().expect("clone");
+        let (mut from, mut to, frozen) = (clone(from), clone(to), Arc::clone(frozen));
+        std::thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            while let Ok(n @ 1..) = from.read(&mut buffer) {
+                while frozen.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                if to.write_all(&buffer[..n]).is_err() {
+                    break;
+                }
+            }
+            let _ = to.shutdown(Shutdown::Both);
+        });
+    }
+    near
+}
+
 /// Kills its child at a certifying reap, or else when dropped.
 struct FakeReaper {
     child: Mutex<Option<Child>>,
+    far: bool,
     certifies: bool,
     reaps: Arc<AtomicUsize>,
     before_reap: Hook,
@@ -101,7 +145,11 @@ impl FakeReaper {
 }
 
 impl Reaper for FakeReaper {
-    fn reap(&self) -> Result<(), LocationError> {
+    fn far(&self) -> Option<FarEngine> {
+        self.far.then(FarEngine::for_test)
+    }
+
+    fn reap(&self, _within: Option<&Scope>) -> Result<(), LocationError> {
         let hook = self.before_reap.lock_ignore_poison().take();
         if let Some(hook) = hook {
             hook();

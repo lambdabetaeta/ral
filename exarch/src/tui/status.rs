@@ -22,6 +22,8 @@ pub(super) enum StateSpan {
         state: AgentState,
         since: Instant,
         streamed: usize,
+        /// Since when the agent's shell has been silent, if it is.
+        silent: Option<Instant>,
     },
     Ended,
 }
@@ -32,15 +34,39 @@ impl StateSpan {
             state,
             since: Instant::now(),
             streamed: 0,
+            silent: None,
         }
     }
 
     /// Re-entering the state already held keeps its clock.
     pub(super) fn enter(&mut self, next: AgentState) {
-        if let Self::Active { state, .. } = self
+        if let Self::Active {
+            state,
+            since,
+            streamed,
+            silent: _,
+        } = self
             && *state != next
         {
-            *self = Self::new(next);
+            (*state, *since, *streamed) = (next, Instant::now(), 0);
+        }
+    }
+
+    pub(super) fn set_silent(&mut self, is_silent: bool) {
+        if let Self::Active { silent, .. } = self {
+            *silent = is_silent.then(Instant::now);
+        }
+    }
+
+    /// Since when a call has waited for a silent shell.
+    fn unheard(self) -> Option<Instant> {
+        match self {
+            Self::Active {
+                state: AgentState::Evaluating,
+                silent,
+                ..
+            } => silent,
+            Self::Active { .. } | Self::Ended => None,
         }
     }
 
@@ -56,7 +82,9 @@ impl StateSpan {
 
     fn timing(self) -> Option<Duration> {
         match self {
-            Self::Active { state, since, .. } if state.pending() => Some(since.elapsed()),
+            Self::Active { state, since, .. } if state.pending() => {
+                Some(self.unheard().unwrap_or(since).elapsed())
+            }
             Self::Active { .. } | Self::Ended => None,
         }
     }
@@ -169,6 +197,7 @@ fn state_label(span: StateSpan) -> Span<'static> {
             streamed,
             ..
         } => (streamed_count(streamed), PURPLE),
+        StateSpan::Active { .. } if span.unheard().is_some() => ("shell silent".into(), SLATE),
         StateSpan::Active { state, .. } => (state.label().to_owned(), SLATE),
         StateSpan::Ended => ("ended".to_owned(), SLATE),
     };

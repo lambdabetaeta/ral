@@ -16,6 +16,7 @@ use crate::record::{
 };
 use ral_core::error::Error;
 use ral_core::fact::Reason;
+use ral_core::process::Scope;
 use ral_core::protocol::{Origin, RecordedGrants};
 use std::io;
 use std::sync::{
@@ -79,8 +80,10 @@ impl PendingOwner {
         self.agent.body.schedules.restore(&address)
     }
 
+    /// Show the agent to the feed, and name its engine in the log, before any owner starts.
     pub(crate) fn attach(&self) -> Result<(), Unavailable> {
-        self.agent.seam().attach(self.resumed)
+        self.agent.seam().attach(self.resumed)?;
+        self.agent.note_engine(&self.engine)
     }
 
     /// Whether the agent may still start: asked just before [`Self::activate`].
@@ -127,10 +130,11 @@ impl PreparedFleet {
         provider: Arc<Provider>,
     ) -> io::Result<super::recover::PreparedRun> {
         let who = self.launch.root(FIRST_ID, FIRST_NAME.into(), &self.scope);
-        let grants = first.read(|t| t.recorded_grants()).map_err(|why| {
+        let grants = first.read(None, |t| t.recorded_grants()).map_err(|why| {
+            let why = why.into_disconnect();
             io::Error::other(super::EngineLost::starting(&why, self.launch.run_dir()))
         })?;
-        let root = PreparedAgent::new(&self.launch, who, first, provider, grants)
+        let root = PreparedAgent::new(&self.launch, who, first, provider, grants, None)
             .map_err(io::Error::other)?;
         Ok(super::recover::PreparedRun::found(self, root))
     }
@@ -191,32 +195,33 @@ fn unavailable(why: &Unavailable) -> Error {
     Error::new(Reason::host(&ExarchFailure::Recording(why.failure())))
 }
 
-/// Boot a child of `parent`, or of the human.
+/// Boot a child of `parent`, or of the human, unless `within` stops a wait for its engine.
 fn prepare(
     fleet: &Fleet,
     parent: Option<&AgentAddress>,
     name: &Name,
     provider: Arc<Provider>,
     origin: Origin,
+    within: Option<&Scope>,
 ) -> Result<PreparedAgent, Error> {
-    let engine = fleet.launch.location.make(origin).map_err(Error::from)?;
-    let grants = engine
-        .read(|t| t.recorded_grants())
-        .map_err(|why| super::engine::failure(crate::failure::EngineStep::Starting, &why))?;
+    let engine = (fleet.launch.location.make(origin, within)).map_err(Error::from)?;
+    let grants = (engine.read(within, |t| t.recorded_grants()))
+        .map_err(|why| super::engine::failure(crate::failure::EngineStep::Starting, why))?;
     let (id, called) = (name.id(), Arc::clone(name.as_arc()));
     let who = match parent {
         None => fleet.launch.root(id, called, fleet.log.scope()),
         Some(parent) => fleet.launch.helper(parent.who(), id, called),
     };
-    PreparedAgent::new(&fleet.launch, who, engine, provider, grants)
+    PreparedAgent::new(&fleet.launch, who, engine, provider, grants, within)
 }
 
-/// Child construction runs on the actor's thread without borrowing its engine.
+/// Child construction runs on the actor's thread, in its `exchange`, without borrowing its engine.
 pub(crate) fn helper(
     fleet: &Arc<Fleet>,
     actor: &AgentMailbox,
     body: &mut Body,
     Start { spec, parent }: Start,
+    exchange: &Scope,
     rows: impl FnOnce(AgentId) -> Vec<Presentation>,
 ) -> Result<AgentAddress, BirthError> {
     let (name, child) = (|| {
@@ -233,7 +238,8 @@ pub(crate) fn helper(
             Selection::Role(role) => fleet.launch.policy.roles.get(role).map_err(agent_failure)?,
         };
         let origin = Origin::Child(parent);
-        let child = prepare(fleet, Some(actor.address()), &name, provider, origin)?;
+        let parent = Some(actor.address());
+        let child = prepare(fleet, parent, &name, provider, origin, Some(exchange))?;
         Ok((name, child))
     })()
     .map_err(BirthError::Refused)?;
@@ -254,6 +260,7 @@ pub(super) fn human_child(
     body: &mut Body,
     memory: Memory,
     requested: Option<&str>,
+    within: Option<&Scope>,
 ) -> Result<(), Unavailable> {
     let prepared = fleet
         .log
@@ -261,7 +268,7 @@ pub(super) fn human_child(
         .map_err(agent_failure)
         .and_then(|name| {
             let origin = fleet.launch.recipe().fresh(RecordedGrants::default(), true);
-            let child = prepare(fleet, None, &name, body.client.clone(), origin)?;
+            let child = prepare(fleet, None, &name, body.client.clone(), origin, within)?;
             Ok((name, child))
         });
     let refused = match prepared {

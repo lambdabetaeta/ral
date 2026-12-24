@@ -12,8 +12,9 @@ use std::time::Duration;
 fn wire_engine() -> Engine {
     let (spec, session) = crate::boot::test_attach();
     crate::agent::location::attach(
-        FakeFactory::new(Guest::Spawns).engine().unwrap(),
+        FakeFactory::new(Guest::Spawns).engine(None).unwrap(),
         ral_core::protocol::Attach::fresh(spec, session),
+        None,
     )
     .unwrap_or_else(|unbooted| panic!("a freshly spawned engine attaches: {unbooted:?}"))
 }
@@ -66,16 +67,21 @@ fn wire_engine_run_round_trips_and_surfaces_a_value() {
     dispatched(&engine, "exarch-surface `ping", &mut host);
     let ping = ral_core::data::datum::tag("ping", None);
     assert!(surfaced.contains(&ping), "{surfaced:?}");
-    engine.end().expect("the reaper certifies retirement");
+    engine
+        .end(&SessionScope::default())
+        .expect("the reaper certifies retirement");
 }
 
 #[test]
 fn wire_engine_enquiry_is_answered_through_the_drain_loop() {
     let engine = wire_engine();
     let mut parent = Agent::for_test("system").unwrap();
-    let mut host = Dispatch::new(&mut parent.body, &parent.mailbox, &parent.fleet);
+    let exchange = SessionScope::default();
+    let mut host = Dispatch::new(&mut parent.body, &parent.mailbox, &parent.fleet, &exchange);
     dispatched(&engine, "exarch-agents `list", &mut host);
-    engine.end().expect("the reaper certifies retirement");
+    engine
+        .end(&SessionScope::default())
+        .expect("the reaper certifies retirement");
 }
 
 /// A deferred worker batch crosses the wire with no dispatch in flight: the
@@ -102,7 +108,9 @@ fn wire_engine_install_deferred_installs_the_sink_for_a_settled_spawn_worker() {
                 Record::Control(Control::Posted(post)) if post.sender == Sender::Surface)
     };
     assert!(crate::bus::commits(owner.seam()).iter().any(done));
-    engine.end().expect("the reaper certifies retirement");
+    engine
+        .end(&SessionScope::default())
+        .expect("the reaper certifies retirement");
 }
 
 #[test]
@@ -128,5 +136,7 @@ fn cancelled_within_settles_an_in_flight_wire_run_promptly() {
         "{report:?}"
     );
     assert!(started.elapsed() < WAIT, "well before the sleep would end");
-    engine.end().expect("the reaper certifies retirement");
+    engine
+        .end(&SessionScope::default())
+        .expect("the reaper certifies retirement");
 }

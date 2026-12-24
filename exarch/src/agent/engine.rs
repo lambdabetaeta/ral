@@ -3,11 +3,15 @@
 use crate::agent::Reaper;
 use crate::bus::AgentAddress;
 use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure, LocationError};
+use crate::record::{FarEngine, Transient};
 use crate::shell_eval::surface;
-use ral_core::carrier::{Disconnect, IdentityTransport, ProbeError, Transport, WireTransport};
+use ral_core::carrier::{
+    Disconnect, IdentityTransport, ProbeError, Stoppable, Transport, Unanswered, WireTransport,
+};
 use ral_core::data::FOValue;
 use ral_core::error::Error;
 use ral_core::fact::{ConnectionFailure, ConnectionFault, Reason};
+use ral_core::process::Scope;
 use ral_core::shell::runtime::DeferredSink;
 use std::sync::Arc;
 
@@ -58,40 +62,62 @@ impl Engine {
     pub(crate) fn install(&self, address: &AgentAddress, generation: u64) {
         self.transport()
             .set_deferred_sink(deferred_sink(address, generation));
+        if let Self::Wire { transport, .. } = self {
+            let (id, publisher) = (address.id(), Arc::clone(address.run().publisher()));
+            transport.watch_silence(move |silent| {
+                publisher.transient(id, Transient::ShellSilent(silent));
+            });
+        }
+    }
+
+    pub(crate) fn far(&self) -> Option<FarEngine> {
+        match self {
+            Self::Identity(_) => None,
+            Self::Wire { reaper, .. } => reaper.far(),
+        }
     }
 
     pub(crate) fn disconnect_cause(&self) -> Option<Disconnect> {
         self.transport().disconnect_cause()
     }
 
+    /// What `probe` reads, unless the engine is silent and `within` is cancelled.
     pub(crate) fn read<T>(
         &self,
+        within: Option<&Scope>,
         probe: impl FnOnce(&dyn Transport) -> Result<T, ProbeError>,
-    ) -> Result<T, Disconnect> {
+    ) -> Result<T, Unanswered> {
         let transport = self.transport();
-        probe(transport).map_err(|e| match e {
-            ProbeError::Disconnected(cause) => cause,
-            ProbeError::Rejected { probe, cause } => transport.disconnect(Disconnect::Lost(
-                ConnectionFailure::Faulted(ConnectionFault::ProbeRejected { probe, cause }),
-            )),
+        let read = match within {
+            Some(within) => probe(&Stoppable { transport, within }),
+            None => probe(transport),
+        };
+        read.map_err(|e| match e {
+            ProbeError::Unanswered(why) => why,
+            ProbeError::Rejected { probe, cause } => {
+                let fault = ConnectionFault::ProbeRejected { probe, cause };
+                let fault = Disconnect::Lost(ConnectionFailure::Faulted(fault));
+                Unanswered::Disconnected(transport.disconnect(fault))
+            }
         })
     }
 
-    /// End this engine and certify that its supervised work has stopped.
-    pub(crate) fn end(&self) -> Result<(), LocationError> {
+    /// End this engine and certify that its supervised work has stopped. Over an engine that is
+    /// silent, or lost, `within` stops the wait.
+    pub(crate) fn end(&self, within: &Scope) -> Result<(), LocationError> {
         match self {
             Self::Identity(transport) => transport.end().map_err(LocationError::WorkersSurvived),
             // The reaper, not the session's goodbye, certifies the end.
             Self::Wire { transport, reaper } => {
-                let _ = transport.end();
-                reaper.reap()
+                let parted = transport.end(Some(within)).is_ok();
+                reaper.reap((!parted).then_some(within))
             }
         }
     }
 }
 
-pub(crate) fn failure(step: EngineStep, lost: &Disconnect) -> Error {
-    match lost.connection_failure() {
+pub(crate) fn failure(step: EngineStep, why: Unanswered) -> Error {
+    match why.into_disconnect().connection_failure() {
         Ok(cause) => Error::new(Reason::host(&ExarchFailure::Engine(
             EngineFailure::Helper {
                 step,

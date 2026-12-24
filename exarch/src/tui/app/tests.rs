@@ -3,12 +3,13 @@ use crate::agent::fleet::Fleet;
 use crate::agent::testkit::{TestAgent, single_input, take_job, take_task, test_agent};
 use crate::bus::Extra;
 use crate::bus::{FleetBus, Next, Signal, Then, Unit};
+use crate::provider::Usage;
 use crate::record::AgentState;
 use crate::record::{Control, Record};
 use crate::record::{Post, Sender};
 use crate::tui::palette::READ_W;
 use crate::tui::row::Row;
-use crate::tui::status::StateSpan;
+use crate::tui::status::{StateSpan, rule_line};
 use std::sync::Arc;
 
 fn prompt(vi: bool) -> PromptState {
@@ -996,6 +997,27 @@ fn a_dying_tab_admits_no_straggler() {
     assert_eq!(text(&mut app, helper), frozen);
     let state = app.tabs.state(helper).unwrap();
     assert!(matches!(state, StateSpan::Ended));
+}
+
+/// A call that waits for a silent shell is timed from the silence, though that began earlier.
+#[test]
+fn a_silent_shell_is_named_while_a_call_waits_for_it() {
+    let (mut app, feed, root) = app();
+    let label = |app: &App| {
+        let state = app.tabs.state(root.id()).unwrap();
+        let line = rule_line(200, state, None, &Usage::default(), 0, None, "m");
+        ["evaluating", "shell silent", "ready"]
+            .into_iter()
+            .find(|label| line.to_string().contains(label))
+    };
+    for (transient, shown) in [
+        (Transient::ShellSilent(true), "ready"),
+        (Transient::State(AgentState::Evaluating), "shell silent"),
+        (Transient::ShellSilent(false), "evaluating"),
+    ] {
+        app.transient(root.id(), transient, feed.rx());
+        assert_eq!(label(&app), Some(shown));
+    }
 }
 
 /// A `/clear` starts the mirror over, and the agent's state with it.

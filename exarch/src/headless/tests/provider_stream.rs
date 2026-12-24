@@ -433,6 +433,7 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
         headless: true,
         seed: Some((crate::record::SeedKind::Prompt, "finish safely".into())),
         resume_on_reset: false,
+        shells: crate::record::recover::Shells::Here,
     };
     let admitted = crate::admit_resume(&mut tree, &options).unwrap();
     let scratch = Arc::new(Scratch::resumed(EXARCH, &run_dir, lock).unwrap());

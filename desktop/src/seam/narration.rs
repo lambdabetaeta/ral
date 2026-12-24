@@ -208,7 +208,10 @@ fn transient(role: Role, t: &Transient) -> Option<DesktopEvent> {
             message: text.clone(),
         }),
         Transient::Boundary => Some(DesktopEvent::Boundary),
-        Transient::Thinking(_) | Transient::ExchangeEnded | Transient::Died { .. } => None,
+        Transient::Thinking(_)
+        | Transient::ShellSilent(_)
+        | Transient::ExchangeEnded
+        | Transient::Died { .. } => None,
     }
 }
 
@@ -274,6 +277,7 @@ impl Router {
                 | Transient::Thinking(_)
                 | Transient::Boundary
                 | Transient::StopReason(_)
+                | Transient::ShellSilent(_)
                 | Transient::Resources { .. }
                 | Transient::Fault { .. }
                 | Transient::Elided { .. }

@@ -45,15 +45,22 @@ pub(super) fn take_input(
         unreachable!("Next::Take lends an input");
     };
     let context = body.log.context();
-    let tail = prepare(state, posts, extra.as_ref(), |text, voice, preface| {
-        assert!(context.is_ready(), "take-up requires a ready context");
-        LocalTranscript::UserPrompt {
-            turn: context.next_id(),
-            text,
-            voice,
-            preface,
-        }
-    });
+    // No stop reaches it before its job is open.
+    let tail = prepare(
+        state,
+        posts,
+        extra.as_ref(),
+        None,
+        |text, voice, preface| {
+            assert!(context.is_ready(), "take-up requires a ready context");
+            LocalTranscript::UserPrompt {
+                turn: context.next_id(),
+                text,
+                voice,
+                preface,
+            }
+        },
+    );
     if tail.is_empty() {
         hand.take(Then::Nothing, vec![], None)?;
         return Ok(false);
@@ -102,7 +109,7 @@ impl Agent {
                 }
                 Next::Hand(mut hand) => {
                     crate::crash::hit(crate::crash::Point::TakeLent);
-                    match take_front(&mut hand, &mut self.body, &self.state, &self.fleet) {
+                    match take_front(&mut hand, &mut self.body, &self.state, &self.fleet, None) {
                         Ok(Some(decision)) => Work::Command(decision),
                         Ok(None) | Err(Unavailable::Ended) => continue,
                         Err(Unavailable::Failed(_)) => break,
@@ -287,7 +294,9 @@ impl Agent {
             }
             let workers_idle = self
                 .live_engine()
-                .and_then(|engine| engine.read(|transport| transport.workers()).ok())
+                .and_then(|engine| {
+                    (engine.read(Some(exchange), |transport| transport.workers())).ok()
+                })
                 .is_none_or(|workers| workers.is_empty());
             let facts = nudge::Facts {
                 must_reply,

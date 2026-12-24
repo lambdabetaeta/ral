@@ -1,11 +1,12 @@
 //! One shell call borrows the engine and body independently.
 
 use crate::agent::digest::render;
+use crate::agent::engine_lost::Successor;
 use crate::agent::enquiry::Dispatch;
-use crate::agent::{Agent, EngineLost};
+use crate::agent::{Agent, EngineLost, Unreplaced};
 use crate::record::{AgentState, Forensic, Transient};
 use crate::shell_eval;
-use ral_core::carrier::{Disconnect, DispatchLoss};
+use ral_core::carrier::{Disconnect, DispatchLoss, Unanswered};
 use ral_core::process::Scope;
 use ral_core::protocol::Report;
 use std::fmt::Write;
@@ -23,13 +24,19 @@ fn finish_evaluated(mut text: String, failed: bool, turn: Option<u64>) -> Evalua
 }
 
 impl Agent {
-    /// Replace the engine `cause` disconnected, told as `notice` says; else the
-    /// agent's end.
-    fn replaced(&mut self, cause: &Disconnect, notice: fn(&Disconnect) -> String) -> String {
-        match self.replace_engine(cause.clone()) {
-            Ok(()) => notice(cause),
-            Err(lost) => EngineLost::running(&lost, self.run_dir()).to_string(),
-        }
+    /// Replace the engine `cause` disconnected, and tell of both as `notice` says.
+    fn replaced(
+        &mut self,
+        exchange: &Scope,
+        cause: &Disconnect,
+        notice: fn(&Disconnect, Successor) -> String,
+    ) -> String {
+        let successor = match self.replace_engine(cause.clone(), exchange) {
+            Ok(()) => Successor::Here,
+            Err(Unreplaced::Stopped) => Successor::Due,
+            Err(Unreplaced::Ended(_)) => Successor::None,
+        };
+        notice(cause, successor)
     }
 
     pub(crate) fn note_error(&self, message: &str) {
@@ -53,7 +60,7 @@ impl Agent {
         self.seam()
             .transient(Transient::State(AgentState::Evaluating));
         let aside = self.body.nudges.asking();
-        let mut dispatch = Dispatch::new(&mut self.body, &self.mailbox, &self.fleet);
+        let mut dispatch = Dispatch::new(&mut self.body, &self.mailbox, &self.fleet, exchange);
         let report = shell_eval::run_shell(
             engine.transport(),
             &source,
@@ -73,9 +80,10 @@ impl Agent {
         let (text, failed) = match report {
             Ok(Report::Ran(ran)) => {
                 // The worker probe is legal only at a run boundary, i.e. now.
-                let (workers, lost) = match engine.read(|t| t.workers()) {
+                let (workers, lost) = match engine.read(Some(exchange), |t| t.workers()) {
                     Ok(workers) => (workers, None),
-                    Err(cause) => (Vec::new(), Some(cause)),
+                    Err(Unanswered::GivenUp(_)) => (Vec::new(), None),
+                    Err(Unanswered::Disconnected(cause)) => (Vec::new(), Some(cause)),
                 };
                 let result = shell_eval::report::tool_result(
                     ran,
@@ -89,7 +97,7 @@ impl Agent {
                     if !text.is_empty() && !text.ends_with('\n') {
                         text.push('\n');
                     }
-                    text.push_str(&self.replaced(&cause, EngineLost::replaced_at_rest));
+                    text.push_str(&self.replaced(exchange, &cause, EngineLost::replaced_at_rest));
                 }
                 (text, result.exit != 0)
             }
@@ -103,11 +111,22 @@ impl Agent {
             Ok(Report::Faulted { rendered, .. }) => {
                 (shell_eval::report::fault(&rendered, audit.as_deref()), true)
             }
-            Err(DispatchLoss::NotSent(cause)) => {
-                (self.replaced(&cause, EngineLost::replaced_before_run), true)
+            Err(DispatchLoss::NotSent(why)) => {
+                let notice = match why {
+                    Unanswered::Disconnected(cause) => {
+                        self.replaced(exchange, &cause, EngineLost::replaced_before_run)
+                    }
+                    Unanswered::GivenUp(long) => EngineLost::stopped_before_run(long),
+                };
+                (notice, true)
             }
-            Err(DispatchLoss::InFlight(cause)) => {
-                let notice = self.replaced(&cause, EngineLost::replaced_mid_run);
+            Err(DispatchLoss::InFlight(why)) => {
+                let notice = match why {
+                    Unanswered::Disconnected(cause) => {
+                        self.replaced(exchange, &cause, EngineLost::replaced_mid_run)
+                    }
+                    Unanswered::GivenUp(long) => EngineLost::stopped_mid_run(long),
+                };
                 let text = match audit {
                     Some(audit) => format!("{notice}\n{audit}"),
                     None => notice,

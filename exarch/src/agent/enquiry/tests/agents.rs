@@ -420,7 +420,8 @@ fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
         let sibling = helper_of(&fleet, root, "sibling");
         let great_grandchild = helper_of(&fleet, &grandchild.mailbox, "great-grandchild");
         let mut body = actor_body(&fleet, &mid);
-        let mut enquiries = Dispatch::new(&mut body, &mid.mailbox, &fleet);
+        let exchange = ral_core::process::SessionScope::default();
+        let mut enquiries = Dispatch::new(&mut body, &mid.mailbox, &fleet, &exchange);
         for outside in ["main", "sibling", "mid"] {
             let error = enquiries.ask(stop(outside)).unwrap_err();
             assert_eq!(
@@ -546,7 +547,8 @@ fn message_reaches_a_working_peer_but_a_resting_helper_admits_only_its_parent() 
         let mid = helper_of(&fleet, root, "mid");
         let mut sibling = helper_of(&fleet, root, "sibling");
         let mut body = actor_body(&fleet, &mid);
-        let mut enquiries = Dispatch::new(&mut body, &mid.mailbox, &fleet);
+        let exchange = ral_core::process::SessionScope::default();
+        let mut enquiries = Dispatch::new(&mut body, &mid.mailbox, &fleet, &exchange);
         let (_, syncs) = cursor(&enquiries);
         enquiries.ask(message_req("main", "hi")).unwrap();
         assert_eq!(cursor(&enquiries).1, syncs + 1);

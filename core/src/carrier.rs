@@ -2,7 +2,6 @@
 //! calls the engine in process without encoding frames. [`WireTransport`]
 //! exchanges length-prefixed JSON frames with the engine process over a socket.
 use std::path::PathBuf;
-use std::sync::mpsc;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -10,19 +9,11 @@ use crate::data::FOValue;
 use crate::data::datum::Datum;
 use crate::engine::Scopes;
 use crate::error::Error;
-use crate::fact::{
-    ConnectionClosed, ConnectionFailure, ConnectionFault, ConnectionOperation, Probe, ProbeFailure,
-    WorkerRow,
-};
+use crate::fact::{ConnectionFailure, ConnectionFault, Probe, ProbeFailure, WorkerRow};
 use crate::process::domain::RetainedCgroupRow;
-use crate::process::{
-    Ambient, CancelCause, FirstFailure, POLL_SLICE, RootCause, Scope, interrupt_epoch,
-};
-use crate::protocol::channel::{WireChannel, WriteError, write_or_disconnect};
+use crate::process::{Ambient, CancelCause, FirstFailure, RootCause, Scope, interrupt_epoch};
 use crate::protocol::probe::{CompletionNames, Grants, PathEntry};
-use crate::protocol::{
-    Control, DispatchId, EnquiryId, Event, Frame, RecordedGrants, Report, Run, WireError,
-};
+use crate::protocol::{Control, DispatchId, Frame, RecordedGrants, Report, Run, WireError};
 use crate::shell::runtime::{DeferredSink, no_enquiry_handler};
 use crate::sync::LockExt as _;
 use crate::variant;
@@ -35,6 +26,8 @@ pub(crate) mod testkit;
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests;
 mod wire;
+
+use wire::line::{Line, small};
 
 pub use identity::IdentityTransport;
 pub use wire::WireTransport;
@@ -107,28 +100,60 @@ impl std::fmt::Display for Disconnect {
     }
 }
 
+/// Why a wait for the engine ended without what it was for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unanswered {
+    /// The connection is over.
+    Disconnected(Disconnect),
+    /// The connection stands, but nobody waits any more for an engine that has not answered for
+    /// this long, be it silent or still busy.
+    GivenUp(Duration),
+}
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Disconnected(cause) => cause.fmt(f),
+            Self::GivenUp(silence) => {
+                write!(f, "the engine has not answered for {}s", silence.as_secs())
+            }
+        }
+    }
+}
+
+impl Unanswered {
+    /// For a caller that cannot do without the answer, such an engine is a lost one.
+    pub fn into_disconnect(self) -> Disconnect {
+        match self {
+            Self::Disconnected(cause) => cause,
+            Self::GivenUp(silence) => Disconnect::Lost(ConnectionFailure::Silent(silence)),
+        }
+    }
+}
+
 /// Why a probe has no reading.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProbeError {
     /// The engine refused or panicked while handling the probe, or the probe
     /// could not be encoded.
-    Rejected { probe: Probe, cause: ProbeFailure },
-    /// The connection ended.
-    Disconnected(Disconnect),
+    Rejected {
+        probe: Probe,
+        cause: ProbeFailure,
+    },
+    Unanswered(Unanswered),
 }
 
-/// How a dispatch failed to reach a [`Report`]: refused before any frame left,
-/// or lost after crossing began.
+/// How a dispatch failed to reach a [`Report`]: before any of it left, or after.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DispatchLoss {
-    NotSent(Disconnect),
-    InFlight(Disconnect),
+    NotSent(Unanswered),
+    InFlight(Unanswered),
 }
 
 impl DispatchLoss {
     pub fn into_disconnect(self) -> Disconnect {
         match self {
-            Self::NotSent(cause) | Self::InFlight(cause) => cause,
+            Self::NotSent(why) | Self::InFlight(why) => why.into_disconnect(),
         }
     }
 }
@@ -157,11 +182,9 @@ impl Host for () {
 
 // ── The front-end's state ─────────────────────────────────────────────
 
-/// A connection's front-end control sender, event receiver, disconnect cause,
-/// and session sink.
+/// A connection's front-end control sender, disconnect cause, and session sink.
 pub struct ClientEndpoint {
     control: ControlSender,
-    events: EventReceiver,
     disconnected: Arc<FirstFailure<Disconnect>>,
     /// Settled workers' batches are dropped until a sink is installed.
     deferred_sink: Arc<Mutex<Option<Arc<dyn DeferredSink>>>>,
@@ -169,14 +192,9 @@ pub struct ClientEndpoint {
 
 impl ClientEndpoint {
     /// The wire control route and the endpoint share the disconnect latch.
-    fn new(
-        control: ControlSender,
-        events: EventReceiver,
-        disconnected: Arc<FirstFailure<Disconnect>>,
-    ) -> Self {
+    fn new(control: ControlSender, disconnected: Arc<FirstFailure<Disconnect>>) -> Self {
         Self {
             control,
-            events,
             disconnected,
             deferred_sink: Arc::default(),
         }
@@ -195,44 +213,35 @@ pub trait Transport: Send + Sync {
     /// This carrier's front-end state.
     fn endpoint(&self) -> &ClientEndpoint;
 
-    /// Run a dispatch synchronously. The `Report` arrives as the final `Event`,
-    /// after any `Surface` events, which may be drained concurrently. `host`
-    /// is the host's side of this run; see [`dispatch_to_report`] for how each
-    /// transport uses it. `within` parents the identity run's scope; the wire
-    /// dispatch loop carries its cancellation as controls.
+    /// Run a dispatch to its report, telling `host` every surface value ahead of it and asking
+    /// it every enquiry. Call it through [`dispatch_to_report`]. `within` stops the run, and
+    /// the wait for it: at once before it is sent, and then if the engine is silent, or takes too
+    /// long to stop. The report is still due, and the next dispatch or probe waits for it.
     ///
     /// # Errors
-    /// [`DispatchLoss::NotSent`] if the dispatch was refused before writing;
-    /// [`DispatchLoss::InFlight`] if writing failed after it began.
+    /// [`DispatchLoss::NotSent`] if the engine never had the run, [`DispatchLoss::InFlight`]
+    /// if it may have.
     fn dispatch(
         &self,
         id: DispatchId,
         run: Run,
         host: &mut dyn Host,
         within: Option<&Scope>,
-    ) -> Result<(), DispatchLoss>;
+    ) -> Result<Report, DispatchLoss>;
 
-    /// Read session state synchronously. Call only at a run boundary.
+    /// Read session state synchronously. Call only at a run boundary. `within` stops the wait
+    /// as it does a dispatch's.
     ///
     /// # Errors
     /// [`ProbeError::Rejected`] reports a probe failure, including a busy
     /// engine. An engine refusal at a valid wire boundary is a protocol fault.
-    /// [`ProbeError::Disconnected`] reports loss of the connection.
-    fn probe(&self, probe: &Probe) -> Result<FOValue, ProbeError>;
-
-    /// Answer one enquiry the engine raised on `Event::Enquiry`. A no-op under
-    /// the identity transport, which calls the enquiry handler directly.
-    fn answer(&self, _eid: EnquiryId, _answer: Result<FOValue, Error>) {}
+    /// [`ProbeError::Unanswered`] reports that no reading came.
+    fn probe(&self, probe: &Probe, within: Option<&Scope>) -> Result<FOValue, ProbeError>;
 
     /// The out-of-band control sender: writable while a dispatch is in
     /// flight.
     fn control(&self) -> &ControlSender {
         &self.endpoint().control
-    }
-
-    /// The event stream the front-end drains.
-    fn events(&self) -> &EventReceiver {
-        &self.endpoint().events
     }
 
     /// The first recorded disconnect cause, if any.
@@ -254,7 +263,7 @@ pub trait Transport: Send + Sync {
     /// same reading as a failed probe.
     ///
     /// # Errors
-    /// [`ProbeError`]: a refusal or a disconnect, including for a malformed answer.
+    /// [`ProbeError`]: a refusal or no answer; a malformed one disconnects.
     fn cwd(&self) -> Result<Option<PathBuf>, ProbeError> {
         read::<Option<String>>(self, &Probe::Cwd).map(|cwd| cwd.map(PathBuf::from))
     }
@@ -377,20 +386,50 @@ pub trait Transport: Send + Sync {
     }
 }
 
+/// A transport whose every wait `within` stops.
+pub struct Stoppable<'a> {
+    pub transport: &'a dyn Transport,
+    pub within: &'a Scope,
+}
+
+impl Transport for Stoppable<'_> {
+    fn endpoint(&self) -> &ClientEndpoint {
+        self.transport.endpoint()
+    }
+
+    fn dispatch(
+        &self,
+        id: DispatchId,
+        run: Run,
+        host: &mut dyn Host,
+        within: Option<&Scope>,
+    ) -> Result<Report, DispatchLoss> {
+        (self.transport).dispatch(id, run, host, within.or(Some(self.within)))
+    }
+
+    fn probe(&self, probe: &Probe, within: Option<&Scope>) -> Result<FOValue, ProbeError> {
+        self.transport.probe(probe, within.or(Some(self.within)))
+    }
+
+    fn disconnect(&self, cause: Disconnect) -> Disconnect {
+        self.transport.disconnect(cause)
+    }
+}
+
 /// Ask `probe` of `t`, and decode its answer as a `T`; an answer outside that
 /// shape disconnects `t`.
 pub(crate) fn read<T: Datum>(
     t: &(impl Transport + ?Sized),
     probe: &Probe,
 ) -> Result<T, ProbeError> {
-    let answer = t.probe(probe)?;
+    let answer = t.probe(probe, None)?;
     T::decode(&answer).map_err(|cause| {
-        ProbeError::Disconnected(t.disconnect(Disconnect::Lost(ConnectionFailure::Faulted(
-            ConnectionFault::ProbeAnswer {
-                probe: probe.clone(),
-                cause,
-            },
-        ))))
+        let fault = ConnectionFault::ProbeAnswer {
+            probe: probe.clone(),
+            cause,
+        };
+        let lost = t.disconnect(Disconnect::Lost(ConnectionFailure::Faulted(fault)));
+        ProbeError::Unanswered(Unanswered::Disconnected(lost))
     })
 }
 
@@ -401,12 +440,13 @@ thread_local! {
     static DISPATCHING: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-fn key<T: ?Sized>(transport: &T) -> usize {
-    std::ptr::from_ref(transport).cast::<()>().addr()
+/// A [`Stoppable`] has the key of the transport that it stops.
+fn key(transport: &(impl Transport + ?Sized)) -> usize {
+    std::ptr::from_ref(transport.endpoint()).addr()
 }
 
 /// A host callback runs on the dispatching thread and must not re-enter its transport.
-pub(crate) fn forbid_reentry<T: ?Sized>(transport: &T) {
+pub(crate) fn forbid_reentry(transport: &(impl Transport + ?Sized)) {
     let key = key(transport);
     assert!(
         !DISPATCHING.with_borrow(|within| within.contains(&key)),
@@ -435,16 +475,10 @@ impl Drop for Dispatching {
     }
 }
 
-/// Mint a dispatch id, send `run` down `transport`, and drain events to the
-/// run's terminal [`Report`](Event::Report).
-///
-/// The identity transport calls `host` from `dispatch`; the wire transport
-/// delivers enquiries here to be answered via [`Transport::answer`]. Late
-/// events from a cancelled predecessor carry a different dispatch id.
+/// Dispatch `run` on `transport` under a new id, at which this front-end's interrupts are aimed.
 ///
 /// # Errors
-/// [`DispatchLoss::NotSent`] before writing the dispatch, or
-/// [`DispatchLoss::InFlight`] if writing or draining disconnects.
+/// As [`Transport::dispatch`].
 ///
 /// # Panics
 /// If a `Host` handler re-enters `transport` during this dispatch.
@@ -455,66 +489,10 @@ pub fn dispatch_to_report(
     within: Option<&Scope>,
 ) -> Result<Report, DispatchLoss> {
     let _dispatching = Dispatching::enter(transport);
-    if let Some(cause) = transport.disconnect_cause() {
-        return Err(DispatchLoss::NotSent(cause));
-    }
     let id = mint_dispatch_id();
     let _aimed = transport.control().aim(id);
-
-    let mut struck = None;
-    let mut strike = || {
-        if let Some(cause) = within.and_then(Scope::cause)
-            && Some(cause) > struck
-        {
-            transport.control().strike(id, cause);
-            struck = Some(cause);
-        }
-    };
-    // A strike can precede its dispatch: the engine opens it born cancelled.
-    strike();
-    transport.dispatch(id, run, host, within)?;
-
-    loop {
-        let received = match within {
-            None => transport
-                .events()
-                .recv()
-                .ok_or(mpsc::RecvTimeoutError::Disconnected),
-            Some(_) => transport.events().recv_timeout(POLL_SLICE),
-        };
-        let outcome = match received {
-            Ok((did, _)) if did != id => None,
-            Ok((_, Event::Surface(val))) => {
-                host.surface(&val);
-                None
-            }
-            Ok((_, Event::Enquiry { id: eid, request })) => {
-                let answer = host.enquire(request);
-                transport.answer(eid, answer);
-                None
-            }
-            Ok((_, Event::Reading(_))) => Some(Err(DispatchLoss::InFlight(transport.disconnect(
-                Disconnect::Lost(ConnectionFailure::Faulted(
-                    ConnectionFault::ReadingForDispatch,
-                )),
-            )))),
-            Ok((_, Event::Report(report))) => Some(Ok(report)),
-            Err(mpsc::RecvTimeoutError::Timeout) => None,
-            Err(mpsc::RecvTimeoutError::Disconnected) => Some(Err(DispatchLoss::InFlight(
-                transport
-                    .disconnect_cause()
-                    .expect(READER_RECORDS_DISCONNECT),
-            ))),
-        };
-        if let Some(outcome) = outcome {
-            return outcome;
-        }
-        strike();
-    }
+    transport.dispatch(id, run, host, within)
 }
-
-const READER_RECORDS_DISCONNECT: &str =
-    "the reader records its disconnect cause before closing the event stream";
 
 /// Dispatches and probes use the same ID sequence so replies cannot collide.
 fn mint_dispatch_id() -> DispatchId {
@@ -522,38 +500,7 @@ fn mint_dispatch_id() -> DispatchId {
     DispatchId(NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
 }
 
-// ── Senders and receivers ─────────────────────────────────────────────
-
-/// The wire connection's front-end writer and disconnect latch.
-/// The transport owns it; other holders are weak.
-struct Line {
-    channel: Mutex<WireChannel>,
-    /// Never locked, so a shutdown never parks behind a stalled write.
-    shutdown: WireChannel,
-    disconnected: Arc<FirstFailure<Disconnect>>,
-}
-
-impl Line {
-    fn write(&self, frame: Frame) -> Result<(), WriteError> {
-        write_or_disconnect(&self.channel, frame, |e| {
-            self.disconnected
-                .latch(Disconnect::Lost(ConnectionFailure::Closed(
-                    ConnectionClosed::Io {
-                        operation: ConnectionOperation::Write,
-                        cause: crate::io::failure(e),
-                    },
-                )));
-        })
-    }
-
-    /// Latch `cause`, first cause winning, and shut the socket down: the
-    /// engine reads EOF and the reader wakes.
-    fn disconnect(&self, cause: Disconnect) -> Disconnect {
-        let standing = self.disconnected.latch(cause);
-        self.shutdown.shutdown();
-        standing
-    }
-}
+// ── Control ───────────────────────────────────────────────────────────
 
 /// The out-of-band control sender: [`Control`]'s verbs, meaning the same under
 /// either carrier. A wire sender holds its line weakly: it never keeps a
@@ -646,12 +593,9 @@ impl ControlSender {
     fn send(&self, control: Control) {
         match &self.route {
             ControlRoute::Identity(scopes) => scopes.apply(control),
-            // `Line::write` disconnects on write failure, including a lost cancel.
             ControlRoute::Wire(line) => {
-                if let Some(line) = line.upgrade()
-                    && let Err(WriteError::Unencodable(e)) = line.write(Frame::Control(control))
-                {
-                    unreachable!("a control frame is a few bytes: {}", e.describe());
+                if let Some(line) = line.upgrade() {
+                    line.send(small(Frame::Control(control)));
                 }
             }
         }
@@ -664,62 +608,5 @@ struct Aimed<'a>(&'a ControlSender);
 impl Drop for Aimed<'_> {
     fn drop(&mut self) {
         *self.0.in_flight.lock_ignore_poison() = None;
-    }
-}
-
-/// The front-end drains this while a dispatch is outstanding; `Surface` events
-/// are ordered before the `Report`.
-///
-/// Callers serialize drains. The identity enquiry handler drains synchronously
-/// inside [`Transport::dispatch`], before [`dispatch_to_report`] starts receiving.
-pub struct EventReceiver {
-    rx: std::sync::Mutex<mpsc::Receiver<(DispatchId, Event)>>,
-    /// Events passed over by a selective drain, kept in arrival order.
-    stash: std::sync::Mutex<std::collections::VecDeque<(DispatchId, Event)>>,
-}
-
-impl EventReceiver {
-    fn new(rx: mpsc::Receiver<(DispatchId, Event)>) -> Self {
-        Self {
-            rx: std::sync::Mutex::new(rx),
-            stash: std::sync::Mutex::new(std::collections::VecDeque::new()),
-        }
-    }
-
-    pub fn recv(&self) -> Option<(DispatchId, Event)> {
-        let stashed = self.stash.lock_ignore_poison().pop_front();
-        if let Some(item) = stashed {
-            return Some(item);
-        }
-        self.rx.lock_ignore_poison().recv().ok()
-    }
-
-    /// The stash first, then a timed receive from the channel.
-    ///
-    /// # Errors
-    /// The channel timed out or disconnected.
-    pub fn recv_timeout(
-        &self,
-        duration: Duration,
-    ) -> Result<(DispatchId, Event), mpsc::RecvTimeoutError> {
-        let stashed = self.stash.lock_ignore_poison().pop_front();
-        if let Some(item) = stashed {
-            return Ok(item);
-        }
-        self.rx.lock_ignore_poison().recv_timeout(duration)
-    }
-
-    /// Non-blocking on the channel: the stash first, then one
-    /// `mpsc::Receiver::try_recv`. `None` when both are empty right now.
-    ///
-    /// This is non-blocking only with respect to the channel, not the lock:
-    /// [`Self::recv`] holds the same `rx` mutex across its own blocking
-    /// receive; callers must still serialize drains.
-    pub(crate) fn try_recv(&self) -> Option<(DispatchId, Event)> {
-        let stashed = self.stash.lock_ignore_poison().pop_front();
-        if let Some(item) = stashed {
-            return Some(item);
-        }
-        self.rx.lock_ignore_poison().try_recv().ok()
     }
 }

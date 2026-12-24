@@ -39,6 +39,7 @@ fn head() -> Line {
     Line::Decision(Decision::Found {
         started: started("main"),
         resumable: false,
+        place: None,
         system: "system".into(),
     })
 }

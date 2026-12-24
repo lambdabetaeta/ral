@@ -1,14 +1,16 @@
 //! The agent's end of a place: a link for each engine, and the judgement of its end.
 
-use super::words::{Greeting, Here, Left, Verdict, heard};
-use super::{Place, Token};
+use super::words::{Greeting, Mark, Verdict, heard};
+use super::{LIVENESS, Place};
 use crate::agent::{Dialled, Factory, LaunchEngine, Reaper, WireLaunch};
 use crate::failure::{LocationError, PlaceFailure, one_line};
+use crate::record::{FarEngine, Here, Token};
 use crate::site::{Silent, site};
 use ral_core::authority::grant::value::Grant;
 use ral_core::data::datum::Datum;
 use ral_core::own::OwnDir;
 use ral_core::path::FarPath;
+use ral_core::process::Scope;
 use ral_core::protocol::channel::WireStream;
 use ral_core::sync::LockExt;
 use rustix::process::{Pid, Signal, kill_process_group};
@@ -21,10 +23,14 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 /// How long a place may take over its first line: a connection, then a sweep.
-const PATIENCE: Duration = Duration::from_secs(40);
-/// How long the end of a run may wait on its place.
+const PATIENCE: Duration = LIVENESS.patience;
+/// How long it may take for an agent that has been stopped, or a run that has ended.
 const PARTING: Duration = Duration::from_secs(5);
-/// More than any first line holds, and what is kept of a link's stderr.
+const TICK: Duration = Duration::from_millis(20);
+/// How many engines one dial ends: fewer than a process may open files, or an argv hold words.
+const AT_ONCE: usize = 256;
+/// More than a first line holds, for each engine that it is of; and what is kept of a link's
+/// stderr.
 const ROOM: usize = 4096;
 
 /// Reaches one place for one run.
@@ -58,7 +64,7 @@ pub(crate) fn launch(
         run: mint(name)?,
         run_dir,
     };
-    let (first, machine, scratch) = route.dial()?;
+    let (first, machine, scratch) = route.dial(None)?;
     let (spec, session) = LaunchEngine::far_session(cwd, &FarPath::new(scratch.clone()), ceiling);
     let factory = Arc::new(Dialler {
         route,
@@ -74,16 +80,52 @@ pub(crate) fn launch(
     })))
 }
 
-/// The run is over: its scratch goes with it, if the place is to be had.
+/// Have the `engines` that a run's log still names ended, before the run is resumed there. Where
+/// the place cannot say that all of them are gone, what it says instead.
+///
+/// # Errors
+/// The place could not be asked, or one of them lives.
+pub(crate) fn retire(
+    name: &str,
+    place: Place,
+    run_dir: OwnDir,
+    engines: &[FarEngine],
+) -> Result<Option<LocationError>, LocationError> {
+    let Some(FarEngine { run, .. }) = engines.first() else {
+        return Ok(None);
+    };
+    let route = Route {
+        name: name.to_owned(),
+        place,
+        run: run.clone(),
+        run_dir,
+    };
+    let mut unsaid = None;
+    for ended in route.end(engines, None)? {
+        match ended {
+            Ok(()) => {}
+            Err(PlaceFailure::Alive) => return Err(route.failed(PlaceFailure::Alive)),
+            Err(why) => unsaid = Some(route.failed(why)),
+        }
+    }
+    route.clear();
+    Ok(unsaid)
+}
+
+/// The run is over.
 impl Drop for Dialler {
     fn drop(&mut self) {
-        let _ = self.route.ask::<()>("clear", &[], None, PARTING);
+        self.route.clear();
     }
 }
 
 impl Factory for Dialler {
-    fn engine(&self) -> Result<Dialled, LocationError> {
-        let (dialled, machine, scratch) = self.route.dial()?;
+    fn place(&self) -> Option<&str> {
+        Some(&self.route.name)
+    }
+
+    fn engine(&self, within: Option<&Scope>) -> Result<Dialled, LocationError> {
+        let (dialled, machine, scratch) = self.route.dial(within)?;
         if machine == self.machine && scratch == self.scratch {
             Ok(dialled)
         } else {
@@ -101,28 +143,64 @@ fn mint(place: &str) -> Result<Token, LocationError> {
 
 impl Route {
     /// A new engine there, with its machine and its scratch.
-    fn dial(&self) -> Result<(Dialled, String, String), LocationError> {
+    fn dial(&self, within: Option<&Scope>) -> Result<(Dialled, String, String), LocationError> {
         let (id, secret) = (mint(&self.name)?, mint(&self.name)?);
         let (link, stream, Greeting { here, scratch }) =
-            self.ask("run", &[&id], Some(&secret), PATIENCE)?;
+            self.ask("run", &[&id], Some(&secret), PATIENCE, within)?;
         let machine = here.machine.clone();
         let reaper = Box::new(FarReaper {
             route: self.clone(),
             link: Mutex::new(Some(link)),
-            id,
-            secret,
-            here,
+            engine: FarEngine {
+                run: self.run.clone(),
+                id,
+                proof: proof(secret.as_str()),
+                here,
+            },
         });
-        Ok((Dialled { stream, reaper }, machine, scratch))
+        let dialled = Dialled {
+            stream,
+            liveness: LIVENESS,
+            reaper,
+        };
+        Ok((dialled, machine, scratch))
     }
 
-    /// Run `exarch place VERB` there for this run and its engine `ids`, and read its first line.
+    /// Have `engines` ended, and judge of each whether it is gone.
+    fn end(
+        &self,
+        engines: &[FarEngine],
+        within: Option<&Scope>,
+    ) -> Result<Vec<Result<(), PlaceFailure>>, LocationError> {
+        let mut judged = Vec::new();
+        for engines in engines.chunks(AT_ONCE) {
+            let ids: Vec<&Token> = engines.iter().map(|engine| &engine.id).collect();
+            let (_link, _stream, told): (_, _, Verdict) =
+                self.ask("end", &ids, None, PATIENCE, within)?;
+            let mut marks = told.engines.iter();
+            judged.extend(engines.iter().map(|engine| {
+                (marks.next()).map_or(Err(PlaceFailure::Unsaid), |mark| {
+                    judge(engine, &told.here, mark)
+                })
+            }));
+        }
+        Ok(judged)
+    }
+
+    /// The run's scratch goes, if the place is to be had.
+    fn clear(&self) {
+        let _ = self.ask::<()>("clear", &[], None, PARTING, None);
+    }
+
+    /// Run `exarch place VERB` there for this run and its engine `ids`, and read its first line,
+    /// for which it has `patience`, or less if `within` stops the wait.
     fn ask<T: Datum>(
         &self,
         verb: &str,
         ids: &[&Token],
         secret: Option<&Token>,
         patience: Duration,
+        within: Option<&Scope>,
     ) -> Result<(Link, WireStream, T), LocationError> {
         let words: Vec<&str> = (["place", verb, self.run.as_str()].into_iter())
             .chain(ids.iter().map(|id| id.as_str()))
@@ -139,16 +217,13 @@ impl Route {
             // A link that is already gone shows in the read.
             let _ = stream.write_all(secret.as_str().as_bytes());
         }
-        let line = first_line(&mut stream, patience).map_err(|e| self.failed(broken(&e)))?;
-        let said = match line
-            .as_deref()
-            .map(|line| line.strip_suffix('\n').ok_or(line))
-        {
-            None => Err(PlaceFailure::Silent(patience)),
-            Some(Err(rest)) => Err(PlaceFailure::Ended {
-                said: one_line(&format!("{rest}\n{}", link.last_words())),
+        let line = first_line(&mut stream, ROOM * (1 + ids.len()), patience, within)
+            .map_err(|cause| self.failed(cause))?;
+        let said = match line.strip_suffix('\n') {
+            None => Err(PlaceFailure::Ended {
+                said: one_line(&format!("{line}\n{}", link.last_words())),
             }),
-            Some(Ok(line)) => heard(line),
+            Some(line) => heard(line),
         };
         said.map(|said| (link, stream, said))
             .map_err(|cause| self.failed(cause))
@@ -180,15 +255,24 @@ fn unstarted(error: &io::Error) -> PlaceFailure {
     PlaceFailure::Unstarted(ral_core::io::failure(error))
 }
 
-/// What comes up to the first newline, or to the end; `None` once out of patience.
-fn first_line(stream: &mut WireStream, patience: Duration) -> io::Result<Option<String>> {
-    let deadline = Instant::now() + patience;
+/// What comes up to the first newline, or to the end, or until it fills `room`.
+fn first_line(
+    stream: &mut WireStream,
+    room: usize,
+    patience: Duration,
+    within: Option<&Scope>,
+) -> Result<String, PlaceFailure> {
+    let began = Instant::now();
     let mut line = Vec::new();
     let mut byte = [0];
-    while line.len() < ROOM && line.last() != Some(&b'\n') {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if !stream.poll_readable(Some(left))? {
-            return Ok(None);
+    while line.len() < room && line.last() != Some(&b'\n') {
+        let stopped = within.is_some_and(Scope::is_cancelled);
+        let patience = if stopped { PARTING } else { patience };
+        if began.elapsed() >= patience {
+            return Err(PlaceFailure::Silent(patience));
+        }
+        if !stream.poll_readable(Some(TICK)).map_err(|e| broken(&e))? {
+            continue;
         }
         match stream.read(&mut byte) {
             Ok(0) => break,
@@ -197,11 +281,11 @@ fn first_line(stream: &mut WireStream, patience: Duration) -> io::Result<Option<
                 io::ErrorKind::Interrupted => {}
                 // The link ended with the secret unread.
                 io::ErrorKind::ConnectionReset => break,
-                _ => return Err(e),
+                _ => return Err(broken(&e)),
             },
         }
     }
-    Ok(Some(String::from_utf8_lossy(&line).into_owned()))
+    Ok(String::from_utf8_lossy(&line).into_owned())
 }
 
 /// One process that reaches a place. It leads a session without a terminal, so that nothing in
@@ -267,34 +351,41 @@ impl Drop for Link {
 struct FarReaper {
     route: Route,
     link: Mutex<Option<Link>>,
-    id: Token,
-    secret: Token,
-    here: Here,
+    engine: FarEngine,
 }
 
 impl Reaper for FarReaper {
-    fn reap(&self) -> Result<(), LocationError> {
-        let (_link, _stream, verdict) = self.route.ask("end", &[&self.id], None, PATIENCE)?;
+    fn far(&self) -> Option<FarEngine> {
+        Some(self.engine.clone())
+    }
+
+    fn reap(&self, within: Option<&Scope>) -> Result<(), LocationError> {
+        let ended = self.route.end(std::slice::from_ref(&self.engine), within)?;
         // The keeper has ended, or is past asking.
         let link = self.link.lock_ignore_poison().take();
         if let Some(link) = link {
             self.route.log(&link);
         }
-        judge(&self.here, &self.secret, &verdict).map_err(|cause| self.route.failed(cause))
+        (ended.into_iter().collect::<Result<(), _>>()).map_err(|cause| self.route.failed(cause))
     }
+}
+
+fn proof(secret: &str) -> String {
+    blake3::hash(secret.as_bytes()).to_hex().to_string()
 }
 
 /// An engine is gone if its keeper wrote the secret, which is its last act; or if its mark is
 /// there, unheld, and the same machine has begun another life. Nothing else shows it, and silence
 /// least.
-fn judge(then: &Here, secret: &Token, verdict: &Verdict) -> Result<(), PlaceFailure> {
-    let Verdict { here: now, engine } = verdict;
-    match engine {
-        Left::Free(written) if written == secret.as_str() => Ok(()),
+fn judge(engine: &FarEngine, now: &Here, mark: &Mark) -> Result<(), PlaceFailure> {
+    let then = &engine.here;
+    match mark {
+        Mark::Free(written) if proof(written) == engine.proof => Ok(()),
+        // Whatever the machine is called now.
+        Mark::Kept => Err(PlaceFailure::Alive),
         _ if now.machine != then.machine => Err(PlaceFailure::OtherMachine),
-        Left::Kept => Err(PlaceFailure::Alive),
-        Left::Free(_) if now.is_reborn(then) => Ok(()),
-        Left::Free(_) | Left::Nothing => Err(PlaceFailure::Unsaid),
+        Mark::Free(_) if now.is_reborn(then) => Ok(()),
+        Mark::Free(_) | Mark::Nothing => Err(PlaceFailure::Unsaid),
     }
 }
 

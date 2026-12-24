@@ -1,7 +1,7 @@
 //! Run an engine session over a framed socket.
 //!
-//! The first `Ping` arms a read deadline. On exit the reader cancels the
-//! in-flight dispatch and session scope, then waits for the worker.
+//! From its first byte on, a front end that falls silent is dead. On exit the
+//! reader cancels the in-flight dispatch and session scope, then waits for the worker.
 
 use std::collections::HashMap;
 use std::os::unix::io::FromRawFd;
@@ -18,9 +18,8 @@ use crate::fact::{
     ProtocolPhase, Reason,
 };
 use crate::process::{POLL_SLICE, RootCause, Scope, wait_ended};
-use crate::protocol::channel::{
-    HOST_SILENCE_DEADLINE, WireChannel, WriteError, write_or_disconnect,
-};
+use crate::protocol::channel::{WireChannel, WriteError};
+use crate::protocol::frame::encode;
 use crate::protocol::{
     Attach, DispatchId, EnquiryId, Event, Frame, FreshSession, Origin, Report, Run, SessionEvent,
     WireError,
@@ -33,15 +32,31 @@ use crate::sync::LockExt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-/// A write failure sets `wire_fault` before shutdown so the reader can
-/// distinguish it from clean EOF. Oversized reports and readings are replaced
-/// with a fault for the same dispatch.
+/// A failed write sets `wire_fault`, so that the reader can tell it from a clean EOF, and then
+/// shuts the socket under the write lock. A poisoned lock may hide a partial write and must
+/// stay poisoned.
+fn write_or_disconnect(
+    writer: &Mutex<WireChannel>,
+    wire_fault: &AtomicBool,
+    frame: Frame,
+) -> Result<(), WriteError> {
+    let encoded = encode(frame).map_err(WriteError::Unencodable)?;
+    let mut channel = writer
+        .lock_strict()
+        .expect("a poisoned wire channel stays poisoned");
+    channel.put(&encoded).map_err(|_| {
+        wire_fault.store(true, Ordering::SeqCst);
+        channel.shutdown();
+        WriteError::Disconnected
+    })
+}
+
+/// Oversized reports and readings are replaced with a fault for the same dispatch.
 fn engine_write(
     writer: &Mutex<WireChannel>,
     wire_fault: &AtomicBool,
     frame: Frame,
 ) -> Result<(), WriteError> {
-    let record = |_: &std::io::Error| wire_fault.store(true, Ordering::SeqCst);
     let replaceable = match &frame {
         Frame::Event {
             id,
@@ -53,10 +68,10 @@ fn engine_write(
         } => Some((*id, true)),
         _ => None,
     };
-    match (write_or_disconnect(writer, frame, record), replaceable) {
+    match (write_or_disconnect(writer, wire_fault, frame), replaceable) {
         (Err(WriteError::Unencodable(e)), Some((id, reading))) => {
             let event = fault(reading, ReportFault::Unencodable(e));
-            write_or_disconnect(writer, Frame::Event { id, event }, record)
+            write_or_disconnect(writer, wire_fault, Frame::Event { id, event })
         }
         (outcome, _) => outcome,
     }
@@ -90,8 +105,9 @@ impl DeferredSink for ChannelDeferredSink {
     }
 }
 
-/// Poll interval after the first heartbeat.
-const TICK: Duration = Duration::from_secs(1);
+/// In how many waits the reader counts out a silence. A count excludes the time that the
+/// machine is suspended.
+const TICKS: u32 = 30;
 
 /// Bound teardown if a run ignores cancellation. Process exit skips worker
 /// destructors and can leave staged `.ral-write-` files behind.
@@ -225,11 +241,16 @@ impl Drop for Dispatch {
 }
 
 /// Adopt the socket the front-end left on fd 3 and run the engine on it, beneath `house`,
-/// this machine's own ceiling.
+/// this machine's own ceiling. A front end that is silent, or takes nothing, for `patience` is
+/// dead.
 ///
 /// # Panics
 /// Panics if the inherited wire channel cannot be cloned for the writer.
-pub fn run_engine(definitions: &'static [EngineDefinition], house: &GrantStack) -> ! {
+pub fn run_engine(
+    definitions: &'static [EngineDefinition],
+    house: &GrantStack,
+    patience: Duration,
+) -> ! {
     // SAFETY: fd 3 is the socket inherited from the front-end
     let stream = unsafe { UnixStream::from_raw_fd(guest_abi::layout::ENGINE_FD) };
     // fd 3 survived exec into the engine. Set CLOEXEC before spawning any commands.
@@ -244,8 +265,8 @@ pub fn run_engine(definitions: &'static [EngineDefinition], house: &GrantStack) 
             reader_ch,
             definitions,
             house,
-            HOST_SILENCE_DEADLINE,
-            HOST_SILENCE_DEADLINE
+            patience,
+            patience
         ))
     );
 }
@@ -285,9 +306,31 @@ fn engine_session(
         .expect("set write deadline on engine channel");
     let writer = Arc::new(Mutex::new(writer_ch));
     let wire_fault = Arc::new(AtomicBool::new(false));
-    let mut reader_ch = reader_ch;
 
-    let engine = match reader_ch.read_frame() {
+    // An engine may be made long before it is spoken to; the read below meets any error.
+    let _ = reader_ch.poll_readable(None);
+    let mut read_frame = {
+        // Shut without the write lock, which a stalled write holds.
+        let socket = reader_ch.try_clone().expect("try_clone engine channel");
+        let wire_fault = Arc::clone(&wire_fault);
+        let (mut reader_ch, mut silent_ticks) = (reader_ch, 0);
+        move || {
+            let read = reader_ch.read_frame_at(silence / TICKS, |came| {
+                silent_ticks = if came { 0 } else { silent_ticks + 1 };
+                if silent_ticks == TICKS {
+                    crate::errln!(
+                        "engine: front-end silent for {}s; failing the in-flight run and exiting",
+                        silence.as_secs()
+                    );
+                    wire_fault.store(true, Ordering::SeqCst);
+                    socket.shutdown();
+                }
+            })?;
+            Ok::<_, FrameFailure>(read.map(|(frame, _)| frame))
+        }
+    };
+
+    let engine = match read_frame() {
         Ok(Some(Frame::Attach(attach))) => {
             restore_process_cwd(&attach);
             // Colour follows the front end's terminal settings.
@@ -401,33 +444,8 @@ fn engine_session(
         Corrupt,
     }
 
-    let mut armed = false;
-    // Count observed poll timeouts so guest suspension does not consume the deadline.
-    let mut silent_ticks: u32 = 0;
-
     let end = loop {
-        // Before the first ping, read without a silence deadline.
-        let read = if armed {
-            match reader_ch.poll_readable(Some(TICK)) {
-                Ok(true) => reader_ch.read_frame(),
-                Ok(false) => {
-                    silent_ticks += 1;
-                    if TICK.saturating_mul(silent_ticks) >= silence {
-                        crate::errln!(
-                            "engine: front-end silent for {}s; failing the in-flight run and exiting",
-                            silence.as_secs()
-                        );
-                        break SessionEnd::Corrupt;
-                    }
-                    continue;
-                }
-                Err(e) => Err(FrameFailure::Io(crate::io::failure(&e))),
-            }
-        } else {
-            reader_ch.read_frame()
-        };
-
-        let frame = match read {
+        let frame = match read_frame() {
             Ok(Some(frame)) => frame,
             Ok(None) => break SessionEnd::Closed,
             Err(e) => {
@@ -435,9 +453,6 @@ fn engine_session(
                 break SessionEnd::Corrupt;
             }
         };
-        // Every received frame resets the silence count.
-        silent_ticks = 0;
-
         // A closed work channel means the request cannot be reported.
         match frame {
             Frame::Dispatch { id, run } => {
@@ -459,10 +474,7 @@ fn engine_session(
             Frame::Answer { id, answer } => pending.answer(id, answer),
             Frame::Control(control) => scopes.apply(control),
             Frame::Detach => break SessionEnd::Detached,
-            Frame::Ping(seq) => {
-                armed = true;
-                engine_send(&writer, &wire_fault, Frame::Pong(seq));
-            }
+            Frame::Ping(seq) => engine_send(&writer, &wire_fault, Frame::Pong(seq)),
             out_of_protocol @ (Frame::Attach(_)
             | Frame::Event { .. }
             | Frame::Session(..)

@@ -20,17 +20,24 @@ impl Dispatch<'_> {
         let payload = start.spec.prompt.clone();
         let act = EnquiryAction::Spawn;
         let subject = Some(name.as_str());
-        match spawn::helper(self.fleet, self.owner, self.body, start, |id| {
-            Self::row(
-                act,
-                subject,
-                payload,
-                false,
-                act_line(act, subject, Some(id), false),
-            )
-            .into_iter()
-            .collect()
-        }) {
+        match spawn::helper(
+            self.fleet,
+            self.owner,
+            self.body,
+            start,
+            self.exchange,
+            |id| {
+                Self::row(
+                    act,
+                    subject,
+                    payload,
+                    false,
+                    act_line(act, subject, Some(id), false),
+                )
+                .into_iter()
+                .collect()
+            },
+        ) {
             Ok(child) => self.stood(act, subject, Some(child.id())),
             Err(BirthError::Refused(why)) => {
                 let why = why.with_context("exarch-agents `start");

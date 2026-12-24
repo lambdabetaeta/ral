@@ -6,6 +6,8 @@ use crate::record::{
     AgentId, Authored, Display, LocalTranscript, NonEmpty, Post, PostId, SeedKind, Sender, Voice,
 };
 use crate::shell_eval::surface::completion_display;
+use ral_core::carrier::Unanswered;
+use ral_core::process::Scope;
 
 pub(crate) struct Prompt {
     pub(crate) text: String,
@@ -28,23 +30,31 @@ pub(super) fn join(body: &mut Body, id: AgentId) {
     body.failures.extend(body.nursery.join(id));
 }
 
-fn vet(state: &EngineState, extra: Option<&Extra>) -> bool {
+fn vet(state: &EngineState, extra: Option<&Extra>, within: Option<&Scope>) -> bool {
     let Some(Extra::Done(done)) = extra else {
         return true;
     };
-    matches!(state, EngineState::Live { engine } if engine
-        .read(|transport| transport.workers())
-        .is_ok_and(|rows| done.unclaimed_in(&rows)))
+    let EngineState::Live { engine } = state else {
+        return false;
+    };
+    match engine.read(within, |transport| transport.workers()) {
+        Ok(rows) => done.unclaimed_in(&rows),
+        Err(Unanswered::Disconnected(_)) => false,
+        // Told twice is better than never.
+        Err(Unanswered::GivenUp(_)) => true,
+    }
 }
 
-/// The rows a lent run becomes, its prompt cast by `into`; none when declined.
+/// The rows a lent run becomes, its prompt cast by `into`; none when declined. `within` stops a
+/// wait for the engine.
 pub(super) fn prepare(
     state: &EngineState,
     posts: &NonEmpty<(PostId, Post)>,
     extra: Option<&Extra>,
+    within: Option<&Scope>,
     into: impl FnOnce(String, Voice, Option<String>) -> LocalTranscript,
 ) -> Vec<Authored> {
-    if !vet(state, extra) {
+    if !vet(state, extra, within) {
         return Vec::new();
     }
     let text = joined(posts.iter().map(|(_, post)| post));
@@ -114,7 +124,7 @@ impl crate::agent::Agent {
         text: &str,
         extra: Option<&Extra>,
     ) -> Option<Prompt> {
-        if !vet(&self.state, extra) {
+        if !vet(&self.state, extra, None) {
             return None;
         }
         admit(sender, text.into(), extra).map(|(_, prompt)| prompt)

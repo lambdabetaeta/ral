@@ -85,6 +85,7 @@ fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
         Decision::Found {
             started: started("root"),
             resumable: false,
+            place: None,
             system: "system".into(),
         },
     )

@@ -38,10 +38,11 @@ pub(crate) fn reopenable(id: AgentId, replay: &Replay, options: &ResumeOptions) 
             format!("agent {id} ({}) {what}", started.name),
         )
     };
-    started
-        .grants
-        .open()
-        .map_err(|why| unusable(format!("has unusable recorded grants: {}", why.plain())))?;
+    // A place's grants are for its own engine to judge.
+    if replay.place().is_none() {
+        (started.grants.open())
+            .map_err(|why| unusable(format!("has unusable recorded grants: {}", why.plain())))?;
+    }
     let selected = control.model().selected();
     if [&selected.account, &selected.service, &selected.model]
         .into_iter()
@@ -117,12 +118,18 @@ pub(crate) fn preflight(
     tree: &ValidatedTree,
     options: &ResumeOptions,
 ) -> io::Result<(PreparedRun, BTreeMap<AgentId, Outcome>)> {
-    if !matches!(engine, LaunchEngine::Identity { .. }) || cfg.tools.is_empty() {
+    let replay = &tree.replay;
+    let goes_back = match &engine {
+        LaunchEngine::Identity { .. } => replay.place().is_none(),
+        LaunchEngine::Wire(wire) => {
+            replay.place().is_some() && wire.factory.place() == replay.place()
+        }
+    };
+    if !goes_back || cfg.tools.is_empty() {
         return Err(io::Error::other(
-            "resume needs an in-process launch with harness tools",
+            "resume needs a launch with harness tools, where the run's shells were",
         ));
     }
-    let replay = &tree.replay;
     let open = || replay.forest().iter().filter(|(_, node)| node.is_open());
     let first_root = open()
         .find_map(|(id, node)| node.lineage.parent().is_none().then_some(id))
@@ -163,7 +170,7 @@ pub(crate) fn preflight(
                     None => fleet
                         .launch
                         .location
-                        .make(recipe.fresh(grants.clone(), above.is_none()))
+                        .make(recipe.fresh(grants.clone(), above.is_none()), None)
                         .map_err(|why| unstarted(why, fleet.launch.run_dir()).to_string())?,
                 };
                 let called = started.name.as_str().into();
@@ -171,7 +178,7 @@ pub(crate) fn preflight(
                     None => fleet.launch.root(id, called, &fleet.scope),
                     Some(above) => fleet.launch.helper(above, id, called),
                 };
-                let owner = PreparedAgent::new(&fleet.launch, who, engine, chosen, grants)
+                let owner = PreparedAgent::new(&fleet.launch, who, engine, chosen, grants, None)
                     .map_err(|why| why.plain())?;
                 Ok((owner, due))
             });
@@ -235,10 +242,12 @@ impl PreparedRun {
     pub(crate) fn founding(&self) -> Decision {
         let root = &self.owners[&FIRST_ID];
         let launch = &self.fleet.launch;
+        let place = launch.location.place().map(str::to_owned);
         Decision::Found {
             started: root.started.clone(),
-            resumable: matches!(launch.location, Location::Identity { .. })
+            resumable: (place.is_some() || matches!(launch.location, Location::Identity { .. }))
                 && !launch.policy.tools.is_empty(),
+            place,
             system: root.system.clone(),
         }
     }
@@ -247,7 +256,7 @@ impl PreparedRun {
     pub(super) fn probe_grants(&self, id: AgentId) -> ral_core::protocol::RecordedGrants {
         self.owners[&id]
             .engine
-            .read(|engine| engine.recorded_grants())
+            .read(None, |engine| engine.recorded_grants())
             .expect("an uninstalled recovery engine reports its grants")
     }
 

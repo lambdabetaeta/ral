@@ -232,3 +232,68 @@ fn post_ran_worker_probe_disconnect_preserves_output_and_appends_replacement_not
     assert!(text.contains("lost between commands"), "{text}");
     assert_eq!((session.generation(), session.losses), (1, 1));
 }
+
+/// Over a silent link a stop returns, in a command and before one; the shell lives on, and is
+/// asked nothing more until it has told of what it was asked.
+#[cfg(unix)]
+#[test]
+fn a_stop_over_a_silent_link_returns_and_the_shell_stays() {
+    use crate::agent::Factory as _;
+    use crate::test_helper::{FakeFactory, Guest};
+    use ral_core::carrier::Unanswered;
+    use ral_core::process::CancelCause;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    const WAIT: Duration = Duration::from_secs(20);
+    let frozen = Arc::new(AtomicBool::new(false));
+    let freeze = |now| frozen.store(now, Ordering::SeqCst);
+    let factory = FakeFactory::new(Guest::Freezes(Arc::clone(&frozen)));
+    let launch = crate::agent::TestLaunch::new("system");
+    let (mut session, _scratch) =
+        Agent::wire_for_test(launch, factory.engine(None).unwrap(), factory.clone());
+    let dir = tmp("silent-link");
+    let quoted = |name: &str| {
+        let path = ral_core::path::shown(dir.path().join(name));
+        ral_core::syntax::quote_word(&path).into_owned()
+    };
+    assert!(!run(&mut session, "let kept = 41").failed);
+
+    let stop = SessionScope::default().child();
+    let stopped = std::thread::scope(|threads| {
+        threads.spawn(|| {
+            let started = || dir.stat("started").map(drop);
+            ral_core::test_helper::eventually(WAIT, started).expect("the command starts");
+            freeze(true);
+            stop.cancel(CancelCause::Interrupted);
+        });
+        let source = format!(
+            "echo up > {}; /bin/sleep 60; echo no > {}",
+            quoted("started"),
+            quoted("ended")
+        );
+        session.ral(&stop, &source, 90)
+    });
+    assert!(stopped.failed);
+    assert!(stopped.text.contains("may run on"), "{}", stopped.text);
+    let probe = session.engine().read(Some(&stop), |t| t.workers());
+    assert!(
+        matches!(probe, Err(Unanswered::GivenUp(_))),
+        "{:?}",
+        probe.err()
+    );
+    let unsent = session.ral(&stop, &format!("echo no > {}", quoted("unsent")), 10);
+    assert!(unsent.text.contains("did not run"), "{}", unsent.text);
+
+    let next = std::thread::scope(|threads| {
+        threads.spawn(|| {
+            std::thread::sleep(Duration::from_millis(200));
+            freeze(false);
+        });
+        run(&mut session, "return $[$kept + 1]")
+    });
+    assert!(next.text.contains("42"), "{}", next.text);
+    assert!(dir.stat("ended").is_none() && dir.stat("unsent").is_none());
+    assert_eq!((factory.dialled(), factory.reaped()), (1, 0));
+}

@@ -51,9 +51,15 @@ fn take(session: &mut Agent, command: Command) -> (PostId, u64, Vec<Commit>) {
         panic!("a queued command lends a hand");
     };
     assert!(
-        super::take_front(&mut hand, &mut session.body, &session.state, &session.fleet)
-            .unwrap()
-            .is_none()
+        super::take_front(
+            &mut hand,
+            &mut session.body,
+            &session.state,
+            &session.fleet,
+            None
+        )
+        .unwrap()
+        .is_none()
     );
     drop(hand);
     let tail = reader.since(Some(posted), post.get(), None).unwrap();
@@ -287,8 +293,14 @@ fn a_drained_hatch_leaves_the_hand_with_its_post() {
         let mut hand = session.mailbox.drain();
         let mut passes = 0;
         while hand.front().is_some() && passes < 2 {
-            super::take_front(&mut hand, &mut session.body, &session.state, &session.fleet)
-                .unwrap();
+            super::take_front(
+                &mut hand,
+                &mut session.body,
+                &session.state,
+                &session.fleet,
+                None,
+            )
+            .unwrap();
             passes += 1;
         }
         assert_eq!(passes, 1, "{memory:?}: the hand is drained");

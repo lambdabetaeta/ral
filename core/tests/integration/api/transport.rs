@@ -3,7 +3,9 @@
 #![cfg(unix)]
 
 use ral_core::HostSurface;
-use ral_core::carrier::{IdentityTransport, Transport, WireTransport, dispatch_to_report};
+use ral_core::carrier::{
+    DispatchLoss, IdentityTransport, Transport, Unanswered, WireTransport, dispatch_to_report,
+};
 use ral_core::data::datum::Datum as _;
 use ral_core::engine::EngineDefinition;
 use ral_core::fact::ExitCode as _;
@@ -16,7 +18,6 @@ use ral_core::source::SourceOrigin;
 use ral_core::test_access::{wire_from_stream, wire_read_frame, wire_write_frame};
 use ral_core::test_helper::eventually;
 use std::os::unix::net::UnixStream;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Far beyond the write deadline, and below what a hang would take.
@@ -29,18 +30,18 @@ fn has_inbound_bytes(peer: &UnixStream) -> bool {
     poll(&mut fds, Some(&Timespec::default())).expect("poll") > 0
 }
 
-/// A peer that never reads stalls a dispatch larger than the socket's buffer.
-/// The write deadline disconnects the transport though the peer keeps sending,
-/// which releases a cancel queued behind the write and the event stream, and
-/// the partial frame is the last the peer sees.
+/// A peer that never reads stalls a dispatch larger than the socket's buffer, and nobody but the
+/// writer waits for it. The write deadline disconnects the transport though the peer keeps
+/// sending, and the partial frame is the last the peer sees.
 #[test]
 fn a_stalled_write_disconnects_the_transport() {
     let (host, peer) = UnixStream::pair().expect("socketpair");
     let liveness = Liveness {
         interval: Duration::from_millis(10),
-        deadline: Duration::from_millis(100),
+        deadline: Duration::from_secs(1),
+        patience: BOUND,
     };
-    let transport = Arc::new(WireTransport::adopt(host, liveness).expect("adopt"));
+    let transport = WireTransport::adopt(host, liveness).expect("adopt");
 
     let mut talker = wire_from_stream(peer.try_clone().expect("clone"));
     std::thread::spawn(move || {
@@ -51,22 +52,23 @@ fn a_stalled_write_disconnects_the_transport() {
             std::thread::sleep(Duration::from_millis(10));
         }
     });
-    let dispatcher = transport.clone();
-    std::thread::spawn(move || {
-        let run = Run::captured("x".repeat(1024 * 1024), SourceOrigin::named("<test>"));
-        let _ = dispatcher.dispatch(DispatchId(1), run, &mut (), None);
+    let lost = std::thread::scope(|threads| {
+        let dispatcher = threads.spawn(|| {
+            let run = Run::captured("x".repeat(1024 * 1024), SourceOrigin::named("<test>"));
+            transport.dispatch(DispatchId(1), run, &mut (), None)
+        });
+        assert!(eventually(BOUND, || has_inbound_bytes(&peer).then_some(())).is_some());
+        transport.control().cancel(DispatchId(1));
+        assert_eq!(transport.disconnect_cause(), None, "the cancel waited");
+        dispatcher.join().unwrap()
     });
-    // The first bytes arrive once the dispatch holds the write lock.
-    assert!(eventually(BOUND, || has_inbound_bytes(&peer).then_some(())).is_some());
-
-    let started = Instant::now();
-    transport.control().cancel(DispatchId(1));
     assert!(
-        transport.disconnect_cause().is_some(),
-        "the cancel waited for the deadline"
+        matches!(
+            &lost,
+            Err(DispatchLoss::InFlight(Unanswered::Disconnected(_)))
+        ),
+        "{lost:?}"
     );
-    assert!(transport.events().recv().is_none());
-    assert!(started.elapsed() < BOUND, "took {:?}", started.elapsed());
 
     let mut peer = wire_from_stream(peer);
     assert!(

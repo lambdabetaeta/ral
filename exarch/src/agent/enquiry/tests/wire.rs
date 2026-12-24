@@ -74,16 +74,17 @@ fn a_marshalled_parent_reaches_the_child_engine() {
             .fleet
             .launch
             .location
-            .make(ral_core::protocol::Origin::Child(parent.clone()))
+            .make(ral_core::protocol::Origin::Child(parent.clone()), None)
             .expect("a marshalled parent makes a child engine");
         assert_eq!(
             child
-                .read(|t| t.env_var("PARENT_MARK"))
+                .read(None, |t| t.env_var("PARENT_MARK"))
                 .expect("the child engine answers a probe"),
             Some("1".to_string()),
             "the parent's env var reached the child through marshalling"
         );
-        child.end().expect("the probed engine ends cleanly");
+        (child.end(&ral_core::process::SessionScope::default()))
+            .expect("the probed engine ends cleanly");
         drop(child);
 
         enquiries

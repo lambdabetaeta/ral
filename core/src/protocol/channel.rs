@@ -6,10 +6,8 @@
 use super::Frame;
 use super::frame;
 use crate::fact::{FrameFailure, FrameTooLarge};
-use crate::sync::LockExt as _;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
-use std::sync::Mutex;
 use std::time::Duration;
 
 #[cfg(unix)]
@@ -72,6 +70,23 @@ impl WireStream {
     }
 
     /// Wait for incoming bytes or a hangup; return `false` on timeout.
+    /// `None` waits indefinitely.
+    ///
+    /// # Errors
+    /// Returns the socket error.
+    #[cfg(windows)]
+    pub fn poll_readable(&self, timeout: Option<Duration>) -> io::Result<bool> {
+        self.0.set_read_timeout(timeout)?;
+        match self.0.peek(&mut [0]) {
+            Ok(_) => Ok(true),
+            Err(e) => match e.kind() {
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => Ok(false),
+                _ => Err(e),
+            },
+        }
+    }
+
+    /// Wait for incoming bytes or a hangup; return `false` on timeout.
     /// `None` waits indefinitely. Unlike a read timeout, macOS allows it once
     /// the peer has gone.
     ///
@@ -120,6 +135,31 @@ impl Write for WireStream {
 
     fn flush(&mut self) -> io::Result<()> {
         self.0.flush()
+    }
+}
+
+/// Reads a stream, telling after each wait of `tick` whether a byte came.
+struct Attentive<'a, F> {
+    stream: &'a mut WireStream,
+    tick: Duration,
+    tell: F,
+    /// The bytes read so far.
+    got: usize,
+}
+
+impl<F: FnMut(bool)> Read for Attentive<'_, F> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if self.stream.poll_readable(Some(self.tick))? {
+                let got = self.stream.read(buf)?;
+                if got > 0 {
+                    (self.tell)(true);
+                }
+                self.got += got;
+                return Ok(got);
+            }
+            (self.tell)(false);
+        }
     }
 }
 
@@ -172,11 +212,33 @@ impl WireChannel {
         }
     }
 
-    /// Read one frame.
+    /// Read one frame, and its size. After each wait of `tick`, between frames or inside one,
+    /// `tell` whether a byte came. Nothing but the connection's end ends the wait, so `tell`
+    /// may shut that.
     ///
     /// # Errors
     /// Returns the read or decode error.  `Ok(None)` is a clean EOF: the peer
     /// closed between frames.
+    pub(crate) fn read_frame_at(
+        &mut self,
+        tick: Duration,
+        tell: impl FnMut(bool),
+    ) -> Result<Option<(Frame, usize)>, FrameFailure> {
+        let mut reader = Attentive {
+            stream: &mut self.stream,
+            tick,
+            tell,
+            got: 0,
+        };
+        let frame = frame::read_frame(&mut reader)?;
+        Ok(frame.map(|frame| (frame, reader.got)))
+    }
+
+    /// Read one frame, however long it takes.
+    ///
+    /// # Errors
+    /// As [`Self::read_frame_at`].
+    #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn read_frame(&mut self) -> Result<Option<Frame>, FrameFailure> {
         frame::read_frame(&mut self.stream)
     }
@@ -212,8 +274,7 @@ impl WireChannel {
     }
 
     /// Wait for incoming bytes or a hangup; return `false` on timeout.
-    /// `None` waits indefinitely. The timeout bounds the wait for arrival,
-    /// not the subsequent frame read.
+    /// `None` waits indefinitely.
     ///
     /// # Errors
     /// Returns the `poll(2)` error, with `EINTR` retried against the
@@ -244,6 +305,10 @@ impl WireChannel {
 #[derive(Debug)]
 pub(crate) enum WriteError {
     /// The frame cannot be encoded: the writer's fault, the wire untouched.
+    #[cfg_attr(
+        not(unix),
+        allow(dead_code, reason = "only a Unix engine writes to a wire")
+    )]
     Unencodable(FrameTooLarge),
     /// The write failed; the failure was recorded and the channel shut down.
     Disconnected,
@@ -270,46 +335,17 @@ impl std::fmt::Display for FrameWriteError {
 #[cfg(any(test, feature = "test-util"))]
 impl std::error::Error for FrameWriteError {}
 
-/// A failed write records the cause and shuts down the socket under the write
-/// lock. A poisoned lock may hide a partial write and must stay poisoned.
-///
-/// # Errors
-/// [`WriteError::Unencodable`] leaves the socket intact;
-/// [`WriteError::Disconnected`] follows a failed write and shutdown.
-pub(crate) fn write_or_disconnect(
-    ch: &Mutex<WireChannel>,
-    frame: Frame,
-    record: impl FnOnce(&io::Error),
-) -> Result<(), WriteError> {
-    let encoded = frame::encode(frame).map_err(WriteError::Unencodable)?;
-    let mut guard = ch
-        .lock_strict()
-        .expect("a poisoned wire channel stays poisoned");
-    guard.put(&encoded).map_err(|e| {
-        record(&e);
-        guard.shutdown();
-        WriteError::Disconnected
-    })
-}
-
 // ── Liveness ──────────────────────────────────────────────────────────
 
-/// How often a front-end pings by default.
-const PING_INTERVAL: Duration = Duration::from_secs(5);
-
-/// The engine's silence deadline after the first ping.
-#[cfg(unix)]
-pub(crate) const HOST_SILENCE_DEADLINE: Duration = PING_INTERVAL.saturating_mul(6);
-
-/// Heartbeat interval and silence deadline.
-///
-/// Any received frame resets the count of unanswered pings. Allow several
-/// intervals per deadline. It also bounds stalled writes via
-/// [`WireChannel::set_write_deadline`].
+/// How long a front end bears a silent engine.
 #[derive(Debug, Clone, Copy)]
 pub struct Liveness {
+    /// Between two pings. The deadline is counted in these.
     pub interval: Duration,
+    /// After so long without a byte the engine is lost. A write may take as long.
     pub deadline: Duration,
+    /// How long an attach or an end may take, and what a wait that nobody can stop bears.
+    pub patience: Duration,
 }
 
 /// Whole ticks in `span`, clamped to `1..=u32::MAX`. A zero tick yields one.
@@ -319,8 +355,7 @@ pub(crate) fn ticks(span: Duration, tick: Duration) -> u32 {
 }
 
 impl Liveness {
-    /// Number of unanswered `Ping`s that trigger the deadline. Counting sent
-    /// probes excludes time spent suspended.
+    /// The deadline in intervals: a count excludes the time spent suspended.
     pub(crate) fn probes(self) -> u32 {
         ticks(self.deadline, self.interval)
     }
@@ -328,9 +363,11 @@ impl Liveness {
 
 impl Default for Liveness {
     fn default() -> Self {
+        let deadline = Duration::from_secs(25);
         Self {
-            interval: PING_INTERVAL,
-            deadline: Duration::from_secs(25),
+            interval: Duration::from_secs(5),
+            deadline,
+            patience: deadline,
         }
     }
 }
@@ -339,21 +376,6 @@ impl Default for Liveness {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_failed_write_is_recorded_once_and_shuts_the_channel() {
-        let (channel, _peer) = WireChannel::pair().unwrap();
-        channel.stream.shutdown(Shutdown::Write).unwrap();
-        let writer = Mutex::new(channel);
-        let recorded = std::cell::Cell::new(0);
-        let error = write_or_disconnect(&writer, Frame::Ping(7), |_| {
-            recorded.set(recorded.get() + 1);
-        });
-        assert!(matches!(error, Err(WriteError::Disconnected)));
-        assert_eq!(recorded.get(), 1);
-        let next = frame::encode(Frame::Ping(8)).unwrap();
-        assert!(writer.lock().unwrap().put(&next).is_err());
-    }
 
     /// The shutdown lands before, while and after the reader begins to wait.
     #[cfg(unix)]

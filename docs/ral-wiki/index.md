@@ -68,7 +68,7 @@ Six layers, each with a different relationship to staleness:
 ### Hosts, protocol and synod
 
 - [[design/engine-protocol|engine-protocol]] — A front-end and a ral engine speak one version-gated duplex protocol, a closed envelope with first-order open payloads, with identical meaning in process or across a socket.
-- [[design/places|places]] — An agent here and its engine elsewhere: a place is an argv that runs exarch in a container or over ssh; a keeper beside each engine sweeps up after it, and only its secret, or its mark unlocked in another life of the same machine, certifies its end.
+- [[design/places|places]] — An agent here and its engine elsewhere: a place is an argv that runs exarch in a container or over ssh; a keeper beside each engine sweeps up after it, and only its secret, or its mark unlocked in another life of the same machine, certifies its end; a silent link is waited out, a stop ends the wait, and a resume goes back there.
 - [[design/residency|residency]] — Residents have kind-specific identities, capabilities, leases and probes; management surfaces are projections, not a fused registry.
 - [[design/guest-machine|guest-machine]] — Synod runs the shell in a guest booted from versioned media, sharing folders while it runs, reaching out only through a host `CONNECT` gate, leaving only bounded files.
 - [[design/egress|egress]] — Guest egress is a destination policy: a TLS-opaque `CONNECT` tunnel to port 443 of the public addresses of exact allowed hostnames, resolved once on the host.
@@ -267,7 +267,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/ral-core-is-synchronous|ral-core-is-synchronous]] — `ral_core` names no async runtime and no host arms a process lifetime: a host times a run only through the wall in its request.
 - [[invariants/ral-is-a-dag|ral-is-a-dag]] — The `ral` binary is three layers, `protocol` below `engine` below the front-ends, and only the engine half holds a `Shell`.
 - [[invariants/ral-is-one-executable|ral-is-one-executable]] — ral ships as one executable and every re-exec is a multicall of it named by a `Role`; only the host's `bwrap` and `/bin/sh` are external.
-- [[invariants/silence-is-counted-in-probes|silence-is-counted-in-probes]] — A peer is declared dead only by EOF or by unanswered probes this process sent; elapsed time is never evidence of death.
+- [[invariants/silence-is-counted-in-probes|silence-is-counted-in-probes]] — A peer is declared dead only by EOF or by silence that this process sat through while it was probing; elapsed time is never evidence of death.
 - [[invariants/tracing-is-build-gated|tracing-is-build-gated]] — Debug tracing exists only in debug builds; no environment variable turns it on.
 
 ### Synod

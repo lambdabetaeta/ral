@@ -13,36 +13,90 @@ fn here(machine: &str, boot: &str, init: Option<&str>) -> Here {
 #[test]
 fn only_the_secret_or_another_life_of_the_same_machine_proves_an_end() {
     let secret = Token::mint().unwrap();
-    let then = here("box", "a", Some("1"));
-    let swept = || Left::Free(secret.as_str().into());
-    let forged = || Left::Free("swept".into());
+    let then = FarEngine {
+        run: Token::mint().unwrap(),
+        id: Token::mint().unwrap(),
+        proof: proof(secret.as_str()),
+        here: here("box", "a", Some("1")),
+    };
+    let swept = || Mark::Free(secret.as_str().into());
+    let forged = || Mark::Free("swept".into());
     let same = || here("box", "a", Some("1"));
     let hidden = || here("box", "a", None);
     let restarted = || here("box", "a", Some("2"));
     let rebooted = || here("box", "b", None);
     let other = || here("another", "b", Some("2"));
-    for (now, engine, verdict) in [
+    for (now, mark, verdict) in [
         (same(), swept(), Ok(())),
         (other(), swept(), Ok(())),
         (restarted(), forged(), Ok(())),
         (rebooted(), forged(), Ok(())),
         (hidden(), forged(), Err(PlaceFailure::Unsaid)),
         (same(), forged(), Err(PlaceFailure::Unsaid)),
-        (same(), Left::Nothing, Err(PlaceFailure::Unsaid)),
-        (same(), Left::Kept, Err(PlaceFailure::Alive)),
+        (same(), Mark::Nothing, Err(PlaceFailure::Unsaid)),
+        (same(), Mark::Kept, Err(PlaceFailure::Alive)),
         // Two containers without an id of their own may look like one machine.
-        (restarted(), Left::Kept, Err(PlaceFailure::Alive)),
-        (restarted(), Left::Nothing, Err(PlaceFailure::Unsaid)),
+        (restarted(), Mark::Kept, Err(PlaceFailure::Alive)),
+        (restarted(), Mark::Nothing, Err(PlaceFailure::Unsaid)),
         (other(), forged(), Err(PlaceFailure::OtherMachine)),
-        (other(), Left::Kept, Err(PlaceFailure::OtherMachine)),
+        (other(), Mark::Kept, Err(PlaceFailure::Alive)),
     ] {
-        let verdict_there = Verdict { here: now, engine };
-        assert_eq!(
-            judge(&then, &secret, &verdict_there),
-            verdict,
-            "{verdict_there:?}"
-        );
+        assert_eq!(judge(&then, &now, &mark), verdict, "{mark:?}, {now:?}");
     }
+}
+
+/// A life of many helpers leaves many engines, all of them asked for at once.
+#[test]
+fn the_engines_of_a_long_life_are_judged_together() {
+    let run_dir = OwnDir::for_test("place-retire").unwrap();
+    let run = Token::mint().unwrap();
+    let secrets: Vec<_> = (0..300).map(|_| Token::mint().unwrap()).collect();
+    let engine = |secret: &Token| FarEngine {
+        run: run.clone(),
+        id: Token::mint().unwrap(),
+        proof: proof(secret.as_str()),
+        here: here("box", "a", None),
+    };
+    let engines: Vec<_> = secrets.iter().map(engine).collect();
+    // The verdict of a dial that asks for so many.
+    let verdict = |marks: Vec<Mark>| {
+        let asked = marks.len();
+        let verdict = ral_core::data::json::to_datum_vec(Verdict {
+            here: here("box", "a", None),
+            engines: marks,
+        });
+        let mut line = format!("exarch {PROTOCOL_VERSION} ").into_bytes();
+        line.extend(verdict);
+        line.push(b'\n');
+        std::fs::write(run_dir.path().join(asked.to_string()), line).unwrap();
+    };
+    let answer = |first: Vec<Mark>| {
+        verdict(first);
+        let script = format!(
+            "[ $2 = end ] && cat {}/$(($# - 3))",
+            run_dir.path().display()
+        );
+        let place = Place {
+            run: ["/bin/sh", "-c", &script, "sh"].map(String::from).into(),
+            cwd: "/".into(),
+        };
+        retire("box", place, run_dir.clone(), &engines)
+    };
+    let swept = |secret: &Token| Mark::Free(secret.as_str().into());
+    let (first, second) = secrets.split_at(AT_ONCE);
+    verdict(second.iter().map(swept).collect());
+    let mut marks: Vec<_> = first.iter().map(swept).collect();
+    assert_eq!(answer(marks), Ok(None));
+    let failed = |cause| LocationError::Place {
+        name: "box".into(),
+        cause,
+    };
+    marks = first.iter().map(swept).collect();
+    marks[0] = Mark::Nothing;
+    assert_eq!(answer(marks), Ok(Some(failed(PlaceFailure::Unsaid))));
+    marks = first.iter().map(swept).collect();
+    marks[1] = Mark::Kept;
+    assert_eq!(answer(marks), Err(failed(PlaceFailure::Alive)));
 }
 
 /// What dialling a place whose `run` is the shell script `script` fails with.
@@ -91,7 +145,7 @@ fn a_link_has_no_terminal_and_its_group_ends_with_it() {
     let run = ["/bin/sh", "-c", script].map(String::from);
     let link = Link::open(&run, &[], far).unwrap();
     let mut near = WireStream::from(near);
-    let mut line = || first_line(&mut near, PATIENCE).unwrap().unwrap();
+    let mut line = || first_line(&mut near, ROOM, PATIENCE, None).unwrap();
     let helper = Pid::from_raw(line().trim().parse().unwrap()).unwrap();
     drop(link);
     assert_eq!(line(), "");
@@ -131,8 +185,16 @@ fn a_runs_engines_are_all_on_one_machine() {
         name: "box".into(),
         cause: PlaceFailure::Elsewhere,
     };
-    assert_eq!(wire.factory.engine().map(drop), Err(elsewhere));
+    assert_eq!(wire.factory.engine(None).map(drop), Err(elsewhere));
     let parting = Instant::now();
-    drop(wire);
+    std::thread::scope(|threads| {
+        threads.spawn(|| drop(wire));
+        // Nor does a stop let any other wait on a mute place go on for longer.
+        let (near, _mute) = ral_core::process::cloexec_socketpair().unwrap();
+        let stop = ral_core::process::SessionScope::default();
+        stop.cancel(ral_core::process::RootCause::Cancelled);
+        let stopped = first_line(&mut near.into(), ROOM, PATIENCE, Some(&stop));
+        assert_eq!(stopped, Err(PlaceFailure::Silent(PARTING)));
+    });
     assert!(parting.elapsed() < PARTING * 2);
 }

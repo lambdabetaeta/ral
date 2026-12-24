@@ -18,11 +18,13 @@ use crate::record::{AgentId, Resumed, Started};
 use crate::shell_eval::builtins;
 use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::GrantStack;
+use ral_core::carrier::Unanswered;
 use ral_core::data::datum::Datum;
 use ral_core::engine::EngineDefinition;
 use ral_core::error::Error;
 use ral_core::own::OwnDir;
 use ral_core::path::{CwdPath, EnginePath, FarPath};
+use ral_core::process::{Scope, SessionScope};
 use ral_core::protocol::{Attach, EngineSpec, FreshSession, RecordedGrants};
 use std::{
     io,
@@ -142,7 +144,10 @@ impl Fleet {
         recorded: RecordedGrants,
     ) -> io::Result<(PreparedFleet, Engine)> {
         let run_dir = &cfg.run_dir;
-        let lost = |s| io::Error::other(crate::agent::EngineLost::starting(&s, run_dir));
+        let lost = |why: Unanswered| {
+            let why = why.into_disconnect();
+            io::Error::other(crate::agent::EngineLost::starting(&why, run_dir))
+        };
         let template = Arc::from(system);
         let (location, recipe, booted) = match launch_engine {
             LaunchEngine::Identity {
@@ -161,7 +166,7 @@ impl Fleet {
                         ..FreshSession::new(EnginePath::Host(cwd.into_inner()))
                     },
                 };
-                let booted = location.make(recipe.fresh(recorded, true));
+                let booted = location.make(recipe.fresh(recorded, true), None);
                 (location, recipe, booted)
             }
             LaunchEngine::Wire(wire) => {
@@ -182,11 +187,12 @@ impl Fleet {
                             ..session.clone()
                         },
                     ),
+                    None,
                 );
                 let template = match &booted {
                     Ok(engine) if furnish => crate::prompt::furnish(&template, engine.transport())
                         .map_err(|why| {
-                            let _ = engine.end();
+                            let _ = engine.end(&SessionScope::default());
                             io::Error::other(why)
                         })?,
                     _ => template,
@@ -202,9 +208,9 @@ impl Fleet {
             }
         };
         let engine = booted.map_err(|why| unstarted(why, run_dir))?;
-        let index = BuiltinIndex::resolve(engine.read(|t| t.builtin_names()).map_err(lost)?);
+        let index = BuiltinIndex::resolve(engine.read(None, |t| t.builtin_names()).map_err(lost)?);
         let scratch = engine
-            .read(|t| t.env_var(SCRATCH_VAR))
+            .read(None, |t| t.env_var(SCRATCH_VAR))
             .map_err(lost)?
             .ok_or_else(|| {
                 io::Error::other(format!(
@@ -246,10 +252,11 @@ impl PreparedAgent {
         engine: Engine,
         provider: Arc<Provider>,
         grants: RecordedGrants,
+        within: Option<&Scope>,
     ) -> Result<Self, Error> {
         let system = launch
-            .prompt_for(&launch.recipe().template, &engine, &who)
-            .map_err(|why| super::engine::failure(EngineStep::Starting, &why))?;
+            .prompt_for(&launch.recipe().template, &engine, &who, within)
+            .map_err(|why| super::engine::failure(EngineStep::Starting, why))?;
         let (sender, thread) = park(who.id).map_err(|why| {
             Error::io(
                 ral_core::fact::IoOperation::StartThread,

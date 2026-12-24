@@ -17,6 +17,7 @@ pub(super) fn options() -> ResumeOptions {
         headless: false,
         seed: None,
         resume_on_reset: false,
+        shells: crate::record::recover::Shells::Here,
     }
 }
 

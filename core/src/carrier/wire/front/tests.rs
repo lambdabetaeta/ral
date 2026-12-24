@@ -1,9 +1,17 @@
 //! `WireTransport` against a peer the test plays over a socket pair.
+use super::super::line::ROOM;
 use super::*;
+use crate::carrier::dispatch_to_report;
 use crate::path::EnginePath;
-use crate::protocol::PROTOCOL_VERSION;
+use crate::process::{CancelCause, SessionScope};
+use crate::protocol::{Control, PROTOCOL_VERSION};
 use crate::source::SourceOrigin;
+use crate::test_helper::eventually;
 use std::os::unix::net::UnixStream;
+use std::sync::mpsc;
+use std::time::Duration;
+
+const WAIT: Duration = Duration::from_secs(10);
 
 fn adopt(liveness: Liveness) -> (WireTransport, WireChannel) {
     let (front, back) = UnixStream::pair().unwrap();
@@ -16,9 +24,11 @@ fn quiet() -> (WireTransport, WireChannel) {
 }
 
 fn probed_every(interval: u64, deadline: u64) -> (WireTransport, WireChannel, u32) {
+    let deadline = Duration::from_millis(deadline);
     let liveness = Liveness {
         interval: Duration::from_millis(interval),
-        deadline: Duration::from_millis(deadline),
+        deadline,
+        patience: deadline,
     };
     let (transport, peer) = adopt(liveness);
     (transport, peer, liveness.probes())
@@ -34,10 +44,12 @@ fn closed(cause: ConnectionClosed) -> Disconnect {
     Disconnect::Lost(ConnectionFailure::Closed(cause))
 }
 
-/// The cause recorded by the time the event stream closes.
 fn closing_cause(transport: &WireTransport) -> Disconnect {
-    assert!(transport.events().recv().is_none());
-    transport.disconnect_cause().expect("a recorded cause")
+    eventually(WAIT, || transport.disconnect_cause()).expect("a recorded cause")
+}
+
+fn run() -> Run {
+    Run::captured("1", SourceOrigin::named("<test>"))
 }
 
 #[test]
@@ -57,8 +69,8 @@ fn detach_requires_teardown_acknowledgment_not_eof() {
             }
         });
         attach(&transport);
-        transport.await_attached().unwrap();
-        assert_eq!(transport.end().is_ok(), acknowledge);
+        transport.await_attached(None).unwrap();
+        assert_eq!(transport.end(None).is_ok(), acknowledge);
         peer.join().unwrap();
     }
 }
@@ -76,10 +88,8 @@ fn a_dropped_transport_records_the_drop_and_leaves_no_owner_of_its_line() {
         disconnected.cause(),
         Some(closed(ConnectionClosed::TransportDropped))
     );
-    let released = crate::test_helper::eventually(Duration::from_secs(5), || {
-        line.upgrade().is_none().then_some(())
-    });
-    assert!(released.is_some(), "the ticker holds the line past a tick");
+    let released = eventually(WAIT, || line.upgrade().is_none().then_some(()));
+    assert!(released.is_some(), "a thread holds the line past its end");
     sender.end(crate::process::RootCause::Terminated);
     sender.cancel(DispatchId(1));
 }
@@ -106,23 +116,314 @@ fn a_ponging_peer_keeps_the_session_alive_past_the_deadline() {
     assert_eq!(transport.disconnect_cause(), None);
 }
 
+/// Inside a frame as between two.
 #[test]
-fn a_peer_is_condemned_by_unanswered_probes_not_by_elapsed_time() {
-    let (transport, mut peer, probes) = probed_every(2, 20);
-    attach(&transport);
-    assert_eq!(
-        closing_cause(&transport),
-        Disconnect::Lost(ConnectionFailure::Silent(Duration::from_millis(20)))
-    );
-    let mut pings = 0;
-    while let Some(frame) = peer.read_frame().unwrap() {
-        pings += u32::from(matches!(frame, Frame::Ping(_)));
+fn a_peer_without_a_byte_for_the_deadline_is_condemned() {
+    use std::io::Write as _;
+    for begun in [&b""[..], &[9, 0], &[9, 0, 0, 0, b'{']] {
+        let (front, mut back) = UnixStream::pair().unwrap();
+        let liveness = Liveness {
+            interval: Duration::from_millis(2),
+            deadline: Duration::from_millis(20),
+            patience: Duration::from_millis(20),
+        };
+        let transport = WireTransport::adopt(front, liveness).unwrap();
+        attach(&transport);
+        back.write_all(begun).unwrap();
+        let silent = ConnectionFailure::Silent(liveness.deadline);
+        assert_eq!(closing_cause(&transport), Disconnect::Lost(silent));
     }
-    assert_eq!(pings, probes);
+}
+
+/// A link so slow that one frame takes many deadlines is alive.
+#[test]
+fn a_frame_that_trickles_in_is_a_sign_of_life() {
+    use std::io::Write as _;
+    let (front, mut back) = UnixStream::pair().unwrap();
+    let liveness = Liveness {
+        interval: Duration::from_millis(100),
+        deadline: Duration::from_secs(1),
+        patience: Duration::from_secs(1),
+    };
+    let transport = WireTransport::adopt(front, liveness).unwrap();
+    attach(&transport);
+    let mut whole = Vec::new();
+    let attached = encode(Frame::Session(SessionEvent::Attached)).unwrap();
+    crate::protocol::frame::put(&mut whole, &attached).unwrap();
+    let pause = 3 * liveness.deadline / 2 / u32::try_from(whole.len()).unwrap();
+    for byte in whole {
+        back.write_all(&[byte]).unwrap();
+        std::thread::sleep(pause);
+    }
+    assert_eq!(transport.await_attached(None), Ok(()));
+    assert_eq!(transport.disconnect_cause(), None);
+}
+
+// ── Over a silent engine ──────────────────────────────────────────────
+
+/// Silent after a few milliseconds, and never lost.
+fn patient() -> (WireTransport, WireChannel) {
+    let (transport, peer, _) = probed_every(5, 3_600_000);
+    attach(&transport);
+    (transport, peer)
+}
+
+/// The next frame that is not of the heartbeat, which is answered for as long.
+fn heard(peer: &mut WireChannel) -> Frame {
+    loop {
+        match peer.read_frame().unwrap().expect("a living front end") {
+            Frame::Ping(seq) => peer.write_frame(Frame::Pong(seq)).unwrap(),
+            frame => return frame,
+        }
+    }
+}
+
+struct Told(Vec<FOValue>);
+
+impl Host for Told {
+    fn surface(&mut self, value: &FOValue) {
+        self.0.push(value.clone());
+    }
+    fn enquire(&mut self, _: FOValue) -> Result<FOValue, Error> {
+        Ok(FOValue::Unit)
+    }
+}
+
+/// The report that a stopped wait left due is what the next dispatch and the next probe wait
+/// for, and nothing else of that run is heard any more.
+#[test]
+fn a_stop_ends_the_wait_for_a_silent_engine_and_the_next_request_waits_for_its_report() {
+    let (transport, mut peer) = patient();
+    assert!(matches!(heard(&mut peer), Frame::Attach(_)));
+    let stop = SessionScope::default().child();
+    let given_up = std::thread::scope(|threads| {
+        let run = threads.spawn(|| dispatch_to_report(&transport, run(), &mut (), Some(&stop)));
+        let Frame::Dispatch { id, .. } = heard(&mut peer) else {
+            panic!("expected the dispatch")
+        };
+        stop.cancel(CancelCause::Interrupted);
+        let given_up = run.join().unwrap();
+        assert!(matches!(
+            heard(&mut peer),
+            Frame::Control(Control::Strike { dispatch, cause: CancelCause::Interrupted })
+                if dispatch == id
+        ));
+        assert!(matches!(
+            given_up,
+            Err(DispatchLoss::InFlight(Unanswered::GivenUp(_)))
+        ));
+        id
+    });
+    assert!(matches!(
+        transport.probe(&Probe::Cwd, Some(&stop)),
+        Err(ProbeError::Unanswered(Unanswered::GivenUp(_)))
+    ));
+    assert_eq!(transport.disconnect_cause(), None);
+
+    let value = |value| FOValue::Int { value };
+    let mut told = Told(Vec::new());
+    std::thread::scope(|threads| {
+        let next = threads.spawn(|| {
+            let fresh = SessionScope::default().child();
+            let report = dispatch_to_report(&transport, run(), &mut told, Some(&fresh));
+            (report, transport.probe(&Probe::Cwd, Some(&fresh)))
+        });
+        let refused = |why| Report::refused(Reason::raised(why));
+        let last = |peer: &mut WireChannel, id, surfaced, event| {
+            let surface = Event::Surface(value(surfaced));
+            peer.write_frame(Frame::Event { id, event: surface })
+                .unwrap();
+            // Nothing follows on the heartbeat until the last event.
+            let mut later = 0;
+            while later < 2 {
+                later += u32::from(!peer.poll_readable(Some(Duration::ZERO)).unwrap());
+                assert!(matches!(peer.read_frame().unwrap(), Some(Frame::Ping(_))));
+            }
+            peer.write_frame(Frame::Event { id, event }).unwrap();
+        };
+        last(&mut peer, given_up, 1, Event::Report(refused("late")));
+        let Frame::Dispatch { id, .. } = heard(&mut peer) else {
+            panic!("expected the next dispatch")
+        };
+        last(&mut peer, id, 2, Event::Report(refused("next")));
+        let Frame::Probe { id, .. } = heard(&mut peer) else {
+            panic!("expected the probe")
+        };
+        let reading = Event::Reading(Ok(value(3)));
+        peer.write_frame(Frame::Event { id, event: reading })
+            .unwrap();
+        let (report, reading) = next.join().unwrap();
+        assert_eq!(report, Ok(refused("next")));
+        assert_eq!(reading, Ok(value(3)));
+    });
+    assert_eq!(told.0, [value(2)]);
+}
+
+/// It tells without end of what it was asked and of what it was not, and never gets done: a
+/// stop, an attach, an end and a probe that nobody can stop wait for no longer than the patience.
+#[test]
+fn no_wait_goes_on_for_ever_over_an_engine_that_is_heard() {
+    let liveness = Liveness {
+        interval: Duration::from_millis(5),
+        deadline: Duration::from_hours(1),
+        patience: Duration::from_millis(100),
+    };
+    let (transport, mut peer) = adopt(liveness);
+    let mut babbling = peer.try_clone().unwrap();
+    let asked = std::sync::atomic::AtomicU64::new(0);
+    let order = std::sync::atomic::Ordering::SeqCst;
+    let waits = std::thread::scope(|threads| {
+        threads.spawn(|| {
+            let mut babble = || {
+                let id = DispatchId(asked.load(order));
+                let event = Event::Surface(FOValue::Unit);
+                babbling.write_frame(Frame::Event { id, event })
+            };
+            while babble().is_ok() {}
+        });
+        threads.spawn(|| {
+            while let Ok(Some(frame)) = peer.read_frame() {
+                if let Frame::Dispatch { id, .. } = frame {
+                    asked.store(id.0, order);
+                }
+            }
+        });
+        attach(&transport);
+        let attached = transport.await_attached(None).err();
+        let stop = SessionScope::default().child();
+        stop.cancel(CancelCause::Interrupted);
+        let run = match dispatch_to_report(&transport, run(), &mut (), Some(&stop)) {
+            Err(DispatchLoss::InFlight(why)) => Some(why),
+            _ => None,
+        };
+        let probed = match transport.probe(&Probe::Cwd, None) {
+            Err(ProbeError::Unanswered(why)) => Some(why),
+            _ => None,
+        };
+        let ended = transport.end(None).err();
+        transport.disconnect(closed(ConnectionClosed::TransportDropped));
+        [attached, run, probed, ended]
+    });
+    for wait in waits {
+        assert!(
+            matches!(wait, Some(Unanswered::GivenUp(spent)) if spent >= liveness.patience),
+            "{wait:?}"
+        );
+    }
+}
+
+/// It is heard, but does not get done with what it was asked before.
+#[test]
+fn a_stop_ends_the_wait_for_a_busy_engine_before_anything_is_sent() {
+    let (transport, mut peer) = quiet();
+    attach(&transport);
+    let stop = SessionScope::default().child();
+    let earlier = DispatchId(u64::MAX);
+    drop(
+        (transport.line)
+            .ask(earlier, true, small(Frame::Ping(0)), None)
+            .unwrap(),
+    );
+    stop.cancel(CancelCause::Interrupted);
+    assert!(matches!(
+        dispatch_to_report(&transport, run(), &mut (), Some(&stop)),
+        Err(DispatchLoss::NotSent(Unanswered::GivenUp(_)))
+    ));
+    drop(transport);
+    let frames = std::iter::from_fn(|| peer.read_frame().unwrap());
+    assert!(
+        frames
+            .into_iter()
+            .all(|f| !matches!(f, Frame::Dispatch { .. }))
+    );
 }
 
 #[test]
-fn a_hangup_records_the_disconnect_before_closing_the_event_stream() {
+fn a_dispatch_stopped_before_the_silence_ends_is_never_sent() {
+    let (transport, mut peer) = patient();
+    let stop = SessionScope::default().child();
+    let silent = || transport.line.silence().map(drop);
+    eventually(WAIT, silent).expect("a silence");
+    std::thread::scope(|threads| {
+        let run = threads.spawn(|| dispatch_to_report(&transport, run(), &mut (), Some(&stop)));
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!run.is_finished(), "it waits for the engine to be heard");
+        stop.cancel(CancelCause::Interrupted);
+        assert!(matches!(
+            run.join().unwrap(),
+            Err(DispatchLoss::NotSent(Unanswered::GivenUp(_)))
+        ));
+    });
+    drop(transport);
+    let frames = std::iter::from_fn(|| peer.read_frame().unwrap());
+    let sent: Vec<_> = frames.filter(|f| !matches!(f, Frame::Ping(_))).collect();
+    assert!(matches!(&sent[..], [Frame::Attach(_)]), "{sent:?}");
+}
+
+/// While its host is busy a run's events wait in a bounded queue. The reader then hears nothing,
+/// which it does not take for the engine's silence.
+#[test]
+fn a_flood_of_events_waits_for_room_and_none_is_lost() {
+    const EVENTS: usize = 20;
+    /// Of which there is room for seven.
+    const SIZE: usize = 8 << 20;
+    struct Busy(mpsc::Receiver<()>, usize);
+    impl Host for Busy {
+        fn surface(&mut self, _: &FOValue) {
+            if self.1 == 0 {
+                self.0.recv().unwrap();
+            }
+            self.1 += 1;
+        }
+        fn enquire(&mut self, _: FOValue) -> Result<FOValue, Error> {
+            unreachable!("nothing is asked")
+        }
+    }
+    let deadline = Duration::from_millis(500);
+    let (transport, mut peer, _) = probed_every(50, 500);
+    let (release, busy) = mpsc::channel();
+    let mut host = Busy(busy, 0);
+    let (begun, begins) = mpsc::channel();
+    std::thread::scope(|threads| {
+        let run = threads.spawn(|| dispatch_to_report(&transport, run(), &mut host, None));
+        threads.spawn(move || {
+            let Frame::Dispatch { id, .. } = heard(&mut peer) else {
+                panic!("expected the dispatch")
+            };
+            let surface = Event::Surface(FOValue::String {
+                value: "x".repeat(SIZE),
+            });
+            let frame = encode(Frame::Event { id, event: surface }).unwrap();
+            begun.send(()).unwrap();
+            for _ in 0..EVENTS {
+                peer.put(&frame).unwrap();
+            }
+            let report = Event::Report(Report::refused(Reason::raised("done")));
+            peer.write_frame(Frame::Event { id, event: report })
+                .unwrap();
+            // Until the front end has gone.
+            while let Ok(Some(_)) = peer.read_frame() {}
+        });
+        begins.recv().unwrap();
+        let full = || (transport.line.held() + SIZE > ROOM).then_some(());
+        let filled = eventually(Duration::from_secs(60), full);
+        // From here on it is held to the deadline.
+        attach(&transport);
+        std::thread::sleep(3 * deadline);
+        let (held, lost) = (transport.line.held(), transport.disconnect_cause());
+        // What is asserted, once no thread waits for this one.
+        release.send(()).unwrap();
+        let report = run.join().unwrap();
+        transport.disconnect(closed(ConnectionClosed::TransportDropped));
+        assert!(filled.is_some() && held <= ROOM, "{held} bytes were held");
+        assert_eq!(lost, None);
+        assert!(report.is_ok(), "{report:?}");
+    });
+    assert_eq!(host.1, EVENTS);
+}
+
+#[test]
+fn a_hangup_records_the_disconnect() {
     let (transport, peer) = quiet();
     drop(peer);
     assert_eq!(
@@ -131,7 +432,7 @@ fn a_hangup_records_the_disconnect_before_closing_the_event_stream() {
     );
 }
 
-/// A failed control write disconnects at once, though the read half stays open.
+/// A failed control write disconnects, though the read half stays open.
 #[test]
 fn a_failed_control_write_marks_the_transport_dead() {
     let (front, _back) = UnixStream::pair().unwrap();
@@ -139,13 +440,11 @@ fn a_failed_control_write_marks_the_transport_dead() {
     let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
     transport.control().cancel(DispatchId(1));
     assert!(matches!(
-        transport.disconnect_cause(),
-        Some(Disconnect::Lost(ConnectionFailure::Closed(
-            ConnectionClosed::Io {
-                operation: ConnectionOperation::Write,
-                ..
-            }
-        )))
+        closing_cause(&transport),
+        Disconnect::Lost(ConnectionFailure::Closed(ConnectionClosed::Io {
+            operation: ConnectionOperation::Write,
+            ..
+        }))
     ));
 }
 
@@ -179,8 +478,8 @@ fn a_refusal_from_the_engine_is_the_attach_verdict() {
         .unwrap();
     attach(&transport);
     assert_eq!(
-        transport.await_attached(),
-        Err(Disconnect::Refused(refused))
+        transport.await_attached(None),
+        Err(Unanswered::Disconnected(Disconnect::Refused(refused)))
     );
 }
 
@@ -239,7 +538,7 @@ fn a_refused_probe_names_itself() {
     let probe = Probe::PathBytes("/scratch".into());
     let cause = ProbeFailure::Busy;
     assert_eq!(
-        transport.probe(&probe),
+        transport.probe(&probe, None),
         Err(ProbeError::Rejected {
             probe: probe.clone(),
             cause
@@ -249,7 +548,7 @@ fn a_refused_probe_names_itself() {
 }
 
 #[test]
-fn a_reader_panic_is_recorded_before_the_event_stream_closes() {
+fn a_reader_panic_is_recorded() {
     struct Panicking;
     impl DeferredSink for Panicking {
         fn deliver(&self, _: Vec<FOValue>) {
@@ -268,20 +567,19 @@ fn a_reader_panic_is_recorded_before_the_event_stream_closes() {
 
 #[test]
 fn a_dispatch_is_not_sent_once_disconnected_and_in_flight_once_written() {
-    let dispatch = |transport: &WireTransport| {
-        let run = Run::captured("1", SourceOrigin::named("<test>"));
-        crate::carrier::dispatch_to_report(transport, run, &mut (), None)
-    };
+    let dispatch = |transport: &WireTransport| dispatch_to_report(transport, run(), &mut (), None);
     let (transport, mut peer) = quiet();
     let cause = closed(ConnectionClosed::TransportDropped);
     transport.disconnect(cause.clone());
     assert_eq!(
         dispatch(&transport),
-        Err(DispatchLoss::NotSent(cause.clone()))
+        Err(DispatchLoss::NotSent(Unanswered::Disconnected(
+            cause.clone()
+        )))
     );
     assert_eq!(
-        transport.probe(&Probe::Cwd),
-        Err(ProbeError::Disconnected(cause))
+        transport.probe(&Probe::Cwd, None),
+        Err(ProbeError::Unanswered(Unanswered::Disconnected(cause)))
     );
     assert!(peer.read_frame().unwrap().is_none(), "nothing was written");
 
@@ -290,7 +588,21 @@ fn a_dispatch_is_not_sent_once_disconnected_and_in_flight_once_written() {
         let frame = peer.read_frame().unwrap();
         assert!(matches!(frame, Some(Frame::Dispatch { .. })));
     });
-    let eof = closed(ConnectionClosed::Eof(ProtocolPeer::Engine));
+    let eof = Unanswered::Disconnected(closed(ConnectionClosed::Eof(ProtocolPeer::Engine)));
     assert_eq!(dispatch(&transport), Err(DispatchLoss::InFlight(eof)));
+    peer.join().unwrap();
+
+    let (transport, mut peer) = quiet();
+    let peer = std::thread::spawn(move || {
+        let Some(Frame::Dispatch { id, .. }) = peer.read_frame().unwrap() else {
+            panic!("expected the dispatch")
+        };
+        let event = Event::Reading(Ok(FOValue::Unit));
+        peer.write_frame(Frame::Event { id, event }).unwrap();
+        peer
+    });
+    let fault = ConnectionFailure::Faulted(ConnectionFault::ReadingForDispatch);
+    let fault = Unanswered::Disconnected(Disconnect::Lost(fault));
+    assert_eq!(dispatch(&transport), Err(DispatchLoss::InFlight(fault)));
     peer.join().unwrap();
 }

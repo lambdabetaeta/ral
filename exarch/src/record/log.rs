@@ -1,11 +1,11 @@
 //! Physical lines, and the run log as a value.
 
 use super::context::Context;
-use super::decision::{Pre, Stepped};
+use super::decision::{Decision, Pre, Stepped};
 use super::recover::{Recovered, Unwritten, failed};
 use super::{
-    AgentId, Cause, Commit, Control, ControlState, Cursor, Forest, Line, Locus, Node, NonEmpty,
-    Post, PostId, RECORD, Record, Recorded, Refusal, Seq, Started, Sum, Transcript,
+    AgentId, Cause, Commit, Control, ControlState, Cursor, FarEngine, Forest, Line, Locus, Node,
+    NonEmpty, Post, PostId, RECORD, Record, Recorded, Refusal, Seq, Started, Sum, Transcript,
     fold_transcripts, transcript_witness,
 };
 use crate::failure::{RecordLineFailure, RecordReadFailure, RecordingFailure, RecordingStage};
@@ -431,6 +431,8 @@ pub(crate) struct Replay {
     /// The transcripts of the open agents.
     contexts: BTreeMap<AgentId, Context>,
     heads: BTreeMap<AgentId, Head>,
+    place: Option<String>,
+    engines: Vec<FarEngine>,
     run_dir: OwnDir,
 }
 
@@ -441,6 +443,8 @@ impl Replay {
             ledger: Ledger::empty(),
             contexts: BTreeMap::new(),
             heads: BTreeMap::new(),
+            place: None,
+            engines: Vec::new(),
             run_dir,
         }
     }
@@ -468,7 +472,17 @@ impl Replay {
             };
             let _ = self.heads.insert(id, head);
         }
+        if let Line::Decision(Decision::Found { place, .. }) = act {
+            self.place.clone_from(place);
+        }
         for commit in &commits {
+            for row in commit.records() {
+                if let Record::Control(Control::EngineMade(engine)) = row.value() {
+                    // What an earlier life left was ended, or told of, when this one began.
+                    self.engines.retain(|earlier| earlier.is_beside(engine));
+                    self.engines.push(engine.clone());
+                }
+            }
             let id = commit.agent();
             if newborn.is_none_or(|(born, _)| born != id)
                 && let Some(context) = self.contexts.get_mut(&id)
@@ -502,6 +516,17 @@ impl Replay {
 
     pub(crate) fn run_dir(&self) -> &OwnDir {
         &self.run_dir
+    }
+
+    /// The place where the run's shells are, if not here.
+    pub(crate) fn place(&self) -> Option<&str> {
+        self.place.as_deref()
+    }
+
+    /// Every engine there since the run was last started or resumed.
+    #[cfg(unix)]
+    pub(crate) fn engines(&self) -> &[FarEngine] {
+        &self.engines
     }
 
     pub(crate) fn forest(&self) -> &Forest {
@@ -591,6 +616,8 @@ impl Draft {
             contexts,
             run_dir,
             heads: _,
+            place: _,
+            engines: _,
         } = self.replay;
         crate::crash::certified(&run_dir, written.commit, written.end);
         Recovered {

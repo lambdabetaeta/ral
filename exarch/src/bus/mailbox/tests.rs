@@ -53,6 +53,7 @@ fn journaled(admission: Admission, label: &str) -> (TestDir, Recorder, AgentMail
         Decision::Found {
             started: started("root"),
             resumable: false,
+            place: None,
             system: "system".into(),
         },
     )

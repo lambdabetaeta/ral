@@ -137,8 +137,13 @@ impl Home {
     }
 
     fn exarch(&self, base: &str) -> Child {
+        self.launch(&["--at", "there", "--base", base, "--prompt", "begin"])
+    }
+
+    fn launch(&self, args: &[&str]) -> Child {
+        let said = std::fs::File::create(self.dir.path().join("said")).unwrap();
         Command::new(EXARCH)
-            .args(["--at", "there", "--base", base, "--prompt", "begin"])
+            .args(args)
             .args(["--provider", "fake", "--model", "scripted"])
             .env_clear()
             .env("HOME", self.dir.path())
@@ -148,9 +153,44 @@ impl Home {
             .current_dir(self.work())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(said)
             .spawn()
             .unwrap()
+    }
+
+    /// What the last agent launched has said on its stderr.
+    fn said(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("said")).unwrap()
+    }
+
+    /// The one run's log.
+    fn log(&self) -> String {
+        fn find(dir: &Path) -> Option<PathBuf> {
+            std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+                let path = entry.path();
+                if path.ends_with("record.jsonl") {
+                    Some(path)
+                } else {
+                    find(&path)
+                }
+            })
+        }
+        let log = find(&self.dir.path().join(".local/state")).expect("a run's log");
+        std::fs::read_to_string(log).unwrap()
+    }
+
+    /// Its lines, without their envelope.
+    fn record(&self) -> Vec<Value> {
+        let line = |line| serde_json::from_str::<Value>(line).unwrap()["commit"]["line"].take();
+        self.log().lines().map(line).collect()
+    }
+
+    /// The ids of the engines that the log names, in order.
+    fn engines(&self) -> Vec<String> {
+        (self.record().iter())
+            .flat_map(|line| rows(line, "engine_made"))
+            .map(|engine| engine["id"].as_str().unwrap().to_owned())
+            .collect()
     }
 
     fn work(&self) -> PathBuf {
@@ -159,15 +199,20 @@ impl Home {
 
     /// Wait for the agent's reply.
     fn replied(&self, agent: Child) -> String {
-        let Output {
-            status,
-            stdout,
-            stderr,
-        } = agent.wait_with_output().unwrap();
-        let said = String::from_utf8_lossy(&stderr);
+        let Output { status, stdout, .. } = agent.wait_with_output().unwrap();
+        let said = self.said();
         assert!(status.success(), "{said}\nheard: {}", self.model.heard());
         String::from_utf8(stdout).unwrap()
     }
+}
+
+/// What `line` holds under `kind` in its control and transcript rows.
+fn rows(line: &Value, kind: &str) -> Vec<Value> {
+    let rows = line["local"]["rows"].as_array();
+    (rows.into_iter().flatten())
+        .flat_map(|row| [&row["control"], &row["authored"]["transcript"]])
+        .filter_map(|row| row.get(kind).cloned())
+        .collect()
 }
 
 /// podman with storage of its own, and one container over a bare root that borrows `/usr`.
@@ -396,6 +441,16 @@ impl Ssh {
         String::from_utf8_lossy(&[done.stdout, done.stderr].concat()).into_owned()
     }
 
+    /// The ssh that is an engine's link.
+    fn link(&self) -> Pid {
+        let config = self.dir.path().join("ssh.conf");
+        let links = running(&[config.to_str().unwrap(), "place", "run"]);
+        let [link] = links[..] else {
+            panic!("one link, not {links:?}")
+        };
+        link
+    }
+
     fn argv(&self, words: &[&str]) -> Vec<String> {
         let config = self.dir.path().join("ssh.conf");
         ["/usr/bin/ssh", "-F", config.to_str().unwrap(), "box"]
@@ -462,6 +517,28 @@ fn an_agent_and_its_helper_work_in_a_container_and_leave_nothing_there() {
     let none = || podman.processes().is_empty().then_some(());
     soon("end of every process", none);
     podman.cleared();
+
+    // Cut anywhere, the log names every engine that was sent a command, and no other was made.
+    let mut named = Vec::new();
+    for line in home.record() {
+        let agent = &line["local"]["agent"];
+        if !rows(&line, "engine_made").is_empty() {
+            named.push(agent.clone());
+        }
+        if !rows(&line, "tool_dispatched").is_empty() {
+            assert!(named.contains(agent), "{line}");
+        }
+    }
+    let mut engines = home.engines();
+    engines.sort();
+    let runs = std::fs::read_dir(podman.root().join("home/.cache/exarch/places")).unwrap();
+    let mut marks: Vec<String> = (runs.flatten())
+        .filter_map(|run| std::fs::read_dir(run.path()).ok())
+        .flat_map(Iterator::flatten)
+        .map(|mark| mark.file_name().into_string().unwrap())
+        .collect();
+    marks.sort();
+    assert_eq!((engines.len(), engines), (2, marks));
 }
 
 /// The first shell leaves a process, whose name is no text, that writes for as long as it lives,
@@ -486,7 +563,8 @@ fn a_killed_link_is_a_lost_engine_and_its_successor_starts_after_a_sweep() {
                 r#"cp alive then; sleep 0.5; cmp alive then
                   setsid -f true; sleep 0.3
                   cat "!{env}[EXARCH_SCRATCH]/kept"
-                  sh -c 'echo zombies: $(ps -eo stat= | grep -c Z)'"#
+                  sh -c 'until [ $(ps -eo stat= | grep -c Z) = 0 ]; do sleep 0.1; done
+                    echo no zombies'"#
             }
             _ => "exarch-agents `reply 'in a fresh shell'",
         }
@@ -512,7 +590,7 @@ fn a_killed_link_is_a_lost_engine_and_its_successor_starts_after_a_sweep() {
         "{heard}"
     );
     assert!(reply.contains("in a fresh shell"), "{reply}\n{heard}");
-    assert!(heard.contains("zombies: 0"), "{heard}");
+    assert!(heard.contains("no zombies\n"), "{heard}");
     assert!(
         heard.contains("of the run"),
         "its scratch was lost: {heard}"
@@ -557,6 +635,12 @@ fn plain(datum: &Value) -> Value {
             payload => json!([held["label"], plain(payload)]),
         },
         "string" => held["value"].clone(),
+        "list" => held["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(plain)
+            .collect(),
         other => panic!("{other} in {datum}"),
     }
 }
@@ -576,7 +660,7 @@ fn a_restarted_container_is_another_life_and_a_new_one_another_machine() {
     let (mut link, here) = ask("run", &first);
     let (_, asked) = ask("end", &first);
     assert_eq!(asked["here"], here["here"]);
-    assert_eq!(asked["engine"], json!(["free", SECRET]));
+    assert_eq!(asked["engines"][0], json!(["free", SECRET]));
     link.wait().unwrap();
 
     let (mut link, _) = ask("run", &second);
@@ -587,7 +671,7 @@ fn a_restarted_container_is_another_life_and_a_new_one_another_machine() {
     podman.podman(&["restart", "-t", "0", BOX]).unwrap();
     link.wait().unwrap();
     let (_, reborn) = ask("end", &second);
-    assert_eq!(reborn["engine"], json!(["free", ""]));
+    assert_eq!(reborn["engines"][0], json!(["free", ""]));
     assert_eq!(reborn["here"]["machine"], here["here"]["machine"]);
     assert_eq!(reborn["here"]["boot"], here["here"]["boot"]);
     assert_ne!(reborn["here"]["init"], here["here"]["init"]);
@@ -621,7 +705,7 @@ fn a_keeper_sweeps_to_the_end_however_often_it_is_asked() {
         std::thread::sleep(Duration::from_millis(100));
     }
     let (mut end, verdict) = first_words(&place("end"), "");
-    assert_eq!(verdict["engine"], json!(["free", SECRET]));
+    assert_eq!(verdict["engines"][0], json!(["free", SECRET]));
     assert!(end.wait().unwrap().success() && keeper.wait().unwrap().success());
     let left = running(&[EXARCH, "engine", scratch.to_str().unwrap()]);
     assert_eq!(left, [] as [Pid; 0]);
@@ -638,13 +722,134 @@ fn a_dead_keeper_proves_nothing_and_its_agent_ends() {
             .into()
     });
     let home = Home::new(&podman.exec(&["/opt/exarch"]), "/work", model);
-    let ended = home.exarch("dangerous").wait_with_output().unwrap();
-    let said = String::from_utf8_lossy(&ended.stderr);
-    assert!(!ended.status.success(), "{said}");
+    let ended = home.exarch("dangerous").wait().unwrap();
+    let said = home.said();
+    assert!(!ended.success(), "{said}");
     assert!(
-        said.contains("its keeper ended before it could tell"),
+        said.contains("its keeper ended before it could tell")
+            && said.contains("exarch --at there --resume"),
         "{said}"
     );
+}
+
+/// The link is silent, and the command goes on to its end; what it says comes later.
+#[test]
+fn a_frozen_link_loses_nothing() {
+    let Some(ssh) = Ssh::new() else { return };
+    let work = ssh.home().join("work");
+    let model = Model::new(|_, count| {
+        match count {
+            0 => {
+                r"let kept = 41; echo now > begun
+                  sh -c 'until [ -e go ]; do sleep 0.05; done'
+                  echo now > ended; echo of the frozen"
+            }
+            _ => "exarch-agents `reply $[$kept + 1]",
+        }
+        .into()
+    });
+    let home = Home::new(&ssh.argv(&[EXARCH]), work.to_str().unwrap(), model);
+    let agent = home.exarch("dangerous");
+    soon("command", || work.join("begun").exists().then_some(()));
+    let link = ssh.link();
+    kill_process(link, Signal::STOP).unwrap();
+    let told = |what: &str| home.said().contains(what).then_some(());
+    soon("word of the silence", || {
+        told("the agent's shell is silent")
+    });
+    std::fs::write(work.join("go"), "").unwrap();
+    soon("end of the command", || {
+        work.join("ended").exists().then_some(())
+    });
+    kill_process(link, Signal::CONT).unwrap();
+    assert_eq!(home.replied(agent).trim(), "42");
+    assert!(home.model.heard().contains("of the frozen"));
+    assert!(home.said().contains("the agent's shell is heard again"));
+    assert_eq!(home.engines().len(), 1);
+}
+
+/// The agent that a stop ends does not wait for the link; the place is swept none the less.
+#[test]
+fn a_stop_over_a_frozen_link_ends_the_wait() {
+    let Some(ssh) = Ssh::new() else { return };
+    let work = ssh.home().join("work");
+    let model = Model::new(|_, _| "echo now > begun; sleep 6543".into());
+    let home = Home::new(&ssh.argv(&[EXARCH]), work.to_str().unwrap(), model);
+    let mut agent = home.exarch("dangerous");
+    soon("command", || work.join("begun").exists().then_some(()));
+    kill_process(ssh.link(), Signal::STOP).unwrap();
+    kill_process(Pid::from_child(&agent), Signal::INT).unwrap();
+    soon("end of the agent", || agent.try_wait().unwrap());
+    let given_up = |line: &Value| {
+        (rows(line, "tool_result").iter())
+            .any(|result| result["content"].as_str().unwrap().contains("may run on"))
+    };
+    assert!(home.record().iter().any(given_up), "{}", home.said());
+    let left = || running(&["sleep", "6543"]).is_empty().then_some(());
+    soon("end of the command", left);
+}
+
+/// The agent's process dies in a command. Its run goes on in a fresh shell, once the old one is
+/// known to have ended; or if the place cannot say, and then it says so; and not at all where
+/// nobody answers.
+#[test]
+fn a_killed_agent_is_resumed_over_the_end_of_its_shell() {
+    let Some(podman) = Podman::new() else { return };
+    let model = Model::new(|_, count| {
+        match count {
+            0 => {
+                r#"setsid -f sleep 4321 > /dev/null 2>&1
+                  echo old > "!{env}[EXARCH_SCRATCH]/kept"
+                  echo now > started; sleep 600"#
+            }
+            1 => {
+                r#"sh -c 'echo engines: $(pgrep -fc "[p]lace.engine") left: $(pgrep -fc "[s]leep 4321")
+                    ls "$EXARCH_SCRATCH"'"#
+            }
+            2 => r#"sh -c 'kill -9 $(pgrep -nf "[p]lace.run")'"#,
+            _ => "exarch-agents `reply 'in a fresh shell'",
+        }
+        .into()
+    });
+    let home = Home::new(&podman.exec(&["/opt/exarch"]), "/work", model);
+    let mut agent = home.exarch("dangerous");
+    let started = podman.root().join("work/started");
+    soon("first command", || started.exists().then_some(()));
+    kill_process(Pid::from_child(&agent), Signal::KILL).unwrap();
+    agent.wait().unwrap();
+
+    let resume = ["--at", "there", "--base", "dangerous", "--resume"];
+    let resume = |prompt| home.launch(&[&resume[..], &["--prompt", prompt]].concat());
+    let refused = |launch: &dyn Fn() -> Child, why: &str| {
+        let before = home.log();
+        assert!(!launch().wait().unwrap().success());
+        let said = home.said();
+        assert!(said.contains(why), "{said}");
+        assert_eq!(home.log(), before);
+    };
+    let here = || home.launch(&["--resume", "--prompt", "go on"]);
+    refused(&here, "--resume found no");
+    podman.podman(&["rename", BOX, "ral-test-away"]).unwrap();
+    refused(&|| resume("go on"), "could not be reached");
+    podman.podman(&["rename", "ral-test-away", BOX]).unwrap();
+
+    // It kills its own keeper, so nobody can say what is left, and the agent ends.
+    let logged = |what: &str| {
+        let said = home.said();
+        assert!(
+            home.log().contains(what),
+            "no {what:?} in the log of: {said}"
+        );
+    };
+    assert!(!resume("go on").wait().unwrap().success());
+    logged("old shells at 'there' have ended");
+    logged(r"engines: 1 left: 0\ntmp");
+    assert_eq!(home.engines().len(), 2);
+
+    let reply = home.replied(resume("and on"));
+    assert_eq!(reply.trim(), "in a fresh shell");
+    logged("Nobody can say whether");
+    assert!(home.said().contains("Nobody can say whether"));
 }
 
 #[test]
@@ -689,7 +894,7 @@ fn a_place_over_ssh_gets_no_key_and_keeps_its_own_ceiling() {
     let ask = |verb| first_words(&ssh.argv(&["exarch", "place", verb, RUN, &id]), SECRET);
     let (mut link, _) = ask("run");
     let (mut end, verdict) = ask("end");
-    assert_eq!(verdict["engine"], json!(["free", SECRET]));
+    assert_eq!(verdict["engines"][0], json!(["free", SECRET]));
     assert!(end.wait().unwrap().success() && link.wait().unwrap().success());
     // The scratch is the run's: the end of its engines leaves it, and its own end takes it.
     let scratch = ssh

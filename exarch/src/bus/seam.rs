@@ -241,6 +241,7 @@ impl Emitter {
                 began: None,
             },
             resumable: false,
+            place: None,
             system: String::new(),
         };
         let (run, _) = Run::found(

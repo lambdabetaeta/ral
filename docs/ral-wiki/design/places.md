@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 84f0dde88
+generated_at_commit: a69ebf6f9
 generated_at_date: 2026-12-24
 ---
 
@@ -25,16 +25,32 @@ No variable of the agent's environment crosses except the scratch directory's, a
 - **It is a child subreaper**, so an orphan under the engine becomes its child, whatever session or group it moved to. It reaps them as they end, and at the sweep it kills children until `waitpid` knows of none ([[related/process-lifetime-domains|process-lifetime-domains]]). What another service started on request is not covered. `detach` is not offered at a place, since the sweep would end its process too.
 - **The run's engines share a machine and a scratch**, which lies in the place's cache home beside a mark for each engine. A name that leads to another machine or home for a later engine is refused, since a helper is born from its parent's image. The scratch outlives each engine. When the run ends the agent asks for `place clear`, and waits at most five seconds for the answer; the place then clears the scratch once no keeper of the run is left. What a killed agent leaves, or one whose place could not be reached, goes after thirty days, at another run's visit.
 
+## A silent link
+
+**A silent link proves nothing, so nothing is concluded from it but by whoever waits.** A lost network or a short sleep of the laptop leaves the engine at its command and the agent waiting, for up to fifteen minutes without a byte at either end (`LIVENESS`); then each side takes the other for dead, and the link's end ends the engine. A setting of ssh's own, or its TCP, may cut sooner.
+
+- **Every wait on the engine can be stopped**: for a report, a reading, an attach, an end. A stop ends it at once if the link has been silent for two pings, four seconds here, or as soon as it has; and at once if the command had not been sent. An engine that is heard has forty seconds to tell of what it stopped. A dial that is stopped has five seconds in all, but for the one that certifies the end of an engine which has just said goodbye.
+- **A stopped wait is not an answer.** The engine was asked to stop the command, and tells of it when it is heard. Until then the next command and the next probe wait, unsent; so the shell stays the same one, and no command overtakes another. A command stopped before it was sent did not run, and the model is told which of the two it was.
+- **A stop while a lost engine is being replaced** leaves the lost one in its place, and the next exchange tries again.
+- The window shows for how long the shell has been silent.
+
+## Resume
+
+A run at a place is resumed there, by the same `--at NAME`; the founding line of its log has the name. The agent certifies a line for each engine before the engine is sent a command of its own: its run and id there, the digest of its secret, its machine and life. So the log, cut anywhere, names every engine that was sent one. (Only exarch's reading of the place for the prompt goes ahead of the line.)
+
+- `--resume` first has the engines of the run's last life ended, all in one dial, and judges each as below. If all are gone, or if the place *cannot say*, it goes on in a fresh shell with a fresh scratch; an interrupted agent reads which it was, and the user is told if the place could not say. If the place is not reached, or an engine lives, it refuses and writes nothing. Resuming is the user's own act, so it needs no certificate; within a run a successor does.
+- The recorded grants are judged by the place's engine, since home cannot open them.
+
 ## Is it gone?
 
-An engine is replaced only over a certified end ([[invariants/an-engine-is-replaced-only-over-a-certified-end|an-engine-is-replaced-only-over-a-certified-end]]). `exarch place end` signals the keeper that holds the lock on the engine's mark, waits, and says what it sees; the agent judges:
+An engine is replaced only over a certified end ([[invariants/an-engine-is-replaced-only-over-a-certified-end|an-engine-is-replaced-only-over-a-certified-end]]). `exarch place end` signals the keeper that holds the lock on an engine's mark, waits, and says what it sees; the agent judges:
 
-- the mark holds the engine's secret: gone. The keeper writes it as its last act. The secret came on its stdin, never in an argv, and the keeper is not dumpable;
+- the mark holds the engine's secret: gone. The keeper writes it as its last act. The secret came on its stdin, never in an argv, and the keeper is not dumpable; the agent keeps a digest;
 - the mark is locked: alive;
 - the mark is there, unlocked, and the same machine (its host name and machine id) is in another life (its boot id, or the start time of process 1): gone, since a reboot or a container's restart ends every process. Without the mark it is unknown: an argv that starts a container at each dial shows one name and a new life each time, while the first still runs;
 - anything else, silence included: unknown, and the engine is not replaced.
 
-So a command that kills the keeper leaves its agent without an engine, and the agent ends and says why. Two limits: two machines with one id, one name and one home look like one; and an unconfined process of the same user, already there, can read the secret from a keeper in the instant before it protects itself.
+So a command that kills the keeper leaves its agent without an engine, and the agent ends and says why, and that `--resume` goes on. Two limits: two machines with one id, one name and one home look like one; and an unconfined process of the same user, already there, can read the secret from a keeper in the instant before it protects itself.
 
 ## Authority
 
@@ -45,8 +61,8 @@ So a command that kills the keeper leaves its agent without an engine, and the a
 
 ## Boundaries
 
-A place is a Linux machine, since the sweep needs a subreaper. The agent's side is Unix. A dropped link ends the engine, and a run at a place cannot be resumed.
+A place is a Linux machine, since the sweep needs a subreaper. The agent's side is Unix. A link that is cut, and not merely silent, ends the engine.
 
 ## Where
 
-`exarch/src/place.rs` and `exarch/src/place/{link,keeper,words}.rs`; `app/scratch.rs` (`Ground`); `prompt/place.rs` and `data/place.ral` (the sections that the place's engine reads); `policy.rs` (`house`); `core/src/engine.rs` (`Engine::boot`, `house`). Shown against podman and `sshd` by `exarch/tests/integration/place.rs`.
+`exarch/src/place.rs` (`LIVENESS`) and `exarch/src/place/{link,keeper,words}.rs`; `core/src/carrier/wire/line.rs` (the waits); `Agent::note_engine`, `record/far.rs` (`FarEngine`) and `record/recover.rs` (`Shells`); `app/scratch.rs` (`Ground`); `prompt/place.rs` and `data/place.ral` (the sections that the place's engine reads); `policy.rs` (`house`); `core/src/engine.rs` (`Engine::boot`, `house`). Shown against podman and `sshd` by `exarch/tests/integration/place.rs`.

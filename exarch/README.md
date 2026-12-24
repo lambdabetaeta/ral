@@ -217,9 +217,16 @@ return [
 
 Both ends need the same version of exarch. `--base` holds there as it does here;
 for that a container needs `bwrap` in its image and must be made with `--user
-1000 --security-opt=unmask=ALL`, and no added capability. When the connection
-drops, the shell ends and everything it started is killed. `--at` cannot be
-combined with `--resume`, `--extend` or `--restrict`, and does not run on Windows.
+1000 --security-opt=unmask=ALL`, and no added capability. `--at` cannot be
+combined with `--extend` or `--restrict`, and does not run on Windows.
+
+A connection may be silent for a quarter of an hour, as in a short sleep of the
+laptop, and nothing is lost: a command goes on there, and its result comes when
+the connection does. Esc stops the wait at once, and the shell stays. After that,
+or when the connection is cut, the shell ends and everything it started is
+killed. Settings of ssh's own (`ServerAliveInterval` here, `ClientAliveInterval`
+there) may cut it sooner. `exarch --at NAME --resume` then goes on in a fresh shell,
+once the place has said that the old one has ended, or that it cannot tell.
 
 The other machine may set a ceiling of its own. With this line in its
 `authorized_keys`, the key starts engines beneath `laptop.ral` and no shell:

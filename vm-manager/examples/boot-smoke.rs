@@ -228,7 +228,7 @@ fn attach(control: impl Into<WireStream>, workspace: FarPath) -> Result<WireTran
     );
     transport.attach(attach);
     transport
-        .await_attached()
+        .await_attached(None)
         .map_err(|cause| format!("could not attach to the guest engine: {cause}"))?;
     Ok(transport)
 }

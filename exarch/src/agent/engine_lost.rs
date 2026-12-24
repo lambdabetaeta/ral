@@ -3,6 +3,7 @@
 use crate::record::{LocalTranscript, Voice};
 use ral_core::carrier::Disconnect;
 use ral_core::own::OwnDir;
+use std::time::Duration;
 
 /// When the engine disconnected: before the session started, mid-session and being
 /// replaced, or terminally ending the session.
@@ -72,24 +73,46 @@ impl EngineLost {
         format!("{self}\n\n({}) {}", self.cause.code(), self.cause)
     }
 
-    pub(crate) fn replaced_before_run(cause: &Disconnect) -> String {
+    pub(crate) fn replaced_before_run(cause: &Disconnect, successor: Successor) -> String {
         replaced(
             "before this command ran",
             cause,
             "This command did not run. ",
+            successor,
         )
     }
 
-    pub(crate) fn replaced_mid_run(cause: &Disconnect) -> String {
+    pub(crate) fn replaced_mid_run(cause: &Disconnect, successor: Successor) -> String {
         replaced(
             "while this command was running",
             cause,
             "Partial effects on files are unknown; inspect state before retrying. ",
+            successor,
         )
     }
 
-    pub(crate) fn replaced_at_rest(cause: &Disconnect) -> String {
-        replaced("between commands", cause, "")
+    pub(crate) fn replaced_at_rest(cause: &Disconnect, successor: Successor) -> String {
+        replaced("between commands", cause, "", successor)
+    }
+
+    /// A stop came while the command waited, unsent, for an engine that was silent, or busy.
+    pub(crate) fn stopped_before_run(unanswered: Duration) -> String {
+        format!(
+            "[EXARCH // This command did not run: the ral engine has not answered for {} s, and a \
+             stop ended the wait for it. {SAME_SHELL}]",
+            unanswered.as_secs()
+        )
+    }
+
+    /// A stop came, and the engine, which may have the command, did not answer.
+    pub(crate) fn stopped_mid_run(unanswered: Duration) -> String {
+        format!(
+            "[EXARCH // The ral engine has not answered for {} s, and a stop ended the wait for this \
+             command. The engine was asked to stop it, but it may run on until its time limit. Its \
+             effects are unknown and its output is lost; inspect state before retrying. \
+             {SAME_SHELL}]",
+            unanswered.as_secs()
+        )
     }
 
     /// The rows telling of an engine replaced at rest. The cause's words may be
@@ -98,8 +121,9 @@ impl EngineLost {
         [
             LocalTranscript::Notice {
                 text: format!(
-                    "The ral engine was lost between commands ({}). {FRESH_SHELL}",
-                    cause.code()
+                    "The ral engine was lost between commands ({}). {}",
+                    cause.code(),
+                    Successor::Here.words()
                 ),
             },
             LocalTranscript::Steering {
@@ -115,15 +139,47 @@ impl EngineLost {
         the fresh shell after re-establishing any needed bindings or working directory.]";
 }
 
-const FRESH_SHELL: &str = "A fresh shell has replaced it under your grants: \
-    shell bindings, workers, and cwd/env changes from before are gone; \
-    pins, schedules, sub-agents, and files on disk stand.";
+/// Whether a lost engine's successor is in its place.
+#[derive(Clone, Copy)]
+pub(crate) enum Successor {
+    Here,
+    /// A stop came first, and the next exchange begins with it.
+    Due,
+    /// There will be none, so the agent has ended.
+    None,
+}
 
-/// The model's notice of an engine lost `when` and replaced in place.
-fn replaced(when: &str, cause: &Disconnect, aftermath: &str) -> String {
+impl Successor {
+    fn words(self) -> String {
+        let comes = match self {
+            Self::Here => "A fresh shell has replaced it under your grants",
+            Self::Due => {
+                "A stop came before a fresh shell had replaced it; one will before your next \
+                 command, under your grants"
+            }
+            Self::None => "No fresh shell could replace it, so the agent ended here",
+        };
+        // Only a successor proves that nothing is left of the old one.
+        let gone = match self {
+            Self::Here => "shell bindings, workers, and cwd/env changes from before are gone",
+            Self::Due | Self::None => {
+                "shell bindings and cwd/env changes from before are gone, and its workers may \
+                 still run"
+            }
+        };
+        format!("{comes}: {gone}; pins, schedules, sub-agents, and files on disk stand.")
+    }
+}
+
+const SAME_SHELL: &str = "The shell is the same one, bindings and all, and your next command \
+    waits until it has answered.";
+
+/// The model's notice of an engine lost `when`, and of its successor.
+fn replaced(when: &str, cause: &Disconnect, aftermath: &str, successor: Successor) -> String {
     format!(
-        "[EXARCH // The ral engine was lost {when} ({}): {cause}. {aftermath}{FRESH_SHELL}]",
-        cause.code()
+        "[EXARCH // The ral engine was lost {when} ({}): {cause}. {aftermath}{}]",
+        cause.code(),
+        successor.words()
     )
 }
 

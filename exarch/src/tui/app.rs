@@ -405,6 +405,11 @@ impl App {
                     span.enter(state);
                 }
             }
+            Transient::ShellSilent(silent) => {
+                if let Some(span) = self.tabs.state_mut(id) {
+                    span.set_silent(silent);
+                }
+            }
             Transient::Token(text) => {
                 if let Some(span) = self.tabs.state_mut(id) {
                     span.note_streamed(text.chars().count());

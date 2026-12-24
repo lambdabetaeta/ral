@@ -115,7 +115,7 @@ fn accept(product: &Product) -> Result<Vec<String>, String> {
             .map_err(|why| format!("could not adopt the guest control wire: {why}"))?;
         transport.attach(Attach::fresh(spec, session));
         transport
-            .await_attached()
+            .await_attached(None)
             .map_err(|why| format!("could not attach the guest root engine: {why}"))?;
 
         let cases = match product.rootfs {
@@ -136,7 +136,7 @@ fn accept(product: &Product) -> Result<Vec<String>, String> {
             .collect::<Vec<_>>();
         failures.extend(
             transport
-                .end()
+                .end(None)
                 .err()
                 .map(|why| format!("end guest session: {why}")),
         );

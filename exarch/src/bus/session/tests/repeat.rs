@@ -223,6 +223,7 @@ fn every_prefix_of_the_recovery_batch_converges() {
         headless: false,
         seed: Some((SeedKind::Continue, CONTINUE.into())),
         resume_on_reset: false,
+        shells: crate::record::recover::Shells::Here,
     };
     let mut outcomes = reconfigured(&dir, &options, root_id);
     lose(&mut outcomes, lost_id, &[below_id], "its account is gone");

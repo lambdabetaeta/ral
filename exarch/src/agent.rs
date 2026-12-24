@@ -74,6 +74,15 @@ pub(crate) enum Loss {
     Uncertified,
 }
 
+/// Why a lost engine has no successor.
+#[derive(Debug)]
+pub(crate) enum Unreplaced {
+    /// A stop came first. The agent keeps the lost engine, and its next exchange tries again.
+    Stopped,
+    /// The agent has ended.
+    Ended(Disconnect),
+}
+
 impl EngineState {
     /// The live engine, or what a caller hears of its end.
     pub(crate) fn live(&self, run_dir: &OwnDir) -> Result<&Engine, String> {
@@ -119,6 +128,11 @@ impl Agent {
     }
     pub fn run_dir(&self) -> &OwnDir {
         self.fleet.launch.run_dir()
+    }
+    /// Name `engine` in the log, if it is one that could outlive this process: certified before
+    /// the agent has it.
+    fn note_engine(&self, engine: &Engine) -> Result<(), crate::record::Unavailable> {
+        (engine.far()).map_or(Ok(()), |far| self.mailbox.engine_made(far))
     }
     pub(crate) fn seam(&self) -> &crate::bus::Emitter {
         self.body.log.seam()

@@ -8,6 +8,7 @@ use crate::bus::{AgentLog, Command, Hand, Read, Rewrite, Then, Unit};
 use crate::failure::ContextFailure;
 use crate::provider::Pick;
 use crate::record::{Authored, Cause, Display, Forensic, LocalTranscript, Transient, Unavailable};
+use ral_core::process::Scope;
 use std::sync::Arc;
 
 /// A committed decision whose resources are applied outside the hand.
@@ -16,12 +17,14 @@ pub(super) enum Decision {
     Close,
 }
 
-/// Take the command or join at the front of a hand; inputs are the caller's.
+/// Take the command or join at the front of a hand; inputs are the caller's. `within` stops a
+/// wait for an engine.
 pub(super) fn take_front(
     hand: &mut Hand<'_>,
     body: &mut Body,
     state: &EngineState,
     fleet: &Arc<Fleet>,
+    within: Option<&Scope>,
 ) -> Result<Option<Decision>, Unavailable> {
     let command = match hand.front() {
         Some(Unit::Command(_, command)) => command,
@@ -93,7 +96,7 @@ pub(super) fn take_front(
             take(hand, &mut body.log, Then::Nothing, tail)?;
         }
         Command::Read(Read::Resources) => {
-            match resources::probe(body, state, fleet, hand.address()) {
+            match resources::probe(body, state, fleet, hand.address(), within) {
                 Ok(card) => {
                     if take(hand, &mut body.log, Then::Nothing, Vec::new())? {
                         body.log.seam().transient(Transient::Resources { card });
@@ -107,7 +110,7 @@ pub(super) fn take_front(
         }
         Command::Read(Read::Hatch { memory, name }) => {
             let (memory, name) = (*memory, name.clone());
-            spawn::human_child(fleet, hand, body, memory, name.as_deref())?;
+            spawn::human_child(fleet, hand, body, memory, name.as_deref(), within)?;
         }
         Command::Rewrite(Rewrite::Clear) => {
             let launch = &fleet.launch;
@@ -124,7 +127,7 @@ pub(super) fn take_front(
                         .fresh(body.log.grants().clone(), hand.address().parent().is_none());
                     launch
                         .location
-                        .make(origin)
+                        .make(origin, within)
                         .map_err(|why| ral_core::error::Error::from(why).plain())
                 });
             match prepared {

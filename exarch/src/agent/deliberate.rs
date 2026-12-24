@@ -14,7 +14,7 @@ use crate::agent::gauge::judge::{Step, judge};
 use crate::agent::nudge::{Rest, ask_for_gists};
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::tools;
-use crate::agent::{Agent, EngineLost, EngineState, Loss};
+use crate::agent::{Agent, EngineLost, EngineState, Loss, Unreplaced};
 use crate::app::now_unix_ms;
 use crate::bus::{Unit, stream::Stream};
 use crate::failure::RecordingFailure;
@@ -56,7 +56,7 @@ impl Agent {
         if self.live_engine().is_none() {
             return self.halted();
         }
-        if let Some(rows) = NonEmpty::collect(self.replace_disconnected_engine()?) {
+        if let Some(rows) = NonEmpty::collect(self.replace_disconnected_engine(exchange)?) {
             self.body.log.extend_turn(rows)?;
         }
         let mut retried = false;
@@ -295,13 +295,13 @@ impl Agent {
             return self.replied(payload).map(ControlFlow::Break);
         }
         self.fire_schedules()?;
-        self.steer()?;
+        self.steer(exchange)?;
         if exchange.is_cancelled() {
             return self.halted().map(ControlFlow::Break);
         }
-        let climbed = self.climbed();
+        let climbed = self.climbed(exchange);
         // After the gauges, whose probes may meet the loss.
-        let mut rows = self.replace_disconnected_engine()?;
+        let mut rows = self.replace_disconnected_engine(exchange)?;
         rows.extend(self.tell(climbed));
         if let Some(rows) = NonEmpty::collect(rows) {
             self.body.log.extend_turn(rows)?;
@@ -309,7 +309,7 @@ impl Agent {
         Ok(ControlFlow::Continue(()))
     }
 
-    fn steer(&mut self) -> Result<(), Fault> {
+    fn steer(&mut self, exchange: &Scope) -> Result<(), Fault> {
         let mut hand = self.mailbox.drain();
         while let Some(unit) = hand.front() {
             if let Unit::Input { .. } = unit {
@@ -321,6 +321,7 @@ impl Agent {
                         &self.state,
                         posts,
                         extra.as_ref(),
+                        Some(exchange),
                         |text, voice, preface| LocalTranscript::Steering {
                             text,
                             voice,
@@ -335,7 +336,9 @@ impl Agent {
                     }
                 }));
             } else {
-                let rewrite = take_front(&mut hand, &mut self.body, &self.state, &self.fleet)?;
+                let within = Some(exchange);
+                let rewrite =
+                    take_front(&mut hand, &mut self.body, &self.state, &self.fleet, within)?;
                 assert!(rewrite.is_none(), "steering lends no rewrites");
             }
         }
@@ -343,16 +346,22 @@ impl Agent {
     }
 
     /// Replace an engine found disconnected at rest: the rows that tell of it,
-    /// none if it stands.
+    /// none if it stands, or if a stop leaves that to the next exchange.
     ///
     /// # Errors
     /// The disconnect cause, where the agent has ended instead.
-    fn replace_disconnected_engine(&mut self) -> Result<Vec<LocalTranscript>, Fault> {
+    fn replace_disconnected_engine(
+        &mut self,
+        exchange: &Scope,
+    ) -> Result<Vec<LocalTranscript>, Fault> {
         let Some(cause) = self.live_engine().and_then(Engine::disconnect_cause) else {
             return Ok(Vec::new());
         };
-        self.replace_engine(cause.clone())?;
-        Ok(EngineLost::told_at_rest(&cause).into())
+        match self.replace_engine(cause.clone(), exchange) {
+            Ok(()) => Ok(EngineLost::told_at_rest(&cause).into()),
+            Err(Unreplaced::Stopped) => Ok(Vec::new()),
+            Err(Unreplaced::Ended(lost)) => Err(lost.into()),
+        }
     }
 
     /// Note each user line; word each model one as a notice.

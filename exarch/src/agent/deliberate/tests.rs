@@ -856,7 +856,7 @@ fn mid_run_loss_answers_the_untouched_suffix_together_with_or_without_replacemen
         let mut launch = crate::agent::TestLaunch::new("system");
         launch.policy.returns = false;
         let (mut session, _scratch) =
-            Agent::wire_for_test(launch, factory.engine().unwrap(), factory.clone());
+            Agent::wire_for_test(launch, factory.engine(None).unwrap(), factory.clone());
         if !replace {
             session.losses = crate::agent::MAX_CONSECUTIVE_LOSSES;
         }
@@ -905,7 +905,7 @@ fn mid_run_loss_answers_the_untouched_suffix_together_with_or_without_replacemen
                 Record::Transcript(Transcript::ToolResult(killed)),
                 Record::Display(Display::Verdict { verdict, .. }),
             ] if killed.id == "killed" && verdict.failed && killed.content.contains("TURN:")
-                && (!replace || killed.content.contains("Partial effects"))),
+                && killed.content.contains("Partial effects")),
             "{killed:?}"
         );
         let suffix = answers.next().unwrap();

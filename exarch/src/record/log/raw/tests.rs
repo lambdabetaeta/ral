@@ -190,6 +190,7 @@ fn every_local_row_reads_back() {
             model: "m".into(),
             context_window: u64::MAX,
         },
+        LocalControl::EngineMade(crate::record::FarEngine::for_test()),
     ]);
     rows(
         displays()
@@ -528,6 +529,7 @@ fn every_decision_reads_back() {
         Decision::Found {
             started: started.clone(),
             resumable: true,
+            place: None,
             system: "s".into(),
         },
         birth(BirthKind::Helper {
@@ -700,7 +702,7 @@ fn a_refused_line_names_the_path_and_the_rule() {
         ),
         (
             control(r#"{"session_started":{}}"#),
-            r#"field "line": tag "local": field "rows": element 0: tag "control": unknown tag "session_started"; expected "job_opened", "job_settled", "posted", "taken", "withdrawn", "scheduled", "unscheduled", "model_changed", "pinned", "window_narrowed""#,
+            r#"field "line": tag "local": field "rows": element 0: tag "control": unknown tag "session_started"; expected "job_opened", "job_settled", "posted", "taken", "withdrawn", "scheduled", "unscheduled", "model_changed", "pinned", "window_narrowed", "engine_made""#,
         ),
         (
             transcript(r#"{"resumed":{}}"#),

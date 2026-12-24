@@ -91,11 +91,60 @@ impl ValidatedTree {
     }
 }
 
+/// What became of the shells that the run had.
+#[cfg_attr(
+    not(unix),
+    allow(dead_code, reason = "no place is reached from Windows")
+)]
+pub(crate) enum Shells {
+    /// They were this machine's, which has not looked.
+    Here,
+    /// They have ended with all that they started.
+    Ended { place: String },
+    /// The place cannot say so, for the reason given.
+    Unsaid { place: String, why: String },
+}
+
+impl Shells {
+    /// What an agent that goes on is told of its new shell.
+    fn told(&self) -> String {
+        let fresh = "Shell bindings, cwd and background workers were not restored.";
+        let scratch = "$EXARCH_SCRATCH is a fresh directory";
+        match self {
+            Self::Here => format!(
+                "{fresh} {scratch} at the same path. Surviving host processes may still run. Old \
+                 descriptors still refer to the retired objects, even after sweeping; reopening \
+                 the path reaches the new directory."
+            ),
+            Self::Ended { place } => format!(
+                "{fresh} {scratch}. The run's old shells at '{place}' have ended, with every \
+                 process that they started."
+            ),
+            Self::Unsaid { .. } => format!(
+                "{fresh} {scratch}. {} Look at what is there before you repeat anything.",
+                self.warning().unwrap_or_default()
+            ),
+        }
+    }
+
+    /// What the user must know of processes that may be left.
+    pub(crate) fn warning(&self) -> Option<String> {
+        let Self::Unsaid { place, why } = self else {
+            return None;
+        };
+        Some(format!(
+            "Nobody can say whether the run's old shells at '{place}' have ended, so what they \
+             started may still run there: {why}."
+        ))
+    }
+}
+
 pub(crate) struct ResumeOptions {
     pub(crate) now: u64,
     pub(crate) headless: bool,
     pub(crate) seed: Option<(SeedKind, String)>,
     pub(crate) resume_on_reset: bool,
+    pub(crate) shells: Shells,
 }
 
 /// What admission read from the file for the planner.
@@ -128,7 +177,7 @@ pub(crate) fn admit(
     if founded != Some(Lineage::Found { resumable: true }) {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "the founding engine was not a resumable local engine with tools",
+            "the run was founded in a machine that ended with it, or without tools",
         ));
     }
     let roots: Vec<_> = replay
@@ -278,8 +327,16 @@ pub(crate) fn plan(
         repair(&mut draft, evidence.remove(&id), id)?;
         fire_due(&mut draft, options.now, id, due)?;
         let reserved = pending.get(&id).copied();
-        if let Some(open) = opening(&draft, id, reserved, options.now)? {
+        if let Some(open) = opening(&draft, id, reserved, options)? {
             let _ = push(&mut draft, Line::Decision(open))?;
+        }
+        // An opening is the agent's to read; no window shows it.
+        if let Some(text) = options.shells.warning()
+            && parent_of(&draft.replay, id).is_none()
+        {
+            let told = LocalRow::Authored(Presentation::from(Forensic::SystemNote { text }).into());
+            let rows = NonEmpty::one(told);
+            let _ = push(&mut draft, Line::Local { agent: id, rows })?;
         }
         configure(&mut draft, id, selected, system)?;
     }
@@ -541,8 +598,9 @@ fn opening(
     draft: &Draft,
     id: AgentId,
     reserved: Option<PostId>,
-    now: u64,
+    options: &ResumeOptions,
 ) -> io::Result<Option<Decision>> {
+    let now = options.now;
     let replay = &draft.replay;
     let state = replay.control(id);
     let mail = state.mail();
@@ -581,9 +639,10 @@ fn opening(
             .collect(),
     );
     let note = format!(
-        "Resumed at {}; last active at {}.\nShell bindings, cwd and background workers were not restored. $EXARCH_SCRATCH is a fresh directory at the same path. Surviving host processes may still run. Old descriptors still refer to the retired objects, even after sweeping; reopening the path reaches the new directory.",
+        "Resumed at {}; last active at {}.\n{}",
         timestamp(now),
         timestamp(replay.head(id).last_activity),
+        options.shells.told(),
     );
     // Names, labels and keys are a model's words, so they are passed on too.
     let pins = shown(state.pins().keys().cloned().collect());

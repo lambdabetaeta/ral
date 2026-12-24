@@ -5,16 +5,19 @@ use crate::agent::fleet::Recipe;
 use crate::agent::location::Location;
 use crate::agent::{
     Agent, ENGINE_ENDED, EngineLost, EngineState, Loss, MAX_CONSECUTIVE_LOSSES, RebindMode,
-    RebindOutcome, gauge,
+    RebindOutcome, Unreplaced, gauge,
 };
 use crate::bus::panic_msg;
+use crate::failure::LocationError;
 use crate::record::{Cause, Forensic, NonEmpty, Presentation, Unavailable};
 use ral_core::authority::policy::GrantStack;
 use ral_core::carrier::Disconnect;
 use ral_core::error::Error;
 use ral_core::path::{CwdPath, EnginePath};
+use ral_core::process::Scope;
 use ral_core::protocol::Origin;
 use ral_core::sync::LockExt;
+use std::fmt::Write as _;
 use std::mem;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
@@ -63,24 +66,34 @@ impl Agent {
         });
     }
 
-    /// End the engine `displaced` holds, if any: its end's line, recorded, if
-    /// that could not be certified.
-    fn retire(&mut self, displaced: EngineState) -> Option<String> {
-        let EngineState::Live { engine } = displaced else {
-            return None;
-        };
-        let why = engine.end().err()?;
-        let failure = format!(
+    /// End the engine `displaced` holds, if any.
+    fn retire(&mut self, displaced: EngineState) {
+        if let EngineState::Live { engine } = displaced
+            && let Err(why) = engine.end(self.address().home())
+        {
+            let _ = self.uncertified(&why);
+        }
+    }
+
+    /// Record that an engine's end could not be certified, and say so.
+    fn uncertified(&mut self, why: &LocationError) -> String {
+        let mut failure = format!(
             "agent '{}' ended without certified engine teardown: {why}",
             self.address().name()
         );
+        if let Some(place) = self.fleet.launch.location.place() {
+            let _ = write!(
+                failure,
+                ". `exarch --at {place} --resume` goes on in a fresh shell, once the place answers"
+            );
+        }
         if self.address().is_live() {
             self.seam().emit_or_end(Forensic::TeardownFailed {
                 failure: failure.clone(),
             });
         }
         self.body.failures.push(failure.clone());
-        Some(failure)
+        failure
     }
 
     /// Fence and sync (S7) before dismissing helpers or retiring the engine.
@@ -93,18 +106,31 @@ impl Agent {
     }
 
     /// Install `fresh` at the fenced generation once the live engine's end is
-    /// certified; else end the agent with `loss`, `fresh` dropped unused.
-    fn swap_engine(&mut self, fresh: Engine, generation: u64, loss: Loss) -> Result<(), String> {
-        let outgoing @ EngineState::Live { .. } =
-            mem::replace(&mut self.state, EngineState::Lost(loss))
-        else {
+    /// certified; else drop it unused, and end the agent with `loss`, unless `within`
+    /// was cancelled: the live engine then stays.
+    fn swap_engine(
+        &mut self,
+        fresh: Engine,
+        generation: u64,
+        loss: Loss,
+        within: &Scope,
+    ) -> Result<(), String> {
+        let outgoing = mem::replace(&mut self.state, EngineState::Lost(loss));
+        let EngineState::Live { engine } = outgoing else {
             return Err(ENGINE_ENDED.into());
         };
-        if let Some(failure) = self.retire(outgoing) {
+        if let Err(why) = engine.end(within) {
+            if within.is_cancelled() {
+                self.state = EngineState::Live { engine };
+                return Err(format!("stopped before the old shell had ended: {why}"));
+            }
+            let failure = self.uncertified(&why);
             self.record_disconnect();
             return Err(failure);
         }
-        self.seam().admit().map_err(|why| why.to_string())?;
+        self.note_engine(&fresh)
+            .and_then(|()| self.seam().admit())
+            .map_err(|why| why.to_string())?;
         fresh.install(self.address(), generation);
         self.body.gauges.reset_engine_local();
         self.state = EngineState::Live { engine: fresh };
@@ -120,28 +146,38 @@ impl Agent {
     /// schedules stand.
     ///
     /// # Errors
-    /// The disconnect cause, where the agent has ended instead.
-    pub(crate) fn replace_engine(&mut self, cause: Disconnect) -> Result<(), Disconnect> {
+    /// Why it has not been replaced.
+    pub(crate) fn replace_engine(
+        &mut self,
+        cause: Disconnect,
+        exchange: &Scope,
+    ) -> Result<(), Unreplaced> {
         let EngineState::Live { .. } = self.state else {
-            return Err(cause);
+            return Err(Unreplaced::Ended(cause));
         };
-        let Some((fresh, generation)) = self.successor(&cause) else {
-            self.lose(Loss::Disconnected(cause.clone()));
-            return Err(cause);
+        let replaced = match self.successor(&cause, exchange) {
+            Some((fresh, generation)) => {
+                let loss = Loss::Disconnected(cause.clone());
+                self.swap_engine(fresh, generation, loss, exchange).is_ok()
+            }
+            None => false,
         };
-        if self
-            .swap_engine(fresh, generation, Loss::Disconnected(cause.clone()))
-            .is_err()
-        {
-            return Err(cause);
+        if replaced {
+            self.losses += 1;
+            return Ok(());
         }
-        self.losses += 1;
-        Ok(())
+        if let EngineState::Live { .. } = self.state {
+            if exchange.is_cancelled() {
+                return Err(Unreplaced::Stopped);
+            }
+            self.lose(Loss::Disconnected(cause.clone()));
+        }
+        Err(Unreplaced::Ended(cause))
     }
 
     /// A booted successor to an engine disconnected by `cause`, its replacement
     /// recorded first; `None` where the agent must end instead.
-    fn successor(&self, cause: &Disconnect) -> Option<(Engine, u64)> {
+    fn successor(&self, cause: &Disconnect, exchange: &Scope) -> Option<(Engine, u64)> {
         if self.losses >= MAX_CONSECUTIVE_LOSSES {
             return None;
         }
@@ -158,7 +194,7 @@ impl Agent {
                 .into(),
             )
             .ok()??;
-        match self.fleet.launch.location.make(origin) {
+        match self.fleet.launch.location.make(origin, Some(exchange)) {
             Ok(fresh) => Some((fresh, generation)),
             Err(unbooted) => {
                 self.note_error(&format!(
@@ -199,7 +235,7 @@ impl Agent {
             return self.ended();
         };
         if mode == RebindMode::SpareBusy {
-            let workers = match engine.read(|t| t.workers()) {
+            let workers = match engine.read(None, |t| t.workers()) {
                 Ok(workers) => workers,
                 Err(lost) => {
                     return RebindOutcome::Failed(format!(
@@ -242,10 +278,10 @@ impl Agent {
             template: template.map_or(launched, Arc::from),
             engine: session,
         };
-        let fresh = match launch
-            .location
-            .make(recipe.fresh(self.body.log.grants().clone(), self.owns_console()))
-        {
+        let fresh = match launch.location.make(
+            recipe.fresh(self.body.log.grants().clone(), self.owns_console()),
+            None,
+        ) {
             Ok(fresh) => fresh,
             Err(unbooted) => {
                 return RebindOutcome::Failed(format!(
@@ -254,7 +290,7 @@ impl Agent {
                 ));
             }
         };
-        let system = match launch.prompt_for(&recipe.template, &fresh, self.address().who()) {
+        let system = match launch.prompt_for(&recipe.template, &fresh, self.address().who(), None) {
             Ok(system) => system,
             Err(lost) => {
                 return RebindOutcome::Failed(format!(
@@ -276,8 +312,9 @@ impl Agent {
             self.end_after_work(Cause::Ended);
             return self.ended();
         }
+        let home = self.address().home().clone();
         if self
-            .swap_engine(fresh, generation, Loss::Uncertified)
+            .swap_engine(fresh, generation, Loss::Uncertified, &home)
             .is_err()
         {
             self.end_after_work(Cause::Ended);
@@ -293,7 +330,8 @@ impl Agent {
         generation: u64,
     ) -> Result<(), String> {
         self.join_helpers();
-        self.swap_engine(fresh, generation, Loss::Uncertified)?;
+        let home = self.address().home().clone();
+        self.swap_engine(fresh, generation, Loss::Uncertified, &home)?;
         self.body.schedules.clear();
         self.body.gauges = gauge::Gauges::default();
         self.body.nudges = self.body.nudges.reborn();

@@ -52,7 +52,7 @@ fn wire_preflight_refuses_before_attaching_and_leaves_the_prefix_alone() {
     let factory = FakeFactory::new(Guest::Closes);
     let launch = LaunchEngine::Wire(Box::new(WireLaunch {
         furnish: false,
-        first: factory.engine().unwrap(),
+        first: factory.engine(None).unwrap(),
         factory: factory.clone(),
         spec,
         session,
@@ -66,9 +66,9 @@ fn wire_preflight_refuses_before_attaching_and_leaves_the_prefix_alone() {
         &options(),
     )
     .err()
-    .expect("resume needs an in-process engine");
+    .expect("the run's shells were in this process");
     assert!(
-        refused.to_string().contains("in-process launch"),
+        refused.to_string().contains("where the run's shells were"),
         "{refused}"
     );
     assert_eq!(factory.dialled(), 1);

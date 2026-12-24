@@ -24,7 +24,8 @@ use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::Ungoverned;
 use ral_core::own::OwnDir;
 use ral_core::path::{FarPath, RealPath, XdgKind, shown, spelled, walk_dir};
-use ral_core::protocol::channel::WireStream;
+use ral_core::process::Scope;
+use ral_core::protocol::channel::{Liveness, WireStream};
 use ral_core::protocol::{EngineSpec, FreshSession};
 use ral_core::sync::LockExt;
 use vm_manager::{
@@ -294,7 +295,7 @@ struct GuestReaper {
 }
 
 impl Reaper for GuestReaper {
-    fn reap(&self) -> Result<(), LocationError> {
+    fn reap(&self, _within: Option<&Scope>) -> Result<(), LocationError> {
         let raw = self
             .machine
             .lock_ignore_poison()
@@ -331,7 +332,7 @@ fn init_read_error(err: ReadError) -> LocationError {
 }
 
 impl Factory for MachineFactory {
-    fn engine(&self) -> Result<Dialled, LocationError> {
+    fn engine(&self, _within: Option<&Scope>) -> Result<Dialled, LocationError> {
         let raw = self
             .machine
             .lock_ignore_poison()
@@ -340,6 +341,7 @@ impl Factory for MachineFactory {
         let (stream, serial) = read_prologue(WireStream::from(raw))?;
         Ok(Dialled {
             stream,
+            liveness: Liveness::default(),
             reaper: self.reaper(serial),
         })
     }
@@ -445,6 +447,7 @@ impl Guest {
         let launch_engine = LaunchEngine::far(
             Dialled {
                 stream: control,
+                liveness: Liveness::default(),
                 reaper: factory.reaper(first_serial),
             },
             Arc::clone(&factory) as Arc<dyn Factory>,
@@ -710,7 +713,9 @@ mod tests {
         let factory = MachineFactory::new(Box::new(machine.clone()));
         let weak_factory = Arc::downgrade(&factory);
         let scratch = Scratch::for_test(EXARCH, "vm-host").expect("engine scratch");
-        let first = factory.engine().expect("fake machine dials first engine");
+        let first = factory
+            .engine(None)
+            .expect("fake machine dials first engine");
         let guest = machine.guest_ends.lock_ignore_poison().pop();
         let guest = guest.expect("first dial stored guest end");
         let mut child = crate::test_helper::spawn_engine_on(&guest);
@@ -798,7 +803,7 @@ mod tests {
     fn a_dialled_stream_is_past_its_prologue_and_its_deadline() {
         let machine = FakeMachine::default();
         let factory = MachineFactory::new(Box::new(machine.clone()));
-        let mut host = factory.engine().expect("the fake machine dials").stream;
+        let mut host = factory.engine(None).expect("the fake machine dials").stream;
         assert_eq!(host.read_timeout().expect("query read timeout"), None);
         let guest = machine.guest_ends.lock_ignore_poison().pop();
         guest.unwrap().write_all(b"ack").expect("the guest writes");

@@ -315,7 +315,7 @@ impl Ground {
 
     /// Clear the scratch as soon as no keeper of the run is here, and not at all if that takes
     /// longer than `patience`. The marks stay.
-    pub(crate) fn clear(&self, patience: Duration) {
+    pub(crate) fn clear(self, patience: Duration) {
         let deadline = Instant::now() + patience;
         loop {
             let Ok(namespace) = lock_namespace(&self.root) else {
@@ -323,6 +323,8 @@ impl Ground {
             };
             if self.lock.try_lock().is_ok() {
                 let _ = self.dir.remove(BINDING);
+                // Before the namespace, so that nobody who enters meets it.
+                drop(self);
                 return;
             }
             drop(namespace);

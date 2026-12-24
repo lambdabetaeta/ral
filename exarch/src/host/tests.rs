@@ -187,7 +187,8 @@ fn a_retained_port_does_not_retain_the_factory_after_end() {
     let mut launch = crate::agent::TestLaunch::new("system");
     launch.policy.returns = false;
     launch.policy.fuel = 0;
-    let (root, _scratch) = Agent::wire_for_test(launch, factory.engine().unwrap(), factory.clone());
+    let (root, _scratch) =
+        Agent::wire_for_test(launch, factory.engine(None).unwrap(), factory.clone());
     let weak_factory = Arc::downgrade(&factory);
     drop(factory);
     let host = testkit::host(root);

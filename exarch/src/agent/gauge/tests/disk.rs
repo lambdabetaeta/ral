@@ -9,7 +9,7 @@ const MIB: usize = 1024 * 1024;
 
 fn warned(session: &mut Agent) -> bool {
     session
-        .disk_warning()
+        .disk_warning(&ral_core::process::SessionScope::default())
         .expect("an identity engine never disconnects")
         .is_some()
 }
@@ -55,7 +55,7 @@ fn the_disk_walk_is_throttled_to_its_interval() {
 fn scratch_bytes_count_toward_the_disk_total() {
     let mut session = under_ceiling();
     let log_bytes = ral_core::path::tree::bytes(session.run_dir().path());
-    let (scratch, _) = scratch_bytes(session.engine())
+    let (scratch, _) = scratch_bytes(session.engine(), None)
         .expect("an identity engine never disconnects")
         .expect("a test trunk names its scratch");
     std::fs::write(

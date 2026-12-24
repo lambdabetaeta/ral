@@ -13,6 +13,7 @@ fn probe_rows(session: &Agent) -> Vec<ProbeRow> {
         session.engine(),
         &session.fleet,
         session.mailbox.address(),
+        None,
     )
     .expect("an identity engine never disconnects")
 }
@@ -77,7 +78,7 @@ fn resource_rows_survey_the_agents_accumulators() {
         "cancel $h_stop; let h_seven = spawn \"seven\" { return 7 }",
     );
     let reached = || {
-        let rows = session.engine().read(|t| t.workers()).unwrap();
+        let rows = session.engine().read(None, |t| t.workers()).unwrap();
         let any = |state: fn(&WorkerState) -> bool| rows.iter().any(|w| state(&w.state));
         (any(|state| matches!(state, WorkerState::Running))
             && any(|state| matches!(state, WorkerState::Stopping))

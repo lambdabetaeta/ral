@@ -171,6 +171,7 @@ fn drain_observes_the_queued_second_resumed_root_before_idle_and_settlement() {
         headless: false,
         seed: None,
         resume_on_reset: false,
+        shells: crate::record::recover::Shells::Here,
     };
     let admitted = crate::admit_resume(&mut tree, &options).unwrap();
     let scratch = Arc::new(crate::app::Scratch::resumed(crate::app::EXARCH, &run, lock).unwrap());

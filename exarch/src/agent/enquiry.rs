@@ -16,6 +16,7 @@ use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{ProtocolData, ProtocolFailure, Reason};
+use ral_core::process::Scope;
 use std::{collections::HashSet, sync::Arc};
 
 /// Handles enquiries and renders surface events for one shell run.
@@ -23,17 +24,24 @@ pub(crate) struct Dispatch<'a> {
     pub(crate) body: &'a mut Body,
     pub(crate) owner: &'a AgentMailbox,
     pub(crate) fleet: &'a Arc<Fleet>,
+    exchange: &'a Scope,
     acts: Vec<(EnquiryAction, Option<String>, Option<AgentId>)>,
     surface: SurfaceApplier,
 }
 
 impl<'a> Dispatch<'a> {
-    pub(crate) fn new(body: &'a mut Body, owner: &'a AgentMailbox, fleet: &'a Arc<Fleet>) -> Self {
+    pub(crate) fn new(
+        body: &'a mut Body,
+        owner: &'a AgentMailbox,
+        fleet: &'a Arc<Fleet>,
+        exchange: &'a Scope,
+    ) -> Self {
         let surface = SurfaceApplier::new(body.log.seam().clone());
         Self {
             body,
             owner,
             fleet,
+            exchange,
             acts: Vec::new(),
             surface,
         }

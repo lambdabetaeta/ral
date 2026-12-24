@@ -5,12 +5,12 @@
 #![cfg(unix)]
 
 use exarch::test_helper;
-use ral_core::carrier::{Transport, WireTransport};
+use ral_core::carrier::{Disconnect, DispatchLoss, Transport, WireTransport};
 use ral_core::environ::EnvVars;
-use ral_core::fact::ExitCode as _;
+use ral_core::fact::{ConnectionClosed, ConnectionFailure, ExitCode as _};
 use ral_core::path::EnginePath;
 use ral_core::protocol::channel::Liveness;
-use ral_core::protocol::{Attach, DispatchId, EngineSpec, Event, FreshSession, Ran, Report, Run};
+use ral_core::protocol::{Attach, DispatchId, EngineSpec, FreshSession, Ran, Report, Run};
 use ral_core::source::SourceOrigin;
 use std::time::{Duration, Instant};
 
@@ -37,13 +37,17 @@ fn attached(liveness: Liveness) -> (WireTransport, EngineChild, tempfile::TempDi
     };
     let spec = EngineSpec::new(exarch::ENGINE_DEFINITIONS[0].tag);
     transport.attach(Attach::fresh(spec, session));
-    transport.await_attached().unwrap();
+    transport.await_attached(None).unwrap();
     (transport, child, dir)
 }
 
-fn dispatch(transport: &WireTransport, id: DispatchId, source: &str) {
+fn dispatch(
+    transport: &WireTransport,
+    id: DispatchId,
+    source: &str,
+) -> Result<Report, DispatchLoss> {
     let run = Run::captured(source, SourceOrigin::named("<test>"));
-    transport.dispatch(id, run, &mut (), None).unwrap();
+    transport.dispatch(id, run, &mut (), None)
 }
 
 /// Nothing but the engine's answers to the host's pings crosses the protocol
@@ -54,6 +58,7 @@ fn an_idle_session_stays_alive_on_the_heartbeat_alone() {
     let (transport, _child, _dir) = attached(Liveness {
         interval: Duration::from_millis(25),
         deadline,
+        patience: Duration::from_secs(25),
     });
     std::thread::sleep(deadline + deadline / 2);
     assert!(transport.disconnect_cause().is_none());
@@ -67,13 +72,7 @@ fn a_cancel_that_overtakes_its_dispatch_still_stops_the_run() {
     let id = DispatchId(7);
     transport.control().cancel(id);
     let started = Instant::now();
-    dispatch(&transport, id, "/bin/sleep 30");
-    let report = loop {
-        let (of, event) = transport.events().recv().expect("the engine answers");
-        if let (Event::Report(report), true) = (event, of == id) {
-            break report;
-        }
-    };
+    let report = dispatch(&transport, id, "/bin/sleep 30").expect("the engine answers");
     assert!(started.elapsed() < Duration::from_secs(10), "it slept");
     let Report::Ran(Ran { ending, .. }) = report else {
         panic!("the run must reach evaluation, got {report:?}");
@@ -86,15 +85,17 @@ fn a_cancel_that_overtakes_its_dispatch_still_stops_the_run() {
 #[test]
 fn a_dead_peer_fails_the_in_flight_run_as_cancelled() {
     let (transport, mut child, dir) = attached(Liveness::default());
-    dispatch(
-        &transport,
-        DispatchId(1),
-        "echo up > started; /bin/sleep 30",
-    );
     let within = Duration::from_secs(20);
-    let started = || dir.path().join("started").exists().then_some(());
-    ral_core::test_helper::eventually(within, started).expect("the run starts");
-    drop(transport);
+    std::thread::scope(|threads| {
+        let source = "echo up > started; /bin/sleep 30";
+        let run = threads.spawn(|| dispatch(&transport, DispatchId(1), source));
+        let started = || dir.path().join("started").exists().then_some(());
+        ral_core::test_helper::eventually(within, started).expect("the run starts");
+        transport.disconnect(Disconnect::Lost(ConnectionFailure::Closed(
+            ConnectionClosed::TransportDropped,
+        )));
+        assert!(run.join().unwrap().is_err());
+    });
     let exited = || child.0.try_wait().unwrap();
     ral_core::test_helper::eventually(within, exited).expect("the engine exits");
 }

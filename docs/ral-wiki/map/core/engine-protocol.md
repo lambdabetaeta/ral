@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 84f0dde88
+generated_at_commit: a69ebf6f9
 generated_at_date: 2026-12-24
 covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/src/protocol/, core/src/carrier.rs, core/src/carrier/, core/src/shell/run/report.rs]
 ---
@@ -18,16 +18,17 @@ covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/
 - `protocol.rs` — `Frame` and its payloads, including `Attach::{new, fresh}`, `EngineSpec::definition`, `Origin::{Fresh, Child}`, `FreshSession { cwd, ceiling, recorded, env, host_config, console }`, `Run`, `Event`, `Control` and `Report`. `RecordedGrants::seal` consumes a `GrantStack`; `PROTOCOL_VERSION` is checked at attach ([[invariants/boot-media-skew-fails-packaging|boot-media-skew-fails-packaging]]).
 - `protocol/probe.rs` — probe records, including `Grants::of` (written layers, `gpu_unheld`, `exec_spawn_only`), `fact::{WorkerRow, WorkerState}` and `process::domain::RetainedCgroupRow`. The vocabulary is `fact::Probe`; a path in a probe is the engine's own spelling, a `String`.
 - `protocol/frame.rs` — length-prefixed `Datum` frames: `encode`, `put`, `read_frame`, and `MAX_FRAME_LEN` (256 MiB). A frame that is refused is reported by its typed `FrameFailure` alone, which names the place of the fault: a frame carries environments and program text, so its body is never written to disk.
-- `protocol/channel.rs` — `WireStream` (the one way to read a wire: a shutdown through any clone ends the read), `WireChannel`, `write_or_disconnect`, `Liveness`, and `HOST_SILENCE_DEADLINE` (six ping intervals) ([[invariants/silence-is-counted-in-probes|silence-is-counted-in-probes]]).
+- `protocol/channel.rs` — `WireStream` (the one way to read a wire: a shutdown through any clone ends the read), `WireChannel`, whose `read_frame_at` tells of every silent wait, and `Liveness` ([[invariants/silence-is-counted-in-probes|silence-is-counted-in-probes]]).
 - `Ending` (`fact/ending.rs`, [[design/endings|endings]]) encodes through `Datum` as a variant labelled by its tag, so a Unit outcome is `{"variant":{"label":"ok","payload":null}}`.
 - Every open payload is first-order: [[invariants/protocol-payloads-are-first-order|protocol-payloads-are-first-order]].
 
 ## Carriers
 
-- `carrier.rs` — `Transport` exposes the `ClientEndpoint`, `disconnect_cause`, and typed probes including `recorded_grants`. `ClientEndpoint` holds `ControlSender`, `EventReceiver`, the `FirstFailure<Disconnect>` latch, and a deferred sink. `ProbeError::{Rejected, Disconnected}` distinguishes refusal from loss; `dispatch_to_report` borrows `&mut dyn Host` for surface and enquiry callbacks and yields `DispatchLoss::{NotSent, InFlight}` if no report arrives. See `forbid_reentry` ([[invariants/a-desk-never-reenters-its-transport|transport re-entry]]).
+- `carrier.rs` — `Transport` exposes the `ClientEndpoint`, `disconnect_cause`, and typed probes including `recorded_grants`. `ClientEndpoint` holds `ControlSender`, the `FirstFailure<Disconnect>` latch, and a deferred sink. `ProbeError::{Rejected, Unanswered}` distinguishes refusal from no answer, and `Unanswered::{Disconnected, GivenUp}` an ended connection from an ended wait; `dispatch_to_report` borrows `&mut dyn Host` for surface and enquiry callbacks and yields `DispatchLoss::{NotSent, InFlight}` if no report arrives. `Stoppable` is a transport whose every wait one scope stops. See `forbid_reentry` ([[invariants/a-desk-never-reenters-its-transport|transport re-entry]]).
 - `Disconnect` (`carrier.rs`) is `Refused(WireError)` or `Lost(ConnectionFailure)`; `ConnectionFailure::{Closed, Silent, Faulted}` lives in `fact/error/protocol.rs`.
-- `carrier/identity.rs` — `IdentityTransport`, an in-process `Engine` behind a session lock; `IdentityEnquiries<'a>` adapts the borrowed `Host` to the engine's `EnquiryHandler`.
-- `carrier/wire/front.rs` — `WireTransport::{adopt, attach, await_attached, end}`, with a reader and a heartbeat thread.
+- `carrier/identity.rs` — `IdentityTransport`, an in-process `Engine` behind a session lock; `IdentityHost<'a>` adapts the borrowed `Host` to the engine's `EnquiryHandler`.
+- `carrier/wire/front.rs` — `WireTransport::{adopt, attach, await_attached, end, watch_silence}`.
+- `carrier/wire/line.rs` — `Line`, the state that the reader, the writer and every wait share: `heard`, `deliver`, `write_to`, `wait`, `ask`. A `Request` dropped before its last event is given up.
 - `carrier/wire/serve.rs` — `run_engine` adopts `ENGINE_FD` and calls `engine_session`; `WireEnquiries` is borrowed by one run and waits for an `Answer` or cancellation. `SETTLE_TIMEOUT` bounds teardown.
 - `carrier/testkit.rs` (`cfg(test)`) — test engine definitions and attach fixtures. `IdentityTransport::inspect` and `test_access` (feature `test-util`) expose engine state to tests ([[decisions/260909_pub-crate-by-default|pub-crate-by-default]]).
 

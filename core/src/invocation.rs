@@ -6,6 +6,17 @@ use crate::site::{Silent, site};
 use crate::{Invocation, Role, authority, classify, io::terminal, uutils};
 use std::ffi::OsString;
 
+/// The engine of a front end in this process tree, or of a guest's host.
+#[cfg(unix)]
+fn run_engine(definitions: &'static [crate::engine::EngineDefinition]) -> ! {
+    let patience = std::time::Duration::from_secs(30);
+    crate::carrier::run_engine(
+        definitions,
+        &authority::policy::GrantStack::default(),
+        patience,
+    )
+}
+
 /// Serve `role`, returning its exit code or leaving normal startup to the caller.
 #[cfg_attr(
     not(unix),
@@ -24,7 +35,7 @@ pub fn serve(
         #[cfg(unix)]
         Invocation::Engine => {
             authority::sandbox::boot();
-            crate::carrier::run_engine(definitions, &authority::policy::GrantStack::default())
+            run_engine(definitions)
         }
         #[cfg(seccomp)]
         Invocation::GuestEngine(args) => {
@@ -33,7 +44,7 @@ pub fn serve(
                 terminal::cmd_error("ral", &error);
                 return Some(126);
             }
-            crate::carrier::run_engine(definitions, &authority::policy::GrantStack::default())
+            run_engine(definitions)
         }
         Invocation::BundledTool(args) => {
             authority::sandbox::pin();

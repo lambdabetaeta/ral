@@ -7,7 +7,7 @@ use super::queue::{grouped, joined};
 use super::{Admission, AgentAddress, AgentMailbox, Answers, Command, Extra, Gate, Refused};
 use crate::card::Card;
 use crate::record::{
-    Authored, JobId, LocalControl, LocalPost, LocalRow, LocalSender, NonEmpty, PostId,
+    Authored, FarEngine, JobId, LocalControl, LocalPost, LocalRow, LocalSender, NonEmpty, PostId,
     Presentation, Schedule, ScheduleOrigin, Sender, Unavailable,
 };
 use ral_core::shell::runtime::DoneEvent;
@@ -278,6 +278,16 @@ impl AgentMailbox {
         }
         drop(guard);
         Ok(attempt)
+    }
+
+    /// Certify that the agent's shell is now `engine`.
+    pub(crate) fn engine_made(&self, engine: FarEngine) -> Result<(), Unavailable> {
+        let mut guard = self.run().lock()?;
+        let _ = guard.desk(self.id())?;
+        let made = line(LocalControl::EngineMade(engine), Vec::new());
+        let commit = guard.local(self.id(), made, None, None)?;
+        drop(guard);
+        self.run().certify(commit.number())
     }
 
     /// Record the provider's smaller window for `model`, where it is smaller.

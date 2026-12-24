@@ -623,6 +623,7 @@ fn with_surface_feed<T>(observe: impl FnOnce(Emitter, &FleetBus) -> T) -> T {
     let founding = Decision::Found {
         started,
         resumable: false,
+        place: None,
         system: String::new(),
     };
     let (run, _) = Run::found(&dir, &root, publisher, founding).unwrap();

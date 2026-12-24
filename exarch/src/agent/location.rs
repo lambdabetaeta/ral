@@ -5,13 +5,13 @@ use crate::agent::{Dialled, EngineLost, Factory};
 use crate::app::Scratch;
 use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure};
 use crate::shell_eval::builtins;
-use ral_core::carrier::{Disconnect, IdentityTransport, WireTransport};
+use ral_core::carrier::{Disconnect, IdentityTransport, Unanswered, WireTransport};
 use ral_core::engine::EngineDefinition;
 use ral_core::error::Error;
 use ral_core::fact::{
     ConnectionClosed, ConnectionFailure, ConnectionOperation, ProtocolFailure, Reason,
 };
-use ral_core::protocol::channel::Liveness;
+use ral_core::process::Scope;
 use ral_core::protocol::{Attach, EngineSpec, Origin};
 use std::sync::Arc;
 
@@ -50,22 +50,27 @@ impl From<Unbooted> for Error {
     fn from(unbooted: Unbooted) -> Self {
         match unbooted {
             Unbooted::Unmade(error) => error,
-            Unbooted::Disconnected { step, lost } => failure(step, &lost),
+            Unbooted::Disconnected { step, lost } => failure(step, Unanswered::Disconnected(lost)),
         }
     }
 }
 
 /// Adopt and attach a dialled engine.
 pub(crate) fn attach(
-    Dialled { stream, reaper }: Dialled,
+    Dialled {
+        stream,
+        liveness,
+        reaper,
+    }: Dialled,
     request: Attach,
+    within: Option<&Scope>,
 ) -> Result<Engine, Unbooted> {
     let step = match request.origin {
         Origin::Fresh(_) => EngineStep::Starting,
         Origin::Child(_) => EngineStep::Attach,
     };
     let disconnected = |lost| Unbooted::Disconnected { step, lost };
-    let transport = WireTransport::adopt(stream, Liveness::default()).map_err(|e| {
+    let transport = WireTransport::adopt(stream, liveness).map_err(|e| {
         disconnected(Disconnect::Lost(ConnectionFailure::Closed(
             ConnectionClosed::Io {
                 operation: ConnectionOperation::Adopt,
@@ -74,7 +79,7 @@ pub(crate) fn attach(
         )))
     })?;
     transport.attach(request);
-    transport.await_attached().map_err(disconnected)?;
+    (transport.await_attached(within)).map_err(|why| disconnected(why.into_disconnect()))?;
     Ok(Engine::Wire {
         transport: Box::new(transport),
         reaper,
@@ -107,8 +112,8 @@ impl Location {
         })
     }
 
-    /// Make `origin`'s engine here.
-    pub(crate) fn make(&self, origin: Origin) -> Result<Engine, Unbooted> {
+    /// Make `origin`'s engine here, unless `within` stops a wait for it.
+    pub(crate) fn make(&self, origin: Origin, within: Option<&Scope>) -> Result<Engine, Unbooted> {
         match self {
             Self::Identity {
                 runtime,
@@ -122,7 +127,7 @@ impl Location {
                     Origin::Fresh(_) => EngineStep::Starting,
                     Origin::Child(_) => EngineStep::Factory,
                 };
-                let dialled = factory.engine().map_err(|cause| {
+                let dialled = factory.engine(within).map_err(|cause| {
                     Unbooted::Unmade(Error::new(Reason::host(&ExarchFailure::Engine(
                         EngineFailure::Helper {
                             step,
@@ -136,8 +141,17 @@ impl Location {
                         engine: spec.clone(),
                         origin,
                     },
+                    within,
                 )
             }
+        }
+    }
+
+    /// The place where its engines are, if that outlasts the run.
+    pub(crate) fn place(&self) -> Option<&str> {
+        match self {
+            Self::Identity { .. } => None,
+            Self::Wire { factory, .. } => factory.place(),
         }
     }
 

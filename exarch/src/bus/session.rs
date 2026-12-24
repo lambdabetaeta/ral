@@ -108,6 +108,7 @@ impl AgentLog {
             Decision::Found {
                 started: started.clone(),
                 resumable: true,
+                place: None,
                 system: String::new(),
             },
         )?;

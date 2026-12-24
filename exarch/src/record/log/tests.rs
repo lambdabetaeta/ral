@@ -304,6 +304,7 @@ fn found_in(dir: &OwnDir) {
             },
             system: String::new(),
             resumable: true,
+            place: None,
         }))
         .unwrap();
     drop(draft.publish().unwrap());
@@ -317,6 +318,7 @@ fn planned(dir: &OwnDir) -> Recovery {
         headless: false,
         seed: Some((SeedKind::Prompt, "go on".into())),
         resume_on_reset: true,
+        shells: crate::record::recover::Shells::Here,
     };
     let admitted = admit(&mut tree, &options, |_, _| Ok(())).unwrap();
     let ready = Outcome::Ready {
@@ -448,6 +450,7 @@ impl Seeded {
         let _ = push(Line::Decision(Decision::Found {
             started: born(),
             resumable: true,
+            place: None,
             system: "system".into(),
         }));
         for (child, parent) in [(CHILD, ROOT), (GRAND, CHILD)] {
@@ -627,6 +630,7 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
             Decision::Found {
                 started: born(),
                 resumable: true,
+                place: None,
                 system: "system".into(),
             },
             "only line 1",
@@ -1066,6 +1070,7 @@ fn an_agent_was_last_active_at_its_latest_input_job_reply_or_dispatch() {
     let found = Line::Decision(Decision::Found {
         started: born(),
         resumable: true,
+        place: None,
         system: "system".into(),
     });
     let lines = [

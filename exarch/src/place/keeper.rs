@@ -1,9 +1,10 @@
 //! The far end of a place's link: one process beside each engine. It starts the engine, carries
 //! the link's bytes, unread, and leaves no descendant of the engine behind.
 
-use super::Token;
-use super::words::{Greeting, Here, Left, Verdict, spoken};
+use super::LIVENESS;
+use super::words::{Greeting, Mark, Verdict, spoken};
 use crate::app::Ground;
+use crate::record::{Here, Token};
 use crate::shell_eval::builtins::ENGINE_TAG;
 use crate::site::{Silent, site};
 use guest_abi::layout::ENGINE_FD;
@@ -107,7 +108,7 @@ fn linger() {
 
 /// `exarch place engine`: the engine that a keeper starts, beneath this machine's own ceiling.
 pub(crate) fn engine(restrict: &[PathBuf], scratch: &str) -> Result<(), String> {
-    ral_core::carrier::run_engine(&ENGINE, &house(restrict, scratch)?)
+    ral_core::carrier::run_engine(&ENGINE, &house(restrict, scratch)?, LIVENESS.deadline)
 }
 
 static ENGINE: [EngineDefinition; 1] = [EngineDefinition {
@@ -303,17 +304,31 @@ fn here() -> Result<Here, String> {
     })
 }
 
-/// `exarch place end`: have the engine `id` of `run` ended, and say what is left of it.
-pub(crate) fn end(run: &Token, id: &Token) -> Result<(), String> {
+/// `exarch place end`: have the engines `ids` of `run` ended, and say what is left of each.
+pub(crate) fn end(run: &Token, ids: &[Token]) -> Result<(), String> {
     let ground = Ground::enter(run.as_str()).map_err(|e| unprepared(&e))?;
-    let engine = match ground.mark(id.as_str()) {
-        Ok(mark) => left(mark).map_err(|e| format!("could not read the engine's mark: {e}"))?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Left::Nothing,
-        Err(e) => return Err(unprepared(&e)),
-    };
+    let marks = ids
+        .iter()
+        .map(|id| match ground.mark(id.as_str()) {
+            Ok(mark) => Ok(Some(mark)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(unprepared(&e)),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let unread = |e| format!("could not read an engine's mark: {e}");
+    // All are asked before any is waited for.
+    for mark in marks.iter().flatten() {
+        ask(mark).map_err(unread)?;
+    }
+    let deadline = Instant::now() + SWEEP;
+    let engines = marks
+        .into_iter()
+        .map(|mark| mark.map_or(Ok(Mark::Nothing), |mark| left(mark, deadline)))
+        .collect::<Result<_, _>>()
+        .map_err(unread)?;
     let verdict = spoken(Verdict {
         here: here()?,
-        engine,
+        engines,
     });
     answer(&verdict)?;
     linger();
@@ -337,26 +352,34 @@ fn answer(line: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("could not answer the agent: {e}"))
 }
 
-/// Ask the keeper that holds `mark` to end, and wait for it.
-fn left(mark: File) -> io::Result<Left> {
-    let held = || fcntl_getlk(&mark, &Flock::from(FlockType::WriteLock));
-    let keeper = || io::Result::Ok(held()?.and_then(|held| held.pid));
-    if let Some(pid) = keeper()?
-        && let Ok(handle) = pidfd_open(pid, PidfdFlags::empty())
+/// The keeper that holds `mark`, if one does.
+fn keeper(mark: &File) -> io::Result<Option<Flock>> {
+    Ok(fcntl_getlk(mark, &Flock::from(FlockType::WriteLock))?)
+}
+
+/// Ask the keeper that holds `mark` to end.
+fn ask(mark: &File) -> io::Result<()> {
+    let pid = || io::Result::Ok(keeper(mark)?.and_then(|held| held.pid));
+    if let Some(asked) = pid()?
+        && let Ok(handle) = pidfd_open(asked, PidfdFlags::empty())
         // The lock still being its, the handle is too.
-        && keeper()? == Some(pid)
+        && pid()? == Some(asked)
     {
         let _ = pidfd_send_signal(handle, Signal::TERM);
     }
-    let deadline = Instant::now() + SWEEP;
-    while held()?.is_some() {
+    Ok(())
+}
+
+/// What `mark` shows once its keeper has ended, or at the deadline.
+fn left(mark: File, deadline: Instant) -> io::Result<Mark> {
+    while keeper(&mark)?.is_some() {
         if Instant::now() >= deadline {
-            return Ok(Left::Kept);
+            return Ok(Mark::Kept);
         }
         std::thread::sleep(TICK);
     }
     // One byte more than a secret has, so that nothing longer passes for one.
     let mut written = Vec::new();
     mark.take(Token::LEN as u64 + 1).read_to_end(&mut written)?;
-    Ok(Left::Free(String::from_utf8_lossy(&written).into_owned()))
+    Ok(Mark::Free(String::from_utf8_lossy(&written).into_owned()))
 }

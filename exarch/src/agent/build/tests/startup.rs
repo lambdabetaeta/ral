@@ -55,7 +55,7 @@ fn each_agent_resolves_the_template_under_its_own_name_and_grants() {
     for (agent, sections) in [&root, &child, &chat].into_iter().zip(sections) {
         let system = system_of(agent);
         assert_eq!(taught(&system), sections);
-        let grants = agent.engine().read(|t| t.grants()).unwrap();
+        let grants = agent.engine().read(None, |t| t.grants()).unwrap();
         assert!(system.contains(&prompt::with_grant(GRANT_PLACEHOLDER, &grants)));
     }
     for (agent, name, other) in [
@@ -65,7 +65,9 @@ fn each_agent_resolves_the_template_under_its_own_name_and_grants() {
         let system = system_of(agent);
         assert!(system.contains(name) && !system.contains(other), "{system}");
         assert!(!system.contains(PLACEHOLDER_PREFIX), "{system}");
-        let scratch = agent.engine().read(|t| t.env_var(crate::app::SCRATCH_VAR));
+        let scratch = agent
+            .engine()
+            .read(None, |t| t.env_var(crate::app::SCRATCH_VAR));
         let scratch = scratch.unwrap().expect("the engine names its scratch");
         assert!(system.contains(&scratch), "{system}");
     }
@@ -81,7 +83,7 @@ fn a_guest_root_carries_its_ceiling_unresolved() {
     let factory = FakeFactory::new(Guest::Closes);
     let ceiling = Grant::deny_all();
     let engine = LaunchEngine::far(
-        factory.engine().unwrap(),
+        factory.engine(None).unwrap(),
         factory,
         FarPath::from_static("/work"),
         &FarPath::from_static("/tmp"),
@@ -104,8 +106,9 @@ fn a_guest_root_carries_its_ceiling_unresolved() {
 fn startup_preserves_disconnect_cause() {
     let (spec, session) = crate::boot::test_attach();
     let lost = |spec, guest| match location::attach(
-        FakeFactory::new(guest).engine().unwrap(),
+        FakeFactory::new(guest).engine(None).unwrap(),
         Attach::fresh(spec, session.clone()),
+        None,
     ) {
         Err(Unbooted::Disconnected { lost, .. }) => lost,
         Err(unmade) => panic!("not a disconnect cause: {unmade:?}"),

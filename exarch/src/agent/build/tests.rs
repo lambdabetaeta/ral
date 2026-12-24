@@ -64,8 +64,8 @@ fn branch_is_an_independent_root_whose_inherited_context_survives_resume() {
         "an unstaged root cannot publish a reply"
     );
     assert_eq!(
-        branch.engine().read(|t| t.grants()).unwrap(),
-        parent.engine().read(|t| t.grants()).unwrap()
+        branch.engine().read(None, |t| t.grants()).unwrap(),
+        parent.engine().read(None, |t| t.grants()).unwrap()
     );
     assert_eq!(branch.address().who().fuel, parent.address().who().fuel);
     let (actor, id) = (parent.id(), branch.id());
@@ -152,7 +152,7 @@ fn a_root_runs_under_its_launch_grants() {
         assert_eq!(
             session
                 .engine()
-                .read(|t| t.path_entries(tmp.path().to_str().unwrap()))
+                .read(None, |t| t.path_entries(tmp.path().to_str().unwrap()))
                 .unwrap(),
             [] as [ral_core::protocol::probe::PathEntry; 0]
         );
@@ -210,7 +210,7 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
     })
     .unwrap();
     assert_eq!(
-        parent.engine().read(|t| t.grants()).unwrap(),
+        parent.engine().read(None, |t| t.grants()).unwrap(),
         Grants::of(&grants)
     );
     let c = format!(
@@ -231,7 +231,7 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
         ..Grant::default()
     }));
     assert_eq!(
-        child.engine().read(|t| t.grants()).unwrap(),
+        child.engine().read(None, |t| t.grants()).unwrap(),
         Grants::of(&grants)
     );
     assert!(
@@ -246,7 +246,7 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
         ..Grant::default()
     }));
     assert_eq!(
-        grandchild.engine().read(|t| t.grants()).unwrap(),
+        grandchild.engine().read(None, |t| t.grants()).unwrap(),
         Grants::of(&grants)
     );
 }
@@ -276,6 +276,7 @@ fn a_fork_inherits_from_memory_without_reading_the_record() {
             &mut parent.body,
             &parent.state,
             &parent.fleet,
+            None,
         );
         fs::rename(&moved, &source).unwrap();
         result
@@ -356,7 +357,7 @@ fn narrowed_wire_helper_replacement_syncs_forensic_before_reap_and_preserves_gra
     launch.policy.returns = false;
     launch.policy.fuel = 3;
     let (mut parent, _scratch) =
-        Agent::wire_for_test(launch, factory.engine().unwrap(), factory.clone());
+        Agent::wire_for_test(launch, factory.engine(None).unwrap(), factory.clone());
     let mut helper = narrowed_helper(&mut parent, &files);
     close_exchange(&mut helper, "kept-question", "kept-answer");
     let pin = helper.ral(
@@ -381,7 +382,9 @@ fn narrowed_wire_helper_replacement_syncs_forensic_before_reap_and_preserves_gra
         );
     });
 
-    helper.replace_engine(disconnect(&helper)).unwrap();
+    helper
+        .replace_engine(disconnect(&helper), &SessionScope::default())
+        .unwrap();
 
     assert_eq!(factory.reaped(), 1);
     assert_eq!(helper.generation(), 1);
@@ -394,23 +397,74 @@ fn narrowed_wire_helper_replacement_syncs_forensic_before_reap_and_preserves_gra
     assert!(transcript.contains("kept-question"), "{transcript}");
 }
 
+/// The run's log names an engine that could outlive this process before it is sent a command.
+#[cfg(unix)]
+#[test]
+fn a_far_engine_is_certified_in_the_log_before_the_agent_has_it() {
+    let factory = FakeFactory::new(Guest::Freezes(Arc::default()));
+    let (mut root, _scratch) = Agent::wire_for_test(
+        TestLaunch::new("system"),
+        factory.engine(None).unwrap(),
+        factory.clone(),
+    );
+    let seam = root.seam().clone();
+    let made = || {
+        let commits = crate::bus::commits(&seam);
+        let made = |commit: &&crate::record::Commit| {
+            let mut rows = commit.records().iter();
+            rows.any(|row| {
+                matches!(
+                    row.value(),
+                    Record::Control(crate::record::Control::EngineMade(_))
+                )
+            })
+        };
+        commits
+            .iter()
+            .filter(made)
+            .map(crate::record::Commit::number)
+            .collect::<Vec<_>>()
+    };
+    let before = made().len();
+    let lost = disconnect(&root);
+    root.replace_engine(lost, &SessionScope::default()).unwrap();
+    let made = made();
+    assert_eq!(made.len(), before + 1);
+    seam.assert_synced_through(*made.last().unwrap());
+}
+
 #[cfg(unix)]
 #[test]
 fn uncertified_wire_reap_refuses_replacement_and_ends_cleanly() {
+    use crate::agent::Unreplaced;
     let outgoing = FakeFactory::new(Guest::Lingers);
     let factory = FakeFactory::new(Guest::Spawns);
     let mut launch = TestLaunch::new("system");
     launch.policy.returns = false;
     launch.policy.fuel = 0;
     let (mut root, _scratch) =
-        Agent::wire_for_test(launch, outgoing.engine().unwrap(), factory.clone());
+        Agent::wire_for_test(launch, outgoing.engine(None).unwrap(), factory.clone());
     let seam = root.seam().clone();
+    let lost = disconnect(&root);
 
-    let _ = root
-        .replace_engine(disconnect(&root))
-        .expect_err("an uncertified reap refuses replacement");
+    let stopped = SessionScope::default();
+    stopped.cancel(ral_core::process::RootCause::Cancelled);
+    assert!(matches!(
+        root.replace_engine(lost.clone(), &stopped),
+        Err(Unreplaced::Stopped)
+    ));
+    assert!(root.address().is_live());
+    assert_eq!(
+        root.disconnect_cause(),
+        Some(lost.clone()),
+        "the lost engine stays for the next exchange to replace"
+    );
 
-    assert_eq!(factory.dialled(), 1, "a successor was booted");
+    assert!(matches!(
+        root.replace_engine(lost, &SessionScope::default()),
+        Err(Unreplaced::Ended(_))
+    ));
+    assert_eq!(factory.dialled(), 2, "each time a successor was booted");
     assert!(
         matches!(
             root.state,
@@ -418,12 +472,12 @@ fn uncertified_wire_reap_refuses_replacement_and_ends_cleanly() {
         ),
         "and never installed"
     );
-    assert_eq!(root.generation(), 1, "the old generation remains fenced");
+    assert_eq!(root.generation(), 2, "the old generation remains fenced");
     root.end_after_work(Cause::Ended);
     assert!(!root.address().is_live());
     assert!(seam.closed_at().is_none(), "terminal loss cuts the root");
     assert_eq!(root.end(Cause::Ended).len(), 1);
-    assert_eq!(outgoing.reaped(), 1);
+    assert_eq!(outgoing.reaped(), 2);
     let teardown = forensics(&seam, |f| matches!(f, Forensic::TeardownFailed { .. }));
     let disconnected = forensics(&seam, |f| matches!(f, Forensic::EngineDisconnected { .. }));
     assert_eq!((teardown, disconnected), (1, 1));

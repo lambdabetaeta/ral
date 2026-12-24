@@ -13,6 +13,8 @@ use crate::source::SourceOrigin;
 use crate::test_helper::{SLEEP, eventually};
 
 const WAIT: Duration = Duration::from_secs(10);
+/// Longer than any test here.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 fn captured(source: &str) -> Run {
     Run::captured(source, SourceOrigin::named("<test>"))
@@ -155,7 +157,7 @@ fn session(
             channel,
             definitions,
             &GrantStack::default(),
-            HOST_SILENCE_DEADLINE,
+            PATIENCE,
             write_stall,
         )
     });
@@ -264,7 +266,7 @@ fn is_two(report: &Report) -> bool {
 #[test]
 fn detach_acknowledges_engine_and_loose_worker_teardown() {
     let _alone = alone();
-    let mut front = Front::attached(HOST_SILENCE_DEADLINE);
+    let mut front = Front::attached(PATIENCE);
     front.dispatch(1, "let h = spawn { /bin/sleep 30 }");
     front.report(1);
     front.send(Frame::Detach);
@@ -275,7 +277,7 @@ fn detach_acknowledges_engine_and_loose_worker_teardown() {
 #[test]
 fn a_session_never_attached_ends_with_its_status() {
     let _alone = alone();
-    let unattached = || Front::unattached(HOST_SILENCE_DEADLINE);
+    let unattached = || Front::unattached(PATIENCE);
     assert_eq!(unattached().hang_up(), 0, "a hangup is an orderly close");
     let mut early = unattached();
     early.send(Frame::Ping(1));
@@ -314,7 +316,7 @@ fn a_session_never_attached_ends_with_its_status() {
 #[test]
 fn a_frame_out_of_protocol_ends_the_session_with_one() {
     let _alone = alone();
-    let mut front = Front::attached(HOST_SILENCE_DEADLINE);
+    let mut front = Front::attached(PATIENCE);
     front.send(Frame::Pong(1));
     assert_eq!(front.engine.join().unwrap(), 1);
 }
@@ -322,7 +324,7 @@ fn a_frame_out_of_protocol_ends_the_session_with_one() {
 #[test]
 fn a_busy_engine_refuses_a_dispatch_and_a_probe_and_hangup_ends_its_run() {
     let _alone = alone();
-    let mut front = Front::attached(HOST_SILENCE_DEADLINE);
+    let mut front = Front::attached(PATIENCE);
     front.dispatch(1, "/bin/sleep 30");
     front.dispatch(2, "$[1 + 1]");
     let busy = Report::refused(Reason::Protocol(Box::new(ProtocolFailure::Busy)));
@@ -346,7 +348,7 @@ fn a_busy_engine_refuses_a_dispatch_and_a_probe_and_hangup_ends_its_run() {
 #[test]
 fn an_interrupt_unwinds_the_run_it_names_and_the_session_lives_on() {
     let _alone = alone();
-    let mut front = Front::attached(HOST_SILENCE_DEADLINE);
+    let mut front = Front::attached(PATIENCE);
     front.dispatch(1, "/bin/sleep 30");
     front.send(Frame::Control(Control::Strike {
         dispatch: DispatchId(1),
@@ -362,7 +364,7 @@ fn an_interrupt_unwinds_the_run_it_names_and_the_session_lives_on() {
 #[test]
 fn a_process_terminate_ends_the_wire_engines_session() {
     let _alone = alone();
-    let mut front = Front::attached(HOST_SILENCE_DEADLINE);
+    let mut front = Front::attached(PATIENCE);
     front.dispatch(1, "$[1 + 1]");
     assert!(is_two(&front.report(1)));
     crate::process::request_root_cancel(RootCause::Terminated);
@@ -378,7 +380,7 @@ fn a_worker_settled_after_its_dispatch_crosses_as_a_session_frame() {
     let _alone = alone();
     let tmp = tempfile::tempdir().unwrap();
     let gate = tmp.path().join("gate");
-    let mut front = Front::attached(HOST_SILENCE_DEADLINE);
+    let mut front = Front::attached(PATIENCE);
     let wait = format!("until [ -e {} ]; do sleep 0.01; done", gate.display());
     front.dispatch(1, &format!("let h = spawn {{ sh -c '{wait}' }}"));
     front.report(1);
@@ -390,6 +392,50 @@ fn a_worker_settled_after_its_dispatch_crosses_as_a_session_frame() {
     let last = batch.last().and_then(untag);
     assert!(matches!(last, Some(("done", _))), "{batch:?}");
     assert_eq!(front.hang_up(), 0);
+}
+
+/// The writer is recorded as at fault before the reader can see the socket's end.
+#[test]
+fn a_failed_write_is_recorded_and_shuts_the_channel() {
+    let (channel, mut peer) = WireChannel::pair().unwrap();
+    channel
+        .set_write_deadline(Duration::from_millis(5))
+        .unwrap();
+    let (writer, fault) = (Mutex::new(channel), AtomicBool::new(false));
+    let flood = || write_or_disconnect(&writer, &fault, Frame::Ping(7));
+    let error = std::iter::repeat_with(flood).find_map(Result::err);
+    assert!(matches!(error, Some(WriteError::Disconnected)));
+    assert!(fault.load(Ordering::SeqCst));
+    while let Ok(Some(_)) = peer.read_frame() {}
+}
+
+/// Between frames, or inside one: only an engine that nobody has spoken to waits for ever.
+#[test]
+fn a_front_end_that_falls_silent_is_treated_as_dead() {
+    use std::io::Write as _;
+    let _alone = alone();
+    let patience = Duration::from_millis(60);
+    let session = |patience| {
+        let (front, back) = crate::process::cloexec_socketpair().unwrap();
+        let engine = std::thread::spawn(move || {
+            let (channel, house) = (WireChannel::from_stream(back), GrantStack::default());
+            engine_session(channel, &BARE, &house, patience, PATIENCE)
+        });
+        (front, engine)
+    };
+    let mut whole = Vec::new();
+    let frame = encode(Frame::Attach(attach("bare"))).unwrap();
+    crate::protocol::frame::put(&mut whole, &frame).unwrap();
+    for said in [&whole[..2], &whole[..40], &whole[..]] {
+        let (mut front, engine) = session(patience);
+        front.write_all(said).unwrap();
+        assert_eq!(engine.join().unwrap(), 1, "{} bytes", said.len());
+    }
+    let (front, engine) = session(patience);
+    std::thread::sleep(2 * patience);
+    assert!(!engine.is_finished());
+    drop(front);
+    assert_eq!(engine.join().unwrap(), 0);
 }
 
 /// The front end hangs up only on the engine's side: its socket stays open.
@@ -410,7 +456,7 @@ fn a_front_end_that_stops_reading_is_treated_as_dead() {
 fn adopt(front: UnixStream, definition: &str) -> WireTransport {
     let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
     transport.attach(attach(definition));
-    transport.await_attached().unwrap();
+    transport.await_attached(None).unwrap();
     transport
 }
 
@@ -477,10 +523,10 @@ fn both_carriers_surface_before_they_ask_and_report_the_answer_or_refusal() {
 
     let _alone = alone();
     exercise(&IdentityTransport::boot(&DEFINITIONS, attach("asking")).unwrap());
-    let (front, engine) = session(&DEFINITIONS, HOST_SILENCE_DEADLINE);
+    let (front, engine) = session(&DEFINITIONS, PATIENCE);
     let wire = adopt(front, "asking");
     exercise(&wire);
-    wire.end().unwrap();
+    wire.end(None).unwrap();
     assert_eq!(engine.join().unwrap(), 0);
 }
 
@@ -579,10 +625,10 @@ fn both_carriers_run_aside_without_powers_names_or_workers() {
     };
     let _alone = alone();
     exercise(&IdentityTransport::boot(&DEFINITIONS, attach("beside")).unwrap());
-    let (front, engine) = session(&DEFINITIONS, HOST_SILENCE_DEADLINE);
+    let (front, engine) = session(&DEFINITIONS, PATIENCE);
     let wire = adopt(front, "beside");
     exercise(&wire);
-    wire.end().unwrap();
+    wire.end(None).unwrap();
     assert_eq!(engine.join().unwrap(), 0);
 }
 
@@ -591,7 +637,7 @@ fn both_carriers_run_aside_without_powers_names_or_workers() {
 fn relayed<R>(run: impl FnOnce(&WireTransport) -> R) -> (R, Vec<Frame>) {
     let _alone = alone();
     let (front, relay_front) = crate::process::cloexec_socketpair().unwrap();
-    let (relay_back, engine) = session(&BARE, HOST_SILENCE_DEADLINE);
+    let (relay_back, engine) = session(&BARE, PATIENCE);
     let end = relay_back.try_clone().unwrap();
     let mut from_front = WireChannel::from_stream(relay_front);
     let mut to_front = from_front.try_clone().unwrap();

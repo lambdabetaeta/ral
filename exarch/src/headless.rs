@@ -44,6 +44,7 @@ pub struct Headless<'a> {
     /// projection chooses ral text or [`user_json`].
     reply: Option<ral_core::data::FOValue>,
     panicked: bool,
+    shell_silent: bool,
     ended_with_newline: bool,
     fold: Blocks,
     seed: Option<Seed>,
@@ -75,6 +76,7 @@ impl<'a> Headless<'a> {
             last_stop: None,
             reply: None,
             panicked: false,
+            shell_silent: false,
             ended_with_newline: false,
             fold: Blocks::default(),
             seed: None,
@@ -379,6 +381,19 @@ impl Sink for Headless<'_> {
             Transient::Resources { card, .. } => {
                 for line in card_stderr(card) {
                     let _ = writeln!(self.err, "{line}");
+                }
+            }
+            Transient::ShellSilent(silent) => {
+                if std::mem::replace(&mut self.shell_silent, *silent) != *silent {
+                    let _ = writeln!(
+                        self.err,
+                        "[{}]",
+                        if *silent {
+                            "the agent's shell is silent; waiting for it"
+                        } else {
+                            "the agent's shell is heard again"
+                        }
+                    );
                 }
             }
             // The stream boundary retires a live edge nothing here holds, and

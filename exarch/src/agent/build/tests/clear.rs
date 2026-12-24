@@ -96,7 +96,7 @@ fn drive_clear(
             Some(Unit::Command(_, Command::Rewrite(Rewrite::Clear)))
         ));
         after_lend(hand.address(), &agent.body);
-        take_front(&mut hand, &mut agent.body, &agent.state, &agent.fleet)
+        take_front(&mut hand, &mut agent.body, &agent.state, &agent.fleet, None)
             .map_err(|why| why.to_string())?
     };
     match decision {
@@ -303,7 +303,9 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
             ),
             Fence::Replace => {
                 agent.engine().transport().disconnect(dropped());
-                agent.replace_engine(dropped()).unwrap();
+                agent
+                    .replace_engine(dropped(), &ral_core::process::SessionScope::default())
+                    .unwrap();
             }
         }
         let cut = single_commit(rx.try_recv().unwrap(), agent.id());
@@ -429,7 +431,7 @@ impl Seeded {
         assert!(
             agent
                 .engine()
-                .read(|transport| transport.completion_names())
+                .read(None, |transport| transport.completion_names())
                 .unwrap()
                 .bindings
                 .iter()
@@ -684,7 +686,7 @@ exarch-pins `set [key: "goal", body: `text [spans: [[text: "old goal"]]]]"#,
     hourly_ping(&mut agent);
     assert!(agent.body.gauges.disk(2, 1).is_some());
     assert!(nudged(&mut agent));
-    let builtins = |agent: &Agent| agent.engine().read(|t| t.builtin_names()).unwrap();
+    let builtins = |agent: &Agent| agent.engine().read(None, |t| t.builtin_names()).unwrap();
     let before = builtins(&agent);
 
     agent.clear().unwrap();
@@ -708,7 +710,7 @@ fn clear_on_wire_reaps_outgoing_dials_replacement_and_resets_session() {
     launch.policy.returns = false;
     launch.policy.fuel = 0;
     let (mut agent, _scratch) =
-        Agent::wire_for_test(launch, factory.engine().unwrap(), factory.clone());
+        Agent::wire_for_test(launch, factory.engine(None).unwrap(), factory.clone());
     close_exchange(&mut agent, "old", "reply");
 
     agent.clear().unwrap();

@@ -58,6 +58,7 @@ fn founding(dir: &OwnDir, system: &str, grants: RecordedGrants) -> AgentLog {
         Decision::Found {
             started: started.clone(),
             resumable: true,
+            place: None,
             system: system.into(),
         },
     )
@@ -71,6 +72,7 @@ fn options(seed: Option<(SeedKind, String)>) -> ResumeOptions {
         headless: false,
         seed,
         resume_on_reset: true,
+        shells: crate::record::recover::Shells::Here,
     }
 }
 

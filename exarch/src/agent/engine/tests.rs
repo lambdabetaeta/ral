@@ -17,21 +17,19 @@ fn a_rejected_probe_disconnects_with_its_fault() {
     let cause = ProbeFailure::Busy;
     let engine = Engine::Identity(Arc::new(crate::boot::test_transport()));
     let failure = engine
-        .read::<()>(|_| {
+        .read::<()>(None, |_| {
             Err(ProbeError::Rejected {
                 probe: probe.clone(),
                 cause: cause.clone(),
             })
         })
         .unwrap_err();
-    assert_eq!(
-        failure,
-        Disconnect::Lost(ConnectionFailure::Faulted(ConnectionFault::ProbeRejected {
-            probe,
-            cause
-        }))
-    );
-    assert_eq!(engine.disconnect_cause(), Some(failure));
+    let fault = Disconnect::Lost(ConnectionFailure::Faulted(ConnectionFault::ProbeRejected {
+        probe,
+        cause,
+    }));
+    assert_eq!(failure, Unanswered::Disconnected(fault.clone()));
+    assert_eq!(engine.disconnect_cause(), Some(fault));
 }
 
 #[test]
@@ -52,17 +50,20 @@ fn read_disconnect_and_computation_refusal_keep_the_original_envelope() {
     let wire = WireError::from(original.clone());
     let lost = Disconnect::Refused(wire);
     let engine = Engine::Identity(Arc::new(crate::boot::test_transport()));
+    let lost = Unanswered::Disconnected(lost);
     assert_eq!(
-        engine.read::<()>(|_| Err(ProbeError::Disconnected(lost.clone()))),
+        engine.read::<()>(None, |_| Err(ProbeError::Unanswered(lost.clone()))),
         Err(lost.clone())
     );
     assert!(
         engine.disconnect_cause().is_none(),
         "a returned disconnect cause is not replaced by a new terminal fault"
     );
-    let error = failure(EngineStep::Attach, &lost);
+    let error = failure(EngineStep::Attach, lost);
     assert_eq!(error.reason, original.reason);
     assert_eq!(error.context(), original.context());
     assert_eq!(error.hints(), original.hints());
-    engine.end().unwrap();
+    engine
+        .end(&ral_core::process::SessionScope::default())
+        .unwrap();
 }

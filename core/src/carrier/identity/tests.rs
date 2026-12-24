@@ -1,7 +1,7 @@
 //! The in-process carrier: cancellation, enquiries, recovery and probes.
 use super::*;
 use crate::carrier::testkit::{BARE, attach, boot, boot_at, definition, eval};
-use crate::carrier::{Dispatching, dispatch_to_report};
+use crate::carrier::{Dispatching, Stoppable, dispatch_to_report};
 use crate::fact::{ConnectionFailure, ConnectionFault};
 use crate::path::EnginePath;
 use crate::protocol::{Ending, FreshSession, Ran, Report};
@@ -55,7 +55,10 @@ impl Host for Reentrant<'_> {
 #[test]
 fn an_enquiry_handler_cannot_reenter_its_transport() {
     let transport = boot(&BARE);
-    let _dispatching = Dispatching::enter(&transport);
+    let _dispatching = Dispatching::enter(&Stoppable {
+        transport: &transport,
+        within: &crate::process::SessionScope::default(),
+    });
     for (name, reenter) in [
         ("probe", (|t| drop(t.cwd())) as fn(&IdentityTransport)),
         ("end", |t| assert!(t.end().is_ok())),
@@ -67,9 +70,9 @@ fn an_enquiry_handler_cannot_reenter_its_transport() {
             transport: &transport,
             reenter,
         };
-        let enquiries = IdentityEnquiries {
+        let enquiries = IdentityHost {
             host: RefCell::new(&mut host),
-            events: transport.events(),
+            events: mpsc::channel().1,
         };
         let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             use crate::shell::runtime::EnquiryHandler as _;
@@ -151,18 +154,14 @@ fn a_disconnected_identity_keeps_its_first_cause_and_refuses_everything() {
     assert_eq!(transport.disconnect(later), first);
     assert_eq!(
         transport.cwd(),
-        Err(ProbeError::Disconnected(first.clone()))
+        Err(ProbeError::Unanswered(Unanswered::Disconnected(
+            first.clone()
+        )))
     );
-    let not_sent = DispatchLoss::NotSent(first);
     assert_eq!(
         dispatch_to_report(&transport, captured("$[1 + 1]"), &mut (), None),
-        Err(not_sent.clone())
+        Err(DispatchLoss::NotSent(Unanswered::Disconnected(first)))
     );
-    assert_eq!(
-        transport.dispatch(DispatchId(1), captured("$[1 + 1]"), &mut (), None),
-        Err(not_sent)
-    );
-    assert!(transport.events().try_recv().is_none());
 }
 
 // ── Probes ────────────────────────────────────────────────────────────

@@ -523,6 +523,7 @@ impl Live {
             Decision::Found {
                 started: started.clone(),
                 resumable: true,
+                place: None,
                 system: "sys".into(),
             },
         )

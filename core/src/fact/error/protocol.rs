@@ -48,7 +48,6 @@ variant!(FrameFailure {
 #[strum(serialize_all = "kebab-case")]
 pub enum ProtocolOperation {
     Attach,
-    Detach,
     Dispatch,
     Enquiry,
     Answer,
@@ -231,10 +230,6 @@ pub enum ConnectionFault {
         probe: Probe,
         cause: ProbeFailure,
     },
-    Unencodable {
-        operation: ProtocolOperation,
-        cause: FrameTooLarge,
-    },
 }
 variant!(ConnectionFault {
     UnexpectedFrame {
@@ -245,7 +240,6 @@ variant!(ConnectionFault {
     ReadingForDispatch: "reading-for-dispatch",
     ProbeAnswer { probe: "probe", cause: "cause" }: "probe-answer",
     ProbeRejected { probe: "probe", cause: "cause" }: "probe-rejected",
-    Unencodable { operation: "operation", cause: "cause" }: "unencodable",
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -455,13 +449,6 @@ impl ConnectionFault {
                 probe.describe(),
                 cause.describe()
             ),
-            Self::Unencodable { operation, cause } => {
-                format!(
-                    "cannot encode {}: {}",
-                    operation.describe(),
-                    cause.describe()
-                )
-            }
         }
     }
 }

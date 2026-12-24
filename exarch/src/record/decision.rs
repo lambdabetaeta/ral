@@ -132,6 +132,9 @@ pub(crate) enum Decision {
     Found {
         started: Started,
         resumable: bool,
+        /// The place where the run's shells are, if not here.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        place: Option<String>,
         system: String,
     },
     Birth(Birth),
@@ -313,6 +316,7 @@ impl Decision {
             Self::Found {
                 started,
                 resumable,
+                place: _,
                 system,
             } => {
                 let lineage = Lineage::Found {

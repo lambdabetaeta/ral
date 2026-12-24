@@ -16,7 +16,8 @@ use crate::bus::AgentAddress;
 use crate::card::resources::{Policy, ProbeRow, rows_mark};
 use crate::card::{Card, Mark};
 use crate::shell_eval;
-use ral_core::carrier::Disconnect;
+use ral_core::carrier::Unanswered;
+use ral_core::process::Scope;
 use ral_core::protocol::probe::{RetainedCgroupRow, WorkerState};
 
 /// Compose the agent's rows into the `/resources` card: a heading over one
@@ -77,10 +78,11 @@ fn resource_rows(
     engine: &Engine,
     fleet: &Fleet,
     address: &AgentAddress,
-) -> Result<Vec<ProbeRow>, Disconnect> {
+    within: Option<&Scope>,
+) -> Result<Vec<ProbeRow>, Unanswered> {
     let mut rows = Vec::new();
 
-    let entries = engine.read(|t| t.workers())?;
+    let entries = engine.read(within, |t| t.workers())?;
     let mut running = 0u64;
     let mut settled = 0u64;
     let mut nearest_expiry: Option<u64> = None;
@@ -113,7 +115,7 @@ fn resource_rows(
         nearest_expiry.map(|n| format!("nearest expiry in {n} ral calls")),
     ));
 
-    let retained_cgroups = engine.read(|t| t.retained_cgroups())?;
+    let retained_cgroups = engine.read(within, |t| t.retained_cgroups())?;
     rows.push(ProbeRow::new(
         "remnants",
         retained_cgroups.len() as u64,
@@ -151,14 +153,14 @@ fn resource_rows(
 
     rows.push(ProbeRow::new(
         "bindings.count",
-        engine.read(|t| t.binding_count())?,
+        engine.read(within, |t| t.binding_count())?,
         None,
         Policy::Reap,
         Some("baseline (prelude, agent library, host seeds) never expires".to_string()),
     ));
     rows.push(ProbeRow::new(
         "bindings.leased",
-        engine.read(|t| t.leased_binding_count())?,
+        engine.read(within, |t| t.leased_binding_count())?,
         None,
         Policy::Reap,
         Some(format!(
@@ -168,7 +170,7 @@ fn resource_rows(
     ));
     rows.push(ProbeRow::new(
         "bindings.largest_bytes",
-        engine.read(|t| t.largest_binding_bytes())?,
+        engine.read(within, |t| t.largest_binding_bytes())?,
         Some(shell_eval::LARGE_BINDING_BYTES),
         Policy::Warn,
         Some("shallow estimate; a closure's captures are never chased".to_string()),
@@ -182,7 +184,7 @@ fn resource_rows(
         Policy::Warn,
         Some(ral_core::path::shown(run_dir)),
     ));
-    if let Some((scratch, bytes)) = scratch_bytes(engine)? {
+    if let Some((scratch, bytes)) = scratch_bytes(engine, within)? {
         rows.push(ProbeRow::new(
             "disk.scratch",
             bytes,
@@ -218,13 +220,15 @@ pub(super) fn probe(
     state: &EngineState,
     fleet: &Fleet,
     address: &AgentAddress,
+    within: Option<&Scope>,
 ) -> Result<Card, String> {
     let engine = state.live(fleet.launch.run_dir())?;
-    let rows = resource_rows(body, engine, fleet, address).map_err(|cause| {
-        format!(
+    let rows = resource_rows(body, engine, fleet, address, within).map_err(|why| match why {
+        Unanswered::Disconnected(cause) => format!(
             "the ral engine was lost ({}): {cause}; it will be replaced on the next turn",
             cause.code()
-        )
+        ),
+        Unanswered::GivenUp(_) => format!("{why}; ask again in a while"),
     })?;
     Ok(resources_card(&rows))
 }

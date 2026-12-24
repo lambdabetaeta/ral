@@ -70,7 +70,8 @@ impl Model {
             | Control::Withdrawn { .. }
             | Control::Scheduled { .. }
             | Control::Pinned { .. }
-            | Control::Unscheduled { .. } => {}
+            | Control::Unscheduled { .. }
+            | Control::EngineMade(_) => {}
         }
         Ok(())
     }
@@ -89,7 +90,8 @@ impl Model {
             | LocalControl::Withdrawn { .. }
             | LocalControl::Scheduled { .. }
             | LocalControl::Pinned { .. }
-            | LocalControl::Unscheduled { .. } => {}
+            | LocalControl::Unscheduled { .. }
+            | LocalControl::EngineMade(_) => {}
         }
         Ok(())
     }

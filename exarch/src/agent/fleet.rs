@@ -7,7 +7,7 @@ use crate::agent::location::Location;
 use crate::agent::nursery::{Joined, Nursery};
 use crate::bus::{AgentAddress, AgentIdentity, Answers, FleetBus, Publisher, Run};
 use crate::record::AgentId;
-use ral_core::carrier::Disconnect;
+use ral_core::carrier::Unanswered;
 use ral_core::own::OwnDir;
 use ral_core::process::{Scope, SessionScope};
 use ral_core::protocol::{FreshSession, Origin, RecordedGrants};
@@ -86,10 +86,11 @@ impl Launch {
         template: &str,
         engine: &Engine,
         who: &AgentIdentity,
-    ) -> Result<String, Disconnect> {
+        within: Option<&Scope>,
+    ) -> Result<String, Unanswered> {
         let own = crate::prompt::with_grant(
             &template.replace(crate::prompt::SCRATCH_PLACEHOLDER, &self.scratch),
-            &engine.read(|t| t.grants())?,
+            &engine.read(within, |t| t.grants())?,
         );
         Ok(if self.policy.tools.is_empty() {
             own
@@ -191,6 +192,7 @@ impl Fleet {
                     began: None,
                 },
                 resumable: false,
+                place: None,
                 system: String::new(),
             },
         )

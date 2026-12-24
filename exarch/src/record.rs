@@ -15,6 +15,7 @@
 pub(crate) mod context;
 mod control;
 mod decision;
+mod far;
 pub mod fault;
 mod forest;
 pub(crate) mod inflight;
@@ -43,6 +44,10 @@ pub(crate) use context::{completion, fold_transcripts, quiesce_rows, transcript_
 pub(crate) use control::{ControlState, Pins};
 pub use decision::Refusal;
 pub(crate) use decision::{Birth, BirthKind, Decision, Line, Pre};
+pub use far::FarEngine;
+#[cfg(unix)]
+pub(crate) use far::Here;
+pub(crate) use far::Token;
 pub(crate) use forest::{End, Forest, Node};
 pub(crate) use inflight::{act_line, evidence};
 pub(crate) use log::{AppendError, Appended, Draft, Head, Log, ReadStep, Replay, Snapshot};
@@ -264,6 +269,9 @@ pub enum Control {
         model: String,
         context_window: u64,
     },
+    /// The agent's shell is now this engine at a place. Nothing is sent to it before the line is
+    /// certified.
+    EngineMade(FarEngine),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -725,6 +733,7 @@ pub enum LocalControl {
     ModelChanged { selected: Selected },
     Pinned { key: String, card: Option<Card> },
     WindowNarrowed { model: String, context_window: u64 },
+    EngineMade(FarEngine),
 }
 
 /// The transcript rows one agent writes alone; see [`Transcript`].
@@ -842,6 +851,7 @@ impl From<LocalControl> for Control {
                 model,
                 context_window,
             },
+            LocalControl::EngineMade(engine) => Self::EngineMade(engine),
         }
     }
 }
@@ -949,6 +959,8 @@ pub enum Transient {
     StopReason(String),
     /// The owner is done with the exchange an input opened, however it ended.
     ExchangeEnded,
+    /// The agent's shell has fallen silent, or is heard again.
+    ShellSilent(bool),
     /// Drawn, not recorded.
     Resources {
         card: Card,

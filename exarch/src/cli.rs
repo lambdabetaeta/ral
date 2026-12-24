@@ -182,7 +182,8 @@ pub struct Cli {
     /// With no TARGET, Exarch chooses the newest eligible unlocked run for the
     /// current project. You can instead name a run directory or its
     /// `record.jsonl`. To start work immediately, use `--continue`, `--prompt`
-    /// or `--file`. You cannot resume in chat mode.
+    /// or `--file`. A run whose shell was at a place needs its `--at` again. You
+    /// cannot resume in chat mode.
     #[arg(long, value_name = "TARGET", num_args = 0..=1, conflicts_with = "chat")]
     #[allow(
         clippy::option_option,
@@ -258,12 +259,13 @@ pub struct Cli {
     /// your keys and the run's record stay here. Both ends need the same version
     /// of exarch. If the place cannot build a sandbox, give the container
     /// `--user 1000 --security-opt=unmask=ALL` and `bwrap`, or use `--base
-    /// dangerous`, where the container is the only wall. You cannot combine this
-    /// option with `--vm`, `--resume`, `--chat`, `--extend` or `--restrict`.
+    /// dangerous`, where the container is the only wall. A run at a place is
+    /// resumed with the same `--at NAME`. You cannot combine this option with
+    /// `--vm`, `--chat`, `--extend` or `--restrict`.
     #[arg(
         long = "at",
         value_name = "NAME",
-        conflicts_with_all = ["vm", "resume", "chat", "extend", "restrict"]
+        conflicts_with_all = ["vm", "chat", "extend", "restrict"]
     )]
     pub at: Option<String>,
 
@@ -436,6 +438,8 @@ mod tests {
             &["--vm", "--chat"],
             &["--vm", "--extend", "policy.ral"],
             &["--vm", "--restrict", "policy.ral"],
+            &["--at", "box", "--vm"],
+            &["--at", "box", "--restrict", "policy.ral"],
         ] {
             assert!(parse(args).is_err(), "{args:?}");
         }
@@ -443,6 +447,7 @@ mod tests {
         assert!(parse(&["--prompt", "do it"]).unwrap().is_headless());
         let resumed = parse(&["--resume", "--continue", "--headless"]).unwrap();
         assert!(resumed.carry_on && resumed.is_headless());
+        assert!(parse(&["--at", "box", "--resume"]).is_ok());
     }
 
     #[test]

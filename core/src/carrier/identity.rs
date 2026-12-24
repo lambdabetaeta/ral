@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::sync::mpsc;
 
 use super::{
-    ClientEndpoint, ControlRoute, ControlSender, Disconnect, DispatchLoss, EventReceiver, Host,
-    ProbeError, Transport, forbid_reentry,
+    ClientEndpoint, ControlRoute, ControlSender, Disconnect, DispatchLoss, Host, ProbeError,
+    Transport, Unanswered, forbid_reentry,
 };
 use crate::authority::policy::GrantStack;
 use crate::data::FOValue;
@@ -16,7 +16,7 @@ use crate::error::Error;
 use crate::fact::Probe;
 use crate::process::Scope;
 use crate::protocol::channel::WriteError;
-use crate::protocol::{Attach, DispatchId, Event, Origin, Run, WireError};
+use crate::protocol::{Attach, DispatchId, Event, Origin, Report, Run, WireError};
 use crate::shell::run::RunRequest;
 use crate::shell::runtime::Runtime;
 use crate::sync::LockExt as _;
@@ -27,7 +27,6 @@ pub struct IdentityTransport {
     engine: std::sync::Mutex<Engine>,
     /// Control can cancel a dispatch waiting for the session lock.
     scopes: Arc<Scopes>,
-    event_tx: mpsc::Sender<(DispatchId, Event)>,
     endpoint: ClientEndpoint,
 }
 
@@ -58,14 +57,12 @@ impl IdentityTransport {
     }
 
     fn over(engine: Engine) -> Self {
-        let (event_tx, event_rx) = mpsc::channel();
         let scopes = engine.scopes().clone();
         let control = ControlSender::new(ControlRoute::Identity(scopes.clone()));
         Self {
             scopes,
             engine: std::sync::Mutex::new(engine),
-            event_tx,
-            endpoint: ClientEndpoint::new(control, EventReceiver::new(event_rx), Arc::default()),
+            endpoint: ClientEndpoint::new(control, Arc::default()),
         }
     }
 
@@ -89,13 +86,24 @@ impl IdentityTransport {
     }
 }
 
-/// Drain earlier surface events before answering a host enquiry.
-struct IdentityEnquiries<'a> {
+/// The host of one dispatch, and what the run has surfaced that the host has yet to hear.
+struct IdentityHost<'a> {
     host: RefCell<&'a mut dyn Host>,
-    events: &'a EventReceiver,
+    events: mpsc::Receiver<Event>,
 }
 
-impl crate::shell::runtime::EnquiryHandler for IdentityEnquiries<'_> {
+impl IdentityHost<'_> {
+    fn surface(&self) {
+        let mut host = self.host.borrow_mut();
+        for event in self.events.try_iter() {
+            if let Event::Surface(value) = event {
+                host.surface(&value);
+            }
+        }
+    }
+}
+
+impl crate::shell::runtime::EnquiryHandler for IdentityHost<'_> {
     /// The handler answers synchronously and does not poll `_scope`. See
     /// [`EnquiryHandler::enquire`](crate::shell::runtime::EnquiryHandler::enquire).
     fn enquire(
@@ -103,19 +111,8 @@ impl crate::shell::runtime::EnquiryHandler for IdentityEnquiries<'_> {
         req: FOValue,
         _scope: &crate::process::Scope,
     ) -> crate::shell::runtime::Settled<FOValue> {
-        let mut host = self.host.borrow_mut();
-        let mut carried = std::collections::VecDeque::new();
-        while let Some((did, event)) = self.events.try_recv() {
-            match event {
-                Event::Surface(val) => host.surface(&val),
-                other => carried.push_back((did, other)),
-            }
-        }
-        for item in carried {
-            self.events.stash.lock_ignore_poison().push_back(item);
-        }
-        host.enquire(req)
-            .map_err(|e| WireError::from(e).into_error().into())
+        self.surface();
+        (self.host.borrow_mut().enquire(req)).map_err(|e| WireError::from(e).into_error().into())
     }
 }
 
@@ -130,38 +127,37 @@ impl Transport for IdentityTransport {
         run: Run,
         host: &mut dyn Host,
         within: Option<&Scope>,
-    ) -> Result<(), DispatchLoss> {
+    ) -> Result<Report, DispatchLoss> {
         if let Some(cause) = self.disconnect_cause() {
-            return Err(DispatchLoss::NotSent(cause));
+            return Err(DispatchLoss::NotSent(Unanswered::Disconnected(cause)));
         }
         let scope = self.scopes.open(id, within);
-        let events = self.event_tx.clone();
-        let enquiry = IdentityEnquiries {
+        let (sender, events) = mpsc::channel();
+        let host = IdentityHost {
             host: RefCell::new(host),
-            events: &self.endpoint.events,
+            events,
         };
         let request = RunRequest {
             run,
             surface: Some(surface(
                 id,
-                Arc::new(move |id, event| {
-                    events
-                        .send((id, event))
-                        .map_err(|_| WriteError::Disconnected)
+                Arc::new(move |_, event| {
+                    (sender.send(event)).map_err(|_| WriteError::Disconnected)
                 }),
             )),
             deferred: self.endpoint.deferred_sink.lock_ignore_poison().clone(),
-            enquiry: Some(&enquiry),
+            enquiry: Some(&host),
         };
         let report = self.engine.lock_ignore_poison().run(request, &scope);
-        let _ = self.event_tx.send((id, Event::Report(report)));
-        Ok(())
+        host.surface();
+        Ok(report)
     }
 
-    fn probe(&self, probe: &Probe) -> Result<FOValue, ProbeError> {
+    /// The reading comes at once, so there is no wait to stop.
+    fn probe(&self, probe: &Probe, _within: Option<&Scope>) -> Result<FOValue, ProbeError> {
         forbid_reentry(self);
         if let Some(cause) = self.disconnect_cause() {
-            return Err(ProbeError::Disconnected(cause));
+            return Err(ProbeError::Unanswered(Unanswered::Disconnected(cause)));
         }
         Ok(self.engine.lock_ignore_poison().probe(probe))
     }
