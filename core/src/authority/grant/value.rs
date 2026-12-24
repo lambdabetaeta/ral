@@ -4,7 +4,7 @@ use super::freeze::{PathBase, Selector, WrittenPath};
 use crate::authority::policy::{EditorVerb, ExecRules, FsLayer, Gpu, Net, ShellVerb};
 use crate::data::FOValue;
 use crate::data::datum::{
-    Datum, carried, exact_keys, optional_field, payload, record_map, tag, tagged, unknown_tag,
+    Datum, bare, carried, exact_keys, optional_field, payload, record_map, tag, tagged, unknown_tag,
 };
 use crate::data::print::{PrintParams, pretty_print};
 use crate::fact::DecodeFailure;
@@ -17,6 +17,8 @@ use std::fmt::Debug;
 pub enum Target {
     /// A bare command name: `` `name git ``.
     Name(String),
+    /// Every tool ral bundles, and no host file: `` `bundled ``.
+    Bundled,
     /// One program.
     File(WrittenPath),
     /// Every program beneath a directory: `` `dir `absolute /opt/bin ``.
@@ -194,7 +196,8 @@ impl std::fmt::Display for Target {
 impl Target {
     /// Every tag a target is written with.
     fn tags() -> Vec<String> {
-        std::iter::once("name".to_owned())
+        ["name".to_owned(), "bundled".to_owned()]
+            .into_iter()
             .chain(PathBase::tags())
             .chain(["dir".to_owned()])
             .collect()
@@ -205,6 +208,7 @@ impl Datum for Target {
     fn encode(self) -> FOValue {
         match self {
             Self::Name(name) => tag("name", Some(name.encode())),
+            Self::Bundled => tag("bundled", None),
             Self::File(path) => path.encode(),
             Self::Dir(path) => tag("dir", Some(path.encode())),
             Self::Select(selector) => tag("dir", Some(selector.encode())),
@@ -216,6 +220,7 @@ impl Datum for Target {
         let (label, rest) = tagged(v, &tags)?;
         match label {
             "name" => payload(label, rest).map(Self::Name),
+            "bundled" => bare(label, rest).map(|()| Self::Bundled),
             "dir" => decode_dir(carried(label, rest)?).map_err(|why| why.payload(label)),
             _ if PathBase::of_tag(label).is_some() => WrittenPath::decode(v).map(Self::File),
             _ => Err(unknown_tag(label, &tags)),
@@ -396,9 +401,10 @@ mod tests {
                 let names: Vec<_> = names.map(|n| Target::Name(n.into())).collect();
                 let files = draw(rng, files.clone()).into_iter().map(Target::File);
                 let dirs = draw(rng, dirs.to_vec()).into_iter().map(Target::Dir);
+                let bundled = (rng.usize(..3) == 0).then_some(Target::Bundled);
                 let selectors = [Selector::Path, Selector::Toolchain(Toolchain::System)];
                 let selectors = selectors.into_iter().filter(|_| rng.usize(..3) == 0);
-                (names.into_iter().chain(files).chain(dirs))
+                (names.into_iter().chain(bundled).chain(files).chain(dirs))
                     .chain(selectors.map(Target::Select))
                     .collect()
             };

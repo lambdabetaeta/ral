@@ -15,7 +15,7 @@ pub enum Denial {
     #[error("command {requested:?} denied by active grant: {}", unrun(.requested, .cause))]
     ExecRun {
         requested: String,
-        /// `requested` names a tool built into ral, which only its name admits.
+        /// `requested` names a tool built into ral, which no file or directory admits.
         bundled: bool,
         cause: Withholding<ExecExclusion>,
     },
@@ -296,8 +296,9 @@ impl Denial {
                 cause: Withholding::MissingAllowance(SingleOrNested::Single),
             } => {
                 return vec![format!(
-                    "`{requested}` is built into ral, so only its name admits it: add \
-                     `` `name {requested} `` to the grant's exec `allow` list"
+                    "`{requested}` is built into ral, so no file or directory admits it: add \
+                     `` `name {requested} ``, or `` `bundled `` for every built-in tool, to the \
+                     grant's exec `allow` list"
                 )];
             }
             Self::ExecRun { cause, .. } => match cause {

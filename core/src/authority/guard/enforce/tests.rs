@@ -118,14 +118,18 @@ mod exec_words {
     }
 
     #[test]
-    fn a_refused_bundled_tool_is_admitted_by_its_name_alone() {
+    fn a_refused_bundled_tool_is_admitted_by_its_name_or_with_them_all() {
         let (_tmp, tree) = laid(&["/x/"]);
         let grants = stack([exec(vec![dir(tree.path("/x"))], vec![])]);
         let Err(denial) = check_exec(&grants, &Baseline::default(), "ls", Program::Tool("ls"))
         else {
             panic!("a directory allowance holds no bundled tool");
         };
-        assert!(denial.advice()[0].contains("`` `name ls `` to"));
+        let advice = &denial.advice()[0];
+        assert!(
+            advice.contains("`` `name ls ``, or `` `bundled ``"),
+            "{advice}"
+        );
     }
 
     /// A guard refusal and a kernel denial of one exclusion, on either axis,

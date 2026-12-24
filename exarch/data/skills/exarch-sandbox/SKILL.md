@@ -69,8 +69,9 @@ Places, frozen at launch: `` `home SUB ``, `` `xdg-config SUB `` (likewise
 `env`. Prefer an anchored place to `absolute`, so the file travels between
 machines.
 
-Exec targets: `` `name git `` (as `PATH` finds it at launch), a place naming one
-file, or `` `dir PLACE `` and `` `dir SELECTOR `` for every program under a
+Exec targets: `` `name git `` (as `PATH` finds it at launch), `` `bundled ``
+(every tool built into ral, and no host file), a place naming one file,
+or `` `dir PLACE `` and `` `dir SELECTOR `` for every program under a
 directory. Selectors name tool roots: `system`, `homebrew`, `path` (each `PATH`
 entry), and per-ecosystem ones such as `rustup`, `cargo`, `nvm`, `uv`, `pyenv`,
 `ghcup`, `opam`, `nix`. Whatever may run may also be read.

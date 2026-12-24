@@ -101,16 +101,17 @@ pub fn exec_projection_rules(projection: &SandboxProjection) -> Option<Vec<Kerne
             allow: true,
         },
     });
-    let negatives = rules.denies().map(|scope| match scope {
-        ExecDeny::Dir(dir) => KernelExecRule::Dir {
+    let negatives = rules.denies().filter_map(|scope| match scope {
+        ExecDeny::Dir(dir) => Some(KernelExecRule::Dir {
             path: dir.real.followed().real().to_string(),
             allow: false,
-        },
-        ExecDeny::File(file) => KernelExecRule::File {
+        }),
+        ExecDeny::File(file) => Some(KernelExecRule::File {
             path: file.real.followed().real().to_string(),
             allow: false,
-        },
-        ExecDeny::Name(veto) => KernelExecRule::Name(veto.key().to_owned()),
+        }),
+        ExecDeny::Name(veto) => Some(KernelExecRule::Name(veto.key().to_owned())),
+        ExecDeny::Bundled => None,
     });
     Some(positives.chain(negatives).collect())
 }

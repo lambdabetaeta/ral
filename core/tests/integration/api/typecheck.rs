@@ -478,6 +478,18 @@ fn a_grants_clash_is_worded_in_its_vocabulary() {
             "",
         ),
         (
+            profile,
+            "return [exec: [allow: [`bundled], deny: [`bundled 'ls']]]",
+            "T0010",
+            "",
+        ),
+        (
+            profile,
+            "return [exec: [allow: [`dir `bundled]]]",
+            "T0020",
+            "`` `bundled `` is not a place or a selector",
+        ),
+        (
             Unit::Script,
             "grant [exec: ()] { return 1 }",
             "T0079",

@@ -519,8 +519,8 @@ impl Vocabulary {
         const FS_TAKES: &str = "fs lists take places such as `` `absolute `` or `` `cwd ``";
         match self {
             Self::WrittenPath => match tag {
-                "name" | "dir" => Some(format!(
-                    "`` `name `` and `` `dir `` belong in an exec list; {FS_TAKES}"
+                "name" | "bundled" | "dir" => Some(format!(
+                    "`` `{tag} `` belongs in an exec list; {FS_TAKES}"
                 )),
                 _ if tag.parse::<Selector>().is_ok() => Some(format!(
                     "`` `{tag} `` names directories to run programs from, so it belongs in an exec list \
@@ -535,6 +535,9 @@ impl Vocabulary {
                 "name" => Some(
                     "`` `dir `` takes a place or a selector; write `` `name git `` in the list itself for a command"
                         .into(),
+                ),
+                "bundled" => Some(
+                    "`` `bundled `` names tools, not a directory; write it in the list itself".into(),
                 ),
                 "dir" => Some("`` `dir `` does not nest; write `` `dir `cwd tools ``".into()),
                 _ => None,

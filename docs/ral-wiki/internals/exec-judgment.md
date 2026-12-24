@@ -12,7 +12,7 @@ anchors: [Command::from_name, Command::lookup, Command::admit, holds_program, Ex
 
 **`Command::from_name` names candidates without I/O; `Command::lookup` walks and judges each before asking its kind.** Resolution freezes the shown spelling and a request: a bundled tool, a path, or a bare name with the effective `PATH` and cwd.
 
-- **A bundled name is its tool**, found with no walk, so the in-binary implementation wins over a host twin. The exec table and what running reads judge it through `GrantStack::admit`, which mints the launcher's `Admitted`.
+- **A bundled name is its tool**, found with no walk, so the in-binary implementation wins over a host twin. A grant decides whether that tool may run, never which program its name means: a refused tool is refused, not looked for on `PATH`, and `/bin/ls` is asked for by its path. The exec table and what running reads judge it through `GrantStack::admit`, which mints the launcher's `Admitted`.
 - **A bare name folds its `PATH` candidates in order**, running the first admitted candidate that holds a program and passing over refusals. `which::search` walks each candidate once, remembers none, and hands the walk, a `Candidate`, to the judgment, so what is judged is what runs.
 - **Each candidate's walk supplies what is judged**: the object or absent leaf it reached, or, where it failed, the name at `failure_trace`. `check_exec` judges a `Program`; `check_exec_name` judges a failed walk's name by the same exec and read tests before its error is disclosed.
 - **Failing every candidate, the first failure other than absence says why**, in candidate order: a refusal or 126. With only absence, the verdict is 127. No `PATH`, or `~` with no `HOME`, names no candidate and yields 127.
@@ -25,6 +25,7 @@ anchors: [Command::from_name, Command::lookup, Command::admit, holds_program, Ex
 - **A link under an admitted directory to a file outside it admits nothing**, in the guard and both host kernel projections. Where a distribution links commands from `/usr/bin` to another root, `` `system `` names that root (`authority/grant/toolchains.rs`).
 - **No grant spells every program**: `ExecAllow::Any` arises only by extending an omitted exec axis and has no negative form ([[invariants/no-grant-spells-every-program|no-grant-spells-every-program]]).
 - **A bare key** means the file the decoding env's `PATH` finds, so a planted `/tmp/evil/rg` does not inherit ``allow: [`name rg]``. **A bare exclusion** also vetoes the name wherever it resolves: it stops an absolute `/bin/bash` and a symlink to it alike.
+- **`` `bundled ``** is every tool ral bundles, allowed or denied, and no file: beside it `/bin/ls` is judged by the other rules alone.
 - **A Windows extension hint is itself judged.** An admitted absent path head offers a suffixed spelling only where its probe is admitted and runnable.
 
 ## Running reads
@@ -43,7 +44,7 @@ anchors: [Command::from_name, Command::lookup, Command::admit, holds_program, Ex
 
 **`check_exec` judges the program before the spawn; the kernel then holds the same table against programs the child starts itself, on macOS and Linux, within the declared limits** ([[invariants/the-kernel-admits-no-program-the-guard-refuses|the-kernel-admits-no-program-the-guard-refuses]]). Direct admission reads the live stack on every platform; `Command::prepare` folds it again when building a projection.
 
-- **The rules are `ExecRules::for_kernel` of the stack's table, joined with live support.** Support is what a launch needs beyond the policy: carriers ([[decisions/261004_exec-carriers|exec-carriers]]) and the Linux dynamic linker. It yields to every exclusion on either axis, grants running and reading and never writing, and is computed for every projected launch. Bundled-tool scopes are dropped: the kernel's allowance type, `KernelRules`' `KernelAllow`, has none.
+- **The rules are `ExecRules::for_kernel` of the stack's table, joined with live support.** Support is what a launch needs beyond the policy: carriers ([[decisions/261004_exec-carriers|exec-carriers]]) and the Linux dynamic linker. It yields to every exclusion on either axis, grants running and reading and never writing, and is computed for every projected launch. Scopes of bundled tools alone are dropped: the kernel's allowance type, `KernelAllow`, has none, and `for_kernel` leaves out a deny of `` `bundled ``.
 - **macOS:** the Seatbelt profile renders every positive `process-exec` clause, then every negative one, and its fs section refuses running whatever it does not read. Depth grants no exception, so an exclusion wins as it does in the guard. The kernel sees no argv and no bundled tool's name ([[internals/seatbelt-profile|seatbelt-profile]]).
 - **Linux hosts:** Landlock; see the next section.
 - **Windows:** the AppContainer has no path-exec filter, so the guard stands alone and the gap between check and exec stays open ([[design/sandbox-limits|sandbox-limits]]).

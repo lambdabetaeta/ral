@@ -10,7 +10,7 @@
 
 There are six, each a separate field; omitting one is the meet identity `t`, never an implicit deny.
 
-- **`exec`**: `allow` and `deny` lists of targets (`` `name git ``, a place, `` `dir ... ``), judged on the program, never its arguments.
+- **`exec`**: `allow` and `deny` lists of targets (`` `name git ``, `` `bundled ``, a place, `` `dir ... ``), judged on the program, never its arguments.
 - **`fs`**: `read`, `write` and `deny` lists of places.
 - **`net`**: `` `offline `` or nothing. **`gpu`**: `` `withheld `` or nothing. ral dispatches no network or GPU operation, so neither has an in-process guard; each is the OS sandbox's alone ([[design/sandbox-limits|sandbox-limits]] for where a platform cannot hold it).
 - **`editor`**: verbs `read`, `write`, `tui`. **`shell`**: verbs `chdir`, `detach`. `chdir` gates `cd`; `within [dir: …]` is judged by `fs` alone. `detach` decides whether a process the session stops owning may be born at all, and reaches no OS profile ([[decisions/260727_detach-under-a-grant|detach-under-a-grant]]).

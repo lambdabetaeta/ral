@@ -508,7 +508,7 @@ fn listed(table: &KernelRules, masks: &[RealPath], d: &RealPath) -> bool {
             ExecDeny::Dir(p) | ExecDeny::File(p) => (p.real.evidence())
                 .map(|hold| hold.trace().real())
                 .any(|p| d.contains_folded(p) && !p.contains_folded(d)),
-            ExecDeny::Name(_) => false,
+            ExecDeny::Name(_) | ExecDeny::Bundled => false,
         })
 }
 

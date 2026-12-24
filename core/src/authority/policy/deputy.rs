@@ -43,11 +43,11 @@ fn runnable(exec: &ExecRules) -> FsRules {
     let allows = exec.0.allows().filter_map(|allow| match allow {
         ExecAllow::Any => Some(GrantPath::everywhere()),
         ExecAllow::Dir(dir) => Some(dir.clone()),
-        ExecAllow::File { .. } | ExecAllow::Tool(_) => None,
+        ExecAllow::File { .. } | ExecAllow::Tool(_) | ExecAllow::Bundled => None,
     });
     let denies = exec.0.denies().filter_map(|deny| match deny {
         ExecDeny::Dir(dir) => Some(dir.clone()),
-        ExecDeny::File(_) | ExecDeny::Name(_) => None,
+        ExecDeny::File(_) | ExecDeny::Name(_) | ExecDeny::Bundled => None,
     });
     FsRules::new(allows.map(FsAllow::Prefix), denies)
 }

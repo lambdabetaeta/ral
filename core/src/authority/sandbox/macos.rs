@@ -321,6 +321,7 @@ fn emit_exec_rules(profile: &mut Profile, exec: &ExecProjection) -> Result<(), P
             ExecDeny::Name(veto) => {
                 vec![Clause::deny("process-exec", Filter::Regex(veto.key())).to_string()]
             }
+            ExecDeny::Bundled => vec![],
         })
     });
     for clauses in negatives {

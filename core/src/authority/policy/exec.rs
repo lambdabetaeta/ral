@@ -139,13 +139,14 @@ impl<A: Authority> std::fmt::Display for Program<A> {
 }
 
 /// What a grant judges: a program, by where it is; a directory, by where it
-/// is; a bundled tool, by name; or what holds every program.  Also what a
-/// rule is itself judged at.
+/// is; a bundled tool, by name; or what holds every bundled tool, or every
+/// program.  Also what a rule is itself judged at.
 #[derive(Clone, Copy)]
 pub(crate) enum Subject<'a> {
     Program(path::Subject<'a>),
     Dir(path::Subject<'a>),
     Tool(&'a str),
+    Bundled,
     Any,
 }
 
@@ -165,16 +166,18 @@ pub(crate) enum ExecAllow {
         found_as: Option<String>,
     },
     Tool(String),
+    /// Every bundled tool.
+    Bundled,
 }
 
 impl ExecAllow {
-    /// This allowance as the kernel holds it; `None` for a bundled tool.
+    /// This allowance as the kernel holds it; `None` for bundled tools.
     fn kernel(&self) -> Option<KernelAllow> {
         match self {
             Self::Any => Some(KernelAllow::Any),
             Self::Dir(dir) => Some(KernelAllow::Dir(dir.real.clone())),
             Self::File { real, .. } => Some(KernelAllow::File(real.clone())),
-            Self::Tool(_) => None,
+            Self::Tool(_) | Self::Bundled => None,
         }
     }
 
@@ -189,6 +192,7 @@ impl ExecAllow {
                 ..
             }
             | Self::Tool(name) => Some(Key::Name(name)),
+            Self::Bundled => Some(Key::Bundled),
             Self::File { written, .. } => Some(Key::File(written)),
         }
     }
@@ -201,6 +205,8 @@ impl ExecAllow {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Datum)]
 pub(crate) enum ExecDeny {
     Name(Veto),
+    /// Every bundled tool, and no file of a tool's name.
+    Bundled,
     Dir(GrantPath<Excluded>),
     File(GrantPath<Excluded>),
 }
@@ -246,7 +252,7 @@ impl ExecDeny {
     fn rehold(&mut self) {
         match self {
             Self::Dir(path) | Self::File(path) => path.real.rehold(),
-            Self::Name(_) => {}
+            Self::Name(_) | Self::Bundled => {}
         }
     }
 
@@ -258,6 +264,7 @@ impl ExecDeny {
     fn key(&self) -> Key<'_> {
         match self {
             Self::Name(veto) => Key::Name(&veto.written),
+            Self::Bundled => Key::Bundled,
             Self::Dir(dir) => Key::Dir(&dir.written),
             Self::File(file) => Key::File(&file.written),
         }
@@ -271,11 +278,12 @@ impl std::fmt::Display for ExecDeny {
     }
 }
 
-/// A rule's key resolved: a bare name, or the spelling a file or directory
-/// froze to.  Ordered as a grant lists them, names first.
+/// A rule's key resolved: a bare name, the bundled tools, or the spelling a
+/// file or directory froze to.  Ordered as a grant lists them, names first.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Key<'a> {
     Name(&'a str),
+    Bundled,
     File(&'a GrantSpelling),
     Dir(&'a GrantSpelling),
 }
@@ -284,6 +292,7 @@ impl Key<'_> {
     fn target(&self) -> Target {
         match *self {
             Self::Name(name) => Target::Name(name.to_owned()),
+            Self::Bundled => Target::Bundled,
             Self::File(written) => Target::File(written.into()),
             Self::Dir(written) => Target::Dir(written.into()),
         }
@@ -303,7 +312,7 @@ impl Allows for ExecAllow {
     /// speaks to a directory allowance.
     fn contains(&self, subject: Subject<'_>) -> bool {
         match (self, subject) {
-            (Self::Any, _) => true,
+            (Self::Any, _) | (Self::Bundled, Subject::Tool(_) | Subject::Bundled) => true,
             (Self::Dir(dir), Subject::Program(at) | Subject::Dir(at)) => dir.real.contains(at),
             (Self::File { real, .. }, Subject::Program(at)) => holds_file(real, at),
             (Self::Tool(tool), Subject::Tool(name)) => tool == name,
@@ -317,6 +326,7 @@ impl Allows for ExecAllow {
             Self::Dir(dir) => inside(&dir.real),
             Self::File { real, .. } => Subject::Program(path::Subject::Position(real)),
             Self::Tool(name) => Subject::Tool(name),
+            Self::Bundled => Subject::Bundled,
         }
     }
 }
@@ -380,6 +390,7 @@ impl ExecDeny {
             (Self::Name(veto), Subject::Program(at)) => veto
                 .refuses(at.position()?.name()?)
                 .then_some(MatchedBy::Name),
+            (Self::Bundled, Subject::Tool(_) | Subject::Bundled) => Some(MatchedBy::Name),
             _ => None,
         }
     }
@@ -446,12 +457,14 @@ impl ExecRules {
         Self(Table::new(allows, denies))
     }
 
-    /// This table as the kernel holds it: every exclusion, and every
-    /// allowance but the bundled tools.
+    /// This table as the kernel holds it: every rule but those of bundled
+    /// tools alone.
     pub(crate) fn for_kernel(&self) -> KernelRules {
         KernelRules::new(
             self.0.allows().filter_map(ExecAllow::kernel),
-            self.0.denies().cloned(),
+            (self.0.denies())
+                .filter(|deny| !matches!(deny, ExecDeny::Bundled))
+                .cloned(),
         )
     }
 
@@ -732,6 +745,46 @@ pub(super) mod tests {
         );
     }
 
+    /// `` `bundled `` is the set of ral's own tools in either list: a file of a
+    /// tool's name, ral's binary among them, is neither allowed nor refused.
+    #[test]
+    fn bundled_holds_every_tool_and_no_file() {
+        let bundled = || Rule::Allow(ExecAllow::Bundled);
+        let no_bundled = || deny(ExecDeny::Bundled);
+        assert_evidence(
+            [vec![bundled()]],
+            &[("ls", ALLOW), ("/x/ls", NEITHER), ("/x/ral", NEITHER)],
+        );
+        assert_evidence(
+            [vec![any(), no_bundled()]],
+            &[("ls", BOTH), ("/x/ls", ALLOW), ("/x/ral", ALLOW)],
+        );
+        assert_evidence(
+            [vec![bundled(), veto("rm")]],
+            &[("ls", ALLOW), ("rm", BOTH), ("/x/rm", DENY)],
+        );
+        for layers in [
+            [vec![no_bundled()], vec![allow_tool("ls")]],
+            [vec![allow_tool("ls")], vec![no_bundled()]],
+        ] {
+            assert_evidence(layers, &[("ls", DENY)]);
+        }
+        assert_evidence(
+            [vec![allow_tool("ls"), no_bundled()], vec![bundled()]],
+            &[("ls", BOTH), ("rm", DENY)],
+        );
+        for layers in [
+            [vec![bundled()], vec![allow_tool("ls")]],
+            [vec![allow_tool("ls")], vec![bundled()]],
+        ] {
+            assert_evidence(layers, &[("ls", ALLOW), ("rm", NEITHER)]);
+        }
+        assert_evidence(
+            [vec![bundled()], vec![allow_dir("/")]],
+            &[("ls", NEITHER), ("/x/ls", NEITHER)],
+        );
+    }
+
     #[test]
     fn an_exclusion_holds_every_spelling_and_an_allow_its_own() {
         let (nfc, nfd) = ("/x/caf\u{e9}", "/x/cafe\u{301}");
@@ -882,7 +935,7 @@ pub(super) mod tests {
     }
 
     pub(crate) fn subjects(paths: &[Trace]) -> impl Iterator<Item = Subject<'_>> {
-        kernel_subjects(paths).chain(TOOLS.map(Subject::Tool))
+        (kernel_subjects(paths).chain(TOOLS.map(Subject::Tool))).chain([Subject::Bundled])
     }
 
     /// The universe's rules, each place's allowance beside its exclusion,
@@ -907,10 +960,12 @@ pub(super) mod tests {
             }
         }
         let tools = TOOLS.map(|t| (3, allow_tool(t)));
+        let bundled = [Rule::Allow(ExecAllow::Bundled), deny(ExecDeny::Bundled)];
+        let bundled = bundled.map(|rule| (6, rule));
         let vetoes = NAMES.map(|n| (6, veto(n)));
         let everywhere = Rule::Allow(ExecAllow::Dir(GrantPath::everywhere()));
         let wide = [(6, any()), (6, everywhere)];
-        for (rarity, rule) in tools.into_iter().chain(vetoes).chain(wide) {
+        for (rarity, rule) in (tools.into_iter()).chain(bundled).chain(vetoes).chain(wide) {
             if rng.below(rarity) == 0 {
                 rules.push(rule);
             }

@@ -31,6 +31,31 @@ fn a_bundled_tool_words_its_messages() {
     }
 }
 
+/// `` `bundled `` is ral's own tools in either list: no host file of a tool's
+/// name, in the guard or the kernel, and not ral's binary.
+#[test]
+fn bundled_names_rals_own_tools_and_no_file() {
+    ral_core::require_landlock!(1);
+    ral_core::require_confinement!();
+    let (tool, file) = ("basename /a/b", "/usr/bin/basename /a/b");
+    let ral = format!("'{}' -c 'return 1'", env!("CARGO_BIN_EXE_ral"));
+    let allowed = "allow: [`bundled]";
+    let denied = "allow: [`name basename, `dir `system], deny: [`bundled]";
+    for (exec, body, status) in [
+        (allowed, tool, 0),
+        (allowed, file, 125),
+        (allowed, &*ral, 125),
+        (allowed, "^env /usr/bin/basename /a/b", 126),
+        (denied, tool, 125),
+        (denied, file, 0),
+        (denied, "sh -c 'basename /a/b'", 0),
+    ] {
+        let script = format!("grant [exec: [{exec}]] {{ {body} }}");
+        let out = common::run("bundled_target", &script);
+        assert_eq!(out.status, status, "{script}: {out:?}");
+    }
+}
+
 #[test]
 fn a_bundled_tool_writes_only_inside_the_grant_wherever_it_runs() {
     let proof = ral_core::require_confinement!();

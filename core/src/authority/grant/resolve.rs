@@ -113,6 +113,7 @@ impl Target {
             Self::Name(name) => bare_name(name)
                 .and_then(|()| name_rules::<W>(name, resolver.var("PATH").as_deref(), cfg!(unix)))
                 .map_err(|e| e.at(Projection::Payload("name".into()))),
+            Self::Bundled => Ok(vec![W::bundled()]),
             Self::File(path) => file_rules::<W>(path, resolver),
             Self::Dir(path) => dir_rules::<W>(granted::<W>(path, resolver).map(Vec::from_iter)),
             Self::Select(selector) => dir_rules::<W>(resolver.selector::<W>(*selector)),
@@ -166,6 +167,8 @@ pub(crate) trait Keyed: Polar {
     /// or what the polarity refuses of the root.
     fn file(path: GrantPath<Self::Grant>) -> Result<Rule, Error>;
     fn dir(path: GrantPath<Self::Grant>) -> Rule;
+    /// Every bundled tool, and no file.
+    fn bundled() -> Rule;
     /// A bare name: the tool bundled under it and the file the `PATH` found,
     /// never the root; for an exclusion the veto on the name everywhere.
     ///
@@ -190,6 +193,10 @@ impl Keyed for Trace {
         Rule::Allow(ExecAllow::Dir(path))
     }
 
+    fn bundled() -> Rule {
+        Rule::Allow(ExecAllow::Bundled)
+    }
+
     fn name(name: &str, bundled: bool, found: Option<GrantPath<Self>>) -> Result<Vec<Rule>, Error> {
         let tool = bundled.then(|| Rule::Allow(ExecAllow::Tool(name.into())));
         let file = found.map(|path| {
@@ -210,6 +217,10 @@ impl Keyed for Excluded {
 
     fn dir(path: GrantPath<Self>) -> Rule {
         Rule::Deny(Box::new(ExecDeny::Dir(path)))
+    }
+
+    fn bundled() -> Rule {
+        Rule::Deny(Box::new(ExecDeny::Bundled))
     }
 
     fn name(name: &str, _: bool, found: Option<GrantPath<Self>>) -> Result<Vec<Rule>, Error> {

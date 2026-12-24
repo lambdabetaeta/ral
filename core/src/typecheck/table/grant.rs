@@ -104,8 +104,8 @@ pub(crate) static WRITTEN_PATH: Vocab = Vocab {
 pub(crate) static EXEC_TARGET: Vocab = Vocab {
     id: Vocabulary::ExecTarget,
     row: exec_target_row,
-    untagged: "an exec target is tagged: write `` `name git `` for a command found on the PATH, or a place such as `` `absolute /bin/sh `` or `` `cwd tools/build ``",
-    payload: "`` `name `` takes a command name and a place takes a path: `` `name git ``, `` `cwd tools/build ``; `` `dir `` takes a place or a selector with no payload of its own",
+    untagged: "an exec target is tagged: write `` `name git `` for a command found on the PATH, `` `bundled `` for the tools built into ral, or a place such as `` `absolute /bin/sh `` or `` `cwd tools/build ``",
+    payload: "`` `name `` takes a command name and a place takes a path: `` `name git ``, `` `cwd tools/build ``; `` `dir `` takes a place or a selector with no payload of its own, and `` `bundled `` takes none",
     within: &[("dir", Reason::Vocabulary(&DIR_TARGET))],
 };
 
@@ -170,8 +170,9 @@ fn dir_target_row(b: &mut Binders) -> Tags {
 }
 
 fn exec_target_row(b: &mut Binders) -> Tags {
-    let name = ("name".to_string(), Ty::string());
+    let named = [("name", Ty::string()), ("bundled", Ty::unit())];
+    let named = named.map(|(tag, payload)| (tag.to_string(), payload));
     let paths = written_path_row(b);
     let dir = ("dir".to_string(), DIR_TARGET.ty(b));
-    std::iter::once(name).chain(paths).chain([dir]).collect()
+    named.into_iter().chain(paths).chain([dir]).collect()
 }

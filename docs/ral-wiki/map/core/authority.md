@@ -1,5 +1,5 @@
 ---
-generated_at_commit: d1db1b149f51f9604083ff38a54f97a4571851a3
+generated_at_commit: c3ddaa7a4c0711ac55efbfe6f44c833be8dacd34
 generated_at_date: 2026-12-24
 covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/authority/policy/, core/src/authority/grant.rs, core/src/authority/grant/, core/src/authority/guard.rs, core/src/authority/guard/, core/src/authority/remedy.rs, core/src/shell/grant.rs, core/src/shell/grant/decode.rs, core/src/shell/load/profile.rs, core/src/own.rs, core/src/own/]
 ---
@@ -28,7 +28,7 @@ covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/aut
 
 ### `grant/` — construction from authored values
 
-- `value.rs` — the grant value as data: `Grant<S>` (`exec`, `fs`, `net`, `gpu`, `editor`, `shell`; `Written` by default, `Resolved` after resolution), `ExecTable`, `FsTable`, `Target` (`Name`, `File`, `Dir`, `Select`), `Grant::deny_all`, the `Datum` of each, and `ExtendedGrant { grant, extension }` ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]).
+- `value.rs` — the grant value as data: `Grant<S>` (`exec`, `fs`, `net`, `gpu`, `editor`, `shell`; `Written` by default, `Resolved` after resolution), `ExecTable`, `FsTable`, `Target` (`Name`, `Bundled`, `File`, `Dir`, `Select`), `Grant::deny_all`, the `Datum` of each, and `ExtendedGrant { grant, extension }` ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]).
 - `freeze.rs` — path resolution: `GrantResolver`, `WrittenPath { base, payload }`, `PathBase`, `Selector` (`Path | Toolchain(Toolchain)`), `host_absolute`, `refuse_the_world` ([[design/capability-freeze|capability-freeze]]).
 - `paths.rs` — `Polar`: an allowance keeps a position, an exclusion the objects its walk held.
 - `resolve.rs` — `Grant::{resolve, resolve_extension}`; `Keyed` and `name_rules` resolve exec targets, including `PATH` lookup. `Error::at` adds `Projection::{Field, Index, Payload}` to locate a refusal in the grant ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).

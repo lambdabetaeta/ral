@@ -829,11 +829,11 @@ command runs there, not where the handler was installed.
 
 Each mentioned dimension becomes deny-by-default:
 
-- `exec:` lists `allow` and `deny` targets: `` `name git ``, a place such as
+- `exec:` lists `allow` and `deny` targets: `` `name git ``, `` `bundled ``
+  for every tool built into ral, a place such as
   `` `absolute /opt/tools/lint ``, or `` `dir `system `` (or `` `dir `path ``, or
   a package manager such as `` `dir `rustup `` or `` `dir `homebrew ``) for a
-  directory. An allowed target runs with any
-  arguments; ral does not filter arguments;
+  directory. An allowed target runs with any arguments; ral does not filter arguments;
 - `fs:` lists the places that are readable, writable, and denied;
 - `net:` is `` `offline `` or omitted; a grant cannot ask for the network;
 - `gpu:` is `` `withheld `` or omitted; a grant cannot ask for the GPU;

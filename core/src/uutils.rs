@@ -77,8 +77,8 @@ fn unix_only(name: &str) -> bool {
 
 /// Bundled tools dispatched by this build.
 ///
-/// Exec grants must admit bundled tools by name. Directory prefixes do not
-/// match them because they have no resolved path.
+/// Exec grants admit them by name or with `` `bundled ``. Directory prefixes do
+/// not match them because they have no resolved path.
 pub fn bundled_tools() -> impl Iterator<Item = &'static str> {
     let groups: [&[&str]; _] = [
         #[cfg(feature = "coreutils")]
