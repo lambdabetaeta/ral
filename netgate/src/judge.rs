@@ -3,7 +3,6 @@
 use std::borrow::Cow;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -195,43 +194,67 @@ fn refuse(client: &mut impl Write, audit: &AuditLog, host: &str, r: &Refusal) {
     let _ = client.write_all(head.as_bytes());
 }
 
+/// Counts what `to` accepted, which a failed [`io::copy`] would not say.
+struct Counted<W> {
+    to: W,
+    bytes: u64,
+}
+
+impl<W: Write> Write for Counted<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.to.write(buf)?;
+        self.bytes += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.to.flush()
+    }
+}
+
 /// Both directions until each ends, giving the bytes up and down; `None` if
 /// the tunnel never started.
 fn copy(client: impl Client, upstream: TcpStream) -> Option<(u64, u64)> {
-    let (mut reader, mut writer, abort) = client.split().ok()?;
-    let mut origin_write = upstream.try_clone().ok()?;
+    let (mut reader, writer, abort) = client.split().ok()?;
+    let origin_write = upstream.try_clone().ok()?;
     let mut origin_read = upstream;
-    let up = AtomicU64::new(0);
-    let down = AtomicU64::new(0);
+    let (mut up, mut down) = (0, 0);
     thread::scope(|scope| {
-        let up = &up;
-        let down = &down;
-        let abort = &abort;
+        let (up, down, abort) = (&mut up, &mut down, &abort);
         scope.spawn(move || {
-            if let Ok(n) = io::copy(&mut reader, &mut origin_write) {
-                up.store(n, Ordering::Relaxed);
-                let _ = origin_write.shutdown(Shutdown::Write);
+            let mut origin = Counted {
+                to: origin_write,
+                bytes: 0,
+            };
+            if io::copy(&mut reader, &mut origin).is_ok() {
+                let _ = origin.to.shutdown(Shutdown::Write);
             } else {
                 abort();
-                let _ = origin_write.shutdown(Shutdown::Both);
+                let _ = origin.to.shutdown(Shutdown::Both);
             }
+            *up = origin.bytes;
         });
         scope.spawn(move || {
-            if let Ok(n) = io::copy(&mut origin_read, &mut writer) {
-                down.store(n, Ordering::Relaxed);
-            } else {
+            let mut client = Counted {
+                to: writer,
+                bytes: 0,
+            };
+            if io::copy(&mut origin_read, &mut client).is_err() {
                 abort();
                 let _ = origin_read.shutdown(Shutdown::Both);
             }
+            *down = client.bytes;
         });
     });
-    Some((up.into_inner(), down.into_inner()))
+    Some((up, down))
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
     use crate::pipe;
+    use std::net::TcpListener;
 
     #[test]
     fn a_request_unfinished_at_the_deadline_is_refused() {
@@ -246,5 +269,53 @@ mod tests {
         core.pull_for_guest(&mut head);
         assert_eq!(&head, b"HTTP/1.1 408");
         assert!(!core.output_finished(), "the reason follows");
+    }
+
+    type Copied = thread::JoinHandle<Option<(u64, u64)>>;
+
+    /// A tunnel over `copy`: the guest's side, the origin's, the proxy's hold
+    /// on the origin, and the counts.
+    fn tunnel() -> (pipe::CoreSide, TcpStream, TcpStream, Copied) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let upstream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (origin, _) = listener.accept().unwrap();
+        let watch = upstream.try_clone().unwrap();
+        let (core, pipe) = pipe::new_pipe(Arc::new(|| {}));
+        (
+            core,
+            origin,
+            watch,
+            thread::spawn(move || copy(pipe, upstream)),
+        )
+    }
+
+    /// Passes 1024 bytes each way.
+    fn exchange(core: &pipe::CoreSide, origin: &mut TcpStream) {
+        assert_eq!(core.push_from_guest(&[1; 1024]), 1024);
+        origin.read_exact(&mut [0; 1024]).unwrap();
+        origin.write_all(&[2; 1024]).unwrap();
+        let mut got = 0;
+        while got < 1024 {
+            got += core.pull_for_guest(&mut [0; 1024]);
+            thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn a_download_the_guest_abandons_keeps_its_count() {
+        let (core, mut origin, _watch, copied) = tunnel();
+        exchange(&core, &mut origin);
+        core.abandon();
+        origin.write_all(&[2]).unwrap();
+        assert_eq!(copied.join().unwrap(), Some((1024, 1024)));
+    }
+
+    #[test]
+    fn an_upload_the_origin_refuses_keeps_its_count() {
+        let (core, mut origin, watch, copied) = tunnel();
+        exchange(&core, &mut origin);
+        watch.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(core.push_from_guest(&[1]), 1);
+        assert_eq!(copied.join().unwrap(), Some((1024, 1024)));
     }
 }

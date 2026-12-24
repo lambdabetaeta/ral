@@ -27,7 +27,7 @@ These limits are properties of the design, not defects.
 - **An exact-name list allowlists the infrastructure behind the names.** Most allowed hosts sit on shared CDN edges, so a tunnel to one name's address can carry a TLS hello naming any other site that edge serves; seeing that name needs the interception this design refuses.
 - **TLS is what well-behaved tools speak, not what the gate enforces.** Tunnelled bytes are never parsed.
 - **A listed host admits its whole HTTPS surface.** The gate cannot tell a `GET` from a `POST`, so no grant of a host is read-only.
-- **The ledger is telemetry, not policy.** It records each attempt and, for an admitted tunnel, the address dialled and the byte counts; it narrows nothing.
+- **The ledger is telemetry, not policy.** It records each attempt and, for an admitted tunnel, the address dialled and the byte counts, which stand however the copy ended; it narrows nothing.
 - **The tunnel cap protects the host process** and expresses no claim about what the guest may reach.
 
 ## Authority
