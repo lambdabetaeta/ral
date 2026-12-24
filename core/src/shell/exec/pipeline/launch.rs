@@ -1,6 +1,6 @@
 //! Connect a stage's streams and start its thread or child process.
 
-use super::super::command::{Command, Request, StartFailure};
+use super::super::command::{Command, StartFailure};
 use super::super::record::CommandRecord;
 use super::collect::Slot;
 use super::group::PipelineGroup;
@@ -8,6 +8,7 @@ use super::resolve::StageLaunch;
 use super::route::{ByteIn, ByteOut, HeldEdge};
 use super::stage::{LiveExternal, StageFrame, StageHandle, StageKind};
 use super::thread::launch_thread_stage;
+use crate::authority::policy::Admitted;
 use crate::fact::AuditIo;
 use crate::io::child::Connection;
 use crate::io::{Source, SourceReader};
@@ -76,7 +77,7 @@ pub(super) fn spawn_stage(
 }
 
 fn launch_external_stage(
-    command: Command<Request>,
+    command: Command<Result<Admitted, Error>>,
     args: &[Value],
     span: Option<Span>,
     stdin: ByteIn,
@@ -89,9 +90,6 @@ fn launch_external_stage(
     let input = pipeline.input;
     let shell = &mut *pipeline.shell;
     shell.at_site(command.shown.clone(), span, |shell| {
-        let command = command
-            .lookup(&shell.dynamic_env.grants, shell.baseline())
-            .admit(mooring, shell)?;
         let record = CommandRecord::begin(&command, args, CommandOrigin::External, mooring, shell);
         let launched = (|| -> Result<_, StartFailure> {
             let command = command.prepare(args, Ownership::Kept, shell)?;

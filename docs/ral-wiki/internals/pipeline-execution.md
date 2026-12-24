@@ -16,11 +16,11 @@ The machine's `Pipeline` arm, which always has at least two stages, passes its s
 
 ## Resolve
 
-`resolve_pipeline` selects a `StageLaunch` per stage from the head's resolution, the redirects, and whether an audit captures bytes.
+`resolve_pipeline` selects a `StageLaunch` per stage from the head's resolution, the redirects, and whether an audit captures bytes. First it looks up and judges the program of every stage that is a command, so a missing or refused one fails the pipeline before any stage starts, and the choice below cannot show in what runs. A command's head is a name as written, so this needs none of its arguments: `command_of` walks past the binds that computed ones were hoisted into. A thread looks its program up again when it runs it, and that judgement is the one in force; an argument that changes directory can make the two differ.
 
-- `Direct { command, args }`: an external or bundled tool spawned straight into the group as its own process, with no ral in front of it. Only this arm evaluates argv at resolve; a thread stage evaluates its own inside the thread, so effectful arguments run once.
-- `Thread`: the stage's computation, evaluated on its own OS thread over a cloned shell ([[decisions/260902_stages-are-threads|stages-are-threads]]). An external head becomes a `Thread` stage whenever a redirect or a byte-capturing audit rules `Direct` out, and is spawned from inside that thread; the stage's redirects are then interpreted by the one redirect interpreter a block and a standalone external share.
-- No type is consulted, so the choice is observationally transparent. A final stage the checker wrapped in a capture is a `Thread` stage whose stdin is the pipe and whose buffer takes what it writes.
+- `Direct { command, args }`: an external or bundled tool spawned straight into the group as its own process, with no ral in front of it. Its argv is evaluated at resolve; a computed argument makes the stage a thread and is evaluated there, once.
+- `Thread`: the stage's computation, evaluated on its own OS thread over a cloned shell ([[decisions/260902_stages-are-threads|stages-are-threads]]). An external head becomes a `Thread` stage whenever a redirect, a computed argument or a byte-capturing audit rules `Direct` out, and is spawned from inside that thread; the stage's redirects are then interpreted by the one redirect interpreter a block and a standalone external share.
+- No type is consulted, so the choice is observationally transparent.
 
 ## Wire
 

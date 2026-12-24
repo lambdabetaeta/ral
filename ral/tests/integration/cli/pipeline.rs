@@ -6,6 +6,7 @@
 #![cfg(unix)]
 
 use crate::common::{Output, fresh_tmp_path, run_with_timeout};
+use std::os::unix::fs::PermissionsExt as _;
 use std::time::Duration;
 
 mod terminal;
@@ -58,9 +59,6 @@ fn a_pipeline_ends_as_its_stages_ended_not_as_they_were_cut() {
             "y\n",
         ),
         ("!{ !{ fail x } | !{ yes } } | head -1 > /dev/null", 1, ""),
-        // A launch that fails takes the running stages down.
-        ("yes | /no/such/binary_xyzzy", 127, ""),
-        ("/no/such/binary_xyzzy | cat", 127, ""),
     ] {
         let o = run(script);
         assert_eq!(
@@ -139,19 +137,52 @@ fn a_stage_runs_on_until_it_writes_to_a_dead_edge() {
     }
 }
 
-/// Lookup failure may stop the first stage before it acquires; if it did
-/// acquire, its release writes on though no reader ever took the edge.
+/// A missing program starts no stage, whether its own would have been a
+/// process or, under a redirect or an audit, a thread.
+#[test]
+fn a_missing_program_starts_no_stage() {
+    for script in [
+        "echo first > F | ral-no-such-command",
+        "let p = 'x'; echo first > F | ral-no-such-command \"$p\" 2>\"$p\"",
+        "touch F | ral-no-such-command 2>/dev/null",
+        "ral-no-such-command 2>&1 | touch F",
+        "let t = audit { ral-no-such-command | touch F }; exit 127",
+        "let x = !{ touch F | ral-no-such-command }; echo $x",
+        "/bin/echo a | ral-no-such-command !{ touch F; return b }",
+        "^false | ral-no-such-command",
+        "^false | ral-no-such-command 2>&1",
+        "grant [exec: [allow: [`absolute /bin/echo]]] { echo x > F | /bin/cat 2>&1 }",
+    ] {
+        let mark = fresh_tmp_path("ral_pipeline", "mark");
+        let o = run(&script.replace('F', &mark.display().to_string()));
+        let ran = mark.exists();
+        let _ = std::fs::remove_file(&mark);
+        let status = if script.starts_with("grant") { 1 } else { 127 };
+        assert_eq!(
+            (o.status, o.stdout.as_str(), ran),
+            (status, "", false),
+            "{script}: {o:?}"
+        );
+    }
+}
+
+/// A launch can still fail once stages run, at `execve`. The first may not have
+/// acquired; if it did, its release writes on though no reader ever took the edge.
 #[test]
 fn a_rolled_back_stages_cleanup_does_not_block_on_the_edge_its_reader_never_took() {
     let dir = tempfile::tempdir().unwrap();
     let (acquired, released) = (dir.path().join("acquired"), dir.path().join("released"));
+    let script = dir.path().join("no-interpreter");
+    std::fs::write(&script, "#!/no/such/interpreter\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let o = run(&format!(
         "!{{ guard {{ touch '{}' }} {{ |_| /bin/sleep 30 }} \
-         {{ |_ _| /bin/sh -c 'head -c 8000000 /dev/zero'; touch '{}' }} }} | ral-no-such-command",
+         {{ |_ _| /bin/sh -c 'head -c 8000000 /dev/zero'; touch '{}' }} }} | {}",
         acquired.display(),
         released.display(),
+        script.display(),
     ));
-    assert_eq!(o.status, 127, "{o:?}");
+    assert_eq!(o.status, 126, "{o:?}");
     assert_eq!(acquired.exists(), released.exists(), "{o:?}");
 }
 

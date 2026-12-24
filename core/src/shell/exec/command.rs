@@ -7,7 +7,7 @@ use crate::authority::sandbox::{Confinement, Denials, Image, ProgramLaunch};
 use crate::error::Error;
 use crate::fact::{Failure, NotRunnable, PrepareStep, PrepareSubject, Reason, Unrunnable};
 use crate::io::child::{Connection, Drains};
-use crate::ir::CommandName;
+use crate::ir::{CommandName, Exec};
 use crate::path::{self, Candidate, CwdPath, Kind, failure_trace};
 use crate::process::launch::nul_free;
 use crate::process::{
@@ -354,6 +354,41 @@ fn search_error(failures: Vec<LookupFailure>) -> LookupFailure {
 }
 
 // ── Admission ───────────────────────────────────────────────────────────
+
+impl Command<Request> {
+    /// Look the program up and judge it. A refusal fails here; a missing
+    /// program fails in `prepare`, within the command's record.
+    pub(crate) fn judge(
+        self,
+        exec: &Exec,
+        mooring: &Mooring,
+        shell: &mut Shell,
+    ) -> Settled<Command<Result<Admitted, Error>>> {
+        let offer = |e| offer_path_as_text(e, exec);
+        let command = self.lookup(&shell.dynamic_env.grants, shell.baseline());
+        let names_no_program = matches!(
+            &command.state,
+            Err(LookupFailure::Missing(missing)) if missing.names_no_program()
+        );
+        Ok(command
+            .admit(mooring, shell)
+            .map_err(|b| b.map_error(offer))?
+            .map_lookup_error(|e| if names_no_program { offer(e) } else { e }))
+    }
+}
+
+/// `e`, offering a path head given no arguments as text: it was most likely
+/// meant as such.
+fn offer_path_as_text(e: Error, exec: &Exec) -> Error {
+    match exec.head.name() {
+        path @ (CommandName::Path(_) | CommandName::Abbrev(_)) if exec.argv.is_empty() => e
+            .with_hint(format!(
+                "to use the path as text, write `#'{}'#`",
+                path.written()
+            )),
+        _ => e,
+    }
+}
 
 impl Command<Lookup> {
     /// Report a refusal at once.

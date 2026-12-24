@@ -14,13 +14,13 @@ use std::sync::Arc;
 
 use crate::builtin::BuiltinEntry;
 use crate::io::{self, Sink};
-use crate::ir::{CaseArm, CommandName, CommandWord, Comp, CompKind, Prim, Val, is_synthetic};
+use crate::ir::{CaseArm, Comp, CompKind, Prim, Val, is_synthetic};
 use crate::process::Scope;
 use crate::shell::concurrency::{
     Birth, WorkerGroupGuard, WorkerGroupOwner, WorkerParent, exit_worker_group, legible_title,
     spawn_child,
 };
-use crate::shell::exec::command::{LookupFailure, check_argv};
+use crate::shell::exec::command::check_argv;
 use crate::shell::exec::pipeline;
 use crate::shell::exec::redirect::RedirectState;
 use crate::shell::exec::resolve::Resolution;
@@ -357,18 +357,6 @@ pub(crate) fn close_redirects(
     sig: &Signature,
 ) -> Result<Redirects<String>, Error> {
     redirects.try_map(|v| Value::close(v, env, sig).map(|v| v.to_string()))
-}
-
-/// A directory or plain file ran as a command.
-/// `e`, offering a path head given no arguments as text: it was most likely
-/// meant as such.
-fn offer_path_as_text(e: Error, head: &CommandWord, argv: &[Value]) -> Error {
-    match head.name() {
-        path @ (CommandName::Path(_) | CommandName::Abbrev(_)) if argv.is_empty() => e.with_hint(
-            format!("to use the path as text, write `#'{}'#`", path.written()),
-        ),
-        _ => e,
-    }
 }
 
 fn render_handler_args(name: &str, arity: HandlerArity, argv: &[Value]) -> Vec<Value> {
@@ -935,16 +923,7 @@ impl<'m> Stack<'m> {
                 )?)
             }
             Resolution::External(command) => {
-                let offer = |e| offer_path_as_text(e, &exec.head, &argv);
-                let command = command.lookup(&shell.dynamic_env.grants, shell.baseline());
-                let names_no_program = matches!(
-                    command.state(),
-                    Err(LookupFailure::Missing(missing)) if missing.names_no_program()
-                );
-                let command = command
-                    .admit(mooring, shell)
-                    .map_err(|b| b.map_error(offer))?
-                    .map_lookup_error(|e| if names_no_program { offer(e) } else { e });
+                let command = command.judge(exec, mooring, shell)?;
                 ControlFlow::Break(command.run(&argv, &redirs, span, mooring, shell)?)
             }
         })
