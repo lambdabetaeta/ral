@@ -782,7 +782,6 @@ mod datum {
     /// A malformed fs axis is refused where it is malformed.
     #[test]
     fn a_malformed_fs_axis_is_refused_where_it_sits() {
-        let deny = excluding(&at("/secret"));
         let relative = GrantPath {
             written: GrantSpelling::from_surface("relative"),
             real: tag(
@@ -805,12 +804,7 @@ mod datum {
         let field = |name: &str| Projection::Field(name.into());
         let index = |at: usize| Projection::Index(at.into());
         type Case = (FOValue, Vec<Projection>, fn(&DecodeCause) -> bool);
-        let cases: [Case; 4] = [
-            (
-                fs_wire(none(), none(), vec![deny.clone(), deny].encode()),
-                vec![field("denies"), index(1)],
-                |cause| matches!(cause, DecodeCause::DuplicateElement),
-            ),
+        let cases: [Case; 3] = [
             (
                 fs_wire(none(), vec![relative].encode(), none()),
                 vec![

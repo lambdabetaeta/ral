@@ -72,6 +72,7 @@ mod tests {
     #[cfg(unix)]
     use std::path::PathBuf;
 
+    #[cfg(unix)]
     fn bare(label: &str) -> Value {
         Value::variant(label, None)
     }
@@ -162,11 +163,6 @@ mod tests {
                 on("exec", "allow", [dir(tagged("cwd", "/x"))]),
                 "exec",
                 "field \"allow\": element 0: tag \"dir\": tag \"cwd\": `` `cwd `` takes a relative path, not /x; for /x write `` `absolute /x ``",
-            ),
-            (
-                rec([("editor", list([bare("read"), bare("read")]))]),
-                "editor",
-                "element 1: element occurs more than once in the set",
             ),
             (
                 rec([("net", Value::bool(true))]),

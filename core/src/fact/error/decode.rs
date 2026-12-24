@@ -181,8 +181,6 @@ pub enum DecodeCause {
     UnknownField { field: String, offered: Vec<String> },
     #[error("field {0:?} given twice")]
     DuplicateField(String),
-    #[error("element occurs more than once in the set")]
-    DuplicateElement,
     #[error("unknown tag {tag:?}{}", offering(.tag, .offered))]
     UnknownTag { tag: String, offered: Vec<String> },
     #[error("tag {0:?} requires a value")]

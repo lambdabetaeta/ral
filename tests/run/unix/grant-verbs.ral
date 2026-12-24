@@ -23,8 +23,11 @@ echo !{can-cd { grant [shell: [`detach]] { grant [shell: [`chdir]] { cd $dest } 
 # A layer that does not write the axis cannot lift a withholding outside it
 echo !{can-cd { grant [shell: []] { grant [net: `offline] { cd $dest } } }}
 
-# A repeated verb is refused
+# A repeated verb is that verb once, written or spread
 echo !{can-cd { grant [shell: [`chdir, `chdir]] { cd $dest } }}
+let verbs = [`detach]
+echo !{can-cd { grant [shell: [...$verbs, ...$verbs]] { cd $dest } }}
+echo !{grant [editor: [`read, `read]] { return 'repeated editor verb taken' }}
 
 cd /
 rm -rf $dest

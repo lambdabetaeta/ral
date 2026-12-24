@@ -469,6 +469,7 @@ impl<T: Datum> Datum for BTreeMap<String, T> {
     }
 }
 
+/// A set, written as a list: a repeated element adds nothing (SPEC §12).
 impl<T: Datum + Ord> Datum for BTreeSet<T> {
     fn encode(self) -> FOValue {
         FOValue::List {
@@ -477,16 +478,7 @@ impl<T: Datum + Ord> Datum for BTreeSet<T> {
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        let items = v.as_list().ok_or_else(|| expected(ValueShape::List, v))?;
-        let mut set = Self::new();
-        for (index, item) in items.iter().enumerate() {
-            let index = Count::from(index);
-            let value = T::decode(item).map_err(|why| why.index(index))?;
-            if !set.insert(value) {
-                return Err(DecodeFailure::new(DecodeCause::DuplicateElement).index(index));
-            }
-        }
-        Ok(set)
+        Vec::decode(v).map(|items| items.into_iter().collect())
     }
 }
 
@@ -820,7 +812,7 @@ mod tests {
     }
 
     #[test]
-    fn maps_and_sets_refuse_a_repeat() {
+    fn a_map_refuses_a_repeated_key_and_a_set_absorbs_one() {
         let repeated = map(vec![("key", 1_i64.encode()), ("key", 2_i64.encode())]);
         assert_eq!(
             BTreeMap::<String, i64>::decode(&repeated),
@@ -833,11 +825,11 @@ mod tests {
             BTreeMap::<String, bool>::decode(&map(vec![("key", one.clone())])),
             Err(expected(ValueShape::Bool, &one).field("key"))
         );
-        // Two spellings of one element repeat it.
+        // Two spellings of one element are one element.
         let set = vec![tag("some", None), tag("none", None), explicit("some")];
         assert_eq!(
             BTreeSet::<Option<()>>::decode(&set.encode()),
-            Err(DecodeFailure::new(DecodeCause::DuplicateElement).index(2u64.into())),
+            Ok(BTreeSet::from([None, Some(())])),
         );
     }
 }
