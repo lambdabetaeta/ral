@@ -220,16 +220,19 @@ pub(super) fn builtin_file_info(args: &[Value], shell: &mut Shell) -> Settled<Va
 pub(super) fn builtin_resolve_path(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     let s = args[0].as_str("resolve-path")?;
     let rp = shell.resolve(s);
+    // Not `locate_existing`, to which a path through a file is merely absent.
     let located = shell
-        .locate_existing::<Reading>(&rp, LeafMode::Follow)?
-        .ok_or_else(|| {
-            Error::io(
-                IoOperation::Stat,
-                IoSubject::Path(quote_native(OsStr::new(s))),
-                &io::ErrorKind::NotFound.into(),
-            )
-            .with_context("resolve-path")
-        })?;
+        .locate_for::<Reading, Located>(IoOperation::Stat, &rp)
+        .map_err(|e| e.with_context("resolve-path"))?;
+    if located.stat().is_none() {
+        return Err(Error::io(
+            IoOperation::Stat,
+            IoSubject::Path(quote_native(OsStr::new(s))),
+            &io::ErrorKind::NotFound.into(),
+        )
+        .with_context("resolve-path")
+        .into());
+    }
     Ok(Value::string(text(
         "resolve-path",
         located.real().as_path(),

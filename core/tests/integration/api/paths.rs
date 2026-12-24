@@ -90,6 +90,16 @@ fn resolve_path_is_physical_and_absolute_path_is_lexical() {
 }
 
 #[test]
+fn resolve_path_says_why_a_file_is_no_directory() {
+    let (_tmp, dir) = fixture();
+    for raw in ["file/", "file/under"] {
+        let refused = run_in(&dir, &format!("resolve-path '{raw}'")).unwrap_err();
+        assert!(refused.to_string().contains("not a directory"), "{refused}");
+    }
+    assert_eq!(shown(&dir, "exists 'file/'"), "false");
+}
+
+#[test]
 fn the_root_is_a_directory() {
     let (_tmp, dir) = fixture();
     assert_eq!(shown(&dir, "exists '/'"), "true");
