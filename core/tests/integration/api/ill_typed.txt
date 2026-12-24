@@ -568,3 +568,37 @@ for $xs { |x| case $x [`a: { |n| echo $[$n + 1] }, `b: { |s| echo $[$s + 1] }] }
 ### T0011
 let xs = [`a 1, `b 'x']
 for $xs { |x| case $x [`a: { |n| echo $[$n + 1] }, `b: { |s| upper $s }] }
+### runs runs fails
+let a = !{echo '3' | from-json}
+>>>
+let b = !{echo '"x"' | from-json}
+>>>
+echo $[$a < $b]
+### runs runs fails
+let f = { |x| let j = !{echo $x | from-json}; return $[$j < $j] }
+>>>
+f 3
+>>>
+f '"a"'
+### runs T0083
+let j = !{echo '3' | from-json}
+let f = { return $j }
+>>>
+upper !{f}
+### runs runs fails
+let j = !{echo '{"a":1,"b":"x"}' | from-json}
+let k = [...$j, a: 'z']
+>>>
+upper $k[a]
+echo $[$j[a] + 1]
+>>>
+echo $[$k[b] + 1]
+### runs fails
+let j = !{echo '{"a":1}' | from-json}
+>>>
+let r = await !{spawn 't' { return $j }}
+upper $r[a]
+### runs T0074
+let f = { |r| let n = $r[a]; return $[$r == $r] }
+>>>
+f [a: 1, g: { echo x }]
