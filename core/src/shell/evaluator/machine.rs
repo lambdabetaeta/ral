@@ -9,6 +9,7 @@ use crate::fact::{
     ValueShape,
 };
 use either::Either;
+use std::num::NonZeroU8;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
@@ -142,6 +143,8 @@ enum Frame {
         hidden: Vec<(FrameHandle, HandlerFrame)>,
     },
     Try {
+        /// The statuses that `exits` lists.
+        codes: Option<Vec<NonZeroU8>>,
         handler: Value,
         span: Option<Span>,
     },
@@ -235,7 +238,8 @@ fn operation_name(comp: &CompKind) -> Option<FrameName> {
         CompKind::Rec { .. } => "rec",
         CompKind::If { .. } => "if",
         CompKind::Case { .. } => "case",
-        CompKind::Try { .. } => "try",
+        CompKind::Try { codes: None, .. } => "try",
+        CompKind::Try { codes: Some(_), .. } => "exits",
         CompKind::Guard { .. } => "guard",
         CompKind::Capture(_) => "capture",
         CompKind::Pipeline { .. } => "pipeline",
@@ -772,10 +776,22 @@ impl<'m> Stack<'m> {
                 ControlFlow::Continue((body, Vec::new()))
             }
 
-            CompKind::Try { body, handler } => {
+            CompKind::Try {
+                codes,
+                body,
+                handler,
+            } => {
+                let codes = codes
+                    .as_ref()
+                    .map(|codes| Value::close(&codes.item, &env, shell.sig())?.read("exits"))
+                    .transpose()?;
                 let handler = Value::close(&handler.item, &env, shell.sig())?;
                 let body = target_val(&body.item, env, shell.sig())?;
-                self.reserve(shell)?.push(Frame::Try { handler, span });
+                self.reserve(shell)?.push(Frame::Try {
+                    codes,
+                    handler,
+                    span,
+                });
                 ControlFlow::Continue((body, Vec::new()))
             }
 
@@ -1004,16 +1020,16 @@ impl<'m> Stack<'m> {
                 shell.local.audit.restore_site(*prev);
                 Err(s)
             }
-            Frame::To { pattern, .. } => Err(match s {
-                Break::Error(e) if !matches!(pattern.as_ref(), Pattern::Name(name) if is_synthetic(name)) => {
+            Frame::To { pattern, .. } if matches!(&*pattern, Pattern::Name(name) if is_synthetic(name)) => {
+                Err(s)
+            }
+
+            // The prelude's own steps are nothing to tell of.
+            Frame::To { rest, .. } | Frame::Seq { rest, .. } => Err(match s {
+                Break::Error(e) if rest.span.is_none_or(|at| shell.shows(at)) => {
                     e.abandoning_tail().into()
                 }
                 s => s,
-            }),
-
-            Frame::Seq { .. } => Err(match s {
-                Break::Error(e) => e.abandoning_tail().into(),
-                s @ Break::Escape(_) => s,
             }),
 
             Frame::Capture { prev, buf, .. } => {
@@ -1044,10 +1060,22 @@ impl<'m> Stack<'m> {
                 Err(s)
             }
 
-            Frame::Try { handler, span } => match s {
+            Frame::Try {
+                codes,
+                handler,
+                span,
+            } => match s {
                 Break::Error(e) => {
-                    let record = Value::from_datum(e.fact(shell).record());
-                    self.call_block(&handler, vec![record], "try", span, shell)
+                    let (form, caught) = match codes {
+                        None => ("try", Value::from_datum(e.fact(shell).record())),
+                        Some(codes) => match e.reason.asserted() {
+                            Some(status) if codes.contains(&status) => {
+                                ("exits", Value::from_datum(status))
+                            }
+                            _ => return Err(Break::Error(e)),
+                        },
+                    };
+                    self.call_block(&handler, vec![caught], form, span, shell)
                 }
                 escape @ Break::Escape(_) => Err(escape),
             },
@@ -1768,6 +1796,7 @@ mod tests {
             for _ in 0..10_000 {
                 let handler = handler.clone();
                 stk.push_frame(Frame::Try {
+                    codes: None,
                     handler,
                     span: None,
                 });

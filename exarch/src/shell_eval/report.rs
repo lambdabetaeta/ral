@@ -174,11 +174,12 @@ fn timeout_tip(timeout_secs: u64) -> String {
 
 fn exit_tip(single_command: bool) -> String {
     let mut tip = String::from(
-        "\nrecovery: this non-zero exit raised. If the exit code is the tool own \
-         signal rather than a failure (grep no-match=1, diff differs=1, test false=1, \
-         valgrind --error-exitcode=N), its stdout/stderr were captured: read them as \
-         data with `audit { … }`, which does not raise, or catch with \
-         `try { … } { |err| … }`. For a yes/no check use `succeeds { … }`.",
+        "\nrecovery: this non-zero exit raised. If the exit code is the tool's own \
+         answer rather than a failure (grep no-match=1, diff differs=1, test false=1, \
+         valgrind --error-exitcode=N), let it count as success with \
+         `tolerate [1] { … }`, or ask yes or no with `passes { … }`; both still fail \
+         on any other status. `audit { … }` returns the outcome and the captured \
+         stdout/stderr as data, and `try { … } { |err| … }` catches any failure.",
     );
     if !single_command {
         tip.push_str(

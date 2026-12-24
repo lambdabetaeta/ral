@@ -8,7 +8,7 @@
 let [target, port, secs] = args
 
 let probe = { |interval|
-    if !{succeeds { nc -z -w 1 -- $target $port 2> /dev/null }} { return `up }
+    if !{passes { nc -z -w 1 -- $target $port 2> /dev/null }} { return `up }
     else { sleep $interval ; probe $interval }
 }
 

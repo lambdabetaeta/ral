@@ -625,7 +625,21 @@ The prelude contains common policies:
 
     retry 3 { curl -fsS $url }
     attempt { rm stale.lock }
-    succeeds { cargo check -q }             # Bool
+    passes { grep -q ERROR log.txt }        # Bool
+    tolerate [1] { diff old new }           # 1 counts as success
+
+`grep`, `diff` and `test` answer with their exit status: 0 is yes, 1 is no, and 2
+is trouble. `passes` runs such a test: it is `true` if the test passes and
+`false` if it does not, the test's own 1. A test that breaks, for a bad pattern,
+a missing program or anything else, fails as any command does. `tolerate` lets
+the statuses it lists count as success, and under both is `exits`, which hands a
+listed status to a handler:
+
+    exits [1] { diff old new } { |_| echo 'they differ' }
+
+The three ask who chose the status, as `$error[asserted]` does, so a 1 of ral's
+own, as for a refused read, is never taken for a "no". For whether a command
+failed at all, write `try { cargo check -q; return true } { |_| return false }`.
 
 `audit` turns success or failure into a report — `[outcome, trail]`:
 

@@ -1,15 +1,16 @@
-# Control flow is library; eight operators are syntax
+# Control flow is library; nine operators are syntax
 
-**Eight forms are syntax because each needs a machine frame or worker across an operand's extent, or for `use` linking at check time; all other control flow is library code.** Seven scope a runtime extent: `within`, `grant`, `try`, `guard`, `audit`, `spawn` and `gather`. `use` links a module while checking. Hindley–Milner typing is no criterion: `try`, `guard` and `gather` have ordinary types.
+**Nine forms are syntax because each needs a machine frame or worker across an operand's extent, or for `use` linking at check time; all other control flow is library code.** Eight scope a runtime extent: `within`, `grant`, `try`, `exits`, `guard`, `audit`, `spawn` and `gather`. `use` links a module while checking. Hindley–Milner typing is no criterion: `try`, `guard` and `gather` have ordinary types.
 
 - `try` intercepts errors and passes the error record to its handler.
+- `exits` is `try` narrowed to one cause: an asserted status that it lists, handed over as an `Int` ([[design/failure|failure]]). A function over `try` and `$e[asserted]` would answer alike, but each failure that it raised again would lose its cause, place and advice.
 - `guard ACQUIRE BODY RELEASE` shields acquisition, installs release before the body's first poll, then releases with the resource and the body's ending. Release observes that ending but cannot consume it; its own halt pre-empts it ([[decisions/261111_a-guard-acquires|a-guard-acquires]]).
 - `within`, `grant` and `audit` scope handlers and context, capabilities and observation ownership, persisting across tail calls.
 - `spawn` runs a block on an owned worker. Its optional title is a syntactic operand, not a function's optional argument ([[invariants/a-function-has-fixed-arity|a-function-has-fixed-arity]]).
 - `gather` owns the births under its body's extent: join on return, cancel and drain on halt ([[decisions/261020_gather|gather]]).
 - `use` links a written path under Σ during checking; the linked body runs when evaluated ([[decisions/260606_cacheless-module-loader|cacheless-module-loader]]).
 
-**Functions over thunks remain functions.** The list combinators, `retry`, `attempt`, `par` and `with-temp-*` are prelude code; none needs a frame of its own. Recursing through `map` uses the caller's machine. Of the [[design/builtins|builtins]], only `fold-lines` and host builtins can apply a callback in a nested machine. Such a call loses tail position and has bounded nesting depth, so it cannot implement a runtime-extent operator.
+**Functions over thunks remain functions.** The list combinators, `retry`, `attempt`, `tolerate`, `passes`, `par` and `with-temp-*` are prelude code; none needs a frame of its own. Recursing through `map` uses the caller's machine. Of the [[design/builtins|builtins]], only `fold-lines` and host builtins can apply a callback in a nested machine. Such a call loses tail position and has bounded nesting depth, so it cannot implement a runtime-extent operator.
 
 **`gather` cannot be written over `guard`, because a release sees only what was bound when it was installed.** ral has no mutable cell, so a worker born later reaches a release only through a frame of its own.
 
@@ -25,7 +26,8 @@ A halt is a failure (`fail`, a nonzero status), an `exit n`, or a stop naming th
 
 | construct | failure | `exit` | stop |
 |---|---|---|---|
-| `try`, `?`, `attempt`, `retry`, `succeeds` | consumes | passes | passes |
+| `try`, `?`, `attempt`, `retry` | consumes | passes | passes |
+| `exits`, `tolerate`, `passes` | consumes a listed asserted status, passes any other untouched | passes | passes |
 | `audit` | consumes into an `` `err `` outcome | passes, trail dropped | passes, trail dropped |
 | `guard` | runs release shielded, then passes | same | same |
 | capture `!{…}` | passes, noting the bytes it discarded | passes | passes |

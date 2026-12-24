@@ -38,7 +38,7 @@ Which construct intercepts which halt is tabulated in [[design/control-operators
 ## Laws
 
 1. `try (return V) H = return V`; `try (fail e) H = H e`; `try (esc ℓ) H = esc ℓ`, the third covering every stop and every `exit`.
-2. `M ? N = try M { |_| N }`; `attempt`, `retry` and `succeeds` inherit it.
+2. `M ? N = try M { |_| N }`; `attempt` and `retry` inherit it. `exits` is the same handler for one cause, a listed asserted status, and `tolerate` and `passes` inherit that.
 3. `guard (return V) N ≃ shield (N ; return V)` and `guard (halt σ) N ≃ shield (N ; halt σ)`.
 4. A stop at a base is consumed only by its named owner, regardless of who struck the node.
 5. `code(fail e) = e.failure_code()`; `code(exit n) = n`; `code(stop c) = c.failure_code()`; `code(panic) = 101`.

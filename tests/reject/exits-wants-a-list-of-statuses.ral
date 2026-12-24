@@ -1,0 +1,5 @@
+# codes: T0010
+# status: 1
+# at: 5:7
+# contains: `exits` first takes the list of statuses that it catches
+exits 1 { ^false } { |_| return () }

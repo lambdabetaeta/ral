@@ -85,7 +85,7 @@ impl Break {
     /// session cannot resolve claims nothing.
     pub(crate) fn locate(self, name: &str, span: Option<Span>, shell: &Shell) -> Self {
         match span {
-            Some(span) if shell.session.sources.get(span.file).is_some() => {
+            Some(span) if shell.shows(span) => {
                 self.claimed_by(|| Provenance::live(name.to_owned(), span))
             }
             _ => self,

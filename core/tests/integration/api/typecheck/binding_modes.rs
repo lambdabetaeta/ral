@@ -228,7 +228,7 @@ fn a_command_callback_is_refused_where_a_value_is_wanted() {
         ("sort-list-by { |x| echo $x } [1, 2]", VALUE, false, 1),
         (
             "let p = { |x| echo $x }; filter $p [1, 2]",
-            "`succeeds { … }`",
+            "`passes { … }`",
             false,
             1,
         ),

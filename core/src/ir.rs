@@ -496,8 +496,10 @@ pub enum CompKind {
         rest: Option<Arc<Comp>>,
     },
     /// `try BODY HANDLER` — catch an error out of `body` and pass it to
-    /// `handler`, a thunk of one argument.
+    /// `handler`, a thunk of one argument.  `exits` has `codes`: `handler` gets
+    /// an asserted status among them, and nothing else is caught.
     Try {
+        codes: Option<Spanned<Val>>,
         body: Spanned<Val>,
         handler: Spanned<Val>,
     },
@@ -834,7 +836,13 @@ impl<'a> Part<'a> {
                 }
                 (rest.iter()).try_for_each(|rest| see(&at.field("rest"), Self::Comp(rest)))
             }
-            CompKind::Try { body, handler } => {
+            CompKind::Try {
+                codes,
+                body,
+                handler,
+            } => {
+                (codes.iter())
+                    .try_for_each(|codes| Self::spanned(codes, &at.field("codes"), see))?;
                 Self::spanned(body, &at.field("body"), see)?;
                 Self::spanned(handler, &at.field("handler"), see)
             }

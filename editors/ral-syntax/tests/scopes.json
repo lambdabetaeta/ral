@@ -8,6 +8,13 @@
     }
   },
   {
+    "name": "exits is control flow, as try is",
+    "source": "exits [1] { diff old new } { |status| echo $status }\nexits-early\n",
+    "scopes": {
+      "keyword.control.ral": ["exits"]
+    }
+  },
+  {
     "name": "unit is punctuation, not a reserved word",
     "source": "return (); unit unitish\n",
     "scopes": {

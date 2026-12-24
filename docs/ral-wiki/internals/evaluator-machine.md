@@ -205,7 +205,15 @@ h = ⟦W⟧_{ρ,Σ}    ⟨try V W, ρ | K; σ⟩ → enter(⟦V⟧_{ρ,Σ}, [], 
 returned(Try(h), v, K; σ)          = deliver(Ok v, K; σ)
 unwound(Try(h), Error(e), K; σ)    = enter(h, [record(e, σ)], K; σ)
 unwound(Try(h), Escape(a), K; σ)   = deliver(Err(Escape(a)), K; σ)
+
+⟨exits N V W, ρ | K; σ⟩ → enter(⟦V⟧_{ρ,Σ}, [], Exits(⟦N⟧_{ρ,Σ}, h) :: K; σ)
+unwound(Exits(ns, h), Error(e), K; σ) = enter(h, [n], K; σ)          if asserted(e) = n ∈ ns
+unwound(Exits(ns, h), s, K; σ)        = deliver(Err(s), K; σ)        otherwise
 ```
+
+- `exits` is `Frame::Try` with `codes`, read before the body starts, and returns
+  a value as `Try(h)` does. An error that it does not catch is passed as it is,
+  never made a record and raised again.
 
 - The handler `W` is closed to `h` and the body `V` resolved before `Try(h)` is
   pushed: a literal thunk enters `(M, ρ)` directly, and a builtin short of

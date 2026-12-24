@@ -190,6 +190,7 @@ pub(crate) fn every_variant() -> Vec<Arc<Comp>> {
             rest: Some(ret("r_case_rest")),
         },
         CompKind::Try {
+            codes: Some(Spanned::synthetic(var("r_try_codes"))),
             body: Spanned::synthetic(var("r_try_body")),
             handler: Spanned::synthetic(var("r_try_handler")),
         },

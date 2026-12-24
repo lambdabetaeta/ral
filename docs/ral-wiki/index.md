@@ -53,7 +53,7 @@ Six layers, each with a different relationship to staleness:
 
 - [[design/exec|exec]] — Running an external program is ral's one algebraic effect operation, with the operating system as default handler; every other dynamic feature is a context, handler or observer.
 - [[design/pipelines|pipelines]] — `|` is a positional byte wire from one stage's stdout to the next stage's stdin; no value crosses an interior edge, and the value is the last stage's.
-- [[design/control-operators|control-operators]] — Eight forms are syntax because each needs a machine frame or worker across an operand's extent, or links at check time; all other control flow is library.
+- [[design/control-operators|control-operators]] — Nine forms are syntax because each needs a machine frame or worker across an operand's extent, or links at check time; all other control flow is library.
 - [[design/endings|endings]] — Every ending is one `Ending` with typed projections per observer; a worker's lifetime is independent of its failure, and a run's status is a function of its ending.
 - [[design/audit|audit]] — Execution is recorded as a flat trail of self-describing observations, ordered by settlement and nested by interval containment, owned by the lexically nearest delimiter.
 
@@ -175,7 +175,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-guard-installs-release-before-the-body-polls|a-guard-installs-release-before-the-body-polls]] — A guard's release is installed with no poll after acquisition succeeds, so a stop can end the body only once release is secured.
 - [[invariants/a-loan-restores-on-unwind|a-loan-restores-on-unwind]] — Whatever a run or one of its frames installs on the shell is restored on unwind, so a caught panic leaves the shell at the run's entry checkpoint.
 - [[invariants/a-release-cannot-consume-the-ending|a-release-cannot-consume-the-ending]] — A guard's release observes the body's ending but cannot replace it by returning; a release that halts pre-empts it.
-- [[invariants/a-try-never-sees-a-stop|a-try-never-sees-a-stop]] — `try`, `?`, `attempt`, `retry` and `succeeds` catch failures only; a stop, an exit and a panic pass them.
+- [[invariants/a-try-never-sees-a-stop|a-try-never-sees-a-stop]] — `try`, `?`, `exits`, `attempt`, `retry`, `tolerate` and `passes` catch failures only; a stop, an exit and a panic pass them.
 - [[invariants/raise-makes-a-claim|raise-makes-a-claim]] — No value holds a failure's fact: `raise` of any record raises a claim that says what the record says, whether its status is asserted included.
 - [[invariants/ral-s-failure-is-never-the-programs|ral-s-failure-is-never-the-programs]] — A launch failure is the program's only when the program's own `execve` or `CreateProcessW` failed; blame follows where the failure arose, never its `errno`.
 - [[invariants/status-is-a-function-of-the-ending|status-is-a-function-of-the-ending]] — A run's exit status is computed from its ending and stored nowhere, so a computation that returns, whatever it returns, exits 0.

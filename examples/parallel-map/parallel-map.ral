@@ -6,7 +6,7 @@
 # path *values*, four at a time, one result per file in input order.
 
 let outcome = par { |f|
-    return [path: $f, ok: !{succeeds { gzip -kf -- $f }}]
+    return [path: $f, ok: !{try { gzip -kf -- $f; return true } { |_| return false }}]
 } !{args} 4
 
 let by = group-by { |r|

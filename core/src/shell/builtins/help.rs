@@ -21,7 +21,7 @@ use std::path::PathBuf;
 static LANGUAGE_DOCS: &[(&str, &str)] = &[
     (
         "audit",
-        "audit { body }  — run a block and return its outcome and a structured trail instead of failing.",
+        "audit { body }  — run a block and return its outcome and a structured trail instead of failing. To read an exit status alone, use `passes` or `exits`.",
     ),
     (
         "case",
@@ -34,6 +34,13 @@ static LANGUAGE_DOCS: &[(&str, &str)] = &[
     (
         "elsif",
         "elsif <condition> { body }  — add another condition and branch to an `if`.",
+    ),
+    (
+        "exits",
+        "exits [<status>, ...] { body } { |status| handler }  — hand over an exit status that is an answer, and no failure.\n\n\
+         The handler runs only if the body fails with a status that a program chose, by exiting with it or by `fail`, and that is listed. Any other ending passes on: another status, a signal, a missing program, a refused or failed operation, whatever its number. Each listed status is 1 to 255.\n\n\
+         `passes { body }` answers true or false for a test such as `grep -q`, and `tolerate [1] { body }` lets a status count as success.\n\n\
+         Example:\n  exits [1] { diff old new } { |_| echo changed }",
     ),
     ("false", "false  — the Boolean false value."),
     (
@@ -74,7 +81,7 @@ static LANGUAGE_DOCS: &[(&str, &str)] = &[
     ("true", "true  — the Boolean true value."),
     (
         "try",
-        "try { body } { |error| handler }  — recover from a failure raised while running body.",
+        "try { body } { |error| handler }  — recover from a failure raised while running body. For a status that is an answer, as of `grep` or `diff`, use `passes`, `tolerate` or `exits`.",
     ),
     (
         "use",

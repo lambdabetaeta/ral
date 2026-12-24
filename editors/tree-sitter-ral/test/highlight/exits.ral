@@ -1,0 +1,2 @@
+exits [1] { diff old new } { |status| echo $status }
+# <- keyword.control

@@ -402,8 +402,12 @@ fn fmt_comp_mismatch(types: &Graph<[CompIx; 2]>) -> String {
     }
 }
 
+const fn is_free(grade: GradeShape) -> bool {
+    matches!(grade, GradeShape::Free(_))
+}
+
 /// The two value types a mismatch is between, as `(expected, actual)`: a
-/// value mismatch's own, or what two producers of one kind return.
+/// value mismatch's own, or what two producers return whose grades agree.
 fn value_sides(kind: &TypeErrorKind) -> Option<(&Nodes, ValIx, ValIx)> {
     match kind {
         TypeErrorKind::TyMismatch { types } => {
@@ -413,7 +417,9 @@ fn value_sides(kind: &TypeErrorKind) -> Option<(&Nodes, ValIx, ValIx)> {
         TypeErrorKind::CompTyMismatch { types } => {
             let [expected, actual] = types.root();
             match (types[expected].shape, types[actual].shape) {
-                (CompShape::Return(g, expected), CompShape::Return(h, actual)) if g == h => {
+                (CompShape::Return(g, expected), CompShape::Return(h, actual))
+                    if g == h || is_free(g) || is_free(h) =>
+                {
                     Some((types, expected, actual))
                 }
                 _ => None,
@@ -480,10 +486,10 @@ fn grade_hint(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
             "this {form} returns a value and an earlier one is a command; {phrase}'s output is not captured: make that one return it, `{{ return !{{…}} }}`"
         ),
         (Some((form, _)), true, ValShape::Bool) => format!(
-            "this {form} is a command and an earlier one returns a Bool; for a yes/no answer from a command, `succeeds {{ … }}`"
+            "this {form} is a command and an earlier one returns a Bool; for a yes/no answer from a command, `passes {{ … }}`"
         ),
         (Some((form, _)), false, ValShape::Bool) => format!(
-            "this {form} returns a Bool and an earlier one is a command; for a yes/no answer from that command, `succeeds {{ … }}`"
+            "this {form} returns a Bool and an earlier one is a command; for a yes/no answer from that command, `passes {{ … }}`"
         ),
         (Some((form, _)), true, _) => format!(
             "this {form} is a command and an earlier one returns {}; give this {form} a value of that type too (`… | from-json`, or `return` one), or write the earlier one's value out with `echo`",
@@ -506,7 +512,7 @@ fn grade_hint(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         (None, true, ValShape::Unit) =>
             "this block is a command, but a block that returns `()` is wanted here: end it with `return ()` to let the output through".into(),
         (None, true, ValShape::Bool) =>
-            "this block is a command, but a block that returns a Bool is wanted here; for a yes/no answer, `succeeds { … }`".into(),
+            "this block is a command, but a block that returns a Bool is wanted here; for a yes/no answer, `passes { … }`".into(),
         (None, true, _) => format!(
             "this block is a command, but a block that returns {} is wanted here: decode its output (`return !{{… | from-json}}`) or `return` one",
             describe(value)
@@ -1374,7 +1380,7 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
                 .to_string(),
         ),
         Reason::ScopeBody => Some(
-            "`within`, `grant`, `try`, `audit`, `spawn` and `gather` run a body block; \
+            "`within`, `grant`, `try`, `exits`, `audit`, `spawn` and `gather` run a body block; \
              `guard` runs an acquire block first: that operand must be a block value \
              (something built with `{ ... }`), not data"
                 .to_string(),
@@ -1385,6 +1391,16 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         Reason::TryHandler => Some(
             "a `try` handler is given the error the body raised, so it has to be a \
              block of one argument: `try { … } { |e| … }`"
+                .to_string(),
+        ),
+        Reason::ExitCodes => Some(
+            "`exits` first takes the list of statuses that it catches: \
+             `exits [1, 2] { … } { |n| … }`"
+                .to_string(),
+        ),
+        Reason::ExitsHandler => Some(
+            "an `exits` handler is given the status that the body ended with, an Int, so \
+             it has to be a block of one argument: `exits [1, 2] { … } { |n| … }`"
                 .to_string(),
         ),
         Reason::GuardBody => Some(
@@ -1516,6 +1532,12 @@ fn argument_hint(kind: &TypeErrorKind) -> Option<String> {
                 ),
                 (ValShape::List(_), ValShape::Record(_)) => Some(
                     "a record is not a list: it has named fields, not ordered elements".to_string(),
+                ),
+                (ValShape::Unit, ValShape::Bool) => Some(
+                    "a Bool is an answer already, and `()` is none: use what returns a Bool as \
+                     it is, ask a command yes or no with `passes { … }`, and end a block whose \
+                     value nobody needs with `return ()`"
+                        .to_string(),
                 ),
                 (ValShape::Record(fields), ValShape::String) => {
                     let (text, _) = (fields.unique_labels().into_iter())

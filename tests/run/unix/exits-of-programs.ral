@@ -1,0 +1,21 @@
+# What a program exits with is its own, and what became of it is not.
+let dir = temp-dir
+echo hello > "$dir/f"
+
+echo !{passes { ^test 1 -lt 2 }} !{passes { ^test 2 -lt 1 }}
+let ended = { |body| try { !$body; return () } { |e| echo $e[status] $e[asserted] } }
+ended { let _ = passes { ^test x -lt 1 2> /dev/null }; return () }
+ended { let _ = passes { ^sh -c 'kill -TERM "$$"' }; return () }
+ended { exits [143] { ^sh -c 'kill -TERM "$$"' } { |_| return () } }
+ended { let _ = passes { ^false | ^ral-no-such-command 2> /dev/null }; return () }
+ended { let _ = audit { passes { ^true } }; return () }
+exits [1, 2] { ^sh -c 'exit 2' } { |n| echo $n }
+echo !{passes { await !{spawn 'w' { ^sh -c 'exit 1' }} }}
+
+let found = tolerate [1] { grep hel "$dir/f" }
+let none = tolerate [1] { grep nope "$dir/f" }
+echo "[$found] [$none]"
+
+# The first stage that fails answers for its pipeline
+echo !{passes { grep nope "$dir/f" | cat > /no/such/x }}
+rm -r $dir

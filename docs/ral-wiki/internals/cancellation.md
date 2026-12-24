@@ -94,7 +94,7 @@ A computation that reaches neither a step nor a slice, a tight Rust loop inside 
 - A pipeline collector consumes every stop naming one of its stages' nodes, whatever its cause ([[internals/pipeline-collector|pipeline-collector]]).
 - A worker's base consumes every `Cancelled` or `TimedOut` stop whose owner is a node of the session other than its root (its own, an ancestor worker's, the call it is a child of) into the handle's `cancelled` or `timed-out` error, keeping the stop's location, so a cancel made inside the session is the awaiter's failure and not a foreign stop that ends its run (`convert_own_stop`; [[invariants/await-is-the-block-run-here|await-is-the-block-run-here]]).
 - Root causes (`Terminated`, `Aborted`), `Interrupted` and an unnamed stop pass every base and reach the top as the `Stopped` ending; the wire carries only the cause ([[design/endings|endings]]).
-- No `try`, `?`, `attempt`, `retry` or `succeeds` sees a stop ([[invariants/a-try-never-sees-a-stop|a-try-never-sees-a-stop]]).
+- No `try`, `?`, `exits`, `attempt`, `retry`, `tolerate` or `passes` sees a stop ([[invariants/a-try-never-sees-a-stop|a-try-never-sees-a-stop]]).
 
 ## The shield
 

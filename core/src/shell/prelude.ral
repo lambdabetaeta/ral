@@ -235,11 +235,16 @@ let both = { |a b|
 let first-of = { |blocks| gather { race !{map { |b| spawn "first-of" { !$b } } $blocks} } }
 
 ## Run body; suppress failure and return unit.  For fire-and-forget commands
-## where the outcome is irrelevant.
+## where the outcome is irrelevant.  Where the exit status is an answer, use `tolerate`.
 let attempt = { |body| try { !$body; return () } { |_| return () } }
 
-## Run body; return true on POSIX exit 0, false on any error or non-zero status.
-let succeeds = { |body| try { !$body; return true } { |_| return false } }
+## Run body; a listed exit status counts as success, any other ending passes on: `tolerate [1] { grep p f }` lets grep find nothing, and still fails for a bad pattern.
+## The whole body counts, so spare one program alone: `cat f | tolerate [1] { grep p }`.  Write a `>` after the body: inside, a file keeps its old text when the program fails.
+let tolerate = { |codes body| exits $codes $body { |_| return () } }
+
+## Run a test, a command that answers by its exit status: true if it passes, false if it does not (its own status 1); if it breaks, that failure passes on.
+## `passes { grep -q p f }`.  Of a pipeline, the first stage that fails answers.  A function that returns a Bool, as `is-dir`, needs no `passes`.
+let passes = { |test| exits [1] { tolerate [] $test; return true } { |_| return false } }
 
 ## Run `body` with a temporary directory whose path is removed when the body's extent ends, so a worker the body spawns to use it belongs inside a `gather`.
 let with-temp-dir = { |body| guard { temp-dir } $body { |t _| rm -rf $t } }

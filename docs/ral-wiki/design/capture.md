@@ -81,7 +81,7 @@ One rule governs local `let`s, top-level definitions, hoisted `!{…}` and a `gu
 | `let make = { \|n\| echo a; return { \|m\| return $m } }; let x = make 1 2` | writes `a`, binds `2` |
 | `let make = { \|n\| echo a; return { \|m\| echo $m } }; let x = make 1 2` | binds `"a\n2"`: the whole call is a command |
 
-Where a command is wrong for a value, return an explicit capture (`{ return !{…} }`), bind it first, use `succeeds { … }` for a yes/no answer, or decode the output to the required type.
+Where a command is wrong for a value, return an explicit capture (`{ return !{…} }`), bind it first, use `passes { … }` for a yes/no answer, or decode the output to the required type.
 
 ## Where
 

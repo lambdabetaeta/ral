@@ -17,11 +17,20 @@
 **`try` turns failure into data, and is ral's only command-level `||`.** `try B H` runs `B`; on success it returns `B`'s value, on failure it calls `H` with the closed record `[frame, message, status, asserted, site]` and returns `H`'s value. Both outcomes have one type.
 
 - It catches failures and nothing else: `exit` and a stop bypass it ([[invariants/a-try-never-sees-a-stop|a-try-never-sees-a-stop]]).
-- A command that reports through its status, such as `grep -q`, drives a branch by `try { grep -q p f; echo found } { |_| echo missing }`.
 - No `||` joins commands: it would force a precedence against `?` and `|` for a case `try` covers. The `||` inside `$[…]` is a `Bool` connective that never inspects command success.
 - `attempt` and `retry` are prelude code over `try`; `attempt` discards both result and failure, and `retry` tail-calls its body on the final attempt without `try` so the last failure's typed cause and live span survive untouched.
 
 **`guard A K R` acquires a resource, calls `K` on it, then calls `R` with the resource and the body's ending.** `R` observes the ending, `` `ok | `err record | `exited n | `stopped cause ``, and cannot consume it: no returned value suppresses a halt, and a release that halts pre-empts it ([[invariants/a-release-cannot-consume-the-ending|a-release-cannot-consume-the-ending]], [[decisions/261111_a-guard-acquires|a-guard-acquires]]). Log-and-continue belongs inside the release, as `try`.
+
+## An exit status that is an answer
+
+**A status is an answer only when a program chose it, and only `exits` reads it as one.** `exits N B H` runs `B`; if `B` fails with an asserted status listed in `N`, `H` receives the number. Any other ending passes untouched, with its cause, place and advice. A shell's `if grep` takes a bad pattern, a missing program and a refused read for "no match"; here each still fails.
+
+- `passes B` is the test: `true`, `false` for the test's own 1, or the failure of a test that broke. `tolerate N B` lets a listed status count as success. Both are prelude code over `exits`.
+- A claim counts as an exit does, so a stand-in for `test` written in ral can say "no".
+- `exit` is caught by nothing: a library that gives up would else read as `false`.
+- The body's whole extent counts, as it does for `try`, and a pipeline reports its first failing stage. To let a broken stage outrank an answer would, in every other pipeline, replace "`git` exited with 128" by "`from-json` read nothing".
+- `passes` takes a command. A function that returns a `Bool` gives the answer already, so it is refused by type.
 
 ## What a failure is
 

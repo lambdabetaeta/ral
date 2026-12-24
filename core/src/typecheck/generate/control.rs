@@ -270,13 +270,27 @@ impl Generator {
         })
     }
 
+    /// `try`, or `exits` where there are `codes`.
     pub(in crate::typecheck) fn try_(
         &mut self,
+        codes: Option<&Spanned<Val>>,
         body: &Spanned<Val>,
         handler: &Spanned<Val>,
         expected: Expected<'_>,
     ) -> (CompId, CompKind) {
-        let err_ty = self.u.embed_ty(&ErrorRecord::ty());
+        let codes = codes.map(|codes| {
+            self.with_span(codes.span, |this| {
+                let (found, node) = this.val(&codes.item, codes.span);
+                let statuses = this.u.embed_ty(&Ty::list(Ty::int()));
+                this.equate(statuses, found, &Reason::ExitCodes);
+                Spanned::with_span(codes.span, node)
+            })
+        });
+        let (caught, why) = match codes {
+            Some(_) => (Ty::int(), Reason::ExitsHandler),
+            None => (ErrorRecord::ty(), Reason::TryHandler),
+        };
+        let caught = self.u.embed_ty(&caught);
         let (target, first, later) = self.join_target(expected, &Reason::TryArms);
         let body = Spanned::with_span(
             body.span,
@@ -286,14 +300,19 @@ impl Generator {
             handler.span,
             self.check_arm(
                 &handler.as_ref(),
-                &[err_ty],
+                &[caught],
                 target,
-                &Reason::TryHandler,
-                Some(&Reason::TryHandler),
+                &why,
+                Some(&why),
                 later,
             ),
         );
-        (target, CompKind::Try { body, handler })
+        let node = CompKind::Try {
+            codes,
+            body,
+            handler,
+        };
+        (target, node)
     }
 
     pub(in crate::typecheck) fn guard(

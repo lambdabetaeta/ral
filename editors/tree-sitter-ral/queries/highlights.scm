@@ -134,7 +134,7 @@
 (application
   . (identifier) @keyword.control
   (#match? @keyword.control
-    "^(try|within|grant|audit|spawn|gather|for|await|race|watch|detach|par|map|filter|fold|reduce|each|with-temp-dir|with-temp-file)$"))
+    "^(try|exits|within|grant|audit|spawn|gather|for|await|race|watch|detach|par|map|filter|fold|reduce|each|with-temp-dir|with-temp-file)$"))
 
 ; Sandbox / scoping builtins read as keywords for the eye
 (application

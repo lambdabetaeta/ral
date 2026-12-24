@@ -23,8 +23,8 @@ use std::sync::Arc;
 pub type Name = Arc<str>;
 
 /// The control operators: the stage heads `parse_control_op` reads.
-pub(crate) const CONTROL_OPERATORS: [&str; 8] = [
-    "try", "guard", "within", "grant", "audit", "spawn", "gather", "use",
+pub(crate) const CONTROL_OPERATORS: [&str; 9] = [
+    "try", "exits", "guard", "within", "grant", "audit", "spawn", "gather", "use",
 ];
 
 /// The reserved flow and binding words, beside [`CONTROL_OPERATORS`].

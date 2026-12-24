@@ -11,7 +11,7 @@ let waived = map { |r| return $r[link] } !{from-csv < $waivers}
 let links  = filter { |p| is-link $p } !{glob "$root/**/*"}
 
 let broken = filter { |p|
-    $[not !{succeeds { resolve-path $p }} && not !{contains $waived $p}]
+    $[not !{try { resolve-path $p; return true } { |_| return false }} && not !{contains $waived $p}]
 } $links
 
 to-csv !{map { |p| return [link: $p, target: !{option-or '' !{file-info $p}[target]}] } $broken}

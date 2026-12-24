@@ -172,7 +172,7 @@ impl Shell {
         name: impl Into<FrameName>,
         span: Option<Span>,
     ) -> Option<DisplacedSite> {
-        let span = span.filter(|span| self.session.sources.get(span.file).is_some())?;
+        let span = span.filter(|&span| self.shows(span))?;
         Some(self.local.audit.enter_site(Provenance::live(name, span)))
     }
 
@@ -194,6 +194,11 @@ impl Shell {
             Ok(value) => value,
             Err(payload) => std::panic::resume_unwind(payload),
         }
+    }
+
+    /// Whether `span` lies in one of the session's sources, and not in the prelude.
+    pub(crate) fn shows(&self, span: Span) -> bool {
+        self.session.sources.get(span.file).is_some()
     }
 
     /// Return the current dispatch site, resolved against the session's sources.

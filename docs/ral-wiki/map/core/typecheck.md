@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 84fbac632924aa6cad300cc8c918a463920360e5
+generated_at_commit: 6461d9743e197e46f6253d2b941c6a00dad6f94c
 generated_at_date: 2026-12-24
 covers_paths: [core/src/typecheck.rs, core/src/typecheck/]
 ---
@@ -12,7 +12,7 @@ covers_paths: [core/src/typecheck.rs, core/src/typecheck/]
 - `generate.rs`, `generate/` — `Generator` owns the `Unifier`, `TyEnv` and the unit's pending state; `comp_in(comp, Expected)` is the one judgement, synthesising or checking.
   - `call.rs` — application (`apply_args`; `run_returned` writes the split of a call whose head returns a block), `head_class` (binding, value builtin, argv builtin, external), boundary calls.
   - `data.rs` — values, records, maps, primitives, updates, indexing.
-  - `control.rs` — `if`, `case`, `try`, `guard`, pipelines, redirects, capture, linked `use`; `if_` and `case` check `Arc<Comp>` arms directly against one target (`join_target`), while `check_arm` checks `Val`-arm forms.
+  - `control.rs` — `if`, `case`, `try` and `exits` (`try_`), `guard`, pipelines, redirects, capture, linked `use`; `if_` and `case` check `Arc<Comp>` arms directly against one target (`join_target`), while `check_arm` checks `Val`-arm forms.
   - `scope.rs` — `within`, `grant`, options, `audit`, `spawn`, `gather`, and the typing of a host file's tail against its `Table`.
   - `bind_rhs` picks a binding's `BindMode::{Run, Suspend, Capture}` once ([[design/capture|capture]]); `coerced` (`generate.rs`) writes a binder's coercion, capture or suspension; a `guard`'s acquisition, a producer, meets only capture.
 - `env.rs` — `TyEnv`: bound names to `(SchemeId, BindingOrigin)`.

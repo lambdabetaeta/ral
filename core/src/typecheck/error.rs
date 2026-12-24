@@ -106,6 +106,10 @@ pub enum Reason {
     TryArms,
     /// A `try` handler against the one-argument function shape it must have.
     TryHandler,
+    /// The statuses `exits` lists, against `[Int]`.
+    ExitCodes,
+    /// An `exits` handler against the function of a status it must be.
+    ExitsHandler,
     /// A `guard` body takes the resource and produces the guard's result.
     GuardBody,
     /// A `guard` release takes the resource and ending, then produces a discarded value.

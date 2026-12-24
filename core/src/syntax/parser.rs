@@ -660,7 +660,23 @@ impl<'s, 't> Parser<'s, 't> {
                 let body = self.operand(&mut form)?;
                 let handler = self.operand(&mut form)?;
                 self.no_more_operands(form)?;
-                ScopeAst::Try { body, handler }
+                ScopeAst::Try {
+                    codes: None,
+                    body,
+                    handler,
+                }
+            }
+            "exits" => {
+                let mut form = Form::new("exits", "statuses, body, handler", 3);
+                let codes = self.operand(&mut form)?;
+                let body = self.operand(&mut form)?;
+                let handler = self.operand(&mut form)?;
+                self.no_more_operands(form)?;
+                ScopeAst::Try {
+                    codes: Some(codes),
+                    body,
+                    handler,
+                }
             }
             "guard" => {
                 let mut form = Form::new("guard", "acquire, body, release", 3);

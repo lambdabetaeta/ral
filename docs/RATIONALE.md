@@ -372,6 +372,8 @@ stand in for an exit status, or an exit status to stand in for a proposition.
 - `if` branches on a `Bool`;
 - `?` tries the next command only when the preceding command fails;
 - `try` turns a failure into an error record and chooses recovery;
+- `exits` hands over a status that a program chose, and `passes` makes a `Bool`
+  of it; a status that ral computed is no answer, and passes both;
 - `guard` shields acquisition, passes the resource to the body, and releases
   it with the body's ending; the release cannot consume that ending, but a
   release that halts pre-empts it;
@@ -387,6 +389,12 @@ external tool whose exit status is data must be handled explicitly. This is why
 another precedence relation against `?` and `|`. The `||` inside `$[...]` is
 only Boolean disjunction.
 
+A shell takes every failure for "no": `if grep` skips its branch where nothing
+matched, and as well where the pattern is wrong or there is no `grep`. In `ral`,
+`passes { grep -q p f }` is `false` only in the first case, and fails in the
+others. The number alone cannot tell them apart, since ral's own word for a
+refused read is 1 too, so a failure records whether a program chose its status.
+
 ## The grammar is the residue
 
 Most control flow is library: `for`, `map`, `each`, `retry`,
@@ -396,9 +404,9 @@ machine frame, or a worker, that intercepts or scopes something across an
 operand's whole dynamic extent. Typing plays no part: `try`, `guard`, and
 `gather` have ordinary Hindley–Milner types.
 
-Exactly eight control operators qualify: `within`, `grant`, `try`, `guard`,
+Exactly nine control operators qualify: `within`, `grant`, `try`, `exits`, `guard`,
 `audit`, `spawn`, `gather`, and `use`. They scope handlers and context
-(`within`), capabilities (`grant`), halts (`try`, `guard`), observations
+(`within`), capabilities (`grant`), halts (`try`, `exits`, `guard`), observations
 (`audit`), ownership of work (`spawn`, `gather`), or the unit that is evaluated
 (`use`). A native function could run such an operand only on a nested machine,
 losing tail position and meeting the nested machine limit. The list combinators

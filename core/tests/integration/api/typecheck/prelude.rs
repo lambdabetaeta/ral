@@ -33,7 +33,11 @@ fn prelude_schemes_carry_their_grades() {
     for (name, want) in [
         ("retry", "∀ϕ. Int → {ϕ} → ϕ"),
         ("attempt", "∀α ν ξ. {Command[ν] α} → Command[ξ] Unit"),
-        ("succeeds", "∀α ν. {Command[ν] α} → Returns Bool"),
+        (
+            "tolerate",
+            "∀ν. [Int] → {Command[ν] Unit} → Command[ν] Unit",
+        ),
+        ("passes", "∀ν. {Command[ν] Unit} → Returns Bool"),
         ("is-empty", "∀α. [α] → Returns Bool"),
         (
             "each",

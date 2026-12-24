@@ -263,7 +263,7 @@ Use `within` instead of `cd`. Paths in results are relative to the `within` dire
 
 A failed call ends a `ral` script unless its failure is caught. Definitions that completed before the failure are still bound. Resume from the step that failed; do not replay the script from the top, which re-runs the writes and spawns that already happened.
 
-Choose how to handle a failure: `try` runs a recovery handler, `audit` records the outcome and command output for inspection, and `attempt` deliberately ignores the failure. This also applies to tools whose exit codes carry data, such as `grep`, `diff`, and `test`; distinguish expected nonzero exits from actual errors.
+Choose how to handle a failure: `try` runs a recovery handler, `audit` records the outcome and command output for inspection, and `attempt` deliberately ignores the failure. Where the exit status is an answer, as of `grep`, `diff` and `test`, use `passes`, `tolerate` or `exits`: they take the "no" and let an actual error fail.
 
 `try`'s handler receives exactly `[frame: String, message: String, status: Int, asserted: Bool, site: [script: String, line: Int, col: Int]]`, the same record an `audit` report's `` `err `` outcome carries. `frame` names where the failure is reported (a command, `index`, `fail`, your function, etc.) and `message` is the failure's text. For example:
 
@@ -278,9 +278,13 @@ The handler block must start on the same line as the body's closing brace — `}
 
 Prelude functions cover common cases:
 
-    if !{succeeds { grep -q ERROR log.txt }} { echo #'ERROR found'# } else { echo #'grep did not succeed'# }
+    if !{passes { grep -q ERROR log.txt }} { echo #'ERROR found'# } else { echo #'no ERROR'# }
+    let hits = tolerate [1] { grep ERROR log.txt }     # empty when nothing matched
+    exits [1] { diff old new } { |status| echo #'they differ'# }
     attempt { rm stale.lock }          # suppress any failure
     retry 3 { curl -s $url }           # up to 3 attempts
+
+`passes` is `true` when the test exits with 0, `false` when it exits with 1, and fails when the test breaks: an exit with 2, a missing program, a denied or failed read. `tolerate` and `exits` take the statuses they list, and only those that a program chose (`asserted`). The whole body counts, so keep other commands out of it: write `cat f | tolerate [1] { grep p }`, and `> out` after the body, since a file keeps its old text when the command inside fails. A function that returns a `Bool`, such as `is-dir`, needs no `passes`.
 
 Prefer `with-temp-dir { |dir| … }` or `with-temp-file { |file| … }` for temporary paths: they acquire under a cancellation shield and remove the path when the body ends, including on failure, exit, or a tool timeout. Workers using the path belong inside a `gather` in the body. Bare `temp-dir` and `temp-file` leave removal to you (useful across tool calls); all four refuse before creation unless `rm` is bundled or on `PATH` and admitted by the active grant.
 

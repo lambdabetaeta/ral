@@ -16,8 +16,9 @@ pub use record::{exit_case, outcome_value};
 
 /// Said the same way wherever a block is sequenced: a phrase list
 /// (`evaluator::run_phrases`) and a `Bind` chain (`evaluator::machine`).
-const ABANDONED_TAIL_HINT: &str = "later steps in this block did not run; wrap a step in \
-                                   `attempt` if its failure should not stop the rest";
+const ABANDONED_TAIL_HINT: &str = "later steps in this block did not run; if a \
+                                   step's exit status is an answer, wrap it in `tolerate [1]`; if \
+                                   its failure should not stop the rest, in `attempt`";
 
 /// Intrinsic advice precedes the session's optional exit-table entry.
 fn advice(reason: &Reason, exit_hints: &ExitHints) -> Vec<String> {

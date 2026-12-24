@@ -1,11 +1,11 @@
 # A try never sees a stop
 
-**`try`, `?`, `attempt`, `retry` and `succeeds` catch failures only; a stop, an exit and a panic pass them.**
+**`try`, `?`, `exits`, `attempt`, `retry`, `tolerate` and `passes` catch failures only; a stop, an exit and a panic pass them.**
 
 ## Why
 
 - A cancellation is level-triggered: if a handler could catch it, the handler would run until its first poll raised the same condition again, and Ctrl-C or a wall would be laundered into a value.
-- `attempt`, `retry` and `succeeds` are prelude functions over `try`, so the rule holds for them by construction; `M ? N` is `try M { |_| N }`.
+- `attempt`, `retry`, `tolerate` and `passes` are prelude functions over `try` or `exits`, which share a frame, so the rule holds for them by construction; `M ? N` is `try M { |_| N }`.
 - A stop is an escape with an owner ([[decisions/261016_delimiters-are-handlers-for-poll|delimiters are handlers for poll]]); only that owner consumes it.
 
 ## Where

@@ -510,7 +510,11 @@ impl Generator {
                     arms,
                     rest,
                 } => this.case(scrutinee, arms, rest.as_deref(), expected),
-                CompKind::Try { body, handler } => this.try_(body, handler, expected),
+                CompKind::Try {
+                    codes,
+                    body,
+                    handler,
+                } => this.try_(codes.as_ref(), body, handler, expected),
                 CompKind::Guard {
                     acquire,
                     body,

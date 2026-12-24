@@ -1,0 +1,4 @@
+# status: 2
+# absent: did not run
+# `passes` had a step left when its test broke, and that step is nobody's concern.
+passes { fail [status: 2, message: broken] }

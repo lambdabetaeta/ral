@@ -170,6 +170,10 @@ A Boolean is ordinary data. Returning `false` is still a successful command,
 so it does not select the right side of `?`. Use `if` to branch on a Boolean,
 and use `try` when code must inspect or recover from a failure.
 
+The exit status of a program such as `grep`, `test` or `diff` is an answer: 1 is
+its "no", and any other failure is trouble. `passes { grep -q p f }` asks for the
+answer as a `Bool`, and still fails if `grep` could not give one (§8.11).
+
 ### 2.6. A session remembers; a block is contained
 
 At the session level, completed changes remain available to the next run. This
@@ -480,7 +484,7 @@ These words cannot be binding names or block parameters:
 
 ```text
 if  elsif  else  let  return  case
-within  grant  try  guard  audit  spawn  gather  use
+within  grant  try  exits  guard  audit  spawn  gather  use
 true  false
 ```
 
@@ -1173,7 +1177,7 @@ After this failed top-level run, `before` remains bound in the session and
 `after` does not exist.
 
 Forced plain blocks are local bodies. The bodies used by `within`, `grant`,
-`try`, `guard`, `audit`, `spawn`, and `gather` follow the same local rule.
+`try`, `exits`, `guard`, `audit`, `spawn`, and `gather` follow the same local rule.
 `guard`'s acquisition and release are local too: the resource reaches the body
 and release only through their parameters. None of these bindings become
 top-level session bindings.
@@ -1332,7 +1336,7 @@ capabilities.
 
 For example, `^echo` skips both user handlers for `echo` and ral's base `echo`.
 
-The bare names `within`, `grant`, `try`, `guard`, `audit`, `spawn`, and
+The bare names `within`, `grant`, `try`, `exits`, `guard`, `audit`, `spawn`, and
 `gather` are reserved control forms. Each named form needs a machine frame or
 worker that intercepts or scopes something across an operand's whole dynamic
 extent: halts, observations, handlers, context, capabilities, or ownership of
@@ -2300,7 +2304,8 @@ confinement itself, before the command could start, has status 1 and a message
 naming the failed step and its cause.
 
 The number alone does not say which: status 1 also covers operational
-refusal, even when `frame` is `grep`. This handler diagnoses and then raises the
+refusal, even when `frame` is `grep`. To take the "no" of `grep` for an answer,
+and nothing else, use `passes`, `tolerate` or `exits` (§8.11). This handler diagnoses and then raises the
 failure rather than assuming it means no matches:
 
 ```ral
@@ -2557,6 +2562,59 @@ preserves the observable cancellation messages and statuses: ral opens a
 teardown with Ctrl-Break and ends it with one fixed exit code, and a process
 that ends of either while a cause is in force is reported as that cause. A
 Ctrl-C exit reads as the interrupt only while the interrupt is in force.
+
+### 8.11. Exit statuses as answers: `exits`, `passes` and `tolerate`
+
+`exits` runs a body and hands an exit status that is an answer to a handler:
+
+```ral
+exits [1] { diff old new } { |status| echo 'they differ' }
+```
+
+The first operand lists the statuses, each from 1 to 255; the list is read
+before the body starts, and any other number in it is refused. If the body fails
+with an asserted status (§8.6) that is listed, the handler receives that status,
+an `Int`, and its result is the form's. Every other ending passes on untouched:
+an unlisted status, a derived one whatever its number, an `exit`, a stop, and any
+success, whose value is the form's. A failure that passes keeps its typed cause,
+its place and its advice. The body and the handler join as those of `try` do. To
+a program, then, `exits N B H` is
+
+```text
+try B { |e| if $[$e[asserted] && !{contains N $e[status]}] { H $e[status] } else { raise $e } }
+```
+
+Two prelude functions stand on it:
+
+```text
+tolerate : ∀ε. List Int → U (F_ε Unit) → F_ε Unit
+passes   : ∀ε. U (F_ε Unit) → F_p Bool
+```
+
+`tolerate [1] { grep p f }` lets a listed status count as success. `passes`
+runs a test, a command whose answer is its status. The test passes, and the
+result is `true`; or it does not pass, with its own status 1, and the result is
+`false`; or it breaks, with any other failure, and that failure goes on:
+
+```ral
+passes { ^test 2 -lt 1 }                          # false
+passes { ^test x -lt 1 }                          # fails: test exited with 2
+passes { grpe x y }                               # fails: there is no such program
+passes { let s = from-string < /no/such }         # fails: the read, though its status is 1
+```
+
+A program written in ral says "no" with `fail [status: 1, …]`, so a handler that
+stands in for `test` can. The prelude's refusals claim 2, so `passes { last [] }`
+fails and is not `false`. The body of `passes` is a command: `passes { is-dir x }`
+is a type error, since `is-dir` returns a `Bool`, which is the answer already.
+
+The whole extent of the body counts, as it does for `try`. In
+`tolerate [1] { cat f | grep p }` a failure of `cat` with 1 is tolerated too;
+write `cat f | tolerate [1] { grep p }` to spare `grep` alone. A pipeline fails
+as its first failing stage did (§7.6), so in `passes { grep p f | cat > out }` the
+"no" of `grep` hides a write that was refused. A `>` inside the body belongs to a
+command that failed, so the file keeps its old text (§7.4); write
+`tolerate [1] { grep -c p f } > count` to replace it.
 
 ## 9. Scoped execution and handlers
 
@@ -4261,7 +4319,7 @@ entry. Stored hints retain attachment
 order. None displaces another; hint text never determines failure identity or
 control flow. The compact form (§13.2) composes them identically.
 After them come one counted discard note, then an abandoned-tail note. Failed captures add their discarded byte counts,
-saturating at `u32::MAX`; written sequences and binds record whether later
+saturating at `u32::MAX`; sequences and binds written in a session source record whether later
 steps were abandoned. The abandoned-tail note is omitted for spawn failures
 and whenever any hint or advice is shown. Escapes carry no unwind facts.
 Raising a record drops these report-only facts.
@@ -5140,7 +5198,7 @@ does, it fails and writes nothing. It also fails at end of input.
 
 Concurrency primitives are the `spawn` and `gather` forms and `await`, `poll`,
 `is-done`, `first-settled`, `race`, `cancel`, and `workers`. The prelude adds
-`par`, `both`, `first-of`, `attempt`, and `succeeds`. Exact ownership, cancellation, output capture, and
+`par`, `both`, `first-of`, `attempt`, `tolerate`, and `passes` (§8.11). Exact ownership, cancellation, output capture, and
 lifetime rules are specified with concurrency.
 
 ### 14.7. Host and build additions
@@ -5905,7 +5963,7 @@ in the order of §13.3. `` `command `` observations exist only for external or
 bundled command executions and `detach` births; a builtin application records
 nothing of its own, its effects landing through the write, read, and worker
 observations (§13.3). Function application, control forms such as `if`, `case`,
-`try`, `guard`, `within`, `grant`, `audit`, `spawn`, and `gather`, and loop
+`try`, `exits`, `guard`, `within`, `grant`, `audit`, `spawn`, and `gather`, and loop
 iterations record nothing of their own either (a session `spawn`'s birth lands
 through the worker observation, and what a session worker does lands nowhere); the
 commands executed inside them land in the open trail directly, including all
@@ -6097,6 +6155,7 @@ rest-arm      ::= "_" ":" atom
 tag-key       ::= "`" identifier
 
 scope-form    ::= "try" atom atom
+                | "exits" atom atom atom
                 | "guard" atom atom atom
                 | "within" options atom
                 | "grant" options atom
@@ -6277,7 +6336,7 @@ M ::= return v
     | capture M
     | prim o [v1, ..., vn]
 
-op ::= try v1 v2 | guard v1 v2 v3 | within v1 v2 | grant v1 v2 | audit v
+op ::= try v1 v2 | exits v1 v2 v3 | guard v1 v2 v3 | within v1 v2 | grant v1 v2 | audit v
      | spawn [v1] v2 | gather v
      | redirect M redirects
 ```
@@ -6624,7 +6683,7 @@ monomorphic parameter A.
 
 **Checking is bidirectional through tail positions.** A computation checked
 against an expected type hands it on, as a lambda does: a `let` or sequence
-passes it to its rest, and `if`, `case`, `try`, `guard`, `within`, `grant` and
+passes it to its rest, and `if`, `case`, `try`, `exits`, `guard`, `within`, `grant` and
 `gather` to their arms (§17.6). Any other computation is inferred, and its
 type then meets the expected one.
 
@@ -6944,7 +7003,7 @@ body's grade, so `let x = await $h` binds what a command block wrote, as
 `if` and `case` carry computation arms directly: a literal `{ … }` or
 `{ |p| … }` unwraps to its body at elaboration, while a held name `$yes`
 elaborates to `force $yes` (any non-value arm expression is refused at
-elaboration, §17.1). `try` takes its body and handler as thunks. The arms are
+elaboration, §17.1). `try` and `exits` take body and handler as thunks. The arms are
 joined by the rules below:
 
 ```text
@@ -6964,6 +7023,10 @@ joined by the rules below:
 Γ ⊢v T : U C    Γ ⊢v H : U (Error -> C)
 ---------------------------------------- Try
 Γ ⊢c try T H : C
+
+Γ ⊢v v : List Int    Γ ⊢v T : U C    Γ ⊢v H : U (Int -> C)
+----------------------------------------------------------- Exits
+Γ ⊢c exits v T H : C
 ```
 
 Here `C` is the **join**: the expected type when the form is checked against
@@ -6990,7 +7053,7 @@ captured once by an enclosing `let`. A command and a returned value do not
 join, even if that value is text: `try { fetch } { |e| return 'none' }` is
 refused. Write `try { return !{fetch} } { |e| return 'none' }` to return text in
 both outcomes.
-For Bool, use `succeeds { … }`; for other data, decode or return the required
+For Bool, use `passes { … }`; for other data, decode or return the required
 value, or write values out with `echo` so all arms are commands.
 
 A fresh unit producer can join either grade. Thus
@@ -7073,7 +7136,7 @@ gather body : F_ε A
 `gather` passes its body's type through, grade included: joining its workers
 is a run-time effect that changes no type (§11.3).
 
-`try` is §17.6's rule. `within`, `grant` and `guard` have their body's type,
+`try` and `exits` are §17.6's rules. `within`, `grant` and `guard` have their body's type,
 grade included.
 `guard`'s acquisition must produce the resource type `R`. Its body accepts
 `R`; its release accepts `R` and the closed `ExitCase Unit`, and must produce a
@@ -7185,7 +7248,7 @@ o ∈ Outcome ::= v | X
   environment overrides, handlers, capabilities, and audit state. Lexical
   bindings live in `Γ`; the signature supplies fallback names.
 - A lambda `(λx. M, Γ)` is a computation, not a value (§17.2). It and a forced
-  builtin take their arguments from `κ`. Let `P ∈ {Try(h), CallSite(p)}` range
+  builtin take their arguments from `κ`. Let `P ∈ {Try(h), Exits(ns, h), CallSite(p)}` range
   over the frames between a function and its arguments, and write
   `⟨κ ; Σ⟩ ⊢ w⃗ ⇒ ⟨κ' ; Σ'⟩` when `κ` is `(□ · w₁)`, …, `(□ · wₙ)`, each
   preceded by any number of `P` frames, followed by `κ'`; each `P` pops and
@@ -7296,6 +7359,11 @@ persistent environment, not as continuation frames.
 For `try body handler`, a body value is returned unchanged. A body error is
 converted to `E` and passed to the handler. An escape bypasses the handler.
 Standard output and standard error remain live; `try` does not capture them.
+
+`exits statuses body handler` closes its list first, and refuses a status outside
+1 to 255. It is `try`, but for a body error whose status is not asserted or not
+listed, which propagates as an escape does; any other error's status is passed to
+the handler.
 
 `M ? N` elaborates to `try M { |_| N }` (§8.4), so a value from `M` wins, an
 ordinary error from `M` runs `N`, and an escape from `M` propagates. A longer

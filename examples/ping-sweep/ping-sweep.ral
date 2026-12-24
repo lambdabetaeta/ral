@@ -5,7 +5,7 @@
 # up/down record per host, in input order, however the pings finish.
 
 let results = par { |h|
-    return [host: $h, up: !{succeeds { ping -c1 -W1 $h > /dev/null 2>&1 }}]
+    return [host: $h, up: !{passes { ping -c1 -W1 $h > /dev/null 2>&1 }}]
 } !{args} !{nproc}
 for $results { |r|
     let mark = if $r[up] { return 'up  ' } else { return 'down' }

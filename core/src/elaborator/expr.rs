@@ -150,9 +150,14 @@ impl<'s, E> Elaborator<'_, E> {
 
             Ast::Scope(op) => match op {
                 ScopeAst::Use { path } => self.elab_use(path),
-                ScopeAst::Try { body, handler } => comp!(
+                ScopeAst::Try {
+                    codes,
+                    body,
+                    handler,
+                } => comp!(
                     self,
                     CompKind::Try {
+                        codes: codes.as_ref().map(|codes| self.spanned_val(codes, binds)),
                         body: self.spanned_val(body, binds),
                         handler: self.spanned_val(handler, binds),
                     }
@@ -255,6 +260,7 @@ impl<'s, E> Elaborator<'_, E> {
                                     comp!(
                                         this,
                                         CompKind::Try {
+                                            codes: None,
                                             body: Spanned::with_span(
                                                 span,
                                                 Val::thunk(Arc::new(arm)),

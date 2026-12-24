@@ -77,8 +77,16 @@ fn comp(c: &Comp) -> String {
             rest.as_ref()
                 .map_or_else(String::new, |rest| format!(", _: {}", comp(rest)))
         ),
-        CompKind::Try { body, handler } => {
-            format!("try {} {}", val(&body.item), val(&handler.item))
+        CompKind::Try {
+            codes,
+            body,
+            handler,
+        } => {
+            let form = (codes.as_ref()).map_or_else(
+                || "try".to_owned(),
+                |codes| format!("exits {}", val(&codes.item)),
+            );
+            format!("{form} {} {}", val(&body.item), val(&handler.item))
         }
         CompKind::Within { opts, body } => {
             format!(

@@ -6,19 +6,15 @@
 # time.  A `grant` refuses to spawn where it cannot confine: nothing to check.
 
 let [registry, lockfile] = args
-let no-network = [6, 7]
 
 let resolved = grant [net: `offline] {
-    return !{try {
+    return !{exits [6, 7] {
         let remote = !{curl -fsS "$registry/latest" | from-csv}
         echo 'resolved from the registry'
         return $remote
-    } { |err|
-        let denied = contains $no-network $err[status]
-        if $denied {
-            echo 'network denied — resolved from the vendored lockfile'
-            return !{from-csv < $lockfile}
-        } else { raise $err }
+    } { |_|
+        echo 'network denied — resolved from the vendored lockfile'
+        return !{from-csv < $lockfile}
     }}
 }
 

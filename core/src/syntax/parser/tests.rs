@@ -71,8 +71,16 @@ fn shape(ast: &Ast<'_>) -> String {
             format!("[{out}]")
         }
         Ast::Scope(op) => match op {
-            ScopeAst::Try { body, handler } => {
-                format!("(try {} {})", shape(&body.item), shape(&handler.item))
+            ScopeAst::Try {
+                codes,
+                body,
+                handler,
+            } => {
+                let form = codes.as_ref().map_or_else(
+                    || "try".to_owned(),
+                    |codes| format!("exits {}", shape(&codes.item)),
+                );
+                format!("({form} {} {})", shape(&body.item), shape(&handler.item))
             }
             ScopeAst::Guard {
                 acquire,
@@ -817,6 +825,7 @@ fn a_control_operator_reads_its_operands() {
             "grant [exec: [allow: []]] { b }",
             "(grant [exec: [allow: []]] {(b)})",
         ),
+        ("exits [1] { b } { |n| c }", "(exits [1] {(b)} {|n| (c)})"),
         ("audit { b }", "(audit {(b)})"),
         ("gather { b }", "(gather {(b)})"),
         ("spawn { b }", "(spawn _ {(b)})"),

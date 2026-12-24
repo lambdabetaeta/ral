@@ -1,0 +1,5 @@
+# codes: T0010
+# status: 1
+# at: 5:35
+# contains: Int doesn't match [status: α, ...ρ]
+exits [1] { ^false } { |e| echo $e[status] }
