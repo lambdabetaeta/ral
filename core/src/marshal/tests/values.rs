@@ -227,14 +227,26 @@ fn keys_out_of_order_are_refused_at_the_offending_pair() {
             unit.clone(),
         ),
         (
+            parent_over_ir(&json!({"Within": {"opts": [], "body": unit}})),
+            in_ir("`Within.opts"),
+            unit.clone(),
+        ),
+        (
             parent_over_ir(&json!({"Grant": {"caps": [], "body": unit}})),
             in_ir("`Grant.caps"),
             unit,
         ),
     ] {
+        // Options of `within`, which its admission takes no other names for.
         for (keys, cause) in [
-            (["a", "b", "b"], DecodeCause::DuplicateField("b".into())),
-            (["a", "c", "b"], DecodeCause::UnorderedField("b".into())),
+            (
+                ["dir", "env", "env"],
+                DecodeCause::DuplicateField("env".into()),
+            ),
+            (
+                ["dir", "handler", "env"],
+                DecodeCause::UnorderedField("env".into()),
+            ),
         ] {
             *target(&mut parent, &steps(&path)) = json!(keys.map(|key| json!([key, value])));
             assert_eq!(refused(&parent), refusal(&format!("{path}.2.0"), cause));

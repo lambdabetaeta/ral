@@ -114,8 +114,7 @@ fn step_case(
 enum Frame {
     /// Adjacent tail calls share one restoration point.
     CallSite(Box<DisplacedSite>),
-    /// `M to x. N`: `bind` is the `Bind` node itself, read for its pattern,
-    /// rest and span.
+    /// `M to x. N`: `span` is its `Bind` node's.
     To {
         pattern: Arc<Pattern>,
         rest: Arc<Comp>,

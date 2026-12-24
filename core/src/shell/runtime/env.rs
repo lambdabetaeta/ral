@@ -66,7 +66,7 @@ impl Env {
         };
         std::num::NonZeroUsize::new(addr)
     }
-    /// Refused with the first name bound twice.
+    /// Refused with the index of the first name bound again.
     pub(crate) fn from_bindings(mut bindings: Vec<(Name, Binding)>) -> Result<Self, usize> {
         let mut seen = std::collections::HashSet::with_capacity(bindings.len());
         if let Some(repeat) = bindings.iter().position(|(name, _)| !seen.insert(name)) {
