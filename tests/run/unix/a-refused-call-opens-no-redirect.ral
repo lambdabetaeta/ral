@@ -1,0 +1,10 @@
+# A program is found and its arguments are judged before a redirect opens a
+# file, in every mode, so a call that ral refuses changes nothing.
+echo kept > f
+try { !{ |v| cat $v >~ f } [a, b] } { |e| echo $e[message] }
+try { !{ |v| cat $v >> f } [a, b] } { |e| echo $e[message] }
+try { !{ |v| cat $v > new } [a, b] } { |e| echo $e[message] }
+try { no-such-program >~ f } { |e| echo $e[message] }
+try { no-such-program 2> new } { |e| echo $e[message] }
+cat f
+echo !{exists new}

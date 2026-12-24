@@ -127,7 +127,9 @@ fn start_granted<R>(
         .expect("the grant admits /bin/sh");
         let args = ["-c", script].map(crate::shell::runtime::Value::string);
         let command = command
-            .prepare(&args, Ownership::Kept, shell)
+            .called_with(&args)
+            .expect("text arguments")
+            .prepare(Ownership::Kept, shell)
             .expect("the launch builds");
         let discard = Sink::File(std::sync::Arc::new(crate::path::open_discard().unwrap()));
         let started = command

@@ -73,6 +73,9 @@ impl Request {
 /// The program found, or why none was.
 pub(crate) type Lookup = Result<Admitted, LookupFailure>;
 
+/// A found program and the arguments it is called with, as text.
+pub(crate) type Call<'a> = (Admitted, Vec<Cow<'a, str>>);
+
 /// Why lookup failed.
 pub(crate) enum LookupFailure {
     Missing(Missing),
@@ -387,8 +390,7 @@ fn offer_path_as_text(e: Error, exec: &Exec) -> Error {
 impl Command<Lookup> {
     /// Report a refusal at once.
     ///
-    /// `prepare` reports missing programs after audit starts and any
-    /// redirects are installed, but before argument validation.
+    /// [`Command::called_with`] reports a missing program, once audit has started.
     pub(crate) fn admit(
         self,
         mooring: &Mooring,
@@ -445,21 +447,28 @@ impl Command<Result<Admitted, Error>> {
         self
     }
 
-    /// Report lookup errors before bad arguments. `ownership` controls
-    /// whether the session keeps the child. Cancellation is checked at start.
-    pub(crate) fn prepare(
-        self,
-        args: &[Value],
-        ownership: Ownership,
-        shell: &Shell,
-    ) -> Settled<Prepared> {
+    /// Judge the call before any of its redirects opens a file: a missing
+    /// program first, then a bad argument.
+    pub(crate) fn called_with(self, args: &[Value]) -> Settled<Command<Call<'_>>> {
+        let state = (self.state?, check_argv(&self.shown, args)?);
+        Ok(Command {
+            shown: self.shown,
+            origin: self.origin,
+            state,
+        })
+    }
+}
+
+impl Command<Call<'_>> {
+    /// Build the launch, after the call's redirects: the confinement names the
+    /// files that exist. `ownership` controls whether the session keeps the
+    /// child. Cancellation is checked at start.
+    pub(crate) fn prepare(self, ownership: Ownership, shell: &Shell) -> Settled<Prepared> {
         let Self {
             shown,
             origin,
-            state,
+            state: (admitted, args),
         } = self;
-        let admitted = state?;
-        let args = check_argv(&shown, args)?;
         let confinement = Confinement::of(&shell.dynamic_env.grants, shell.baseline(), &admitted);
         let interpreter = crate::authority::sandbox::interpreter_of(&admitted);
         let image = Image::from(admitted);
@@ -768,10 +777,9 @@ impl Command<Result<Admitted, Error>> {
     ) -> Settled<Value> {
         let origin = CommandOrigin::External;
         self.with_record(args, origin, span, mooring, shell, |command, shell| {
+            let call = command.called_with(args)?;
             with_redirects(redirects, span, mooring, shell, |shell| {
-                command
-                    .prepare(args, Ownership::Kept, shell)?
-                    .run(mooring, shell)
+                call.prepare(Ownership::Kept, shell)?.run(mooring, shell)
             })
         })
     }

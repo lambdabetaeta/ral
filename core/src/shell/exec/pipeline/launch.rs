@@ -92,7 +92,7 @@ fn launch_external_stage(
     shell.at_site(command.shown.clone(), span, |shell| {
         let record = CommandRecord::begin(&command, args, CommandOrigin::External, mooring, shell);
         let launched = (|| -> Result<_, StartFailure> {
-            let command = command.prepare(args, Ownership::Kept, shell)?;
+            let command = command.called_with(args)?.prepare(Ownership::Kept, shell)?;
             let upstream;
             let stdin = match stdin {
                 ByteIn::Upstream(r) => {

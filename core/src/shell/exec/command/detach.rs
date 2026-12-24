@@ -29,7 +29,8 @@ pub(in crate::shell) fn detach(
     let origin = CommandOrigin::Detached;
     command.with_record(argv, origin, None, mooring, shell, |command, shell| {
         let pid = command
-            .prepare(argv, Ownership::Surrendered, shell)?
+            .called_with(argv)?
+            .prepare(Ownership::Surrendered, shell)?
             .detach(&shell.scope)?;
         Ok(Value::from_datum(Receipt {
             pid,

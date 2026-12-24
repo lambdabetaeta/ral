@@ -1974,8 +1974,10 @@ included; `cmd > f 2>&1` is how both streams reach it. A device or a named pipe
 has no content for one stream to overwrite, and takes both.
 
 All redirect operands are evaluated, from left to right as written, before any
-file is opened. Files are then opened in the order stdin, stdout, stderr. Relative paths are resolved against
-the scoped working directory.
+file is opened. By then a program has been found and its arguments judged (§6.6)
+too, so one that is missing or is handed a list leaves the files alone. Files are
+then opened in the order stdin, stdout, stderr. Relative paths are resolved
+against the scoped working directory.
 
 ral has no numbered descriptors beyond these three streams. A redirect naming any other file descriptor — `3> path`, `4< path`, `>&5` — is rejected outright, with a diagnostic listing the nine spellings; there is no general facility for managing a spawned process's own inherited handles.
 

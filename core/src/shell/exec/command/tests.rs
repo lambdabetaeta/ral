@@ -116,7 +116,11 @@ mod lookup {
         let command = command
             .lookup(&shell.dynamic_env.grants, shell.baseline())
             .admit(&Mooring::adrift(), shell);
-        match command.and_then(|command| command.prepare(&[Value::UNIT], Ownership::Kept, shell)) {
+        match command.and_then(|command| {
+            command
+                .called_with(&[Value::UNIT])?
+                .prepare(Ownership::Kept, shell)
+        }) {
             Err(Break::Error(error)) => error,
             Err(other) => panic!("expected a refusal, got {other:?}"),
             Ok(_) => panic!("expected a refusal, got a plan"),
@@ -688,7 +692,9 @@ mod foreground {
                         .lookup(&shell.dynamic_env.grants, shell.baseline())
                         .admit(&mooring, &mut shell)
                         .expect("unrestricted sleep")
-                        .prepare(&[Value::string("30")], Ownership::Kept, &shell)
+                        .called_with(&[Value::string("30")])
+                        .expect("a program and text")
+                        .prepare(Ownership::Kept, &shell)
                         .expect("prepare sleep");
                 let pid_file = tempfile::tempfile().expect("pid file");
                 command.launch = ProgramLaunch::Direct(marked_sleep(&pid_file, MARKER));
@@ -802,7 +808,9 @@ mod process {
                 .lookup(&shell.dynamic_env.grants, shell.baseline())
                 .admit(&Mooring::adrift(), shell)
                 .expect("an unrestricted shell admits the file")
-                .prepare(&args, Ownership::Kept, shell)
+                .called_with(&args)
+                .expect("a program and text")
+                .prepare(Ownership::Kept, shell)
                 .expect("the file can be run")
         }
 
@@ -1021,7 +1029,9 @@ mod process {
                 .admit(&Mooring::adrift(), shell)
                 .expect("the grant admits the script");
                 let prepared = command
-                    .prepare(&[], Ownership::Kept, shell)
+                    .called_with(&[])
+                    .expect("a program and text")
+                    .prepare(Ownership::Kept, shell)
                     .expect("the launch builds");
                 let shown = prepared.program.shown.clone();
                 let placement = Placement::Inherit;
@@ -1235,7 +1245,9 @@ pub(in crate::shell::exec) fn joined_startup_report(
         .lookup(&shell.dynamic_env.grants, shell.baseline())
         .admit(&mooring, shell)
         .expect("admit shell")
-        .prepare(&[], Ownership::Kept, shell)
+        .called_with(&[])
+        .expect("a program and text")
+        .prepare(Ownership::Kept, shell)
         .expect("prepare shell");
     let mut command = std::process::Command::new("/bin/sh");
     command.args(["-c", script]);

@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 9d8a10b1e
-verified_at_date: 2026-12-19
-anchors: [Command::prepare, Prepared::start, Prepared::detach, Program::unstarted, Program::exec_error, ending, exit_error, StartFailure::settle, Launch::born, ChildSetup::install, Placement::land, Denials::begin]
+verified_at_commit: 9b6e395c94b5a4647afd54301ec610e4e0b54eb5
+verified_at_date: 2026-12-24
+anchors: [Command::called_with, Command::prepare, Prepared::start, Prepared::detach, Program::unstarted, Program::exec_error, ending, exit_error, StartFailure::settle, Launch::born, ChildSetup::install, Placement::land, Denials::begin]
 ---
 
 # An external, end to end
@@ -10,7 +10,7 @@ anchors: [Command::prepare, Prepared::start, Prepared::detach, Program::unstarte
 
 | stage | entry | it does | its failures leave through |
 |---|---|---|---|
-| prepare | `Command::prepare` | vets argv, builds the launch with its image, interpreter, environment and confinement | the errors its building meets |
+| prepare | `Command::called_with`, then `Command::prepare` | judges the lookup and argv before the call's redirects open, then builds the launch with its image, interpreter, environment and confinement | the refusal of the call, or of its building |
 | start | `Prepared::start`, `Prepared::detach` | connects the streams, spawns under the run's scope | `Program::unstarted`, the one conversion of `Unstarted` |
 | ending | `ending` | reads the child's end: a death by a signal of a cause in force is that cause's stop, any other failure a process failure | `exit_error` |
 
