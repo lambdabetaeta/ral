@@ -1,6 +1,6 @@
 # An edit names a line by a stateless witness
 
-**An agent edits a line by naming a stateless witness, the digest of the line with the smallest window of neighbours that makes it unique, and a batch commits only if every witness resolves to exactly one live line.**
+**An agent edits a line by naming a stateless witness, the digest of what was read around it: the smallest window of neighbours that makes it unique, or the whole file where none does. A batch commits only if every witness resolves to exactly one live line.**
 
 The model copies the witness out of a read and never constructs it. An edit is a batch of `[hash: …, line: …]` records, each naming one line and the text that replaces it. This is the scheme `--edit hash` teaches; `--edit replace` teaches `edit-replace path from to` instead. Only the prompt section switches: both editors are registered either way.
 
@@ -9,7 +9,7 @@ The model copies the witness out of a read and never constructs it. An edit is a
 - A line's digest is `h` followed by six hex characters of the Blake3 hash of the line with trailing whitespace stripped.
 - A line's witness is the digest of the window's radius, the line's offset within the window (clamped at the file's ends) and the digests of the window's lines in order.
 - **The window starts at ±5 and grows only where a line repeats.** The floor means an edit anywhere within five lines invalidates the witness and forces a re-read. A line whose ±5 window occurs elsewhere widens to ±6, ±7, … until it differs, so a distinctive line stays locally addressed and only a repeated region pays for wider context.
-- A verbatim run longer than twice the cap of ±64 cannot be separated by any window; its interior lines fold in their absolute index instead. This is reached only in degenerate files.
+- A line that no window of ±64 tells apart, deep inside a long passage that the file repeats, takes the digest of its index and of every line of the file instead. Any change to the file stales it, so the edit fails and asks for a re-read.
 - **No line number rides in the witness.** A witness goes stale on a local change to the line or its window, not on every insertion elsewhere.
 - The leading `h` keeps the token un-numeric. A bare all-digit argument elaborates to an integer before the checker runs and would never equal the recomputed string ([[decisions/260824_a-numeral-denotes-its-number|a-numeral-denotes-its-number]]).
 - Windows are found by partition refinement, as in DFA minimisation: group lines by their ±5 window, then split only the still-colliding classes by one more line each side. Each line is hashed once; total work is bounded by the collision classes.

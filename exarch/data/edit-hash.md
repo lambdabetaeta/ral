@@ -1,4 +1,4 @@
-`view-hash PATH START END` shows the half-open line range `[START, END)`. The result is a list of `[line, hash, text]` records, where `<hash>` is a unique freshness witness for that line, which depends on neighbouring lines. Bind and collect in some record to read multiple locations at once:
+`view-hash PATH START END` shows the half-open line range `[START, END)`. The result is a list of `[line, hash, text]` records, where `<hash>` is a freshness witness for that line: it depends on the neighbouring lines, or, inside a long passage that the file repeats, on the whole file. Bind and collect in some record to read multiple locations at once:
 
     let tui-start  = view-hash #'src/tui.rs'# 100 150
     let tui-end    = view-hash #'src/tui.rs'# 300 350

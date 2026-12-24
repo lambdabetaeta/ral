@@ -65,16 +65,14 @@ fn line_hash(line: &str) -> String {
 /// it and forces a re-read.
 const MIN_RADIUS: usize = 5;
 
-/// The cap on window growth.  Only a run of identical lines longer than
-/// `2 * MAX_RADIUS` exhausts it; that residual is named by index instead — the
-/// honest positional floor for content that genuinely repeats.
+/// The cap on window growth.  A line that no window within it tells apart is
+/// witnessed by the whole file and its index there.
 const MAX_RADIUS: usize = 64;
 
-/// How a line is told apart from every other: by a window of some radius, or —
-/// only inside a long verbatim run — by its absolute index.
+/// What was read to tell a line apart: a window of some radius, or the file.
 enum Witness {
     Window(usize),
-    Index,
+    File,
 }
 
 /// A witness for every line of `rows`: the [`line_hash`]es of the smallest
@@ -114,7 +112,8 @@ fn window_hashes(rows: &[String]) -> Vec<String> {
         by_key.into_values().collect()
     };
 
-    let mut how: Vec<Witness> = (0..n).map(|_| Witness::Index).collect();
+    let file = blake3::hash(lh.concat().as_bytes()).to_hex();
+    let mut how: Vec<Witness> = (0..n).map(|_| Witness::File).collect();
     let all: Vec<usize> = (0..n).collect();
     let mut classes = group(&all, MIN_RADIUS);
     let mut r = MIN_RADIUS;
@@ -123,11 +122,7 @@ fn window_hashes(rows: &[String]) -> Vec<String> {
         for class in classes {
             if class.len() == 1 {
                 how[class[0]] = Witness::Window(r);
-            } else if r >= MAX_RADIUS {
-                for i in class {
-                    how[i] = Witness::Index;
-                }
-            } else {
+            } else if r < MAX_RADIUS {
                 next.extend(group(&class, r + 1));
             }
         }
@@ -148,7 +143,7 @@ fn window_hashes(rows: &[String]) -> Vec<String> {
                 }
                 line_hash(&body)
             }
-            Witness::Index => line_hash(&format!("idx:{i}")),
+            Witness::File => line_hash(&format!("{i}:{file}")),
         })
         .collect()
 }

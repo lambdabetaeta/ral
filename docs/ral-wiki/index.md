@@ -81,7 +81,7 @@ Six layers, each with a different relationship to staleness:
 - [[design/agents-md-injection|agents-md-injection]] — `AGENTS.md` files add prompt text, never authority, so an untrusted repository can steer the agent's instructions but not widen its grant.
 - [[design/exarch-config-dir|exarch-config-dir]] — Trusted, user-authored configuration (`config.ral`, `AGENTS.md`, skills) lives in the XDG config home, which no restrictive profile makes writable; state, secrets and caches live elsewhere.
 - [[design/context|context]] — The model's context is a pure function of the session record: a gist in the model's own words stands for a stretch of turns, can be opened, and shows only at a fold.
-- [[design/hash-addressed-editing|hash-addressed-editing]] — An agent edits a line by a stateless witness, the line's digest plus the smallest window of neighbours that makes it unique; a batch commits only if all resolve.
+- [[design/hash-addressed-editing|hash-addressed-editing]] — An agent edits a line by a stateless witness, the digest of the smallest window of neighbours that makes the line unique, or of the whole file; a batch commits only if all resolve.
 - [[design/pins|pins]] — A pin is agent-owned state in a keyed slot, overwritten rather than appended, and read back only as the canonical card it renders.
 - [[design/providers|providers]] — A provider is a service reached with an account: availability follows from a credential, selection is per-project state, and configuration only declares unusual endpoints.
 - [[design/transcript-graphic|transcript-graphic]] — The transcript is an information graphic: a block's kind is its shape, its agent its hue, its magnitude its lightness or size; a card is a closed set of marks.

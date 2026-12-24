@@ -55,7 +55,7 @@ fn line_run_names_the_first_long_line() {
 }
 
 /// Lines equal in themselves and at equal offsets witness apart by their
-/// surroundings, and those deep in a run by their index.
+/// surroundings, and those deep in a run by their index in the file as read.
 #[test]
 fn window_hashes_are_unique_among_repeated_lines() {
     let around = |name: &str| {
@@ -232,6 +232,38 @@ fn assert_hint(error: &Error, hint: &str) {
     assert_eq!(error.reason.advice(), Vec::<String>::new());
     let plain = error.plain();
     assert!(plain.contains(&format!("\nhint: {hint}")), "{plain}");
+}
+
+/// A witness of a line that no window tells apart, taken before the file changed.
+#[test]
+fn edit_hash_refuses_a_witness_from_a_long_repeat_once_the_file_changes() {
+    let block: Vec<String> = (0..200).map(|k| format!("line {k}")).collect();
+    let twice = [block.clone(), block].concat().join("\n");
+    let equal = vec!["a"; 130].join("\n");
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("file");
+    let path = ral_core::path::shown(&file);
+    let mut shell = dressed_shell();
+    for (before, at, after) in [
+        (&twice, 99, format!("new\n{twice}")),
+        (&equal, 64, equal.replace('a', "b")),
+    ] {
+        let hash = window_hashes(&rows_of(before))[at].clone();
+        std::fs::write(&file, &after).unwrap();
+        let args = [
+            Value::string(path.as_str()),
+            Value::list(vec![edit(&hash, "changed")]),
+        ];
+        let error = refusal(&mut shell, builtin_edit_hash, &args);
+        assert_eq!(
+            error.reason,
+            edit_reason(EditFailure::HashAbsent {
+                path: path.clone(),
+                hash,
+            })
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), after);
+    }
 }
 
 #[test]
