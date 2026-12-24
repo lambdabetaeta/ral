@@ -900,8 +900,9 @@ builtin has runtime shape `Block` (`ValueShape::Block`, type name `"Block"`).
 form is readable but is not always valid ral source and is not a serialization
 format.
 
-Only text, numbers and `true`/`false` go into an interpolated string
-(`"n: $n"`), and `()` is nothing to print: neither a word nor an interpolant.
+Only text, numbers and `true`/`false`, the kind `scalar`, go into an
+interpolated string (`"n: $n"`), as into a redirect or a program's argument
+(§6.6), and `()` is nothing to print: neither a word nor an interpolant.
 A list, a record or a map is rendered with `!{to-json $x}`, a list of text joined
 with `!{intercalate ', ' $xs}`, and the text `()` is written `'()'`.
 
@@ -1552,13 +1553,12 @@ The same `...` marker also builds a list (`[1, ...$middle, 4]`) and matches the
 tail of one (`[first, ...rest]`). Those are the forms of *Lists* and *Patterns*:
 they construct and destructure a list, and neither forms an argument list.
 
-`Unit` is nothing, not a word: the checker refuses it at both the in-shell
-and operating-system argv boundaries. Write `'()'` for the text. Other shapes
-are admitted at base-frame calls. The external gate, also used for handled
-external names, is narrower: it admits strings, integers, floats, Booleans and
-tagged values, but refuses bytes, lists, maps,
-records, blocks, functions, builtins and handles as single arguments. Spread a
-list, and send bytes through a byte pipe or decode them first.
+A program's argument is a word, and a word has a type of kind `scalar`
+(§17.3): text, a number or a Bool. The external gate, also used for handled
+external names, refuses every other single argument. Spread a list, send bytes
+through a byte pipe or decode them first, and take a tagged value apart with
+`case`. Base-frame calls admit every value but `Unit`, which is nothing, not a
+word: the checker refuses it at both argv boundaries. Write `'()'` for the text.
 
 The checker judges a single argument's final type head once the whole unit
 is checked (§17.3), not the head known when visiting the call. If
@@ -6517,7 +6517,7 @@ The kinds form a chain under inclusion of the heads they admit:
 ```text
 number          Int, Float                          + - * /, unary -
 comparable      Int, Float, String                  < > <= >=, lt, gt, sort-indices, sort-list, int, float
-scalar          Bool, Int, Float, String            each interpolation part
+scalar          Bool, Int, Float, String            each interpolation part, redirect operand and program argument
 nonunit (deep)  data's heads but Unit               a boundary's result
 data (deep)     every head but U and Handle         == !=, str, the encoders
 ```

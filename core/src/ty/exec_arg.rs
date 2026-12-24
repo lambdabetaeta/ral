@@ -1,7 +1,6 @@
-//! External argv validation and remediation by [`Head`]. The checker
-//! classifies known type heads; pre-spawn validation classifies actual value
-//! heads. A handler uses the argv policy of its command name, including the
-//! wider policy for argv builtins, which accept renderable non-`Unit` values.
+//! A program's argument is a word: the heads of the kind `scalar`. The checker
+//! asks this of type heads, the spawn of value heads. A handler takes what its
+//! command name takes, so one for an argv builtin takes all but `Unit`.
 
 use super::Head;
 use crate::data::datum::Datum;
@@ -15,6 +14,8 @@ pub enum RefusedArg {
     List,
     /// A map or record.
     Map,
+    /// A tagged value.
+    Variant,
     /// A block, a lambda, or a native — a computation that has not run.
     Block,
     /// A concurrent block, possibly still running.
@@ -34,7 +35,8 @@ impl RefusedArg {
             Head::Thunk => Some(Self::Block),
             Head::Handle => Some(Self::Handle),
             Head::Bytes => Some(Self::Bytes),
-            Head::Bool | Head::Int | Head::Float | Head::String | Head::Variant => None,
+            Head::Variant => Some(Self::Variant),
+            Head::Bool | Head::Int | Head::Float | Head::String => None,
         }
     }
 
@@ -54,6 +56,10 @@ impl RefusedArg {
                 "a map is fields rather than one word: pass a field, as in \
                  `{cmd} $m[name]`, or render the whole of it with `{cmd} !{{to-json $m}}`"
             ),
+            Self::Variant => format!(
+                "a tag is data, not a word: take its value out with `case`, or, \
+                 if the text is meant, write `{cmd} !{{str $t}}`"
+            ),
             Self::Block => format!(
                 "a block is a computation, not a word: run it and pass what it \
                  gives, as in `{cmd} !{{!$b}}`"
@@ -65,6 +71,24 @@ impl RefusedArg {
             Self::Bytes => {
                 "pipe binary data via stdin with to-bytes, or decode to string first".to_string()
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ty::Kind;
+    use strum::VariantArray;
+
+    #[test]
+    fn a_word_is_a_scalar() {
+        for &head in Head::VARIANTS {
+            assert_eq!(
+                RefusedArg::of_head(head).is_none(),
+                Kind::Scalar.admits(head),
+                "{head:?}"
+            );
         }
     }
 }

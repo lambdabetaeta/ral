@@ -24,7 +24,11 @@ fn failure(src: &str) -> Error {
 /// the way to write it; a spread is judged by what it holds, here nothing.
 #[test]
 fn a_polymorphic_argument_is_left_to_the_spawn() {
-    for (value, idiom) in [("[a, b]", "..."), ("[a: 1]", "to-json")] {
+    for (value, idiom) in [
+        ("[a, b]", "..."),
+        ("[a: 1]", "to-json"),
+        ("`ok 1", "`case`"),
+    ] {
         let e = failure(&format!("let show = {{ |v| cat $v }}; show {value}"));
         assert!(e.hints().is_empty(), "intrinsic advice is not cached");
         let advice = e.reason.advice();
@@ -46,7 +50,11 @@ fn a_handler_takes_no_argument_the_program_would_refuse() {
         "handler: { |n a| return () }",
     ] {
         for call in ["probe $v", "probe ...[$v]"] {
-            for (value, idiom) in [("[1, 2]", "..."), ("[a: 1]", "to-json")] {
+            for (value, idiom) in [
+                ("[1, 2]", "..."),
+                ("[a: 1]", "to-json"),
+                ("`ok 1", "`case`"),
+            ] {
                 let src = format!("within [{frame}] {{ let f = {{ |v| {call} }}; f {value} }}");
                 let advice = failure(&src).reason.advice();
                 assert!(advice[0].contains(idiom), "{src}: {advice:?}");
@@ -57,8 +65,7 @@ fn a_handler_takes_no_argument_the_program_would_refuse() {
             failure(&src);
         }
     }
-    let base =
-        "within [handlers: [:, echo: { |a| return () }]] { let f = { |v| echo $v }; f [1, 2] }";
+    let base = "within [handlers: [:, echo: { |a| return () }]] { let f = { |v| echo $v }; f [1, 2]; f `ok }";
     let run = Run::captured(base, SourceOrigin::named("<argv-convention>"));
     let ended = fresh_shell().run(run).expect_ran().into_settled();
     assert!(ended.is_ok(), "{ended:?}");

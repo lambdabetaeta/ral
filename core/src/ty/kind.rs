@@ -75,7 +75,8 @@ pub enum Kind {
     Number,
     /// `< > <= >=`, `lt`, `gt`, `sort-list`, `int`, `float`.
     Comparable,
-    /// Each interpolation part.
+    /// Each interpolation part and redirect operand; a program's argument has
+    /// one of its heads (`RefusedArg`).
     Scalar,
     /// A boundary's result. Of a type: it is not `()`. Of a value whose type
     /// no use has decided: only what `data` claims.
