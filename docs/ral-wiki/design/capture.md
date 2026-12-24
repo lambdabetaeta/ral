@@ -57,11 +57,11 @@ One rule governs local `let`s, top-level definitions, hoisted `!{…}` and a `gu
 
 ## Reading types
 
-`Command[ν] A` names a producer.
+A producer prints by its grade.
 
 - `w` prints `Command` and `p` prints `Returns A`.
-- A free grade prints `Returns A` when its paired type cannot be `Unit`: a concrete non-unit type, or a variable whose kind excludes it. Otherwise it prints `Command[ν] A` from the alphabet `ν ξ ο π`. A scheme quantifies only the grades it prints.
-- `echo : [String] → Command`; `cd : ∀ν. String → Command[ν] Unit`; `length : ∀α. [α] → Returns Int`; `{ |x| return $x } : ∀α ν. {α → Command[ν] α}`; `await : ∀α ν. Handle (Command[ν] α) → Command[ν] α`.
+- A free grade prints `Returns A` when its paired type cannot be `Unit`: a concrete non-unit type, or a variable whose kind excludes it. Otherwise it prints `Returns[ν] A` from the alphabet `ν ξ ο π`. A scheme quantifies only the grades it prints.
+- `echo : [String] → Command`; `cd : ∀ν. String → Returns[ν] Unit`; `length : ∀α. [α] → Returns Int`; `{ |x| return $x } : ∀α ν. {α → Returns[ν] α}`; `await : ∀α ν. Handle (Returns[ν] α) → Returns[ν] α`.
 
 ## Programs
 

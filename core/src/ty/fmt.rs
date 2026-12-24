@@ -337,7 +337,7 @@ impl<'a> Renderer<'a> {
                 format!("Returns {}", self.val(payload, open))
             }
             GradeShape::Free(var) => format!(
-                "Command[{}] {}",
+                "Returns[{}] {}",
                 self.names[&Var::Grade(GradeVar(var))],
                 self.val(payload, open)
             ),
@@ -457,7 +457,7 @@ mod tests {
 
     #[test]
     fn fmt_scheme_orders_quantifiers_hides_excluded_grades_and_prints_variants() {
-        // ∀α:comparable β ν ρ^d. [`tag: α | `...ρ] → Command[ν] β
+        // ∀α:comparable β ν ρ^d. [`tag: α | `...ρ] → Returns[ν] β
         // plus a hidden grade on Returns α (comparable excludes Unit).
         let s = scheme(
             vec![
@@ -482,7 +482,7 @@ mod tests {
         );
         assert_eq!(
             s.to_string(),
-            "∀α:comparable β ν ρ^d. [`tag: α | `...ρ] → Handle (Returns α) → Command[ν] β"
+            "∀α:comparable β ν ρ^d. [`tag: α | `...ρ] → Handle (Returns α) → Returns[ν] β"
         );
     }
 

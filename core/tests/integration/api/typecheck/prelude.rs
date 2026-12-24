@@ -32,46 +32,46 @@ fn prelude_schemes_carry_their_grades() {
     let schemes = bake(include_str!("../../../../src/shell/prelude.ral"));
     for (name, want) in [
         ("retry", "∀ϕ. Int → {ϕ} → ϕ"),
-        ("attempt", "∀α ν ξ. {Command[ν] α} → Command[ξ] Unit"),
+        ("attempt", "∀α ν ξ. {Returns[ν] α} → Returns[ξ] Unit"),
         (
             "tolerate",
-            "∀ν. [Int] → {Command[ν] Unit} → Command[ν] Unit",
+            "∀ν. [Int] → {Returns[ν] Unit} → Returns[ν] Unit",
         ),
-        ("passes", "∀ν. {Command[ν] Unit} → Returns Bool"),
+        ("passes", "∀ν. {Returns[ν] Unit} → Returns Bool"),
         ("is-empty", "∀α. [α] → Returns Bool"),
         (
             "each",
-            "∀α β ν ξ. {α → Command[ν] β} → [α] → Command[ξ] Unit",
+            "∀α β ν ξ. {α → Returns[ν] β} → [α] → Returns[ξ] Unit",
         ),
         (
             "for",
-            "∀α β ν ξ. [α] → {α → Command[ν] β} → Command[ξ] Unit",
+            "∀α β ν ξ. [α] → {α → Returns[ν] β} → Returns[ξ] Unit",
         ),
         ("map", "∀α β. {α → Returns β} → [α] → Returns [β]"),
         (
             "fold",
-            "∀α β ν. {α → β → Returns α} → α → [β] → Command[ν] α",
+            "∀α β ν. {α → β → Returns α} → α → [β] → Returns[ν] α",
         ),
         ("filter", "∀α. {α → Returns Bool} → [α] → Returns [α]"),
         (
             "sort-list-by",
             "∀α β:comparable. {α → Returns β} → [α] → Returns [α]",
         ),
-        ("map-lines", "∀α ν. {String → Returns α} → Command[ν] Unit"),
+        ("map-lines", "∀α ν. {String → Returns α} → Returns[ν] Unit"),
         (
             "filter-lines",
-            "∀ν. {String → Returns Bool} → Command[ν] Unit",
+            "∀ν. {String → Returns Bool} → Returns[ν] Unit",
         ),
         (
             "each-line",
-            "∀α ν ξ. {String → Command[ν] α} → Command[ξ] Unit",
+            "∀α ν ξ. {String → Returns[ν] α} → Returns[ξ] Unit",
         ),
         ("par", "∀α β. {α → Returns β} → [α] → Int → Returns [β]"),
         (
             "both",
             "∀α β. {Returns α} → {Returns β} → Returns [fst: α, snd: β]",
         ),
-        ("first-of", "∀α ν. [{Command[ν] α}] → Command[ν] α"),
+        ("first-of", "∀α ν. [{Returns[ν] α}] → Returns[ν] α"),
     ] {
         let (_, scheme) = (schemes.iter().find(|(n, _)| n.as_ref() == name))
             .unwrap_or_else(|| panic!("the prelude binds {name}"));
@@ -87,17 +87,17 @@ fn builtin_schemes_carry_their_grades() {
     for (name, want) in [
         ("echo", "[String] → Command"),
         ("to-json", "∀α:data. α → Command"),
-        ("await", "∀α ν. Handle (Command[ν] α) → Command[ν] α"),
-        ("is-done", "∀α ν. Handle (Command[ν] α) → Returns Bool"),
+        ("await", "∀α ν. Handle (Returns[ν] α) → Returns[ν] α"),
+        ("is-done", "∀α ν. Handle (Returns[ν] α) → Returns Bool"),
         (
             "fold-lines",
-            "∀α ν. {α → String → Returns α} → α → Command[ν] α",
+            "∀α ν. {α → String → Returns α} → α → Returns[ν] α",
         ),
         (
             "fail",
-            "∀α ν. [message: String, status: Int] → Command[ν] α",
+            "∀α ν. [message: String, status: Int] → Returns[ν] α",
         ),
-        ("cd", "∀ν. String → Command[ν] Unit"),
+        ("cd", "∀ν. String → Returns[ν] Unit"),
         ("length", "∀α. [α] → Returns Int"),
         ("chars", "String → Returns [String]"),
         ("bytes-to-string", "Bytes → Returns String"),

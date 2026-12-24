@@ -3332,7 +3332,7 @@ let result = try { await $build } { |error|
 
 A handle carries its block's type, grade included (§17.3): `spawn` of a block
 of type `F_ε A` returns a `Handle_ε A`, printed `Handle (Returns A)`,
-`Handle Command`, or, with a visible grade variable, `Handle (Command[ν] A)`; and
+`Handle Command`, or, with a visible grade variable, `Handle (Returns[ν] A)`; and
 `await : Handle_ε A -> F_ε A`. So `await` of `spawn { echo hi }` is a command,
 and `let x = await $h` binds `"hi"` as `let x = !{ echo hi }` would; `await` of
 `spawn { echo pre; return 5 }` writes `pre` and returns `5`, as the block
@@ -4843,23 +4843,23 @@ the refused candidate. Every other place that holds the name is listed under
 case-insensitively. Regex search is used when regex support is compiled in;
 otherwise the search is a substring match.
 
-Producer types print as `Command[g] A`: `Command` abbreviates stdout grade
-`w`, and `Returns A` abbreviates value grade `p`. A free grade also prints
+A producer type `F_g A` prints by its grade: `Command` at stdout grade
+`w`, and `Returns A` at value grade `p`. A free grade also prints
 `Returns A` when its paired type excludes `Unit`; otherwise it prints
-`Command[ν] A`, using `ν ξ ο π`. Scheme quantifiers list only visible grades.
+`Returns[ν] A`, using `ν ξ ο π`. Scheme quantifiers list only visible grades.
 For example:
 
 ```text
-cd     : ∀ν. String → Command[ν] Unit
+cd     : ∀ν. String → Returns[ν] Unit
 length : ∀α. [α] → Returns Int
 map    : ∀α β. {α → Returns β} → [α] → Returns [β]
-fold   : ∀α β ν. {α → β → Returns α} → α → [β] → Command[ν] α
+fold   : ∀α β ν. {α → β → Returns α} → α → [β] → Returns[ν] α
 both   : ∀α β. {Returns α} → {Returns β} → Returns [fst: α, snd: β]
-await  : ∀α ν. Handle (Command[ν] α) → Command[ν] α
+await  : ∀α ν. Handle (Returns[ν] α) → Returns[ν] α
 ```
 
-`Returns` means a value, never a command; `Command[ν]` permits either producer
-kind, as ν is chosen. In `fold` the result grade is free, but the step must
+`Returns A` means a value, never a command; `Returns[ν] A` permits either
+producer kind, as ν is chosen. In `fold` the result grade is free, but the step must
 return a value. Unit values are written `()` in programs.
 
 `help` is the canonical catalogue of documented standard and host-library
@@ -5122,7 +5122,7 @@ input/output.
 
 `fold-lines f init` reads UTF-8 lines from stdin through one buffered reader,
 splitting by the line rule of §7.3. Its type is
-`∀α ν. {α → String → Returns α} → α → Command[ν] α`. Each call
+`∀α ν. {α → String → Returns α} → α → Returns[ν] α`. Each call
 `f accumulator line` must return the next accumulator; any output passes
 through. The result is the final accumulator, `init` on empty input. No list
 of lines is built unless the callback builds one.
@@ -5850,7 +5850,7 @@ but does not invalidate the record. A lexical fault in the full line (such
 as an invalid escape or unfinished `$(…)`) gives empty `words`, `prefix`,
 `before` and `word`, and zero `current`.
 
-`_ed-tui : ∀α ν. {Command[ν] α} -> Returns String` runs the body with its
+`_ed-tui : ∀α ν. {Returns[ν] α} -> Returns String` runs the body with its
 standard output captured while allowing an interactive child to use the
 terminal. The body's value is ignored; the captured bytes are decoded as text,
 lossily after removing exactly one trailing LF or CRLF, and returned.
@@ -6429,11 +6429,11 @@ producer can unify with `w` without conversion. Once a `let` fixes it to
 obey the same rule.
 
 Printing (§14.1) uses `Command` for `w`, `Returns A` for `p`, and
-`Command[ν] A` for an unresolved grade. A free grade whose paired type
+`Returns[ν] A` for an unresolved grade. A free grade whose paired type
 excludes unit prints `Returns A` too: a concrete non-unit type, or a
 quantified variable whose kind excludes unit. Only visible grades appear in
 `∀`, named from `ν ξ ο π`. Thus `{ |x| return $x }` has type
-`∀α ν. {α → Command[ν] α}`. `Handle_ε A` keeps a suspended producer's grade;
+`∀α ν. {α → Returns[ν] α}`. `Handle_ε A` keeps a suspended producer's grade;
 `await : Handle_ε A -> F_ε A`, printed with the same producer notation.
 
 The checker is Hindley-Milner with unknowns in four sorts: value types,
@@ -6533,7 +6533,7 @@ unification rule (§4.7): a written label requires `[label: α | ρ]`, a written
 position requires `[α]`, and a computed key requires `Map α` with a `String`
 key. These are the core's `proj`, `index` and `lookup`, respectively.
 There is no deferred read constraint, shape default or index-made weak
-variable. `nth : ∀α ν. Int → [α] → Command[ν] α` reads a computed list position without
+variable. `nth : ∀α ν. Int → [α] → Returns[ν] α` reads a computed list position without
 sacrificing polymorphism.
 
 A stored `Scheme`, a boundary `Site` and the types a diagnostic shows are one

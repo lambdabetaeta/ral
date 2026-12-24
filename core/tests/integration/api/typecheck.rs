@@ -112,7 +112,7 @@ fn a_binding_closes_at_its_principal_type() {
         // A redirected stdout leaves unit at any grade, a fed stdin a command.
         (
             "let a = { echo hi > f }; let b = { cat < f }",
-            &[("a", "∀ν. Command[ν] Unit"), ("b", "Command")],
+            &[("a", "∀ν. Returns[ν] Unit"), ("b", "Command")],
         ),
         (
             "let f = { |x| let _ = $[$x + 1]; let _ = !{g \"s\"}; return true }\n\
@@ -135,19 +135,19 @@ fn a_binding_closes_at_its_principal_type() {
         ),
         (
             "let f = { |g| !$g | cat }",
-            &[("f", "∀ν. {Command[ν] Unit} → Command")],
+            &[("f", "∀ν. {Returns[ν] Unit} → Command")],
         ),
         (
             "let pick = { |m k| $m[$k] }",
-            &[("pick", "∀α ν. Map α → String → Command[ν] α")],
+            &[("pick", "∀α ν. Map α → String → Returns[ν] α")],
         ),
         (
             "let first = { |xs| $xs[0] }",
-            &[("first", "∀α ν. [α] → Command[ν] α")],
+            &[("first", "∀α ν. [α] → Returns[ν] α")],
         ),
         (
             "let pick = { |xs i| let j = $[$i + 1]; nth $j $xs }",
-            &[("pick", "∀α ν. [α] → Int → Command[ν] α")],
+            &[("pick", "∀α ν. [α] → Int → Returns[ν] α")],
         ),
         (
             "let walk = { |doc keys| fold { |node key| return $node[$key] } $doc $keys }",
@@ -160,7 +160,7 @@ fn a_binding_closes_at_its_principal_type() {
         (
             "let f = { |t| !$t > out }; let x = f { echo hi }; let n = f { return 42 }",
             &[
-                ("f", "∀α ν ξ. {Command[ν] α} → Command[ξ] α"),
+                ("f", "∀α ν ξ. {Returns[ν] α} → Returns[ξ] α"),
                 ("x", "Unit"),
                 ("n", "Int"),
             ],
@@ -169,10 +169,10 @@ fn a_binding_closes_at_its_principal_type() {
             "let direct = { |f| let a = $f; let b = f 1; return $b }\n\
              let returned = { |f| let h = !$f; let b = h 1; return $b }",
             &[
-                ("direct", "∀α ν. {Int → Returns α} → Command[ν] α"),
+                ("direct", "∀α ν. {Int → Returns α} → Returns[ν] α"),
                 (
                     "returned",
-                    "∀α ν. {Returns {Int → Returns α}} → Command[ν] α",
+                    "∀α ν. {Returns {Int → Returns α}} → Returns[ν] α",
                 ),
             ],
         ),
@@ -191,7 +191,7 @@ fn a_binding_closes_at_its_principal_type() {
         (
             "let even = { |n| let k = $[$n - 1]; return { |s| odd $k $s } }\n\
              let odd = { |n| if $[$n == 0] { return { |s| $s } } else { return { |s| even $n $s } } }",
-            &[("even", "∀α ν. Int → Returns {α → Command[ν] α}")],
+            &[("even", "∀α ν. Int → Returns {α → Returns[ν] α}")],
         ),
     ] {
         let top = checked(src);
@@ -690,7 +690,7 @@ fn a_rejected_equation_does_not_poison_what_follows() {
         );
         let message = err.message();
         assert!(
-            message.contains("Int") && message.contains("Command[ν] Unit"),
+            message.contains("Int") && message.contains("Returns[ν] Unit"),
             "{message}"
         );
     }

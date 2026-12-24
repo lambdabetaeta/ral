@@ -31,7 +31,7 @@ This also works through blocks and functions: `let f = { hostname }; let host = 
 
 Only `let` captures; `!{…}` in a value position is hoisted into a `let`. `if`, `case` and `try` arms are all commands or all return values; an arm ending in `return ()` can join either. Run commands with `each { |f| echo $f } [1, 2]`. `map`, `cross` and `par` collect returned values; `fold` and `fold-lines` need the next accumulator returned. To collect text, write `map { |f| return !{echo $f} } [1, 2]`; to let output through where a value is required, end the block with `return ()`.
 
-In `explain`, `Returns a` returns a value, `Command` produces output, and `Command[ν] a` is either, as `ν` is chosen.
+In `explain`, `Returns a` returns a value, `Command` produces output, and `Returns[ν] a` is either, as `ν` is chosen.
 
 A `let` decides from what comes before it, never from later uses. If nothing earlier shows that a block parameter `f` is a command, `let y = !$f` binds what `f` returns, never its output, and a later use that runs `f` as a command is refused. Use a command parameter as a command before binding its output, or capture at the call site: `g { return !{hostname} }`.
 
