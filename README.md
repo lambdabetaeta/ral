@@ -49,8 +49,10 @@ complete scripts against the bash they replace.
 - **Most control flow is a library.** `for`, `retry`, and `with-temp-dir` are
   functions over blocks; named dynamic scopes such as `try` and `guard` need
   machine frames.
-- **`if` takes a `Bool`**, never an exit status. There is no `||`.
-- **Inferred types**, row-typed records, errors before any process starts.
+- **`if` takes a `Bool`**, never an exit status. `||` and `&&` join `Bool`s
+  inside `$[…]`, never commands.
+- **Inferred types**, row-typed records, type errors before any process starts;
+  decoded data is checked when it arrives.
 - **Not POSIX**, on purpose: no word splitting, no `$IFS`, no unquoted globs.
 
 The [rationale](docs/RATIONALE.md) and [spec](docs/SPEC.md) say it at length;
@@ -91,7 +93,7 @@ these legal files. From source: `cargo install --path ral`.
 
 ```sh
 ral                       # interactive
-ral script.ral a b        # $args == [a, b]
+ral script.ral a b        # args is [a, b]
 ral -c 'echo hello'
 ral --check script.ral    # type-check only
 ral --audit script.ral    # audit report as JSON on stderr

@@ -39,8 +39,9 @@ an arm for each option and no other, so a misspelled one, or one the plugin
 does not take, is refused before anything runs.
 
 A plugin is ral source and nothing else. It registers nothing: it computes its
-list, and `ral` reads the list once, at startup. So the whole of it is checked
-before anything runs, and a plugin cannot add a hook later.
+list, and `ral` reads the list once, at startup. So its types are checked before
+anything runs, its manifest before anything is installed, and a plugin cannot
+add a hook later.
 
 By convention a module exports one name, `plugin`, and begins every other
 top-level name, imports included, with `_` (SPEC §10.3).
@@ -72,9 +73,10 @@ command handlers then clash.
 
 - The file is read after the rc, and sees its `let`s and `env:`. So an option
   may use a value from the rc. Its own `let`s stay its own.
-- A wrong manifest is reported at its `plugins:` element: an unknown tag with
-  the nearest one, a handler that does not fit its event, a binding without a
-  guard. A type error in the plugin's own code is reported under the `use`.
+- A wrong manifest is reported at its `plugins:` element: an unknown tag (with
+  the nearest one, if one is near), a handler that does not fit its event, a
+  binding without a guard. A type error in the plugin's own code is reported
+  under the `use`.
 - A refusal refuses this file, and only it: no plugin is installed, `ral` says
   so, and the rc stands. `--norc` skips both files.
 - A new plugin needs a new session.
@@ -183,7 +185,7 @@ show the count, and list each folder entered:
 ## 6 Keys
 
 A binding is `` `key [key: Str, guard: `always | `when Str, handler: block] ``.
-The notation has one spelling per key, such as `ctrl-t`, `alt-c`, `f5`,
+Each key has one name, and modifiers come in any order: `ctrl-t`, `alt-c`, `f5`,
 `space`, `ctrl-x ctrl-f` (SPEC §15.6).
 
 **The guard claims the press, before the handler runs.** `` `always `` claims
@@ -202,8 +204,9 @@ Some keys can't be bound:
 - An unmodified key other than `f1` to `f12` without a `` `when `` guard: it
   would shadow typing on every press.
 
-A binding that can never fire is warned about at startup. A guard and `space`
-make an abbreviation:
+A binding is warned about at startup if an `` `always `` binding claims its keys
+first, or claims the keys that its own begin with. A guard and `space` make an
+abbreviation:
 
 ```ral
 `key [key: space, guard: `when '^gco$', handler: { |[line: l]|
@@ -251,8 +254,8 @@ line. Its other effects stay: its state, a `cd`, a file, the clipboard.
 | `_ed-tui { … }` | suspend the editor and run the block: `[output, status]` | where the terminal is free |
 
 "Anywhere" means anywhere in an interactive `ral`, though `_ed-history` and
-`_ed-clipboard` not in a worker. No other host has them, and
-`help` hides them.
+`_ed-clipboard` not in a worker. Those two and `_ed-state` do not work in a
+pipeline stage either. No other host has them, and `help` hides them.
 
 - `_ed-parse` is pure and takes any line. `before` is the source up to the
   current word, `word` that word as written, split at the cursor, and `prefix`
@@ -263,11 +266,12 @@ line. Its other effects stay: its state, a `cd`, a file, the clipboard.
   listed twice. `default` is what the first call starts from. The cell holds
   data, and each call checks it against the type it uses it at. To read, return
   the argument. A command handler is not a hook and has no cell.
-- `_ed-tui` lets a picker draw while its output comes back as a string. It never
-  raises: a failing body gives its status and message, so cancellation (fzf's 1
-  and 130) is told from an error without `try`. A key's handler has the
+- `_ed-tui` lets a picker draw while its output comes back as a string. A
+  failing body does not raise, but gives its status and message, so cancellation
+  (fzf's 1 and 130) is told from an error without `try`. A key's handler has the
   terminal, and so does a line you type, command handlers included. In any other
-  hook, or inside another `_ed-tui`, it reports status 1.
+  hook, or inside another `_ed-tui`, it reports status 1. It raises only where a
+  grant withholds it, and does not catch an `exit` in the body.
 
 ## 8 Failing, slow, printing
 
@@ -297,11 +301,11 @@ The grants that matter here (SPEC §12.8):
 
 | Grant | Needed for |
 |---|---|
-| `` editor: `read `` and `` `write `` | being given the line: keys, `buffer-change`, `complete` |
-| `` editor: `read `` | `_ed-history`, `_ed-state` |
-| `` editor: `write `` | `_ed-clipboard`, `_ed-state` |
-| `` editor: `tui `` | `_ed-tui` |
-| `` shell: `chdir `` | `cd` |
+| `` editor: [`read, `write] `` | being given the line: keys, `buffer-change`, `complete` |
+| `` editor: [`read] `` | `_ed-history`, `_ed-state` |
+| `` editor: [`write] `` | `_ed-clipboard`, `_ed-state` |
+| `` editor: [`tui] `` | `_ed-tui` |
+| `` shell: [`chdir] `` | `cd` |
 
 A session that lacks `read` or `write` is told so once, at startup, and no
 plugin's key, `buffer-change` or `complete` hook is installed.

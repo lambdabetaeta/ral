@@ -131,7 +131,8 @@ field, `!{command}` runs a command, and `$[…]` computes an expression. The
 usual explicit escapes include `\n`, `\t`, `\\`, `\"`, `\xNN`, and `\u{…}`.
 
 Only text, numbers, and `true`/`false` interpolate directly; `()` is nothing to
-print. Convert collections, bytes, blocks, and handles explicitly:
+print. Convert collections and bytes explicitly; blocks and handles have no
+text:
 
     echo "items: !{str $items}"
 
@@ -194,11 +195,11 @@ Commas do not separate parameters:
     { |left right| $[$left + $right] }   # two parameters
     { |left, right| () }                 # parse error
 
-A block returns its last command's result. `return` leaves early:
+A block returns its last command's result. `return` says what a block's value
+is; it does not leave early. Choose with `if`:
 
     let absolute = { |x|
-        if $[$x < 0] { return $[-$x] }
-        return $x
+        if $[$x < 0] { return $[-$x] } else { return $x }
     }
 
 Blocks are lexically scoped. They remember the values visible at definition,
@@ -302,7 +303,9 @@ Patterns take values apart:
     let [host: host, port: port] = $config
     let [name: name, address: [city: city]] = $person
 
-A mismatch is a catchable runtime error. `range 1 5` returns `[1, 2, 3, 4]`.
+A field that isn't there is a type error, found before the run; a list of
+another length fails when it is matched, and `try` can catch it. `range 1 5`
+returns `[1, 2, 3, 4]`.
 
 ### Collection functions
 
@@ -376,8 +379,8 @@ right. Position is the whole of the wiring:
     cat data.txt | sort | uniq
 
 Neither side has to use the wire. A stage may write nothing, and a stage may
-never read. What `|` never carries is a value: a non-final stage's return value
-is simply discarded, and the pipeline's value is the final stage's.
+never read. What `|` never carries is a value: a non-final stage must be a
+command, and the pipeline's value is the final stage's.
 
 Each stage must be a command ready to run. A function still waiting for an
 argument is a type error, because there is nothing there to start:
@@ -515,9 +518,9 @@ Use `within` for a scoped directory or environment:
     }
 
 `env:` is a map from variable name to string, so a number is quoted: nothing
-is converted for you. The old directory and environment return at the closing
-brace. Functions called inside the block see the active overrides, even if
-defined elsewhere.
+is converted for you. At the closing brace the environment is as it was, and
+with `dir:` so is the directory. Without `dir:`, a `cd` inside stays. Functions
+called inside the block see the active overrides, even if defined elsewhere.
 
 `use` links a module when your script is checked, then runs it when reached
 and returns its public bindings:
@@ -633,15 +636,15 @@ The prelude contains common policies:
         `err: { |error| echo $error[message] },
     ]
 
-`trail` is the flat list of what happened during the body, each entry an
-envelope — source location, timing, principal — around one `what`, a variant
-tagged `` `command ``, `` `write ``, `` `read ``, `` `check ``, or one of
-their kin. Entries arrive in settlement order, so a command's observation lands
-after any observations produced within its extent; their `start`/`end` intervals
-say which contained which.
-`commands $report` picks out the `` `command `` payloads — `argv`, status,
-origin, stdout, stderr, error — and is what you want whenever only commands
-matter.
+`trail` is the flat list of what the body did, the work of its `gather`s
+included; a loose `spawn` belongs to the session and leaves only its birth. Each
+entry is an envelope — source location, timing, principal — around one `what`, a
+variant tagged `` `command ``, `` `write ``, `` `read ``, `` `check ``, or one
+of their kin. Entries arrive in settlement order, so a command's observation
+lands after any observations produced within its extent; their `start`/`end`
+intervals say which contained which. `commands $report` picks out the
+`` `command `` payloads — `argv`, status, origin, stdout, stderr, error — and is
+what you want whenever only commands matter.
 
 `ral --audit script.ral` prints the same report for a whole script as JSON on
 stderr; add `--pretty` for indented JSON.
@@ -716,9 +719,9 @@ gives `par` a value for each file. To collect the text instead, use
 it awaits `fst` then `snd`, so a failure in either is raised in its turn and
 the other is cancelled. `first-of` runs several blocks and behaves as the first to
 finish, cancelling the rest. `race` does the same for handles you already hold:
-it claims the first to finish and cancels the others. In `par`, `first-of` and
-`race` the first failure cancels the others and is raised, and Ctrl-C cancels
-them all. A gather leaves nothing running when it
+it claims the first it finds finished, looking in list order, and cancels the
+others. In `par`, `first-of` and `race` the first failure cancels the others and
+is raised, and Ctrl-C cancels them all. A gather leaves nothing running when it
 returns.
 
 `watch build { make -j !{nproc} }` is a spawn that streams labelled output.
@@ -817,7 +820,8 @@ Three rules decide what a grant means:
   grant runs; exclude it to hide it.
 - An allowance by path names what it named when it was granted: a symlink put
   in its place later redirects nothing. An exclusion follows its name, and a
-  bare program name follows `PATH` afresh at each run.
+  bare program name is looked up when the grant is entered, so a later change of
+  `PATH` neither adds nor moves an allowance.
 
 Every dimension grants or refuses authority; none decides what is written
 down. Whenever an audit trail is open, a *denial* is recorded as a `` `check ``
@@ -861,7 +865,7 @@ The deeper model is now small:
 - a **value** is inert data;
 - a **command** may work, return a value, emit bytes, or fail;
 - `{ command }` turns a command into a value;
-- `!block` runs that stored command;
+- `!$block` runs that stored command;
 - an external command call is an effect;
 - `within [handlers: …]` changes an effect's interpretation;
 - `grant` limits which effects may occur;
@@ -872,7 +876,8 @@ name is optional; the separation between values and commands is not.
 
 ## 13  A complete script
 
-This script writes a JSON manifest of a directory's regular files:
+This script writes a JSON manifest of the files in a directory, leaving out
+hidden ones; a symlink is listed with its own size:
 
     #!/usr/bin/env ral
 

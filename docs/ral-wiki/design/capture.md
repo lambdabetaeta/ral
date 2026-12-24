@@ -1,6 +1,6 @@
 # Grades and capture: values at `let`
 
-**Only a binding — a `let`, or a `guard`'s acquisition — turns a command's output into a value, and it decides once, from the right-hand side's inferred head, reading left to right.** The decision works through blocks, calls and names: `let f = { hostname }; let host = f` binds the host name.
+**Only a binding — a `let`, a forced block that stands as a value, or a `guard`'s acquisition — turns a command's output into a value, and it decides once, from the right-hand side's inferred head, reading left to right.** The decision works through blocks, calls and names: `let f = { hostname }; let host = f` binds the host name.
 
 ## Grades classify producers, not effects
 

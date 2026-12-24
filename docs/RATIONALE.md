@@ -41,13 +41,14 @@ mechanisms conventional shells keep apart:
 - handlers and callbacks.
 
 A bound block in head position is forced implicitly, so `greet alice` remains
-ordinary application. Everywhere else the crossing is visible.
+ordinary application. So is a name that stands as an arm of `if` or `case`.
+Everywhere else the crossing is visible.
 
 Capturing byte output in a `let` decodes it as strict UTF-8, strips one trailing
 newline, and binds a `String`. Invalid text fails with a hint to finish the
 pipeline with `from-bytes`. The convenience is deliberate, but so is the
-strictness: text is easy, binary data is never corrupted to pretend that it was
-text.
+strictness: text is easy, a capture never corrupts binary data to pretend that
+it was text (`echo` of `Bytes` does, being a display).
 
 The cost is explicit suspension and forcing. `ral` pays it because an invisible
 crossing from data to execution is dearer.
@@ -79,7 +80,7 @@ Several consequences follow:
 - authority is permission over operations, so it is checked where an operation
   would be performed;
 - a failure is an operation's exceptional outcome, not a `Bool`;
-- an audit is a trace of operations and the scopes which framed them;
+- an audit is a trace of the operations that reached the world;
 - a handler may replace an operation's interpretation;
 - `grant` may narrow the set of permitted operations.
 
@@ -95,8 +96,8 @@ it from context.**
 
 - `$name` retrieves a value. It never performs command lookup.
 - `!$block` forces a stored command.
-- A bound name in head position is application, the one convenient implicit
-  force.
+- A bound name in head position is application, a convenient implicit force; an
+  arm of `if` or `case` is the other.
 
 The same rule explains why `ral` breaks from POSIX. POSIX compatibility requires
 word splitting, `$IFS`, glob expansion on unquoted variables, and several
@@ -106,7 +107,8 @@ avoid.
 
 `ral` consequently has:
 
-- one lexer, with no arithmetic, test, or glob modes;
+- one lexer, whose only mode besides the ordinary one is for the expressions of
+  `$[…]`;
 - no implicit word splitting or globbing;
 - interpolation for construction rather than quoting for protection;
 - strings for paths, because a path no longer needs a second quoting
@@ -161,7 +163,8 @@ can run a command directly. Where a value is required, a block such as
 
 Giving up mutable accumulators buys local reasoning and safe concurrency:
 a `spawn` receives an isolated copy of the captured environment, with no
-shared cell on which parent and worker can race.
+shared cell on which parent and worker can race but the handles, whose results
+are claimed once.
 
 The working directory, environment overlays, and capability restrictions
 follow the call instead. `within` and `grant` scope this context for a body's
@@ -181,8 +184,9 @@ more.
   the left stage's stdout to the right stage's stdin — a fact about stage
   position, not a promise that either side writes or reads. A ral-written
   stage runs on its own thread; an external command runs as its own process;
-  every external in the pipeline, however deeply nested, shares one process
-  group the parent shell remains outside of.
+  every external in the pipeline, however deeply nested (those of a worker
+  spawned in a stage apart), shares one process group the parent shell remains
+  outside of.
 - Values are combined by application and `let`, the ordinary composition of
   the calculus. There is no second, value-shaped pipe to learn, and no rule
   the model would have to invent to describe one.
@@ -203,8 +207,9 @@ recover.
 
 The cost is isolation. A `ral` stage inside a byte pipeline is a subshell:
 its working-directory, environment, handler, and module changes do not flow back
-to the parent, whether the stage ran on a thread or as a process. Only the
-pipeline's data and final value cross the boundary.
+to the parent, whether the stage ran on a thread or as a process (a worker it
+spawns, or a handle it claims, is the session's). Only the pipeline's data and
+final value cross the boundary.
 
 ## Structured values cross once
 
@@ -287,10 +292,10 @@ values; handler arms and external commands receive rendered strings.
 
 Arity is the handler's type, not its spelling, and every handler is checked
 statically: in `within` and the rc where it is written, and in a plugin's
-manifest at the rc's `plugins:` element. Installation checks nothing again.
-Inferring arity at dispatch would be unsafe under currying: a binary lambda
-given one argument waits for a second, so a malformed handler would fail far
-from its cause, or take an argument meant for something else.
+manifest at its element of `plugins.ral`. Installation checks only that each is
+a block. Inferring arity at dispatch would be unsafe under currying: a binary
+lambda given one argument waits for a second, so a malformed handler would fail
+far from its cause, or take an argument meant for something else.
 
 `handlers:` is a map everywhere, with type `Map(U([String] → Command))`.
 Its keys are data, so a table may be computed, bound, or extended by a spread;
@@ -310,8 +315,8 @@ base frame, external for every other command name. The stack contributes names
 only to diagnostics, never persisted arm schemes. Handling `ls` cannot make
 `ls [1, 2]` valid.
 
-Persistent handlers come from the host, between units, through the rc's and
-plugin manifest's `handlers:` field. Scoped handlers use
+Persistent handlers come from the host, between units, through the rc's
+`handlers:` and a plugin's `` `handlers `` entries. Scoped handlers use
 `within [handlers: …]`. No statement or builtin value installs persistent
 handlers; an interactive helper is an ordinary `let`-bound function.
 
@@ -325,7 +330,7 @@ the once-only external operations they interpret.
 
 `grant [exec: ..., fs: ..., net: ...] { body }` places a visible bound around a
 body whose dynamic extent includes every callee. Each capability axis composes
-independently:
+by itself, but for one tie: what may run may be read.
 
 - an omitted axis inherits the ambient authority;
 - a named axis can only narrow it;
@@ -381,22 +386,22 @@ only Boolean disjunction.
 
 ## The grammar is the residue
 
-Most control flow is library: `for`, `while`, `map`, `each`, `retry`,
+Most control flow is library: `for`, `map`, `each`, `retry`,
 `attempt`, and `with-temp-*` are ordinary functions over values and thunks. A
 construct is a control operator when it is a named form whose meaning needs a
 machine frame, or a worker, that intercepts or scopes something across an
 operand's whole dynamic extent. Typing plays no part: `try`, `guard`, and
 `gather` have ordinary Hindley–Milner types.
 
-Exactly seven control operators qualify: `within`, `grant`, `try`, `guard`,
-`audit`, `spawn`, and `gather`. They scope handlers and context (`within`),
-capabilities (`grant`), halts (`try`, `guard`), observations (`audit`), or
-ownership of work (`spawn`, `gather`). A native function could run such an
-operand only on a nested machine, losing tail position and meeting the nested
-machine limit. The list combinators are prelude functions, so recursion
-through `map` uses the same stack as a direct call. Only `fold-lines` among
-core builtins applies a function: it must keep one buffered reader open
-across calls to the step.
+Exactly eight control operators qualify: `within`, `grant`, `try`, `guard`,
+`audit`, `spawn`, `gather`, and `use`. They scope handlers and context
+(`within`), capabilities (`grant`), halts (`try`, `guard`), observations
+(`audit`), ownership of work (`spawn`, `gather`), or the unit that is evaluated
+(`use`). A native function could run such an operand only on a nested machine,
+losing tail position and meeting the nested machine limit. The list combinators
+are prelude functions, so recursion through `map` uses the same stack as a
+direct call. Only `fold-lines` among core builtins applies a function: it must
+keep one buffered reader open across calls to the step.
 
 Capture `!{…}` and redirection also scope machine frames, but are not named
 forms: they are already syntax in block and command notation. `if`, `case`,

@@ -7,7 +7,8 @@
 # Unknown or missing keys and statically wrong types refuse the file before it runs.
 # `inherit keeps ral's or the system's existing setting; `set VALUE overrides it.
 # An empty env or handlers is [:]; edit-mode, bell, and surface take plain values.
-# Plugins are listed in plugins.ral beside this file (docs/plugins.example.ral).
+# Plugins are listed in $XDG_CONFIG_HOME/ral/plugins.ral, wherever this file is
+# (docs/plugins.example.ral).
 #
 # Inside a prompt block, `cwd` and `user` are in scope.
 
@@ -33,7 +34,8 @@ return [
     # `inherit keeps --recursion-limit, else ral's built-in limit (100000).
     recursion-limit: `set 50000,
 
-    # `inherit keeps the process's umask; `set takes 1-4 octal digits (Unix only).
+    # `inherit keeps the process's umask; `set takes 1-4 octal digits, at most 0777
+    # (Unix only).
     umask: `set '022',
 
     # Child soft limits: `inherit keeps ral's limit; `set takes bytes/count (Unix only).

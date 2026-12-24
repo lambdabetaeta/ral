@@ -1,6 +1,6 @@
 # Only a binding captures
 
-**A command's output becomes a value only at a binding, a `let` or a `guard`'s acquisition, in the mode its right-hand side's inferred head selects; arguments, joins and handler arms unify and never coerce.**
+**A command's output becomes a value only at a binding, a `let`, a forced block that stands as a value, or a `guard`'s acquisition, in the mode its right-hand side's inferred head selects; arguments, joins and handler arms unify and never coerce.**
 
 ## Why
 
