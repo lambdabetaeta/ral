@@ -13,10 +13,10 @@ impl Shape {
     /// What is wrong with `numeral`, of this shape, when its kind cannot hold it.
     pub(crate) fn too_large(self, numeral: &str) -> String {
         let (kind, low, high) = match self {
-            Self::Int => ("an `Int`", i64::MIN.to_string(), i64::MAX.to_string()),
+            Self::Int => ("an Int", i64::MIN.to_string(), i64::MAX.to_string()),
             Self::Float => {
                 let end = |x| Finite::new(x).expect("finite").to_string();
-                ("a `Float`", end(f64::MIN), end(f64::MAX))
+                ("a Float", end(f64::MIN), end(f64::MAX))
             }
         };
         format!("`{numeral}` is too large for {kind}, which runs from {low} to {high}")

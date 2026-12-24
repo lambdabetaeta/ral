@@ -1,5 +1,5 @@
 # codes: E0010
 # at: 5:8
-# contains: `-9223372036854775809` is too large for an `Int`
+# contains: `-9223372036854775809` is too large for an Int
 # A sign touching a numeral is its sign; the least `Int` is one smaller.
 echo $[-9223372036854775809 + 1]

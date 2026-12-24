@@ -1,4 +1,4 @@
 # codes: E0010
 # at: 4:14
-# contains: `1.0e400` is too large for a `Float`, which runs from -1.7976931348623157e308 to 1.7976931348623157e308
+# contains: `1.0e400` is too large for a Float, which runs from -1.7976931348623157e308 to 1.7976931348623157e308
 return [1.5, 1.0e400]
