@@ -1,6 +1,5 @@
 # codes: T0010
-# status: 1
-# at: 6:13
+# at: 5:13
 # contains: a `...x` spread inside a record literal
 let n = 42
 let m = [...$n, a: 1]

@@ -1,6 +1,5 @@
 # codes: T0074
-# status: 1
-# at: 8:1
+# at: 7:1
 # contains: this is a record, but text, a number or a Bool is needed
 # contains: a redirect's operand is the path of a file
 # contains: redirect to the field that holds the path, as in `< $r[path]`

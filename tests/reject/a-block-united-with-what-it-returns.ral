@@ -1,7 +1,6 @@
 # codes: T0073
-# status: 1
 # contains: returns itself
-# at: 9:15
+# at: 8:15
 let h = { |x y|
   let r = !$x
   let l = [$r, $y]

@@ -1,6 +1,5 @@
 # codes: T0011
-# status: 1
-# at: 7:30
+# at: 6:30
 # contains: as in `{ |a b| f $a $b }`
 # Nothing before `f 2 3` says that `f` returns a block after the first.
 let both = { |f| f 2 3 }

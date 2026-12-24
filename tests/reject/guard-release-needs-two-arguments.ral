@@ -1,4 +1,3 @@
 # codes: T0011
-# status: 1
 # contains: a `guard` release is given the resource and how the body ended
 guard { () } { |_| () } { |_| () }

@@ -1,6 +1,5 @@
 # codes: T0011
-# status: 1
-# at: 7:10
+# at: 6:10
 # contains: a block is a value, and it is not run
 # contains: cmd ? !{ echo b }
 # A block written as an alternative is a value, beside a command too (SPEC §8.4).

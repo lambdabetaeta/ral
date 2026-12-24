@@ -1,6 +1,5 @@
 # codes: T0079
-# status: 1
-# at: 8:14
+# at: 7:14
 # contains: is a table: its keys are written where it is
 # contains: `$t` hides which keys it holds
 # contains: exec: [allow: $v]

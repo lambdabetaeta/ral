@@ -1,6 +1,5 @@
 # codes: E0009
-# status: 2
-# at: 6:1
+# at: 5:1
 # contains: a value reads and writes nothing
 let f = { |xs| echo $xs }
 [1, 2, 3] | f

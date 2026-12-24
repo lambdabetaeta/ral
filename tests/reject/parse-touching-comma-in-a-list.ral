@@ -1,6 +1,5 @@
 # codes: P0001
-# status: 2
-# at: 6:22
+# at: 5:22
 # contains: this `,` touches the entry after it
 # contains: if the `,` is part of a word, quote the whole word: `'a,b'`
 let flags = [-I., -Wl,--as-needed, a.c]

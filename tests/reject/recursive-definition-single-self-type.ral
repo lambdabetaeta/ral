@@ -1,5 +1,4 @@
 # codes: T0010
-# status: 1
-# at: 5:55
+# at: 4:55
 # contains: inside its own recursion, `rec` has one type
 let rec = { |n| if $[$n == 0] { return 0 } else { rec "s" } }

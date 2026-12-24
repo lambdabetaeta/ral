@@ -1,6 +1,5 @@
 # codes: E0005
-# status: 2
-# at: 6:40
+# at: 5:40
 # contains: an arm is a block, or a name holding one
 let arms = [a: { |_| return 0 }]
 case `ok 1 [`ok: { |n| return $n }, _: $arms[a]]

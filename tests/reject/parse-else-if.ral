@@ -1,6 +1,5 @@
 # codes: P0001
-# status: 2
-# at: 6:25
+# at: 5:25
 # contains: `else if` is spelled `elsif`
 let n = 3
 if $[$n > 2] { a } else if $[$n > 1] { b }

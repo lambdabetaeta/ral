@@ -1,6 +1,5 @@
 # codes: T0020
-# status: 1
-# at: 7:12
+# at: 6:12
 # contains: `$cfg` has no field `tokne` to update
 # contains: did you mean `token`?
 let cfg = [token: 'x']

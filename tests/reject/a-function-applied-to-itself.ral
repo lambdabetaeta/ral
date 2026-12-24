@@ -1,6 +1,5 @@
 # codes: T0073
-# status: 1
-# at: 5:18
+# at: 4:18
 # contains: is applied to itself
 let w = { |x| $x $x }
 w $w

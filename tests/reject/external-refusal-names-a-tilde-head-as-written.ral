@@ -1,5 +1,4 @@
 # codes: T0057
-# status: 1
-# at: 5:27
+# at: 4:27
 # contains: as an argument to `~/bin/mycmd`
 let xs = [1]; ~/bin/mycmd $xs

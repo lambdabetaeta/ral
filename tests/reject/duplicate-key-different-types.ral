@@ -1,6 +1,5 @@
 # codes: E0007
-# status: 2
-# at: 5:16
+# at: 4:16
 # contains: writes the field 'x' twice
 let m = [x: 1, x: "two"]
 return $m

@@ -1,5 +1,4 @@
 # codes: P0001
-# status: 2
-# at: 5:1
+# at: 4:1
 # contains: a pipeline needs a command before `|`
 | cat

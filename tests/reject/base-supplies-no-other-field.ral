@@ -1,6 +1,5 @@
 # codes: T0020
-# status: 1
-# at: 6:10
+# at: 5:10
 # contains: no field named 'nope'
 let r = [...[flag: 1], flag: 2]
 return $r[nope]

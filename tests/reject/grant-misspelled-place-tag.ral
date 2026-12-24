@@ -1,6 +1,5 @@
 # codes: T0020
-# status: 1
-# at: 6:20
+# at: 5:20
 # contains: `` `cwdd `` is not a place
 # contains: did you mean `` `cwd ``
 grant [fs: [read: [`cwdd .]]] { return 1 }

@@ -1,5 +1,4 @@
 # codes: L0001
-# status: 2
-# at: 5:1
+# at: 4:1
 # contains: unterminated double-quoted string
 "foo $name[k

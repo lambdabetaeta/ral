@@ -1,6 +1,5 @@
 # codes: T0011
-# status: 1
-# at: 7:14
+# at: 6:14
 # contains: one takes an argument, the other is ready to run
 # contains: write both the same way, or wrap the one that returns a block
 # `fold` hands its step two arguments; this one takes one and returns a block.

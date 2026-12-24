@@ -1,6 +1,5 @@
 # codes: P0001
-# status: 2
-# at: 6:1
+# at: 5:1
 # contains: unmatched `}`
 echo a
 }

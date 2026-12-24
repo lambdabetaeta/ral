@@ -1,6 +1,5 @@
 # codes: T0071 T0071 T0071 T0071 T0071 T0071
-# status: 1
-# at: 9:6
+# at: 8:6
 audit { let in-audit = 1 }
 grant [exec: [allow: []]] { let in-grant = 1 }
 guard { () } { |_| let in-guard = 1 } { |_ _| () }

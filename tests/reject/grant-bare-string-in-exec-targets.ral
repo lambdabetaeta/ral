@@ -1,6 +1,5 @@
 # codes: T0010
-# status: 1
-# at: 6:23
+# at: 5:23
 # contains: `name
 # contains: `cwd
 grant [exec: [allow: ['git']]] { return 1 }

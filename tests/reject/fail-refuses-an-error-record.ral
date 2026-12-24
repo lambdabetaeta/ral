@@ -1,5 +1,4 @@
 # codes: T0020
-# status: 1
-# at: 5:27
+# at: 4:27
 # contains: `raise $e` raises a caught error record again
 try { ^false } { |e| fail $e }

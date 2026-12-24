@@ -1,5 +1,4 @@
 # codes: P0002
-# status: 2
-# at: 5:8
+# at: 4:8
 # contains: words touch
 let x =[1, 2]

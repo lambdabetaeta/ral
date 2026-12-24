@@ -22,7 +22,7 @@
 //! ```text
 //! # codes: T0050 T0020      reject: exact ordered diagnostic codes
 //! # at: 2:5                 reject: LINE:COL of the first diagnostic, header included
-//! # status: 1               exact exit status (default: reject 1 or 2, run 0)
+//! # status: 1               run: exact exit status (default 0)
 //! # contains: <fragment>    must appear in the report (reject) or stderr (run); repeatable
 //! # absent: <fragment>      must not appear there; repeatable
 //! ```
@@ -178,10 +178,12 @@ fn reject_faults(path: &Path) -> Vec<String> {
     let Checked { status, report } = check(path);
     let mut faults = Vec::new();
 
-    let wanted = expect.status.map_or(1..=2, |s| s..=s);
-    if !wanted.contains(&status) {
+    if expect.status.is_some() {
+        faults.push("`# status:` is not a reject directive".into());
+    }
+    if !(1..=2).contains(&status) {
         faults.push(format!(
-            "expected status {wanted:?} (1 type error, 2 syntax or elaboration error), got {status}"
+            "expected status 1 (type error) or 2 (syntax or elaboration error), got {status}"
         ));
     }
     // The first locus line ends `file:LINE:COL ]`, the file name being stripped.

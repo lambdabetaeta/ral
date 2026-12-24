@@ -1,6 +1,5 @@
 # codes: E0005
-# status: 2
-# at: 7:17
+# at: 6:17
 # contains: an arm is a block, or a name holding one
 # contains: bind it: `let arm = $arms[a]`
 let n = 7

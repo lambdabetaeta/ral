@@ -1,6 +1,5 @@
 # codes: T0057
-# status: 1
-# at: 6:27
+# at: 5:27
 # contains: as an argument to `/bin/echo`
 # contains: to-json
 let r = [a: 1]; /bin/echo $r

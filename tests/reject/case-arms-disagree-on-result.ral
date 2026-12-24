@@ -1,6 +1,5 @@
 # codes: T0011
-# status: 1
-# at: 8:61
+# at: 7:61
 # contains: couldn't match type Int with type String
 # contains: exactly one arm happens
 # Value-only joins require matching result types (SPEC §17.6).

@@ -1,6 +1,5 @@
 # codes: T0079
-# status: 1
-# at: 6:14
+# at: 5:14
 # contains: is a table: its keys are written where it is
 # contains: exec: [allow: $v]
 grant [exec: [:, allow: []]] { return 1 }

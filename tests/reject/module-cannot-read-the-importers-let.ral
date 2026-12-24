@@ -1,4 +1,3 @@
-# status: 1
 # contains: undefined variable: $x
 # contains: reads-importer.ral
 let x = 41

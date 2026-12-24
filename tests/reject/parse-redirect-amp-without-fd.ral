@@ -1,5 +1,4 @@
 # codes: P0001
-# status: 2
-# at: 5:5
+# at: 4:5
 # contains: `> file 2>&1`
 cmd >& foo

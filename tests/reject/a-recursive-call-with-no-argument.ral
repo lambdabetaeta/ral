@@ -1,5 +1,4 @@
 # codes: T0011
-# status: 1
-# at: 5:49
+# at: 4:49
 # contains: `f` takes 1 argument, but a recursive call passes it 0
 let f = { |n| if $[$n == 0] { return 0 } else { f } }

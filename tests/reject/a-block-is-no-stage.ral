@@ -1,6 +1,5 @@
 # codes: E0009
-# status: 2
-# at: 6:11
+# at: 5:11
 # contains: this block is not run
 # contains: `!{ … }` runs a block
 echo hi | { cat }

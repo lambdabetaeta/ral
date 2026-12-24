@@ -1,5 +1,4 @@
 # codes: P0001
-# status: 2
-# at: 5:7
+# at: 4:7
 # contains: expected `=`
 let x foo

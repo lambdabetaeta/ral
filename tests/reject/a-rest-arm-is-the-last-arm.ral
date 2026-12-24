@@ -1,6 +1,5 @@
 # codes: P0001
-# status: 2
-# at: 6:35
+# at: 5:35
 # contains: so it is the last arm of `case`
 let keep = { |v| return $v }
 case `ok 1 [`ok: $keep, _: $keep, `err: $keep]

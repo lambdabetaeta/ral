@@ -1,6 +1,5 @@
 # codes: T0011
-# status: 1
-# at: 8:96
+# at: 7:96
 # contains: couldn't match type Command with type Returns
 # contains: nothing before the marked binding said what `c` is
 # contains: move a use that runs it as one above the binding, and the binding will capture its output

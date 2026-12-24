@@ -1,6 +1,5 @@
 # codes: T0010
-# status: 1
-# at: 6:21
+# at: 5:21
 # contains: a map's values share one type, and these differ
 let k = "x"
 let m = [$k: 1, $k: "two"]

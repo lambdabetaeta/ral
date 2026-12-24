@@ -1,6 +1,5 @@
 # codes: T0057
-# status: 1
-# at: 6:32
+# at: 5:32
 # contains: as an argument to `/bin/echo`
 # contains: !{!$b}
 let b = { echo hi }; /bin/echo $b

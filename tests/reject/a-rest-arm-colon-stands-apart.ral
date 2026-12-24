@@ -1,5 +1,4 @@
 # codes: P0001
-# status: 2
-# at: 5:37
+# at: 4:37
 # contains: the colon after `_` touches what follows it
 case `ok 1 [`ok: { |n| return $n }, _:{ |_| return 0 }]

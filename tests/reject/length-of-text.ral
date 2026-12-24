@@ -1,5 +1,4 @@
 # codes: T0010
-# status: 1
-# at: 5:15
+# at: 4:15
 # contains: `length !{chars $s}` counts them; `slice $s 0 n` cuts text
 echo !{length hello}

@@ -1,5 +1,4 @@
 # codes: T0011
-# status: 1
-# at: 5:10
+# at: 4:10
 # contains: a Bool is an answer already
 passes { is-dir /tmp }

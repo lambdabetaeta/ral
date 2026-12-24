@@ -1,6 +1,5 @@
 # codes: T0010
-# status: 1
-# at: 7:10
+# at: 6:10
 # contains: a computed key reads a map, and this is a record, whose fields have names: write the name, as in `$r[host]`
 let m = use 'lib/versioned.ral'
 let k = 'version'

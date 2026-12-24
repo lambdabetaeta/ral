@@ -1,5 +1,4 @@
 # codes: T0010
-# status: 1
 # A watched block has written its lines already, so there is no text to take
 # from its handle (SPEC §17.5).
 let h = watch 'w' { /bin/echo hi }

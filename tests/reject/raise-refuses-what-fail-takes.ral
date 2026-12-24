@@ -1,5 +1,4 @@
 # codes: T0021
-# status: 1
-# at: 5:7
+# at: 4:7
 # contains: `fail [status: 1, message: 'no such host']`
 raise [status: 2, message: boom]

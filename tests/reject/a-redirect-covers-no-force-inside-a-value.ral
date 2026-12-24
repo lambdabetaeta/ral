@@ -1,6 +1,5 @@
 # codes: E0009
-# status: 2
-# at: 6:1
+# at: 5:1
 # contains: this redirect covers nothing
 # contains: put the redirect inside the force
 return !{from-line} < in

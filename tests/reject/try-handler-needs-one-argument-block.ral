@@ -1,5 +1,4 @@
 # codes: T0010
-# status: 1
-# at: 5:17
+# at: 4:17
 # contains: a `try` handler is given the error the body raised
 try { echo hi } 5

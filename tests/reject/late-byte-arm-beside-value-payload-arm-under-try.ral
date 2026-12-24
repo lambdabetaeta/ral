@@ -1,6 +1,5 @@
 # codes: T0011
-# status: 1
-# at: 6:26
+# at: 5:26
 # contains: `f` cannot both run a command and return an Int
 let h = { |v| try { !{f $v} } { |_| return 5 } }
 let f = { |n| return $h; echo x }

@@ -1,6 +1,5 @@
 # codes: E0009
-# status: 2
-# at: 7:1
+# at: 6:1
 # contains: a value reads and writes nothing
 # contains: `!$x`
 let h = { echo a }

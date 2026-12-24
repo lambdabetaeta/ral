@@ -1,5 +1,4 @@
 # codes: T0010
-# status: 1
-# at: 5:17
+# at: 4:17
 # contains: a record is not a list: it has named fields, not ordered elements
 echo !{is-empty [a: 1]}
