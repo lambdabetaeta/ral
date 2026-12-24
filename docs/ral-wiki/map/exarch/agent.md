@@ -1,7 +1,7 @@
 ---
-generated_at_commit: a69ebf6f9
+generated_at_commit: 597bc9cf2
 generated_at_date: 2026-12-24
-covers_paths: [exarch/src/agent.rs, exarch/src/agent/address_tests.rs, exarch/src/agent/arrival.rs, exarch/src/agent/arrival/, exarch/src/agent/attend.rs, exarch/src/agent/attend/, exarch/src/agent/build.rs, exarch/src/agent/build/, exarch/src/agent/command.rs, exarch/src/agent/command/, exarch/src/agent/deliberate.rs, exarch/src/agent/deliberate/, exarch/src/agent/digest.rs, exarch/src/agent/digest/, exarch/src/agent/engine.rs, exarch/src/agent/engine/, exarch/src/agent/engine_lost.rs, exarch/src/agent/engine_lost/, exarch/src/agent/factory.rs, exarch/src/agent/fleet.rs, exarch/src/agent/fleet/, exarch/src/agent/gauge.rs, exarch/src/agent/gauge/, exarch/src/agent/index.rs, exarch/src/agent/index/, exarch/src/agent/location.rs, exarch/src/agent/nudge.rs, exarch/src/agent/nudge/, exarch/src/agent/nursery.rs, exarch/src/agent/nursery/, exarch/src/agent/outcome.rs, exarch/src/agent/recover.rs, exarch/src/agent/resources.rs, exarch/src/agent/resources/, exarch/src/agent/roster.rs, exarch/src/agent/shell.rs, exarch/src/agent/shell/, exarch/src/agent/testkit.rs, exarch/src/bus/mailbox.rs, exarch/src/bus/mailbox/, exarch/src/bus/desk.rs, exarch/src/bus/hold.rs, exarch/src/bus/name.rs, exarch/src/bus/lease.rs, exarch/src/host.rs, exarch/src/host/, exarch/src/schedule.rs]
+covers_paths: [exarch/src/agent.rs, exarch/src/agent/address_tests.rs, exarch/src/agent/arrival.rs, exarch/src/agent/arrival/, exarch/src/agent/attend.rs, exarch/src/agent/attend/, exarch/src/agent/build.rs, exarch/src/agent/build/, exarch/src/agent/command.rs, exarch/src/agent/command/, exarch/src/agent/deliberate.rs, exarch/src/agent/deliberate/, exarch/src/agent/digest.rs, exarch/src/agent/digest/, exarch/src/agent/engine.rs, exarch/src/agent/engine/, exarch/src/agent/engine_lost.rs, exarch/src/agent/engine_lost/, exarch/src/agent/factory.rs, exarch/src/agent/fleet.rs, exarch/src/agent/fleet/, exarch/src/agent/gauge.rs, exarch/src/agent/gauge/, exarch/src/agent/index.rs, exarch/src/agent/index/, exarch/src/agent/nudge.rs, exarch/src/agent/nudge/, exarch/src/agent/nursery.rs, exarch/src/agent/nursery/, exarch/src/agent/outcome.rs, exarch/src/agent/recover.rs, exarch/src/agent/resources.rs, exarch/src/agent/resources/, exarch/src/agent/roster.rs, exarch/src/agent/shell.rs, exarch/src/agent/shell/, exarch/src/agent/testkit.rs, exarch/src/bus/mailbox.rs, exarch/src/bus/mailbox/, exarch/src/bus/desk.rs, exarch/src/bus/hold.rs, exarch/src/bus/name.rs, exarch/src/bus/lease.rs, exarch/src/host.rs, exarch/src/host/, exarch/src/schedule.rs]
 ---
 
 # Map: exarch / agent
@@ -40,16 +40,15 @@ The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 ## Children
 
 - `agent/nursery.rs`: `Nursery` tracks adopted and retained helpers; `Joined`, a thread that yields its teardown failures; `Nursery::join_all`.
-- `agent/build.rs`: `LaunchConfig`, `LaunchEngine`, `WireLaunch`, `Fleet::prepare` and `PreparedAgent::{new, into_owner}`.
+- `agent/build.rs`: `LaunchConfig`, `LaunchEngine::{home, far}` (a factory, and the session each engine begins with), `Fleet::prepare` and `PreparedAgent::{new, into_owner}`.
 - `agent/build/lifecycle.rs`: `Agent::{end, replace_engine, lose, rebind, apply_clear}` and `swap_engine`; `Successor` says whether a fresh engine is there, is still due after a stop, or will not come.
 - `agent/recover.rs`: `preflight`, `reopenable`, `PreparedRun::assemble` and `Assembled::{restore_timers, activate, abort}` ([[internals/resume|resume]]).
 - `agent/spawn.rs` is on [[map/exarch/tools|tools]].
 
 ## Engines, fleet, host
 
-- `agent/location.rs`: `Location` (`Identity`, `Wire`), where engines are made (`make`, from an `Origin`; `attach`, for a dialled wire engine, the guest's first included); `Unbooted`, why none came up: a refusal, or a wire lost before attach.
 - `agent/engine.rs`: `Engine` (`Identity`, `Wire { transport, reaper }`), `Engine::{install, read, end}`, the last two stopped by a scope; `deferred_sink` makes a generation-bound `SurfacePoster` that posts worker surface to the address ([[decisions/260622_surface-delivers-itself|surface-delivers-itself]]). `agent/engine_lost.rs`: `EngineLost`, its `run_dir` and replacement notices.
-- `agent/factory.rs`: `Factory`, `Dialled`, `Reaper`, the wire location seam; `exarch/src/vm.rs` implements it for a guest ([[map/exarch|exarch]]).
+- `agent/factory.rs`: `Factory`, which makes a run's engines from an `Origin` and says where its `Files` are; `Home`, the one in this process; `Dialled::attach`, `undialled` and `Reaper`, for a factory across a wire. `exarch/src/vm.rs` has a guest's and `exarch/src/place/link.rs` a place's ([[map/exarch|exarch]]).
 - `agent/fleet.rs`: `PreparedFleet`, `Fleet` (the launch, the `Run` and the root nursery), `Launch` (`Launch::{root, helper}` make every identity), `Recipe::fresh`; `HELPER_IDLE` (five hours).
 - `host.rs`: `Host::{start, resume}`, which face the signals as soon as the run exists and take the feed by value; `Host::{release, revoke, try_hold, end}` own fleet lifecycle operations ([[map/exarch|exarch]]).
 - `agent/testkit.rs` and `agent/address_tests.rs`: shared agent fixtures and address tests.

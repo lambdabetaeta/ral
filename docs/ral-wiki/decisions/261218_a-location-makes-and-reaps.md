@@ -1,9 +1,9 @@
 ---
 status: active
 amended_by: [decisions/261221_one-log-per-run]
-verified_at_commit: 3c5f15b2ab7c7927404fcfb32f9ee3186ece26f9
-verified_at_date: 2026-12-21
-anchors: [Origin::Fresh, RecordedGrants, GrantStack::slice_from, chain_region, Shell::fresh, Recipe::fresh, Location, Reaper, Agent::replace_engine, Serial, Request::Reap, Request::Halt]
+verified_at_commit: 597bc9cf243b1b081ab475a8360755751d6bff84
+verified_at_date: 2026-12-24
+anchors: [Origin::Fresh, RecordedGrants, GrantStack::slice_from, chain_region, Shell::fresh, Recipe::fresh, Factory, Files, Reaper, Agent::replace_engine, Serial, Request::Reap, Request::Halt]
 ---
 
 # A location makes and reaps
@@ -37,7 +37,7 @@ Four laws, each with the pieces that serve it; together they extend every lifecy
   - An engine never installed ran no command, so it supervises nothing and its end needs no certificate: it is retired best-effort by dropping it, and its end is never recorded, never joins an error and never ends an agent. A successor may therefore boot before the outgoing engine is retired. In a guest, PID 1 also buries an engine's session when the engine exits on its wire's EOF.
   - An uncertified end prevents installing a successor. The agent records the retirement failure only while its life is open; after sealing, the failure reaches the joiner without a durable record. A rebind also refuses after any earlier uncertified teardown, since no new grant can bound what may still be running ([[invariants/a-withdrawal-never-says-more-than-it-proves|a-withdrawal-never-says-more-than-it-proves]]).
 - **A location makes and reaps; an agent sees only the seam.**
-  - A location is in process (a runtime and an engine definition) or across a wire (an engine spec and a factory). A factory yields a fresh, unattached engine stream paired with the reaper that will certify its end; its failures are one typed location error.
+  - The agent layer holds one `Factory`, asks it for an attached engine, and is told why none came up in the words of a lost connection: the engine was refused, or its wire was lost. Whether that engine runs in process or across a wire only the factory and the engine know. A factory across a wire dials a fresh, unattached stream paired with the reaper that will certify the engine's end, and attaches the session to it. The factory also says where a resume finds the run's files: here, at a named place, or nowhere.
   - A [[design/places|place]] is a location whose maker and reaper is a keeper beside each engine, a subreaper where a guest has a cgroup, since one is root and the other must not be.
   - Engines are named, not tracked by pid. Guest PID 1 mints each engine a serial that never repeats and writes it on the engine's wire before the engine runs, so the host can say which engine to reap knowing nothing inside the guest. The first engine gets serial 0 the same way, and a cleanly retired serial costs no memory, so a machine that replaces engines for days does not grow.
   - Guest PID 1 outlives every engine: an engine's exit, the first's included, buries its session and leaves the machine up, so a guest root can be replaced or cleared. Only a halt request, a stop signal or a terminal maintenance fault powers it off.
@@ -49,7 +49,7 @@ Four laws, each with the pieces that serve it; together they extend every lifecy
   - The model is told where it can hear. A loss that met a command is told in that command's result: it did not run, its effects are unknown, or it ran and the loss followed. Any other loss is told as a harness steering line, at deliberation entry or after a batch, the two points where a turn is open for one ([[invariants/steering-lands-between-batches|steering-lands-between-batches]]). An idle probe never replaces; its failure stays latched on the transport for the next turn.
   - Once a call replaces the engine, the rest of its batch answers unrun: those calls were written against bindings and a cwd the fresh shell lacks.
   - A shell call that returns an engine report resets the loss count; repeated losses without one exhaust the replacement budget. On terminal loss, the owner can finish recording the interrupted work before it closes a helper or cuts a human-root tree.
-- **Every location gets every lifecycle verb.** `/clear` boots its successor under the agent's recorded narrowings, on any location. `/new` and `/branch` boot a child of the human under the launch ceiling alone: the human is its parent, so no narrowing of the tab that typed the command passes to it. A rebind stays in process, takes a hold the host checks is its own fleet's, and refuses a fleet with more than one root, since a launch's grants belong to the whole fleet.
+- **Every location gets every lifecycle verb.** `/clear` boots its successor under the agent's recorded narrowings, on any location. `/new` and `/branch` boot a child of the human under the launch ceiling alone: the human is its parent, so no narrowing of the tab that typed the command passes to it. A rebind stays on this machine, where its grants were resolved, takes a hold the host checks is its own fleet's, and refuses a fleet with more than one root, since a launch's grants belong to the whole fleet.
 
 ## Rejected
 
@@ -69,7 +69,8 @@ Four laws, each with the pieces that serve it; together they extend every lifecy
 
 - Root and helper engines recover from certified loss in place on every location: in process, under Virtualization.framework and under OpenVMM.
 - synod shows a replacement on the trunk as a warning and keeps the conversation.
-- Resume is in-process and boots each reopened root and helper under its own recorded narrowings and the current ceiling. Reopening the record is not a certificate that any process from the earlier invocation stopped.
+- Resume goes back to where the run's files are and boots each reopened root and helper under its own recorded narrowings and the current ceiling. Reopening the record is not a certificate that any process from the earlier invocation stopped.
+- The engine at home runs in exarch's process, so a shell that aborts ends the whole run; the log stays, and a resume goes on from it. To give it a process of its own would take one more factory, and a reaper that certifies the end of its session on each system.
 
 ## Where
 
@@ -78,5 +79,5 @@ Four laws, each with the pieces that serve it; together they extend every lifecy
 - `core/src/path/handle/{trace,exclusion}.rs`: `Trace::held`, `ExclusionEvidence::rehold`.
 - `core/src/carrier.rs`, `core/src/carrier/{identity,wire/front}.rs`: disconnection bound to no life, `DispatchLoss`, `IdentityTransport::end`.
 - `guest-abi/src/{ports,codec,init}.rs`, `ral-guest/src/init/{serve,fleet,halt,mounts,requests}.rs`: `ports::INIT`, `Serial`, `Request::{Reap, Halt}`, the perpetual `attend`, `reap_serial`. `vm-manager/src/machine.rs`, `vm-manager/src/vz/mod.rs`, `vm-manager/src/openvmm/hypervisor.rs`: `send_halt`.
-- `exarch/src/agent/{location,engine,factory}.rs`: `Location`, `Engine`, `Factory`, `Dialled`, `Reaper`. `exarch/src/agent/fleet.rs`: `Recipe::fresh`; `exarch/src/agent/recover.rs`: engine preparation on resume. `exarch/src/agent/build/lifecycle.rs`: `Agent::replace_engine`, `Agent::lose`, `Agent::rebind`; `exarch/src/agent/attend.rs`: `Agent::end_after_work`; `exarch/src/agent/shell.rs`: `Agent::ral`. `exarch/src/agent.rs`, `exarch/src/agent/{shell,deliberate}.rs`: `EngineState`, the loss count and notices. `exarch/src/vm.rs`: `MachineFactory`, `GuestReaper`. `exarch/src/place/link.rs`: `Dialler`, `FarReaper`. `exarch/src/record.rs`: `Started.grants`, `Forensic::EngineReplacing`.
+- `exarch/src/agent/{engine,factory}.rs`: `Engine`, `Factory`, `Home`, `Dialled`, `Files`, `Reaper`. `exarch/src/agent/fleet.rs`: `Recipe::fresh`; `exarch/src/agent/recover.rs`: engine preparation on resume. `exarch/src/agent/build/lifecycle.rs`: `Agent::replace_engine`, `Agent::lose`, `Agent::rebind`; `exarch/src/agent/attend.rs`: `Agent::end_after_work`; `exarch/src/agent/shell.rs`: `Agent::ral`. `exarch/src/agent.rs`, `exarch/src/agent/{shell,deliberate}.rs`: `EngineState`, the loss count and notices. `exarch/src/vm.rs`: `MachineFactory`, `GuestReaper`. `exarch/src/place/link.rs`: `Dialler`, `FarReaper`. `exarch/src/record.rs`: `Started.grants`, `Forensic::EngineReplacing`.
 - See also [[decisions/261029_an-agent-is-a-thread|an-agent-is-a-thread]], [[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]], [[decisions/261124_windows-runs-openvmm|windows-runs-openvmm]], [[invariants/a-root-is-rebound-only-under-the-hold|a-root-is-rebound-only-under-the-hold]], [[internals/agent-lifecycle|agent-lifecycle]], [[design/engine-protocol|engine-protocol]], [[design/agents|agents]].
