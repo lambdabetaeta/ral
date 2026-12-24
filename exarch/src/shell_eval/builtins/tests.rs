@@ -407,37 +407,6 @@ fn walkers_attach_not_found_hint_on_absent_root() {
 }
 
 #[test]
-fn edit_hash_hints_at_the_field_an_edit_lacks() {
-    let root = tempfile::tempdir().unwrap();
-    let file = root.path().join("file.txt");
-    std::fs::write(&file, "body").unwrap();
-    let mut shell = dressed_shell();
-    let mut refuse = |edit: Value| {
-        let path = ral_core::path::shown(&file);
-        let args = [Value::string(path), Value::list(vec![edit])];
-        refusal(&mut shell, builtin_edit_hash, &args)
-    };
-    for (given, lacks, hint) in [
-        (
-            "line",
-            "hash",
-            "set hash to a witness from view-hash/view-hash-around",
-        ),
-        ("hash", "line", "set line to the replacement text"),
-    ] {
-        let error = refuse(Value::map(vec![(given.into(), Value::string("h000000"))]));
-        let missing =
-            InvalidFailure::new("edit-hash".into(), DecodeCause::MissingField(lacks.into()));
-        assert_eq!(
-            error.reason,
-            Reason::Invalid(Box::new(missing.index(0usize.into())))
-        );
-        assert_hint(&error, hint);
-    }
-    assert_eq!(refuse(Value::int(7)).hints(), []);
-}
-
-#[test]
 fn range_refusals_use_generic_one_sided_and_half_open_wording() {
     let mut shell = dressed_shell();
     let tools: [(&str, Builtin); 2] = [

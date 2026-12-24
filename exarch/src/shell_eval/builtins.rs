@@ -9,19 +9,19 @@ use grep::matcher::LineTerminator;
 use grep::regex::RegexMatcherBuilder;
 use grep::searcher::{BinaryDetection, SearcherBuilder, sinks::Lossy};
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
+use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{
-    CodecFailure, Count, DecodeCause, Expected, Grep, InvalidCause, InvalidFailure, IoOperation,
-    IoSubject, Number, Read, Reason, RegexCause, RegexFailure, Utf8Failure, Utf8Subject,
-    ValueShape,
+    CodecFailure, Count, Grep, InvalidCause, InvalidFailure, IoOperation, IoSubject, Number,
+    Projection, Read, Reason, RegexCause, RegexFailure, Utf8Failure, Utf8Subject,
 };
 use ral_core::path::tree::{Filter, Walk, WalkEntry};
 use ral_core::path::{LexicalPath, Reading};
 use ral_core::shell::runtime::{AdmittedWalk, Mooring, Observed, Settled};
 use ral_core::text::{quote_native, rank};
-use ral_core::ty::{Binders, Ty, closed_record};
+use ral_core::ty::{Binders, Ty, Typed, closed_record};
 use ral_core::typecheck::builtins::{fun, pure, thunk};
-use ral_core::{HostSurface, Shell, Value, View};
+use ral_core::{HostSurface, Shell, Value};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -202,41 +202,20 @@ fn surface_read(shell: &Shell, mooring: &Mooring, path: &str) {
     mooring.surface_data(shell.observation(read).to_surface());
 }
 
-fn view_bound(arg: &Value, which: &str, tool: &str) -> Settled<usize> {
-    match arg.as_int() {
-        Some(n) if n >= 1 => {
-            #[allow(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "guarded n >= 1; exarch is 64-bit so usize == u64"
-            )]
-            let bound = n as usize;
-            Ok(bound)
-        }
-        Some(n) => Err(invalid(
-            InvalidFailure::new(
-                tool.into(),
-                InvalidCause::Range {
-                    value: Number::Int(n),
-                    minimum: Number::Int(1),
-                    maximum: Number::Int(i64::MAX),
-                },
-            )
-            .field(which),
-        )
-        .into()),
-        None => Err(invalid(
-            InvalidFailure::new(
-                tool.into(),
-                InvalidCause::Decode(DecodeCause::Shape {
-                    expected: Expected::Shape(ValueShape::Int),
-                    found: arg.found(),
-                }),
-            )
-            .field(which),
-        )
-        .into()),
-    }
+/// The whole number `arg`, which `tool` calls `which` and wants at least `minimum`.
+fn at_least(minimum: i64, arg: &Value, which: &str, tool: &str) -> Settled<usize> {
+    let value = arg.expect_int(tool)?;
+    let whole = usize::try_from(value).ok().filter(|_| value >= minimum);
+    whole.ok_or_else(|| {
+        let cause = InvalidCause::Range {
+            value: Number::Int(value),
+            minimum: Number::Int(minimum),
+            maximum: Number::Int(i64::MAX),
+        };
+        Error::invalid(tool, cause)
+            .at(Projection::Field(which.into()))
+            .into()
+    })
 }
 
 /// The lines of `PATH` and the half-open slice of them `[START, END)` names,
@@ -249,8 +228,8 @@ fn view_range(
     tool: &str,
 ) -> Settled<(Vec<String>, std::ops::Range<usize>)> {
     let path = args[0].as_str(tool)?;
-    let start = view_bound(&args[1], "start", tool)?;
-    let end = view_bound(&args[2], "end", tool)?;
+    let start = at_least(1, &args[1], "start", tool)?;
+    let end = at_least(1, &args[2], "end", tool)?;
     if end <= start {
         return Err(invalid(InvalidFailure::new(
             tool.into(),
@@ -602,6 +581,13 @@ fn grep(hidden: bool, args: &[Value], mooring: &Mooring, shell: &mut Shell) -> S
     Ok(Value::list(results))
 }
 
+/// One replacement as it is written: the line whose witness is `hash` becomes `line`.
+#[derive(Datum, Typed)]
+struct Edit {
+    hash: String,
+    line: String,
+}
+
 /// A hash resolved against the file as read: the 0-based line it uniquely named.
 struct ResolvedEdit {
     at: usize,
@@ -636,7 +622,9 @@ fn note_edit(shell: &mut Shell, path: &str, lines: &str, plural: bool) {
 /// as one whole-file diff card ([`surface_edit`]).
 fn builtin_edit_hash(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     let path = args[0].as_str("edit-hash")?;
-    let edits = args[1].as_list("edit-hash")?;
+    let edits = harness::first_order("edit-hash", &args[1])?;
+    let edits = Vec::<Edit>::decode(&edits)
+        .map_err(|failure| invalid(InvalidFailure::decoding("edit-hash".into(), failure)))?;
     if edits.is_empty() {
         return Err(edit_error(EditFailure::NoEdits).into());
     }
@@ -649,43 +637,11 @@ fn builtin_edit_hash(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Se
     // Resolved against the original snapshot, so a stale or now-ambiguous hash
     // fails here, before anything is written.
     let mut resolved = Vec::with_capacity(edits.len());
-    for (index, e) in edits.iter().enumerate() {
-        let at_edit =
-            |cause| invalid(InvalidFailure::new("edit-hash".into(), cause).index(index.into()));
-        let View::Map(m) = e.view() else {
-            return Err(at_edit(InvalidCause::Decode(DecodeCause::Shape {
-                expected: Expected::Record(vec!["hash".into(), "line".into()]),
-                found: e.found(),
-            }))
-            .into());
-        };
-        let text = |field: &str, hint: &'static str| {
-            let value = m.get(field).ok_or_else(|| {
-                at_edit(InvalidCause::Decode(DecodeCause::MissingField(
-                    field.into(),
-                )))
-                .with_hint(hint)
-            })?;
-            match value.view() {
-                View::String(text) => Ok(text.as_str().to_owned()),
-                _ => Err(invalid(
-                    InvalidFailure::new(
-                        "edit-hash".into(),
-                        InvalidCause::Decode(DecodeCause::Shape {
-                            expected: Expected::Shape(ValueShape::String),
-                            found: value.found(),
-                        }),
-                    )
-                    .field(field)
-                    .index(index.into()),
-                )),
-            }
-        };
-        let want = text(
-            "hash",
-            "set hash to a witness from view-hash/view-hash-around",
-        )?;
-        let new = text("line", "set line to the replacement text")?;
+    for Edit {
+        hash: want,
+        line: new,
+    } in edits
+    {
         let idxs: Vec<usize> = (0..n).filter(|&i| hashes[i] == want).collect();
         match idxs.len() {
             0 => {
@@ -886,44 +842,7 @@ fn unindented_match(body: &str, from: &str) -> Option<usize> {
 
 /// `explore-dir DEPTH PATH` — list PATH's tree (ignore-aware) to `DEPTH`.
 fn builtin_explore_dir(args: &[Value], _mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
-    let depth: usize = match args[0].view() {
-        View::Int(n) if n >= 0 => {
-            #[allow(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "guarded n >= 0; exarch is 64-bit so usize == u64"
-            )]
-            let depth = n as usize;
-            depth
-        }
-        View::Int(n) => {
-            return Err(invalid(
-                InvalidFailure::new(
-                    "explore-dir".into(),
-                    InvalidCause::Range {
-                        value: Number::Int(n),
-                        minimum: Number::Int(0),
-                        maximum: Number::Int(i64::MAX),
-                    },
-                )
-                .field("depth"),
-            )
-            .into());
-        }
-        _ => {
-            return Err(invalid(
-                InvalidFailure::new(
-                    "explore-dir".into(),
-                    InvalidCause::Decode(DecodeCause::Shape {
-                        expected: Expected::Shape(ValueShape::Int),
-                        found: args[0].found(),
-                    }),
-                )
-                .field("depth"),
-            )
-            .into());
-        }
-    };
+    let depth = at_least(0, &args[0], "depth", "explore-dir")?;
     let path = args[1].as_str("explore-dir")?;
     let mut walk = walk_beneath(shell, path, "explore-dir", |root| {
         Walk::search(root, false).max_depth(Some(depth))
@@ -1003,16 +922,7 @@ fn scheme_view_range(row: &[(&str, Ty)]) -> Ty {
 
 /// `edit-hash :: Str → [[hash: Str, line: Str]] → F Unit`
 fn scheme_edit_hash(_: &mut Binders) -> Ty {
-    thunk(fun(
-        Ty::string(),
-        fun(
-            Ty::list(closed_record(&[
-                ("hash", Ty::string()),
-                ("line", Ty::string()),
-            ])),
-            pure(Ty::unit()),
-        ),
-    ))
+    thunk(fun(Ty::string(), fun(Vec::<Edit>::ty(), pure(Ty::unit()))))
 }
 
 /// `edit-replace :: Str → Str → Str → F Unit`

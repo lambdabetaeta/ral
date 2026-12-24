@@ -23,7 +23,7 @@ use std::borrow::Cow;
 const AGENTS: &str = "exarch-agents";
 
 /// The model's argument as first-order data, the only kind that crosses.
-fn first_order(verb: &str, arg: &Value) -> Settled<FOValue> {
+pub(super) fn first_order(verb: &str, arg: &Value) -> Settled<FOValue> {
     Ok(FOValue::try_from(arg).map_err(|cause| {
         Error::new(Reason::Invalid(Box::new(InvalidFailure::new(
             verb.into(),
