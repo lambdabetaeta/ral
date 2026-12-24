@@ -415,7 +415,7 @@ mod tests {
     fn only_a_denials_advice_precedes_its_sites_hints() {
         use crate::fact::{Denial, EvalFailure, SingleOrNested, Withholding};
         let withheld = Withholding::MissingAllowance(SingleOrNested::Nested);
-        let denied = Reason::Denied(Box::new(Denial::exec_run("git".into(), withheld)));
+        let denied = Reason::Denied(Box::new(Denial::exec_run("git".into(), false, withheld)));
         let missing = Reason::Evaluation(Box::new(EvalFailure::IndexBounds {
             index: 1usize.into(),
             length: 0usize.into(),

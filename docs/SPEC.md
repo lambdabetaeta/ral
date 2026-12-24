@@ -3984,7 +3984,7 @@ A target is one of:
 
 Bare strings are not targets. Authority over a command does not depend on its arguments: an allowed target is admitted with any arguments, or none, and a denied target is refused. ral has no first-argument or subcommand policy.
 
-Every rule judges the file that will run: its real path, with symbolic links followed.
+Every rule judges the file that will run: its real path, with symbolic links followed. A tool that ral bundles (§6.7) is the exception, being no file in a directory: a grant admits or refuses it by `` `name `` alone.
 
 A link inside a granted directory to a file outside it admits nothing: the grant covers the files beneath the directory, not the names listed in it, as a `read` place reads what lies beneath it (§12.4). Where a distribution installs its commands elsewhere and links them from `/usr/bin`, as Ubuntu's `coreutils-from-uutils` links into `/usr/lib/cargo/bin`, grant the directory the links reach; `` `system `` names that root where it exists.
 

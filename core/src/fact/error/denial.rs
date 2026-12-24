@@ -15,6 +15,8 @@ pub enum Denial {
     #[error("command {requested:?} denied by active grant: {}", unrun(.requested, .cause))]
     ExecRun {
         requested: String,
+        /// `requested` names a tool built into ral, which only its name admits.
+        bundled: bool,
         cause: Withholding<ExecExclusion>,
     },
     #[error("command {requested:?} denied by active grant: {}", unread(.requested, .subject, .cause))]
@@ -130,8 +132,16 @@ pub enum ExecReadSubject {
 }
 
 impl Denial {
-    pub(crate) fn exec_run(requested: String, cause: Withholding<ExecExclusion>) -> Self {
-        Self::ExecRun { requested, cause }
+    pub(crate) fn exec_run(
+        requested: String,
+        bundled: bool,
+        cause: Withholding<ExecExclusion>,
+    ) -> Self {
+        Self::ExecRun {
+            requested,
+            bundled,
+            cause,
+        }
     }
 
     pub(crate) fn exec_read(requested: String, cause: Withholding<String>) -> Self {
@@ -193,7 +203,9 @@ impl Denial {
 
     pub fn audit_check(&self) -> Option<Check> {
         let (resource, fields) = match self {
-            Self::ExecRun { requested, cause } => {
+            Self::ExecRun {
+                requested, cause, ..
+            } => {
                 let mut fields =
                     std::collections::BTreeMap::from([("name".into(), requested.clone())]);
                 if let Withholding::Excluded { scope, .. } = cause {
@@ -248,6 +260,16 @@ impl Denial {
         const NESTED: &str = "an enclosing grant may be the one that withholds it, and a nested grant cannot add authority its caller withholds";
         const EXCLUSION: &str = "an allowance cannot override an exclusion; remove the exclusion from the policy that imposes it";
         let advice = match self {
+            Self::ExecRun {
+                requested,
+                bundled: true,
+                cause: Withholding::MissingAllowance(SingleOrNested::Single),
+            } => {
+                return vec![format!(
+                    "`{requested}` is built into ral, so only its name admits it: add \
+                     `` `name {requested} `` to the grant's exec `allow` list"
+                )];
+            }
             Self::ExecRun { cause, .. } => match cause {
                 Withholding::MissingAllowance(SingleOrNested::Single) => {
                     "add it to the grant's exec `allow` list: `` `name git `` for a command name, `` `absolute /path/to/it `` for a file, or `` `dir `absolute /path `` for its directory"

@@ -432,7 +432,7 @@ mod tests {
                 message: "passed on".into(),
                 status: NonZeroU8::new(3).unwrap(),
             })),
-            Reason::Denied(Box::new(Denial::exec_run("git".into(), denial))),
+            Reason::Denied(Box::new(Denial::exec_run("git".into(), false, denial))),
             Reason::Io(Box::new(IoFailure {
                 operation: IoOperation::Read,
                 subject: IoSubject::Path("\"f\"".into()),

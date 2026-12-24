@@ -120,6 +120,7 @@ fn exec_denial(
     match why {
         ExecDenial::Run(why) => Denial::exec_run(
             shown.into(),
+            tool.is_some(),
             withholding(why, || layers(grants.exec()), |scope| scope.target()),
         ),
         ExecDenial::Read(why) => {
