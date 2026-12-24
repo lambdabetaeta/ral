@@ -115,7 +115,7 @@ impl ReplHost {
         };
         let report = self.dispatch_for(t, hook_run(program, wall), Some(hook));
         settle(&hook.name, wall, report).map(|value| {
-            P::Result::decode(&value).expect("the rc's type holds every hook's result (SPEC §15.6)")
+            P::Result::decode(&value).expect("the rc's type holds every hook's result (SPEC §25.4)")
         })
     }
 

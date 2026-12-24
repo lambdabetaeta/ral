@@ -89,7 +89,7 @@ fn captures(top: &Toplevel) -> usize {
 /// Each program closes the names beside it at the types beside them.
 #[test]
 fn a_binding_closes_at_its_principal_type() {
-    // A type that admits unit keeps its fresh grade (SPEC §17.3).
+    // A type that admits unit keeps its fresh grade (SPEC §18.4).
     for (src, want) in [
         (
             "let h = spawn { echo hi }; let c = { await $h }; let x = await $h",

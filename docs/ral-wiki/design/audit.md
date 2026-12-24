@@ -61,4 +61,4 @@
 
 ## See also
 
-[[design/exec|exec]], [[design/failure|failure]], [[internals/a-run-end-to-end|a run, end to end]], [[map/core/shell-state|shell-state]] (the collector and fan-out files), `docs/SPEC.md` §13.3.
+[[design/exec|exec]], [[design/failure|failure]], [[internals/a-run-end-to-end|a run, end to end]], [[map/core/shell-state|shell-state]] (the collector and fan-out files), `docs/SPEC.md` §13.

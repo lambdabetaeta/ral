@@ -85,4 +85,4 @@ Where a command is wrong for a value, return an explicit capture (`{ return !{�
 
 ## Where
 
-`Generator::bind_rhs` decides a binding's mode and records its one guess; `captured_string` wraps a command in `CompKind::Capture` and `Prim::Decode`; `Frame::Capture` restores the previous sink on a halt. Narrated in [[internals/type-inference|type-inference]]; located in [[map/core/typecheck|typecheck]]. Formal rules: `docs/SPEC.md` §§7.2, 17.3–17.7; the rule's invariant is [[invariants/only-a-binding-captures|only-a-binding-captures]]. Types in general: [[design/types|types]].
+`Generator::bind_rhs` decides a binding's mode and records its one guess; `captured_string` wraps a command in `CompKind::Capture` and `Prim::Decode`; `Frame::Capture` restores the previous sink on a halt. Narrated in [[internals/type-inference|type-inference]]; located in [[map/core/typecheck|typecheck]]. Formal rules: `docs/SPEC.md` §§5.3, 18–19; the rule's invariant is [[invariants/only-a-binding-captures|only-a-binding-captures]]. Types in general: [[design/types|types]].

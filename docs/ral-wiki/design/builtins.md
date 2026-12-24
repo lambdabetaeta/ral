@@ -42,4 +42,4 @@ The two conventions show in the surface: `warn` takes one `String`, so `$warn` i
 - **A host operation is a builtin only if its answer is needed.** A plugin's handler is given the line and returns what to draw or do, so changing, drawing and running are values, not operations; history, parsing, state, clipboard, hyperlinks and an interactive command answer something ([[map/repl/plugins|plugins]]).
 - **Bundled coreutils, diffutils and `rg` are not builtins.** They are programs: a bare invocation is always a re-exec'd child of ral's own image, so it shares an external's admission, wait and confinement ([[decisions/260731_bundled-tools-always-reexec|bundled-tools-always-reexec]], [[invariants/ral-is-one-executable|ral-is-one-executable]]).
 
-The families and their types are SPEC §14; the files holding the bodies are [[map/core/builtins|map: builtins]].
+The families and their types are SPEC §15; the files holding the bodies are [[map/core/builtins|map: builtins]].

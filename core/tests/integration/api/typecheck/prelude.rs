@@ -26,7 +26,7 @@ fn a_prelude_binding_colliding_with_a_native_survives_the_harvest() {
 
 /// A wrapper that runs a block produces what the block produces; a combinator
 /// that collects values requires its callback to return one.  Fresh grades
-/// print only where unit is possible (SPEC §17.3).
+/// print only where unit is possible (SPEC §4.2).
 #[test]
 fn prelude_schemes_carry_their_grades() {
     let schemes = bake(include_str!("../../../../src/shell/prelude.ral"));

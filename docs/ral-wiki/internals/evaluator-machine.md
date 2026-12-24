@@ -382,5 +382,5 @@ continuation.**
   aborts redirects and audits. It does not run guard release code; a panic is a defect,
   not a catchable error.
 
-The rationale is [[design/cbpv|CBPV]]; SPEC §§5, 7, 13 and 17 state the
+The rationale is [[design/cbpv|CBPV]]; SPEC §§5, 9, 13 and 20 state the
 user-visible contract.

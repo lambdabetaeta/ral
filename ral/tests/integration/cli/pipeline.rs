@@ -1,5 +1,5 @@
 //! Pipelines of real processes: what a stage's end, a dead edge and a failed
-//! launch do to the others, and whose status the pipeline's is (SPEC §7.6).
+//! launch do to the others, and whose status the pipeline's is (SPEC §9.2).
 //! What a program can say of itself is in `tests/run/unix/pipeline-stages.ral`
 //! and `tests/run/lang/pipeline-values.ral`.
 

@@ -32,4 +32,4 @@ covers_paths: [ral/src/site.rs, ral/src/protocol.rs, ral/src/protocol/failure.rs
 
 ## See also
 
-[[map/core|core]] is the engine this binary drives; [[map/exarch|exarch]] embeds the same engine under an agent instead of a human at the prompt. The formal account is `docs/SPEC.md` §15–§16.
+[[map/core|core]] is the engine this binary drives; [[map/exarch|exarch]] embeds the same engine under an agent instead of a human at the prompt. The formal account is `docs/SPEC.md` §21–§25.

@@ -17,4 +17,4 @@
 
 ## See also
 
-[[decisions/260622_surface-delivers-itself|surface-delivers-itself]], [[internals/workers|workers]], [[design/engine-protocol|engine-protocol]]; `docs/SPEC.md` §11.1.
+[[decisions/260622_surface-delivers-itself|surface-delivers-itself]], [[internals/workers|workers]], [[design/engine-protocol|engine-protocol]]; `docs/SPEC.md` §11.2.

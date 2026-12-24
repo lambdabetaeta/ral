@@ -52,7 +52,7 @@ macro_rules! adds {
                 $(($label.to_owned(), hook::<$payload>(b))),+
             ],
             untagged: "`adds:` lists what a plugin adds, each tagged: `` [`chpwd { |e| … }, `key [key: …, guard: `always, handler: …]] ``",
-            payload: "an event's handler takes its payload and returns its result (SPEC §15.6)",
+            payload: "an event's handler takes its payload and returns its result (SPEC §25.4)",
             within: &[
                 ("handlers", Reason::Collection(Collection::Handlers)),
                 ("key", Reason::Keybinding),

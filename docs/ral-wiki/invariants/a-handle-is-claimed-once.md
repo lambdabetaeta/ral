@@ -16,4 +16,4 @@
 
 ## See also
 
-[[internals/workers|workers]], [[invariants/a-poll-never-consumes|a-poll-never-consumes]], [[invariants/await-is-the-block-run-here|await-is-the-block-run-here]], [[invariants/a-worker-ends-with-its-children|a-worker-ends-with-its-children]], [[decisions/261020_gather|gather]]; `docs/SPEC.md` §11.2.
+[[internals/workers|workers]], [[invariants/a-poll-never-consumes|a-poll-never-consumes]], [[invariants/await-is-the-block-run-here|await-is-the-block-run-here]], [[invariants/a-worker-ends-with-its-children|a-worker-ends-with-its-children]], [[decisions/261020_gather|gather]]; `docs/SPEC.md` §11.3.

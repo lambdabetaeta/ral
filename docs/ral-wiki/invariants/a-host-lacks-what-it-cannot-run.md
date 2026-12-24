@@ -16,4 +16,4 @@
 
 ## See also
 
-[[design/builtins|builtins]], [[internals/workers|workers]], [[decisions/261020_gather|gather]]; `docs/SPEC.md` §11.5.
+[[design/builtins|builtins]], [[internals/workers|workers]], [[decisions/261020_gather|gather]]; `docs/SPEC.md` §11.7.

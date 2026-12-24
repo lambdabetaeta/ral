@@ -42,4 +42,4 @@ Inference must choose two things that change the checked program: whether a `let
 - `core/src/typecheck/generate.rs` and `generate/{call,control,data,scope}.rs`: `Generator`, `comp_in`, `generalizing`, `bind_rhs`, `finish`, `join_target`.
 - `core/src/typecheck.rs`: `typecheck`, `undecided_exports`.
 
-See [[internals/type-inference|type inference]], [[internals/compilation-ladder|the compilation ladder]] and `docs/SPEC.md` §§17.3–17.9.
+See [[internals/type-inference|type inference]], [[internals/compilation-ladder|the compilation ladder]] and `docs/SPEC.md` §§18–20.

@@ -68,4 +68,4 @@ anchors: [Session::admit, Domain, Admission, Domain::adopt, Domain::abandon, Cgr
 - The report: `core/src/shell/run/news.rs`. The probe: `Probe::RetainedCgroups`, `RetainedCgroupRow`, `exarch/src/agent/resources.rs`.
 - The refusal: `core/src/shell/exec/command/detach.rs`.
 - Init's side: `session_cgroup` and `DETACHED_CGROUP` (`guest-abi/src/layout.rs`), `Cgroup` (`ral-guest/src/cgroup.rs`), `Fleet` (`ral-guest/src/init/fleet.rs`).
-- See also [[design/exec|exec]], [[internals/pipeline-execution|pipeline-execution]], [[internals/output-capture-and-detachment|output-capture-and-detachment]], [[decisions/260727_detach-under-a-grant|detach-under-a-grant]], [[related/process-lifetime-domains|process-lifetime-domains]], `docs/SPEC.md` §11.1, §11.5, §12.11.
+- See also [[design/exec|exec]], [[internals/pipeline-execution|pipeline-execution]], [[internals/output-capture-and-detachment|output-capture-and-detachment]], [[decisions/260727_detach-under-a-grant|detach-under-a-grant]], [[related/process-lifetime-domains|process-lifetime-domains]], `docs/SPEC.md` §11.1, §11.7, §30.2.

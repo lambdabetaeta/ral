@@ -573,7 +573,7 @@ stops the current computation unless something handles it.
     }
 
 Keep the handler on the same line as the body's closing brace: `} {`.
-The handler receives exactly `[frame, message, status, site]` (SPEC §8.6).
+The handler receives exactly `[frame, message, status, site]` (SPEC §7.1).
 `frame` names the failing frame: a command, an operation such as `index`, or
 `fail` itself. `message` is the failure's text; it is not the command's stderr.
 `status` is its exit status, from 1 to 255: the command's own `n`, `128+n` for
@@ -618,7 +618,7 @@ The release sees the resource and an ending: `` `ok ``, `` `err error ``,
 `` `exited status ``, or `` `stopped cause ``. Its value is ignored; the body's
 original outcome continues. A release that halts pre-empts that outcome. If
 acquisition halts, no release runs. Acquisition and release share the host's
-one cleanup-grace budget from the stop's arrival (SPEC §8.7). If acquisition
+one cleanup-grace budget from the stop's arrival (SPEC §7.6). If acquisition
 or release delegates to a worker, open its `gather` inside that operand to
 shield it: workers of an already enclosing gather, worker body, or session
 do not gain the shield merely by being spawned there. The shield holds off

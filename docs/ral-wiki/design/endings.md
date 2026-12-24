@@ -89,4 +89,4 @@ exit case α     = `ok α | `err ErrorRecord | `exited Int | `stopped CancelCaus
 - The REPL checks at its next prompt and exarch at admission of the surfaced batch; batch, `-c` and stdin scripts announce no completion.
 - `Done::said` supplies every host's words. A worker is not a process, so its failure is not worded `exit N`.
 
-See also [[internals/a-run-end-to-end|a-run-end-to-end]], [[design/failure|failure]], [[internals/cancellation|cancellation]]; `docs/SPEC.md` §8, §11, §13.4, §16.3.
+See also [[internals/a-run-end-to-end|a-run-end-to-end]], [[design/failure|failure]], [[internals/cancellation|cancellation]]; `docs/SPEC.md` §8, §11, §21.4, §21.7.

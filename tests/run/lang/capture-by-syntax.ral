@@ -29,7 +29,7 @@ assert_eq 'function called' "1\ndone" $z
 let w = f 2 | from-line
 assert_eq 'function piped' "2\ndone" $w
 
-# A let-binding wrapper's argument captures explicitly (SPEC §17.5).
+# A let-binding wrapper's argument captures explicitly (SPEC §19.6).
 let time = { |t| let r = !$t; $r }
 assert_eq 'wrapper of explicitly captured output' hi !{time { return !{echo hi} }}
 assert_eq 'wrapper of a value' hi !{time { return hi }}
@@ -65,7 +65,7 @@ let enc = to-json
 let ej = enc 7
 assert_eq 'encoder held' '7' $ej
 
-# Return captured output beside a String arm (SPEC §17.6).
+# Return captured output beside a String arm (SPEC §19.7).
 let c = true
 let either = if $c { return !{echo yes} } else { return none }
 assert_eq 'explicitly captured output or value' yes $either

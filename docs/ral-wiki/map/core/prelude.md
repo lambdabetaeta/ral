@@ -6,7 +6,7 @@ covers_paths: [core/src/shell/prelude.ral]
 
 # Map: core / prelude
 
-**`core/src/shell/prelude.ral` is the standard library in ral, baked at build time and seated once into the runtime's Σ, shared by its shells.** Its exports are the top-level `let`s of the file and `docs/SPEC.md` §14; the `##` line above each is its `help` and `explain` text.
+**`core/src/shell/prelude.ral` is the standard library in ral, baked at build time and seated once into the runtime's Σ, shared by its shells.** Its exports are the top-level `let`s of the file and `docs/SPEC.md` §15; the `##` line above each is its `help` and `explain` text.
 
 - `core/build.rs` scans the file once into `PRELUDE_DOCS` (what `help` prints, [[map/core/builtins|builtins]]); only values and schemes survive the bake, so the docs cannot be recovered from the blob. A source sees the prelude's names because its caller passes them to `elaborate` among the session's bindings ([[map/core/elaboration|elaboration]]).
 - `shell::boot::bake_prelude` returns the type-checked, annotated IR (`typecheck::bake_prelude` over core's own manifest, [[map/core/typecheck|typecheck]]), vets that every phrase is a `Define` of a value, and serialises it as a `postcard` blob; each host's build script writes it and `baked_prelude!` embeds it as a `BakedPrelude`.

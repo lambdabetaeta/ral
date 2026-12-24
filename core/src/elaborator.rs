@@ -67,7 +67,7 @@ struct Elaborator<'a, E> {
     failed_use: Option<(Span, E)>,
 }
 
-/// A stretch under elaboration (SPEC §5.7): the references that resolve to
+/// A stretch under elaboration (SPEC §5.6): the references that resolve to
 /// its members are the edges of its dependency graph.
 struct StretchGraph {
     /// The frame of `lexical_scopes` the stretch binds into.

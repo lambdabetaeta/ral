@@ -21,7 +21,7 @@ impl<'s, E> Elaborator<'_, E> {
         wrap_binds(self.current_span, binds, comp)
     }
 
-    /// A stretch (SPEC §5.7) as bindings: all its names are bound before any
+    /// A stretch (SPEC §5.6) as bindings: all its names are bound before any
     /// member elaborates; components come dependencies first, a cyclic one
     /// as one `Rec` group, Levy's `rec x⃗. M⃗`.
     pub(super) fn elab_stretch(

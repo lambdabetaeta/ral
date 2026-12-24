@@ -11,7 +11,7 @@
 ## Where
 
 - `impl ExitCode for Ending` maps `Ok` to 0 and every other arm to its code (`core/src/fact/ending.rs`); `impl ExitCode for Break` does the same for the machine's halts (`core/src/shell/runtime/flow.rs`); `Report::code` delegates for a run, and is 125 for a refused or faulted one (`core/src/protocol.rs`).
-- No last-status variable exists in `core/`, `ral/` or `exarch/` source; `docs/SPEC.md` §8.1 and §16.3 state the rule.
+- No last-status variable exists in `core/`, `ral/` or `exarch/` source; `docs/SPEC.md` §7.4 and §21.7 state the rule.
 
 ## See also
 

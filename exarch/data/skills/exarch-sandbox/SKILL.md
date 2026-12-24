@@ -41,7 +41,7 @@ optional; an omitted key changes nothing. Write nested `fs:` and `exec:`
 tables too: bind or compute their values, not the tables themselves.
 `return $profile`, spread profiles, and decoded whole profiles are refused before
 anything runs. `return ()` states nothing; an empty file is refused, and a
-final `let` is not a profile. See SPEC §15.3 for the host-file rule.
+final `let` is not a profile. See SPEC §21.5 for the host-file rule.
 
 ```ral
 return [

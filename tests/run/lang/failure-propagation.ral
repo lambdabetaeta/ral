@@ -1,4 +1,4 @@
-# §10.0 failure propagation
+# failure propagation
 
 # `cat`'s complaints land in a file, so each failure below is `cat`'s own
 let d = temp-dir

@@ -63,4 +63,4 @@ Every mechanism above presupposes a thread the session can still reach. `detach 
 - The verb is absent where the host omits it (Unix only), and refused by a `shell` list without `` `detach ``.
 - **Only the session's own shell detaches.** A ral inside a guest command's domain refuses `detach` before preparing anything (`LaunchFailure::DetachInDomain`), because the domain ends with its command or session and nothing started there could outlive it. A program that daemonises there is adopted by the session instead.
 
-See also [[design/exec|exec]], [[map/exarch/shell-eval|shell-eval]] (the frame that arms the wall), [[map/core/process|process]]; `docs/SPEC.md` §11.2, §11.4, §11.5.
+See also [[design/exec|exec]], [[map/exarch/shell-eval|shell-eval]] (the frame that arms the wall), [[map/core/process|process]]; `docs/SPEC.md` §11.3, §11.5, §11.7.

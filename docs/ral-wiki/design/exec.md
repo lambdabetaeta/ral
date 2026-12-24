@@ -52,7 +52,7 @@ A *failure* `↯` is an error record that `try` can catch; a *stop* `⇑` is an 
 
 - **The lookup order for a bare name is [[design/name-resolution|name-resolution]]'s.** `^name` and path heads skip bindings and the whole handler stack, argv builtins included, so `^echo` is the system's `echo`. They remain subject to the grant.
 - **A bundled tool wins over a host file of the same bare name**, and `^` does not change that: `^ls` is the bundled `ls`; only a path head reaches `/bin/ls`. A bundled tool is a child process like any external, so it shares an external's pipes, failures, audit and confinement ([[decisions/260731_bundled-tools-always-reexec|bundled-tools-always-reexec]]).
-- **Dispatch to an arm does not itself launch a process.** If the arm forwards, its command resolves under the visible handler prefix ([[design/effects-handlers|effects-handlers]]) and uses the caller's ambient execution context ([[design/scoping|scoping]]). Audit records what the arm does, not a process launch for the intercepted call. A handler cannot widen the head's argument gate: `ls [1, 2]` is refused even when `ls` is handled (`docs/SPEC.md` §6).
+- **Dispatch to an arm does not itself launch a process.** If the arm forwards, its command resolves under the visible handler prefix ([[design/effects-handlers|effects-handlers]]) and uses the caller's ambient execution context ([[design/scoping|scoping]]). Audit records what the arm does, not a process launch for the intercepted call. A handler cannot widen the head's argument gate: `ls [1, 2]` is refused even when `ls` is handled (`docs/SPEC.md` §6.3).
 
 ## Inputs
 
@@ -115,4 +115,4 @@ A command's populated domain passes to its session, whose end kills it, and only
 
 ## See also
 
-[[design/cbpv|cbpv]], [[design/name-resolution|name-resolution]], [[design/effects-handlers|effects-handlers]], [[design/grant|grant]], [[design/pipelines|pipelines]], [[internals/exec-judgment|exec-judgment]], [[internals/confined-launch|confined-launch]], [[map/core/process|process]], [[related/call-by-push-value|call-by-push-value]], [[related/system-c|system-c]]; `docs/SPEC.md` §6.2–§6.8, §8.5–§8.6, §9, §11.5, §12.3.
+[[design/cbpv|cbpv]], [[design/name-resolution|name-resolution]], [[design/effects-handlers|effects-handlers]], [[design/grant|grant]], [[design/pipelines|pipelines]], [[internals/exec-judgment|exec-judgment]], [[internals/confined-launch|confined-launch]], [[map/core/process|process]], [[related/call-by-push-value|call-by-push-value]], [[related/system-c|system-c]]; `docs/SPEC.md` §5.3, §6.2–§6.5, §7, §10, §11.7, §12.3.

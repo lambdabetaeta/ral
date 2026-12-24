@@ -50,7 +50,7 @@ The directory mask's tmpfs belongs to the sandboxed uid, so a child that `chmod`
 - **No mask exists for it:** every mount bwrap could lay needs a mountpoint, which for an absent name bwrap would create on the host ([[decisions/260905_an-envelope-does-not-touch-the-host|an-envelope-does-not-touch-the-host]]).
 - **The guard refuses** ral's own reads and creation of the name under every spelling ([[internals/path-judgment|path-judgment]]), before and after the host creates it. It cannot see a spawned program.
 - **During that launch** the program can read a file the host creates at the name, even under a read-only grant; under a writable prefix it can create the name as a file, directory or symlink, and what it made stays on the host. Another process of the same launch, or anything outside the grant later, may trust that planted content.
-- **A launch rendered after creation** masks the object as usual, and a planted directory hides its contents with it. A planted link is not the denied object: what it reaches is judged on its own (SPEC §12.4).
+- **A launch rendered after creation** masks the object as usual, and a planted directory hides its contents with it. A planted link is not the denied object: what it reaches is judged on its own (SPEC §29.2).
 - **A mask is planned by kind and mounted by name**, so a host writer that changes the name's kind before the mount kills the launch, and one that creates an absent name in that window leaves it unmasked for that launch.
 
 ## Rejected

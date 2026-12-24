@@ -106,7 +106,7 @@ For interactive configuration, copy [docs/rc.example](docs/rc.example) to
 `~/.config/ral/rc`. The rc ends in a record of all eleven top-level keys,
 `limits` and `theme` with every key of theirs; `` `inherit `` keeps ral's or the
 system's existing setting, and `` `set v `` overrides it. See
-[SPEC §15.3](docs/SPEC.md#153-startup-files-and-rc-configuration). For plugins,
+[SPEC §24](docs/SPEC.md#24-the-rc). For plugins,
 copy [docs/plugins.example.ral](docs/plugins.example.ral) to
 `~/.config/ral/plugins.ral`, and the folder [plugins/](plugins) to
 `~/.config/ral/plugins/`.

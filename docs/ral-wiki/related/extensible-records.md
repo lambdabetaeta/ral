@@ -40,7 +40,7 @@ PureScript's `Union` constraint is the borrowable form of the predicate route: t
 
 - **Buys:** plain Hindley–Milner ([[design/types|types]]), unitary row unification and no predicate slot in a `Scheme`.
 - **Costs:** one idiom, a default merged behind a record whose fields are not known where the merge is written.
-- **No deletion rescues the idiom.** Reading a label requires naming it in a row, and naming it in the result row forces every caller to supply it, which makes the entries behind an open spread dead under every sound typing. Typing the merge at `[ρ]` and forgetting the trailing fields would let `ρ` instantiate to `Empty`, so a closed record type would describe a value with more fields than it names; closed rows are exact because structural equality compares key–value pairs (`docs/SPEC.md` §4.8). Un-exacting them is width subtyping, a different calculus.
+- **No deletion rescues the idiom.** Reading a label requires naming it in a row, and naming it in the result row forces every caller to supply it, which makes the entries behind an open spread dead under every sound typing. Typing the merge at `[ρ]` and forgetting the trailing fields would let `ρ` instantiate to `Empty`, so a closed record type would describe a value with more fields than it names; closed rows are exact because structural equality compares key–value pairs (`docs/SPEC.md` §4.10). Un-exacting them is width subtyping, a different calculus.
 - **The direction is reversible.** Every program ral accepts stays accepted under a richer row calculus, so the restriction can be lifted; a weaker typing could only be withdrawn.
 
 ## What ral could borrow

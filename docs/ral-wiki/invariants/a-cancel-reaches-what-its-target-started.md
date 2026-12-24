@@ -16,4 +16,4 @@
 
 ## See also
 
-[[internals/cancellation|cancellation]], [[internals/workers|workers]], [[invariants/a-worker-ends-with-its-children|a-worker-ends-with-its-children]], [[decisions/260706_signals-are-causes|signals-are-causes]]; `docs/SPEC.md` §11.1.
+[[internals/cancellation|cancellation]], [[internals/workers|workers]], [[invariants/a-worker-ends-with-its-children|a-worker-ends-with-its-children]], [[decisions/260706_signals-are-causes|signals-are-causes]]; `docs/SPEC.md` §11.3.

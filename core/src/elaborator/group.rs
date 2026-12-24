@@ -1,4 +1,4 @@
-//! The scoping of a statement list (SPEC §5.7): its stretches of block
+//! The scoping of a statement list (SPEC §5.6): its stretches of block
 //! definitions, and the components that split a stretch into recursive groups.
 
 use crate::source::{Span, Spanned};

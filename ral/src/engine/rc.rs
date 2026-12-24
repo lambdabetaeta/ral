@@ -1,7 +1,7 @@
 //! RC file discovery, parsing, and application.
 //!
 //! An rc file ends in a value of the rc's type, a record of all eleven keys
-//! (SPEC §15.3), so every shape is guaranteed.  [`RcPlan::decode`] checks the
+//! (SPEC §24.2), so every shape is guaranteed.  [`RcPlan::decode`] checks the
 //! domains the type cannot, and the installation gates.
 //!
 //! The rc is a plan, judged whole, then committed: `decode` makes every
@@ -61,7 +61,7 @@ fn decode_setting(value: &Value) -> Option<&Value> {
     match value.view() {
         View::Variant { label, .. } if label.as_ref() == "inherit" => None,
         View::Variant { label, payload } if label.as_ref() == "set" => Some(payload),
-        _ => unreachable!("the rc's type holds every setting (SPEC §15.3)"),
+        _ => unreachable!("the rc's type holds every setting (SPEC §24.1)"),
     }
 }
 
@@ -146,7 +146,7 @@ impl RcPlan {
                     plan.hooks.push(block_hook(STARTUP_HOOK, value, policy)?);
                     plan.settings.startup = true;
                 }
-                _ => unreachable!("the rc's type holds every key (SPEC §15.3)"),
+                _ => unreachable!("the rc's type holds every key (SPEC §24.1)"),
             }
         }
         Ok(plan)
@@ -213,7 +213,7 @@ fn decode_theme(pairs: MapRef<'_>) -> Result<OutputTheme, String> {
                 })?;
                 theme.value_color = Some(color);
             }
-            _ => unreachable!("the rc's type holds every theme key (SPEC §15.3)"),
+            _ => unreachable!("the rc's type holds every theme key (SPEC §24.1)"),
         }
     }
     Ok(theme)
@@ -241,7 +241,7 @@ fn decode_limits(map: MapRef<'_>) -> Result<ral_core::process::ChildLimits, Stri
             continue;
         };
         let View::Int(limit) = value.view() else {
-            unreachable!("the rc's type holds every limit (SPEC §15.3)")
+            unreachable!("the rc's type holds every limit (SPEC §24.1)")
         };
         set_limit(&mut limits, key, limit)?;
     }
@@ -257,7 +257,7 @@ fn set_limit(
     let limit = ral_core::process::ChildLimit::ALL
         .into_iter()
         .find(|limit| limit.name == key)
-        .expect("the checker admits only limits' keys (SPEC §15.3)");
+        .expect("the checker admits only limits' keys (SPEC §24.1)");
     let value = u64::try_from(value).map_err(|_| {
         refuse(format!(
             "{} must be non-negative; got {value}",

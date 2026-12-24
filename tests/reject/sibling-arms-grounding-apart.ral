@@ -2,7 +2,7 @@
 # at: 8:33
 # contains: `g` cannot both run a command and return an Int
 # contains: inside its own recursion, `g` has one type
-# A free Unit arm can join a command (SPEC §17.3).
+# A free Unit arm can join a command (SPEC §19.7).
 let h = { |v| case $v [ `a: { |_| return () }, `b: { |_| !{f 0} }, `c: { |_| !{g 0} } ] }
 let f = { |n| return $h; echo done }
 let g = { |n| return $h; return 5 }

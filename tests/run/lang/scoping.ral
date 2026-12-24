@@ -1,4 +1,4 @@
-# §3 lexical scoping, closures, shadowing
+# lexical scoping, closures, shadowing
 
 # Lexical scoping
 let base = 10

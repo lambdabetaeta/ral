@@ -41,4 +41,4 @@ anchors: [captured_string, suspended, Prim::Decode, synthetic, is_synthetic, syn
 - `suspended` (`core/src/typecheck/generate.rs`) is the second: it wraps a tail in `Return` of a thunk and introduces no binder.
 - `run_returned` (`core/src/typecheck/generate/call.rs`) is the third.
 - `synthetic` and `is_synthetic` (`core/src/ir.rs`) mint and recognise names no source can write; pinned by `synthetic_names_are_outside_the_identifier_alphabet` (`core/src/ir/tests.rs`).
-- `docs/SPEC.md` §17.5 gives the capture rule.
+- `docs/SPEC.md` §19.6 gives the capture rule.

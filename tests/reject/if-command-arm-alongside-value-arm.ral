@@ -2,5 +2,5 @@
 # at: 6:35
 # contains: couldn't match type Command with type Returns String
 # contains: this branch returns a value and an earlier one is a command; a branch's output is not captured: make that one return it, `{ return !{…} }`
-# Only `let` implicitly captures command output (SPEC §17.5).
+# Only `let` implicitly captures command output (SPEC §19.6).
 if true { echo hi } else { return 's' }

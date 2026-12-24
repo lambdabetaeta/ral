@@ -1,4 +1,4 @@
-# §4 block semantics, forcing, return values
+# block semantics, forcing, return values
 
 # Force computation with !{}
 let result = !{return 42}

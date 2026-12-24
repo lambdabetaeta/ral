@@ -53,4 +53,4 @@ The evaluator relies on this: a value of a shape that the types rule out, or a n
 
 ## See also
 
-[[design/capture|capture]], [[design/pipelines|pipelines]], [[design/scoping|scoping]], [[related/rows-and-handlers|rows-and-handlers]] (the effect typing ral declined), [[map/core/typecheck|typecheck]] (where the checker lives). The formal rules are `docs/SPEC.md` §17.
+[[design/capture|capture]], [[design/pipelines|pipelines]], [[design/scoping|scoping]], [[related/rows-and-handlers|rows-and-handlers]] (the effect typing ral declined), [[map/core/typecheck|typecheck]] (where the checker lives). The formal rules are `docs/SPEC.md` §§16–20.

@@ -67,4 +67,4 @@ A host file's tail is checked against its table during the pass ([[design/record
 - Each `Define`'s schemes are snapshotted into `Graph`s, first-use readmissions into the toplevel's admit sites, and each boundary's type into its `SiteCell`, all sites under one fresh unit id.
 - Re-checking a checked tree accepts it and inserts no further capture.
 
-See [[related/omnidirectional-type-inference|omnidirectional-type-inference]] for the road not taken, and `docs/SPEC.md` §§17.3–17.9.
+See [[related/omnidirectional-type-inference|omnidirectional-type-inference]] for the road not taken, and `docs/SPEC.md` §§18–19.

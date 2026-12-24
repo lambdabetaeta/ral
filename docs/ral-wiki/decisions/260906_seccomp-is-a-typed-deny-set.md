@@ -41,4 +41,4 @@ anchors: [DENY_RULES, confinement_programs, Verdict, Programs, seccomp_programs,
 
 - `DENY_RULES`, `Verdict`, `confinement_programs` and `x32_guard_program`: `core/src/authority/sandbox/linux/seccomp.rs`; the compiled `Programs` they build, and the jail installs, are `core/src/process/seccomp.rs`.
 - Read by launch through `seccomp_programs` (`core/src/authority/sandbox/linux.rs`) and by `Denials::hint` (`core/src/authority/sandbox/diag.rs`) through `killed` (`core/src/authority/sandbox/linux/seccomp.rs`).
-- See also [[decisions/260906_landlock-exec-layer|landlock-exec-layer]], `docs/SPEC.md` §12.11.
+- See also [[decisions/260906_landlock-exec-layer|landlock-exec-layer]], `docs/SPEC.md` §29.1.

@@ -16,4 +16,4 @@ Control operators and `use` are not a layer of head names: they are grammar, rec
 
 **The tier follows from what the capability returns:** an effect that returns nothing structured is a program (`cp`, `rm`), a query answering with structure or touching shell state is a builtin, and anything expressible over values and thunks is a prelude binding. The argument is [[design/builtins|builtins]]. The crossing between bytes and values is not a tier: the `from-X` and `to-X` codecs name it ([[design/codecs|codecs]]).
 
-See also [[design/exec|exec]], [[map/core/builtins|map: builtins]]; `docs/SPEC.md` §§6.2–6.3, §9.5.
+See also [[design/exec|exec]], [[map/core/builtins|map: builtins]]; `docs/SPEC.md` §§6.2–6.3, §10.5.

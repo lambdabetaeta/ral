@@ -25,4 +25,4 @@ anchors: [HandlerStack, HandlerStack::lookup, HandlerLookup, HandlerStack::strip
 - Frames installed by the arm unwind before `Unmask`. Persistent edits are refused while an evaluator machine is running, so the surviving prefix is in place when `restore_matched` appends the hidden frames in order.
 - The machine restores the suffix on every exit from the arm ([[internals/evaluator-machine#Capture and shell frames|shell frame cleanup]]).
 
-See also [[design/effects-handlers|effects-handlers]], [[design/builtins|builtins]], [[map/core/shell-state|shell-state]], [[map/core/exec|exec]]; `docs/SPEC.md` §9.4–§9.6.
+See also [[design/effects-handlers|effects-handlers]], [[design/builtins|builtins]], [[map/core/shell-state|shell-state]], [[map/core/exec|exec]]; `docs/SPEC.md` §10.4–§10.6.

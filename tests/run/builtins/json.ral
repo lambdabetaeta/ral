@@ -1,4 +1,4 @@
-# From-json / to-json codecs (§16.5)
+# From-json / to-json codecs
 
 # Parse simple object
 let m = !{to-string '{"name": "alice", "age": 30}' | from-json}

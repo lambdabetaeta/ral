@@ -2,7 +2,7 @@
 
 **`use` links a module as a closed unit at check time: the source is re-read at every check, checked and run under the prelude alone, and cycles and excessive depth are refused before anything runs.**
 
-A module is an ordinary ral file whose public bindings (those not starting with `_`) form a record. `let math = use 'lib/math.ral'` binds that record; `$math[mean]` is typed from the module's checked schemes. The spelling is in SPEC §10.3 and §10.4.
+A module is an ordinary ral file whose public bindings (those not starting with `_`) form a record. `let math = use 'lib/math.ral'` binds that record; `$math[mean]` is typed from the module's checked schemes. The spelling is in SPEC §14.2 and §14.3.
 
 ## Linking is static
 

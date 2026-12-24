@@ -710,7 +710,7 @@ fn unit_grades_hint(sharers: &str, kind: &TypeErrorKind) -> Option<String> {
         format!(
             "{sharers} share one type: here one handler returns `()` by running a command, \
              another returns a `()` whose grade a `let` fixed to a value, and fixed grades \
-             do not join (SPEC §17.6). End the latter with `return ()`: a fresh `()` joins \
+             do not join (SPEC §19.7). End the latter with `return ()`: a fresh `()` joins \
              either grade"
         )
     })

@@ -1,4 +1,4 @@
-# §16.4 filesystem builtins
+# filesystem builtins
 
 let tmpdir = temp-dir
 

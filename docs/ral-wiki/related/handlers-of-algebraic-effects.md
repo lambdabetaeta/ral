@@ -27,4 +27,4 @@ An operation is an effect *constructor* and a handler an effect *deconstructor*:
 
 - **Parameter-passing handlers (§6.5), which need no continuations.** A handler threading a parameter across interceptions (their suppress-output-after-*N*-characters, timeout and input-redirection examples) degenerates in the tail-resumptive fragment to a clause `(args, param) → (result, param′)`, a stateful fold over the operation stream. ral's clauses keep no state between interceptions; this would add rate-limiting and replay-from-script mocks without a first-class `resume`.
 
-Cite: Plotkin and Pretnar, *Handlers of Algebraic Effects*, **ESOP** 2009, [doi:10.1007/978-3-642-00590-9_7](https://doi.org/10.1007/978-3-642-00590-9_7). ral side: `docs/SPEC.md` §9.6.
+Cite: Plotkin and Pretnar, *Handlers of Algebraic Effects*, **ESOP** 2009, [doi:10.1007/978-3-642-00590-9_7](https://doi.org/10.1007/978-3-642-00590-9_7). ral side: `docs/SPEC.md` §10.6.

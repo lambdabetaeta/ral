@@ -55,4 +55,4 @@ Each rule constrains one stage, never a pair of neighbours.
 
 ## See also
 
-[[internals/pipeline-execution|pipeline-execution]] (resolve, wire, anchor, start), [[internals/pipeline-collector|pipeline-collector]] (settling), [[decisions/260902_stages-are-threads|stages-are-threads]], [[design/types|types]], [[design/codecs|codecs]]; `docs/SPEC.md` §7, §17.4.
+[[internals/pipeline-execution|pipeline-execution]] (resolve, wire, anchor, start), [[internals/pipeline-collector|pipeline-collector]] (settling), [[decisions/260902_stages-are-threads|stages-are-threads]], [[design/types|types]], [[design/codecs|codecs]]; `docs/SPEC.md` §9, §19.10.

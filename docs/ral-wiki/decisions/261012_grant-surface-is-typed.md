@@ -75,4 +75,4 @@ Omitted axes inherit; written axes restrict. The six axes are the fields of `Gra
 - `core/src/shell/grant/decode.rs`: `read_grant`, `decode_capability_map`; `Shell::resolve_grant` in `core/src/shell/grant.rs`.
 - `core/src/authority/policy/lattice.rs`: `Net`, `Gpu`, `EditorVerb`, `ShellVerb`.
 - `core/src/typecheck/table/grant.rs`: the checker's `GRANT` table, its vocabularies minted from the Rust types the decoder reads.
-- SPEC §12.1 to §12.8; [[design/grant|grant]], [[design/capability-freeze|capability-freeze]].
+- SPEC §12.1 to §12.6; [[design/grant|grant]], [[design/capability-freeze|capability-freeze]].

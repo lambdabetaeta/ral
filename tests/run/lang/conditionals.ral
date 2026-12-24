@@ -1,4 +1,4 @@
-# §4.5 all conditional mechanisms
+# all conditional mechanisms
 
 # if with Bool
 if true { echo 'if true' }

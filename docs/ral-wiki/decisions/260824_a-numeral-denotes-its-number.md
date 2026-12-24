@@ -40,4 +40,4 @@ anchors: [WordLiteral::classify, numeral::shape]
 ## Where
 
 - `numeral::shape` (`core/src/syntax/numeral.rs`) is the grammar; `WordLiteral::classify` (`core/src/syntax/ast.rs`) applies it to a bare word.
-- See also [[design/types|types]], [[design/words|words]], `docs/SPEC.md` §3, §4.1.
+- See also [[design/types|types]], [[design/words|words]], `docs/SPEC.md` §3.6, §4.3.

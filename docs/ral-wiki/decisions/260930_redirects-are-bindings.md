@@ -40,4 +40,4 @@ anchors: [Redirects::bind, check_outputs, RedirectState, with_redirects, Sink::s
 
 - `Redirects::bind` (`core/src/syntax/redirect.rs`) refuses a second binding; `check_outputs` (`core/src/shell/exec/redirect.rs`) refuses a second stream to one file, by `Located::same_file`.
 - `RedirectState` and `with_redirects` (`core/src/shell/exec/redirect.rs`) are the one interpreter; `Sink::same_destination` (`core/src/io/sink.rs`) decides when `2>&1` stays a `dup2`.
-- See also [[design/words|words]], `docs/SPEC.md` §7.4.
+- See also [[design/words|words]], `docs/SPEC.md` §9.6.

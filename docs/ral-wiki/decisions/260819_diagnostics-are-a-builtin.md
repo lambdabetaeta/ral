@@ -34,4 +34,4 @@ anchors: [builtin_warn, redirect_refusal, stdout_onto_stderr_is_refused_for_warn
 
 - `builtin_warn` (`core/src/shell/builtins/misc.rs`), the `Warn` row of the manifest in `core/src/shell/builtins.rs`.
 - `Lexer::redirect_refusal` (`core/src/syntax/lexer.rs`) words the refusal of `1>&2` and `>&2`; pinned by `stdout_onto_stderr_is_refused_for_warn` in the same file.
-- `docs/SPEC.md` §7.4, §14.6. See also [[design/builtins|builtins]], [[design/capture|capture]], [[internals/output-capture-and-detachment|output-capture-and-detachment]].
+- `docs/SPEC.md` §9.6, §15.7. See also [[design/builtins|builtins]], [[design/capture|capture]], [[internals/output-capture-and-detachment|output-capture-and-detachment]].

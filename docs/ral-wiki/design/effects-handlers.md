@@ -2,7 +2,7 @@
 
 **The nearest matching handler interprets an [[design/exec|exec]] operation; its arm masks the caller's inner frames and resumes implicitly by returning.**
 
-`within [handlers: [:, name: $arm], handler: $fallback] { body }` installs a handler frame for the body's dynamic extent. Only unbound bare heads can reach an arm ([[design/name-resolution|name-resolution]]). The arm stands in for a command ([[invariants/a-handler-arm-has-its-positions-type|arm type]]); the dispatch is [[internals/handler-dispatch|handler-dispatch]] and the formal rules are `docs/SPEC.md` §9.
+`within [handlers: [:, name: $arm], handler: $fallback] { body }` installs a handler frame for the body's dynamic extent. Only unbound bare heads can reach an arm ([[design/name-resolution|name-resolution]]). The arm stands in for a command ([[invariants/a-handler-arm-has-its-positions-type|arm type]]); the dispatch is [[internals/handler-dispatch|handler-dispatch]] and the formal rules are `docs/SPEC.md` §10.
 
 ## Three restrictions
 

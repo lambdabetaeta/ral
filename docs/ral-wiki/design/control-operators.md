@@ -42,4 +42,4 @@ A halt is a failure (`fail`, a nonzero status), an `exit n`, or a stop naming th
 - A worker's base performs the conversion `await` raises and `poll` reads; it consumes any `cancelled` or `timed out` stop not owned by the session root ([[invariants/await-is-the-block-run-here|await-is-the-block-run-here]]).
 - `exit` is consumed by nothing but the host. A stop in force at the step before an `exit` wins, because the poll fires first. A worker's `exit` reaches the run that awaits the worker and no further.
 
-See also [[design/failure|failure]], [[design/endings|endings]], [[design/scoping|scoping]], [[design/effects-handlers|effects-handlers]], [[design/grant|grant]], [[design/audit|audit]]; `docs/SPEC.md` §3.6, §8.
+See also [[design/failure|failure]], [[design/endings|endings]], [[design/scoping|scoping]], [[design/effects-handlers|effects-handlers]], [[design/grant|grant]], [[design/audit|audit]]; `docs/SPEC.md` §3.7, §8.

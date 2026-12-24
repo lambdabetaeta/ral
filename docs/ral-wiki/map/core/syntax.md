@@ -6,7 +6,7 @@ covers_paths: [core/src/syntax.rs, core/src/syntax/ast.rs, core/src/syntax/highl
 
 # Map: core / syntax
 
-**`core/src/syntax/` turns bytes into the flat surface AST and is the only layer that sees raw text.** Elaboration is the next phase ([[map/core/elaboration|elaboration]]); the ladder is told in [[internals/compilation-ladder|compilation-ladder]], the grammar in `docs/SPEC.md` §3 and §17.1.
+**`core/src/syntax/` turns bytes into the flat surface AST and is the only layer that sees raw text.** Elaboration is the next phase ([[map/core/elaboration|elaboration]]); the ladder is told in [[internals/compilation-ladder|compilation-ladder]], the grammar in `docs/SPEC.md` §3 and §16.
 
 - `syntax.rs` — module root. `Name = Arc<str>`, `CONTROL_OPERATORS` (nine: `try`, `exits`, `guard`, `within`, `grant`, `audit`, `spawn`, `gather`, `use`; [[design/control-operators|control operators]]) and `FLOW_KEYWORDS` (`if`, `elsif`, `else`, `let`, `return`, `case`); `is_control_operator` and `is_keyword` are the one vocabulary the parser, checker and highlighters read. `NESTING_DEPTH_LIMIT` (64) bounds lexer delimiter depth and parser descent across every recursive value production (tag payloads included); term walks beyond it run on the compile stack ([[invariants/a-term-walk-runs-on-the-compile-stack|a-term-walk-runs-on-the-compile-stack]]).
 - `lexer.rs` — `lex` returns `Lexeme<'s>` values carrying source-borrowing `Token<'s>` payloads; `lex_open` uses `EofPolicy::AllowOpen` without inventing closing tokens.

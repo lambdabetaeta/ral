@@ -1,8 +1,8 @@
 # ral plugins
 
 A plugin extends an interactive `ral` session. This is the guide to writing
-one. The [SPEC](SPEC.md) holds the exact rules: §15.5 (manifest, loading),
-§15.6 (events, keys), §15.7 (the `_ed-*` builtins), §12.8 (the `editor` and
+one. The [SPEC](SPEC.md) holds the exact rules: §25.1 (manifest, loading),
+§25.4 and §25.5 (events, keys), §25.6 (the `_ed-*` builtins), §12.6 (the `editor` and
 `shell` grants).
 
 ## 1 What a plugin is
@@ -44,7 +44,7 @@ anything runs, its manifest before anything is installed, and a plugin cannot
 add a hook later.
 
 By convention a module exports one name, `plugin`, and begins every other
-top-level name, imports included, with `_` (SPEC §10.3).
+top-level name, imports included, with `_` (SPEC §14.2).
 
 ## 2 Listing it
 
@@ -123,7 +123,7 @@ The minimal frontend (dumb terminals, pipes) has no keys, `buffer-change` or
 
 ## 5 One of each
 
-**Command handlers** (SPEC §9.4). The entry is a map.
+**Command handlers** (SPEC §10.4). The entry is a map.
 
 ```ral
 `handlers [:, mkcd: { |args| mkdir -p ...$args; cd $args[0] }]
@@ -132,7 +132,7 @@ The minimal frontend (dumb terminals, pipes) has no keys, `buffer-change` or
 **`buffer-change`** returns marks: `` `ghost text ``, shown after the line, and
 `` `paint [start, end, style] ``, offsets in characters of the whole line. The
 last ghost shows; a later paint covers an earlier one. Styles are a fixed set of
-tags (SPEC §15.6). This dims a comment:
+tags (SPEC §25.4). This dims a comment:
 
 ```ral
 `buffer-change { |[line: [left: l, right: r]]|
@@ -186,7 +186,7 @@ show the count, and list each folder entered:
 
 A binding is `` `key [key: Str, guard: `always | `when Str, handler: block] ``.
 Each key has one name, and modifiers come in any order: `ctrl-t`, `alt-c`, `f5`,
-`space`, `ctrl-x ctrl-f` (SPEC §15.6).
+`space`, `ctrl-x ctrl-f` (SPEC §25.5).
 
 **The guard claims the press, before the handler runs.** `` `always `` claims
 every press; `` `when '<regex>' `` only one where the regex matches the text left
@@ -293,11 +293,11 @@ pipeline stage either. No other host has them, and `help` hides them.
 A plugin declares no authority: a field naming capabilities could not be held
 against its code, and would read as confinement. It may do what the code that
 runs it may do. Hooks and key handlers run under the session's grant
-(`--capabilities`, SPEC §15.3); command handlers under whatever `grant` encloses
+(`--capabilities`, SPEC §21.5); command handlers under whatever `grant` encloses
 the line that names them. The rc, `plugins.ral` and the plugins it links are trusted:
 they load before that ceiling applies.
 
-The grants that matter here (SPEC §12.8):
+The grants that matter here (SPEC §12.6):
 
 | Grant | Needed for |
 |---|---|

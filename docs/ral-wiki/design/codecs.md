@@ -5,7 +5,7 @@
 - A decoder is a computation `from-X : Returns A`. An encoder is a command with one argument, `to-X : A → Command`.
 - The two directions share a format, not a value type: CSV decoding returns text cells even when encoding writes numbers or booleans.
 - Each codec is its own builtin, so a misspelt codec fails at command lookup ([[design/builtins|builtins]]).
-- Formats, cell rules and error strings are catalogued in `docs/SPEC.md` §7.3 and §14.5.
+- Formats, cell rules and error strings are catalogued in `docs/SPEC.md` §9.3 and §15.6.
 
 ## Decoders
 
@@ -40,4 +40,4 @@
 - Every text decoder and a captured external command refuse invalid UTF-8 with an error that points at `from-bytes`, because a `String` or JSON value computed with must not carry a replacement character. The line readers name the line.
 - Losing bytes is asked for by name: `str` of a `Bytes` value.
 
-See also [[design/types|types]], [[design/cbpv|cbpv]], [[map/core/builtins|builtins]], [[map/core/process|process]]. Formal rules: `docs/SPEC.md` §7, §14.
+See also [[design/types|types]], [[design/cbpv|cbpv]], [[map/core/builtins|builtins]], [[map/core/process|process]]. Formal rules: `docs/SPEC.md` §9, §15.

@@ -57,4 +57,4 @@ A failure is one reason and one provenance (`Place`); its message (including any
 
 A failed run keeps every binding and effect that landed before the failure ([[invariants/a-failed-run-keeps-its-bindings|a-failed-run-keeps-its-bindings]]). A script's statements spawn processes, write files and spawn workers, and nothing journals them. A rollback that reverted the `let`s while the written file stayed on disk would be worse than none: the name would vanish and its effect would persist, so a caller could no longer name what it caused. Only a panic restores the run's entry checkpoint.
 
-See also [[design/exec|exec]] (failure is an operation's exceptional outcome), [[design/control-operators|control-operators]], [[design/cbpv|cbpv]]; `docs/SPEC.md` §2.5, §8.4–§8.7.
+See also [[design/exec|exec]] (failure is an operation's exceptional outcome), [[design/control-operators|control-operators]], [[design/cbpv|cbpv]]; `docs/SPEC.md` §7, §8.4–§8.7.

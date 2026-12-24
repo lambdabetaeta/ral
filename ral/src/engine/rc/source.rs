@@ -82,7 +82,7 @@ fn apply_rc(
 ) -> Result<RcSettings, Stop> {
     let (scope, rc) = evaluated(path, text, Form::Rc, mooring, shell)?;
     let View::Map(pairs) = rc.view() else {
-        unreachable!("the rc's type is a record (SPEC §15.3)")
+        unreachable!("the rc's type is a record (SPEC §24.2)")
     };
     let plan =
         RcPlan::decode(pairs).map_err(|msg| Stop::Failed(format!("{}: {msg}", shown(path))))?;

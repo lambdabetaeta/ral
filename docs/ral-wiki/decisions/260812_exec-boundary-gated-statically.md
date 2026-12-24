@@ -12,7 +12,7 @@ anchors: [RefusedArg, RefusedArg::of_head, ArgvBoundary, Generator::gate, check_
 ## Context
 
 - The refused shapes are stated in [[invariants/exec-argv-is-words|exec-argv-is-words]]; this decision fixes how far the static half reaches.
-- The checker holds each argument's type at the exec boundary to type the call at all, yet the only refusal was a match on a run-time value at the spawn, while `docs/SPEC.md` §6.5 promises that known argument-type errors are caught before execution.
+- The checker holds each argument's type at the exec boundary to type the call at all, yet the only refusal was a match on a run-time value at the spawn, while `docs/SPEC.md` §5.2 promises that known argument-type errors are caught before execution.
 
 ## Decision
 
@@ -46,4 +46,4 @@ anchors: [RefusedArg, RefusedArg::of_head, ArgvBoundary, Generator::gate, check_
 - `RefusedArg`, `RefusedArg::of_head`, `RefusedArg::remedy`: `core/src/ty/exec_arg.rs`.
 - Checker: `Generator::argv` (`core/src/typecheck/generate/call.rs`) queues a gate per single argument and none for a spread; `Generator::gate`, `ArgvBoundary` and `check_gates_and_errors` (`core/src/typecheck/generate.rs`) read each gate through `inspect_ty_head` at unit close; the error is `ExecArgNotText`, T0057 (`core/src/typecheck/error.rs`).
 - Spawn: `check_argv` (`core/src/shell/exec/command.rs`).
-- See also [[invariants/a-function-has-fixed-arity|a-function-has-fixed-arity]], [[internals/type-inference|type-inference]], `docs/SPEC.md` §6.5, §6.6.
+- See also [[invariants/a-function-has-fixed-arity|a-function-has-fixed-arity]], [[internals/type-inference|type-inference]], `docs/SPEC.md` §5.2, §6.4.

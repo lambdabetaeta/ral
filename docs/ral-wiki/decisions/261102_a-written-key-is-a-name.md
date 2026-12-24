@@ -40,4 +40,4 @@ anchors: [IndexKey, Key, Prim::Index, nth, BOUNDARY_BUILTINS]
 
 - `IndexKey` (`core/src/syntax/ast.rs`); `Key` and `Prim::Index` (`core/src/ir.rs`).
 - `nth` and `BOUNDARY_BUILTINS` (`core/src/shell/builtins.rs`); the host boundaries are registered by exarch (`exarch/src/shell_eval/builtins/harness.rs`) and ral's editor plugin (`ral/src/engine/ed_builtins.rs`).
-- `docs/SPEC.md` §4.5–4.7, §7.3, §17.3.
+- `docs/SPEC.md` §4.7–4.9, §9.4, §18.

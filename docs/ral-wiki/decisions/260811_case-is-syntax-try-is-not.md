@@ -43,4 +43,4 @@ anchors: [Generator::case, Generator::join_target, parse_case, parse_case_arm, f
 - `CompKind::Case { scrutinee, arms, rest }` with `CaseArm { tag, body }` (`core/src/ir.rs`, [[map/core/ir|ir]]); a body and `rest` are computations.
 - `parse_case`, `parse_case_arm` and `parse_rest_arm` (`core/src/syntax/parser.rs`) carry the refusals.
 - `step_case` (`core/src/shell/evaluator/machine.rs`) selects the arm by label, and on a miss applies `rest` to the variant.
-- `docs/SPEC.md` §8.3 (form), §17.1 (grammar), §17.6 (typing rule).
+- `docs/SPEC.md` §8.3 (form), §16 (grammar), §19.7 (typing rule).

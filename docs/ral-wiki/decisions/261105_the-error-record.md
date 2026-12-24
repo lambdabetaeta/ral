@@ -61,4 +61,4 @@ raise : ∀ε α. ErrorRecord → F^ε α                      raises the record
 - `core/src/shell/builtins/misc.rs`: `builtin_fail`, `builtin_raise`; `core/src/protocol.rs`: `WireError` (`From<Error>` and `into_error`), `Ending`.
 - Pinned by `a_raised_record_stands`, `raise_refuses_what_is_no_failure` (misc.rs).
 
-See [[design/failure|failure]], [[design/endings|endings]], [[map/core/diagnostics|diagnostics]] and `docs/SPEC.md` §8.5–§8.6, §13.
+See [[design/failure|failure]], [[design/endings|endings]], [[map/core/diagnostics|diagnostics]] and `docs/SPEC.md` §7.1–§7.4, §7.7.

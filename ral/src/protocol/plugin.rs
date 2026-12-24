@@ -1,5 +1,5 @@
 //! A plugin's hooks as the engine tells the host, and the keybinding
-//! validation both ends run (SPEC §15.5).
+//! validation both ends run (SPEC §25.1).
 
 use super::failure::{KeybindingFailure, RalFailure};
 use super::keys::{CTRL_X, KeyChord, builtin_action, parse_key_notation, reserved_action};

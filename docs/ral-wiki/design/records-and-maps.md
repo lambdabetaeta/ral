@@ -64,4 +64,4 @@ Why a table is not always a record: a row slot is a label and a type and nothing
 
 All operands run before assembly validates the keys. Map operands are hoisted into binds in written order, each key then its value, a spread in place. An operand failure stops the rest, and a repeated computed key is refused only after every operand has run. Assembly is a primitive on values ([[decisions/261102_the-checked-ir-is-the-calculus|the-checked-ir-is-the-calculus]]).
 
-See also [[design/types|types]]. Formal rules: `docs/SPEC.md` §4.5–4.7, §15.3.
+See also [[design/types|types]]. Formal rules: `docs/SPEC.md` §4.7–4.9, §24.

@@ -1,5 +1,5 @@
 //! Load a capability profile — a `.ral` script ending in `grant`'s options
-//! written out, nested tables included (SPEC §15.3).
+//! written out, nested tables included (SPEC §21.5).
 //!
 //! Profiles are evaluated closed and resolved before they enter the grant stack.
 

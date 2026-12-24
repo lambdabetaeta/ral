@@ -24,4 +24,4 @@ No shell writes its process's own working directory or environment; the cell and
 
 A scoping form's body is a thunk the form forces; its type is the body's, so no typing rule is specific to scoping ([[design/types|types]]).
 
-See also [[design/exec|exec]] (dynamic scope is for authority over effects), [[design/cbpv|cbpv]], [[design/control-operators|control-operators]], [[internals/evaluator-machine|evaluator-machine]]. `docs/SPEC.md` §5, §9.
+See also [[design/exec|exec]] (dynamic scope is for authority over effects), [[design/cbpv|cbpv]], [[design/control-operators|control-operators]], [[internals/evaluator-machine|evaluator-machine]]. `docs/SPEC.md` §5, §10.

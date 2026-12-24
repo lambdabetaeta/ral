@@ -16,4 +16,4 @@
 
 ## See also
 
-[[internals/workers|workers]], [[decisions/261020_gather|gather]], [[invariants/a-handle-is-claimed-once|a-handle-is-claimed-once]], [[invariants/a-cancel-reaches-what-its-target-started|a-cancel-reaches-what-its-target-started]], [[invariants/a-loose-workers-ending-is-never-the-runs|a-loose-workers-ending-is-never-the-runs]]; `docs/SPEC.md` §11.3.
+[[internals/workers|workers]], [[decisions/261020_gather|gather]], [[invariants/a-handle-is-claimed-once|a-handle-is-claimed-once]], [[invariants/a-cancel-reaches-what-its-target-started|a-cancel-reaches-what-its-target-started]], [[invariants/a-loose-workers-ending-is-never-the-runs|a-loose-workers-ending-is-never-the-runs]]; `docs/SPEC.md` §11.4.

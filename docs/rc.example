@@ -3,7 +3,7 @@
 # Copy to $XDG_CONFIG_HOME/ral/rc (normally ~/.config/ral/rc), or ~/.ralrc.
 #
 # End in a record of all eleven keys below, limits and theme with every key of
-# theirs (SPEC §15.3). The record may be computed; written, it is checked key by key.
+# theirs (SPEC §24.2). The record may be computed; written, it is checked key by key.
 # Unknown or missing keys and statically wrong types refuse the file before it runs.
 # `inherit keeps ral's or the system's existing setting; `set VALUE overrides it.
 # An empty env or handlers is [:]; edit-mode, bell, and surface take plain values.

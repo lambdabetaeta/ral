@@ -69,7 +69,7 @@ pub enum Unit {
     /// A file a host loads, its definitions kept for later units.
     File,
     /// A file whose tail is a table's: any value of a total table's type, or
-    /// a partial table's clauses written out (SPEC §15.3).
+    /// a partial table's clauses written out (SPEC §10.1).
     Host(&'static Table),
     Module,
 }

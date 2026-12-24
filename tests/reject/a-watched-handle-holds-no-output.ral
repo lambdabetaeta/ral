@@ -1,6 +1,6 @@
 # codes: T0010
 # A watched block has written its lines already, so there is no text to take
-# from its handle (SPEC §17.5).
+# from its handle (SPEC §19.8).
 let h = watch 'w' { /bin/echo hi }
 let x = await $h
 upper $x

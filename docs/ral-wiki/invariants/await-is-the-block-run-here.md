@@ -17,4 +17,4 @@
 
 ## See also
 
-[[invariants/a-handle-is-claimed-once|a-handle-is-claimed-once]], [[internals/workers|workers]], [[decisions/261020_gather|gather]]; `docs/SPEC.md` §11.2.
+[[invariants/a-handle-is-claimed-once|a-handle-is-claimed-once]], [[internals/workers|workers]], [[decisions/261020_gather|gather]]; `docs/SPEC.md` §11.3.

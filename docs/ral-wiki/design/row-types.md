@@ -46,4 +46,4 @@
 
 ## See also
 
-[[internals/type-inference|type-inference]] (row unification), [[design/types|types]], [[invariants/a-decoded-record-names-exactly-its-fields|a-decoded-record-names-exactly-its-fields]]. Formal rules: `docs/SPEC.md` §4, §4.5.
+[[internals/type-inference|type-inference]] (row unification), [[design/types|types]], [[invariants/a-decoded-record-names-exactly-its-fields|a-decoded-record-names-exactly-its-fields]]. Formal rules: `docs/SPEC.md` §4, §4.7.

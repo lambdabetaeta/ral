@@ -1,4 +1,4 @@
-# §21.9 record types and row polymorphism
+# record types and row polymorphism
 
 # Heterogeneous map literal: each field has its own type
 let rec = [host: prod1, port: 8080, debug: false]

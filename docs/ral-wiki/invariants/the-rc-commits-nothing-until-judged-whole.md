@@ -14,4 +14,4 @@ An rc applied halfway leaves a session no file describes: a prompt from one key 
 
 ## See also
 
-`docs/SPEC.md` §15.3 and §15.5, [[map/repl/plugins|plugins]], [[map/repl/loop|loop]].
+`docs/SPEC.md` §24.2 and §25.3, [[map/repl/plugins|plugins]], [[map/repl/loop|loop]].

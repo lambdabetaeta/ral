@@ -17,4 +17,4 @@ A forced block is not looked into, and a computation is not judged by what its t
 
 ## See also
 
-[[design/pipelines|pipelines]], [[internals/compilation-ladder|compilation-ladder]]; `docs/SPEC.md` §7.1.
+[[design/pipelines|pipelines]], [[internals/compilation-ladder|compilation-ladder]]; `docs/SPEC.md` §17.4.

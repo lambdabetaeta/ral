@@ -245,7 +245,7 @@ main() {
     mv "$staged" "$dir/$product" || die "could not install into $dir"
     mark + install "$dir/$product"
     if [ "$product" = ral ]; then
-        # ral-sh is ral by another name: the POSIX bridge for chsh (SPEC §16.7).
+        # ral-sh is ral by another name: the POSIX bridge for chsh (SPEC §26).
         ln -sfn ral "$dir/ral-sh"
         mark + link "$dir/ral-sh -> ral"
     fi

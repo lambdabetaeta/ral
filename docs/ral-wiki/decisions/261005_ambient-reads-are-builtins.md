@@ -46,4 +46,4 @@ Spelling the ambient reads as capitalised variables (`$CWD`, `$ENV`, `$HOME`) ma
 - `core/src/shell/boot.rs`: `seed_host_env`; `core/src/shell/runtime/state/dynamic_env.rs`: `require_home`.
 - `core/src/ir.rs`: `CompKind::Abbrev`; `core/src/path/abbrev.rs`: `Abbrev`.
 - `core/src/syntax/lexer.rs`: `scan_double_quoted` reads a leading `~` as a splice; `core/src/elaborator.rs`: `variable_val` bakes `$SCRIPT`.
-- `docs/SPEC.md` §3.5, §6.2 and §10.
+- `docs/SPEC.md` §3.6, §6.2 and §15.2.

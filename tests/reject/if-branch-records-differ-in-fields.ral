@@ -2,5 +2,5 @@
 # at: 6:41
 # contains: couldn't match type [a: Int] with type [b: Int]
 # contains: exactly one branch happens
-# Value-only joins require matching result types (SPEC §17.6).
+# Value-only joins require matching result types (SPEC §19.7).
 if true { return [a: 1] } else { return [b: 2] }

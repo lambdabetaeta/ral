@@ -9,7 +9,7 @@ covers_paths: [ral/src/main.rs, ral/src/bridge.rs, ral/src/login.rs, core/src/ho
 **`startup.rs` classifies the process, `cli.rs` makes a `Mode`, `main.rs` dispatches it, and `batch.rs` runs scripts through the [[design/engine-protocol|engine protocol]] against an engine booted from a definition in `engine.rs`.**
 
 - `main.rs` — `refuse_setuid`, then the POSIX bridge, then `startup::identify`; the `Mode` it returns is run as the REPL (`repl::run_interactive`) or as a batch (`batch::run_file`, `run_stdin`, `run_source`). A login interactive shell adopts the POSIX profile environment first, before any thread exists.
-- `bridge.rs` — `ral` invoked as `ral-sh` (`docs/SPEC.md` §16.7), consulted before argv is read as text.
+- `bridge.rs` — `ral` invoked as `ral-sh` (`docs/SPEC.md` §26), consulted before argv is read as text.
   - `decide` is pure, over the arguments after argv[0]: any short cluster containing `c`, or any argument that is neither a short cluster nor `--login`, goes to `/bin/sh`; otherwise a cluster containing `l` or `i`, `--login`, or no arguments with stdin and stdout both terminals goes to ral, and anything else to `/bin/sh`. So `-l script.sh` reaches `/bin/sh` and `-l` alone reaches ral.
   - `/bin/sh` is a literal path, resolved through no environment; argv is forwarded as `OsString` untouched; a leading dash on argv[0] becomes `-sh`. The ral branch does not exec: the process continues as `ral`. The one exec is the silent site `Silent::RespawnPosixSh`.
 - `startup.rs` — `identify` serves a hidden role if argv names one, else reads argv as text (a non-UTF-8 argument is refused with status 125) and answers `Invocation::Session(Mode)` or `Invocation::Exit(code)`. The roles it serves boot `engine::ENGINE_DEFINITIONS`.

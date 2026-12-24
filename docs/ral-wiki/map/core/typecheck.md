@@ -6,7 +6,7 @@ covers_paths: [core/src/typecheck.rs, core/src/typecheck/]
 
 # Map: core / typecheck
 
-**`core/src/typecheck/` runs single-pass Algorithm J over a ranked graph unifier (`Unifier`) and emits checked IR directly.** The algorithm is [[internals/type-inference|type-inference]], the decision [[decisions/261206_single-pass-graph-hm|single-pass-graph-hm]], the formal rules `docs/SPEC.md` §§17.3–17.9. Types and schemes live in [[map/core/ty|ty]].
+**`core/src/typecheck/` runs single-pass Algorithm J over a ranked graph unifier (`Unifier`) and emits checked IR directly.** The algorithm is [[internals/type-inference|type-inference]], the decision [[decisions/261206_single-pass-graph-hm|single-pass-graph-hm]], the formal rules `docs/SPEC.md` §§18–19. Types and schemes live in [[map/core/ty|ty]].
 
 - `typecheck.rs` — entry. `typecheck(phrases, SessionSchemes, Unit) -> Result<Toplevel, Vec<TypeError>>` seeds a `Generator`, runs the phrases, and only on success snapshots `Define` schemes, fills `Toplevel.admits` and fills each boundary's `SiteCell` ([[map/core/ty|ty]]). `Unit::{Script, File, Host(&'static Table), Module}` selects what is checked; `bake_prelude` checks `prelude.ral` against a `Manifest` ([[map/core/prelude|prelude]]). `SessionSchemes` carries the live bindings, the handled names (diagnostics only) and the `Manifest`.
 - `generate.rs`, `generate/` — `Generator` owns the `Unifier`, `TyEnv` and the unit's pending state; `comp_in(comp, Expected)` is the one judgement, synthesising or checking.

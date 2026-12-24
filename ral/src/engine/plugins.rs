@@ -1,5 +1,5 @@
 //! `plugins.ral`: its manifests judged whole, reading the shell only, then
-//! installed.  Their type holds (SPEC §15.5), so only what it cannot say is
+//! installed.  Their type holds (SPEC §25.1), so only what it cannot say is
 //! judged here.
 
 use ral_core::data::FOValue;
@@ -22,7 +22,7 @@ use crate::protocol::plugin::{KeySpec, PluginHook, Trigger, keybinding_refusal};
 const NONE_INSTALLED: &str = "no plugin was installed";
 
 /// Why a manifest's shape needs no check here.
-const TYPED: &str = "the file's type holds every manifest (SPEC §15.5)";
+const TYPED: &str = "the file's type holds every manifest (SPEC §25.1)";
 
 /// Source `plugins.ral` after the rc: its plugins' hooks, for the host.  Its
 /// `let`s stay its own.  None if the file is absent, and nothing is said.

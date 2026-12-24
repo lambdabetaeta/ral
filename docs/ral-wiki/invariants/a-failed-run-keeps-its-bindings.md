@@ -2,7 +2,7 @@
 
 **A failed top-level run undoes nothing: every binding and effect that landed before the failure stands; only a panic restores the run's entry checkpoint.**
 
-After a failed run of `let before = 1`, `failing-command`, `let after = 2`, `before` stays bound and `after` does not exist (`docs/SPEC.md` §5.6). A raise, a wall, an `exit` and a non-zero command status all end the run the same way and leave the session as it stood.
+After a failed run of `let before = 1`, `failing-command`, `let after = 2`, `before` stays bound and `after` does not exist (`docs/SPEC.md` §14.4). A raise, a wall, an `exit` and a non-zero command status all end the run the same way and leave the session as it stood.
 
 ## Why
 

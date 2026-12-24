@@ -33,7 +33,7 @@ anchors: [ShellVerb::Detach, GrantStack::permits, Ownership, bwrap_argv, LaunchF
 
 ## Consequences
 
-- On Linux the survivor keeps its envelope's process namespaces: the receipt's `pid` names the envelope, not the program, and from inside any later grant the survivor is reachable only through what it serves ([[decisions/260906_the-envelope-is-a-process-namespace|the-envelope-is-a-process-namespace]], `docs/SPEC.md` §12.6).
+- On Linux the survivor keeps its envelope's process namespaces: the receipt's `pid` names the envelope, not the program, and from inside any later grant the survivor is reachable only through what it serves ([[decisions/260906_the-envelope-is-a-process-namespace|the-envelope-is-a-process-namespace]], `docs/SPEC.md` §29.4).
 - Permission is tested on the lattice; what a survivor is confined to is tested where the argv is built, not by entering a namespace.
 
 ## Where
@@ -41,4 +41,4 @@ anchors: [ShellVerb::Detach, GrantStack::permits, Ownership, bwrap_argv, LaunchF
 - `ShellVerb::Detach`, `GrantStack::permits`: `core/src/authority/policy/lattice.rs`; pinned by `detach_is_permitted_until_some_layer_withholds_it` (`core/src/authority/policy/lattice_tests.rs`).
 - The check, the domain refusal and `Ownership::Surrendered`: `detach` in `core/src/shell/exec/command/detach.rs`.
 - `--die-with-parent` only for `Ownership::Kept`: `bwrap_argv` in `core/src/authority/sandbox/linux.rs`; pinned by `only_the_death_tie_distinguishes_a_surrendered_launch` (`core/src/authority/sandbox/linux/tests/render.rs`).
-- See also [[design/exec|exec]], [[design/grant|grant]], `docs/SPEC.md` §12.6, §12.9.
+- See also [[design/exec|exec]], [[design/grant|grant]], `docs/SPEC.md` §12.6, §12.7.

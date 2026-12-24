@@ -71,7 +71,7 @@ pub(crate) fn run_stdin(run: RunOpts) -> ExitCode {
 }
 
 /// The `--audit` envelope over an outcome and its unchanged wire trail
-/// (SPEC §13.4).
+/// (SPEC §21.4).
 fn audit_report(outcome: FOValue, trail: Vec<FOValue>, pretty: bool) -> String {
     let report = FOValue::Map {
         entries: vec![
