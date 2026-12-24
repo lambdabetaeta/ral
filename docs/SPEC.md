@@ -2404,7 +2404,8 @@ The letters below mean the same throughout this part, with or without a prime or
 | `X`, `o` | a break, an outcome |
 | `κ`, `φ`, `•` | the stack, a frame, the empty stack |
 | `S`, `S0` | the shell state, some of its components saved |
-| `sc`, `hs`, `tr`, `G`, `t` | a cancel scope, handler frames, a trail, a gather, a worker |
+| `sc`, `hs`, `tr`, `t` | a cancel scope, handler frames, a trail, a worker |
+| `G`, `ω` | a gather; an owner of workers: a gather or the session |
 | `ts`, `io`, `snk` | the opened targets of redirects, saved streams, a saved sink |
 | `op` | a primitive operation |
 | `Δ`, `J`, `g` | the bindings of a pattern or phrase, the join of some arms, a gate |
@@ -2415,13 +2416,13 @@ The letters below mean the same throughout this part, with or without a prime or
 
 ### 16.1 Tokens
 
-The lexer supplies words, quoted strings, the segments of an interpolated string, tags, variables, expression blocks, redirect operators, separators and punctuation. A run of newlines and `;` is one separator. What ends a word depends on the innermost open delimiter:
+The lexer supplies words, quoted strings, the segments of an interpolated string, tags, variables, expression blocks, redirect operators, separators and punctuation. In the grammar, a `word` is a bare word (§3.6), an `identifier` is a name as §3.7 spells it, a `quoted-string` is single-quoted and an `interpolated-string` double-quoted (§4.4). The latter is a `constant-string` if it holds no splice, a leading `~` or `xdg:NAME` counting as one, and a `spliced-string` otherwise. A run of newlines and `;` is one separator. What ends a word depends on the innermost open delimiter:
 
 | Innermost delimiter | Newlines | `,` | Extra word ends |
 | --- | --- | --- | --- |
 | none, or `{` | separate statements | part of a word | none |
 | `[` | blank | punctuation | none |
-| `$[` | blank | punctuation | the operator spellings, `&` and `=` |
+| `$[`, its parentheses included | blank | punctuation | the operator spellings, `&` and `=` |
 
 Everywhere a word ends at blank space, a control character, or one of `|` `{` `}` `[` `]` `$` `^` `!` `<` `>` `"` `'` `` ` `` `(` `)` `;`. It also ends at a `:` that is followed by blank space, the end of input, or one of `]` `}` `)` `,`. Inside `$[…]` the operator spellings `==` `!=` `<=` `>=` `&&` `||` `<` `>` `+` `-` `*` `/` `%` are tokens of their own; a numeral is read whole; a lone `=` or `&` is refused.
 
@@ -2447,9 +2448,8 @@ conditional ::= "if" NL* atom NL* atom
                 (NL* "elsif" NL* atom NL* atom)*
                 (NL* "else" NL* atom)?
 case        ::= "case" NL* atom NL* "[" case-arm ("," case-arm)* ("," rest-arm)? ","? "]"
-case-arm    ::= "`" identifier ":" arm
-rest-arm    ::= "_" ":" arm
-arm         ::= "{" "|" pattern "|" program "}" | atom
+case-arm    ::= "`" identifier ":" atom
+rest-arm    ::= "_" ":" atom
 
 scope-form  ::= "try" atom atom
               | "exits" atom atom atom
@@ -2475,7 +2475,7 @@ redirect    ::= "2"? ">" atom
               | "<<" atom
 ```
 
-Every stage ends at a separator, `|`, `?`, a closing delimiter or the end of input; two statements on one line need a `;` between them.
+A stage that begins with the word of a form (`return`, `if`, `case` or a scope form) is that form and never a `call`. Every stage ends at a separator, `|`, `?`, a closing delimiter or the end of input; two statements on one line need a `;` between them.
 
 `2>` is `2>~` under another spelling: standard error is streamed into a truncated file.
 
@@ -2491,17 +2491,15 @@ expr-block  ::= "$[" expression "]"
 tag         ::= "`" identifier atom?
 block       ::= "{" program "}" | "{" "|" pattern+ "|" program "}"
 index       ::= "[" index-key "]"
-index-key   ::= static-key | position | computed-key | word
-position    ::= digits
+index-key   ::= word | quoted-string | constant-string | computed-key
 computed-key ::= (variable | spliced-string | expr-block | force) index*
-static-key  ::= identifier | quoted-string | constant-double-quoted-string
+static-key  ::= identifier | quoted-string | constant-string
 ```
 
 - An `index` touches its target: no space stands before its `[`. No index follows `$(name)` or `!$(name)`.
-- A bare word as an `index-key` is a label. It is not a numeral, a path or a `~` word. A `position` is a non-negative integer. A tag is no key.
+- A `word` as an `index-key` is a *position* if it is a non-negative integer and a label otherwise. A quoted or constant string is a label. A negative or fractional numeral, a path, a `~` or `xdg:` word and a tag are no key.
 - A tag takes the atom after it as its payload, unless a separator or a `...` comes first; the atom doesn't touch the tag.
 - A `!` touches what it forces, and takes every index that follows its variable (the first form of `force`).
-- A constant double-quoted string has no interpolation splice; a spliced one has at least one.
 - The `{` of a block with parameters and the first `|` are on one line. A block with parameters has at least one; they are separated by blanks.
 
 `{ |x y| M }` denotes one curried function, not `{ |x| { |y| M } }`, which returns a block after its first argument (§5.2).
@@ -2522,7 +2520,7 @@ map-entry   ::= (static-key | computed-key) ":" atom | "..." atom
 pattern     ::= "_" | identifier | list-pattern | record-pattern
 list-pattern ::= "[" "]"
               | "[" pattern ("," pattern)* ("," "..." identifier)? ","? "]"
-              | "[" "..." identifier "]"
+              | "[" "..." identifier ","? "]"
 record-pattern ::= "[" static-key ":" pattern ("," static-key ":" pattern)* ","? "]"
 ```
 
@@ -2535,6 +2533,7 @@ No entry of a `[…]` begins where the `,` before it ends (§3.6). An entry is o
 ```text
 expression  ::= operand (infix-op operand)*
 operand     ::= "(" expression ")" | "-" operand | "not" operand | atom
+infix-op    ::= "||" | "&&" | "==" | "!=" | "<" | ">" | "<=" | ">=" | "+" | "-" | "*" | "/" | "%"
 ```
 
 From low to high precedence, all binary operators associate left:
@@ -2582,15 +2581,15 @@ V, W ::= x | () | b | z | d | s | thunk M | [V⃗] | {l1 = V1, ..., ln = Vn} | [
 M, N ::= return V | force V | lambda x. M | M V1 ... Vn
        | M to q. N | M ; N | letrec {x1 = M1, ..., xn = Mn} in xj
        | if V M N | case V [`l1: M1, ..., `ln: Mn, (_: N)?]
-       | try V W | exits V0 V W | guard V1 V2 V3
+       | try V0? V W | guard V1 V2 V3
        | capture M | prim op a⃗
        | exec h a⃗ R | redirect M R | M1 | ... | Mn                           (n ≥ 2)
        | within O V | grant O V | spawn V0? V | gather V | audit V
        | abbrev root s | use P
 
-h ::= c | ^c | path            a head that is a word
+h ::= c | ^c | path            a head that is a word; a path as in §16.1
 a ::= V | ...V | V : W         a value, the elements of a list or entries of a map, or one entry
-R ::= (< V | << V)? (out V)? (err V | 2>&1)?      out ::= > | >> | >~     err ::= >> | >~
+R ::= (< V | << V)? (out V)? (err V | 2>&1)?      out ::= > | >> | >~     err ::= 2>> | 2>~
 O ::= [l1: V1, ..., ln: Vn]    written options, no label twice
 P ::= · | let q = M ; P | M ; P
 ```
@@ -2609,11 +2608,11 @@ Elaboration turns the tree into core terms. A non-value operand is *hoisted*: bo
 | `()`, `return` with no operand | `return ()` |
 | `return V` | `return V` |
 | `$x` | `return x`; `$SCRIPT` is the script's path, a string literal |
-| `~…`, `xdg:NAME…` | `abbrev`, hoisted |
+| `~…`, `xdg:NAME…` in value position | `abbrev`, hoisted |
 | `"a$x b"` | a `prim render` for each splice, hoisted, then `prim concat` of the parts |
 | `!V` | `force V` |
 | `{ M }` | `thunk M` |
-| `{ \|x y\| M }` | `thunk (lambda x. lambda y. M)`; a pattern parameter, or a name that an earlier one binds, is a `to` after the whole `lambda` chain |
+| `{ \|x y\| M }` | `thunk (lambda x. lambda y. M)`; a pattern parameter, or a name that an earlier pattern parameter binds, is a `to` after the whole `lambda` chain |
 | a block that ends in `let`, an empty block | `return ()` follows |
 | `let q = M; N` in a block | `M to q. N` |
 | `M; N` | `M ; N` |
@@ -2623,6 +2622,7 @@ Elaboration turns the tree into core terms. A non-value operand is *hoisted*: bo
 | `[...$r, l: V]` | `prim update` |
 | `` `l V ``, `` `l `` | `` `l V ``, `` `l () `` |
 | `$x[…]`, `$x[…][…]` | a `prim proj`, `index` or `lookup` (§19.3) for each key, all but the last hoisted |
+| `exits V0 V W` | `try V0 V W` |
 | `M1 ? M2 ? M3` | `try (thunk M1) (thunk (lambda x. try (thunk M2) (thunk (lambda y. M3))))`, `x` and `y` fresh |
 | `if` … `elsif` … `else` | nested `if` |
 | `if` without `else` | each arm `M ; return ()`, the else arm `return ()` |
@@ -2634,6 +2634,7 @@ Elaboration turns the tree into core terms. A non-value operand is *hoisted*: bo
 | any other call | `exec`, carrying its own spreads and redirects; bare `exit` and `quit` get the argument `0` |
 | redirects on any other stage | `redirect M R`, `M` any computation |
 | `M \| N` | `M \| N` |
+| in `$[…]`, `V + W`, `not V` and the other operators | `prim op` |
 
 A bound name is one that an enclosing pattern, an earlier `let`, the session or the prelude binds. A numeral too large for its type is its own text as an argument or a redirect target, and is refused elsewhere. `use` reads, checks and links its module here, and the term holds it (§14.2).
 
@@ -2666,7 +2667,7 @@ cat f | return !{from-lines}         # runs: the force is the stage's
 
 | Code | Refusal |
 | --- | --- |
-| `E0001` | `use` of something that isn't a written path |
+| `E0001` | `use` of something that isn't a written path; a `$[…]` there is P0001 |
 | `E0002` | `$SCRIPT` where there is no script |
 | `E0003` | a binding of `SCRIPT` |
 | `E0004` | a block that refers to a block defined past its stretch (§17.3) |
@@ -2784,8 +2785,8 @@ Parts I, III and IV print a type as `explain` prints it.
 | `U C`; `A -> C` | `{C}`; `A → C` |
 | `List A`; `Map A` | `[A]`; `Map A` |
 | `Record(l : A, r)` | `[l: A, ...ρ]` |
-| `` Variant(`l : A, `m : Unit, r) `` | `` [`l: A \| `m: Unit \| ...ρ] `` |
-| `Handle_ε A` | `Handle Command`, `Handle (Returns A)` |
+| `` Variant(`l1 : A, `l2 : Unit, r) `` | `` [`l1: A \| `l2: Unit \| `...ρ] `` |
+| `Handle_ε A` | `Handle Command`, `Handle (Returns A)`, `Handle (Returns[ν] A)` |
 
 Kinds print as `∀α:number.`, a deep row variable as `∀ρ^d.`, a weak variable as `_α`. Quantifiers list value variables first, then computation, grade and row variables, and only the grades that the type shows. Grades print as `ν`, `ξ`, `ο`, `π`.
 
@@ -2798,11 +2799,12 @@ Kinds print as `∀α:number.`, a deep row variable as `∀ρ^d.`, a weak variab
 Γ ⊢c M : C                computation, also written Γ ⊢c M ⇝ M' : C with the term M' that runs
 ⊢p q : A ⇒ Δ              a pattern at a type binds Δ
 Γ ⊢a a : g                an argument under the gate g
-Γ ⊢o O : form             the options of within or grant
+Γ ⊢o O : within           the options of within
+Γ ⊢o O : grant            the options of grant
 Γ ⊢ P ⇒ Δ                 the phrases of a unit define Δ
 ```
 
-`A ≐ B` is unification, on one store for the whole unit. Rules are read in order, left to right, and what one premise decides the next sees. A computation is checked *against* an expected type, when there is one, and otherwise synthesised and then, if a type is expected, unified with it. The expected type passes to the rest of a `let` or `;`, to the body of a `lambda`, and to the arms of `if`, `case`, `try`, `exits`, `guard`, `within`, `grant` and `gather`. A fresh variable is one that occurs nowhere else.
+`A ≐ B` is unification, on one store for the whole unit. Rules are read in order, left to right, and what one premise decides the next sees. A computation is checked *against* an expected type, when there is one, and otherwise synthesised and then, if a type is expected, unified with it. The expected type passes to the rest of a `let` or `;`, to the body of a `lambda`, and to the arms of `if`, `case`, `try`, `guard`, `within`, `grant` and `gather`. A fresh variable is one that occurs nowhere else.
 
 The checker also elaborates: it inserts `capture`, `prim decode`, `susp` (§19.6) and `force` (§19.5) as it goes. Its output is what runs; a rule that shows none builds it from those of its premises. A unit with an error is refused whole.
 
@@ -2851,6 +2853,8 @@ op : ∀α⃗ : K⃗. ∀r⃗. A1 -> ... -> An -> B    (A⃗', B') an instance  
 | `list` | arguments `α` and `...List α` give `List α` |
 | `map` | entries `String : α` and `...Map α` give `Map α` |
 
+`Prim` types every operation but `list` and `map`. Those two take any number of operands, typed as their rows say, and are `F_ν` of the result.
+
 A written label reads a record, a written position a list, and a computed key a map: these are `proj`, `index` and `lookup`. No constraint on a read is deferred. A read of a literal scalar is refused. `update` changes only fields that its record already has.
 
 ### 19.4 Patterns
@@ -2860,7 +2864,7 @@ A written label reads a record, a written position a list, and a computed key a 
 ⊢p _ : A ⇒ ·          ⊢p x : A ⇒ x : A
 
 A ≐ List B     ⊢p qi : B ⇒ Δi
------------------------------------------------- List
+------------------------------------------------ List     B fresh
 ⊢p [q1, ..., qn (, ...x)?] : A ⇒ Δ1, ..., Δn (, x : List B)?
 
 A ≐ Record(l1 : A1, ..., ln : An, r)     ⊢p qi : Ai ⇒ Δi
@@ -2894,7 +2898,7 @@ An `n`-argument call takes its arguments from left to right. What is known of th
 | `F_ε B` | `App-U`, with `B ≐ U D`, `D` fresh; `ε` is then `p` |
 | `χ` | `App`, with `χ ≐ α -> D`, `α` and `D` fresh |
 
-A head whose scheme ends in `U (A1 -> ... -> An -> F_ε α)`, with `α` quantified and in no `Ai`, never returns, and takes no argument past the `n`th. `App-U` inserts the counit `F (U C) -> C`; arguments are values, so it moves no effect. A redirect on the call encloses all of it.
+A head whose scheme ends in `U (A1 -> ... -> An -> F_ε α)`, with `α` quantified and in no `Ai`, yields no block, and takes no argument past the `n`th. `App-U` inserts the counit `F (U C) -> C`; arguments are values, so it moves no effect. A redirect on the call encloses all of it.
 
 Among the arguments that one function takes, those that are not written blocks are checked before those that are, so that the former can decide a block's parameters. Arguments are checked before the later ones only where the next step depends on them: at a producer, or at a head of unknown type that occurs in their types.
 
@@ -2939,7 +2943,7 @@ map { |f| let x = !$f; return $x } [{ echo a }]                          # [a]: 
 let h = { |f| let x = !$f; return $x }; map $h [{ echo a }]              # refused
 ```
 
-A `!{…}` in a value position is a hoisted bind and captures by the same rule. `_` is a fresh name, not a discard: `let _ = cmd` captures and drops. A redirect takes the output away, so `let saved = to-json 1 > f` binds `()`.
+A `!{…}` in a value position is a hoisted bind and captures by the same rule. `_` is a pattern like any other, not a discard: `let _ = cmd` captures and drops. A redirect takes the output away, so `let saved = to-json 1 > f` binds `()`.
 
 ```text
 susp(M to q. N)        = M to q. susp(N)
@@ -2979,22 +2983,14 @@ A written arm is its body; a named arm is `force f`. `J` is the *join*: the expe
 ------------------------------------------ If
 Γ ⊢c if V M N : J
 
-Γ ⊢v V : Variant(`l1 : A1, ..., `ln : An, ·)    Γ ⊢c Mi : Ai -> J
----------------------------------------------------------------- Case
-Γ ⊢c case V [`li: Mi] : J
+Γ ⊢v V : Variant(`l1 : A1, ..., `ln : An, ρ)    Γ ⊢c Mi : Ai -> J
+(Γ ⊢c N : Variant(`l1 : A1, ..., `ln : An, ρ) -> J)?
+---------------------------------------------------------------- Case     ρ = · without N
+Γ ⊢c case V [`li: Mi (, _: N)?] : J
 
-Γ ⊢v V : Variant(`l1 : A1, ..., `ln : An, r)    Γ ⊢c Mi : Ai -> J
-Γ ⊢c N : Variant(`l1 : A1, ..., `ln : An, r) -> J
----------------------------------------------------------------- Case-rest
-Γ ⊢c case V [`li: Mi, _: N] : J
-
-Γ ⊢v V : U J    Γ ⊢v W : U (Error -> J)
---------------------------------------- Try
-Γ ⊢c try V W : J
-
-Γ ⊢v V0 : List Int    Γ ⊢v V : U J    Γ ⊢v W : U (Int -> J)
------------------------------------------------------------ Exits
-Γ ⊢c exits V0 V W : J
+(Γ ⊢v V0 : List Int)?    Γ ⊢v V : U J    Γ ⊢v W : U (A -> J)
+------------------------------------------------------------ Try      A = Int with V0, else Error
+Γ ⊢c try V0? V W : J
 ```
 
 `case` first equates the scrutinee with `Variant r`, then `r` with the row of the arms' tags at fresh payload types, closed unless there is a `_:`. So a tag the arms miss, and an arm for a tag that a closed scrutinee can't carry, are both refused. With `_:` the arms extend a fresh tail, and `N` takes the whole variant: a miss hands on the scrutinee itself. An open scrutinee row may gain a label it wasn't seen to construct.
@@ -3020,7 +3016,7 @@ A join's refusal blames the later arm against the earlier ones, or, where the ex
 
 ### 19.8 Scopes, guard and workers
 
-The body of each form below is a returner; none takes an argument.
+The body of each form below is a returner, and only `guard`'s takes an argument, what was acquired.
 
 ```text
 Γ ⊢o O : within    Γ ⊢v V : U (F_ε A)            Γ ⊢o O : grant    Γ ⊢v V : U (F_ε A)
@@ -3037,7 +3033,7 @@ The body of each form below is a returner; none takes an argument.
 
 (Γ ⊢v V0 : String)?    Γ ⊢v V : U (F_ε A)        Γ ⊢v V : U (F_ε A)
 ----------------------------------------- Spawn  ------------------- Gather
-Γ ⊢c spawn V0? V : F_ν (Handle_ε A)              Γ ⊢c gather V : F_ε A
+Γ ⊢c spawn V0? V : F_ν (Handle_ε A)   ν fresh    Γ ⊢c gather V : F_ε A
 
 ExitCase A = Variant(`ok : A, `err : Error, `exited : Int, `stopped : Cause, ·)
 Report A   = Record(outcome : Variant(`ok : A, `err : Error, ·), trail : List Observation, ·)
@@ -3064,16 +3060,15 @@ A handler's type depends neither on its name nor on what `Σ` says of it. It is 
 
 ### 19.9 Calls
 
-A bare head has one *class*, decided by `Γ` and `Σ` alone. A handler doesn't change it (§6.3).
+A call whose head is a bound name or a value (§17.2) is the application of `force`, by §19.5, and takes no spread. Every other head is carried by `exec`. A bare one has one *class*, decided by `Σ` alone; a handler doesn't change it (§6.3).
 
 ```text
-class(c) = binding(σ)    Γ or the prelude binds c
-         | row(σ)        c is a builtin value of Σ, of scheme σ
+class(c) = row(σ)        c is a builtin value of Σ, of scheme σ
          | base(g)       Σ declares c as a base command whose arguments pass the gate g
          | external      otherwise, and always for ^c and a path
 ```
 
-A call of a bound name is the application of `force`, by §19.5, and takes no spread. The others are:
+The calls that `exec` carries are:
 
 ```text
 class(c) = base(g)    Γ ⊢a a⃗ : g                   class(h) = external    Γ ⊢a a⃗ : word
@@ -3115,8 +3110,6 @@ The operands are checked before `M`. The same applies to `exec h a⃗ R`, on the
 
 A stage *binds stdin at its root* if, after its binds and sequences, its tail is an `exec` or a `redirect` with a `<` or `<<`. A read redirected deeper inside a stage is allowed. No rule reads two stages at once.
 
-A decoder's result is never `Unit`, so a decoder is never a non-final stage. `!{ return 3 } | cat` is refused, since the stage writes nothing to the pipe; `each { |x| echo $x } $xs | cat` is accepted, since `each` passes on what its body writes. A stage whose type is `A -> C` still waits for an argument and is refused. A producer that writes nothing yields an ordinary end of input, and a consumer that never reads leaves the bytes unread. No returned value goes on a pipe, and no codec is inserted at an edge.
-
 ```text
 ---------------------------- Abbrev      ν fresh
 Γ ⊢c abbrev root s : F_ν String
@@ -3131,12 +3124,16 @@ Both payloads exclude `Unit`, so `ν` is `p`. A module is checked in the empty c
 ### 19.11 Units
 
 ```text
---------- End      Γ ⊢c M : F_ε A    Γ ⊢ P ⇒ Δ          Γ ⊢ let q = M ⇒ Δ1    Γ, Δ1 ⊢ P ⇒ Δ2
-Γ ⊢ · ⇒ ·          -------------------------- Run        ------------------------------------- Define
-                   Γ ⊢ M ; P ⇒ Δ                          Γ ⊢ let q = M ; P ⇒ Δ1, Δ2
+--------- End      Γ ⊢c M : F_ε A    Γ ⊢ P ⇒ Δ
+Γ ⊢ · ⇒ ·          -------------------------- Run
+                   Γ ⊢ M ; P ⇒ Δ
+
+Γ ⊢c M : C    bind(C) = (A, action)    ⊢p q : A ⇒ Δ1    σx = Gen(Δ1(x))    Γ, {x : σx} ⊢ P ⇒ Δ2
+------------------------------------------------------------------------------------------------ Define
+Γ ⊢ let q = M ; P ⇒ {x : σx}, Δ2
 ```
 
-`Γ ⊢ let q = M ⇒ Δ` is what `Let` says of its pattern. A phrase's result is never captured. A session's unit starts from the schemes that earlier units stored.
+`Define` binds as `Let` does, and so its phrase runs `action(M)`. The result of a `Run` phrase is never captured. A session's unit starts from the schemes that earlier units stored.
 
 A unit is checked in one pass, and then finished:
 
@@ -3157,8 +3154,8 @@ X    ::= error e | exit z | stop k
 o    ::= v | X
 
 κ ::= • | φ :: κ
-φ ::= □ · v | to q. N, γ | seq N, γ | try u | exits z⃗ u | acquire u2 u3 sc | guard u3 v | cleanup o sc
-    | cap snk | redir ts io | unmask hs | within S0 | grant | audit tr | gather G G'
+φ ::= □ · v | to q. N, γ | seq N, γ | try v? u | acquire u2 u3 sc | guard u3 v | cleanup o sc
+    | cap snk | redir ts io | restore S0 | audit tr | gather G ω
 ```
 
 A configuration is `⟨M, γ | κ ; S⟩`, a computation closed by its environment, over a stack, or `⟨κ ; S⟩ ⊳ o`, an outcome on its way down. A rule of the second kind is called a *return* if `o` is a value and a *break* if it is `X`. The shell state `S` has:
@@ -3171,7 +3168,7 @@ A configuration is `⟨M, γ | κ ; S⟩`, a computation closed by its environme
 | `in`, `out`, `err` | where the streams go |
 | `trail` | a list of observations, or `off` |
 | `scope` | where a stop is looked for |
-| `group` | who owns a worker born here: a gather, a worker, or the session |
+| `group` | who owns a worker born here: a gather or the session |
 
 Each thread has its own `S`. Files and processes are the world's, which all threads share, and stand in no rule. Only `Thunk` carries an environment, restricted to what its computation mentions; lists, maps and variants hold evaluated values. Records and maps are one carrier. `Builtin(c)` is a native entry and carries no arguments. `⟦V⟧γ` is the value of a term: a literal denotes itself, a variable is looked up in `γ` and then in `Σ`, `thunk M` is `Thunk(M, γ)`, and a collection evaluates its parts.
 
@@ -3179,13 +3176,14 @@ Evaluation starts from a checked unit. No frame checks a returned value against 
 
 A stop also names the scope it struck, or none if the run's own output lost its reader; the rules leave that out, and only `verdict` reads it (§20.8).
 
-`⟨v | κ ; S⟩` abbreviates `⟨force x, {x ↦ v} | κ ; S⟩`: it runs the block `v`. `S[out ↦ …]` is `S` with that component replaced, and `⟦R⟧γ`, `⟦O⟧γ` have the values of the terms in `R` and `O`.
+`⟨v | κ ; S⟩` abbreviates `⟨force x, {x ↦ v} | κ ; S⟩`: it runs the block `v`. `S[out ↦ …]` is `S` with that component replaced, `S[io]` and `S[S0]` are `S` with the saved streams or components put back, and `⟦R⟧γ`, `⟦O⟧γ` have the values of the terms in `R` and `O`.
 
 ### 20.2 Rules for all computations
 
 ```text
 ⟨M, γ | κ ; S⟩ ⟶ ⟨κ ; S⟩ ⊳ stop k            if M is no lambda, and k is the strongest cause that strikes S.scope   (Poll)
 ⟨φ :: κ ; S⟩ ⊳ X ⟶ ⟨κ ; S⟩ ⊳ X             φ one of  □ · v,  to q. N, γ,  seq N, γ                           (Pass)
+⟨(restore S0) :: κ ; S⟩ ⊳ o ⟶ ⟨κ ; S[S0]⟩ ⊳ o                                                  (Restore)
 ⟨• ; S⟩ ⊳ o                                 final
 ```
 
@@ -3226,7 +3224,7 @@ The stack is bounded, by 100 000 frames unless the run says otherwise (§21.2): 
 ⟨abbrev root s, γ | κ ; S⟩ ⟶ ⟨κ ; S⟩ ⊳ String(place(root, S.env)/s)   error e if there is no such place   (Abbrev)
 ```
 
-`κ ⊢ v⃗ ⇒ κ'` holds if `κ` is `□ · v1`, …, `□ · vn`, each under any number of `try` and `exits` frames, which are dropped, and then `κ'`. So a `try` around a function catches nothing that happens after the function has taken its arguments. No other frame can lie there. A `lambda` with no argument frame, and a value on an `□ · v` frame, are unreachable on checked core and break with an error.
+`κ ⊢ v⃗ ⇒ κ'` holds if `κ` is `□ · v1`, …, `□ · vn`, each under any number of `try` frames, which are dropped, and then `κ'`. So a `try` around a function catches nothing that happens after the function has taken its arguments. No other frame can lie there. A `lambda` with no argument frame, and a value on an `□ · v` frame, are unreachable on checked core and break with an error.
 
 ```text
 match(_, v) = {}
@@ -3258,24 +3256,24 @@ match([l1: q1, ..., ln: qn], Map({..., li ↦ vi, ...})) = match(q1, v1), ..., m
 
 ### 20.4 Calls
 
-`resolve(h, γ, S)` is the first of these that holds, for `h` a bare `c`:
+`resolve(h, S)` is the first of these that holds, for `h` a bare `c`:
 
-1. `bound v`: `γ`, or else `Σ`, binds `c` to `v`.
+1. `row c`: `c` is a builtin value of `Σ`.
 2. `arm v u⃗ hs`: a frame of `S.handlers` handles `c`: the innermost with an arm named `c`, or, if `c` is no base command, with a catch-all. `v` is the arm, `hs` the frames outside that one, and `u⃗` what the arm takes besides the argument list: nothing, or `String(c)` for a catch-all.
 3. `base c`: `c` is a base command of `Σ`.
 4. `program c`.
 
-A `^c` or a path resolves to `program`. In the rules `v⃗ = ⟦a⃗⟧γ`, with the elements of a spread list in its place, and `text(v⃗)` is their texts. A *word* is a value that the gate `word` admits (§19.9), whose text has no NUL. A base command *admits* `v⃗` if every `vi` is a word, where its gate is `word`, and if no `vi` is `()`, where it is `word?`. The redirect operands are evaluated to text before the head is resolved.
+A `^c` or a path resolves to `program`, and a path headed by `~` or `xdg:NAME` is expanded as by (Abbrev). In the rules `v⃗ = ⟦a⃗⟧γ`, with the elements of a spread list in its place, and `text(v⃗)` is their texts. A *word* is a value that the gate `word` admits (§19.9), whose text has no NUL. A base command *admits* `v⃗` if every `vi` is a word, where its gate is `word`, and if no `vi` is `()`, where it is `word?`. The redirect operands are evaluated to text before the head is resolved.
 
 ```text
-⟨exec h a⃗ R, γ | κ ; S⟩ ⟶ ⟨v | (□ · v1) :: ... :: (□ · vn) :: κ' ; S'⟩                              (Call-bound)
-     if resolve = bound v, v no boundary, open(⟦R⟧γ, κ, S) = κ' ; S'
+⟨exec h a⃗ R, γ | κ ; S⟩ ⟶ ⟨Builtin(c) | (□ · v1) :: ... :: (□ · vn) :: κ' ; S'⟩                     (Call-row)
+     if resolve = row c, c no boundary, open(⟦R⟧γ, κ, S) = κ' ; S'
 
 ⟨exec h a⃗ R, γ | κ ; S⟩ ⟶ ⟨κ' ; S''⟩ ⊳ o                                                         (Call-boundary)
-     if resolve = bound Builtin(c), c a boundary, open(⟦R⟧γ, κ, S) = κ' ; S', run(c, v⃗, S') = o ; S'',
+     if resolve = row c, c a boundary, open(⟦R⟧γ, κ, S) = κ' ; S', run(c, v⃗, S') = o ; S'',
         where a value is admitted at the type sealed on this call (§18.7), and o is an error if it doesn't fit
 
-⟨exec h a⃗ R, γ | κ ; S⟩ ⟶ ⟨v | (□ · u⃗) :: (□ · List(text(v⃗))) :: (unmask S.handlers) :: κ' ; S'[handlers ↦ hs]⟩   (Arm)
+⟨exec h a⃗ R, γ | κ ; S⟩ ⟶ ⟨v | (□ · u⃗) :: (□ · List(text(v⃗))) :: (restore [handlers ↦ S.handlers]) :: κ' ; S'[handlers ↦ hs]⟩   (Arm)
      if resolve = arm v u⃗ hs, c is a base command that admits v⃗, or no base command and every vi is a word,
         open(⟦R⟧γ, κ, S) = κ' ; S'
 
@@ -3284,8 +3282,6 @@ A `^c` or a path resolves to `program`. In the rules `v⃗ = ⟦a⃗⟧γ`, with
 
 ⟨exec h a⃗ R, γ | κ ; S⟩ ⟶ ⟨κ' ; S''⟩ ⊳ o                                                         (Base)
      if resolve = base c, c admits v⃗, open(⟦R⟧γ, κ, S) = κ' ; S', run(c, v⃗, S') = o ; S''
-
-⟨(unmask hs) :: κ ; S⟩ ⊳ o ⟶ ⟨κ ; S[handlers ↦ hs]⟩ ⊳ o                                            (Unmask)
 ```
 
 A program call is one step: no frame of it lies on the stack.
@@ -3327,17 +3323,15 @@ With a trail open, a program that the grant didn't refuse is recorded with its e
 ### 20.6 Failure and release
 
 ```text
-⟨try V W, γ | κ ; S⟩ ⟶ ⟨⟦V⟧γ | (try ⟦W⟧γ) :: κ ; S⟩                                              (Try)
-⟨(try u) :: κ ; S⟩ ⊳ error e ⟶ ⟨u | (□ · e) :: κ ; S⟩                                            (Catch)
-⟨(try u) :: κ ; S⟩ ⊳ o ⟶ ⟨κ ; S⟩ ⊳ o                              o any other                     (Try-pass)
-
-⟨exits V0 V W, γ | κ ; S⟩ ⟶ ⟨⟦V⟧γ | (exits z⃗ ⟦W⟧γ) :: κ ; S⟩      ⟦V0⟧γ = List(Int(z1), ..., Int(zn)), each 1 to 255  (Exits)
-⟨exits V0 V W, γ | κ ; S⟩ ⟶ ⟨κ ; S⟩ ⊳ error e                      some zi is not                   (Exits-refuse)
-⟨(exits z⃗ u) :: κ ; S⟩ ⊳ error e ⟶ ⟨u | (□ · Int(status(e))) :: κ ; S⟩     status(e) in z⃗        (Exits-catch)
-⟨(exits z⃗ u) :: κ ; S⟩ ⊳ o ⟶ ⟨κ ; S⟩ ⊳ o                          o any other                      (Exits-pass)
+⟨try V0? V W, γ | κ ; S⟩ ⟶ ⟨⟦V⟧γ | (try v? ⟦W⟧γ) :: κ ; S⟩                                       (Try)
+     where v = ⟦V0⟧γ if there is a V0, a list of Int each from 1 to 255
+⟨try V0 V W, γ | κ ; S⟩ ⟶ ⟨κ ; S⟩ ⊳ error e             ⟦V0⟧γ holds another Int                  (Try-refuse)
+⟨(try v? u) :: κ ; S⟩ ⊳ error e ⟶ ⟨u | (□ · u') :: κ ; S⟩                                           (Catch)
+     where u' = e with no v, and u' = Int(status(e)) if v holds it
+⟨(try v? u) :: κ ; S⟩ ⊳ o ⟶ ⟨κ ; S⟩ ⊳ o                (Catch) does not apply                    (Try-pass)
 ```
 
-The handler runs over `κ`, so its own failure isn't caught by its `try`. Standard output and error stay live in a `try`; neither captures. `e` in the handler is the error record. A handler is applied to `e` by the same rules as any block.
+The handler runs over `κ`, so its own failure isn't caught by its `try`. Standard output and error stay live in a `try`; neither captures. A handler is applied to `u'` by the same rules as any block; with no `v`, `u'` is the error record, and with an empty `v` nothing is caught.
 
 `shield(sc)` is the scope `sc`, which a stop strikes only when the cleanup grace has passed since it landed, and an abort of the root at once (§7.6).
 
@@ -3359,22 +3353,20 @@ No poll comes between an acquisition and the installation of its release. A stop
 ### 20.7 Scopes
 
 ```text
-⟨within O V, γ | κ ; S⟩ ⟶ ⟨⟦V⟧γ | (within S0) :: κ ; S'⟩                                         (Within)
+⟨within O V, γ | κ ; S⟩ ⟶ ⟨⟦V⟧γ | (restore S0) :: κ ; S'⟩                                        (Within)
      S' is S with env overlaid by ⟦O⟧γ's, dir the directory that its dir names under S, and its handlers as a new innermost
      frame;  S0 keeps what S had of the components that O writes, and no others
 ⟨within O V, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ error e       O's dir is empty, no directory, or refused, which S' notes;
                                                    or O's env sets PWD or OLDPWD
-⟨(within S0) :: κ ; S⟩ ⊳ o ⟶ ⟨κ ; S[S0]⟩ ⊳ o                                                     (Leave)
 
-⟨grant O V, γ | κ ; S⟩ ⟶ ⟨⟦V⟧γ | grant :: κ ; S[grants ↦ layer(⟦O⟧γ, S) :: S.grants]⟩             (Grant)
+⟨grant O V, γ | κ ; S⟩ ⟶ ⟨⟦V⟧γ | (restore [grants ↦ S.grants]) :: κ ; S[grants ↦ layer(⟦O⟧γ, S) :: S.grants]⟩   (Grant)
 ⟨grant O V, γ | κ ; S⟩ ⟶ ⟨κ ; S⟩ ⊳ error e          O names what §12 refuses
-⟨grant :: κ ; S⟩ ⊳ o ⟶ ⟨κ ; S'⟩ ⊳ o                 S' is S without the layer that this frame pushed      (Ungrant)
 
 ⟨audit V, γ | κ ; S⟩ ⟶ ⟨⟦V⟧γ | (audit S.trail) :: κ ; S[trail ↦ []]⟩                               (Audit)
-⟨(audit tr) :: κ ; S⟩ ⊳ v ⟶ ⟨κ ; S'⟩ ⊳ Map({outcome ↦ Variant(`ok, v), trail ↦ S.trail})          (Report)
-⟨(audit tr) :: κ ; S⟩ ⊳ error e ⟶ ⟨κ ; S'⟩ ⊳ Map({outcome ↦ Variant(`err, e), trail ↦ S.trail})   (Report-error)
+⟨(audit tr) :: κ ; S⟩ ⊳ o ⟶ ⟨κ ; S'⟩ ⊳ Map({outcome ↦ u, trail ↦ S.trail})                        (Report)
 ⟨(audit tr) :: κ ; S⟩ ⊳ X ⟶ ⟨κ ; S'⟩ ⊳ X                          X an exit or a stop
-     where S' = S[trail ↦ tr ++ S.trail], and off ++ tr' = off
+     where S' = S[trail ↦ tr ++ S.trail], and off ++ tr' = off; in (Report), o = v and u = Variant(`ok, v),
+     or o = error e and u = Variant(`err, e)
 ```
 
 `layer(⟦O⟧γ, S)` reads the places of the options under `S`. An exit or a stop through `audit` builds no report; the observations stay in the outer trail.
@@ -3385,12 +3377,12 @@ A gather `G` keeps its children in the order of their birth; each has a scope of
 
 ```text
 ⟨gather V, γ | κ ; S⟩ ⟶ ⟨⟦V⟧γ | (gather G S.group) :: κ ; S[group ↦ G]⟩     G new and empty       (Gather)
-⟨(gather G G') :: κ ; S⟩ ⊳ v ⟶ ⟨κ ; S'⟩ ⊳ v          every child not yet claimed ends in a value   (Join)
-⟨(gather G G') :: κ ; S⟩ ⊳ v ⟶ ⟨κ ; S'⟩ ⊳ X          the first that doesn't ends in X; the rest are stopped   (Join-break)
-⟨(gather G G') :: κ ; S⟩ ⊳ X ⟶ ⟨κ ; S'⟩ ⊳ X          every child not yet claimed is stopped        (Halt)
+⟨(gather G ω) :: κ ; S⟩ ⊳ v ⟶ ⟨κ ; S'⟩ ⊳ v          every child not yet claimed ends in a value   (Join)
+⟨(gather G ω) :: κ ; S⟩ ⊳ v ⟶ ⟨κ ; S'⟩ ⊳ X          the first that doesn't ends in X; the rest are stopped   (Join-break)
+⟨(gather G ω) :: κ ; S⟩ ⊳ X ⟶ ⟨κ ; S'⟩ ⊳ X          every child not yet claimed is stopped        (Halt)
 ```
 
-In all three, `G` closes first, so no later birth joins it; last, ral waits up to one grace for the stopped to end. `S'` is `S[group ↦ G']` with the children's trails added. To join a child is to wait for it, polling, to claim it, and to replay what it wrote to the current streams; so the one that broke is replayed, and one that is stopped is not, even if it had ended well. A replay that can't be written is a break as well.
+In all three, `G` closes first, so no later birth joins it; last, ral waits up to one grace for the stopped to end. `S'` is `S[group ↦ ω]` with the children's trails added. To join a child is to wait for it, polling, to claim it, and to replay what it wrote to the current streams; so the one that broke is replayed, and one that is stopped is not, even if it had ended well. A replay that can't be written is a break as well.
 
 ```text
 ⟨spawn V0? V, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ Handle(t)                                                  (Spawn)
@@ -3432,7 +3424,7 @@ A session's configuration is `⟨P, γ ; S ; v⟩`, `v` the last phrase's value.
 ```text
 ⟨let q = M ; P, γ ; S ; u⟩ ⟶ ⟨P, γ, match(q, v) ; S' ; ()⟩     if ⟨M, γ | • ; S⟩ ends as ⟨• ; S'⟩ ⊳ v
 ⟨M ; P, γ ; S ; u⟩ ⟶ ⟨P, γ ; S' ; v⟩                           if ⟨M, γ | • ; S⟩ ends as ⟨• ; S'⟩ ⊳ v
-⟨P, γ ; S ; u⟩ ends in X, with γ and S as they are then           if its first phrase does, or its pattern doesn't match
+⟨P, γ ; S ; u⟩ ends in X, with γ and S as they are then           if its first phrase does, or if X is the error of a pattern that doesn't match
 ⟨·, γ ; S ; u⟩ ends in u
 
 ⟨use P, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ Map({x ↦ γ'(x) | x public in P})   if ⟨P, {} ; S ; ()⟩ ends with γ' and S'   (Use)
