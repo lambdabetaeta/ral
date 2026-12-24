@@ -226,7 +226,7 @@ builtin_registry! {
         diagnostic: BuiltinDiagnostic::Decoder,
         call: |args, _mooring, shell| codecs::builtin_from_line(args, shell), },
     FromLines { names: ["from-lines"], ty: scheme::from_lines,
-        doc: "from-lines  — decode the channel to a list of lines, lossy on invalid UTF-8: a line ends at `\\n` or `\\r\\n`, the last need not end, and a lone `\\r` is text.",
+        doc: "from-lines  — decode the channel to a list of UTF-8 lines: a line ends at `\\n` or `\\r\\n`, the last need not end, and a lone `\\r` is text.",
         diagnostic: BuiltinDiagnostic::Decoder,
         call: |args, _mooring, shell| codecs::builtin_from_lines(args, shell), },
     BytesToString { names: ["bytes-to-string"], ty: scheme::bytes_to_string,

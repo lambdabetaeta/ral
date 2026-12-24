@@ -207,7 +207,7 @@ Codecs bridge bytes to values: `from-line` takes `Bytes` to a `String` without i
     let first   = head -n1 notes.txt
     let commits = git log --oneline | from-lines
 
-Most decoders have an encoder, `to-…`, that takes values back to bytes (not `from-json-at` or `from-words`). Text decoders require valid UTF-8, except `from-lines`, which replaces invalid sequences with `�`. Use `from-bytes` to preserve arbitrary bytes.
+Most decoders have an encoder, `to-…`, that takes values back to bytes (not `from-json-at` or `from-words`). Text decoders require valid UTF-8. Use `from-bytes` to preserve arbitrary bytes, and `str !{cmd | from-bytes}` to read output that may not be text, each invalid sequence becoming `�`.
 
 Decoders read from the byte channel. To decode bytes already stored in a value, use `bytes-to-string $r[stdout]`.
 

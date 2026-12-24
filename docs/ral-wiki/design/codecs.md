@@ -35,9 +35,9 @@
 - *Writers* — `to-line`, `to-lines`, `to-jsonl`, `echo` — emit `\n` only. Reading accepts both endings; ral's own output has one spelling.
 - `from-lines ∘ to-lines` is the identity on lists whose elements contain no `\n` and do not end in `\r`.
 
-## Strict values, lossy lines
+## Strict UTF-8
 
-- The structured decoders and a captured external command are **strict**: invalid UTF-8 is an error that points at `from-bytes`, because a `String` or JSON value computed with must not carry a replacement character.
-- `from-lines` alone is **lossy and so total**: scanning lines tolerates a `�`, while constructing a scalar `String` does not.
+- Every text decoder and a captured external command refuse invalid UTF-8 with an error that points at `from-bytes`, because a `String` or JSON value computed with must not carry a replacement character. The line readers name the line.
+- Losing bytes is asked for by name: `str` of a `Bytes` value.
 
 See also [[design/types|types]], [[design/cbpv|cbpv]], [[map/core/builtins|builtins]], [[map/core/process|process]]. Formal rules: `docs/SPEC.md` §7, §14.

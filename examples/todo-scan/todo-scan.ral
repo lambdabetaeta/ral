@@ -10,6 +10,6 @@ let [root] = args
 let files = filter { |p| return !{is-file $p} } !{glob "$root/**/*"}
 
 for $files { |f|
-    let hits = filter { |e| return !{re-match 'TODO|FIXME' $e[item]} } !{enumerate !{from-lines < $f}}
+    let hits = filter { |e| return !{re-match 'TODO|FIXME' $e[item]} } !{enumerate !{lines !{str !{from-bytes < $f}}}}
     for $hits { |e| echo "$f:$[$e[index] + 1]: $e[item]" }
 }

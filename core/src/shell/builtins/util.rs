@@ -3,11 +3,11 @@
 use crate::error::Error;
 use crate::fact::{
     IoOperation, IoSubject, Projection, Reason, RegexCause, RegexFailure, StandardStream,
-    StateFailure,
+    StateFailure, Utf8Subject,
 };
 use crate::io::Source;
 use crate::process::Cancellation;
-use crate::shell::runtime::{Break, Settled, Shell, Value};
+use crate::shell::runtime::{Break, Settled, Shell, Value, decode_utf8_strict};
 
 /// Decode a list of byte values, one `Int` per byte.
 pub(crate) fn as_byte_list(val: &Value, ctx: &str) -> Settled<Vec<u8>> {
@@ -56,13 +56,15 @@ pub(crate) fn read_failure(error: std::io::Error, subject: IoSubject, name: &str
     }
 }
 
-/// Read raw lines, removing terminators with [`crate::io::without_terminator`].
-/// The final line need not be terminated.
+/// Read lines, removing terminators with [`crate::io::without_terminator`].
+/// The final line need not be terminated.  A line must be UTF-8, and no
+/// sequence spans a line feed.
 pub(crate) fn read_lines<R: std::io::BufRead>(
     name: &'static str,
     mut reader: R,
-) -> impl Iterator<Item = Settled<Vec<u8>>> {
+) -> impl Iterator<Item = Settled<String>> {
     let mut done = false;
+    let mut number = 0usize;
     std::iter::from_fn(move || {
         if done {
             return None;
@@ -74,8 +76,10 @@ pub(crate) fn read_lines<R: std::io::BufRead>(
                 None
             }
             Ok(_) => {
+                number += 1;
                 line.truncate(crate::io::without_terminator(&line).len());
-                Some(Ok(line))
+                let subject = Utf8Subject::Line(number.into());
+                Some(decode_utf8_strict(line, name, subject))
             }
             Err(e) => {
                 done = true;
@@ -90,26 +94,21 @@ pub(crate) fn read_lines<R: std::io::BufRead>(
 ///
 /// # Errors
 /// Returns `Err` if stdin cannot be resolved; each item, if its read fails or
-/// is stopped.
+/// is stopped, or the line is not UTF-8.
 pub(crate) fn stdin_lines(
     name: &'static str,
     shell: &Shell,
-) -> Settled<impl Iterator<Item = Settled<Vec<u8>>> + use<>> {
+) -> Settled<impl Iterator<Item = Settled<String>> + use<>> {
     Ok(read_lines(name, stdin_reader(name, shell)?))
 }
 
-/// [`read_lines`]' lines as a list of Strings, each decoded lossily so a line
-/// survives invalid bytes. UTF-8 sequences cannot span a line feed.
+/// [`read_lines`]' lines as a list of Strings.
 ///
 /// # Errors
-/// The first failed read.
-pub(crate) fn lossy_line_list(lines: impl Iterator<Item = Settled<Vec<u8>>>) -> Settled<Value> {
+/// The first line that fails.
+pub(crate) fn line_list(lines: impl Iterator<Item = Settled<String>>) -> Settled<Value> {
     let lines = lines
-        .map(|line| {
-            let line = String::from_utf8(line?)
-                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-            Ok(Value::string(line))
-        })
+        .map(|line| line.map(Value::string))
         .collect::<Settled<Vec<_>>>()?;
     Ok(Value::list(lines))
 }

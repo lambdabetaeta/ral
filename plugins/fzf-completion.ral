@@ -42,7 +42,7 @@ let _list = { |args items render word| _complete --reverse `items $items [...$ar
 
 ## ssh's configs, known_hosts and /etc/hosts, sorted and unique: __fzf_list_hosts.
 let _hosts = {
-    let read = { |f| from-lines < $f ? [] }
+    let read = { |f| lines !{str !{from-bytes < $f}} ? [] }
     let host = '(?i)^\s*host(name)?\s*[\s=]'
     keys !{fold { |m h| [...$m, $h: ()] } [:] [
         ...!{flat-map { |l| filter { |w| $[not !{re-match '[*?%]' $w}] } !{words !{re-replace-all '#.*' '' !{re-replace-all $host '' $l}}} } !{filter { |l| re-match $host $l } !{flat-map $read [~/.ssh/config, ...!{glob ~/.ssh/config.d/* ? []}, /etc/ssh/ssh_config]}}},

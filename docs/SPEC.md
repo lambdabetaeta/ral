@@ -1813,7 +1813,7 @@ Codecs make every conversion between values and bytes visible in the source. A d
 | `from-bytes` | `Bytes` | Preserves every byte. |
 | `from-string` | `String` | Requires valid UTF-8. |
 | `from-line` | `String` | Requires valid UTF-8 and removes one final `LF` or `CRLF`. |
-| `from-lines` | `[String]` | Splits by the line rule below and replaces invalid UTF-8 in each line with the replacement character. |
+| `from-lines` | `[String]` | Splits by the line rule below and requires valid UTF-8; the error names the line. |
 | `from-json` | a ral value, checked | Requires valid UTF-8 and JSON. JSON `null` becomes `Unit`, and a number's spelling decides its kind: without `.`, `e` or `E` it is an `Int`, otherwise a `Float`, so `1` is an `Int` and `1.0` and `1e0` are `Float`s. Nesting has no limit; an integer outside 64 bits, or a number beyond a 64-bit float's range, is an error naming it. |
 | `from-jsonl` | a list of ral values, checked | Splits by the line rule below and decodes each line as `from-json` does. A blank line, holding only spaces, tabs, and carriage returns, holds no value. A line that is not JSON is an error that names it; a value of the wrong type is named by its position in the list, as `/1`. |
 | `from-json-at tokens` | a ral value, checked | Parses the whole document, then decodes, as `from-json` does, only the value at the RFC 6901 reference tokens `tokens`, a list of `String`: an object member by exact key, an array element by canonical decimal. A token that does not resolve is an error naming the pointer prefix and the object's keys or the array's length. |

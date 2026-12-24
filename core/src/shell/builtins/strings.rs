@@ -9,7 +9,7 @@ use crate::shell::runtime::{Settled, Value, View};
 use crate::ty::Kind;
 use std::borrow::Cow;
 
-use super::util::{lossy_line_list, read_lines, regex_failure};
+use super::util::{line_list, read_lines, regex_failure};
 
 /// `args[at]`, a count or a position.
 pub(super) fn as_index(args: &[Value], operation: &str, at: usize) -> Settled<usize> {
@@ -53,7 +53,7 @@ pub(super) fn builtin_slice(args: &[Value]) -> Settled<Value> {
 /// Split a string using the `from-lines` line-ending rules.
 pub(super) fn builtin_lines(args: &[Value]) -> Settled<Value> {
     let s = args[0].as_str("lines")?;
-    lossy_line_list(read_lines("lines", s.as_bytes()))
+    line_list(read_lines("lines", s.as_bytes()))
 }
 
 /// Uses Unicode scalar values, matching `slice`'s indexing unit.

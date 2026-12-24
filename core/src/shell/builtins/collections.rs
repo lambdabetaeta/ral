@@ -1,7 +1,7 @@
 //! List primitives and the buffered stdin fold. List combinators live in the prelude.
 
 use crate::error::Error;
-use crate::fact::{InvalidCause, Utf8Subject};
+use crate::fact::InvalidCause;
 use crate::shell::evaluator::{apply, expr};
 use crate::shell::runtime::{Break, Mooring, Settled, Shell, Value};
 
@@ -73,8 +73,7 @@ pub(super) fn builtin_fold_lines(
     let func = &args[0];
     let mut acc = args[1].clone();
     for line in super::util::stdin_lines("fold-lines", shell)? {
-        let line =
-            crate::shell::runtime::decode_utf8_strict(line?, "fold-lines", Utf8Subject::Input)?;
+        let line = line?;
         // A buffered line yields without an I/O wait; poll before allocating or applying.
         shell.poll()?;
         acc = apply(func, vec![acc, Value::string(line)], mooring, shell)?;

@@ -15,7 +15,7 @@ use crate::data::json::{self, JsonDocument, JsonRef, user};
 use crate::ty::Site;
 use serde_json::ser::CompactFormatter;
 
-use super::util::{as_byte_list, lossy_line_list, read_failure};
+use super::util::{as_byte_list, line_list, read_failure};
 
 fn read_stdin_bytes(name: &str, shell: &Shell) -> Settled<Vec<u8>> {
     use std::io::Read;
@@ -46,7 +46,7 @@ pub(super) fn builtin_from_line(_args: &[Value], shell: &Shell) -> Settled<Value
 }
 
 pub(super) fn builtin_from_lines(_args: &[Value], shell: &Shell) -> Settled<Value> {
-    lossy_line_list(super::util::stdin_lines("from-lines", shell)?)
+    line_list(super::util::stdin_lines("from-lines", shell)?)
 }
 
 pub(super) fn builtin_bytes_to_string(args: &[Value]) -> Settled<Value> {
@@ -158,7 +158,7 @@ pub(crate) fn builtin_from_jsonl(
     for (index, line) in super::util::stdin_lines("from-jsonl", shell)?.enumerate() {
         let line = line?;
         // JSON's whitespace, less the LF no line holds.
-        if line.iter().all(|b| matches!(b, b' ' | b'\t' | b'\r')) {
+        if line.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\r')) {
             continue;
         }
         let n = index + 1;
@@ -171,8 +171,8 @@ pub(crate) fn builtin_from_jsonl(
                 },
             )
         };
-        let document =
-            JsonDocument::parse(&line).map_err(|error| failure(JsonValueFailure::Syntax(error)))?;
+        let document = JsonDocument::parse(line.as_bytes())
+            .map_err(|error| failure(JsonValueFailure::Syntax(error)))?;
         let value = user::read(document.root())
             .map_err(|error| failure(JsonValueFailure::Number(error)))?;
         records.push(Value::from(value));

@@ -2,8 +2,8 @@ from-string 1
 from-json 1
 fold-lines 1
 decode true
-a�b
-c
+from-lines true
+from-jsonl true
 from-jsonl true
 from-json true
 from-json true

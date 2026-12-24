@@ -270,6 +270,8 @@ pub enum GrantFailure {
 pub enum Utf8Subject {
     #[error("input is not valid UTF-8")]
     Input,
+    #[error("input line {0} is not valid UTF-8")]
+    Line(Count),
     #[error("captured output is not valid UTF-8 text")]
     CapturedOutput,
     #[error("'{0}' is not valid UTF-8")]
@@ -962,13 +964,12 @@ impl InvalidFailure {
                 Utf8Subject::CapturedOutput => {
                     Some("to keep it as bytes, pipe it: `… | from-bytes`".into())
                 }
-                Utf8Subject::Input if self.operation == "fold-lines" => {
-                    Some("from-lines decodes lossily".into())
-                }
                 Utf8Subject::Input if self.operation == "bytes-to-string" => {
                     Some("`str $bytes` replaces invalid UTF-8 with \u{fffd}".into())
                 }
-                Utf8Subject::Input => Some("use from-bytes to keep raw bytes".into()),
+                Utf8Subject::Input | Utf8Subject::Line(_) => {
+                    Some("use from-bytes to keep raw bytes".into())
+                }
                 Utf8Subject::Path(_) => None,
             },
             (_, [], InvalidCause::Codec(CodecFailure::MatchCount { kind, matches, .. })) => {
@@ -1221,6 +1222,10 @@ mod tests {
             (
                 Utf8Subject::Input,
                 &["use from-bytes to keep raw bytes"][..],
+            ),
+            (
+                Utf8Subject::Line(2u64.into()),
+                &["use from-bytes to keep raw bytes"],
             ),
             (
                 Utf8Subject::CapturedOutput,
