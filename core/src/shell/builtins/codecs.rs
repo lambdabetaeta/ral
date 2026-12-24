@@ -356,12 +356,6 @@ pub(super) fn builtin_echo(
     _mooring: &crate::shell::runtime::Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
-    if let Some(index) = args.iter().position(|arg| matches!(arg.view(), View::Unit)) {
-        return Err(Error::new(Reason::Invalid(Box::new(
-            InvalidFailure::new("echo".into(), InvalidCause::EchoUnit).index(index.into()),
-        )))
-        .into());
-    }
     let mut s = Value::render_argv(args).join(" ");
     s.push('\n');
     write_encoded(s.as_bytes(), shell)
@@ -507,17 +501,6 @@ mod tests {
             CsvReadFailure::Utf8 { field, valid_up_to, position: Some(_) }
                 if field == 0usize.into() && valid_up_to == 0usize.into()
         ));
-    }
-
-    #[test]
-    fn echo_refuses_a_unit() {
-        let args = [Value::string("x"), Value::UNIT];
-        let refused = failure(builtin_echo(&args, &Mooring::adrift(), &mut input(b"")));
-        assert_eq!(refused.to_string(), "echo: element 1: cannot print Unit");
-        assert_eq!(
-            refused.advice(),
-            [crate::ty::RefusedArg::Unit.remedy("echo")]
-        );
     }
 
     #[test]

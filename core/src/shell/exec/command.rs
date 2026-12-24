@@ -22,6 +22,7 @@ use crate::shell::runtime::{
 use crate::source::Span;
 use crate::syntax::Redirects;
 use crate::ty::RefusedArg;
+use crate::typecheck::builtins::{Convention, Decl, Takes};
 use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::io::ErrorKind;
@@ -515,6 +516,22 @@ impl Command<Call<'_>> {
             },
         })
     }
+}
+
+/// What a base command admits, by its row, handled or not. Judged before the
+/// call's redirects open.
+pub(crate) fn check_base_argv(base: &Decl, args: &[Value]) -> Result<(), Error> {
+    let cmd = &*base.name;
+    if matches!(base.convention, Convention::Argv(Takes::Words)) {
+        return check_argv(cmd, args).map(drop);
+    }
+    let Some(index) = args.iter().position(|arg| matches!(arg.view(), View::Unit)) else {
+        return Ok(());
+    };
+    Err(Error::new(Reason::Invalid(Box::new(
+        crate::fact::InvalidFailure::new(cmd.into(), crate::fact::InvalidCause::EchoUnit)
+            .index(index.into()),
+    ))))
 }
 
 /// Validate and convert argv, including shapes not known to the type checker.

@@ -21,7 +21,7 @@ use crate::shell::concurrency::{
     Birth, WorkerGroupGuard, WorkerGroupOwner, WorkerParent, exit_worker_group, legible_title,
     spawn_child,
 };
-use crate::shell::exec::command::check_argv;
+use crate::shell::exec::command::{check_argv, check_base_argv};
 use crate::shell::exec::pipeline;
 use crate::shell::exec::redirect::RedirectState;
 use crate::shell::exec::resolve::Resolution;
@@ -877,8 +877,9 @@ impl<'m> Stack<'m> {
             }
             Resolution::Handler(HandlerLookup::Frame(entry, depth)) => {
                 // A stand-in takes what the command it stands for takes.
-                if shell.dynamic_env.handlers.base(&entry.name).is_none() {
-                    check_argv(&entry.name, &argv)?;
+                match shell.dynamic_env.handlers.base(&entry.name) {
+                    Some(base) => check_base_argv(&base.decl, &argv)?,
+                    None => drop(check_argv(&entry.name, &argv)?),
                 }
                 self.push_redirect(&redirs, span, shell)?;
                 let slot = self.reserve(shell)?;
@@ -888,6 +889,7 @@ impl<'m> Stack<'m> {
                 ControlFlow::Continue((target(&entry.thunk)?, args))
             }
             Resolution::Handler(HandlerLookup::ArgvBuiltin(entry)) => {
+                check_base_argv(&entry.decl, &argv)?;
                 self.push_redirect(&redirs, span, shell)?;
                 // Argv builtins receive the original values.
                 ControlFlow::Break(super::call::run_native(

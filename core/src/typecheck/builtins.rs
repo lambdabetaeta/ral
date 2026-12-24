@@ -39,8 +39,17 @@ pub enum Convention {
     /// First-class as `$name`; curried application leaves an η residual while partial.
     Value(TypeRule),
     /// An argv builtin is available to bare command heads; `^name` bypasses it.
-    /// Arguments pass argv validation, and the body receives their original values.
-    Argv,
+    /// The body receives the original values of what its row [`Takes`].
+    Argv(Takes),
+}
+
+/// What an argv row admits, judged before the call's redirects open.
+#[derive(Debug, Clone, Copy)]
+pub enum Takes {
+    /// Every value but `()`.
+    Printable,
+    /// What a program takes.
+    Words,
 }
 
 #[derive(Clone, Copy)]
@@ -178,7 +187,7 @@ impl Decl {
                 }
             }
             let scheme = Binders::close(|binders| match self.convention {
-                Convention::Argv => Ty::thunk(command_handler()),
+                Convention::Argv(_) => Ty::thunk(command_handler()),
                 Convention::Value(rule) => {
                     let ty = rule(binders);
                     match ty.node() {
@@ -270,7 +279,7 @@ impl Manifest {
 
     pub(crate) fn argv_builtins(&self) -> impl Iterator<Item = &Decl> {
         self.rows()
-            .filter(|decl| matches!(decl.convention, Convention::Argv))
+            .filter(|decl| matches!(decl.convention, Convention::Argv(_)))
     }
 
     /// Names a `$name` reference reaches: the value rows.
@@ -633,7 +642,12 @@ mod tests {
 
     #[test]
     fn an_argv_row_has_a_fixed_command_scheme() {
-        let decl = Decl::new(Cow::Borrowed("host"), Convention::Argv, "", false);
+        let decl = Decl::new(
+            Cow::Borrowed("host"),
+            Convention::Argv(Takes::Printable),
+            "",
+            false,
+        );
         let expected = Ty::thunk(CompTy::arrows([Ty::argv()], CompTy::command()));
         assert_eq!(*decl.scheme(), Binders::close(|_| expected.clone()));
         assert_eq!(handlers_ty(), Ty::map(expected));

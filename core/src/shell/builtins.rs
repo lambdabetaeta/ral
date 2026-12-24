@@ -5,7 +5,7 @@
 
 use crate::builtin::{BuiltinBody, BuiltinEntry};
 use crate::shell::runtime::{Break, Mooring, Settled, Shell, Value};
-use crate::typecheck::builtins::{BuiltinDiagnostic, scheme};
+use crate::typecheck::builtins::{BuiltinDiagnostic, Takes, scheme};
 use std::borrow::Cow;
 
 pub(crate) mod ambient;
@@ -351,6 +351,7 @@ builtin_registry! {
 
 static CORE_ARGV_ROWS: [BuiltinEntry; 1] = [BuiltinEntry::argv(
     Cow::Borrowed("echo"),
+    Takes::Printable,
     "echo <args...>  — write one line: every argument in its text form (what `str` gives, so a list or a map prints as it looks), joined by single spaces, with a trailing newline. `echo` is an argv builtin and has no `$echo` value. A handler for `echo` intercepts it; `^echo` runs the external program.",
     BuiltinBody::Static(codecs::builtin_echo),
 )];
@@ -361,6 +362,7 @@ pub(crate) static CORE_ARGV_BUILTINS: &[BuiltinEntry] = &CORE_ARGV_ROWS;
 static GUEST_ARGV_ROWS: [BuiltinEntry; 2] = [
     BuiltinEntry::argv(
         Cow::Borrowed("apt"),
+        Takes::Words,
         "apt <args...>  — `apt install NAME…` installs Ubuntu packages, for as long as this machine lasts; `apt update` has nothing to do; anything else goes to the program. `^apt` is the program itself, which cannot install.",
         BuiltinBody::Static(|args, mooring, shell| {
             crate::shell::exec::apt("apt", args, mooring, shell)
@@ -368,6 +370,7 @@ static GUEST_ARGV_ROWS: [BuiltinEntry; 2] = [
     ),
     BuiltinEntry::argv(
         Cow::Borrowed("apt-get"),
+        Takes::Words,
         "apt-get <args...>  — as `apt` does it: `install NAME…` installs, `update` has nothing to do, anything else goes to the program, which is `^apt-get`.",
         BuiltinBody::Static(|args, mooring, shell| {
             crate::shell::exec::apt("apt-get", args, mooring, shell)

@@ -546,6 +546,16 @@ mod lookup {
     }
 
     #[test]
+    fn a_printable_base_command_refuses_a_unit_alone() {
+        let shell = core_shell();
+        let echo = &shell.dynamic_env.handlers.base("echo").expect("echo").decl;
+        check_base_argv(echo, &[Value::list(vec![])]).expect("a list renders");
+        let error = check_base_argv(echo, &[Value::string("x"), Value::UNIT]).unwrap_err();
+        assert_eq!(error.to_string(), "echo: element 1: cannot print Unit");
+        assert_eq!(error.reason.advice(), [RefusedArg::Unit.remedy("echo")]);
+    }
+
+    #[test]
     fn a_nul_in_argv_is_refused_with_its_argument_number() {
         use crate::fact::{LaunchFailure, PrepareCause, PrepareFailure, PrepareInvalid};
         let args = [Value::string("okay"), Value::string("a\0b")];

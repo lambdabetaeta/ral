@@ -8,7 +8,7 @@ use crate::fact::{InvariantFailure, Reason};
 use crate::shell::runtime::{Error, Mooring, Settled, Shell, Value, View};
 use crate::ty::Site;
 use crate::typecheck::builtins::{
-    BuiltinDiagnostic, Convention, Decl, LANGUAGE_CONSTANTS, Manifest, TypeRule,
+    BuiltinDiagnostic, Convention, Decl, LANGUAGE_CONSTANTS, Manifest, Takes, TypeRule,
 };
 use std::borrow::Cow;
 use std::fmt;
@@ -96,8 +96,13 @@ impl BuiltinEntry {
     }
 
     /// An argv builtin has type `[String] → Command`.
-    pub const fn argv(name: Cow<'static, str>, doc: &'static str, body: BuiltinBody) -> Self {
-        Self::row(name, Convention::Argv, doc, body)
+    pub const fn argv(
+        name: Cow<'static, str>,
+        takes: Takes,
+        doc: &'static str,
+        body: BuiltinBody,
+    ) -> Self {
+        Self::row(name, Convention::Argv(takes), doc, body)
     }
 
     /// Attach a diagnostic facet to an otherwise-built entry.

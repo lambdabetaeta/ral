@@ -1,7 +1,7 @@
 //! `apt` and `apt-get` in a guest: the engine installs, as root. Everything
 //! else is the program, run as any command is.
 
-use super::{Command, Origin, Prepared, Program, Request, check_argv};
+use super::{Command, Origin, Prepared, Program, Request};
 use crate::authority::guard::Denial;
 use crate::authority::policy::{Admitted, Net};
 use crate::authority::sandbox::{Confinement, Image, ProgramLaunch};
@@ -72,8 +72,9 @@ pub(in crate::shell) fn apt(
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
-    let argv = check_argv(name, args)?;
-    let words: Vec<&str> = argv.iter().map(AsRef::as_ref).collect();
+    // The row takes words, so the machine has judged them.
+    let argv = Value::render_argv(args);
+    let words: Vec<&str> = argv.iter().map(String::as_str).collect();
     let refused = |cause| {
         let failure = InvalidFailure::new(format!("{name} install"), cause);
         Error::new(Reason::Invalid(Box::new(failure)))

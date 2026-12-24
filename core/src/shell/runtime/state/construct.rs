@@ -172,7 +172,7 @@ fn split_builtins(entries: &[BuiltinEntry]) -> (Vec<(String, Value)>, Vec<Builti
         .collect();
     let argv_builtins = entries
         .iter()
-        .filter(|entry| matches!(entry.decl.convention, Convention::Argv))
+        .filter(|entry| matches!(entry.decl.convention, Convention::Argv(_)))
         .cloned()
         .collect();
     (natives, argv_builtins)

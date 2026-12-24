@@ -8,6 +8,7 @@ use ral_core::carrier::IdentityTransport;
 use ral_core::protocol::{Ending, Program, Ran, Report, Run};
 use ral_core::shell::runtime::{DefaultPolicy, HookEvent, HookName, HookSignature};
 use ral_core::source::SourceOrigin;
+use ral_core::typecheck::builtins::Takes;
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
@@ -163,6 +164,7 @@ pub(crate) fn dispatch_native_hook(
 fn sink_builtin(sink: Arc<Mutex<Vec<Value>>>) -> BuiltinEntry {
     BuiltinEntry::argv(
         Cow::Borrowed("record"),
+        Takes::Printable,
         "record: test sink appending its arguments.",
         BuiltinBody::Captured(Arc::new(move |args, _mooring, _shell| {
             sink.lock().unwrap().extend(args.iter().cloned());

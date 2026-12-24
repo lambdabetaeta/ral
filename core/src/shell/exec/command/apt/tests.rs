@@ -3,8 +3,10 @@ use crate::authority::grant::value::{ExecTable, Grant, Target};
 use crate::fact::{Check, Observed, Resource};
 use crate::host::test_support::with_vars_cleared;
 use crate::process::StdioSpec;
+use crate::shell::builtins::GUEST_ARGV_BUILTINS;
+use crate::shell::evaluator::run_source;
 use crate::shell::runtime::CapturePolicy;
-use crate::test_helper::{absolute, core_shell, layer};
+use crate::test_helper::{absolute, core_runtime, core_shell, layer, process_cwd};
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt as _;
 
@@ -192,6 +194,34 @@ fn only_a_program_that_ran_has_ended() {
     let error = |failure| Error::new(Reason::process("dpkg", failure));
     assert!(ended(&error(Failure::Exited(1))) && ended(&error(Failure::Signaled(9))));
     assert!(!ended(&error(Failure::NotFound)));
+}
+
+#[test]
+fn its_words_are_judged_before_a_redirect_opens_for_an_arm_too() {
+    let mut runtime = core_runtime();
+    runtime.install_builtins(GUEST_ARGV_BUILTINS);
+    let mut shell = Shell::fresh(runtime.into(), process_cwd(), true);
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let path = crate::path::shown(&out);
+    let call = format!("!{{ |v| apt install ...$v >~ #'{path}'# }}");
+    for source in [
+        format!("{call} [()]"),
+        format!("{call} [[a]]"),
+        format!("within [handlers: [:, apt: {{ |a| return () }}]] {{ {call} [[a]] }}"),
+    ] {
+        std::fs::write(&out, "old").unwrap();
+        let ended = run_source(&source, &mut shell);
+        let Err(Break::Error(error)) = ended else {
+            panic!("{source}: {ended:?}");
+        };
+        assert!(
+            matches!(&error.reason, Reason::Invalid(invalid)
+                if matches!(invalid.detail.cause, InvalidCause::Argv { .. })),
+            "{source}: {error}"
+        );
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "old", "{source}");
+    }
 }
 
 #[test]
