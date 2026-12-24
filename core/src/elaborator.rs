@@ -21,7 +21,6 @@ use crate::syntax::ast::{
 use crate::syntax::{Name, Pattern, Redirects, Written};
 pub use error::{ElaborateError, ElaborateErrorKind, Idle};
 use group::Def;
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -270,15 +269,6 @@ fn forces_nothing(binds: &[(Pattern, Comp)], body: &Comp) -> bool {
         }
     }
     binds.iter().map(|(_, comp)| comp).chain([body]).all(inert)
-}
-
-/// The text of the value a bare word denotes: `007` is `7`.
-pub(crate) fn word_text(s: &str) -> Cow<'_, str> {
-    match WordLiteral::classify(s) {
-        Some(WordLiteral::Int(n)) => n.to_string().into(),
-        Some(WordLiteral::Float(f)) => f.to_string().into(),
-        Some(WordLiteral::Bool(_) | WordLiteral::TooLarge(_)) | None => s.into(),
-    }
 }
 
 /// Elaborate a top-level statement sequence into unchecked phrases.

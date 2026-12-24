@@ -2,11 +2,12 @@ use super::branches::Junction;
 use super::{
     Arc, Ast, Comp, CompKind, ElaborateErrorKind, Elaborator, Idle, ListElem, MapEntry, MapEntryV,
     Name, Pattern, RecordEntry, ScopeAst, Span, Spanned, UsePath, Val, ValListElem, WithSpan, Word,
-    Written, forces_nothing, word_text,
+    Written, forces_nothing,
 };
 
 use crate::ir::{FieldsNode, Key, Prim};
 use crate::syntax::ast::{IndexKey, Options, Stmt};
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
@@ -15,7 +16,12 @@ impl<'s, E> Elaborator<'_, E> {
         let denoted;
         let written = match path.item.as_ref() {
             Ast::Word(Word::Plain(word)) => {
-                denoted = word_text(word);
+                let named = self.with_span(path.span, |this| this.word_val(word));
+                denoted = match named {
+                    Val::Int(n) => n.to_string().into(),
+                    Val::Float(x) => x.to_string().into(),
+                    _ => Cow::Borrowed(*word),
+                };
                 UsePath::Text(&denoted)
             }
             Ast::Word(Word::Path(path)) => UsePath::Text(path),
@@ -230,7 +236,7 @@ impl<'s, E> Elaborator<'_, E> {
             }
 
             Ast::Chain(parts) => {
-                // `a ? b ? c` is `try a { |_| try b { |_| c } }`, right-nested
+                // `a ? b ? c` is `try { a } { |_| try { b } { |_| c } }`, right-nested
                 // so the last arm stays in tail position.
                 let mut arms: Vec<(Option<Span>, Comp)> = parts
                     .iter()
