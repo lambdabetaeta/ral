@@ -297,6 +297,7 @@ fn a_settled_stage_records_one_command_only_if_it_was_listened_to() {
             },
             outcome: WaitOutcome::Exited(3),
             sent: None,
+            abandoned: false,
         };
         end.settle(&shell, window(&SessionScope::default().child()))
             .audit
@@ -354,6 +355,7 @@ fn an_externals_death_is_charged_to_whoever_sent_it() {
             end: ExternalEnd::bare(),
             outcome: WaitOutcome::Signaled(Signal::new(signal)),
             sent,
+            abandoned: false,
         };
         let settled = end.settle(&shell, window(&scope)).end.into_settled();
         assert_eq!(told(settled), expected, "{signal}, {sent:?}, {scoped:?}");
@@ -653,6 +655,7 @@ fn a_stronger_cause_mid_teardown_sends_its_own_signal_once() {
         let external = StageKind::External(LiveExternal {
             watch,
             payload: None,
+            run_output: false,
             end: ExternalEnd::bare(),
         });
         state.push(StageHandle::new(external, None, slot));
@@ -728,6 +731,7 @@ fn settle_managed_writer(
         [Some(StageEnd::External {
             outcome: WaitOutcome::Signaled(signal),
             sent: Some(CancelCause::ReaderGone),
+            abandoned: false,
             ..
         })] if *signal == Signal::new(libc::SIGKILL)
     ));
@@ -1177,6 +1181,7 @@ fn a_pipelines_terminal_returns_before_its_pumps_are_joined() {
             let stage = LiveExternal {
                 watch: slot.watch(child),
                 payload: None,
+                run_output: false,
                 end: ExternalEnd {
                     drains,
                     ..ExternalEnd::bare()
@@ -1252,6 +1257,7 @@ fn an_external_is_hinted_only_with_its_confinement_evidence() {
             },
             outcome: WaitOutcome::Exited(code.expect("the stage exits")),
             sent: None,
+            abandoned: false,
         };
         let staged = error(stage.settle(&shell, window(&scope)).end);
         assert_eq!(

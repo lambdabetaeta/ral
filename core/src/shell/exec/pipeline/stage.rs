@@ -28,6 +28,8 @@ pub(super) struct LiveExternal {
     pub(super) watch: Arc<Watch>,
     /// A wrapped stage's payload group, outside the collector's group.
     pub(super) payload: Option<GroupHandle>,
+    /// It writes the run's own stdout, itself or through a drain.
+    pub(super) run_output: bool,
     pub(super) end: ExternalEnd,
 }
 
@@ -148,14 +150,29 @@ impl StageHandle {
         let Self {
             held, kind, sent, ..
         } = self;
-        let StageKind::External(LiveExternal { watch, end, .. }) = kind else {
+        let StageKind::External(LiveExternal {
+            watch,
+            run_output,
+            end,
+            ..
+        }) = kind
+        else {
             panic!("Event::Ended named a stage that was not spawned as an external");
         };
         if let Ok(watch) = Arc::try_unwrap(watch) {
             let _ = watch.reap();
         }
         drop(held);
-        StageEnd::External { end, outcome, sent }
+        let abandoned = run_output
+            && sent.is_none()
+            && outcome.failure().is_some()
+            && crate::io::stdout_abandoned();
+        StageEnd::External {
+            end,
+            outcome,
+            sent,
+            abandoned,
+        }
     }
 
     /// The thread reports after settling its streams, before returning.
@@ -176,6 +193,7 @@ impl StageHandle {
             StageKind::External(LiveExternal {
                 watch,
                 payload,
+                run_output: false,
                 end: ExternalEnd::bare(),
             }),
             None,

@@ -727,18 +727,23 @@ impl Program {
 
 /// Attribute a matching death to cancellation; attach sandbox-denial hints
 /// to other failures.
+///
+/// A program writing the run's own output writes where ral cannot see, so its
+/// failure after that output lost its reader is the closed-stdout stop.
 pub(crate) fn ending(
     name: &str,
     outcome: WaitOutcome,
     cause: Option<CancelCause>,
     scope: &Scope,
     denials: Option<&Denials>,
+    abandoned: bool,
 ) -> Settled<()> {
     if let Some(cause) = outcome.cancelled_by(cause) {
         return Err(Break::cancelled(cause, scope));
     }
     match outcome.failure() {
         None => Ok(()),
+        Some(_) if abandoned => Err(Break::stopped(CancelCause::ReaderGone, None)),
         Some(failure) => Err(exit_error(name, failure, denials).into()),
     }
 }

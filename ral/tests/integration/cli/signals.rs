@@ -193,3 +193,63 @@ fn a_closed_stdout_runs_a_cleanup_up_to_its_own_write_there() {
     assert_eq!(out.status, SIGPIPE_STATUS);
     assert_eq!(diagnostics(&out.stderr), "cleaned");
 }
+
+/// An external writes the run's output where ral cannot see it, so its failure
+/// once that output has no reader is the same stop.
+#[test]
+fn a_closed_stdout_stops_an_externals_run_too() {
+    const YES: &str = "/bin/sh -c 'echo tick; exec yes'";
+    for writer in [
+        YES.to_string(),
+        format!("echo x | {YES}"),
+        format!("echo x | {YES} 2>/dev/null"),
+        // The stop takes its siblings down, as a ral stage's does.
+        format!("/bin/sleep 30 | {YES}"),
+        // fd 2 holds the output too.
+        "!{ /bin/sh -c 'echo tick >&2; exec yes >&2' > /dev/null } 2>&1".to_string(),
+        format!("let t = audit {{ {YES} }}"),
+        // It exits on its own account: the stream says what happened, not the death.
+        "/bin/sh -c 'trap \"\" PIPE; echo tick; while echo tick; do :; done; exit 7' 2>/dev/null"
+            .to_string(),
+    ] {
+        let out = close_stdout_after_a_line(&format!("try {{ {writer} }} {{ |e| warn caught }}"));
+        assert_eq!(
+            (out.status, diagnostics(&out.stderr).as_str()),
+            (SIGPIPE_STATUS, ""),
+            "{writer}: {out:?}"
+        );
+    }
+}
+
+/// A program writing elsewhere fails on its own account, reader or none.
+#[test]
+fn a_closed_stdout_leaves_a_redirected_programs_failure_its_own() {
+    let out = close_stdout_after_a_line(
+        "echo tick; /bin/sleep 0.5; try { /bin/sh -c 'exit 3' > /dev/null } { |e| warn caught }",
+    );
+    assert_eq!(out.status, 0, "{out:?}");
+    assert_eq!(diagnostics(&out.stderr), "caught");
+}
+
+/// The stream is asked when the program ends, not when its pipeline does.
+#[test]
+fn a_program_that_failed_while_its_output_was_read_keeps_its_status() {
+    let mut child = ral_command()
+        .args([
+            "-c",
+            "try { /bin/sleep 2 | /bin/sh -c 'echo tick; exit 7' } { |e| warn caught }",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut reader = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    drop(reader);
+    let out = wait_with_timeout(child, Duration::from_secs(10)).expect("ends with its pipeline");
+    assert_eq!(out.status, 0, "{out:?}");
+    assert_eq!(diagnostics(&out.stderr), "caught");
+}

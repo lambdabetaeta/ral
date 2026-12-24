@@ -89,6 +89,7 @@ mod failed {
             },
             outcome: WaitOutcome::Signaled(crate::process::Signal::new(libc::SIGKILL)),
             sent: Some(cause),
+            abandoned: false,
         };
         let end = stage.settle(&shell, window(&scope)).end;
         (end, session.take_notices())
@@ -318,6 +319,7 @@ mod disposition {
             StageKind::External(LiveExternal {
                 watch,
                 payload: None,
+                run_output: false,
                 end: ExternalEnd {
                     domain: Some(domain),
                     ..ExternalEnd::bare()

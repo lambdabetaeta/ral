@@ -3,12 +3,13 @@
 //! Installation transfers each writer to the launch and retains its reader
 //! and destination for the drain.
 
-use super::{Sink, Source, pending_bytes};
+use super::{Sink, Source, WriteFault, pending_bytes};
 use crate::process::{Launch, POLL_SLICE, Scope, StdioSpec};
 use std::convert::Infallible;
 #[cfg(all(unix, not(target_os = "linux")))]
 use std::io::Write as _;
 use std::io::{self, Read};
+use std::ops::ControlFlow;
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 #[cfg(target_os = "linux")]
@@ -323,10 +324,9 @@ impl PendingDrain {
             let read = read_chunk(&mut &reader, &mut buf);
             window = cut.in_read_window.lock_ignore_poison();
             *window = false;
-            match read {
-                Ok(Some(0)) => break Ok(()),
-                Ok(Some(n)) => deliver(&mut sink, scope, &buf[..n]),
-                Ok(None) => {}
+            match read.map(|read| deliver(&mut sink, scope, &buf, read)) {
+                Ok(ControlFlow::Continue(())) => {}
+                Ok(ControlFlow::Break(())) => break Ok(()),
                 Err(error) => break Err(error),
             }
         };
@@ -352,8 +352,18 @@ fn read_chunk(reader: &mut impl Read, buf: &mut [u8]) -> io::Result<Option<usize
     }
 }
 
-fn deliver(sink: &mut Sink, scope: &Scope, bytes: &[u8]) {
-    let _ = sink.write_under(scope, bytes);
+/// Pass on what [`read_chunk`] read. `Break` ends the drain, at EOF or once the
+/// destination has no reader: its pipe then closes, so the child hears of that
+/// as if it wrote there itself.
+fn deliver(sink: &mut Sink, scope: &Scope, buf: &[u8], read: Option<usize>) -> ControlFlow<()> {
+    match read {
+        None => ControlFlow::Continue(()),
+        Some(0) => ControlFlow::Break(()),
+        Some(n) => match sink.write_under(scope, &buf[..n]) {
+            Err(WriteFault::BrokenPipe) => ControlFlow::Break(()),
+            _ => ControlFlow::Continue(()),
+        },
+    }
 }
 
 #[cfg(unix)]
@@ -374,10 +384,9 @@ fn deliver_unix(
             // Poll again: the wake said nothing about the source.
             continue;
         }
-        match read_chunk(&mut reader, &mut buf)? {
-            Some(0) => return Ok(()),
-            Some(n) => deliver(sink, scope, &buf[..n]),
-            None => {}
+        let read = read_chunk(&mut reader, &mut buf)?;
+        if deliver(sink, scope, &buf, read).is_break() {
+            return Ok(());
         }
     }
 }
@@ -438,10 +447,9 @@ fn deliver_cut(
     #[cfg(test)]
     tests::checkpoint(tests::Point::AfterCount)?;
     while prefix.limit() != 0 {
-        match read_chunk(&mut prefix, buf)? {
-            Some(0) => break,
-            Some(n) => deliver(sink, scope, &buf[..n]),
-            None => {}
+        let read = read_chunk(&mut prefix, buf)?;
+        if deliver(sink, scope, buf, read).is_break() {
+            break;
         }
     }
     Ok(())

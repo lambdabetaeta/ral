@@ -36,6 +36,7 @@ impl ExternalEnd {
         self,
         outcome: WaitOutcome,
         sent: Option<CancelCause>,
+        abandoned: bool,
         window: Window<'_>,
         shell: &Shell,
     ) -> StageObservation {
@@ -47,7 +48,14 @@ impl ExternalEnd {
             denials,
         } = self;
         let (cause, cleanup, delivery) = drained(domain, drains, sent, window);
-        let ending = command::ending(&name, outcome, cause, window.scope, denials.as_ref());
+        let ending = command::ending(
+            &name,
+            outcome,
+            cause,
+            window.scope,
+            denials.as_ref(),
+            abandoned,
+        );
         let forgive = forgives(&ending, sent, cause);
         let settled = if forgive && sent != Some(CancelCause::ReaderGone) {
             outranked(cleanup);
@@ -81,6 +89,9 @@ pub(super) enum StageEnd {
         end: ExternalEnd,
         outcome: WaitOutcome,
         sent: Option<CancelCause>,
+        /// The run's output had lost its reader when a program holding it
+        /// failed unsignalled.
+        abandoned: bool,
     },
 }
 
@@ -90,7 +101,12 @@ impl StageEnd {
         match self {
             Self::Thread { obs, stage } if obs.names(&stage) => obs.forgiven(),
             Self::Thread { obs, .. } => obs,
-            Self::External { end, outcome, sent } => end.observe(outcome, sent, window, shell),
+            Self::External {
+                end,
+                outcome,
+                sent,
+                abandoned,
+            } => end.observe(outcome, sent, abandoned, window, shell),
         }
     }
 
@@ -447,7 +463,8 @@ impl CollectState {
         let group = started.spawned.group.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let slot = Slot { ix: 0, tx };
-        let (stage, terminal) = started.register(&slot, None, None);
+        let run_output = shell.io.stdout.is_stdout() || shell.io.stderr.is_stdout();
+        let (stage, terminal) = started.register(&slot, None, None, run_output);
         // A lone leader's zombie pins its group through settlement.
         let owned = match &group {
             #[cfg(unix)]
@@ -776,7 +793,13 @@ impl CollectState {
     /// Reclaim the terminal and attribute the child's death before settling
     /// its domain and drains. Keep the process-group handle until the drains settle.
     pub(super) fn settle_lone(mut self) -> Settled<()> {
-        let Some(Some(StageEnd::External { end, outcome, sent })) = self.observed.pop() else {
+        let Some(Some(StageEnd::External {
+            end,
+            outcome,
+            sent,
+            abandoned,
+        })) = self.observed.pop()
+        else {
             std::panic::resume_unwind(Box::new(UNREPORTED.to_owned()));
         };
         std::mem::take(&mut self.terminal).reclaim(outcome.death());
@@ -789,7 +812,14 @@ impl CollectState {
         } = end;
         let (cause, cleanup, delivery) = drained(domain, drains, sent, self.window());
         drop(self.owned.take());
-        let ending = command::ending(&name, outcome, cause, &self.scope, denials.as_ref());
+        let ending = command::ending(
+            &name,
+            outcome,
+            cause,
+            &self.scope,
+            denials.as_ref(),
+            abandoned,
+        );
         amend(delivered(ending, delivery, &name), cleanup)
     }
 
@@ -810,6 +840,7 @@ impl Started {
         slot: &Slot,
         payload: Option<GroupHandle>,
         frame: Option<Box<StageFrame>>,
+        run_output: bool,
     ) -> (LiveExternal, TerminalGuard) {
         let Self {
             shown,
@@ -826,6 +857,7 @@ impl Started {
         let stage = LiveExternal {
             watch: slot.watch(child),
             payload,
+            run_output,
             end: ExternalEnd {
                 domain,
                 drains,
@@ -887,7 +919,13 @@ pub(super) fn step(state: &mut CollectState, ev: Event) -> Option<Effect> {
     match ev {
         Event::Ended(ix, outcome) => {
             state.file(ix, |h| h.file_external_end(outcome));
-            None
+            let Some(StageEnd::External { abandoned, .. }) = state.observed[ix] else {
+                unreachable!("an external's end was just filed");
+            };
+            // The stop of a ral stage's own write there, which ends the others too.
+            (abandoned && state.live()).then_some(Effect::CancelAll {
+                cause: CancelCause::ReaderGone,
+            })
         }
         Event::Returned(ix, obs) => {
             state.file(ix, |h| h.file_thread_end(obs));

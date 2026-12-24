@@ -73,6 +73,7 @@ fn both_settlement_paths_finish_a_sent_cut_without_rewriting_the_filed_exit() {
             },
             outcome: WaitOutcome::Exited(3),
             sent: Some(CancelCause::ReaderGone),
+            abandoned: false,
         }));
         let (publish, recorded) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
@@ -165,6 +166,7 @@ mod held {
             let observed = end.observe(
                 WaitOutcome::Signaled(crate::process::Signal::new(libc::SIGKILL)),
                 Some(CancelCause::ReaderGone),
+                false,
                 window(&scope),
                 &shell,
             );

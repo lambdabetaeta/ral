@@ -360,6 +360,15 @@ impl Sink {
         }
     }
 
+    /// Whether any branch writes to inherited stdout, the run's own output.
+    pub(crate) fn is_stdout(&self) -> bool {
+        match self {
+            Self::Stdout => true,
+            Self::Tee(a, b) => a.is_stdout() || b.is_stdout(),
+            _ => false,
+        }
+    }
+
     /// Whether any branch writes to inherited stderr.
     pub(crate) fn is_stderr(&self) -> bool {
         match self {

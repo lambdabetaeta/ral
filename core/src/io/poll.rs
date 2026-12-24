@@ -53,6 +53,22 @@ pub(crate) fn pending_bytes(reader: &os_pipe::PipeReader) -> io::Result<u64> {
     }
 }
 
+/// Whether the pipe or socket on fd 1 has lost its reader. Windows cannot ask.
+pub(crate) fn stdout_abandoned() -> bool {
+    #[cfg(unix)]
+    {
+        // Darwin reports a hang-up only to a caller that asks to write.
+        let mut fds = [PollFd::from_borrowed_fd(
+            rustix::stdio::stdout(),
+            PollFlags::OUT,
+        )];
+        poll(&mut fds, Some(&Timespec::default())).is_ok()
+            && fds[0].revents().intersects(PollFlags::ERR | PollFlags::HUP)
+    }
+    #[cfg(windows)]
+    false
+}
+
 /// Wait up to `POLL_SLICE` for `events`; return `None` on timeout.
 /// Retries after `EINTR` share the original deadline.
 #[cfg(unix)]
