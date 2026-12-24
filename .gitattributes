@@ -23,3 +23,6 @@ tests/lang/crlf.ral -text
 
 # Its programs are cut at line ends, which a carriage return would join to the verdict.
 core/tests/integration/api/ill_typed.txt text eol=lf
+
+# What exarch writes, compared byte for byte.
+exarch/src/window/words/*.jsonl text eol=lf
