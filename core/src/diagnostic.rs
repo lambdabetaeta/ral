@@ -122,13 +122,16 @@ impl Report {
                     .with_color(stderr_color())
                     .with_index_type(IndexType::Byte),
             )
-            .with_message(&self.message)
-            .with_label(label(at, Color::Red));
+            .with_message(&self.message);
+        let mut labels = vec![(at, Color::Red)];
+        labels.extend(self.also.as_ref().map(|also| (also, Color::Yellow)));
+        // In source order, or `ariadne` starts a new excerpt at each step back.
+        labels.sort_by_key(|(label, _)| label.span.map_or(u32::MAX, |span| span.start));
+        for (at, color) in labels {
+            report = report.with_label(label(at, color));
+        }
         if let Some(code) = self.code {
             report = report.with_code(code);
-        }
-        if let Some(also) = &self.also {
-            report = report.with_label(label(also, Color::Yellow));
         }
         if let Some(hint) = &self.hint {
             report = report.with_help(hint);
