@@ -53,7 +53,7 @@ One rule governs local `let`s, top-level definitions, hoisted `!{…}` and a `gu
 - `{ |f| echo $f; return () }` lets the command's output through and returns `()`. To collect text, return a capture: `map { |f| return !{echo $f} } [1, 2]`.
 - `each` runs either grade, streams its output and **discards the callback's value**; it returns `()`. `audit` accepts either grade and wraps the body's value in its report.
 - `filter` requires a returned `Bool` and `sort-list-by` a returned comparable key; a command callback is refused with an argument hint.
-- `spawn` and `watch` keep the body's grade in the handle and `await` restores it, so `let out = await $h` captures a command worker's output.
+- `spawn` keeps the body's grade in the handle and `await` restores it, so `let out = await $h` captures a command worker's output. `watch` has written its lines already, so its handle is pure: `await` gives the block's value, `()` for a command.
 
 ## Reading types
 

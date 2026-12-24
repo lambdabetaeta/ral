@@ -6589,9 +6589,9 @@ channel. Boundary results remain `p`. The step of `fold-lines` requires `p`,
 as do the callbacks of the prelude's `map`, `fold`, `filter`, `sort-list-by`,
 `cross`, and `par`. `each` runs a body of either grade and discards its value;
 `audit` admits either grade and records the value in its report.
-`watch`, like the `spawn` form, keeps the body's grade in the `Handle_ε A` it
-returns, and `await` and `race` give it back (§11.2); `fail`, `raise` and `exit`
-inhabit every grade. Every base frame, including `echo`, is `[String] → Command`
+`spawn` keeps the body's grade in the `Handle_ε A` it returns, and `await` and
+`race` give it back (§11.2); `watch` returns a `Handle_p A`, since its lines are
+written as they come; `fail`, `raise` and `exit` inhabit every grade. Every base frame, including `echo`, is `[String] → Command`
 by construction. A handler does not change the answer: every handler has the
 constant command type of §17.7. An arm for the name of a value row is never
 reached, because builtins resolve first.
@@ -6872,9 +6872,9 @@ echo note; echo body }` binds `"note\nbody"`.
 body wrote sit in the trail's observations. `each` sequences its callback,
 so a command writes without capture. Where a callback must return a value
 (§14.2, §14.5), `{ |x| echo $x; return () }` lets the output through and
-`{ |x| return !{echo $x} }` captures it. With `spawn` and `watch` the handle
-keeps the body's grade, so `let x = await $h` binds what a command block
-wrote, as `let x = !{ … }` would.
+`{ |x| return !{echo $x} }` captures it. With `spawn` the handle keeps the
+body's grade, so `let x = await $h` binds what a command block wrote, as
+`let x = !{ … }` would; of a `watch`ed one it binds `()`.
 
 ### 17.6. Branch and variant rules
 

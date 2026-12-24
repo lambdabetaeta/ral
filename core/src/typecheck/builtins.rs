@@ -464,10 +464,12 @@ pub mod scheme {
         thunk(body(handle, produce, a))
     }
 
-    /// `watch :: ∀ε α. String → U(F^ε α) → F (Handle^ε α)`: the block runs
-    /// in a worker, its lines streamed, whatever it produces.
+    /// `watch :: ∀ε α. String → U(F^ε α) → F (Handle^p α)`: the block runs
+    /// in a worker, its lines streamed as written, so the handle holds its
+    /// value only.
     pub(crate) fn watch(binders: &mut Binders) -> Ty {
-        on_handle(binders, |handle, body, _| {
+        on_handle(binders, |_, body, a| {
+            let handle = Ty::handle(Grade::Value, a);
             fun(Ty::string(), fun(thunk(body), pure(handle)))
         })
     }
