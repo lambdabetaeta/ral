@@ -207,11 +207,7 @@ fn dispatch(transport: &IdentityTransport, run: Run, audit: Option<bool>) -> u8 
     };
     let code = report.code();
     match report {
-        Report::Static {
-            rendered,
-            status,
-            trail,
-        } => {
+        Report::Static { rendered, trail } => {
             if let Some(pretty) = audit {
                 emit_audit_report(
                     FOValue::Variant {
@@ -220,7 +216,7 @@ fn dispatch(transport: &IdentityTransport, run: Run, audit: Option<bool>) -> u8 
                             FOValue::Map {
                                 entries: vec![
                                     ("rendered".into(), rendered.encode()),
-                                    ("status".into(), i64::from(status.get()).encode()),
+                                    ("status".into(), i64::from(code).encode()),
                                 ]
                                 .into(),
                             }

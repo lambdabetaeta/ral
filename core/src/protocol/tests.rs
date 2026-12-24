@@ -109,12 +109,10 @@ fn frames() -> Vec<Frame> {
         Event::Report(Report::Checked { trail: trail() }),
         Event::Report(Report::Static {
             rendered: "Error: boom\n".into(),
-            status: NonZeroU8::MIN,
             trail: trail(),
         }),
         Event::Report(Report::Faulted {
             rendered: "Error: boom\n".into(),
-            status: NonZeroU8::MAX,
         }),
     ];
     frames.extend(events.map(|event| Frame::Event {

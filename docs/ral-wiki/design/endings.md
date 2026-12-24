@@ -41,7 +41,7 @@ exit case α     = `ok α | `err ErrorRecord | `exited Int | `stopped CancelCaus
 
 **`Ending::render` supplies the diagnostic and hosts print it verbatim.** `Ok`, `Exited` and reader-gone stops draw nothing; `Err` and other stops draw carets or a compact report; `Panic` draws a spanless `run panicked: …`.
 
-**A failure that reports success is unrepresentable.** Two traits split the family by whether success is in range. `FailureCode::failure_code` returns `NonZeroU8` for what can only fail: a cause, `Stop`, `Failure`, `Reason`, `Error`, `ErrorFact`, `ErrorRecord`. `ExitCode::code` returns `u8` for what may succeed: an `Ending` and a `Break`. `Report::code` delegates for a run and reads the stored `OWN_FAILURE` of a refused or faulted report. The process edge is `ExitCode::from(u8)`. Pinned by [[invariants/a-failure-never-exits-zero|a-failure-never-exits-zero]] and [[invariants/status-is-a-function-of-the-ending|status-is-a-function-of-the-ending]].
+**A failure that reports success is unrepresentable.** Two traits split the family by whether success is in range. `FailureCode::failure_code` returns `NonZeroU8` for what can only fail: a cause, `Stop`, `Failure`, `Reason`, `Error`, `ErrorFact`, `ErrorRecord`. `ExitCode::code` returns `u8` for what may succeed: an `Ending` and a `Break`. `Report::code` delegates for a run and is `OWN_FAILURE` for a refused or faulted report. The process edge is `ExitCode::from(u8)`. Pinned by [[invariants/a-failure-never-exits-zero|a-failure-never-exits-zero]] and [[invariants/status-is-a-function-of-the-ending|status-is-a-function-of-the-ending]].
 
 | Ending or reason | status |
 |---|---:|

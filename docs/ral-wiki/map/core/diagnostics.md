@@ -6,7 +6,7 @@ covers_paths: [core/src/error.rs, core/src/fact/error.rs, core/src/fact/error/, 
 
 # Map: core / diagnostics
 
-**Every failure is one typed `Error` located by byte spans and rendered at the seam.** Parse, type and runtime failures each build a `Report` against the source they came from; hosts receive rendered text and a status ([[invariants/a-diagnostic-crosses-the-wire-rendered|a-diagnostic-crosses-the-wire-rendered]]).
+**Every failure is one typed `Error` located by byte spans and rendered at the seam.** Parse, type and runtime failures each build a `Report` against the source they came from; hosts receive rendered text ([[invariants/a-diagnostic-crosses-the-wire-rendered|a-diagnostic-crosses-the-wire-rendered]]).
 
 - `source.rs` — `Span` (half-open byte range) and `FileId`; `Spanned<T>`; `Source`, `SourceOrigin` (`File` or `Virtual`) and `SourceFile` (UTF-8 by construction, native path in `Datum`); `SourceDb`, the session's append-only registry of every loaded source, which resolves a span at render time; `CallSite` (script name, line, column); `normalize_source_text`.
 - `error.rs` — `Error { reason, provenance, hints, witness, context, unwound }`, `Place::{Live, Resolved}`, `Provenance { name, place }`, `FrameName`, `Unwound`. `Error::new` takes a typed `Reason`; `with_hint` appends and `with_context` prepends; `Place::leaving` resolves non-inherited spans for both provenance and witness. Provenance is claimed by `locate` in `shell/runtime/flow.rs` ([[map/core/shell-state|shell-state]]); the shape is [[decisions/261105_the-error-record|the-error-record]].

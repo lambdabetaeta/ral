@@ -11,13 +11,12 @@ use crate::data::{Bytes, FOValue};
 use crate::environ::EnvVars;
 use crate::error::{Error, under_context};
 use crate::fact::{
-    ErrorFact, ExitCode as _, FrameKind, HookName, Probe, ProbeFailure, ProtocolData,
+    ErrorFact, ExitCode as _, FrameKind, HookName, OWN_FAILURE, Probe, ProbeFailure, ProtocolData,
     ProtocolFailure, Reason,
 };
 use crate::io::{Captured, RunIo, RunStdin};
 use crate::path::EnginePath;
 use crate::process::{CancelCause, RequestedTerminalAccess, RootCause};
-use std::num::NonZeroU8;
 
 pub mod channel;
 pub(crate) mod frame;
@@ -433,10 +432,10 @@ pub enum Control {
 pub enum Report {
     /// Parse/type/host refusal: the run never reached evaluation, so no
     /// command ran and nothing was bound. `rendered` is the whole report —
-    /// prefix, code, caret, hint — so the host prints it and exits on `status`.
+    /// prefix, code, caret, hint — so the host prints it and exits on
+    /// [`OWN_FAILURE`].
     Static {
         rendered: String,
-        status: NonZeroU8,
         trail: Vec<FOValue>,
     },
     /// The source checked successfully, without evaluation.
@@ -447,8 +446,8 @@ pub enum Report {
     /// report plumbing, or a report the frame fuse would not pass. What the run
     /// did is unknown (it may have run in part or whole), so a host must read it
     /// as neither a refusal nor an ending. `rendered` is the whole one-liner;
-    /// the host prints it and exits on `status`.
-    Faulted { rendered: String, status: NonZeroU8 },
+    /// the host prints it and exits on [`OWN_FAILURE`].
+    Faulted { rendered: String },
 }
 
 /// A run that ran to a settled result.
@@ -475,7 +474,7 @@ impl Report {
     /// The process status a host exits on.
     pub fn code(&self) -> u8 {
         match self {
-            Self::Static { status, .. } | Self::Faulted { status, .. } => status.get(),
+            Self::Static { .. } | Self::Faulted { .. } => OWN_FAILURE.get(),
             Self::Checked { .. } => 0,
             Self::Ran(ran) => ran.ending.code(),
         }

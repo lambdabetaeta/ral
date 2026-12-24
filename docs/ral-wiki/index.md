@@ -256,7 +256,7 @@ Six layers, each with a different relationship to staleness:
 
 - [[invariants/a-banned-call-is-exempt-only-at-a-typed-site|a-banned-call-is-exempt-only-at-a-typed-site]] — Every filesystem, process, network, environment and lock constructor is banned workspace-wide; the only exemption is a typed `site!` wrapping exactly one call.
 - [[invariants/a-desk-never-reenters-its-transport|an enquiry handler never re-enters its transport]] — A host handler that dispatches, probes or ends the transport it is answering panics at that call instead of deadlocking.
-- [[invariants/a-diagnostic-crosses-the-wire-rendered|a-diagnostic-crosses-the-wire-rendered]] — Every parse, type and runtime diagnostic is rendered in core against its source before it crosses the protocol; a host receives text and a status.
+- [[invariants/a-diagnostic-crosses-the-wire-rendered|a-diagnostic-crosses-the-wire-rendered]] — Every parse, type and runtime diagnostic is rendered in core against its source before it crosses the protocol; a host receives text.
 - [[invariants/a-host-lacks-what-it-cannot-run|a-host-lacks-what-it-cannot-run]] — A builtin a host cannot honour is absent from that host's table, not present and refused at call time.
 - [[invariants/an-xdg-directory-has-one-resolver|an-xdg-directory-has-one-resolver]] — Every XDG base directory resolves through one function: an absolute `XDG_*_HOME`, else the home joined with the Linux default, on every platform.
 - [[invariants/core-is-layered|core-is-layered]] — `ral-core`'s top-level production modules partition into strictly ordered `STRATA` whose edges descend or stay within a single-cycle `Knot`, and `process` names no `authority` path.

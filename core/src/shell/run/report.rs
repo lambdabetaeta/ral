@@ -3,7 +3,7 @@
 
 use crate::data::FOValue;
 use crate::data::datum::Datum;
-use crate::fact::{Ending, OWN_FAILURE, Reason};
+use crate::fact::{Ending, Reason};
 use crate::protocol::{Ran, Report};
 use crate::shell::run::RunReport;
 use crate::shell::runtime::{End, Error, Shell};
@@ -22,7 +22,6 @@ impl RunReport {
         match self {
             Self::Static { diagnostics, trail } => Report::Static {
                 rendered: diagnostics.render(shell.exit_hints()),
-                status: OWN_FAILURE,
                 trail: trail.into_iter().map(Datum::encode).collect(),
             },
             Self::Checked { trail } => Report::Checked {
@@ -68,7 +67,6 @@ impl Report {
         Self::Static {
             rendered: Error::new(reason)
                 .render_spanless(&crate::shell::runtime::ExitHints::default()),
-            status: OWN_FAILURE,
             trail: Vec::new(),
         }
     }
@@ -90,16 +88,14 @@ impl Report {
             hint: None,
         }
         .plain();
-        Self::Faulted {
-            rendered,
-            status: OWN_FAILURE,
-        }
+        Self::Faulted { rendered }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fact::OWN_FAILURE;
     use crate::protocol::{Program, Run};
     use crate::shell::run::StaticDiagnostics;
     use crate::source::SourceOrigin;
@@ -214,13 +210,10 @@ mod tests {
                     report
                 });
             assert_eq!(run, check);
-            let Report::Static {
-                rendered, status, ..
-            } = run
-            else {
+            assert_eq!(run.code(), OWN_FAILURE.get());
+            let Report::Static { rendered, .. } = run else {
                 panic!("{src:?} must be refused before evaluation")
             };
-            assert_eq!(status, OWN_FAILURE);
             for part in parts {
                 assert!(rendered.contains(part), "{rendered}");
             }
