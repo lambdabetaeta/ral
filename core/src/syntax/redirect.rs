@@ -49,12 +49,12 @@ pub enum StderrTarget<T> {
 }
 
 impl<T> Redirect<T> {
-    fn map<U>(self, f: impl FnOnce(T) -> U) -> Redirect<U> {
+    fn map<U>(&self, f: impl FnOnce(&T) -> U) -> Redirect<U> {
         match self {
             Self::Stdin(StdinSource::File(t)) => Redirect::Stdin(StdinSource::File(f(t))),
             Self::Stdin(StdinSource::Here(t)) => Redirect::Stdin(StdinSource::Here(f(t))),
-            Self::Stdout(mode, t) => Redirect::Stdout(mode, f(t)),
-            Self::Stderr(mode, t) => Redirect::Stderr(mode, f(t)),
+            Self::Stdout(mode, t) => Redirect::Stdout(*mode, f(t)),
+            Self::Stderr(mode, t) => Redirect::Stderr(*mode, f(t)),
             Self::StderrToStdout => Redirect::StderrToStdout,
         }
     }
@@ -153,45 +153,40 @@ impl<T> Redirects<T> {
     }
 }
 
-/// A redirect list as parsed, whose operands evaluate in the order written.
-/// Surface redirects attach to [`Ast::Redirected`](crate::syntax::ast::Ast::Redirected).
+/// A redirect list as parsed, in the order written: each stream is bound at
+/// most once.  Surface redirects attach to
+/// [`Ast::Redirected`](crate::syntax::ast::Ast::Redirected).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Written<T> {
-    operands: Vec<T>,
-    /// Each stream's operand, as an index into `operands`.
-    streams: Redirects<usize>,
-}
+pub struct Written<T>(Vec<Redirect<T>>);
 
 impl<T> Default for Written<T> {
     fn default() -> Self {
-        Self {
-            operands: Vec::new(),
-            streams: Redirects::default(),
-        }
+        Self(Vec::new())
     }
 }
 
 impl<T> Written<T> {
-    /// [`Redirects::bind`], keeping `r`'s place in the list.
+    /// Append `r`; `Err` as [`Redirects::bind`].
     pub(crate) fn bind(&mut self, r: Redirect<T>) -> Result<(), &'static str> {
-        let r = r.map(|operand| {
-            self.operands.push(operand);
-            self.operands.len() - 1
-        });
-        self.streams.bind(r)
+        self.map(|_| ()).bind(r.map(|_| ()))?;
+        self.0.push(r);
+        Ok(())
     }
 
     pub fn is_empty(&self) -> bool {
-        self.streams.is_empty()
+        self.0.is_empty()
     }
 
     pub fn writes_stdout(&self) -> bool {
-        self.streams.stdout.is_some()
+        self.0.iter().any(|r| matches!(r, Redirect::Stdout(..)))
     }
 
     /// `f` of each operand, in written order.
-    pub(crate) fn map<U: Clone>(&self, f: impl FnMut(&T) -> U) -> Redirects<U> {
-        let mapped: Vec<U> = self.operands.iter().map(f).collect();
-        self.streams.map(|&at| mapped[at].clone())
+    pub(crate) fn map<U>(&self, mut f: impl FnMut(&T) -> U) -> Redirects<U> {
+        let mut streams = Redirects::default();
+        for r in &self.0 {
+            streams.bind(r.map(&mut f)).expect("`bind` admitted it");
+        }
+        streams
     }
 }
