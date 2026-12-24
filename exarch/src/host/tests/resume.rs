@@ -76,6 +76,8 @@ fn child_test(name: &str, state: &OwnDir) -> std::process::Command {
             "--nocapture",
         ])
         .env("XDG_STATE_HOME", state.path())
+        // The child is killed, so its test scratch must lie in what the parent removes.
+        .env("TMPDIR", state.path())
         .env(CHILD_VAR, "1");
     child
 }

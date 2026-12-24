@@ -8,6 +8,7 @@ use crate::provider::{Account, Bureau, Choice, Login, Pick, Tuning, Via, unrecor
 use crate::record::{
     Commit, Control, Cursor, Forensic, PostId, RECORD, Record, Transcript, Transient,
 };
+use ral_core::process::RootCause;
 use std::sync::Arc;
 
 #[test]
@@ -314,5 +315,8 @@ fn a_drained_hatch_leaves_the_hand_with_its_post() {
                 .iter()
                 .all(|row| !matches!(row, Record::Forensic(Forensic::Error { .. })))
         }));
+        // As `Host` ends a run: the hatched root is on a thread of its own.
+        session.fleet.log.exit_run(RootCause::Cancelled);
+        assert_eq!(session.fleet.join_children(), [] as [String; 0]);
     }
 }

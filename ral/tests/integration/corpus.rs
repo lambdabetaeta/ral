@@ -224,7 +224,7 @@ fn accept_faults(path: &Path) -> Vec<String> {
     )]
 }
 
-/// Run `path` from a fresh empty directory; `None` if it hung and was killed.
+/// Run `path` from a fresh empty directory, with a temp directory of its own; `None` if it hung and was killed.
 fn execute(path: &Path) -> Option<Output> {
     let stdin = match File::open(path.with_extension("in")) {
         Ok(file) => Stdio::from(file),
@@ -232,9 +232,11 @@ fn execute(path: &Path) -> Option<Output> {
         Err(e) => panic!("read {}: {e}", path.with_extension("in").display()),
     };
     let cwd = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
     let child = common::ral_command()
         .arg(path)
         .current_dir(cwd.path())
+        .env("TMPDIR", tmp.path())
         .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
