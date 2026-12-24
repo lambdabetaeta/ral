@@ -37,11 +37,13 @@ pub(crate) enum Reminder {
     },
 }
 
-/// Tokens for bytes, both above nought.
+/// Tokens for a request's bytes, both above nought, and those counted beside
+/// them: for the tools, and for what the service adds of its own.
 #[derive(Clone, Copy)]
 pub(crate) struct Rate {
     tokens: u64,
     bytes: u64,
+    beside: u64,
 }
 
 impl Default for Rate {
@@ -50,17 +52,37 @@ impl Default for Rate {
         Self {
             tokens: 1,
             bytes: 4,
+            beside: 0,
         }
     }
 }
 
 impl Rate {
+    /// Of a request of `bytes` counted as `tokens`. Text hardly takes more than a
+    /// token to two bytes, so what is over does not grow with it.
+    fn counted(tokens: u64, bytes: u64) -> Self {
+        let text = tokens.min(bytes.div_ceil(2));
+        Self {
+            tokens: text,
+            bytes,
+            beside: tokens - text,
+        }
+    }
+
+    /// The tokens of a part of a request.
     pub(crate) fn tokens(self, bytes: usize) -> u64 {
         (bytes as u64).saturating_mul(self.tokens) / self.bytes
     }
 
-    pub(crate) fn bytes(self, tokens: u64) -> usize {
-        let bytes = tokens.saturating_mul(self.bytes) / self.tokens;
+    /// The tokens of a whole request.
+    pub(crate) fn request_tokens(self, bytes: usize) -> u64 {
+        self.tokens(bytes).saturating_add(self.beside)
+    }
+
+    /// The bytes of a whole request of `tokens`.
+    pub(crate) fn request_bytes(self, tokens: u64) -> usize {
+        let text = tokens.saturating_sub(self.beside);
+        let bytes = text.saturating_mul(self.bytes) / self.tokens;
         usize::try_from(bytes).unwrap_or(usize::MAX)
     }
 }
@@ -86,10 +108,7 @@ impl Gauges {
     /// A request of `bytes` was counted as `tokens`.
     pub(crate) fn record_measure(&mut self, tokens: u64, bytes: usize) {
         if tokens > 0 && bytes > 0 {
-            self.rate = Rate {
-                tokens,
-                bytes: bytes as u64,
-            };
+            self.rate = Rate::counted(tokens, bytes as u64);
         }
     }
 
@@ -152,10 +171,10 @@ impl Body {
         let rate = self.gauges.rate();
         let folded = context
             .any_waiting()
-            .then(|| rate.tokens(context.bytes_folded(&self.client)));
+            .then(|| rate.request_tokens(context.bytes_folded(&self.client)));
         Reading {
             window: Reading::assumed_window(window),
-            used: rate.tokens(self.sent()),
+            used: rate.request_tokens(self.sent()),
             folded,
             turn: context.current_turn().unwrap_or_default(),
             tools: self.nudges.steers,

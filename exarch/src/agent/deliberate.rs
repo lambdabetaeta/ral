@@ -423,12 +423,12 @@ impl Agent {
         let folded = body.log.context().bytes_folded(&body.client);
         if folded < before {
             body.fold(None)?;
-            if rate.tokens(folded) < reading.window / 2 {
+            if rate.request_tokens(folded) < reading.window / 2 {
                 return Ok(true);
             }
         }
         let context = body.log.context();
-        let keep = (rate.bytes(reading.aim())).saturating_sub(context.system().len());
+        let keep = (rate.request_bytes(reading.aim())).saturating_sub(context.system().len());
         if let Some(lines) = context.copied(keep, &body.client) {
             body.fold(Some(lines))?;
         }

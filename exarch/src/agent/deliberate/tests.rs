@@ -445,6 +445,19 @@ fn what_came_since_a_count_is_counted_and_what_a_fold_took_is_not() {
     assert!((59_000..61_000).contains(&kept), "{kept}");
 }
 
+/// A short prompt is counted with its tools and what the service adds; the
+/// answer to it is not weighed at that rate, which would copy lines over it.
+#[test]
+fn what_a_count_holds_beside_the_text_does_not_grow_with_it() {
+    let mut session = chat_trunk();
+    let answer = Reply::text(&"w ".repeat(10_000)).input(2_679);
+    run_script(&mut session, Script::new().then(answer));
+    let outcome = deliberate(&mut session, "hi");
+    assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
+    let used = session.body.reading(None).used;
+    assert!((7_000..14_000).contains(&used), "{used}");
+}
+
 /// A stop drops the reply staged before it: it neither ends this exchange nor
 /// the next.
 #[test]
