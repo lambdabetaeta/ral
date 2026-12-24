@@ -2,8 +2,8 @@ use super::*;
 use crate::agent::fleet::Fleet;
 use crate::agent::testkit::{self, scripted, set_provider, test_agent};
 use crate::provider::scripted::{Reply, Script};
-use crate::record::{Control, Forensic, Record, Selected};
-use std::time::Instant;
+use crate::record::{Control, Forensic, Record};
+use std::time::{Duration, Instant};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -30,9 +30,7 @@ fn ended_agents_refuse_every_port_operation_even_while_their_names_remain() {
         Err(Refused::Ended)
     ));
     assert_eq!(port.end(id), Err(EndRefused::Ended(Ended(id))));
-    assert!(port.row(id).is_none());
-    assert!(port.row(id).is_none());
-    assert!(port.roster().iter().all(|row| row.id != id));
+    assert_eq!(port.waiting_for_input(id), None);
 }
 
 #[test]
@@ -58,31 +56,14 @@ fn submit_and_command_preserve_post_commit_sync_failures_through_address_and_por
 }
 
 #[test]
-fn roster_orders_live_mailbox_rows_by_id_with_their_recorded_selection_and_waiting_state() {
+fn an_agent_waits_for_input_until_it_takes_some() {
     let fleet = Fleet::for_test();
-    let first = test_agent(&fleet, "z-first", None).unwrap();
-    let mut second = test_agent(&fleet, "a-second", None).unwrap();
-    let ended = test_agent(&fleet, "ended", None).unwrap();
-    fleet.log.exit_root(ended.id(), Cause::Cancelled);
-    let selected = Selected::for_test("published-model");
-    second.set_model_for_test(selected.clone()).unwrap();
+    let mut agent = test_agent(&fleet, "agent", None).unwrap();
     let port = Port::new(fleet.log.clone());
-    port.submit(second.id(), "working".into(), None).unwrap();
-    let (_, exchange) =
-        testkit::take_job(&mut second.mailbox).expect("the second agent takes its queued prompt");
-    // Past the fixture fleet's own agent.
-    let rows = port.roster().split_off(1);
-    assert_eq!(
-        rows.iter().map(|row| row.id).collect::<Vec<_>>(),
-        [first.id(), second.id()]
-    );
-    assert!(rows[0].waiting_for_input);
-    first
-        .inspect(|view| assert_eq!(&rows[0].selected, view.selected()))
-        .unwrap();
-    assert!(!rows[1].waiting_for_input);
-    assert_eq!(rows[1].selected, selected);
-    assert!(port.row(ended.id()).is_none());
+    assert_eq!(port.waiting_for_input(agent.id()), Some(true));
+    port.submit(agent.id(), "work".into(), None).unwrap();
+    let (_, exchange) = testkit::take_job(&mut agent.mailbox).expect("the prompt");
+    assert_eq!(port.waiting_for_input(agent.id()), Some(false));
     drop(exchange);
 }
 
@@ -128,8 +109,7 @@ fn a_port_retained_across_host_end_keeps_final_run_usage_but_no_live_rows() {
         "the run's usage is not an empty total"
     );
     assert_eq!(host.end(), [] as [String; 0]);
-    assert!(port.roster().is_empty());
-    assert!(port.row(id).is_none());
+    assert_eq!(port.waiting_for_input(id), None);
     let final_usage = port.usage();
     assert_eq!(
         serde_json::to_value(final_usage).unwrap(),

@@ -25,8 +25,8 @@ fn said(rx: &BusReceiver, agent: AgentId) -> String {
 #[test]
 fn a_token_run_merges_and_neither_another_agent_nor_a_lifecycle_event_is_crossed() {
     let (tx, rx) = channel();
-    let born = crate::bus::Born::for_test("a", Some(AgentId::new(0)));
-    tx.send_signal(Signal::Born(ONE, born)).unwrap();
+    tx.send_signal(Signal::Born(ONE, Some(AgentId::new(0))))
+        .unwrap();
     for n in 0..200 {
         say(&tx, ONE, &n.to_string());
     }

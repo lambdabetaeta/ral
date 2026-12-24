@@ -45,7 +45,6 @@ pub(super) struct Desk {
     pub(super) wake: Option<Instant>,
     pub(super) since: Instant,
     started: Instant,
-    pub(super) last_exchange: Option<Instant>,
 }
 
 impl Desk {
@@ -69,7 +68,6 @@ impl Desk {
             wake: None,
             since: Instant::now(),
             started: Instant::now(),
-            last_exchange: None,
         }
     }
 
@@ -187,9 +185,6 @@ impl<'a> View<'a> {
         self.desk
             .filter(|_| self.mail().job().is_none())
             .map(|desk| desk.since)
-    }
-    pub(crate) fn last_exchange(&self) -> Option<Instant> {
-        self.desk.and_then(|desk| desk.last_exchange)
     }
     pub(crate) fn selected(&self) -> &Selected {
         self.model().selected()

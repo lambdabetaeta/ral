@@ -1139,14 +1139,11 @@ impl Locus {
 /// One agent's slice of a line, retaining the whole line's loci.
 #[derive(Debug, Clone)]
 #[must_use]
-pub struct Commit {
-    prev: u64,
-    records: NonEmpty<Recorded<Record>>,
-}
+pub struct Commit(NonEmpty<Recorded<Record>>);
 
 impl Commit {
     #[cfg(any(test, feature = "test-util"))]
-    pub fn placeholder(agent: AgentId, prev: u64, number: u64, records: NonEmpty<Record>) -> Self {
+    pub fn placeholder(agent: AgentId, number: u64, records: NonEmpty<Record>) -> Self {
         let stamp = |index, record| {
             Recorded::new(
                 agent,
@@ -1155,40 +1152,34 @@ impl Commit {
                 record,
             )
         };
-        Self {
-            prev,
-            records: NonEmpty {
-                first: stamp(0, records.first),
-                rest: (1..)
-                    .zip(records.rest)
-                    .map(|(index, record)| stamp(index, record))
-                    .collect(),
-            },
-        }
+        Self(NonEmpty {
+            first: stamp(0, records.first),
+            rest: (1..)
+                .zip(records.rest)
+                .map(|(index, record)| stamp(index, record))
+                .collect(),
+        })
     }
 
     pub fn agent(&self) -> AgentId {
-        self.records.first.agent()
-    }
-    pub fn prev(&self) -> u64 {
-        self.prev
+        self.0.first.agent()
     }
     pub fn number(&self) -> u64 {
-        self.records.first.locus().seq().commit()
+        self.0.first.locus().seq().commit()
     }
     pub fn bytes(&self) -> Range<u64> {
-        self.records.first.locus().bytes()
+        self.0.first.locus().bytes()
     }
     pub fn at_unix_ms(&self) -> u64 {
-        self.records.first.at_unix_ms()
+        self.0.first.at_unix_ms()
     }
     pub fn records(&self) -> &NonEmpty<Recorded<Record>> {
-        &self.records
+        &self.0
     }
     /// What the slice's rows spent.
     pub(crate) fn usage(&self) -> Usage {
         let mut total = Usage::default();
-        for record in &self.records {
+        for record in &self.0 {
             if let Record::Forensic(Forensic::UsageDelta { usage, .. }) = record.value() {
                 total += *usage;
             }
@@ -1197,10 +1188,10 @@ impl Commit {
     }
     #[cfg(test)]
     pub(crate) fn values(&self) -> Vec<&Record> {
-        self.records.iter().map(Recorded::value).collect()
+        self.0.iter().map(Recorded::value).collect()
     }
     pub fn into_records(self) -> NonEmpty<Recorded<Record>> {
-        self.records
+        self.0
     }
 }
 

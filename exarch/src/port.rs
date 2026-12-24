@@ -6,18 +6,15 @@ pub(crate) use crate::bus::commits;
 #[cfg(any(test, feature = "test-util"))]
 pub use crate::bus::{AgentLog, BusSender, Emitter, channel};
 pub(crate) use crate::bus::{Asked, Declined, Deed};
-pub use crate::bus::{
-    Born, BusReceiver, Command, Ended, Reach, Read, Refused, Rewrite, Signal, Sink,
-};
+pub use crate::bus::{BusReceiver, Command, Ended, Reach, Read, Refused, Rewrite, Signal, Sink};
 
-use crate::bus::{AgentAddress, Run, View};
-use crate::provider::{Selected, Usage};
+use crate::bus::{AgentAddress, Run};
+use crate::provider::Usage;
 use crate::record::{AgentId, Cause, JobId, PostId, Unavailable};
 use ral_core::process::RootCause;
 use std::fs::File;
 use std::io;
 use std::sync::Arc;
-use std::time::Duration;
 
 /// Agents by id, through what their mailboxes publish.
 ///
@@ -26,16 +23,6 @@ use std::time::Duration;
 #[derive(Clone)]
 pub struct Port {
     run: Arc<Run>,
-}
-
-/// One live agent, as its mailbox publishes it.
-#[derive(Clone, Debug)]
-pub struct AgentRow {
-    pub id: AgentId,
-    pub waiting_for_input: bool,
-    /// Since its last exchange, or its birth.
-    pub idle: Duration,
-    pub selected: Selected,
 }
 
 /// Withdrawal may already have happened, even when its recording or sync failed.
@@ -80,11 +67,6 @@ impl Port {
         Self { run }
     }
 
-    /// Which life of the run this is: a [`Deed::Recall`] or [`Deed::Stop`] names it.
-    pub(crate) fn life(&self) -> u64 {
-        self.run.life()
-    }
-
     /// Carry out a window's act on `agent`: the line it became, or `None` if it
     /// had been done before. The line is written and not certified.
     ///
@@ -104,11 +86,6 @@ impl Port {
         self.run.reach()
     }
 
-    /// Send the feed the reach again, which wakes whoever waits on it.
-    pub(crate) fn retell(&self) {
-        self.run.retell();
-    }
-
     /// The run log, open for reading.
     ///
     /// # Errors
@@ -122,16 +99,11 @@ impl Port {
         self.run.exit_run(RootCause::Cancelled);
     }
 
-    /// The live agents, in id order.
-    pub fn roster(&self) -> Vec<AgentRow> {
-        self.run.survey(|view| Some(row_of(view)))
-    }
-
-    /// `agent`'s row while it lives.
-    pub fn row(&self, agent: AgentId) -> Option<AgentRow> {
+    /// Whether `agent` waits for input; `None` once it has ended.
+    pub fn waiting_for_input(&self, agent: AgentId) -> Option<bool> {
         let address = self.run.address(agent).ok()?;
         address
-            .inspect(|view| view.is_live().then(|| row_of(view)))
+            .inspect(|view| view.is_live().then(|| view.waiting_for_input()))
             .ok()
             .flatten()
     }
@@ -233,17 +205,6 @@ fn withdrawal_error(agent: AgentId, error: Unavailable) -> WithdrawalFailed {
     match error {
         Unavailable::Ended => WithdrawalFailed::Ended(Ended(agent)),
         failed @ Unavailable::Failed(_) => WithdrawalFailed::Unavailable(failed),
-    }
-}
-
-fn row_of(view: &View<'_>) -> AgentRow {
-    AgentRow {
-        id: view.who().id,
-        waiting_for_input: view.waiting_for_input(),
-        idle: view
-            .last_exchange()
-            .map_or_else(|| view.elapsed(), |at| at.elapsed()),
-        selected: view.selected().clone(),
     }
 }
 

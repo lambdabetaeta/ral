@@ -339,8 +339,7 @@ fn steering_context_and_hatch_take_in_order_between_requests() {
         };
         signals.iter().position(holds).unwrap()
     };
-    let born =
-        |signal: &Signal| matches!(signal, Signal::Born(_, born) if born.name == "walk-child");
+    let born = |signal: &Signal| matches!(signal, Signal::Born(id, _) if *id == hatched.id());
     let birth = signals.iter().position(born).unwrap();
     assert!(at(hatch) < birth && birth < at(steer3));
 }

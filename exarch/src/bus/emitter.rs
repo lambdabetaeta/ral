@@ -1,7 +1,6 @@
 //! The fleet owns one publisher and hands its feed to the host.
 
 use super::channel::{BusReceiver, BusSender, WeakSender, channel};
-use super::seam::Born;
 use super::signal::{Reach, Signal};
 use crate::provider::Usage;
 use crate::record::{AgentId, Commit, NonEmpty, Transient};
@@ -32,8 +31,8 @@ impl Publisher {
         drop(self.tx.send_signal(sig));
     }
 
-    pub(super) fn born(&self, id: AgentId, born: Born) {
-        self.send(Signal::Born(id, born));
+    pub(super) fn born(&self, id: AgentId, parent: Option<AgentId>) {
+        self.send(Signal::Born(id, parent));
     }
 
     pub(super) fn commit(&self, commits: NonEmpty<Commit>) {

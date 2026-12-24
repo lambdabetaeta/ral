@@ -3,7 +3,7 @@ use crate::bus::Publisher;
 use crate::provider::Usage;
 use crate::record::tests::{pending_post, sealed};
 use crate::record::{
-    Authored, Birth, BirthKind, BlockKind, Blocks, Burst, Delta, End, Forest, Line, LocalControl,
+    Authored, Birth, BirthKind, BlockKind, Blocks, Burst, Delta, End, Line, LocalControl,
     LocalPost, LocalRow, LocalSender, LocalTranscript, Locus, Pre, Presentation, Refusal, Schedule,
     ScheduleOrigin,
 };
@@ -321,7 +321,6 @@ fn closing_a_helper_in_flight_patches_its_resident_call_without_a_result() {
         (child_slice.agent(), root_slice.agent()),
         (child.id(), root.id())
     );
-    assert_eq!(child_slice.prev(), dispatch.number());
     assert!(
         child_slice.records().first.locus().seq().index()
             < root_slice.records().first.locus().seq().index()
@@ -476,8 +475,6 @@ struct Live {
     lines: u64,
     /// The rows of every line but the founding, as published.
     rows: Vec<(AgentId, Locus)>,
-    /// The scanned forest after the last line.
-    forest: Forest,
 }
 
 const AT: u64 = 1_000;
@@ -536,7 +533,6 @@ impl Live {
             publisher,
             lines: 0,
             rows: Vec::new(),
-            forest: Forest::default(),
         };
         live.check();
         live
@@ -588,22 +584,10 @@ impl Live {
             "usage after line {}",
             self.lines
         );
-        self.forest = tree.replay.forest().clone();
     }
 
-    /// The slice names the agent's previous slice as the scan does. Keep its rows.
+    /// Keep the slice's rows.
     fn published(&mut self, commit: &Commit) {
-        let last = self
-            .forest
-            .get(commit.agent())
-            .map_or(0, |node| node.last_slice);
-        assert_eq!(
-            commit.prev(),
-            last,
-            "the writer's previous slice of agent {} before line {}",
-            commit.agent(),
-            commit.number()
-        );
         let rows = commit.records().iter();
         self.rows
             .extend(rows.map(|row| (row.agent(), row.locus().clone())));

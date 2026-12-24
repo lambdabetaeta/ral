@@ -3,7 +3,7 @@ status: active
 amended_by: [decisions/261221_one-log-per-run]
 verified_at_commit: c99a55845
 verified_at_date: 2026-12-24
-anchors: [Port, Port::act, Port::certify, AgentRow, Run, Host::end, Selected, take_front, Window, Hub, tui_loop::run]
+anchors: [Port, Port::act, Port::certify, Run, Host::end, Selected, take_front, Window, Hub, tui_loop::run]
 ---
 
 # A frontend holds a port
@@ -39,7 +39,7 @@ exarch's frontends, the TUI, headless and Synod, outlive individual agents. A fr
 
 ## Where
 
-- `exarch/src/{lib,host,port}.rs`, `exarch/src/bus/run.rs`: `Port`, `AgentRow`, `Port::end`, `Run`, `Host::end` and the joined-end reporting order.
+- `exarch/src/{lib,host,port}.rs`, `exarch/src/bus/run.rs`: `Port`, `Port::end`, `Run`, `Host::end` and the joined-end reporting order.
 - `exarch/src/agent/{command,recover}.rs`: `take_front`, `preflight`; `exarch/src/provider/bureau.rs`: `Bureau::reopen`.
 - `exarch/src/window.rs`, `exarch/src/window/serve.rs`: `Window`, `Hub`. `exarch/src/tui/{app,tui_loop}.rs`: `App::hear`, `tui_loop::{run, report}`.
 - `desktop/src/assistant/runtime.rs`, `desktop/src/window/{state,conversation}.rs`: root IDs, root cuts and launch-independent inlets. `lint/tests/arch/exarch_layering.rs`: frontend reach checks.

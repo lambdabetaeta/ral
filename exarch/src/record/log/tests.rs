@@ -4,9 +4,9 @@ use crate::record::decision::build::{opening_mail, opens};
 use crate::record::recover::{Outcome, Recovery, ResumeOptions, Unwritten, admit, plan, scan};
 use crate::record::tests::{DEEP, on_a_tiny_stack};
 use crate::record::{
-    Birth, BirthKind, Control, Decision, End, Forensic, Lineage, LocalControl, LocalPost, LocalRow,
-    LocalSender, LocalTranscript, Presentation, Row, Schedule, ScheduleOrigin, SeedKind, Selected,
-    Sender, Started, Status, Verb,
+    Birth, BirthKind, Control, Decision, Forensic, LocalControl, LocalPost, LocalRow, LocalSender,
+    LocalTranscript, Presentation, Row, Schedule, ScheduleOrigin, SeedKind, Selected, Sender,
+    Started, Status, Verb,
 };
 use genai::chat::ChatMessage;
 use ral_core::protocol::RecordedGrants;
@@ -75,26 +75,12 @@ fn projection_keeps_first_appearance_global_loci_and_the_previous_touch() {
             end: one.len() as u64
         }
     );
-    let mut forest = Forest::default();
-    forest.install(BTreeMap::from([(
-        root,
-        super::super::forest::Node {
-            lineage: Lineage::Found { resumable: true },
-            root,
-            birth: 1,
-            last: 1,
-            last_slice: 1,
-            epoch: 1,
-            end: End::Open,
-        },
-    )]));
     let second = lines.next().unwrap().unwrap();
     let end = second.cursor().end;
     let mut records = second.records();
     records.swap(1, 2);
-    let slices = slices(records, &mut forest);
-    assert_eq!((slices[0].agent(), slices[0].prev()), (child, 0));
-    assert_eq!((slices[1].agent(), slices[1].prev()), (root, 1));
+    let slices = slices(records);
+    assert_eq!((slices[0].agent(), slices[1].agent()), (child, root));
     assert_eq!(slices[0].records().rest[0].locus().seq(), Seq::new(2, 1));
     assert_eq!(slices[1].records().first.locus().seq(), Seq::new(2, 2));
     assert_eq!(slices[0].bytes(), one.len() as u64..end);
@@ -1283,7 +1269,7 @@ fn a_ledger_alone_folds_what_the_run_folded() {
     let bytes = run.dir.read(RECORD).unwrap();
     let mut ledger = Ledger::new();
     for line in bytes.split_inclusive(|&byte| byte == b'\n') {
-        drop(ledger.read(line).unwrap());
+        drop(ledger.read(line, |_, _| {}).unwrap());
     }
     assert_eq!(ledger.written(), run.log.written());
     for agent in [ROOT, CHILD, GRAND] {

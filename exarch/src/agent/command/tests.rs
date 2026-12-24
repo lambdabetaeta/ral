@@ -98,8 +98,6 @@ fn clear_and_close_commit_each_take_with_its_effect() {
     assert!(clear_line.rest.is_empty() && close_line.rest.is_empty());
     let (cleared, closed) = (&clear_line.first, &close_line.first);
     assert_eq!((cleared.agent(), closed.agent()), (id, id));
-    assert_eq!(cleared.prev(), close.get());
-    assert_eq!(closed.prev(), cleared.number());
     assert!(
         matches!(cleared.records().first.value(), Record::Control(Control::Taken { posts })
         if posts.iter().copied().eq([clear]))

@@ -724,7 +724,6 @@ impl Stepped {
                 root,
                 birth: pre.number,
                 last: pre.number,
-                last_slice: 0,
                 epoch: pre.number,
                 end: End::Open,
             },

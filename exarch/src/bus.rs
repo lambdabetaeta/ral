@@ -33,7 +33,7 @@ pub use mailbox::{
 };
 pub use post::{AgentOutcome, ScheduleId};
 pub use post::{Read, Rewrite};
-pub use seam::{Born, Emitter};
+pub use seam::Emitter;
 pub use session::{AgentLog, Uncommitted};
 pub use signal::{Reach, Signal};
 pub use sink::Sink;

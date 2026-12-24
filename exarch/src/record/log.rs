@@ -122,34 +122,17 @@ impl PhysicalLine {
             })
             .collect()
     }
-
-    /// `agent`'s slice, after its previous one at line `prev`.
-    pub(in crate::record) fn slice_for(&self, agent: AgentId, prev: u64) -> Option<Commit> {
-        NonEmpty::collect(
-            self.records()
-                .into_iter()
-                .filter(|record| record.agent() == agent),
-        )
-        .map(|records| Commit { prev, records })
-    }
 }
 
 /// `records`, one line's, cut into one slice per agent in order of first
-/// appearance; `forest` learns that each was given one.
-fn slices(records: Vec<Recorded<Record>>, forest: &mut Forest) -> Vec<Commit> {
-    let mut slots = BTreeMap::new();
+/// appearance.
+fn slices(records: Vec<Recorded<Record>>) -> Vec<Commit> {
     let mut slices: Vec<Commit> = Vec::new();
     for record in records {
         let agent = record.agent();
-        if let Some(&slot) = slots.get(&agent) {
-            let slice: &mut Commit = &mut slices[slot];
-            slice.records.rest.push(record);
-        } else {
-            let _ = slots.insert(agent, slices.len());
-            slices.push(Commit {
-                prev: forest.slice(agent, record.locus().seq().commit()),
-                records: NonEmpty::one(record),
-            });
+        match slices.iter_mut().find(|slice| slice.agent() == agent) {
+            Some(slice) => slice.0.rest.push(record),
+            None => slices.push(Commit(NonEmpty::one(record))),
         }
     }
     slices
@@ -392,12 +375,17 @@ impl Ledger {
         }
     }
 
-    /// Fold in the next stored line, its newline included: its slices. A line
-    /// that is refused changes nothing.
+    /// Fold in the next stored line, its newline included: its slices, shown to
+    /// `before` with the state that the line is applied to. A line that is
+    /// refused changes nothing.
     ///
     /// # Errors
     /// The line is incomplete, damaged, or not one the lines before it allow.
-    pub(crate) fn read(&mut self, line: &[u8]) -> io::Result<Vec<Commit>> {
+    pub(crate) fn read(
+        &mut self,
+        line: &[u8],
+        before: impl FnOnce(&Self, &[Commit]),
+    ) -> io::Result<Vec<Commit>> {
         let number = self.written.next();
         let invalid = |why: String| io::Error::new(io::ErrorKind::InvalidData, why);
         let text = line.strip_suffix(b"\n").ok_or_else(|| {
@@ -410,13 +398,20 @@ impl Ledger {
             let cause = RecordLineFailure::from(fault).describe();
             invalid(format!("line {number} of the run log {cause}"))
         })?;
-        self.accept(&line)
+        self.accept(&line, before)
             .map_err(|refusal| invalid(refusal.to_string()))
     }
 
-    fn accept(&mut self, line: &PhysicalLine) -> Result<Vec<Commit>, Refusal> {
+    fn accept(
+        &mut self,
+        line: &PhysicalLine,
+        before: impl FnOnce(&Self, &[Commit]),
+    ) -> Result<Vec<Commit>, Refusal> {
         let stepped = line.line.apply(&self.pre(line.at_unix_ms))?;
-        Ok(self.step(line.cursor(), line.records(), stepped))
+        let commits = slices(line.records());
+        before(self, &commits);
+        self.step(line.cursor(), stepped);
+        Ok(commits)
     }
 
     /// The state the next line is applied to.
@@ -442,6 +437,11 @@ impl Ledger {
         self.agents.get(&agent)
     }
 
+    /// `agent`'s pending post `id`.
+    pub(crate) fn post(&self, agent: AgentId, id: PostId) -> Option<&Post> {
+        self.control(agent)?.mail().post(id)
+    }
+
     /// Whether an open helper of `agent` owes it a reply.
     pub(crate) fn waits(&self, agent: AgentId) -> bool {
         self.forest.iter().any(|(id, node)| {
@@ -458,19 +458,12 @@ impl Ledger {
         self.asked.get(window).copied()
     }
 
-    /// Step the folds over an applied line that ends at `written` and shows
-    /// `records`: its slices.
-    fn step(
-        &mut self,
-        written: Cursor,
-        records: Vec<Recorded<Record>>,
-        stepped: Stepped,
-    ) -> Vec<Commit> {
+    /// Step the folds over an applied line that ends at `written`.
+    fn step(&mut self, written: Cursor, stepped: Stepped) {
         self.written = written;
         self.forest.install(stepped.delta);
         self.agents.extend(stepped.touched);
         self.asked.extend(stepped.asked);
-        slices(records, &mut self.forest)
     }
 }
 
@@ -510,7 +503,7 @@ impl Replay {
     pub(super) fn accept(&mut self, line: &PhysicalLine) -> Result<Vec<Commit>, Refusal> {
         let (act, at) = (line.line(), line.at_unix_ms());
         let newborn = act.newborn();
-        let commits = self.ledger.accept(line)?;
+        let commits = self.ledger.accept(line, |_, _| {})?;
         if let Some((id, started)) = newborn {
             let rows = commits.iter().filter(|commit| commit.agent() == id);
             let rows = rows.flat_map(Commit::records);
@@ -785,10 +778,10 @@ impl Log {
                     .expect("the context admitted its rows");
             }
         }
-        let commits = self.ledger.step(sealed.cursor(), records, stepped);
+        self.ledger.step(sealed.cursor(), stepped);
         Ok(Appended {
             number: sealed.number,
-            commits,
+            commits: slices(records),
         })
     }
 
@@ -828,9 +821,8 @@ impl Log {
         self.ledger.forest.retained_helpers().collect()
     }
 
-    /// `agent`'s pending post `id`.
     pub(crate) fn post(&self, agent: AgentId, id: PostId) -> Option<&Post> {
-        self.control(agent)?.mail().post(id)
+        self.ledger.post(agent, id)
     }
 
     pub(crate) fn control(&self, agent: AgentId) -> Option<&ControlState> {
@@ -860,7 +852,11 @@ impl Log {
         let log = self.dir.read(RECORD).expect("the run log reads");
         let mut ledger = Ledger::new();
         for line in log[..written].split_inclusive(|&byte| byte == b'\n') {
-            drop(ledger.read(line).expect("the run holds lines that apply"));
+            drop(
+                ledger
+                    .read(line, |_, _| {})
+                    .expect("the run holds lines that apply"),
+            );
         }
         ledger
             .control(agent)
@@ -917,15 +913,11 @@ impl Snapshot {
             Cursor::start(),
             self.until.end,
         )?;
-        let mut prev = 0;
         Ok(lines.flat_map(move |line| match line {
-            Ok(line) => match line.slice_for(agent, prev) {
-                Some(slice) => {
-                    prev = slice.number();
-                    slice.into_records().into_iter().map(Ok).collect()
-                }
-                None => Vec::new(),
-            },
+            Ok(line) => {
+                let rows = line.records().into_iter();
+                rows.filter(|row| row.agent() == agent).map(Ok).collect()
+            }
             Err(error) => vec![Err(error.into())],
         }))
     }

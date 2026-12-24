@@ -1,6 +1,6 @@
 use super::Sink;
+use crate::bus::Signal;
 use crate::bus::seam::tests::founded;
-use crate::bus::{Born, Signal};
 use crate::record::{AgentId, Commit, Forensic, NonEmpty, Record, Recorded, Transient};
 
 const ROOT: AgentId = AgentId::new(0);
@@ -9,8 +9,8 @@ const ROOT: AgentId = AgentId::new(0);
 struct Trace(Vec<String>);
 
 impl Sink for Trace {
-    fn born(&mut self, id: AgentId, born: &Born) {
-        self.0.push(format!("{id} born {}", born.name));
+    fn born(&mut self, id: AgentId) {
+        self.0.push(format!("{id} born"));
     }
 
     fn fact(&mut self, id: AgentId, record: &Recorded<Record>) {
@@ -61,8 +61,5 @@ fn accept_routes_birth_commit_records_and_transient_in_feed_order() {
         trace.accept(signal);
     }
     assert_eq!(batches.0, [(ROOT, committed.number(), 2)]);
-    assert_eq!(
-        trace.0,
-        ["0 born root", "0 first", "0 second", "0 boundary"]
-    );
+    assert_eq!(trace.0, ["0 born", "0 first", "0 second", "0 boundary"]);
 }

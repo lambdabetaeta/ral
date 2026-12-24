@@ -1,6 +1,5 @@
 //! The consuming end of the bus: the [`Sink`] presentation surface.
 
-use super::Born;
 #[cfg(test)]
 use super::BusReceiver;
 use super::Signal;
@@ -19,7 +18,7 @@ pub trait Sink {
     fn fact(&mut self, _id: AgentId, _rec: &Recorded<Record>) {}
 
     /// An agent's birth, ahead of anything it sends.
-    fn born(&mut self, _id: AgentId, _born: &Born) {}
+    fn born(&mut self, _id: AgentId) {}
 
     /// A [`Transient`] delta reaching the sink live — no durable form and no
     /// sequence number, so only a frontend folding over `Transient` directly
@@ -32,7 +31,7 @@ pub trait Sink {
             Signal::Commit(commits) => commits
                 .iter()
                 .for_each(|commit| self.commit(commit.agent(), commit)),
-            Signal::Born(id, born) => self.born(id, &born),
+            Signal::Born(id, _) => self.born(id),
             Signal::Transient(id, t) => self.transient(id, &t),
             Signal::Log(_) => {}
         }

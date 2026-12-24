@@ -125,7 +125,7 @@ fn attachment_is_ordered_with_its_cursor_and_certificate() {
 }
 
 #[test]
-fn a_line_publishes_once_with_ordered_participants_and_distinct_previous_touches() {
+fn a_line_publishes_once_with_ordered_participants() {
     let (_dir, scope, capture, run, _) = found("publication");
     let root = run.emitter(ROOT);
     let home = scope.child();
@@ -136,8 +136,6 @@ fn a_line_publishes_once_with_ordered_participants_and_distinct_previous_touches
     child_emit
         .attach_for_test("helper", Some(ROOT), &home.child())
         .unwrap();
-    drop(capture.drain());
-    let child_row = child_emit.emit(Forensic::Cancelled).unwrap();
     drop(capture.drain());
     let message = Decision::Message {
         actor: child,
@@ -156,9 +154,7 @@ fn a_line_publishes_once_with_ordered_participants_and_distinct_previous_touches
         panic!("one publication: {events:?}");
     };
     assert_eq!(slices.first.agent(), child);
-    assert_eq!(slices.first.prev(), child_row.locus().seq().commit());
     assert_eq!(slices.rest[0].agent(), ROOT);
-    assert_eq!(slices.rest[0].prev(), birth.number());
     assert_eq!(
         (line.commits[0].number(), line.commits[1].number()),
         (slices.first.number(), slices.first.number())
@@ -197,7 +193,7 @@ fn a_refused_control_does_not_touch_the_file_or_the_fold_and_cuts_only_its_tree(
 
 #[test]
 fn a_transcript_needs_its_owners_context_before_writing() {
-    let (dir, _scope, _capture, run, head) = found("context-witness");
+    let (dir, _scope, _capture, run, _) = found("context-witness");
     let root = run.emitter(ROOT);
     let mut context =
         Context::born(ROOT, (*dir).clone(), [], None, None).expect("no row to refuse");
@@ -210,7 +206,6 @@ fn a_transcript_needs_its_owners_context_before_writing() {
         ))
     };
     let commit = run.write_rows(ROOT, records(), Some(&mut context)).unwrap();
-    assert_eq!(commit.prev(), head.number());
     assert_eq!(&**context.system(), "next");
     assert!(matches!(
         run.write_rows(ROOT, records(), None),
@@ -221,9 +216,9 @@ fn a_transcript_needs_its_owners_context_before_writing() {
 }
 
 #[test]
-fn reopening_uses_the_scanned_handles_cursor_and_previous_touch() {
+fn reopening_uses_the_scanned_handles_and_cursor() {
     let (dir, scope, capture, run, _) = found("reopen");
-    let (child, born) = helper(&run);
+    let (child, _) = helper(&run);
     let later = run.emitter(child).emit(Forensic::Cancelled).unwrap();
     drop(run);
     let tree = crate::record::recover::scan(dir.open_update(RECORD).unwrap(), &dir).unwrap();
@@ -236,7 +231,6 @@ fn reopening_uses_the_scanned_handles_cursor_and_previous_touch() {
         .emitter(ROOT)
         .commit(NonEmpty::one(Forensic::Cancelled.into()))
         .unwrap();
-    assert_eq!(next.prev(), born.number());
     assert_eq!(next.number(), later.locus().seq().commit() + 1);
     assert_eq!(next.bytes().start, later.locus().bytes().end);
     assert!(run.allocate().unwrap() > child);

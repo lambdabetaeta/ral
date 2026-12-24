@@ -17,7 +17,7 @@ A single transition may have several consequences. If readers can see only part 
 ## Decision
 
 - **Seal the physical line.** Encode one decision or one agent's batch with one timestamp, checksum the exact body bytes and end the envelope with a newline. The checksum detects damage, not forgery. Readers validate the whole line before yielding any records.
-- **Address before projecting.** A record's address is its global line number and its slot in that line's projection onto agents; its locus adds the byte range and checksum. An agent slice keeps those addresses and names the previous line that gave that agent a slice, so a gap in global numbering need not mean a gap in its history. A locus read checks that it names a transcript record for the expected agent.
+- **Address before projecting.** A record's address is its global line number and its slot in that line's projection onto agents; its locus adds the byte range and checksum. An agent slice keeps those addresses. A locus read checks that it names a transcript record for the expected agent.
 - **A tear is only a suffix.** After a valid head, only a final unterminated fragment or a final line with invalid JSON syntax or a failed checksum is eligible for truncation. An empty or damaged published head, interior damage, a foreign shape, a refused line or an I/O failure refuses the record. Recovery truncates a tear in place on the held file and appends only after that.
 - **Observation is not certification.** The feed carries one ordered batch of the attached participants' slices per published line. A successful sync certifies only the run prefix sampled before that sync, not a later append that raced it.
 

@@ -35,32 +35,15 @@ pub(super) fn rows_of(
     }
 }
 
-/// An agent's attachment to the feed.
-#[derive(Debug, Clone)]
-pub struct Born {
-    pub name: String,
-    /// `None` for a root, which opens a session of its own.
-    pub parent: Option<AgentId>,
-}
-
 #[cfg(test)]
 pub(crate) use testkit::{commits, commits_after};
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod testkit {
-    use super::{AgentId, Born, Commit, Cursor, Emitter};
+    use super::{Commit, Cursor, Emitter};
     use crate::record::Ledger;
     use std::io::Read as _;
-
-    impl Born {
-        pub(crate) fn for_test(name: &str, parent: Option<AgentId>) -> Self {
-            Self {
-                name: name.into(),
-                parent,
-            }
-        }
-    }
 
     /// Every commit of `emit`.
     pub(crate) fn commits(emit: &Emitter) -> Vec<Commit> {
@@ -75,7 +58,7 @@ mod testkit {
         let mut ledger = Ledger::new();
         log.split_inclusive(|&byte| byte == b'\n')
             .filter(|line| line.ends_with(b"\n"))
-            .flat_map(|line| ledger.read(line).unwrap())
+            .flat_map(|line| ledger.read(line, |_, _| {}).unwrap())
             .filter(|commit| commit.agent() == emit.id() && commit.number() > after)
             .collect()
     }

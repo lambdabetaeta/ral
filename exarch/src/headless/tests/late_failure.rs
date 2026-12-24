@@ -23,7 +23,7 @@ fn headless_recording_failure_ends_the_run_in_both_formats() {
             }
             OutputFormat::Text => assert_eq!(shown.out, "", "there is no reply to print"),
         }
-        assert!(host.port().row(root_id).is_none());
+        assert!(host.port().waiting_for_input(root_id).is_none());
         assert!(host.port().submit(root_id, "later".into(), None).is_err());
         assert_eq!(host.end(), [failure]);
     }

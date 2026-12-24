@@ -6,22 +6,17 @@ use crate::record::{AgentId, AgentState, Transient};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
-pub(super) struct Presents {
-    /// Counts the changes.
-    rev: u64,
-    agents: BTreeMap<AgentId, Live>,
-}
+pub(super) struct Presents(BTreeMap<AgentId, Live>);
 
-/// What of the present one window has been told.
+/// What of the present one window has been told: of each agent its `rev`, and its
+/// two lanes as [`Lane::grown`] leaves them.
 #[derive(Default)]
-pub(super) struct Told {
-    rev: u64,
-    /// Each agent's `rev`, and its two lanes as [`Lane::grown`] leaves them.
-    agents: BTreeMap<AgentId, (u64, [(u64, usize); 2])>,
-}
+pub(super) struct Told(BTreeMap<AgentId, (u64, [(u64, usize); 2])>);
 
 struct Live {
+    /// Counts the changes.
     rev: u64,
+    root: bool,
     answer: Lane,
     thought: Lane,
     vitals: Vitals,
@@ -75,9 +70,9 @@ impl Lane {
 impl Presents {
     /// `agent`'s present, to change it.
     fn touch(&mut self, agent: AgentId, now: u64) -> &mut Live {
-        self.rev += 1;
-        let live = self.agents.entry(agent).or_insert_with(|| Live {
+        let live = self.0.entry(agent).or_insert_with(|| Live {
             rev: 0,
+            root: false,
             answer: Lane::default(),
             thought: Lane::default(),
             vitals: Vitals {
@@ -89,7 +84,7 @@ impl Presents {
                 gone: false,
             },
         });
-        live.rev = self.rev;
+        live.rev += 1;
         live
     }
 
@@ -129,20 +124,21 @@ impl Presents {
     }
 
     /// `agent` is there.
-    pub(super) fn born(&mut self, agent: AgentId, now: u64) {
-        let _ = self.touch(agent, now);
+    pub(super) fn born(&mut self, agent: AgentId, root: bool, now: u64) {
+        self.touch(agent, now).root = root;
     }
 
-    pub(super) fn gone(&self, agent: AgentId) -> bool {
-        self.agents.get(&agent).is_some_and(|live| live.vitals.gone)
+    /// Whether there were roots, and all have gone.
+    pub(super) fn over(&self) -> bool {
+        let mut roots = self.0.values().filter(|live| live.root).peekable();
+        roots.peek().is_some() && roots.all(|live| live.vitals.gone)
     }
 
     /// What has changed since a window was `told`, which is told it now.
     pub(super) fn news(&self, told: &mut Told) -> Vec<Present> {
-        told.rev = self.rev;
         let mut news = Vec::new();
-        for (&agent, live) in &self.agents {
-            let (rev, [answer, thought]) = told.agents.entry(agent).or_default();
+        for (&agent, live) in &self.0 {
+            let (rev, [answer, thought]) = told.0.entry(agent).or_default();
             if *rev != live.rev {
                 *rev = live.rev;
                 news.push(Present {
@@ -157,13 +153,14 @@ impl Presents {
     }
 
     pub(super) fn has_news(&self, told: &Told) -> bool {
-        self.rev != told.rev
+        let rev = |agent| told.0.get(agent).map_or(0, |&(rev, _)| rev);
+        self.0.iter().any(|(agent, live)| live.rev != rev(agent))
     }
 
     /// The bytes of unfinished lines held.
     #[cfg(test)]
     pub(super) fn kept(&self) -> usize {
-        self.agents
+        self.0
             .values()
             .map(|live| live.answer.text.len() + live.thought.text.len())
             .sum()

@@ -112,11 +112,8 @@ fn ups() -> Vec<Up> {
         }),
         Asking::Rewrite(Rewrite::Rewind(3)),
         Asking::Model(named),
-        Asking::Recall { life: 1 },
-        Asking::Stop {
-            life: 1,
-            job: JobId::from(2),
-        },
+        Asking::Recall,
+        Asking::Stop(JobId::from(2)),
     ];
     let reads = [Read::Context, Read::Resources].map(Asking::Read);
     let rewrites = [Rewrite::Clear, Rewrite::Close].map(Asking::Rewrite);
@@ -128,7 +125,7 @@ fn ups() -> Vec<Up> {
             window: token(),
         },
         Up::Sync(4),
-        Up::Quit { life: 1 },
+        Up::Quit {},
     ];
     ups.extend(deeds.into_iter().map(|deed| {
         Up::Act(Act {
@@ -142,15 +139,13 @@ fn ups() -> Vec<Up> {
 }
 
 fn downs() -> Vec<Down> {
-    let at = Cursor { commit: 1, end: 2 };
     let downs = vec![
         Down::Greeting(Greeting {
             shape: SHAPE,
-            life: 1,
             now: 2,
             card: Card(vec![Mark::heading("card")]),
             resumed: BTreeMap::from([(AgentId::new(0), Resumed { turn: 1, bytes: 2 })]),
-            written: at,
+            written: Cursor { commit: 1, end: 2 },
         }),
         Down::Present(Present {
             agent: AgentId::new(0),
@@ -171,7 +166,7 @@ fn downs() -> Vec<Down> {
                 gone: true,
             },
         }),
-        Down::Certified(at),
+        Down::Certified(1),
         Down::Declined {
             act: 1,
             why: "over".into(),

@@ -55,7 +55,7 @@ pub(in crate::tui) fn serve(
 fn open(served: &Served) -> App {
     let mut window = Window::open(&*served.0).expect("the hub greets");
     let first = loop {
-        match window.wait_within(WAIT).expect("a first agent is born") {
+        match window.within(WAIT).expect("a first agent is born") {
             News::Born(id) => break id,
             News::Lost(why) => panic!("lost: {why}"),
             _ => {}
@@ -64,7 +64,7 @@ fn open(served: &Served) -> App {
     let (notes, _) = mpsc::channel();
     let mut app = App::new(window, first, prompt(false), notes);
     while !app.window.caught_up() {
-        let news = app.window.wait_within(WAIT).expect("the log is told");
+        let news = app.window.within(WAIT).expect("the log is told");
         let _ = app.hear(news).expect("the run is not lost");
     }
     app.copy_sink = Some(Box::new(|_| Ok(clipboard::Copied::Whole)));
@@ -74,13 +74,13 @@ fn open(served: &Served) -> App {
 /// Hear the window until `done` of the app.
 pub(in crate::tui) fn until(app: &mut App, mut done: impl FnMut(&App) -> bool) {
     loop {
-        while let Some(news) = app.window.poll() {
+        while let Some(news) = app.window.within(Duration::ZERO) {
             let _ = app.hear(news).expect("the run is not lost");
         }
         if done(app) {
             return;
         }
-        let news = app.window.wait_within(WAIT).expect("the awaited news");
+        let news = app.window.within(WAIT).expect("the awaited news");
         let _ = app.hear(news).expect("the run is not lost");
     }
 }
@@ -208,7 +208,7 @@ fn faults_until(
 ) -> (Vec<AgentId>, Vec<AgentId>) {
     let (mut faults, mut died) = (Vec::new(), Vec::new());
     while !done(&died) {
-        let news = app.window.wait_within(WAIT).expect("the owners end");
+        let news = app.window.within(WAIT).expect("the owners end");
         match &news {
             News::Fault(agent, text) => {
                 assert!(text.contains(cause), "{text}");
@@ -274,10 +274,10 @@ fn recording_failure_with_independent_root(poison: bool) {
         assert!(matches!(app.state(id).unwrap(), StateSpan::Ended));
         assert!(app.tabs.lingering(id));
         assert!(!app.window.lives(id));
-        assert!(host.port().row(id).is_none());
+        assert!(host.port().waiting_for_input(id).is_none());
     }
     loop {
-        let news = app.window.wait_within(WAIT).expect("the run is over");
+        let news = app.window.within(WAIT).expect("the run is over");
         if app.hear(news).unwrap().is_break() {
             break;
         }
@@ -550,7 +550,6 @@ fn popup_and_overlay_own_escape_before_stop() {
         .last_line();
     app.commit(&Commit::placeholder(
         root.id(),
-        prev,
         prev + 1,
         NonEmpty::one(Record::Transcript(Transcript::UserPrompt {
             turn: 1,
@@ -774,7 +773,7 @@ fn a_tab_takes_input_until_it_has_heard_of_its_close() {
         .close(crate::record::Cause::Ended, None)
         .unwrap();
     let close = loop {
-        let news = app.window.wait_within(WAIT).expect("the close is told");
+        let news = app.window.within(WAIT).expect("the close is told");
         if matches!(&news, News::Slice(slice) if slice.agent() == id) && !app.window.lives(id) {
             break news;
         }
@@ -809,20 +808,14 @@ fn a_stop_reason_is_drawn_from_the_log_and_none_for_a_reply() {
     use crate::record::{Commit, NonEmpty, Record, Transcript};
     let (mut app, _served, root) = app();
     let stopped = |app: &mut App, reason: &str| {
-        let prev = app.tabs.scrollback(root.id()).unwrap().last_line();
-        let number = prev + 1;
+        let number = app.tabs.scrollback(root.id()).unwrap().last_line() + 1;
         let row = Record::Transcript(Transcript::AssistantMessage {
             turn: number,
             message: genai::chat::ChatMessage::assistant("text"),
             stop_reason: Some(reason.into()),
             thinker: None,
         });
-        app.commit(&Commit::placeholder(
-            root.id(),
-            prev,
-            number,
-            NonEmpty::one(row),
-        ));
+        app.commit(&Commit::placeholder(root.id(), number, NonEmpty::one(row)));
         text(app, root.id())
     };
     for routine in ["replied", "end_turn"] {
@@ -1012,15 +1005,15 @@ fn a_dying_tab_admits_no_straggler() {
 
     let (mut app, _served, root) = app();
     let helper = watched(&mut app, &root);
-    let answer = |prev, text: &str| {
+    let answer = |number, text: &str| {
         let answer = Display::Answer { text: text.into() };
         let rows = NonEmpty::one(Record::Display(answer));
-        Commit::placeholder(helper, prev, prev + 1, rows)
+        Commit::placeholder(helper, number, rows)
     };
-    app.commit(&answer(0, "alive"));
+    app.commit(&answer(1, "alive"));
     let _ = app.hear(News::Gone(helper)).unwrap();
     let frozen = text(&mut app, helper);
-    app.commit(&answer(1, "straggler"));
+    app.commit(&answer(2, "straggler"));
     assert_eq!(text(&mut app, helper), frozen);
     let state = app.state(helper).unwrap();
     assert!(matches!(state, StateSpan::Ended));
@@ -1070,7 +1063,6 @@ fn rewind_acts_on_the_tab_it_was_opened_on() {
     let prev = app.tabs.scrollback(root.id()).unwrap().last_line();
     app.commit(&Commit::placeholder(
         root.id(),
-        prev,
         prev + 1,
         NonEmpty::one(Record::Transcript(Transcript::UserPrompt {
             turn: 1,

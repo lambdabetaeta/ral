@@ -13,7 +13,6 @@ use crate::record::{
     AgentId, Authored, Commit, LocalControl, Mail, NonEmpty, Post, PostId, Unavailable, grouped,
 };
 use std::collections::VecDeque;
-use std::time::Instant;
 
 pub(crate) enum Unit {
     /// A run of human posts under its head's preface, or one other post.
@@ -141,8 +140,7 @@ impl Hand<'_> {
                 return Ok(None);
             };
             let taken = LocalControl::Taken { posts };
-            let job = matches!(then, Then::Job);
-            let opens = job && mail.job().is_none();
+            let opens = matches!(then, Then::Job) && mail.job().is_none();
             let line = match then {
                 Then::Job if opens => NonEmpty {
                     first: LocalControl::JobOpened,
@@ -155,13 +153,8 @@ impl Hand<'_> {
                 Then::Nothing | Then::Job => NonEmpty::one(taken),
             };
             let commit = guard.local(owner, rows_of(line, tail), context, None)?;
-            if let Some(desk) = guard.desks.get_mut(&owner) {
-                if opens {
-                    desk.job_opened();
-                }
-                if job {
-                    desk.last_exchange = Some(Instant::now());
-                }
+            if opens && let Some(desk) = guard.desks.get_mut(&owner) {
+                desk.job_opened();
             }
             Ok(units.pop_front().map(|unit| (commit, unit)))
         })

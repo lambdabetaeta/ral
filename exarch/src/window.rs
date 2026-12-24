@@ -10,14 +10,14 @@ pub(crate) mod words;
 use crate::card::Card;
 pub(crate) use crate::port::{Read, Rewrite};
 use crate::provider::{Named, Pick};
-use crate::record::{AgentId, Commit, Cursor, Ledger, Resumed, Token};
+use crate::record::{AgentId, Commit, Ledger, Resumed, Token};
 use seen::Seen;
 use send::Acts;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Write};
-use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use words::{Asking, Down, Greeting, LOG_LINE, Present, SHAPE, Up, Vitals, say};
 
 /// One stream to a run: what it says, and where to speak.
@@ -121,13 +121,10 @@ pub(crate) enum News {
 pub(crate) struct Window {
     seen: Seen,
     acts: Acts,
-    card: Card,
-    resumed: BTreeMap<AgentId, Resumed>,
-    /// Where the log stood at the greeting.
-    mark: Cursor,
-    certified: Cursor,
-    /// The run's clock at the greeting, and when that came.
-    clock: (u64, Instant),
+    greeting: Greeting,
+    greeted: Instant,
+    /// The log is certified through this line.
+    certified: u64,
     born: BTreeSet<AgentId>,
     /// The slices of the agents not yet born here: each waits for its birth to
     /// be certified.
@@ -162,12 +159,10 @@ impl Window {
         let reading = thread::Builder::new().spawn(move || read(input, &sender))?;
         Ok(Self {
             seen: Seen::new(),
-            acts: Acts::new(window, greeting.life, out),
-            card: greeting.card,
-            resumed: greeting.resumed,
-            mark: greeting.written,
-            certified: Cursor::start(),
-            clock: (greeting.now, Instant::now()),
+            acts: Acts::new(window, out),
+            greeting,
+            greeted: Instant::now(),
+            certified: 0,
             born: BTreeSet::new(),
             held: BTreeMap::new(),
             now: BTreeMap::new(),
@@ -179,41 +174,16 @@ impl Window {
     }
 
     pub(crate) fn card(&self) -> &Card {
-        &self.card
+        &self.greeting.card
     }
 
     /// The next news, waiting for it. After the end it is the end again.
     pub(crate) fn wait(&mut self) -> News {
-        loop {
-            if let Some(news) = self.news.pop_front() {
-                return news;
-            }
-            let Some(heard) = &self.heard else {
-                return self.last_word();
-            };
-            let next = heard.recv().ok();
-            self.take(next);
-        }
+        self.within(Duration::MAX).expect("a wait with no end")
     }
 
-    /// The next news there is now.
-    pub(crate) fn poll(&mut self) -> Option<News> {
-        loop {
-            if let Some(news) = self.news.pop_front() {
-                return Some(news);
-            }
-            let next = match self.heard.as_ref()?.try_recv() {
-                Ok(next) => Some(next),
-                Err(TryRecvError::Empty) => return None,
-                Err(TryRecvError::Disconnected) => None,
-            };
-            self.take(next);
-        }
-    }
-
-    /// [`Self::wait`] for a test, `None` once nothing has come for `limit`.
-    #[cfg(test)]
-    pub(crate) fn wait_within(&mut self, limit: std::time::Duration) -> Option<News> {
+    /// The next news, or `None` once nothing has come for `limit`.
+    pub(crate) fn within(&mut self, limit: Duration) -> Option<News> {
         loop {
             if let Some(news) = self.news.pop_front() {
                 return Some(news);
@@ -221,23 +191,24 @@ impl Window {
             let Some(heard) = &self.heard else {
                 return Some(self.last_word());
             };
-            let next = match heard.recv_timeout(limit) {
-                Ok(next) => Some(next),
-                Err(mpsc::RecvTimeoutError::Disconnected) => None,
-                Err(mpsc::RecvTimeoutError::Timeout) => return None,
-            };
-            self.take(next);
+            match heard.recv_timeout(limit) {
+                Ok(next) => self.take(next),
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.take(Err(broken("the stream ended before the run was over")));
+                }
+                Err(RecvTimeoutError::Timeout) => return None,
+            }
         }
     }
 
     /// Past where the log stood at the greeting, with all of that handed out.
     pub(crate) fn caught_up(&self) -> bool {
-        self.seen.written() >= self.mark
+        self.seen.written() >= self.greeting.written
             && self.news.is_empty()
             && self
                 .held
                 .values()
-                .all(|slices| slices[0].number() > self.mark.commit)
+                .all(|slices| slices[0].number() > self.greeting.written.commit)
     }
 
     pub(crate) fn seen(&self) -> &Seen {
@@ -257,8 +228,8 @@ impl Window {
 
     /// The time by the run's clock.
     pub(crate) fn now(&self) -> u64 {
-        let (then, at) = self.clock;
-        then.saturating_add(u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX))
+        let since = u64::try_from(self.greeted.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.greeting.now.saturating_add(since)
     }
 
     pub(crate) fn post(&mut self, agent: AgentId, text: String) {
@@ -279,15 +250,13 @@ impl Window {
 
     /// Take back the queued prompts.
     pub(crate) fn recall(&mut self, agent: AgentId) {
-        let life = self.acts.life;
-        self.send(agent, Asking::Recall { life });
+        self.send(agent, Asking::Recall);
     }
 
     /// Stop the job this window sees, if it sees one, and take the queued prompts back.
     pub(crate) fn stop(&mut self, agent: AgentId) {
         if let Some(job) = self.seen.job(agent) {
-            let life = self.acts.life;
-            self.send(agent, Asking::Stop { life, job });
+            self.send(agent, Asking::Stop(job));
         }
     }
 
@@ -304,7 +273,7 @@ impl Window {
     }
 
     pub(crate) fn certified(&self, line: u64) -> bool {
-        line <= self.certified.commit
+        line <= self.certified
     }
 
     /// Ask that the log be certified through `line`; [`News::Certified`] answers.
@@ -315,8 +284,7 @@ impl Window {
     }
 
     pub(crate) fn quit(&mut self) {
-        let life = self.acts.life;
-        let _ = self.acts.say(&Up::Quit { life });
+        let _ = self.acts.say(&Up::Quit {});
     }
 
     fn send(&mut self, agent: AgentId, deed: Asking) {
@@ -334,11 +302,8 @@ impl Window {
         self.news.push_back(self.last_word());
     }
 
-    fn take(&mut self, next: Option<io::Result<Heard>>) {
-        let taken = next
-            .unwrap_or_else(|| Err(broken("the stream ended before the run was over")))
-            .and_then(|heard| self.apply(heard));
-        if let Err(why) = taken {
+    fn take(&mut self, next: io::Result<Heard>) {
+        if let Err(why) = next.and_then(|heard| self.apply(heard)) {
             self.end(Some(why.to_string()));
         }
     }
@@ -350,7 +315,7 @@ impl Window {
         };
         match word {
             Down::Present(present) => return self.hear_present(present),
-            Down::Certified(to) => self.certify_to(to),
+            Down::Certified(line) => self.certify_to(line),
             Down::Declined { act, why } => self.news.extend(self.acts.declined(act, why)),
             Down::Trouble(trouble) => self.news.push_back(News::Trouble(trouble)),
             Down::Over {} => self.end(None),
@@ -360,8 +325,13 @@ impl Window {
     }
 
     fn line(&mut self, line: &[u8]) -> io::Result<()> {
-        for commit in self.seen.read(line)? {
-            self.acts.observe(&commit, self.certified.commit);
+        let acts = &mut self.acts;
+        let commits = self.seen.read(line, |before, commits| {
+            for commit in commits {
+                acts.observe(before, commit);
+            }
+        })?;
+        for commit in commits {
             if self.born.contains(&commit.agent()) {
                 self.news.push_back(News::Slice(commit));
             } else {
@@ -369,27 +339,22 @@ impl Window {
             }
         }
         // History opens no tab for a closed session.
-        if self.seen.written() <= self.mark {
+        if self.seen.written() <= self.greeting.written {
             let seen = &self.seen;
             self.held.retain(|&agent, _| seen.is_open(agent));
         }
         Ok(())
     }
 
-    fn certify_to(&mut self, to: Cursor) {
-        self.certified = to;
-        if self.seen.written() >= self.mark {
-            let due: Vec<_> = (self.held.iter())
-                .filter(|(_, slices)| slices[0].number() <= to.commit)
-                .map(|(&agent, _)| agent)
-                .collect();
-            for agent in due {
-                if let Some(slices) = self.held.remove(&agent) {
-                    self.announce_birth(agent, slices);
-                }
+    fn certify_to(&mut self, line: u64) {
+        self.certified = line;
+        if self.seen.written() >= self.greeting.written {
+            let due = (self.held).extract_if(.., |_, slices| slices[0].number() <= line);
+            for (agent, slices) in due.collect::<Vec<_>>() {
+                self.announce_birth(agent, slices);
             }
         }
-        self.news.extend(self.acts.certified(to.commit));
+        self.news.extend(self.acts.certified(line));
         self.news.push_back(News::Certified);
     }
 
@@ -397,12 +362,12 @@ impl Window {
     fn announce_birth(&mut self, agent: AgentId, mut slices: Vec<Commit>) {
         let gone = self.now.get(&agent).is_some_and(|now| now.vitals.gone);
         // A root cut in memory before the window came.
-        if gone && slices[0].number() <= self.mark.commit && self.seen.is_open(agent) {
+        if gone && slices[0].number() <= self.greeting.written.commit && self.seen.is_open(agent) {
             return;
         }
         let _ = self.born.insert(agent);
         self.news.push_back(News::Born(agent));
-        let resumed = self.resumed.get(&agent).copied();
+        let resumed = self.greeting.resumed.get(&agent).copied();
         let since = resumed.map_or_else(Vec::new, |resumed| {
             let before = slices.partition_point(|slice| slice.bytes().end <= resumed.bytes);
             slices.split_off(before)
@@ -482,13 +447,13 @@ pub(crate) fn transcript(
     while ledger.written().commit < line || certified < line {
         match hear(&mut input)? {
             Some(Heard::Line(bytes)) if ledger.written().commit < line => {
-                for commit in ledger.read(&bytes)? {
+                for commit in ledger.read(&bytes, |_, _| {})? {
                     if commit.agent() == agent {
                         each(commit)?;
                     }
                 }
             }
-            Some(Heard::Word(Down::Certified(to))) => certified = to.commit,
+            Some(Heard::Word(Down::Certified(line))) => certified = line,
             Some(Heard::Word(Down::Over {})) | None => {
                 return Err(broken(format!(
                     "the run ended before line {line} of its log was certified"

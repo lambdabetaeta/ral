@@ -309,7 +309,6 @@ impl AgentMailbox {
         let exchange = Lease::under(&me.home);
         let desk = guard.desk_mut(me.id)?;
         desk.job_opened();
-        desk.last_exchange = Some(Instant::now());
         desk.begin(Some(&exchange));
         desk.yields = true;
         drop(guard);

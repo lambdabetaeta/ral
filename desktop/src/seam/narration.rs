@@ -3,7 +3,7 @@
 
 use crate::wire::{DesktopEvent, ReadoutDto, Severity, marks_dto};
 use exarch::card::{Card, change_card, observation_display_card};
-use exarch::port::{Born, Sink};
+use exarch::port::Sink;
 use exarch::provider::ProviderError;
 use exarch::record::fault::Readout;
 use exarch::record::{
@@ -332,7 +332,7 @@ impl<F: FnMut(Vec<DesktopEvent>)> Sink for Narrator<F> {
         }
     }
 
-    fn born(&mut self, id: AgentId, _born: &Born) {
+    fn born(&mut self, id: AgentId) {
         let event = self.router.route_born(id);
         self.send_one(event);
     }
@@ -651,7 +651,7 @@ mod tests {
             NonEmpty::one(Record::Transcript(Transcript::Rewound { anchor: 1 })),
         ];
         for (number, records) in (1..).zip(lines) {
-            let line = Commit::placeholder(ROOT, number - 1, number, records);
+            let line = Commit::placeholder(ROOT, number, records);
             narrator.accept(Signal::Commit(NonEmpty::one(line)));
         }
         narrator.transient(HELPER, &Transient::Token("helper prose".into()));

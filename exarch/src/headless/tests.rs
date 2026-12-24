@@ -117,7 +117,6 @@ fn wait_settled(host: &Host) -> Vec<Signal> {
 fn fact_signal(id: AgentId, number: u64, record: Record) -> Signal {
     Signal::Commit(NonEmpty::one(Commit::placeholder(
         id,
-        number - 1,
         number,
         NonEmpty::one(record),
     )))
@@ -130,7 +129,6 @@ fn status_signal(id: AgentId, number: u64, status: Status<FOValue>) -> Signal {
 fn seed_post(root: AgentId) -> PostId {
     PostId::of(&Commit::placeholder(
         root,
-        1,
         2,
         NonEmpty::one(Record::Control(Control::Posted(crate::record::Post {
             sender: crate::record::Sender::Seed(crate::record::SeedKind::Prompt),
@@ -374,7 +372,7 @@ fn a_headless_reply_is_not_printed_when_its_line_cannot_be_certified() {
     for format in [OutputFormat::Text, OutputFormat::Json] {
         let (tx, rx) = crate::port::channel();
         for signal in [
-            Signal::Born(root_id, crate::port::Born::for_test("main", None)),
+            Signal::Born(root_id, None),
             taken_signal(root_id, seed),
             status_signal(root_id, line, Status::Replied(reply())),
         ] {

@@ -20,9 +20,9 @@ use ral_core::protocol::RecordedGrants;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// [`Window::wait`], which a broken run would leave waiting.
+/// [`Window::wait`], for no longer than a test may take.
 fn next(window: &mut Window) -> News {
-    window.wait_within(WAIT).expect("the window heard nothing")
+    window.within(WAIT).expect("the window heard nothing")
 }
 
 /// All news through the first at which `done` holds.
@@ -194,17 +194,15 @@ fn a_window_types_stops_recalls_and_quits() {
             });
         }
 
-        // Stop, with a prompt queued; a second Stop of the job is not sent.
+        // Stop, twice, with a prompt queued, which comes back once.
         window.post(main, "hold".into());
         stop_asked.recv_timeout(WAIT).unwrap();
         window.post(main, "queued".into());
         let _ = until(&mut window, |window, _| {
             window.seen().job(main).is_some() && window.seen().recallable(main) == ["queued"]
         });
-        let before = window.acts.unsettled();
         window.stop(main);
         window.stop(main);
-        assert_eq!(window.acts.unsettled(), before + 1);
         let news = until(&mut window, |_, news| matches!(news, News::Back { .. }));
         assert_eq!(backs(&news), [(main, vec!["queued".to_owned()], false)]);
         let_stop.send(()).unwrap();

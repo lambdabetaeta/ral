@@ -18,15 +18,10 @@ pub(crate) struct Asked {
 pub(crate) enum Deed {
     Post(String),
     Command(Command),
-    /// Take back the queued human prompts. Of this life of the run only.
-    Recall {
-        life: u64,
-    },
-    /// Stop `job` and take them back. Of this life of the run only.
-    Stop {
-        life: u64,
-        job: JobId,
-    },
+    /// Take back the queued human prompts.
+    Recall,
+    /// Stop the job and take them back.
+    Stop(JobId),
 }
 
 /// Why an act was not done.
@@ -37,8 +32,6 @@ pub(crate) enum Declined {
     Over,
     /// No prompt is queued.
     Nothing,
-    /// The act was meant for another life of the run.
-    Life,
     Failed(Unavailable),
 }
 
@@ -48,7 +41,6 @@ impl fmt::Display for Declined {
             Self::Ended(id) => write!(f, "agent {id} has ended; nothing was done"),
             Self::Over => f.write_str("that job is over; nothing was stopped"),
             Self::Nothing => f.write_str("no prompt is queued; nothing was taken back"),
-            Self::Life => f.write_str("the run has been restarted since; nothing was done"),
             Self::Failed(why) => write!(
                 f,
                 "the run could not record the act: {why}; inspect or resume the run before retrying"
@@ -74,11 +66,6 @@ impl Run {
         if guard.log.asked(&window).is_some_and(|last| act <= last) {
             return Ok(None);
         }
-        if let Deed::Recall { life } | Deed::Stop { life, .. } = &deed
-            && *life != self.life()
-        {
-            return Err(Declined::Life);
-        }
         let _ = guard.desk(agent).map_err(declined)?;
         let (does, extra) = match deed {
             Deed::Post(text) => {
@@ -90,11 +77,11 @@ impl Run {
                 let (post, extra) = command.post();
                 (Some(LocalControl::Posted(post)), Some(extra))
             }
-            Deed::Recall { .. } => {
+            Deed::Recall => {
                 let withdrawn = guard.withdrawal(agent).1.ok_or(Declined::Nothing)?;
                 (Some(withdrawn), None)
             }
-            Deed::Stop { job, .. } => {
+            Deed::Stop(job) => {
                 if !guard.stoppable(agent, Some(job)) {
                     return Err(Declined::Over);
                 }

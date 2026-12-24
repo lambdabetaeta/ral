@@ -228,21 +228,20 @@ fn a_second_root_is_outside_the_first_roots_tree_and_roots_are_sorted() {
     assert!(child.is_live());
 }
 
-/// Neither a queued prompt nor a lent one stamps the exchange: its take does.
+/// Neither a queued prompt nor a lent one ends a rest: its take does.
 #[test]
-fn beginning_an_exchange_stamps_its_clock_without_observation_renewing_rest() {
+fn beginning_an_exchange_ends_a_rest_that_observation_does_not_renew() {
     let fleet = Fleet::for_test();
     let mut root = agent(&fleet, "root", None);
-    let clock = |root: &TestAgent| {
-        let read = root.inspect(|view| (view.rest_since(), view.last_exchange()));
+    let rest = |root: &TestAgent| {
+        let read = root.inspect(|view| (view.rest_since(), view.mail().job()));
         read.unwrap()
     };
-    let resting = clock(&root);
-    assert!(resting.0.is_some() && resting.1.is_none());
+    let resting = rest(&root);
+    assert!(matches!(resting, (Some(_), None)));
     root.steer("hi".into(), None).unwrap();
     drop(root.mailbox.next());
-    assert_eq!(clock(&root), resting);
+    assert_eq!(rest(&root), resting);
     let _job = take_job(&mut root.mailbox).expect("the prompt starts a job");
-    let working = clock(&root);
-    assert!(working.0.is_none() && working.1.is_some());
+    assert!(matches!(rest(&root), (None, Some(_))));
 }

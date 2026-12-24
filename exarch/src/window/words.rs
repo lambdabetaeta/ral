@@ -26,9 +26,8 @@ pub(crate) enum Up {
     Act(Act),
     /// Certify the log up to this line.
     Sync(u64),
-    Quit {
-        life: u64,
-    },
+    /// End the run.
+    Quit {},
 }
 
 #[derive(Serialize, Deserialize)]
@@ -46,8 +45,8 @@ pub(crate) enum Asking {
     Read(Read),
     Rewrite(Rewrite),
     Model(Named),
-    Recall { life: u64 },
-    Stop { life: u64, job: JobId },
+    Recall,
+    Stop(JobId),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -55,7 +54,8 @@ pub(crate) enum Asking {
 pub(crate) enum Down {
     Greeting(Greeting),
     Present(Present),
-    Certified(Cursor),
+    /// The log is certified through this line.
+    Certified(u64),
     Declined {
         act: u64,
         why: String,
@@ -69,7 +69,6 @@ pub(crate) enum Down {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Greeting {
     pub(crate) shape: u32,
-    pub(crate) life: u64,
     /// The run's clock.
     pub(crate) now: u64,
     pub(crate) card: Card,

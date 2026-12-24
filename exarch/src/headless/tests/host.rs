@@ -362,7 +362,7 @@ fn a_reused_helper_keeps_its_thread_and_live_feed() {
     let births: Vec<_> = signals
         .iter()
         .filter_map(|signal| match signal {
-            Signal::Born(id, born) => Some((*id, born.parent)),
+            Signal::Born(id, parent) => Some((*id, *parent)),
             _ => None,
         })
         .collect();

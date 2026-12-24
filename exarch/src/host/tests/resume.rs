@@ -119,23 +119,22 @@ fn the_host_resumes_a_crashed_run_and_stages_the_interrupted_root() {
     let [(root, seed)] = staged[..] else {
         panic!("one root must be staged")
     };
-    let crate::port::Signal::Born(id, born) = host.feed().recv_timeout(WAIT).unwrap() else {
+    let crate::port::Signal::Born(id, parent) = host.feed().recv_timeout(WAIT).unwrap() else {
         panic!("the first event is the root birth")
     };
     assert_eq!(id, root);
     assert_eq!(host.children().len(), 2);
-    assert!(born.parent.is_none());
+    assert_eq!(parent, None);
     assert!(host.resumed()[&root].bytes > 0);
     host.fleet
         .log
         .emitter(root)
         .assert_synced_through(seed.get());
-    let crate::port::Signal::Born(second, second_born) = host.feed().recv_timeout(WAIT).unwrap()
-    else {
+    let crate::port::Signal::Born(second, _) = host.feed().recv_timeout(WAIT).unwrap() else {
         panic!("the second root attaches before any owner attends");
     };
     assert_eq!(second, host.children()[1]);
-    assert_eq!(second_born.name, "agent-1");
+    assert_eq!(host.fleet.log.address(second).unwrap().name(), "agent-1");
     let live = until_settled(&host);
     assert!(live.iter().any(|row| matches!(row, Record::Control(Control::Taken { posts }) if posts.first == seed && posts.rest.is_empty())));
     assert!(live.iter().any(|row| matches!(row, Record::Transcript(Transcript::UserPrompt { voice: record::Voice::Relay, text, .. }) if text == "Carry on where you left off.")));

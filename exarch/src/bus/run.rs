@@ -4,7 +4,6 @@ use super::desk::{Desk, View};
 use super::emitter::Publisher;
 use super::mailbox::{AgentAddress, AgentIdentity, Extra};
 use super::name::Holder;
-use super::seam::Born;
 #[cfg(test)]
 use super::seam::Emitter;
 use super::signal::Reach;
@@ -35,8 +34,6 @@ use std::{fmt, io};
 pub(crate) struct Run {
     state: Mutex<State>,
     changed: Condvar,
-    /// Which life of the run this is; drawn anew at each start and resume.
-    life: u64,
     /// First cause wins; latching cancels the root scope. A leaf lock.
     failure: FirstFailure<Arc<Failure>>,
     publisher: Arc<Publisher>,
@@ -117,10 +114,10 @@ impl State {
                 .get(&slice.agent())
                 .is_some_and(|desk| desk.attached)
         });
-        match NonEmpty::collect(attached.cloned()) {
-            Some(published) => publisher.commit(published),
-            None => publisher.log(self.reach()),
+        if let Some(published) = NonEmpty::collect(attached.cloned()) {
+            publisher.commit(published);
         }
+        publisher.log(self.reach());
     }
 }
 
@@ -478,7 +475,6 @@ impl Run {
                 said: None,
             }),
             changed: Condvar::new(),
-            life: getrandom::u64().expect("OS randomness"),
             failure: FirstFailure::default(),
             publisher,
             root: scope.clone(),
@@ -633,18 +629,8 @@ impl Run {
         Ok(())
     }
 
-    pub(crate) fn life(&self) -> u64 {
-        self.life
-    }
-
     pub(crate) fn reach(&self) -> Reach {
         self.state.lock_ignore_poison().reach()
-    }
-
-    /// Send the feed the reach again, which wakes whoever waits on it.
-    pub(crate) fn retell(&self) {
-        let state = self.state.lock_ignore_poison();
-        self.publisher.log(state.reach());
     }
 
     /// The run log, open for reading.
@@ -773,13 +759,7 @@ impl Run {
         if desk.attached || birth > guard.certified.commit {
             return Err(Unavailable::Ended);
         }
-        self.publisher.born(
-            agent,
-            Born {
-                name: desk.who.name.to_string(),
-                parent: desk.who.parent_id(),
-            },
-        );
+        self.publisher.born(agent, desk.who.parent_id());
         guard.desk_mut(agent)?.attached = true;
         drop(guard);
         Ok(())

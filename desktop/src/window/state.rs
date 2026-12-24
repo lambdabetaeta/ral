@@ -225,7 +225,7 @@ impl Inlet {
                         Take them back with Edit, or let them run, then rewind."
                 .into());
         }
-        if !port.row(agent).is_some_and(|row| row.waiting_for_input) {
+        if port.waiting_for_input(agent) != Some(true) {
             return Err("The assistant is still working, so nothing was rewound. \
                         Stop it or let it finish, then rewind."
                 .into());
@@ -621,7 +621,7 @@ mod tests {
         assert_eq!(inlet.recall().unwrap(), ["ahead"]);
 
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while !port.row(root).is_some_and(|row| row.waiting_for_input) {
+        while port.waiting_for_input(root) != Some(true) {
             assert!(std::time::Instant::now() < deadline, "the root rests");
             std::thread::yield_now();
         }

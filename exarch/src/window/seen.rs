@@ -29,12 +29,16 @@ impl Seen {
         }
     }
 
-    /// Fold in the next stored line, its newline included: its slices.
+    /// As [`Ledger::read`].
     ///
     /// # Errors
-    /// As [`Ledger::read`]; a refused line changes nothing.
-    pub(crate) fn read(&mut self, line: &[u8]) -> io::Result<Vec<Commit>> {
-        let commits = self.ledger.read(line)?;
+    /// As [`Ledger::read`].
+    pub(crate) fn read(
+        &mut self,
+        line: &[u8],
+        before: impl FnOnce(&Ledger, &[Commit]),
+    ) -> io::Result<Vec<Commit>> {
+        let commits = self.ledger.read(line, before)?;
         for commit in &commits {
             self.note(commit);
         }

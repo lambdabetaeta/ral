@@ -75,13 +75,12 @@ fn open_unnamed(host: &Host, expected_name: &str) -> AgentAddress {
         )
         .unwrap();
     let child = await_signal(host, |signal| match signal {
-        Signal::Born(id, born) if born.name == expected_name => {
-            assert!(born.parent.is_none());
-            Some(id)
-        }
+        Signal::Born(id, None) if id != main => Some(id),
         _ => None,
     });
-    host.fleet().log.address(child).unwrap()
+    let child = host.fleet().log.address(child).unwrap();
+    assert_eq!(child.name(), expected_name);
+    child
 }
 
 #[test]
@@ -197,7 +196,7 @@ fn a_retained_port_does_not_retain_the_factory_after_end() {
     let root = host.children()[0];
 
     assert_eq!(host.end(), Vec::<String>::new());
-    assert!(port.roster().is_empty());
+    assert_eq!(port.waiting_for_input(root), None);
     assert_eq!(port.queued(root), Err(crate::port::Ended(root)));
     assert!(
         weak_factory.upgrade().is_none(),
@@ -648,7 +647,7 @@ fn rebind_engine_refuses_multi_root_fleet() {
         matches!(&outcome, RebindOutcome::Failed(why) if why.contains("2 roots share this fleet")),
         "expected multi-root refusal, got {outcome:?}"
     );
-    assert!(host.port().row(first).is_some());
+    assert!(host.port().waiting_for_input(first).is_some());
     assert_eq!(host.end(), Vec::<String>::new());
 }
 

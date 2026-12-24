@@ -155,7 +155,7 @@ impl<'a> Headless<'a> {
             .recv_past_log()
             .map_err(|_| "the event feed closed before the root's birth")?;
         match first {
-            Signal::Born(id, born) if id == self.root_id && born.parent.is_none() => {}
+            Signal::Born(id, None) if id == self.root_id => {}
             _ => return Err("the first signal of a run was not its root's birth".into()),
         }
         while !self.finished() {

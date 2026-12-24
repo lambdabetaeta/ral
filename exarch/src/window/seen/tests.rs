@@ -29,7 +29,7 @@ pub(in crate::window) fn folded(dir: &OwnDir) -> (Seen, Vec<Commit>) {
     let commits = log
         .split_inclusive(|&byte| byte == b'\n')
         .filter(|line| line.ends_with(b"\n"))
-        .flat_map(|line| seen.read(line).expect("a stored line folds"))
+        .flat_map(|line| seen.read(line, |_, _| {}).expect("a stored line folds"))
         .collect();
     (seen, commits)
 }
@@ -69,7 +69,7 @@ fn agrees(dir: &OwnDir, said: &[Said]) {
     for said in said {
         while seen.written().commit < said.line {
             let line = lines.next().expect("the run said of a stored line");
-            drop(seen.read(line).expect("a stored line folds"));
+            drop(seen.read(line, |_, _| {}).expect("a stored line folds"));
         }
         let at = said.line;
         assert_eq!(seen.written().commit, at);
@@ -386,7 +386,7 @@ fn a_booked_helper_is_not_at_rest() {
     });
     let mut seen = Seen::new();
     let read = |seen: &mut Seen, line: &Line| {
-        seen.read(&[commit_line(line), b"\n".to_vec()].concat())
+        seen.read(&[commit_line(line), b"\n".to_vec()].concat(), |_, _| {})
             .unwrap()
     };
     let _ = read(&mut seen, &founding);

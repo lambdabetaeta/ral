@@ -58,7 +58,6 @@ fn a_mnemon_child_reads_an_ancestors_gisted_turns_and_mints_ids_above_it() {
     let [head] = lines.as_slice() else {
         panic!("an inherited opening is one line");
     };
-    assert_eq!(head.prev(), 0);
     assert_eq!(
         head.records().first.locus().seq().index(),
         1,

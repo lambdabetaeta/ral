@@ -241,7 +241,7 @@ impl BusReceiver {
             if let Some(sig) = pop_one(&mut q) {
                 return Ok(sig);
             }
-            if self.0.senders.load(Ordering::Acquire) == 0 {
+            if q.closed || self.0.senders.load(Ordering::Acquire) == 0 {
                 return Err(std::sync::mpsc::RecvError);
             }
             q = self.0.signal.wait_ignore_poison(q);
@@ -287,6 +287,16 @@ impl BusReceiver {
         }
     }
 
+    /// Drop what is queued and take no more, as if every sender had dropped.
+    pub(crate) fn close(&self) {
+        let closed = BusQueue {
+            closed: true,
+            ..BusQueue::default()
+        };
+        drop(std::mem::replace(&mut *self.0.lock(), closed));
+        self.0.signal.notify_all();
+    }
+
     /// Drain the finite queue snapshot, including its overflow markers.
     pub fn drain_pending(&self) -> Vec<Signal> {
         let mut queue = self.0.lock();
@@ -325,14 +335,7 @@ impl BusReceiver {
 
 impl Drop for BusReceiver {
     fn drop(&mut self) {
-        let pending = std::mem::replace(
-            &mut *self.0.lock(),
-            BusQueue {
-                closed: true,
-                ..BusQueue::default()
-            },
-        );
-        drop(pending);
+        self.close();
     }
 }
 

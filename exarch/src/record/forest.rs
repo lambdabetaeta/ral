@@ -16,8 +16,6 @@ pub(crate) struct Node {
     pub(crate) birth: u64,
     /// The latest line that touched the agent.
     pub(crate) last: u64,
-    /// The latest line that gave it a slice, which [`super::Commit::prev`] names.
-    pub(crate) last_slice: u64,
     pub(crate) epoch: u64,
     pub(crate) end: End,
 }
@@ -57,13 +55,6 @@ impl Forest {
             self.next = self.next.max(id.get().checked_add(1).expect("accepted ID"));
         }
         self.nodes.extend(delta);
-    }
-
-    /// Note that line `line` gave `agent` a slice; returns the one before it did.
-    pub(super) fn slice(&mut self, agent: AgentId, line: u64) -> u64 {
-        self.nodes
-            .get_mut(&agent)
-            .map_or(0, |node| std::mem::replace(&mut node.last_slice, line))
     }
 
     /// Closed helpers of an open parent's current epoch, each with that parent.

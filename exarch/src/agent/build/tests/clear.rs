@@ -216,7 +216,7 @@ fn worker_delivery_groups_visible_records_without_syncing() {
         done(2).to_surface(),
         card(b"after").encode(),
     ]);
-    let line = single_commit(feed.rx().try_recv().unwrap(), agent.id());
+    let line = single_commit(feed.rx().try_recv_past_log().unwrap(), agent.id());
     assert!(matches!(line.values().as_slice(), [
         Record::Control(Control::Posted(post)),
         Record::Display(Display::Card { card: first }),
@@ -224,7 +224,7 @@ fn worker_delivery_groups_visible_records_without_syncing() {
         Record::Display(Display::Card { card: last }),
     ] if post.sender == Sender::Surface && bytes(first) == b"before" && bytes(last) == b"after"
         && Observation::decode(value).is_ok_and(|recorded| recorded == read)));
-    assert!(feed.rx().try_recv().is_err(), "one line");
+    assert!(feed.rx().try_recv_past_log().is_err(), "one line");
     assert_eq!(agent.seam().sync_count(), before);
     assert!(
         matches!(agent.mailbox.drain().front(), Some(Unit::Input { extra: Some(Extra::Done(event)), .. })
@@ -263,9 +263,9 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
             queued,
             "future generation is refused"
         );
-        assert!(rx.try_recv().is_err());
+        assert!(rx.try_recv_past_log().is_err());
         old.deliver(vec![card_value(vec![])]);
-        let delivery = single_commit(rx.try_recv().unwrap(), agent.id());
+        let delivery = single_commit(rx.try_recv_past_log().unwrap(), agent.id());
         let line = delivery.values();
         assert!(matches!(
             line.as_slice(),
@@ -308,7 +308,7 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
                 assert_eq!(successor, crate::agent::Successor::Here);
             }
         }
-        let cut = single_commit(rx.try_recv().unwrap(), agent.id());
+        let cut = single_commit(rx.try_recv_past_log().unwrap(), agent.id());
         let line = cut.values();
         let ((
             Fence::Clear,
@@ -340,7 +340,7 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
         };
         assert!(posts.iter().copied().eq([posted]));
         assert_eq!(cut.number(), delivery.number() + 1);
-        let fresh = single_commit(rx.try_recv().unwrap(), agent.id());
+        let fresh = single_commit(rx.try_recv_past_log().unwrap(), agent.id());
         let line = fresh.values();
         assert!(matches!(
             line.as_slice(),

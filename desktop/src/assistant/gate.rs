@@ -914,7 +914,7 @@ mod tests {
                 first,
                 rest: rows.map(Record::Transcript).collect(),
             };
-            let commit = exarch::record::Commit::placeholder(root, 1, 2, records);
+            let commit = exarch::record::Commit::placeholder(root, 2, records);
             let (tx, rx) = exarch::port::channel();
             tx.send_signal(Signal::Commit(exarch::record::NonEmpty::one(commit)))
                 .unwrap();
@@ -945,7 +945,7 @@ mod tests {
             stopped: false,
         });
         let settled = exarch::record::NonEmpty::one(settled);
-        let settled = exarch::record::Commit::placeholder(root, 1, 2, settled);
+        let settled = exarch::record::Commit::placeholder(root, 2, settled);
         for certified in [Ok(()), Err("sync failed".to_owned())] {
             let (tx, rx) = exarch::port::channel();
             let log = Log::default();
@@ -1009,7 +1009,7 @@ mod tests {
         let (tx, rx) = exarch::port::channel();
         for (line, control) in (2..).zip([settled, changed]) {
             let record = exarch::record::NonEmpty::one(Record::Control(control));
-            let commit = exarch::record::Commit::placeholder(root, line - 1, line, record);
+            let commit = exarch::record::Commit::placeholder(root, line, record);
             tx.send_signal(Signal::Commit(exarch::record::NonEmpty::one(commit)))
                 .unwrap();
         }

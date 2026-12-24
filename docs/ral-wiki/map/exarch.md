@@ -19,7 +19,7 @@ covers_paths: [exarch/src/lib.rs, exarch/src/main.rs, exarch/src/cli.rs, exarch/
 **Other crates reach agents through `host` and `port` only; the TUI reaches them through `window`.** The boundary is [[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]]'s.
 
 - `host.rs`: `Host` and launch types on [[map/exarch/agent|agent]].
-- `port.rs`: `Port::{submit, command, recall, stop, act, life, reach, record, retell, end, end_run, certify}`, `AgentRow` and the feed re-exports. `row_of` projects `AgentAddress::inspect`; `end` cuts a human root.
+- `port.rs`: `Port::{submit, command, recall, stop, act, reach, record, end, end_run, certify, waiting_for_input}` and the feed re-exports. `end` cuts a human root.
 - `vm.rs` (feature `vm`): the VM harness for the CLI and [[map/desktop|desktop]]: `boot_media`, `root_engine`, `Folder`, `room_for`, `opening_folders`, `Guest::{start, end}`, `MachineFactory` and `GuestReaper` ([[map/vm|vm]], [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]).
 - `exarch-gui/`: the companion desktop product over [[map/desktop|desktop]], using `policy::for_workspace` and `prompt::{assemble_guest, assemble_workspace}`.
 
@@ -45,11 +45,11 @@ The module order is in `LAYERED` (`lint/tests/arch/exarch_layering.rs`); see [[i
 
 A window is a fold of the run's log and a sender of acts, over a stream of bytes ([[design/window|window]]); the TUI is one.
 
-- `window.rs`: `Window` (`open`, `wait`, `poll`, the acts), its `News`, `Now`, `Dial` and `transcript`. An agent's slices wait until its birth is certified; a session closed before the greeting is not shown.
-- `window/seen.rs`: `Seen`, the ledger folded from the lines, and what it does not keep. `window/send.rs`: `Acts` numbers and settles acts, and gives words back once the line that took them is certified.
+- `window.rs`: `Window` (`open`, `wait`, `within`, the acts), its `News`, `Now`, `Dial` and `transcript`. An agent's slices wait until its birth is certified; a session closed before the greeting is not shown.
+- `window/seen.rs`: `Seen`, the ledger folded from the lines, and what it does not keep. `window/send.rs`: `Acts` numbers and settles acts, and gives words back once the line that took them is certified; it reads them off the ledger as it was before that line.
 - `window/words.rs`: `Up`, `Down` and `SHAPE`, the one number for the log's lines and these words; `window/words/shape-1.jsonl` holds one of each kind, and its test fails when a shape changes without the number.
 - `window/present.rs`: `Presents`, what no line says of each agent, as a state: its unfinished lines, what it is doing, whether it is gone.
-- `window/serve.rs`: `Hub` follows the host's feed and serves each stream: the presents, then in rounds the lines read from the file, refusals, how far the log is certified, and what changed of the presents, `Over` last. Its lock is never held across a read or a write, so a window that does not read holds up nobody. `Hub::host` serves over `std::io::pipe` while its body runs.
+- `window/serve.rs`: `Hub` follows the host's feed and serves each stream: the presents, then in rounds the lines read from the file, refusals, how far the log is certified, and what changed of the presents, `Over` last. The thread that follows the feed certifies the last line once every root is gone, and then the run is over. Its lock is never held across a read or a write, so a window that does not read holds up nobody. `Hub::host` serves over `std::io::pipe` while its body runs.
 
 ## Prompt
 

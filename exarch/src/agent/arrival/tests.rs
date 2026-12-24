@@ -17,7 +17,7 @@ use std::time::Duration;
 fn attach_sink(session: &Agent) -> FleetBus {
     let feed = observe(session);
     assert!(matches!(
-        feed.rx().try_recv().unwrap(),
+        feed.rx().try_recv_past_log().unwrap(),
         crate::bus::Signal::Born(..)
     ));
     feed
@@ -40,11 +40,14 @@ fn take_line(session: &mut Agent, rx: &crate::bus::BusReceiver, accepted: bool) 
     let before = session.seam().sync_count();
     assert_eq!(session.take_exchange().is_some(), accepted);
     assert_eq!(session.seam().sync_count(), before, "take-up does not sync");
-    let crate::bus::Signal::Commit(commits) = rx.try_recv().unwrap() else {
+    let crate::bus::Signal::Commit(commits) = rx.try_recv_past_log().unwrap() else {
         panic!("one take-up commit");
     };
     assert!(commits.rest.is_empty());
-    assert!(rx.try_recv().is_err(), "take-up emits only one line");
+    assert!(
+        rx.try_recv_past_log().is_err(),
+        "take-up emits only one line"
+    );
     commits.first
 }
 
@@ -90,7 +93,7 @@ fn surface_batch_without_done_event_records_cards_and_wakes_model() {
         .mailbox
         .address()
         .post_surface(session.generation(), done, tail);
-    let crate::bus::Signal::Commit(delivery) = rx.try_recv().unwrap() else {
+    let crate::bus::Signal::Commit(delivery) = rx.try_recv_past_log().unwrap() else {
         panic!("one delivery line");
     };
     assert!(delivery.rest.is_empty());

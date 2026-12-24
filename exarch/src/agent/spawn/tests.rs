@@ -285,6 +285,7 @@ fn failed_close_certification_certifies_nothing_new_and_reaches_died_and_join() 
     let signals = feed.rx().drain_pending();
     assert!(matches!(signals.as_slice(), [..,
         Signal::Commit(slices),
+        Signal::Log(_),
         Signal::Transient(fault_id, Transient::Fault { text }),
         Signal::Transient(died_id, Transient::Died { reason: Cause::Recording(_), failures: reported }),
     ] if slices.rest.is_empty() && slices.first.agent() == id && slices.first.number() == before + 1

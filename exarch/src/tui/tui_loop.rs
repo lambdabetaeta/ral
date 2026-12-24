@@ -109,7 +109,7 @@ fn take_news(
 ) -> Result<(usize, ControlFlow<()>), Exit> {
     for taken in 0..max {
         let flow = guard_owner(tui, paste, ctx, |tui, paste| {
-            let Some(news) = tui.app.window.poll() else {
+            let Some(news) = tui.app.window.within(Duration::ZERO) else {
                 return Ok(None);
             };
             // A slice can retire a subtree and a death can change the focused

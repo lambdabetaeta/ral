@@ -1,20 +1,18 @@
 //! A window's acts: numbered, sent, and settled by the lines that bear them or
-//! by the run's refusal; and the posts whose words come back.
+//! by the run's refusal; and the words that come back.
 
 use super::News;
 use super::words::{Act, Asking, Up, say};
 use crate::record::{
-    AgentId, Commit, Control, Post, PostId, Record, Sender, Token, grouped, joined,
+    AgentId, Commit, Control, Ledger, NonEmpty, PostId, Record, Sender, Token, grouped, joined,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
 const LOST: &str = "the window has lost the run; nothing was sent";
 
 pub(super) struct Acts {
     window: Token,
-    /// The run's life, which a Stop and a recall name.
-    pub(super) life: u64,
     last: u64,
     /// `None` once the window has hung up.
     out: Option<Box<dyn Write + Send>>,
@@ -22,29 +20,23 @@ pub(super) struct Acts {
     unsettled: BTreeMap<u64, (AgentId, Asking)>,
     /// (line, act) of this window's acts that a line not yet certified bears.
     borne: Vec<(u64, u64)>,
-    /// The posts pending in the run, and whether this window sent each.
-    posts: BTreeMap<(AgentId, PostId), (Post, bool)>,
+    /// The posts this window sent, until after they have left their queue.
+    posted: BTreeSet<(AgentId, PostId)>,
     /// Words to give back once their line is certified.
     held: Vec<(u64, News)>,
 }
 
 impl Acts {
-    pub(super) fn new(window: Token, life: u64, out: Box<dyn Write + Send>) -> Self {
+    pub(super) fn new(window: Token, out: Box<dyn Write + Send>) -> Self {
         Self {
             window,
-            life,
             last: 0,
             out: Some(out),
             unsettled: BTreeMap::new(),
             borne: Vec::new(),
-            posts: BTreeMap::new(),
+            posted: BTreeSet::new(),
             held: Vec::new(),
         }
-    }
-
-    #[cfg(test)]
-    pub(super) fn unsettled(&self) -> usize {
-        self.unsettled.len()
     }
 
     /// Send `word`; a stream that fails is hung up, and its reader says so.
@@ -63,52 +55,36 @@ impl Acts {
         self.out = None;
     }
 
-    /// Whether a line bears `act`, though it is not yet certified.
-    fn is_borne(&self, act: u64) -> bool {
-        self.borne.iter().any(|&(_, borne)| borne == act)
-    }
-
-    /// Send `deed`, unless the same Stop or recall is still on its way.
     pub(super) fn act(&mut self, agent: AgentId, deed: Asking) -> Option<News> {
-        let under_way = self.unsettled.iter().any(|(&act, (of, sent))| {
-            *of == agent
-                && !self.is_borne(act)
-                && match (sent, &deed) {
-                    (Asking::Stop { job, .. }, Asking::Stop { job: again, .. }) => job == again,
-                    (Asking::Recall { .. }, Asking::Recall { .. }) => true,
-                    _ => false,
-                }
-        });
-        if under_way {
-            return None;
-        }
         self.last += 1;
-        let act = self.last;
-        let _ = self.unsettled.insert(act, (agent, deed.clone()));
-        if self.say(&Up::Act(Act {
-            number: act,
+        let number = self.last;
+        let _ = self.unsettled.insert(number, (agent, deed.clone()));
+        let act = Up::Act(Act {
+            number,
             agent,
             deed,
-        })) {
+        });
+        if self.say(&act) {
             None
         } else {
-            self.declined(act, LOST.into())
+            self.declined(number, LOST.into())
         }
     }
 
+    /// Whether a Stop or a recall of `agent` is unsettled.
     pub(super) fn taking_back(&self, agent: AgentId) -> bool {
-        self.unsettled.values().any(|(of, sent)| {
-            *of == agent && matches!(sent, Asking::Recall { .. } | Asking::Stop { .. })
-        })
+        (self.unsettled.values())
+            .any(|(of, sent)| *of == agent && matches!(sent, Asking::Recall | Asking::Stop(_)))
     }
 
     /// Whether words of `agent` are on their way: a post not yet seen in its
     /// queue, or what a Stop or recall takes back.
     pub(super) fn moving(&self, agent: AgentId) -> bool {
-        let on_its_way = |(&act, (of, sent)): (&u64, &(AgentId, Asking))| {
-            *of == agent && matches!(sent, Asking::Post(_)) && !self.is_borne(act)
-        };
-        self.taking_back(agent) || self.unsettled.iter().any(on_its_way)
+        let borne = |act| self.borne.iter().any(|&(_, borne)| borne == act);
+        self.taking_back(agent)
+            || self.unsettled.iter().any(|(&act, (of, sent))| {
+                *of == agent && matches!(sent, Asking::Post(_)) && !borne(act)
+            })
     }
 
     /// A refused post gives its words back; a refused Stop or recall wanted
@@ -118,14 +94,14 @@ impl Acts {
         let back = match deed {
             Asking::Post(text) => Some(text),
             Asking::Read(_) | Asking::Rewrite(_) | Asking::Model(_) => None,
-            Asking::Recall { .. } | Asking::Stop { .. } => return None,
+            Asking::Recall | Asking::Stop(_) => return None,
         };
         Some(News::Declined { agent, why, back })
     }
 
-    /// Follow the queue through one slice, and ask that a line which gives words
-    /// back be certified.
-    pub(super) fn observe(&mut self, commit: &Commit, certified: u64) {
+    /// Note what one slice does to this window's acts and posts, given the
+    /// ledger as it was `before` its line.
+    pub(super) fn observe(&mut self, before: &Ledger, commit: &Commit) {
         let (agent, line) = (commit.agent(), commit.number());
         let rows = || {
             commit.records().iter().filter_map(|row| match row.value() {
@@ -138,76 +114,42 @@ impl Acts {
             Control::Asked { window, act } => Some((*window == self.window).then_some(*act)),
             _ => None,
         });
-        let mine = asked.flatten().is_some();
         self.borne.extend(asked.flatten().map(|act| (line, act)));
-        let held = self.held.len();
+        let (mut withdrawn, mut closed) = (Vec::new(), false);
         for row in rows() {
             match row {
-                Control::Posted(post) => {
-                    let key = (agent, PostId::of(commit));
-                    let _ = self.posts.insert(key, (post.clone(), mine));
+                Control::Posted(_) if asked.flatten().is_some() => {
+                    self.posted
+                        .retain(|&(of, id)| before.post(of, id).is_some());
+                    let _ = self.posted.insert((agent, PostId::of(commit)));
                 }
-                Control::Taken { posts } => {
-                    for &id in posts {
-                        let _ = self.posts.remove(&(agent, id));
-                    }
-                }
-                Control::SessionResumed { imported, .. } => {
-                    for &id in imported {
-                        let _ = self.posts.remove(&(agent, id));
-                    }
-                }
-                Control::Withdrawn { posts } => {
-                    // By a window's act the words go to that window; else they
-                    // are lost, and go to whoever sent them.
-                    let lost = match asked {
-                        Some(_) => mine.then_some(false),
-                        None => Some(true),
-                    };
-                    let gone = |id| posts.iter().any(|&post| post == id);
-                    self.leave(agent, line, gone, lost);
-                }
-                Control::SessionClosed => self.leave(agent, line, |_| true, Some(true)),
+                Control::Withdrawn { posts } => withdrawn.extend(posts),
+                Control::SessionClosed => closed = true,
                 _ => {}
             }
         }
-        if self.held.len() > held && line > certified {
+        // By a window's act the words go to that window; else they are lost, and
+        // go to whoever sent them.
+        if asked == Some(None) || !closed && withdrawn.is_empty() {
+            return;
+        }
+        let lost = asked.is_none();
+        let back = |id| {
+            (closed || withdrawn.contains(&id)) && (!lost || self.posted.contains(&(agent, id)))
+        };
+        let pending = (before.control(agent).into_iter()).flat_map(|of| of.mail().pending());
+        let texts: Vec<_> = grouped(pending)
+            .filter(|run| matches!(run.first.1.sender, Sender::Human { .. }))
+            .filter_map(|run| {
+                let back = run.iter().filter(|&&(id, _)| back(id));
+                NonEmpty::collect(back.map(|&(_, post)| post))
+            })
+            .map(|run| joined(run.into_iter()))
+            .collect();
+        if !texts.is_empty() {
+            self.held.push((line, News::Back { agent, texts, lost }));
             let _ = self.say(&Up::Sync(line));
         }
-    }
-
-    /// The posts `gone` names leave `agent`'s queue at `line`. With `lost`,
-    /// words come back: all of them, or if lost those this window sent.
-    fn leave(
-        &mut self,
-        agent: AgentId,
-        line: u64,
-        gone: impl Fn(PostId) -> bool,
-        lost: Option<bool>,
-    ) {
-        if let Some(lost) = lost {
-            let pending = self
-                .posts
-                .iter()
-                .filter(|((of, _), _)| *of == agent)
-                .map(|(&(_, id), (post, _))| (id, post));
-            let texts: Vec<_> = grouped(pending)
-                .filter(|run| matches!(run.first.1.sender, Sender::Human { .. }))
-                .filter_map(|run| {
-                    let mut back = run
-                        .iter()
-                        .filter(|&&(id, _)| gone(id) && (!lost || self.posts[&(agent, id)].1))
-                        .map(|&(_, post)| post)
-                        .peekable();
-                    back.peek().is_some().then(|| joined(back))
-                })
-                .collect();
-            if !texts.is_empty() {
-                let news = News::Back { agent, texts, lost };
-                self.held.push((line, news));
-            }
-        }
-        self.posts.retain(|&(of, id), _| of != agent || !gone(id));
     }
 
     /// The log is certified through `line`: what that settles, and what comes back.

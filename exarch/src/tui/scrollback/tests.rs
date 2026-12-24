@@ -327,7 +327,7 @@ fn a_cleared_record_starts_the_mirror_over() {
     let mut sb = Scrollback::new(AgentSlot(0), Detail::Full, Some(opening));
     let id = AgentId::new(0);
     let commit = |number: u64, first: Record, rest: Vec<Record>| {
-        Commit::placeholder(id, number - 1, number, NonEmpty { first, rest })
+        Commit::placeholder(id, number, NonEmpty { first, rest })
     };
     assert_eq!(
         sb.commit(&commit(1, answer("before"), vec![])),

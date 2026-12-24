@@ -61,7 +61,7 @@ A founding write is uncertain exactly when `record.jsonl` exists afterwards.
 
 ## Assemble and activate
 
-- Assemble open lives parents first. A retained closed helper keeps readable status, not a thread, engine, `Born` or name reservation. Live and retained helpers sit in their nursery in birth order, so a later namesake shadows an earlier one.
+- Assemble open lives parents first. A retained closed helper keeps readable status, not a thread, engine, birth on the feed or name reservation. Live and retained helpers sit in their nursery in birth order, so a later namesake shadows an earlier one.
 - Restore armed timers, attach parents first, then release the parked owners children first. A staged seed lends ahead of rung timers and records a human-voiced prompt for real text or a relayed prompt for `--continue`. Imports alone start no exchange; live input, including a later timer event, can start one ([[invariants/restart-is-not-input|restart is not input]]). A stop seen at any check aborts the launch.
 - Taking a root seed licenses a root status, not a report to a parent. Headless follows the exact staged post ID: observe its root's `Taken`, then that root's first subsequent `Status`, then certify through its line before accepting it. Withdrawal, root death or lost feed can end the wait; a nonterminal fault and any helper status cannot.
 
