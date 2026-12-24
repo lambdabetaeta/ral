@@ -77,14 +77,11 @@ impl<'a> MapRef<'a> {
         Value::from_map(entries)
     }
 
-    /// Keys in `later` replace those in `self`, in `O(min(M, N) log max(M, N))`.
-    pub(crate) fn union(self, later: Self) -> Value {
-        match (self.0, later.0) {
-            (None, _) => later.to_value(),
-            (_, None) => self.to_value(),
-            (Some(earlier), Some(later)) => {
-                Value::from_map((**later).clone().union((**earlier).clone()))
-            }
+    /// `earlier` with this map's entries replacing its own, in `O(min(M, N) log max(M, N))`.
+    pub(crate) fn laid_over(self, earlier: Entries) -> Entries {
+        match self.0 {
+            Some(later) => (**later).clone().union(earlier),
+            None => earlier,
         }
     }
 

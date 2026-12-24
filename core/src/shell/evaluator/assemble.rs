@@ -51,12 +51,9 @@ pub(super) fn eval_map(entries: &[MapEntryV], env: &Env, shell: &Shell) -> Settl
     };
     let mut seen = HashSet::new();
     let mut duplicate = None;
-    let mut result = Value::EMPTY_MAP;
+    let mut map = imbl::OrdMap::new();
     for entry in entries {
-        let View::Map(map) = result.view() else {
-            unreachable!("the accumulator is a map")
-        };
-        result = match entry {
+        match entry {
             MapEntryV::Entry(key, value) => {
                 let formed = close(key)?;
                 let View::String(label) = formed.view() else {
@@ -67,19 +64,20 @@ pub(super) fn eval_map(entries: &[MapEntryV], env: &Env, shell: &Shell) -> Settl
                 if !seen.insert(label.clone()) && duplicate.is_none() {
                     duplicate = Some((label.clone(), key.span));
                 }
-                map.insert_many([(label, close(value)?)])
+                map.insert(label, close(value)?);
             }
-            MapEntryV::Spread(value) => map.union(
-                close(value)?
+            MapEntryV::Spread(value) => {
+                map = close(value)?
                     .as_map("spread")
-                    .map_err(|error| Break::from(error).locate("map", value.span, shell))?,
-            ),
-        };
+                    .map_err(|error| Break::from(error).locate("map", value.span, shell))?
+                    .laid_over(map);
+            }
+        }
     }
     if let Some((label, span)) = duplicate {
         let failure = EvalFailure::DuplicateMapKey(label.to_string());
         let error = Error::new(Reason::Evaluation(Box::new(failure)));
         return Err(Break::from(error).locate("map", span, shell));
     }
-    Ok(result)
+    Ok(Value::from_map(map))
 }
