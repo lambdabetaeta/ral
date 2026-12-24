@@ -136,9 +136,7 @@ pub(crate) fn ral_value_to_text(value: &FOValue) -> Option<String> {
 
 /// Project a `reply`'s first-order payload to the JSON a user-facing edge (the
 /// headless `result`) reads: [`JsonDialect::Conventional`], a variant keyed by
-/// its label and bytes in base64 — deliberately **not**
-/// [`JsonDialect::Transport`], which would hand the user a
-/// `{"string":{"value":…}}` wrapper where a bare JSON string was promised.
+/// its label and bytes in base64.
 pub(crate) fn user_json(v: &FOValue) -> String {
     ral_core::data::json::write(
         v,

@@ -184,7 +184,7 @@ mod tests {
             },
         };
         let text = String::from_utf8(json::to_datum_vec(frame)).unwrap();
-        let spoilt = text.replace(r#"{"int":{"value":41}}"#, r#"{"bool":{"value":true}}"#);
+        let spoilt = text.replace(r#"{"int":41}"#, r#"{"bool":true}"#);
         assert!(spoilt != text && spoilt.contains(secret), "{spoilt}");
         let len = fuse(spoilt.len()).unwrap();
         let mut bytes = Vec::new();

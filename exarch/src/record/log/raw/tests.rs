@@ -645,11 +645,11 @@ fn a_refused_line_names_the_path_and_the_rule() {
             r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "present": tag "forensic": tag "provider_error": field "error": tag "refused": field "received": failed to parse four digit integer as year: invalid digit, expected 0-9 but got n"#,
         ),
         (
-            forensic(r#"{"engine_replacing":{"cause":{"int":{"value":"x"}}}}"#),
-            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "present": tag "forensic": tag "engine_replacing": field "cause": tag "int": field "value": expected JSON number, got string"#,
+            forensic(r#"{"engine_replacing":{"cause":[{"int":"x"}]}}"#),
+            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "present": tag "forensic": tag "engine_replacing": field "cause": element 0: tag "int": expected JSON number, got string"#,
         ),
         (
-            forensic(r#"{"engine_replacing":{"cause":{"int":{"value":3}}}}"#),
+            forensic(r#"{"engine_replacing":{"cause":[{"int":3}]}}"#),
             r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "present": tag "forensic": tag "engine_replacing": field "cause": expected one of the tags "refused", "lost", got the integer 3"#,
         ),
         (
@@ -729,11 +729,7 @@ fn a_refused_line_names_the_path_and_the_rule() {
 #[test]
 fn a_deep_datum_before_a_refused_row_does_not_overflow() {
     on_a_tiny_stack(|| {
-        let deep = format!(
-            r#"{}"unit"{}"#,
-            r#"{"list":{"items":["#.repeat(DEEP),
-            "]}}".repeat(DEEP)
-        );
+        let deep = format!(r#"[{}"unit"]"#, r#"{"list":1},"#.repeat(DEEP));
         let first = format!(
             r#"{{"authored":{{"present":{{"display":{{"observation":{{"value":{deep},"deferred":false}}}}}}}}}}"#
         );

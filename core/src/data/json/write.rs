@@ -6,17 +6,12 @@ use crate::data::{FOValue, Token};
 use serde_json::ser::Formatter;
 use std::io;
 
-/// How a value is spelled in JSON.
+/// How a value is spelled in JSON for a user.
 ///
-/// The public dialects share `null`, plain scalars, arrays, and ordered object
+/// The dialects share `null`, plain scalars, arrays, and ordered object
 /// entries (including duplicates). They differ in how they represent variants and bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JsonDialect {
-    /// The wire's: `"unit"`, `{"<kind>":{"value":…}}` with a float as its bits
-    /// and bytes in base64, `{"list":{"items":[…]}}`,
-    /// `{"map":{"entries":[["k",…],…]}}` and
-    /// `{"variant":{"label":"l","payload":…}}`, an absent payload `null`.
-    Transport,
     /// `to-json`'s: a variant `{"tag": l, "payload": p}`, the payload omitted
     /// when absent, and bytes the array of integers `ints-to-bytes` reads.
     Codec,
@@ -72,15 +67,15 @@ impl<F: Formatter> Json<F> {
             let depth = self.open.len();
             let owed = match token {
                 Token::Key(key) => {
-                    self.entry(key)?;
+                    self.key(key)?;
                     continue;
                 }
                 Token::List(owed) => {
-                    self.list()?;
+                    self.open_array()?;
                     owed
                 }
                 Token::Map(owed) => {
-                    self.map()?;
+                    self.open_object()?;
                     owed
                 }
                 Token::Tag(label) => {
@@ -120,54 +115,9 @@ impl<F: Formatter> Json<F> {
         Ok(())
     }
 
-    /// `{"<kind>":{"<field>":`, as transport opens each kind.
-    fn wrapper(&mut self, kind: &str, field: &str) -> io::Result<()> {
-        self.open_object()?;
-        self.key(kind)?;
-        self.open_object()?;
-        self.key(field)
-    }
-
-    /// A map entry up to its value: transport's is a `[key, value]` pair.
-    fn entry(&mut self, key: &str) -> io::Result<()> {
-        match self.dialect {
-            JsonDialect::Transport => {
-                self.open_array()?;
-                self.string(key)
-            }
-            JsonDialect::Codec | JsonDialect::Legible | JsonDialect::Conventional => self.key(key),
-        }
-    }
-
-    fn list(&mut self) -> io::Result<()> {
-        match self.dialect {
-            JsonDialect::Transport => self.wrapper("list", "items")?,
-            JsonDialect::Codec | JsonDialect::Legible | JsonDialect::Conventional => {}
-        }
-        self.open_array()
-    }
-
-    fn map(&mut self) -> io::Result<()> {
-        match self.dialect {
-            JsonDialect::Transport => {
-                self.wrapper("map", "entries")?;
-                self.open_array()
-            }
-            JsonDialect::Codec | JsonDialect::Legible | JsonDialect::Conventional => {
-                self.open_object()
-            }
-        }
-    }
-
     /// A variant up to its payload, or whole when it has none.
     fn variant(&mut self, label: &str, payload: bool) -> io::Result<()> {
         match self.dialect {
-            JsonDialect::Transport => {
-                self.wrapper("variant", "label")?;
-                self.string(label)?;
-                self.key("payload")?;
-                if payload { Ok(()) } else { self.null() }
-            }
             JsonDialect::Codec | JsonDialect::Legible => {
                 self.open_object()?;
                 self.key("tag")?;
@@ -184,22 +134,6 @@ impl<F: Formatter> Json<F> {
 
     fn scalar(&mut self, token: Token<&str, &[u8]>) -> io::Result<()> {
         match (self.dialect, token) {
-            (JsonDialect::Transport, Token::Unit) => self.string("unit"),
-            (JsonDialect::Transport, Token::Bool(value)) => {
-                self.boxed("bool", |json| json.bool(value))
-            }
-            (JsonDialect::Transport, Token::Int(value)) => {
-                self.boxed("int", |json| json.int(value))
-            }
-            (JsonDialect::Transport, Token::Float(value)) => {
-                self.boxed("float", |json| json.bits(value.get().to_bits()))
-            }
-            (JsonDialect::Transport, Token::String(value)) => {
-                self.boxed("string", |json| json.string(value))
-            }
-            (JsonDialect::Transport, Token::Bytes(value)) => {
-                self.boxed("bytes", |json| json.string(&encode_base64(value)))
-            }
             (_, Token::Unit) => self.null(),
             (_, Token::Bool(value)) => self.bool(value),
             (_, Token::Int(value)) => self.int(value),
@@ -223,18 +157,6 @@ impl<F: Formatter> Json<F> {
                 unreachable!("a scalar token")
             }
         }
-    }
-
-    /// `{"<kind>":{"value":…}}`.
-    fn boxed(
-        &mut self,
-        kind: &str,
-        value: impl FnOnce(&mut Self) -> io::Result<()>,
-    ) -> io::Result<()> {
-        self.wrapper(kind, "value")?;
-        value(self)?;
-        self.close()?;
-        self.close()
     }
 
     fn begin(&mut self) -> io::Result<()> {
@@ -268,12 +190,6 @@ impl<F: Formatter> Json<F> {
     fn int(&mut self, value: i64) -> io::Result<()> {
         self.begin()?;
         self.formatter.write_i64(&mut self.out, value)?;
-        self.end()
-    }
-
-    fn bits(&mut self, value: u64) -> io::Result<()> {
-        self.begin()?;
-        self.formatter.write_u64(&mut self.out, value)?;
         self.end()
     }
 

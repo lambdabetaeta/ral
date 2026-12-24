@@ -77,20 +77,15 @@ impl Visitor<'_> for ByteVisitor {
 mod tests {
     use crate::data::FOValue;
 
-    /// Serde carries as its text what the JSON walk refuses.
+    /// Serde carries as its text what a data decode refuses.
     #[test]
-    fn serde_refuses_the_bytes_the_walk_refuses() {
-        for json in [
-            r#"{"bytes":{"value":[0,128,255]}}"#,
-            r#"{"bytes":{"value":"??"}}"#,
-        ] {
-            let Err(crate::fact::JsonInputFailure::Decode(failure)) =
-                crate::data::json::from_datum_slice::<FOValue>(json.as_bytes())
-            else {
-                panic!("{json} is refused as data")
-            };
-            let error = serde_json::from_str::<FOValue>(json).unwrap_err();
-            assert!(error.to_string().starts_with(&failure.to_string()));
-        }
+    fn serde_refuses_the_bytes_a_data_decode_refuses() {
+        let json = r#"[{"bytes":"??"}]"#;
+        let refused = crate::data::json::from_datum_slice::<FOValue>(json.as_bytes());
+        let Err(crate::fact::JsonInputFailure::Decode(failure)) = refused else {
+            panic!("{json} is refused as data")
+        };
+        let error = serde_json::from_str::<FOValue>(json).unwrap_err();
+        assert!(error.to_string().starts_with(&failure.to_string()));
     }
 }

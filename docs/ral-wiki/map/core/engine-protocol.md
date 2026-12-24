@@ -1,5 +1,5 @@
 ---
-generated_at_commit: a69ebf6f9
+generated_at_commit: 5417f81330bac042e11de2211acb7b8bdd063c65
 generated_at_date: 2026-12-24
 covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/src/protocol/, core/src/carrier.rs, core/src/carrier/, core/src/shell/run/report.rs]
 ---
@@ -19,7 +19,7 @@ covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/
 - `protocol/probe.rs` — probe records, including `Grants::of` (written layers, `gpu_unheld`, `exec_spawn_only`), `fact::{WorkerRow, WorkerState}` and `process::domain::RetainedCgroupRow`. The vocabulary is `fact::Probe`; a path in a probe is the engine's own spelling, a `String`.
 - `protocol/frame.rs` — length-prefixed `Datum` frames: `encode`, `put`, `read_frame`, and `MAX_FRAME_LEN` (256 MiB). A frame that is refused is reported by its typed `FrameFailure` alone, which names the place of the fault: a frame carries environments and program text, so its body is never written to disk.
 - `protocol/channel.rs` — `WireStream` (the one way to read a wire: a shutdown through any clone ends the read), `WireChannel`, whose `read_frame_at` tells of every silent wait, and `Liveness` ([[invariants/silence-is-counted-in-probes|silence-is-counted-in-probes]]).
-- `Ending` (`fact/ending.rs`, [[design/endings|endings]]) encodes through `Datum` as a variant labelled by its tag, so a Unit outcome is `{"variant":{"label":"ok","payload":null}}`.
+- `Ending` (`fact/ending.rs`, [[design/endings|endings]]) encodes through `Datum` as a variant labelled by its tag, so a Unit outcome is `{"bare":"ok"}` among a frame's tokens.
 - Every open payload is first-order: [[invariants/protocol-payloads-are-first-order|protocol-payloads-are-first-order]].
 
 ## Carriers

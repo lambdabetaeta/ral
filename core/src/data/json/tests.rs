@@ -194,8 +194,8 @@ fn a_types_own_refusal_is_worded_at_its_path() {
         refused::<std::num::NonZeroU8>(r#"{"k":0}"#),
         says("expected a nonzero u8, got another number")
     );
-    let (_, why) = refused::<FOValue>(r#"{"k":{"list":{"items":[{"int":{"value":"secret"}}]}}}"#);
-    assert!(why.contains("items"), "{why}");
+    let (_, why) = refused::<FOValue>(r#"{"k":[{"string":"secret"},"unit"]}"#);
+    assert!(why.contains("element 1"), "{why}");
 }
 
 /// `serde_json::Value` reads the raw-value key's member and stops.
@@ -326,17 +326,28 @@ fn every_kind() -> FOValue {
     }
 }
 
-/// The transport is written and read by loops of its own, and by serde.
 #[test]
-fn the_transport_spelling_is_serdes() {
+fn a_value_crosses_as_the_list_of_its_tokens() {
     let value = every_kind();
-    let compact = serialize_structural(&value, JsonFormat::Compact);
-    assert_eq!(compact, serde_json::to_vec(&value).unwrap());
-    let pretty = serialize_structural(&value, JsonFormat::Pretty);
-    assert_eq!(pretty, serde_json::to_vec_pretty(&value).unwrap());
-    let raw = RawFOValue::from_value(&value);
+    let bytes = (0..=255).collect::<Vec<u8>>();
+    let tokens = serde_json::json!([
+        {"list": 8},
+        "unit",
+        {"bool": true},
+        {"int": -7},
+        {"float": (-0.0_f64).to_bits()},
+        {"string": "s\n"},
+        {"bytes": Bytes::from(bytes).to_base64()},
+        {"map": 2}, {"key": "k"}, "unit", {"key": "k"}, {"bare": "bare"},
+        {"tag": "tag"}, {"int": 1},
+    ]);
+    assert_eq!(serde_json::to_value(&value).unwrap(), tokens);
+    let compact = to_datum_vec(value.clone());
+    assert_eq!(compact, serialize_structural(&value, JsonFormat::Compact));
+    let raw = RawDatum::from_datum(value.clone());
     assert_eq!(serialize_structural(&raw, JsonFormat::Compact), compact);
     assert_eq!(raw.validate().as_ref(), Ok(&value));
+    let pretty = serialize_structural(&value, JsonFormat::Pretty);
     assert_eq!(from_datum_slice::<FOValue>(&pretty).as_ref(), Ok(&value));
     assert_eq!(serde_json::from_slice::<FOValue>(&compact).unwrap(), value);
 }
@@ -346,7 +357,7 @@ fn deep_values_cross_the_wire() {
     on_a_small_stack(|| {
         let value = deep_mixed(DEPTH);
         for back in [
-            RawFOValue::from_value(&value).validate().unwrap(),
+            RawDatum::from_datum(value.clone()).validate().unwrap(),
             from_datum_slice(&to_datum_vec(value.clone())).unwrap(),
         ] {
             assert!(back == value, "a deep value crosses intact");
@@ -355,74 +366,66 @@ fn deep_values_cross_the_wire() {
 }
 
 #[test]
-fn a_malformed_wire_value_is_refused_where_it_is() {
+fn a_malformed_wire_value_is_refused_at_its_token() {
     let nan = f64::NAN.to_bits();
-    let float = format!(r#"{{"float":{{"value":{nan}}}}}"#);
-    let object = |found| DecodeCause::JsonShape {
-        expected: vec![JsonShape::Object],
-        found,
+    let float = format!(r#"[{{"float":{nan}}}]"#);
+    let base64 = Base64Failure::InvalidByte {
+        index: 0u64.into(),
+        byte: b'?',
     };
-    let cases = [
+    let kinds = [
+        "unit", "bool", "int", "float", "string", "bytes", "list", "map", "key", "tag", "bare",
+    ];
+    for (tokens, path, cause) in [
+        ("[]", "0", DecodeCause::Token),
+        (r#"["unit","unit"]"#, "1", DecodeCause::Token),
+        (r#"[{"list":2},"unit"]"#, "2", DecodeCause::Token),
         (
-            r#"{"bogus":{"value":1}}"#,
-            "",
+            r#"[{"list":1},{"key":"k"},"unit"]"#,
+            "1",
+            DecodeCause::Token,
+        ),
+        (r#"[{"list":0},"unit"]"#, "1", DecodeCause::Token),
+        (r#"[{"map":1},"unit"]"#, "1", DecodeCause::Token),
+        (r#"[{"map":1},{"key":"k"}]"#, "2", DecodeCause::Token),
+        (
+            r#"[{"map":1},{"key":"k"},{"key":"k"},"unit"]"#,
+            "2",
+            DecodeCause::Token,
+        ),
+        (r#"[{"map":18446744073709551615}]"#, "1", DecodeCause::Token),
+        (r#"[{"tag":"t"}]"#, "1", DecodeCause::Token),
+        (r#"[{"bare":"t"},"unit"]"#, "1", DecodeCause::Token),
+        (
+            r#"[{"bogus":1}]"#,
+            "0",
             DecodeCause::UnknownTag {
                 tag: "bogus".into(),
-                offered: [
-                    "unit", "bool", "int", "float", "string", "bytes", "list", "map", "variant",
-                ]
-                .map(String::from)
-                .to_vec(),
+                offered: kinds.map(String::from).to_vec(),
             },
         ),
         (
-            r#"{"int":{}}"#,
-            "`int",
-            DecodeCause::MissingField("value".into()),
-        ),
-        (
-            r#"{"int":{"value":1,"extra":2}}"#,
-            "`int",
-            DecodeCause::UnknownField {
-                field: "extra".into(),
-                offered: vec!["value".into()],
+            r#"[{"list":1},{"int":[1]}]"#,
+            "1.`int",
+            DecodeCause::JsonShape {
+                expected: vec![JsonShape::Number],
+                found: JsonShape::Array,
             },
         ),
         (
-            r#"{"int":{"value":1},"bool":{"value":true}}"#,
-            "",
-            length(1, 2),
+            r#"[{"bytes":"??"}]"#,
+            "0.`bytes",
+            DecodeCause::Base64(base64),
         ),
-        (r#"{"int":[1]}"#, "`int", object(JsonShape::Array)),
-        (
-            r#"{"bytes":{"value":"??"}}"#,
-            "`bytes.value",
-            DecodeCause::Base64(Base64Failure::InvalidByte {
-                index: 0u64.into(),
-                byte: b'?',
-            }),
-        ),
-        (&float, "`float.value", DecodeCause::FiniteBits(nan.into())),
-    ];
-    let refused = |node: &str, depth| {
-        let text = [
-            r#"{"list":{"items":["#.repeat(depth),
-            node.into(),
-            "]}}".repeat(depth),
-        ]
-        .concat();
-        match from_datum_slice::<FOValue>(text.as_bytes()) {
-            Err(JsonInputFailure::Decode(failure)) => failure,
-            other => panic!("{node} is refused, not {other:?}"),
-        }
-    };
-    for (node, path, cause) in cases {
-        for (depth, above) in [(0, ""), (2, "`list.items.0.`list.items.0.")] {
-            let expected = refusal(&format!("{above}{path}"), cause.clone());
-            assert_eq!(refused(node, depth), expected, "{node}");
+        (&float, "0.`float", DecodeCause::FiniteBits(nan.into())),
+    ] {
+        match from_datum_slice::<FOValue>(tokens.as_bytes()) {
+            Err(JsonInputFailure::Decode(failure)) => {
+                assert_eq!(failure, refusal(path, cause), "{tokens}");
+            }
+            other => panic!("{tokens} is refused, not {other:?}"),
         }
     }
-    on_a_small_stack(|| assert_eq!(refused(r#"{"int":{}}"#, DEPTH).path.len(), 3 * DEPTH + 1));
 }
 
 #[test]

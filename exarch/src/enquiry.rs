@@ -108,12 +108,15 @@ pub(crate) struct Launch {
 
 impl Datum for Launch {
     fn encode(self) -> FOValue {
-        let FOValue::Map { mut entries } = self.spec.encode() else {
+        let FOValue::Map { entries } = self.spec.encode() else {
             unreachable!("a spec encodes to a record")
         };
+        let mut entries = entries.into_inner();
         entries.push(("grant".into(), self.grant.encode()));
         entries.sort_by(|(a, _), (b, _)| a.cmp(b));
-        FOValue::Map { entries }
+        FOValue::Map {
+            entries: entries.into(),
+        }
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {

@@ -794,11 +794,13 @@ mod datum {
             ),
         };
         let with = |field: &str| {
-            let FOValue::Map { mut entries } = fs_wire(none(), none(), none()) else {
+            let FOValue::Map { entries } = fs_wire(none(), none(), none()) else {
                 unreachable!("a record")
             };
-            entries.push((field.into(), none()));
-            FOValue::Map { entries }
+            let entries = entries.into_iter().chain([(field.into(), none())]);
+            FOValue::Map {
+                entries: entries.collect(),
+            }
         };
         let field = |name: &str| Projection::Field(name.into());
         let index = |at: usize| Projection::Index(at.into());

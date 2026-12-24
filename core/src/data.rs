@@ -21,7 +21,9 @@ use std::ops::{Deref, DerefMut};
 use thiserror::Error;
 
 /// A first-order ral value.
+#[derive(Default)]
 pub enum FOValue {
+    #[default]
     Unit,
     Bool {
         value: bool,
@@ -50,166 +52,87 @@ pub enum FOValue {
     },
 }
 
-/// A list's elements. Dropping them is a loop.
+/// A node's children. Dropping them is a loop, whatever their depth.
 #[derive(Debug, Default)]
-pub struct Items(Vec<FOValue>);
+pub struct Held<C: Children>(C);
 
-/// A map's entries, in order, a key possibly repeated. Dropping them is a loop.
-#[derive(Debug, Default)]
-pub struct Entries(Vec<(std::string::String, FOValue)>);
+/// A list's elements.
+pub type Items = Held<Vec<FOValue>>;
+/// A map's entries, in order, a key possibly repeated.
+pub type Entries = Held<Vec<(std::string::String, FOValue)>>;
+/// A variant's payload.
+pub type Payload = Held<Box<FOValue>>;
 
-/// A variant's payload. Dropping it is a loop.
-pub struct Payload(Box<FOValue>);
+/// What holds the children of a node.
+pub trait Children: DerefMut + Default {
+    fn each(&mut self) -> impl Iterator<Item = &mut FOValue>;
+}
+
+impl Children for Vec<FOValue> {
+    fn each(&mut self) -> impl Iterator<Item = &mut FOValue> {
+        self.iter_mut()
+    }
+}
+
+impl Children for Vec<(std::string::String, FOValue)> {
+    fn each(&mut self) -> impl Iterator<Item = &mut FOValue> {
+        self.iter_mut().map(|(_, value)| value)
+    }
+}
+
+impl Children for Box<FOValue> {
+    fn each(&mut self) -> impl Iterator<Item = &mut FOValue> {
+        std::iter::once(&mut **self)
+    }
+}
 
 /// Move `value`'s children into `pending`, leaving it childless.
 fn shed(value: &mut FOValue, pending: &mut Vec<FOValue>) {
     match value {
         FOValue::List { items } => pending.append(&mut items.0),
         FOValue::Map { entries } => pending.extend(entries.0.drain(..).map(|(_, value)| value)),
-        FOValue::Variant { payload, .. } => pending.extend(payload.take().map(Payload::into_inner)),
+        FOValue::Variant { payload, .. } => {
+            pending.extend(payload.take().map(|payload| *payload.into_inner()));
+        }
         _ => {}
     }
 }
 
-/// Drop `pending`, each value only once it is childless.
-fn dismantle(mut pending: Vec<FOValue>) {
-    while let Some(mut value) = pending.pop() {
-        shed(&mut value, &mut pending);
-    }
-}
-
-impl Drop for Items {
+impl<C: Children> Drop for Held<C> {
     fn drop(&mut self) {
         let mut pending = Vec::new();
-        for item in &mut self.0 {
-            shed(item, &mut pending);
+        for child in self.0.each() {
+            shed(child, &mut pending);
         }
-        dismantle(pending);
-    }
-}
-
-impl Drop for Entries {
-    fn drop(&mut self) {
-        let mut pending = Vec::new();
-        for (_, value) in &mut self.0 {
-            shed(value, &mut pending);
+        while let Some(mut value) = pending.pop() {
+            shed(&mut value, &mut pending);
         }
-        dismantle(pending);
     }
 }
 
-impl Drop for Payload {
-    fn drop(&mut self) {
-        let mut pending = Vec::new();
-        shed(&mut self.0, &mut pending);
-        dismantle(pending);
+impl<C: Children> Held<C> {
+    #[must_use]
+    pub fn into_inner(mut self) -> C {
+        std::mem::take(&mut self.0)
     }
 }
 
-impl Deref for Items {
-    type Target = Vec<FOValue>;
-    fn deref(&self) -> &Vec<FOValue> {
+impl<C: Children> Deref for Held<C> {
+    type Target = C::Target;
+    fn deref(&self) -> &C::Target {
         &self.0
     }
 }
 
-impl DerefMut for Items {
-    fn deref_mut(&mut self) -> &mut Vec<FOValue> {
+impl<C: Children> DerefMut for Held<C> {
+    fn deref_mut(&mut self) -> &mut C::Target {
         &mut self.0
     }
 }
 
-impl From<Vec<FOValue>> for Items {
-    fn from(items: Vec<FOValue>) -> Self {
-        Self(items)
-    }
-}
-
-impl From<Items> for Vec<FOValue> {
-    fn from(mut items: Items) -> Self {
-        std::mem::take(&mut items.0)
-    }
-}
-
-impl FromIterator<FOValue> for Items {
-    fn from_iter<I: IntoIterator<Item = FOValue>>(items: I) -> Self {
-        Self(items.into_iter().collect())
-    }
-}
-
-impl IntoIterator for Items {
-    type Item = FOValue;
-    type IntoIter = std::vec::IntoIter<FOValue>;
-    fn into_iter(self) -> Self::IntoIter {
-        Vec::from(self).into_iter()
-    }
-}
-
-impl<'a> IntoIterator for &'a Items {
-    type Item = &'a FOValue;
-    type IntoIter = std::slice::Iter<'a, FOValue>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
-    }
-}
-
-impl Deref for Entries {
-    type Target = Vec<(std::string::String, FOValue)>;
-    fn deref(&self) -> &Vec<(std::string::String, FOValue)> {
-        &self.0
-    }
-}
-
-impl DerefMut for Entries {
-    fn deref_mut(&mut self) -> &mut Vec<(std::string::String, FOValue)> {
-        &mut self.0
-    }
-}
-
-impl From<Vec<(std::string::String, FOValue)>> for Entries {
-    fn from(entries: Vec<(std::string::String, FOValue)>) -> Self {
-        Self(entries)
-    }
-}
-
-impl From<Entries> for Vec<(std::string::String, FOValue)> {
-    fn from(mut entries: Entries) -> Self {
-        std::mem::take(&mut entries.0)
-    }
-}
-
-impl FromIterator<(std::string::String, FOValue)> for Entries {
-    fn from_iter<I: IntoIterator<Item = (std::string::String, FOValue)>>(entries: I) -> Self {
-        Self(entries.into_iter().collect())
-    }
-}
-
-impl IntoIterator for Entries {
-    type Item = (std::string::String, FOValue);
-    type IntoIter = std::vec::IntoIter<(std::string::String, FOValue)>;
-    fn into_iter(self) -> Self::IntoIter {
-        Vec::from(self).into_iter()
-    }
-}
-
-impl<'a> IntoIterator for &'a Entries {
-    type Item = &'a (std::string::String, FOValue);
-    type IntoIter = std::slice::Iter<'a, (std::string::String, FOValue)>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
-    }
-}
-
-impl Deref for Payload {
-    type Target = FOValue;
-    fn deref(&self) -> &FOValue {
-        &self.0
-    }
-}
-
-impl DerefMut for Payload {
-    fn deref_mut(&mut self) -> &mut FOValue {
-        &mut self.0
+impl<C: Children> From<C> for Held<C> {
+    fn from(children: C) -> Self {
+        Self(children)
     }
 }
 
@@ -219,10 +142,17 @@ impl From<FOValue> for Payload {
     }
 }
 
-impl Payload {
-    #[must_use]
-    pub fn into_inner(mut self) -> FOValue {
-        std::mem::replace(&mut self.0, FOValue::Unit)
+impl<T, C: Children + FromIterator<T>> FromIterator<T> for Held<C> {
+    fn from_iter<I: IntoIterator<Item = T>>(children: I) -> Self {
+        Self(children.into_iter().collect())
+    }
+}
+
+impl<C: Children + IntoIterator> IntoIterator for Held<C> {
+    type Item = C::Item;
+    type IntoIter = C::IntoIter;
+    fn into_iter(self) -> C::IntoIter {
+        self.into_inner().into_iter()
     }
 }
 

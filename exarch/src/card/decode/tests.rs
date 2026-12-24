@@ -188,7 +188,7 @@ fn an_edit_needs_its_path_alone() {
     let FOValue::Variant { payload, .. } = encode_edit("a.rs", &diff) else {
         unreachable!("an edit is a variant")
     };
-    let record = payload.expect("an edit carries a record").into_inner();
+    let record = *payload.expect("an edit carries a record").into_inner();
     assert!(value_to_edit(&variant("card", record.clone())).is_none());
     assert!(value_to_edit(&s("edit")).is_none());
     let without = |missing: &str| {

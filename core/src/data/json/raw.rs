@@ -1,412 +1,73 @@
-//! JSON representations. Data nodes are written from tokens and read through
-//! an arena, with stack usage independent of data depth.
+//! First-order data as it crosses: its tokens in one list, so that no depth of
+//! data is a depth of JSON.
 
-use super::de::number_failure;
-use super::syntax::{JsonId, JsonKind};
-use super::write::{JsonDialect, write};
-use super::{JsonDocument, JsonRef};
-use crate::data::datum::Datum;
-use crate::data::token::assemble;
-use crate::data::{FOValue, Finite, Token, byte_encoding};
-use crate::fact::{
-    Count, CountRule, DecodeCause, DecodeFailure, JsonNumberTarget, JsonShape, Projection,
-};
-use serde::de::{self, Visitor};
+use crate::data::byte_encoding::{decode_base64, encode_base64};
+use crate::data::datum::{Datum, as_datum};
+use crate::data::token::{assemble, one_value};
+use crate::data::{FOValue, Finite, Token};
+use crate::fact::{DecodeCause, DecodeFailure};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::ser::CompactFormatter;
-use serde_json::value::RawValue;
-use std::fmt;
+use std::convert::Infallible;
 use std::marker::PhantomData;
 
-/// A data node, as its JSON text in the transport spelling.
-#[derive(Debug, Serialize)]
-#[serde(transparent)]
-pub struct RawFOValue(Box<RawValue>);
+/// A token as JSON holds it: bytes in base64, a float as its bits.
+type Sent<S = String> = Token<S, String, u64>;
 
-impl RawFOValue {
-    /// The newtype name for delivering a data node as JSON text.
-    pub(crate) const NODE: &str = "ral::RawFOValue";
-
-    /// # Errors
-    /// Returns the first malformed node, field or leaf, with its path.
-    pub fn validate(&self) -> Result<FOValue, DecodeFailure> {
-        let document = JsonDocument::parse(self.0.get().as_bytes())
-            .map_err(|failure| DecodeFailure::new(DecodeCause::JsonSyntax(failure)))?;
-        walk(document.root())
-    }
-
-    /// # Panics
-    /// Only if the transport writer wrote text that is not one JSON value.
-    #[must_use]
-    pub fn from_value(value: &FOValue) -> Self {
-        let text = write(value, CompactFormatter, JsonDialect::Transport);
-        Self(RawValue::from_string(text).expect("the transport writer writes one JSON value"))
-    }
-}
-
-/// A data node's text.
-struct Node;
-
-impl<'de> Visitor<'de> for Node {
-    type Value = RawFOValue;
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a first-order value")
-    }
-    fn visit_str<E: de::Error>(self, text: &str) -> Result<RawFOValue, E> {
-        RawValue::from_string(text.to_owned())
-            .map(RawFOValue)
-            .map_err(E::custom)
-    }
-    fn visit_newtype_struct<D: Deserializer<'de>>(
-        self,
-        deserializer: D,
-    ) -> Result<RawFOValue, D::Error> {
-        Box::<RawValue>::deserialize(deserializer).map(RawFOValue)
-    }
-}
-
-impl<'de> Deserialize<'de> for RawFOValue {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_newtype_struct(Self::NODE, Node)
-    }
-}
-
-impl Serialize for FOValue {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        RawFOValue::from_value(self).serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for FOValue {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        RawFOValue::deserialize(deserializer)?
-            .validate()
-            .map_err(de::Error::custom)
-    }
-}
-
-/// The value a transport node spells.
-pub(super) fn walk(root: JsonRef<'_, '_>) -> Result<FOValue, DecodeFailure> {
-    assemble(Walk {
-        root,
-        next: Some(root),
-        frames: Vec::new(),
-    })
-    .map_err(|(_, failure)| failure)
-}
-
-/// What a node may name, in declaration order.
-const KINDS: [&str; 9] = [
-    "unit", "bool", "int", "float", "string", "bytes", "list", "map", "variant",
-];
-
-/// A transport node's tokens, in document order.
-struct Walk<'d, 'a> {
-    root: JsonRef<'d, 'a>,
-    /// A node to read before advancing any frame: the root, an entry's value
-    /// or a payload.
-    next: Option<JsonRef<'d, 'a>>,
-    frames: Vec<Frame<'d>>,
-}
-
-/// An open container; `at` counts the children begun, so the one being read
-/// is `at - 1`.
-enum Frame<'d> {
-    List {
-        items: &'d [JsonId],
-        at: usize,
-    },
-    Map {
-        entries: &'d [JsonId],
-        at: usize,
-    },
-    /// An entry's value.
-    Value,
-    /// A variant's payload.
-    Payload,
-}
-
-impl Iterator for Walk<'_, '_> {
-    type Item = Result<Token, DecodeFailure>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let node = match self.next.take() {
-            Some(node) => node,
-            None => loop {
-                match self.frames.last_mut()? {
-                    Frame::List { items, at } => {
-                        if let Some(&item) = items.get(*at) {
-                            *at += 1;
-                            break self.root.child(item);
-                        }
-                    }
-                    Frame::Map { entries, at } => {
-                        if let Some(&entry) = entries.get(*at) {
-                            *at += 1;
-                            return Some(self.entry(self.root.child(entry)));
-                        }
-                    }
-                    Frame::Value | Frame::Payload => {}
-                }
-                self.frames.pop();
-            },
-        };
-        Some(self.node(node))
-    }
-}
-
-impl<'d, 'a> Walk<'d, 'a> {
-    /// `failure`, found at `steps` below the node being read.
-    fn fail(
-        &self,
-        steps: impl IntoIterator<Item = Projection>,
-        failure: DecodeFailure,
-    ) -> DecodeFailure {
-        let mut path = Vec::new();
-        for frame in &self.frames {
-            match frame {
-                Frame::List { at, .. } => path.extend([
-                    Projection::Payload("list".into()),
-                    Projection::Field("items".into()),
-                    Projection::Index(Count::from(at - 1)),
-                ]),
-                Frame::Map { at, .. } => path.extend([
-                    Projection::Payload("map".into()),
-                    Projection::Field("entries".into()),
-                    Projection::Index(Count::from(at - 1)),
-                ]),
-                Frame::Value => path.push(Projection::Index(Count::from_u64(1))),
-                Frame::Payload => path.extend([
-                    Projection::Payload("variant".into()),
-                    Projection::Field("payload".into()),
-                ]),
-            }
-        }
-        path.extend(steps);
-        path.extend(failure.path);
-        DecodeFailure {
-            path,
-            cause: failure.cause,
-        }
-    }
-
-    /// `["key", value]`: the key now, the value next.
-    fn entry(&mut self, entry: JsonRef<'d, 'a>) -> Result<Token, DecodeFailure> {
-        let JsonKind::Array(pair) = &entry.node().kind else {
-            return Err(self.fail([], shape(entry, &[JsonShape::Array])));
-        };
-        let &[key, value] = pair.as_slice() else {
-            return Err(self.fail([], length(2, pair.len())));
-        };
-        let key = self.root.child(key);
-        let Some(key) = key.as_str() else {
-            return Err(self.fail(
-                [Projection::Index(Count::from_u64(0))],
-                shape(key, &[JsonShape::String]),
-            ));
-        };
-        self.frames.push(Frame::Value);
-        self.next = Some(self.root.child(value));
-        Ok(Token::Key(key.to_owned()))
-    }
-
-    /// `"unit"` or `{"<kind>": body}`: its head token, its children queued.
-    fn node(&mut self, node: JsonRef<'d, 'a>) -> Result<Token, DecodeFailure> {
-        let (kind, body) = match &node.node().kind {
-            JsonKind::String(kind) => (kind.as_ref(), None),
-            JsonKind::Object(members) => match members.as_slice() {
-                [member] => (member.name.as_ref(), Some(node.child(member.value))),
-                _ => return Err(self.fail([], length(1, members.len()))),
-            },
-            _ => {
-                let expected = [JsonShape::String, JsonShape::Object];
-                return Err(self.fail([], shape(node, &expected)));
-            }
-        };
-        if !KINDS.contains(&kind) {
-            return Err(self.fail(
-                [],
-                DecodeFailure::new(DecodeCause::UnknownTag {
-                    tag: kind.into(),
-                    offered: KINDS.map(String::from).to_vec(),
-                }),
-            ));
-        }
-        let Some(body) = body else {
-            return if kind == "unit" {
-                Ok(Token::Unit)
-            } else {
-                Err(self.fail(
-                    [],
-                    DecodeFailure::new(DecodeCause::MissingPayload(kind.into())),
-                ))
-            };
-        };
-        let at = |field: &str| {
-            [
-                Projection::Payload(kind.into()),
-                Projection::Field(field.into()),
-            ]
-        };
-        match kind {
-            "unit" if body.shape() == JsonShape::Null => Ok(Token::Unit),
-            "unit" => Err(self.fail(
-                [Projection::Payload(kind.into())],
-                shape(body, &[JsonShape::Null]),
-            )),
-            "list" => {
-                let items = self.field(body, kind, "items")?;
-                let JsonKind::Array(ids) = &items.node().kind else {
-                    return Err(self.fail(at("items"), shape(items, &[JsonShape::Array])));
-                };
-                self.frames.push(Frame::List { items: ids, at: 0 });
-                Ok(Token::List(ids.len()))
-            }
-            "map" => {
-                let entries = self.field(body, kind, "entries")?;
-                let JsonKind::Array(ids) = &entries.node().kind else {
-                    return Err(self.fail(at("entries"), shape(entries, &[JsonShape::Array])));
-                };
-                self.frames.push(Frame::Map {
-                    entries: ids,
-                    at: 0,
-                });
-                Ok(Token::Map(ids.len()))
-            }
-            "variant" => {
-                let [label, payload] = self.fields(body, kind, ["label", "payload"])?;
-                let label = label.ok_or_else(|| self.missing(kind, "label"))?;
-                let Some(label) = label.as_str() else {
-                    return Err(self.fail(at("label"), shape(label, &[JsonShape::String])));
-                };
-                match payload.filter(|payload| payload.shape() != JsonShape::Null) {
-                    None => Ok(Token::Bare(label.to_owned())),
-                    Some(payload) => {
-                        self.frames.push(Frame::Payload);
-                        self.next = Some(payload);
-                        Ok(Token::Tag(label.to_owned()))
-                    }
-                }
-            }
-            scalar => {
-                let value = self.field(body, kind, "value")?;
-                leaf(scalar, value).map_err(|failure| self.fail(at("value"), failure))
-            }
-        }
-    }
-
-    /// The required field of a single-field node body.
-    fn field(
-        &self,
-        body: JsonRef<'d, 'a>,
-        kind: &str,
-        name: &'static str,
-    ) -> Result<JsonRef<'d, 'a>, DecodeFailure> {
-        let [value] = self.fields(body, kind, [name])?;
-        value.ok_or_else(|| self.missing(kind, name))
-    }
-
-    /// A `kind`'s body: an object holding only `names`, each at most once.
-    fn fields<const N: usize>(
-        &self,
-        body: JsonRef<'d, 'a>,
-        kind: &str,
-        names: [&'static str; N],
-    ) -> Result<[Option<JsonRef<'d, 'a>>; N], DecodeFailure> {
-        let fail = |cause| self.fail([Projection::Payload(kind.into())], cause);
-        let Some(members) = body.members() else {
-            return Err(fail(shape(body, &[JsonShape::Object])));
-        };
-        let mut fields = [None; N];
-        for (name, value) in members {
-            let Some(slot) = names.iter().position(|known| *known == name) else {
-                return Err(fail(DecodeFailure::new(DecodeCause::UnknownField {
-                    field: name.into(),
-                    offered: names.map(String::from).to_vec(),
-                })));
-            };
-            if fields[slot].replace(value).is_some() {
-                return Err(fail(DecodeFailure::new(DecodeCause::DuplicateField(
-                    name.into(),
-                ))));
-            }
-        }
-        Ok(fields)
-    }
-
-    fn missing(&self, kind: &str, name: &str) -> DecodeFailure {
-        self.fail(
-            [Projection::Payload(kind.into())],
-            DecodeFailure::new(DecodeCause::MissingField(name.into())),
-        )
-    }
-}
-
-/// A scalar `kind`'s `value`.
-fn leaf(kind: &str, value: JsonRef<'_, '_>) -> Result<Token, DecodeFailure> {
-    let text = || {
-        value
-            .as_str()
-            .ok_or_else(|| shape(value, &[JsonShape::String]))
-    };
-    Ok(match kind {
-        "bool" => Token::Bool(
-            value
-                .as_bool()
-                .ok_or_else(|| shape(value, &[JsonShape::Bool]))?,
-        ),
-        "int" => Token::Int(number(value, JsonNumberTarget::I64)?),
-        "float" => Token::Float(Finite::from_bits(number(value, JsonNumberTarget::U64)?)?),
-        "string" => Token::String(text()?.to_owned()),
-        "bytes" => Token::Bytes(byte_encoding::decode_base64(text()?)?),
-        _ => unreachable!("every other kind is a container"),
+fn sent(value: &FOValue) -> impl Iterator<Item = Sent<&str>> {
+    value.tokens().map(|token| {
+        let bytes = |bytes: &[u8]| Ok::<_, Infallible>(encode_base64(bytes));
+        let Ok(token) = token.try_map(|text| text, bytes, |float| Ok(float.get().to_bits()));
+        token
     })
 }
 
-/// A number node read as `target`, as the structural decoder reads one.
-fn number<T: serde::de::DeserializeOwned>(
-    value: JsonRef<'_, '_>,
-    target: JsonNumberTarget,
-) -> Result<T, DecodeFailure> {
-    let text = value
-        .number()
-        .ok_or_else(|| shape(value, &[JsonShape::Number]))?;
-    serde_json::from_str(text).map_err(|_| DecodeFailure::new(number_failure(text, target)))
-}
-
-fn shape(value: JsonRef<'_, '_>, expected: &[JsonShape]) -> DecodeFailure {
-    DecodeFailure::new(DecodeCause::JsonShape {
-        expected: expected.to_vec(),
-        found: value.shape(),
-    })
-}
-
-fn length(expected: usize, got: usize) -> DecodeFailure {
-    DecodeFailure::new(DecodeCause::Length {
-        expected: CountRule::Exactly(Count::from(expected)),
-        got: Count::from(got),
-    })
-}
-
-/// Its JSON representation is the existing first-order value alone.
+/// The tokens of a `T`, not yet known to spell one.
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(transparent, bound(serialize = "", deserialize = ""))]
+#[serde(transparent, bound = "")]
 pub struct RawDatum<T> {
-    pub value: RawFOValue,
+    tokens: Vec<Sent>,
     #[serde(skip)]
     marker: PhantomData<fn() -> T>,
 }
 
 impl<T: Datum> RawDatum<T> {
     /// # Errors
-    /// Returns raw leaf failures or the canonical `Datum` validation failure.
-    pub fn validate(&self) -> Result<T, DecodeFailure> {
-        T::decode(&self.value.validate()?)
+    /// The first token out of place, the first malformed leaf at its token,
+    /// or `T`'s own refusal.
+    pub fn validate(self) -> Result<T, DecodeFailure> {
+        one_value(&self.tokens)
+            .map_err(|at| DecodeFailure::new(DecodeCause::Token).index(at.into()))?;
+        let tokens = (self.tokens.into_iter()).map(|token| {
+            token.try_map(
+                |text| text,
+                |text| decode_base64(&text).map_err(|failure| failure.payload("bytes")),
+                |bits| Finite::from_bits(bits).map_err(|failure| failure.payload("float")),
+            )
+        });
+        let value = assemble(tokens).map_err(|(at, failure)| failure.index(at.into()))?;
+        T::decode(&value)
     }
+
     pub fn from_datum(value: T) -> Self {
+        let owned = |token: Sent<&str>| {
+            let Ok(token) = token.try_map(str::to_owned, Ok::<_, Infallible>, Ok);
+            token
+        };
         Self {
-            value: RawFOValue::from_value(&value.encode()),
+            tokens: sent(&value.encode()).map(owned).collect(),
             marker: PhantomData,
         }
+    }
+}
+
+impl Serialize for FOValue {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(sent(self))
+    }
+}
+
+impl<'de> Deserialize<'de> for FOValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        as_datum::deserialize(deserializer)
     }
 }

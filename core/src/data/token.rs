@@ -4,16 +4,18 @@
 //! [`FOValue::tokens`] and [`assemble`] keep their stacks on the heap.
 
 use super::{FOValue, Finite, Payload};
+use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
 use std::fmt;
 
 /// One step of a first-order value's pre-order walk: a head, then its children.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Token<S = String, B = Vec<u8>> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Token<S = String, B = Vec<u8>, F = Finite> {
     Unit,
     Bool(bool),
     Int(i64),
-    Float(Finite),
+    Float(F),
     String(S),
     Bytes(B),
     /// Followed by that many values.
@@ -27,28 +29,37 @@ pub enum Token<S = String, B = Vec<u8>> {
     Bare(S),
 }
 
-impl<S, B> Token<S, B> {
-    pub fn map<S2, B2>(self, s: impl FnOnce(S) -> S2, b: impl FnOnce(B) -> B2) -> Token<S2, B2> {
-        match self {
+impl<S, B, F> Token<S, B, F> {
+    /// # Errors
+    /// What `bytes` or `float` refuses.
+    pub fn try_map<S2, B2, F2, E>(
+        self,
+        text: impl FnOnce(S) -> S2,
+        bytes: impl FnOnce(B) -> Result<B2, E>,
+        float: impl FnOnce(F) -> Result<F2, E>,
+    ) -> Result<Token<S2, B2, F2>, E> {
+        Ok(match self {
             Self::Unit => Token::Unit,
             Self::Bool(value) => Token::Bool(value),
             Self::Int(value) => Token::Int(value),
-            Self::Float(value) => Token::Float(value),
-            Self::String(value) => Token::String(s(value)),
-            Self::Bytes(value) => Token::Bytes(b(value)),
+            Self::Float(value) => Token::Float(float(value)?),
+            Self::String(value) => Token::String(text(value)),
+            Self::Bytes(value) => Token::Bytes(bytes(value)?),
             Self::List(len) => Token::List(len),
             Self::Map(len) => Token::Map(len),
-            Self::Key(key) => Token::Key(s(key)),
-            Self::Tag(label) => Token::Tag(s(label)),
-            Self::Bare(label) => Token::Bare(s(label)),
-        }
+            Self::Key(key) => Token::Key(text(key)),
+            Self::Tag(label) => Token::Tag(text(label)),
+            Self::Bare(label) => Token::Bare(text(label)),
+        })
     }
 }
 
 impl Token<&str, &[u8]> {
     #[must_use]
     pub fn owned(self) -> Token {
-        self.map(str::to_owned, <[u8]>::to_vec)
+        let bytes = |bytes: &[u8]| Ok::<_, Infallible>(bytes.to_vec());
+        let Ok(token) = self.try_map(str::to_owned, bytes, Ok);
+        token
     }
 }
 
@@ -136,12 +147,51 @@ pub(crate) trait Assemble: Sized {
     fn variant(label: String, payload: Option<Self>) -> Self;
 }
 
+/// Whether `tokens` spell one value, which [`assemble`] trusts.
+///
+/// # Errors
+/// The index of the first token that does not fit, or of the first one missing.
+pub(crate) fn one_value<S, B, F>(tokens: &[Token<S, B, F>]) -> Result<(), usize> {
+    /// What a head still owes.
+    enum Owed {
+        Values(usize),
+        Entries(usize),
+    }
+    use Owed::{Entries, Values};
+    let mut open = vec![Values(1)];
+    for (at, token) in tokens.iter().enumerate() {
+        while let Some(Values(0) | Entries(0)) = open.last() {
+            open.pop();
+        }
+        let beneath = match (open.last_mut(), token) {
+            (Some(Entries(owed)), Token::Key(_)) => {
+                *owed -= 1;
+                Values(1)
+            }
+            (None | Some(Entries(_)), _) | (_, Token::Key(_)) => return Err(at),
+            (Some(Values(owed)), token) => {
+                *owed -= 1;
+                match token {
+                    Token::List(len) => Values(*len),
+                    Token::Map(len) => Entries(*len),
+                    Token::Tag(_) => Values(1),
+                    _ => continue,
+                }
+            }
+        };
+        open.push(beneath);
+    }
+    let paid = |owed: &Owed| matches!(owed, Values(0) | Entries(0));
+    open.iter().all(paid).then_some(()).ok_or(tokens.len())
+}
+
 const SPELLING: &str = "a tree walk's tokens spell one value";
 
 /// The tree `tokens` spell, or the source's first error with its token's index.
 ///
 /// # Panics
-/// If the tokens spell no single value: every source is a walk over a tree.
+/// If the tokens spell no single value: every source is a walk over a tree,
+/// or was checked by [`one_value`].
 pub(crate) fn assemble<T: Assemble, E>(
     tokens: impl IntoIterator<Item = Result<Token, E>>,
 ) -> Result<T, (usize, E)> {

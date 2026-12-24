@@ -617,31 +617,29 @@ fn first_words(argv: &[String], secret: &str) -> (Child, Value) {
         .splitn(3, ' ')
         .nth(2)
         .unwrap_or_else(|| panic!("{argv:?} said {line:?}, and ended: {:?}", link.wait()));
-    (link, plain(&serde_json::from_str(said).unwrap()))
+    let tokens: Vec<Value> = serde_json::from_str(said).unwrap();
+    (link, plain(&mut tokens.into_iter()))
 }
 
-/// A datum's JSON as the value that it stands for: records, tags, strings and unit.
-fn plain(datum: &Value) -> Value {
-    if datum == "unit" {
+/// The value that a datum's tokens spell: records, tags, strings and unit.
+fn plain(tokens: &mut dyn Iterator<Item = Value>) -> Value {
+    let token = tokens.next().unwrap();
+    if token == "unit" {
         return Value::Null;
     }
-    let (kind, held) = datum.as_object().unwrap().iter().next().unwrap();
+    let (kind, held) = token.as_object().unwrap().iter().next().unwrap();
+    let count = held.as_u64().unwrap_or_default();
     match kind.as_str() {
-        "map" => (held["entries"].as_array().unwrap().iter())
-            .map(|entry| (entry[0].as_str().unwrap().to_owned(), plain(&entry[1])))
+        "map" => (0..count)
+            .map(|_| {
+                let key = tokens.next().unwrap()["key"].as_str().unwrap().to_owned();
+                (key, plain(tokens))
+            })
             .collect(),
-        "variant" => match &held["payload"] {
-            Value::Null => held["label"].clone(),
-            payload => json!([held["label"], plain(payload)]),
-        },
-        "string" => held["value"].clone(),
-        "list" => held["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(plain)
-            .collect(),
-        other => panic!("{other} in {datum}"),
+        "list" => (0..count).map(|_| plain(tokens)).collect(),
+        "tag" => json!([held, plain(tokens)]),
+        "bare" | "string" => held.clone(),
+        other => panic!("{other} in {token}"),
     }
 }
 

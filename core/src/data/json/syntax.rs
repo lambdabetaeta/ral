@@ -272,13 +272,6 @@ impl<'d, 'a> JsonRef<'d, 'a> {
             .then(|| std::str::from_utf8(self.source()).expect("validated number"))
     }
 
-    pub(crate) fn as_str(self) -> Option<&'d str> {
-        match &self.node().kind {
-            JsonKind::String(value) => Some(value),
-            _ => None,
-        }
-    }
-
     pub(crate) fn as_bool(self) -> Option<bool> {
         match self.node().kind {
             JsonKind::Bool(value) => Some(value),

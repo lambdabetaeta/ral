@@ -1,7 +1,7 @@
 //! Serde over parsed JSON, every refusal typed or worded and at its path.
 
 use super::syntax::{JsonKind, JsonMember};
-use super::{JsonRef, RawFOValue, on_json_stack};
+use super::{JsonRef, on_json_stack};
 use crate::fact::{
     Count, CountRule, DecodeCause, DecodeFailure, JsonNumberFault, JsonNumberTarget, JsonShape,
     Projection,
@@ -127,7 +127,7 @@ fn length(expected: usize, got: usize) -> Error {
 }
 
 /// Why the number `text` is no `target`.
-pub(super) fn number_failure(text: &str, target: JsonNumberTarget) -> DecodeCause {
+fn number_failure(text: &str, target: JsonNumberTarget) -> DecodeCause {
     use JsonNumberTarget::{F32, F64, I128, U128};
     let cause = match target {
         F32 | F64 => JsonNumberFault::NonFinite,
@@ -299,17 +299,11 @@ impl<'a> Deserializer<'a> for Decoder<'_, 'a> {
     ) -> Result<V::Value> {
         self.deserialize_unit(visitor)
     }
-    /// A data node is delivered as its text, whatever its depth.
     fn deserialize_newtype_struct<V: Visitor<'a>>(
         self,
-        name: &'static str,
+        _name: &'static str,
         visitor: V,
     ) -> Result<V::Value> {
-        if name == RawFOValue::NODE {
-            let text =
-                std::str::from_utf8(self.0.source()).expect("a validated JSON node is UTF-8");
-            return visitor.visit_borrowed_str(text);
-        }
         visitor.visit_newtype_struct(self)
     }
     fn deserialize_seq<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value> {

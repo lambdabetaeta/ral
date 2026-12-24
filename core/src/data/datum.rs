@@ -148,7 +148,7 @@ pub fn exact_keys(v: &FOValue, keys: &[&str]) -> Result<(), DecodeFailure> {
         }));
     };
     let mut seen = std::collections::HashSet::new();
-    for (k, _) in entries {
+    for (k, _) in entries.iter() {
         if !keys.contains(&k.as_str()) {
             return Err(DecodeFailure::new(DecodeCause::UnknownField {
                 field: k.clone(),
@@ -222,7 +222,8 @@ impl Datum for FOValue {
 
 /// Serde through a type's first-order encoding.
 pub mod as_datum {
-    use super::{Datum, FOValue};
+    use super::Datum;
+    use crate::data::json::RawDatum;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     /// # Errors
@@ -234,7 +235,8 @@ pub mod as_datum {
     /// # Errors
     /// Invalid first-order data, or the type's decode error.
     pub fn deserialize<'de, T: Datum, D: Deserializer<'de>>(d: D) -> Result<T, D::Error> {
-        T::decode(&FOValue::deserialize(d)?).map_err(serde::de::Error::custom)
+        let sent = RawDatum::<T>::deserialize(d)?;
+        sent.validate().map_err(serde::de::Error::custom)
     }
 }
 
@@ -453,7 +455,7 @@ impl<T: Datum> Datum for BTreeMap<String, T> {
         };
         use std::collections::btree_map::Entry;
         let mut map = Self::new();
-        for (k, x) in entries {
+        for (k, x) in entries.iter() {
             match map.entry(k.clone()) {
                 Entry::Vacant(slot) => {
                     slot.insert(T::decode(x).map_err(|why| why.field(k))?);

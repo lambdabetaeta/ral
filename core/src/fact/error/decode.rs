@@ -263,6 +263,9 @@ pub enum DecodeCause {
     /// A JSON document nests deeper than this many levels.
     #[error("the document nests more than {} deep", plural(.0.to_u64(), "level"))]
     TooDeep(Count),
+    /// A token that no first-order value has at this place, or one missing.
+    #[error("no value has this token here, or its tokens end before it does")]
+    Token,
     /// A field that sorts before its predecessor.
     #[error(
         "field {0:?} sorts before the field above it; the fields of a record or map are sorted by key"

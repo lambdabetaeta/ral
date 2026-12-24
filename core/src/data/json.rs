@@ -7,7 +7,7 @@ pub mod user;
 pub mod write;
 
 pub use de::decode_structural;
-pub(crate) use raw::{RawDatum, RawFOValue};
+pub(crate) use raw::RawDatum;
 pub use syntax::{JsonDocument, JsonRef};
 pub use write::write;
 
@@ -15,7 +15,6 @@ use super::datum::Datum;
 use crate::fact::JsonInputFailure;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::ser::CompactFormatter;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JsonFormat {
@@ -31,21 +30,15 @@ pub fn from_slice<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, JsonInputFailu
 }
 
 /// # Errors
-/// Returns syntax, malformed-node or canonical `Datum` validation failures.
+/// Returns syntax, malformed-token or canonical `Datum` validation failures.
 pub fn from_datum_slice<T: Datum>(bytes: &[u8]) -> Result<T, JsonInputFailure> {
-    let document = JsonDocument::parse(bytes).map_err(JsonInputFailure::Syntax)?;
-    let value = raw::walk(document.root()).map_err(JsonInputFailure::Decode)?;
-    T::decode(&value).map_err(JsonInputFailure::Decode)
+    let raw: RawDatum<T> = from_slice(bytes)?;
+    raw.validate().map_err(JsonInputFailure::Decode)
 }
 
-/// `value` as its first-order encoding in the transport spelling.
+/// `value` as the tokens of its first-order encoding.
 pub fn to_datum_vec<T: Datum>(value: T) -> Vec<u8> {
-    write(
-        &value.encode(),
-        CompactFormatter,
-        write::JsonDialect::Transport,
-    )
-    .into_bytes()
+    serialize_structural(&value.encode(), JsonFormat::Compact)
 }
 
 /// `value` as its serde writes it, at any depth of data.
