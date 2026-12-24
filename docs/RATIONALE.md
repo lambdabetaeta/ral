@@ -208,7 +208,8 @@ recover.
 The cost is isolation. A `ral` stage inside a byte pipeline is a subshell:
 its working-directory, environment, handler, and module changes do not flow back
 to the parent, whether the stage ran on a thread or as a process (a worker it
-spawns, or a handle it claims, is the session's). Only the pipeline's data and
+spawns is the session's, or the enclosing `gather`'s, a script being one, and a
+handle it claims stays claimed). Only the pipeline's data and
 final value cross the boundary.
 
 ## Structured values cross once

@@ -46,7 +46,7 @@ A server holds stdout open for its whole life, so its drain never sees EOF and t
 
 ## `spawn` moves the work off the run
 
-`spawn { … }` returns a handle at once and runs its body on a worker thread whose scope hangs off the session's root, not the run. The run's wall and interrupts do not reach it ([[invariants/a-cancel-reaches-what-its-target-started|a-cancel-reaches-what-its-target-started]]).
+`spawn { … }` returns a handle at once and runs its body on a worker thread under its owner's scope. A gather or a batch script ends its workers; a session worker's scope hangs off the session's root, not the run, so the run's wall and interrupts do not reach it ([[invariants/a-cancel-reaches-what-its-target-started|a-cancel-reaches-what-its-target-started]]).
 
 - The worker writes to its own per-handle buffers (`spawn_child`), handed to the handle's result when it settles. No run-owned pipe exists for it to hold open, so the run cannot stall on it.
 - Ownership, the registry, retention and `workers` listing are [[internals/workers|workers]].

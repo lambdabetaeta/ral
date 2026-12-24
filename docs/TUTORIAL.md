@@ -637,7 +637,8 @@ The prelude contains common policies:
     ]
 
 `trail` is the flat list of what the body did, the work of its `gather`s
-included; a loose `spawn` belongs to the session and leaves only its birth. Each
+included; at the prompt, a `spawn` outside any `gather` belongs to the session
+and leaves only its birth. Each
 entry is an envelope — source location, timing, working directory, principal —
 around one `what`, a variant tagged `` `command ``, `` `write ``, `` `read ``,
 `` `check ``, or one of their kin. Entries stand in the order in which their thread settled them,
@@ -728,6 +729,13 @@ it claims the first it finds finished, looking in list order, and cancels the
 others. In `par`, `first-of` and `race` the first failure cancels the others and
 is raised, and Ctrl-C cancels them all. A gather leaves nothing running when it
 returns.
+
+A script is a `gather` too. When it reaches its end, every worker it has
+neither awaited nor cancelled is awaited, its output follows the script's, and its failure or `exit`
+is the script's; so `spawn { write-report }; echo done` writes the report, and
+fails if the report does. A script that fails or `exit`s first cancels them.
+`cancel` a server you started before the script ends, or the script waits for
+it. At the prompt workers outlive the command that spawned them.
 
 `watch build { make -j !{nproc} }` is a spawn that streams labelled output.
 Spawned blocks inherit immutable values, so there is no shared mutable state

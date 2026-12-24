@@ -1,7 +1,7 @@
 ---
 verified_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
 verified_at_date: 2026-12-20
-anchors: [spawn_child, WorkerParent, WorkerGroupGuard, exit_worker_group, HandleInner, CompletionPermit, Sample, first_ready, convert_own_stop, DeferredSurface, ThreadMooring, WorkerRegistryHandle, outlive]
+anchors: [spawn_child, WorkerParent, WorkerGroupGuard, exit_worker_group, gathered, HandleInner, CompletionPermit, Sample, first_ready, convert_own_stop, DeferredSurface, ThreadMooring, WorkerRegistryHandle]
 ---
 
 # Workers
@@ -24,8 +24,9 @@ anchors: [spawn_child, WorkerParent, WorkerGroupGuard, exit_worker_group, Handle
 
 A shell's `WorkerParent` fixes the scope and optional group of new workers.
 
-- At run entry the parent is the session scope with no group. A pipeline stage inherits the enclosing shell's worker parent.
+- At the entry of any run but a batch script the parent is the session scope with no group. A pipeline stage inherits the enclosing shell's worker parent.
 - A worker body opens a group under its own scope. Its children are `Owner::Worker`, so cancelling the parent reaches them ([[invariants/a-cancel-reaches-what-its-target-started|a-cancel-reaches-what-its-target-started]]).
+- A batch script opens a group under the run's home, as a worker body does (`gathered`).
 - A `gather { … }` opens a group under its entry scope. A `within` in the body leaves the worker parent unchanged.
 - `WorkerGroupGuard` closes enrolment before `exit_worker_group` joins children on return or cancels and drains them on halt. The drained workers' audit trails, left in the group, then join the shell's ([[design/audit|audit]]). Closing enrolment rejects late children from stages still unwinding ([[invariants/a-worker-ends-with-its-children|a-worker-ends-with-its-children]]).
 
@@ -66,11 +67,11 @@ When the worker's base ends, its thread runs these steps in order, a gather's ch
 
 The thread drops its shell and returns its live-thread ticket last. So `await`, `race` and a gather's drain mean that the worker has ended, not that its thread is gone; only the registry's `cancel_all` waits for that.
 
-A gather's child flushes no `done`: its result reaches the session through its enclosing frame. Exarch decodes a delivery before locking the cell and appends its records with the post on one line, if its generation is current. The completion itself rides take-up only if the worker probe still shows an unclaimed row. The engine fence and the record's deferred marking keep old deliveries and foreground call evidence separate ([[internals/agent-lifecycle|agent-lifecycle]], [[internals/session-record|session-record]]). The batch frontend drops the delivery; core tells of a failed loose worker as a last run ends.
+A gather's child flushes no `done`: its result reaches the session through its enclosing frame. Exarch decodes a delivery before locking the cell and appends its records with the post on one line, if its generation is current. The completion itself rides take-up only if the worker probe still shows an unclaimed row. The engine fence and the record's deferred marking keep old deliveries and foreground call evidence separate ([[internals/agent-lifecycle|agent-lifecycle]], [[internals/session-record|session-record]]). The batch frontend has no such delivery, a script's workers being a gather's.
 
 ## The session's workers
 
-- **Last run.** A returning run with `Run.last` (the ral batch's) runs `outlive` before its closing poll: it claims each unclaimed session worker in birth order, replays its bytes and tells of its failure; a halting one runs `tell_ended`, which claims only what has ended ([[invariants/a-loose-workers-ending-is-never-the-runs|a-loose-workers-ending-is-never-the-runs]]).
+- **Last run.** A run with `Run.last` (the ral batch's script) is a gather's body (`gathered`), so it has no session worker ([[invariants/a-loose-workers-ending-is-never-the-runs|a-loose-workers-ending-is-never-the-runs]]).
 - **Session end.** Dropping the `Owned` registry handle cancels every entry and waits up to one shared grace for live threads. Workers have `Shared` handles; dropping them leaves the registry running. `/clear` also cancels and drains the registry.
 - **Retention.** A `consumed` entry leaves the registry at its next read, under the registry lock. A host that arms retention (exarch: `SETTLED_WORKER_RETENTION`, 256 ral calls, ticked once per source run, at run entry) lets a `ready` entry expire that many calls after the first ready boundary that saw it; expiry leaves a reap notice emitted as a `notice` surface event. Gather-owned entries and children of a live worker are never swept, and a host that arms nothing keeps `ready` entries indefinitely.
 - **The listing.** `workers` returns one row per unconsumed entry in id order: `id`, `title`, `owner` (`session`, `worker N` or `gather`), `state`, `started`, `elapsed`, `settled`. A row is data read from one snapshot of the handle, never a handle, so it crosses the engine protocol; the host probe adds `retention-left`.

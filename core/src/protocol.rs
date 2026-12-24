@@ -278,9 +278,8 @@ pub struct Run {
     /// scope nor collects one. exarch's tool calls ask with
     /// [`CapturePolicy::Off`]; the REPL never asks.
     pub trail: Option<CapturePolicy>,
-    /// On return, wait for the session's loose workers and replay their bytes.
-    /// Tell stderr of each that failed unclaimed, on return or halt. Batch sets
-    /// this on its script.
+    /// The session's last run, whose program is a gather's body: nothing comes
+    /// after it to await a worker. Batch sets this on its script.
     pub last: bool,
     /// Run beside the session, without its names, any authority or a worker.
     /// The session takes nothing back but the report.

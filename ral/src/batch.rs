@@ -7,7 +7,7 @@ use ral_core::data::json::{self, write::JsonDialect};
 use ral_core::io::terminal;
 use ral_core::own;
 use ral_core::protocol::{Program, Ran, Report, Run};
-use ral_core::shell::runtime::{CapturePolicy, DeferredSink, DoneEvent};
+use ral_core::shell::runtime::{CapturePolicy, DeferredSink};
 use ral_core::source::{SourceFile, SourceOrigin};
 use ral_core::{err, errln, outln};
 use serde_json::ser::{CompactFormatter, PrettyFormatter};
@@ -26,14 +26,9 @@ struct Stdout;
 
 impl DeferredSink for Stdout {
     fn deliver(&self, batch: Vec<FOValue>) {
-        for v in &batch {
-            if let Some(line) = crate::surface::watch_line(v) {
-                outln!("{line}");
-            } else if DoneEvent::from_surface(v).is_some() {
-                // Core tells of a failed loose worker as the script ends.
-            } else if let Some(note) = crate::surface::dropped(v) {
-                errln!("{note}");
-            }
+        // A script's workers are its own: they deliver only a `watch`'s lines.
+        for line in batch.iter().filter_map(crate::surface::watch_line) {
+            outln!("{line}");
         }
     }
 }

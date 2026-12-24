@@ -1,5 +1,5 @@
-//! Surfaced values both front-ends print themselves: a watched worker's
-//! lines, and the note a value of no class they know is dropped with.
+//! Surfaced values ral's front-ends print themselves: a watched worker's
+//! lines, and at the REPL the note a value of no known class is dropped with.
 
 use ral_core::data::FOValue;
 use ral_core::data::datum::untag;

@@ -36,7 +36,7 @@ Every node descends from a session's `SessionScope`, which hands out no node of 
 
 - The session anchor is the root's one child, minted at construction; a run's frame nests under it, so cancelling a run never reaches a session worker while cancelling the root reaches both.
 - A host's dispatch scope hangs under the anchor, and a run's node under the frame it displaces, so a nested run observes what encloses it: its outer run's interrupt and its outer run's wall.
-- A worker's node hangs under its `WorkerParent` scope: the session root for a run outside any gather, else the gather's entry scope. A loose worker is therefore off every run's chain, and a foreground cancel never reaches it.
+- A worker's node hangs under its `WorkerParent` scope: the session root for a run outside any gather, else the gather's entry scope (a batch script is one). A loose worker is therefore off every run's chain, and a foreground cancel never reaches it.
 - A pipeline mints one node per thread stage under the *current* scope, so a pipeline inside a cleanup is masked with it.
 - A guard's acquisition and release each mint a shield, a view nothing writes.
 

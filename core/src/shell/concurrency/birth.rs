@@ -118,12 +118,14 @@ where
         .spawn_worker(worker_mooring, sinks, move |mooring, child| {
             child.local.audit.install_active_policy(policy);
             let end = child.base(&mooring.home, |child| {
-                // A panic drops the owner and stops accepted children.
-                let group = WorkerGroupGuard::new(WorkerGroupOwner::Worker(id));
-                child.local.worker_parent =
-                    WorkerParent::owning(Scope::clone(&mooring.home), group.group());
-                let body = work(mooring, child);
-                exit_worker_group(&group, body, mooring.cleanup_grace, child)
+                let owner = WorkerGroupOwner::Worker(id);
+                gathered(
+                    owner,
+                    &mooring.home,
+                    mooring.cleanup_grace,
+                    child,
+                    |child| work(mooring, child),
+                )
             });
             let end = end.flush_streams(&mut child.io);
             let end = convert_own_stop(end, &child.session.root).leaving(&child.session.sources);
@@ -186,6 +188,26 @@ pub(crate) fn convert_own_stop(end: End, root: &SessionScope) -> End {
         }
         end => end,
     }
+}
+
+/// Run `body` as a gather's body: its workers hang under `scope`, and it ends
+/// as [`exit_worker_group`] says.
+pub(crate) fn gathered(
+    owner: WorkerGroupOwner,
+    scope: &Scope,
+    grace: Duration,
+    shell: &mut Shell,
+    body: impl FnOnce(&mut Shell) -> Settled<Value>,
+) -> Settled<Value> {
+    // A panic drops the group, which stops the children.
+    let group = WorkerGroupGuard::new(owner);
+    let parent = std::mem::replace(
+        &mut shell.local.worker_parent,
+        WorkerParent::owning(scope.clone(), group.group()),
+    );
+    let body = body(shell);
+    shell.local.worker_parent = parent;
+    exit_worker_group(&group, body, grace, shell)
 }
 
 /// Close enrolment. On success, join unclaimed children in birth order; on a

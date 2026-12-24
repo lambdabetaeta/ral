@@ -51,8 +51,8 @@ within [env: [:, USER: 'ada']] {
         ]
     }}}
 
-    # A session worker may outlive any audit, so it keeps no trail
-    let h = spawn "session" { /bin/echo alone }
+    # The script's own worker leaves no trail to an audit that only polls it
+    let h = spawn "script" { /bin/echo alone }
     await $h
     echo !{length !{audit { poll $h }}[trail]}
 }

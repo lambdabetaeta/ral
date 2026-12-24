@@ -2413,8 +2413,8 @@ The default status is 0. An explicit status must lie in `0..=255`, one byte;
 anything else is refused. `exit` is a control escape, not an ordinary failure:
 `?` and `try` do not catch it. `await` and `race` re-raise a worker's `exit`:
 an `exit` in a worker ends the run that awaits it, and no other; `poll` reads
-it as data (§11.2). An `exit` in a loose worker that nothing awaits ends no run;
-batch tells of a nonzero one (§11.1). A command-line host translates it to the platform's process
+it as data (§11.2). A batch script awaits every worker it has not claimed
+(§11.1); a session worker that nothing awaits ends no run. A command-line host translates it to the platform's process
 exit status; an embedding host receives the structured exit request.
 
 ### 8.9. Diagnostics
@@ -2994,12 +2994,13 @@ and under the same switch (§15.5).
 ral distinguishes concurrent work by who owns it. Every concurrent block has
 exactly one owner, fixed at birth:
 
-- a *gather*: a `gather { … }` form (§11.3), or a worker's body, which is a
-  gather of its own. A `spawn` or `watch` inside a gather is the gather's: its
-  worker hangs under the scope that was current when the gather was entered,
-  and the gather ends it at its own exit;
-- the *session*: a `spawn` or `watch` with no gather around it, in a run,
-  creates a worker that ends by completing, by `cancel`, or with the session;
+- a *gather*: a `gather { … }` form (§11.3), a worker's body, or a batch
+  script (a file, `-c` or standard input). A `spawn` or `watch` inside a gather
+  is the gather's: its worker hangs under the scope that was current when the
+  gather was entered, and the gather ends it at its own exit;
+- the *session*: a `spawn` or `watch` with no gather around it, at the REPL's
+  prompt or in an agent's session, creates a worker that outlives its run: it
+  ends by completing, by `cancel`, or with the session;
 - *nobody*: `detach` gives an operating-system process away, so the session no
   longer owns or controls it.
 
@@ -3064,7 +3065,8 @@ returns, every child still unclaimed is awaited in birth order, the first
 failure being the worker's; when the block fails, exits, or is stopped, every
 child is cancelled and drained within the host's cleanup grace (§8.7). A
 `spawn` inside a pipeline stage belongs to the gather the stage runs in. A
-`spawn` in a run, outside any gather, is owned by the session.
+batch script is a gather, described below; a `spawn` outside any gather, at a
+prompt or in an agent's session, is owned by the session.
 
 A gather's child is not announced: no birth notice and no completion notice of
 its own reach the host, since its result and its completion reach the session
@@ -3075,8 +3077,8 @@ worker observation (§13.3). Its ending is announced at most once, by a host tha
 announces at all, and only while its result is still unclaimed when the host
 reads it: at the REPL's next prompt or at exarch's batch admission. A result
 already claimed by `await`, `race` or `cancel` is not announced; a later claim
-does not retract an earlier announcement. Batch, `-c` and stdin scripts announce
-no birth and no success; they tell of a loose worker's failure only, as below.
+does not retract an earlier announcement. A batch script, whose workers are a
+gather's, announces none.
 
 A session worker is not part of the foreground run. Interrupting or timing
 out the run that created it does not cancel the worker. A gather's child is
@@ -3089,32 +3091,37 @@ Lifetime and failure are independent:
 
 | Work | Does its failure count? | Lifetime |
 |---|---|---|
-| A gather's child, including a worker's child | yes (§11.3) | its owner joins it |
-| A loose session `spawn` or `watch` | only when explicitly observed; batch tells of an unclaimed failure | a returning batch script waits; a halt takes it down |
+| A gather's child, including a worker's or a script's | yes (§11.3) | its owner joins it |
+| A session `spawn` or `watch` | only when explicitly observed | runs until it ends, is cancelled, or the session ends |
 | An external started with `detach` | no | outlives the session |
 | What a guest command leaves running when it ends | no; the command's own status is its outcome | adopted by the session; killed when the session ends |
 
-A loose worker's ending never fails the run or the session; only `await`, `race`
-or `poll` observes it. A script that returns waits for its still-unclaimed loose
-workers in birth order, claims each and writes its stdout then stderr, keeping
-the script's own value and status, unless the bytes cannot be written, which
-fails the run. A script that halts — `exit`, an uncaught failure, a stop or a
-panic of ral itself — does not wait: its running workers are taken down at
-session end; Ctrl-C during the wait halts it too.
+A session worker's ending never fails a run or the session; only `await` and
+`race` raise it, and `poll` reads it (§11.2).
 
-Batch writes one note to stderr for each loose worker that failed and that no
-`await`, `race` or `cancel` claimed. A failure is an error (the worker's own
-timeout included), a panic, or `exit N` with N not 0; a stop from outside is not
-one. The note names the worker and says how it ended, and for an error where:
+A batch script is a gather's body and ends as one does (§11.3):
 
+- When it returns, every worker it has not claimed is awaited in birth order.
+  Each one's stdout, then its stderr, follows what the script has written; the
+  first failure, `exit` or stop among them is the script's, and the rest are
+  cancelled and drained. A script whose forgotten worker failed therefore
+  fails with that failure, and with that worker's status. A panic resumes its
+  unwind, stopping the rest without waiting.
+- When it fails, runs `exit`, or is stopped, its workers are cancelled and
+  drained, whatever had become of them: their bytes are not written and their
+  failures are not reported.
+- A `watch`ed worker's lines were written as they came; the join adds its
+  ending.
+- A worker that never ends, a server say, keeps the script waiting. `cancel`
+  it, or end the script with `exit`; an interrupt or the run's timeout ends the
+  wait and the worker with it. There is no outlive form for a ral block.
+- Under `--audit` the workers' observations join the script's trail (§13.3).
+
+```ral
+let server = spawn 'docs' { python3 -m http.server }
+curl -fsS --retry 5 --retry-connrefused http://localhost:8000/
+cancel $server
 ```
-note: worker 'build' failed: boom (deploy.ral:3); nothing awaited it
-```
-
-When the script returns, the note follows the worker's replayed bytes. When it
-halts, short of a panic, a worker that has failed by then is told of before the
-script's own diagnostic, and its bytes are not written. The note changes neither
-the value nor the exit status, even if it cannot be written.
 
 In a synod guest every process a command starts lives in a cgroup that only
 that command can kill, its *domain*. When the command's own process ends and
@@ -3138,11 +3145,6 @@ the grace, the command fails with that cleanup failure, which keeps the
 command's own failure as context; beside an `exit` or a stop, which it never
 displaces, the failure is reported at the next ready boundary instead.
 
-A forgotten `spawn { serve }` can therefore keep a returning script alive.
-A worker no longer needed is `cancel`led; an `exit` takes every loose worker
-down; an external command meant to outlive the session is started with
-`detach` (§11, Unix). There is no outlive form for a ral block.
-
 Pipelines inside a worker still use byte pipes between stages. Value-style
 composition remains ordinary application and bind. Concurrency changes
 lifetime, not the typing of a pipeline.
@@ -3160,7 +3162,7 @@ Each buffer is capped at 16 MiB. Past the cap ral keeps the exact prefix,
 continues draining the writer, and counts and discards later bytes; no marker
 is written into the stream. Draining continues so a chatty child cannot
 deadlock on a full kernel pipe, while memory remains bounded. `poll` returns
-the kept prefix. A replay (`await`, or a loose worker's at the end) writes it,
+the kept prefix. A replay (`await`, or a gather's join) writes it,
 then one note per cut stream to stderr, naming the worker, the bytes written
 and the bytes kept. The loss is replayed with the bytes: a buffer they are
 written into, a capture's or another worker's, counts the lost bytes as written
@@ -3261,8 +3263,8 @@ worker's own shell. It does not hold for:
 - the interleaving of the two streams: all of the worker's stdout is written,
   then all of its stderr, so a block that alternates `echo` and `warn` replays
   as its stdout followed by its stderr;
-- a block that spawns: run inline in a run, its inner `spawn` would be a
-  session worker, while as a worker it awaits that child before it settles
+- a block that spawns: run inline, its inner `spawn` would be its run's
+  owner's (§11.1), while as a worker it awaits that child before it settles
   (§11.3), so the awaiter sees the child's output and failure too;
 - a cancelled or timed-out worker, which ends with `cancelled` or
   `timed out` (below), an ending the block run inline could not have;
@@ -3279,8 +3281,8 @@ worker's result can be claimed once, by `await`, `race`, `cancel` or its
 again. `await` polls for caller cancellation at the start of each availability sweep before inspecting the
 handle, so a foreground cancellation already pending at the sweep boundary
 unwinds the wait without claiming an already-`` `ready `` result. An
-interrupted `await` interrupts the wait, not the worker, and claims nothing;
-the handle may be awaited later.
+interrupted `await` claims nothing: a session worker runs on, and its handle
+may be awaited later.
 
 #### `poll` and `is-done`
 
@@ -3512,8 +3514,7 @@ let data = first-of [{ fetch 'https://a.example/data' }, { fetch 'https://b.exam
 Each worker these start is titled: `par #i` for item `i` of a `par`,
 `both.fst` and `both.snd`, and `first-of` for each of its blocks.
 
-`race handles` (§11.2) is the form for handles already held, which no gather
-of the caller's owns: it claims the winner and cancels and drains every loser
+`race handles` (§11.2) is the form for handles already held: it claims the winner and cancels and drains every loser
 (including any argument already `` `stopping ``) however the winner ended.
 `first-of` is the form for fresh blocks.
 
@@ -3566,7 +3567,7 @@ resume its unwind.
 |---|---|
 | `id` | the worker's numeric identifier in the registry |
 | `title` | the `spawn`'s title or `block at` name, or a `watch`'s label (a `par` titles the worker for item `i` `par #i`, §11.3) |
-| `owner` | `` `session `` for a worker born in a run outside any gather, `` `worker n `` for one born in the body of worker `n`, `` `gather `` for one a `gather` form owns |
+| `owner` | `` `session `` for a worker born in a run outside any gather, `` `worker n `` for one born in the body of worker `n`, `` `gather `` for one a `gather` form or a batch script owns |
 | `state` | `` `running `` while executing unclaimed, `` `stopping `` while executing after `cancel` claimed it, or `` `ready `` with how the block ended: it returned, failed with an error record (§8.6), ran `exit` with a status, was stopped with a cause (§8.10), or panicked |
 | `started` | when the worker was born, in Unix seconds |
 | `elapsed` | seconds on a monotonic clock: how long it has run so far (`` `running `` or `` `stopping ``), or how long it ran (`` `ready ``) |
@@ -3609,9 +3610,8 @@ batch hosts arm no retention bound or worker cap. The exarch agent host
 currently caps live workers (`running` + `stopping`) at 64 and retains
 unclaimed `` `ready `` entries for 256 ral calls.
 
-A returning batch script first waits for its still-unclaimed loose workers,
-replays their bytes and tells of their failures (§11.1). A halting script, REPL
-quit and exarch session end do not wait for normal completion: every remaining
+A batch script is a gather, so it ends its workers itself (§11.1). REPL quit
+and exarch session end do not wait for normal completion: every remaining
 session worker is cancelled when its session is destroyed. Teardown claims and
 stops remaining workers and waits briefly and boundedly for live worker threads
 (both `` `running `` and `` `stopping ``) to finish execution and tear down
@@ -4484,7 +4484,8 @@ searched for. A `` `check `` observation records a capability decision and is
 described below.
 
 A `` `worker `` observation records a session worker's birth; a gather's
-child is not announced (§11.1), so its birth records none:
+child is not announced (§11.1), so its birth records none, a batch script's
+included:
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -4548,7 +4549,7 @@ them rather than under a synthetic wrapper. A function that only computes and
 returns a value adds no observation at all. A nested `audit` returns its own
 report, while its own observations also merge into an enclosing trail.
 
-What a loose `spawn` does is recorded in no trail, even if it is awaited inside
+What a session `spawn` does is recorded in no trail, even if it is awaited inside
 the `audit`: the worker is the session's and may outlive it, so the trail has
 its birth alone. Put the workers in a `gather` inside the `audit` to record what
 they do.
@@ -5872,7 +5873,7 @@ nothing of its own, its effects landing through the write, read, and worker
 observations (§13.3). Function application, control forms such as `if`, `case`,
 `try`, `guard`, `within`, `grant`, `audit`, `spawn`, and `gather`, and loop
 iterations record nothing of their own either (a session `spawn`'s birth lands
-through the worker observation, and what a loose worker does lands nowhere); the
+through the worker observation, and what a session worker does lands nowhere); the
 commands executed inside them land in the open trail directly, including all
 three operands of `guard`. A `grant` may add the `deputy` finding of §12.10.
 Each observation carries its source location, timing, directory and principal,
@@ -5896,9 +5897,8 @@ At runtime:
 - a stop returns its cause's status (§8.10), with no diagnostic for a closed stdout;
 - a panic of ral itself prints its message and returns 101.
 
-A returning script waits for its still-unclaimed loose workers and writes their
-bytes; a halting script takes them down. A loose worker's failure is told on
-stderr but never changes the status (§11.1).
+A script is a gather: a worker it never claimed is awaited before it ends, and
+that worker's failure is the script's (§11.1).
 
 An external's raw status stays in its typed cause until the failure code is
 computed, where it is clamped into `1..=255`. `exit` refuses arguments outside

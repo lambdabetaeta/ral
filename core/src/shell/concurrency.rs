@@ -8,11 +8,11 @@ mod join;
 mod registry;
 mod surface;
 
-pub(crate) use birth::{Birth, exit_worker_group, spawn_child};
+pub(crate) use birth::{Birth, exit_worker_group, gathered, spawn_child};
 pub(crate) use group::{WorkerGroupGuard, WorkerGroupOwner, WorkerParent};
 pub use handle::{Handle, HandleInner};
 pub(crate) use handle::{Sample, pins_live_work};
-pub(crate) use join::{await_handle, first_settled, outlive, race, tell_ended};
+pub(crate) use join::{await_handle, first_settled, race};
 pub(crate) use registry::WorkerRegistryHandle;
 pub use registry::{DoneEvent, Owner, ReapCause, ReapNotice, WatchEvent, WorkerEntry};
 

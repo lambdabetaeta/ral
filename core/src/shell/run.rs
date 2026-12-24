@@ -1,7 +1,8 @@
 //! Run source text or a registered hook on a persistent [`Shell`].
 //!
 //! Run-local settings live in a borrowed [`Mooring`]. [`IoLoan`] restores the
-//! shell's streams, scope, and call-site register on drop, including during unwind.
+//! shell's streams, scope, call-site register, and worker parent on drop,
+//! including during unwind.
 
 use crate::authority::policy::Grant;
 use crate::diagnostic::Rejection;
@@ -10,6 +11,7 @@ use crate::io::{Captured, Io, RunIo, RunStdin, Sink, Source, Streams, new_buffer
 use crate::process::domain::Session;
 use crate::process::{Deadline, Scope, ScopeNode, arm_lifetime};
 use crate::protocol::{Program, Run};
+use crate::shell::concurrency::{WorkerGroupOwner, WorkerParent, gathered};
 use crate::shell::runtime::{
     DeferredSink, DisplacedSite, End, EnquiryHandler, Env, Error, Mooring, Notice, Observation,
     Provenance, Settled, Shell, SurfaceSink, TrailScope, Value, panic_text,
@@ -330,11 +332,13 @@ impl Shell {
     }
 }
 
-/// Restore the shell's byte streams, scope, and call site on drop.
+/// Restore the shell's byte streams, scope, call site, and worker parent on drop.
 struct IoLoan<'s> {
     shell: &'s mut Shell,
     saved: Io,
     saved_scope: Scope,
+    /// A panic unwinds past the frames that would give it back.
+    saved_workers: WorkerParent,
     /// `Some` until `Drop` restores it.
     saved_site: Option<DisplacedSite>,
 }
@@ -344,10 +348,12 @@ impl<'s> IoLoan<'s> {
         let saved = std::mem::replace(&mut shell.io, next);
         let saved_scope = std::mem::replace(&mut shell.scope, scope);
         let saved_site = Some(shell.local.audit.enter_site(base));
+        let saved_workers = shell.local.worker_parent.clone();
         Self {
             shell,
             saved,
             saved_scope,
+            saved_workers,
             saved_site,
         }
     }
@@ -358,6 +364,7 @@ impl Drop for IoLoan<'_> {
         // The swap leaves the run's streams in the guard to close on drop.
         std::mem::swap(&mut self.shell.io, &mut self.saved);
         std::mem::swap(&mut self.shell.scope, &mut self.saved_scope);
+        std::mem::swap(&mut self.shell.local.worker_parent, &mut self.saved_workers);
         if let Some(site) = self.saved_site.take() {
             self.shell.local.audit.restore_site(site);
         }
@@ -457,13 +464,16 @@ pub(crate) fn run_framed(
     // A trail opened by this run reports the deputy prefixes of the stack it runs under.
     shell.audit_deputy_prefixes();
     let ending = shell.base(&mooring.home, |shell| {
-        let result = body(mooring, shell);
         let result = if run.last {
-            result
-                .and_then(|v| crate::shell::concurrency::outlive(shell).map(|()| v))
-                .inspect_err(|_| crate::shell::concurrency::tell_ended(shell))
+            gathered(
+                WorkerGroupOwner::Gather,
+                &mooring.home,
+                mooring.cleanup_grace,
+                shell,
+                |shell| body(mooring, shell),
+            )
         } else {
-            result
+            body(mooring, shell)
         };
         // Disarm the deadline and await an already claimed firing before the
         // closing poll reads the final cause.

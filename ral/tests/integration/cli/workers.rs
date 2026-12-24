@@ -1,12 +1,10 @@
 //! What a batch run leaves behind: a halt, a `cancel` or a failed sibling
-//! takes a worker's whole external tree down, and a returning script waits for
-//! its loose workers.
+//! takes a worker's whole external tree down, and a script is a `gather`.
 
 #![cfg(unix)]
 
-use crate::common::{Output, diagnostics, executable, mkfifo, ral, ral_bin, run_with_timeout};
+use crate::common::{Output, diagnostics, executable, mkfifo, ral, run_with_timeout};
 use ral_core::test_helper::eventually;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// The cleanup grace a cancelled worker is drained within.
@@ -134,15 +132,15 @@ fn an_exit_in_a_worker_is_polled_as_data_and_ends_the_run_that_awaits_it() {
     assert_eq!((out.status, out.stdout.as_str()), (3, ""), "{out:?}");
 }
 
-fn loose(script: &str) -> Output {
+fn quietly(script: &str) -> Output {
     let out = ral(&["-c", script]);
     assert_eq!(diagnostics(&out.stderr), "", "{out:?}");
     out
 }
 
 #[test]
-fn a_returning_script_waits_for_its_loose_worker() {
-    let out = loose("let h = spawn \"late\" { ^sleep 0.2; echo late }; echo end");
+fn a_returning_script_waits_for_its_worker() {
+    let out = quietly("let h = spawn \"late\" { ^sleep 0.2; echo late }; echo end");
     assert_eq!(
         (out.status, out.stdout.as_str()),
         (0, "end\nlate\n"),
@@ -150,55 +148,54 @@ fn a_returning_script_waits_for_its_loose_worker() {
     );
 }
 
-const NOTE: &str = "note: worker 'build' failed: boom (-c:1); nothing awaited it";
-
 /// A worker that writes to stderr and then fails.
 const FAILING: &str = r#"let h = spawn "build" { ^sh -c "echo oops >&2"; fail "boom" }"#;
 
 #[test]
-fn a_failing_loose_worker_is_told_after_its_bytes() {
-    let out = ral(&["-c", &format!("{FAILING}; echo end")]);
-    assert_eq!(
-        (
-            out.status,
-            out.stdout.as_str(),
-            diagnostics(&out.stderr).as_str()
-        ),
-        (0, "end\n", &*format!("oops\n{NOTE}")),
-        "{out:?}"
-    );
+fn a_worker_nothing_awaited_fails_the_script_after_its_bytes() {
+    for end in [
+        FAILING,
+        r#"let h = watch "build" { ^sh -c "echo oops >&2"; fail "boom" }"#,
+    ] {
+        let out = ral(&["-c", &format!("{end}; echo end")]);
+        let stderr = diagnostics(&out.stderr);
+        assert_eq!(out.status, 1, "{out:?}");
+        // A watched line may come before the script's own.
+        assert!(out.stdout.contains("end\n"), "{out:?}");
+        let boom = stderr.find("boom").expect("the worker's failure");
+        assert!(
+            format!("{}{}", out.stdout, &stderr[..boom]).contains("oops"),
+            "{out:?}"
+        );
+    }
 }
 
 #[test]
-fn a_failing_script_tells_of_its_failed_worker_first() {
+fn a_failing_script_ends_with_its_own_failure() {
     let out = ral(&[
         "-c",
         &format!("{FAILING}; let _i = first-settled [$h]; fail \"own\""),
     ]);
     let stderr = diagnostics(&out.stderr);
-    let rest = stderr.strip_prefix(NOTE);
-    assert!(rest.is_some_and(|rest| rest.contains("own")), "{out:?}");
+    assert!(stderr.contains("Error: own"), "{out:?}");
+    assert!(
+        !stderr.contains("Error: boom") && !stderr.lines().any(|line| line == "oops"),
+        "{out:?}"
+    );
     assert_eq!(out.status, 1, "{out:?}");
 }
 
 #[test]
-fn a_closed_stderr_leaves_the_status_alone() {
-    for (end, status) in [("echo end", 0), ("let _i = first-settled [$h]; exit 3", 3)] {
-        let script = format!(r#"let h = spawn {{ fail "boom" }}; {end}"#);
-        let out = Command::new("sh")
-            .args(["-c", r#"exec "$0" -c "$1" 2>&-"#])
-            .arg(ral_bin())
-            .arg(&script)
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(status), "{script}: {out:?}");
-    }
+fn an_audited_script_reports_what_its_workers_ran() {
+    let out = ral(&["--audit", "-c", "let h = spawn { /bin/echo from-a-worker }"]);
+    assert_eq!(out.status, 0, "{out:?}");
+    assert!(out.stderr.contains("/bin/echo"), "{out:?}");
 }
 
 #[test]
-fn an_exit_takes_a_running_loose_worker_down() {
+fn an_exit_takes_a_running_worker_down() {
     let start = Instant::now();
-    let out = loose("let h = spawn \"t\" { ^sleep 30; echo never }; exit 3");
+    let out = quietly("let h = spawn \"t\" { ^sleep 30; echo never }; exit 3");
     assert_eq!((out.status, out.stdout.as_str()), (3, ""), "{out:?}");
     assert!(start.elapsed() < Duration::from_secs(10));
 }

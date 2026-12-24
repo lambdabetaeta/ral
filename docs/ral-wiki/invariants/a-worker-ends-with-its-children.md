@@ -4,14 +4,14 @@
 
 ## Why
 
-- A worker's body is a gather, so a worker ends only after the workers born inside it.
+- A worker's body and a batch script are gathers, so each ends only after the workers born inside it.
 - A block that starts workers has not finished until they have, so `await` of a worker stays its block run here ([[invariants/await-is-the-block-run-here|await-is-the-block-run-here]]). Cancelling on return would silently lose `spawn "all" { spawn "a" {…}; spawn "b" {…} }`.
 - Enrolment closes before the join, so a late birth from a stage thread still unwinding is refused; a panic cancels the children on `Drop`, without waiting.
 - The drain is cooperative: a child that ignores cancellation outlives its gather by at most the grace.
 
 ## Where
 
-- `exit_worker_group` (`core/src/shell/concurrency/birth.rs`) settles `Frame::Gather` and a worker's base share; `WorkerGroupGuard` and its `Drop` (`core/src/shell/concurrency/group.rs`).
+- `exit_worker_group` (`core/src/shell/concurrency/birth.rs`), which `Frame::Gather` and `gathered` (a worker's base, a batch script) share; `WorkerGroupGuard` and its `Drop` (`core/src/shell/concurrency/group.rs`).
 - Tests: `an_owner_ends_with_its_children`, `a_walled_gather_drains_its_children_within_the_grace`, `a_child_already_stopping_is_waited_for` (`core/src/shell/builtins/concurrency/tests.rs`).
 
 ## See also

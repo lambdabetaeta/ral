@@ -44,7 +44,7 @@ covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shel
 - `concurrency/surface.rs` — `DeferredSurface`, a worker's surface buffered until it settles, then handed once to the deferred sink.
 - `concurrency/registry.rs` — `WorkerRegistry` and `WorkerRegistryHandle`, the per-session registry with its cap, retention and `Owned`/`Shared` teardown; `WorkerEntry`, `DoneEvent`, `WatchEvent`, `ReapNotice` (`Owner`, `WorkerState`, `WorkerRow` live in `fact/worker.rs`).
 - `concurrency/birth.rs` — `spawn_child`, which the machine's `spawn` and the `watch` builtin call with their bodies; `exit_worker_group`, the exit rule for gather and worker bodies.
-- `concurrency/join.rs` — the claim: `join`, `await_handle`, `race`, `first_settled`, `outlive`.
+- `concurrency/join.rs` — the claim: `join`, `await_handle`, `race`, `first_settled`.
 
 ## Beside the shell
 

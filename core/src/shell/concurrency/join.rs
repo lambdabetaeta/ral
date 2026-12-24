@@ -6,10 +6,10 @@
 use super::group::stop_and_drain;
 use super::handle::{CompletedHandle, HandleInner, Sample};
 use crate::error::Error;
-use crate::fact::{Done, Reason, StateFailure};
+use crate::fact::{Reason, StateFailure};
 use crate::io::{Retained, Streams};
 use crate::process::{POLL_SLICE, endings, sleep_past};
-use crate::shell::runtime::{End, Owner, Settled, Shell, Value};
+use crate::shell::runtime::{Settled, Shell, Value};
 use std::borrow::Borrow;
 use std::time::Duration;
 
@@ -37,26 +37,6 @@ fn cut_note(title: &str, stream: &str, retained: &Retained) -> String {
         retained.total,
         retained.bytes.len()
     )
-}
-
-/// ral's own account of a loose worker that failed.
-fn failure_note(title: &str, done: &Done) -> Option<String> {
-    let place = match done {
-        Done::Err(record) => format!(" ({}:{})", record.site.script, record.site.line),
-        Done::Exited(1..) | Done::Panic(_) => String::new(),
-        Done::Ok(()) | Done::Exited(0) | Done::Stopped(_) => return None,
-    };
-    Some(format!(
-        "note: worker '{title}' {}{place}; nothing awaited it\n",
-        done.said()
-    ))
-}
-
-/// Tell stderr of a loose worker's failure. An unwritable note changes nothing.
-fn tell(handle: &HandleInner, end: &End, shell: &mut Shell) {
-    if let Some(note) = failure_note(handle.title(), &end.done(shell)) {
-        let _ = shell.write_stderr(note.as_bytes());
-    }
 }
 
 /// `verb`'s refusal of a handle whose result is gone to another claimer.
@@ -112,37 +92,6 @@ pub(crate) fn join(handle: &HandleInner, shell: &mut Shell) -> Settled<Option<Va
     claim_first(std::slice::from_ref(handle), shell)?
         .map(|(_, settle)| exact(handle, settle, shell))
         .transpose()
-}
-
-/// The unclaimed session workers, in birth order.
-fn loose(shell: &Shell) -> impl Iterator<Item = HandleInner> + use<> {
-    shell
-        .workers()
-        .into_iter()
-        .filter(|entry| entry.owner == Owner::Session && !entry.handle.sample().is_claimed())
-        .map(|entry| entry.handle)
-}
-
-/// Claim each loose worker, replay its bytes, and tell of its failure.
-pub(crate) fn outlive(shell: &mut Shell) -> Settled<()> {
-    for handle in loose(shell) {
-        if let Some((_, settle)) = claim_first(std::slice::from_ref(&handle), shell)? {
-            let replayed = replay(&handle, &settle.written, shell);
-            tell(&handle, &settle.end, shell);
-            replayed?;
-        }
-    }
-    Ok(())
-}
-
-/// [`outlive`] for a halting script: without waiting, claim the loose workers
-/// that have ended and tell of their failures, replaying nothing.
-pub(crate) fn tell_ended(shell: &mut Shell) {
-    for handle in loose(shell) {
-        if let Sample::Ready(settle) = handle.claim_ready() {
-            tell(&handle, &settle.end, shell);
-        }
-    }
 }
 
 /// [`join`], for a caller to whom another claimer is `verb`'s failure.

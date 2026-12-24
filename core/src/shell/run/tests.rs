@@ -91,7 +91,7 @@ fn ran(runtime: crate::Runtime, run: Run) -> (String, String) {
     (verdict, written.stdout)
 }
 
-// ── Loose workers ────────────────────────────────────────────────────
+// ── A last run's workers ────────────────────────────────────────────────────
 
 /// A shell whose workers can also stop and panic.
 fn faulting_shell() -> Shell {
@@ -110,76 +110,56 @@ fn lasted(shell: &mut Shell, src: &str) -> (String, Streams<String>) {
 }
 
 #[test]
-fn a_last_run_tells_of_each_loose_worker_that_failed() {
-    let mut shell = faulting_shell();
-    for (body, note) in [
-        ("return ()", ""),
-        ("exit 0", ""),
-        ("stop", ""),
-        (
-            "fail 'boom'",
-            "note: worker 't' failed: boom (<test>:1); nothing awaited it\n",
-        ),
-        (
-            "panic-now",
-            "note: worker 't' panicked: worker panic; nothing awaited it\n",
-        ),
-        (
-            "exit 7",
-            "note: worker 't' ran `exit 7`; nothing awaited it\n",
-        ),
+fn a_last_run_ends_as_the_worker_nothing_awaited_did() {
+    for (body, ends) in [
+        ("return ()", "()"),
+        ("fail 'boom'", "boom"),
+        ("exit 7", "exit 7"),
+        ("stop", "Interrupted"),
+        ("panic-now", "panic: worker panic"),
     ] {
-        let src = format!("let h = spawn 't' {{ {body} }}; echo end");
-        let (verdict, written) = lasted(&mut shell, &src);
-        assert_eq!(verdict, "()", "{body}");
-        assert_eq!(written.stdout, "end\n", "{body}");
-        assert_eq!(written.stderr, note, "{body}");
+        let src = format!("let h = spawn {{ echo late; {body} }}; echo end");
+        let (verdict, written) = lasted(&mut faulting_shell(), &src);
+        assert_eq!(verdict, ends, "{body}");
+        // A panicked run keeps no capture.
+        let kept = if body == "panic-now" {
+            ""
+        } else {
+            "end\nlate\n"
+        };
+        assert_eq!(written.stdout, kept, "{body}");
+        assert_eq!(written.stderr, "", "{body}");
     }
 }
 
 #[test]
-fn a_halting_last_run_tells_of_a_loose_worker_that_had_failed() {
-    let mut shell = faulting_shell();
+fn a_last_run_takes_the_first_born_failure_and_stops_the_rest() {
+    let src = "let a = spawn { fail 'first' }; \
+               let b = spawn { echo never; fail 'second' }; echo end";
+    let (verdict, written) = lasted(&mut core_shell(), src);
+    assert_eq!(verdict, "first");
+    assert_eq!(written.stdout, "end\n");
+}
+
+#[test]
+fn a_halting_last_run_ends_as_it_halted_whatever_its_workers_did() {
     for (halt, ending) in [
         ("exit 3", "exit 3"),
         ("fail 'own'", "own"),
         ("stop", "Interrupted"),
     ] {
         let src = format!(
-            "let h = spawn 't' {{ echo late; fail 'boom' }}; let _i = first-settled [$h]; {halt}"
+            "let h = spawn {{ echo late; fail 'boom' }}; let _i = first-settled [$h]; {halt}"
         );
-        let (verdict, written) = lasted(&mut shell, &src);
+        let (verdict, written) = lasted(&mut faulting_shell(), &src);
         assert_eq!(verdict, ending);
         assert_eq!(written.stdout, "", "{halt}");
-        assert_eq!(
-            written.stderr, "note: worker 't' failed: boom (<test>:1); nothing awaited it\n",
-            "{halt}"
-        );
+        assert_eq!(written.stderr, "", "{halt}");
     }
 }
 
-/// The wait on the elder is cut short; the younger had failed by then.
-#[cfg(unix)]
 #[test]
-fn a_cut_wait_tells_of_a_loose_worker_that_had_failed() {
-    let run = Run {
-        last: true,
-        wall: Some(Duration::from_secs(3)),
-        ..captured(format!(
-            "let a = spawn {{ {SLEEP} 30 }}; let h = spawn 't' {{ fail 'boom' }}; \
-             let _i = first-settled [$h]"
-        ))
-    };
-    let (verdict, written) = played(&mut core_shell(), run);
-    assert_eq!(verdict, "TimedOut");
-    assert_eq!(
-        written.stderr,
-        "note: worker 't' failed: boom (<test>:1); nothing awaited it\n"
-    );
-}
-
-#[test]
-fn a_last_run_tells_nothing_of_a_claimed_worker() {
+fn a_last_run_leaves_a_claimed_worker_alone() {
     for claim in [
         "try { await $h } { |_| return () }",
         "try { race [$h] } { |_| return () }",
@@ -189,9 +169,6 @@ fn a_last_run_tells_nothing_of_a_claimed_worker() {
         let (verdict, written) = lasted(&mut core_shell(), &src);
         assert_eq!((&*verdict, &*written.stderr), ("()", ""), "{claim}");
     }
-    let src = "try { gather { let h = spawn { fail 'boom' }; return () } } { |_| return () }";
-    let (verdict, written) = lasted(&mut core_shell(), src);
-    assert_eq!((&*verdict, &*written.stderr), ("()", ""));
 }
 
 #[cfg(unix)]
@@ -204,6 +181,35 @@ fn a_halting_last_run_does_not_wait() {
     };
     assert_eq!(played(&mut core_shell(), run).0, "exit 3");
     assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+/// The wait for a server is the script's own, so its wall ends it.
+#[cfg(unix)]
+#[test]
+fn a_wall_ends_a_last_runs_wait() {
+    let run = Run {
+        last: true,
+        wall: Some(Duration::from_secs(1)),
+        ..captured(format!("let a = spawn {{ {SLEEP} 30 }}; echo end"))
+    };
+    let (verdict, written) = played(&mut core_shell(), run);
+    assert_eq!(verdict, "TimedOut");
+    assert_eq!(written.stdout, "end\n");
+}
+
+/// A run's worker parent is a loan: a panic inside a gather gives it back.
+#[test]
+fn a_panic_gives_back_the_worker_parent() {
+    for (last, src) in [(true, "panic-now"), (false, "gather { panic-now }")] {
+        let mut shell = faulting_shell();
+        let run = Run {
+            last,
+            ..captured(src)
+        };
+        assert_eq!(played(&mut shell, run).0, "panic: worker panic", "{src}");
+        let next = captured("let h = spawn { return 1 }; await $h");
+        assert_eq!(played(&mut shell, next).0, "1", "{src}");
+    }
 }
 
 #[test]
