@@ -303,6 +303,11 @@ impl Tabs {
         self.tab_mut(id)?.scrollback_mut()
     }
 
+    /// Whether `id`'s tab is in the bar and not frozen.
+    pub(super) fn attended(&self, id: AgentId) -> bool {
+        self.tab(id).is_some_and(Tab::attended)
+    }
+
     /// Whether the bar still shows `id`.
     pub(super) fn in_bar(&self, id: AgentId) -> bool {
         self.tab(id).is_some_and(Tab::in_bar)

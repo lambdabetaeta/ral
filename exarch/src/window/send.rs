@@ -63,10 +63,16 @@ impl Acts {
         self.out = None;
     }
 
-    /// Send `deed`, unless it is a Stop or recall that is already under way.
+    /// Whether a line bears `act`, though it is not yet certified.
+    fn is_borne(&self, act: u64) -> bool {
+        self.borne.iter().any(|&(_, borne)| borne == act)
+    }
+
+    /// Send `deed`, unless the same Stop or recall is still on its way.
     pub(super) fn act(&mut self, agent: AgentId, deed: Asking) -> Option<News> {
-        let under_way = self.unsettled.values().any(|(of, sent)| {
+        let under_way = self.unsettled.iter().any(|(&act, (of, sent))| {
             *of == agent
+                && !self.is_borne(act)
                 && match (sent, &deed) {
                     (Asking::Stop { job, .. }, Asking::Stop { job: again, .. }) => job == again,
                     (Asking::Recall { .. }, Asking::Recall { .. }) => true,
@@ -94,6 +100,15 @@ impl Acts {
         self.unsettled.values().any(|(of, sent)| {
             *of == agent && matches!(sent, Asking::Recall { .. } | Asking::Stop { .. })
         })
+    }
+
+    /// Whether words of `agent` are on their way: a post not yet seen in its
+    /// queue, or what a Stop or recall takes back.
+    pub(super) fn moving(&self, agent: AgentId) -> bool {
+        let on_its_way = |(&act, (of, sent)): (&u64, &(AgentId, Asking))| {
+            *of == agent && matches!(sent, Asking::Post(_)) && !self.is_borne(act)
+        };
+        self.taking_back(agent) || self.unsettled.iter().any(on_its_way)
     }
 
     /// A refused post gives its words back; a refused Stop or recall wanted

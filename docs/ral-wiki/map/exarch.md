@@ -49,7 +49,7 @@ A window is a fold of the run's log and a sender of acts, over a stream of bytes
 - `window/seen.rs`: `Seen`, the ledger folded from the lines, and what it does not keep. `window/send.rs`: `Acts` numbers and settles acts, and gives words back once the line that took them is certified.
 - `window/words.rs`: `Up`, `Down` and `SHAPE`, the one number for the log's lines and these words; `window/words/shape-1.jsonl` holds one of each kind, and its test fails when a shape changes without the number.
 - `window/present.rs`: `Presents`, what no line says of each agent, as a state: its unfinished lines, what it is doing, whether it is gone.
-- `window/serve.rs`: `Hub` follows the host's feed and serves each stream: lines read from the file, then how far the log is certified, then presents, `Over` last. Its lock is never held across a read or a write, so a window that does not read holds up nobody. `Hub::host` serves over `std::io::pipe` while its body runs.
+- `window/serve.rs`: `Hub` follows the host's feed and serves each stream: the presents, then in rounds the lines read from the file, refusals, how far the log is certified, and what changed of the presents, `Over` last. Its lock is never held across a read or a write, so a window that does not read holds up nobody. `Hub::host` serves over `std::io::pipe` while its body runs.
 
 ## Prompt
 

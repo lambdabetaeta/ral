@@ -65,6 +65,22 @@ struct Told {
     final_line: Option<u64>,
 }
 
+impl Told {
+    /// `troubles` are from before the window came.
+    fn new(troubles: usize) -> Self {
+        Self {
+            sent: 0,
+            reach: Reach {
+                written: Cursor::start(),
+                certified: Cursor::start(),
+            },
+            presents: present::Told::default(),
+            troubles,
+            final_line: None,
+        }
+    }
+}
+
 /// Marks a window gone, also if its thread panics.
 struct Leaving<'a>(&'a Hub, u64);
 
@@ -354,8 +370,8 @@ impl Hub {
             .map_err(|why| why.to_string())
     }
 
-    /// Write the window what there is to tell: lines, then how far the log is
-    /// certified, then presents; [`Down::Over`] last.
+    /// Write the window what there is to tell: lines, then refusals, then how far
+    /// the log is certified, then presents; [`Down::Over`] last.
     fn tell(&self, seat: u64, troubles: usize, mut out: impl Write) -> io::Result<()> {
         let mut log = match self.port.record() {
             Ok(log) => log,
@@ -366,16 +382,12 @@ impl Hub {
                 return Err(why);
             }
         };
-        let mut told = Told {
-            sent: 0,
-            reach: Reach {
-                written: Cursor::start(),
-                certified: Cursor::start(),
-            },
-            presents: present::Told::default(),
-            troubles,
-            final_line: None,
-        };
+        let mut told = Told::new(troubles);
+        // Before any birth: no line says that a root was cut.
+        let presents = self.state().presents.news(&mut told.presents);
+        for present in presents {
+            say(&mut out, &Down::Present(present))?;
+        }
         loop {
             let (written, words, last) = self.round(seat, &mut told);
             if written > told.sent {
@@ -428,22 +440,19 @@ impl Hub {
             }
             state = self.changed.wait_ignore_poison(state);
         }
-        // Certification first: a birth is certified before its creator can die,
-        // so the window opens the new tab before it closes the old.
         let mut words = Vec::new();
+        // A refusal first: the certification of a later act settles all before it.
+        if let Some(mine) = state.seats.get_mut(&seat) {
+            let declined = mem::take(&mut mine.declined).into_iter();
+            words.extend(declined.map(|(act, why)| Down::Declined { act, why }));
+        }
+        // Then certification: a birth is certified before its creator can die,
+        // so the window opens the new tab before it closes the old.
         if state.reach.certified != told.reach.certified {
             words.push(Down::Certified(state.reach.certified));
         }
         let presents = state.presents.news(&mut told.presents);
         words.extend(presents.into_iter().map(Down::Present));
-        if let Some(mine) = state.seats.get_mut(&seat) {
-            let declined = mem::take(&mut mine.declined);
-            words.extend(
-                declined
-                    .into_iter()
-                    .map(|(act, why)| Down::Declined { act, why }),
-            );
-        }
         let troubles = state.troubles[told.troubles..].iter().cloned();
         words.extend(troubles.map(Down::Trouble));
         if state.over {
@@ -466,4 +475,34 @@ fn read_up(input: &mut impl BufRead) -> io::Result<Option<Up>> {
             format!("the window sent what is not a word: {why}"),
         )
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test code")]
+mod tests {
+    use super::*;
+    use crate::agent::testkit;
+
+    #[test]
+    fn a_refusal_goes_before_the_certification_that_settles_a_later_act() {
+        let host = testkit::host(testkit::trunk(false));
+        let bureau = Arc::new(Bureau::scripted([]));
+        let project = Err("no project".into());
+        let hub = Hub::new(
+            host.port(),
+            bureau,
+            Card(Vec::new()),
+            BTreeMap::new(),
+            project,
+        );
+        let seat = Seat {
+            declined: vec![(1, "no".into())],
+            ..Seat::default()
+        };
+        let _ = hub.change(|state| state.seats.insert(1, seat));
+        let (_, words, _) = hub.round(1, &mut Told::new(0));
+        let at = |wanted: fn(&Down) -> bool| words.iter().position(wanted).expect("it is told");
+        let refused = at(|word| matches!(word, Down::Declined { .. }));
+        assert!(refused < at(|word| matches!(word, Down::Certified(_))));
+    }
 }

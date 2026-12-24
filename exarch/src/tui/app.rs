@@ -232,9 +232,10 @@ impl App {
         self.window.seen().usage()
     }
 
-    /// Whether the focused tab's agent still lives.
+    /// Whether the focused tab takes input: until its end has been heard here,
+    /// for input held back meanwhile was typed to it.
     pub(super) fn is_steerable(&self) -> bool {
-        self.window.lives(self.tabs.focused())
+        self.tabs.attended(self.tabs.focused())
     }
 
     /// A dead or lingering tab has no agent to be busy, so it reads as waiting.
@@ -684,10 +685,8 @@ impl App {
             // move the cursor. Up on an empty prompt dequeues the queued run.
             KeyCode::Up if can_edit && k.modifiers.is_empty() => {
                 let focused = self.tabs.focused();
-                // History stays put while words are still on their way back.
-                let queued = self.window.taking_back(focused)
-                    || !self.window.seen().recallable(focused).is_empty();
-                if queued && self.prompt_state.takes_recall() {
+                // History stays put while words are still on their way.
+                if self.window.may_recall(focused) && self.prompt_state.takes_recall() {
                     self.window.recall(focused);
                 } else if !self.prompt_state.history_prev() {
                     self.prompt_state.edit_input(k);
@@ -859,6 +858,7 @@ impl App {
         let Some(text) = self.prompt_state.selection_text() else {
             return false;
         };
+        self.held_copy = None;
         let sent = match self.copy_text(&text) {
             Ok(sent) => {
                 self.prompt_state.clear_selection();

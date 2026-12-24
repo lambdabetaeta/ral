@@ -138,7 +138,7 @@ const STOPS: [KeyEvent; 2] = [
     KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
 ];
 
-/// A watch-only tab beneath `root`, of no agent.
+/// A tab beneath `root`, of no agent; frozen, it is watch-only.
 fn watched(app: &mut App, root: &TestAgent) -> AgentId {
     let child = AgentId::new(root.id().get() + 1);
     app.tabs.born(child, "watch".into(), Some(root.id()), None);
@@ -598,6 +598,7 @@ fn watch_only_tabs_cannot_paste_or_accept_a_popup() {
     let (mut app, _served, root) = app();
     app.prompt_state.set_prompt("/th");
     let child = watched(&mut app, &root);
+    app.tabs.freeze(child);
     app.tabs.set_focus(child);
     assert!(!app.is_steerable());
     app.paste("must not enter the draft", &ctx());
@@ -686,6 +687,25 @@ fn a_copy_of_a_line_not_yet_certified_is_done_when_it_is() {
 }
 
 #[test]
+fn a_later_copy_of_the_draft_takes_the_place_of_a_held_one() {
+    let (mut app, _served, root) = app();
+    let (_, copied) = answered(&mut app, &root);
+    let (release, held) = mpsc::channel::<()>();
+    root.seam().before_sync(move || {
+        held.recv_timeout(WAIT).map_err(io::Error::other)?;
+        Ok(())
+    });
+    app.apply(Effect::Copy("recorded".into()));
+    let draft = select_prompt(&mut app);
+    assert!(app.copy_prompt_selection());
+    release.send(()).unwrap();
+    until(&mut app, |app| {
+        app.window.certified(app.copy_line().unwrap())
+    });
+    assert_eq!(*copied.lock().unwrap(), [draft]);
+}
+
+#[test]
 fn a_held_copy_is_given_up_with_a_word_when_the_agent_faults_or_the_run_ends() {
     for over in [false, true] {
         let (mut app, _served, root) = app();
@@ -727,6 +747,42 @@ fn a_prompt_not_yet_taken_comes_back_to_the_draft_ahead_of_what_was_typed_since(
     assert!(exchange.is_cancelled());
     assert_eq!(app.prompt_state.prompt_text(), "queued\n\ntyped since");
     assert_eq!(root.queued(), [""; 0]);
+}
+
+/// Up right after Enter, with the post still on its way.
+#[test]
+fn up_takes_back_a_prompt_that_the_window_has_not_yet_seen_queued() {
+    let (mut app, _served, mut root) = app();
+    let id = root.id();
+    let _exchange = open_exchange(&mut app, &mut root);
+    app.prompt_state.set_prompt("hasty");
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Up);
+    until(&mut app, |app| {
+        !app.window.taking_back(id) && app.prompt_state.prompt_text() == "hasty"
+    });
+    assert_eq!(root.queued(), [""; 0]);
+}
+
+/// Input held for a tab still reaches it when the window already knows that its
+/// agent has closed.
+#[test]
+fn a_tab_takes_input_until_it_has_heard_of_its_close() {
+    let (mut app, _served, root) = app();
+    let id = root.id();
+    root.mailbox
+        .close(crate::record::Cause::Ended, None)
+        .unwrap();
+    let close = loop {
+        let news = app.window.wait_within(WAIT).expect("the close is told");
+        if matches!(&news, News::Slice(slice) if slice.agent() == id) && !app.window.lives(id) {
+            break news;
+        }
+        let _ = app.hear(news).unwrap();
+    };
+    assert!(app.is_steerable());
+    let _ = app.hear(close).unwrap();
+    assert_ne!(app.tabs.focused(), id);
 }
 
 #[test]
@@ -867,6 +923,7 @@ fn a_copy_needs_the_prompts_focus_and_a_click_on_its_selection() {
     mouse(&mut app, [(RIGHT, 2, 1)]);
 
     let child = watched(&mut app, &root);
+    app.tabs.freeze(child);
     app.tabs.set_focus(child);
     ctrl(&mut app, 'c');
     app.tabs.set_focus(root.id());

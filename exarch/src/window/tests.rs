@@ -352,6 +352,71 @@ fn a_late_window_sees_no_closed_session_and_where_the_run_was_resumed() {
     });
 }
 
+/// No line says that a root was cut.
+#[test]
+fn a_late_window_opens_no_tab_for_a_root_that_was_cut() {
+    let host = testkit::host(testkit::trunk(false));
+    let hub = hub(&host, Err("no project".into()));
+    hub.host(host.feed(), |dial| {
+        let mut window = Window::open(dial).unwrap();
+        let main = born(&mut window);
+        let cut = hatch(&mut window, main, "cut");
+        host.port().end(cut).unwrap();
+        let _ = until(
+            &mut window,
+            |_, news| matches!(news, News::Gone(agent) if *agent == cut),
+        );
+        assert!(window.seen().is_open(cut));
+        assert!(late(dial).keys().copied().eq([main]));
+    });
+}
+
+#[test]
+fn a_second_recall_is_sent_though_the_first_is_not_yet_certified() {
+    let mut agent = testkit::trunk(false);
+    let id = agent.id();
+    let feed = testkit::observe(&agent);
+    let port = crate::port::Port::new(agent.fleet.log.clone());
+    let bureau = Arc::new(Bureau::scripted([]));
+    let project = Err("no project".into());
+    let hub = Hub::new(port, bureau, Card(Vec::new()), BTreeMap::new(), project);
+    hub.host(feed.rx(), |dial| {
+        let mut window = Window::open(dial).unwrap();
+        assert_eq!(born(&mut window), id);
+        window.post(id, "go".into());
+        let _ = until(&mut window, |window, _| {
+            window.seen().recallable(id) == ["go"]
+        });
+        let _exchange = testkit::take_job(&mut agent.mailbox).expect("the prompt");
+        agent.seam().certify().unwrap();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let mut held = Some(held);
+        for word in ["first", "second"] {
+            window.post(id, word.into());
+            let _ = until(&mut window, |window, _| {
+                window.seen().recallable(id) == [word]
+            });
+            if let Some(held) = held.take() {
+                agent.seam().certify().unwrap();
+                agent
+                    .seam()
+                    .before_sync(move || held.recv_timeout(WAIT).map_err(std::io::Error::other));
+            }
+            window.recall(id);
+            let _ = until(&mut window, |window, _| {
+                window.seen().recallable(id).is_empty()
+            });
+        }
+        release.send(()).unwrap();
+        let mut news = Vec::new();
+        while backs(&news).len() < 2 {
+            news.push(next(&mut window));
+        }
+        let back = |word: &str| (id, vec![word.to_owned()], false);
+        assert_eq!(backs(&news), [back("first"), back("second")]);
+    });
+}
+
 #[test]
 fn the_run_saves_a_landed_switch_and_says_when_it_cannot() {
     let account = Account::of_service(scripted_service());

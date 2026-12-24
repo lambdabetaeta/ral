@@ -291,7 +291,14 @@ impl Window {
         }
     }
 
+    /// Whether a recall would take back a prompt of `agent`, though it be still
+    /// on its way there, or words are on their way back.
+    pub(crate) fn may_recall(&self, agent: AgentId) -> bool {
+        !self.seen.recallable(agent).is_empty() || self.acts.moving(agent)
+    }
+
     /// Whether a Stop or a recall of `agent` is still unsettled.
+    #[cfg(test)]
     pub(crate) fn taking_back(&self, agent: AgentId) -> bool {
         self.acts.taking_back(agent)
     }
@@ -361,8 +368,8 @@ impl Window {
                 self.held.entry(commit.agent()).or_default().push(commit);
             }
         }
-        // History opens no tab.
-        if self.seen.written() == self.mark {
+        // History opens no tab for a closed session.
+        if self.seen.written() <= self.mark {
             let seen = &self.seen;
             self.held.retain(|&agent, _| seen.is_open(agent));
         }
