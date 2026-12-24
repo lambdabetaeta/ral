@@ -4,7 +4,7 @@
 
 ## Why
 
-- Two lines can come from the same buffer with no intervening read to notice a stop; `fold-lines` polls before each line so cancellation stops before decoding or allocating the next line, before the callback runs.
+- Two lines can come from the same buffer with no intervening read to notice a stop; `fold-lines` polls before each line so cancellation stops before allocating the next value and running the callback.
 - `range` has no callback. A poll on every push would dominate the work.
 - `each` and `fold` recur even when the callback is native, and `Stack::enter` polls when a native runs saturated, as `Stack::next_arg` does for every argument a λ or native takes, so the evaluator already polls.
 

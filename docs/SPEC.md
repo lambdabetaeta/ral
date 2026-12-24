@@ -2781,8 +2781,7 @@ The number of parameters is the arm's type, not its spelling: with
 arm, while `{ echo hi }` and `{ |a b| … }` are not. Every handler is checked
 statically: `within`'s named handlers and catch-all and the rc's `handlers:`
 where they are written, and a manifest's handlers at the `plugins:`
-element that receives the manifest (§15.5). Installation performs neither
-check: it trusts them and refuses only a value that is not a block.
+element that receives the manifest (§15.5). Installation trusts that check.
 
 A written `handlers:` map in `within` is checked entry by entry, so a
 diagnostic names the command and points at that handler. Any other value,
@@ -5187,8 +5186,8 @@ Concurrency primitives are the `spawn` and `gather` forms and `await`, `poll`,
 `is-done`, `first-settled`, `race`, `cancel`, and `workers`. The prelude adds
 `par`, `both`, `first-of`, `attempt`, `retry`, `tolerate`, and `passes` (§8.11).
 `attempt body` runs `body`, drops its value and any failure, and returns `()`.
-`retry n body` runs `body` until it succeeds, at least once and at most `n`
-times, and raises its last failure. Exact ownership, cancellation, output capture, and
+`retry n body` runs `body` until it succeeds, `n` times at most but always once,
+and raises its last failure. Exact ownership, cancellation, output capture, and
 lifetime rules are specified with concurrency.
 
 ### 14.7. Host and build additions
@@ -6512,7 +6511,7 @@ The kinds form a chain under inclusion of the heads they admit:
 ```text
 number          Int, Float                          + - * /, unary -
 comparable      Int, Float, String                  < > <= >=, lt, gt, sort-indices, sort-list, int, float
-scalar          Bool, Int, Float, String            each interpolation part, redirect operand and program argument
+scalar          Bool, Int, Float, String            each interpolation part and redirect operand
 nonunit (deep)  data's heads but Unit               a boundary's result
 data (deep)     every head but U and Handle         == !=, str, the encoders
 ```
@@ -6726,8 +6725,8 @@ list-valued spreads, with the external and in-shell gates of §6.6 respectively.
 For a single argv argument, inference records a deferred `gate` obligation
 rather than deciding from the head known at that visit. At unit finish, the
 gate judges the final resolved head: `Unit` is refused for all argv calls;
-bytes, lists, records, maps, thunks and handles are additionally refused at the
-OS boundary. A head still free leaves the question to the runtime check (§6.6).
+at the OS boundary so is every other head outside `scalar`. A head still free
+leaves the question to the runtime check (§6.6).
 The gate imposes no kind and does not constrain a parameter at every later
 instantiation. Thus `{ |x| echo $x; return [$x, ()] }` is refused statically,
 as is its statement transposition: both solve x to `Unit` before the gate.
@@ -7070,7 +7069,7 @@ acquired resource, not the acquisition's or release's result. Additional
 `elsif` arms nest directly in the `else` computation. A conditional without
 `else` sequences each arm with `return ()` (`body ; return ()`) and supplies
 `return ()` as the `else` arm, returning unit at a fresh grade; the body's
-output goes to the current sink. `M ? N` is `try M { |_| N }`. In
+output goes to the current sink. `M ? N` is `try { M } { |_| N }`. In
 `let x = if $c { echo hi } else { () }`, the else arm unifies as a command and
 the enclosing binding captures `""` when it runs.
 
@@ -7353,7 +7352,7 @@ Standard output and standard error remain live; `try` does not capture them.
 listed, which propagates as an escape does; any other error's status is passed to
 the handler.
 
-`M ? N` elaborates to `try M { |_| N }` (§8.4), so a value from `M` wins, an
+`M ? N` elaborates to `try { M } { |_| N }` (§8.4), so a value from `M` wins, an
 ordinary error from `M` runs `N`, and an escape from `M` propagates. A longer
 chain `M1 ? ... ? Mn` nests the same way, right-associated, so it reports the
 last error when every arm fails.
