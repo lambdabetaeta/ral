@@ -70,6 +70,18 @@ pub(crate) fn parse_key_notation(key: &str) -> Result<Vec<KeyChord>, KeyNotation
         ("end", KeyName::End),
         ("delete", KeyName::Delete),
         ("backspace", KeyName::Backspace),
+        ("f1", KeyName::F(1)),
+        ("f2", KeyName::F(2)),
+        ("f3", KeyName::F(3)),
+        ("f4", KeyName::F(4)),
+        ("f5", KeyName::F(5)),
+        ("f6", KeyName::F(6)),
+        ("f7", KeyName::F(7)),
+        ("f8", KeyName::F(8)),
+        ("f9", KeyName::F(9)),
+        ("f10", KeyName::F(10)),
+        ("f11", KeyName::F(11)),
+        ("f12", KeyName::F(12)),
     ];
     // A terminal sends the same byte for these with `ctrl-` as for the named key.
     const ALIASED: [(char, TerminalKeyAlias); 5] = [
@@ -104,10 +116,6 @@ pub(crate) fn parse_key_notation(key: &str) -> Result<Vec<KeyChord>, KeyNotation
                 _ => NAMED
                     .iter()
                     .find_map(|&(n, name)| (n == rest).then_some(name))
-                    .or_else(|| {
-                        let n = rest.strip_prefix('f')?.parse().ok()?;
-                        (1..=12).contains(&n).then_some(KeyName::F(n))
-                    })
                     .ok_or_else(|| KeyNotationFailure::UnknownKey(rest.into()))?,
             };
             if let KeyName::Char(c) = name {
@@ -122,7 +130,7 @@ pub(crate) fn parse_key_notation(key: &str) -> Result<Vec<KeyChord>, KeyNotation
                         alt,
                     });
                 }
-                if ctrl && c.is_ascii_uppercase() {
+                if ctrl && c.is_uppercase() {
                     return Err(KeyNotationFailure::UppercaseControl {
                         chord: chord.into(),
                         character: c,
@@ -247,6 +255,24 @@ pub(crate) fn builtin_action(chord: KeyChord) -> Option<BuiltinKeyAction> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_has_one_spelling() {
+        use crate::protocol::failure::{KeybindingFailure, RalFailure};
+        use ral_core::fact::HostCause as _;
+        for key in ["f01", "f+1", "f0", "f13"] {
+            assert_eq!(
+                parse_key_notation(key),
+                Err(KeyNotationFailure::UnknownKey(key.into())),
+                "{key}"
+            );
+        }
+        let refused = RalFailure::Keybinding(KeybindingFailure::Notation {
+            key: "ctrl-É".into(),
+            cause: parse_key_notation("ctrl-É").unwrap_err(),
+        });
+        assert_eq!(refused.advice(), ["did you mean 'ctrl-é'?"]);
+    }
 
     #[test]
     fn parse_key_notation_yields_neutral_chords() {

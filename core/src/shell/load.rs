@@ -9,6 +9,7 @@ use crate::error::under_context;
 use crate::fact::{InvalidCause, InvalidFailure, IoOperation, IoSubject, Reason};
 use crate::ir::{Module, Toplevel};
 use crate::path::{LeafMode, Located, Reading, walk_lenient};
+use crate::shell::evaluator::machine::NESTED_MACHINE_LIMIT;
 use crate::shell::evaluator::{Mode, Ran, run_phrases};
 use crate::shell::runtime::{Break, Env, Error, ExitHints, Mooring, Settled, Shell, Value};
 use crate::source::{FileId, Source, SourceDb, SourceFile, SourceOrigin, Span};
@@ -18,7 +19,8 @@ use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
-const MAX_SOURCE_DEPTH: usize = 100;
+/// Each `use` runs on a machine nested in its importer's, and the run has one.
+const MAX_SOURCE_DEPTH: usize = NESTED_MACHINE_LIMIT - 1;
 
 /// Why loading a source unit failed: either it did not compile (carrying its
 /// full [`Rejection`]), or evaluating it failed or escaped.

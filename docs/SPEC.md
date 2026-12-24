@@ -2938,7 +2938,7 @@ once when repeated evaluation is unwanted.
 
 During checking, nested relative imports use the innermost file's directory.
 The check carries a load chain and refuses any file already in that chain,
-reporting the circular dependency. The load depth is limited to 100 files;
+reporting the circular dependency. The load depth is limited to 23 files;
 exceeding it is a compile error, not runtime recursion.
 
 Filesystem read authority is checked before the module is read. A path that
@@ -5962,7 +5962,7 @@ For tools that pass traditional shell flags blindly, ral accepts:
 
 These flags and `--norc`/`--noprofile` may repeat.
 
-ral seeds a stable dynamic environment at boot. Inherited values win; a variable the host does not bind at all takes a default for `PATH`, `TERM`, and `LANG`. ral reads the environment as text: a variable whose value is not UTF-8 is absent from `env` and from ral's own lookups, and reaches children with its bytes untouched. `HOME`, `USER`, `LOGNAME`, and `SHELL` are seeded from the host alone: where the host binds none, the variable stays unbound rather than taking an invented value, and `~` is then an error naming `HOME` rather than a directory. It increments `SHLVL` and supplies `OS_NAME`, `OS_ARCH`, and `OS_FAMILY`. Recognised terminal and multiplexer variables are retained when present. At startup, ral warns when `PATH` or `HOME` is set but not UTF-8: command search or `~` respectively cannot use it, while child programs still receive its original bytes.
+ral seeds a stable dynamic environment at boot. Inherited values win; a variable the host does not bind at all takes a default for `PATH`, `TERM`, and `LANG`. ral reads the environment as text: a variable whose value is not UTF-8 is absent from `env` and from ral's own lookups, and reaches children with its bytes untouched. `HOME`, `USER`, `LOGNAME`, and `SHELL` are seeded from the host alone: where the host binds none, the variable stays unbound rather than taking an invented value, and `~` is then an error naming `HOME` rather than a directory. It increments `SHLVL` and supplies `OS_NAME`, `OS_ARCH`, and `OS_FAMILY`. Recognised terminal and multiplexer variables are retained when present. At startup, ral warns when `PATH` or `HOME` is set but not UTF-8: command search or `~` respectively cannot use it, while child programs still receive its original bytes. On Windows, `USERPROFILE` stands in for an unbound `HOME`.
 
 `PWD` and `OLDPWD` are not exposed through `env`. ral owns the working directory as shell state so parallel work cannot race through the process-wide current directory. Each external child receives the correct `PWD` and actual launch directory; an inherited `OLDPWD` is removed, since ral keeps no previous directory.
 

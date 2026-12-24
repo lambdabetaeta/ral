@@ -70,6 +70,24 @@ fn refused(shell: &mut Shell, program: impl Into<Program>) -> Rejection {
     }
 }
 
+/// The longest chain the checker admits is one the machine can run.
+#[test]
+fn every_chain_of_uses_that_checks_also_runs() {
+    let (_tmp, root) = scratch();
+    let mut next = module(&root, "m0.ral", "let answer = 0\n");
+    for n in 1..23 {
+        let source = format!("let m = {}\nlet answer = 0\n", use_module(&next));
+        next = module(&root, &format!("m{n}.ral"), &source);
+    }
+    let ran = top_level(&mut fresh_shell(), &use_module(&next));
+    assert!(ran.is_ok(), "23 files: {ran:?}");
+
+    let source = format!("let m = {}\n", use_module(&next));
+    let past = module(&root, "m23.ral", &source);
+    let rendered = refused(&mut fresh_shell(), use_module(&past)).render();
+    assert!(rendered.contains("depth"), "{rendered}");
+}
+
 /// Checker and runtime alike export the last binding of a name, with its type.
 #[test]
 fn a_shadowed_undecided_definition_is_not_a_public_export() {
@@ -337,11 +355,11 @@ fn cycles_and_depth_limits_are_compile_errors_with_the_load_chain() {
     let (_tmp, root) = scratch();
     let a = module(&root, "a.ral", "let b = use 'b.ral'\n");
     let b = module(&root, "b.ral", "let a = use 'a.ral'\n");
-    for index in 0..100 {
+    for index in 0..23 {
         let source = format!("let next = use '{}.ral'\n", index + 1);
         module(&root, &format!("{index}.ral"), &source);
     }
-    let last = module(&root, "100.ral", "let answer = 42\n");
+    let last = module(&root, "23.ral", "let answer = 42\n");
     for (first, says, chained) in [(&a, "cycle", &b), (&root.join("0.ral"), "depth", &last)] {
         let rendered = refused(&mut fresh_shell(), Program::Check(use_module(first))).render();
         for part in [says, &shown(first), &shown(chained)] {

@@ -342,7 +342,10 @@ impl KeyNotationFailure {
                 vec![format!("did you mean '{key}'?")]
             }
             Self::UppercaseControl { character, alt, .. } => {
-                let key = control_key_suggestion(character.to_ascii_lowercase(), true, *alt);
+                let Some(lower) = single_char(character.to_lowercase()) else {
+                    return Vec::new();
+                };
+                let key = control_key_suggestion(lower, true, *alt);
                 vec![format!("did you mean '{key}'?")]
             }
             Self::TerminalAlias { alt, alias, .. } => vec![format!(

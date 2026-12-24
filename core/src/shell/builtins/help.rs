@@ -151,12 +151,8 @@ fn prelude_doc(name: &str) -> Option<&'static str> {
         .map(|&(_, doc)| doc)
 }
 
-fn language_doc(name: &str) -> Option<&'static str> {
-    LANGUAGE_DOCS
-        .iter()
-        .chain(LANGUAGE_GUIDES)
-        .find(|(n, _)| *n == name)
-        .map(|&(_, doc)| doc)
+fn doc_in(table: &[(&str, &'static str)], name: &str) -> Option<&'static str> {
+    table.iter().find(|(n, _)| *n == name).map(|&(_, doc)| doc)
 }
 
 /// The documented prelude function names.  An embedding host folds these into
@@ -355,13 +351,15 @@ pub(super) fn builtin_explain(args: &[Value], shell: &mut Shell) -> Settled<Valu
 /// Print the resolved entry, omitting unavailable facts. If no entry resolves,
 /// search the whole index.
 fn explanation(name: &str, shell: &Shell, colors: Colors) -> String {
-    if let Some(doc) = language_doc(name) {
-        return fmt_entry(name, Some("language syntax"), Some(doc), &[], colors);
+    let syntax = |doc| fmt_entry(name, Some("language syntax"), Some(doc), &[], colors);
+    if let Some(doc) = doc_in(LANGUAGE_DOCS, name) {
+        return syntax(doc);
     }
     let sites = locate_all(name, shell);
     let (doc, ty) = documented(name, sites.first(), shell);
     if sites.is_empty() && doc.is_none() && ty.is_none() {
-        return search(name, shell, colors);
+        // A guide's name is no reserved word: it comes only where nothing does.
+        return doc_in(LANGUAGE_GUIDES, name).map_or_else(|| search(name, shell, colors), syntax);
     }
     let origin = sites.first().map(|site| match site {
         Where::DeniedByGrant(_) => "denied by grant".to_owned(),
@@ -572,6 +570,29 @@ mod tests {
             locate_all("env", &shell)[..],
             [Where::Builtin, Where::Bundled]
         ));
+    }
+
+    /// A guide's name is no reserved word, so a binding of it comes first.
+    #[test]
+    fn explain_tells_of_a_binding_before_the_guide_of_its_name() {
+        let explained = |src: &str| {
+            let run = crate::protocol::Run::captured(
+                src,
+                crate::source::SourceOrigin::named("<explain>"),
+            );
+            let mut shell = crate::test_helper::core_shell();
+            let crate::shell::run::RunReport::Ran { captured, .. } = shell.run(run) else {
+                panic!("{src}: did not run")
+            };
+            String::from_utf8(captured.expect("a captured run").stdout.bytes).unwrap()
+        };
+        let bare = explained("explain redirects");
+        assert!(bare.contains("language syntax"), "{bare}");
+        let bound = explained("let redirects = 5; explain redirects");
+        assert!(
+            !bound.contains("language syntax") && bound.contains("Int"),
+            "{bound}"
+        );
     }
 
     #[test]

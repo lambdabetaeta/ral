@@ -138,7 +138,7 @@ mod tests {
         let shell = crate::test_helper::core_shell();
         let mut dynamic_env = shell.dynamic_env;
         dynamic_env.env_overrides = EnvVars::default();
-        for key in crate::host::HOME_VARS {
+        for &key in crate::host::HOME_VARS {
             dynamic_env.set_env_var(key, "").unwrap();
         }
         let error = dynamic_env.require_home().unwrap_err();

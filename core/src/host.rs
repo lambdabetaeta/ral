@@ -19,7 +19,11 @@ use self::site::Silent;
 use crate::path::{CwdPath, XdgKind, is_absolute, resolve_xdg_in};
 use crate::site::site;
 
-pub(crate) const HOME_VARS: [&str; 2] = ["HOME", "USERPROFILE"];
+pub(crate) const HOME_VARS: &[&str] = if cfg!(windows) {
+    &["HOME", "USERPROFILE"]
+} else {
+    &["HOME"]
+};
 pub(crate) const USER_VARS: [&str; 2] = ["USER", "USERNAME"];
 
 /// The first of `keys` that `read` binds to a non-empty value.
@@ -72,18 +76,18 @@ pub fn cwd() -> Option<CwdPath> {
     CwdPath::new(site!(Silent::HostCwd, std::env::current_dir()).ok()?).ok()
 }
 
-/// `HOME` (then `USERPROFILE`) from the host process env alone.
+/// The first of [`HOME_VARS`] from the host process env alone.
 ///
 /// Host-level reads require a typed `site!`.
 pub fn home() -> Option<String> {
-    first_bound(&HOME_VARS, var)
+    first_bound(HOME_VARS, var)
 }
 
 /// The home of ral's own layout as text: [`home`]'s read, else the
 /// account's, so a program's files resolve where no `HOME` is bound.  A `~`
 /// is [`home`]'s.
 fn layout_home_var() -> Option<String> {
-    first_bound(&HOME_VARS, var).or_else(account_home)
+    first_bound(HOME_VARS, var).or_else(account_home)
 }
 
 /// `USER` (then `USERNAME`) from the host process env alone; same discipline

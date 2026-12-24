@@ -129,9 +129,10 @@ impl EnvVars {
         self.get(key).map(str::to_owned).or_else(|| host::var(key))
     }
 
-    /// `HOME`, then `USERPROFILE`: each key overlay first, then the host.
+    /// `HOME`, on Windows then `USERPROFILE`: each key overlay first, then the
+    /// host.
     pub fn home(&self) -> Option<String> {
-        first_bound(&HOME_VARS, |k| self.get_or_host(k))
+        first_bound(HOME_VARS, |k| self.get_or_host(k))
     }
 
     /// `USER`, then `USERNAME`, as [`Self::home`].
@@ -375,17 +376,18 @@ mod tests {
             assert_eq!(env.home(), None);
             // SAFETY: the helper holds the environment guard and restores both keys.
             unsafe { std::env::set_var("USERPROFILE", "host-profile") };
-            assert_eq!(env.home().as_deref(), Some("host-profile"));
+            let windows = |v: &str| cfg!(windows).then(|| v.to_owned());
+            assert_eq!(env.home(), windows("host-profile"));
             env.insert("USERPROFILE".into(), "overlay-profile".into())
                 .unwrap();
-            assert_eq!(env.home().as_deref(), Some("overlay-profile"));
+            assert_eq!(env.home(), windows("overlay-profile"));
             // SAFETY: the same guard covers HOME.
             unsafe { std::env::set_var("HOME", "host-home") };
             assert_eq!(env.home().as_deref(), Some("host-home"));
             env.insert("HOME".into(), "overlay-home".into()).unwrap();
             assert_eq!(env.home().as_deref(), Some("overlay-home"));
             env.insert("HOME".into(), String::new()).unwrap();
-            assert_eq!(env.home().as_deref(), Some("overlay-profile"));
+            assert_eq!(env.home(), windows("overlay-profile"));
             env.insert("USERPROFILE".into(), String::new()).unwrap();
             assert_eq!(env.home(), None);
         });
