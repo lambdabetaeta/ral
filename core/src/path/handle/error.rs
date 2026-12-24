@@ -180,13 +180,6 @@ pub(crate) fn io_failure(error: &io::Error) -> Option<crate::fact::IoCause> {
     Some(IoCause::new(IoLeaf::Path(leaf)))
 }
 
-impl fmt::Display for crate::fact::PathIoLeaf {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.describe())
-    }
-}
-impl std::error::Error for crate::fact::PathIoLeaf {}
-
 #[cfg(test)]
 mod projection_tests {
     use super::*;

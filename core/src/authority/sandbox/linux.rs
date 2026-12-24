@@ -175,11 +175,7 @@ pub(crate) fn bwrap_command(
         .arg(crate::path::proc_fd_path(trampoline.fd()))
         .args(slots.argv());
     let mut evidence = crate::process::launch::setup::Evidence::new().map_err(|e| {
-        crate::process::launch::prepare_io(
-            crate::fact::PrepareStep::ReadinessMark,
-            crate::fact::PrepareSubject::Child,
-            &e,
-        )
+        crate::process::launch::prepare_io(crate::fact::PrepareStep::ReadinessMark, &e)
     })?;
     fds.install(&mut c, &mut evidence);
     Ok((c, streams, diagnostics, evidence))

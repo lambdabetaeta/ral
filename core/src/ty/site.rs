@@ -13,7 +13,6 @@ use crate::ty::Kind;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 use std::ops::{Deref, Index};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
@@ -620,25 +619,18 @@ impl<'de> Deserialize<'de> for Graph {
     /// [`RawGraph`] through [`Graph::new`].
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Self::new(RawGraph::deserialize(deserializer)?)
-            .map_err(|failure| serde::de::Error::custom(failure.describe()))
+            .map_err(|failure| serde::de::Error::custom(failure.to_string()))
     }
 }
 
 /// The kind of value fixed for a `comparable` variable at admission. Ordering
 /// requires both operands to be numbers or both to be text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Datum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Datum, thiserror::Error)]
 pub enum Side {
+    #[error("a number")]
     Number,
+    #[error("text")]
     Text,
-}
-
-impl fmt::Display for Side {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Number => "a number",
-            Self::Text => "text",
-        })
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

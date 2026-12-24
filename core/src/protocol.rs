@@ -410,7 +410,7 @@ impl WireError {
     /// The message line for presentation, never failure identity.
     #[must_use]
     pub fn message(&self) -> String {
-        under_context(self.context.as_deref(), &self.reason.describe()).into_owned()
+        under_context(self.context.as_deref(), &self.reason.to_string()).into_owned()
     }
 }
 

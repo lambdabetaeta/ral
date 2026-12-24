@@ -83,8 +83,8 @@ fn engine_send(writer: &Mutex<WireChannel>, wire_fault: &AtomicBool, frame: Fram
     if let Err(WriteError::Unencodable(e)) = engine_write(writer, wire_fault, frame) {
         crate::errln!(
             "engine: dropped a {} frame: {}",
-            kind.describe(),
-            e.describe()
+            kind.to_string(),
+            e.to_string()
         );
     }
 }
@@ -355,11 +355,11 @@ fn engine_session(
                 phase: ProtocolPhase::AwaitAttach,
                 actual: frame.kind(),
             };
-            crate::errln!("engine: {}", fault.describe());
+            crate::errln!("engine: {}", fault.to_string());
             return 1;
         }
         Err(e) => {
-            crate::errln!("engine: read error awaiting attach: {}", e.describe());
+            crate::errln!("engine: read error awaiting attach: {}", e.to_string());
             return 1;
         }
     };
@@ -449,7 +449,7 @@ fn engine_session(
             Ok(Some(frame)) => frame,
             Ok(None) => break SessionEnd::Closed,
             Err(e) => {
-                crate::errln!("engine: read error: {}", e.describe());
+                crate::errln!("engine: read error: {}", e.to_string());
                 break SessionEnd::Corrupt;
             }
         };
@@ -484,7 +484,7 @@ fn engine_session(
                     phase: ProtocolPhase::Attached,
                     actual: out_of_protocol.kind(),
                 };
-                crate::errln!("engine: {} — ending the session", fault.describe());
+                crate::errln!("engine: {} — ending the session", fault.to_string());
                 break SessionEnd::Corrupt;
             }
         }

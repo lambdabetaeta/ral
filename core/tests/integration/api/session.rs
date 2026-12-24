@@ -260,7 +260,7 @@ fn set_var_block_is_bound_and_usable_as_a_command_head() {
 /// The refusal a run ended in, as text.
 fn refusal(result: Settled<Value>) -> String {
     match result {
-        Err(Break::Error(e)) => e.describe().into_owned(),
+        Err(Break::Error(e)) => e.describe(),
         other => panic!("the run must be refused, got {other:?}"),
     }
 }

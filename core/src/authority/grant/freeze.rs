@@ -700,11 +700,7 @@ mod tests {
     }
 
     fn refusal(path: &WrittenPath, resolver: &GrantResolver) -> String {
-        resolver
-            .resolve_path(path)
-            .unwrap_err()
-            .describe()
-            .into_owned()
+        resolver.resolve_path(path).unwrap_err().describe()
     }
 
     /// A drive root holds its whole drive, so it is refused home bound or not.

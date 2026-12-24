@@ -84,10 +84,9 @@ impl Report {
     pub(crate) fn faulted(fault: ReportFault) -> Self {
         let message = match fault {
             ReportFault::WorkerPanicked => "engine: dispatch panicked in the engine worker".into(),
-            ReportFault::Unencodable(cause) => format!(
-                "engine: run report could not be encoded: {}",
-                cause.describe()
-            ),
+            ReportFault::Unencodable(cause) => {
+                format!("engine: run report could not be encoded: {cause}")
+            }
         };
         let rendered = crate::diagnostic::Report {
             code: Some("R0001"),
@@ -189,7 +188,7 @@ mod tests {
     fn a_failure_and_a_panic_render_whole_and_an_exit_renders_nothing() {
         let error = Error::new(Reason::raised("boom")).with_hint("try harder");
         let failed = projected(End::Err(error));
-        assert!(matches!(&failed.ending, Ending::Err(record) if record.describe() == "boom"));
+        assert!(matches!(&failed.ending, Ending::Err(record) if record.to_string() == "boom"));
         for part in ["error", "boom", "try harder"] {
             assert!(failed.rendered.contains(part), "{:?}", failed.rendered);
         }
@@ -240,7 +239,7 @@ mod tests {
     fn a_host_fault_renders_without_a_caret() {
         let hook = crate::fact::HookName::Session("x".into());
         let reason = Reason::State(Box::new(crate::fact::StateFailure::MissingHook(hook)));
-        let expected = reason.describe().into_owned();
+        let expected = reason.to_string();
         let (rendered, status) = StaticDiagnostics::Host(Error::new(reason))
             .render(&crate::shell::runtime::ExitHints::default());
         assert_eq!(status.get(), 1);

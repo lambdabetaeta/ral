@@ -223,7 +223,7 @@ fn live_wrapper() -> Option<Wrapper<'static>> {
     let env = match Wrapper::of_process() {
         Ok(env) => env,
         Err(why) => {
-            skip(why.describe());
+            skip(why.to_string());
             return None;
         }
     };

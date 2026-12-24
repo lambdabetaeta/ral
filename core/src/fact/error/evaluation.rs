@@ -1,23 +1,25 @@
 //! Portable evaluation failure facts.
 
-use super::shared::{Count, CountRule, Found, ValueShape};
+use super::shared::{Count, CountRule, Found, ValueShape, counted};
 use crate::data::Finite;
 use crate::data::datum::Datum;
 use crate::syntax::ArithOp;
-use crate::text::plural;
-use strum::IntoStaticStr;
+use thiserror::Error;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, strum::Display)]
 #[strum(serialize_all = "kebab-case")]
 pub enum KeyOrField {
     Key,
     Field,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum Access {
+    #[error("the field {0:?}")]
     Field(String),
+    #[error("the key {0:?}")]
     Key(String),
+    #[error("the position {0}")]
     Position(Count),
 }
 
@@ -33,15 +35,19 @@ pub enum EqualityOrOrder {
     Order,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, Error)]
 pub enum DivOrMod {
+    #[error("division")]
     Div,
+    #[error("modulo")]
     Mod,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum IntegerOverflow {
+    #[error("negating {0} overflows the integer range")]
     Negate(i64),
+    #[error("integer {} overflow for {left} and {right}", .operator.describe())]
     Binary {
         operator: ArithOp,
         left: i64,
@@ -49,50 +55,56 @@ pub enum IntegerOverflow {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum ArithmeticFailure {
+    #[error("{0} by zero")]
     ZeroDivisor(DivOrMod),
+    #[error("{0}")]
     IntegerOverflow(IntegerOverflow),
+    #[error("floating-point {} overflow for {left} and {right}", .operator.describe())]
     FloatOverflow {
         operator: ArithOp,
         left: Finite,
         right: Finite,
     },
+    #[error("% requires Int operands")]
     ModuloNeedsIntegers,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum EvalFailure {
+    #[error(
+        "handle `{0}` was spawned by another shell and is withheld here; await it where it was spawned and pass its result instead"
+    )]
     WithheldHandle(String),
+    #[error("undefined variable: ${0}")]
     MissingBinding(String),
+    #[error("{kind} {key:?} not found")]
     MissingEntry {
         kind: KeyOrField,
         key: String,
         available: Vec<String>,
     },
-    IndexBounds {
-        index: Count,
-        length: Count,
-    },
-    Unreadable {
-        access: Access,
-        found: Found,
-    },
+    #[error("index {index} out of bounds for list of length {length}")]
+    IndexBounds { index: Count, length: Count },
+    #[error("cannot read {access} from {found}")]
+    Unreadable { access: Access, found: Found },
+    #[error("map literal: key {0:?} given twice; which did you mean?")]
     DuplicateMapKey(String),
+    #[error("{}", misapplied(*.operation, .found))]
     Apply {
         operation: CallOrForce,
         found: Found,
     },
+    #[error("cannot interpolate {0} in string")]
     Interpolate(ValueShape),
-    PatternLength {
-        expected: CountRule,
-        got: Count,
-    },
-    CaseArm {
-        tag: String,
-        handled: Vec<String>,
-    },
+    #[error("need {}, got {got}", counted(*.expected, "value"))]
+    PatternLength { expected: CountRule, got: Count },
+    #[error("no case arm handles `{tag}`; handled: {}", .handled.join(", "))]
+    CaseArm { tag: String, handled: Vec<String> },
+    #[error("{0}")]
     Arithmetic(ArithmeticFailure),
+    #[error("{operation}: cannot compare {left} with {right}")]
     Compare {
         operation: String,
         relation: EqualityOrOrder,
@@ -101,54 +113,10 @@ pub enum EvalFailure {
     },
 }
 
-impl KeyOrField {
-    fn describe(self) -> &'static str {
-        <&str>::from(self)
-    }
-}
-
-impl Access {
-    fn describe(&self) -> String {
-        match self {
-            Self::Field(value) => format!("the field {value:?}"),
-            Self::Key(value) => format!("the key {value:?}"),
-            Self::Position(value) => format!("the position {value}"),
-        }
-    }
-}
-
-impl IntegerOverflow {
-    fn describe(&self) -> String {
-        match self {
-            Self::Negate(value) => format!("negating {value} overflows the integer range"),
-            Self::Binary {
-                operator,
-                left,
-                right,
-            } => format!(
-                "integer {} overflow for {left} and {right}",
-                operator.describe()
-            ),
-        }
-    }
-}
-
-impl ArithmeticFailure {
-    fn describe(&self) -> String {
-        match self {
-            Self::ZeroDivisor(DivOrMod::Div) => "division by zero".into(),
-            Self::ZeroDivisor(DivOrMod::Mod) => "modulo by zero".into(),
-            Self::IntegerOverflow(cause) => cause.describe(),
-            Self::FloatOverflow {
-                operator,
-                left,
-                right,
-            } => format!(
-                "floating-point {} overflow for {left} and {right}",
-                operator.describe()
-            ),
-            Self::ModuloNeedsIntegers => "% requires Int operands".into(),
-        }
+fn misapplied(operation: CallOrForce, found: &Found) -> String {
+    match operation {
+        CallOrForce::Call => format!("cannot call {found}"),
+        CallOrForce::Force => format!("cannot force {found}: ! requires a Block"),
     }
 }
 
@@ -156,68 +124,6 @@ impl EvalFailure {
     pub(crate) const NO_STATUS_REGISTER: &str = "there is no status register: a failure raises an \
         error record: catch it with `try` and read `$e[status]` and `$e[message]` from \
         the handler's argument";
-
-    pub(super) fn describe(&self) -> String {
-        match self {
-            Self::WithheldHandle(title) => format!(
-                "handle `{title}` was spawned by another shell and is withheld here; await it where it was spawned and pass its result instead"
-            ),
-            Self::MissingBinding(name) => format!("undefined variable: ${name}"),
-            Self::MissingEntry { kind, key, .. } => {
-                format!("{} {key:?} not found", kind.describe())
-            }
-            Self::IndexBounds { index, length } => {
-                format!("index {index} out of bounds for list of length {length}")
-            }
-            Self::Unreadable { access, found } => {
-                format!(
-                    "cannot read {} from {}",
-                    access.describe(),
-                    found.describe()
-                )
-            }
-            Self::DuplicateMapKey(key) => {
-                format!("map literal: key {key:?} given twice; which did you mean?")
-            }
-            Self::Apply { operation, found } => match operation {
-                CallOrForce::Call => format!("cannot call {}", found.describe()),
-                CallOrForce::Force => {
-                    format!("cannot force {}: ! requires a Block", found.describe())
-                }
-            },
-            Self::Interpolate(shape) => {
-                format!("cannot interpolate {} in string", shape.describe())
-            }
-            Self::PatternLength { expected, got } => match expected {
-                CountRule::Exactly(n) => {
-                    format!("need {}, got {got}", plural(n.to_u64(), "value"))
-                }
-                CountRule::AtLeast(n) => {
-                    format!("need at least {}, got {got}", plural(n.to_u64(), "value"))
-                }
-                CountRule::AtMost(n) => {
-                    format!("need at most {}, got {got}", plural(n.to_u64(), "value"))
-                }
-            },
-            Self::CaseArm { tag, handled } => {
-                format!(
-                    "no case arm handles `{tag}`; handled: {}",
-                    handled.join(", ")
-                )
-            }
-            Self::Arithmetic(cause) => cause.describe(),
-            Self::Compare {
-                operation,
-                left,
-                right,
-                ..
-            } => format!(
-                "{operation}: cannot compare {} with {}",
-                left.describe(),
-                right.describe()
-            ),
-        }
-    }
 
     pub(super) fn advice(&self) -> Vec<String> {
         match self {
@@ -312,7 +218,7 @@ mod tests {
     #[test]
     fn a_withheld_handle_names_its_origin_and_recovery() {
         assert_eq!(
-            EvalFailure::WithheldHandle("worker".into()).describe(),
+            EvalFailure::WithheldHandle("worker".into()).to_string(),
             "handle `worker` was spawned by another shell and is withheld here; await it where it was spawned and pass its result instead"
         );
     }
@@ -343,7 +249,7 @@ mod tests {
         ] {
             let got = Count::from_u64(got);
             let failure = EvalFailure::PatternLength { expected, got };
-            assert_eq!(failure.describe(), description);
+            assert_eq!(failure.to_string(), description);
             assert_eq!(failure.advice(), advice, "{description}");
         }
     }

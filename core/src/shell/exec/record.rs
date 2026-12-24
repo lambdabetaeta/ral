@@ -57,7 +57,7 @@ impl CommandRecord {
             origin,
         } = self.0?;
         let error = broke.map(|b| match b {
-            Break::Error(e) => e.describe().into_owned(),
+            Break::Error(e) => e.describe(),
             Break::Escape(e) => e.to_string(),
         });
         let status = broke.map_or(0, ExitCode::code);

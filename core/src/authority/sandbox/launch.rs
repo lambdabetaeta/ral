@@ -29,7 +29,7 @@ use crate::authority::policy::Net;
 use crate::authority::policy::{Admitted, Baseline, GrantStack, Program};
 use crate::data::datum::Datum;
 use crate::error::Error;
-use crate::fact::{LaunchFailure, PinCause, PinFailure, PinnedBinary, Reason};
+use crate::fact::{LaunchFailure, PinFailure, Reason};
 
 #[cfg(unix)]
 use crate::fact::{ParcelRole, ParcelStep};
@@ -274,12 +274,9 @@ impl Image {
             }
             Self::Tool(tool) => {
                 let mut launch = super::reexec::launch(Role::BundledTool).map_err(|e| {
-                    refused(LaunchFailure::Pin(PinFailure {
-                        role: PinnedBinary::Ral,
-                        spelling: None,
-                        cause: PinCause::CurrentExecutableRead(Box::new(crate::io::failure(&e))),
-                    }))
-                    .with_context(format!("bundled tool '{tool}'"))
+                    let cause = Box::new(crate::io::failure(&e));
+                    refused(LaunchFailure::Pin(PinFailure::CurrentExecutableRead(cause)))
+                        .with_context(format!("bundled tool '{tool}'"))
                 })?;
                 launch.arg(tool);
                 launch
@@ -456,11 +453,7 @@ pub(super) fn guest_trampolined(
     let mut cmd = own.command();
     cmd.args(slots.argv());
     let mut evidence = crate::process::launch::setup::Evidence::new().map_err(|e| {
-        crate::process::launch::prepare_io(
-            crate::fact::PrepareStep::ReadinessMark,
-            crate::fact::PrepareSubject::Child,
-            &e,
-        )
+        crate::process::launch::prepare_io(crate::fact::PrepareStep::ReadinessMark, &e)
     })?;
     fds.install(&mut cmd, &mut evidence);
     Ok(WrappedLaunch::jailed(cmd, ownership, report).with_setup_evidence(evidence))
@@ -518,11 +511,7 @@ fn macos_sandboxed_command(
         &mut fds,
     )?;
     let mut evidence = crate::process::launch::setup::Evidence::new().map_err(|e| {
-        crate::process::launch::prepare_io(
-            crate::fact::PrepareStep::ReadinessMark,
-            crate::fact::PrepareSubject::Child,
-            &e,
-        )
+        crate::process::launch::prepare_io(crate::fact::PrepareStep::ReadinessMark, &e)
     })?;
     let mut cmd = own.command();
     cmd.args(slots.argv());

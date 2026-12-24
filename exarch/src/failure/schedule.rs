@@ -137,7 +137,7 @@ impl CronFieldCause {
             Self::InvalidStep { text, fault } => format!(
                 "invalid step '{}': {}; use an integer from 1 through 255",
                 text.escape_debug(),
-                fault.describe()
+                fault
             ),
             Self::ZeroStep => "step must be greater than zero".into(),
             Self::UnknownValue { token, offered } if offered.is_empty() => format!(
@@ -207,7 +207,7 @@ impl DurationFailure {
                 format!(
                     "invalid count '{}': {}; {remedy}",
                     text.escape_debug(),
-                    fault.describe()
+                    fault
                 )
             }
             DurationCause::UnknownUnit(unit) => {

@@ -4,7 +4,7 @@ use super::ExitHints;
 use super::flow::{Break, Escape, Stop};
 use crate::diagnostic::{Label, Report, palette};
 use crate::error::{Error, Place, Provenance, Unwound, under_context};
-use crate::fact::{Ending, Failure, FailureCode, Reason, WitnessSite, with_witness_site};
+use crate::fact::{Ending, Failure, FailureCode, Reason, WitnessSite, witnessed};
 use crate::process::CancelCause;
 use crate::source::{FileId, SourceDb};
 use std::borrow::Cow;
@@ -109,7 +109,7 @@ impl Error {
 }
 
 struct Diagnosis<'a> {
-    message: Cow<'a, str>,
+    message: String,
     at: Option<&'a Provenance>,
     witness: Option<&'a Place>,
     hints: Vec<Cow<'a, str>>,
@@ -122,7 +122,7 @@ struct Diagnosis<'a> {
 impl Stop {
     fn diagnosis(&self) -> Diagnosis<'_> {
         Diagnosis {
-            message: Cow::Borrowed(self.cause.message()),
+            message: self.cause.message().into(),
             at: self.at.as_ref(),
             witness: None,
             hints: Vec::new(),
@@ -159,7 +159,7 @@ impl<V> Ending<V, Error, Stop> {
             Self::Stopped(stop) => render(&stop.diagnosis(), db, compact_root),
             Self::Panic(text) => render(
                 &Diagnosis {
-                    message: Cow::Owned(format!("run panicked: {text}")),
+                    message: format!("run panicked: {text}"),
                     at: None,
                     witness: None,
                     hints: Vec::new(),
@@ -219,7 +219,7 @@ impl Diagnosis<'_> {
             self.witness,
             db,
         );
-        let intrinsic = with_witness_site(self.message.clone(), witness.as_ref());
+        let intrinsic = witnessed(&self.message, witness.as_ref());
         let message = under_context(self.context, &intrinsic);
         let message = match self.at {
             Some(Provenance {
@@ -447,7 +447,7 @@ mod tests {
             let error = boom(at, Some(used)).with_context("context");
             let fact = error.fact(&shell);
             assert_eq!(fact.witness(), cited.as_ref());
-            assert_eq!((&*fact.describe(), &*fact.record().message), (said, said));
+            assert_eq!((&*fact.to_string(), &*fact.record().message), (said, said));
             assert_eq!(ErrorFact::decode(&fact.clone().encode()).unwrap(), fact);
             assert_eq!(error.describe(), "boom");
             for compact in [None, Some(here)] {

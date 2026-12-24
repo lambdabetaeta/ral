@@ -82,7 +82,7 @@ impl Folder {
     /// cannot list.
     pub fn admit(path: &Path) -> Result<Self, String> {
         let shown = shown(path);
-        let dir = walk_dir(&spelled(path).map_err(|error| error.describe())?).map_err(
+        let dir = walk_dir(&spelled(path).map_err(|error| error.to_string())?).map_err(
             |e| match e.kind() {
                 std::io::ErrorKind::NotFound => {
                     format!(

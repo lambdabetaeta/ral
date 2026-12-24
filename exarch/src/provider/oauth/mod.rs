@@ -1066,7 +1066,7 @@ mod tests {
 
         let shape = refused::<RefreshResponse>(r#"{"access_token":{"secret":"hidden"}}"#);
         assert_eq!(shape.path, [Projection::Field("access_token".into())]);
-        assert!(!shape.describe().contains("hidden"));
+        assert!(!shape.to_string().contains("hidden"));
         let nested = refused::<RawStore>(
             r#"{"accounts":{"a":{"service":"xai-grok","issued":"id","access_token":false}}}"#,
         );

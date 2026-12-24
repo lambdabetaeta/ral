@@ -155,7 +155,7 @@ fn the_redirect_refusal_keeps_its_target_private_and_derives_its_advice() {
             ..
         }
     ));
-    assert!(!failure.describe().contains(r"D:\x"));
+    assert!(!failure.to_string().contains(r"D:\x"));
     let advice = crate::fact::LaunchFailure::Dacl(failure).advice();
     assert!(
         advice
@@ -174,8 +174,8 @@ fn a_volume_mount_refusal_asks_for_a_drive_letter() {
     };
     for t in [r"\\?\Volume{1234}\", r"\??\volume{1234}\"] {
         let failure = e(t).failure().unwrap();
-        assert!(failure.describe().contains("where a volume is mounted"));
-        assert!(!failure.describe().contains("drive letter"));
+        assert!(failure.to_string().contains("where a volume is mounted"));
+        assert!(!failure.to_string().contains("drive letter"));
         assert!(
             failure
                 .advice()

@@ -58,8 +58,7 @@ pub(crate) fn file_to_open(
     let missing = |e: &dyn std::fmt::Display| {
         format!("{product_name} could not find {rel} in your folder ({e}).")
     };
-    let held = walk_dir(&spelled(&folder).map_err(|e| missing(&e.describe()))?)
-        .map_err(|e| missing(&e))?;
+    let held = walk_dir(&spelled(&folder).map_err(|e| missing(&e))?).map_err(|e| missing(&e))?;
     let dir = above
         .iter()
         .try_fold(held, |dir, name| {

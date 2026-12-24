@@ -1,6 +1,7 @@
 //! Host failures and optional advice, projected through [`HostFailure::of`].
 
 use crate::data::datum::Datum;
+use thiserror::Error;
 
 /// A downstream host's typed failure, projectable into [`HostFailure`].
 pub trait HostCause {
@@ -11,7 +12,8 @@ pub trait HostCause {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
+#[error("{host}: {message}")]
 pub struct HostFailure {
     host: String,
     message: String,
@@ -37,10 +39,6 @@ impl HostFailure {
 
     pub fn advice(&self) -> &[String] {
         &self.advice
-    }
-
-    pub(super) fn describe(&self) -> String {
-        format!("{}: {}", self.host, self.message)
     }
 }
 
@@ -76,9 +74,9 @@ mod tests {
             advice: vec!["a hint".into()],
         };
         let reason = Reason::host(&cause);
-        assert_eq!(reason.describe(), "test-host: bad spelling");
+        assert_eq!(reason.to_string(), "test-host: bad spelling");
         assert_eq!(reason.advice(), ["a hint"]);
         let decode = DecodeFailure::new(DecodeCause::host(&cause)).field("entry");
-        assert_eq!(decode.describe(), "field \"entry\": bad spelling");
+        assert_eq!(decode.to_string(), "field \"entry\": bad spelling");
     }
 }

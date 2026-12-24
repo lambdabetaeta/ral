@@ -75,7 +75,7 @@ impl SkillFailure {
                 "could not read skill '{}' from {}: {}",
                 name.escape_debug(),
                 place.describe(),
-                cause.describe()
+                cause
             ),
             Self::Yaml {
                 name,

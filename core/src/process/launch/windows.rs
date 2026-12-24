@@ -5,7 +5,7 @@ use super::{StdioSpec, Unlanded, Unstarted, prepare_io, refused, windows_args};
 use crate::error::Error;
 use crate::fact::{
     BudgetFailure, BudgetSetFailure, LaunchFailure, OsFailure, PrepareCause, PrepareFailure,
-    PrepareInvalid, PrepareStep, PrepareSubject, StandardStream,
+    PrepareInvalid, PrepareStep, StandardStream,
 };
 use crate::process::group::Step;
 use crate::process::outcome::KILL_EXIT_CODE;
@@ -272,10 +272,9 @@ fn budget_error(cause: BudgetSetFailure) -> Error {
     }))
 }
 
-fn invalid(step: PrepareStep, subject: PrepareSubject, cause: PrepareInvalid) -> Error {
+fn invalid(step: PrepareStep, cause: PrepareInvalid) -> Error {
     refused(LaunchFailure::Prepare(PrepareFailure {
         step,
-        subject,
         cause: PrepareCause::Invalid(cause),
     }))
 }
@@ -314,7 +313,7 @@ impl Created {
                     1,
                 );
             }
-            Unstarted::Refused(prepare_io(step, PrepareSubject::Child, &error))
+            Unstarted::Refused(prepare_io(step, &error))
         };
         if unsafe { AssignProcessToJobObject(job, self.process.as_raw_handle()) } == 0 {
             return Err(fail(PrepareStep::AssignJob));
@@ -340,20 +339,10 @@ impl Created {
 }
 
 fn spawn_inner(launch: Launch, step: &Step, suspended: bool) -> Result<Created, Unstarted> {
-    let stdin = ChildStdio::lower(launch.stdin, Stream::Stdin).map_err(|e| {
-        prepare_io(
-            PrepareStep::Stdio,
-            PrepareSubject::Stream(StandardStream::Stdin),
-            &e,
-        )
-    })?;
-    let stdout = ChildStdio::lower(launch.stdout, Stream::Stdout).map_err(|e| {
-        prepare_io(
-            PrepareStep::Stdio,
-            PrepareSubject::Stream(StandardStream::Stdout),
-            &e,
-        )
-    })?;
+    let stdin = ChildStdio::lower(launch.stdin, Stream::Stdin)
+        .map_err(|e| prepare_io(PrepareStep::Stream(StandardStream::Stdin), &e))?;
+    let stdout = ChildStdio::lower(launch.stdout, Stream::Stdout)
+        .map_err(|e| prepare_io(PrepareStep::Stream(StandardStream::Stdout), &e))?;
     let stderr = if launch.stderr_to_stdout {
         drop(launch.stderr);
         // stdout owns this handle until CreateProcessW returns. The
@@ -367,13 +356,8 @@ fn spawn_inner(launch: Launch, step: &Step, suspended: bool) -> Result<Created, 
             _owned_child: None,
         }
     } else {
-        ChildStdio::lower(launch.stderr, Stream::Stderr).map_err(|e| {
-            prepare_io(
-                PrepareStep::Stdio,
-                PrepareSubject::Stream(StandardStream::Stderr),
-                &e,
-            )
-        })?
+        ChildStdio::lower(launch.stderr, Stream::Stderr)
+            .map_err(|e| prepare_io(PrepareStep::Stream(StandardStream::Stderr), &e))?
     };
 
     let mut inherited = vec![stdin.child, stdout.child, stderr.child];
@@ -389,8 +373,7 @@ fn spawn_inner(launch: Launch, step: &Step, suspended: bool) -> Result<Created, 
     .map_err(|e| refused(LaunchFailure::Prepare(e)))?;
     let application = wide_null(&launch.program).map_err(|e| {
         invalid(
-            PrepareStep::Application,
-            PrepareSubject::Program(crate::path::shown(&launch.program)),
+            PrepareStep::Application(crate::path::shown(&launch.program)),
             e,
         )
     })?;
@@ -401,8 +384,7 @@ fn spawn_inner(launch: Launch, step: &Step, suspended: bool) -> Result<Created, 
         .transpose()
         .map_err(|e| {
             invalid(
-                PrepareStep::WorkingDirectory,
-                PrepareSubject::Path(crate::path::shown(
+                PrepareStep::WorkingDirectory(crate::path::shown(
                     launch.cwd.as_ref().expect("cwd validation requires cwd"),
                 )),
                 e,
@@ -413,15 +395,15 @@ fn spawn_inner(launch: Launch, step: &Step, suspended: bool) -> Result<Created, 
     // `launch.token` owns what the value points at and outlives CreateProcessW.
     let security_caps = launch.token.as_deref().map(ContainerToken::capabilities);
     let attr_count: u32 = if security_caps.is_some() { 2 } else { 1 };
-    let mut attrs = AttributeList::new(attr_count)
-        .map_err(|e| prepare_io(PrepareStep::AttributeList, PrepareSubject::Child, &e))?;
+    let mut attrs =
+        AttributeList::new(attr_count).map_err(|e| prepare_io(PrepareStep::AttributeList, &e))?;
     attrs
         .update_handle_list(&inherited)
-        .map_err(|e| prepare_io(PrepareStep::HandleList, PrepareSubject::Child, &e))?;
+        .map_err(|e| prepare_io(PrepareStep::HandleList, &e))?;
     if let Some(value) = security_caps.as_ref() {
-        attrs.update_security_capabilities(value).map_err(|e| {
-            prepare_io(PrepareStep::SecurityCapabilities, PrepareSubject::Child, &e)
-        })?;
+        attrs
+            .update_security_capabilities(value)
+            .map_err(|e| prepare_io(PrepareStep::SecurityCapabilities, &e))?;
     }
 
     let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
@@ -442,7 +424,7 @@ fn spawn_inner(launch: Launch, step: &Step, suspended: bool) -> Result<Created, 
 
     let guard = crate::process::spawn_lock::lock_inheritance();
     let inheritable = InheritableHandles::set(&inherited)
-        .map_err(|e| prepare_io(PrepareStep::HandleInheritance, PrepareSubject::Child, &e))?;
+        .map_err(|e| prepare_io(PrepareStep::HandleInheritance, &e))?;
     #[cfg(test)]
     crate::process::spawn_lock::test_phase::pause();
     let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
@@ -755,13 +737,11 @@ fn environment_block(
     let mut block = Vec::new();
     for (k, v) in env {
         windows_args::ensure_no_nuls(&k.original).map_err(|cause| PrepareFailure {
-            step: PrepareStep::Environment,
-            subject: PrepareSubject::EnvironmentKey(crate::text::quote_native(&k.original)),
+            step: PrepareStep::EnvironmentKey(crate::text::quote_native(&k.original)),
             cause: PrepareCause::Invalid(cause),
         })?;
         windows_args::ensure_no_nuls(&v).map_err(|cause| PrepareFailure {
-            step: PrepareStep::Environment,
-            subject: PrepareSubject::EnvironmentValue(crate::text::quote_native(&k.original)),
+            step: PrepareStep::EnvironmentValue(crate::text::quote_native(&k.original)),
             cause: PrepareCause::Invalid(cause),
         })?;
         block.extend(k.original.encode_wide());

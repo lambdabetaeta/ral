@@ -27,7 +27,7 @@ pub use streams::Streams;
 pub(crate) use state::{Io, IoPatch};
 
 use crate::fact::{IoCause, IoKind, IoLeaf, OsFailure, Unrunnable};
-use std::{fmt, io};
+use std::io;
 
 /// Extract local causes before the standard library's OS classification.
 pub fn failure(error: &io::Error) -> IoCause {
@@ -102,14 +102,6 @@ impl From<&io::Error> for OsFailure {
         }
     }
 }
-
-impl fmt::Display for IoCause {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.describe())
-    }
-}
-
-impl std::error::Error for IoCause {}
 
 impl Unrunnable {
     pub(crate) fn from_io(error: &io::Error) -> Self {

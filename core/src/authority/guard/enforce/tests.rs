@@ -93,13 +93,13 @@ mod exec_words {
         let [outer, only] = ["/x", "/other"].map(|p| exec(vec![dir(tree.path(p))], vec![]));
         let one = refusal(&stack([only.clone()]), "t", &tree.at("/x/t"));
         assert!(
-            !one.describe().contains("some layer's"),
+            !one.to_string().contains("some layer's"),
             "{}",
-            one.describe()
+            one.to_string()
         );
         let two = refusal(&stack([outer, only]), "t", &tree.at("/x/t"));
         let told = "some layer's exec `allow` list does not let it run";
-        assert!(two.describe().contains(told), "{}", two.describe());
+        assert!(two.to_string().contains(told), "{}", two.to_string());
         assert!(two.advice()[0].contains("enclosing grant"));
     }
 
@@ -146,7 +146,7 @@ mod exec_words {
         assert_eq!(check.resource, Resource::Exec);
         assert_eq!(check.fields.keys().collect::<Vec<_>>(), ["deny", "name"]);
         assert_eq!(check.fields["name"], "t");
-        assert!(!denial.describe().contains(&tree.at("/x/t")));
+        assert!(!denial.to_string().contains(&tree.at("/x/t")));
     }
 
     #[test]
@@ -167,9 +167,9 @@ mod exec_words {
                 BTreeMap::from([("name".into(), link.clone())])
             );
             let plain = refusal(&grants, &link, &target);
-            assert_eq!(denial.describe(), plain.describe());
+            assert_eq!(denial.to_string(), plain.to_string());
             assert_eq!(denial.advice(), plain.advice());
-            let said = format!("{} {:?}", denial.describe(), denial.advice());
+            let said = format!("{} {:?}", denial, denial.advice());
             assert!(!said.contains(&tree.at("/elsewhere")), "{said}");
         }
     }
@@ -183,7 +183,7 @@ mod exec_words {
         let grants = stack([fs(FsTable::default()), runs]);
         let denial = refusal(&grants, "t", &tree.at("/x/t"));
         let told = "may run, but it is not readable";
-        assert!(denial.describe().contains(told), "{}", denial.describe());
+        assert!(denial.to_string().contains(told), "{}", denial.to_string());
     }
 
     /// A bundled tool is refused when an fs exclusion covers ral's binary,
@@ -202,7 +202,7 @@ mod exec_words {
             panic!("an fs exclusion over ral's binary refuses a bundled tool");
         };
         for part in [r#""ls" is built into ral"#, "ral's binary"] {
-            assert!(denial.describe().contains(part), "{}", denial.describe());
+            assert!(denial.to_string().contains(part), "{}", denial.to_string());
         }
     }
 }

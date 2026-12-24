@@ -167,7 +167,7 @@ impl Slots {
                         1 => StandardStream::Stdout,
                         _ => StandardStream::Stderr,
                     },
-                    source: source.fd(),
+                    slot: source.fd(),
                     cause: OsFailure::from(&io::Error::last_os_error()),
                 });
             }

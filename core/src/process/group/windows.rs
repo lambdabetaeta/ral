@@ -26,7 +26,7 @@ use windows_sys::Win32::System::SystemServices::JOB_OBJECT_MSG_ACTIVE_PROCESS_ZE
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetExitCodeProcess};
 
 use super::{GroupHandle, Pgid, Step};
-use crate::fact::{PrepareCause, PrepareFailure, PrepareStep, PrepareSubject};
+use crate::fact::{PrepareCause, PrepareFailure, PrepareStep};
 use crate::process::outcome::KILL_EXIT_CODE;
 use crate::sync::LockExt as _;
 
@@ -143,7 +143,6 @@ pub(in crate::process) enum PreparedGroup {
 pub(in crate::process) fn prepare_group(step: &Step) -> Result<PreparedGroup, PrepareFailure> {
     let failure = |step, error: io::Error| PrepareFailure {
         step,
-        subject: PrepareSubject::Child,
         cause: PrepareCause::Io(Box::new(crate::io::failure(&error))),
     };
     match step {

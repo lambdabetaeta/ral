@@ -22,15 +22,25 @@ impl EligibleOn {
     }
 }
 
-/// Why a raw `absolute` payload is refused on every platform.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
+/// Why a raw `absolute` payload is refused on every platform; its words follow the payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, thiserror::Error)]
 pub enum AbsolutePathRefusal {
+    #[error(
+        "is no well-formed UNC or verbatim path; a UNC path needs a server and a share, as in '\\\\server\\share\\x'; a verbatim path is '\\\\?\\C:\\x' or '\\\\?\\UNC\\server\\share\\x'.  A '?' is no server name, '.' and '..' are neither a server nor a share name, and device paths are not accepted"
+    )]
     Malformed,
+    #[error(
+        "opens with two different separators, which Windows reads as a UNC or device path and POSIX does not"
+    )]
     MixedHead,
+    #[error("is an NT object-manager path")]
     NtObject,
+    #[error("names no drive")]
     Driveless,
+    #[error("is drive-relative")]
     DriveRelative,
     /// Relative on both platforms, or a native path absolute only on the other platform.
+    #[error("is not an absolute path")]
     ForeignOrRelative,
 }
 

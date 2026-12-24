@@ -112,7 +112,7 @@ impl Territory {
 /// Walk leniently to protect absent settings trees; lookup failure refuses the grant.
 fn position(path: &Path, product_name: &str) -> Result<RealPath, String> {
     walk_lenient(
-        &spelled(path).map_err(|error| error.describe())?,
+        &spelled(path).map_err(|error| error.to_string())?,
         LeafMode::Follow,
     )
     .map(|trace| trace.real().clone())

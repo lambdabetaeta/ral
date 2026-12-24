@@ -4,7 +4,7 @@ use super::decode::{DecodeCause, DecodeFailure, JsonShape};
 use super::io::IoCause;
 use super::shared::{
     Count, CountRule, Expected, Found, IntOrFloat, JsonSyntaxFailure, Located, Number, NumberFault,
-    Projection, RegexFailure, Utf8Failure, ValueShape, write_path,
+    Projection, RegexFailure, Utf8Failure, ValueShape, counted, quoted, write_path,
 };
 use crate::authority::grant::freeze::{PathBase, Selector, WrittenPath};
 use crate::authority::grant::value::Target;
@@ -16,7 +16,9 @@ use crate::path::{
 use crate::syntax::quote::quote_word;
 use crate::text::{code, indefinite, near_names, plural};
 use crate::ty::{RefusedArg, Side, TAG_PREFIX};
-use strum::{IntoStaticStr, VariantArray};
+use std::fmt;
+use strum::VariantArray;
+use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct InvalidFailure {
@@ -25,50 +27,60 @@ pub struct InvalidFailure {
     pub detail: Located<InvalidCause>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum InvalidCause {
-    Arity {
-        expected: CountRule,
-        got: Count,
-    },
+    #[error("expected {}{}, got {got}", if let CountRule::Exactly(_) = expected { "exactly " } else { "" }, counted(*.expected, "argument"))]
+    Arity { expected: CountRule, got: Count },
+    #[error("{}", out_of_range(*.value, *.minimum, *.maximum))]
     Range {
         value: Number,
         minimum: Number,
         maximum: Number,
     },
-    RangeTooLong {
-        start: i64,
-        end: i64,
-        limit: Count,
-    },
-    HalfOpenRange {
-        start: Count,
-        end: Count,
-    },
+    #[error("{start}..{end} holds {} integers, over the limit of {limit}", .end.abs_diff(*.start))]
+    RangeTooLong { start: i64, end: i64, limit: Count },
+    #[error(
+        "end must be greater than start (the range [start, end) is half-open), got start={start}, end={end}"
+    )]
+    HalfOpenRange { start: Count, end: Count },
+    #[error("{0}")]
     NonData(NotData),
+    #[error("a title is required")]
     TitleRequired,
+    #[error("must not be empty")]
     Empty,
+    #[error("expected one line, got {0} lines")]
     Multiline(Count),
+    #[error("{}", unreadable_number(.text, *.target, *.why))]
     Number {
         text: String,
         target: IntOrFloat,
         why: NumberFault,
     },
+    #[error("{0} is not integral")]
     NonIntegral(Finite),
+    #[error("{0} is outside the integer range")]
     IntegerRange(Finite),
+    #[error("a path must not be empty")]
     EmptyPath,
+    #[error("a failure's status is 1 to 255; 0 is success")]
     ZeroStatus,
     /// Standard error's target, the file standard output already writes.
+    #[error("standard output is already redirected to the file {0:?}")]
     SharedOutput(String),
+    #[error("cannot print Unit")]
     EchoUnit,
-    Argv {
-        found: Found,
-        refused: RefusedArg,
-    },
+    #[error("cannot pass {found} as an argument")]
+    Argv { found: Found, refused: RefusedArg },
+    #[error("{0}")]
     Admission(AdmissionFailure),
+    #[error("{0}")]
     Decode(DecodeCause),
+    #[error("{0}")]
     Path(PathFailure),
+    #[error("{0}")]
     Grant(GrantFailure),
+    #[error("{0}")]
     Codec(CodecFailure),
 }
 
@@ -78,7 +90,8 @@ impl From<DecodeCause> for InvalidCause {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
+#[error("{}", unadmitted(.pointer, .cause))]
 pub struct AdmissionFailure {
     pub pointer: String,
     pub cause: AdmissionCause,
@@ -115,23 +128,38 @@ pub enum HomeClassification {
     Absolute,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, Error)]
 pub enum MissingGrantBase {
+    #[error(
+        "HOME is unset, so `` `home `` and `` `xdg-* `` places in the policy can't be resolved.  Set HOME in the environment, or replace the home-relative places in the policy with `` `absolute `` paths."
+    )]
     Home,
+    #[error(
+        "this session has no scratch directory, so `` `scratch `` places in the policy can't be resolved.  Replace them with `` `absolute `` paths."
+    )]
     Scratch,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, Error)]
 pub enum WorldRelation {
+    #[error("the filesystem root")]
     Root,
+    #[error("the home directory itself")]
     Home,
+    #[error("an ancestor of the home directory")]
     AncestorOfHome,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum RuntimeSigilFailure {
+    #[error("'~' is not expanded in a grant; for a path under the home directory write {}", beneath(PathBase::Home, .0))]
     Tilde(String),
+    #[error("{} is not expanded in a grant; write {}", code(&format!("`xdg:{}", <&str>::from(*.kind))), beneath(PathBase::Xdg(*.kind), .suffix))]
     Xdg { kind: XdgKind, suffix: String },
+    #[error(
+        "unknown xdg token '{}'; the places are {}. Did you mean one of those?",
+        .0, xdg_places()
+    )]
     UnknownXdg(String),
 }
 
@@ -142,48 +170,59 @@ pub enum GitPointerFailure {
     Unreadable(Box<IoCause>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum PathFailure {
+    #[error("{0} is not UTF-8")]
     NotUnicode(String),
+    #[error("{path} cannot be a working directory: it is not an absolute path{}", match .rules { PathRules::Posix => "", PathRules::Windows => " on a drive or a share" })]
     NotWorkingDirectory {
         /// Escaped native spelling, including quotes.
         path: String,
         rules: PathRules,
     },
     /// Escaped native spelling, including quotes.
+    #[error("cannot resolve {0}: the process has no working directory")]
     NoProcessCwd(String),
-    Glob {
-        pattern: String,
-        cause: GlobFailure,
-    },
+    #[error("{}: {cause}", code(&quote_word(.pattern)))]
+    Glob { pattern: String, cause: GlobFailure },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum GlobFailure {
+    #[error("'..' climbs only before the first wildcard")]
     ParentAfterWildcard,
+    #[error("a wildcard never matches a name starting with '.', and {} matches nothing else", code(&quote_word(.0)))]
     HiddenOnly(String),
+    #[error("{} is not a valid pattern: {detail}", code(&quote_word(.component)))]
     Syntax { component: String, detail: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum GrantFailure {
+    #[error("{}", unknown_word(*.vocabulary, .tag, .offered))]
     UnknownVocabulary {
         vocabulary: Vocabulary,
         tag: String,
         offered: Vec<String>,
     },
+    #[error("`` `name `` takes a bare command name, not {}", quote_word(.0))]
     BareNameRequired(String),
+    #[error("{}, so as an exec target it names a binary that cannot exist", directory(.0))]
     ProgramIsDirectory(Target),
+    #[error("'{}' is the filesystem root, and excluding the root excludes every path", .0.payload)]
     RootExclusion(WrittenPath),
+    #[error("ral cannot resolve '{}', which the grant names: {cause}", .path.payload)]
     Unwalkable {
         #[datum("place")]
         path: WrittenPath,
         cause: Box<IoCause>,
     },
+    #[error("{}", git_pointer(.path, .cause))]
     GitPointer {
         path: String,
         cause: GitPointerFailure,
     },
+    #[error("{}", outside_home(*.base, .written, .resolved, .home, .xdg.as_deref(), *.classification))]
     OutsideHome {
         #[datum("anchor")]
         base: PathBase,
@@ -194,40 +233,53 @@ pub enum GrantFailure {
         classification: HomeClassification,
     },
     #[datum("relative-anchor")]
+    #[error("{} resolves to the relative path '{path}'; its base directory must be absolute. Is HOME or TMPDIR relative?", tag(*.base))]
     RelativeBase {
         #[datum("anchor")]
         base: PathBase,
         path: String,
     },
+    #[error("{} {cause}", quote_word(.raw))]
     AbsolutePath {
         raw: String,
         cause: AbsolutePathRefusal,
     },
+    #[error("{}", unfit_subpath(*.base, .raw, *.cause))]
     Subpath {
         #[datum("anchor")]
         base: PathBase,
         raw: String,
         cause: RelativeSubpathRefusal,
     },
+    #[error("{0}")]
     RuntimeSigil(RuntimeSigilFailure),
     #[datum("missing-anchor")]
+    #[error("{0}")]
     MissingBase(MissingGrantBase),
+    #[error("{requested} resolves to {relation}, so {} would run and read all of it.", code(&format!("`dir `{}", .selector.name())))]
     WorldSelector {
         selector: Selector,
         requested: String,
         relation: WorldRelation,
     },
+    #[error(
+        "`` `path `` expands to zero absolute directories; PATH is empty, unset, or contains only relative entries"
+    )]
     EmptyPathSelector,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum Utf8Subject {
+    #[error("input is not valid UTF-8")]
     Input,
+    #[error("captured output is not valid UTF-8 text")]
     CapturedOutput,
+    #[error("'{0}' is not valid UTF-8")]
     Path(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
+#[error("{}", unfit_number(.text, *.cause))]
 pub struct CodecJsonNumberFailure {
     pub text: String,
     pub cause: JsonValueNumberCause,
@@ -239,9 +291,11 @@ pub enum JsonValueNumberCause {
     NonFinite,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum JsonValueFailure {
+    #[error("{0}")]
     Syntax(JsonSyntaxFailure),
+    #[error("{0}")]
     Number(CodecJsonNumberFailure),
 }
 
@@ -252,228 +306,192 @@ pub enum JsonPointerCause {
     Scalar(JsonShape),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, strum::Display)]
 #[strum(serialize_all = "kebab-case")]
 pub enum LiteralOrRegex {
     Literal,
     Regex,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum CodecFailure {
+    #[error("{subject}: {cause}")]
     Utf8 {
         subject: Utf8Subject,
         cause: Utf8Failure,
     },
+    #[error("{0}")]
     Json(JsonValueFailure),
+    #[error("{}", lost(.at, .token, .cause))]
     JsonPointer {
         at: String,
         token: String,
         cause: JsonPointerCause,
     },
+    #[error("input line {line}: {cause}")]
     JsonLine {
         line: Count,
         cause: JsonValueFailure,
     },
+    #[error("duplicate header column {0:?}")]
     CsvDuplicateHeader(String),
+    #[error("the row at index 0 has no keys, and CSV cannot write a row of no columns")]
     CsvNoColumns,
+    #[error(
+        "the row at index {has_row} has the key {key:?}, but the row at index {lacks_row} does not"
+    )]
     CsvKeys {
         has_row: Count,
         lacks_row: Count,
         key: String,
     },
+    #[error(
+        "the cell `{key}` of the row at index {row} is {found}; a CSV cell is text, a number or a boolean"
+    )]
     CsvCell {
         row: Count,
         key: String,
         found: ValueShape,
     },
+    #[error("{0}")]
     CsvRead(CsvReadFailure),
+    #[error("CSV finalization failed: {0}")]
     CsvFinalize(IoCause),
+    #[error("{0}")]
     NotJson(NotData),
+    #[error("unclosed quote or trailing escape")]
     PosixSplit,
+    #[error("cannot quote a string containing NUL for a POSIX shell")]
     PosixQuoteNul,
+    #[error("posix quote unclassified: {0}")]
     PosixQuoteUnclassified(String),
+    #[error("{0}")]
     Regex(RegexFailure),
+    #[error("{kind} pattern {pattern:?} matches {}", plural(.matches.to_u64(), "time"))]
     MatchCount {
         kind: LiteralOrRegex,
         pattern: String,
         matches: Count,
     },
+    #[error("'from' must be non-empty")]
     EmptyReplacementPattern,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
+#[error("byte: {byte}, line: {line}, record: {record}")]
 pub struct CsvPosition {
     pub byte: Count,
     pub line: Count,
     pub record: Count,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum CsvReadFailure {
+    #[error("CSV reading failed: {0}")]
     Io(IoCause),
+    #[error("CSV field {field} is not valid UTF-8 at byte offset {valid_up_to}{}", .position.as_ref().map_or_else(String::new, |at| format!(" ({at})")))]
     Utf8 {
         position: Option<CsvPosition>,
         field: Count,
         valid_up_to: Count,
     },
+    #[error("{}", unequal(.position.as_ref(), *.expected, *.got))]
     UnequalLengths {
         position: Option<CsvPosition>,
         expected: Count,
         got: Count,
     },
+    #[error("CSV reading failed: {0}")]
     Unclassified(String),
 }
 
-impl InvalidFailure {
-    pub(crate) fn describe(&self) -> String {
+impl fmt::Display for InvalidFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { operation, detail } = self;
         if let ([Projection::Index(index)], InvalidCause::Argv { found, .. }) =
-            (self.detail.path.as_slice(), &self.detail.cause)
+            (detail.path.as_slice(), &detail.cause)
         {
-            return format!(
-                "cannot pass {} as argument at index {index} to `{}`",
-                found.describe(),
-                self.operation
+            return write!(
+                f,
+                "cannot pass {found} as argument at index {index} to `{operation}`"
             );
         }
-        let mut context = format!("{}: ", self.operation);
-        let _ = write_path(&self.detail.path, &mut context);
-        context.push_str(&self.intrinsic_description());
-        context
+        write!(f, "{operation}: ")?;
+        write_path(&detail.path, f)?;
+        f.write_str(&self.intrinsic_description())
     }
 }
 
-impl InvalidCause {
-    fn describe(&self) -> String {
-        match self {
-            Self::Arity { expected, got } => {
-                let (rule, count) = match *expected {
-                    CountRule::Exactly(count) => ("exactly", count),
-                    CountRule::AtLeast(count) => ("at least", count),
-                    CountRule::AtMost(count) => ("at most", count),
-                };
-                format!(
-                    "expected {rule} {}, got {got}",
-                    plural(count.to_u64(), "argument")
-                )
-            }
-            Self::Range {
-                value,
-                minimum,
-                maximum,
-            } => match (*minimum, *maximum) {
-                (Number::Int(min), Number::Int(i64::MAX)) if min > i64::MIN => {
-                    format!("must be at least {min}, got {}", number_description(*value))
-                }
-                (Number::Int(i64::MIN), Number::Int(max)) if max < i64::MAX => {
-                    format!("must be at most {max}, got {}", number_description(*value))
-                }
-                _ => format!(
-                    "{} is outside {}..={}",
-                    number_description(*value),
-                    number_description(*minimum),
-                    number_description(*maximum)
-                ),
-            },
-            Self::RangeTooLong { start, end, limit } => format!(
-                "{start}..{end} holds {} integers, over the limit of {limit}",
-                end.abs_diff(*start)
-            ),
-            Self::HalfOpenRange { start, end } => format!(
-                "end must be greater than start (the range [start, end) is half-open), got start={start}, end={end}"
-            ),
-            Self::NonData(value) => value.describe(),
-            Self::TitleRequired => "a title is required".into(),
-            Self::Empty => "must not be empty".into(),
-            Self::Multiline(lines) => format!("expected one line, got {lines} lines"),
-            Self::Number { text, target, why } => {
-                let text = text.escape_debug();
-                match (*target, *why) {
-                    (IntOrFloat::Int, NumberFault::Syntax) => {
-                        format!("'{text}' is not a valid integer")
-                    }
-                    (IntOrFloat::Int, NumberFault::OutOfRange) => {
-                        format!("integer '{text}' is outside the integer range")
-                    }
-                    (IntOrFloat::Float, NumberFault::Syntax) => {
-                        format!("'{text}' is not a valid number")
-                    }
-                    (_, NumberFault::NonFinite) => format!("'{text}' is not a finite number"),
-                    (IntOrFloat::Float, NumberFault::OutOfRange) => {
-                        format!("number '{text}' is outside the Float range")
-                    }
-                }
-            }
-            Self::NonIntegral(number) => format!("{number} is not integral"),
-            Self::IntegerRange(number) => format!("{number} is outside the integer range"),
-            Self::EmptyPath => "a path must not be empty".into(),
-            Self::ZeroStatus => "a failure's status is 1 to 255; 0 is success".to_owned(),
-            Self::SharedOutput(path) => {
-                format!("standard output is already redirected to the file {path:?}")
-            }
-            Self::EchoUnit => "cannot print Unit".into(),
-            Self::Argv { found, .. } => format!("cannot pass {} as an argument", found.describe()),
-            Self::Admission(cause) => cause.describe(),
-            Self::Decode(cause) => cause.describe(),
-            Self::Path(cause) => cause.describe(),
-            Self::Grant(cause) => cause.describe(),
-            Self::Codec(cause) => cause.describe(),
+impl std::error::Error for InvalidFailure {}
+
+fn out_of_range(value: Number, minimum: Number, maximum: Number) -> String {
+    match (minimum, maximum) {
+        (Number::Int(min), Number::Int(i64::MAX)) if min > i64::MIN => {
+            format!("must be at least {min}, got {value}")
+        }
+        (Number::Int(i64::MIN), Number::Int(max)) if max < i64::MAX => {
+            format!("must be at most {max}, got {value}")
+        }
+        _ => format!("{value} is outside {minimum}..={maximum}"),
+    }
+}
+
+fn unreadable_number(text: &str, target: IntOrFloat, why: NumberFault) -> String {
+    let text = text.escape_debug();
+    match (target, why) {
+        (IntOrFloat::Int, NumberFault::Syntax) => format!("'{text}' is not a valid integer"),
+        (IntOrFloat::Int, NumberFault::OutOfRange) => {
+            format!("integer '{text}' is outside the integer range")
+        }
+        (IntOrFloat::Float, NumberFault::Syntax) => format!("'{text}' is not a valid number"),
+        (_, NumberFault::NonFinite) => format!("'{text}' is not a finite number"),
+        (IntOrFloat::Float, NumberFault::OutOfRange) => {
+            format!("number '{text}' is outside the Float range")
         }
     }
 }
 
-impl AdmissionFailure {
-    pub(crate) fn describe(&self) -> String {
-        let place = if self.pointer.is_empty() {
-            "the value".to_owned()
-        } else {
-            format!("the value at `{}`", self.pointer)
-        };
-        match &self.cause {
-            AdmissionCause::Decode(DecodeCause::Shape { expected, found }) => format!(
-                "{place} is {}, but this script uses it as {}",
-                found.describe(),
-                expected.describe()
-            ),
-            AdmissionCause::Decode(DecodeCause::MissingField(name)) => {
-                format!("{place} has no field {name:?}, which this script reads")
-            }
-            AdmissionCause::Decode(DecodeCause::UnknownField { field, offered }) => {
-                let fields = if offered.is_empty() {
-                    "no fields".into()
+fn unadmitted(pointer: &str, cause: &AdmissionCause) -> String {
+    let place = if pointer.is_empty() {
+        "the value".to_owned()
+    } else {
+        format!("the value at `{pointer}`")
+    };
+    match cause {
+        AdmissionCause::Decode(DecodeCause::Shape { expected, found }) => {
+            format!("{place} is {found}, but this script uses it as {expected}")
+        }
+        AdmissionCause::Decode(DecodeCause::MissingField(name)) => {
+            format!("{place} has no field {name:?}, which this script reads")
+        }
+        AdmissionCause::Decode(DecodeCause::UnknownField { field, offered }) => {
+            let fields = if offered.is_empty() {
+                "no fields".into()
+            } else {
+                format!("exactly the fields {}", quoted(offered))
+            };
+            format!(
+                "{place} has a field {field:?}, but this script uses it as a record with {fields}"
+            )
+        }
+        AdmissionCause::Decode(cause) => format!("{place}: {cause}"),
+        AdmissionCause::Shares {
+            other,
+            other_side,
+            side,
+        } => {
+            let at = |pointer: &str| {
+                if pointer.is_empty() {
+                    "the whole value".to_owned()
                 } else {
-                    format!(
-                        "exactly the fields {}",
-                        offered
-                            .iter()
-                            .map(|field| format!("{field:?}"))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )
-                };
-                format!(
-                    "{place} has a field {field:?}, but this script uses it as a record with {fields}"
-                )
-            }
-            AdmissionCause::Decode(cause) => format!("{place}: {}", cause.describe()),
-            AdmissionCause::Shares {
-                other,
-                other_side,
-                side,
-            } => {
-                let at = |pointer: &str| {
-                    if pointer.is_empty() {
-                        "the whole value".to_owned()
-                    } else {
-                        code(pointer)
-                    }
-                };
-                format!(
-                    "{} is {other_side} and {} is {side}, and this script compares them",
-                    at(other),
-                    at(&self.pointer)
-                )
-            }
+                    code(pointer)
+                }
+            };
+            format!(
+                "{} is {other_side} and {} is {side}, and this script compares them",
+                at(other),
+                at(pointer)
+            )
         }
     }
 }
@@ -526,470 +544,190 @@ impl Vocabulary {
     }
 }
 
-impl MissingGrantBase {
-    fn describe(self) -> String {
-        match self {
-            Self::Home => format!(
-                "HOME is unset, so {} and {} places in the policy can't be resolved.  Set HOME in the environment, or replace the home-relative places in the policy with {} paths.",
-                code("`home"),
-                code("`xdg-*"),
-                code("`absolute")
-            ),
-            Self::Scratch => format!(
-                "this session has no scratch directory, so {} places in the policy can't be resolved.  Replace them with {} paths.",
-                code("`scratch"),
-                code("`absolute")
-            ),
+/// `suffix` as a grant writes it under `base`.
+fn beneath(base: PathBase, suffix: &str) -> String {
+    let suffix = relative_suffix(suffix, PathRules::Windows);
+    let rest = if suffix.is_empty() {
+        ".".into()
+    } else {
+        quote_word(suffix)
+    };
+    code(&format!("`{} {rest}", base.tag()))
+}
+
+fn xdg_places() -> String {
+    let places = XdgKind::VARIANTS
+        .iter()
+        .map(|&kind| tag(PathBase::Xdg(kind)));
+    places.collect::<Vec<_>>().join(", ")
+}
+
+fn tag(base: PathBase) -> String {
+    code(&format!("`{}", base.tag()))
+}
+
+fn unknown_word(vocabulary: Vocabulary, tag: &str, offered: &[String]) -> String {
+    let nearest = near_names(tag, offered.iter().map(String::as_str), 1);
+    let suggestion = match nearest[..] {
+        [near] if vocabulary.miss(tag).is_none() => {
+            format!(" (did you mean {}?)", code(&format!("{TAG_PREFIX}{near}")))
+        }
+        _ => String::new(),
+    };
+    let known: Vec<_> = offered
+        .iter()
+        .map(|tag| code(&format!("{TAG_PREFIX}{tag}")))
+        .collect();
+    let noun = indefinite(vocabulary.noun());
+    format!(
+        "{} is not {noun}; {noun} is one of {}{suggestion}",
+        code(&format!("{TAG_PREFIX}{tag}")),
+        known.join(", ")
+    )
+}
+
+/// What a target that is no program is.
+fn directory(target: &Target) -> String {
+    match target {
+        Target::File(path) if path.base == PathBase::Absolute && path.payload == "/" => {
+            "'/' is the filesystem root, a directory".into()
+        }
+        _ => format!("{} is a directory", code(&target.to_string())),
+    }
+}
+
+fn git_pointer(path: &str, cause: &GitPointerFailure) -> String {
+    match cause {
+        GitPointerFailure::Unclaimed(target) => format!(
+            "the .git file at '{path}' points at '{target}', but that directory does not name this working tree back, so `` `gitdir `` will not grant it; a pointer written inside the tree would otherwise choose the grant."
+        ),
+        GitPointerFailure::NoGitdirLine => format!(
+            "the .git entry at '{path}' is a file with no `gitdir:` line, so there is no git directory for `` `gitdir `` to name."
+        ),
+        GitPointerFailure::Unreadable(cause) => format!(
+            "the .git file at '{path}' cannot be read ({cause}), so `` `gitdir `` cannot say which git directory the grant covers."
+        ),
+    }
+}
+
+fn outside_home(
+    base: PathBase,
+    written: &str,
+    resolved: &str,
+    home: &str,
+    xdg: Option<&str>,
+    classification: HomeClassification,
+) -> String {
+    let place = tag(base);
+    let var = match base {
+        PathBase::Xdg(kind) => kind.env_var(),
+        _ => base.tag(),
+    };
+    let clause = match xdg {
+        None => format!(
+            "{var} is unset, so the default base was used. Is HOME ({home:?}) set correctly?"
+        ),
+        Some(value) => format!(
+            "{var}={value:?}: set it to a subpath of an absolute HOME, unset it to use the default base, or replace {place} in the policy with an `` `absolute `` path."
+        ),
+    };
+    let via = if written == resolved {
+        String::new()
+    } else {
+        format!(" (written {written:?})")
+    };
+    match classification {
+        HomeClassification::Absolute => format!(
+            "{place} resolves to {resolved:?}{via}, outside HOME ({home:?}); refusing to widen the grant.  {clause}"
+        ),
+        HomeClassification::Relative => format!(
+            "{place} resolves to {resolved:?}{via}, but HOME ({home:?}) is relative, so containment cannot be established; refusing to widen the grant. Set HOME to an absolute path.  {clause}"
+        ),
+    }
+}
+
+fn unfit_subpath(base: PathBase, raw: &str, cause: RelativeSubpathRefusal) -> String {
+    const DRIVE: &str = "a drive belongs in `` `absolute 'C:\\…' ``";
+    let (this, word) = (tag(base), quote_word(raw));
+    let why = match cause {
+        RelativeSubpathRefusal::Empty => {
+            let itself = code(&format!("`{} .", base.tag()));
+            return format!("{this} needs a path; write {itself} for the base directory itself");
+        }
+        RelativeSubpathRefusal::Drive => format!("; {DRIVE}"),
+        RelativeSubpathRefusal::MixedHead => ", which opens with two different separators".into(),
+        RelativeSubpathRefusal::Rooted => {
+            format!("; for {word} write {}", code(&format!("`absolute {word}")))
+        }
+        RelativeSubpathRefusal::NtObject => {
+            ", an NT object-manager path, which no grant can name".into()
+        }
+        RelativeSubpathRefusal::Driveless => format!(", which names no drive; {DRIVE}"),
+    };
+    format!("{this} takes a relative path, not {word}{why}")
+}
+
+fn unfit_number(text: &str, cause: JsonValueNumberCause) -> String {
+    match cause {
+        JsonValueNumberCause::OutOfI64 => {
+            format!("integer {text} is outside the supported integer range")
+        }
+        JsonValueNumberCause::NonFinite => {
+            format!("number {text} is not representable as a finite Float")
         }
     }
 }
 
-impl WorldRelation {
-    fn describe(self) -> &'static str {
-        match self {
-            Self::Root => "the filesystem root",
-            Self::Home => "the home directory itself",
-            Self::AncestorOfHome => "an ancestor of the home directory",
+/// Why `token` leads nowhere from `at`.
+fn lost(at: &str, token: &str, cause: &JsonPointerCause) -> String {
+    let here = if at.is_empty() {
+        "the document".into()
+    } else {
+        format!("`{at}`")
+    };
+    match cause {
+        JsonPointerCause::MissingMember(keys) => {
+            let keys: Vec<_> = keys.iter().map(|key| format!("`{key}`")).collect();
+            let keys = if keys.is_empty() {
+                "none".into()
+            } else {
+                keys.join(", ")
+            };
+            format!("{here} has no member `{token}`; its keys are {keys}")
+        }
+        JsonPointerCause::NoElement(count) => format!(
+            "{here} has {}, none numbered `{token}`",
+            plural(count.to_u64(), "element")
+        ),
+        JsonPointerCause::Scalar(shape) => {
+            let shape = match shape {
+                JsonShape::Null => "null",
+                JsonShape::Bool => "a boolean",
+                JsonShape::Number => "a number",
+                JsonShape::String => "text",
+                JsonShape::Array => "an array",
+                JsonShape::Object => "an object",
+            };
+            format!("{here} is {shape}, which has nothing at `{token}`")
         }
     }
 }
 
-impl RuntimeSigilFailure {
-    fn describe(&self) -> String {
-        match self {
-            Self::Tilde(suffix) => {
-                let suffix = relative_suffix(suffix, PathRules::Windows);
-                let rest = if suffix.is_empty() {
-                    ".".into()
-                } else {
-                    quote_word(suffix)
-                };
-                format!(
-                    "'~' is not expanded in a grant; for a path under the home directory write {}",
-                    code(&format!("`home {rest}"))
-                )
-            }
-            Self::Xdg { kind, suffix } => {
-                let suffix = relative_suffix(suffix, PathRules::Windows);
-                let rest = if suffix.is_empty() {
-                    ".".into()
-                } else {
-                    quote_word(suffix)
-                };
-                format!(
-                    "{} is not expanded in a grant; write {}",
-                    code(&format!("`xdg:{}", <&str>::from(*kind))),
-                    code(&format!("`{} {rest}", PathBase::Xdg(*kind).tag()))
-                )
-            }
-            Self::UnknownXdg(token) => format!(
-                "unknown xdg token '{token}'; the places are {}. Did you mean one of those?",
-                XdgKind::VARIANTS
-                    .iter()
-                    .map(|&kind| code(&format!("`{}", PathBase::Xdg(kind).tag())))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        }
-    }
-}
-
-impl PathFailure {
-    pub fn describe(&self) -> String {
-        match self {
-            Self::NotUnicode(shown) => format!("{shown} is not UTF-8"),
-            Self::NotWorkingDirectory { path, rules } => format!(
-                "{path} cannot be a working directory: it is not an absolute path{}",
-                match rules {
-                    PathRules::Posix => "",
-                    PathRules::Windows => " on a drive or a share",
-                }
-            ),
-            Self::NoProcessCwd(path) => {
-                format!("cannot resolve {path}: the process has no working directory")
-            }
-            Self::Glob { pattern, cause } => {
-                format!("{}: {}", code(&quote_word(pattern)), cause.describe())
-            }
-        }
-    }
-}
-
-impl GlobFailure {
-    fn describe(&self) -> String {
-        match self {
-            Self::ParentAfterWildcard => "'..' climbs only before the first wildcard".to_owned(),
-            Self::HiddenOnly(component) => format!(
-                "a wildcard never matches a name starting with '.', and {} matches nothing else",
-                code(&quote_word(component))
-            ),
-            Self::Syntax { component, detail } => {
-                format!(
-                    "{} is not a valid pattern: {detail}",
-                    code(&quote_word(component))
-                )
-            }
-        }
-    }
-}
-
-impl GrantFailure {
-    pub(crate) fn describe(&self) -> String {
-        match self {
-            Self::UnknownVocabulary {
-                vocabulary,
-                tag,
-                offered,
-            } => {
-                let known = offered
-                    .iter()
-                    .map(|tag| format!("{TAG_PREFIX}{tag}"))
-                    .collect::<Vec<_>>();
-                let nearest = near_names(
-                    tag,
-                    known.iter().map(|tag| tag.trim_start_matches(TAG_PREFIX)),
-                    1,
-                );
-                let near = known
-                    .iter()
-                    .filter(|tag| nearest.contains(&tag.trim_start_matches(TAG_PREFIX)))
-                    .collect::<Vec<_>>();
-                let suggestion = match near[..] {
-                    [near] if vocabulary.miss(tag).is_none() => {
-                        format!(" (did you mean {}?)", code(near))
-                    }
-                    _ => String::new(),
-                };
-                let noun = indefinite(vocabulary.noun());
-                format!(
-                    "{} is not {noun}; {noun} is one of {}{suggestion}",
-                    code(&format!("{TAG_PREFIX}{tag}")),
-                    known
-                        .iter()
-                        .map(|tag| code(tag))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            }
-            Self::BareNameRequired(name) => format!(
-                "{} takes a bare command name, not {}",
-                code("`name"),
-                quote_word(name)
-            ),
-            Self::ProgramIsDirectory(Target::File(path))
-                if path.base == PathBase::Absolute && path.payload == "/" =>
-            {
-                "'/' is the filesystem root, a directory, so as an exec target it names a binary that cannot exist".into()
-            }
-            Self::ProgramIsDirectory(target) => format!(
-                "{} is a directory, so as an exec target it names a binary that cannot exist",
-                code(&target.to_string())
-            ),
-            Self::RootExclusion(path) => format!(
-                "'{}' is the filesystem root, and excluding the root excludes every path",
-                path.payload
-            ),
-            Self::Unwalkable { path, cause } => format!(
-                "ral cannot resolve '{}', which the grant names: {}",
-                path.payload,
-                cause.describe()
-            ),
-            Self::GitPointer { path, cause } => {
-                let gitdir = code("`gitdir");
-                match cause {
-                    GitPointerFailure::Unclaimed(target) => format!(
-                        "the .git file at '{path}' points at '{target}', but that directory does not name this working tree back, so {gitdir} will not grant it; a pointer written inside the tree would otherwise choose the grant."
-                    ),
-                    GitPointerFailure::NoGitdirLine => format!(
-                        "the .git entry at '{path}' is a file with no `gitdir:` line, so there is no git directory for {gitdir} to name."
-                    ),
-                    GitPointerFailure::Unreadable(cause) => format!(
-                        "the .git file at '{path}' cannot be read ({}), so {gitdir} cannot say which git directory the grant covers.",
-                        cause.describe()
-                    ),
-                }
-            }
-            Self::OutsideHome {
-                base,
-                written,
-                resolved,
-                home,
-                xdg,
-                classification,
-            } => {
-                let base_tag = code(&format!("`{}", base.tag()));
-                let var = match base {
-                    PathBase::Xdg(kind) => kind.env_var(),
-                    _ => base.tag(),
-                };
-                let clause = match xdg {
-                    None => format!(
-                        "{var} is unset, so the default base was used. Is HOME ({home:?}) set correctly?"
-                    ),
-                    Some(value) => format!(
-                        "{var}={value:?}: set it to a subpath of an absolute HOME, unset it to use the default base, or replace {base_tag} in the policy with an {} path.",
-                        code("`absolute")
-                    ),
-                };
-                let via = if written == resolved {
-                    String::new()
-                } else {
-                    format!(" (written {written:?})")
-                };
-                match classification {
-                    HomeClassification::Absolute => format!(
-                        "{base_tag} resolves to {resolved:?}{via}, outside HOME ({home:?}); refusing to widen the grant.  {clause}"
-                    ),
-                    HomeClassification::Relative => format!(
-                        "{base_tag} resolves to {resolved:?}{via}, but HOME ({home:?}) is relative, so containment cannot be established; refusing to widen the grant. Set HOME to an absolute path.  {clause}"
-                    ),
-                }
-            }
-            Self::RelativeBase { base, path } => format!(
-                "{} resolves to the relative path '{path}'; its base directory must be absolute. Is HOME or TMPDIR relative?",
-                code(&format!("`{}", base.tag()))
-            ),
-            Self::AbsolutePath { raw, cause } => {
-                let word = quote_word(raw);
-                match cause {
-                    AbsolutePathRefusal::Malformed => format!(
-                        "{word} is no well-formed UNC or verbatim path; a UNC path needs a server and a share, as in '\\\\server\\share\\x'; a verbatim path is '\\\\?\\C:\\x' or '\\\\?\\UNC\\server\\share\\x'.  A '?' is no server name, '.' and '..' are neither a server nor a share name, and device paths are not accepted"
-                    ),
-                    AbsolutePathRefusal::MixedHead => format!(
-                        "{word} opens with two different separators, which Windows reads as a UNC or device path and POSIX does not"
-                    ),
-                    AbsolutePathRefusal::NtObject => format!("{word} is an NT object-manager path"),
-                    AbsolutePathRefusal::Driveless => format!("{word} names no drive"),
-                    AbsolutePathRefusal::DriveRelative => format!("{word} is drive-relative"),
-                    AbsolutePathRefusal::ForeignOrRelative => {
-                        format!("{word} is not an absolute path")
-                    }
-                }
-            }
-            Self::Subpath { base, raw, cause } => {
-                let tag = base.tag();
-                let this = code(&format!("`{tag}"));
-                let word = quote_word(raw);
-                let drive = code("`absolute 'C:\\…'");
-                match cause {
-                    RelativeSubpathRefusal::Empty => format!(
-                        "{this} needs a path; write {} for the base directory itself",
-                        code(&format!("`{tag} ."))
-                    ),
-                    RelativeSubpathRefusal::Drive => {
-                        format!("{this} takes a relative path, not {word}; a drive belongs in {drive}")
-                    }
-                    RelativeSubpathRefusal::MixedHead => format!(
-                        "{this} takes a relative path, not {word}, which opens with two different separators"
-                    ),
-                    RelativeSubpathRefusal::Rooted => format!(
-                        "{this} takes a relative path, not {word}; for {word} write {}",
-                        code(&format!("`absolute {word}"))
-                    ),
-                    RelativeSubpathRefusal::NtObject => format!(
-                        "{this} takes a relative path, not {word}, an NT object-manager path, which no grant can name"
-                    ),
-                    RelativeSubpathRefusal::Driveless => format!(
-                        "{this} takes a relative path, not {word}, which names no drive; a drive belongs in {drive}"
-                    ),
-                }
-            }
-            Self::RuntimeSigil(value) => value.describe(),
-            Self::MissingBase(value) => value.describe(),
-            Self::WorldSelector {
-                selector,
-                requested,
-                relation,
-            } => format!(
-                "{requested} resolves to {}, so {} would run and read all of it.",
-                relation.describe(),
-                code(&format!("`dir `{selector}", selector = selector.name()))
-            ),
-            Self::EmptyPathSelector => format!(
-                "{} expands to zero absolute directories; PATH is empty, unset, or contains only relative entries",
-                code("`path")
-            ),
-        }
-    }
-}
-
-impl CodecJsonNumberFailure {
-    fn describe(&self) -> String {
-        match self.cause {
-            JsonValueNumberCause::OutOfI64 => format!(
-                "integer {} is outside the supported integer range",
-                self.text
-            ),
-            JsonValueNumberCause::NonFinite => format!(
-                "number {} is not representable as a finite Float",
-                self.text
-            ),
-        }
-    }
-}
-
-impl JsonValueFailure {
-    fn describe(&self) -> String {
-        match self {
-            Self::Syntax(value) => value.describe(),
-            Self::Number(value) => value.describe(),
-        }
-    }
-}
-
-impl NotData {
-    fn describe(self) -> String {
-        if self.nested {
-            format!("expected plain data, but the value contains {}", self.leaf)
-        } else {
-            format!("expected plain data, found {}", self.leaf)
-        }
-    }
-}
-
-impl LiteralOrRegex {
-    fn describe(self) -> &'static str {
-        <&str>::from(self)
-    }
-}
-
-impl CodecFailure {
-    fn describe(&self) -> String {
-        match self {
-            Self::Utf8 { subject, cause } => match subject {
-                Utf8Subject::Input => format!("input is not valid UTF-8: {}", cause.describe()),
-                Utf8Subject::CapturedOutput => format!(
-                    "captured output is not valid UTF-8 text: {}",
-                    cause.describe()
-                ),
-                Utf8Subject::Path(path) => {
-                    format!("'{path}' is not valid UTF-8: {}", cause.describe())
-                }
-            },
-            Self::Json(value) => value.describe(),
-            Self::JsonPointer { at, token, cause } => {
-                let here = if at.is_empty() {
-                    "the document".into()
-                } else {
-                    format!("`{at}`")
-                };
-                match cause {
-                    JsonPointerCause::MissingMember(keys) => format!(
-                        "{here} has no member `{token}`; its keys are {}",
-                        if keys.is_empty() {
-                            "none".into()
-                        } else {
-                            keys.iter()
-                                .map(|key| format!("`{key}`"))
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        }
-                    ),
-                    JsonPointerCause::NoElement(count) => format!(
-                        "{here} has {}, none numbered `{token}`",
-                        plural(count.to_u64(), "element")
-                    ),
-                    JsonPointerCause::Scalar(shape) => format!(
-                        "{here} is {}, which has nothing at `{token}`",
-                        match shape {
-                            JsonShape::Null => "null",
-                            JsonShape::Bool => "a boolean",
-                            JsonShape::Number => "a number",
-                            JsonShape::String => "text",
-                            JsonShape::Array => "an array",
-                            JsonShape::Object => "an object",
-                        }
-                    ),
-                }
-            }
-            Self::JsonLine { line, cause } => format!("input line {line}: {}", cause.describe()),
-            Self::CsvDuplicateHeader(value) => format!("duplicate header column {value:?}"),
-            Self::CsvNoColumns => {
-                "the row at index 0 has no keys, and CSV cannot write a row of no columns"
-                    .to_owned()
-            }
-            Self::CsvKeys {
-                has_row,
-                lacks_row,
-                key,
-            } => format!(
-                "the row at index {has_row} has the key {key:?}, but the row at index {lacks_row} does not"
-            ),
-            Self::CsvCell { row, key, found } => format!(
-                "the cell `{key}` of the row at index {row} is {}; a CSV cell is text, a number or a boolean",
-                found.describe()
-            ),
-            Self::CsvRead(value) => value.describe(),
-            Self::CsvFinalize(value) => format!("CSV finalization failed: {}", value.describe()),
-            Self::NotJson(value) => value.describe(),
-            Self::PosixSplit => "unclosed quote or trailing escape".to_owned(),
-            Self::PosixQuoteNul => {
-                "cannot quote a string containing NUL for a POSIX shell".to_owned()
-            }
-            Self::PosixQuoteUnclassified(value) => {
-                format!("posix quote unclassified: {value}")
-            }
-            Self::Regex(value) => value.describe(),
-            Self::MatchCount {
-                kind,
-                pattern,
-                matches,
-            } => format!(
-                "{} pattern {pattern:?} matches {}",
-                kind.describe(),
-                plural(matches.to_u64(), "time")
-            ),
-            Self::EmptyReplacementPattern => "'from' must be non-empty".to_owned(),
-        }
-    }
-}
-
-impl CsvPosition {
-    fn describe(&self) -> String {
-        format!(
-            "byte: {}, line: {}, record: {}",
-            self.byte, self.line, self.record
-        )
-    }
-}
-
-impl CsvReadFailure {
-    fn describe(&self) -> String {
-        match self {
-            Self::Io(value) => format!("CSV reading failed: {}", value.describe()),
-            Self::Utf8 {
-                position,
-                field,
-                valid_up_to,
-            } => {
-                let position = position.as_ref().map_or_else(String::new, |position| {
-                    format!(" ({})", position.describe())
-                });
-                format!(
-                    "CSV field {field} is not valid UTF-8 at byte offset {valid_up_to}{position}"
-                )
-            }
-            Self::UnequalLengths {
-                position,
-                expected,
-                got,
-            } => {
-                let subject = position.as_ref().map_or_else(
-                    || "a CSV record".into(),
-                    |position| format!("line {}", position.line),
-                );
-                let position = position.as_ref().map_or_else(String::new, |position| {
-                    format!(" (byte {}, record {})", position.byte, position.record)
-                });
-                format!(
-                    "{subject} has {}, but the header has {}{position}",
-                    plural(got.to_u64(), "field"),
-                    plural(expected.to_u64(), "field")
-                )
-            }
-            Self::Unclassified(value) => format!("CSV reading failed: {value}"),
-        }
-    }
+fn unequal(position: Option<&CsvPosition>, expected: Count, got: Count) -> String {
+    let (subject, at) = position.map_or_else(
+        || ("a CSV record".into(), String::new()),
+        |CsvPosition { byte, line, record }| {
+            (
+                format!("line {line}"),
+                format!(" (byte {byte}, record {record})"),
+            )
+        },
+    );
+    format!(
+        "{subject} has {}, but the header has {}{at}",
+        plural(got.to_u64(), "field"),
+        plural(expected.to_u64(), "field")
+    )
 }
 
 fn nonnegative_index_range(minimum: Number, maximum: Number) -> bool {
@@ -1000,13 +738,6 @@ fn nonnegative_index_range(minimum: Number, maximum: Number) -> bool {
 fn opens_a_group(name: &str) -> bool {
     let count = |c| name.matches(c).count();
     count('{') > count('}') || count('[') > count(']')
-}
-
-fn number_description(number: Number) -> String {
-    match number {
-        Number::Int(n) => n.to_string(),
-        Number::Float(n) => n.to_string(),
-    }
 }
 
 impl AdmissionFailure {
@@ -1094,7 +825,7 @@ impl InvalidFailure {
                     expected: Expected::Shape(ValueShape::String),
                     found,
                 }),
-            ) => format!("map key must be a String, got {}", found.describe()),
+            ) => format!("map key must be a String, got {found}"),
             (
                 "spread",
                 _,
@@ -1109,7 +840,7 @@ impl InvalidFailure {
                 } else {
                     "Map"
                 },
-                found.describe()
+                found
             ),
             (
                 "arithmetic",
@@ -1118,10 +849,9 @@ impl InvalidFailure {
                     expected: Expected::AnyOf(shapes),
                     found,
                 }),
-            ) if shapes.as_slice() == [ValueShape::Int, ValueShape::Float] => format!(
-                "expected Int or Float in arithmetic, got {}",
-                found.describe()
-            ),
+            ) if shapes.as_slice() == [ValueShape::Int, ValueShape::Float] => {
+                format!("expected Int or Float in arithmetic, got {found}")
+            }
             (
                 "nth",
                 [Projection::Index(index)],
@@ -1129,10 +859,9 @@ impl InvalidFailure {
                     expected: Expected::Shape(ValueShape::Int),
                     found,
                 }),
-            ) if index.to_u64() == 0 => format!(
-                "list index must be a non-negative Int, got {}",
-                found.describe()
-            ),
+            ) if index.to_u64() == 0 => {
+                format!("list index must be a non-negative Int, got {found}")
+            }
             (
                 "nth",
                 [Projection::Index(index)],
@@ -1142,10 +871,7 @@ impl InvalidFailure {
                     maximum,
                 },
             ) if index.to_u64() == 0 && nonnegative_index_range(*minimum, *maximum) => {
-                format!(
-                    "list index must be a non-negative Int, got {}",
-                    number_description(*value)
-                )
+                format!("list index must be a non-negative Int, got {value}")
             }
             (
                 "round",
@@ -1154,7 +880,7 @@ impl InvalidFailure {
                     expected: Expected::Shape(ValueShape::Int),
                     found,
                 }),
-            ) if index.to_u64() == 1 => format!("places must be an Int, got {}", found.describe()),
+            ) if index.to_u64() == 1 => format!("places must be an Int, got {found}"),
             (
                 "round",
                 [Projection::Index(index)],
@@ -1192,9 +918,9 @@ impl InvalidFailure {
                 ("re-find-match", LiteralOrRegex::Regex, 0) => {
                     format!("no match for pattern {pattern:?}")
                 }
-                _ => self.detail.cause.describe(),
+                _ => self.detail.cause.to_string(),
             },
-            _ => self.detail.cause.describe(),
+            _ => self.detail.cause.to_string(),
         }
     }
 
@@ -1499,7 +1225,7 @@ mod tests {
     use super::*;
 
     fn check(failure: &InvalidFailure, description: &str, advice: &[&str]) {
-        assert_eq!(failure.describe(), description);
+        assert_eq!(failure.to_string(), description);
         assert_eq!(failure.advice(), advice, "{description}");
     }
 
@@ -1543,7 +1269,7 @@ mod tests {
                     ),
                 ),
             ] {
-                assert_eq!(GrantFailure::RuntimeSigil(sigil).describe(), description);
+                assert_eq!(GrantFailure::RuntimeSigil(sigil).to_string(), description);
             }
         }
         for (failure, description) in [
@@ -1556,7 +1282,7 @@ mod tests {
                 "`` `path `` expands to zero absolute directories; PATH is empty, unset, or contains only relative entries",
             ),
         ] {
-            assert_eq!(failure.describe(), description);
+            assert_eq!(failure.to_string(), description);
         }
     }
 
@@ -1601,7 +1327,7 @@ mod tests {
                 "end must be greater than start (the range [start, end) is half-open), got start=5, end=5",
             ),
         ] {
-            assert_eq!(cause.describe(), description);
+            assert_eq!(cause.to_string(), description);
         }
     }
 

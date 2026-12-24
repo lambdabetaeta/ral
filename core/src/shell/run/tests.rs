@@ -62,7 +62,7 @@ fn install_body(
 pub(crate) fn verdict(ending: &End) -> String {
     match ending {
         End::Ok(value) => value.to_string(),
-        End::Err(error) => error.describe().into_owned(),
+        End::Err(error) => error.describe(),
         End::Exited(code) => format!("exit {code}"),
         End::Stopped(stop) => format!("{:?}", stop.cause),
         End::Panic(text) => format!("panic: {text}"),

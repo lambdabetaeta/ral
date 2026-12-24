@@ -26,37 +26,23 @@ impl FailureCode for Stop {
 }
 
 /// Non-catchable exits from a delimited scope.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum Escape {
     /// `exit n`: the host's alone.
+    #[error("exit {0}")]
     Exit(u8),
     /// A stop.
+    #[error("{}", .0.cause.message())]
     Stopped(Stop),
 }
 
-impl std::fmt::Display for Escape {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Exit(code) => write!(f, "exit {code}"),
-            Self::Stopped(Stop { cause, .. }) => f.write_str(cause.message()),
-        }
-    }
-}
-
 /// What `try` decides about: `Error` is catchable; `Escape` propagates.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum Break {
+    #[error("{0}")]
     Error(Error),
+    #[error("{0}")]
     Escape(Escape),
-}
-
-impl std::fmt::Display for Break {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Error(e) => e.fmt(f),
-            Self::Escape(e) => e.fmt(f),
-        }
-    }
 }
 
 impl ExitCode for Break {

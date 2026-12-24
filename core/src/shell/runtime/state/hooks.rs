@@ -200,7 +200,7 @@ impl From<&RegisterError> for Reason {
 
 impl fmt::Display for RegisterError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&Reason::from(self).describe())
+        f.write_str(&Reason::from(self).to_string())
     }
 }
 

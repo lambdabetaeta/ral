@@ -46,7 +46,7 @@ pub(crate) fn serve_warrant(args: &[OsString]) -> u8 {
 
 fn terminal_refusal(failure: &LaunchFailure) -> String {
     use std::fmt::Write as _;
-    let mut message = failure.describe();
+    let mut message = failure.to_string();
     for advice in failure.advice() {
         let _ = write!(message, "\nhint: {advice}");
     }

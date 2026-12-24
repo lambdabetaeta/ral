@@ -43,7 +43,7 @@ fn the_logged_form_keeps_what_the_sentence_drops() {
     let logged = lost.logged();
     assert!(logged.starts_with(&lost.to_string()), "{logged}");
     assert!(
-        logged.contains(refused.describe().as_ref()),
+        logged.contains(&refused.describe()),
         "the engine's own refusal is worth keeping somewhere: {logged}"
     );
     assert!(logged.contains("hint: upgrade the engine"), "{logged}");

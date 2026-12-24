@@ -303,7 +303,7 @@ mod tests {
             Some(Read::Failed(Failure::Exited(STATUS_CONTROL_C_EXIT)))
         );
         assert_eq!(
-            Reason::process("ping", Failure::Exited(STATUS_CONTROL_C_EXIT)).describe(),
+            Reason::process("ping", Failure::Exited(STATUS_CONTROL_C_EXIT)).to_string(),
             "ping: ended by Ctrl-C"
         );
     }

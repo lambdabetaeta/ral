@@ -3,21 +3,17 @@
 use super::decode::{DecodeCause, DecodeFailure};
 use crate::data::datum::{Datum, exact_keys, field, record_map};
 use crate::data::{FOValue, Finite};
+use crate::text::plural;
 use crate::ty::Head;
 use std::fmt;
 use strum::IntoStaticStr;
+use thiserror::Error;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr, strum::Display)]
 #[strum(serialize_all = "kebab-case")]
 pub enum PinnedBinary {
     Ral,
     Bwrap,
-}
-
-impl PinnedBinary {
-    pub(super) fn describe(self) -> &'static str {
-        <&str>::from(self)
-    }
 }
 
 /// A `u64` count encoded as `{high, low}` 32-bit halves.
@@ -71,10 +67,13 @@ impl fmt::Display for Count {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, Error)]
 pub enum CountRule {
+    #[error("exactly {0}")]
     Exactly(Count),
+    #[error("at least {0}")]
     AtLeast(Count),
+    #[error("at most {0}")]
     AtMost(Count),
 }
 
@@ -85,16 +84,6 @@ impl CountRule {
             Self::Exactly(n) => got.to_u64() == n.to_u64(),
             Self::AtLeast(n) => got.to_u64() >= n.to_u64(),
             Self::AtMost(n) => got.to_u64() <= n.to_u64(),
-        }
-    }
-}
-
-impl fmt::Display for CountRule {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Exactly(n) => write!(f, "exactly {n}"),
-            Self::AtLeast(n) => write!(f, "at least {n}"),
-            Self::AtMost(n) => write!(f, "at most {n}"),
         }
     }
 }
@@ -165,9 +154,11 @@ impl<C: fmt::Display> fmt::Display for Located<C> {
 
 impl<C: fmt::Debug + fmt::Display> std::error::Error for Located<C> {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, Error)]
 pub enum Number {
+    #[error("{0}")]
     Int(i64),
+    #[error("{0}")]
     Float(Finite),
 }
 
@@ -177,56 +168,40 @@ pub enum IntOrFloat {
     Float,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, Error)]
 pub enum NumberFault {
+    #[error("invalid numeric syntax")]
     Syntax,
+    #[error("number is out of range")]
     OutOfRange,
+    #[error("number is not finite")]
     NonFinite,
 }
 
-impl NumberFault {
-    #[must_use]
-    pub fn describe(self) -> &'static str {
-        match self {
-            Self::Syntax => "invalid numeric syntax",
-            Self::OutOfRange => "number is out of range",
-            Self::NonFinite => "number is not finite",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, Error)]
 pub enum ValueShape {
+    #[error("()")]
     Unit,
+    #[error("a boolean")]
     Bool,
+    #[error("an integer")]
     Int,
+    #[error("a float")]
     Float,
+    #[error("a string")]
     String,
+    #[error("bytes")]
     Bytes,
+    #[error("a list")]
     List,
+    #[error("a record")]
     Map,
+    #[error("a tag")]
     Variant,
+    #[error("a block")]
     Block,
+    #[error("a handle")]
     Handle,
-}
-
-impl ValueShape {
-    #[must_use]
-    pub(super) fn describe(self) -> &'static str {
-        match self {
-            Self::Unit => "()",
-            Self::Bool => "a boolean",
-            Self::Int => "an integer",
-            Self::Float => "a float",
-            Self::String => "a string",
-            Self::Bytes => "bytes",
-            Self::List => "a list",
-            Self::Map => "a record",
-            Self::Variant => "a tag",
-            Self::Block => "a block",
-            Self::Handle => "a handle",
-        }
-    }
 }
 
 /// The first [`PREVIEW_CHARS`] scalars of a text, and whether more followed.
@@ -287,18 +262,29 @@ impl Datum for TextPreview {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum Found {
+    #[error("()")]
     Unit,
+    #[error("the boolean {0}")]
     Bool(bool),
+    #[error("the integer {0}")]
     Int(i64),
+    #[error("the float {0}")]
     Float(Finite),
+    #[error("the string {:?}{}", .0.preview, if .0.truncated { "…" } else { "" })]
     Text(TextPreview),
+    #[error("bytes")]
     Bytes,
+    #[error("a list")]
     List,
+    #[error("a record")]
     Map,
+    #[error("the tag {0:?}")]
     Variant(String),
+    #[error("a block")]
     Block,
+    #[error("a handle")]
     Handle,
 }
 
@@ -317,187 +303,117 @@ impl Found {
             FOValue::Variant { label, .. } => Self::Variant(label.clone()),
         }
     }
-
-    #[must_use]
-    pub fn describe(&self) -> String {
-        match self {
-            Self::Unit => "()".into(),
-            Self::Bool(b) => format!("the boolean {b}"),
-            Self::Int(n) => format!("the integer {n}"),
-            Self::Float(n) => format!("the float {n}"),
-            Self::Text(p) => format!(
-                "the string {:?}{}",
-                p.preview(),
-                if p.truncated() { "…" } else { "" }
-            ),
-            Self::Bytes => "bytes".into(),
-            Self::List => "a list".into(),
-            Self::Map => "a record".into(),
-            Self::Variant(tag) => format!("the tag {tag:?}"),
-            Self::Block => "a block".into(),
-            Self::Handle => "a handle".into(),
-        }
-    }
 }
 
-fn alternatives(items: &[&str]) -> String {
-    match items {
+fn alternatives(items: &[impl fmt::Display]) -> String {
+    let items: Vec<_> = items.iter().map(ToString::to_string).collect();
+    match &items[..] {
         [] => "no value".into(),
-        [only] => (*only).into(),
+        [only] => only.clone(),
         [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+/// `rule`'s count of `noun`s.
+pub(super) fn counted(rule: CountRule, noun: &str) -> String {
+    match rule {
+        CountRule::Exactly(n) => plural(n.to_u64(), noun),
+        CountRule::AtLeast(n) => format!("at least {}", plural(n.to_u64(), noun)),
+        CountRule::AtMost(n) => format!("at most {}", plural(n.to_u64(), noun)),
+    }
+}
+
+/// The names in double quotes, after commas.
+pub(super) fn quoted(names: &[String]) -> String {
+    let names: Vec<_> = names.iter().map(|name| format!("{name:?}")).collect();
+    names.join(", ")
+}
+
+/// A kebab-case label as words.
+pub(super) fn words(label: impl Into<&'static str>) -> String {
+    label.into().replace('-', " ")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum Expected {
+    #[error("{0}")]
     Shape(ValueShape),
+    #[error("{}", alternatives(.0))]
     AnyOf(Vec<ValueShape>),
+    #[error("a record with {}", if .0.is_empty() { "no fields".into() } else { format!("fields {}", quoted(.0)) })]
     Record(Vec<String>),
+    #[error("one of the tags {}", quoted(.0))]
     Tags(Vec<String>),
+    #[error("one of {}", quoted(.0))]
     StringLiterals(Vec<String>),
-    Kind {
-        heads: Vec<Head>,
-        deep: bool,
-    },
+    #[error(
+        "{}{}", alternatives(.heads),
+        if *.deep { ", with no blocks or handles at any depth" } else { "" }
+    )]
+    Kind { heads: Vec<Head>, deep: bool },
     /// A block where a bare builtin was given.
+    #[error("a block, not the builtin `{0}`; wrap it as `{{ |args| {0} ...$args }}`")]
     BlockNotBuiltin(String),
 }
 
-impl Expected {
-    #[must_use]
-    pub(crate) fn describe(&self) -> String {
-        match self {
-            Self::Shape(shape) => shape.describe().into(),
-            Self::AnyOf(shapes) => alternatives(
-                &shapes
-                    .iter()
-                    .map(|shape| shape.describe())
-                    .collect::<Vec<_>>(),
-            ),
-            Self::Record(fields) if fields.is_empty() => "a record with no fields".into(),
-            Self::Record(fields) => format!(
-                "a record with fields {}",
-                fields
-                    .iter()
-                    .map(|field| format!("{field:?}"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            Self::Tags(tags) => format!(
-                "one of the tags {}",
-                tags.iter()
-                    .map(|tag| format!("{tag:?}"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            Self::StringLiterals(texts) => format!(
-                "one of {}",
-                texts
-                    .iter()
-                    .map(|s| format!("{s:?}"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            Self::Kind { heads, deep } => {
-                let heads =
-                    alternatives(&heads.iter().map(|head| head.describe()).collect::<Vec<_>>());
-                if *deep {
-                    format!("{heads}, with no blocks or handles at any depth")
-                } else {
-                    heads
-                }
-            }
-            Self::BlockNotBuiltin(name) => format!(
-                "a block, not the builtin `{name}`; wrap it as `{{ |args| {name} ...$args }}`"
-            ),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, Error)]
 pub enum EntryNameFailure {
+    #[error("an entry name cannot be empty")]
     Empty,
+    #[error("an entry name cannot be . or ..")]
     Dots,
+    #[error("an entry name cannot contain a path separator")]
     Separator,
+    #[error("an entry name cannot name a Windows stream")]
     Stream,
 }
 
-impl EntryNameFailure {
-    #[must_use]
-    pub(super) fn describe(self) -> &'static str {
-        match self {
-            Self::Empty => "an entry name cannot be empty",
-            Self::Dots => "an entry name cannot be . or ..",
-            Self::Separator => "an entry name cannot contain a path separator",
-            Self::Stream => "an entry name cannot name a Windows stream",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
+#[error("{}", utf8(*.valid_up_to, *.error_len))]
 pub struct Utf8Failure {
     pub valid_up_to: Count,
     pub error_len: Option<Count>,
 }
 
-impl Utf8Failure {
-    #[must_use]
-    pub fn describe(&self) -> String {
-        match self.error_len {
-            Some(n) => format!(
-                "invalid UTF-8 at byte {} ({})",
-                self.valid_up_to,
-                crate::text::plural(n.to_u64(), "invalid byte")
-            ),
-            None => format!("incomplete UTF-8 at byte {}", self.valid_up_to),
-        }
+fn utf8(at: Count, invalid: Option<Count>) -> String {
+    match invalid {
+        Some(n) => format!(
+            "invalid UTF-8 at byte {at} ({})",
+            plural(n.to_u64(), "invalid byte")
+        ),
+        None => format!("incomplete UTF-8 at byte {at}"),
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
+#[error("invalid regex {pattern:?}: {cause}")]
 pub struct RegexFailure {
     pub pattern: String,
     pub cause: RegexCause,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum RegexCause {
+    #[error("regex syntax: {0}")]
     Syntax(String),
+    #[error("compiled regex exceeds {0} bytes")]
     CompiledTooBig(Count),
+    #[error("grep regex compiler: {0}")]
     GrepCompiler(String),
+    #[error("regex compiler: {0}")]
     Unclassified(String),
 }
 
-impl RegexCause {
-    #[must_use]
-    pub fn describe(&self) -> String {
-        match self {
-            Self::Syntax(detail) => format!("regex syntax: {detail}"),
-            Self::CompiledTooBig(limit) => format!("compiled regex exceeds {limit} bytes"),
-            Self::GrepCompiler(detail) => format!("grep regex compiler: {detail}"),
-            Self::Unclassified(detail) => format!("regex compiler: {detail}"),
-        }
-    }
-}
-
-impl RegexFailure {
-    #[must_use]
-    pub(super) fn describe(&self) -> String {
-        format!(
-            "invalid regex {:?}: {}",
-            self.pattern,
-            self.cause.describe()
-        )
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, Error)]
 pub enum JsonCategory {
+    #[error("syntax error")]
     Syntax,
+    #[error("ended unexpectedly")]
     Eof,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
+#[error("JSON {class} at line {line}, column {column}: {detail}")]
 pub struct JsonSyntaxFailure {
     pub class: JsonCategory,
     pub line: Count,
@@ -510,20 +426,6 @@ impl JsonSyntaxFailure {
         let detail = error.to_string();
         let suffix = format!(" at line {} column {}", error.line(), error.column());
         detail.strip_suffix(&suffix).unwrap_or(&detail).into()
-    }
-
-    #[must_use]
-    pub fn describe(&self) -> String {
-        format!(
-            "JSON {} at line {}, column {}: {}",
-            match self.class {
-                JsonCategory::Syntax => "syntax error",
-                JsonCategory::Eof => "ended unexpectedly",
-            },
-            self.line,
-            self.column,
-            self.detail
-        )
     }
 }
 
@@ -546,7 +448,7 @@ mod tests {
             deep: true,
         };
         assert_eq!(
-            kind.describe(),
+            kind.to_string(),
             "a map, a record or a block, with no blocks or handles at any depth"
         );
     }

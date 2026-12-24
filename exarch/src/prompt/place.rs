@@ -68,7 +68,7 @@ fn read(transport: &dyn Transport) -> Result<Facts, String> {
             } else {
                 ""
             };
-            Err(format!("{}{advice}", unread(&why.reason().describe())))
+            Err(format!("{}{advice}", unread(&why.reason().to_string())))
         }
         _ => Err(unread(&rendered)),
     }

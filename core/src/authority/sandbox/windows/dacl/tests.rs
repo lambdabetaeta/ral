@@ -488,7 +488,7 @@ fn dacl_runtime_failures_project_without_rendered_sources_or_redirect_targets() 
     ];
     for error in causes {
         let failure = error.failure().unwrap();
-        assert!(!failure.describe().contains("WITHHELD-TARGET"));
+        assert!(!failure.to_string().contains("WITHHELD-TARGET"));
         let reason = Reason::Launch(Box::new(LaunchFailure::Dacl(failure)));
         let encoded = reason.clone().encode();
         assert!(!format!("{encoded:?}").contains("WITHHELD-TARGET"));
@@ -499,7 +499,7 @@ fn dacl_runtime_failures_project_without_rendered_sources_or_redirect_targets() 
         );
         let decoded = Reason::decode(&encoded).unwrap();
         assert_eq!(decoded, reason);
-        assert_eq!(decoded.describe(), reason.describe());
+        assert_eq!(decoded.to_string(), reason.to_string());
         assert_eq!(decoded.advice(), reason.advice());
     }
     let own = DaclError::from(OwnError::Linked(PathBuf::from("stamps.json")));

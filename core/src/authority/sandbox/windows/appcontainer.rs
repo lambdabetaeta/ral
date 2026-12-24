@@ -14,7 +14,7 @@
 //! still reach Direct3D.
 //! Launches retain `ALL APPLICATION PACKAGES` access and Win32k syscalls.
 
-use crate::fact::{PrepareCause, PrepareFailure, PrepareInvalid, PrepareStep, PrepareSubject};
+use crate::fact::{PrepareCause, PrepareFailure, PrepareInvalid, PrepareStep};
 use crate::process::launch::ContainerToken;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -71,7 +71,7 @@ impl From<io::Error> for AppContainerError {
 }
 impl std::fmt::Display for AppContainerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.cause().describe())
+        self.cause().fmt(f)
     }
 }
 impl std::error::Error for AppContainerError {}
@@ -165,8 +165,7 @@ impl AppContainerProfile {
 
         if hr < 0 {
             return Err(PrepareFailure {
-                step: PrepareStep::AppContainerProfileCreate,
-                subject: PrepareSubject::Capability(name.to_owned()),
+                step: PrepareStep::AppContainerProfileCreate(name.to_owned()),
                 cause: if hr == hresult_from_win32(ERROR_ALREADY_EXISTS) {
                     PrepareCause::Invalid(PrepareInvalid::ProfileExists)
                 } else {

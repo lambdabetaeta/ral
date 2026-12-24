@@ -8,7 +8,7 @@ use crate::authority::sandbox::reexec::Pinned;
 use crate::authority::sandbox::warrant::FdPlan;
 use crate::fact::{
     BwrapProbeFailure, LaunchFailure, NativeStatus, OsFailure, ParcelRole, PrepareCause,
-    PrepareFailure, PrepareStep, PrepareSubject,
+    PrepareFailure, PrepareStep,
 };
 use crate::path::RealPath;
 use crate::site::{Silent, site};
@@ -155,7 +155,6 @@ fn bwrap_builds(
 fn probe_preparation(error: &std::io::Error) -> BwrapProbeFailure {
     BwrapProbeFailure::Prepare(PrepareFailure {
         step: PrepareStep::ReadinessMark,
-        subject: PrepareSubject::Child,
         cause: PrepareCause::Io(Box::new(crate::io::failure(error))),
     })
 }
@@ -184,7 +183,6 @@ mod tests {
             &failure,
             BwrapProbeFailure::Prepare(PrepareFailure {
                 step: PrepareStep::ReadinessMark,
-                subject: PrepareSubject::Child,
                 ..
             })
         ));

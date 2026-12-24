@@ -3,29 +3,26 @@
 use crate::fact::{IoCause, Utf8Failure};
 use std::fmt;
 use std::io::Read;
+use thiserror::Error;
 
 /// The most a draft may hold, written out or read back.
 pub const MAX_DRAFT_BYTES: usize = 16 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::Display)]
+#[strum(serialize_all = "UPPERCASE")]
 pub enum EditorVariable {
     Visual,
     Editor,
 }
 
-impl fmt::Display for EditorVariable {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Visual => "VISUAL",
-            Self::Editor => "EDITOR",
-        })
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What is wrong with the command; its words follow the variable's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum EditorCommandCause {
+    #[error("contains a NUL byte")]
     Nul,
+    #[error("has an unmatched quote or a trailing backslash")]
     Unbalanced,
+    #[error("names no program")]
     NoProgram,
 }
 
@@ -38,14 +35,7 @@ pub struct EditorCommandFailure {
 
 impl EditorCommandFailure {
     pub fn describe(&self) -> String {
-        let variable = self.variable;
-        match self.cause {
-            EditorCommandCause::Nul => format!("{variable} contains a NUL byte"),
-            EditorCommandCause::Unbalanced => {
-                format!("{variable} has an unmatched quote or a trailing backslash")
-            }
-            EditorCommandCause::NoProgram => format!("{variable} names no program"),
-        }
+        format!("{} {}", self.variable, self.cause)
     }
 
     pub fn advice(&self) -> Vec<String> {
@@ -72,40 +62,24 @@ impl fmt::Display for EditorCommandFailure {
 impl std::error::Error for EditorCommandFailure {}
 
 /// Why a draft cannot cross the external editor's file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum DraftFailure {
     /// Over the draft byte limit: refused whole, never truncated.
-    TooLarge {
-        limit: usize,
-    },
+    #[error("the draft exceeds the {} limit", size(*.limit))]
+    TooLarge { limit: usize },
+    #[error("{0}")]
     Read(IoCause),
+    #[error("the draft is not valid UTF-8: {0}")]
     Utf8(Utf8Failure),
 }
 
-impl DraftFailure {
-    pub fn describe(&self) -> String {
-        match self {
-            Self::TooLarge { limit } => {
-                let limit = if *limit > 0 && limit.is_multiple_of(1 << 20) {
-                    format!("{} MiB", limit >> 20)
-                } else {
-                    format!("{limit} bytes")
-                };
-                format!("the draft exceeds the {limit} limit")
-            }
-            Self::Read(cause) => cause.describe(),
-            Self::Utf8(cause) => format!("the draft is not valid UTF-8: {}", cause.describe()),
-        }
+fn size(bytes: usize) -> String {
+    if bytes > 0 && bytes.is_multiple_of(1 << 20) {
+        format!("{} MiB", bytes >> 20)
+    } else {
+        format!("{bytes} bytes")
     }
 }
-
-impl fmt::Display for DraftFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.describe())
-    }
-}
-
-impl std::error::Error for DraftFailure {}
 
 /// A program and its arguments, none of them containing NUL.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -354,7 +354,7 @@ mod tests {
     }
 
     fn said<T>(refused: Settled<T>) -> String {
-        reason(refused).describe().into()
+        reason(refused).to_string()
     }
 
     fn draft_failure(operation: DraftOperation, cause: DraftFailure) -> Reason {

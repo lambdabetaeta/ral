@@ -126,7 +126,7 @@ impl EngineCause {
     fn describe(&self) -> String {
         match self {
             Self::Location(value) => value.describe(),
-            Self::Connection(value) => value.describe(),
+            Self::Connection(value) => value.to_string(),
         }
     }
 }
@@ -159,11 +159,10 @@ impl LocationError {
     pub fn describe(&self) -> String {
         match self {
             Self::Dial(value) => value.describe(),
-            Self::Prologue(cause) => format!(
-                "could not read the guest engine's serial prologue: {}",
-                cause.describe()
-            ),
-            Self::InitIo(cause) => format!("guest init connection failed: {}", cause.describe()),
+            Self::Prologue(cause) => {
+                format!("could not read the guest engine's serial prologue: {cause}")
+            }
+            Self::InitIo(cause) => format!("guest init connection failed: {cause}"),
             Self::InitProtocol(detail) => format!("guest init wire protocol error: {detail}"),
             Self::NotReaped(refusal) => refusal.describe(),
             Self::WorkersSurvived(count) => format!(
@@ -171,7 +170,7 @@ impl LocationError {
                 ral_core::text::plural(count.get(), "worker thread")
             ),
             Self::Wait(cause) => {
-                format!("could not reap the engine process: {}", cause.describe())
+                format!("could not reap the engine process: {cause}")
             }
             Self::Place { name, cause } => format!("the place '{name}' {}", cause.describe()),
         }
@@ -190,8 +189,7 @@ impl PlaceFailure {
     fn describe(&self) -> String {
         match self {
             Self::Unstarted(cause) => format!(
-                "could not be reached: the program that its `run` names did not start: {}",
-                cause.describe()
+                "could not be reached: the program that its `run` names did not start: {cause}"
             ),
             Self::Ended { said } if said.is_empty() => {
                 "could not be reached: its `run` ended without a word".into()
@@ -201,7 +199,7 @@ impl PlaceFailure {
                 "did not answer within {}",
                 ral_core::text::precise_seconds(*patience)
             ),
-            Self::Io(cause) => format!("lost its connection: {}", cause.describe()),
+            Self::Io(cause) => format!("lost its connection: {cause}"),
             Self::Version { here, there } => format!(
                 "has another exarch: its engine protocol is {there} and this one's is {here}. \
                  Install the same version of exarch at both ends"
@@ -257,7 +255,7 @@ impl EngineFactoryFailure {
                 "{} refused the guest connection: {domain} error {code}: {detail}",
                 backend.describe()
             ),
-            Self::Io(value) => value.describe(),
+            Self::Io(value) => value.to_string(),
         }
     }
 }

@@ -24,7 +24,8 @@ const SILENT: u32 = 2;
 /// A frame that cannot be too large.
 pub(in crate::carrier) fn small(frame: Frame) -> Encoded {
     let kind = frame.kind();
-    encode(frame).unwrap_or_else(|e| unreachable!("a {} frame: {}", kind.describe(), e.describe()))
+    encode(frame)
+        .unwrap_or_else(|e| unreachable!("a {} frame: {}", kind.to_string(), e.to_string()))
 }
 
 type SilenceWatch = Box<dyn Fn(bool) + Send + Sync>;

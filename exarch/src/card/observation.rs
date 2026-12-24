@@ -155,7 +155,7 @@ fn capability_spans(check: &Check) -> Vec<Span> {
     let (decision, fields) = (check.decision(), &check.fields);
     let mut spans = vec![
         Span::new(Role::Muted, "check "),
-        Span::new(Role::Path, <&str>::from(check.resource)),
+        Span::new(Role::Path, check.resource.to_string()),
         Span::plain(" "),
         Span::new(
             if decision == Decision::Denied {
@@ -163,7 +163,7 @@ fn capability_spans(check: &Check) -> Vec<Span> {
             } else {
                 Role::Ok
             },
-            <&str>::from(decision),
+            decision.to_string(),
         ),
     ];
     if !fields.is_empty() {

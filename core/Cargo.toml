@@ -69,6 +69,7 @@ serde_stacker = { workspace = true }
 stacker.workspace = true
 strsim = "0.11"
 strum         = { version = "0.28", features = ["derive"] }
+thiserror     = "2"
 ryu           = "1"
 csv           = { workspace = true }
 postcard      = { version = "1", features = ["alloc"] }

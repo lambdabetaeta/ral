@@ -305,9 +305,7 @@ mod tests {
         let load = |shell: &mut Shell, name: &str| {
             let path = root.join(name);
             match load_capabilities_from_path(&Mooring::adrift(), shell, &path, &resolver()) {
-                Err(LoadError::Run(crate::shell::runtime::Break::Error(e))) => {
-                    e.describe().into_owned()
-                }
+                Err(LoadError::Run(crate::shell::runtime::Break::Error(e))) => e.describe(),
                 other => panic!("{name} must not load, got {other:?}"),
             }
         };

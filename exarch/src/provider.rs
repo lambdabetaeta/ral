@@ -117,7 +117,7 @@ async fn json_body<T: DeserializeOwned>(
         .await
         .map_err(|e| unreadable(error::worded_struck(&e, secrets).message))?;
     // Not serde_json's words: they can quote a token.
-    json::from_slice(&bytes).map_err(|e| unreadable(redacted(&e.describe(), secrets)))
+    json::from_slice(&bytes).map_err(|e| unreadable(redacted(&e.to_string(), secrets)))
 }
 
 /// Every file on this computer holding one of our own credentials, as

@@ -430,7 +430,7 @@ fn unavailable(refused: Result<ProgramLaunch, Unstarted>) -> String {
                     .contains("Remove that access from it, or drop the exclusion.")
             );
             assert!(why.hints().is_empty(), "intrinsic advice is not stored");
-            why.describe().into_owned()
+            why.describe()
         }
         Err(other) => panic!("expected an unavailable confinement, got {other:?}"),
         Ok(_) => panic!("expected a refusal, and confine let the launch through"),

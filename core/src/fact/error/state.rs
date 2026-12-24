@@ -2,11 +2,15 @@
 
 use super::shared::{Count, ValueShape};
 use crate::data::datum::Datum;
+use crate::text::plural;
 use std::fmt;
+use thiserror::Error;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, Error)]
 pub enum AmbientSetting {
+    #[error("HOME is not set: `~` and `home` need a home directory")]
     Home,
+    #[error("`user` needs USER (or USERNAME on Windows), and neither is set")]
     User,
 }
 
@@ -29,44 +33,70 @@ pub enum HookName {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum HookSignature {
+    #[error("block")]
     Block,
+    #[error("{0} hook")]
     Hook(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum HookRegistrationFailure {
-    NotFunction {
-        name: HookName,
-        actual: ValueShape,
-    },
+    #[error("hook {} must be a function, got {actual}", name.quoted())]
+    NotFunction { name: HookName, actual: ValueShape },
+    #[error(
+        "cannot register {} as a {signature}: expected {}, got {actual}",
+        name.quoted(), plural(.expected.to_u64(), "parameter")
+    )]
     Arity {
         name: HookName,
         expected: Count,
         actual: Count,
         signature: HookSignature,
     },
+    #[error("hook {} is already registered", .0.quoted())]
     AlreadyRegistered(HookName),
+    #[error(
+        "hooks and plugins belong to the session, but this shell runs beside it (an aside hook, a spawned worker, a pipeline stage)"
+    )]
     NoSession,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum StateFailure {
+    #[error(
+        "{0}: already claimed: a worker's result can be claimed once, by \
+                 `await`, `race`, `cancel` or its `gather`"
+    )]
     WorkerClaimed(String),
+    #[error("{0}: cannot wait on an empty set of workers")]
     EmptyWait(String),
+    #[error("{}", capped(.0.to_u64()))]
     WorkerCap(Count),
+    #[error("the gather scope is closed")]
     GatherClosed,
+    #[error("{0}")]
     MissingAmbient(AmbientSetting),
+    #[error("{}", too_deep(*.kind, .limit.to_u64()))]
     Depth { kind: DepthKind, limit: Count },
+    #[error("capture exceeded {} and nothing was kept: a prefix is not what the command wrote", plural(.0.to_u64(), "byte"))]
     CaptureLimit(Count),
+    #[error("{0}: no byte input; standard input is a terminal")]
     NoByteInput(String),
+    #[error("the terminal reached end of input")]
     TerminalEof,
+    #[error("this run may not use the terminal")]
     TerminalDenied,
+    #[error("hook {} is not installed", .0.quoted())]
     MissingHook(HookName),
+    #[error("{0}")]
     HookRegistration(HookRegistrationFailure),
+    #[error("handler {0:?} is already installed")]
     HandlerConflict(String),
+    #[error("this host answers no enquiries")]
     NoEnquiryHandler,
+    #[error("this host provides no child engines")]
     NoChildEngines,
 }
 
@@ -83,18 +113,19 @@ impl HookName {
         }
     }
 
+    /// The hook, and the plugin it comes from, each in quotes.
+    fn quoted(&self) -> String {
+        match self {
+            Self::Session(hook) => format!("{hook:?}"),
+            Self::Plugin { plugin, hook, .. } => format!("{hook:?} from plugin {plugin:?}"),
+        }
+    }
+
     /// How a fault in this hook's run is attributed.
     pub fn fault_label(&self) -> String {
         match self {
             Self::Session(hook) => hook.clone(),
             Self::Plugin { plugin, hook, .. } => format!("plugin '{plugin}' hook '{hook}'"),
-        }
-    }
-
-    fn describe(&self) -> String {
-        match self {
-            Self::Session(value) => format!("{value:?}"),
-            Self::Plugin { plugin, hook, .. } => format!("{hook:?} from plugin {plugin:?}"),
         }
     }
 }
@@ -108,95 +139,22 @@ impl fmt::Display for HookName {
     }
 }
 
-impl HookSignature {
-    fn describe(&self) -> String {
-        match self {
-            Self::Block => "block".to_owned(),
-            Self::Hook(value) => format!("{value} hook"),
-        }
+fn capped(limit: u64) -> String {
+    match limit {
+        0 => "this run may start no worker".into(),
+        1 => "1 worker is still executing or stopping".into(),
+        n => format!("{n} workers are still executing or stopping"),
     }
 }
 
-impl HookRegistrationFailure {
-    fn describe(&self) -> String {
-        match self {
-            Self::NotFunction { name, actual } => format!(
-                "hook {} must be a function, got {}",
-                name.describe(),
-                actual.describe()
-            ),
-            Self::Arity {
-                name,
-                expected,
-                actual,
-                signature,
-            } => format!(
-                "cannot register {} as a {}: expected {} parameter{}, got {}",
-                name.describe(),
-                signature.describe(),
-                expected,
-                if expected.to_u64() == 1 { "" } else { "s" },
-                actual
-            ),
-            Self::AlreadyRegistered(value) => format!("hook {} is already registered", value.describe()),
-            Self::NoSession => "hooks and plugins belong to the session, but this shell runs beside it (an aside hook, a spawned worker, a pipeline stage)".to_owned(),
-        }
+fn too_deep(kind: DepthKind, limit: u64) -> String {
+    match kind {
+        DepthKind::EvalStack => format!("recursion limit exceeded ({})", plural(limit, "frame")),
+        DepthKind::NativeReentry => format!("native re-entry depth exceeded ({limit})"),
     }
 }
 
 impl StateFailure {
-    pub(super) fn describe(&self) -> String {
-        match self {
-            Self::WorkerClaimed(operation) => format!(
-                "{operation}: already claimed: a worker's result can be claimed once, by \
-                 `await`, `race`, `cancel` or its `gather`"
-            ),
-            Self::EmptyWait(operation) => {
-                format!("{operation}: cannot wait on an empty set of workers")
-            }
-            Self::WorkerCap(limit) if limit.to_u64() == 0 => "this run may start no worker".into(),
-            Self::WorkerCap(limit) => {
-                format!(
-                    "{} {} still executing or stopping",
-                    crate::text::plural(limit.to_u64(), "worker"),
-                    if limit.to_u64() == 1 { "is" } else { "are" }
-                )
-            }
-            Self::GatherClosed => "the gather scope is closed".into(),
-            Self::MissingAmbient(AmbientSetting::Home) => {
-                "HOME is not set: `~` and `home` need a home directory".into()
-            }
-            Self::MissingAmbient(AmbientSetting::User) => {
-                "`user` needs USER (or USERNAME on Windows), and neither is set".into()
-            }
-            Self::Depth {
-                kind: DepthKind::EvalStack,
-                limit,
-            } => format!(
-                "recursion limit exceeded ({})",
-                crate::text::plural(limit.to_u64(), "frame")
-            ),
-            Self::Depth {
-                kind: DepthKind::NativeReentry,
-                limit,
-            } => format!("native re-entry depth exceeded ({limit})"),
-            Self::CaptureLimit(bytes) => format!(
-                "capture exceeded {} and nothing was kept: a prefix is not what the command wrote",
-                crate::text::plural(bytes.to_u64(), "byte")
-            ),
-            Self::NoByteInput(operation) => {
-                format!("{operation}: no byte input; standard input is a terminal")
-            }
-            Self::TerminalEof => "the terminal reached end of input".into(),
-            Self::TerminalDenied => "this run may not use the terminal".into(),
-            Self::MissingHook(hook) => format!("hook {} is not installed", hook.describe()),
-            Self::HookRegistration(cause) => cause.describe(),
-            Self::HandlerConflict(name) => format!("handler {name:?} is already installed"),
-            Self::NoEnquiryHandler => "this host answers no enquiries".into(),
-            Self::NoChildEngines => "this host provides no child engines".into(),
-        }
-    }
-
     pub(super) fn advice(&self) -> Vec<String> {
         match self {
             Self::NoEnquiryHandler => vec!["host enquiries need an enquiry handler in the foreground; call this outside `spawn` and pipelines".into()],
@@ -223,7 +181,7 @@ mod tests {
     use super::*;
 
     fn check(failure: &StateFailure, description: &str, advice: &[&str]) {
-        assert_eq!(failure.describe(), description);
+        assert_eq!(failure.to_string(), description);
         assert_eq!(failure.advice(), advice);
     }
 

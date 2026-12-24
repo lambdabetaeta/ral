@@ -5617,6 +5617,7 @@ dependencies = [
  "strsim",
  "strum",
  "tempfile",
+ "thiserror 2.0.21",
  "triomphe",
  "uu_base64",
  "uu_basename",

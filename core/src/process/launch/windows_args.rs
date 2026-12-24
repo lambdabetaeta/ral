@@ -5,10 +5,9 @@ pub(super) fn make_command_line(
     program: &OsStr,
     args: &[std::ffi::OsString],
 ) -> Result<Vec<u16>, crate::fact::PrepareFailure> {
-    use crate::fact::{PrepareCause, PrepareFailure, PrepareStep, PrepareSubject};
+    use crate::fact::{PrepareCause, PrepareFailure, PrepareStep};
     ensure_no_nuls(program).map_err(|cause| PrepareFailure {
-        step: PrepareStep::Argv,
-        subject: PrepareSubject::Argument(0usize.into()),
+        step: PrepareStep::Argument(0usize.into()),
         cause: PrepareCause::Invalid(cause),
     })?;
     let mut cmd = Vec::new();
@@ -18,8 +17,7 @@ pub(super) fn make_command_line(
     for (index, arg) in args.iter().enumerate() {
         cmd.push(u16::from(b' '));
         append_arg(&mut cmd, arg).map_err(|cause| PrepareFailure {
-            step: PrepareStep::Argv,
-            subject: PrepareSubject::Argument((index + 1).into()),
+            step: PrepareStep::Argument((index + 1).into()),
             cause: PrepareCause::Invalid(cause),
         })?;
     }

@@ -4,9 +4,7 @@
 use crate::data::datum::Datum;
 use crate::environ::ChildEnv;
 use crate::error::Error;
-use crate::fact::{
-    LaunchFailure, PrepareCause, PrepareFailure, PrepareStep, PrepareSubject, Reason,
-};
+use crate::fact::{LaunchFailure, PrepareCause, PrepareFailure, PrepareStep, Reason};
 #[cfg(unix)]
 use crate::fact::{LauncherFailure, LauncherRole, OsFailure};
 use crate::process::{GroupHandle, LeaderGroup};
@@ -124,15 +122,9 @@ impl ChildSetup {
             #[cfg(seccomp)]
             guest_jail,
         } = self;
-        let merge = evidence.check(setup::Context::Prepare(
-            PrepareStep::MergeStderr,
-            PrepareSubject::Stream(crate::fact::StandardStream::Stderr),
-        ));
+        let merge = evidence.check(setup::Context::Prepare(PrepareStep::MergeStderr));
         #[cfg(target_os = "linux")]
-        let capture = evidence.check(setup::Context::Prepare(
-            PrepareStep::CapturePayloadStreams,
-            PrepareSubject::Child,
-        ));
+        let capture = evidence.check(setup::Context::Prepare(PrepareStep::CapturePayloadStreams));
         let session = crate::process::ChildLimits::checks(evidence);
         let grant = crate::process::limits::GrantLimits::checks(evidence);
         #[cfg(seccomp)]
@@ -262,16 +254,8 @@ impl Launch {
         self.current_dir(env.cwd());
         for (key, value) in env.set() {
             let name = || crate::text::quote_native(key);
-            nul_free(
-                key,
-                PrepareStep::Environment,
-                PrepareSubject::EnvironmentKey(name()),
-            )?;
-            nul_free(
-                value,
-                PrepareStep::Environment,
-                PrepareSubject::EnvironmentValue(name()),
-            )?;
+            nul_free(key, PrepareStep::EnvironmentKey(name()))?;
+            nul_free(value, PrepareStep::EnvironmentValue(name()))?;
             self.env(key, value);
         }
         for key in env.unset() {
@@ -453,7 +437,7 @@ impl Launch {
         let forked = scope.poll().map_err(Unstarted::from).and_then(|()| {
             let mut evidence = evidence
                 .map_or_else(setup::Evidence::new, Ok)
-                .map_err(|e| prepare_io(PrepareStep::ReadinessMark, PrepareSubject::Child, &e))?;
+                .map_err(|e| prepare_io(PrepareStep::ReadinessMark, &e))?;
             setup.install(&mut cmd, &mut evidence);
             fork(cmd, launcher.as_ref(), evidence, |cmd, evidence| {
                 crate::process::group::spawn_with_evidence(cmd, step, evidence)
@@ -510,7 +494,7 @@ impl Launch {
         );
         let mut evidence = evidence
             .map_or_else(setup::Evidence::new, Ok)
-            .map_err(|e| prepare_io(PrepareStep::DetachedHandshake, PrepareSubject::Child, &e))?;
+            .map_err(|e| prepare_io(PrepareStep::DetachedHandshake, &e))?;
         setup.install(&mut cmd, &mut evidence);
         let survivor = fork(
             cmd,
@@ -625,15 +609,10 @@ fn vanished(launcher: LauncherRole, stderr: Option<String>) -> Error {
 }
 
 /// Refuse `text` if it holds a NUL: no process byte string can.
-pub(crate) fn nul_free(
-    text: &OsStr,
-    step: PrepareStep,
-    subject: PrepareSubject,
-) -> Result<(), Error> {
+pub(crate) fn nul_free(text: &OsStr, step: PrepareStep) -> Result<(), Error> {
     if text.as_encoded_bytes().contains(&0) {
         Err(refused(LaunchFailure::Prepare(PrepareFailure {
             step,
-            subject,
             cause: PrepareCause::Invalid(crate::fact::PrepareInvalid::Nul),
         })))
     } else {
@@ -645,14 +624,9 @@ pub(crate) fn refused(failure: LaunchFailure) -> Error {
     Error::new(Reason::Launch(Box::new(failure)))
 }
 
-pub(crate) fn prepare_io(
-    step: PrepareStep,
-    subject: PrepareSubject,
-    error: &std::io::Error,
-) -> Error {
+pub(crate) fn prepare_io(step: PrepareStep, error: &std::io::Error) -> Error {
     refused(LaunchFailure::Prepare(PrepareFailure {
         step,
-        subject,
         cause: PrepareCause::Io(Box::new(crate::io::failure(error))),
     }))
 }
@@ -661,8 +635,7 @@ pub(crate) fn prepare_io(
 /// or a pipeline anchor's.
 pub(crate) fn handover_refused(leader: LeaderGroup<'_>, error: &std::io::Error) -> Error {
     prepare_io(
-        PrepareStep::TerminalHandover,
-        PrepareSubject::Group(u64::from(leader.label().as_raw().unsigned_abs()).into()),
+        PrepareStep::TerminalToGroup(u64::from(leader.label().as_raw().unsigned_abs()).into()),
         error,
     )
 }
@@ -771,7 +744,7 @@ mod tests {
     use super::{Launch, Unstarted};
     use crate::environ::EnvVars;
     use crate::fact::FailureCode as _;
-    use crate::fact::{LaunchFailure, PrepareCause, PrepareFailure, PrepareStep, PrepareSubject};
+    use crate::fact::{LaunchFailure, PrepareCause, PrepareFailure, PrepareStep};
     use crate::process::{
         CancelCause, Membership, Pgid, Placement, Scope, ScopeNode, SessionScope,
     };
@@ -789,9 +762,9 @@ mod tests {
     fn situate_refuses_a_nul_naming_the_key_or_the_keys_value() {
         let cwd = crate::test_helper::process_cwd();
         let quoted = |raw: &str| crate::text::quote_native(std::ffi::OsStr::new(raw));
-        for (key, value, subject) in [
-            ("K", "a\0b", PrepareSubject::EnvironmentValue(quoted("K"))),
-            ("K\0", "v", PrepareSubject::EnvironmentKey(quoted("K\0"))),
+        for (key, value, step) in [
+            ("K", "a\0b", PrepareStep::EnvironmentValue(quoted("K"))),
+            ("K\0", "v", PrepareStep::EnvironmentKey(quoted("K\0"))),
         ] {
             let env = EnvVars::from_pairs([(key, value)]).unwrap();
             let mut launch = Launch::new("/bin/true");
@@ -800,8 +773,7 @@ mod tests {
             assert_eq!(
                 refusal(Some(Unstarted::Refused(error))),
                 LaunchFailure::Prepare(PrepareFailure {
-                    step: PrepareStep::Environment,
-                    subject,
+                    step,
                     cause: PrepareCause::Invalid(crate::fact::PrepareInvalid::Nul),
                 })
             );
@@ -825,8 +797,7 @@ mod tests {
             assert!(matches!(
                 refusal(why),
                 LaunchFailure::Prepare(PrepareFailure {
-                    step: PrepareStep::SessionLimit,
-                    subject: PrepareSubject::SessionLimit(crate::fact::SessionLimit::OpenFiles),
+                    step: PrepareStep::SessionLimit(crate::fact::SessionLimit::OpenFiles),
                     cause: PrepareCause::Io(_),
                 })
             ));
@@ -911,11 +882,11 @@ mod tests {
             assert!(matches!(
                 &why,
                 LaunchFailure::Prepare(PrepareFailure {
-                    step: PrepareStep::Group,
+                    step: PrepareStep::JoinGroup(_),
                     ..
                 })
             ));
-            let said = why.describe();
+            let said = why.to_string();
             assert!(said.contains("place the child in process group"), "{said}");
         }
         let missing = "ral-no-such-program-exists";

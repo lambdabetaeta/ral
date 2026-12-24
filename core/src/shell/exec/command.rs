@@ -5,7 +5,7 @@ use crate::authority::guard::{Denial, check_exec, check_exec_name};
 use crate::authority::policy::{self, Admitted, Baseline, GrantStack};
 use crate::authority::sandbox::{Confinement, Denials, Image, ProgramLaunch};
 use crate::error::Error;
-use crate::fact::{Failure, NotRunnable, PrepareStep, PrepareSubject, Reason, Unrunnable};
+use crate::fact::{Failure, NotRunnable, PrepareStep, Reason, Unrunnable};
 use crate::io::child::{Connection, Drains};
 use crate::ir::{CommandName, Exec};
 use crate::path::{self, Candidate, CwdPath, Kind, failure_trace};
@@ -528,8 +528,7 @@ pub(crate) fn check_argv<'a>(cmd: &str, args: &'a [Value]) -> Result<Vec<Cow<'a,
             };
             nul_free(
                 OsStr::new(text.as_ref()),
-                PrepareStep::Argv,
-                PrepareSubject::Argument((index + 1).into()),
+                PrepareStep::Argument((index + 1).into()),
             )?;
             Ok(text)
         })
@@ -610,8 +609,7 @@ impl Prepared {
     /// The error for streams that could not be connected to this command.
     pub(super) fn connection_error(&self, e: &std::io::Error) -> Error {
         crate::process::launch::prepare_io(
-            crate::fact::PrepareStep::Stdio,
-            crate::fact::PrepareSubject::Program(self.program.shown.clone()),
+            crate::fact::PrepareStep::ProgramStreams(self.program.shown.clone()),
             e,
         )
     }

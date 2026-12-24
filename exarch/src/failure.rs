@@ -118,7 +118,7 @@ impl HostCause for DecodeRefusal {
 impl CardFailure {
     fn describe(&self) -> String {
         match self {
-            Self::NotCard(found) => format!("expected a card, got {}", found.describe()),
+            Self::NotCard(found) => format!("expected a card, got {found}"),
             Self::Empty => "card cannot be empty".into(),
         }
     }
@@ -257,7 +257,7 @@ mod tests {
             let failure = DecodeFailure::new(DecodeCause::host(&refusal));
             let decoded = DecodeFailure::decode(&failure.clone().encode()).unwrap();
             assert_eq!(decoded, failure);
-            assert_eq!([refusal.describe(), decoded.describe()], [told, told]);
+            assert_eq!([refusal.describe(), decoded.to_string()], [told, told]);
         }
     }
 }

@@ -10,7 +10,6 @@ use crate::syntax::WriteMode;
 use crate::ty::{Ty, Typed, closed_record};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use strum::IntoStaticStr;
 
 /// One fact observed as an effect happens: a command settled, a write committed, a
 /// redirect read opened, a capability check decided.
@@ -169,7 +168,7 @@ impl Typed for Check {
 }
 
 /// The resource class a check judged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, Typed, IntoStaticStr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, Typed, strum::Display)]
 #[strum(serialize_all = "kebab-case")]
 pub enum Resource {
     Exec,
@@ -191,7 +190,7 @@ impl Resource {
 }
 
 /// Outcomes recorded for capability checks; admitted checks are omitted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, Typed, IntoStaticStr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, Typed, strum::Display)]
 #[strum(serialize_all = "kebab-case")]
 pub enum Decision {
     Denied,

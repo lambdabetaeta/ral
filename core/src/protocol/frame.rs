@@ -197,7 +197,7 @@ mod tests {
             read_frame::<_, Frame>(&mut io::Cursor::new(bytes)).unwrap_err()
         });
         assert!(matches!(refused, FrameFailure::Json(_)));
-        let description = refused.describe();
+        let description = refused.to_string();
         let path = r#"tag "event": field "event": tag "enquiry": field "id": "#;
         assert!(description.contains(path), "{description}");
         assert!(!description.contains(secret), "{description}");

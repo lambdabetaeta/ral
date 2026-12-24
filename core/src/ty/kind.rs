@@ -11,40 +11,35 @@ use std::fmt;
 use strum::VariantArray;
 
 /// The outermost constructor of a non-variable value type.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Datum, VariantArray)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Datum, VariantArray, thiserror::Error)]
 pub enum Head {
+    #[error("()")]
     Unit,
+    #[error("a boolean")]
     Bool,
+    #[error("an integer")]
     Int,
+    #[error("a float")]
     Float,
+    #[error("a string")]
     String,
+    #[error("bytes")]
     Bytes,
+    #[error("a list")]
     List,
+    #[error("a map")]
     Map,
+    #[error("a record")]
     Record,
+    #[error("a tag")]
     Variant,
+    #[error("a block")]
     Thunk,
+    #[error("a handle")]
     Handle,
 }
 
 impl Head {
-    pub(crate) fn describe(self) -> &'static str {
-        match self {
-            Self::Unit => "()",
-            Self::Bool => "a boolean",
-            Self::Int => "an integer",
-            Self::Float => "a float",
-            Self::String => "a string",
-            Self::Bytes => "bytes",
-            Self::List => "a list",
-            Self::Map => "a map",
-            Self::Record => "a record",
-            Self::Variant => "a tag",
-            Self::Thunk => "a block",
-            Self::Handle => "a handle",
-        }
-    }
-
     /// The least kind that admits this head.
     const fn least(self) -> Kind {
         match self {

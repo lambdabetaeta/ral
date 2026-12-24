@@ -35,7 +35,7 @@ impl RecordingFailure {
                 format!(
                     "run ended because {subject} {} failed: {}",
                     <&str>::from(*stage),
-                    cause.describe()
+                    cause
                 )
             }
             Self::Refused(reason) => reason.clone(),

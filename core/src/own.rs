@@ -178,7 +178,7 @@ impl fmt::Display for OwnError {
                     crate::text::quote_native(at.as_os_str())
                 )
             }
-            _ => f.write_str(&IoCause::from(self).describe()),
+            _ => f.write_str(&IoCause::from(self).to_string()),
         }
     }
 }

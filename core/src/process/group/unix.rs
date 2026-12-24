@@ -90,30 +90,20 @@ where
         SpawnError::Setup(crate::fact::LaunchFailure::Prepare(
             crate::fact::PrepareFailure {
                 step: crate::fact::PrepareStep::ReadinessMark,
-                subject: crate::fact::PrepareSubject::Child,
                 cause: crate::fact::PrepareCause::Io(Box::new(crate::io::failure(&e))),
             },
         ))
     })?;
-    use crate::fact::{PrepareStep, PrepareSubject};
+    use crate::fact::PrepareStep;
     use crate::process::launch::setup::Context;
-    let group = evidence.check(Context::Prepare(
-        PrepareStep::Group,
-        match step {
-            Step::Join(group) => {
-                PrepareSubject::Group(u64::from(group.as_raw().unsigned_abs()).into())
-            }
-            _ => PrepareSubject::Child,
-        },
-    ));
-    let ready = evidence.check(Context::Prepare(
-        PrepareStep::ReadinessMark,
-        PrepareSubject::Child,
-    ));
-    let handover = evidence.check(Context::Prepare(
-        PrepareStep::TerminalHandover,
-        PrepareSubject::Child,
-    ));
+    let group = evidence.check(Context::Prepare(match step {
+        Step::Join(group) => {
+            PrepareStep::JoinGroup(u64::from(group.as_raw().unsigned_abs()).into())
+        }
+        _ => PrepareStep::Group,
+    }));
+    let ready = evidence.check(Context::Prepare(PrepareStep::ReadinessMark));
+    let handover = evidence.check(Context::Prepare(PrepareStep::TerminalToChild));
     let placed = step.clone();
     // SAFETY: async-signal-safe throughout; the closure owns `mark`, so the
     // fd it writes is open for as long as `cmd` lives.
@@ -196,26 +186,16 @@ pub(in crate::process) fn spawn_detached_with_evidence(
         SpawnError::Setup(crate::fact::LaunchFailure::Prepare(
             crate::fact::PrepareFailure {
                 step: crate::fact::PrepareStep::DetachedHandshake,
-                subject: crate::fact::PrepareSubject::Child,
                 cause: crate::fact::PrepareCause::Io(Box::new(crate::io::failure(&e))),
             },
         ))
     })?;
     let fd = handshake.as_raw_fd();
-    use crate::fact::{PrepareStep, PrepareSubject};
+    use crate::fact::PrepareStep;
     use crate::process::launch::setup::Context;
-    let fork = evidence.check(Context::Prepare(
-        PrepareStep::DetachedFork,
-        PrepareSubject::Child,
-    ));
-    let session = evidence.check(Context::Prepare(
-        PrepareStep::DetachedSession,
-        PrepareSubject::Child,
-    ));
-    let handshake_check = evidence.check(Context::Prepare(
-        PrepareStep::DetachedHandshake,
-        PrepareSubject::Child,
-    ));
+    let fork = evidence.check(Context::Prepare(PrepareStep::DetachedFork));
+    let session = evidence.check(Context::Prepare(PrepareStep::DetachedSession));
+    let handshake_check = evidence.check(Context::Prepare(PrepareStep::DetachedHandshake));
     let intermediate = spawn_with_pgid_after(cmd, &Step::NewSession, evidence, move || {
         // SAFETY: a spawn's hook, async-signal-safe throughout: fork,
         // write, _exit, setsid, fcntl.

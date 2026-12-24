@@ -242,7 +242,7 @@ mod tests {
             if matches!(cause, CancelCause::Cancelled | CancelCause::TimedOut) {
                 let reason = reason.expect("a worker's own stop");
                 assert_eq!(reason.failure_code(), cause.failure_code());
-                assert_eq!(reason.describe(), cause.message());
+                assert_eq!(reason.to_string(), cause.message());
             } else {
                 assert_eq!(reason, None, "{cause:?} is the host's");
             }

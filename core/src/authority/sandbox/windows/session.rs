@@ -22,8 +22,7 @@ use crate::authority::sandbox::launch::refused;
 use crate::authority::sandbox::{FsLists, SandboxProjection};
 use crate::error::Error;
 use crate::fact::{
-    LaunchFailure, PrepareFailure, PrepareStep, PrepareSubject, UnavailableFailure,
-    UnsupportedConfinement,
+    LaunchFailure, PrepareFailure, PrepareStep, UnavailableFailure, UnsupportedConfinement,
 };
 use crate::path::{Installing, Located, RealPath, Walked, shown};
 use crate::process::Unstarted;
@@ -74,13 +73,8 @@ impl SessionSandbox {
             Entry::Occupied(known) => return Ok(known.get().sid()),
             Entry::Vacant(vacant) => vacant,
         };
-        let prepare_create = |e: io::Error| {
-            prepare(
-                PrepareStep::AppContainerProfileCreate,
-                PrepareSubject::Child,
-                &e.into(),
-            )
-        };
+        let prepare_create =
+            |e: io::Error| prepare(PrepareStep::AppContainerProfileName, &e.into());
         let (pid, started) = appcontainer::creator().map_err(prepare_create)?;
         static NEXT_PROFILE_INDEX: AtomicU32 = AtomicU32::new(0);
         let index = NEXT_PROFILE_INDEX
@@ -104,13 +98,8 @@ fn ensure_network_caps(
     slot: &mut Option<Arc<CapabilitySids>>,
 ) -> Result<Arc<CapabilitySids>, Error> {
     if slot.is_none() {
-        let caps = CapabilitySids::build().map_err(|e| {
-            prepare(
-                PrepareStep::NetworkCapabilitySids,
-                PrepareSubject::Child,
-                &e,
-            )
-        })?;
+        let caps =
+            CapabilitySids::build().map_err(|e| prepare(PrepareStep::NetworkCapabilitySids, &e))?;
         *slot = Some(Arc::new(caps));
     }
     Ok(Arc::clone(slot.as_ref().expect("network caps built above")))
@@ -329,20 +318,11 @@ fn ensure_grant(
 ) -> Result<String, Unstarted> {
     let name = dacl::fs_capability_name(pin.name(), kind);
     if !fs_cap_sids.contains_key(&name) {
-        let sid = OwnedCapabilitySid::from_capability_name(&name).map_err(|e| {
-            prepare(
-                PrepareStep::FilesystemCapabilitySid,
-                PrepareSubject::Capability(name.clone()),
-                &e,
-            )
-        })?;
-        let sid_string = sid.sid_string().map_err(|e| {
-            prepare(
-                PrepareStep::SidString,
-                PrepareSubject::Capability(name.clone()),
-                &e,
-            )
-        })?;
+        let sid = OwnedCapabilitySid::from_capability_name(&name)
+            .map_err(|e| prepare(PrepareStep::FilesystemCapabilitySid(name.clone()), &e))?;
+        let sid_string = sid
+            .sid_string()
+            .map_err(|e| prepare(PrepareStep::SidString(name.clone()), &e))?;
         dacl::ensure_frozen_grant(pin, &sid_string, kind, cancel)?;
         fs_cap_sids.insert(name.clone(), Arc::new(sid));
     }
@@ -455,10 +435,9 @@ impl From<DaclError> for Unstarted {
     }
 }
 
-fn prepare(step: PrepareStep, subject: PrepareSubject, e: &AppContainerError) -> Error {
+fn prepare(step: PrepareStep, e: &AppContainerError) -> Error {
     refused(LaunchFailure::Prepare(PrepareFailure {
         step,
-        subject,
         cause: e.cause(),
     }))
 }

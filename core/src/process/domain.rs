@@ -73,7 +73,7 @@ pub(crate) fn install(args: &[std::ffi::OsString]) -> Result<(), String> {
              uid; this one is uid {euid}"
         ));
     }
-    let session = Session::open(path.as_ref()).map_err(|failure| failure.describe())?;
+    let session = Session::open(path.as_ref()).map_err(|failure| failure.to_string())?;
     SESSION
         .set(session)
         .map_err(|_| "this guest engine has already opened its session".into())

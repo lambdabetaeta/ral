@@ -1,7 +1,7 @@
 ---
 status: active
-verified_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
-verified_at_date: 2026-12-20
+verified_at_commit: 1fabd224b74688abcf08552c5ef570efa878bb30
+verified_at_date: 2026-12-24
 anchors: [Reason, Claim, HostCause, HostFailure, WitnessSite, ErrorFact, ErrorFact::record, ErrorRecord, FailureCode, Place, Provenance, Break::locate, DisplacedSite, Error, WireError]
 ---
 
@@ -25,7 +25,7 @@ ErrorFact   = [frame: String, reason: Reason, site: CallSite,
 ErrorRecord = [frame: String, message: String, status: 1..=255,
                site: [script: String, line: Int, col: Int]]            -- Datum + Typed
 ErrorFact::record : ErrorFact → ErrorRecord
-  message ↦ ErrorFact::describe (Reason::describe + WitnessSite),
+  message ↦ ErrorFact's Display (Reason's + WitnessSite's),
   status  ↦ FailureCode::failure_code
 
 fail  : ∀ε α. String → F^ε α        raises Claim [m, 1]
@@ -34,7 +34,7 @@ raise : ∀ε α. ErrorRecord → F^ε α   raises the record's own Claim
 
 - **Errors are not values.** An error is the 0-ary operation `error_r()`, never held as a `Value`: in the machine it is `Err(e)`. Handlers (`try`, `poll`, `audit`, a `guard` release) replace it with a plain-data `ErrorRecord`; `raise` decodes a record into a fresh claim, and a worker's failure crosses as an `ErrorFact` and re-raises live in `await`, never routed through a record value.
 - **`Reason` is the one sum.** `process [program, failure]`, `timed-out`, `cancelled`, `raised Claim` and the operational families `denied`, `io`, `invalid`, `evaluation`, `state`, `launch`, `protocol`, `host`, `invariant`; `Claim = [message, status]`. It is `Datum` but never `Typed`, so it never reaches the checker. Operational failures keep closed subjects and causes; downstream host failures cross as opaque `HostFailure { host, message, advice }` projected once through `HostCause` (`HostFailure::of`), keeping host error taxonomies out of core ([[invariants/core-names-no-host|core-names-no-host]]); only authored text is `Raised`. Source rejected before evaluation is always a static diagnostic (`LoadError`), never a runtime `Reason`. `Error::new` takes a `Reason` and accepts no implicit string.
-- **A program reads the projection.** `ErrorRecord` is `ErrorFact::record()`, keeping its four fields `[frame, message, status, site]`. Its `status` is non-zero by construction, and no type holds both a `Reason` and a `message`. `ErrorFact::describe` combines `Reason::describe` with any resolved boundary-admission `WitnessSite` (`Line(Count)` within the same live source file by `FileId`, or `At(CallSite)` otherwise), and the record's `message` is that wording (`$e[message]`; there is no `describe` builtin). A process failure takes `program`, the head as dispatched, as its subject; provenance never enters wording.
+- **A program reads the projection.** `ErrorRecord` is `ErrorFact::record()`, keeping its four fields `[frame, message, status, site]`. Its `status` is non-zero by construction, and no type holds both a `Reason` and a `message`. `ErrorFact`'s `Display` is the `Reason`'s with any resolved boundary-admission `WitnessSite` (`Line(Count)` within the same live source file by `FileId`, or `At(CallSite)` otherwise), and the record's `message` is that wording (`$e[message]`; there is no `describe` builtin). A process failure takes `program`, the head as dispatched, as its subject; provenance never enters wording.
 - **The code is `FailureCode for Reason`.** The table is in [[design/endings|endings]]. A worker's own stop becomes `timed-out` or `cancelled` through `Reason::stopped`. Choosing a script's code is top-level `exit n`, not `fail`.
 - **`raise` of any record raises the program's own claim**, keeping frame, message, status and site ([[invariants/raise-makes-a-claim|raise makes a claim]]). A caught record is plain data, so the typed cause is not restored. Status 0 is refused (use `return`) and a status above 255 is a decode refusal. Two names state two rules: fresh failure and re-raising have different arguments, and one name would need type-directed overloading.
 - **One provenance, from the continuation.** `frame` names the innermost visible operation frame, the redex's own included, and is shown with the site. Visible means the span lies in a session source, so the baked prelude is invisible and `last []` names and sites the user's `last`. `Provenance { name, place }` and `Error`'s boundary witness share `Place` (`Live(Span) | Resolved(Box<CallSite>)`), so crossing a shell boundary resolves non-inherited spans once for both. `Break::locate` claims an unset provenance once, with name and span together. The current frame is one total register saved and restored with the continuation; its displaced value is an opaque `DisplacedSite` that only `restore_site` consumes. A failure no inner frame claims is sited at its run's start. Stops carry the same provenance, and a worker completes an unlocated error before publication, so `done`, `poll` and `try` around `await` receive identical records.

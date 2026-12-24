@@ -559,7 +559,7 @@ mod tests {
         );
         let args = [Value::string("x"), Value::UNIT];
         let refused = failure(builtin_echo(&args, &Mooring::adrift(), &mut input(b"")));
-        assert_eq!(refused.describe(), "echo: element 1: cannot print Unit");
+        assert_eq!(refused.to_string(), "echo: element 1: cannot print Unit");
         assert_eq!(
             refused.advice(),
             [crate::ty::RefusedArg::Unit.remedy("echo")]

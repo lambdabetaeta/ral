@@ -1900,7 +1900,7 @@ impl TypeError {
                     ..
                 },
                 Some(Reason::Vocabulary(vocab)),
-            ) => Some(vocab.refuse(tag).describe()),
+            ) => Some(vocab.refuse(tag).to_string()),
             (TypeErrorKind::TyMismatch { types }, Some(Reason::Vocabulary(vocab)))
                 if untagged_mismatch(types) =>
             {

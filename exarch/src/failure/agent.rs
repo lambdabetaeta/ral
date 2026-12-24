@@ -298,7 +298,7 @@ impl Cause {
             Self::Cancelled => "cancelled".to_owned(),
             Self::ProviderStopped(value) => format!("provider stopped: {value}"),
             Self::Provider { message, .. } => format!("provider: {message}"),
-            Self::Connection(value) => format!("engine connection failed: {}", value.describe()),
+            Self::Connection(value) => format!("engine connection failed: {value}"),
             Self::Context(value) => format!("context: {}", value.describe()),
             Self::Recording(value) => value.describe(),
             Self::Refused(wire) => wire.clone().into_error().plain(),

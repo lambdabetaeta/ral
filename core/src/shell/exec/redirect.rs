@@ -199,8 +199,7 @@ fn open_stdin_source(
                 .unwrap_or(word);
             SourceReader::from_bytes(body.as_bytes().to_vec()).map_err(|error| {
                 crate::process::launch::prepare_io(
-                    crate::fact::PrepareStep::Stdio,
-                    crate::fact::PrepareSubject::Stream(crate::fact::StandardStream::Stdin),
+                    crate::fact::PrepareStep::Stream(crate::fact::StandardStream::Stdin),
                     &error,
                 )
                 .with_context("preparing a here-string")

@@ -82,13 +82,10 @@ fn adopted(
 }
 
 fn failed(command: &str, failure: &DomainFailure) -> String {
-    std::iter::once(format!(
-        "cleanup after `{command}` failed: {}.",
-        failure.describe()
-    ))
-    .chain(failure.advice())
-    .collect::<Vec<_>>()
-    .join(" ")
+    std::iter::once(format!("cleanup after `{command}` failed: {failure}."))
+        .chain(failure.advice())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// `a`, `a and b`, `a, b and c`.

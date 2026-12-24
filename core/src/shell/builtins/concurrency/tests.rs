@@ -268,7 +268,7 @@ fn a_withheld_handle_is_refused_by_each_verb() {
         ("first-settled", builtin_first_settled(&many, &shell)),
         ("race", builtin_race(&many, &Mooring::adrift(), &mut shell)),
     ] {
-        let why = error(result.expect_err(verb)).describe().into_owned();
+        let why = error(result.expect_err(verb)).describe();
         assert!(why.contains("parent worker"), "{verb}: {why}");
     }
 }

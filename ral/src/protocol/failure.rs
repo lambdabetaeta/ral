@@ -180,7 +180,7 @@ impl EditorFailure {
                     DraftOperation::Write => "write",
                     DraftOperation::Read => "read",
                 };
-                format!("{operation} draft: {}", cause.describe())
+                format!("{operation} draft: {cause}")
             }
             Self::Workspace { step, path, cause } => {
                 let path = path
@@ -221,7 +221,7 @@ impl EditorWorkspaceStep {
 impl EditorWorkspaceFailure {
     fn describe(&self) -> String {
         match self {
-            Self::Io(value) => value.describe(),
+            Self::Io(value) => value.to_string(),
             Self::ExpectedRegularFile(found) => {
                 let found = match found {
                     None => return "the draft file is missing".into(),
@@ -258,7 +258,7 @@ impl KeybindingFailure {
             } => format!(
                 "keybinding '{}': invalid guard regex {pattern:?}: {}",
                 key.escape_debug(),
-                cause.describe()
+                cause
             ),
             Self::UnguardedBuiltinShadow { key, action } => format!(
                 "keybinding '{}', guarded `always, would shadow the built-in {} on every press",
@@ -470,7 +470,7 @@ mod presentation_tests {
             let reason = Reason::host(&RalFailure::Editor(failure));
             let decoded = Reason::decode(&reason.clone().encode()).unwrap();
             assert_eq!(decoded, reason);
-            assert_eq!(decoded.describe(), says);
+            assert_eq!(decoded.to_string(), says);
             assert_eq!(decoded.advice(), advice, "{says}");
         }
     }

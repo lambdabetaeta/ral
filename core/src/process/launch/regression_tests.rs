@@ -246,7 +246,7 @@ impl Drop for Released {
     reason = "the landing returns its request beside the refusal, as every landing does"
 )]
 fn a_failed_birth_releases_its_request_only_after_reaping() {
-    use crate::fact::{PrepareCause, PrepareFailure, PrepareStep, PrepareSubject};
+    use crate::fact::{PrepareCause, PrepareFailure, PrepareStep};
 
     let (reaped, released) = mpsc::channel();
     let mut launch = Launch::new("/bin/sh");
@@ -272,8 +272,7 @@ fn a_failed_birth_releases_its_request_only_after_reaping() {
         .err()
         .expect("a refused landing fails the birth");
     let LaunchFailure::Prepare(PrepareFailure {
-        step: PrepareStep::TerminalHandover,
-        subject: PrepareSubject::Group(_),
+        step: PrepareStep::TerminalToGroup(_),
         cause: PrepareCause::Io(cause),
     }) = crate::test_helper::refusal(why)
     else {

@@ -58,7 +58,7 @@ pub(crate) fn surface(id: DispatchId, send_event: DispatchEventSender) -> Surfac
 impl crate::shell::runtime::EventSink for Surface {
     fn emit(&self, ev: FOValue) {
         if let Err(WriteError::Unencodable(e)) = (self.send_event)(self.id, Event::Surface(ev)) {
-            crate::errln!("engine: dropped a surface value: {}", e.describe());
+            crate::errln!("engine: dropped a surface value: {}", e.to_string());
         }
     }
 }

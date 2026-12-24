@@ -153,8 +153,7 @@ impl AnchorProcess {
             cmd.spawn_leader(&unstoppable)
                 .map_err(|unstarted| match unstarted {
                     Unstarted::Program(e) => Break::from(crate::process::launch::prepare_io(
-                        crate::fact::PrepareStep::Application,
-                        crate::fact::PrepareSubject::Program("pipeline anchor".into()),
+                        crate::fact::PrepareStep::Application("pipeline anchor".into()),
                         &e,
                     )),
                     Unstarted::Refused(refusal) => Break::from(refusal),

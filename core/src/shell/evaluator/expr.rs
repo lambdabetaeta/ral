@@ -231,7 +231,7 @@ mod tests {
     use super::*;
 
     fn describe(result: Result<Value, Error>) -> String {
-        result.expect_err("a refusal").describe().into_owned()
+        result.expect_err("a refusal").describe()
     }
 
     #[test]

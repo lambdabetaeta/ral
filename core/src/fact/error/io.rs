@@ -1,20 +1,24 @@
 //! Portable I/O failure facts.
 
 use super::decode::DecodeFailure;
-use super::shared::{Count, EntryNameFailure, JsonSyntaxFailure};
+use super::shared::{Count, EntryNameFailure, JsonSyntaxFailure, words};
 use crate::data::datum::Datum;
 use crate::path::XdgKind;
 use crate::sync::Torn;
+use crate::text::plural;
 use strum::IntoStaticStr;
+use thiserror::Error;
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
+#[error("could not {}: {cause}", action(*.operation, .subject))]
 pub struct IoFailure {
     pub operation: IoOperation,
     pub subject: IoSubject,
     pub cause: IoCause,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr, Error)]
+#[error("{}", words(self))]
 #[strum(serialize_all = "kebab-case")]
 pub enum IoOperation {
     Open,
@@ -33,19 +37,27 @@ pub enum IoOperation {
     StartThread,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum IoSubject {
+    #[error("{0}")]
     Path(String),
+    #[error("{0}")]
     Stream(StandardStream),
+    #[error("the terminal")]
     Terminal,
+    #[error("a pipe")]
     Pipe,
+    #[error("the pipeline anchor")]
     PipelineAnchor,
+    #[error("thread {0:?}")]
     Thread(String),
+    #[error("{0:?}")]
     HostFile(String),
+    #[error("I/O")]
     Unspecified,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr, strum::Display)]
 #[strum(serialize_all = "kebab-case")]
 pub enum StandardStream {
     Stdin,
@@ -53,14 +65,16 @@ pub enum StandardStream {
     Stderr,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
+#[error("{}", os(*.kind, .detail.as_deref()))]
 pub struct OsFailure {
     pub kind: IoKind,
     pub raw: Option<i32>,
     pub detail: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr, Error)]
+#[error("{}", words(self))]
 #[strum(serialize_all = "kebab-case")]
 pub enum IoKind {
     NotFound,
@@ -106,7 +120,7 @@ pub enum IoKind {
     Unclassified,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr, strum::Display)]
 #[strum(serialize_all = "kebab-case")]
 pub enum OwnAct {
     Open,
@@ -119,14 +133,16 @@ pub enum OwnAct {
     List,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr, Error)]
+#[error("{}", words(self))]
 #[strum(serialize_all = "kebab-case")]
 pub enum KernelReply {
     MacosAttributes,
     WindowsInformation,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr, Error)]
+#[error("{}", words(self))]
 #[strum(serialize_all = "kebab-case")]
 pub enum WindowsPathOperation {
     StoredName,
@@ -134,7 +150,8 @@ pub enum WindowsPathOperation {
     Remove,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr, Error)]
+#[error("{}", words(self))]
 #[allow(
     clippy::enum_variant_names,
     reason = "names match Win32 FILE_INFORMATION_CLASS identifiers and their wire labels"
@@ -171,29 +188,40 @@ pub enum PathIoContext {
     Unsynced(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum IoLeaf {
+    #[error("{0}")]
     Os(OsFailure),
+    #[error("{0}")]
     Path(PathIoLeaf),
+    #[error("{0}")]
     Owned(OwnLeaf),
+    #[error("write aborted; the committed prefix is unknown: {0}")]
     WriteAbortedUnknownPrefix(OsFailure),
+    #[error("state was left torn by a failed mutation")]
     Torn,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum OwnLeaf {
     #[datum("no-base")]
+    #[error("no {} directory: {} is not an absolute path, and this process has no home directory; set HOME (or {}) and run it again", <&str>::from(*.0), .0.env_var(), .0.env_var())]
     NoXdgBaseDir(XdgKind),
+    #[error(
+        "{0} is a relative path, and this process has no working directory to read it against: give an absolute path"
+    )]
     NoCwd(String),
+    #[error(
+        "{0} is a link, and a program's own files are written through no link: remove the link, and it will be made again"
+    )]
     Linked(String),
-    Dangling {
-        at: String,
-        to: String,
-    },
-    Outside {
-        at: String,
-        root: String,
-    },
+    #[error(
+        "{at} is a link to {to}, which is not there: restore it (is the dotfiles checkout present?) or remove the link"
+    )]
+    Dangling { at: String, to: String },
+    #[error("{at} is not under {root}, where this program keeps its own: move it there to use it")]
+    Outside { at: String, root: String },
+    #[error("could not {act} {at} as JSON: {cause}")]
     Json {
         act: OwnAct,
         at: String,
@@ -201,66 +229,115 @@ pub enum OwnLeaf {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum OwnJsonCause {
+    #[error("syntax: {0}")]
     Syntax(JsonSyntaxFailure),
+    #[error("decode: {0}")]
     Decode(DecodeFailure),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum PathIoLeaf {
+    #[error("its directory is not writable")]
     DirectoryNotWritable,
+    #[error("the file is not held open")]
     NotHeld,
+    #[error("a symbolic link has no file data of its own")]
     LinkHasNoData,
+    #[error("a filesystem root is not an entry in a parent directory")]
     RootHasNoEntry,
+    #[error("updating requires a held regular file")]
     UpdateNeedsHeldFile,
+    #[error("a special file must be written in place, not replaced")]
     SpecialFileNotReplaceable,
+    #[error("{0} is not a directory")]
     NotDirectory(String),
+    #[error("{0} is not a symbolic link")]
     NotLink(String),
+    #[error("a path walk requires an absolute path")]
     RelativeWalk,
+    #[error("the path's root could not be parsed")]
     MalformedRoot,
+    #[error("{0} contains path components after its root; only a root is allowed")]
     MoreThanRoot(String),
+    #[error("{0} contains '..' where a canonical position is required")]
     ParentInPosition(String),
+    #[error("{0} is not a canonical position")]
     NonCanonicalPosition(String),
+    #[error("the symbolic link has an empty target")]
     EmptyLinkTarget,
+    #[error("the path walk's vetting policy refused this step")]
     VettingRefused,
+    #[error("{0} must be an absolute path")]
     AbsoluteRequired(String),
+    #[error("entry name: name: {name}, cause: {cause}")]
     EntryName {
         name: String,
         cause: EntryNameFailure,
     },
+    #[error("the path must name a file entry in a parent directory")]
     NoFileEntry,
+    #[error("the directory changed during resolution; the replacement was refused; retry")]
     DirectoryChanged,
+    #[error("entry {0} changed during resolution; retry")]
     EntryMoved(String),
-    StoredNameUnheld {
-        requested: String,
-        answered: String,
-    },
-    StoredNameAmbiguous {
-        name: String,
-        spellings: Count,
-    },
+    #[error(
+        "requested {requested}, but the filesystem answered {answered} and no held identity can verify its stored name"
+    )]
+    StoredNameUnheld { requested: String, answered: String },
+    #[error("cannot determine the stored name for {name}: {} reach the same object", plural(.spellings.to_u64(), "spelling"))]
+    StoredNameAmbiguous { name: String, spellings: Count },
+    #[error("permission to traverse directory {0} was denied")]
     Untraversable(String),
+    #[error(
+        "private workspace ancestors must be owned by the current user or root, with no group/other write permission unless sticky"
+    )]
     PrivateAncestorOwnerOrMode,
+    #[error(
+        "the private workspace must be owned by the current user with no group/other permissions"
+    )]
     PrivateDirectoryOwnerOrMode,
+    #[error("the private workspace and its ancestors must have no extended ACL entries")]
     ExtendedAcl,
+    #[error("no protected ACL inheritance boundary was found within {}", plural(.0.to_u64(), "ancestor"))]
     NoProtectedBoundary(Count),
+    #[error("the private workspace and its ancestors must be directories, not reparse points")]
     ScopedDirectoryReparse,
+    #[error(
+        "the private workspace must be owned by the current user with a protected DACL granting only that user full control, inheritable by files and directories"
+    )]
     OwnerOnlyDaclMismatch,
+    #[error(
+        "private workspace ancestors must be owned by the current user, SYSTEM or Administrators and have a non-null DACL; only those principals may be granted DELETE, FILE_DELETE_CHILD, WRITE_DAC, WRITE_OWNER or GENERIC_ALL; effective ACEs must be ordinary allow or deny entries"
+    )]
     UnsafeAncestorDacl,
+    #[error("kernel reply short: {0}")]
     KernelReplyShort(KernelReply),
-    VolumeAttributesUnsupported {
-        required: u32,
-        returned: u32,
-    },
+    #[error("volume attributes unsupported: required: {required}, returned: {returned}")]
+    VolumeAttributesUnsupported { required: u32, returned: u32 },
+    #[error("missing path terminator")]
     MissingPathTerminator,
+    #[error("unsupported reparse tag: {0}")]
     UnsupportedReparseTag(u32),
+    #[error("required information class: operation: {operation}, class: {class}, cause: {cause}")]
     RequiredInformationClass {
         operation: WindowsPathOperation,
         class: WindowsInformationClass,
         cause: OsFailure,
     },
+    #[error(
+        "too many levels of symbolic links{}",
+        .0.as_ref().map_or_else(String::new, |at| format!(" at {at}"))
+    )]
     Loop(Option<String>),
+}
+
+fn action(operation: IoOperation, subject: &IoSubject) -> String {
+    match (operation, subject) {
+        (IoOperation::StartThread, IoSubject::Thread(name)) => format!("start thread {name:?}"),
+        _ => format!("{operation} {subject}"),
+    }
 }
 
 impl IoFailure {
@@ -284,90 +361,24 @@ impl IoFailure {
                 .into(),
         ]
     }
+}
 
-    pub(super) fn describe(&self) -> String {
-        let action = match (&self.operation, &self.subject) {
-            (IoOperation::StartThread, IoSubject::Thread(name)) => format!("start thread {name:?}"),
-            (operation, subject) => format!("{} {}", operation.describe(), subject.describe()),
-        };
-        format!("could not {action}: {}", self.cause.describe())
+fn os(kind: IoKind, detail: Option<&str>) -> String {
+    match kind {
+        IoKind::NotFound => "no such file or directory".into(),
+        IoKind::PermissionDenied => "permission denied".into(),
+        _ => detail.map_or_else(|| kind.to_string(), Into::into),
     }
 }
 
-impl IoOperation {
-    fn describe(self) -> String {
-        <&str>::from(self).replace('-', " ")
-    }
-}
-
-impl IoSubject {
-    fn describe(&self) -> String {
-        match self {
-            Self::Path(path) => path.clone(),
-            Self::HostFile(path) => format!("{path:?}"),
-            Self::Stream(stream) => stream.describe().into(),
-            Self::Terminal => "the terminal".into(),
-            Self::Pipe => "a pipe".into(),
-            Self::PipelineAnchor => "the pipeline anchor".into(),
-            Self::Thread(name) => format!("thread {name:?}"),
-            Self::Unspecified => "I/O".into(),
-        }
-    }
-}
-
-impl StandardStream {
-    pub(super) fn describe(self) -> &'static str {
-        <&str>::from(self)
-    }
-}
-
-impl OsFailure {
-    pub(super) fn describe(&self) -> String {
-        match self.kind {
-            IoKind::NotFound => "no such file or directory".into(),
-            IoKind::PermissionDenied => "permission denied".into(),
-            _ => self.detail.clone().unwrap_or_else(|| self.kind.describe()),
-        }
-    }
-}
-
-impl IoKind {
-    fn describe(self) -> String {
-        <&str>::from(self).replace('-', " ")
-    }
-}
-
-impl OwnAct {
-    fn describe(self) -> &'static str {
-        <&str>::from(self)
-    }
-}
-
-impl KernelReply {
-    fn describe(self) -> String {
-        <&str>::from(self).replace('-', " ")
-    }
-}
-
-impl WindowsPathOperation {
-    fn describe(self) -> String {
-        <&str>::from(self).replace('-', " ")
-    }
-}
-
-impl WindowsInformationClass {
-    fn describe(self) -> String {
-        <&str>::from(self).replace('-', " ")
-    }
-}
-
-impl IoCause {
-    pub fn describe(&self) -> String {
-        self.context
+impl std::fmt::Display for IoCause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let said = self
+            .context
             .iter()
             .enumerate()
             .rev()
-            .fold(self.leaf.describe(), |inner, (index, context)| match context {
+            .fold(self.leaf.to_string(), |inner, (index, context)| match context {
                 IoContext::Path(context) => match context {
                     PathIoContext::StoredNameRead(name) => {
                         format!("could not read stored name {name}: {inner}")
@@ -398,140 +409,15 @@ impl IoCause {
                         ) => format!(
                             "could not write {at}: it is a link to {to}, which cannot be changed ({inner}); change it where it is generated (home-manager, for one), or replace the link with a file"
                         ),
-                        _ => format!("could not {} {at}: {inner}", act.describe()),
+                        _ => format!("could not {act} {at}: {inner}"),
                     }
                 }
-            })
+            });
+        f.write_str(&said)
     }
 }
 
-impl IoLeaf {
-    fn describe(&self) -> String {
-        match self {
-            Self::Os(cause) => cause.describe(),
-            Self::Path(cause) => cause.describe(),
-            Self::Owned(cause) => cause.describe(),
-            Self::WriteAbortedUnknownPrefix(cause) => format!(
-                "write aborted; the committed prefix is unknown: {}",
-                cause.describe()
-            ),
-            Self::Torn => "state was left torn by a failed mutation".into(),
-        }
-    }
-}
-
-impl OwnLeaf {
-    fn describe(&self) -> String {
-        match self {
-            Self::NoXdgBaseDir(kind) => format!(
-                "no {} directory: {} is not an absolute path, and this process has no home directory; set HOME (or {}) and run it again",
-                <&str>::from(*kind),
-                kind.env_var(),
-                kind.env_var()
-            ),
-            Self::NoCwd(at) => format!(
-                "{at} is a relative path, and this process has no working directory to read it against: give an absolute path"
-            ),
-            Self::Linked(at) => format!(
-                "{at} is a link, and a program's own files are written through no link: remove the link, and it will be made again"
-            ),
-            Self::Dangling { at, to } => format!(
-                "{at} is a link to {to}, which is not there: restore it (is the dotfiles checkout present?) or remove the link"
-            ),
-            Self::Outside { at, root } => format!(
-                "{at} is not under {root}, where this program keeps its own: move it there to use it"
-            ),
-            Self::Json { act, at, cause } => format!(
-                "could not {} {at} as JSON: {}",
-                act.describe(),
-                cause.describe()
-            ),
-        }
-    }
-}
-
-impl OwnJsonCause {
-    fn describe(&self) -> String {
-        match self {
-            Self::Syntax(value) => format!("syntax: {}", value.describe()),
-            Self::Decode(value) => format!("decode: {}", value.describe()),
-        }
-    }
-}
-
-impl PathIoLeaf {
-    pub(crate) fn describe(&self) -> String {
-        match self {
-            Self::DirectoryNotWritable => "its directory is not writable".to_owned(),
-            Self::NotHeld => "the file is not held open".to_owned(),
-            Self::LinkHasNoData => "a symbolic link has no file data of its own".to_owned(),
-            Self::RootHasNoEntry => "a filesystem root is not an entry in a parent directory".to_owned(),
-            Self::UpdateNeedsHeldFile => "updating requires a held regular file".to_owned(),
-            Self::SpecialFileNotReplaceable => "a special file must be written in place, not replaced".to_owned(),
-            Self::NotDirectory(value) => format!("{value} is not a directory"),
-            Self::NotLink(value) => format!("{value} is not a symbolic link"),
-            Self::RelativeWalk => "a path walk requires an absolute path".to_owned(),
-            Self::MalformedRoot => "the path's root could not be parsed".to_owned(),
-            Self::MoreThanRoot(value) => format!("{value} contains path components after its root; only a root is allowed"),
-            Self::ParentInPosition(value) => format!("{value} contains '..' where a canonical position is required"),
-            Self::NonCanonicalPosition(value) => {
-                format!("{value} is not a canonical position")
-            }
-            Self::EmptyLinkTarget => "the symbolic link has an empty target".to_owned(),
-            Self::VettingRefused => "the path walk's vetting policy refused this step".to_owned(),
-            Self::AbsoluteRequired(value) => format!("{value} must be an absolute path"),
-            Self::EntryName { name, cause } => {
-                format!("entry name: name: {name}, cause: {}", cause.describe())
-            }
-            Self::NoFileEntry => "the path must name a file entry in a parent directory".to_owned(),
-            Self::DirectoryChanged => "the directory changed during resolution; the replacement was refused; retry".to_owned(),
-            Self::EntryMoved(value) => format!("entry {value} changed during resolution; retry"),
-            Self::StoredNameUnheld {
-                requested,
-                answered,
-            } => format!(
-                "requested {requested}, but the filesystem answered {answered} and no held identity can verify its stored name"
-            ),
-            Self::StoredNameAmbiguous { name, spellings } => format!(
-                "cannot determine the stored name for {name}: {} reach the same object",
-                crate::text::plural(spellings.to_u64(), "spelling")
-            ),
-            Self::Untraversable(value) => format!("permission to traverse directory {value} was denied"),
-            Self::PrivateAncestorOwnerOrMode => "private workspace ancestors must be owned by the current user or root, with no group/other write permission unless sticky".to_owned(),
-            Self::PrivateDirectoryOwnerOrMode => "the private workspace must be owned by the current user with no group/other permissions".to_owned(),
-            Self::ExtendedAcl => "the private workspace and its ancestors must have no extended ACL entries".to_owned(),
-            Self::NoProtectedBoundary(limit) => format!(
-                "no protected ACL inheritance boundary was found within {}",
-                crate::text::plural(limit.to_u64(), "ancestor")
-            ),
-            Self::ScopedDirectoryReparse => "the private workspace and its ancestors must be directories, not reparse points".to_owned(),
-            Self::OwnerOnlyDaclMismatch => "the private workspace must be owned by the current user with a protected DACL granting only that user full control, inheritable by files and directories".to_owned(),
-            Self::UnsafeAncestorDacl => "private workspace ancestors must be owned by the current user, SYSTEM or Administrators and have a non-null DACL; only those principals may be granted DELETE, FILE_DELETE_CHILD, WRITE_DAC, WRITE_OWNER or GENERIC_ALL; effective ACEs must be ordinary allow or deny entries".to_owned(),
-            Self::KernelReplyShort(value) => format!("kernel reply short: {}", value.describe()),
-            Self::VolumeAttributesUnsupported { required, returned } => {
-                format!("volume attributes unsupported: required: {required}, returned: {returned}")
-            }
-            Self::MissingPathTerminator => "missing path terminator".to_owned(),
-            Self::UnsupportedReparseTag(value) => {
-                format!("unsupported reparse tag: {value}")
-            }
-            Self::RequiredInformationClass {
-                operation,
-                class,
-                cause,
-            } => format!(
-                "required information class: operation: {}, class: {}, cause: {}",
-                operation.describe(),
-                class.describe(),
-                cause.describe()
-            ),
-            Self::Loop(at) => at.as_ref().map_or_else(
-                || "too many levels of symbolic links".to_owned(),
-                |at| format!("too many levels of symbolic links at {at}"),
-            ),
-        }
-    }
-}
+impl std::error::Error for IoCause {}
 
 impl IoCause {
     pub fn new(leaf: IoLeaf) -> Self {

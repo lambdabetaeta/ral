@@ -38,46 +38,26 @@ impl From<Refusal<UseRefusal>> for CompileError {
 }
 
 /// Why a written module path could not be checked.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum UseRefusal {
-    Read {
-        error: Box<Error>,
-    },
+    #[error("{error}")]
+    Read { error: Box<Error> },
+    #[error("module {} could not be checked", .0.source.name())]
     Compile(Box<Rejection>),
-    Cycle {
-        chain: Vec<SourceOrigin>,
-    },
+    #[error("module load cycle: {}", arrows(.chain))]
+    Cycle { chain: Vec<SourceOrigin> },
+    #[error("module load depth exceeds {limit}: {}", arrows(.chain))]
     Depth {
         chain: Vec<SourceOrigin>,
         limit: usize,
     },
-    Unavailable {
-        reason: &'static str,
-    },
+    #[error("module loading is unavailable: {reason}")]
+    Unavailable { reason: &'static str },
 }
 
-impl std::fmt::Display for UseRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let chain = |origins: &[SourceOrigin]| {
-            origins
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(" → ")
-        };
-        match self {
-            Self::Read { error } => error.fmt(f),
-            Self::Compile(rejection) => {
-                write!(f, "module {} could not be checked", rejection.source.name())
-            }
-            Self::Cycle { chain: origins } => write!(f, "module load cycle: {}", chain(origins)),
-            Self::Depth {
-                chain: origins,
-                limit,
-            } => write!(f, "module load depth exceeds {limit}: {}", chain(origins)),
-            Self::Unavailable { reason } => write!(f, "module loading is unavailable: {reason}"),
-        }
-    }
+fn arrows(chain: &[SourceOrigin]) -> String {
+    let chain: Vec<_> = chain.iter().map(ToString::to_string).collect();
+    chain.join(" → ")
 }
 
 impl UseRefusal {

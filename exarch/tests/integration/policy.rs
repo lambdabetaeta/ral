@@ -60,7 +60,7 @@ fn dangerous(dir: &Scratch, extension: Option<&Path>, restricts: &[PathBuf]) -> 
 fn judged<T>(verdict: Settled<T>) -> Result<(), String> {
     match verdict {
         Ok(_) => Ok(()),
-        Err(Break::Error(error)) => Err(error.describe().into_owned()),
+        Err(Break::Error(error)) => Err(error.describe()),
         Err(other) => panic!("expected a grant's refusal, got {other:?}"),
     }
 }

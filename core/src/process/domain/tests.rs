@@ -417,11 +417,11 @@ fn a_domain_failure_names_its_domain_and_the_fate_of_its_processes() {
     std::fs::create_dir(dir.path().join("exec-0/cgroup.kill")).expect("a directory");
     let killed = LaunchFailure::Domain(domain.kill().expect_err("EISDIR"));
     assert!(
-        killed.describe().starts_with(&format!(
+        killed.to_string().starts_with(&format!(
             "could not kill the processes in guest command domain `{name}`: "
         )),
         "{}",
-        killed.describe()
+        killed.to_string()
     );
     assert_eq!(
         killed.advice(),
@@ -430,10 +430,10 @@ fn a_domain_failure_names_its_domain_and_the_fate_of_its_processes() {
     let removed = LaunchFailure::Domain(domain.release().expect_err("ENOTEMPTY"));
     assert!(
         removed
-            .describe()
+            .to_string()
             .starts_with(&format!("could not remove guest command domain `{name}`: ")),
         "{}",
-        removed.describe()
+        removed.to_string()
     );
     assert_eq!(
         removed.advice(),
@@ -544,7 +544,7 @@ impl Delegated {
     pub(crate) fn opened(&self) -> &'static Session {
         Box::leak(Box::new(
             Session::open(&self.session())
-                .unwrap_or_else(|failure| panic!("{}", failure.describe())),
+                .unwrap_or_else(|failure| panic!("{}", failure.to_string())),
         ))
     }
 

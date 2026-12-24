@@ -93,7 +93,7 @@ impl Mismatch {
 
 impl fmt::Display for Mismatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.failure().describe())
+        f.write_str(&self.failure().to_string())
     }
 }
 

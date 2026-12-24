@@ -36,12 +36,14 @@ pub use wire::run_engine;
 // ── Disconnect ─────────────────────────────────────────────────────────
 
 /// Why a connection ended.
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, thiserror::Error)]
 pub enum Disconnect {
     /// The engine's `Attach` refusal, such as a version mismatch, unknown
     /// definition, or unreadable parent.
+    #[error("the engine refused to attach: {}", .0.clone().into_error().plain())]
     Refused(WireError),
     /// The connection closed, fell silent, or broke the protocol.
+    #[error("{}", lost(.0))]
     Lost(ConnectionFailure),
 }
 
@@ -69,50 +71,27 @@ impl Disconnect {
     }
 }
 
-impl std::fmt::Display for Disconnect {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Refused(why) => write!(
-                f,
-                "the engine refused to attach: {}",
-                why.clone().into_error().plain()
-            ),
-            Self::Lost(ConnectionFailure::Closed(cause)) => write!(
-                f,
-                "the connection to the engine closed: {}",
-                cause.describe()
-            ),
-            Self::Lost(ConnectionFailure::Silent(d)) => write!(
-                f,
-                "the engine fell silent for {}s and was declared dead",
-                d.as_secs()
-            ),
-            Self::Lost(ConnectionFailure::Faulted(cause)) => {
-                write!(f, "the engine broke the protocol: {}", cause.describe())
-            }
-        }
+fn lost(cause: &ConnectionFailure) -> String {
+    match cause {
+        ConnectionFailure::Closed(cause) => format!("the connection to the engine closed: {cause}"),
+        ConnectionFailure::Silent(silence) => format!(
+            "the engine fell silent for {}s and was declared dead",
+            silence.as_secs()
+        ),
+        ConnectionFailure::Faulted(cause) => format!("the engine broke the protocol: {cause}"),
     }
 }
 
 /// Why a wait for the engine ended without what it was for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Unanswered {
     /// The connection is over.
+    #[error("{0}")]
     Disconnected(Disconnect),
     /// The connection stands, but nobody waits any more for an engine that has not answered for
     /// this long, be it silent or still busy.
+    #[error("the engine has not answered for {}s", .0.as_secs())]
     GivenUp(Duration),
-}
-
-impl std::fmt::Display for Unanswered {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Disconnected(cause) => cause.fmt(f),
-            Self::GivenUp(silence) => {
-                write!(f, "the engine has not answered for {}s", silence.as_secs())
-            }
-        }
-    }
 }
 
 impl Unanswered {

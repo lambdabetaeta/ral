@@ -78,7 +78,7 @@ impl ChildLimits {
     pub(super) fn checks(
         evidence: &mut super::launch::setup::Evidence,
     ) -> [super::launch::setup::Check; 3] {
-        use crate::fact::{PrepareStep, PrepareSubject, SessionLimit};
+        use crate::fact::{PrepareStep, SessionLimit};
         [
             SessionLimit::OpenFiles,
             SessionLimit::CoreBytes,
@@ -86,8 +86,7 @@ impl ChildLimits {
         ]
         .map(|limit| {
             evidence.check(super::launch::setup::Context::Prepare(
-                PrepareStep::SessionLimit,
-                PrepareSubject::SessionLimit(limit),
+                PrepareStep::SessionLimit(limit),
             ))
         })
     }
@@ -122,11 +121,10 @@ impl GrantLimits {
     pub(super) fn checks(
         evidence: &mut super::launch::setup::Evidence,
     ) -> [super::launch::setup::Check; 2] {
-        use crate::fact::{GrantLimit, PrepareStep, PrepareSubject};
+        use crate::fact::{GrantLimit, PrepareStep};
         [GrantLimit::Processes, GrantLimit::CoreBytes].map(|limit| {
             evidence.check(super::launch::setup::Context::Prepare(
-                PrepareStep::GrantLimit,
-                PrepareSubject::GrantLimit(limit),
+                PrepareStep::GrantLimit(limit),
             ))
         })
     }

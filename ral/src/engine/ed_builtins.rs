@@ -93,7 +93,7 @@ pub fn builtin_ed_tui(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> S
     match result.and_then(|_| retained.whole().map_err(Break::from)) {
         Ok(bytes) => Ok(tui_result(Value::string(captured_line(&bytes)), 0)),
         Err(Break::Error(e)) => Ok(tui_result(
-            Value::string(e.describe().into_owned()),
+            Value::string(e.describe()),
             i64::from(e.failure_code().get()),
         )),
         Err(other) => Err(other),
@@ -413,7 +413,7 @@ mod tests {
 
         let read_only = format!("grant [editor: [`read]] {{ {BUMP} }}");
         let (result, asked) = run_before(stored(FOValue::Unit), line_run(&read_only));
-        let said = raised(result).describe().into_owned();
+        let said = raised(result).describe();
         assert!(
             said.contains("_ed-state requires editor: [`write]"),
             "{said}"

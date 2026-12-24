@@ -4,35 +4,102 @@ use super::shared::PinnedBinary;
 use crate::authority::policy::FsOp;
 use crate::data::datum::Datum;
 use crate::fact::{Check, Resource};
+use thiserror::Error;
 
 pub use crate::authority::grant::value::Target as ExecExclusion;
 pub use crate::authority::policy::{Flag, ShellVerb};
 pub use crate::path::MatchedBy;
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum Denial {
+    #[error("command {requested:?} denied by active grant: {}", unrun(.requested, .cause))]
     ExecRun {
         requested: String,
         cause: Withholding<ExecExclusion>,
     },
+    #[error("command {requested:?} denied by active grant: {}", unread(.requested, .subject, .cause))]
     ExecRead {
         requested: String,
         subject: ExecReadSubject,
         cause: Withholding<String>,
     },
+    #[error("{}", unreached(.requested, *.op, .cause))]
     Fs {
         requested: String,
         op: FsOp,
         cause: FsRefusal,
     },
-    Flag {
-        who: String,
-        flag: Flag,
-    },
-    Device {
-        requested: String,
-        device: String,
-    },
+    #[error("{}", withheld(.who, *.flag))]
+    Flag { who: String, flag: Flag },
+    #[error("path {requested:?} names the reserved DOS device {device:?}, not a filesystem object")]
+    Device { requested: String, device: String },
+}
+
+fn unrun(requested: &str, cause: &Withholding<ExecExclusion>) -> String {
+    match cause {
+        Withholding::MissingAllowance(SingleOrNested::Single) => {
+            "nothing in the grant's exec `allow` list lets it run".into()
+        }
+        Withholding::MissingAllowance(SingleOrNested::Nested) => {
+            "some layer's exec `allow` list does not let it run".into()
+        }
+        Withholding::Excluded { scope, matched_by } => describe_exclusion(
+            *matched_by,
+            &format!("{requested:?}"),
+            &crate::text::code(&scope.to_string()),
+        ),
+    }
+}
+
+fn unread(requested: &str, subject: &ExecReadSubject, cause: &Withholding<String>) -> String {
+    let (lead, subject) = match subject {
+        ExecReadSubject::Executable => (String::new(), format!("{requested:?}")),
+        ExecReadSubject::Bundled { tool, binary } => (
+            format!("{tool:?} is built into ral, and "),
+            binary.as_ref().map_or_else(
+                || "ral's binary".into(),
+                |binary| format!("ral's binary {binary:?}"),
+            ),
+        ),
+    };
+    let cause = match cause {
+        Withholding::MissingAllowance(_) => {
+            format!("{subject} may run, but it is not readable under the active grant")
+        }
+        Withholding::Excluded { scope, matched_by } => {
+            describe_exclusion(*matched_by, &subject, &format!("the fs deny {scope:?}"))
+        }
+    };
+    format!("{lead}{cause}")
+}
+
+fn unreached(requested: &str, op: FsOp, cause: &FsRefusal) -> String {
+    let op = <&str>::from(op);
+    match cause {
+        FsRefusal::Withheld(Withholding::MissingAllowance(_)) => {
+            format!("grant does not allow {op} access to {requested:?}")
+        }
+        FsRefusal::Withheld(Withholding::Excluded { scope, matched_by }) => format!(
+            "fs {op} denied by grant: {}",
+            describe_exclusion(
+                *matched_by,
+                &format!("{requested:?}"),
+                &format!("{scope:?}"),
+            )
+        ),
+        FsRefusal::Pinned(binary) => format!(
+            "fs {op} refused: {requested:?} is the {binary} binary ral pinned at startup, which confines every command run under a grant"
+        ),
+    }
+}
+
+fn withheld(who: &str, flag: Flag) -> String {
+    match flag {
+        Flag::Shell(ShellVerb::Detach) => {
+            format!("{who}: an active grant withholds it, so nothing here may outlive this session")
+        }
+        _ => format!("denied: {who} requires {}", flag.key()),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Datum)]
@@ -175,85 +242,6 @@ impl Denial {
             Self::Device { .. } => return None,
         };
         Some(Check::new(resource, fields))
-    }
-
-    pub(crate) fn describe(&self) -> String {
-        match self {
-            Self::ExecRun { requested, cause } => {
-                let cause = match cause {
-                    Withholding::MissingAllowance(SingleOrNested::Single) => {
-                        "nothing in the grant's exec `allow` list lets it run".into()
-                    }
-                    Withholding::MissingAllowance(SingleOrNested::Nested) => {
-                        "some layer's exec `allow` list does not let it run".into()
-                    }
-                    Withholding::Excluded { scope, matched_by } => describe_exclusion(
-                        *matched_by,
-                        &format!("{requested:?}"),
-                        &crate::text::code(&scope.to_string()),
-                    ),
-                };
-                format!("command {requested:?} denied by active grant: {cause}")
-            }
-            Self::ExecRead {
-                requested,
-                subject,
-                cause,
-            } => {
-                let (lead, subject) = match subject {
-                    ExecReadSubject::Executable => (String::new(), format!("{requested:?}")),
-                    ExecReadSubject::Bundled { tool, binary } => (
-                        format!("{tool:?} is built into ral, and "),
-                        binary.as_ref().map_or_else(
-                            || "ral's binary".into(),
-                            |binary| format!("ral's binary {binary:?}"),
-                        ),
-                    ),
-                };
-                let cause = match cause {
-                    Withholding::MissingAllowance(_) => {
-                        format!("{subject} may run, but it is not readable under the active grant")
-                    }
-                    Withholding::Excluded { scope, matched_by } => {
-                        describe_exclusion(*matched_by, &subject, &format!("the fs deny {scope:?}"))
-                    }
-                };
-                format!("command {requested:?} denied by active grant: {lead}{cause}")
-            }
-            Self::Fs {
-                requested,
-                op,
-                cause,
-            } => {
-                let op = <&str>::from(*op);
-                match cause {
-                    FsRefusal::Withheld(Withholding::MissingAllowance(_)) => {
-                        format!("grant does not allow {op} access to {requested:?}")
-                    }
-                    FsRefusal::Withheld(Withholding::Excluded { scope, matched_by }) => format!(
-                        "fs {op} denied by grant: {}",
-                        describe_exclusion(
-                            *matched_by,
-                            &format!("{requested:?}"),
-                            &format!("{scope:?}"),
-                        )
-                    ),
-                    FsRefusal::Pinned(binary) => format!(
-                        "fs {op} refused: {requested:?} is the {} binary ral pinned at startup, which confines every command run under a grant",
-                        binary.describe()
-                    ),
-                }
-            }
-            Self::Flag { who, flag } => match flag {
-                Flag::Shell(ShellVerb::Detach) => format!(
-                    "{who}: an active grant withholds it, so nothing here may outlive this session"
-                ),
-                flag => format!("denied: {who} requires {}", flag.key()),
-            },
-            Self::Device { requested, device } => format!(
-                "path {requested:?} names the reserved DOS device {device:?}, not a filesystem object"
-            ),
-        }
     }
 
     pub(crate) fn advice(&self) -> Vec<String> {

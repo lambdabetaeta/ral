@@ -4,7 +4,7 @@
 use crate::fact::{JailFailure, MembershipStep, OsFailure};
 use crate::fact::{
     LaunchFailure, ParcelCause, ParcelFailure, ParcelRole, ParcelStep, PrepareCause,
-    PrepareFailure, PrepareStep, PrepareSubject,
+    PrepareFailure, PrepareStep,
 };
 use std::io;
 use std::os::fd::AsRawFd;
@@ -12,7 +12,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
 pub(crate) enum Context {
-    Prepare(PrepareStep, PrepareSubject),
+    Prepare(PrepareStep),
     Parcel(ParcelRole, ParcelStep),
     #[cfg(target_os = "linux")]
     Jail(String, MembershipStep),
@@ -21,9 +21,8 @@ pub(crate) enum Context {
 impl Context {
     fn failure(self, error: &io::Error) -> LaunchFailure {
         match self {
-            Self::Prepare(step, subject) => LaunchFailure::Prepare(PrepareFailure {
+            Self::Prepare(step) => LaunchFailure::Prepare(PrepareFailure {
                 step,
-                subject,
                 cause: PrepareCause::Io(Box::new(crate::io::failure(error))),
             }),
             Self::Parcel(role, step) => LaunchFailure::Parcel(ParcelFailure {

@@ -7,7 +7,7 @@ use super::host::SandboxFeatures;
 use super::{Options, Wrapper};
 use crate::authority::policy::FsOp;
 use crate::fact::{
-    IoKind, IoLeaf, LaunchFailure, ParcelRole, PathIoLeaf, PinCause, PinFailure, PinnedBinary,
+    IoKind, IoLeaf, LaunchFailure, ParcelRole, PathIoLeaf, PinFailure, PinnedBinary,
     ProjectionFailure, ProjectionOpenFailure,
 };
 use crate::path::{
@@ -393,10 +393,10 @@ fn pinned<'a>(pins: [&'a Pinned; 2]) -> Result<Vec<(Bind, BorrowedFd<'a>)>, Laun
     {
         let what = crate::path::shown(pin.arg0());
         let names = pin.names().map_err(|e| {
-            LaunchFailure::Pin(PinFailure {
+            LaunchFailure::Pin(PinFailure::CurrentNameRead {
                 role,
-                spelling: Some(what),
-                cause: PinCause::CurrentNameRead(Box::new(crate::io::failure(&e))),
+                path: what,
+                cause: Box::new(crate::io::failure(&e)),
             })
         })?;
         let Some(name) = names else { continue };

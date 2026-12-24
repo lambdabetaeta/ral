@@ -155,7 +155,7 @@ impl CredentialCause {
                         "the credential rotated, but could not be saved"
                     }
                 };
-                format!("{step}: {}", cause.describe())
+                format!("{step}: {cause}")
             }
             Self::LeaseTimedOut => "timed out waiting for the credential store; another process may be holding it".to_owned(),
             Self::PreparationDeadline => "credential preparation timed out before sending a refresh request; retrying is safe".to_owned(),
@@ -182,10 +182,9 @@ impl RefreshFailure {
                 format!("timed out: {}", ral_core::text::precise_seconds(*value))
             }
             Self::Service(value) | Self::Expired(value) => value.clone(),
-            Self::Response { status, cause } => format!(
-                "invalid credential refresh response (HTTP {status}): {}",
-                cause.describe()
-            ),
+            Self::Response { status, cause } => {
+                format!("invalid credential refresh response (HTTP {status}): {cause}")
+            }
             Self::MissingToken(value) => format!("missing token: {}", value.describe()),
             Self::EmptyToken(value) => format!("empty token: {}", value.describe()),
             Self::InvalidExpiry(seconds) => {

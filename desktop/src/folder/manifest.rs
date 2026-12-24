@@ -72,7 +72,7 @@ impl Manifest {
         progress: Progress<'_>,
     ) -> Result<Self, String> {
         let name = product.name;
-        let named = spelled(root).map_err(|error| error.describe())?;
+        let named = spelled(root).map_err(|error| error.to_string())?;
         let mut manifest = Self::default();
         let mut files: u64 = 0;
         let walk = match product.territory {

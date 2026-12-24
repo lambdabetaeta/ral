@@ -18,6 +18,7 @@ pub use token::{Token, Tokens};
 use crate::data::datum::Datum;
 use crate::text::plural;
 use std::ops::{Deref, DerefMut};
+use thiserror::Error;
 
 /// A first-order ral value.
 pub enum FOValue {
@@ -309,9 +310,11 @@ impl FOValue {
 }
 
 /// A leaf that is not data: what a seam scrubs to an `` `opaque `` placeholder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, Error)]
 pub enum Opaque {
+    #[error("a block")]
     Block,
+    #[error("a handle")]
     Handle,
 }
 
@@ -333,17 +336,12 @@ impl Opaque {
     }
 }
 
-impl std::fmt::Display for Opaque {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Block => "a block",
-            Self::Handle => "a handle",
-        })
-    }
-}
-
 /// The first opaque leaf encountered and whether it was nested.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, Error)]
+#[error(
+    "expected plain data, {} {leaf}",
+    if *.nested { "but the value contains" } else { "found" }
+)]
 pub struct NotData {
     pub leaf: Opaque,
     pub nested: bool,

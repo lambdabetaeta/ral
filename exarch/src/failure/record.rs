@@ -33,7 +33,7 @@ pub enum RecordLineFailure {
 impl RecordReadFailure {
     pub(crate) fn describe(&self) -> String {
         match self {
-            Self::Io(value) => value.describe(),
+            Self::Io(value) => value.to_string(),
             Self::NonTranscriptRecord => "a pointer named a non-transcript record: a turn's address no longer names the records it was measured over".into(),
             Self::MissingLocusRecord { commit, index } => format!(
                 "a locus named record {index} of line {commit}, which holds fewer: the log at this path is no longer the file those byte ranges were measured in; it may be a copied session directory or an edited log"
@@ -55,20 +55,17 @@ impl RecordLineFailure {
         const OLDER: &str = "was this session recorded by an older exarch? Older sessions can be neither resumed nor exported.";
         match self {
             Self::JsonSyntax(value) => format!(
-                "is corrupt: it is not JSON ({}), so the file was damaged or edited after it was written; {INTACT}",
-                value.describe()
+                "is corrupt: it is not JSON ({value}), so the file was damaged or edited after it was written; {INTACT}"
             ),
-            Self::InvalidEnvelope(value) => format!(
-                "is not a commit this exarch writes ({}); {OLDER}",
-                value.describe()
-            ),
+            Self::InvalidEnvelope(value) => {
+                format!("is not a commit this exarch writes ({value}); {OLDER}")
+            }
             Self::SealMismatch { sealed, actual } => format!(
                 "is corrupt: its commit hashes to {actual:?} but was sealed as {sealed:?}, so the file changed after it was written (edited by hand, or damaged on disk); {INTACT}"
             ),
-            Self::InvalidRecords(value) => format!(
-                "holds records this exarch does not read ({}); {OLDER}",
-                value.describe()
-            ),
+            Self::InvalidRecords(value) => {
+                format!("holds records this exarch does not read ({value}); {OLDER}")
+            }
         }
     }
 }

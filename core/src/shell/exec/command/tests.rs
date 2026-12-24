@@ -381,7 +381,7 @@ mod lookup {
                 let file = tmp.path().join(name);
                 let refusal = || {
                     let denial = denied(&path_name(&file), &dynamic_env);
-                    (denial.describe(), denial.advice(), denial.audit_check())
+                    (denial.to_string(), denial.advice(), denial.audit_check())
                 };
                 let before = refusal();
                 assert!(before.0.contains(words), "{}", before.0);
@@ -560,8 +560,7 @@ mod lookup {
         assert_eq!(
             check_argv("tool", &args).unwrap_err().reason,
             Reason::Launch(Box::new(LaunchFailure::Prepare(PrepareFailure {
-                step: PrepareStep::Argv,
-                subject: PrepareSubject::Argument(2usize.into()),
+                step: PrepareStep::Argument(2usize.into()),
                 cause: PrepareCause::Invalid(PrepareInvalid::Nul),
             })))
         );

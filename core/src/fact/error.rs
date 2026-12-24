@@ -74,10 +74,10 @@ pub(crate) mod internal {
         DomainFailure, DomainStep, FilterFailure, GrantLimit, GroupHandshakeFailure, HandoffField,
         JailFailure, KernelFeatureFailure, LaunchFailure, LaunchImageSubject, LauncherFailure,
         LauncherRole, MembershipStep, NativeStatus, ParcelCause, ParcelFailure, ParcelRole,
-        ParcelStep, PinCause, PinFailure, PrepareCause, PrepareFailure, PrepareInvalid,
-        PrepareStep, PrepareSubject, ProjectionFailure, ProjectionOpenFailure,
-        RedirectedTargetKind, RulesetFailure, SeatbeltFailure, SessionLimit, SidFailure,
-        UnavailableFailure, UnsupportedConfinement, WarrantFailure,
+        ParcelStep, PinFailure, PrepareCause, PrepareFailure, PrepareInvalid, PrepareStep,
+        ProjectionFailure, ProjectionOpenFailure, RedirectedTargetKind, RulesetFailure,
+        SeatbeltFailure, SessionLimit, SidFailure, UnavailableFailure, UnsupportedConfinement,
+        WarrantFailure,
     };
     pub(crate) use super::protocol::{
         FrameFailure, FrameKind, FramePart, FrameTooLarge, ProtocolOperation, ProtocolPhase,
@@ -92,30 +92,44 @@ use super::FailureCode as _;
 use crate::process::CancelCause;
 use crate::source::CallSite;
 use internal::{EvalFailure, IoFailure, LaunchFailure};
-use std::borrow::Cow;
 use std::num::NonZeroU8;
+use thiserror::Error;
 
 /// Why a failure happened.  Rust-side only: a program reads its projection,
 /// [`ErrorRecord`]'s `message` and `status`.
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum Reason {
+    #[error("{0}")]
     Process(Box<Process>),
+    #[error("{}", CancelCause::TimedOut.message())]
     TimedOut,
+    #[error("{}", CancelCause::Cancelled.message())]
     Cancelled,
+    #[error("{}", .0.message)]
     Raised(Box<Claim>),
+    #[error("{0}")]
     Denied(Box<Denial>),
+    #[error("{0}")]
     Io(Box<IoFailure>),
+    #[error("{0}")]
     Invalid(Box<InvalidFailure>),
+    #[error("{0}")]
     Evaluation(Box<EvalFailure>),
+    #[error("{0}")]
     State(Box<StateFailure>),
+    #[error("{0}")]
     Launch(Box<LaunchFailure>),
+    #[error("{0}")]
     Protocol(Box<ProtocolFailure>),
+    #[error("{0}")]
     Host(Box<HostFailure>),
+    #[error("{0}")]
     Invariant(Box<InvariantFailure>),
 }
 
 /// A program that did not succeed: its head as dispatched, and how.
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
+#[error("{program}{}", ended(.program, .failure))]
 pub struct Process {
     pub program: String,
     pub failure: Failure,
@@ -135,13 +149,22 @@ pub struct NotRunnable {
     pub why: Unrunnable,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+/// Why a file that was found does not run; its words follow the file's name.
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum Unrunnable {
+    #[error(": permission denied")]
     PermissionDenied,
+    #[error(" is a directory, not a command")]
     Directory,
+    #[error(" is a file, not an executable")]
     NotExecutable,
     /// The `#!` interpreter the file names, when it names one.
+    #[error(
+        ": its interpreter {} was not found",
+        .0.as_ref().map_or_else(|| "or loader".into(), |named| format!("{named} or its loader"))
+    )]
     MissingInterpreter(Option<String>),
+    #[error(": {0}")]
     Io(Box<IoCause>),
 }
 
@@ -164,31 +187,27 @@ pub struct Claim {
 }
 
 /// Where a boundary's use of a value stands, relative to the failure's site.
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum WitnessSite {
+    #[error("line {0}")]
     Line(Count),
+    #[error("use at {:?}:{}:{}", .0.script, .0.line, .0.col)]
     At(CallSite),
 }
 
-/// Append `witness` coordinates to `desc`, unchanged when absent.
-pub(crate) fn with_witness_site<'a>(
-    desc: Cow<'a, str>,
-    witness: Option<&WitnessSite>,
-) -> Cow<'a, str> {
+/// A failure's words, then where the value was used if a witness says.
+pub(crate) fn witnessed(words: impl std::fmt::Display, witness: Option<&WitnessSite>) -> String {
     match witness {
-        Some(WitnessSite::Line(line)) => Cow::Owned(format!("{desc}, line {line}")),
-        Some(WitnessSite::At(site)) => Cow::Owned(format!(
-            "{desc}, use at {:?}:{}:{}",
-            site.script, site.line, site.col
-        )),
-        None => desc,
+        Some(witness) => format!("{words}, {witness}"),
+        None => words.to_string(),
     }
 }
 
 /// A failure as the runtime knows it: why, the frame it is reported at, its
 /// location, and an optional boundary-use witness.  What the wire, logs and
 /// exarch carry.
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
+#[error("{}", witnessed(.reason, .witness.as_ref()))]
 pub struct ErrorFact {
     pub(crate) frame: String,
     pub(crate) reason: Reason,
@@ -247,24 +266,6 @@ impl Reason {
         matches!(self, Self::Launch(cause) if matches!(**cause, LaunchFailure::Unavailable(_)))
     }
 
-    pub fn describe(&self) -> Cow<'_, str> {
-        match self {
-            Self::Process(process) => process.describe().into(),
-            Self::TimedOut => CancelCause::TimedOut.message().into(),
-            Self::Cancelled => CancelCause::Cancelled.message().into(),
-            Self::Raised(claim) => claim.message.as_str().into(),
-            Self::Denied(cause) => cause.describe().into(),
-            Self::Io(cause) => cause.describe().into(),
-            Self::Invalid(cause) => cause.describe().into(),
-            Self::Evaluation(cause) => cause.describe().into(),
-            Self::State(cause) => cause.describe().into(),
-            Self::Launch(cause) => cause.describe().into(),
-            Self::Protocol(cause) => cause.describe().into(),
-            Self::Host(cause) => cause.describe().into(),
-            Self::Invariant(cause) => cause.describe().into(),
-        }
-    }
-
     /// Ordered advice determined only by this recorded reason.
     pub fn advice(&self) -> Vec<String> {
         match self {
@@ -294,40 +295,22 @@ impl Process {
         };
         vec![hint]
     }
+}
 
-    fn describe(&self) -> String {
-        let Self { program, failure } = self;
-        match failure {
-            #[cfg(windows)]
-            Failure::Exited(windows_sys::Win32::Foundation::STATUS_CONTROL_C_EXIT) => {
-                format!("{program}: ended by Ctrl-C")
-            }
-            Failure::Exited(n) => format!("{program}: exited with status {n}"),
-            Failure::Signaled(n) => format!(
-                "{program}: killed by signal {}",
-                crate::process::Signal::new(*n)
-            ),
-            Failure::NotFound => format!("{program}: command not found"),
-            Failure::NotRunnable(NotRunnable { found, why }) => {
-                let at = if found == program {
-                    program.clone()
-                } else {
-                    format!("{program}: {found}")
-                };
-                match why {
-                    Unrunnable::PermissionDenied => format!("{at}: permission denied"),
-                    Unrunnable::Directory => format!("{at} is a directory, not a command"),
-                    Unrunnable::NotExecutable => format!("{at} is a file, not an executable"),
-                    Unrunnable::MissingInterpreter(Some(interpreter)) => {
-                        format!("{at}: its interpreter {interpreter} or its loader was not found")
-                    }
-                    Unrunnable::MissingInterpreter(None) => {
-                        format!("{at}: its interpreter or loader was not found")
-                    }
-                    Unrunnable::Io(cause) => format!("{at}: {}", cause.describe()),
-                }
-            }
+/// What follows the program's name.
+fn ended(program: &str, failure: &Failure) -> String {
+    match failure {
+        #[cfg(windows)]
+        Failure::Exited(windows_sys::Win32::Foundation::STATUS_CONTROL_C_EXIT) => {
+            ": ended by Ctrl-C".into()
         }
+        Failure::Exited(n) => format!(": exited with status {n}"),
+        Failure::Signaled(n) => {
+            format!(": killed by signal {}", crate::process::Signal::new(*n))
+        }
+        Failure::NotFound => ": command not found".into(),
+        Failure::NotRunnable(NotRunnable { found, why }) if found == program => why.to_string(),
+        Failure::NotRunnable(NotRunnable { found, why }) => format!(": {found}{why}"),
     }
 }
 
@@ -378,10 +361,6 @@ impl ErrorFact {
         &self.reason
     }
 
-    pub fn describe(&self) -> Cow<'_, str> {
-        with_witness_site(self.reason.describe(), self.witness.as_ref())
-    }
-
     pub fn site(&self) -> &CallSite {
         &self.site
     }
@@ -394,7 +373,7 @@ impl ErrorFact {
     pub fn record(&self) -> ErrorRecord {
         ErrorRecord {
             frame: self.frame.clone(),
-            message: self.describe().into_owned(),
+            message: self.to_string(),
             status: self.reason.failure_code(),
             site: self.site.clone(),
         }
@@ -475,7 +454,7 @@ mod tests {
             let bytes = json::to_datum_vec(fact.clone());
             assert_eq!(json::from_datum_slice(&bytes).as_ref(), Ok(&fact));
             let record = fact.record();
-            assert_eq!(record.message, fact.describe());
+            assert_eq!(record.message, fact.to_string());
             assert_eq!(record.status, fact.failure_code());
             assert_eq!(record.clone().claim().record(), record);
             assert_eq!(ErrorRecord::decode(&record.clone().encode()), Ok(record));
@@ -507,7 +486,7 @@ mod tests {
                 ErrorFact::decode(&fact.clone().encode()).as_ref(),
                 Ok(&fact)
             );
-            assert_eq!(fact.describe(), expected);
+            assert_eq!(fact.to_string(), expected);
             let record = fact.record();
             assert_eq!(record.message, expected);
             let claimed = record.clone().claim();

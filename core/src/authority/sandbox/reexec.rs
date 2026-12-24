@@ -4,12 +4,10 @@
 //! execute permission. Windows applies confinement in the parent's spawn.
 
 use crate::Role;
-use crate::fact::PinCause;
-#[cfg(unix)]
-use crate::fact::{PinFailure, PinnedBinary};
+use crate::fact::PinFailure;
 #[cfg(unix)]
 use crate::path::ObjectId;
-use crate::path::{LeafMode, LexicalPath, Located, Trace, walk};
+use crate::path::{LeafMode, LexicalPath, Located, Trace, shown, walk};
 #[cfg(unix)]
 use crate::site::{Silent, site};
 use std::path::{Path, PathBuf};
@@ -110,25 +108,22 @@ impl Pinned {
     /// Check the current identity before a macOS path-based exec.
     #[cfg(target_os = "macos")]
     pub(super) fn verify(&self) -> Result<(), PinFailure> {
-        let failure = |cause| PinFailure {
-            role: PinnedBinary::Ral,
-            spelling: Some(crate::path::shown(self.arg0())),
-            cause,
-        };
-        let reached = reach(self.arg0()).map_err(failure)?;
+        let reached = reach(self.arg0())?;
         if reached.trace().leaf_id() == Some(self.object_id()) {
             Ok(())
         } else {
-            Err(failure(PinCause::ChangedIdentity))
+            Err(PinFailure::ChangedIdentity(shown(self.arg0())))
         }
     }
 }
 
 /// Where the absolute name `arg0` leads now.
-fn reach(arg0: &Path) -> Result<Located, PinCause> {
-    let at = LexicalPath::absolute(arg0).ok_or(PinCause::RelativePath)?;
-    walk(&at, LeafMode::Follow)
-        .map_err(|e| PinCause::VerificationWalk(Box::new(crate::io::failure(&e))))
+fn reach(arg0: &Path) -> Result<Located, PinFailure> {
+    let at = LexicalPath::absolute(arg0).ok_or_else(|| PinFailure::RelativePath(shown(arg0)))?;
+    walk(&at, LeafMode::Follow).map_err(|e| PinFailure::VerificationWalk {
+        path: shown(arg0),
+        cause: Box::new(crate::io::failure(&e)),
+    })
 }
 
 pub(super) static OWN: OnceLock<Pinned> = OnceLock::new();
@@ -147,11 +142,7 @@ pub fn pinned_arg0() -> Option<&'static Path> {
 /// Require ral's boot pin for a sandboxed re-exec.
 #[cfg(unix)]
 pub(super) fn own() -> Result<&'static Pinned, PinFailure> {
-    OWN.get().ok_or(PinFailure {
-        role: PinnedBinary::Ral,
-        spelling: None,
-        cause: PinCause::Unavailable,
-    })
+    OWN.get().ok_or(PinFailure::Unavailable)
 }
 
 /// This binary re-exec'd in `role`, through the boot pin when there is one, so
@@ -210,7 +201,7 @@ mod pin_cause_tests {
     fn relative_pin_names_are_typed_before_any_walk() {
         assert!(matches!(
             reach(Path::new("ral")),
-            Err(PinCause::RelativePath)
+            Err(PinFailure::RelativePath(_))
         ));
     }
 }

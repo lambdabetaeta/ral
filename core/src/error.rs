@@ -247,8 +247,9 @@ impl Error {
         self.provenance.as_ref().unwrap_or(register)
     }
 
-    pub fn describe(&self) -> Cow<'_, str> {
-        self.reason.describe()
+    /// The failure alone, without its context.
+    pub fn describe(&self) -> String {
+        self.reason.to_string()
     }
 
     /// Stored advice, innermost site first.
@@ -338,9 +339,7 @@ mod tests {
     use std::io::ErrorKind;
 
     fn said(e: &io::Error) -> String {
-        Error::io(IoOperation::Read, IoSubject::Path("\"f\"".into()), e)
-            .describe()
-            .into_owned()
+        Error::io(IoOperation::Read, IoSubject::Path("\"f\"".into()), e).describe()
     }
 
     /// `NotFound` and `PermissionDenied` say the fixed string, whoever made
