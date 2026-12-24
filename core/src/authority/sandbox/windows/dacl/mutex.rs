@@ -4,7 +4,7 @@
 // Ported from `filesystem_dacl.rs` in Microsoft's mxc at 0e7c3dd.
 
 use super::DaclError;
-use crate::fact::{DaclOperation, DaclWin32Cause};
+use crate::fact::{DaclFailure, DaclOperation, DaclWin32Cause};
 use crate::path::shown;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -72,18 +72,20 @@ impl PathMutexGuard {
             return Ok(Self(handle, std::marker::PhantomData));
         }
         let err = if wait == WAIT_TIMEOUT {
-            DaclError::MutexTimeout {
-                path: path.to_path_buf(),
-                timeout_ms: PATH_MUTEX_WAIT_MS,
+            DaclFailure::MutexTimeout {
+                path: shown(path),
+                timeout_ms: u64::from(PATH_MUTEX_WAIT_MS).into(),
             }
+            .into()
         } else if wait == WAIT_FAILED {
             super::acl::win32_io(path, DaclOperation::WaitMutex, &io::Error::last_os_error())
         } else {
-            DaclError::Win32 {
-                path: path.to_path_buf(),
+            DaclFailure::Win32 {
+                path: shown(path),
                 operation: DaclOperation::WaitMutex,
                 cause: DaclWin32Cause::UnexpectedWaitResult(wait),
             }
+            .into()
         };
         Err(err)
     }

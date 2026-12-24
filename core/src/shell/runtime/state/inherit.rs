@@ -194,7 +194,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::runtime::{DefaultPolicy, HookName, HookSig, block_over};
+    use crate::shell::runtime::{DefaultPolicy, HookName, HookSignature, block_over};
     use crate::test_helper::core_shell;
 
     fn thread_mooring() -> ThreadMooring {
@@ -234,7 +234,7 @@ mod tests {
         let body = block_over(&parent.env);
         let name = HookName::session("prompt");
         parent
-            .register_hook(name, body, HookSig::Block, DefaultPolicy::denied())
+            .register_hook(name, body, HookSignature::Block, DefaultPolicy::denied())
             .unwrap();
         assert!(holds(&mut parent).0);
         assert_eq!(holds(&mut parent.join_session()), (false, true, 77));

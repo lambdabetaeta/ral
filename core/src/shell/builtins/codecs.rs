@@ -3,8 +3,7 @@
 use crate::error::Error;
 use crate::fact::{
     CodecFailure, CsvPosition, CsvReadFailure, DecodeCause, InvalidCause, InvalidFailure,
-    IoSubject, JsonPointerCause, JsonValueFailure, Reason, StandardStream, Utf8Failure,
-    Utf8Subject, ValueShape,
+    IoSubject, JsonPointerCause, JsonValueFailure, Reason, StandardStream, Utf8Subject, ValueShape,
 };
 use crate::shell::runtime::{
     MapRef, Mooring, Settled, Shell, Value, View, decode_utf8_strict, pointer_token,
@@ -57,10 +56,7 @@ pub(super) fn builtin_bytes_to_string(args: &[Value]) -> Settled<Value> {
             "bytes-to-string",
             CodecFailure::Utf8 {
                 subject: Utf8Subject::Input,
-                cause: Utf8Failure {
-                    valid_up_to: cause.valid_up_to().into(),
-                    error_len: cause.error_len().map(Into::into),
-                },
+                cause: cause.into(),
             },
         )
     })?;

@@ -1,47 +1,12 @@
 //! Session hooks registered by the host and dispatched through `Program::Hook`.
 //! Lexical and command lookup do not consult this table.
 
-use crate::fact::{
-    HookName, HookRegistrationFailure, HookSignature, Reason, StateFailure, ValueShape,
-};
+use crate::fact::{HookName, HookRegistrationFailure, HookSignature};
 use crate::io::RunIo;
 use crate::process::RequestedTerminalAccess;
 use crate::shell::runtime::{Shell, Value, View};
 
 use std::collections::hash_map::Entry;
-use std::fmt;
-
-// ── Hook signature ──────────────────────────────────────────────────────
-
-/// A hook kind's fixed arity and diagnostic label. Registration checks a
-/// native's residual arity against it; a block's is not checked.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HookSig {
-    /// A parameterless `Block`: the prompt body and the startup block.
-    Block,
-    Hook {
-        kind: String,
-    },
-}
-
-impl HookSig {
-    /// Parameters a hook under this signature takes.
-    pub(crate) fn expected_arity(&self) -> usize {
-        match self {
-            Self::Block => 0,
-            Self::Hook { .. } => 1,
-        }
-    }
-}
-
-impl From<HookSig> for HookSignature {
-    fn from(sig: HookSig) -> Self {
-        match sig {
-            HookSig::Block => Self::Block,
-            HookSig::Hook { kind } => Self::Hook(kind),
-        }
-    }
-}
 
 // ── Per-hook policy ─────────────────────────────────────────────────────
 
@@ -112,95 +77,35 @@ impl Hook {
     /// The registering host is responsible for the block's type.
     ///
     /// # Errors
-    /// [`RegisterError::NotFunction`] if it is neither,
-    /// [`RegisterError::ArityMismatch`] if a native's arity differs.
+    /// [`HookRegistrationFailure::NotFunction`] if it is neither,
+    /// [`HookRegistrationFailure::Arity`] if a native's arity differs.
     pub fn vet(
         name: &HookName,
         value: Value,
-        sig: HookSig,
+        sig: HookSignature,
         policy: DefaultPolicy,
-    ) -> Result<Self, RegisterError> {
-        let expected = sig.expected_arity();
+    ) -> Result<Self, HookRegistrationFailure> {
+        let expected = sig.arity();
         match value.view() {
             View::Builtin(entry) => {
                 let actual = entry.decl.fixed_arity();
                 if actual == expected {
                     Ok(Self { value, policy })
                 } else {
-                    Err(RegisterError::ArityMismatch {
+                    Err(HookRegistrationFailure::Arity {
                         name: name.clone(),
-                        expected,
-                        actual,
-                        signature: sig.into(),
+                        expected: expected.into(),
+                        actual: actual.into(),
+                        signature: sig,
                     })
                 }
             }
             View::Thunk { .. } => Ok(Self { value, policy }),
-            _ => Err(RegisterError::NotFunction {
+            _ => Err(HookRegistrationFailure::NotFunction {
                 name: name.clone(),
                 actual: value.shape(),
             }),
         }
-    }
-}
-
-// ── Registration errors ─────────────────────────────────────────────────
-
-#[derive(Debug, Clone)]
-pub enum RegisterError {
-    NotFunction {
-        name: HookName,
-        actual: ValueShape,
-    },
-    ArityMismatch {
-        name: HookName,
-        expected: usize,
-        actual: usize,
-        signature: HookSignature,
-    },
-    AlreadyRegistered {
-        name: HookName,
-    },
-    NoSession,
-}
-
-impl RegisterError {
-    /// Project the registration refusal without rendering it.
-    pub fn into_error(self) -> crate::error::Error {
-        crate::error::Error::new(Reason::from(&self))
-    }
-}
-
-impl From<&RegisterError> for Reason {
-    fn from(error: &RegisterError) -> Self {
-        let failure = match error {
-            RegisterError::NotFunction { name, actual } => HookRegistrationFailure::NotFunction {
-                name: name.clone(),
-                actual: *actual,
-            },
-            RegisterError::ArityMismatch {
-                name,
-                expected,
-                actual,
-                signature,
-            } => HookRegistrationFailure::Arity {
-                name: name.clone(),
-                expected: (*expected).into(),
-                actual: (*actual).into(),
-                signature: signature.clone(),
-            },
-            RegisterError::AlreadyRegistered { name } => {
-                HookRegistrationFailure::AlreadyRegistered(name.clone())
-            }
-            RegisterError::NoSession => HookRegistrationFailure::NoSession,
-        };
-        Self::State(Box::new(StateFailure::HookRegistration(failure)))
-    }
-}
-
-impl fmt::Display for RegisterError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&Reason::from(self).to_string())
     }
 }
 
@@ -214,23 +119,23 @@ impl Shell {
     /// and never as a command. The caller supplies a block of the slot's type.
     ///
     /// # Errors
-    /// Whatever [`Hook::vet`] raises, [`RegisterError::NoSession`] on a
-    /// child shell, [`RegisterError::AlreadyRegistered`] if `name` is taken.
+    /// Whatever [`Hook::vet`] raises, [`HookRegistrationFailure::NoSession`] on a
+    /// child shell, [`HookRegistrationFailure::AlreadyRegistered`] if `name` is taken.
     pub fn register_hook(
         &mut self,
         name: HookName,
         value: Value,
-        sig: HookSig,
+        sig: HookSignature,
         policy: DefaultPolicy,
-    ) -> Result<(), RegisterError> {
+    ) -> Result<(), HookRegistrationFailure> {
         let hook = Hook::vet(&name, value, sig, policy)?;
         let table = self
             .session
             .hooks
             .as_mut()
-            .ok_or(RegisterError::NoSession)?;
+            .ok_or(HookRegistrationFailure::NoSession)?;
         let Entry::Vacant(slot) = table.entry(name.clone()) else {
-            return Err(RegisterError::AlreadyRegistered { name });
+            return Err(HookRegistrationFailure::AlreadyRegistered(name));
         };
         slot.insert(hook);
         Ok(())
@@ -240,16 +145,16 @@ impl Shell {
     /// only on a child shell, before changing anything.
     ///
     /// # Errors
-    /// [`RegisterError::NoSession`] on a child shell.
+    /// [`HookRegistrationFailure::NoSession`] on a child shell.
     pub fn set_hooks(
         &mut self,
         hooks: impl IntoIterator<Item = (HookName, Hook)>,
-    ) -> Result<(), RegisterError> {
+    ) -> Result<(), HookRegistrationFailure> {
         let table = self
             .session
             .hooks
             .as_mut()
-            .ok_or(RegisterError::NoSession)?;
+            .ok_or(HookRegistrationFailure::NoSession)?;
         table.extend(hooks);
         Ok(())
     }
@@ -282,7 +187,12 @@ mod tests {
         let mut shell = crate::test_helper::core_shell();
         let register = |shell: &mut Shell, name: &HookName| {
             let body = block_over(&shell.env);
-            shell.register_hook(name.clone(), body, HookSig::Block, DefaultPolicy::denied())
+            shell.register_hook(
+                name.clone(),
+                body,
+                HookSignature::Block,
+                DefaultPolicy::denied(),
+            )
         };
         let gone = HookName::plugin("p", "key tab", 0);
         let kept = [
@@ -294,7 +204,7 @@ mod tests {
             register(&mut shell, name).expect("a new name");
             assert!(matches!(
                 register(&mut shell, name),
-                Err(RegisterError::AlreadyRegistered { name: taken }) if taken == *name
+                Err(HookRegistrationFailure::AlreadyRegistered(taken)) if taken == *name
             ));
         }
         assert!(shell.unregister_hook(&gone) && !shell.unregister_hook(&gone));
@@ -303,8 +213,11 @@ mod tests {
         let mut aside = shell.join_session();
         assert!(matches!(
             register(&mut aside, &gone),
-            Err(RegisterError::NoSession)
+            Err(HookRegistrationFailure::NoSession)
         ));
-        assert!(matches!(aside.set_hooks([]), Err(RegisterError::NoSession)));
+        assert!(matches!(
+            aside.set_hooks([]),
+            Err(HookRegistrationFailure::NoSession)
+        ));
     }
 }

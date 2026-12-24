@@ -22,7 +22,8 @@ use crate::authority::sandbox::launch::refused;
 use crate::authority::sandbox::{FsLists, SandboxProjection};
 use crate::error::Error;
 use crate::fact::{
-    LaunchFailure, PrepareFailure, PrepareStep, UnavailableFailure, UnsupportedConfinement,
+    LaunchFailure, PrepareCause, PrepareFailure, PrepareStep, UnavailableFailure,
+    UnsupportedConfinement,
 };
 use crate::path::{Installing, Located, RealPath, Walked, shown};
 use crate::process::Unstarted;
@@ -30,8 +31,8 @@ use crate::process::cancel::Scope;
 use crate::sync::LockExt as _;
 
 use super::appcontainer::{
-    self, AppContainerError, AppContainerProfile, CapabilitySids, OwnedCapabilitySid,
-    OwnedContainerSid, SecurityCapabilitiesAttr,
+    self, AppContainerProfile, CapabilitySids, OwnedCapabilitySid, OwnedContainerSid,
+    SecurityCapabilitiesAttr,
 };
 use super::dacl::{self, DaclError, FrozenPin, GrantKind};
 
@@ -73,8 +74,7 @@ impl SessionSandbox {
             Entry::Occupied(known) => return Ok(known.get().sid()),
             Entry::Vacant(vacant) => vacant,
         };
-        let prepare_create =
-            |e: io::Error| prepare(PrepareStep::AppContainerProfileName, &e.into());
+        let prepare_create = |e: io::Error| prepare(PrepareStep::AppContainerProfileName, e.into());
         let (pid, started) = appcontainer::creator().map_err(prepare_create)?;
         static NEXT_PROFILE_INDEX: AtomicU32 = AtomicU32::new(0);
         let index = NEXT_PROFILE_INDEX
@@ -99,7 +99,7 @@ fn ensure_network_caps(
 ) -> Result<Arc<CapabilitySids>, Error> {
     if slot.is_none() {
         let caps =
-            CapabilitySids::build().map_err(|e| prepare(PrepareStep::NetworkCapabilitySids, &e))?;
+            CapabilitySids::build().map_err(|e| prepare(PrepareStep::NetworkCapabilitySids, e))?;
         *slot = Some(Arc::new(caps));
     }
     Ok(Arc::clone(slot.as_ref().expect("network caps built above")))
@@ -319,10 +319,10 @@ fn ensure_grant(
     let name = dacl::fs_capability_name(pin.name(), kind);
     if !fs_cap_sids.contains_key(&name) {
         let sid = OwnedCapabilitySid::from_capability_name(&name)
-            .map_err(|e| prepare(PrepareStep::FilesystemCapabilitySid(name.clone()), &e))?;
+            .map_err(|e| prepare(PrepareStep::FilesystemCapabilitySid(name.clone()), e))?;
         let sid_string = sid
             .sid_string()
-            .map_err(|e| prepare(PrepareStep::SidString(name.clone()), &e))?;
+            .map_err(|e| prepare(PrepareStep::SidString(name.clone()), e))?;
         dacl::ensure_frozen_grant(pin, &sid_string, kind, cancel)?;
         fs_cap_sids.insert(name.clone(), Arc::new(sid));
     }
@@ -428,18 +428,15 @@ pub(crate) fn teardown() {
 /// exclusion failures distinct from stamp errors.
 impl From<DaclError> for Unstarted {
     fn from(e: DaclError) -> Self {
-        match e.failure() {
-            Ok(cause) => Self::Refused(refused(LaunchFailure::Dacl(cause))),
-            Err(stop) => Self::Stopped(stop.clone()),
+        match e {
+            DaclError::Failed(cause) => Self::Refused(refused(LaunchFailure::Dacl(cause))),
+            DaclError::Cancelled(stop) => Self::Stopped(stop),
         }
     }
 }
 
-fn prepare(step: PrepareStep, e: &AppContainerError) -> Error {
-    refused(LaunchFailure::Prepare(PrepareFailure {
-        step,
-        cause: e.cause(),
-    }))
+fn prepare(step: PrepareStep, cause: PrepareCause) -> Error {
+    refused(LaunchFailure::Prepare(PrepareFailure { step, cause }))
 }
 
 #[cfg(test)]

@@ -13,6 +13,7 @@ use crate::process::{GroupOwner, ScopeNode, SessionScope, TerminalPermit};
 use crate::protocol::probe::{WorkerRow, WorkerState};
 use crate::shell::concurrency::Sample;
 use crate::shell::runtime::ExitHints;
+use crate::shell::runtime::visible;
 use crate::shell::runtime::{ReapNotice, WorkerEntry};
 use crate::source::SourceDb;
 use crate::ty::Fixings;
@@ -145,7 +146,7 @@ impl Shell {
 
     /// Count distinct visible names without reading values or renewing leases.
     pub(crate) fn binding_count(&self) -> usize {
-        self.env.distinct_name_count(self.sig())
+        visible(&self.env, self.sig()).count()
     }
 
     /// Names the binding-lease ledger tracks — non-baseline only, so a
@@ -165,7 +166,9 @@ impl Shell {
 
     /// Every name visible in the scope chain right now.
     pub(super) fn visible_names(&self) -> Vec<String> {
-        super::construct::visible_names(&self.env, self.sig()).collect()
+        visible(&self.env, self.sig())
+            .map(|(name, _)| name.to_owned())
+            .collect()
     }
 
     /// Gather group ownership and terminal authority once, before capture.

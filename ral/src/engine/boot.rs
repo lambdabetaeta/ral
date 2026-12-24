@@ -19,10 +19,10 @@ use ral_core::error::Error;
 use ral_core::fact::{CountRule, InvalidCause, ProtocolData, ProtocolFailure, Reason};
 use ral_core::path::is_absolute;
 use ral_core::shell::load::LoadError;
-use ral_core::shell::runtime::{Break, DefaultPolicy, HookName, HookSig, Mooring, Settled};
+use ral_core::shell::runtime::{Break, DefaultPolicy, HookName, HookSignature, Mooring, Settled};
 use ral_core::ty::{Binders, Row, Ty, Typed as _};
 use ral_core::typecheck::builtins::{fun, pure, thunk};
-use ral_core::{RegisterError, Shell, Value};
+use ral_core::{Shell, Value};
 use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -53,12 +53,10 @@ pub(crate) fn register(shell: &mut Shell) -> Result<(), Error> {
         .register_hook(
             hook(),
             Value::builtin(Arc::new(BOOT.clone())),
-            HookSig::Hook {
-                kind: "boot".into(),
-            },
+            HookSignature::Hook("boot".into()),
             DefaultPolicy::denied(),
         )
-        .map_err(RegisterError::into_error)
+        .map_err(Error::from)
 }
 
 /// Spent on first use: the hook goes, so a second call finds none. The CLI's

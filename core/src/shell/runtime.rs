@@ -9,11 +9,10 @@ pub use value::{ListRef, MapRef, Value, View};
 pub(crate) use value::{block_over, captured};
 
 pub(crate) mod signature;
-pub(crate) use signature::{PreludeMap, Signature, lookup};
+pub(crate) use signature::{PreludeMap, Signature, lookup, visible};
 
 mod close;
 mod compare;
-mod union;
 
 mod handler;
 pub use handler::{FrameHandle, HandlerEntry};
@@ -67,8 +66,9 @@ pub use mooring::{
 };
 
 mod state;
+pub use crate::fact::{HookRegistrationFailure, HookSignature};
 pub(crate) use state::DynamicEnv;
-pub use state::hooks::{DefaultPolicy, Hook, HookSig, RegisterError};
+pub use state::hooks::{DefaultPolicy, Hook};
 pub use state::{DEFAULT_STACK_LIMIT, LocalState, Runtime, SessionState, Shell};
 pub(crate) use state::{Image, Terms};
 

@@ -2,7 +2,8 @@
 //! Pure and all-or-nothing: [`destructure`] collects every binding first, so a
 //! pattern that fails partway — `let [[p],[q,r]] = [[1],[2]]` — binds nothing.
 
-use crate::fact::{CountRule, EvalFailure, KeyOrField, Reason, ValueShape};
+use super::expr::field;
+use crate::fact::{CountRule, EvalFailure, Reason, ValueShape};
 use crate::shell::runtime::{Binding, Env, Error, Settled, Value, View};
 use crate::syntax::{Name, Pattern};
 
@@ -54,18 +55,18 @@ fn stage(pattern: &Pattern, value: &Value, staged: &mut Vec<(Name, Value)>) -> S
                 return Err(value.expected("pattern", ValueShape::List).into());
             };
             // List length is checked at run time.
-            if elems.len() > items.len() {
-                return Err(length_failure(elems.len(), items.len(), rest.is_some()).into());
+            let (expected, got) = (elems.len().into(), items.len().into());
+            let expected = if rest.is_some() {
+                CountRule::AtLeast(expected)
+            } else {
+                CountRule::Exactly(expected)
+            };
+            if !expected.admits(got) {
+                let failure = EvalFailure::PatternLength { expected, got };
+                return Err(Error::new(Reason::Evaluation(Box::new(failure))).into());
             }
-            // A pattern with no `...rest` requires an exact length.
-            if rest.is_none() && items.len() > elems.len() {
-                return Err(length_failure(elems.len(), items.len(), false).into());
-            }
-            for (i, pat) in elems.iter().enumerate() {
-                let item = items
-                    .get(i)
-                    .expect("checked above: elems.len() <= items.len()");
-                stage(pat, item, staged)?;
+            for (pattern, item) in elems.iter().zip(items.iter()) {
+                stage(pattern, item, staged)?;
             }
             if let Some(name) = rest {
                 staged.push((name.clone(), items.suffix(elems.len())));
@@ -73,37 +74,13 @@ fn stage(pattern: &Pattern, value: &Value, staged: &mut Vec<(Name, Value)>) -> S
             Ok(())
         }
         Pattern::Record(entries) => {
-            let View::Map(m) = value.view() else {
-                return Err(value.expected("pattern", ValueShape::Map).into());
-            };
+            value.as_map("pattern")?;
             for entry in entries {
-                let key_label = &entry.key;
-                let Some(val) = m.get(key_label) else {
-                    return Err(Error::new(Reason::Evaluation(Box::new(
-                        EvalFailure::MissingEntry {
-                            kind: KeyOrField::Field,
-                            key: key_label.clone(),
-                            available: m.keys().map(str::to_owned).collect(),
-                        },
-                    )))
-                    .into());
-                };
-                stage(&entry.pattern, val, staged)?;
+                stage(&entry.pattern, &field(value, &entry.key)?, staged)?;
             }
             Ok(())
         }
     }
-}
-
-fn length_failure(expected: usize, got: usize, rest: bool) -> Error {
-    Error::new(Reason::Evaluation(Box::new(EvalFailure::PatternLength {
-        expected: if rest {
-            CountRule::AtLeast(expected.into())
-        } else {
-            CountRule::Exactly(expected.into())
-        },
-        got: got.into(),
-    })))
 }
 
 #[cfg(test)]

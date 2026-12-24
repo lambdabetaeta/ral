@@ -9,10 +9,16 @@ use super::*;
 #[test]
 fn sid_parse_rejects_empty_and_oversized() {
     let empty = OwnedSid::parse("");
-    assert!(matches!(empty, Err(DaclError::InvalidSid(_))));
+    assert!(matches!(
+        empty,
+        Err(DaclError::Failed(DaclFailure::InvalidSid(_)))
+    ));
     let huge = "S-1-".to_string() + &"1".repeat(MAX_SID_STRING_LEN);
     let err = OwnedSid::parse(&huge);
-    assert!(matches!(err, Err(DaclError::InvalidSid(_))));
+    assert!(matches!(
+        err,
+        Err(DaclError::Failed(DaclFailure::InvalidSid(_)))
+    ));
 }
 
 #[test]

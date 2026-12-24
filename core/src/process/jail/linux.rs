@@ -91,42 +91,14 @@ fn admit(
     }
 }
 
-/// Format and write a pid without allocating: this runs in the pre-exec
-/// closure, where allocation is forbidden.
-fn write_pid(fd: RawFd, pid: libc::pid_t) -> io::Result<()> {
-    let mut buf = [0u8; 12];
-    let mut n = pid;
-    let mut i = buf.len();
-    loop {
-        i -= 1;
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "n % 10 is always 0..=9"
-        )]
-        {
-            buf[i] = b'0' + (n % 10) as u8;
-        }
-        n /= 10;
-        if n == 0 {
-            break;
-        }
+/// Move the caller into the cgroup whose `cgroup.procs` is `fd`: `0` names the
+/// writer. Allocation is forbidden here, between fork and exec.
+fn join(fd: RawFd) -> io::Result<()> {
+    // SAFETY: one byte of a static buffer.
+    match unsafe { libc::write(fd, b"0".as_ptr().cast(), 1) } {
+        1 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
     }
-    let bytes = &buf[i..];
-    let mut written = 0;
-    while written < bytes.len() {
-        // SAFETY: `bytes` is a valid stack slice for its own length.
-        let rc =
-            unsafe { libc::write(fd, bytes[written..].as_ptr().cast(), bytes.len() - written) };
-        if rc < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        #[allow(clippy::cast_sign_loss, reason = "rc >= 0 is checked above")]
-        {
-            written += rc as usize;
-        }
-    }
-    Ok(())
 }
 
 /// Everything needed to enter a jail, prepared before fork.
@@ -216,8 +188,7 @@ impl Entry {
     fn enter_steps(&self) -> Result<(), (MembershipStep, io::Error)> {
         // SAFETY: each syscall uses live owned descriptors or stack data.
         unsafe {
-            write_pid(self.admission.as_fd().as_raw_fd(), libc::getpid())
-                .map_err(|e| (MembershipStep::WritePid, e))?;
+            join(self.admission.as_fd().as_raw_fd()).map_err(|e| (MembershipStep::WritePid, e))?;
             match self.network {
                 Network::Isolated => isolate_network()?,
                 Network::Shared => (),

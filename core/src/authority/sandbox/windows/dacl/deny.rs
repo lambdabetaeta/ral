@@ -29,8 +29,8 @@ use super::super::local::Local;
 use super::acl::{win32_err, win32_io};
 use super::{DaclError, cancelled};
 use crate::authority::sandbox::TOKEN;
-use crate::fact::{AccessCheckOperation, DaclOperation};
-use crate::path::{Kind, LeafMode, Located, RealPath};
+use crate::fact::{AccessCheckOperation, DaclFailure, DaclOperation, OsFailure};
+use crate::path::{Kind, LeafMode, Located, RealPath, shown};
 use crate::process::cancel::Scope;
 
 /// `AuthZ` context built from the parent's token with the child's package
@@ -48,10 +48,6 @@ impl ContainerAccess {
         package: PSID,
         capabilities: &[SID_AND_ATTRIBUTES],
     ) -> Result<Self, DaclError> {
-        let failed = |op| DaclError::AccessCheck {
-            op,
-            error: io::Error::last_os_error(),
-        };
         let mut manager = null_mut();
         // SAFETY: no callbacks and no name; `manager` is an out-param.
         if unsafe {
@@ -160,10 +156,7 @@ impl ContainerAccess {
             )
         } == 0
         {
-            return Err(DaclError::AccessCheck {
-                op: AccessCheckOperation::Check,
-                error: io::Error::last_os_error(),
-            });
+            return Err(failed(AccessCheckOperation::Check));
         }
         match error {
             ERROR_SUCCESS => Ok(granted),
@@ -196,15 +189,16 @@ pub(crate) fn ensure_unreachable(
 ) -> Result<(), DaclError> {
     // Gone since it was listed: nothing to reach.
     let check = |held: io::Result<File>, at: &RealPath| match held {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok::<_, DaclError>(()),
         held => {
             let held = held.map_err(|e| walk_error(at.as_path(), &e))?;
             match access.granted(&held, at.as_path())? {
                 0 => Ok(()),
-                _ => Err(DaclError::Reachable {
-                    denied: denied.as_path().to_path_buf(),
-                    at: at.as_path().to_path_buf(),
-                }),
+                _ => Err(DaclFailure::Reachable {
+                    denied: shown(denied.as_path()),
+                    at: shown(at.as_path()),
+                }
+                .into()),
             }
         }
     };
@@ -253,6 +247,12 @@ pub(crate) fn ensure_unreachable(
         }
     }
     Ok(())
+}
+
+/// The last OS error, met in `operation`.
+fn failed(operation: AccessCheckOperation) -> DaclError {
+    let cause = OsFailure::from(&io::Error::last_os_error());
+    DaclFailure::AccessCheck { operation, cause }.into()
 }
 
 fn walk_error(path: &Path, error: &io::Error) -> DaclError {

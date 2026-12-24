@@ -18,9 +18,7 @@ use ral_core::authority::policy::LocateError;
 use ral_core::authority::policy::{Baseline, GrantStack};
 use ral_core::environ::EnvVars;
 use ral_core::error::Error;
-use ral_core::fact::{
-    CodecFailure, Count, InvalidCause, InvalidFailure, Reason, Utf8Failure, Utf8Subject,
-};
+use ral_core::fact::{CodecFailure, InvalidCause, InvalidFailure, Reason, Utf8Subject};
 use ral_core::path::{CwdPath, Dir, Kind, LeafMode, LexicalPath, Located, Reading, Resolver};
 use std::collections::HashSet;
 use std::io::Read as _;
@@ -324,15 +322,11 @@ fn read_skill_file(found: &Found) -> Result<String, Error> {
     let mut file = held.read().map_err(failure)?;
     file.read_to_end(&mut raw).map_err(failure)?;
     String::from_utf8(raw).map_err(|error| {
-        let cause = error.utf8_error();
         Error::new(Reason::Invalid(Box::new(InvalidFailure::new(
             "skill".into(),
             InvalidCause::Codec(CodecFailure::Utf8 {
                 subject: Utf8Subject::Path(ral_core::path::shown(dir.join("SKILL.md"))),
-                cause: Utf8Failure {
-                    valid_up_to: cause.valid_up_to().into(),
-                    error_len: cause.error_len().map(Count::from),
-                },
+                cause: error.utf8_error().into(),
             }),
         ))))
         .with_hint("skills are loaded as UTF-8 text only")

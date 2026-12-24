@@ -1,6 +1,7 @@
 //! Persistent handler and lexical binding operations.
 
 use super::Shell;
+use crate::shell::runtime::visible;
 use crate::shell::runtime::{Binding, Env, Error, FrameHandle, HandlerEntry, Value};
 use crate::syntax::Name;
 use crate::ty::Scheme;
@@ -74,12 +75,15 @@ impl Shell {
     /// Every lexical binding across the whole scope chain, innermost
     /// shadowing outermost.
     pub fn bindings(&self) -> Vec<(String, Value)> {
-        self.env.all_bindings(self.sig())
+        visible(&self.env, self.sig())
+            .map(|(name, bound)| (name.to_owned(), bound.value.clone()))
+            .collect()
     }
 
     /// The largest shallow byte estimate among visible bindings, by reference.
     pub(crate) fn largest_binding_shallow_size(&self) -> usize {
-        self.env.largest_shallow_size(self.sig())
+        let sizes = visible(&self.env, self.sig()).map(|(_, bound)| bound.value.shallow_size());
+        sizes.max().unwrap_or(0)
     }
 
     /// Every scoped and persistent handler name, for tab completion.
@@ -100,16 +104,12 @@ impl Shell {
     /// is the session's or empty.
     pub(crate) fn schemes_over(&self, env: &Env) -> crate::typecheck::SessionSchemes {
         crate::typecheck::SessionSchemes {
-            bindings: env
-                .fold_union(self.sig(), |b| {
-                    Arc::clone(
-                        b.scheme
-                            .as_ref()
-                            .expect("a session binding carries its checker's scheme"),
-                    )
+            bindings: visible(env, self.sig())
+                .map(|(name, bound)| {
+                    let scheme = (bound.scheme.as_ref())
+                        .expect("a session binding carries its checker's scheme");
+                    (name.into(), Arc::clone(scheme))
                 })
-                .into_iter()
-                .map(|(name, scheme)| (name.into(), scheme))
                 .collect(),
             handled: self.dynamic_env.handlers.handled_names(),
             builtins: self.session.runtime.builtins.manifest().clone(),

@@ -9,7 +9,8 @@ use crate::fact::{DecodeCause, Expected, Found, ValueShape};
 use crate::marshal;
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{
-    BindingLease, DefaultPolicy, FrameKind, HandlerEntry, HookName, HookSig, Runtime, Shell, Value,
+    BindingLease, DefaultPolicy, FrameKind, HandlerEntry, HookName, HookSignature, Runtime, Shell,
+    Value,
 };
 use crate::source::SourceOrigin;
 use crate::sync::LockExt as _;
@@ -73,7 +74,7 @@ fn full() -> Shell {
         .register_hook(
             HookName::session("prompt"),
             block,
-            HookSig::Block,
+            HookSignature::Block,
             DefaultPolicy::denied(),
         )
         .unwrap();
@@ -144,7 +145,7 @@ fn a_child_inherits_terms_but_no_host_local_authority() {
     assert!(session.bindings.armed());
     assert_eq!(session.bindings.lease(), sent.bindings.lease());
     assert_eq!(session.bindings.leased_count(), 0);
-    for (name, _) in parent.env.all_bindings(parent.sig()) {
+    for (name, _) in parent.bindings() {
         let exempt = session.bindings.exempts(&name);
         assert!(exempt, "inherited {name} is baseline");
     }

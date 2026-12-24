@@ -204,13 +204,7 @@ pub fn read_draft(reader: impl Read) -> Result<String, DraftFailure> {
         .ok_or(DraftFailure::TooLarge {
             limit: MAX_DRAFT_BYTES,
         })?;
-    String::from_utf8(bytes).map_err(|error| {
-        let error = error.utf8_error();
-        DraftFailure::Utf8(Utf8Failure {
-            valid_up_to: error.valid_up_to().into(),
-            error_len: error.error_len().map(Into::into),
-        })
-    })
+    String::from_utf8(bytes).map_err(|error| DraftFailure::Utf8(error.utf8_error().into()))
 }
 
 /// Combine edit and cleanup outcomes; `both` receives both failures.

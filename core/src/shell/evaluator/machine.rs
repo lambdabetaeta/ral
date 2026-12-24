@@ -117,7 +117,9 @@ enum Frame {
     /// `M to x. N`: `bind` is the `Bind` node itself, read for its pattern,
     /// rest and span.
     To {
-        bind: Arc<Comp>,
+        pattern: Arc<Pattern>,
+        rest: Arc<Comp>,
+        span: Option<Span>,
         env: Env,
     },
     Seq {
@@ -710,12 +712,14 @@ impl<'m> Stack<'m> {
 
             CompKind::Bind {
                 comp: rhs,
-                pattern: _,
-                rest: _,
+                pattern,
+                rest,
             } => {
                 shell.poll()?;
                 self.reserve(shell)?.push(Frame::To {
-                    bind: Arc::clone(comp),
+                    pattern: Arc::clone(pattern),
+                    rest: Arc::clone(rest),
+                    span: comp.span,
                     env: env.clone(),
                 });
                 goto(rhs, env)
@@ -913,15 +917,6 @@ impl<'m> Stack<'m> {
 
     // ── Frames, and their two rules each ───────────────────────────────
 
-    fn resume_to(bind: &Arc<Comp>, env: Env, value: &Value, shell: &Shell) -> Settled<Next> {
-        let CompKind::Bind { pattern, rest, .. } = &bind.item else {
-            unreachable!("a To frame's `bind` is always a Bind comp")
-        };
-        let env =
-            pattern::bind(pattern, value, env).map_err(|b| b.locate("let", bind.span, shell))?;
-        Ok((Arc::clone(rest), env))
-    }
-
     /// A frame's rule for the value `v` reaching it.
     fn returned(&mut self, frame: Frame, v: Value, shell: &mut Shell) -> Settled<Flow> {
         let mooring = self.mooring;
@@ -930,8 +925,15 @@ impl<'m> Stack<'m> {
                 shell.local.audit.restore_site(*prev);
                 Ok(ControlFlow::Break(v))
             }
-            Frame::To { bind, env } => {
-                Self::resume_to(&bind, env, &v, shell).map(ControlFlow::Continue)
+            Frame::To {
+                pattern,
+                rest,
+                span,
+                env,
+            } => {
+                let env =
+                    pattern::bind(&pattern, &v, env).map_err(|b| b.locate("let", span, shell))?;
+                Ok(ControlFlow::Continue((rest, env)))
             }
 
             Frame::Seq { rest, env } => {
@@ -1019,17 +1021,12 @@ impl<'m> Stack<'m> {
                 shell.local.audit.restore_site(*prev);
                 Err(s)
             }
-            Frame::To { bind, .. } => {
-                let CompKind::Bind { pattern, .. } = &bind.item else {
-                    unreachable!("a To frame's `bind` is always a Bind comp")
-                };
-                Err(match s {
-                    Break::Error(e) if !matches!(pattern.as_ref(), Pattern::Name(name) if is_synthetic(name)) => {
-                        e.abandoning_tail().into()
-                    }
-                    s => s,
-                })
-            }
+            Frame::To { pattern, .. } => Err(match s {
+                Break::Error(e) if !matches!(pattern.as_ref(), Pattern::Name(name) if is_synthetic(name)) => {
+                    e.abandoning_tail().into()
+                }
+                s => s,
+            }),
 
             Frame::Seq { .. } => Err(match s {
                 Break::Error(e) => e.abandoning_tail().into(),

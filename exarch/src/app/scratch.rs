@@ -580,7 +580,7 @@ mod tests {
         let mut shell = crate::boot::test_shell();
         shell.set_env_var("MAVEN_ARGS", "old").unwrap();
         scratch.install_into(&mut shell);
-        for (name, value) in scratch.env() {
+        for (name, value) in scratch.env().iter() {
             assert_eq!(
                 shell.env_var(name).as_deref(),
                 Some(value.as_str()),

@@ -37,10 +37,6 @@ impl Signature {
         self.prelude.get(name)
     }
 
-    pub(crate) fn prelude_names(&self) -> impl Iterator<Item = &str> {
-        self.prelude.keys().map(String::as_str)
-    }
-
     /// Seed the native tier — a value manifest row's `Value`, or a
     /// language-given constant.  Each keeps the type its row declares; a
     /// boundary row has none.  Called only at boot, beside builtin-table
@@ -63,6 +59,18 @@ impl Signature {
     pub(crate) fn install_prelude(&mut self, prelude: Arc<PreludeMap>) {
         self.prelude = prelude;
     }
+}
+
+/// The names a session sees bound, each once: `env`'s, then the prelude's that
+/// nothing shadows.
+pub(crate) fn visible<'a>(
+    env: &'a Env,
+    sig: &'a Signature,
+) -> impl Iterator<Item = (&'a str, &'a Binding)> {
+    let prelude = sig.prelude.iter().map(|(name, it)| (name.as_str(), it));
+    env.iter()
+        .map(|(name, it)| (name.as_ref(), it))
+        .chain(prelude.filter(|(name, _)| env.binding(name).is_none()))
 }
 
 /// Lookup order: lexical bindings, prelude, then natives.

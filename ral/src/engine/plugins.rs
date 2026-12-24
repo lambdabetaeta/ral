@@ -9,10 +9,10 @@ use ral_core::fact::{Reason, StateFailure};
 use ral_core::own::UserFile;
 use ral_core::path::XdgKind;
 use ral_core::shell::runtime::{
-    DefaultPolicy, Guard, HandlerEntry, Hook, HookEvent, HookName, HookSig, Mooring, Settled,
+    DefaultPolicy, Guard, HandlerEntry, Hook, HookEvent, HookName, HookSignature, Mooring, Settled,
 };
 use ral_core::typecheck::Form;
-use ral_core::{ListRef, MapRef, RegisterError, Shell, Value, View, io::terminal};
+use ral_core::{ListRef, MapRef, Shell, Value, View, io::terminal};
 use std::path::Path;
 
 use super::rc::source::{Stop, evaluated, or_default};
@@ -71,9 +71,7 @@ fn install(
     };
     let refused = |e: Error| Stop::Refused(Box::new(e.into()));
     let plan = Plan::vet(manifests, shell).map_err(refused)?;
-    shell
-        .set_hooks(plan.hooks)
-        .map_err(|e| refused(e.into_error()))?;
+    shell.set_hooks(plan.hooks).map_err(|e| refused(e.into()))?;
     for entry in plan.handlers {
         shell.commit_handler(entry);
     }
@@ -152,11 +150,8 @@ impl Plan {
             on,
         };
         let name = hook.name();
-        let sig = HookSig::Hook {
-            kind: label.to_string(),
-        };
-        let vetted =
-            Hook::vet(&name, handler.clone(), sig, policy).map_err(RegisterError::into_error)?;
+        let sig = HookSignature::Hook(label.to_string());
+        let vetted = Hook::vet(&name, handler.clone(), sig, policy).map_err(Error::from)?;
         self.hooks.push((name, vetted));
         self.told.push(hook);
         Ok(())

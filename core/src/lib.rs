@@ -60,8 +60,8 @@ pub use shell::boot::HostSurface;
 pub use shell::concurrency::{Handle, HandleInner};
 pub use shell::grant::SpawnGrant;
 pub use shell::runtime::{
-    Break, DefaultPolicy, Error, Escape, EventSink, HookName, HookSig, ListRef, MapRef,
-    RegisterError, Runtime, Settled, Shell, SurfaceSink, Value, View,
+    Break, DefaultPolicy, Error, Escape, EventSink, HookName, HookRegistrationFailure,
+    HookSignature, ListRef, MapRef, Runtime, Settled, Shell, SurfaceSink, Value, View,
 };
 pub use ty::Scheme;
 pub use typecheck::{SessionSchemes, TypeError, bake_prelude, typecheck};

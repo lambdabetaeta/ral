@@ -12,9 +12,9 @@ use ral_core::fact::{
     InvalidCause, InvalidFailure, IoCause, IoLeaf, PathFailure, PathIoLeaf, Reason,
 };
 use ral_core::path::{Dir, EntryName, Kind, LeafMode, Reading, ScopedDir, Visibility, Writing};
-use ral_core::shell::runtime::{Break, DefaultPolicy, HookName, HookSig, Mooring, Settled};
+use ral_core::shell::runtime::{Break, DefaultPolicy, HookName, HookSignature, Mooring, Settled};
 use ral_core::text::quote_native;
-use ral_core::{RegisterError, Shell, Value};
+use ral_core::{Shell, Value};
 
 use crate::protocol::EDITOR_HOOK;
 use crate::protocol::failure::{
@@ -43,12 +43,10 @@ pub(crate) fn register(shell: &mut Shell) -> Result<(), Error> {
         .register_hook(
             HookName::session(EDITOR_HOOK),
             Value::builtin(Arc::new(EDIT.clone())),
-            HookSig::Hook {
-                kind: "external editor".into(),
-            },
+            HookSignature::Hook("external editor".into()),
             DefaultPolicy::leased(),
         )
-        .map_err(RegisterError::into_error)
+        .map_err(Error::from)
 }
 
 fn failure(cause: EditorFailure) -> Break {
@@ -582,7 +580,7 @@ mod tests {
             .register_hook(
                 hook.clone(),
                 native,
-                HookSig::Block,
+                HookSignature::Block,
                 DefaultPolicy::denied(),
             )
             .unwrap();

@@ -3,7 +3,6 @@ use crate::data::datum::Datum;
 use crate::process::CancelCause;
 use crate::ty::Typed;
 use std::borrow::Cow;
-use std::convert::Infallible;
 use std::num::NonZeroU8;
 
 /// The labels an [`Ending`] crosses under, for what writes one by hand.
@@ -83,32 +82,6 @@ impl<V, F, S> Ending<V, F, S> {
             Self::Err(x) => Ending::Err(f(x)),
             Self::Exited(n) => Ending::Exited(n),
             Self::Stopped(x) => Ending::Stopped(s(x)),
-            Self::Panic(t) => Ending::Panic(t),
-        }
-    }
-
-    /// The ok/err half handed over as data, or the rest to re-raise.
-    ///
-    /// # Errors
-    /// The exited, stopped or panicked ending, unchanged.
-    pub fn outcome(self) -> Result<Result<V, F>, Ending<Infallible, Infallible, S>> {
-        match self {
-            Self::Ok(v) => Ok(Ok(v)),
-            Self::Err(f) => Ok(Err(f)),
-            Self::Exited(n) => Err(Ending::Exited(n)),
-            Self::Stopped(s) => Err(Ending::Stopped(s)),
-            Self::Panic(t) => Err(Ending::Panic(t)),
-        }
-    }
-}
-
-impl<S> Ending<Infallible, Infallible, S> {
-    /// Back into any ending: the halts embed unchanged.
-    pub fn widen<V, F>(self) -> Ending<V, F, S> {
-        match self {
-            Self::Ok(never) | Self::Err(never) => match never {},
-            Self::Exited(n) => Ending::Exited(n),
-            Self::Stopped(s) => Ending::Stopped(s),
             Self::Panic(t) => Ending::Panic(t),
         }
     }

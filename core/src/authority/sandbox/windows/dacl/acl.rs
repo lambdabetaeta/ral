@@ -5,7 +5,8 @@
 
 use super::super::local::Local;
 use super::DaclError;
-use crate::fact::{DaclOperation, DaclWin32Cause, OsFailure, SidFailure};
+use crate::fact::{DaclFailure, DaclOperation, DaclWin32Cause, OsFailure, SidFailure};
+use crate::path::shown;
 use std::ffi::c_void;
 use std::io;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
@@ -112,13 +113,14 @@ const MAX_SID_STRING_LEN: usize = 256;
 impl OwnedSid {
     pub(super) fn parse(s: &str) -> Result<Self, DaclError> {
         if s.is_empty() {
-            return Err(DaclError::InvalidSid(SidFailure::Empty));
+            return Err(DaclFailure::InvalidSid(SidFailure::Empty).into());
         }
         if s.len() > MAX_SID_STRING_LEN {
-            return Err(DaclError::InvalidSid(SidFailure::TooLong {
+            return Err(DaclFailure::InvalidSid(SidFailure::TooLong {
                 bytes: s.len().into(),
                 limit: MAX_SID_STRING_LEN.into(),
-            }));
+            })
+            .into());
         }
         let wide: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
         let mut psid: PSID = std::ptr::null_mut();
@@ -126,15 +128,16 @@ impl OwnedSid {
         // out-param the callee fills on success.
         let ok = unsafe { ConvertStringSidToSidW(wide.as_ptr(), &raw mut psid) };
         if ok == 0 {
-            return Err(DaclError::InvalidSid(SidFailure::Parse {
+            return Err(DaclFailure::InvalidSid(SidFailure::Parse {
                 text: s.to_owned(),
                 cause: OsFailure::from(&io::Error::last_os_error()),
-            }));
+            })
+            .into());
         }
         // SAFETY: ConvertStringSidToSidW transferred this allocation.
         let sid = Self(unsafe { Local::from_raw(psid) });
         if psid.is_null() || unsafe { IsValidSid(psid) } == 0 {
-            return Err(DaclError::InvalidSid(SidFailure::Invalid(s.to_owned())));
+            return Err(DaclFailure::InvalidSid(SidFailure::Invalid(s.to_owned())).into());
         }
         Ok(sid)
     }
@@ -315,11 +318,12 @@ fn dacl_written(target: Target<'_>, rc: u32) -> Result<(), DaclError> {
     let (path, op) = (target.path, SET_OP);
     match rc {
         ERROR_SUCCESS => Ok(()),
-        ERROR_ACCESS_DENIED => Err(DaclError::WriteDacDenied {
-            path: path.to_path_buf(),
+        ERROR_ACCESS_DENIED => Err(DaclFailure::WriteDacDenied {
+            path: shown(path),
             operation: op,
-            error: io::Error::from_raw_os_error(rc.cast_signed()),
-        }),
+            cause: OsFailure::from(&io::Error::from_raw_os_error(rc.cast_signed())),
+        }
+        .into()),
         _ => Err(win32_err(path, op, rc)),
     }
 }
@@ -333,11 +337,12 @@ pub(super) fn win32_err(path: &Path, operation: DaclOperation, rc: u32) -> DaclE
 }
 
 pub(super) fn win32_io(path: &Path, operation: DaclOperation, error: &io::Error) -> DaclError {
-    DaclError::Win32 {
-        path: path.to_path_buf(),
+    DaclFailure::Win32 {
+        path: shown(path),
         operation,
         cause: DaclWin32Cause::Io(Box::new(crate::io::failure(error))),
     }
+    .into()
 }
 
 /// Merge an explicit allow ACE while the caller holds the path mutex across

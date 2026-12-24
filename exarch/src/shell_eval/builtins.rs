@@ -13,7 +13,7 @@ use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{
     CodecFailure, Count, Grep, InvalidCause, InvalidFailure, IoOperation, IoSubject, Number,
-    Projection, Read, Reason, RegexCause, RegexFailure, Utf8Failure, Utf8Subject,
+    Projection, Read, Reason, RegexCause, RegexFailure, Utf8Subject,
 };
 use ral_core::path::tree::{Filter, Walk, WalkEntry};
 use ral_core::path::{LexicalPath, Reading};
@@ -743,15 +743,11 @@ fn read_text_file(shell: &mut Shell, path: &str, tool: &str) -> Settled<(Eol, St
     })?;
     let eol = Eol::of(&bytes);
     let body = String::from_utf8(bytes).map_err(|error| {
-        let cause = error.utf8_error();
         invalid(InvalidFailure::new(
             tool.into(),
             InvalidCause::Codec(CodecFailure::Utf8 {
                 subject: Utf8Subject::Path(path.into()),
-                cause: Utf8Failure {
-                    valid_up_to: cause.valid_up_to().into(),
-                    error_len: cause.error_len().map(Count::from),
-                },
+                cause: error.utf8_error().into(),
             }),
         ))
         .with_hint("these tools read and edit text only")

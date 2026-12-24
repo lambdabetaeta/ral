@@ -8,6 +8,7 @@ use crate::process::domain::{self, Session};
 use crate::protocol::RecordedGrants;
 use crate::protocol::probe::{CompletionNames, Grants};
 use crate::shell::runtime::Shell;
+use crate::shell::runtime::visible;
 
 mod fs;
 
@@ -65,11 +66,8 @@ fn completion_names(shell: &Shell) -> CompletionNames {
     };
     CompletionNames {
         bindings: sorted(
-            shell
-                .env
-                .fold_union(shell.sig(), |_| ())
-                .into_iter()
-                .map(|(n, ())| n)
+            visible(&shell.env, shell.sig())
+                .map(|(name, _)| name.to_owned())
                 .collect(),
         ),
         handlers: sorted(shell.handler_names().map(str::to_string).collect()),

@@ -379,6 +379,15 @@ pub struct Utf8Failure {
     pub error_len: Option<Count>,
 }
 
+impl From<std::str::Utf8Error> for Utf8Failure {
+    fn from(error: std::str::Utf8Error) -> Self {
+        Self {
+            valid_up_to: error.valid_up_to().into(),
+            error_len: error.error_len().map(Into::into),
+        }
+    }
+}
+
 fn utf8(at: Count, invalid: Option<Count>) -> String {
     match invalid {
         Some(n) => format!(

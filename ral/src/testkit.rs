@@ -6,7 +6,7 @@ use ral_core::Value;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::carrier::IdentityTransport;
 use ral_core::protocol::{Ending, Program, Ran, Report, Run};
-use ral_core::shell::runtime::{DefaultPolicy, HookEvent, HookName, HookSig};
+use ral_core::shell::runtime::{DefaultPolicy, HookEvent, HookName, HookSignature};
 use ral_core::source::SourceOrigin;
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
@@ -128,7 +128,7 @@ pub(crate) fn dispatch_native_hook(
         move |shell| {
             let value = Value::builtin(Arc::new(entry(shell)));
             shell
-                .register_hook(name, value, HookSig::Block, DefaultPolicy::denied())
+                .register_hook(name, value, HookSignature::Block, DefaultPolicy::denied())
                 .expect("register test hook");
         }
     });

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 const CAP_SID: &str = "S-1-15-3-1024-1-2-3-4-5-6-7-8";
 
 fn is_redirected(r: &Result<Option<FrozenPin>, DaclError>) -> bool {
-    matches!(r, Err(DaclError::Redirected { .. }))
+    matches!(r, Err(DaclError::Failed(DaclFailure::Redirected { .. })))
 }
 
 /// `path`, a drive path in either spelling, as its drive's administrative
@@ -26,7 +26,7 @@ fn a_share_is_refused() {
     let shared = through_share(real(td.path()).as_path());
     let refused = pin(&shared, GrantKind::ReadOnly);
     assert!(
-        matches!(refused, Err(DaclError::NotLocal(_))),
+        matches!(refused, Err(DaclError::Failed(DaclFailure::NotLocal(_)))),
         "{:?}",
         refused.err()
     );
@@ -140,61 +140,37 @@ fn a_read_write_grant_stamps_dacl_and_label_through_the_held_handle() {
     });
 }
 
+/// The refusal says what the path meets, and keeps where it leads to itself.
 #[test]
-fn the_redirect_refusal_keeps_its_target_private_and_derives_its_advice() {
-    let e = DaclError::Redirected {
-        granted: PathBuf::from(r"\\?\C:\rustup"),
-        at: PathBuf::from(r"\\?\C:\rustup"),
-        target: Some(PathBuf::from(r"\\?\D:\x")),
-    };
-    let failure = e.failure().unwrap();
-    assert!(matches!(
-        failure,
-        crate::fact::DaclFailure::Redirected {
-            target_kind: crate::fact::RedirectedTargetKind::JunctionOrLink,
-            ..
-        }
-    ));
-    assert!(!failure.to_string().contains(r"D:\x"));
-    let advice = crate::fact::LaunchFailure::Dacl(failure).advice();
-    assert!(
-        advice
-            .iter()
-            .any(|hint| hint.contains("an allowance names what it named when granted"))
-    );
-}
-
-#[test]
-fn a_volume_mount_refusal_asks_for_a_drive_letter() {
-    let at = PathBuf::from(r"C:\mnt\data");
-    let e = |target| DaclError::Redirected {
-        granted: at.clone(),
-        at: at.clone(),
-        target: Some(PathBuf::from(target)),
-    };
-    for t in [r"\\?\Volume{1234}\", r"\??\volume{1234}\"] {
-        let failure = e(t).failure().unwrap();
-        assert!(failure.to_string().contains("where a volume is mounted"));
-        assert!(!failure.to_string().contains("drive letter"));
-        assert!(
-            failure
-                .advice()
-                .iter()
-                .any(|advice| advice.contains("drive letter"))
-        );
-        let error = crate::error::Error::new(crate::fact::Reason::Launch(Box::new(
-            crate::fact::LaunchFailure::Dacl(failure),
-        )));
-        assert!(error.plain().contains("drive letter"));
-        assert_eq!(error.hints(), []);
+fn a_redirect_is_told_by_its_kind_and_advised_on() {
+    let volume = [r"\\?\Volume{1234}\", r"\??\volume{1234}\"];
+    let link = [r"\\?\D:\x", r"\\?\VolumeX", r"D:\Volume{1}"];
+    for target in volume {
+        let kind = target_kind(Some(Path::new(target)));
+        assert_eq!(kind, RedirectedTargetKind::MountedVolume);
     }
-    for t in [r"\\?\D:\x", r"\\?\VolumeX", r"D:\Volume{1}"] {
-        assert!(matches!(
-            e(t).failure(),
-            Ok(crate::fact::DaclFailure::Redirected {
-                target_kind: crate::fact::RedirectedTargetKind::JunctionOrLink,
-                ..
-            })
-        ));
+    for target in link {
+        let kind = target_kind(Some(Path::new(target)));
+        assert_eq!(kind, RedirectedTargetKind::JunctionOrLink);
+    }
+    let at = || r"C:\mnt\data".to_owned();
+    for (target_kind, says) in [
+        (
+            RedirectedTargetKind::JunctionOrLink,
+            "an allowance names what it named when granted",
+        ),
+        (RedirectedTargetKind::MountedVolume, "drive letter"),
+    ] {
+        let (granted, at) = (at(), at());
+        let failure = DaclFailure::Redirected {
+            granted,
+            at,
+            target_kind,
+        };
+        assert!(!failure.to_string().contains(says));
+        let failure = crate::fact::LaunchFailure::Dacl(failure);
+        assert!(failure.advice().iter().any(|hint| hint.contains(says)));
+        let reason = crate::fact::Reason::Launch(Box::new(failure));
+        assert!(crate::error::Error::new(reason).plain().contains(says));
     }
 }

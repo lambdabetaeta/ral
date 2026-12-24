@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 7337c4afee3f757a5456433e6cc95842d704c75e
-generated_at_date: 2026-12-23
+generated_at_commit: 20a340913925b113a032734afc103025529515a1
+generated_at_date: 2026-12-24
 covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shell/concurrency.rs, core/src/shell/concurrency/]
 ---
 
@@ -25,7 +25,7 @@ covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shel
 - `state/host.rs`, `state/dynamic_env.rs`, `state/cwd.rs` — host methods, environment and `Resolver` methods, and cwd. `state/dynamic_env.rs` implements `Datum` for `DynamicEnv<()>` ([[decisions/260925_within-dir-is-local-state|within-dir-is-local-state]], [[invariants/a-shell-never-writes-its-processs-cwd-or-environment|a-shell-never-writes-its-processs-cwd-or-environment]]).
 - `state/checks.rs` — the adapter between the live `GrantStack` and `authority::guard`; `with_layer`, `push_session_capabilities`, `push_session_stack`, `meet_session_capabilities`, and `recorded_grants`, the narrowings above `ceiling_len`; the stack itself is `authority::policy` ([[map/core/authority|authority]]).
 - `state/bindings.rs` — `BindingLedger`, the binding lease: it leases the names a session-mode `let` wrote since arming, and clones in O(1) into a run's checkpoint ([[internals/binding-leases|binding-leases]]).
-- `state/hooks.rs` — `Hook` and `HookSig` (event vocabulary `hook_events!`/`HookEvent`/`HookPayload`/`Guard` lives in `fact/hook.rs`, `HookName` in `fact/error/state.rs`, both re-exported through `shell::runtime`; [[map/repl/plugins|plugins]]).
+- `state/hooks.rs` — `Hook`, checked against a `HookSignature` (event vocabulary `hook_events!`/`HookEvent`/`HookPayload`/`Guard` lives in `fact/hook.rs`, `HookName` in `fact/error/state.rs`, both re-exported through `shell::runtime`; [[map/repl/plugins|plugins]]).
 - `state/notice.rs` — ready-boundary notices.
 
 ## The mooring
@@ -48,7 +48,7 @@ covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shel
 
 ## Beside the shell
 
-- `signature.rs` — Σ, the natives and frozen prelude as typed bindings; `lookup` resolves ρ, then the prelude, then the natives. `union.rs` reads ρ together with the prelude.
+- `signature.rs` — Σ, the natives and frozen prelude as typed bindings; `lookup` resolves ρ, then the prelude, then the natives. `visible` is each name in ρ, then the prelude's that nothing shadows.
 - `close.rs` — `Value::close`, which denotes value syntax recursively into evaluated `Value`s (restricting ρ on thunks at formation; [[invariants/a-closure-keeps-only-what-it-mentions|a-closure-keeps-only-what-it-mentions]]), and `Value::close_argv`, which closes an argv, a spread contributing its list's elements.
 - `coerce.rs`, `compare.rs` — argument decoders on `Value`; structural `equals` and `compare`. `Value::read_env` converts the rc or `within` environment to first-order data, then calls the `EnvVars` codec (`environ.rs`), which refuses duplicate keys and reserved names.
 - `admit.rs` — `Site::admitted`, the boundary admission walk ([[decisions/260930_a-boundary-is-checked-against-its-type|a-boundary-is-checked-against-its-type]]).

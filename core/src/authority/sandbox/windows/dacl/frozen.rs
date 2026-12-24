@@ -15,8 +15,10 @@ use windows_sys::Win32::Storage::FileSystem::{
 use super::acl::Target;
 use super::{DaclError, GrantKind};
 use crate::authority::sandbox::TOKEN;
-use crate::path::{Installing, Located, RealPath, is_loop, utf8};
+use crate::fact::{DaclFailure, RedirectedTargetKind};
+use crate::path::{Installing, Located, RealPath, is_loop, is_volume_guid, shown, utf8};
 use crate::site::{Silent, site};
+use crate::text::quote_native;
 
 /// A frozen real path, its leaf held open, and the text of its name: a
 /// Windows grant names its object by text.
@@ -50,7 +52,7 @@ impl FrozenPin {
     pub(crate) fn held(held: &Located<Installing>, kind: GrantKind) -> Result<Self, DaclError> {
         let real = held.real();
         let name = utf8(real.as_path())
-            .map_err(|_| DaclError::NotUnicode(real.as_path().to_path_buf()))?
+            .map_err(|_| DaclFailure::NotUnicode(quote_native(real.as_path().as_os_str())))?
             .to_owned();
         if !held.is_local().map_err(|e| {
             unheld(
@@ -59,7 +61,7 @@ impl FrozenPin {
                 &e,
             )
         })? {
-            return Err(DaclError::NotLocal(real.as_path().to_path_buf()));
+            return Err(DaclFailure::NotLocal(shown(real.as_path())).into());
         }
         // Keep the handle without denied stamping rights. A write that needs
         // them reports `ERROR_ACCESS_DENIED`.
@@ -118,10 +120,21 @@ fn redirected(real: &RealPath) -> DaclError {
         .take_while(|at| at.open_nofollow(&TOKEN).is_err_and(|e| is_loop(&e)))
         .last()
         .unwrap_or_else(|| real.clone());
-    DaclError::Redirected {
-        granted: real.as_path().to_path_buf(),
-        target: site!(Silent::DaclFrozenLink, fs::read_link(at.as_path())).ok(),
-        at: at.as_path().to_path_buf(),
+    let target = site!(Silent::DaclFrozenLink, fs::read_link(at.as_path()));
+    DaclFailure::Redirected {
+        granted: shown(real.as_path()),
+        at: shown(at.as_path()),
+        target_kind: target_kind(target.ok().as_deref()),
+    }
+    .into()
+}
+
+/// What an allowance's path now meets, with no word of where it leads.
+fn target_kind(target: Option<&Path>) -> RedirectedTargetKind {
+    match target {
+        Some(target) if is_volume_guid(target) => RedirectedTargetKind::MountedVolume,
+        Some(_) => RedirectedTargetKind::JunctionOrLink,
+        None => RedirectedTargetKind::ReparsePoint,
     }
 }
 

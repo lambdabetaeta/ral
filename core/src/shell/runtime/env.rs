@@ -67,14 +67,11 @@ impl Env {
         std::num::NonZeroUsize::new(addr)
     }
     /// Refused with the first name bound twice.
-    pub(crate) fn from_bindings(bindings: Vec<(Name, Binding)>) -> Result<Self, Name> {
+    pub(crate) fn from_bindings(mut bindings: Vec<(Name, Binding)>) -> Result<Self, usize> {
         let mut seen = std::collections::HashSet::with_capacity(bindings.len());
-        for (name, _) in &bindings {
-            if !seen.insert(name) {
-                return Err(name.clone());
-            }
+        if let Some(repeat) = bindings.iter().position(|(name, _)| !seen.insert(name)) {
+            return Err(repeat);
         }
-        let mut bindings = bindings;
         bindings.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
         Ok(Self(small_or_large(bindings)))
     }
@@ -269,13 +266,12 @@ mod tests {
     }
 
     #[test]
-    fn from_bindings_refuses_the_first_duplicate() {
+    fn from_bindings_refuses_the_first_duplicate_where_it_is() {
         for count in [1, SMALL + 1] {
             let mut given = pairs(count);
-            let first = given[0].0.clone();
-            given.push((first.clone(), binding(0)));
+            given.push(given[0].clone());
             given.extend([("later".into(), binding(0)), ("later".into(), binding(0))]);
-            assert_eq!(Env::from_bindings(given).unwrap_err(), first);
+            assert_eq!(Env::from_bindings(given).unwrap_err(), count);
         }
     }
 

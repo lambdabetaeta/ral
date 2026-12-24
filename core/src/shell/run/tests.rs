@@ -4,7 +4,9 @@ use crate::fact::Observed;
 use crate::process::cancel::TestClock;
 use crate::process::{CancelCause, RootCause};
 use crate::protocol::{Ran, Report};
-use crate::shell::runtime::{BindingLease, Break, CapturePolicy, DefaultPolicy, HookName, HookSig};
+use crate::shell::runtime::{
+    BindingLease, Break, CapturePolicy, DefaultPolicy, HookName, HookSignature,
+};
 use crate::source::SourceOrigin;
 use crate::test_helper::{
     SLEEP, absolute, core_runtime, core_shell, eventually, fresh_shell, layer, process_cwd, real,
@@ -355,7 +357,7 @@ fn register(shell: &mut Shell, name: &HookName, src: &str, policy: DefaultPolicy
         .expect_ran();
     let body = shell.scope_lookup("hook_body").cloned().expect("bound");
     shell
-        .register_hook(name.clone(), body, HookSig::Block, policy)
+        .register_hook(name.clone(), body, HookSignature::Block, policy)
         .expect("register the hook");
 }
 
@@ -397,7 +399,7 @@ fn a_hook_fault_names_its_hook_at_its_origins_base() {
             .register_hook(
                 name.clone(),
                 refuse,
-                HookSig::Block,
+                HookSignature::Block,
                 DefaultPolicy::denied(),
             )
             .expect("register the hook");

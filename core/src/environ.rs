@@ -154,8 +154,8 @@ impl EnvVars {
         self.0 = over.0.clone().union(std::mem::take(&mut self.0));
     }
 
-    pub fn iter(&self) -> EnvVarsIter<'_> {
-        EnvVarsIter(self.0.iter())
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.0.iter()
     }
 
     /// The host's UTF-8 variables under this overlay, without the
@@ -213,28 +213,6 @@ impl<'a> ChildEnv<'a> {
 
     pub(crate) fn unset(&self) -> impl Iterator<Item = &OsStr> {
         self.unset.iter().map(AsRef::as_ref)
-    }
-}
-
-pub struct EnvVarsIter<'a>(
-    imbl::hashmap::Iter<'a, String, String, imbl::shared_ptr::DefaultSharedPtr>,
-);
-
-impl<'a> Iterator for EnvVarsIter<'a> {
-    type Item = (&'a String, &'a String);
-    fn next(&mut self) -> Option<(&'a String, &'a String)> {
-        self.0.next()
-    }
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.0.size_hint()
-    }
-}
-
-impl<'a> IntoIterator for &'a EnvVars {
-    type Item = (&'a String, &'a String);
-    type IntoIter = EnvVarsIter<'a>;
-    fn into_iter(self) -> EnvVarsIter<'a> {
-        EnvVarsIter(self.0.iter())
     }
 }
 

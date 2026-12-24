@@ -228,18 +228,12 @@ impl Reader<'_> {
                     .map_err(|error| error.payload("Env"))?;
                 Env::from_bindings(bindings)
                     .map(DecodedRow::Env)
-                    .map_err(|name| {
-                        let mut error =
-                            DecodeFailure::new(DecodeCause::DuplicateField(name.to_string()));
-                        if let Some((index, _)) = entries
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, (bound, _))| bound.as_str() == name.as_ref())
-                            .nth(1)
-                        {
-                            error = error.index(0usize.into()).index(index.into());
-                        }
-                        error.payload("Env")
+                    .map_err(|repeat| {
+                        let cause = DecodeCause::DuplicateField(entries[repeat].0.clone());
+                        DecodeFailure::new(cause)
+                            .index(0usize.into())
+                            .index(repeat.into())
+                            .payload("Env")
                     })
             }
             Row::List(items) => items

@@ -34,7 +34,7 @@ pub use shared::{
     Count, CountRule, Expected, Found, JsonSyntaxFailure, Located, Number, NumberFault, Projection,
     RegexCause, RegexFailure, Utf8Failure, ValueShape,
 };
-pub use state::{AmbientSetting, HookName, StateFailure};
+pub use state::{AmbientSetting, HookName, HookRegistrationFailure, HookSignature, StateFailure};
 
 /// Failure types named inside `ral-core` only; kept apart from `error`'s
 /// `pub` exports so `fact.rs` can re-export both globs without overlap.
@@ -84,7 +84,7 @@ pub(crate) mod internal {
     pub(crate) use super::shared::{
         EntryNameFailure, IntOrFloat, JsonCategory, PinnedBinary, TextPreview,
     };
-    pub(crate) use super::state::{DepthKind, HookRegistrationFailure, HookSignature};
+    pub(crate) use super::state::DepthKind;
 }
 
 use super::FailureCode as _;

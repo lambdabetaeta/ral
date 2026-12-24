@@ -10,6 +10,7 @@ use crate::shell::concurrency::{
     Birth, HandleInner, Sample, await_handle, first_settled, race, spawn_child,
 };
 use crate::shell::evaluator::machine;
+use crate::shell::runtime::End;
 use crate::shell::runtime::{Mooring, Settled, Shell, Value, View, outcome_value};
 #[cfg(unix)]
 use crate::{fact::InvalidCause, shell::concurrency::legible_title};
@@ -126,10 +127,10 @@ pub(super) fn builtin_poll(args: &[Value], shell: &Shell) -> Settled<Value> {
         )),
         Sample::Stopping => Ok(Value::variant("stopping", Some(elapsed_record(elapsed)))),
         Sample::Ready(settle) => {
-            let outcome = match settle.end.outcome() {
-                Ok(Ok(v)) => Ok(v),
-                Ok(Err(e)) => Err(e.fact(shell)),
-                Err(halt) => return halt.widen().into_settled(),
+            let outcome = match settle.end {
+                End::Ok(value) => Ok(value),
+                End::Err(error) => Err(error.fact(shell)),
+                halt => return halt.into_settled(),
             };
             let io: Io = settle.written.map(|retained| retained.bytes.into());
             let fields = [

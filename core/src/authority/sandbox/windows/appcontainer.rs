@@ -48,33 +48,11 @@ const fn hresult_from_win32(code: u32) -> i32 {
     ((code & 0x0000_FFFF) | (0x7 << 16) | 0x8000_0000).cast_signed()
 }
 
-#[derive(Debug)]
-pub(crate) enum AppContainerError {
-    Io(io::Error),
-    NoCapabilitySid(String),
-}
-
-impl AppContainerError {
-    pub(super) fn cause(&self) -> crate::fact::PrepareCause {
-        match self {
-            Self::Io(e) => crate::fact::PrepareCause::Io(Box::new(crate::io::failure(e))),
-            Self::NoCapabilitySid(name) => crate::fact::PrepareCause::Invalid(
-                crate::fact::PrepareInvalid::NoCapabilitySid(name.clone()),
-            ),
-        }
+impl From<io::Error> for PrepareCause {
+    fn from(error: io::Error) -> Self {
+        Self::Io(Box::new(crate::io::failure(&error)))
     }
 }
-impl From<io::Error> for AppContainerError {
-    fn from(e: io::Error) -> Self {
-        Self::Io(e)
-    }
-}
-impl std::fmt::Display for AppContainerError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.cause().fmt(f)
-    }
-}
-impl std::error::Error for AppContainerError {}
 
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -95,7 +73,7 @@ unsafe fn wide_ptr_to_string(ptr: *const u16) -> String {
 
 // after mxc wxc_common/string_util.rs::sid_to_string
 /// Render a `PSID` in `S-1-…` form, freeing the OS-allocated output string.
-fn sid_to_string(sid: PSID) -> Result<String, AppContainerError> {
+fn sid_to_string(sid: PSID) -> Result<String, PrepareCause> {
     let mut out: *mut u16 = ptr::null_mut();
     // SAFETY: `sid` is valid for the call; `out` is a valid out-param.
     let ok = unsafe { ConvertSidToStringSidW(sid, &raw mut out) };
@@ -191,7 +169,7 @@ impl AppContainerProfile {
 
     /// The profile SID in `S-1-15-2-…` form; filesystem stamps use capability SIDs.
     #[cfg(test)]
-    pub(crate) fn sid_string(&self) -> Result<String, AppContainerError> {
+    pub(crate) fn sid_string(&self) -> Result<String, PrepareCause> {
         sid_to_string(self.sid.sid())
     }
 
@@ -202,19 +180,9 @@ impl AppContainerProfile {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("DeleteAppContainerProfile failed: hresult=0x{:08X}", .0.cast_unsigned())]
 pub(crate) struct DeleteProfileFailure(i32);
-
-impl std::fmt::Display for DeleteProfileFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "DeleteAppContainerProfile failed: hresult=0x{:08X}",
-            self.0.cast_unsigned()
-        )
-    }
-}
-impl std::error::Error for DeleteProfileFailure {}
 
 // after mxc appcontainer_runner.rs::delete_app_container_profile
 /// Delete a profile by name. Boot recovery passes only enumerated names.
@@ -271,7 +239,7 @@ fn creation_time(handle: HANDLE) -> io::Result<u64> {
 }
 
 /// Copy the names of registered profiles belonging to the process's token user.
-pub(super) fn registered_profiles() -> Result<Vec<String>, AppContainerError> {
+pub(super) fn registered_profiles() -> Result<Vec<String>, PrepareCause> {
     struct AppContainerList(ptr::NonNull<INET_FIREWALL_APP_CONTAINER>);
 
     impl Drop for AppContainerList {
@@ -349,7 +317,7 @@ unsafe impl Sync for OwnedCapabilitySid {}
 impl OwnedCapabilitySid {
     /// Retain the first capability SID and free the other returned SIDs.
     /// Derivation is stable by name across sessions, including for stamped grants.
-    pub(crate) fn from_capability_name(name: &str) -> Result<Self, AppContainerError> {
+    pub(crate) fn from_capability_name(name: &str) -> Result<Self, PrepareCause> {
         let wide_name = to_wide(name);
 
         let mut capability_sids: *mut PSID = ptr::null_mut();
@@ -379,7 +347,8 @@ impl OwnedCapabilitySid {
             let capability_sids = Local::from_raw(capability_sids);
 
             if capability_sid_count == 0 {
-                return Err(AppContainerError::NoCapabilitySid(name.to_owned()));
+                let missing = PrepareInvalid::NoCapabilitySid(name.to_owned());
+                return Err(PrepareCause::Invalid(missing));
             }
 
             let result_sid = Local::from_raw(*capability_sids.as_ptr());
@@ -399,7 +368,7 @@ impl OwnedCapabilitySid {
 
     /// The SID in `S-1-15-3-…` string form: the spelling `dacl` writes into an
     /// ACE.
-    pub(crate) fn sid_string(&self) -> Result<String, AppContainerError> {
+    pub(crate) fn sid_string(&self) -> Result<String, PrepareCause> {
         sid_to_string(self.0.as_ptr())
     }
 }
@@ -413,11 +382,11 @@ pub(crate) struct CapabilitySids(Vec<OwnedCapabilitySid>);
 impl CapabilitySids {
     // after mxc appcontainer_runner.rs::AppContainerScriptRunner::spawn_suspended
     /// Require both network capability SIDs for an online launch.
-    pub(crate) fn build() -> Result<Self, AppContainerError> {
+    pub(crate) fn build() -> Result<Self, PrepareCause> {
         NETWORK_CAPABILITIES
             .into_iter()
             .map(OwnedCapabilitySid::from_capability_name)
-            .collect::<Result<_, AppContainerError>>()
+            .collect::<Result<_, PrepareCause>>()
             .map(Self)
     }
 

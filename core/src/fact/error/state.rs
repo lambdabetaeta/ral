@@ -41,6 +41,16 @@ pub enum HookSignature {
     Hook(String),
 }
 
+impl HookSignature {
+    /// Parameters a hook under this signature takes.
+    pub(crate) fn arity(&self) -> usize {
+        match self {
+            Self::Block => 0,
+            Self::Hook(_) => 1,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum HookRegistrationFailure {
     #[error("hook {} must be a function, got {actual}", name.quoted())]
@@ -61,6 +71,13 @@ pub enum HookRegistrationFailure {
         "hooks and plugins belong to the session, but this shell runs beside it (an aside hook, a spawned worker, a pipeline stage)"
     )]
     NoSession,
+}
+
+impl From<HookRegistrationFailure> for crate::error::Error {
+    fn from(failure: HookRegistrationFailure) -> Self {
+        let failure = StateFailure::HookRegistration(failure);
+        Self::new(crate::fact::Reason::State(Box::new(failure)))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]

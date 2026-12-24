@@ -17,9 +17,11 @@ use ral_core::io::ansi::named_color;
 use ral_core::own::UserFile;
 use ral_core::path::{XdgKind, shown};
 use ral_core::shell::load::Staged;
-use ral_core::shell::runtime::{DefaultPolicy, HandlerEntry, Hook, HookName, HookSig, Keymap};
+use ral_core::shell::runtime::{
+    DefaultPolicy, HandlerEntry, Hook, HookName, HookSignature, Keymap,
+};
 use ral_core::text::code;
-use ral_core::{MapRef, RegisterError, Shell, Value, View, io::terminal};
+use ral_core::{HookRegistrationFailure, MapRef, Shell, Value, View, io::terminal};
 
 use crate::protocol::rc::{OutputTheme, RcSettings, Surface};
 use crate::protocol::{PROMPT_HOOK, STARTUP_HOOK};
@@ -161,7 +163,7 @@ impl RcPlan {
         self,
         scope: Staged,
         shell: &mut Shell,
-    ) -> Result<RcSettings, RegisterError> {
+    ) -> Result<RcSettings, HookRegistrationFailure> {
         shell.set_hooks(self.hooks)?;
         scope.publish(shell);
         #[cfg(unix)]
@@ -188,7 +190,7 @@ fn block_hook(
     policy: DefaultPolicy,
 ) -> Result<(HookName, Hook), String> {
     let name = HookName::session(hook);
-    Hook::vet(&name, block.clone(), HookSig::Block, policy)
+    Hook::vet(&name, block.clone(), HookSignature::Block, policy)
         .map(|vetted| (name, vetted))
         .map_err(|e| refuse(format!("'{hook}': {e}")))
 }

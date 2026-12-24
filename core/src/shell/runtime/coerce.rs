@@ -5,7 +5,7 @@ use crate::data::{FOValue, datum::Datum};
 use crate::environ::EnvVars;
 use crate::fact::{
     CodecFailure, Expected, InvalidCause, InvalidFailure, InvariantFailure, Projection, Reason,
-    Utf8Failure, Utf8Subject, ValueShape,
+    Utf8Subject, ValueShape,
 };
 use crate::shell::concurrency::HandleInner;
 
@@ -111,15 +111,11 @@ pub(crate) fn decode_utf8_strict(
     subject: Utf8Subject,
 ) -> Result<String, Break> {
     String::from_utf8(bytes).map_err(|error| {
-        let cause = error.utf8_error();
         Error::invalid(
             operation,
             InvalidCause::Codec(CodecFailure::Utf8 {
                 subject,
-                cause: Utf8Failure {
-                    valid_up_to: cause.valid_up_to().into(),
-                    error_len: cause.error_len().map(Into::into),
-                },
+                cause: error.utf8_error().into(),
             }),
         )
         .into()
@@ -129,6 +125,7 @@ pub(crate) fn decode_utf8_strict(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fact::Utf8Failure;
 
     #[test]
     fn strict_utf8_says_where_a_sequence_is_invalid_or_cut() {

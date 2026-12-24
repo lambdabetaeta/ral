@@ -14,17 +14,11 @@
 //!
 //! See `docs/ral-wiki/internals/windows-appcontainer.md` for the access model.
 
-use crate::fact::{
-    AccessCheckOperation, DaclFailure, DaclOperation, DaclWin32Cause, IoCause, OsFailure,
-    RedirectedTargetKind, SidFailure,
-};
+use crate::fact::{DaclFailure, DaclOperation, IoCause};
 use crate::own::OwnError;
-use crate::path::is_volume_guid;
-use crate::path::shown;
 use crate::process::cancel::{Cancellation, Scope};
 use std::fmt::Write as _;
 use std::io;
-use std::path::PathBuf;
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
 };
@@ -104,129 +98,31 @@ const _: () = {
     assert!(RO_MASK & 0x20 == 0x20, "RO must grant FILE_TRAVERSE");
 };
 
-/// Failures while pinning, stamping or verifying filesystem grants and exclusions.
-#[derive(Debug)]
+/// Why pinning, stamping or verifying a filesystem grant or exclusion ended.
+#[derive(Debug, thiserror::Error)]
 pub(crate) enum DaclError {
-    /// A frozen allowance on a share, a removable drive or a volume that has
-    /// no GUID path: no DACL a stamp may key.
-    NotLocal(PathBuf),
-    /// A frozen allowance whose path is not Unicode: a Windows grant names its
-    /// object by text, so it is refused where it is pinned.
-    NotUnicode(PathBuf),
-    /// A frozen allowance whose path now meets a reparse point at `at`,
-    /// which is `granted` itself or an ancestor of it.
-    Redirected {
-        granted: PathBuf,
-        at: PathBuf,
-        target: Option<PathBuf>,
-    },
-    WriteDacDenied {
-        path: PathBuf,
-        operation: DaclOperation,
-        error: io::Error,
-    },
-    /// `at`, inside the exclusion `denied` (or `denied` itself), is one the
-    /// launch's token could still open.
-    Reachable {
-        denied: PathBuf,
-        at: PathBuf,
-    },
-    /// The access check standing in for the launch's token could not be run.
-    AccessCheck {
-        op: AccessCheckOperation,
-        error: io::Error,
-    },
-    Win32 {
-        path: PathBuf,
-        operation: DaclOperation,
-        cause: DaclWin32Cause,
-    },
-    StoreIo(Box<IoCause>),
-    InvalidSid(SidFailure),
-    MutexTimeout {
-        path: PathBuf,
-        timeout_ms: u32,
-    },
+    #[error("{0}")]
+    Failed(DaclFailure),
     /// Cancellation between stamps preserves completed stamps.
+    #[error("{0}")]
     Cancelled(Cancellation),
 }
 
-impl DaclError {
-    pub(super) fn failure(&self) -> Result<DaclFailure, &Cancellation> {
-        Ok(match self {
-            Self::NotLocal(p) => DaclFailure::NotLocal(shown(p)),
-            Self::NotUnicode(p) => {
-                DaclFailure::NotUnicode(crate::text::quote_native(p.as_os_str()))
-            }
-            Self::Redirected {
-                granted,
-                at,
-                target,
-            } => DaclFailure::Redirected {
-                granted: shown(granted),
-                at: shown(at),
-                target_kind: match target {
-                    Some(t) if is_volume_guid(t) => RedirectedTargetKind::MountedVolume,
-                    Some(_) => RedirectedTargetKind::JunctionOrLink,
-                    None => RedirectedTargetKind::ReparsePoint,
-                },
-            },
-            Self::WriteDacDenied {
-                path,
-                operation,
-                error,
-            } => DaclFailure::WriteDacDenied {
-                path: shown(path),
-                operation: *operation,
-                cause: OsFailure::from(error),
-            },
-            Self::Reachable { denied, at } => DaclFailure::Reachable {
-                denied: shown(denied),
-                at: shown(at),
-            },
-            Self::AccessCheck { op, error } => DaclFailure::AccessCheck {
-                operation: *op,
-                cause: OsFailure::from(error),
-            },
-            Self::Win32 {
-                path,
-                operation,
-                cause,
-            } => DaclFailure::Win32 {
-                path: shown(path),
-                operation: *operation,
-                cause: cause.clone(),
-            },
-            Self::StoreIo(cause) => DaclFailure::StoreIo(cause.clone()),
-            Self::InvalidSid(cause) => DaclFailure::InvalidSid(cause.clone()),
-            Self::MutexTimeout { path, timeout_ms } => DaclFailure::MutexTimeout {
-                path: shown(path),
-                timeout_ms: u64::from(*timeout_ms).into(),
-            },
-            Self::Cancelled(stop) => return Err(stop),
-        })
+impl From<DaclFailure> for DaclError {
+    fn from(failure: DaclFailure) -> Self {
+        Self::Failed(failure)
     }
 }
-
-impl std::fmt::Display for DaclError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.failure() {
-            Ok(cause) => cause.fmt(f),
-            Err(stop) => write!(f, "{stop}"),
-        }
-    }
-}
-impl std::error::Error for DaclError {}
 
 impl From<io::Error> for DaclError {
     fn from(e: io::Error) -> Self {
-        Self::StoreIo(Box::new(crate::io::failure(&e)))
+        DaclFailure::StoreIo(Box::new(crate::io::failure(&e))).into()
     }
 }
 
 impl From<OwnError> for DaclError {
     fn from(e: OwnError) -> Self {
-        Self::StoreIo(Box::new(IoCause::from(&e)))
+        DaclFailure::StoreIo(Box::new(IoCause::from(&e))).into()
     }
 }
 

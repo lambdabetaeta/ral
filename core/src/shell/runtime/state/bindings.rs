@@ -208,7 +208,7 @@ mod tests {
     use crate::shell::concurrency::HandleInner;
     use crate::shell::run::RunReport;
     use crate::shell::runtime::{
-        DefaultPolicy, End, HookName, HookSig, Settled, Shell, Value, WorkerId,
+        DefaultPolicy, End, HookName, HookSignature, Settled, Shell, Value, WorkerId,
     };
     use crate::source::SourceOrigin;
     use crate::ty::{Binders, Grade, Ty};
@@ -302,7 +302,12 @@ mod tests {
         let hook = shell.scope_lookup("body").cloned().unwrap();
         let name = HookName::session("prompt");
         shell
-            .register_hook(name.clone(), hook, HookSig::Block, DefaultPolicy::denied())
+            .register_hook(
+                name.clone(),
+                hook,
+                HookSignature::Block,
+                DefaultPolicy::denied(),
+            )
             .unwrap();
         let hooked = Program::Hook { name, args: vec![] };
         for (program, ticks, renews) in [

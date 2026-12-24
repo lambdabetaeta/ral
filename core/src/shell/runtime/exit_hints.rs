@@ -7,54 +7,32 @@
 //! One entry per line, `<command> <status> <hint text>`; `*` matches any command,
 //! and `#` lines and blanks are ignored.
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
 
-/// Hints by command basename, then exit status.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ExitHints(HashMap<String, HashMap<i32, String>>);
+/// Each hint under its command's basename and exit status, in written order.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExitHints(Vec<(String, i32, String)>);
 
 impl ExitHints {
     /// Parse a hint table, skipping malformed lines.
     pub fn from_text(text: &str) -> Self {
-        let mut table: HashMap<String, HashMap<i32, String>> = HashMap::new();
-        for (cmd, status, hint) in text.lines().filter_map(entry) {
-            // Keyed on the basename, as `lookup` is, so a full-path entry still matches.
-            let by_status = table.entry(crate::path::basename(cmd).into()).or_default();
-            by_status.insert(status, hint.into());
-        }
-        Self(table)
+        let entries = text.lines().filter_map(entry);
+        // By basename, as `lookup` asks, so a full-path entry still matches.
+        let named = entries.map(|(cmd, status, hint)| {
+            let name = crate::path::basename(cmd);
+            (name.into(), status, hint.into())
+        });
+        Self(named.collect())
     }
 
-    /// Hint for a program's exit status: the program's own entry, else the wildcard.
+    /// Hint for a program's exit status: the program's own entry, else the
+    /// wildcard; of two for one status, the later.
     ///
     /// Look up a `Failure::Exited` status, not an encoded signal.
     pub(crate) fn lookup(&self, program: &str, status: i32) -> Option<&str> {
-        [crate::path::basename(program), "*"]
-            .into_iter()
-            .find_map(|name| self.0.get(name)?.get(&status))
-            .map(String::as_str)
-    }
-}
-
-impl Serialize for ExitHints {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.0.iter().flat_map(|(cmd, by_status)| {
-            by_status
-                .iter()
-                .map(move |(&status, hint)| (cmd, status, hint))
-        }))
-    }
-}
-
-impl<'de> Deserialize<'de> for ExitHints {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let triples = Vec::<(String, i32, String)>::deserialize(deserializer)?;
-        let mut table: HashMap<String, HashMap<i32, String>> = HashMap::new();
-        for (cmd, status, hint) in triples {
-            table.entry(cmd).or_default().insert(status, hint);
-        }
-        Ok(Self(table))
+        let own = |name: &str| (self.0.iter()).rfind(|(cmd, at, _)| cmd == name && *at == status);
+        let (_, _, hint) = own(crate::path::basename(program)).or_else(|| own("*"))?;
+        Some(hint)
     }
 }
 

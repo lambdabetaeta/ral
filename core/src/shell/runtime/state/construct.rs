@@ -13,6 +13,7 @@ use crate::process::{Scope, SessionScope, TerminalLease};
 use crate::shell::concurrency::{WorkerParent, WorkerRegistryHandle};
 use crate::shell::grant::{ProfileResolver, SpawnGrant};
 use crate::shell::runtime::handler::{HandlerFrame, HandlerStack};
+use crate::shell::runtime::visible;
 use crate::shell::runtime::{Audit, Convention, Env, Error, ExitHints, Signature, Value};
 use crate::source::SourceDb;
 use crate::ty::Fixings;
@@ -245,19 +246,6 @@ impl Image {
     }
 }
 
-pub(super) fn visible_names<'a>(
-    env: &'a Env,
-    sig: &'a Signature,
-) -> impl Iterator<Item = String> + 'a {
-    let unshadowed = sig
-        .prelude_names()
-        .filter(move |name| env.binding(name).is_none());
-    env.names()
-        .map(AsRef::as_ref)
-        .chain(unshadowed)
-        .map(str::to_owned)
-}
-
 impl Shell {
     /// A console session gets a hook table, inherited stdin and any startup
     /// terminal lease.
@@ -287,7 +275,8 @@ impl Shell {
         }
         let mut bindings = BindingLedger::default();
         if let Some(lease) = lease {
-            bindings.arm(lease, visible_names(&env, &runtime.sig));
+            let names = visible(&env, &runtime.sig).map(|(name, _)| name.to_owned());
+            bindings.arm(lease, names);
         }
         let anchor = Scope::clone(&root.child());
         let worker_parent = WorkerParent::loose(Scope::clone(&root));

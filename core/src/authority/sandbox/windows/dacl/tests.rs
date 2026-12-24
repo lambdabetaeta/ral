@@ -5,9 +5,10 @@
 
 use super::*;
 use crate::host::test_support::with_var;
+use crate::path::shown;
 use crate::process::cancel::{CancelCause, SessionScope};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use windows_sys::Win32::Security::SID_AND_ATTRIBUTES;
 use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
@@ -267,7 +268,7 @@ fn ensure_stamped_invalidates_stale_witness_before_apply() {
                     "stale witness must be cleared before apply runs"
                 );
                 root_stamped.set(true);
-                Err(DaclError::NotLocal(canonical.clone()))
+                Err(DaclFailure::NotLocal(shown(&canonical)).into())
             },
         );
         assert!(err.is_err());
@@ -352,9 +353,9 @@ fn with_token_access<R>(check: impl FnOnce(&ContainerAccess) -> R) -> R {
 }
 
 /// The position `ensure_unreachable` reports as reachable, if it does.
-fn reachable(excluded: &Path, access: &ContainerAccess) -> Option<PathBuf> {
+fn reachable(excluded: &Path, access: &ContainerAccess) -> Option<String> {
     match ensure_unreachable(crate::test_helper::trace(excluded).real(), access, &live()) {
-        Err(DaclError::Reachable { at, .. }) => Some(at),
+        Err(DaclError::Failed(DaclFailure::Reachable { at, .. })) => Some(at),
         other => {
             other.unwrap();
             None
@@ -439,7 +440,7 @@ fn carving_stamps_the_examined_object_after_its_name_is_replaced() {
         with_token_access(|access| {
             assert_eq!(
                 reachable(&saved, access),
-                Some(crate::test_helper::real(&saved).as_path().to_path_buf())
+                Some(shown(crate::test_helper::real(&saved).as_path()))
             );
             assert_eq!(reachable(&secret, access), None);
             assert_eq!(reachable(&ok, access), None);
@@ -448,61 +449,8 @@ fn carving_stamps_the_examined_object_after_its_name_is_replaced() {
 }
 
 #[test]
-fn dacl_runtime_failures_project_without_rendered_sources_or_redirect_targets() {
-    use crate::data::datum::Datum;
-    use crate::fact::{LaunchFailure, Reason};
-    let path = PathBuf::from(r"C:\granted");
-    let native = || io::Error::from_raw_os_error(5);
-    let causes = [
-        DaclError::NotLocal(path.clone()),
-        DaclError::NotUnicode(path.clone()),
-        DaclError::Redirected {
-            granted: path.clone(),
-            at: path.clone(),
-            target: Some(PathBuf::from(r"C:\WITHHELD-TARGET")),
-        },
-        DaclError::WriteDacDenied {
-            path: path.clone(),
-            operation: DaclOperation::SetSecurityInfo,
-            error: native(),
-        },
-        DaclError::Reachable {
-            denied: path.clone(),
-            at: path.clone(),
-        },
-        DaclError::AccessCheck {
-            op: AccessCheckOperation::Check,
-            error: native(),
-        },
-        DaclError::Win32 {
-            path: path.clone(),
-            operation: DaclOperation::GetAce,
-            cause: DaclWin32Cause::Io(Box::new(crate::io::failure(&native()))),
-        },
-        DaclError::StoreIo(Box::new(crate::io::failure(&native()))),
-        DaclError::InvalidSid(SidFailure::Empty),
-        DaclError::MutexTimeout {
-            path,
-            timeout_ms: u32::MAX,
-        },
-    ];
-    for error in causes {
-        let failure = error.failure().unwrap();
-        assert!(!failure.to_string().contains("WITHHELD-TARGET"));
-        let reason = Reason::Launch(Box::new(LaunchFailure::Dacl(failure)));
-        let encoded = reason.clone().encode();
-        assert!(!format!("{encoded:?}").contains("WITHHELD-TARGET"));
-        assert!(
-            !String::from_utf8(crate::data::json::to_datum_vec(reason.clone()))
-                .unwrap()
-                .contains("WITHHELD-TARGET")
-        );
-        let decoded = Reason::decode(&encoded).unwrap();
-        assert_eq!(decoded, reason);
-        assert_eq!(decoded.to_string(), reason.to_string());
-        assert_eq!(decoded.advice(), reason.advice());
-    }
+fn a_store_that_is_a_link_is_a_store_failure() {
     let own = DaclError::from(OwnError::Linked(PathBuf::from("stamps.json")));
-    assert!(matches!(own.failure(), Ok(DaclFailure::StoreIo(cause))
+    assert!(matches!(own, DaclError::Failed(DaclFailure::StoreIo(cause))
         if matches!(cause.leaf.as_ref(), crate::fact::IoLeaf::Owned(crate::fact::OwnLeaf::Linked(_)))));
 }
