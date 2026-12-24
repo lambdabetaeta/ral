@@ -263,6 +263,17 @@ fn shown<I: Copy + Into<Ix>, const N: usize>(types: &Graph<[I; N]>) -> [String; 
     show(types, types.root().map(Into::into))
 }
 
+/// Two types that clash, in words where their heads tell them apart, else as
+/// written.
+fn contrasted(nodes: &Nodes, sides: [ValIx; 2]) -> [String; 2] {
+    let [a, b] = sides.map(|side| &nodes[side].shape);
+    if std::mem::discriminant(a) == std::mem::discriminant(b) {
+        show(nodes, sides.map(Ix::Val))
+    } else {
+        [describe(a).into(), describe(b).into()]
+    }
+}
+
 /// The head of a single-type snapshot.
 fn head(ty: &Graph<[ValIx; 1]>) -> &ValShape {
     let [root] = ty.root();
@@ -1040,6 +1051,15 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
             _ => {}
         }
     }
+    if let Some(Reason::RecursiveArity { name, takes, given }) = reason
+        && kind.is_arity_clash()
+    {
+        return Some(if given > takes {
+            format!("remove the extra argument, or give `{name}` a parameter for it")
+        } else {
+            format!("pass `{name}` the missing argument")
+        });
+    }
     let from_kind = match kind {
         TypeErrorKind::DelayedResidual { name, .. } => Some(format!(
             "a shape is decided in the unit that uses it: define `{name}` in this unit, or have it return text and decode where the shape is used"
@@ -1426,12 +1446,9 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
              write `$name` if you meant to hand over the function itself"
                 .to_string(),
         ),
-        Reason::LetRecSelf => Some(
-            "a definition that calls itself is checked at one single type throughout \
-             its own body, so every call it makes to itself must use the same argument \
-             and result types as the rest of the definition"
-                .to_string(),
-        ),
+        Reason::LetRecSelf { name } | Reason::RecursiveArgument { name, .. } => {
+            Some(format!("inside its own recursion, `{name}` has one type"))
+        }
         Reason::HandlerParams(standing) => Some(match standing {
             Standing::Command(_) => HANDLER_PARAM_HINT.into(),
             Standing::EveryCommand => {
@@ -1449,7 +1466,9 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         | Reason::Negation
         | Reason::Interpolation
         | Reason::Vocabulary(_)
-        | Reason::Capture => None,
+        | Reason::Capture
+        // Said above, where the clash is one of arity; otherwise the kind speaks.
+        | Reason::RecursiveArity { .. } => None,
     }
 }
 
@@ -1942,6 +1961,55 @@ impl TypeError {
         Some((wanted, describe(&types[types.root()[1]].shape)))
     }
 
+    /// What a clash inside a recursion says, as a headline and a caret label:
+    /// which function, and what the call and the function disagree on.
+    fn recursion(&self) -> Option<(String, Option<String>)> {
+        let clash = matches!(
+            self.kind,
+            TypeErrorKind::TyMismatch { .. } | TypeErrorKind::CompTyMismatch { .. }
+        );
+        match self.reason.as_ref().filter(|_| clash)? {
+            Reason::RecursiveArgument { name, nth, types } => {
+                let [takes, passed] = contrasted(types, types.root());
+                let slot = nth.map_or_else(String::new, |nth| format!(" as argument {nth}"));
+                Some((
+                    format!(
+                        "`{name}` takes {takes}{slot}, but a recursive call passes it {passed}"
+                    ),
+                    Some(format!("this is {passed}")),
+                ))
+            }
+            Reason::RecursiveArity { name, takes, given } if self.kind.is_arity_clash() => {
+                let label = if given > takes {
+                    "one argument too many"
+                } else {
+                    "an argument is missing here"
+                };
+                Some((
+                    format!(
+                        "`{name}` takes {}, but a recursive call passes it {given}",
+                        plural(*takes, "argument")
+                    ),
+                    Some(label.into()),
+                ))
+            }
+            Reason::LetRecSelf { name } if !self.kind.is_arity_clash() => {
+                let headline = if let Some((value, _)) = command_against_value(&self.kind) {
+                    format!(
+                        "`{name}` cannot both run a command and return {}",
+                        describe(value)
+                    )
+                } else {
+                    let (nodes, expected, actual) = value_sides(&self.kind)?;
+                    let [one, other] = contrasted(nodes, [expected, actual]);
+                    format!("`{name}` cannot return both {one} and {other}")
+                };
+                Some((headline, None))
+            }
+            _ => None,
+        }
+    }
+
     /// The headline: the kind's own, or its vocabulary's when the failed
     /// constraint was against one, or the redirect's when a function met one.
     pub fn message(&self) -> String {
@@ -1950,6 +2018,9 @@ impl TypeError {
         }
         if let Some((wanted, found)) = self.table_mismatch() {
             return format!("expected {wanted}, got {found}");
+        }
+        if let Some((headline, _)) = self.recursion() {
+            return headline;
         }
         match (&self.kind, &self.reason) {
             (
@@ -1984,6 +2055,9 @@ impl TypeError {
         }
         if let Some((_, found)) = self.table_mismatch() {
             return found.into();
+        }
+        if let Some((_, Some(label))) = self.recursion() {
+            return label;
         }
         // The unifier does not say which side was `()`, so these are true of either.
         match (&self.kind, &self.reason) {
@@ -2317,7 +2391,11 @@ mod tests {
         let head = Reason::Head {
             name: Some("d10".into()),
         };
-        for reason in [head, Reason::Argument, Reason::LetRecSelf] {
+        for reason in [
+            head,
+            Reason::Argument,
+            Reason::LetRecSelf { name: "f".into() },
+        ] {
             let hint = guidance(&TypeErrorKind::TypeTooDeep, Some(&reason)).unwrap();
             assert!(hint.contains("reduce the type's nesting"), "{hint}");
         }

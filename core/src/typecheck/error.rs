@@ -175,8 +175,23 @@ pub enum Reason {
     ListPositionRead,
     /// A computed key reads a map.
     MapKeyRead,
-    /// A recursive group's member against its own use, including a call.
-    LetRecSelf,
+    /// A recursive group's member against its own body.
+    LetRecSelf {
+        name: Name,
+    },
+    /// An argument of a recursive call against the parameter it fills;
+    /// `nth` counts from 1, where the call has several.
+    RecursiveArgument {
+        name: Name,
+        nth: Option<usize>,
+        types: Graph<[ValIx; 2]>,
+    },
+    /// A recursive call with other than as many arguments as the function takes.
+    RecursiveArity {
+        name: Name,
+        takes: usize,
+        given: usize,
+    },
 }
 
 /// Which stage-root redirect answers a stage's reads, and so leaves nothing
@@ -525,7 +540,7 @@ impl TypeErrorKind {
     }
 
     /// A function against a ready computation.
-    fn is_arity_clash(&self) -> bool {
+    pub(crate) fn is_arity_clash(&self) -> bool {
         let Self::CompTyMismatch { types } = self else {
             return false;
         };

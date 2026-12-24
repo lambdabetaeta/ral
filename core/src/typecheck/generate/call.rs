@@ -52,6 +52,10 @@ fn applied(head: Comp, args: Vec<Spanned<Val>>) -> CompKind {
     }
 }
 
+/// An argument, the parameter it fills, and its number in the call where that
+/// call has several.
+type Slot<'v> = (&'v Spanned<Val>, TyId, Option<usize>);
+
 /// The variable `head` forces, when it is written `!$x`.
 fn forced_variable(head: &Comp) -> Option<&str> {
     match &head.item {
@@ -116,11 +120,11 @@ impl Generator {
         callee: Option<&str>,
         args: impl IntoIterator<Item = &'v Spanned<Val>>,
     ) -> Applied {
-        let (call, argument) = if callee.is_some_and(|name| self.env.is_recursive_binding(name)) {
-            (Reason::LetRecSelf, Reason::LetRecSelf)
-        } else {
-            (Reason::Call, Reason::Argument)
-        };
+        let recursive: Option<Name> = callee
+            .filter(|name| self.env.is_recursive_binding(name))
+            .map(Into::into);
+        let args: Vec<_> = args.into_iter().collect();
+        let given = args.len();
         let returns = callee
             .and_then(|name| self.named_scheme(name))
             .is_none_or(|scheme| !self.u.never_returns(scheme));
@@ -129,10 +133,11 @@ impl Generator {
             own: Vec::new(),
             returned: Vec::new(),
         };
-        let mut unchecked: Vec<(&Spanned<Val>, TyId)> = Vec::new();
-        for arg in args {
+        let mut unchecked: Vec<Slot<'v>> = Vec::new();
+        for (index, &arg) in args.iter().enumerate() {
             if self.undecided(applied.cty, &unchecked) {
-                let nodes = self.check_arguments(&std::mem::take(&mut unchecked), &argument);
+                let checked = std::mem::take(&mut unchecked);
+                let nodes = self.check_arguments(&checked, &Reason::Argument, recursive.as_ref());
                 applied.last().extend(nodes);
             }
             while returns && let Some(body) = self.u.counit(applied.cty) {
@@ -142,22 +147,50 @@ impl Generator {
             let param = self.u.fresh_ty();
             let result = self.u.fresh_comp();
             let arrow = self.u.fun(param, result);
-            self.with_span(arg.span, |this| this.equate_comp(applied.cty, arrow, &call));
-            unchecked.push((arg, param));
+            self.with_span(arg.span, |this| {
+                this.equate_comp_with(applied.cty, arrow, || match &recursive {
+                    Some(name) => Reason::RecursiveArity {
+                        name: name.clone(),
+                        takes: index,
+                        given,
+                    },
+                    None => Reason::Call,
+                })
+            });
+            unchecked.push((arg, param, (given > 1).then_some(index + 1)));
             applied.cty = result;
         }
-        let nodes = self.check_arguments(&unchecked, &argument);
+        let nodes = self.check_arguments(&unchecked, &Reason::Argument, recursive.as_ref());
         applied.last().extend(nodes);
+        let waiting = self.arrows(applied.cty);
+        if let Some(name) = recursive
+            && waiting > 0
+        {
+            let takes = given + waiting;
+            let why = Reason::RecursiveArity { name, takes, given };
+            let at = *self.span_slot();
+            self.partial_recursions.insert(at, why);
+        }
         applied
+    }
+
+    /// How many arguments `cty` still takes before it runs.
+    fn arrows(&self, mut cty: CompId) -> usize {
+        let mut count = 0;
+        while let CompHead::Fun(_, body) = self.u.inspect_comp(cty) {
+            cty = body;
+            count += 1;
+        }
+        count
     }
 
     /// Whether checking `args` may tell what `cty`, a call on them, does with
     /// one more: it returns, or its type is unknown but for theirs.
-    fn undecided(&self, cty: CompId, args: &[(&Spanned<Val>, TyId)]) -> bool {
+    fn undecided(&self, cty: CompId, args: &[Slot<'_>]) -> bool {
         match self.u.inspect_comp(cty) {
             CompHead::Fun(..) => false,
             CompHead::Return(..) => true,
-            CompHead::Free => (self.u).occurs_in(cty, args.iter().map(|&(_, param)| param)),
+            CompHead::Free => (self.u).occurs_in(cty, args.iter().map(|&(_, param, _)| param)),
         }
     }
 
@@ -168,36 +201,38 @@ impl Generator {
         })
     }
 
-    /// Each argument against its own parameter type.
+    /// Each argument against its own parameter type; `recursive` names the
+    /// function called inside its own recursion.
     fn check_arguments(
         &mut self,
-        args: &[(&Spanned<Val>, TyId)],
+        args: &[Slot<'_>],
         why: &Reason,
+        recursive: Option<&Name>,
     ) -> Vec<Spanned<Val>> {
         let blocks: Vec<_> = args
             .iter()
-            .map(|&(arg, ty)| match &arg.item {
+            .map(|&(arg, ty, nth)| match &arg.item {
                 Val::Thunk(body) => {
                     let wanted = self.u.fresh_comp();
                     self.with_span(arg.span, |this| {
                         let thunk = this.u.thunk(wanted);
-                        this.equate(ty, thunk, why);
+                        this.equate_argument(ty, thunk, why, recursive, nth);
                     });
                     Some((body, wanted))
                 }
                 _ => None,
             })
             .collect();
-        let generated = argument_order(args.iter().map(|&(arg, _)| arg))
+        let generated = argument_order(args.iter().map(|&(arg, ..)| arg))
             .into_iter()
             .map(|i| {
-                let &(arg, ty) = &args[i];
+                let &(arg, ty, nth) = &args[i];
                 let node = self.with_span(arg.span, |this| {
                     if let Some((body, wanted)) = blocks[i] {
                         this.demand_block(arg.span, body, wanted, why)
                     } else {
                         let (found, value) = this.val(&arg.item, arg.span);
-                        this.equate(ty, found, why);
+                        this.equate_argument(ty, found, why, recursive, nth);
                         Spanned::with_span(arg.span, value)
                     }
                 });
@@ -205,6 +240,29 @@ impl Generator {
             })
             .collect();
         in_source_order(generated)
+    }
+
+    /// `found`, an argument, against the parameter `param`.
+    fn equate_argument(
+        &mut self,
+        param: TyId,
+        found: TyId,
+        why: &Reason,
+        recursive: Option<&Name>,
+        nth: Option<usize>,
+    ) {
+        let outcome = self.u.unify_ty(param, found);
+        self.held(outcome.map_err(|err| {
+            let why = match recursive {
+                Some(name) => Reason::RecursiveArgument {
+                    name: name.clone(),
+                    nth,
+                    types: self.u.show_tys([param, found]),
+                },
+                None => why.clone(),
+            };
+            Box::new((*err, why))
+        }));
     }
 
     fn demand_block(
@@ -297,12 +355,15 @@ impl Generator {
         let (own, surplus) = args.split_at(args.len().min(arity));
         let boundary = self.boundary(entry, tail, arity - own.len());
         let rest = params.split_off(own.len());
-        let typed: Vec<_> = own.iter().copied().zip(params).collect();
+        let typed: Vec<_> = (own.iter().copied())
+            .zip(params)
+            .map(|(arg, ty)| (arg, ty, None))
+            .collect();
         let why = match entry.diagnostic {
             BuiltinDiagnostic::Claim => Reason::Claim,
             BuiltinDiagnostic::Decoder | BuiltinDiagnostic::None => Reason::Argument,
         };
-        let own = self.check_arguments(&typed, &why);
+        let own = self.check_arguments(&typed, &why, None);
         let cty = self.u.arrows(rest, tail);
         let past = self.apply_args(cty, None, surplus.iter().copied());
         Some((Applied { own, ..past }, boundary))

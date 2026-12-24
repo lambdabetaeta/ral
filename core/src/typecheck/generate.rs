@@ -200,6 +200,9 @@ pub(super) struct Generator {
     /// Where `bind_rhs` decided an undescribed computation returns a value,
     /// with the head it ran.
     commitments: HashMap<Span, Option<String>>,
+    /// Recursive calls that leave arguments waiting, by their span, with the
+    /// reason that explains a clash there.
+    partial_recursions: HashMap<Option<Span>, Reason>,
     /// Each boundary's site, to be filled with its type once that is solved.
     pending_sites: Vec<(SiteCell, TyId)>,
     rec_groups: HashMap<*const GroupNode, RecGroup>,
@@ -237,6 +240,7 @@ impl Generator {
             gates: Vec::new(),
             unit_reads: Vec::new(),
             commitments: HashMap::new(),
+            partial_recursions: HashMap::new(),
             pending_sites: Vec::new(),
             rec_groups: HashMap::new(),
             builtin_schemes: HashMap::new(),
@@ -335,11 +339,16 @@ impl Generator {
         self.held(outcome)
     }
 
-    fn held(&mut self, outcome: Result<(), Clash>) -> bool {
+    pub(super) fn held(&mut self, outcome: Result<(), Clash>) -> bool {
         let Err(clash) = outcome else {
             return true;
         };
-        let (err, why) = *clash;
+        let (err, mut why) = *clash;
+        if err.kind.is_arity_clash()
+            && let Some(call) = self.partial_recursions.get(&self.u.at)
+        {
+            why = call.clone();
+        }
         let committed = err
             .committed_at
             .filter(|_| err.kind.is_shape_clash())
@@ -937,7 +946,8 @@ impl Generator {
                     .iter()
                     .zip(&types)
                     .map(|((name, member), &ty)| {
-                        let node = this.check(member, ty, &Reason::LetRecSelf);
+                        let why = Reason::LetRecSelf { name: name.clone() };
+                        let node = this.check(member, ty, &why);
                         (name.clone(), Arc::new(node))
                     })
                     .collect::<Vec<_>>()

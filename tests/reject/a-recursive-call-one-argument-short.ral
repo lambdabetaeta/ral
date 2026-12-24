@@ -1,0 +1,5 @@
+# codes: T0011
+# status: 1
+# at: 5:56
+# contains: `f` takes 2 arguments, but a recursive call passes it 1
+let f = { |n acc| if $[$n == 0] { return $acc } else { f $[$n - 1] } }

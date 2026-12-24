@@ -343,7 +343,7 @@ fn discarded_join_and_scope_statements_push_ready_shape_to_offending_leaf() {
 /// The advice on a definition's own calls, given only where one is at fault.
 #[test]
 fn recursion_is_blamed_only_for_a_definitions_own_calls() {
-    const ADVICE: &str = "a definition that calls itself is checked at one single type";
+    const ADVICE: &str = "inside its own recursion, `f` has one type";
     for (src, advised) in [
         (
             "let f = { |x| let _ = !{f 1}; let _ = !{f \"s\"}; return $x }",

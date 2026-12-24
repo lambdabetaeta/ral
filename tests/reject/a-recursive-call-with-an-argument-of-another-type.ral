@@ -1,0 +1,8 @@
+# codes: T0010
+# status: 1
+# at: 7:17
+# contains: `f` takes an Int, but a recursive call passes it text (String)
+# Between two definitions that call each other, too.
+let f = { |n| if $[$n == 0] { return 0 } else { g $n } }
+let g = { |n| f 'x' }
+f 1
