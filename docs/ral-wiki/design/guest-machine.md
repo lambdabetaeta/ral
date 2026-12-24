@@ -15,7 +15,7 @@
 - **Skew is caught when packaging, never at boot** ([[invariants/boot-media-skew-fails-packaging|boot-media-skew-fails-packaging]]).
 - **One size.** `SIZE` is 4 vCPUs (clamped to the host's) and 6144 MiB. The rootfs is attached read-only; the session disk, a sparse raw file of `SESSION_BYTES` (8 GiB), is formatted by the guest on every boot as the upper layer of an overlay root. Nothing the guest writes outlives the machine except inside a shared folder.
 - **Wires.** The guest dials the host's control and net ports; the host dials the guest's factory port for each further engine, its mounts port for folder requests, and its init port to reap an engine or halt the machine ([[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]). A boot yields a machine only once both guest-dialled wires are accepted within `BOOT_TIMEOUT` (60 s); otherwise it refuses, quoting the guest's console.
-- **Guest paths follow POSIX on every host** ([[invariants/a-guest-path-is-spelled-by-the-guest|a-guest-path-is-spelled-by-the-guest]]).
+- **Guest paths follow POSIX on every host** ([[invariants/a-far-path-is-spelled-by-its-machine|a-far-path-is-spelled-by-its-machine]]).
 
 ## Folders
 

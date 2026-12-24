@@ -10,7 +10,7 @@ use crate::agent::location::{self, Location, Unbooted};
 use crate::agent::nursery::{Joined, Nursery};
 use crate::agent::spawn::{PendingOwner, park};
 use crate::agent::{Admission, Agent, Body, EngineState, gauge, nudge};
-use crate::app::{SCRATCH_VAR, Scratch, guest_scratch_env};
+use crate::app::{SCRATCH_VAR, Scratch, far_scratch_env};
 use crate::bus::{AgentIdentity, AgentLog, AgentMailbox};
 use crate::failure::EngineStep;
 use crate::provider::{Provider, Toolset};
@@ -22,7 +22,7 @@ use ral_core::data::datum::Datum;
 use ral_core::engine::EngineDefinition;
 use ral_core::error::Error;
 use ral_core::own::OwnDir;
-use ral_core::path::{CwdPath, EnginePath, GuestPath};
+use ral_core::path::{CwdPath, EnginePath, FarPath};
 use ral_core::protocol::{Attach, EngineSpec, FreshSession, RecordedGrants};
 use std::{
     io,
@@ -94,38 +94,41 @@ pub struct WireLaunch {
     pub factory: Arc<dyn Factory>,
     pub spec: EngineSpec,
     pub session: FreshSession,
+    /// Whether the first engine reads what the prompt says of its machine.
+    pub furnish: bool,
 }
 
 impl LaunchEngine {
-    pub(crate) fn guest_session(
-        cwd: GuestPath,
-        scratch: &GuestPath,
+    pub(crate) fn far_session(
+        cwd: FarPath,
+        scratch: &FarPath,
         ceiling: Grant,
     ) -> (EngineSpec, FreshSession) {
         let spec = EngineSpec::new(builtins::ENGINE_TAG);
         let session = FreshSession {
-            env: guest_scratch_env(scratch),
+            env: far_scratch_env(scratch),
             host_config: ceiling.encode(),
-            ..FreshSession::new(EnginePath::Guest(cwd))
+            ..FreshSession::new(EnginePath::Far(cwd))
         };
         (spec, session)
     }
 
-    /// A guest machine's first engine, factory, scratch and ceiling.
+    /// The first engine on another machine, with its factory, scratch and ceiling.
     #[must_use]
-    pub fn guest(
+    pub fn far(
         first: Dialled,
         factory: Arc<dyn Factory>,
-        cwd: GuestPath,
-        scratch: &GuestPath,
+        cwd: FarPath,
+        scratch: &FarPath,
         ceiling: Grant,
     ) -> Self {
-        let (spec, session) = Self::guest_session(cwd, scratch, ceiling);
+        let (spec, session) = Self::far_session(cwd, scratch, ceiling);
         Self::Wire(Box::new(WireLaunch {
             first,
             factory,
             spec,
             session,
+            furnish: false,
         }))
     }
 }
@@ -167,6 +170,7 @@ impl Fleet {
                     factory,
                     spec,
                     session,
+                    furnish,
                 } = *wire;
                 let booted = location::attach(
                     first,
@@ -179,6 +183,14 @@ impl Fleet {
                         },
                     ),
                 );
+                let template = match &booted {
+                    Ok(engine) if furnish => crate::prompt::furnish(&template, engine.transport())
+                        .map_err(|why| {
+                            let _ = engine.end();
+                            io::Error::other(why)
+                        })?,
+                    _ => template,
+                };
                 (
                     Location::Wire { spec, factory },
                     Recipe {

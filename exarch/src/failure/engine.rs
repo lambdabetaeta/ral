@@ -44,6 +44,37 @@ pub enum LocationError {
     NotReaped(ReapRefusal),
     WorkersSurvived(NonZeroUsize),
     Wait(IoCause),
+    /// What went wrong at, or on the way to, the place `name`.
+    Place {
+        name: String,
+        cause: PlaceFailure,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlaceFailure {
+    /// The place's program could not be started here.
+    Unstarted(IoCause),
+    /// The link ended before the far exarch spoke.
+    Ended {
+        said: String,
+    },
+    Silent(Duration),
+    Io(IoCause),
+    Version {
+        here: u32,
+        there: u32,
+    },
+    /// Something other than an exarch spoke first.
+    Garbled(String),
+    /// A later engine of a run is not where the first is.
+    Elsewhere,
+    /// Whether an engine is gone cannot be told: another machine answers.
+    OtherMachine,
+    /// The engine's keeper did not end in time.
+    Alive,
+    /// The keeper is gone and did not say that it had swept, or was never here.
+    Unsaid,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,6 +173,7 @@ impl LocationError {
             Self::Wait(cause) => {
                 format!("could not reap the engine process: {}", cause.describe())
             }
+            Self::Place { name, cause } => format!("the place '{name}' {}", cause.describe()),
         }
     }
 }
@@ -153,6 +185,47 @@ impl fmt::Display for LocationError {
 }
 
 impl std::error::Error for LocationError {}
+
+impl PlaceFailure {
+    fn describe(&self) -> String {
+        match self {
+            Self::Unstarted(cause) => format!(
+                "could not be reached: the program that its `run` names did not start: {}",
+                cause.describe()
+            ),
+            Self::Ended { said } if said.is_empty() => {
+                "could not be reached: its `run` ended without a word".into()
+            }
+            Self::Ended { said } => format!("could not be reached; its `run` said: {said}"),
+            Self::Silent(patience) => format!(
+                "did not answer within {}",
+                ral_core::text::precise_seconds(*patience)
+            ),
+            Self::Io(cause) => format!("lost its connection: {}", cause.describe()),
+            Self::Version { here, there } => format!(
+                "has another exarch: its engine protocol is {there} and this one's is {here}. \
+                 Install the same version of exarch at both ends"
+            ),
+            Self::Garbled(said) => format!(
+                "answered, but not as exarch: \"{said}\". Its `run` must start exarch, and a \
+                 login shell on the way must print nothing"
+            ),
+            Self::Elsewhere => "leads to another machine, or another home there, than the run's \
+                 first engine has, and a run's engines share one. Its `run` must always reach the \
+                 same one"
+                .into(),
+            Self::OtherMachine => "is another machine now, such as a new container under the old \
+                 name, so nobody can say whether the engine on the first one has ended"
+                .into(),
+            Self::Alive => {
+                "could not end the engine in time: some process there does not die".into()
+            }
+            Self::Unsaid => "does not know whether the engine left a process behind: its keeper \
+                 ended before it could tell, or the engine ran elsewhere"
+                .into(),
+        }
+    }
+}
 
 impl EngineFactoryFailure {
     fn describe(&self) -> String {

@@ -306,6 +306,11 @@ impl Reason {
         }
     }
 
+    /// Whether this machine lacks what a grant needs to confine a program.
+    pub fn cannot_confine(&self) -> bool {
+        matches!(self, Self::Launch(cause) if matches!(**cause, LaunchFailure::Unavailable(_)))
+    }
+
     pub fn describe(&self) -> Cow<'_, str> {
         match self {
             Self::Process(process) => process.describe().into(),

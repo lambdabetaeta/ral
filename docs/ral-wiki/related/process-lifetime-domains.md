@@ -29,7 +29,7 @@ against: [design/exec, decisions/261212_a-commands-remnants-belong-to-its-sessio
 - A live namespace is not closed. An unconfined process of the uid owning its user namespace may [`setns`][nsproxy] into it through init's pidfd and fork there; allocation closes only when init dies.
 - bwrap's `--die-with-parent` is `PR_SET_PDEATHSIG`, which fires when the parent *thread* exits ([source][pdeathsig]). [bwrap][bwrap] arms it only after its setup, in init only after forking the program's process, and never rechecks the parent: a parent dying in between leaves the namespace untied.
 
-A namespace changes PID visibility and needs permission to create it; it is not a transparent substitute for native host execution. A [subreaper][subreaper] adopts orphans; adoption is not containment.
+A namespace changes PID visibility and needs permission to create it; it is not a transparent substitute for native host execution. A [subreaper][subreaper] adopts orphans; adoption is not containment, but a subreaper with no child left has no descendant left, which is how a [[design/places|place]]'s keeper certifies an engine's end without privilege. A live descendant that it cannot signal, a set-user-id one, leaves it waiting.
 
 **On a host, under the user's own uid, no examined mechanism closes admission.** Any unconfined process of the owning uid can move a process into a delegated cgroup, directly or through the user manager, and in the upstream kernel enter a live PID namespace that uid owns. The guest closes it by running payloads under a separate unprivileged uid, with `NO_NEW_PRIVS`, beneath a root-owned cgroupfs ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]).
 

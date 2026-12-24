@@ -24,7 +24,7 @@ pub fn serve(
         #[cfg(unix)]
         Invocation::Engine => {
             authority::sandbox::boot();
-            crate::carrier::run_engine(definitions)
+            crate::carrier::run_engine(definitions, &authority::policy::GrantStack::default())
         }
         #[cfg(seccomp)]
         Invocation::GuestEngine(args) => {
@@ -33,7 +33,7 @@ pub fn serve(
                 terminal::cmd_error("ral", &error);
                 return Some(126);
             }
-            crate::carrier::run_engine(definitions)
+            crate::carrier::run_engine(definitions, &authority::policy::GrantStack::default())
         }
         Invocation::BundledTool(args) => {
             authority::sandbox::pin();

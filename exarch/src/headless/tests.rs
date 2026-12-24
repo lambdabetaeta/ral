@@ -66,6 +66,7 @@ fn attend(host: &Host, feed: &BusReceiver, seed: PostId, format: OutputFormat) -
             extend: None,
             restrict_files: &[],
             cwd: &ral_core::host::cwd().unwrap(),
+            at: None,
         },
         &Provider::scripted("test-model", Script::new()),
         host.run_dir(),

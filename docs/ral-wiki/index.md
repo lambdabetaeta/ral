@@ -68,6 +68,7 @@ Six layers, each with a different relationship to staleness:
 ### Hosts, protocol and synod
 
 - [[design/engine-protocol|engine-protocol]] — A front-end and a ral engine speak one version-gated duplex protocol, a closed envelope with first-order open payloads, with identical meaning in process or across a socket.
+- [[design/places|places]] — An agent here and its engine elsewhere: a place is an argv that runs exarch in a container or over ssh; a keeper beside each engine sweeps up after it, and only its secret, or its mark unlocked in another life of the same machine, certifies its end.
 - [[design/residency|residency]] — Residents have kind-specific identities, capabilities, leases and probes; management surfaces are projections, not a fused registry.
 - [[design/guest-machine|guest-machine]] — Synod runs the shell in a guest booted from versioned media, sharing folders while it runs, reaching out only through a host `CONNECT` gate, leaving only bounded files.
 - [[design/egress|egress]] — Guest egress is a destination policy: a TLS-opaque `CONNECT` tunnel to port 443 of the public addresses of exact allowed hostnames, resolved once on the host.
@@ -273,7 +274,7 @@ Six layers, each with a different relationship to staleness:
 
 - [[invariants/a-boot-image-is-published-only-verified|a-boot-image-is-published-only-verified]] — A guest image enters the cache only as a complete, synced file whose SHA-256 matches, so a failed or concurrent preparation never leaves a partial image visible.
 - [[invariants/a-folder-account-is-whole-or-unavailable|a-folder-account-is-whole-or-unavailable]] — A folder's change account is a full walk or explicitly unavailable with a reason; a stopped walk, refused subfolder or special file is an error.
-- [[invariants/a-guest-path-is-spelled-by-the-guest|a-guest-path-is-spelled-by-the-guest]] — A path inside the guest is a guest path under POSIX rules on every host; the host never joins it or judges absoluteness by its own rules.
+- [[invariants/a-far-path-is-spelled-by-its-machine|a-far-path-is-spelled-by-its-machine]] — A path on another machine is a far path under POSIX rules on every host; the host never joins it, judges absoluteness by its own rules, or opens it.
 - [[invariants/a-root-is-rebound-only-under-the-hold|a-root-is-rebound-only-under-the-hold]] — A root's engine is rebound only while the caller holds the fleet's hold, granted only when no agent has an item in hand.
 - [[invariants/a-withdrawal-never-says-more-than-it-proves|a-withdrawal-never-says-more-than-it-proves]] — The user is told a folder is revoked only when that is proved; every weaker proof is reported with its limit.
 - [[invariants/an-unconfirmed-sharing-change-ends-the-machine|an-unconfirmed-sharing-change-ends-the-machine]] — A share is exposed before the guest mounts it and withdrawn only after the guest certifies a non-lazy unmount; an unconfirmable change ends the machine.

@@ -58,6 +58,9 @@ pub(super) fn session_card(s: &SessionInfo<'_>) -> Card {
             vec![CardSpan::new(Role::Path, ral_core::path::shown(s.cwd))],
         ),
     ];
+    if let Some(at) = s.at {
+        rows.push(meta_field("at", vec![CardSpan::new(Role::Strong, at)]));
+    }
 
     // Provider, model and context window are absent by design: the status bar
     // carries them live and repaints on `/model` (`render::draw`).

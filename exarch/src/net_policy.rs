@@ -9,12 +9,10 @@
 //! no-authority grant as [`crate::config::load_declared`].
 
 use crate::policy::Profile;
-use ral_core::data::FOValue;
-use ral_core::data::datum::Datum;
 use ral_core::egress::{Host, NetPolicy};
 use ral_core::own::UserFile;
 use ral_core::source::{SourceFile, SourceOrigin};
-use ral_core::{Value, View, record};
+use ral_core::{Value, record};
 
 const DEFAULT_POLICY_RAL: &str = include_str!("net_policy/default-policy.ral");
 
@@ -76,24 +74,6 @@ fn machine_policy() -> Result<Option<(String, SourceOrigin)>, String> {
         .transpose()
 }
 
-/// `value` decoded from its first-order data; a refusal opens with `where_`.
-fn decode_data<T: Datum>(value: &Value, where_: &str) -> Result<T, String> {
-    let data = FOValue::try_from(value).map_err(|why| {
-        let field = match value.view() {
-            View::Map(map) => map
-                .iter()
-                .find(|(_, held)| FOValue::try_from(*held).is_err()),
-            _ => None,
-        };
-        let holder = field.map_or_else(|| "the value".into(), |(name, _)| format!("'{name}'"));
-        format!(
-            "{where_}: expected plain data, but {holder} holds {}",
-            why.leaf
-        )
-    })?;
-    T::decode(&data).map_err(|why| format!("{where_}: {why}"))
-}
-
 /// The policy's terminal map as written.
 struct Written {
     hosts: Vec<String>,
@@ -110,7 +90,7 @@ record!(Written {
 /// binds nobody.
 fn decode(value: &Value, display: &str) -> Result<NetPolicy, String> {
     let where_ = format!("{LABEL} {display}");
-    let Written { hosts, search } = decode_data(value, &where_)?;
+    let Written { hosts, search } = crate::config::decode_data(value, &where_)?;
     let mut admitted = std::collections::HashSet::with_capacity(hosts.len());
     for raw in &hosts {
         let host = Host::parse(raw).map_err(|e| format!("{where_}: {e}"))?;

@@ -199,6 +199,35 @@ not an oversight: it keeps one config/state layout across every platform
 rather than a Windows-specific Known Folders migration with no functional
 payoff. Set `XDG_CONFIG_HOME`/`XDG_STATE_HOME` to relocate either.
 
+## A shell elsewhere
+
+`exarch --at NAME` keeps the run's record and your keys here and runs the
+agent's shell in a container or on another Linux machine, a *place* that
+`$XDG_CONFIG_HOME/exarch/config.ral` declares by the command that starts exarch
+there:
+
+```ral
+return [
+  places: [
+    jail: [run: [podman, exec, '-i', jail, exarch], cwd: '/work'],
+    box: [run: [ssh, box, exarch], cwd: '/home/me/work'],
+  ],
+]
+```
+
+Both ends need the same version of exarch. `--base` holds there as it does here;
+for that a container needs `bwrap` in its image and must be made with `--user
+1000 --security-opt=unmask=ALL`, and no added capability. When the connection
+drops, the shell ends and everything it started is killed. `--at` cannot be
+combined with `--resume`, `--extend` or `--restrict`, and does not run on Windows.
+
+The other machine may set a ceiling of its own. With this line in its
+`authorized_keys`, the key starts engines beneath `laptop.ral` and no shell:
+
+```
+restrict,command="exarch place --restrict laptop.ral" ssh-ed25519 AAAA...
+```
+
 ## Prompt editing
 
 With `--vi`, drafts start in Insert mode. Slash-command completion

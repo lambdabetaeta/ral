@@ -248,7 +248,9 @@ impl WireTransport {
         }
         let pending = self.pending_heartbeat.lock_ignore_poison().take();
         if let Some(liveness) = pending {
-            self.unanswered.store(0, Ordering::Relaxed);
+            // At once, since an engine watches for silence only from its first ping on.
+            self.unanswered.store(1, Ordering::Relaxed);
+            let _ = self.write(Frame::Ping(0));
             spawn_heartbeat(
                 Arc::downgrade(&self.line),
                 self.unanswered.clone(),

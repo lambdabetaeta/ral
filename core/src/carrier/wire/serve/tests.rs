@@ -1,4 +1,5 @@
 use super::*;
+use crate::authority::policy::GrantStack;
 use crate::carrier::testkit::{BARE, assert_normalized, definition, enquiring_runtime, host_error};
 use crate::carrier::{Host, IdentityTransport, Transport, WireTransport, dispatch_to_report};
 use crate::data::datum::untag;
@@ -150,7 +151,13 @@ fn session(
     let (front, back) = crate::process::cloexec_socketpair().unwrap();
     let engine = std::thread::spawn(move || {
         let channel = WireChannel::from_stream(back);
-        engine_session(channel, definitions, HOST_SILENCE_DEADLINE, write_stall)
+        engine_session(
+            channel,
+            definitions,
+            &GrantStack::default(),
+            HOST_SILENCE_DEADLINE,
+            write_stall,
+        )
     });
     (front, engine)
 }

@@ -8,6 +8,7 @@ use std::os::unix::io::FromRawFd;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
+use crate::authority::policy::GrantStack;
 use crate::data::FOValue;
 use crate::engine::{DispatchEventSender, Engine, EngineDefinition, surface};
 use crate::error::Error;
@@ -223,11 +224,12 @@ impl Drop for Dispatch {
     }
 }
 
-/// Adopt the socket the front-end left on fd 3 and run the engine on it.
+/// Adopt the socket the front-end left on fd 3 and run the engine on it, beneath `house`,
+/// this machine's own ceiling.
 ///
 /// # Panics
 /// Panics if the inherited wire channel cannot be cloned for the writer.
-pub fn run_engine(definitions: &'static [EngineDefinition]) -> ! {
+pub fn run_engine(definitions: &'static [EngineDefinition], house: &GrantStack) -> ! {
     // SAFETY: fd 3 is the socket inherited from the front-end
     let stream = unsafe { UnixStream::from_raw_fd(guest_abi::layout::ENGINE_FD) };
     // fd 3 survived exec into the engine. Set CLOEXEC before spawning any commands.
@@ -241,6 +243,7 @@ pub fn run_engine(definitions: &'static [EngineDefinition]) -> ! {
         std::process::exit(engine_session(
             reader_ch,
             definitions,
+            house,
             HOST_SILENCE_DEADLINE,
             HOST_SILENCE_DEADLINE
         ))
@@ -272,6 +275,7 @@ fn restore_process_cwd(attach: &Attach) {
 fn engine_session(
     reader_ch: WireChannel,
     definitions: &'static [EngineDefinition],
+    house: &GrantStack,
     silence: Duration,
     write_stall: Duration,
 ) -> i32 {
@@ -288,7 +292,7 @@ fn engine_session(
             restore_process_cwd(&attach);
             // Colour follows the front end's terminal settings.
             attach.engine.terminal.seat();
-            match Engine::boot(definitions, attach) {
+            match Engine::boot(definitions, house, attach) {
                 Ok(engine) => engine,
                 Err(refused) => {
                     crate::errln!("engine: {}", refused.plain());

@@ -73,7 +73,7 @@ pub(crate) use lex::{
 };
 #[cfg(windows)]
 pub(crate) use lex::{is_batch_image, is_volume_guid};
-pub use namespace::{EnginePath, GuestPath};
+pub use namespace::{EnginePath, FarPath};
 #[cfg(target_os = "linux")]
 pub(crate) use procfs::proc_fd_path;
 #[cfg(unix)]

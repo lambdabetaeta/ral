@@ -75,9 +75,9 @@ pub(in crate::path) enum Silent {
     SurfaceLift,
     /// Lifts a spelling for lexical anchoring; opens nothing.
     ResolveSpelling,
-    /// A guest path read by the guest's own engine, whose OS spells it as the
-    /// guest does: a lexical lift that opens no object.
-    GuestNative,
+    /// A far path read by the engine of its own machine, whose OS spells it so:
+    /// a lexical lift that opens no object.
+    FarNative,
     /// The UTF-8 check a name passes before it is rendered into a sandbox
     /// rule.  A name that is not UTF-8 is refused, never approximated.  A
     /// conversion, not an access.

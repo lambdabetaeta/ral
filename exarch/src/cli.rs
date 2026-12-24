@@ -3,6 +3,7 @@
 //! `prompt::assemble`.
 
 use crate::headless::OutputFormat;
+use crate::place;
 use crate::prompt::EditScheme;
 use crate::provider::identity::Login;
 use crate::site::{Silent, site};
@@ -249,6 +250,23 @@ pub struct Cli {
     #[arg(long = "vm", conflicts_with_all = ["resume", "chat", "extend", "restrict"])]
     pub vm: bool,
 
+    /// Run the agent's shell at a place that `config.ral` declares.
+    ///
+    /// NAME is a container or another Linux machine, declared under `places` in
+    /// your `config.ral` with the command that runs exarch there. The agent
+    /// starts in the place's `cwd` and holds the `--base` permission set there;
+    /// your keys and the run's record stay here. Both ends need the same version
+    /// of exarch. If the place cannot build a sandbox, give the container
+    /// `--user 1000 --security-opt=unmask=ALL` and `bwrap`, or use `--base
+    /// dangerous`, where the container is the only wall. You cannot combine this
+    /// option with `--vm`, `--resume`, `--chat`, `--extend` or `--restrict`.
+    #[arg(
+        long = "at",
+        value_name = "NAME",
+        conflicts_with_all = ["vm", "resume", "chat", "extend", "restrict"]
+    )]
+    pub at: Option<String>,
+
     /// Share a host folder into the virtual machine.
     ///
     /// Give a path, optionally suffixed with `:ro` to share it read-only. Repeat
@@ -318,6 +336,19 @@ pub enum Command {
         /// Write the transcript to this file instead of standard output.
         #[arg(long)]
         out: Option<std::path::PathBuf>,
+    },
+    /// Keep an engine for an exarch elsewhere, which `--at` runs.
+    ///
+    /// With `--restrict`, no engine kept here exceeds what the file allows,
+    /// whatever the other end asks. As the forced command of an ssh key,
+    /// `exarch place --restrict FILE` gives whoever holds the key an engine
+    /// beneath that file, and no shell.
+    #[command(hide = true)]
+    Place {
+        #[arg(long = "restrict", value_name = "FILE")]
+        restrict: Vec<std::path::PathBuf>,
+        #[command(subcommand)]
+        task: Option<place::Task>,
     },
 }
 

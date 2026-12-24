@@ -23,7 +23,7 @@ use guest_abi::init::{
 use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::Ungoverned;
 use ral_core::own::OwnDir;
-use ral_core::path::{GuestPath, RealPath, XdgKind, shown, spelled, walk_dir};
+use ral_core::path::{FarPath, RealPath, XdgKind, shown, spelled, walk_dir};
 use ral_core::protocol::channel::WireStream;
 use ral_core::protocol::{EngineSpec, FreshSession};
 use ral_core::sync::LockExt;
@@ -382,9 +382,9 @@ fn factory_backend(backend: DialBackend) -> FactoryBackend {
 /// A root engine's fresh attach parameters, with its ceiling for the guest to resolve.
 #[must_use]
 pub fn root_engine(ceiling: Grant) -> (EngineSpec, FreshSession) {
-    LaunchEngine::guest_session(
-        GuestPath::from_static(guest_abi::layout::WORK),
-        &GuestPath::from_static(guest_abi::layout::SCRATCH),
+    LaunchEngine::far_session(
+        FarPath::from_static(guest_abi::layout::WORK),
+        &FarPath::from_static(guest_abi::layout::SCRATCH),
         ceiling,
     )
 }
@@ -442,14 +442,14 @@ impl Guest {
                 return Err(amid(why, finish_guest(factory, net)));
             }
         }
-        let launch_engine = LaunchEngine::guest(
+        let launch_engine = LaunchEngine::far(
             Dialled {
                 stream: control,
                 reaper: factory.reaper(first_serial),
             },
             Arc::clone(&factory) as Arc<dyn Factory>,
-            GuestPath::from_static(guest_abi::layout::WORK),
-            &GuestPath::from_static(guest_abi::layout::SCRATCH),
+            FarPath::from_static(guest_abi::layout::WORK),
+            &FarPath::from_static(guest_abi::layout::SCRATCH),
             ceiling,
         );
         match Host::start(
@@ -718,6 +718,7 @@ mod tests {
         let cwd = ral_core::host::cwd().expect("test cwd").into_inner();
         let tag = crate::ENGINE_DEFINITIONS[0].tag;
         let engine = LaunchEngine::Wire(Box::new(WireLaunch {
+            furnish: false,
             first,
             factory: Arc::clone(&factory) as Arc<dyn Factory>,
             spec: EngineSpec::new(tag),

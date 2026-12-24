@@ -3,7 +3,11 @@
 mod scratch;
 mod slug;
 
-pub(crate) use scratch::{CheckedScratch, guest_scratch_env};
+#[cfg(target_os = "linux")]
+pub(crate) use scratch::Ground;
+#[cfg(unix)]
+pub(crate) use scratch::random_stem;
+pub(crate) use scratch::{CheckedScratch, far_scratch_env, valid_stem};
 pub use scratch::{SCRATCH_VAR, Scratch};
 
 use crate::file_lock::FileLock;

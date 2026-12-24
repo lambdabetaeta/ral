@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::authority::policy::{Grant, Resolved};
+use crate::authority::policy::{Grant, GrantStack, Resolved};
 use crate::data::FOValue;
 use crate::error::Error;
 use crate::fact::{InvalidCause, InvalidFailure, PathFailure, ProtocolFailure, Reason};
@@ -87,16 +87,20 @@ fn resolve_definition<'a>(
 }
 
 impl Engine {
+    /// Attach under `house`, the ceiling of the engine's own machine: it holds whatever
+    /// the attach asks for.
+    ///
     /// # Errors
     /// An incompatible protocol version, unknown definition, or session boot refusal.
     pub(crate) fn boot(
         definitions: &'static [EngineDefinition],
+        house: &GrantStack,
         attach: Attach,
     ) -> Result<Self, Error> {
         let spec = &attach.engine;
         let definition = resolve_definition(definitions, spec.proto_version, &spec.definition)?;
         let runtime = Arc::new((definition.runtime)(spec)?);
-        Self::make(runtime, definition, attach.origin)
+        Self::make(runtime, definition, house, attach.origin)
     }
 
     /// # Errors
@@ -105,21 +109,24 @@ impl Engine {
     pub(crate) fn make(
         runtime: Arc<Runtime>,
         definition: &EngineDefinition,
+        house: &GrantStack,
         origin: Origin,
     ) -> Result<Self, Error> {
         match origin {
-            Origin::Fresh(session) => Self::from_fresh(runtime, definition, session),
-            Origin::Child(parent) => Ok(Self::new(Shell::child_of(
-                runtime,
-                &parent,
-                definition.resolve_profile,
-            )?)),
+            Origin::Fresh(session) => Self::from_fresh(runtime, definition, house, session),
+            Origin::Child(parent) => {
+                let mut shell = Shell::child_of(runtime, &parent, definition.resolve_profile)?;
+                // Again, though an honest image already has it: the front-end wrote the image.
+                shell.hold_beneath(house);
+                Ok(Self::new(shell))
+            }
         }
     }
 
     fn from_fresh(
         runtime: Arc<Runtime>,
         definition: &EngineDefinition,
+        house: &GrantStack,
         session: FreshSession,
     ) -> Result<Self, Error> {
         let cwd = CwdPath::new(session.cwd.native().to_path_buf()).map_err(|e| {
@@ -129,6 +136,7 @@ impl Engine {
             ))))
         })?;
         let mut shell = Shell::fresh(runtime, cwd, session.console);
+        shell.hold_beneath(house);
         crate::shell::boot::seed_host_env(&mut shell);
         shell.dynamic_env.overlay_env(&session.env);
         let host_ceiling = (definition.boot)(&session, &mut shell)?;
@@ -266,7 +274,7 @@ mod tests {
     }
 
     fn refusal(attach: Attach) -> Reason {
-        match Engine::boot(&BARE, attach) {
+        match Engine::boot(&BARE, &GrantStack::default(), attach) {
             Ok(_) => panic!("the attach must be refused"),
             Err(error) => error.reason,
         }
@@ -276,7 +284,6 @@ mod tests {
     #[test]
     fn a_fresh_sessions_ceiling_is_reheld() {
         use crate::authority::grant::value::FsTable;
-        use crate::authority::policy::GrantStack;
         use crate::data::json;
 
         let tmp = tempfile::NamedTempFile::new().unwrap();
@@ -290,7 +297,12 @@ mod tests {
         let received: GrantStack = json::from_datum_slice(&json::to_datum_vec(ceiling)).unwrap();
         assert_eq!(received.held_ids(), [None]);
         let depth = 1 + received.len();
-        let engine = Engine::boot(&BARE, fresh(|session| session.ceiling = received)).unwrap();
+        let engine = Engine::boot(
+            &BARE,
+            &GrantStack::default(),
+            fresh(|session| session.ceiling = received),
+        )
+        .unwrap();
         let grants = &engine.shell.dynamic_env.grants;
         let held = crate::test_helper::trace(tmp.path()).last_id();
         assert_eq!(grants.held_ids(), [Some(held)]);
@@ -309,7 +321,7 @@ mod tests {
             Source::Reader(stdin),
         ));
         let origin = fresh(|session| session.console = console).origin;
-        let engine = Engine::make(Arc::new(runtime), &BARE[0], origin);
+        let engine = Engine::make(Arc::new(runtime), &BARE[0], &GrantStack::default(), origin);
         engine.unwrap().shell
     }
 
@@ -365,13 +377,48 @@ mod tests {
             ..Grant::default()
         });
         let mut request = fresh(|session| session.ceiling = stack([ceiling]));
-        let mut parent = Engine::boot(&BARE, request.clone()).unwrap().shell;
+        let mut parent = Engine::boot(&BARE, &GrantStack::default(), request.clone())
+            .unwrap()
+            .shell;
         assert!(parent.recorded_grants().is_empty());
         request.origin = Origin::Child(parent.with_layer(narrowing.clone(), |sh| {
             sh.marshal(&crate::SpawnGrant::Inherit)
         }));
-        let child = Engine::boot(&BARE, request).unwrap().shell;
+        let child = Engine::boot(&BARE, &GrantStack::default(), request)
+            .unwrap()
+            .shell;
         assert_eq!(child.recorded_grants().layers().next(), Some(&narrowing));
+    }
+
+    /// An image says what its front-end wrote, so it is no evidence of the machine's own ceiling.
+    #[test]
+    fn a_machines_ceiling_holds_over_every_origin_and_is_no_narrowing() {
+        let offline = layer(Grant {
+            net: Some(Net::Offline),
+            ..Grant::default()
+        });
+        let house = stack([offline.clone()]);
+        let boot = |house: &GrantStack, attach| Engine::boot(&BARE, house, attach).unwrap().shell;
+        let child_of = |parent: &mut Shell| {
+            let image = parent.marshal(&crate::SpawnGrant::Inherit);
+            Attach {
+                origin: Origin::Child(image),
+                ..fresh(|_| ())
+            }
+        };
+        let mut stranger = boot(&GrantStack::default(), fresh(|_| ()));
+        let mut resident = boot(&house, fresh(|_| ()));
+        for child in [child_of(&mut stranger), child_of(&mut resident)] {
+            let child = boot(&house, child);
+            assert!(
+                child
+                    .dynamic_env
+                    .grants
+                    .layers()
+                    .any(|layer| *layer == offline)
+            );
+            assert!(child.recorded_grants().is_empty());
+        }
     }
 
     #[test]
@@ -409,7 +456,7 @@ mod tests {
         let parent = crate::test_helper::core_shell().marshal(&crate::SpawnGrant::Inherit);
         let mut attach = attach(&PANICKY);
         attach.origin = Origin::Child(parent);
-        let engine = Engine::boot(&PANICKY, attach).unwrap();
+        let engine = Engine::boot(&PANICKY, &GrantStack::default(), attach).unwrap();
         assert!(engine.shell.session.hooks.is_none());
     }
 }

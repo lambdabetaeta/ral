@@ -16,14 +16,20 @@
 //! write, and it evaluates under [`Grant::deny_all`] — with `exec` denied
 //! there is no route to the network, so the in-process guard suffices.
 
+use crate::place::Place;
 use crate::provider::identity::{adapter_for_protocol, key_var, protocols};
 use crate::provider::{Auth, Service, ServiceName, built_in};
 use ral_core::authority::grant::value::Grant;
+use ral_core::data::FOValue;
+use ral_core::data::datum::Datum;
+use ral_core::data::print::{PrintParams, pretty_print};
 use ral_core::own::UserFile;
+use ral_core::path::FarPath;
 use ral_core::shell::load::LoadError;
 use ral_core::shell::runtime::{Break, Escape, Mooring};
 use ral_core::source::{SourceDb, SourceFile, SourceOrigin};
 use ral_core::{Value, View};
+use std::fmt::Write as _;
 
 pub(crate) const CONFIG_FILE: &str = "config.ral";
 
@@ -46,7 +52,51 @@ pub fn disk_warn_bytes() -> Result<Option<u64>, String> {
     }
 }
 
-/// The service declarations in `file`, an absent file being the empty list.
+/// What a config file declares.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Declared {
+    pub(crate) services: Vec<Service>,
+    pub(crate) places: Vec<(String, Place)>,
+}
+
+/// The entry that holds the places, so no service can have its name.
+const PLACES: &str = "places";
+
+/// The place `name` of the user's own `config.ral`: it names a program to run, so no other
+/// file declares one.
+///
+/// # Errors
+/// [`load_declared`]'s, or a `name` that is not declared.
+#[cfg(unix)]
+pub(crate) fn place(name: &str) -> Result<Place, String> {
+    let file = UserFile::xdg(
+        crate::app::EXARCH.name(),
+        ral_core::path::XdgKind::Config,
+        CONFIG_FILE,
+    )
+    .map_err(|e| format!("{LABEL}: {e}"))?;
+    let places = load_declared(&file, LABEL)?.places;
+    let known: Vec<String> = places.iter().map(|(name, _)| format!("'{name}'")).collect();
+    (places.into_iter())
+        .find_map(|(known, place)| (known == name).then_some(place))
+        .ok_or_else(|| {
+            let known = if known.is_empty() {
+                "it declares none".to_owned()
+            } else {
+                format!("it declares {}", known.join(", "))
+            };
+            format!(
+                "--at '{name}': {} has no such place; {known}. {PLACE_ENTRY}",
+                ral_core::path::shown(file.path())
+            )
+        })
+}
+
+const PLACE_ENTRY: &str = "\
+A place looks like `places: [jail: [run: [podman, exec, '-i', jail, exarch], cwd: '/work']]`: \
+`run` starts exarch there, and `cwd` is where the agent begins.";
+
+/// The declarations in `file`, an absent file being none.
 ///
 /// `label` opens every complaint, so the file says what it is ("exarch
 /// config", "provider settings") before it says what is wrong.
@@ -55,22 +105,18 @@ pub fn disk_warn_bytes() -> Result<Option<u64>, String> {
 /// A present file that is unreadable, whose path is not UTF-8, that raises,
 /// or that fails to decode is a hard error: a mistyped endpoint is a
 /// misdirected agent, not a recoverable default.
-pub(crate) fn load_declared(file: &UserFile, label: &str) -> Result<Vec<Service>, String> {
+pub(crate) fn load_declared(file: &UserFile, label: &str) -> Result<Declared, String> {
     let Some(source) = read_optional_file(file, label)? else {
-        return Ok(Vec::new());
+        return Ok(Declared::default());
     };
     let origin =
         SourceOrigin::File(SourceFile::new(file.path()).map_err(|e| format!("{label} {e}"))?);
     read_declared(source, &origin, label)
 }
 
-/// The services `source` declares. A key may be written anywhere in it by
+/// What `source` declares. A key may be written anywhere in it by
 /// mistake, so a refusal quotes entry and field names, and no other text of it.
-fn read_declared(
-    source: String,
-    origin: &SourceOrigin,
-    label: &str,
-) -> Result<Vec<Service>, String> {
+fn read_declared(source: String, origin: &SourceOrigin, label: &str) -> Result<Declared, String> {
     let value = evaluate_trusted(source, origin, label, |why, sources| {
         format!("{}\n{UNQUOTED}", why.unquoted(sources))
     })?;
@@ -82,7 +128,7 @@ The line itself is not shown, in case it holds a key. \
 A key is read from NAME_API_KEY, else from the saved keys, and never from this file. \
 An entry looks like `name: [endpoint: 'https://...', protocol: 'completions']`.";
 
-/// Write `services` back to `file` as the very source [`load_declared`]
+/// Write `declared` back to `file` as the very source [`load_declared`]
 /// reads — a file a program wrote and a person can still edit.
 ///
 /// A `key` field is written only for a server that checks none; this file
@@ -93,14 +139,28 @@ An entry looks like `name: [endpoint: 'https://...', protocol: 'completions']`."
 /// Returns a plain sentence if a name or endpoint could not be written as a
 /// quoted string without lying about its contents, or if the file could not
 /// be replaced.
-pub fn save_declared(file: &UserFile, services: &[Service], label: &str) -> Result<(), String> {
-    file.replace(&declarations_source(services, label)?)
+pub(crate) fn save_declared(
+    file: &UserFile,
+    declared: Declared,
+    label: &str,
+) -> Result<(), String> {
+    file.replace(&declarations_source(declared, label)?)
         .map_err(|error| error.to_string())
 }
 
-/// `services` as the source [`load_declared`] reads back.
-fn declarations_source(services: &[Service], label: &str) -> Result<String, String> {
-    let declarations: String = services
+/// `declared` as the source [`load_declared`] reads back.
+fn declarations_source(declared: Declared, label: &str) -> Result<String, String> {
+    let Declared { services, places } = declared;
+    if services
+        .iter()
+        .any(|service| service.name.as_str() == PLACES)
+    {
+        return Err(format!(
+            "A service cannot be called {PLACES}: in {label} that entry holds the places of --at. \
+             Is there another name for it?"
+        ));
+    }
+    let mut declarations: String = services
         .iter()
         .map(|service| -> Result<String, String> {
             let name = quoted(service.name.as_str(), "name", label)?;
@@ -125,6 +185,26 @@ fn declarations_source(services: &[Service], label: &str) -> Result<String, Stri
             ))
         })
         .collect::<Result<_, _>>()?;
+    if !places.is_empty() {
+        let places = places
+            .into_iter()
+            .map(|(name, place)| (name, place.encode()));
+        let whole = PrintParams {
+            max_width: 100,
+            max_string: 0,
+            max_depth: usize::MAX,
+            min_quote_hashes: 1,
+            quote_bytes: true,
+            max_bytes: usize::MAX,
+        };
+        let places = pretty_print(
+            &FOValue::Map {
+                entries: places.collect(),
+            },
+            &whole,
+        );
+        let _ = writeln!(declarations, "  {PLACES}: {places},");
+    }
     Ok(format!("{PREAMBLE}return [\n{declarations}]\n"))
 }
 
@@ -133,6 +213,7 @@ const PREAMBLE: &str = "\
 # Each entry is one service to talk to: where it lives, and how it speaks.
 # Never a key: one is read from NAME_API_KEY, else the saved keys.
 # key: `none marks a server that checks none.
+# `places` holds the places that `exarch --at NAME` reaches.
 ";
 
 /// `text` as a single-quoted ral string — refused outright if it holds a
@@ -199,8 +280,27 @@ pub(crate) fn evaluate_trusted(
         })
 }
 
-/// Decode the config's terminal map of `name → declaration` into [`Service`]s.
-fn decode(value: &Value, display: &str, label: &str) -> Result<Vec<Service>, String> {
+/// `value` decoded from its first-order data; a refusal opens with `where_`. Shared with
+/// [`crate::net_policy::load`].
+pub(crate) fn decode_data<T: Datum>(value: &Value, where_: &str) -> Result<T, String> {
+    let data = FOValue::try_from(value).map_err(|why| {
+        let field = match value.view() {
+            View::Map(map) => map
+                .iter()
+                .find(|(_, held)| FOValue::try_from(*held).is_err()),
+            _ => None,
+        };
+        let holder = field.map_or_else(|| "the value".into(), |(name, _)| format!("'{name}'"));
+        format!(
+            "{where_}: expected plain data, but {holder} holds {}",
+            why.leaf
+        )
+    })?;
+    T::decode(&data).map_err(|why| format!("{where_}: {why}"))
+}
+
+/// Decode the config's terminal map: `name → declaration` for each [`Service`], and the places.
+fn decode(value: &Value, display: &str, label: &str) -> Result<Declared, String> {
     let View::Map(map) = value.view() else {
         return Err(format!(
             "{label} {display}: expected a map of provider declarations \
@@ -208,8 +308,43 @@ fn decode(value: &Value, display: &str, label: &str) -> Result<Vec<Service>, Str
             value.type_name()
         ));
     };
-    map.iter()
+    let services = (map.iter())
+        .filter(|(name, _)| &**name != PLACES)
         .map(|(name, declaration)| decode_one(name, declaration, display, label))
+        .collect::<Result<_, _>>()?;
+    let places = match map.get(PLACES) {
+        Some(places) => decode_places(places, &format!("{label} {display}"))?,
+        None => Vec::new(),
+    };
+    Ok(Declared { services, places })
+}
+
+fn decode_places(value: &Value, where_: &str) -> Result<Vec<(String, Place)>, String> {
+    let View::Map(map) = value.view() else {
+        return Err(format!(
+            "{where_}: '{PLACES}' must be a map of places, got {}. {PLACE_ENTRY}",
+            value.type_name()
+        ));
+    };
+    map.iter()
+        .map(|(name, declaration)| {
+            let where_ = format!("{where_}: place '{name}'");
+            let place: Place =
+                decode_data(declaration, &where_).map_err(|why| format!("{why}. {PLACE_ENTRY}"))?;
+            if name.contains(char::is_control) {
+                return Err(format!("{where_}: a name holds no control character"));
+            }
+            if place.run.is_empty() {
+                return Err(format!("{where_}: 'run' names no program. {PLACE_ENTRY}"));
+            }
+            if !FarPath::new(place.cwd.clone()).is_absolute() {
+                return Err(format!(
+                    "{where_}: 'cwd' must be an absolute path there, got '{}'",
+                    place.cwd
+                ));
+            }
+            Ok((name.to_string(), place))
+        })
         .collect()
 }
 
@@ -282,14 +417,18 @@ mod tests {
 
     /// Evaluate and decode a config source the way [`load_declared`] does.
     fn parse(source: &str) -> Result<Vec<Service>, String> {
+        read(source).map(|declared| declared.services)
+    }
+
+    fn read(source: &str) -> Result<Declared, String> {
         read_declared(source.into(), &SourceOrigin::named("<test:config>"), LABEL)
     }
 
     /// What a window writes, the decoder reads back — the same three fields,
-    /// the same protocol, and a keyless entry still keyless.
+    /// the same protocol, a keyless entry still keyless, and the places untouched.
     #[test]
     fn declarations_round_trip_through_the_source() {
-        let written = vec![
+        let services = vec![
             Service::declared(
                 ServiceName::declared("house-llm").unwrap(),
                 "https://llm.house.example/v1/",
@@ -305,8 +444,35 @@ mod tests {
             )
             .unwrap(),
         ];
-        let source = declarations_source(&written, LABEL).expect("write");
-        assert_eq!(parse(&source), Ok(written));
+        let jail = Place {
+            run: ["podman", "exec", "-i", "it's a \\ jail", "007"]
+                .map(String::from)
+                .into(),
+            cwd: "/work".into(),
+        };
+        let written = || Declared {
+            services: services.clone(),
+            places: vec![("a jail".to_owned(), jail.clone())],
+        };
+        let source = declarations_source(written(), LABEL).expect("write");
+        assert_eq!(read(&source), Ok(written()));
+    }
+
+    #[test]
+    fn a_place_that_cannot_be_reached_is_refused_with_an_example() {
+        for (places, refusal) in [
+            ("jail", "must be a map of places, got String"),
+            ("[jail: podman]", "place 'jail'"),
+            ("[jail: [run: [podman]]]", "cwd"),
+            ("[jail: [run: [], cwd: '/work']]", "names no program"),
+            (
+                "[jail: [run: [podman], cwd: work]]",
+                "must be an absolute path there",
+            ),
+        ] {
+            let error = read(&format!("return [places: {places}]")).unwrap_err();
+            assert!(error.contains(refusal), "{places}: {error}");
+        }
     }
 
     #[test]
@@ -321,10 +487,18 @@ mod tests {
             ..service("house-llm")
         };
         for (service, refusal) in [
+            (service("places"), "cannot be called places"),
             (unnamed, "protocol this file has no name for"),
             (service("it's-llm"), "is that really part of it?"),
         ] {
-            let error = declarations_source(&[service], LABEL).unwrap_err();
+            let error = declarations_source(
+                Declared {
+                    services: vec![service],
+                    places: Vec::new(),
+                },
+                LABEL,
+            )
+            .unwrap_err();
             assert!(error.contains(refusal), "{error}");
         }
     }

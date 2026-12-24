@@ -15,7 +15,7 @@ use crate::shell::runtime::Shell;
 
 impl Shell {
     /// The environment overlay, logical cwd and session scratch used by grant resolution.
-    pub(crate) fn grant_resolver(&self) -> GrantResolver {
+    pub fn grant_resolver(&self) -> GrantResolver {
         let env = self.dynamic_env.env_overrides().clone();
         GrantResolver::at(env, self.dynamic_env.cwd().clone()).with_scratch(self.scratch())
     }

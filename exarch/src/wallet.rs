@@ -48,7 +48,7 @@ impl Wallet {
     /// Must be called while the process is still single-threaded:
     /// the credential scrub mutates the environment.
     pub fn prepare(&self) -> Result<CredentialStore, String> {
-        let declared = config::load_declared(&self.declarations, self.label)?;
+        let declared = config::load_declared(&self.declarations, self.label)?.services;
         let store = CredentialStore::resolve_and_scrub(declared);
         store.read_vault(&self.keychain);
         Ok(store)
@@ -164,8 +164,8 @@ impl Wallet {
     ) -> Result<(), String> {
         let _lock = self.keychain.lock()?;
         let mut declared = config::load_declared(&self.declarations, self.label)?;
-        change(&mut declared)?;
-        config::save_declared(&self.declarations, &declared, self.label)
+        change(&mut declared.services)?;
+        config::save_declared(&self.declarations, declared, self.label)
     }
 }
 
@@ -197,7 +197,11 @@ mod tests {
                 "{refusal}"
             );
             let kept = config::load_declared(&wallet.declarations, config::LABEL).unwrap();
-            let names: Vec<_> = kept.iter().map(|service| service.name.as_str()).collect();
+            let names: Vec<_> = kept
+                .services
+                .iter()
+                .map(|service| service.name.as_str())
+                .collect();
             assert_eq!(names, ["first", "second"]);
 
             let held = wallet.keychain.lock().unwrap();

@@ -86,12 +86,27 @@ fn compose(
     let mut stack = GrantStack::default();
     stack.push(ceiling);
 
-    let restricts: Vec<PathBuf> = restrict_files.iter().map(|p| absolute_in(cwd, p)).collect();
+    let restricts = push_restricts(&mut stack, &mut load_shell, restrict_files, resolver)?;
+    let stack = secure_host_stack_with(stack, &restricts, resolver, credentials, own)?;
+
+    Ok(Invocation { stack, restricts })
+}
+
+/// Push what each of `files` says, as peers, and return their absolute paths.
+fn push_restricts(
+    stack: &mut GrantStack,
+    load_shell: &mut ral_core::Shell,
+    files: &[PathBuf],
+    resolver: &GrantResolver,
+) -> Result<Vec<PathBuf>, LoadError> {
+    let restricts: Vec<PathBuf> = (files.iter())
+        .map(|path| absolute_in(resolver.cwd(), path))
+        .collect();
     let peers = (restricts.iter())
         .map(|path| {
             load_capabilities_ral(
                 &ral_core::shell::runtime::Mooring::adrift(),
-                &mut load_shell,
+                load_shell,
                 path,
                 "--restrict",
                 resolver,
@@ -99,10 +114,31 @@ fn compose(
         })
         .collect::<Result<_, _>>()?;
     stack.push_peers(peers);
+    Ok(restricts)
+}
 
-    let stack = secure_host_stack_with(stack, &restricts, resolver, credentials, own)?;
-
-    Ok(Invocation { stack, restricts })
+/// A place's own ceiling over every engine that it keeps: what `restrict_files` say, or
+/// nothing. It is read in this process's directory and environment, and the agent has a say
+/// in neither.
+///
+/// # Errors
+/// A file that fails to load, or an exclusion that cannot be made.
+#[cfg(target_os = "linux")]
+pub(crate) fn house(
+    cwd: CwdPath,
+    restrict_files: &[PathBuf],
+    scratch: &str,
+) -> Result<GrantStack, LoadError> {
+    let mut stack = GrantStack::default();
+    if restrict_files.is_empty() {
+        return Ok(stack);
+    }
+    let resolver = GrantResolver::at(EnvVars::new(), cwd.clone()).with_scratch(Some(scratch));
+    let mut load_shell = ral_core::HostSurface::default()
+        .shell(TerminalState::default(), cwd)
+        .map_err(|e| e.with_context("the capability loader cannot start"))?;
+    let restricts = push_restricts(&mut stack, &mut load_shell, restrict_files, &resolver)?;
+    Ok(secure_host_stack(stack, &restricts, &resolver)?)
 }
 
 /// Seal a host-side [`GrantStack`] with restrict-file, credential, and own-binary

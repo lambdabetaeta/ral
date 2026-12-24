@@ -2,6 +2,9 @@
 //! prompt is the shape of the Vec built in `assemble`.
 
 pub mod host;
+mod place;
+
+pub(crate) use place::furnish;
 
 use crate::skill::{self, Boot};
 use ral_core::authority::policy::{Baseline, GrantStack, LocateError};
@@ -152,6 +155,32 @@ pub fn assemble_guest(
     ))
 }
 
+/// The template for engines at a place: `--system` files are read here, and the Host, Workspace
+/// and Skills sections are left for [`furnish`].
+///
+/// # Errors
+/// The working directory is unavailable, or a `--system` file cannot be read.
+#[cfg(unix)]
+pub(crate) fn assemble_far(
+    files: &[PathBuf],
+    interactive: bool,
+    edit: EditScheme,
+) -> Result<String, String> {
+    let env = EnvVars::new();
+    let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
+    let (ambient, baseline) = (GrantStack::default(), Baseline::default());
+    let persona = persona_section(files, &Boot::new(&ambient, &baseline, &env, &cwd))?;
+    let place = vec![(None, place::PLACEHOLDER.to_owned())];
+    Ok(assemble_spine(
+        persona,
+        edit,
+        place,
+        String::new(),
+        &[],
+        interactive,
+    ))
+}
+
 fn persona_section(files: &[PathBuf], reader: &Boot<'_>) -> Result<String, String> {
     // Persona is the only section `--system` replaces; the rest stand.
     if files.is_empty() {
@@ -191,7 +220,10 @@ fn assemble_spine(
         sections.push((Some("Workspace"), workspace));
     }
     if !skills.is_empty() {
-        sections.push((Some("Skills"), skills_section(skills)));
+        let listed: Vec<String> = (skills.iter())
+            .map(|skill| format!("{}: {}", skill.name, skill.description))
+            .collect();
+        sections.push((Some("Skills"), skills_section(&listed)));
     }
     if interactive {
         sections.push((Some("Surfacing"), include_str!("../data/surface.md").into()));
@@ -335,9 +367,13 @@ pub fn render(sections: &[(Option<&str>, String)]) -> String {
 /// builds its own around the shared [`GRANT_PLACEHOLDER`].
 pub fn host_section(cwd: &Path) -> String {
     let state = crate::app::EXARCH.xdg_dir(ral_core::path::XdgKind::State);
-    let snapshot = host::snapshot(cwd, state.as_deref());
+    host_body(&host::snapshot(cwd, state.as_deref()))
+}
+
+/// The `Host` section around what is `known` of the machine, a Markdown list.
+fn host_body(known: &str) -> String {
     format!(
-        "You are an agent named '{NAME_PLACEHOLDER}'.\n\n{snapshot}\n{GRANT_PLACEHOLDER}- scratch: `${}` = {SCRATCH_PLACEHOLDER}; temporary files go in `!{{env}}[TMPDIR]` under this session scratch. Hardcoded `/tmp` is discarded after each command on Linux and refused on macOS.\n",
+        "You are an agent named '{NAME_PLACEHOLDER}'.\n\n{known}\n{GRANT_PLACEHOLDER}- scratch: `${}` = {SCRATCH_PLACEHOLDER}; temporary files go in `!{{env}}[TMPDIR]` under this session scratch. Hardcoded `/tmp` is discarded after each command on Linux and refused on macOS.\n",
         crate::app::SCRATCH_VAR
     )
 }
@@ -411,11 +447,11 @@ mod golden {
 /// The Skills section: `name: description` per skill, the same
 /// progressive-disclosure shape as
 /// [`BuiltinIndex`](crate::agent::index::BuiltinIndex).
-fn skills_section(skills: &[skill::Skill]) -> String {
+fn skills_section(skills: &[String]) -> String {
     let mut body =
         String::from("Available skills (call `skill <name>` to load, `skill-list` to refresh):\n");
     for s in skills {
-        let _ = writeln!(body, "- {}: {}", s.name, s.description);
+        let _ = writeln!(body, "- {s}");
     }
     body
 }

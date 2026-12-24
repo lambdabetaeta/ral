@@ -48,7 +48,7 @@ Two spellings are dropped rather than refused: an `absolute` path dead on this p
 - **An exclusion is the objects its spelling reached**, the link and its target where it was a link; it holds under any new name the object gets ([[decisions/261021_one-path|one-path]]).
 - **A bare program name is resolved at decode** on the decoding environment's absolute `PATH` entries.
 - **The access is walked before matching.** Under a grant reading `` `home sandbox ``, a `sandbox/leak → /etc/passwd` link planted later lands outside the region, and the open goes through the handle the walk holds.
-- **A guest's grant is resolved inside the guest**, against the engine's own anchor. Spellings cross hosts; a position or an identity never does ([[design/engine-protocol|engine-protocol]], [[invariants/a-guest-path-is-spelled-by-the-guest|a-guest-path-is-spelled-by-the-guest]]).
+- **A guest's grant is resolved inside the guest**, against the engine's own anchor. Spellings cross hosts; a position or an identity never does ([[design/engine-protocol|engine-protocol]], [[invariants/a-far-path-is-spelled-by-its-machine|a-far-path-is-spelled-by-its-machine]]).
 
 ## The anchor is the launch cwd
 

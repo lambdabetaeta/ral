@@ -1,0 +1,28 @@
+# What the system prompt says of a place, read there: os, user, home, cwd, the `AGENTS.md`
+# chain, outermost first, and the skills. It runs a program that every base admits, so that a
+# place without a sandbox refuses the launch here, and not the agent's first command.
+!{
+  let here = cwd
+  if $[not !{is-dir $here}] { fail "it has no directory '$here', which its `cwd` names" }
+  let above = fold { |dirs name| [...$dirs, !{absolute-path "!{last $dirs}/$name"}] } ['/'] !{filter { |name| $[$name != ''] } !{re-split '/' $here}}
+  let is-tree = { |dir| try { exists "$dir/.git" } { |_| false } }
+  let tree = fold { |found dir|
+    if !{is-tree $dir} { [$dir] } elsif !{is-empty $found} { [] } else { [...$found, $dir] }
+  } [] $above
+  let work = if !{is-empty $tree} { [$here] } else { $tree }
+  let files = map { |dir| "$dir/AGENTS.md" } [!{absolute-path xdg:config/exarch}, ...$work]
+  let read = { |file|
+    try {
+      if !{is-file $file} { [!{from-string < $file}] } else { [] }
+    } { |why| warn "skipped $file: $why[message]"; [] }
+  }
+  let kernel = /bin/sh -c 'uname -srm'
+  [
+    os: $kernel,
+    user: !{try { user } { |_| '' }},
+    home: !{try { home } { |_| '' }},
+    cwd: $here,
+    agents: !{concat !{map $read $files}},
+    skills: !{lines !{skill-list}},
+  ]
+}

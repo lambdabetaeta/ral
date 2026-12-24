@@ -4,6 +4,8 @@
 
 mod credentials;
 mod model_cache;
+#[cfg(target_os = "linux")]
+mod place;
 mod policy;
 mod wire;
 

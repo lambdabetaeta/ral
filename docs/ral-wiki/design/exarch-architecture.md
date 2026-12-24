@@ -16,6 +16,7 @@
 
 - `let`, `cd` and environment persist across tool calls: each run's final state is installed onto the shell.
 - Gists in the agent's own words bound a long session, and can be opened again ([[design/context|context]]).
+- The shell may be on another machine, while the record and the keys stay here ([[design/places|places]]).
 - A sub-agent starts from a snapshot of its parent's shell, and its changes never flow back ([[design/agents|agents]]).
 
 ## Why the shape works

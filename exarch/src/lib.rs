@@ -29,6 +29,7 @@ pub mod host;
 pub(crate) mod latch;
 pub(crate) mod library;
 pub mod net_policy;
+pub(crate) mod place;
 pub mod policy;
 pub mod port;
 pub mod prompt;
@@ -122,6 +123,8 @@ pub struct SessionInfo<'a> {
     pub extend: Option<&'a std::path::Path>,
     pub restrict_files: &'a [std::path::PathBuf],
     pub cwd: &'a ral_core::path::CwdPath,
+    /// The place where the agent's shell runs, if not here.
+    pub at: Option<&'a str>,
 }
 
 /// The binary's entry point, lifted into the library so integration tests can
@@ -164,6 +167,7 @@ pub fn run() -> Result<(), String> {
             cli::Command::Export { run, agent, out } => {
                 export(&run, agent.as_deref(), out.as_deref())
             }
+            cli::Command::Place { restrict, task } => place::serve(&restrict, task),
         };
     }
     let stage = if c.carry_on {
@@ -181,6 +185,14 @@ pub fn run() -> Result<(), String> {
         return Err(
             "--vm is unavailable: this exarch binary was built without the `vm` feature".into(),
         );
+    }
+    if let Some(name) = c.at.take() {
+        #[cfg(unix)]
+        return run_at(&c, mode, stage, &name);
+        #[cfg(not(unix))]
+        return Err(format!(
+            "--at {name} is unavailable: exarch reaches no place from Windows yet"
+        ));
     }
     run_local(c, mode, stage)
 }
@@ -317,6 +329,7 @@ fn run_local(mut c: cli::Cli, mode: Frontend, stage: Option<Stage>) -> Result<()
         extend: c.extend.as_deref(),
         restrict_files: &invocation.restricts,
         cwd: &launch_cwd,
+        at: None,
     };
     let result = attend(mode, &host, &run, &info, opened, &staged);
     let port = host.port();
@@ -470,6 +483,61 @@ fn report_and_combine(
     combine_failures(result, failures)
 }
 
+/// Run with every engine at the place `name`. The run, its log and its keys stay here.
+#[cfg(unix)]
+fn run_at(c: &cli::Cli, mode: Frontend, stage: Option<Stage>, name: &str) -> Result<(), String> {
+    let profile = policy::parse_profile(&c.profile).map_err(|e| e.plain())?;
+    let ceiling = policy::profile_grant(profile).map_err(|e| e.plain())?;
+    let search = net_policy::for_profile(profile)?.search;
+    let place = config::place(name)?;
+    let launch_cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
+    let state = app::EXARCH.existing_project(launch_cwd.as_path())?;
+    let disk_warn_bytes = config::disk_warn_bytes()?;
+    let (_mode, terminal, _warn) = ral_core::io::terminal::TerminalState::probe_from_env();
+    boot::face_process_signals(&terminal);
+    // Takes the providers' keys out of the environment, before any link is started.
+    let (mut opened, roles) = prepare_provider(c, state.as_ref())?.open(mode, c.max_tokens)?;
+    let system = prompt::assemble_far(&c.system_files, !mode.is_headless(), c.edit)?;
+    let system_size = system.len();
+    let (run, run_lock) = new_run(launch_cwd.as_path())?;
+    let engine = place::launch(name, place, run.clone(), ceiling).map_err(|e| e.to_string())?;
+    opened.enter(mode, &run)?;
+    let config = launch_config(
+        c,
+        mode,
+        run.clone(),
+        disk_warn_bytes,
+        search,
+        &opened.bureau,
+        roles,
+    );
+    let (host, staged) = Host::start(
+        config,
+        system,
+        engine,
+        Arc::clone(&opened.provider),
+        ral_core::protocol::RecordedGrants::default(),
+        stage,
+    )
+    .map_err(|e| format!("run initialization of {run}: {e}"))?;
+    opened.remember(launch_cwd.as_path());
+
+    let info = SessionInfo {
+        system_size,
+        system_files: &c.system_files,
+        profile: &c.profile,
+        extend: None,
+        restrict_files: &[],
+        cwd: &launch_cwd,
+        at: Some(name),
+    };
+    let result = attend(mode, &host, &run, &info, opened, &staged);
+    let port = host.port();
+    let failures = host.end();
+    drop(run_lock);
+    report_and_combine(mode, &run, result, &port, &failures)
+}
+
 #[cfg(feature = "vm")]
 fn run_vm(c: &cli::Cli, mode: Frontend, stage: Option<Stage>) -> Result<(), String> {
     let shown: vm_manager::Spelling = |path| ral_core::path::shown(path);
@@ -541,6 +609,7 @@ fn run_vm(c: &cli::Cli, mode: Frontend, stage: Option<Stage>) -> Result<(), Stri
         extend: None,
         restrict_files: &[],
         cwd: &launch_cwd,
+        at: None,
     };
     let result = attend(mode, guest.host(), &run, &info, opened, &staged);
     let port = guest.host().port();

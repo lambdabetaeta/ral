@@ -111,7 +111,7 @@ The laws that follow, each pinned on its own page:
   to whoever minted the path yet compares as if absolute, so every nested grant
   inside synod's guest meets synod's base to nothing. A guest path is
   spelled by the guest
-  ([[invariants/a-guest-path-is-spelled-by-the-guest|a-guest-path-is-spelled-by-the-guest]]).
+  ([[invariants/a-far-path-is-spelled-by-its-machine|a-far-path-is-spelled-by-its-machine]]).
 - **Pairing run places per layer, or at the whole stack.** Per layer, an
   fs-only restriction hides every program the enclosing grant runs outside its
   reads. At the whole stack, a nested grant makes readable, and so runnable,

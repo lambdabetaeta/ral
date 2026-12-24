@@ -80,11 +80,11 @@ fn a_guest_root_carries_its_ceiling_unresolved() {
     use ral_core::data::datum::Datum;
     let factory = FakeFactory::new(Guest::Closes);
     let ceiling = Grant::deny_all();
-    let engine = LaunchEngine::guest(
+    let engine = LaunchEngine::far(
         factory.engine().unwrap(),
         factory,
-        GuestPath::from_static("/work"),
-        &GuestPath::from_static("/tmp"),
+        FarPath::from_static("/work"),
+        &FarPath::from_static("/tmp"),
         ceiling.clone(),
     );
     let LaunchEngine::Wire(wire) = engine else {

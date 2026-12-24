@@ -210,6 +210,14 @@ impl Shell {
         self.audit_deputy_prefixes();
     }
 
+    /// Put `house` beneath the session's grants, as chains of its own and part of its ceiling.
+    pub(crate) fn hold_beneath(&mut self, house: &GrantStack) {
+        self.session.ceiling_len = self.session.ceiling_len.saturating_add(house.len());
+        let session = std::mem::take(&mut self.dynamic_env.grants);
+        self.dynamic_env.grants = house.clone().meet(session);
+        self.audit_deputy_prefixes();
+    }
+
     /// Meet `grants` with the session's as independent chains: like
     /// [`Shell::push_session_capabilities`], they survive to process exit.
     pub(crate) fn meet_session_capabilities(&mut self, grants: GrantStack) {

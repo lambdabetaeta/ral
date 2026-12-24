@@ -1,6 +1,6 @@
 ---
-generated_at_commit: bc3ecf6bc
-generated_at_date: 2026-12-23
+generated_at_commit: 84f0dde88
+generated_at_date: 2026-12-24
 covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/src/protocol/, core/src/carrier.rs, core/src/carrier/, core/src/shell/run/report.rs]
 ---
 
@@ -10,7 +10,7 @@ covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/
 
 ## Engine
 
-- `engine.rs` — `EngineDefinition { tag, runtime, boot, resolve_profile }` describes the compiled-in runtime, fresh-session boot and child grant profile resolver. `Engine::boot` checks the version and selects a definition by tag; `Engine::make` handles `Origin::{Fresh, Child}`. `Scopes` handles `Control`; `surface` binds a `DispatchEventSender` to a dispatch id ([[decisions/260610_host-embedding-api|host-embedding-api]]).
+- `engine.rs` — `EngineDefinition { tag, runtime, boot, resolve_profile }` describes the compiled-in runtime, fresh-session boot and child grant profile resolver. `Engine::boot` checks the version, selects a definition by tag and stands the session under `house`, the ceiling of the engine's own machine; `Engine::make` handles `Origin::{Fresh, Child}`. `Scopes` handles `Control`; `surface` binds a `DispatchEventSender` to a dispatch id ([[decisions/260610_host-embedding-api|host-embedding-api]]).
 - `engine/probe.rs`, `engine/probe/fs.rs` — `Engine::probe` reads session state, including `Probe::RecordedGrants`; `fs.rs` reads the engine's filesystem relative to its cwd under its live grant.
 
 ## Frames

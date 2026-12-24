@@ -48,6 +48,17 @@ pub(crate) enum Silent {
     /// to admit it before any grant exists.  It raises no card: no model named it.
     #[cfg(feature = "vm")]
     SharedFolder,
+    /// The program that reaches a place, as the user's own `config.ral` declares it, and its
+    /// end.  It raises no card: the harness runs it, and no model names it.
+    #[cfg(unix)]
+    PlaceLink,
+    /// This binary again, as the engine that a keeper keeps.
+    #[cfg(target_os = "linux")]
+    PlaceEngine,
+    /// What the kernel says of this machine and its processes, for a keeper.  It raises no
+    /// card: no model named it, and nothing of it reaches one.
+    #[cfg(target_os = "linux")]
+    PlaceProc,
     /// The file an export is written to, as the user named it: `exarch export
     /// --out`, or the argument of the TUI's `/export`.  It raises no card: no
     /// model named it, and the user's own command is nothing a grant judges.

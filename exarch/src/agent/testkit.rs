@@ -701,6 +701,7 @@ impl Agent {
                 terminal: ral_core::io::terminal::TerminalState::default(),
             },
             Some((first, factory)) => LaunchEngine::Wire(Box::new(WireLaunch {
+                furnish: false,
                 first,
                 factory,
                 spec: EngineSpec::new(definitions[0].tag),

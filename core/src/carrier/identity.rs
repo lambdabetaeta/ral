@@ -9,6 +9,7 @@ use super::{
     ClientEndpoint, ControlRoute, ControlSender, Disconnect, DispatchLoss, EventReceiver, Host,
     ProbeError, Transport, forbid_reentry,
 };
+use crate::authority::policy::GrantStack;
 use crate::data::FOValue;
 use crate::engine::{Engine, EngineDefinition, Scopes, surface};
 use crate::error::Error;
@@ -39,7 +40,7 @@ impl IdentityTransport {
         definitions: &'static [EngineDefinition],
         attach: Attach,
     ) -> Result<Self, Disconnect> {
-        Engine::boot(definitions, attach)
+        Engine::boot(definitions, &GrantStack::default(), attach)
             .map(Self::over)
             .map_err(|refused| Disconnect::Refused(refused.into()))
     }
@@ -53,7 +54,7 @@ impl IdentityTransport {
         definition: &EngineDefinition,
         origin: Origin,
     ) -> Result<Self, Error> {
-        Engine::make(runtime, definition, origin).map(Self::over)
+        Engine::make(runtime, definition, &GrantStack::default(), origin).map(Self::over)
     }
 
     fn over(engine: Engine) -> Self {

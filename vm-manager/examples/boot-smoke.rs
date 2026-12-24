@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use guest_abi::init::{Answer, HOST_REAP_TIMEOUT, Request, Serial, read_answer, write_request};
 use ral_core::carrier::{WireTransport, dispatch_to_report};
 use ral_core::environ::EnvVars;
-use ral_core::path::{EnginePath, GuestPath, shown};
+use ral_core::path::{EnginePath, FarPath, shown};
 use ral_core::protocol::channel::{Liveness, WireStream};
 use ral_core::protocol::{Attach, EngineSpec, FreshSession, Program, Ran, Report, Run};
 use ral_core::shell::runtime::TitlePolicy;
@@ -160,7 +160,7 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let workspace = GuestPath::from_static("/work");
+    let workspace = FarPath::from_static("/work");
     // Kept open across `machine.shutdown()` so `Request::Halt` (not net-wire EOF) stops the guest.
     let net = NetStream::from(wires.net);
 
@@ -213,17 +213,17 @@ fn read_serial(stream: impl Into<WireStream>, wire: &str) -> Result<(WireStream,
     Ok((stream, serial))
 }
 
-fn attach(control: impl Into<WireStream>, workspace: GuestPath) -> Result<WireTransport, String> {
+fn attach(control: impl Into<WireStream>, workspace: FarPath) -> Result<WireTransport, String> {
     let (control, _) = read_serial(control, "control")?;
     let transport = WireTransport::adopt(control, Liveness::default())
         .map_err(|err| format!("could not take control of the machine: {err}"))?;
-    let scratch = GuestPath::from_static("/tmp");
+    let scratch = FarPath::from_static("/tmp");
     // The guest refuses an attach that does not name its scratch variable.
     let attach = Attach::fresh(
         EngineSpec::new(INSTALLER_TAG),
         FreshSession {
             env: EnvVars::from_pairs([(SCRATCH_VAR, scratch.to_string())]).unwrap(),
-            ..FreshSession::new(EnginePath::Guest(workspace))
+            ..FreshSession::new(EnginePath::Far(workspace))
         },
     );
     transport.attach(attach);

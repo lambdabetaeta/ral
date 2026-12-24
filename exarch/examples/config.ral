@@ -1,4 +1,4 @@
-# Example exarch provider config — unusual (custom) endpoints only.
+# Example exarch config — unusual (custom) endpoints, and places.
 #
 # Copy to  $XDG_CONFIG_HOME/exarch/config.ral  (usually
 # ~/.config/exarch/config.ral).  It lives at the trusted config home,
@@ -38,6 +38,11 @@
 # a famous provider's, else from the key saved with /providers; the
 # environment's wins.
 #
+# The entry `places` is no endpoint: it names the machines and containers that
+# `exarch --at NAME` runs the agent's shell on.  Each has
+#   run       the command that starts exarch there, a list of words
+#   cwd       the directory there in which the agent begins
+#
 # It is source code, not a static file, so you may compute values:
 
 let host = 'http://localhost:11434'
@@ -62,5 +67,13 @@ return [
   anthropic-proxy: [
     endpoint: 'https://proxy.example/anthropic/',
     protocol: 'anthropic',
+  ],
+
+  places: [
+    # A container with exarch and bwrap in its image, made with
+    # `podman run -d --user 1000 --security-opt=unmask=ALL ...`.
+    jail: [run: [podman, exec, '-i', jail, exarch], cwd: '/work'],
+    # A Linux machine that ssh reaches without asking for a password.
+    box: [run: [ssh, box, exarch], cwd: '/home/me/work'],
   ],
 ]

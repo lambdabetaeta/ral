@@ -15,7 +15,7 @@ mod skill;
 pub use agent::{Cause, Status};
 pub use context::{ContextFailure, GistFault, InvertedTurnSpan, TurnSpan};
 pub use credential::{CredentialCause, CredentialFailure, CredentialService};
-pub use engine::{EngineFactoryFailure, FactoryBackend, LocationError, ReapRefusal};
+pub use engine::{EngineFactoryFailure, FactoryBackend, LocationError, PlaceFailure, ReapRefusal};
 pub use recording::RecordingFailure;
 pub use response::ServiceFailure;
 
@@ -122,6 +122,16 @@ impl CardFailure {
             Self::Empty => "card cannot be empty".into(),
         }
     }
+}
+
+/// What another machine said, in one line and without control characters.
+pub(crate) fn one_line(text: &str) -> String {
+    let lines: Vec<String> = text
+        .lines()
+        .map(|line| line.chars().filter(|c| !c.is_control()).collect::<String>())
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    lines.join("; ")
 }
 
 #[cfg(test)]

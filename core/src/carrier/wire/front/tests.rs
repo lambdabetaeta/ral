@@ -46,6 +46,8 @@ fn detach_requires_teardown_acknowledgment_not_eof() {
         let (transport, mut peer) = quiet();
         let peer = std::thread::spawn(move || {
             assert!(matches!(peer.read_frame().unwrap(), Some(Frame::Attach(_))));
+            // The engine watches for silence from its first ping on.
+            assert!(matches!(peer.read_frame().unwrap(), Some(Frame::Ping(_))));
             peer.write_frame(Frame::Session(SessionEvent::Attached))
                 .unwrap();
             assert!(matches!(peer.read_frame().unwrap(), Some(Frame::Detach)));

@@ -47,6 +47,7 @@ A grant names no hosts, because the kernel sees addresses and never names: "only
 
 ## See also
 
+- [[design/places|places]]: an engine at a place has a grant's veto and no gate.
 - [[map/vm|vm]] for `netgate`: tunnel lifetime, the cap and the ledger.
 - [[design/guest-machine|guest-machine]] for the machine this network belongs to.
 - [[design/live-page-egress|live-page-egress]] for the one path the gate does not cover.

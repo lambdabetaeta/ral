@@ -7,12 +7,16 @@ use ral_core::environ::EnvVars;
 #[cfg(any(test, feature = "test-util"))]
 use ral_core::own::TestDir;
 use ral_core::own::{Entry, OwnDir};
-use ral_core::path::{GuestPath, Kind, NotUtf8, Visibility, XdgKind, join_slash, shown};
+use ral_core::path::{FarPath, Kind, NotUtf8, Visibility, XdgKind, join_slash, shown};
 use std::convert::Infallible;
+#[cfg(target_os = "linux")]
+use std::fs::File;
 use std::fs::TryLockError;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::time::Instant;
 
 const BINDING: &str = "scratch";
 const NAMESPACE_LOCK: &str = ".scratch.lock";
@@ -241,6 +245,95 @@ impl Scratch {
     }
 }
 
+/// What a place keeps of one run: the scratch that its engines share, and a mark for each engine,
+/// locked while its keeper lives. Every keeper of the run shares `lock`.
+#[cfg(target_os = "linux")]
+pub(crate) struct Ground {
+    root: OwnDir,
+    dir: OwnDir,
+    lock: File,
+}
+
+#[cfg(target_os = "linux")]
+impl Ground {
+    /// Ground without a keeper for so long is swept, and its marks prove nothing any more.
+    const STALE: Duration = Duration::from_hours(30 * 24);
+
+    /// The ground of `run`, made if there is none.
+    pub(crate) fn enter(run: &str) -> io::Result<Self> {
+        let root = cache(super::EXARCH)?.make_dir("places")?;
+        let _namespace = lock_namespace(&root)?;
+        let item = format!("{RUN_PREFIX}{run}");
+        for Entry { name, stat } in root.list()? {
+            if let Some(old) = name.strip_suffix(LOCK_SUFFIX)
+                && old != item
+                && is_item(old)
+                && (stat.mtime.and_then(|then| then.elapsed().ok()))
+                    .is_some_and(|age| age > Self::STALE)
+            {
+                sweep_item(&root, old);
+            }
+        }
+        let lock = root.open_write(&lock_name(&item))?;
+        // Whoever takes it alone holds the namespace too.
+        lock.try_lock_shared()?;
+        let ground = Self {
+            dir: root.make_dir(&item)?,
+            root,
+            lock,
+        };
+        ground.touch();
+        Ok(ground)
+    }
+
+    /// The run's scratch, made if there is none.
+    pub(crate) fn scratch(&self) -> io::Result<String> {
+        let scratch = self.dir.make_dir(BINDING)?;
+        scratch.make_dir("tmp")?;
+        ral_core::path::utf8(scratch.path())
+            .map(str::to_owned)
+            .map_err(non_unicode)
+    }
+
+    /// A new mark for the engine `id`, locked for as long as this process lives. An id is used once.
+    pub(crate) fn claim(&self, id: &str) -> io::Result<File> {
+        self.dir.publish(id, b"", Visibility::Secret)?;
+        let mark = self.dir.open_update(id)?;
+        rustix::fs::fcntl_lock(&mark, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+        Ok(mark)
+    }
+
+    /// The mark of the engine `id`.
+    pub(crate) fn mark(&self, id: &str) -> io::Result<File> {
+        Ok(self.dir.open_update(id)?)
+    }
+
+    /// Note that the ground was used now.
+    pub(crate) fn touch(&self) {
+        let _ = self.lock.set_modified(std::time::SystemTime::now());
+    }
+
+    /// Clear the scratch as soon as no keeper of the run is here, and not at all if that takes
+    /// longer than `patience`. The marks stay.
+    pub(crate) fn clear(&self, patience: Duration) {
+        let deadline = Instant::now() + patience;
+        loop {
+            let Ok(namespace) = lock_namespace(&self.root) else {
+                return;
+            };
+            if self.lock.try_lock().is_ok() {
+                let _ = self.dir.remove(BINDING);
+                return;
+            }
+            drop(namespace);
+            if Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
 fn non_unicode(error: NotUtf8) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error)
 }
@@ -314,11 +407,11 @@ fn lock_item(root: &OwnDir, item: &str) -> io::Result<FileLock> {
     }
 }
 
-fn valid_stem(stem: &str) -> bool {
+pub(crate) fn valid_stem(stem: &str) -> bool {
     stem.len() == 32 && stem.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn random_stem() -> io::Result<String> {
+pub(crate) fn random_stem() -> io::Result<String> {
     let mut bits = [0; 16];
     getrandom::fill(&mut bits).map_err(|error| {
         io::Error::other(format!("cannot choose a private scratch name: {error}"))
@@ -439,7 +532,7 @@ fn scratch_env(dir: &Path) -> Result<EnvVars, NotUtf8> {
 }
 
 /// Tool homes in a guest always use Posix spelling.
-pub(crate) fn guest_scratch_env(dir: &GuestPath) -> EnvVars {
+pub(crate) fn far_scratch_env(dir: &FarPath) -> EnvVars {
     let Ok(env) = env_under(dir.as_str().to_owned(), |sub| {
         Ok::<_, Infallible>(dir.join(sub).as_str().to_owned())
     });
@@ -470,8 +563,8 @@ mod tests {
     use crate::app::EXARCH;
 
     #[test]
-    fn guest_scratch_env_joins_with_slash_on_every_host() {
-        let env = guest_scratch_env(&GuestPath::from_static("/tmp"));
+    fn far_scratch_env_joins_with_slash_on_every_host() {
+        let env = far_scratch_env(&FarPath::from_static("/tmp"));
         assert_eq!(
             env.iter().count(),
             1 + TOOL_HOMES.len() + CONFINED_TOOL_SETTINGS.len()

@@ -25,19 +25,30 @@ pub fn face_process_signals(terminal: &TerminalState) {
     terminal.seat();
 }
 
-/// Exarch's process half, under either carrier: the dressed surface and
-/// prelude, `detach` where the double fork exists, the agent library's docs.
+/// Exarch's process half, under either carrier: [`place_runtime`], and `detach`
+/// where the double fork exists.
 ///
 /// # Errors
 /// A host whose system reads cannot be resolved, which can run nothing.
 pub fn engine_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
+    #[cfg_attr(not(unix), allow(unused_mut, reason = "`detach` is Unix's"))]
+    let mut runtime = place_runtime(spec)?;
+    #[cfg(unix)]
+    runtime.install_builtins(ral_core::shell::builtins::DETACH_BUILTIN);
+    Ok(runtime)
+}
+
+/// The dressed surface and prelude, and the agent library's docs: all that an engine at a
+/// place has, whose keeper lets no process outlive it.
+///
+/// # Errors
+/// A host whose system reads cannot be resolved, which can run nothing.
+pub(crate) fn place_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
     let mut runtime = boot_runtime(
         spec.terminal,
         &shell_eval::PRELUDE,
         &builtins::host_surface(),
     )?;
-    #[cfg(unix)]
-    runtime.install_builtins(ral_core::shell::builtins::DETACH_BUILTIN);
     runtime.install_library_docs(crate::library::agent_library_docs());
     Ok(runtime)
 }
@@ -81,6 +92,29 @@ pub fn boot_engine(
     ));
     shell_eval::arm_session_ledgers(shell);
     Ok(ceiling)
+}
+
+/// [`boot_engine`] at a place: its ceiling leaves out this machine's own credentials and exarch,
+/// as at home.
+///
+/// # Errors
+/// As [`boot_engine`], or a credential file that cannot be excluded.
+#[cfg(target_os = "linux")]
+pub(crate) fn boot_at_place(
+    session: &FreshSession,
+    shell: &mut Shell,
+) -> Result<Option<ral_core::authority::policy::Grant<ral_core::authority::policy::Resolved>>, Error>
+{
+    let mut stack = ral_core::authority::policy::GrantStack::default();
+    if let Some(ceiling) = boot_engine(session, shell)? {
+        stack.push(ceiling);
+    }
+    shell.push_session_stack(crate::policy::secure_host_stack(
+        stack,
+        &[],
+        &shell.grant_resolver(),
+    )?);
+    Ok(None)
 }
 
 /// Suppress ANSI colour at the source.  A tool call's stdout is a pipe, never a

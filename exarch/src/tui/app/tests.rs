@@ -135,6 +135,7 @@ pub(in crate::tui) fn ctx() -> CommandCtx<'static> {
             extend: None,
             restrict_files: &[],
             cwd: &CWD,
+            at: None,
         });
     CommandCtx {
         bureau: &BUREAU,
