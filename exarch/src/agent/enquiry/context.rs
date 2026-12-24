@@ -96,10 +96,13 @@ impl Dispatch<'_> {
             taken.clone(),
             taken.clone(),
         )?;
-        // An exchange that nobody asked for ends with its list.
-        self.body.nudges.unattended = self.body.nudges.unattended.map(|_| 0);
+        let reading = self.reading()?;
+        // An exchange that nobody asked for ends with a list that suffices.
+        if reading.suffices() {
+            self.body.nudges.unattended = self.body.nudges.unattended.map(|_| 0);
+        }
         sync_answer(&self.body.log)?;
-        let mut answer = self.reckoning(&taken)?;
+        let mut answer = self.reckoning(&taken, reading.aim());
         if let Some((count, span)) = under {
             let _ = write!(
                 answer,
@@ -112,8 +115,7 @@ impl Dispatch<'_> {
 
     /// What the gists just taken make of the context at the next fold, and
     /// where that stays above a fifth of the window, what is still whole.
-    fn reckoning(&self, taken: &str) -> Result<String, Error> {
-        let aim = self.reading()?.aim();
+    fn reckoning(&self, taken: &str, aim: u64) -> String {
         let rate = self.body.gauges.rate();
         let Outlook {
             now,
@@ -137,6 +139,6 @@ impl Dispatch<'_> {
             }
             answer.push('.');
         }
-        Ok(answer)
+        answer
     }
 }

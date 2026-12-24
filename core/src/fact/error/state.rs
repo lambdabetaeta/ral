@@ -195,6 +195,7 @@ impl StateFailure {
             Self::EmptyWait(operation) => {
                 format!("{operation}: cannot wait on an empty set of workers")
             }
+            Self::WorkerCap(limit) if limit.to_u64() == 0 => "this run may start no worker".into(),
             Self::WorkerCap(limit) => {
                 format!(
                     "{} {} still executing or stopping",
@@ -242,7 +243,7 @@ impl StateFailure {
             Self::NoEnquiryHandler => vec!["host enquiries need an enquiry handler in the foreground; call this outside `spawn` and pipelines".into()],
             Self::MissingAmbient(AmbientSetting::User) => vec!["set USER, e.g. `within [env: [:, USER: me]] { … }`".into()],
             Self::MissingAmbient(AmbientSetting::Home) => vec!["set HOME, or spell out an explicit path".into()],
-            Self::WorkerCap(_) => vec!["wait for one to end (`workers` lists them), or cancel work you no longer need".into()],
+            Self::WorkerCap(limit) if limit.to_u64() > 0 => vec!["wait for one to end (`workers` lists them), or cancel work you no longer need".into()],
             Self::GatherClosed => vec!["no worker was started".into()],
             Self::HookRegistration(HookRegistrationFailure::NoSession) => vec!["did you mean to register it from the rc or the prompt itself?".into()],
             Self::Depth { kind: DepthKind::EvalStack, .. } => vec!["usually a runaway recursive function: raise via rc recursion-limit: or --recursion-limit".into()],

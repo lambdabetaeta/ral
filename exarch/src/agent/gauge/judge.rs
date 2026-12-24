@@ -13,8 +13,9 @@ const UNKNOWN_WINDOW: u64 = 128_000;
 const BRINK_ROOM: u64 = 16_384;
 /// How long a cache is taken to live where its service does not say.
 pub(crate) const UNSAID_LIFE: Duration = Duration::from_mins(30);
-/// The most requests of an exchange that nobody asked for.
-pub(crate) const UNATTENDED_REQUESTS: u8 = 3;
+/// The most requests of an exchange that nobody asked for: read from the cache,
+/// so many cost no more than losing it would.
+pub(crate) const UNATTENDED_REQUESTS: u8 = 10;
 /// Turns between reminders, so one is seen and does not nag.
 const REMIND_EVERY: u64 = 5;
 /// Nudges at the brink before lines are copied: one may be missed.
@@ -63,6 +64,11 @@ impl Reading {
     /// short enough, waiting ones counted as shown.
     pub(crate) fn worth_asking(&self) -> bool {
         self.folded.unwrap_or(self.used) >= self.enough()
+    }
+
+    /// Whether the waiting gists bring the context down to the aim.
+    pub(crate) fn suffices(&self) -> bool {
+        self.folded.is_some_and(|left| left <= self.aim())
     }
 
     pub(crate) fn past_brink(&self) -> bool {

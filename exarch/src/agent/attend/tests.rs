@@ -354,10 +354,30 @@ fn echoes(script: Script, times: usize) -> Script {
     })
 }
 
+/// What the model was told of each call, in order.
+fn results(agent: &Agent) -> Vec<String> {
+    let commits = crate::bus::commits(agent.seam());
+    let records = commits.iter().flat_map(crate::record::Commit::values);
+    records
+        .filter_map(|record| match record {
+            Record::Transcript(Transcript::ToolResult(result)) => Some(result.content.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A command that writes `to`.
+fn writing(to: &std::path::Path) -> String {
+    let to = ral_core::path::shown(to);
+    format!("to-string written > {}", ral_core::syntax::quote_word(&to))
+}
+
+/// One gist over all that [`full`] holds.
+const LIST: &str = "exarch-context `gist [[from: 1, to: 2, text: 'the x']]";
+
 #[test]
 fn an_agent_at_rest_gives_its_list_and_makes_no_request_after_it() {
-    let call = "exarch-context `gist [[from: 1, to: 2, text: 'the x']]";
-    let script = Script::new().then(Reply::tool_calls(vec![ral_call("c", call)]));
+    let script = Script::new().then(Reply::tool_calls(vec![ral_call("c", LIST)]));
     let mut agent = full(|_| script);
     assert!(agent.asks_at().is_some());
     let exchange = agent.ask_at_rest().unwrap().expect("worth asking");
@@ -370,11 +390,82 @@ fn an_agent_at_rest_gives_its_list_and_makes_no_request_after_it() {
 }
 
 #[test]
-fn a_stubborn_agent_at_rest_is_left_after_three_requests() {
+fn an_agent_at_rest_can_only_enquire_of_its_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("made-by-nobody");
+    let write = writing(&file);
+    let answered = [
+        "exarch-context `list",
+        "exarch-context `read [from: 1, to: 1]",
+        "exarch-context `grep [pattern: 'read', over: `all]",
+        LIST,
+        "exarch-context `open [from: 1, to: 2]",
+    ];
+    let start = "exarch-agents `start [prompt: 'go', name: 'x', type: `amnemon, \
+                 grant: `inherit, model: `inherit]";
+    let refused = [
+        (write.as_str(), "does not allow write access"),
+        ("spawn 'x' { return 1 }", "this run may start no worker"),
+        (start, "only `exarch-context` is answered"),
+        ("exarch-agents `list", "only `exarch-context` is answered"),
+        (
+            "exarch-schedules `add [trigger: `after '1h', label: 'x', prompt: 'y']",
+            "only `exarch-context` is answered",
+        ),
+        (
+            "exarch-pins `set [key: 'x', body: `text [spans: [[text: 'y']]]]",
+            "only `exarch-context` is answered",
+        ),
+    ];
+    let commands = answered
+        .iter()
+        .chain(refused.iter().map(|(command, _)| command));
+    let calls = commands.enumerate();
+    let calls = calls.map(|(i, command)| ral_call(&format!("c{i}"), command));
+    let script = Script::new().then(Reply::tool_calls(calls.collect()));
+    let mut agent = full(|_| script);
+    let exchange = agent.ask_at_rest().unwrap().expect("worth asking");
+    let _ = agent.exchange(&exchange);
+    let results = results(&agent);
+    let (took, left) = results.split_at(answered.len());
+    for (command, result) in answered.iter().zip(took) {
+        assert!(result.contains("EXIT: 0"), "{command}: {result}");
+    }
+    assert_eq!(left.len(), refused.len());
+    for ((command, why), result) in refused.iter().zip(left) {
+        assert!(result.contains(why), "{command}: {result}");
+    }
+    assert!(!file.exists());
+    assert!(agent.body.log.context().any_waiting(), "the list is taken");
+    let bare = |view: &crate::bus::View<'_>| view.pins().is_empty() && view.schedules().is_empty();
+    assert!(agent.address().inspect(|view| bare(view)).unwrap());
+}
+
+#[test]
+fn an_agent_at_rest_reads_and_gives_lists_until_one_suffices() {
+    let turns = [
+        "exarch-context `read [from: 2, to: 2]",
+        "exarch-context `gist [[from: 2, to: 2, text: 'read it']]",
+        "exarch-context `read [from: 1, to: 2]",
+        LIST,
+        "echo more",
+    ];
+    let script = turns.iter().fold(Script::new(), |script, command| {
+        script.then(Reply::tool_calls(vec![ral_call("c", command)]))
+    });
+    let mut agent = full(|_| script);
+    let exchange = agent.ask_at_rest().unwrap().expect("worth asking");
+    let _ = agent.exchange(&exchange);
+    assert_eq!(requests(&agent), 4);
+    assert!(agent.body.reading(Some(64_000)).suffices());
+}
+
+#[test]
+fn a_stubborn_agent_at_rest_is_left_after_ten_requests() {
     let mut agent = full(|address| {
         let command = move || drop(address.command(Command::Read(Read::Resources)));
         let first = Reply::tool_calls(vec![ral_call("c", "echo hi")]).meanwhile(command);
-        echoes(Script::new().then(first), 4)
+        echoes(Script::new().then(first), 10)
     });
     // Past the brink, where any other exchange would be told, and copied for.
     let window = agent.mailbox.narrow_window("claude-opus-5-6", 32_000);
@@ -382,18 +473,27 @@ fn a_stubborn_agent_at_rest_is_left_after_three_requests() {
     agent.seam().certify().unwrap();
     let exchange = agent.ask_at_rest().unwrap().expect("worth asking");
     let _ = agent.exchange(&exchange);
-    assert_eq!(requests(&agent), 3);
+    assert_eq!(requests(&agent), 10);
     let context = agent.body.log.context();
     assert!(!context.any_waiting() && context.answered_at().is_some());
 }
 
 #[test]
-fn a_person_who_comes_meanwhile_cuts_it_and_is_answered_without_a_bound() {
+fn a_person_who_comes_meanwhile_cuts_it_and_is_answered_with_every_power() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("asked-for");
+    let theirs = [
+        ral_call("name", "let mine = 1"),
+        ral_call("use", &format!("{}; return $mine", writing(&file))),
+        ral_call("pin", "exarch-pins `list"),
+    ];
     let mut agent = full(|address| {
-        let gist = "exarch-context `gist [[from: 1, to: 2, text: 'the x']]";
-        let cut = Reply::tool_calls(vec![ral_call("cut", gist)])
+        let cut = Reply::tool_calls(vec![ral_call("cut", LIST)])
             .meanwhile(move || drop(address.steer("I am back".into(), None)));
-        echoes(Script::new().then(cut), 4).then(Reply::text("hello"))
+        let script = Script::new()
+            .then(cut)
+            .then(Reply::tool_calls(theirs.into()));
+        echoes(script, 10).then(Reply::text("hello"))
     });
     let nudged = agent.ask_at_rest().unwrap().expect("worth asking");
     let outcome = agent.exchange(&nudged);
@@ -402,7 +502,13 @@ fn a_person_who_comes_meanwhile_cuts_it_and_is_answered_without_a_bound() {
     assert!(!agent.body.log.context().any_waiting(), "the list is cut");
     let theirs = agent.take_exchange().expect("the prompt is taken up");
     let _ = agent.exchange(&theirs);
-    assert_eq!(requests(&agent), 6);
+    assert_eq!(requests(&agent), 13, "without a bound");
+    assert_eq!(std::fs::read(&file).unwrap(), b"written");
+    assert!(
+        results(&agent)[1..]
+            .iter()
+            .all(|told| told.contains("EXIT: 0"))
+    );
     assert_eq!(agent.address().queued_posts(), []);
     assert!(agent.asks_at().is_some(), "a new rest");
 }

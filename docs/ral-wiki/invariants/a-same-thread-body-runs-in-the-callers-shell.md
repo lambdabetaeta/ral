@@ -8,7 +8,7 @@ A β-step is one step over one threaded store: it extends the environment and pa
 
 ## Where
 
-- A session is built by exactly two struct literals: `Shell::construct`, reached by `Shell::fresh` and `Shell::child_of` (`core/src/shell/runtime/state/construct.rs`), and `Shell::child`, reached by `spawn_thread` for a worker or pipeline stage and by `join_session` for a hook's aside (`state/inherit.rs`). The `Shell` doc in `state/mod.rs` states this.
+- A session is built by exactly two struct literals: `Shell::construct`, reached by `Shell::fresh` and `Shell::child_of` (`core/src/shell/runtime/state/construct.rs`), and `Shell::child`, reached by `spawn_thread` for a worker or pipeline stage and by `join_session` for an aside, a hook's or a run's (`state/inherit.rs`). The `Shell` doc in `state/mod.rs` states this.
 - The machine's force and apply paths take `&mut Shell` and have no constructor (`core/src/shell/evaluator/machine.rs`).
 - Not mechanically enforced beyond the two literals: a review rule.
 

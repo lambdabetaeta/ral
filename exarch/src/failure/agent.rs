@@ -31,6 +31,7 @@ pub(crate) enum AgentFailure {
         parent: String,
     },
     NoReturnRecipient,
+    AtRest,
     ReplyPending(String),
     ReplyAbsent(String),
     ReplyStopped(String),
@@ -206,6 +207,7 @@ impl AgentFailure {
                 parent.escape_debug()
             ),
             Self::NoReturnRecipient => "you converse with the human; you do not return. `reply` hands a spawned or headless agent's answer to whoever started it; a conversing agent keeps talking, turn after turn".into(),
+            Self::AtRest => "until the next message only `exarch-context` is answered".into(),
             Self::ReplyPending(name) => format!(
                 "agent '{}' has not replied yet; it is still working",
                 name.escape_debug()
@@ -275,6 +277,7 @@ impl AgentFailure {
             | Self::NoLiveAgent(_)
             | Self::Resting { .. }
             | Self::NoReturnRecipient
+            | Self::AtRest
             | Self::ReplyAbsent(_) => Vec::new(),
         }
     }

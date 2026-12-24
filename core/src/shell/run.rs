@@ -3,6 +3,7 @@
 //! Run-local settings live in a borrowed [`Mooring`]. [`IoLoan`] restores the
 //! shell's streams, scope, and call-site register on drop, including during unwind.
 
+use crate::authority::policy::Grant;
 use crate::diagnostic::Rejection;
 use crate::fact::{FailureCode as _, IoOperation, IoSubject, Reason, StandardStream, StateFailure};
 use crate::io::{Captured, Io, RunIo, RunStdin, Sink, Source, Streams, new_buffer};
@@ -10,7 +11,7 @@ use crate::process::domain::Session;
 use crate::process::{Deadline, Scope, ScopeNode, arm_lifetime};
 use crate::protocol::{Program, Run};
 use crate::shell::runtime::{
-    DeferredSink, DisplacedSite, End, EnquiryHandler, Error, Mooring, Notice, Observation,
+    DeferredSink, DisplacedSite, End, EnquiryHandler, Env, Error, Mooring, Notice, Observation,
     Provenance, Settled, Shell, SurfaceSink, TrailScope, Value, panic_text,
 };
 use crate::source::FileId;
@@ -125,10 +126,24 @@ impl Shell {
 
     /// Run `req` under `under`, which may already be cancelled. A host can create
     /// a scope with [`Shell::run_cancel_handle`] and cancel it from another thread.
-    ///
+    pub(crate) fn run_under(&mut self, under: &Scope, mut req: RunRequest<'_>) -> RunReport {
+        if !req.run.aside {
+            return self.run_here(under, req);
+        }
+        req.run.worker_cap = Some(0);
+        let mut aside = self.join_session();
+        aside.env = Env::new();
+        aside.dynamic_env.handlers.clear();
+        // The compiler reads modules, so it too stands under the layer.
+        let report = aside.with_layer(Grant::deny_all(), |aside| aside.run_here(under, req));
+        // The report cites what the run registered.
+        self.session.sources.rejoin(&aside.session.sources);
+        report
+    }
+
     /// Close the trail outside `catch_unwind`: rollback excludes `local.audit`.
     /// Discard the closed trail if the run panicked.
-    pub(crate) fn run_under(&mut self, under: &Scope, req: RunRequest<'_>) -> RunReport {
+    fn run_here(&mut self, under: &Scope, req: RunRequest<'_>) -> RunReport {
         // Invalidate cached PATH lookups at each run boundary.
         crate::path::forget_located_commands();
         if matches!(req.run.program, Program::Source(_)) {

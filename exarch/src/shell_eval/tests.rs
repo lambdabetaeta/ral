@@ -73,6 +73,7 @@ fn run_shell_direct(
         timeout_secs,
         &mut applier,
         Some(&within),
+        false,
     ) {
         Ok(Report::Ran(ran)) => report::tool_result(ran, applier.births(), None, &[], timeout_secs),
         Ok(other) => panic!("{cmd}: {other:?}"),
@@ -773,7 +774,15 @@ fn a_static_module_refusal_reaches_the_record_at_its_use_site() {
         let within = SessionScope::default().child();
         let Ok(Report::Static {
             rendered, trail, ..
-        }) = run_shell(&engine, "turn 1", &source, 30, &mut applier, Some(&within))
+        }) = run_shell(
+            &engine,
+            "turn 1",
+            &source,
+            30,
+            &mut applier,
+            Some(&within),
+            false,
+        )
         else {
             panic!("a denied module read rejects the source before evaluation")
         };

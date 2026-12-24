@@ -272,6 +272,7 @@ fn run(source: String) -> Run {
         stdin: RunStdin::Empty,
         trail: None,
         last: false,
+        aside: false,
     }
 }
 

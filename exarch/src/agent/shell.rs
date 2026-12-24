@@ -52,6 +52,7 @@ impl Agent {
         let source = turn.map_or_else(|| "tool call".to_string(), |turn| format!("turn {turn}"));
         self.seam()
             .transient(Transient::State(AgentState::Evaluating));
+        let aside = self.body.nudges.unattended.is_some();
         let mut dispatch = Dispatch::new(&mut self.body, &self.mailbox, &self.fleet);
         let report = shell_eval::run_shell(
             engine.transport(),
@@ -60,6 +61,7 @@ impl Agent {
             timeout_secs,
             &mut dispatch,
             Some(exchange),
+            aside,
         );
         if let Ok(Report::Static { trail, .. } | Report::Checked { trail }) = &report {
             shell_eval::report::record_trail(trail, &mut dispatch);

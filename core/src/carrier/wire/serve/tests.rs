@@ -3,14 +3,14 @@ use crate::authority::policy::GrantStack;
 use crate::carrier::testkit::{BARE, assert_normalized, definition, enquiring_runtime, host_error};
 use crate::carrier::{Host, IdentityTransport, Transport, WireTransport, dispatch_to_report};
 use crate::data::datum::untag;
-use crate::fact::{ExitCode as _, FrameTooLarge};
+use crate::fact::{ExitCode as _, FrameTooLarge, WorkerState};
 use crate::path::EnginePath;
 use crate::process::cancel::{REQUEST_SERIAL, clear_root_request};
 use crate::process::{CancelCause, SessionScope};
 use crate::protocol::channel::Liveness;
 use crate::protocol::{Control, Ending, PROTOCOL_VERSION, Ran};
 use crate::source::SourceOrigin;
-use crate::test_helper::eventually;
+use crate::test_helper::{SLEEP, eventually};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -479,6 +479,108 @@ fn both_carriers_surface_before_they_ask_and_report_the_answer_or_refusal() {
     exercise(&IdentityTransport::boot(&DEFINITIONS, attach("asking")).unwrap());
     let (front, engine) = session(&DEFINITIONS, HOST_SILENCE_DEADLINE);
     let wire = adopt(front, "asking");
+    exercise(&wire);
+    wire.end().unwrap();
+    assert_eq!(engine.join().unwrap(), 0);
+}
+
+/// A run aside computes and asks; whatever else it tries is refused, and the
+/// session keeps its names, its worker and its powers.
+#[test]
+fn both_carriers_run_aside_without_powers_names_or_workers() {
+    use crate::shell::builtins::{DETACH_BUILTIN, WATCH_BUILTIN};
+    static DEFINITIONS: [EngineDefinition; 1] = [definition(
+        "beside",
+        |spec| {
+            let mut runtime = enquiring_runtime(spec)?;
+            runtime.install_builtins(DETACH_BUILTIN);
+            runtime.install_builtins(WATCH_BUILTIN);
+            crate::shell::run::tests::install_act(&mut runtime, "panic-now", |_, _| panic!("boom"));
+            Ok(runtime)
+        },
+        |_, _| Ok(None),
+    )];
+    let exercise = |transport: &dyn Transport| {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name).display().to_string();
+        std::fs::write(at("m.ral"), "let a = 2\n").unwrap();
+        let (module, out) = (at("m.ral"), at("out"));
+        let run = |aside, src: &str| {
+            let run = Run {
+                aside,
+                ..captured(src)
+            };
+            let (surfaced, answer) = (true, Ok(FOValue::Int { value: 2 }));
+            dispatch_to_report(transport, run, &mut Answering { surfaced, answer }, None).unwrap()
+        };
+        let reads = format!("let m = use '{module}'; return $m[a]");
+        let writes = format!("echo hi > '{out}'");
+        let born = format!("let mine = 2; let w = spawn {{ {SLEEP} 60 }}; return $mine");
+        let made = || std::fs::exists(&out).unwrap();
+        assert!(is_two(&run(false, &born)));
+
+        for src in [
+            "return $[1 + 1]",
+            "ask-host",
+            "let theirs = 2; return $theirs",
+        ] {
+            assert!(is_two(&run(true, src)), "{src}");
+        }
+        for (src, why) in [
+            (writes.as_str(), "does not allow write access"),
+            (
+                &format!("from-string < '{module}'"),
+                "does not allow read access",
+            ),
+            ("ls", "denied by active grant"),
+            (&format!("{SLEEP} 0"), "denied by active grant"),
+            ("cd /", "cd requires shell"),
+            (
+                &format!("detach 'x' '{SLEEP}' ['0']"),
+                "an active grant withholds it",
+            ),
+            ("spawn { return 1 }", "this run may start no worker"),
+            ("watch 'x' { return 1 }", "this run may start no worker"),
+        ] {
+            let Report::Ran(Ran {
+                ending: Ending::Err(fact),
+                rendered,
+                ..
+            }) = run(true, src)
+            else {
+                panic!("{src} is refused as it runs");
+            };
+            assert!(rendered.contains(why), "{src}: {rendered}");
+            assert_eq!(&*fact.site().script, "<test>", "{src}");
+        }
+        let unread = |aside, src: &str, why: &str| {
+            let Report::Static { rendered, .. } = run(aside, src) else {
+                panic!("{src} is refused before it runs");
+            };
+            assert!(rendered.contains(why), "{src}: {rendered}");
+        };
+        unread(true, &reads, "reading this module was denied");
+        unread(true, "return $mine", "undefined variable");
+        unread(false, "return $theirs", "undefined variable");
+        assert!(!made());
+
+        let Report::Ran(Ran { ending, .. }) = run(true, "panic-now") else {
+            panic!("a panic is a run's ending");
+        };
+        assert_eq!(ending, Ending::Panic("boom".into()));
+        assert!(is_two(&run(false, &reads)));
+        assert!(matches!(run(false, &writes), Report::Ran(_)) && made());
+        let workers = transport.workers().unwrap();
+        assert!(
+            matches!(workers.as_slice(), [w] if w.state == WorkerState::Running),
+            "{workers:?}"
+        );
+        assert!(is_two(&run(false, "cancel $w; return $mine")));
+    };
+    let _alone = alone();
+    exercise(&IdentityTransport::boot(&DEFINITIONS, attach("beside")).unwrap());
+    let (front, engine) = session(&DEFINITIONS, HOST_SILENCE_DEADLINE);
+    let wire = adopt(front, "beside");
     exercise(&wire);
     wire.end().unwrap();
     assert_eq!(engine.join().unwrap(), 0);

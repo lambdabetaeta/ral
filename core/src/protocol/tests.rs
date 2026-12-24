@@ -59,6 +59,7 @@ fn frames() -> Vec<Frame> {
         worker_cap: Some(3),
         wall: Some(Duration::new(2, 5)),
         last: true,
+        aside: true,
         ..Run::captured(hook, crate::source::SourceOrigin::named("<wire>"))
     };
     let mut frames = vec![

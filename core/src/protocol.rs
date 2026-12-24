@@ -32,7 +32,7 @@ mod tests;
 /// Checked at every `Attach`; a mismatch refuses even development media.
 ///
 /// Packaging compares the recorded version in `vm-image/build-tools` (`check-media`).
-pub const PROTOCOL_VERSION: u32 = 73;
+pub const PROTOCOL_VERSION: u32 = 74;
 
 // ── Wire policies & identity ──────────────────────────────────────────
 
@@ -361,6 +361,9 @@ pub struct Run {
     /// Tell stderr of each that failed unclaimed, on return or halt. Batch sets
     /// this on its script.
     pub last: bool,
+    /// Run beside the session, without its names, any authority or a worker.
+    /// The session takes nothing back but the report.
+    pub aside: bool,
 }
 record!(Run {
     program: "program",
@@ -374,6 +377,7 @@ record!(Run {
     stdin: "stdin",
     trail: "trail",
     last: "last",
+    aside: "aside",
 });
 
 impl Run {
@@ -403,6 +407,7 @@ impl Run {
             stdin: RunStdin::Inherit,
             trail: None,
             last: false,
+            aside: false,
         }
     }
 }

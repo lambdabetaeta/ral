@@ -343,6 +343,11 @@ impl SourceDb {
         }
     }
 
+    /// Take back what `fork` registered; this one registered nothing meanwhile.
+    pub(crate) fn rejoin(&mut self, fork: &Self) {
+        self.sources = Arc::clone(&fork.sources);
+    }
+
     /// Whether `id` names the same file in the registry this one was forked
     /// from.
     pub(crate) fn inherits(&self, id: FileId) -> bool {

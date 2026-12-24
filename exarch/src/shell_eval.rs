@@ -66,7 +66,8 @@ pub struct ToolResult {
 ///
 /// `source` names the call's text wherever a position is shown — a
 /// diagnostic, a trail site, a worker spawned from it. `host` handles live
-/// surface events and enquiries for this dispatch.
+/// surface events and enquiries for this dispatch. `aside` is the run's
+/// ([`Run::aside`](ral_core::protocol::Run::aside)).
 pub(crate) fn run_shell(
     transport: &dyn ral_core::carrier::Transport,
     source: &str,
@@ -74,6 +75,7 @@ pub(crate) fn run_shell(
     timeout_secs: u64,
     host: &mut dyn ral_core::carrier::Host,
     within: Option<&ral_core::process::Scope>,
+    aside: bool,
 ) -> Result<ral_core::protocol::Report, ral_core::carrier::DispatchLoss> {
     // Trace-only timing.
     #[cfg(debug_assertions)]
@@ -88,6 +90,7 @@ pub(crate) fn run_shell(
         worker_cap: Some(LIVE_WORKER_CAP),
         worker_title: TitlePolicy::Required,
         trail: Some(CapturePolicy::Off),
+        aside,
         ..Run::captured(cmd, SourceOrigin::named(source))
     };
 

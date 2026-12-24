@@ -135,6 +135,11 @@ impl HandlerStack {
         stack
     }
 
+    /// Remove every frame.
+    pub(crate) fn clear(&mut self) {
+        self.frames.clear();
+    }
+
     /// Push a scoped `within` frame.  `Shell::with_handlers` owns the paired
     /// [`Self::remove_by_handle`].
     pub fn push(&mut self, entries: Vec<HandlerEntry>, catch_all: Option<Value>) -> FrameHandle {

@@ -5,7 +5,7 @@ use crate::agent::fleet::Fleet;
 use crate::agent::roster::listing;
 use crate::bus::{AgentLog, AgentMailbox};
 use crate::enquiry::{Agents, Context, Pins, Request, Schedules};
-use crate::failure::ExarchFailure;
+use crate::failure::{AgentFailure, ExarchFailure};
 use crate::record::{
     AgentId, Authored, Display, EnquiryAction, Forensic, NonEmpty, Presentation, Unavailable,
     act_line,
@@ -129,13 +129,17 @@ impl Host for Dispatch<'_> {
     }
 
     fn enquire(&mut self, req: FOValue) -> Result<FOValue, Error> {
-        match Request::decode(&req).map_err(|cause| {
+        let request = Request::decode(&req).map_err(|cause| {
             Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
                 kind: ProtocolData::Request,
                 operation: "exarch enquiry".into(),
                 cause,
             })))
-        })? {
+        })?;
+        if self.body.nudges.unattended.is_some() && !matches!(request, Request::Context(_)) {
+            return Err(failure(&ExarchFailure::Agent(AgentFailure::AtRest)));
+        }
+        match request {
             Request::Agents(Agents::List) => Ok(listing(self.owner.address(), self.fleet).encode()),
             Request::Agents(Agents::Start(start)) => self.launch(start),
             Request::Agents(Agents::Message(message)) => self.message(message),

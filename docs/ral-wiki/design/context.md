@@ -46,7 +46,7 @@
 - **A summary by a second model, or by the provider.** It loses what it omits and drifts under repetition, and costs a request when the context is fullest. A gist over gists can drift too; opening is the remedy.
 - **Editing in passing.** A cut that takes effect at once rewrites everything after it, and costs a Claude its thoughts, for each small saving.
 - **Unfolding in place.** What is opened stands at the end, like any command's output; put back where it was, it would change the prefix.
-- **Keeping the provider's cache by requests that ask for nothing.** An entry that lives an hour covers a rest and a long command, and needs no timer. The one request exarch makes at rest asks for gists, which shorten the next one.
+- **Keeping the provider's cache by requests that ask for nothing.** An entry that lives an hour covers a rest and a long command, and needs no timer. What exarch asks for at rest is gists, which shorten the next request; the agent can then only read its own turns and give them ([[invariants/an-exchange-nobody-asked-for-has-no-powers|no powers]]).
 - **Codex-style rollover.** Discards the whole history behind a server-side store with opaque item ids and a short handoff note.
 - **Recursive language models.** The prompt becomes a variable the model peeks at, searches and slices. `exarch-context` has those verbs; the context is still sent as real messages, so the cache and tool pairing hold.
 - **A compactor tree over the history**, merged by age. No theme decides its nodes.
