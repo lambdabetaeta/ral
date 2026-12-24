@@ -301,7 +301,8 @@ fn no_wait_goes_on_for_ever_over_an_engine_that_is_heard() {
             _ => None,
         };
         let ended = transport.end(None).err();
-        transport.disconnect(closed(ConnectionClosed::TransportDropped));
+        // On macOS only the socket's close ends a write that waits for its reader.
+        drop(transport);
         [attached, run, probed, ended]
     });
     for wait in waits {
